@@ -6,7 +6,7 @@
 </div>
 </div>
 
-Cascabel is an experimental web framework for [Rattle](https://github.com/anthropics/rattle).
+Cascabel is an experimental web server and framework written in [Rattle](https://github.com/anthropics/rattle).
 Define a route once, use it to serve a page and link to it from a typed view.
 Compile interactive parts of the page to WebAssembly or JavaScript.
 

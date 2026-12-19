@@ -7,6 +7,7 @@ MDBOOK=/path/to/mdbook ./site/build.sh     # writes site/build/html
 ```
 
 - `pages/SUMMARY.md` sets the navigation, and `pages/index.md` is the landing page.
+- `search_metadata.py` adds a unique description and canonical URL for each public chapter and generates robots.txt and sitemap.xml. Add a description when adding a chapter.
 - `stage.py` lists the published pages in `PAGES`. To publish a new doc, add it there
   and to `SUMMARY.md`. Links to other repository files become GitHub URLs.
 - `docs/reports/`, `HANDOFF.md` and the crate design notes are not published.
