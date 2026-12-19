@@ -1,0 +1,16 @@
+-- Proofs for crate `cascabel_civil`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //civil:cascabel_civil.dev` and `bazel build //civil:cascabel_civil`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Civil
+pub mod Dates
+pub mod Text
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc)

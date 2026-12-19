@@ -1,0 +1,5 @@
+# The lines the root build.sh needs for css/html/ (see ../crates.txt, which also lists this
+# crate); its dependencies' lines are repeated so this folder builds on its own.
+crate cascabel_assets assets/src/lib.rt core std cascabel_crypto
+crate cascabel_css css/src/lib.rt core std cascabel_crypto cascabel_assets
+crate cascabel_css_html css/html/src/lib.rt core std cascabel_core cascabel_crypto cascabel_assets cascabel_css

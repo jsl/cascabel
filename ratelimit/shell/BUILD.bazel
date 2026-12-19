@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The rate limiter's shell (src/lib.rs, Rust dialect): declarations, clocks, the mutex-guarded
+# tables, sign-in gates, describe. Tested, not proved (no contracts of its own).
+rattle_library(
+    name = "cascabel_ratelimit_shell",
+    deps = [
+        "//authz:cascabel_authz",
+        "//json:cascabel_json",
+        "//ratelimit:cascabel_ratelimit",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

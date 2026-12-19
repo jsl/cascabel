@@ -1,0 +1,122 @@
+#![dialect(Rust)]
+
+// The OS random source and the environment: the crate's one IO module. Rust dialect (a .rt file
+// only so that its functions can be marked `#[unconfined]`, which IO needs), so it
+// carries no contracts; trusted, and tested). Everything secret that is random comes from
+// here: `Nonce`, `FreshKey`, `Salt`, new keys and random tokens. Each call reads
+// getrandom(2) until the buffer is full; a failure is `RandomUnavailable`, never a weaker
+// fallback.
+
+use crate::codec::base64url_encode;
+use crate::keys::{CryptoError, FreshKey, Key, Nonce, Salt, XKey};
+use crate::declare::KeyDecl;
+use crate::mac::{HmacKey, Prk};
+
+/// Fills `buf` from getrandom(2).
+#[unconfined]
+pub fn fill(buf: &mut [u8]) -> Result<(), CryptoError> {
+    let mut at: usize = 0;
+    let mut failures: u32 = 0;
+    while at < buf.len() {
+        let got = std::os::linux::getrandom(&mut buf[at..], 0);
+        if got > 0 {
+            at += got as usize;
+        } else {
+            failures += 1;
+            if failures > 8 {
+                return Err(CryptoError::RandomUnavailable);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A random nonce for one `XKey::seal`.
+#[unconfined]
+pub fn nonce() -> Result<Nonce, CryptoError> {
+    let mut b = [0u8; 24];
+    fill(&mut b)?;
+    Ok(Nonce::new(b))
+}
+
+/// A random salt for one `PasswordHash::new`.
+#[unconfined]
+pub fn salt() -> Result<Salt, CryptoError> {
+    let mut b = [0u8; 16];
+    fill(&mut b)?;
+    Ok(Salt::new(b))
+}
+
+/// A key made now, for a `SealingKey` (counter nonces).
+#[unconfined]
+pub fn fresh_key() -> Result<FreshKey, CryptoError> {
+    Ok(FreshKey::new(random_key()?))
+}
+
+/// A new random 32-byte key: to generate a value for a setting (`key.to_base64url()`).
+#[unconfined]
+pub fn random_key() -> Result<Key<32>, CryptoError> {
+    let mut b = [0u8; 32];
+    fill(&mut b)?;
+    let k = Key::from_slice(&b);
+    b = [0u8; 32];
+    let _ = b;
+    k
+}
+
+/// `n` random bytes as base64url: a session id, a CSRF token, a password-reset code.
+/// Fewer than 16 bytes is refused (`BadLength`).
+#[unconfined]
+pub fn token(n: usize) -> Result<Vec<u8>, CryptoError> {
+    if n < 16 {
+        return Err(CryptoError::BadLength);
+    }
+    let mut b = vec![0u8; n];
+    fill(&mut b)?;
+    Ok(base64url_encode(&b))
+}
+
+/// The value of a declared key's setting, from the environment.
+#[unconfined]
+fn setting_value<K>(decl: &KeyDecl<K>) -> Result<Vec<u8>, CryptoError> {
+    match decl.setting() {
+        Some(name) => match std::env::var(name) {
+            Ok(v) if !v.is_empty() => Ok(v.into_bytes()),
+            _ => Err(CryptoError::MissingSetting),
+        },
+        None => Err(CryptoError::MissingSetting),
+    }
+}
+
+/// Loads a declared encryption key from its environment variable.
+#[unconfined]
+pub fn load_xkey(decl: &KeyDecl<XKey>) -> Result<XKey, CryptoError> {
+    let mut v = setting_value(decl)?;
+    let k = decl.load(&v);
+    crate::keys::wipe(&mut v);
+    k
+}
+
+/// Loads a declared signing or webhook key from its environment variable.
+#[unconfined]
+pub fn load_hmac(decl: &KeyDecl<HmacKey>) -> Result<HmacKey, CryptoError> {
+    let mut v = setting_value(decl)?;
+    let k = decl.load(&v);
+    crate::keys::wipe(&mut v);
+    k
+}
+
+/// Loads a declared master key from its environment variable.
+#[unconfined]
+pub fn load_prk(decl: &KeyDecl<Prk>) -> Result<Prk, CryptoError> {
+    let mut v = setting_value(decl)?;
+    let k = decl.load(&v);
+    crate::keys::wipe(&mut v);
+    k
+}
+
+/// Makes the key for a declared ephemeral key.
+#[unconfined]
+pub fn load_fresh(_decl: &KeyDecl<FreshKey>) -> Result<FreshKey, CryptoError> {
+    fresh_key()
+}

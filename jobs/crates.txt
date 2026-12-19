@@ -1,0 +1,5 @@
+cascabel_jobs jobs/src/lib.rt core std
+cascabel_jobs_worker jobs/worker/src/lib.rs core std cascabel_jobs cascabel_json cascabel_observe db_schema db_query db_runtime
+jobs_check jobs/tests/self_check.rs core std cascabel_jobs
+jobs_worker_check jobs/worker/tests/self_check.rs core std cascabel_jobs cascabel_jobs_worker cascabel_json cascabel_observe db_schema db_query db_runtime db_sqlite
+jobs_example jobs/examples/minimal.rs core std cascabel_jobs_worker db_schema db_query db_runtime db_sqlite

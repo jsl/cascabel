@@ -1,0 +1,38 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+# Crate `wasm_spec` (WASM-DESIGN.md §4.1–4.3, §9.1): the AnTT semantics of the Wasm 1.0 subset
+# (specs/*.antt) and its executable twin, the reference interpreter (src/lib.rs, Rust dialect).
+# Depends on std only and knows nothing about Cascabel.
+# Verified under Bazel: this crate and its three binaries prove with `Axioms: none`,
+# `Unproved modules: none` (./verify.sh). specs/Logic.antt's derived rules are proved in place;
+# the codec theorems are lemmas/ (Rattle.wasm_spec.specs.Lemmas.*), which client_wasm imports.
+rattle_library(
+    name = "wasm_spec",
+    root = "src/lib.rs",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)
+
+# `wasm_check FILE`: decode + validate + instantiate; prints `valid` or the error.
+rattle_binary(
+    name = "wasm_check",
+    root = "tools/wasm_check.rs",
+    srcs = ["tools/wasm_check.rs"],
+    deps = [":wasm_spec", "@rattle//library/std"],
+)
+
+# `wasm_run FILE EXPORT [ARG…] [--write AT HEX] [--dump AT LEN] [--fuel N] [--then …]`
+rattle_binary(
+    name = "wasm_run",
+    root = "tools/wasm_run.rs",
+    srcs = ["tools/wasm_run.rs"],
+    deps = [":wasm_spec", "@rattle//library/std"],
+)
+
+# The self-check with expected results written out (no Node).
+rattle_binary(
+    name = "wasm_spec_self_check",
+    root = "tests/self_check.rs",
+    srcs = ["tests/self_check.rs"],
+    deps = [":wasm_spec", "@rattle//library/std"],
+)

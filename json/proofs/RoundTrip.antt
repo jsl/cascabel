@@ -1,0 +1,39 @@
+-- The round trip: decode (encode v) = Ok v, for every well-formed `v` within the limits.
+--
+-- Standalone: it needs only the specs and AnTT's std/native libraries, and names no
+-- generated goal. It is split in three:
+--   round_trip    the encoder's text is accepted as `v`: PROVED in Encoder.antt
+--   unambiguous   the grammar gives each text at most one value: PROVED in Unambiguous.antt
+--   decode_encode what the decoder's two `ensures` then give: a call on `encode v` returns
+--                 `Ok v`. PROVED here from the two above, and checked by `antt`.
+--
+-- The decoder's contract (src/lib.rt, `decode_with`) is
+--     ensures accepted { (v : JValue) → result ≡ Ok v → Accepts limits input.now v }
+--     ensures rejected { (e : Error) → result ≡ Err e → … × Rejects limits input.now }
+-- `decode_encode` takes exactly these, with the result's two cases as `some` and `none`.
+
+from Rattle.cascabel_json.specs.Grammar use Accepts, Encodable, JValue, Limits, Rejects, encode
+from Rattle.cascabel_json.crate.proofs.Encoder use round_trip-encode
+from Rattle.cascabel_json.crate.proofs.Unambiguous use accepts-unique
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌≡◌
+from Prim.Native.Nat use ℕ
+
+pub round_trip : (lim : Limits) (v : JValue) → Encodable lim v → Accepts lim (encode v) v
+round_trip = round_trip-encode
+
+pub unambiguous :
+    (lim : Limits) (input : List ℕ) (v w : JValue)
+    → Accepts lim input v → Accepts lim input w → v ≡ w
+unambiguous = accepts-unique
+
+pub decode_encode :
+    (lim : Limits) (v : JValue) → Encodable lim v
+    → (r : Option JValue)
+    → ((w : JValue) → r ≡ some w → Accepts lim (encode v) w)
+    → (r ≡ none → Rejects lim (encode v))
+    → r ≡ some v
+decode_encode lim v enc none accepted rejected = absurd (rejected refl v (round_trip lim v enc))
+decode_encode lim v enc (some w) accepted rejected =
+    ap some (sym (unambiguous lim (encode v) v w (round_trip lim v enc) (accepted w refl)))

@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Access control's pure half: plain Rattle with contracts (crate root src/lib.rt, specs in
+# specs/, proofs in proofs/). A build proves it; what is proved is in PROOF-STATUS.md.
+# tests/ is the self-check binary and is not part of the crate.
+rattle_library(
+    name = "cascabel_authz",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

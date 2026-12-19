@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The declaration shell: Rust dialect (src/lib.rs), so a build proves only that it has no
+# undefined behaviour; what it does is tested by money/tests/self_check.rs. It reads the
+# proved arithmetic from //money:cascabel_money.
+rattle_library(
+    name = "cascabel_money_decl",
+    deps = [
+        "//money:cascabel_money",
+        "//json:cascabel_json",
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

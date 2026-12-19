@@ -1,0 +1,277 @@
+-- Specs for crate `cascabel_api`. Contracts in src/*.rt name these as `specs.NAME`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, leb, length, ltb, min,
+    not, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from Rattle.cascabel_api.types use
+    cors-AllowOrigin, cors-CorsDecision, cors-CorsHeaders, cors-CorsPolicy, openapi-EndpointDecl,
+    openapi-FieldDecl, openapi-HttpMethod
+
+-- ---------------------------------------------------------------------------
+-- Generic boolean & byte helpers
+-- ---------------------------------------------------------------------------
+
+abbrev pub bool_not : Bool → Bool
+bool_not b = not b
+
+abbrev pub bool_and : Bool → Bool → Bool
+bool_and a b = a && b
+
+abbrev pub bool_eq : Bool → Bool → Bool
+bool_eq a b = cond a b (not b)
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range lo hi b = leb lo b && leb b hi
+
+abbrev pub eq_bytes : List ℕ → List ℕ → Bool
+eq_bytes [] [] = true
+eq_bytes (x ∷ xs) (y ∷ ys) = eqb x y && eq_bytes xs ys
+eq_bytes _ _ = false
+
+abbrev pub ascii_lower : ℕ → ℕ
+ascii_lower b = cond (in_range 65 90 b) (b + 32) b
+
+abbrev pub eq_bytes_ci : List ℕ → List ℕ → Bool
+eq_bytes_ci [] [] = true
+eq_bytes_ci (x ∷ xs) (y ∷ ys) = eqb (ascii_lower x) (ascii_lower y) && eq_bytes_ci xs ys
+eq_bytes_ci _ _ = false
+
+abbrev pub contains_bytes : List (List ℕ) → List ℕ → Bool
+contains_bytes [] needle = false
+contains_bytes (x ∷ rest) needle = eq_bytes x needle || contains_bytes rest needle
+
+abbrev pub contains_bytes_ci : List (List ℕ) → List ℕ → Bool
+contains_bytes_ci [] needle = false
+contains_bytes_ci (x ∷ rest) needle = eq_bytes_ci x needle || contains_bytes_ci rest needle
+
+-- ---------------------------------------------------------------------------
+-- CORS specs
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_https_scheme : List ℕ → Bool
+is_https_scheme (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ _) =
+    eqb b0 104 && eqb b1 116 && eqb b2 116 && eqb b3 112 && eqb b4 115
+      && eqb b5 58 && eqb b6 47 && eqb b7 47
+is_https_scheme _ = false
+
+abbrev pub is_http_scheme : List ℕ → Bool
+is_http_scheme (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ _) =
+    eqb b0 104 && eqb b1 116 && eqb b2 116 && eqb b3 112
+      && eqb b4 58 && eqb b5 47 && eqb b6 47
+is_http_scheme _ = false
+
+abbrev pub origin_scheme_len : List ℕ → ℕ
+origin_scheme_len bs = cond (is_https_scheme bs) 8 (cond (is_http_scheme bs) 7 0)
+
+abbrev pub origin_auth_byte : ℕ → Bool
+origin_auth_byte b =
+    ltb 32 b && ltb b 127
+      && not (eqb b 47) && not (eqb b 63) && not (eqb b 35) && not (eqb b 92)
+      && not (eqb b 42) && not (eqb b 64) && not (eqb b 44) && not (eqb b 59)
+
+abbrev pub all_origin_auth_bytes : List ℕ → Bool
+all_origin_auth_bytes [] = true
+all_origin_auth_bytes (b ∷ rest) = origin_auth_byte b && all_origin_auth_bytes rest
+
+abbrev pub valid_origin_bytes : List ℕ → Bool
+valid_origin_bytes bs =
+    leb (length bs) 255
+      && ltb 0 (origin_scheme_len bs)
+      && ltb (origin_scheme_len bs) (length bs)
+      && all_origin_auth_bytes (drop (origin_scheme_len bs) bs)
+
+abbrev pub all_valid_origins : List (List ℕ) → Bool
+all_valid_origins [] = true
+all_valid_origins (o ∷ rest) = valid_origin_bytes o && all_valid_origins rest
+
+abbrev pub upper_alpha : ℕ → Bool
+upper_alpha b = in_range 65 90 b
+
+abbrev pub all_upper_alpha : List ℕ → Bool
+all_upper_alpha [] = true
+all_upper_alpha (b ∷ rest) = upper_alpha b && all_upper_alpha rest
+
+abbrev pub valid_method_bytes : List ℕ → Bool
+valid_method_bytes bs = leb 1 (length bs) && leb (length bs) 64 && all_upper_alpha bs
+
+abbrev pub all_valid_methods : List (List ℕ) → Bool
+all_valid_methods [] = true
+all_valid_methods (m ∷ rest) = valid_method_bytes m && all_valid_methods rest
+
+abbrev pub header_name_byte : ℕ → Bool
+header_name_byte b =
+    in_range 65 90 b || in_range 97 122 b || in_range 48 57 b || eqb b 45 || eqb b 95
+
+abbrev pub all_header_name_bytes : List ℕ → Bool
+all_header_name_bytes [] = true
+all_header_name_bytes (b ∷ rest) = header_name_byte b && all_header_name_bytes rest
+
+abbrev pub valid_header_name_bytes : List ℕ → Bool
+valid_header_name_bytes bs = leb 1 (length bs) && leb (length bs) 64 && all_header_name_bytes bs
+
+abbrev pub all_valid_headers : List (List ℕ) → Bool
+all_valid_headers [] = true
+all_valid_headers (h ∷ rest) = valid_header_name_bytes h && all_valid_headers rest
+
+abbrev pub all_headers_allowed : List (List ℕ) → List (List ℕ) → Bool
+all_headers_allowed allowed [] = true
+all_headers_allowed allowed (h ∷ rest) = contains_bytes_ci allowed h && all_headers_allowed allowed rest
+
+abbrev pub is_options_bytes : List ℕ → Bool
+is_options_bytes (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) =
+    eqb b0 79 && eqb b1 80 && eqb b2 84 && eqb b3 73 && eqb b4 79 && eqb b5 78 && eqb b6 83
+is_options_bytes _ = false
+
+abbrev pub allow_origin_safe : cors-CorsPolicy → List ℕ → cors-AllowOrigin → Bool
+allow_origin_safe policy req_orig cors-AllowOrigin.None = false
+allow_origin_safe policy req_orig cors-AllowOrigin.Any =
+    policy.allow_any_origin && not policy.allow_credentials
+allow_origin_safe policy req_orig (cors-AllowOrigin.Exact out) =
+    eq_bytes out req_orig && contains_bytes policy.allowed_origins out
+
+abbrev pub cors_headers_safe : cors-CorsPolicy → List ℕ → cors-CorsHeaders → Bool
+cors_headers_safe policy req_orig h =
+    bool_eq h.allow_credentials policy.allow_credentials
+      && (not policy.allow_credentials || h.vary_origin)
+      && allow_origin_safe policy req_orig h.allow_origin
+
+abbrev pub cors_decision_safe : cors-CorsPolicy → List ℕ → cors-CorsDecision → Bool
+cors_decision_safe policy req_orig (cors-CorsDecision.NoCors _) = true
+cors_decision_safe policy req_orig cors-CorsDecision.PreflightDenied = true
+cors_decision_safe policy req_orig (cors-CorsDecision.Allow h) = cors_headers_safe policy req_orig h
+cors_decision_safe policy req_orig (cors-CorsDecision.PreflightAllowed h) = cors_headers_safe policy req_orig h
+
+abbrev pub cors_decision_no_origin : cors-CorsDecision → Bool
+cors_decision_no_origin (cors-CorsDecision.NoCors _) = true
+cors_decision_no_origin cors-CorsDecision.PreflightDenied = true
+cors_decision_no_origin (cors-CorsDecision.Allow _) = false
+cors_decision_no_origin (cors-CorsDecision.PreflightAllowed _) = false
+
+abbrev pub cors_decision_has_vary : cors-CorsDecision → Bool
+cors_decision_has_vary (cors-CorsDecision.NoCors vary) = vary
+cors_decision_has_vary (cors-CorsDecision.Allow h) = h.vary_origin
+cors_decision_has_vary (cors-CorsDecision.PreflightAllowed h) = h.vary_origin
+cors_decision_has_vary cors-CorsDecision.PreflightDenied = true
+
+-- ---------------------------------------------------------------------------
+-- Bearer token specs
+-- ---------------------------------------------------------------------------
+
+abbrev pub lower_alnum : ℕ → Bool
+lower_alnum b = in_range 97 122 b || in_range 48 57 b
+
+abbrev pub all_lower_alnum : List ℕ → Bool
+all_lower_alnum [] = true
+all_lower_alnum (b ∷ rest) = lower_alnum b && all_lower_alnum rest
+
+abbrev pub lower_hex : ℕ → Bool
+lower_hex b = in_range 48 57 b || in_range 97 102 b
+
+abbrev pub all_lower_hex : List ℕ → Bool
+all_lower_hex [] = true
+all_lower_hex (b ∷ rest) = lower_hex b && all_lower_hex rest
+
+abbrev pub bearer_scheme : List ℕ → Bool
+bearer_scheme (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ _) =
+    (eqb b0 66 || eqb b0 98)
+      && (eqb b1 69 || eqb b1 101)
+      && (eqb b2 65 || eqb b2 97)
+      && (eqb b3 82 || eqb b3 114)
+      && (eqb b4 69 || eqb b4 101)
+      && (eqb b5 82 || eqb b5 114)
+      && eqb b6 32
+bearer_scheme _ = false
+
+abbrev pub opt_nat_eq : Option ℕ → ℕ → Bool
+opt_nat_eq None _ = false
+opt_nat_eq (Some x) y = eqb x y
+
+abbrev pub byte_at_eq : List ℕ → ℕ → ℕ → Bool
+byte_at_eq xs i b = opt_nat_eq (get_elem? xs i) b
+
+abbrev pub csk_token_parts : List ℕ → List ℕ → List ℕ → List ℕ → Bool
+csk_token_parts tok env prefix secret =
+    eq_bytes tok ((99 ∷ 115 ∷ 107 ∷ 95 ∷ []) ++ env ++ (95 ∷ []) ++ prefix ++ (95 ∷ []) ++ secret)
+      && leb 2 (length env) && leb (length env) 16 && all_lower_alnum env
+      && leb 4 (length prefix) && leb (length prefix) 16 && all_lower_alnum prefix
+      && leb 32 (length secret) && leb (length secret) 128 && all_lower_hex secret
+
+-- ---------------------------------------------------------------------------
+-- OpenAPI / ApiDecl specs
+-- ---------------------------------------------------------------------------
+
+abbrev pub same_http_method : openapi-HttpMethod → openapi-HttpMethod → Bool
+same_http_method openapi-HttpMethod.Get openapi-HttpMethod.Get = true
+same_http_method openapi-HttpMethod.Post openapi-HttpMethod.Post = true
+same_http_method openapi-HttpMethod.Put openapi-HttpMethod.Put = true
+same_http_method openapi-HttpMethod.Patch openapi-HttpMethod.Patch = true
+same_http_method openapi-HttpMethod.Delete openapi-HttpMethod.Delete = true
+same_http_method _ _ = false
+
+abbrev pub text_byte_ok : ℕ → Bool
+text_byte_ok b = leb 32 b && not (eqb b 127)
+
+abbrev pub all_text_bytes : List ℕ → Bool
+all_text_bytes [] = true
+all_text_bytes (b ∷ rest) = text_byte_ok b && all_text_bytes rest
+
+abbrev pub valid_optional_text : List ℕ → Bool
+valid_optional_text bs = leb (length bs) 512 && all_text_bytes bs
+
+abbrev pub valid_nonempty_text : List ℕ → Bool
+valid_nonempty_text bs = leb 1 (length bs) && valid_optional_text bs
+
+abbrev pub api_path_byte : ℕ → Bool
+api_path_byte b = ltb 32 b && ltb b 127 && not (eqb b 63) && not (eqb b 35) && not (eqb b 92)
+
+abbrev pub all_api_path_bytes : List ℕ → Bool
+all_api_path_bytes [] = true
+all_api_path_bytes (b ∷ rest) = api_path_byte b && all_api_path_bytes rest
+
+abbrev pub valid_api_path : List ℕ → Bool
+valid_api_path [] = false
+valid_api_path (b ∷ rest) = eqb b 47 && leb (length (b ∷ rest)) 512 && all_api_path_bytes rest
+
+abbrev pub field_name_unique : List ℕ → List openapi-FieldDecl → Bool
+field_name_unique name [] = true
+field_name_unique name (f ∷ rest) = not (eq_bytes name f.name) && field_name_unique name rest
+
+abbrev pub all_fields_valid : List openapi-FieldDecl → Bool
+all_fields_valid [] = true
+all_fields_valid (f ∷ rest) =
+    valid_nonempty_text f.name
+      && valid_optional_text f.description
+      && field_name_unique f.name rest
+      && all_fields_valid rest
+
+abbrev pub endpoint_valid : openapi-EndpointDecl → Bool
+endpoint_valid ep =
+    valid_api_path ep.path
+      && valid_optional_text ep.summary
+      && valid_optional_text ep.operation_id
+      && leb (length ep.request_fields) 64
+      && leb (length ep.response_fields) 64
+      && all_fields_valid ep.request_fields
+      && all_fields_valid ep.response_fields
+
+abbrev pub all_endpoints_valid : List openapi-EndpointDecl → Bool
+all_endpoints_valid [] = true
+all_endpoints_valid (ep ∷ rest) = endpoint_valid ep && all_endpoints_valid rest
+
+abbrev pub endpoint_matches : openapi-EndpointDecl → List openapi-EndpointDecl → Bool
+endpoint_matches ep [] = false
+endpoint_matches ep (other ∷ rest) =
+    (same_http_method ep.method other.method && eq_bytes ep.path other.path)
+      || endpoint_matches ep rest
+
+abbrev pub has_dup_endpoint_list : List openapi-EndpointDecl → Bool
+has_dup_endpoint_list [] = false
+has_dup_endpoint_list (ep ∷ rest) = endpoint_matches ep rest || has_dup_endpoint_list rest
+
+abbrev pub has_dup_endpoint_from : List openapi-EndpointDecl → ℕ → Bool
+has_dup_endpoint_from eps i = has_dup_endpoint_list (drop i eps)
+
+abbrev pub has_dup_endpoint : List openapi-EndpointDecl → Bool
+has_dup_endpoint eps = has_dup_endpoint_from eps 0

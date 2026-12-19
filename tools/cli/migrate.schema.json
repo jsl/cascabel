@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cascabel-migrate/1",
+  "title": "What an app binary prints for --migrate-status, --migrate-plan, --migrate-apply",
+  "description": "A convention between `cascabel migrate` and the app (tools/cli/README.md, The migrate contract). Exactly one object on stdout; logs on stderr. Exit 0 done, 1 error, 3 refused.",
+  "type": "object",
+  "required": ["schema", "action", "database", "pending", "steps", "destructive"],
+  "properties": {
+    "schema": {"const": "cascabel-migrate/1"},
+    "action": {"enum": ["status", "plan", "apply"]},
+    "database": {"type": ["string", "null"], "description": "what the app opened (a path, or null for in-memory)"},
+    "current": {"type": ["string", "null"], "description": "a fingerprint of the schema the database has"},
+    "target": {"type": ["string", "null"], "description": "a fingerprint of the schema the app declares"},
+    "pending": {"type": "boolean", "description": "the database differs from the declared schema"},
+    "steps": {
+      "type": "array",
+      "description": "status/plan: what apply would do, in order; apply: what it did",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "detail", "destructive"],
+        "properties": {
+          "id": {"type": "string", "description": "stable within one plan"},
+          "kind": {"type": "string", "description": "e.g. create_table, add_column, add_index, drop_column, change_type"},
+          "entity": {"type": ["string", "null"]},
+          "detail": {"type": "string", "description": "one line a person can review"},
+          "destructive": {"type": "boolean", "description": "loses or rewrites existing data"},
+          "rows_affected": {"type": ["integer", "null"]}
+        }
+      }
+    },
+    "destructive": {"type": "boolean", "description": "some step is destructive"},
+    "applied": {"type": ["array", "null"], "items": {"type": "string"}, "description": "apply: the ids applied"},
+    "backup": {"type": ["string", "null"], "description": "apply: where the database was copied before the first step"},
+    "refused": {
+      "type": ["object", "null"],
+      "required": ["code", "reason"],
+      "properties": {"code": {"type": "string"}, "reason": {"type": "string"}},
+      "description": "apply refused (e.g. destructive without --migrate-allow-destructive); nothing was changed"
+    },
+    "error": {
+      "type": ["object", "null"],
+      "required": ["code", "message"],
+      "properties": {"code": {"type": "string"}, "message": {"type": "string"}}
+    }
+  }
+}

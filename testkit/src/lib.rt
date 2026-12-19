@@ -1,0 +1,563 @@
+// cascabel_testkit: the pure half of the test kit, as plain Rattle.
+//
+// Three things an agent's tests lean on and that can be stated exactly:
+// - a seeded random source (`Rng`, SplitMix64) whose draws stay inside the bounds asked for;
+// - shrinking by halving (`Shrink`), whose every step strictly narrows the interval it
+//   searches, so a shrink loop ends;
+// - schema factories: rows of a `db_schema::EntityDef` made from a seed. A row comes back
+//   only if `db_schema::conforms` (proved against db_schema's spec) accepted it, so every
+//   generated row satisfies the entity's field bounds and checks; boundary rows conform and
+//   invalid rows do not, by the same proved function.
+// And the outcome a policy-matrix case must have (`expect`), from the proved decision.
+//
+// Every public function is `#[total]`. What a verified build has checked is in
+// ../PROOF-STATUS.md. The IO half (the in-process client, HTML tree, widget driver, reports)
+// is the Rust-dialect crate in ../shell. Design: ../USAGE.md.
+
+#![targets("x86_64-linux")]
+
+use db_schema::{conforms, EntityDef, FieldDef, FieldType, Value};
+
+ghost {
+    from Rattle.db_schema.specs use conforms_b, fields_of, checks_of, vals_of, biased, field_ok, ty_of, val_of
+};
+
+// ---------------------------------------------------------------------------
+// A seeded random source
+// ---------------------------------------------------------------------------
+
+/// SplitMix64 (Steele, Lea and Flood 2014): one 64-bit state, a fixed increment, a mixing
+/// function. Deterministic: the same seed gives the same sequence on every run.
+#[derive(Drop, Clone, Copy)]
+pub struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    #[total]
+    pub fn new(seed: u64) -> Rng {
+        Rng { state: seed }
+    }
+
+    /// The next 64 random bits.
+    #[total]
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(11400714819323198485);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(13787848793156543929);
+        z = (z ^ (z >> 27)).wrapping_mul(10723151780598845931);
+        z ^ (z >> 31)
+    }
+
+    /// A draw in `0..n`; 0 when `n` is 0.
+    #[total]
+    pub fn below(&mut self, n: u64) -> u64
+        ensures { 0 < n → result < n }
+    {
+        if n == 0 {
+            return 0;
+        }
+        self.next_u64() % n
+    }
+
+    /// A draw in `lo..=hi`; `lo` when the interval is empty.
+    #[total]
+    pub fn between(&mut self, lo: u64, hi: u64) -> u64
+        ensures { lo ≤ hi → lo ≤ result }
+        ensures { lo ≤ hi → result ≤ hi }
+    {
+        if hi < lo {
+            return lo;
+        }
+        let span = hi - lo;
+        if span == 18446744073709551615 {
+            return self.next_u64();
+        }
+        lo + self.below(span + 1)
+    }
+
+    /// One chance in `n` (never for 0).
+    #[total]
+    pub fn one_in(&mut self, n: u64) -> bool {
+        n > 0 && self.below(n) == 0
+    }
+}
+
+/// The biased form of an i64, `v + 2^63`, as db_schema's specs model integers: order is kept.
+#[total]
+pub fn bias(v: i64) -> u64
+    ensures { result ≡ biased v }
+{
+    if v >= 0 {
+        (v as u64) + 9223372036854775808
+    } else {
+        let below = (-(v + 1)) as u64;
+        9223372036854775807 - below
+    }
+}
+
+/// The i64 whose biased form is `b`.
+#[total]
+pub fn unbias(b: u64) -> i64
+    ensures { biased result ≡ b }
+{
+    if b >= 9223372036854775808 {
+        (b - 9223372036854775808) as i64
+    } else {
+        let below = 9223372036854775807 - b;
+        -(below as i64) - 1
+    }
+}
+
+/// A draw in `lo..=hi` for signed bounds; `lo` when the interval is empty.
+#[total]
+pub fn int_between(rng: &mut Rng, lo: i64, hi: i64) -> i64
+    ensures { biased lo ≤ biased hi → biased lo ≤ biased result }
+    ensures { biased lo ≤ biased hi → biased result ≤ biased hi }
+{
+    unbias(rng.between(bias(lo), bias(hi)))
+}
+
+// ---------------------------------------------------------------------------
+// Shrinking by halving
+// ---------------------------------------------------------------------------
+
+/// A shrink in progress over `lo..=hi`: `hi` is the smallest value known to fail, and every
+/// value below `lo` is known to pass (or is outside the generator's range). Each step tries
+/// the midpoint and keeps the half that still holds a failure.
+#[derive(Drop, Clone, Copy)]
+pub struct Shrink {
+    lo: u64,
+    hi: u64,
+    ghost ordered: { lo ≤ hi },
+}
+
+impl Shrink {
+    /// Start from `failing`, shrinking toward `target` (the generator's smallest value).
+    #[total]
+    pub fn new(target: u64, failing: u64) -> Shrink
+        ensures { result.hi ≡ failing }
+    {
+        if target <= failing {
+            Shrink { lo: target, hi: failing }
+        } else {
+            Shrink { lo: failing, hi: failing }
+        }
+    }
+
+    /// The next value to try, or `None` when the interval is a single value.
+    #[total]
+    pub fn candidate(&self) -> Option<u64>
+        ensures { (c : _) → result ≡ Some c → (self.now.lo ≤ c) × (c < self.now.hi) }
+        ensures { result ≡ None → self.now.lo ≡ self.now.hi }
+    {
+        if self.lo == self.hi {
+            return None;
+        }
+        Some(self.lo + (self.hi - self.lo) / 2)
+    }
+
+    /// Record whether the candidate failed. The interval only narrows, and while it is not a
+    /// single value it narrows strictly: a loop of `candidate` and `record` ends.
+    #[total]
+    pub fn record(self, candidate_failed: bool) -> Shrink
+        ensures { self.lo ≤ result.lo }
+        ensures { result.hi ≤ self.hi }
+        ensures { self.lo < self.hi → result.hi - result.lo < self.hi - self.lo }
+    {
+        if self.lo == self.hi {
+            return self;
+        }
+        let mid = self.lo + (self.hi - self.lo) / 2;
+        if candidate_failed {
+            Shrink { lo: self.lo, hi: mid }
+        } else {
+            Shrink { lo: mid + 1, hi: self.hi }
+        }
+    }
+
+    /// The smallest value known to fail.
+    #[total]
+    pub fn best(&self) -> u64
+        ensures { result ≡ self.now.hi }
+    {
+        self.hi
+    }
+
+    /// Whether the shrink is over.
+    #[total]
+    pub fn done(&self) -> bool
+        ensures { result ≡ true ↔ self.now.lo ≡ self.now.hi }
+    {
+        self.lo == self.hi
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Values for one field
+// ---------------------------------------------------------------------------
+
+/// Lowercase ASCII letters, `len` of them.
+#[total]
+pub fn letters(rng: &mut Rng, len: usize) -> String
+    ensures { length result ≡ len }
+{
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < len {
+        let r = rng.below(26);
+        out.push((97 + r) as u8 as char);
+        i += 1;
+    }
+    out
+}
+
+/// `len` bytes drawn from `rng`.
+#[total]
+pub fn some_bytes(rng: &mut Rng, len: usize) -> Vec<u8>
+    ensures { length result ≡ len }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < len {
+        let r = rng.below(256);
+        out.push(r as u8);
+        i += 1;
+    }
+    out
+}
+
+/// The longest text or blob a factory makes on its own (boundary rows reach `max_len`).
+pub const TYPICAL_LEN: usize = 24;
+
+/// A typical length in `min..=max`: at most `TYPICAL_LEN` past `min`.
+#[total]
+fn typical_len(rng: &mut Rng, min: usize, max: usize) -> usize
+    ensures { min ≤ max → min ≤ result }
+    ensures { min ≤ max → result ≤ max }
+{
+    if max < min {
+        return min;
+    }
+    let cap = if max - min > TYPICAL_LEN { min + TYPICAL_LEN } else { max };
+    rng.between(min as u64, cap as u64) as usize
+}
+
+/// A value of `field`'s type, in its bounds where the type allows it; Null one time in four
+/// for a nullable field. Proved in bounds for Int (min ≤ max), Bool, Text (min_len ≤ max_len),
+/// Blob and Ref (`specs.in_bounds_by_construction`).
+// OPEN: field_value in bounds for an Enum with names (needs: an element of `names` cloned is a member of `names`); covered by the conforms filter of the row functions and tested.
+// OPEN: field_value for a Real is not NaN (the four literals); covered by the conforms filter and tested.
+#[total]
+pub fn field_value(field: &FieldDef, rng: &mut Rng) -> Value
+    ensures { specs.in_bounds_by_construction field.now.ty ≡ true → field_ok (ty_of field.now.ty) field.now.nullable (val_of result) ≡ true }
+{
+    if field.nullable && rng.one_in(4) {
+        return Value::Null;
+    }
+    match &field.ty {
+        FieldType::Int { min, max } => Value::Int(int_between(rng, *min, *max)),
+        FieldType::Bool => Value::Int(rng.below(2) as i64),
+        FieldType::Real => {
+            let reals: [f64; 4] = [0.0, 1.5, -2.25, 100.0];
+            let i = rng.below(4) as usize;
+            Value::Real(reals[i])
+        }
+        FieldType::Text { min_len, max_len } => {
+            let len = typical_len(rng, *min_len, *max_len);
+            Value::Text(letters(rng, len))
+        }
+        FieldType::Blob { max_len } => {
+            let len = typical_len(rng, 0, *max_len);
+            Value::Blob(some_bytes(rng, len))
+        }
+        FieldType::Enum { names } => {
+            if names.len() == 0 {
+                return Value::Null;
+            }
+            let i = rng.below(names.len() as u64) as usize;
+            Value::Text(names[i].clone())
+        }
+        FieldType::Ref { .. } => Value::Int(int_between(rng, 1, 1000)),
+    }
+}
+
+/// One candidate value per field, in field order.
+#[total]
+pub fn candidate_row(def: &EntityDef, rng: &mut Rng) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for field in &def.fields {
+        out.push(field_value(field, rng));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Rows of an entity
+// ---------------------------------------------------------------------------
+
+/// How many candidates `valid_row` tries before it gives up.
+pub const TRIES: u32 = 256;
+
+/// A row of `def` made from `seed`: the first of up to `TRIES` candidates that
+/// `db_schema::conforms` accepts. Every row it returns satisfies the entity's field bounds
+/// and every one of its checks, as db_schema's spec states them. `None` when no candidate
+/// conformed (an unsatisfiable entity, or checks the generator rarely meets).
+// OPEN: completeness: valid_row finds a row for every satisfiable entity (it can return None); tested (2,000 seeds of an entity with every type and a cross-field check all succeed).
+#[total]
+pub fn valid_row(def: &EntityDef, seed: u64) -> Option<Vec<Value>>
+    ensures valid { (vs : _) → result ≡ Some vs → conforms_b (fields_of def.now) (checks_of def.now) (vals_of vs) ≡ true }
+{
+    let mut rng = Rng::new(seed);
+    let mut t: u32 = 0;
+    while t < TRIES {
+        let values = candidate_row(def, &mut rng);
+        if conforms(def, &values) {
+            return Some(values);
+        }
+        t += 1;
+    }
+    None
+}
+
+/// Which edge of a field's range a boundary row sits on.
+#[derive(Drop, Clone, Copy, PartialEq)]
+#[total]
+pub enum Edge {
+    /// The least value: `min`, `min_len` letters, the first enum name, 0.
+    Low,
+    /// The greatest value: `max`, `max_len` letters, the last enum name, 1.
+    High,
+    /// Null, in a nullable field.
+    Null,
+}
+
+impl Edge {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            Edge::Low => "low",
+            Edge::High => "high",
+            Edge::Null => "null",
+        }
+    }
+}
+
+/// The value at `edge` of `field`'s range, if the type has one there.
+#[total]
+pub fn edge_value(field: &FieldDef, edge: Edge) -> Option<Value> {
+    if edge == Edge::Null {
+        return if field.nullable { Some(Value::Null) } else { None };
+    }
+    let low = edge == Edge::Low;
+    match &field.ty {
+        FieldType::Int { min, max } => Some(Value::Int(if low { *min } else { *max })),
+        FieldType::Bool => Some(Value::Int(if low { 0 } else { 1 })),
+        FieldType::Real => None,
+        FieldType::Text { min_len, max_len } => {
+            let mut rng = Rng::new(0);
+            Some(Value::Text(letters(&mut rng, if low { *min_len } else { *max_len })))
+        }
+        FieldType::Blob { max_len } => Some(Value::Blob(some_bytes(&mut Rng::new(0), if low { 0 } else { *max_len }))),
+        FieldType::Enum { names } => {
+            if names.len() == 0 {
+                return None;
+            }
+            Some(Value::Text(if low { names[0].clone() } else { names[names.len() - 1].clone() }))
+        }
+        FieldType::Ref { .. } => if low { Some(Value::Int(1)) } else { None },
+    }
+}
+
+/// `base` with field `at` replaced by `value`; `None` when `at` is out of range.
+#[total]
+pub fn with_value(base: &[Value], at: usize, value: Value) -> Option<Vec<Value>> {
+    if at >= base.len() {
+        return None;
+    }
+    let mut out: Vec<Value> = Vec::new();
+    let mut i: usize = 0;
+    let mut value = Some(value);
+    while i < base.len() {
+        if i == at {
+            match value.take() {
+                Some(v) => out.push(v),
+                None => out.push(Value::Null),
+            }
+        } else {
+            out.push(base[i].clone());
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// `base` with field `at` at `edge`, if that row conforms. Every row it returns satisfies the
+/// entity's bounds and checks (the same proved `conforms`).
+#[total]
+pub fn boundary_row(def: &EntityDef, base: &[Value], at: usize, edge: Edge) -> Option<Vec<Value>>
+    ensures valid { (vs : _) → result ≡ Some vs → conforms_b (fields_of def.now) (checks_of def.now) (vals_of vs) ≡ true }
+{
+    if at >= def.fields.len() {
+        return None;
+    }
+    let value = match edge_value(&def.fields[at], edge) {
+        Some(v) => v,
+        None => return None,
+    };
+    let row = match with_value(base, at, value) {
+        Some(r) => r,
+        None => return None,
+    };
+    if conforms(def, &row) { Some(row) } else { None }
+}
+
+/// How an invalid row breaks its field.
+#[derive(Drop, Clone, Copy, PartialEq)]
+#[total]
+pub enum Breach {
+    /// One below an Int's `min` (or 0 for a Ref).
+    BelowMin,
+    /// One above an Int's `max`.
+    AboveMax,
+    /// One letter short of a Text's `min_len`.
+    TooShort,
+    /// One letter or byte past a Text's or Blob's `max_len`.
+    TooLong,
+    /// A text that is not one of an Enum's names.
+    NotInEnum,
+    /// Null in a field that is not nullable.
+    Missing,
+    /// A value of another storage class.
+    WrongType,
+}
+
+impl Breach {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            Breach::BelowMin => "below_min",
+            Breach::AboveMax => "above_max",
+            Breach::TooShort => "too_short",
+            Breach::TooLong => "too_long",
+            Breach::NotInEnum => "not_in_enum",
+            Breach::Missing => "missing",
+            Breach::WrongType => "wrong_type",
+        }
+    }
+}
+
+/// Every breach, for a loop over them.
+pub const BREACHES: [Breach; 7] =
+    [Breach::BelowMin, Breach::AboveMax, Breach::TooShort, Breach::TooLong, Breach::NotInEnum, Breach::Missing, Breach::WrongType];
+
+/// Every edge.
+pub const EDGES: [Edge; 3] = [Edge::Low, Edge::High, Edge::Null];
+
+/// A value that breaks `field` in the way `breach` names, if the type allows that breach.
+#[total]
+pub fn breach_value(field: &FieldDef, breach: Breach) -> Option<Value> {
+    match breach {
+        Breach::Missing => return if field.nullable { None } else { Some(Value::Null) },
+        Breach::WrongType => {
+            return match &field.ty {
+                FieldType::Text { .. } | FieldType::Enum { .. } | FieldType::Blob { .. } => Some(Value::Int(7)),
+                _ => Some(Value::Text(String::from("x"))),
+            };
+        }
+        _ => {}
+    }
+    match &field.ty {
+        FieldType::Int { min, max } => match breach {
+            Breach::BelowMin => if *min > -9223372036854775807 { Some(Value::Int(*min - 1)) } else { None },
+            Breach::AboveMax => if *max < 9223372036854775807 { Some(Value::Int(*max + 1)) } else { None },
+            _ => None,
+        },
+        FieldType::Ref { .. } => if breach == Breach::BelowMin { Some(Value::Int(0)) } else { None },
+        FieldType::Text { min_len, max_len } => match breach {
+            Breach::TooShort => if *min_len > 0 { Some(Value::Text(letters(&mut Rng::new(1), *min_len - 1))) } else { None },
+            Breach::TooLong => if *max_len < 1048576 { Some(Value::Text(letters(&mut Rng::new(1), *max_len + 1))) } else { None },
+            _ => None,
+        },
+        FieldType::Blob { max_len } => match breach {
+            Breach::TooLong => if *max_len < 1048576 { Some(Value::Blob(some_bytes(&mut Rng::new(1), *max_len + 1))) } else { None },
+            _ => None,
+        },
+        FieldType::Enum { .. } => if breach == Breach::NotInEnum { Some(Value::Text(String::from("not_a_member_0"))) } else { None },
+        _ => None,
+    }
+}
+
+// OPEN: boundary_row and invalid_row differ from `base` only at field `at` (true by with_value's code; not stated).
+/// `base` with field `at` broken by `breach`, if the type allows it. Every row it returns
+/// does NOT conform to the entity (the same proved `conforms`), so a negative test built on
+/// it tests a row the schema refuses.
+#[total]
+pub fn invalid_row(def: &EntityDef, base: &[Value], at: usize, breach: Breach) -> Option<Vec<Value>>
+    ensures invalid { (vs : _) → result ≡ Some vs → conforms_b (fields_of def.now) (checks_of def.now) (vals_of vs) ≡ false }
+{
+    if at >= def.fields.len() {
+        return None;
+    }
+    let value = match breach_value(&def.fields[at], breach) {
+        Some(v) => v,
+        None => return None,
+    };
+    let row = match with_value(base, at, value) {
+        Some(r) => r,
+        None => return None,
+    };
+    if conforms(def, &row) { None } else { Some(row) }
+}
+
+// ---------------------------------------------------------------------------
+// The outcome a policy-matrix case must have
+// ---------------------------------------------------------------------------
+
+/// What the router must answer for one (session, rule, object) case.
+#[derive(Drop, Clone, Copy, PartialEq)]
+#[total]
+pub enum Expect {
+    /// The handler ran (any answer but 401, 403 and the not-found of a hidden object).
+    Allowed,
+    /// 403: same account, no rule grants it.
+    Forbidden,
+    /// 404: the object is in another account, answered exactly as a missing one.
+    Hidden,
+    /// 401 (or 303 to the sign-in page, or `denied` on a stream): no session.
+    Unauthenticated,
+}
+
+impl Expect {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            Expect::Allowed => "allowed",
+            Expect::Forbidden => "forbidden",
+            Expect::Hidden => "hidden",
+            Expect::Unauthenticated => "unauthenticated",
+        }
+    }
+}
+
+/// The expected outcome from whether a session was presented, whether the target is in the
+/// subject's account, and the proved decision (`cascabel_authz::decide`) on it. A target in
+/// another account is hidden whatever the decision; a decision can only allow inside the
+/// subject's account.
+#[total]
+pub fn expect(signed_in: bool, same_account: bool, decision: bool) -> Expect
+    ensures { signed_in ≡ false → result ≡ types.Expect.Unauthenticated }
+    ensures { signed_in ≡ true → same_account ≡ false → result ≡ types.Expect.Hidden }
+    ensures { signed_in ≡ true → same_account ≡ true → decision ≡ true → result ≡ types.Expect.Allowed }
+    ensures { signed_in ≡ true → same_account ≡ true → decision ≡ false → result ≡ types.Expect.Forbidden }
+{
+    if !signed_in {
+        Expect::Unauthenticated
+    } else if !same_account {
+        Expect::Hidden
+    } else if decision {
+        Expect::Allowed
+    } else {
+        Expect::Forbidden
+    }
+}

@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "evidence",
+    deps = [
+        "//server:cascabel",
+        "//runtime/dispatch:cascabel_dispatch",
+        "//runtime/supervision:cascabel_worker",
+        "//link/endpoints:cascabel_endpoints",
+        "//link/routes/web:cascabel_link",
+        "@rattle//library/std",
+    ],
+)

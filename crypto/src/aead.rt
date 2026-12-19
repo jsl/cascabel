@@ -1,0 +1,156 @@
+// ChaCha20-Poly1305 (RFC 8439 §2.8) and XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03).
+//
+// The raw functions here take the nonce as bytes and are crate-private. Apps use the keys in
+// `keys`: a counter-nonce `SealingKey` (one per process-made key) or an `XKey` whose
+// `seal` consumes a random `XNonce`. The sealed layout is `ciphertext ‖ tag` here; the keys
+// put the nonce in front.
+
+use crate::chacha;
+use crate::ct::ct_eq;
+use crate::mac::push_all;
+use crate::poly::poly1305;
+
+/// The tag length.
+pub const TAG_LEN: usize = 16;
+/// The longest plaintext one nonce may seal: the 32-bit block counter starts at 1.
+pub const MAX_MESSAGE: usize = 274877906880;
+
+/// Appends `n` as eight little-endian bytes.
+#[total]
+fn push_le64(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.le8 n }
+{
+    out.push((n % 256) as u8);
+    out.push(((n / 256) % 256) as u8);
+    out.push(((n / 65536) % 256) as u8);
+    out.push(((n / 16777216) % 256) as u8);
+    out.push(((n / 4294967296) % 256) as u8);
+    out.push(((n / 1099511627776) % 256) as u8);
+    out.push(((n / 281474976710656) % 256) as u8);
+    out.push((n / 72057594037927936) as u8);
+}
+
+/// Zeros up to the next multiple of 16.
+#[total]
+fn pad16(out: &mut Vec<u8>, n: usize) {
+    let rest = n % 16;
+    if rest != 0 {
+        let mut z: usize = rest;
+        while z < 16 {
+            out.push(0);
+            z += 1;
+        }
+    }
+}
+
+/// The Poly1305 input: `ad`, padding, `ct`, padding, both lengths (RFC 8439 §2.8).
+#[total]
+fn mac_data(ad: &[u8], ct: &[u8]) -> Vec<u8> {
+    let mut data: Vec<u8> = Vec::new();
+    push_all(&mut data, ad);
+    pad16(&mut data, ad.len());
+    push_all(&mut data, ct);
+    pad16(&mut data, ct.len());
+    push_le64(&mut data, ad.len() as u64);
+    push_le64(&mut data, ct.len() as u64);
+    data
+}
+
+/// The tag over `ad` and `ct` under the one-time key from block 0.
+#[total]
+fn tag(key: &[u8], nonce: &[u8], ad: &[u8], ct: &[u8]) -> Vec<u8>
+    requires { length key.now ≡ 32 }
+    requires { length nonce.now ≡ 12 }
+    ensures { length result ≡ 16 }
+{
+    let block0 = chacha::block(key, 0, nonce);
+    let otk = block0.as_slice().split_at(32).0;
+    let data = mac_data(ad, ct);
+    poly1305(otk, data.as_slice())
+}
+
+/// `ciphertext ‖ tag` of `plaintext` under `key` and `nonce`, binding `ad`.
+#[total]
+pub(crate) fn seal(key: &[u8], nonce: &[u8], ad: &[u8], plaintext: &[u8]) -> Vec<u8>
+    requires { length key.now ≡ 32 }
+    requires { length nonce.now ≡ 12 }
+    requires { length plaintext.now ≤ 274877906880 }
+    ensures { length result ≡ length plaintext.now + 16 }
+{
+    let ct = chacha::xor(key, 1, nonce, plaintext);
+    let t = tag(key, nonce, ad, ct.as_slice());
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, ct.as_slice());
+    push_all(&mut out, t.as_slice());
+    out
+}
+
+/// The plaintext of `sealed` (`ciphertext ‖ tag`), or `None` if it is shorter than a tag or
+/// the tag (compared in constant time) is not the one for `ad` and the ciphertext. Nothing is
+/// decrypted before the tag is checked.
+#[total]
+pub(crate) fn open(key: &[u8], nonce: &[u8], ad: &[u8], sealed: &[u8]) -> Option<Vec<u8>>
+    requires { length key.now ≡ 32 }
+    requires { length nonce.now ≡ 12 }
+    ensures size { (p : List ℕ) → result ≡ Some p → length p + 16 ≡ length sealed.now }
+{
+    if sealed.len() < TAG_LEN || sealed.len() - TAG_LEN > MAX_MESSAGE {
+        return None;
+    }
+    let (ct, given) = sealed.split_at(sealed.len() - TAG_LEN);
+    let expected = tag(key, nonce, ad, ct);
+    if !ct_eq(expected.as_slice(), given) {
+        return None;
+    }
+    Some(chacha::xor(key, 1, nonce, ct))
+}
+
+/// The XChaCha20 subkey for a 24-byte nonce: HChaCha20 of its first 16 bytes.
+#[total]
+fn x_subkey(key: &[u8], xnonce: &[u8]) -> Vec<u8>
+    requires { length key.now ≡ 32 }
+    requires { length xnonce.now ≡ 24 }
+    ensures { length result ≡ 32 }
+{
+    chacha::hchacha(key, xnonce.split_at(16).0)
+}
+
+/// The 12-byte ChaCha20 nonce for a 24-byte nonce: four zeros and its last 8 bytes.
+#[total]
+fn x_nonce(xnonce: &[u8]) -> Vec<u8>
+    requires { length xnonce.now ≡ 24 }
+    ensures { length result ≡ 12 }
+{
+    let mut nonce: Vec<u8> = Vec::new();
+    nonce.push(0);
+    nonce.push(0);
+    nonce.push(0);
+    nonce.push(0);
+    push_all(&mut nonce, xnonce.split_at(16).1);
+    nonce
+}
+
+/// XChaCha20-Poly1305 seal: `ciphertext ‖ tag`.
+#[total]
+pub(crate) fn xseal(key: &[u8], xnonce: &[u8], ad: &[u8], plaintext: &[u8]) -> Vec<u8>
+    requires { length key.now ≡ 32 }
+    requires { length xnonce.now ≡ 24 }
+    requires { length plaintext.now ≤ 274877906880 }
+    ensures { length result ≡ length plaintext.now + 16 }
+{
+    let subkey = x_subkey(key, xnonce);
+    let nonce = x_nonce(xnonce);
+    seal(subkey.as_slice(), nonce.as_slice(), ad, plaintext)
+}
+
+/// XChaCha20-Poly1305 open.
+#[total]
+pub(crate) fn xopen(key: &[u8], xnonce: &[u8], ad: &[u8], sealed: &[u8]) -> Option<Vec<u8>>
+    requires { length key.now ≡ 32 }
+    requires { length xnonce.now ≡ 24 }
+    ensures size { (p : List ℕ) → result ≡ Some p → length p + 16 ≡ length sealed.now }
+{
+    let subkey = x_subkey(key, xnonce);
+    let nonce = x_nonce(xnonce);
+    open(subkey.as_slice(), nonce.as_slice(), ad, sealed)
+}

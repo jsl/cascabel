@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The back office's pure planning core: plain Rattle with contracts (crate root src/lib.rt,
+# specs in specs/, proofs in proofs/). A build proves it; what is proved is in
+# PROOF-STATUS.md. tests/ (self-check), web/ (the Rust-dialect shell), examples/ and broken/
+# are not part of the crate.
+rattle_library(
+    name = "cascabel_admin",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

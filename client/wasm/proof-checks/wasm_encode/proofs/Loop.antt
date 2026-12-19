@@ -1,0 +1,52 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Loop ⦃this_target : ThisTarget⦄ where
+from Rattle.wasm_encode.crate.needs use
+    leb_u32-loop-more-preserved-goal, leb_s64-loop-more-preserved-goal,
+    leb_s64-returns-clause-decodes-goal, leb_s32-returns-clause-decodes-goal
+from Rattle.wasm_encode.specs use
+    leb_step, and127, or128, sbyte, leb_s_comp, leb_s_neg, leb_s_comp_div,
+    bit64_eq0, s64_to_bits_mod, leb_s_z_step, pow_step, s64_leb, leb_s64_s, s32_leb
+from native.Bits use bit_and-two-pow-sub-one
+from RattleIntegers.Integer use ℤ, pos, negsuc, positive_part, modulo, floor_div
+from RattleGenerated.Prelude use
+    Bool, false, true, not, eqb, ℕ, bit_and, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, ◌≡◌
+
+pub leb_u32-loop-more-preserved {𝓁} : leb_u32-loop-more-preserved-goal {𝓁}
+leb_u32-loop-more-preserved known =
+    grind (leb_step known.args.out.old known.loop-more.out known.loop-more.x known.args.v
+             (known.loop-more.invariant.0 known.loop-more-test.is),
+           and127 known.loop-more.x, or128 (known.loop-more.x % 128))
+
+leb_s64_lt64 : (x : ℤ) (b : ℕ) → b ≡ sbyte (leb_s_neg x) (leb_s_comp x % 128)
+    → ((floor_div x (2 ^ 7) ≡ pos 0 × not (eqb (bit_and b 64) 0) ≡ false)
+       → leb_s_comp x < 64)
+    × ((floor_div x (2 ^ 7) ≡ negsuc 0 × not (eqb (bit_and b 64) 0) ≡ true)
+       → leb_s_comp x < 64)
+leb_s64_lt64 (pos m) b hb = (λ h. grind (bit64_eq0 b), λ h. absurd (grind))
+leb_s64_lt64 (negsuc m) b hb = (λ h. absurd (grind), λ h. grind (bit64_eq0 b))
+
+leb_s64_ge64 : (x : ℤ) (b : ℕ) → b ≡ sbyte (leb_s_neg x) (leb_s_comp x % 128)
+    → ¬ (floor_div x (2 ^ 7) ≡ pos 0 × not (eqb (bit_and b 64) 0) ≡ false)
+    → ¬ (floor_div x (2 ^ 7) ≡ negsuc 0 × not (eqb (bit_and b 64) 0) ≡ true)
+    → 64 ≤ leb_s_comp x
+leb_s64_ge64 (pos m) b hb h1 h2 = grind (bit64_eq0 b)
+leb_s64_ge64 (negsuc m) b hb h1 h2 = grind (bit64_eq0 b)
+
+pub leb_s64-loop-more-preserved {𝓁} : leb_s64-loop-more-preserved-goal {𝓁}
+leb_s64-loop-more-preserved known =
+    let inv = known.loop-more.invariant.0 known.if-more.is in
+    let b_eq : known.b.result ≡ sbyte (leb_s_neg known.loop-more.x) (leb_s_comp known.loop-more.x % 128) =
+      grind (known.b.is, s64_to_bits_mod known.loop-more.x grind,
+             bit_and-two-pow-sub-one 7 (modulo known.loop-more.x (2 ^ 64))) in
+    let st = leb_s_z_step known.args.out.old known.loop-more.out known.loop-more.x known.args.v inv.1.1 in
+    let ps = pow_step (positive_part known.loop-more.guard) (leb_s_comp known.loop-more.x) grind inv.1.0 in
+    let cd = leb_s_comp_div known.loop-more.x in
+    grind (b_eq, st, ps, cd, leb_s64_lt64 known.loop-more.x known.b.result, leb_s64_ge64 known.loop-more.x known.b.result)
+
+pub leb_s64-returns-clause-decodes {𝓁} : leb_s64-returns-clause-decodes-goal {𝓁}
+leb_s64-returns-clause-decodes known rest =
+    grind (s64_leb (modulo known.args.v (2 ^ 64)) rest, leb_s64_s known.args.v grind)
+
+pub leb_s32-returns-clause-decodes {𝓁} : leb_s32-returns-clause-decodes-goal {𝓁}
+leb_s32-returns-clause-decodes known rest =
+    grind (s32_leb known.args.v rest)

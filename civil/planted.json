@@ -1,0 +1,13 @@
+[
+  {"name": "day_number is off by one (305 for 306)", "file": "src/date.rt", "old": "era * 146097 + day_of_era - 306;", "new": "era * 146097 + day_of_era - 305;"},
+  {"name": "civil_from_days starts a day late", "file": "src/date.rt", "old": "let z: u64 = days as u64 + 306;", "new": "let z: u64 = days as u64 + 307;"},
+  {"name": "add_months lets the month after 9999-12 through", "file": "src/date.rt", "old": "if n as u64 >= 120000 - index {", "new": "if n as u64 > 120000 - index {"},
+  {"name": "sub_months refuses zero months from January of year 1", "file": "src/date.rt", "old": "if (n as u64) + 12 > index {", "new": "if (n as u64) + 12 >= index {"},
+  {"name": "iso_week keeps the calendar year after week 52/53", "file": "src/date.rt", "old": "                iso_year = year + 1;\n", "new": "                iso_year = year;\n"},
+  {"name": "Date::new accepts day 0", "file": "src/date.rt", "old": "if day < 1 || day > days_in_month(year, month) {", "new": "if day > days_in_month(year, month) {"},
+  {"name": "Time::new takes second 59 for a leap second", "file": "src/time.rt", "old": "if second == 60 {", "new": "if second == 59 {"},
+  {"name": "Offset::east accepts a whole day", "file": "src/time.rt", "old": "        if seconds >= SECONDS_PER_DAY {\n            return Err(CivilError::OffsetOutOfRange);\n        }\n        Ok(Offset { biased: 86400 + seconds })", "new": "        if seconds > SECONDS_PER_DAY {\n            return Err(CivilError::OffsetOutOfRange);\n        }\n        Ok(Offset { biased: 86400 + seconds })"},
+  {"name": "is_digit takes ':' as a digit", "file": "src/text.rt", "old": "b >= 48 && b <= 57", "new": "b >= 48 && b <= 58"},
+  {"name": "push_zone writes Z for +00:01", "file": "src/text.rt", "old": "    if o == 86400 {\n        out.push(90);", "new": "    if o == 86400 || o == 86460 {\n        out.push(90);"},
+  {"name": "the offset parser swaps the minute digits", "file": "src/text.rt", "old": "let minutes = num2(*m0, *m1, at + 4)?;", "new": "let minutes = num2(*m1, *m0, at + 4)?;"}
+]

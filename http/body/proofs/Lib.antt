@@ -1,0 +1,9 @@
+-- Proofs for crate `cascabel_http_body`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //http/body:cascabel_http_body` (tools/agent/check http/body runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

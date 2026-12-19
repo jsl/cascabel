@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The IO shell of cascabel_http_stream, in the Rust dialect: ChunkedReader and ChunkedWriter
+# over Read/Write, response_framing. It reads no request head and decides no request framing
+# (server/src/http.rs is the one interpretation); it carries no contracts of its own; every
+# decision about chunked bytes is made by the proved crate //http/stream.
+rattle_library(
+    name = "cascabel_http_stream_shell",
+    deps = [
+        "//core:cascabel_core",
+        "//http/body:cascabel_http_body",
+        "//http/stream:cascabel_http_stream",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

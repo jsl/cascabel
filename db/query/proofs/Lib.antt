@@ -1,0 +1,25 @@
+-- db_query's proofs, checked by `bazel build //query:db_query` (PROOF-STATUS.md). Goal names are
+-- the ones `bazel run //query:db_query.dev` printed.
+--
+-- SpecFacts: Q1/Q2/Q4 on the token model of the filter renderer (specs/Lib.antt, top).
+-- Render: answers for render.rt and the Q2 lemma `q2_statement` on the real SQL spec.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod SpecFacts
+pub mod Sizes
+pub mod Render
+pub mod Ddl
+pub mod Evolve
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.db_query.crate.proofs.SpecFacts use
+    render_shape, q2_non_interference, params_append, range_add, q1_placeholders, toks_ok_append,
+    q4_identifiers, identifier_no_quote
+from std.List use append-nil, append_assoc
+from Rattle.db_query.crate.proofs.Sizes use fback_sizes, cback_sizes, cback_checks_ok
+from Rattle.db_query.crate.proofs.Render use values_back, junction_back, params_are_values
+
+pub ruleset default_tactic = (
+  auto, append-nil, append_assoc, params_append, range_add, toks_ok_append, fback_sizes, cback_sizes, cback_checks_ok, values_back, junction_back, params_are_values
+)

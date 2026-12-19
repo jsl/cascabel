@@ -1,0 +1,1544 @@
+//! Live-schema migrations that keep the data (db/MIGRATIONS.md). Plain Rattle, no IO.
+//!
+//! `plan(stored, declared, evolution)` diffs the schema recorded in the database against the
+//! declared one into typed `PlanStep`s, classifies each, and lowers them to the exact SQL that
+//! `db_sqlite::migration::apply` will run. The plan is a value with private fields: preview shows
+//! `statements()` and `probes()`, and apply runs those same values, so what runs is what was shown.
+//!
+//! - Safe steps: add an entity, add a nullable field or one with a default, add a Ref index, widen
+//!   a limit (or make a field nullable, change a default, retarget a Ref to a renamed entity), drop
+//!   a unique or an entity check. Declared renames are safe: the declaration is the decision.
+//! - Destructive steps (`step_is_destructive`): drop an entity, drop a field, narrow a field (a
+//!   tighter limit, NOT NULL, fewer enum names, another type of the same storage class, another
+//!   ON DELETE), add a NOT NULL field without a default. Each needs its own `Ack` in the
+//!   `Evolution`, naming the entity and the field; `ack_check` refuses the plan otherwise.
+//! - Never planned: a type change across storage classes or to another Ref target (declare a new
+//!   field instead), ambiguous renames. These are refused with the reason.
+//! - Data probes: every step whose safety depends on the rows (narrow, add required, add a field
+//!   with a default, a new unique, changed entity checks) gets a `Probe`, a `SELECT count(*)` over
+//!   the old table seen through the new columns. Apply runs every probe before the first change and
+//!   refuses with the offending count.
+//!
+//! A table that changes beyond appended columns is rebuilt in SQLite's documented way: create the
+//! new table under a temporary name, copy the rows (ids kept), carry the AUTOINCREMENT counter,
+//! drop the old table, rename the new one, recreate its indexes. Apply turns foreign keys off for
+//! the transaction (so dropping the old table cascades nothing) and runs `foreign_key_check` before
+//! commit.
+
+use db_schema::{
+    column_type, is_identifier, named_checks_eq, ColumnType, EntityDef, FieldDef, FieldType, Schema, UniqueDef, Value,
+};
+use crate::ast::{Rendered, Statement};
+use crate::ddl::{ddl_check, emit_create_table_named, has_field_check, push_check, push_field_check_body, push_quoted};
+use crate::error::DbError;
+use crate::migrate::field_eq;
+use crate::render::{push_i64, push_ident, push_u64, render, usize_to_u64};
+
+/// The temporary name of a table being rebuilt. Not an identifier (it starts with `_`), so no
+/// entity can have it.
+pub const REBUILD_TABLE: &str = "_cascabel_rebuild";
+/// The history of applied plans (one row per applied, non-empty plan).
+pub const HISTORY_TABLE: &str = "_cascabel_migrations";
+pub const HISTORY_INIT_SQL: &str =
+    "CREATE TABLE IF NOT EXISTS \"_cascabel_migrations\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"from_hash\" TEXT NOT NULL, \"to_hash\" TEXT NOT NULL, \"steps\" INTEGER NOT NULL, \"plan\" TEXT NOT NULL) STRICT";
+pub const HISTORY_PUT_SQL: &str =
+    "INSERT INTO \"_cascabel_migrations\" (\"from_hash\", \"to_hash\", \"steps\", \"plan\") VALUES (?1, ?2, ?3, ?4)";
+
+// ---- What the application declares ----------------------------------------------------------
+
+/// A per-step acknowledgement of a destructive step. Entity names are the declared (new) names,
+/// except `DropEntity`, which names the stored entity.
+#[derive(Drop, Clone)]
+#[total]
+pub enum Ack {
+    DropEntity { entity: String },
+    DropField { entity: String, field: String },
+    Narrow { entity: String, field: String },
+    AddRequired { entity: String, field: String },
+}
+
+/// A declared rename. Renames are never inferred. `Field`'s entity is the declared (new) name.
+#[derive(Drop, Clone)]
+#[total]
+pub enum Rename {
+    Entity { from: String, to: String },
+    Field { entity: String, from: String, to: String },
+}
+
+/// What a schema declaration says about its own evolution, next to the entities.
+#[derive(Drop, Clone)]
+pub struct Evolution {
+    pub renames: Vec<Rename>,
+    pub acks: Vec<Ack>,
+}
+
+impl Evolution {
+    /// No renames and no acknowledgements: only safe steps are allowed.
+    #[total]
+    pub fn none() -> Evolution {
+        Evolution { renames: Vec::new(), acks: Vec::new() }
+    }
+
+    #[total]
+    pub fn allow_drop_entity(&mut self, entity: &str) {
+        self.acks.push(Ack::DropEntity { entity: String::from(entity) });
+    }
+
+    #[total]
+    pub fn allow_drop(&mut self, entity: &str, field: &str) {
+        self.acks.push(Ack::DropField { entity: String::from(entity), field: String::from(field) });
+    }
+
+    #[total]
+    pub fn allow_narrow(&mut self, entity: &str, field: &str) {
+        self.acks.push(Ack::Narrow { entity: String::from(entity), field: String::from(field) });
+    }
+
+    #[total]
+    pub fn allow_add_required(&mut self, entity: &str, field: &str) {
+        self.acks.push(Ack::AddRequired { entity: String::from(entity), field: String::from(field) });
+    }
+
+    #[total]
+    pub fn rename_entity(&mut self, from: &str, to: &str) {
+        self.renames.push(Rename::Entity { from: String::from(from), to: String::from(to) });
+    }
+
+    #[total]
+    pub fn rename_field(&mut self, entity: &str, from: &str, to: &str) {
+        self.renames.push(Rename::Field { entity: String::from(entity), from: String::from(from), to: String::from(to) });
+    }
+}
+
+// ---- The plan --------------------------------------------------------------------------------
+
+/// One classified change. Names are for people; the lowering works on indices.
+#[derive(Drop, Clone)]
+#[total]
+pub enum PlanStep {
+    AddEntity { entity: String },
+    DropEntity { entity: String },                              // destructive
+    RenameEntity { from: String, to: String },
+    AddField { entity: String, field: String },
+    AddRequired { entity: String, field: String },              // destructive
+    DropField { entity: String, field: String },                // destructive
+    RenameField { entity: String, from: String, to: String },
+    Widen { entity: String, field: String },
+    Narrow { entity: String, field: String },                   // destructive
+    AddUnique { entity: String, unique: String },
+    DropUnique { entity: String, unique: String },
+    AddIndex { entity: String, field: String },
+    ChangeChecks { entity: String },
+}
+
+/// Where a column of a rebuilt (or probed) table comes from.
+#[derive(Drop, Clone)]
+#[total]
+pub enum Source {
+    Old(String),   // the old column of this name
+    Default,       // the new field's default literal
+    Null,
+}
+
+/// The rows of the stored table `from` (stored entity `old`), seen as the declared entity `entity`
+/// (an index into the declared schema): one source per declared field, in order.
+#[derive(Drop, Clone)]
+#[total]
+pub struct Rebuild {
+    pub entity: usize,
+    pub old: usize,      // index of the stored entity, whose table is `from`
+    pub from: String,
+    pub sources: Vec<Source>,
+}
+
+/// What a probe counts, over a `Rebuild` projection.
+#[derive(Drop, Clone, Copy)]
+#[total]
+pub enum ProbeKind {
+    Field(usize),    // rows whose value breaks the declared field (NOT NULL, its CHECK)
+    Check(usize),    // rows that break the declared entity check
+    Unique(usize),   // rows in a group of duplicates of the declared unique
+}
+
+#[derive(Drop, Clone)]
+#[total]
+pub struct Probe {
+    pub over: Rebuild,
+    pub kind: ProbeKind,
+}
+
+/// One lowered operation. The DDL ones are `Statement`s over the declared schema (`op_statement`),
+/// kept apart here so that a plan holds no `Filter` (whose drop is not total).
+#[derive(Drop, Clone)]
+#[total]
+pub enum Op {
+    CreateTable { entity: usize },
+    CreateUnique { entity: usize, unique: usize },
+    CreateRefIndex { entity: usize, field: usize },
+    AddColumn { entity: usize, field: usize },
+    DropTable { name: String },
+    DropIndex { name: String },
+    Rebuild(Rebuild),
+}
+
+/// The DDL statement of an op; None for a rebuild.
+#[total]
+pub fn op_statement(op: &Op) -> Option<Statement> {
+    match op {
+        Op::CreateTable { entity } => Some(Statement::CreateTable { entity: *entity }),
+        Op::CreateUnique { entity, unique } => Some(Statement::CreateUnique { entity: *entity, unique: *unique }),
+        Op::CreateRefIndex { entity, field } => Some(Statement::CreateRefIndex { entity: *entity, field: *field }),
+        Op::AddColumn { entity, field } => Some(Statement::AddColumn { entity: *entity, field: *field }),
+        Op::DropTable { name } => Some(Statement::DropTable { name: name.clone() }),
+        Op::DropIndex { name } => Some(Statement::DropIndex { name: name.clone() }),
+        Op::Rebuild(_) => None,
+    }
+}
+
+/// `ddl_check` of a DDL statement built here. The statement is forgotten, not dropped: it holds
+/// no `Filter`, but `Statement`'s derived drop is not total (it may hold one).
+#[total]
+fn checked(target: &Schema, statement: Statement) -> Result<(), DbError>
+    ensures ok { result ≡ Ok tt → specs.ddl_ok target.now.entities statement ≡ true }
+{
+    let result = ddl_check(target, &statement);
+    core::mem::forget(statement);
+    result
+}
+
+/// A plan, built only by `plan`. Fields are private: what `apply` runs is what preview showed.
+#[derive(Drop, Clone)]
+pub struct Plan {
+    from_body: String,
+    to_body: String,
+    target: Schema,
+    steps: Vec<PlanStep>,
+    probes: Vec<Probe>,
+    ops: Vec<Op>,
+    probe_sql: Vec<Rendered>,
+    statements: Vec<Rendered>,
+}
+
+impl Plan {
+    /// The stored schema text the plan was made from; apply refuses if the database holds another.
+    #[total]
+    pub fn from_body(&self) -> &str { &self.from_body }
+    #[total]
+    pub fn to_body(&self) -> &str { &self.to_body }
+    #[total]
+    pub fn target(&self) -> &Schema { &self.target }
+    #[total]
+    pub fn steps(&self) -> &[PlanStep] { &self.steps }
+    #[total]
+    pub fn probes(&self) -> &[Probe] { &self.probes }
+    #[total]
+    pub fn ops(&self) -> &[Op] { &self.ops }
+    /// One `SELECT count(*)` per probe, in `probes()` order. Each must return 0.
+    #[total]
+    pub fn probe_sql(&self) -> &[Rendered] { &self.probe_sql }
+    /// The SQL apply runs, in order, after the probes.
+    #[total]
+    pub fn statements(&self) -> &[Rendered] { &self.statements }
+    /// True when the database already has the declared schema: apply does nothing.
+    #[total]
+    pub fn is_empty(&self) -> bool { self.steps.is_empty() && self.from_body == self.to_body }
+}
+
+// ---- Classification --------------------------------------------------------------------------
+
+#[total]
+pub fn step_is_destructive(step: &PlanStep) -> bool
+    ensures { result ≡ specs.step_destructive step.now }
+{
+    match step {
+        PlanStep::DropEntity { .. } => true,
+        PlanStep::AddRequired { .. } => true,
+        PlanStep::DropField { .. } => true,
+        PlanStep::Narrow { .. } => true,
+        _ => false,
+    }
+}
+
+/// Byte equality of two texts.
+#[total]
+pub fn same_text(a: &str, b: &str) -> bool
+    ensures { result ≡ specs.text_eq a.now b.now }
+{
+    a == b
+}
+
+/// Whether `ack` acknowledges `step`: the same kind, the same entity and field.
+#[total]
+pub fn ack_covers(ack: &Ack, step: &PlanStep) -> bool
+    ensures { result ≡ specs.covers ack.now step.now }
+{
+    match (ack, step) {
+        (Ack::DropEntity { entity: a }, PlanStep::DropEntity { entity: b }) => same_text(a, b),
+        (Ack::DropField { entity: a, field: f }, PlanStep::DropField { entity: b, field: g }) => same_text(a, b) && same_text(f, g),
+        (Ack::Narrow { entity: a, field: f }, PlanStep::Narrow { entity: b, field: g }) => same_text(a, b) && same_text(f, g),
+        (Ack::AddRequired { entity: a, field: f }, PlanStep::AddRequired { entity: b, field: g }) => same_text(a, b) && same_text(f, g),
+        _ => false,
+    }
+}
+
+#[total]
+pub fn acknowledged(step: &PlanStep, acks: &[Ack]) -> bool
+    ensures { result ≡ specs.acked_by step.now acks.now }
+{
+    for ack in acks.iter() {
+        if ack_covers(ack, step) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The gate: Ok only if every destructive step has its own acknowledgement.
+#[total]
+pub fn ack_check(steps: &[PlanStep], acks: &[Ack]) -> Result<(), DbError>
+    ensures acked { result ≡ Ok tt → specs.all_acked steps.now acks.now ≡ true }
+    ensures accepts { specs.all_acked steps.now acks.now ≡ true → result ≡ Ok tt }
+{
+    for step in steps.iter() {
+        if step_is_destructive(step) && !acknowledged(step, acks) {
+            let mut text = String::from("refused: destructive step without its acknowledgement: ");
+            push_step(&mut text, step);
+            return Err(DbError::Misuse(text));
+        }
+    }
+    Ok(())
+}
+
+/// How a declared field relates to its stored one. Ordered: a worse kind wins.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Delta { Same, Widen, Narrow, Unsupported }
+
+#[total]
+fn worse(a: Delta, b: Delta) -> Delta {
+    match (a, b) {
+        (Delta::Unsupported, _) => Delta::Unsupported,
+        (_, Delta::Unsupported) => Delta::Unsupported,
+        (Delta::Narrow, _) => Delta::Narrow,
+        (_, Delta::Narrow) => Delta::Narrow,
+        (Delta::Widen, _) => Delta::Widen,
+        (_, Delta::Widen) => Delta::Widen,
+        _ => Delta::Same,
+    }
+}
+
+#[total]
+fn bounds_delta(old_min: i64, old_max: i64, new_min: i64, new_max: i64) -> Delta {
+    if old_min == new_min && old_max == new_max {
+        Delta::Same
+    } else if new_min <= old_min && old_max <= new_max {
+        Delta::Widen
+    } else {
+        Delta::Narrow
+    }
+}
+
+#[total]
+fn len_delta(old_min: usize, old_max: usize, new_min: usize, new_max: usize) -> Delta {
+    if old_min == new_min && old_max == new_max {
+        Delta::Same
+    } else if new_min <= old_min && old_max <= new_max {
+        Delta::Widen
+    } else {
+        Delta::Narrow
+    }
+}
+
+#[total]
+fn contains_text(names: &[String], name: &str) -> bool {
+    for n in names.iter() {
+        if same_text(n, name) {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn same_texts(a: &[String], b: &[String]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if !same_text(x, y) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn same_column(a: ColumnType, b: ColumnType) -> bool {
+    match (a, b) {
+        (ColumnType::Integer, ColumnType::Integer) => true,
+        (ColumnType::Real, ColumnType::Real) => true,
+        (ColumnType::Text, ColumnType::Text) => true,
+        (ColumnType::Blob, ColumnType::Blob) => true,
+        _ => false,
+    }
+}
+
+/// The renamed name of a stored entity, if the evolution renames it.
+#[total]
+fn entity_renamed_to<'a>(renames: &'a [Rename], from: &str) -> Option<&'a String> {
+    for r in renames.iter() {
+        if let Rename::Entity { from: f, to } = r {
+            if same_text(f, from) {
+                return Some(to);
+            }
+        }
+    }
+    None
+}
+
+/// The stored entity a declared entity was renamed from, if declared.
+#[total]
+fn entity_renamed_from<'a>(renames: &'a [Rename], to: &str) -> Option<&'a String> {
+    for r in renames.iter() {
+        if let Rename::Entity { from, to: t } = r {
+            if same_text(t, to) {
+                return Some(from);
+            }
+        }
+    }
+    None
+}
+
+#[total]
+fn field_renamed_from<'a>(renames: &'a [Rename], entity: &str, to: &str) -> Option<&'a String> {
+    for r in renames.iter() {
+        if let Rename::Field { entity: e, from, to: t } = r {
+            if same_text(e, entity) && same_text(t, to) {
+                return Some(from);
+            }
+        }
+    }
+    None
+}
+
+/// How a stored type relates to a declared one.
+#[total]
+fn type_delta(old: &FieldType, new: &FieldType, renames: &[Rename]) -> Delta {
+    match (old, new) {
+        (FieldType::Int { min: a1, max: a2 }, FieldType::Int { min: b1, max: b2 }) => bounds_delta(*a1, *a2, *b1, *b2),
+        (FieldType::Bool, FieldType::Bool) => Delta::Same,
+        (FieldType::Real, FieldType::Real) => Delta::Same,
+        (FieldType::Bool, FieldType::Int { min, max }) => {
+            if *min <= 0 && 1 <= *max { Delta::Widen } else { Delta::Narrow }
+        }
+        (FieldType::Text { min_len: a1, max_len: a2 }, FieldType::Text { min_len: b1, max_len: b2 }) => {
+            len_delta(*a1, *a2, *b1, *b2)
+        }
+        (FieldType::Blob { max_len: a }, FieldType::Blob { max_len: b }) => len_delta(0, *a, 0, *b),
+        (FieldType::Enum { names: a }, FieldType::Enum { names: b }) => {
+            if same_texts(a, b) {
+                return Delta::Same;
+            }
+            for n in a.iter() {
+                if !contains_text(b, n) {
+                    return Delta::Narrow;
+                }
+            }
+            Delta::Widen
+        }
+        (FieldType::Ref { entity: a, on_delete: d1 }, FieldType::Ref { entity: b, on_delete: d2 }) => {
+            let target = if same_text(a, b) {
+                Delta::Same
+            } else {
+                match entity_renamed_to(renames, a) {
+                    Some(t) => {
+                        if same_text(t, b) { Delta::Widen } else { Delta::Unsupported }
+                    }
+                    None => Delta::Unsupported,
+                }
+            };
+            let rule = if d1 == d2 { Delta::Same } else { Delta::Narrow };
+            worse(target, rule)
+        }
+        (FieldType::Ref { .. }, _) => Delta::Unsupported,
+        (_, FieldType::Ref { .. }) => Delta::Unsupported,
+        _ => {
+            if same_column(column_type(old), column_type(new)) { Delta::Narrow } else { Delta::Unsupported }
+        }
+    }
+}
+
+#[total]
+fn default_same(a: &Option<Value>, b: &Option<Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => db_schema::value_eq(x, y),
+        _ => false,
+    }
+}
+
+/// How a stored field relates to the declared one (names aside).
+#[total]
+pub fn field_delta(old: &FieldDef, new: &FieldDef, renames: &[Rename]) -> Delta {
+    let mut d = type_delta(&old.ty, &new.ty, renames);
+    if old.nullable && !new.nullable {
+        d = worse(d, Delta::Narrow);
+    }
+    if !old.nullable && new.nullable {
+        d = worse(d, Delta::Widen);
+    }
+    if !default_same(&old.default, &new.default) {
+        d = worse(d, Delta::Widen);
+    }
+    d
+}
+
+#[total]
+fn is_ref(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Ref { .. } => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn misuse(text: &str) -> DbError {
+    DbError::Misuse(String::from(text))
+}
+
+#[total]
+fn refuse(what: &str, entity: &str, item: &str) -> DbError {
+    let mut text = String::from("refused: ");
+    text.push_str(what);
+    text.push_str(": ");
+    text.push_str(entity);
+    if !item.is_empty() {
+        text.push('.');
+        text.push_str(item);
+    }
+    DbError::Misuse(text)
+}
+
+// ---- Planning --------------------------------------------------------------------------------
+
+/// Everything the planner collects; split by when the ops run.
+#[derive(Drop)]
+struct Work {
+    steps: Vec<PlanStep>,
+    probes: Vec<Probe>,
+    drop_indexes: Vec<Op>,
+    main: Vec<Op>,
+    drop_tables: Vec<Op>,
+}
+
+/// A stored entity or field that a declared one continues, and whether by a declared rename.
+#[derive(Drop, Clone, Copy)]
+#[total]
+struct Found {
+    index: usize,
+    renamed: bool,
+}
+
+/// The renames must name identifiers.
+#[total]
+fn renames_check(renames: &[Rename]) -> Result<(), DbError> {
+    for r in renames.iter() {
+        let ok = match r {
+            Rename::Entity { from, to } => is_identifier(from) && is_identifier(to),
+            Rename::Field { entity, from, to } => is_identifier(entity) && is_identifier(from) && is_identifier(to),
+        };
+        if !ok {
+            return Err(misuse("refused: a rename names something that is not an identifier"));
+        }
+    }
+    Ok(())
+}
+
+/// The stored entity that a declared entity continues, if any, and whether it is a rename.
+#[total]
+fn stored_match(stored: &Schema, target: &Schema, name: &str, renames: &[Rename]) -> Result<Option<Found>, DbError> {
+    let direct = stored.find(name);
+    let renamed = match entity_renamed_from(renames, name) {
+        Some(from) => match stored.find(from) {
+            Some(i) => {
+                if target.find(from).is_some() {
+                    return Err(refuse("ambiguous rename (the old name is still declared)", from, ""));
+                }
+                Some(i)
+            }
+            None => None,
+        },
+        None => None,
+    };
+    match (direct, renamed) {
+        (Some(_), Some(_)) => Err(refuse("ambiguous rename (both names are stored)", name, "")),
+        (Some(i), None) => Ok(Some(Found { index: i, renamed: false })),
+        (None, Some(i)) => Ok(Some(Found { index: i, renamed: true })),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Whether a stored entity is continued by some declared entity (directly or renamed).
+#[total]
+fn stored_kept(target: &Schema, stored_name: &str, renames: &[Rename]) -> bool {
+    if target.find(stored_name).is_some() {
+        return true;
+    }
+    match entity_renamed_to(renames, stored_name) {
+        Some(to) => target.find(to).is_some(),
+        None => false,
+    }
+}
+
+/// The old field (index) a declared field continues, and whether it is a declared rename.
+#[total]
+fn field_match(old: &EntityDef, def: &EntityDef, field: &FieldDef, renames: &[Rename]) -> Result<Option<Found>, DbError> {
+    let direct = db_schema::field_index(old, &field.name);
+    let renamed = match field_renamed_from(renames, &def.name, &field.name) {
+        Some(from) => match db_schema::field_index(old, from) {
+            Some(i) => {
+                if db_schema::field_index(def, from).is_some() {
+                    return Err(refuse("ambiguous field rename (the old name is still declared)", &def.name, from));
+                }
+                Some(i)
+            }
+            None => None,
+        },
+        None => None,
+    };
+    match (direct, renamed) {
+        (Some(_), Some(_)) => Err(refuse("ambiguous field rename (both names are stored)", &def.name, &field.name)),
+        (Some(i), None) => Ok(Some(Found { index: i, renamed: false })),
+        (None, Some(i)) => Ok(Some(Found { index: i, renamed: true })),
+        (None, None) => Ok(None),
+    }
+}
+
+#[total]
+fn used(sources: &[Source], name: &str) -> bool {
+    for s in sources.iter() {
+        if let Source::Old(n) = s {
+            if same_text(n, name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The old field names of a unique, as the declared fields' sources (None if one is missing).
+#[total]
+fn unique_old_names(u: &UniqueDef, sources: &[Source]) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for f in u.fields.iter() {
+        match sources.get(*f) {
+            Some(Source::Old(n)) => out.push(n.clone()),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+#[total]
+fn stored_unique_names(old: &EntityDef, u: &UniqueDef) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in u.fields.iter() {
+        if let Some(field) = old.fields.get(*f) {
+            out.push(field.name.clone());
+        }
+    }
+    out
+}
+
+/// Whether the stored entity has a unique of this name over these (old) field names.
+#[total]
+fn has_same_unique(old: &EntityDef, name: &str, names: &[String]) -> bool {
+    for u in old.uniques.iter() {
+        if same_text(&u.name, name) {
+            return same_texts(&stored_unique_names(old, u), names);
+        }
+    }
+    false
+}
+
+/// Whether the declared entity keeps a stored unique (same name, same fields through sources).
+#[total]
+fn keeps_unique(def: &EntityDef, old: &EntityDef, u: &UniqueDef, sources: &[Source]) -> bool {
+    for n in def.uniques.iter() {
+        if same_text(&n.name, &u.name) {
+            return match unique_old_names(n, sources) {
+                Some(names) => same_texts(&stored_unique_names(old, u), &names),
+                None => false,
+            };
+        }
+    }
+    false
+}
+
+/// True when the stored fields are, unchanged, the first fields of the declared entity.
+#[total]
+fn prefix_unchanged(old: &EntityDef, def: &EntityDef) -> bool {
+    if old.fields.len() > def.fields.len() {
+        return false;
+    }
+    for (a, b) in old.fields.iter().zip(def.fields.iter()) {
+        if !field_eq(a, b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn plan_new_entity(e: usize, def: &EntityDef, work: &mut Work) {
+    work.steps.push(PlanStep::AddEntity { entity: def.name.clone() });
+    work.main.push(Op::CreateTable { entity: e });
+    push_indexes(e, def, work);
+}
+
+/// Every unique and Ref index of a declared entity (after a create or a rebuild).
+#[total]
+fn push_indexes(e: usize, def: &EntityDef, work: &mut Work) {
+    let mut u: usize = 0;
+    for _ in def.uniques.iter() {
+        work.main.push(Op::CreateUnique { entity: e, unique: u });
+        u = u.saturating_add(1);
+    }
+    let mut f: usize = 0;
+    for field in def.fields.iter() {
+        if is_ref(&field.ty) {
+            work.main.push(Op::CreateRefIndex { entity: e, field: f });
+        }
+        f = f.saturating_add(1);
+    }
+}
+
+/// A declared entity that continues the stored entity `old`.
+#[total]
+fn plan_kept_entity(e: usize, def: &EntityDef, old_index: usize, old: &EntityDef, renamed: bool, renames: &[Rename], work: &mut Work) -> Result<(), DbError> {
+    let mut rebuild = renamed;
+    if renamed {
+        work.steps.push(PlanStep::RenameEntity { from: old.name.clone(), to: def.name.clone() });
+    }
+    let mut sources: Vec<Source> = Vec::new();
+    let mut field_probes: Vec<usize> = Vec::new();
+    let mut added: Vec<usize> = Vec::new();
+    let mut f: usize = 0;
+    for field in def.fields.iter() {
+        match field_match(old, def, field, renames)? {
+            Some(found) => {
+                let field_renamed = found.renamed;
+                let old_field = match old.fields.get(found.index) {
+                    Some(x) => x,
+                    None => return Err(misuse("field index out of range")),
+                };
+                if field_renamed {
+                    work.steps.push(PlanStep::RenameField { entity: def.name.clone(), from: old_field.name.clone(), to: field.name.clone() });
+                    rebuild = true;
+                }
+                let delta = if field_eq(old_field, field) { Delta::Same } else {
+                    let d = field_delta(old_field, field, renames);
+                    if d == Delta::Same && !field_renamed { Delta::Widen } else { d }
+                };
+                match delta {
+                    Delta::Same => {}
+                    Delta::Widen => {
+                        work.steps.push(PlanStep::Widen { entity: def.name.clone(), field: field.name.clone() });
+                        rebuild = true;
+                    }
+                    Delta::Narrow => {
+                        work.steps.push(PlanStep::Narrow { entity: def.name.clone(), field: field.name.clone() });
+                        field_probes.push(f);
+                        rebuild = true;
+                    }
+                    Delta::Unsupported => {
+                        return Err(refuse(
+                            "type change across storage classes or Ref targets (declare a new field instead)",
+                            &def.name,
+                            &field.name,
+                        ));
+                    }
+                }
+                sources.push(Source::Old(old_field.name.clone()));
+            }
+            None => {
+                if field.nullable {
+                    work.steps.push(PlanStep::AddField { entity: def.name.clone(), field: field.name.clone() });
+                    sources.push(Source::Null);
+                    added.push(f);
+                } else if field.default.is_some() {
+                    work.steps.push(PlanStep::AddField { entity: def.name.clone(), field: field.name.clone() });
+                    sources.push(Source::Default);
+                    field_probes.push(f);
+                    added.push(f);
+                    if is_ref(&field.ty) {
+                        rebuild = true;
+                    }
+                } else {
+                    work.steps.push(PlanStep::AddRequired { entity: def.name.clone(), field: field.name.clone() });
+                    sources.push(Source::Null);
+                    field_probes.push(f);
+                    rebuild = true;
+                }
+                if is_ref(&field.ty) {
+                    work.steps.push(PlanStep::AddIndex { entity: def.name.clone(), field: field.name.clone() });
+                }
+            }
+        }
+        f = f.saturating_add(1);
+    }
+    for old_field in old.fields.iter() {
+        if !used(&sources, &old_field.name) {
+            work.steps.push(PlanStep::DropField { entity: def.name.clone(), field: old_field.name.clone() });
+            rebuild = true;
+        }
+    }
+    if !prefix_unchanged(old, def) {
+        rebuild = true;
+    }
+    let checks_changed = !named_checks_eq(&old.checks, &def.checks);
+    if checks_changed {
+        work.steps.push(PlanStep::ChangeChecks { entity: def.name.clone() });
+        rebuild = true;
+    }
+    let over = Rebuild { entity: e, old: old_index, from: old.name.clone(), sources: sources };
+    // uniques: dropped (relaxing, safe) and added (data-checked)
+    for u in old.uniques.iter() {
+        if !keeps_unique(def, old, u, &over.sources) {
+            work.steps.push(PlanStep::DropUnique { entity: def.name.clone(), unique: u.name.clone() });
+        }
+    }
+    let mut new_uniques: Vec<usize> = Vec::new();
+    let mut ui: usize = 0;
+    for u in def.uniques.iter() {
+        let kept = match unique_old_names(u, &over.sources) {
+            Some(names) => has_same_unique(old, &u.name, &names),
+            None => false,
+        };
+        if !kept {
+            work.steps.push(PlanStep::AddUnique { entity: def.name.clone(), unique: u.name.clone() });
+            new_uniques.push(ui);
+        }
+        ui = ui.saturating_add(1);
+    }
+    // probes, over the old rows seen as the declared entity
+    for p in field_probes.iter() {
+        work.probes.push(Probe { over: over.clone(), kind: ProbeKind::Field(*p) });
+    }
+    if rebuild {
+        let mut c: usize = 0;
+        for _ in def.checks.iter() {
+            work.probes.push(Probe { over: over.clone(), kind: ProbeKind::Check(c) });
+            c = c.saturating_add(1);
+        }
+    }
+    for u in new_uniques.iter() {
+        work.probes.push(Probe { over: over.clone(), kind: ProbeKind::Unique(*u) });
+    }
+    // ops
+    if rebuild {
+        work.main.push(Op::Rebuild(over));
+        push_indexes(e, def, work);
+    } else {
+        // appended fields only, the stored ones unchanged: ALTER TABLE in place
+        for f in added.iter() {
+            work.main.push(Op::AddColumn { entity: e, field: *f });
+            if let Some(field) = def.fields.get(*f) {
+                if is_ref(&field.ty) {
+                    work.main.push(Op::CreateRefIndex { entity: e, field: *f });
+                }
+            }
+        }
+        let mut i: usize = 0;
+        for u in old.uniques.iter() {
+            if !keeps_unique(def, old, u, &over.sources) {
+                work.drop_indexes.push(Op::DropIndex { name: db_schema::unique_index_name(old, i) });
+            }
+            i = i.saturating_add(1);
+        }
+        for u in new_uniques.iter() {
+            work.main.push(Op::CreateUnique { entity: e, unique: *u });
+        }
+    }
+    Ok(())
+}
+
+/// The plan from the stored schema (`stored`, as recorded by the last migration, with its exact
+/// text `stored_body`) to the declared one.
+#[total]
+pub fn plan(stored: &Schema, stored_body: &str, target: &Schema, evolution: &Evolution) -> Result<Plan, DbError>
+    ensures acked { (p : _) → result ≡ Ok p → specs.all_acked p.steps evolution.now.acks ≡ true }
+    ensures keeps { (p : _) → result ≡ Ok p → specs.ops_keep stored.now.entities target.now.entities evolution.now.acks p.ops ≡ true }
+    ensures ddl { (p : _) → result ≡ Ok p → specs.ops_ddl_ok target.now.entities p.ops ≡ true }
+    ensures safe_steps { (p : _) → result ≡ Ok p → length evolution.now.acks ≡ 0 → specs.none_destructive_steps p.steps ≡ true }
+    ensures preserves { (p : _) → result ≡ Ok p → length evolution.now.acks ≡ 0 → specs.ops_preserve stored.now.entities p.ops ≡ true }
+{
+    renames_check(&evolution.renames)?;
+    let mut work = Work {
+        steps: Vec::new(),
+        probes: Vec::new(),
+        drop_indexes: Vec::new(),
+        main: Vec::new(),
+        drop_tables: Vec::new(),
+    };
+    for e in 0..target.len() {
+        let def = match target.entity(e) {
+            Some(d) => d,
+            None => return Err(misuse("declared entity index out of range")),
+        };
+        match stored_match(stored, target, &def.name, &evolution.renames)? {
+            None => plan_new_entity(e, def, &mut work),
+            Some(found) => match stored.entity(found.index) {
+                Some(old) => plan_kept_entity(e, def, found.index, old, found.renamed, &evolution.renames, &mut work)?,
+                None => return Err(misuse("stored entity index out of range")),
+            },
+        }
+    }
+    for o in 0..stored.len() {
+        if let Some(old) = stored.entity(o) {
+            if !stored_kept(target, &old.name, &evolution.renames) {
+                work.steps.push(PlanStep::DropEntity { entity: old.name.clone() });
+                work.drop_tables.push(Op::DropTable { name: old.name.clone() });
+            }
+        }
+    }
+    ack_check(&work.steps, &evolution.acks)?;
+    let mut ops = work.drop_indexes;
+    for op in work.main {
+        ops.push(op);
+    }
+    for op in work.drop_tables {
+        ops.push(op);
+    }
+    ops_ack_check(stored, target, &ops, &evolution.acks)?;
+    ops_check(target, &ops)?;
+    probes_check(target, &work.probes)?;
+    let mut statements: Vec<Rendered> = Vec::new();
+    for op in ops.iter() {
+        op_sql(target, op, &mut statements)?;
+    }
+    let mut probe_sql: Vec<Rendered> = Vec::new();
+    for p in work.probes.iter() {
+        probe_sql.push(probe_render(target, p));
+    }
+    Ok(Plan {
+        from_body: String::from(stored_body),
+        to_body: target.encode(),
+        target: target.clone(),
+        steps: work.steps,
+        probes: work.probes,
+        ops,
+        probe_sql,
+        statements,
+    })
+}
+
+// ---- Gates on the lowered ops ----------------------------------------------------------------
+
+#[total]
+pub fn drop_field_acked(entity: &str, field: &str, acks: &[Ack]) -> bool
+    ensures { result ≡ specs.field_drop_acked entity.now field.now acks.now }
+{
+    for ack in acks.iter() {
+        if let Ack::DropField { entity: e, field: f } = ack {
+            if same_text(e, entity) && same_text(f, field) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[total]
+pub fn drop_entity_acked(entity: &str, acks: &[Ack]) -> bool
+    ensures { result ≡ specs.entity_drop_acked entity.now acks.now }
+{
+    for ack in acks.iter() {
+        if let Ack::DropEntity { entity: e } = ack {
+            if same_text(e, entity) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether some source of a rebuild reads the old column `name`.
+#[total]
+pub fn source_uses(sources: &[Source], name: &str) -> bool
+    ensures { result ≡ specs.uses sources.now name.now }
+{
+    for s in sources.iter() {
+        if let Source::Old(n) = s {
+            if same_text(n, name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A rebuild carries every column of the stored entity it replaces, unless that column's drop
+/// is acknowledged.
+#[total]
+pub fn rebuild_ack_check(stored: &Schema, target: &Schema, r: &Rebuild, acks: &[Ack]) -> Result<(), DbError>
+    ensures keeps { result ≡ Ok tt → specs.rebuild_keeps stored.now.entities target.now.entities acks.now r.now ≡ true }
+    ensures accepts { specs.rebuild_keeps stored.now.entities target.now.entities acks.now r.now ≡ true → result ≡ Ok tt }
+{
+    let old = match stored.entity(r.old) {
+        Some(d) => d,
+        None => return Err(misuse("rebuild of an entity that is not stored")),
+    };
+    if !same_text(&old.name, &r.from) {
+        return Err(misuse("rebuild source table is not the stored entity's"));
+    }
+    let def = match target.entity(r.entity) {
+        Some(d) => d,
+        None => return Err(misuse("rebuild entity out of range")),
+    };
+    for f in old.fields.iter() {
+        if !source_uses(&r.sources, &f.name) && !drop_field_acked(&def.name, &f.name, acks) {
+            return Err(refuse("a rebuild would lose a stored column without its acknowledgement", &def.name, &f.name));
+        }
+    }
+    Ok(())
+}
+
+/// The gate on what runs (not on the step list): every stored column that a rebuild does not
+/// carry, and every table that is dropped, has its own acknowledgement.
+#[total]
+pub fn ops_ack_check(stored: &Schema, target: &Schema, ops: &[Op], acks: &[Ack]) -> Result<(), DbError>
+    ensures keeps { result ≡ Ok tt → specs.ops_keep stored.now.entities target.now.entities acks.now ops.now ≡ true }
+    ensures accepts { specs.ops_keep stored.now.entities target.now.entities acks.now ops.now ≡ true → result ≡ Ok tt }
+{
+    for op in ops.iter() {
+        match op {
+            Op::Rebuild(r) => rebuild_ack_check(stored, target, r, acks)?,
+            Op::DropTable { name } => {
+                if !drop_entity_acked(name, acks) {
+                    return Err(refuse("a table would be dropped without its acknowledgement", name, ""));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[total]
+fn rebuild_check(target: &Schema, r: &Rebuild) -> Result<(), DbError>
+    ensures ok { result ≡ Ok tt → specs.rebuild_ddl_ok target.now.entities r.now ≡ true }
+{
+    checked(target, Statement::CreateTable { entity: r.entity })?;
+    let def = match target.entity(r.entity) {
+        Some(d) => d,
+        None => return Err(misuse("rebuild entity out of range")),
+    };
+    if !is_identifier(&r.from) {
+        return Err(misuse("rebuild source table is not an identifier"));
+    }
+    if r.sources.len() != def.fields.len() {
+        return Err(misuse("rebuild has not one source per field"));
+    }
+    for s in r.sources.iter() {
+        if let Source::Old(n) = s {
+            if !is_identifier(n) {
+                return Err(misuse("rebuild source column is not an identifier"));
+            }
+        }
+    }
+    for (s, field) in r.sources.iter().zip(def.fields.iter()) {
+        if let Source::Default = s {
+            if field.default.is_none() {
+                return Err(misuse("rebuild takes a default the field does not have"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every DDL op passes `ddl_check` against the declared schema; every rebuild names identifiers
+/// only and creates a table that passes `ddl_check`.
+#[total]
+pub fn ops_check(target: &Schema, ops: &[Op]) -> Result<(), DbError>
+    ensures ok { result ≡ Ok tt → specs.ops_ddl_ok target.now.entities ops.now ≡ true }
+{
+    for op in ops.iter() {
+        match op {
+            Op::CreateTable { entity } => checked(target, Statement::CreateTable { entity: *entity })?,
+            Op::CreateUnique { entity, unique } => checked(target, Statement::CreateUnique { entity: *entity, unique: *unique })?,
+            Op::CreateRefIndex { entity, field } => checked(target, Statement::CreateRefIndex { entity: *entity, field: *field })?,
+            Op::AddColumn { entity, field } => checked(target, Statement::AddColumn { entity: *entity, field: *field })?,
+            Op::DropTable { name } => checked(target, Statement::DropTable { name: name.clone() })?,
+            Op::DropIndex { name } => checked(target, Statement::DropIndex { name: name.clone() })?,
+            Op::Rebuild(r) => rebuild_check(target, r)?,
+        }
+    }
+    Ok(())
+}
+
+#[total]
+pub fn probes_check(target: &Schema, probes: &[Probe]) -> Result<(), DbError>
+{
+    for p in probes.iter() {
+        rebuild_check(target, &p.over)?;
+        let def = match target.entity(p.over.entity) {
+            Some(d) => d,
+            None => return Err(misuse("probe entity out of range")),
+        };
+        let fits = match p.kind {
+            ProbeKind::Field(f) => def.fields.get(f).is_some(),
+            ProbeKind::Check(c) => def.checks.get(c).is_some(),
+            ProbeKind::Unique(u) => match def.uniques.get(u) {
+                Some(un) => {
+                    let mut ok = !un.fields.is_empty();
+                    for f in un.fields.iter() {
+                        if def.fields.get(*f).is_none() {
+                            ok = false;
+                        }
+                    }
+                    ok
+                }
+                None => false,
+            },
+        };
+        if !fits {
+            return Err(misuse("probe index out of range"));
+        }
+    }
+    Ok(())
+}
+
+// ---- SQL -------------------------------------------------------------------------------------
+
+#[total]
+fn rendered(sql: String) -> Rendered {
+    Rendered { sql, params: Vec::new() }
+}
+
+/// The SQL of one op, appended to `out`.
+#[total]
+pub fn op_sql(target: &Schema, op: &Op, out: &mut Vec<Rendered>) -> Result<(), DbError>
+{
+    match op {
+        Op::Rebuild(r) => rebuild_sql(target, r, out),
+        _ => match op_statement(op) {
+            Some(statement) => {
+                let result = render(target, &statement);
+                core::mem::forget(statement);
+                out.push(result?);
+                Ok(())
+            }
+            None => Err(misuse("not a DDL op")),
+        },
+    }
+}
+
+#[total]
+fn rebuild_sql(target: &Schema, r: &Rebuild, out: &mut Vec<Rendered>) -> Result<(), DbError> {
+    {
+        {
+            let def = match target.entity(r.entity) {
+                Some(d) => d,
+                None => return Err(misuse("rebuild entity out of range")),
+            };
+            let mut create = String::new();
+            emit_create_table_named(def, REBUILD_TABLE, &mut create);
+            out.push(rendered(create));
+            // copy every row, ids kept
+            let mut copy = String::from("INSERT INTO ");
+            push_ident(&mut copy, REBUILD_TABLE);
+            copy.push_str(" (\"id\"");
+            for field in def.fields.iter() {
+                copy.push_str(", ");
+                push_ident(&mut copy, &field.name);
+            }
+            copy.push_str(") SELECT \"id\"");
+            for (s, field) in r.sources.iter().zip(def.fields.iter()) {
+                copy.push_str(", ");
+                push_source(&mut copy, s, field);
+            }
+            copy.push_str(" FROM ");
+            push_ident(&mut copy, &r.from);
+            out.push(rendered(copy));
+            // carry the AUTOINCREMENT counter, so ids of deleted rows are never reused
+            out.push(rendered(String::from("DELETE FROM \"sqlite_sequence\" WHERE \"name\" = '_cascabel_rebuild'")));
+            let mut seq = Rendered {
+                sql: String::from(
+                    "INSERT INTO \"sqlite_sequence\" (\"name\", \"seq\") SELECT '_cascabel_rebuild', \"seq\" FROM \"sqlite_sequence\" WHERE \"name\" = ?1",
+                ),
+                params: Vec::new(),
+            };
+            seq.params.push(Value::Text(r.from.clone()));
+            out.push(seq);
+            let mut drop = String::from("DROP TABLE ");
+            push_ident(&mut drop, &r.from);
+            out.push(rendered(drop));
+            let mut rename = String::from("ALTER TABLE ");
+            push_ident(&mut rename, REBUILD_TABLE);
+            rename.push_str(" RENAME TO ");
+            push_ident(&mut rename, &def.name);
+            out.push(rendered(rename));
+            Ok(())
+        }
+    }
+}
+
+/// `"old"`, the default literal, or `NULL`.
+#[total]
+fn push_source(out: &mut String, source: &Source, field: &FieldDef) {
+    match source {
+        Source::Old(n) => push_ident(out, n),
+        Source::Default => match &field.default {
+            Some(Value::Int(v)) => push_i64(out, *v),
+            Some(Value::Text(t)) => push_quoted(out, t),
+            _ => out.push_str("NULL"),
+        },
+        Source::Null => out.push_str("NULL"),
+    }
+}
+
+/// `SELECT "id" AS "id", <source> AS "f", ... FROM "from"`: the stored rows as the declared entity.
+#[total]
+fn push_projection(out: &mut String, def: &EntityDef, r: &Rebuild) {
+    out.push_str("SELECT \"id\" AS \"id\"");
+    for (s, field) in r.sources.iter().zip(def.fields.iter()) {
+        out.push_str(", ");
+        push_source(out, s, field);
+        out.push_str(" AS ");
+        push_ident(out, &field.name);
+    }
+    out.push_str(" FROM ");
+    push_ident(out, &r.from);
+}
+
+/// The probe's `SELECT`: one row, one integer, the number of offending rows.
+#[total]
+pub fn probe_render(target: &Schema, probe: &Probe) -> Rendered {
+    let mut sql = String::new();
+    let def = match target.entity(probe.over.entity) {
+        Some(d) => d,
+        None => return rendered(String::from("SELECT 0")),
+    };
+    match probe.kind {
+        ProbeKind::Field(f) => {
+            sql.push_str("SELECT count(*) FROM (");
+            push_projection(&mut sql, def, &probe.over);
+            sql.push_str(") WHERE ");
+            match def.fields.get(f) {
+                Some(field) => {
+                    let check = has_field_check(&field.ty);
+                    if !field.nullable {
+                        sql.push('(');
+                        push_ident(&mut sql, &field.name);
+                        sql.push_str(" IS NULL)");
+                        if check {
+                            sql.push_str(" OR ");
+                        }
+                    }
+                    if check {
+                        sql.push_str("(NOT (");
+                        push_field_check_body(&mut sql, field);
+                        sql.push_str("))");
+                    }
+                    if field.nullable && !check {
+                        sql.push('0');
+                    }
+                }
+                None => sql.push('0'),
+            }
+        }
+        ProbeKind::Check(c) => {
+            sql.push_str("SELECT count(*) FROM (");
+            push_projection(&mut sql, def, &probe.over);
+            sql.push_str(") WHERE ");
+            match def.checks.get(c) {
+                Some(named) => {
+                    sql.push_str("NOT ");
+                    push_check(&mut sql, def, &named.check);
+                }
+                None => sql.push('0'),
+            }
+        }
+        ProbeKind::Unique(u) => {
+            sql.push_str("SELECT coalesce(sum(\"n\"), 0) FROM (SELECT count(*) AS \"n\" FROM (");
+            push_projection(&mut sql, def, &probe.over);
+            sql.push_str(") WHERE ");
+            match def.uniques.get(u) {
+                Some(un) => {
+                    let mut first = true;
+                    for f in un.fields.iter() {
+                        if let Some(field) = def.fields.get(*f) {
+                            if !first {
+                                sql.push_str(" AND ");
+                            }
+                            first = false;
+                            push_ident(&mut sql, &field.name);
+                            sql.push_str(" IS NOT NULL");
+                        }
+                    }
+                    if first {
+                        sql.push('0');
+                    }
+                    sql.push_str(" GROUP BY ");
+                    let mut first = true;
+                    for f in un.fields.iter() {
+                        if let Some(field) = def.fields.get(*f) {
+                            if !first {
+                                sql.push_str(", ");
+                            }
+                            first = false;
+                            push_ident(&mut sql, &field.name);
+                        }
+                    }
+                    if first {
+                        sql.push('1');
+                    }
+                }
+                None => sql.push_str("0 GROUP BY 1"),
+            }
+            sql.push_str(" HAVING count(*) > 1)");
+        }
+    }
+    rendered(sql)
+}
+
+// ---- Preview ---------------------------------------------------------------------------------
+
+/// `drop field note.body`, `rename entity tag -> label`, ...
+#[total]
+pub fn push_step(out: &mut String, step: &PlanStep) {
+    match step {
+        PlanStep::AddEntity { entity } => { out.push_str("add entity "); out.push_str(entity); }
+        PlanStep::DropEntity { entity } => { out.push_str("drop entity "); out.push_str(entity); }
+        PlanStep::RenameEntity { from, to } => {
+            out.push_str("rename entity "); out.push_str(from); out.push_str(" -> "); out.push_str(to);
+        }
+        PlanStep::AddField { entity, field } => push_item(out, "add field ", entity, field),
+        PlanStep::AddRequired { entity, field } => push_item(out, "add required field ", entity, field),
+        PlanStep::DropField { entity, field } => push_item(out, "drop field ", entity, field),
+        PlanStep::RenameField { entity, from, to } => {
+            push_item(out, "rename field ", entity, from); out.push_str(" -> "); out.push_str(to);
+        }
+        PlanStep::Widen { entity, field } => push_item(out, "widen field ", entity, field),
+        PlanStep::Narrow { entity, field } => push_item(out, "narrow field ", entity, field),
+        PlanStep::AddUnique { entity, unique } => push_item(out, "add unique ", entity, unique),
+        PlanStep::DropUnique { entity, unique } => push_item(out, "drop unique ", entity, unique),
+        PlanStep::AddIndex { entity, field } => push_item(out, "add index ", entity, field),
+        PlanStep::ChangeChecks { entity } => { out.push_str("change checks of "); out.push_str(entity); }
+    }
+}
+
+#[total]
+fn push_item(out: &mut String, what: &str, entity: &str, item: &str) {
+    out.push_str(what);
+    out.push_str(entity);
+    out.push('.');
+    out.push_str(item);
+}
+
+#[total]
+fn step_class(step: &PlanStep) -> &'static str {
+    if step_is_destructive(step) {
+        return "destructive (acknowledged)";
+    }
+    match step {
+        PlanStep::RenameEntity { .. } => "declared",
+        PlanStep::RenameField { .. } => "declared",
+        PlanStep::AddUnique { .. } => "safe if the data allows (probed)",
+        PlanStep::ChangeChecks { .. } => "safe if the data allows (probed)",
+        _ => "safe",
+    }
+}
+
+#[total]
+fn probe_describe(out: &mut String, target: &Schema, probe: &Probe) {
+    let def = match target.entity(probe.over.entity) {
+        Some(d) => d,
+        None => return,
+    };
+    match probe.kind {
+        ProbeKind::Field(f) => {
+            out.push_str("rows that break field ");
+            out.push_str(&def.name);
+            out.push('.');
+            if let Some(field) = def.fields.get(f) {
+                out.push_str(&field.name);
+            }
+        }
+        ProbeKind::Check(c) => {
+            out.push_str("rows that break check ");
+            out.push_str(&def.name);
+            out.push('.');
+            if let Some(named) = def.checks.get(c) {
+                out.push_str(&named.name);
+            }
+        }
+        ProbeKind::Unique(u) => {
+            out.push_str("duplicate rows for unique ");
+            out.push_str(&def.name);
+            out.push('.');
+            if let Some(un) = def.uniques.get(u) {
+                out.push_str(&un.name);
+            }
+        }
+    }
+}
+
+/// What probe `index` of the plan counts, in words.
+#[total]
+pub fn plan_probe_text(plan: &Plan, index: usize) -> String {
+    let mut out = String::new();
+    if let Some(p) = plan.probes.get(index) {
+        probe_describe(&mut out, &plan.target, p);
+    }
+    out
+}
+
+/// The plan as a table for people: steps with their class, the probes, then the SQL.
+#[total]
+pub fn plan_table(plan: &Plan) -> String {
+    let mut out = String::new();
+    out.push_str("migration ");
+    push_hash(&mut out, &plan.from_body);
+    out.push_str(" -> ");
+    push_hash(&mut out, &plan.to_body);
+    out.push('\n');
+    if plan.steps.is_empty() {
+        out.push_str("  (no changes)\n");
+    }
+    let mut n: u64 = 0;
+    for step in plan.steps.iter() {
+        n = n.saturating_add(1);
+        out.push_str("  ");
+        push_u64(&mut out, n);
+        out.push_str(". ");
+        push_step(&mut out, step);
+        out.push_str("  [");
+        out.push_str(step_class(step));
+        out.push_str("]\n");
+    }
+    for p in plan.probes.iter() {
+        out.push_str("  probe: ");
+        probe_describe(&mut out, &plan.target, p);
+        out.push_str(" must be 0\n");
+    }
+    for r in plan.statements.iter() {
+        out.push_str("  sql: ");
+        out.push_str(&r.sql);
+        out.push('\n');
+    }
+    out
+}
+
+#[total]
+fn push_json_text(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[total]
+fn push_json_value(out: &mut String, value: &Value) {
+    match value {
+        Value::Int(v) => push_i64(out, *v),
+        Value::Text(t) => push_json_text(out, t),
+        _ => out.push_str("null"),
+    }
+}
+
+/// The plan as JSON: `{"from":hash,"to":hash,"steps":[{"step":..,"class":..}],"probes":[..],"sql":[{"sql":..,"params":[..]}]}`.
+#[total]
+pub fn plan_json(plan: &Plan) -> String {
+    let mut out = String::from("{\"from\":\"");
+    push_hash(&mut out, &plan.from_body);
+    out.push_str("\",\"to\":\"");
+    push_hash(&mut out, &plan.to_body);
+    out.push_str("\",\"steps\":[");
+    let mut first = true;
+    for step in plan.steps.iter() {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let mut text = String::new();
+        push_step(&mut text, step);
+        out.push_str("{\"step\":");
+        push_json_text(&mut out, &text);
+        out.push_str(",\"class\":");
+        push_json_text(&mut out, step_class(step));
+        out.push_str(",\"destructive\":");
+        out.push_str(if step_is_destructive(step) { "true" } else { "false" });
+        out.push('}');
+    }
+    out.push_str("],\"probes\":[");
+    let mut first = true;
+    for (p, r) in plan.probes.iter().zip(plan.probe_sql.iter()) {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let mut text = String::new();
+        probe_describe(&mut text, &plan.target, p);
+        out.push_str("{\"probe\":");
+        push_json_text(&mut out, &text);
+        out.push_str(",\"sql\":");
+        push_json_text(&mut out, &r.sql);
+        out.push('}');
+    }
+    out.push_str("],\"sql\":[");
+    let mut first = true;
+    for r in plan.statements.iter() {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push_str("{\"sql\":");
+        push_json_text(&mut out, &r.sql);
+        out.push_str(",\"params\":[");
+        let mut firstp = true;
+        for v in r.params.iter() {
+            if !firstp {
+                out.push(',');
+            }
+            firstp = false;
+            push_json_value(&mut out, v);
+        }
+        out.push_str("]}");
+    }
+    out.push_str("]}");
+    out
+}
+
+// ---- Schema hash -----------------------------------------------------------------------------
+
+/// FNV-1a, 64 bits: an identifier for a schema text in the history table and the preview. Not a
+/// security hash; the full texts are compared where it matters.
+#[total]
+pub fn text_hash(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.as_bytes() {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// The hash as 16 lowercase hex digits.
+#[total]
+pub fn push_hash(out: &mut String, text: &str) {
+    db_schema::push_hex(out, &text_hash(text).to_be_bytes());
+}
+
+#[total]
+pub fn hash_text(text: &str) -> String {
+    let mut out = String::new();
+    push_hash(&mut out, text);
+    out
+}

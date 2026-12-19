@@ -1,0 +1,259 @@
+-- Specs for the JSON decoder: delimiter/boundary predicates and partial-parse state.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌
+from native.Bool use eqb, leb
+from native.List use length, take, drop
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌, reverse
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use ⊤, ◌<◌, ◌≤◌
+from Rattle.cascabel_json.types use Frame, Expect
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, inil, icons, mnil, mcons,
+    Val, Elems, Membs, Limits, StringText, is_ws, all_ws, items_of, members_of, items_len, members_len,
+    depth, items_depth, members_depth, ok_nodes, ok_items, ok_members, distinct_keys
+
+abbrev pub is_delim : ℕ → Bool
+is_delim b = is_ws b || eqb b 44 || eqb b 93 || eqb b 125 || eqb b 58
+
+-- What may follow a value: nothing, or a delimiter.
+abbrev pub follows : List ℕ → Bool
+follows [] = true
+follows (h ∷ _) = is_delim h
+
+-- Starts with a byte that is not a delimiter (every value's text does).
+abbrev pub solid : List ℕ → Bool
+solid [] = false
+solid (h ∷ _) = not (is_delim h)
+
+-- Starts with a byte that is not whitespace.
+abbrev pub nonws : List ℕ → Bool
+nonws [] = false
+nonws (h ∷ _) = not (is_ws h)
+
+-- ---------------------------------------------------------------------------
+-- Appending to JItems / JMembers (mirroring Vec::push on the model).
+-- ---------------------------------------------------------------------------
+
+abbrev pub items_append : JItems → JItems → JItems
+items_append inil ys = ys
+items_append (icons v xs) ys = icons v (items_append xs ys)
+
+abbrev pub members_append : JMembers → JMembers → JMembers
+members_append mnil ys = ys
+members_append (mcons k v ms) ys = mcons k v (members_append ms ys)
+
+-- ---------------------------------------------------------------------------
+-- Soundness (Ok -> Accepts): partial grammar derivations and stack bounds.
+-- ---------------------------------------------------------------------------
+
+abbrev pub JFrame : Type 0
+JFrame = Frame JValue (List ℕ × JValue)
+
+abbrev pub mk_member : List (List ℕ × JValue) → List ℕ → List ℕ → JFrame
+mk_member ms os k = Frame.Member ms os k
+
+abbrev pub PartialElems : List ℕ → List JValue → Type 0
+PartialElems u items =
+    (w_end : List ℕ) → all_ws w_end ≡ true → Elems (u ++ w_end) (items_of items)
+
+abbrev pub PartialElemsComma : List ℕ → List JValue → Type 0
+PartialElemsComma u items =
+    (rest : List ℕ) (vs : JItems) → Elems rest vs → Elems (u ++ rest) (items_append (items_of items) vs)
+
+abbrev pub PartialMembs : List ℕ → List (List ℕ × JValue) → Type 0
+PartialMembs u members =
+    (w_end : List ℕ) → all_ws w_end ≡ true → Membs (u ++ w_end) (members_of members)
+
+abbrev pub PartialMembsComma : List ℕ → List (List ℕ × JValue) → Type 0
+PartialMembsComma u members =
+    (rest : List ℕ) (ms : JMembers) → Membs rest ms → Membs (u ++ rest) (members_append (members_of members) ms)
+
+abbrev pub PartialMembsColon : List ℕ → List (List ℕ × JValue) → List ℕ → Type 0
+PartialMembsColon u members key =
+    (w3 t w4 : List ℕ) (v : JValue)
+    → all_ws w3 ≡ true → Val t v → all_ws w4 ≡ true
+    → Membs (u ++ (w3 ++ (t ++ w4))) (members_of (members ++ ((key, v) ∷ [])))
+
+abbrev pub FramesBoundsOk : Limits → List JFrame → Type 0
+FramesBoundsOk _ [] = ⊤
+FramesBoundsOk lim (Frame.Array items ∷ rest) =
+    (leb (1 + items_depth (items_of items) + length rest) lim.max_depth ≡ true)
+      × (leb (length items) lim.max_container_len ≡ true)
+      × (ok_items lim (items_of items) ≡ true)
+      × FramesBoundsOk lim rest
+FramesBoundsOk lim (Frame.Object members _ ∷ rest) =
+    (leb (1 + members_depth (members_of members) + length rest) lim.max_depth ≡ true)
+      × (leb (length members) lim.max_container_len ≡ true)
+      × (ok_members lim (members_of members) ≡ true)
+      × FramesBoundsOk lim rest
+FramesBoundsOk lim (Frame.Member members _ _ ∷ rest) =
+    (leb (1 + members_depth (members_of members) + length rest) lim.max_depth ≡ true)
+      × (length members < lim.max_container_len)
+      × (ok_members lim (members_of members) ≡ true)
+      × FramesBoundsOk lim rest
+
+abbrev pub Plug : List JFrame → List ℕ → Type 0
+Plug [] prefix = all_ws prefix ≡ true
+Plug (Frame.Array items ∷ rest) prefix =
+    (p_outer u : List ℕ) × (prefix ≡ p_outer ++ (91 ∷ u)) × Plug rest p_outer × PartialElemsComma u items
+Plug (Frame.Object _ _ ∷ _) _ = ⊥
+Plug (Frame.Member members _ key ∷ rest) prefix =
+    (p_outer u : List ℕ) × (prefix ≡ p_outer ++ (123 ∷ u)) × Plug rest p_outer × PartialMembsColon u members key
+
+abbrev pub GramCtx : List JFrame → Expect → List ℕ → Type 0
+GramCtx rev Expect.Value prefix = Plug rev prefix
+GramCtx rev Expect.FirstValue prefix =
+    (items : List JValue) × (rest : List JFrame) × (p_outer w : List ℕ)
+      × (rev ≡ Frame.Array items ∷ rest) × (items ≡ []) × (prefix ≡ p_outer ++ (91 ∷ w))
+      × (all_ws w ≡ true) × Plug rest p_outer
+GramCtx rev Expect.FirstKey prefix =
+    (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (rest : List JFrame) × (p_outer w : List ℕ)
+      × (rev ≡ Frame.Object members offsets ∷ rest) × (members ≡ []) × (prefix ≡ p_outer ++ (123 ∷ w))
+      × (all_ws w ≡ true) × Plug rest p_outer
+GramCtx rev Expect.Key prefix =
+    (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (rest : List JFrame) × (p_outer u : List ℕ)
+      × (rev ≡ Frame.Object members offsets ∷ rest) × (0 < length members) × (prefix ≡ p_outer ++ (123 ∷ u))
+      × Plug rest p_outer × PartialMembsComma u members
+GramCtx rev Expect.Next prefix =
+    ((items : List JValue) × (rest : List JFrame) × (p_outer u : List ℕ)
+       × (rev ≡ Frame.Array items ∷ rest) × (0 < length items) × (prefix ≡ p_outer ++ (91 ∷ u))
+       × Plug rest p_outer × PartialElems u items)
+    ⊎ ((members : List (List ℕ × JValue)) × (offsets : List ℕ) × (rest : List JFrame) × (p_outer u : List ℕ)
+         × (rev ≡ Frame.Object members offsets ∷ rest) × (0 < length members) × (prefix ≡ p_outer ++ (123 ∷ u))
+         × Plug rest p_outer × PartialMembs u members)
+
+-- ---------------------------------------------------------------------------
+-- Completeness (Rejects): matching an assumed Accepts derivation.
+-- ---------------------------------------------------------------------------
+
+abbrev pub RemOuter : Limits → List JFrame → JValue → List ℕ → Type 0
+RemOuter _ [] _ z = all_ws z ≡ true
+RemOuter lim (Frame.Array items ∷ rest) v_curr z =
+    ((w2 z_arr : List ℕ) × (z ≡ w2 ++ (93 ∷ z_arr)) × (all_ws w2 ≡ true)
+       × (leb (length items + 1) lim.max_container_len ≡ true)
+       × RemOuter lim rest (jarr (items_of (items ++ (v_curr ∷ [])))) z_arr)
+    ⊎ ((w2 u_rest z_arr : List ℕ) × (xs_rest : JItems)
+         × (z ≡ w2 ++ (44 ∷ (u_rest ++ (93 ∷ z_arr)))) × (all_ws w2 ≡ true)
+         × Elems u_rest xs_rest
+         × (leb (items_depth xs_rest + 1 + length rest) lim.max_depth ≡ true)
+         × (leb (items_len (items_append (items_of (items ++ (v_curr ∷ []))) xs_rest)) lim.max_container_len ≡ true)
+         × (ok_items lim xs_rest ≡ true)
+         × RemOuter lim rest (jarr (items_append (items_of (items ++ (v_curr ∷ []))) xs_rest)) z_arr)
+RemOuter _ (Frame.Object _ _ ∷ _) _ _ = ⊥
+RemOuter lim (Frame.Member members _ key ∷ rest) v_curr z =
+    ((w4 z_obj : List ℕ) × (z ≡ w4 ++ (125 ∷ z_obj)) × (all_ws w4 ≡ true)
+       × (leb (length members + 1) lim.max_container_len ≡ true)
+       × ((not lim.reject_duplicates || distinct_keys (members_of (members ++ ((key, v_curr) ∷ [])))) ≡ true)
+       × RemOuter lim rest (jobj (members_of (members ++ ((key, v_curr) ∷ [])))) z_obj)
+    ⊎ ((w4 u_rest z_obj : List ℕ) × (ms_rest : JMembers)
+         × (z ≡ w4 ++ (44 ∷ (u_rest ++ (125 ∷ z_obj)))) × (all_ws w4 ≡ true)
+         × Membs u_rest ms_rest
+         × (leb (members_depth ms_rest + 1 + length rest) lim.max_depth ≡ true)
+         × (leb (members_len (members_append (members_of (members ++ ((key, v_curr) ∷ []))) ms_rest)) lim.max_container_len ≡ true)
+         × (ok_members lim ms_rest ≡ true)
+         × ((not lim.reject_duplicates || distinct_keys (members_append (members_of (members ++ ((key, v_curr) ∷ []))) ms_rest)) ≡ true)
+         × RemOuter lim rest (jobj (members_append (members_of (members ++ ((key, v_curr) ∷ []))) ms_rest)) z_obj)
+
+abbrev pub RemValue : Limits → List JFrame → List ℕ → Type 0
+RemValue lim rev suffix =
+    (t z : List ℕ) × (v : JValue) × (suffix ≡ t ++ z) × Val t v
+      × (leb (depth v + length rev) lim.max_depth ≡ true)
+      × (ok_nodes lim v ≡ true)
+      × RemOuter lim rev v z
+
+abbrev pub RemKeyVal : Limits → List JFrame → List (List ℕ × JValue) → List ℕ → List JFrame → List ℕ → Type 0
+RemKeyVal lim rev members offsets rest suffix =
+    (k_txt w2 w3 t z key_bytes : List ℕ) × (v : JValue)
+      × (suffix ≡ k_txt ++ (w2 ++ (58 ∷ (w3 ++ (t ++ z)))))
+      × StringText k_txt key_bytes × (all_ws w2 ≡ true) × (all_ws w3 ≡ true) × Val t v
+      × (leb (depth v + length rev) lim.max_depth ≡ true)
+      × (ok_nodes lim v ≡ true)
+      × RemOuter lim (Frame.Member members offsets key_bytes ∷ rest) v z
+
+abbrev pub RemTarget : Limits → List JFrame → Expect → List ℕ → Type 0
+RemTarget lim rev Expect.Value suffix = RemValue lim rev suffix
+RemTarget lim rev Expect.FirstValue suffix =
+    (items : List JValue) × (rest : List JFrame) × (rev ≡ Frame.Array items ∷ rest) × (items ≡ [])
+      × (((z_arr : List ℕ) × (suffix ≡ 93 ∷ z_arr) × RemOuter lim rest (jarr inil) z_arr)
+         ⊎ RemValue lim rev suffix)
+RemTarget lim rev Expect.FirstKey suffix =
+    (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (rest : List JFrame)
+      × (rev ≡ Frame.Object members offsets ∷ rest) × (members ≡ [])
+      × (((z_obj : List ℕ) × (suffix ≡ 125 ∷ z_obj) × RemOuter lim rest (jobj mnil) z_obj)
+         ⊎ RemKeyVal lim rev members offsets rest suffix)
+RemTarget lim rev Expect.Key suffix =
+    (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (rest : List JFrame)
+      × (rev ≡ Frame.Object members offsets ∷ rest)
+      × RemKeyVal lim rev members offsets rest suffix
+RemTarget lim rev Expect.Next suffix =
+    ((items : List JValue) × (rest : List JFrame) × (rev ≡ Frame.Array items ∷ rest)
+       × (((z_arr : List ℕ) × (suffix ≡ 93 ∷ z_arr) × RemOuter lim rest (jarr (items_of items)) z_arr)
+          ⊎ ((u_rest z_arr : List ℕ) × (xs_rest : JItems) × (suffix ≡ 44 ∷ (u_rest ++ (93 ∷ z_arr)))
+               × Elems u_rest xs_rest
+               × (leb (items_depth xs_rest + length rev) lim.max_depth ≡ true)
+               × (leb (items_len (items_append (items_of items) xs_rest)) lim.max_container_len ≡ true)
+               × (ok_items lim xs_rest ≡ true)
+               × RemOuter lim rest (jarr (items_append (items_of items) xs_rest)) z_arr)))
+    ⊎ ((members : List (List ℕ × JValue)) × (offsets : List ℕ) × (rest : List JFrame)
+         × (rev ≡ Frame.Object members offsets ∷ rest)
+         × (((z_obj : List ℕ) × (suffix ≡ 125 ∷ z_obj)
+               × ((not lim.reject_duplicates || distinct_keys (members_of members)) ≡ true)
+               × RemOuter lim rest (jobj (members_of members)) z_obj)
+            ⊎ ((u_rest z_obj : List ℕ) × (ms_rest : JMembers) × (suffix ≡ 44 ∷ (u_rest ++ (125 ∷ z_obj)))
+                 × Membs u_rest ms_rest
+                 × (leb (members_depth ms_rest + length rev) lim.max_depth ≡ true)
+                 × (leb (members_len (members_append (members_of members) ms_rest)) lim.max_container_len ≡ true)
+                 × (ok_members lim ms_rest ≡ true)
+                 × ((not lim.reject_duplicates || distinct_keys (members_append (members_of members) ms_rest)) ≡ true)
+                 × RemOuter lim rest (jobj (members_append (members_of members) ms_rest)) z_obj)))
+
+abbrev pub RemState : Limits → List JFrame → Expect → List ℕ → Type 0
+RemState lim rev expect suffix =
+    (w rest : List ℕ) × (suffix ≡ w ++ rest) × (all_ws w ≡ true) × (nonws rest ≡ true)
+      × RemTarget lim rev expect rest
+
+-- ---------------------------------------------------------------------------
+-- Contract helpers for `open`, `value_start`, `step`, and `place`.
+-- ---------------------------------------------------------------------------
+
+abbrev pub ValueOpen : List JFrame → List JFrame → Expect → List ℕ → ℕ → Type 0
+ValueOpen old_frames new_frames next inp pos =
+    ((next ≡ Expect.FirstValue) × (new_frames ≡ old_frames ++ (Frame.Array [] ∷ []))
+       × (drop pos inp ≡ 91 ∷ drop (pos + 1) inp))
+    ⊎ ((next ≡ Expect.FirstKey) × (new_frames ≡ old_frames ++ (Frame.Object [] [] ∷ []))
+         × (drop pos inp ≡ 123 ∷ drop (pos + 1) inp))
+
+abbrev pub ValueComplete : Limits → List ℕ → ℕ → JValue → ℕ → Type 0
+ValueComplete lim inp pos v after =
+    (pos < after) × (after ≤ length inp)
+      × Val (take (after - pos) (drop pos inp)) v
+      × (depth v ≡ 0) × (ok_nodes lim v ≡ true)
+
+abbrev pub StepContinueSound : Limits → List ℕ → ℕ → Expect → List JFrame → Expect → ℕ → List JFrame → Type 0
+StepContinueSound lim inp pos expect old_frames next after new_frames =
+    FramesBoundsOk lim (reverse old_frames)
+    → GramCtx (reverse old_frames) expect (take pos inp)
+    → FramesBoundsOk lim (reverse new_frames) × GramCtx (reverse new_frames) next (take after inp)
+
+abbrev pub StepCompleteSound : Limits → List ℕ → ℕ → Expect → List JFrame → JValue → ℕ → List JFrame → Type 0
+StepCompleteSound lim inp pos expect old_frames v after new_frames =
+    FramesBoundsOk lim (reverse old_frames)
+    → GramCtx (reverse old_frames) expect (take pos inp)
+    → (p_outer t_val : List ℕ)
+        × (take after inp ≡ p_outer ++ t_val)
+        × Val t_val v
+        × FramesBoundsOk lim (reverse new_frames)
+        × Plug (reverse new_frames) p_outer
+        × (leb (depth v + length new_frames) lim.max_depth ≡ true)
+        × (ok_nodes lim v ≡ true)
+
+abbrev pub PlaceNestedFrames : List JFrame → List JFrame → JValue → Limits → Type 0
+PlaceNestedFrames old_frames new_frames val lim =
+    ((rest : List JFrame) × (items : List JValue)
+       × (old_frames ≡ rest ++ (Frame.Array items ∷ []))
+       × (new_frames ≡ rest ++ (Frame.Array (items ++ (val ∷ [])) ∷ []))
+       × (length items < lim.max_container_len))
+    ⊎ ((rest : List JFrame) × (members : List (List ℕ × JValue)) × (offsets key : List ℕ)
+         × (old_frames ≡ rest ++ (Frame.Member members offsets key ∷ []))
+         × (new_frames ≡ rest ++ (Frame.Object (members ++ ((key, val) ∷ [])) offsets ∷ [])))

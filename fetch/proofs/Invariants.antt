@@ -1,0 +1,150 @@
+-- Loop invariants and measures for crate `cascabel_fetch`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_fetch.crate.given use
+    push_all-given, all_host_bytes-given, is_dns_name-given, parse_dotted_quad-given, all_prefix_bytes-given,
+    is_path_prefix-given, all_token_bytes-given, eq_ignore_case-given, push_encoded-given,
+    impl-RequestBuilder-idempotency_key-given, push_decimal-given, head_end-given, line_end-given,
+    parse_head-given, impl-BodyReader-feed-given, all_target_bytes-given, is_safe_path-given,
+    resolve_redirect-given, backoff_ms-given, impl-OutboundDecl-find-given
+from Rattle.cascabel_fetch.specs use all_host, all_prefix, all_token, all_target
+
+abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
+push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub all_host_bytes {𝓁} : all_host_bytes-given {𝓁, _}
+all_host_bytes = record {
+  loop-b = λ now. all_host now.bytes.now ≡ all_host now.b-iterator;
+}
+
+abbrev pub all_prefix_bytes {𝓁} : all_prefix_bytes-given {𝓁, _}
+all_prefix_bytes = record {
+  loop-b = λ now. all_prefix now.bytes.now ≡ all_prefix now.b-iterator;
+}
+
+abbrev pub all_token_bytes {𝓁} : all_token_bytes-given {𝓁, _}
+all_token_bytes = record {
+  loop-b = λ now. all_token now.bytes.now ≡ all_token now.b-iterator;
+}
+
+abbrev pub all_target_bytes {𝓁} : all_target_bytes-given {𝓁, _}
+all_target_bytes = record {
+  loop-b = λ now. all_target now.bytes.now ≡ all_target now.b-iterator;
+}
+
+abbrev pub is_dns_name {𝓁} : is_dns_name-given {𝓁, _}
+is_dns_name = record {
+  loop-i = λ now. (now.n ≡ length now.bytes.now) × (now.i ≤ now.n) × (now.last_start ≤ now.i)
+    × (now.labels ≤ now.i + 1) × (now.label ≤ 63);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub parse_dotted_quad {𝓁} : parse_dotted_quad-given {𝓁, _}
+parse_dotted_quad = record {
+  loop-x = λ now. (now.a ≤ 255) × (now.b ≤ 255) × (now.c ≤ 255) × (now.value ≤ 255);
+}
+
+abbrev pub is_path_prefix {𝓁} : is_path_prefix-given {𝓁, _}
+is_path_prefix = record {
+  loop-i = λ now. (now.n ≡ length now.bytes.now) × (1 ≤ now.i) × (now.dots ≤ now.seg) × (now.seg ≤ now.i);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub eq_ignore_case {𝓁} : eq_ignore_case-given {𝓁, _}
+eq_ignore_case = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now) × (length now.bytes.now ≡ length now.literal.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub push_encoded {𝓁} : push_encoded-given {𝓁, _}
+push_encoded = record {
+  loop-b = λ now. all_target now.out.old ≡ true;
+}
+
+abbrev pub impl-RequestBuilder-idempotency_key {𝓁} : impl-RequestBuilder-idempotency_key-given {𝓁, _}
+impl-RequestBuilder-idempotency_key = record {
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub push_decimal {𝓁} : push_decimal-given {𝓁, _}
+push_decimal = record {
+  loop-div = λ now. ⊤;
+  loop-div-measure = λ now. now.div;
+}
+
+abbrev pub head_end {𝓁} : head_end-given {𝓁, _}
+head_end = record {
+  loop-i = λ now. now.i ≤ 16384;
+  loop-i-measure = λ now. 16384 - now.i;
+}
+
+abbrev pub line_end {𝓁} : line_end-given {𝓁, _}
+line_end = record {
+  loop-i = λ now. now.from ≤ now.i;
+  loop-i-measure = λ now. length now.head - now.i;
+}
+
+abbrev pub parse_head {𝓁} : parse_head-given {𝓁, _}
+parse_head = record {
+  loop-at = λ now. (now.at ≤ length now.head.now) × (now.lengths ≤ now.at) × (now.encodings ≤ now.at);
+  loop-at-measure = λ now. length now.head - now.at;
+  loop-colon = λ now. now.colon ≤ length now.line.now;
+  loop-colon-measure = λ now. length now.line - now.colon;
+  loop-s = λ now. (now.s ≤ now.e) × (now.e ≡ length now.raw.now);
+  loop-s-measure = λ now. now.e - now.s;
+  loop-e = λ now. (now.s ≤ now.e) × (now.e ≤ length now.raw.now);
+  loop-e-measure = λ now. now.e;
+  loop-b = λ now. ⊤;
+}
+
+abbrev pub impl-BodyReader-feed {𝓁} : impl-BodyReader-feed-given {𝓁, _}
+impl-BodyReader-feed = record {
+  loop-i = λ now. (now.i ≤ length now.input.now) × (length now.out.old ≤ length now.args.out.old + now.i)
+    × (now.self.old.total ≤ now.self.old.max) × (now.self.old.failed ≡ false);
+  loop-i-measure = λ now. length now.input - now.i;
+  loop-i-2 = λ now. (now.i ≤ length now.input.now) × (length now.out.old ≤ length now.args.out.old + now.i)
+    × (now.self.old.failed ≡ false);
+  loop-i-2-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub is_safe_path {𝓁} : is_safe_path-given {𝓁, _}
+is_safe_path = record {
+  loop-end = λ now. (now.end ≤ now.n) × (now.n ≡ length now.path.now);
+  loop-end-measure = λ now. now.n - now.end;
+  loop-i = λ now. (now.end ≤ now.n) × (now.n ≡ length now.path.now) × (now.dots ≤ now.seg) × (now.seg ≤ now.i);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub resolve_redirect {𝓁} : resolve_redirect-given {𝓁, _}
+resolve_redirect = record {
+  loop-k = λ now. now.loc_end ≤ length now.location.now;
+  loop-k-measure = λ now. length now.location - now.k;
+  loop-h = λ now. now.h ≤ length now.rest.now;
+  loop-h-measure = λ now. length now.rest - now.h;
+  loop-h-then-rest-eq58 = λ now. (now.h ≤ length now.rest.now) × (now.p ≤ 65539) × (now.digits ≤ now.h);
+  loop-h-then-rest-eq58-measure = λ now. length now.rest - now.h;
+  loop-index = λ now. now.index ≤ length now.eps.now;
+  loop-index-measure = λ now. length now.eps - now.index;
+}
+
+abbrev pub backoff_ms {𝓁} : backoff_ms-given {𝓁, _}
+backoff_ms = record {
+  loop-i = λ now. (200 ≤ now.d) × (now.d ≤ 10000);
+  loop-i-measure = λ now. now.attempt - now.i;
+}
+
+abbrev pub impl-OutboundDecl-find {𝓁} : impl-OutboundDecl-find-given {𝓁, _}
+impl-OutboundDecl-find = record {
+  loop-i = λ now. (now.n ≡ length now.self.now.endpoints) × (now.i ≤ now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}

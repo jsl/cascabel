@@ -1,0 +1,1702 @@
+-- Lemmas about the embedding maps and the twins (no Rattle goal). Under specs/
+-- so that client_js can use them too.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, length, pos, refl, true, ℕ, ℤ, ◌++◌, ◌∷◌, ◌≡◌, ◌<◌
+from native.List use get_elem?, get_or, drop, take, set, drop_of_length-le
+from RattleGenerated.Prelude use ◌-◌, ◌≤◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use negsuc, eqb_ℤ, neg_ℤ
+from RattleGenerated.Prelude use ◌≢◌, eqb, ◌+◌, ◌/◌, ◌%◌, ◌≤ℤ◌, ◌<ℤ◌, ◌⊎◌, inl, inr, ◌||◌, not
+from RattleIntegers.Integer use positive_part
+from RattleGenerated.Prelude use cond, ltb, leb, ◌&&◌, ◌^◌, ◌*◌
+from std.List use append_assoc, append-nil, reverse, reverse-cons, reverse-append
+from native.List use lengths
+from Rattle.client_expr.types use SetSpec, Checked, Key
+use Rattle.cascabel_core.specs as core
+from Rattle.client_expr.types use Frame, Token, AttrSpec, Name, OpenElem, Value, FieldDecl, Node, Ty, MsgDecl, wire-Shape, wire-FieldShape, wire-ProcSig, wire-Bound
+from Rattle.client_expr.specs use
+    SValue, STy, SNode, v_int, t_int, n_now, n_rec, embed_value, embed_values, embed_ty, field_tys, embed_node, embed_nodes,
+    embed_valss, clamp, clamp_all, msg_shape_at, payload_shape, shape_at, shape_of, shape_fields, SShape, proc_arity,
+    call_arg_vals, rev_onto, hex_digit, hex_fuel, frame_block, frame_blocks, nodes_ordered_from, node_refs_ok, operands_before, str_ok, sign_len, is_int_text, all_digits, digits_value, to_int_text, field_ty_at, bound_ty, embed_tys, ty_at, in_range, bytes_eq, rm_from, remove_at, digits_fuel, digits, set_at, set_pairs, read_all_from, read_field,
+    is_empty, utf8_go, is_cont, bound_ok, embed_bound, embed_field_bounds, conforms, conforms_field, SBound, sb_int, sb_bool, sb_str, sb_ints, sb_strs, ints_in, strs_fit, str_fits, strs_small, blob_value_fits, blob_values_fit,
+    escape_text, escape_attribute, get_name_bytes, embed_attr, embed_attrs, attrs_bytes, attr_bytes, SAttr,
+    stack_bytes, stack_tags, SFrame, sf_elem, sf_when, sf_each0, sf_each1, embed_frame, embed_frames,
+    sf_has_each, sf_each_count, sf_blocks, sf_block, sf_elems, fs_last, fs_init, fs_set_last, view_step, view_step_child, view_step_child_last, view_step_main, view_step_main_close, view_step_bind, is_starts_child, is_elem_start, view_ok_from, view_ok_opt,
+    tok_skip, open_count, is_block_open, in_list, all_gt, strict_inc,
+    eval_node, eval_from, eval_all, SArg, a_none, rec_value, STok, k_open, k_close, k_void, k_slot, k_text, k_when, k_end_when, k_each, k_end_each, k_textarea, k_select,
+    embed_tok, embed_toks, skip, body, render_body, render_items, render_from, toks_work, is_each_tok
+
+pub embed_values-length : (vs : List Value) → length (embed_values vs) ≡ length vs
+embed_values-length [] = refl
+embed_values-length (v ∷ vs) = grind (embed_values-length vs)
+
+pub embed_values-append : (xs ys : List Value) → embed_values (xs ++ ys) ≡ embed_values xs ++ embed_values ys
+embed_values-append [] ys = refl
+embed_values-append (x ∷ xs) ys = grind (embed_values-append xs ys)
+
+pub embed_values-at : (vs : List Value) (i : ℕ) (v : Value) → get_elem? vs i ≡ Some v
+    → get_or (embed_values vs) i (v_int (pos 0)) ≡ embed_value v
+embed_values-at [] i v h = grind
+embed_values-at (w ∷ vs) zero v h = grind
+embed_values-at (w ∷ vs) (suc i) v h = embed_values-at vs i v h
+
+pub field_tys-length : (fs : List FieldDecl) → length (field_tys fs) ≡ length fs
+field_tys-length [] = refl
+field_tys-length (f ∷ fs) = grind (field_tys-length fs)
+
+pub field_tys-at : (fs : List FieldDecl) (i : ℕ) (f : FieldDecl) → get_elem? fs i ≡ Some f
+    → get_or (field_tys fs) i t_int ≡ embed_ty f.ty
+field_tys-at [] i f h = grind
+field_tys-at (g ∷ fs) zero f h = grind
+field_tys-at (g ∷ fs) (suc i) f h = field_tys-at fs i f h
+
+pub embed_nodes-length : (ns : List Node) → length (embed_nodes ns) ≡ length ns
+embed_nodes-length [] = refl
+embed_nodes-length (n ∷ ns) = grind (embed_nodes-length ns)
+
+pub clamp_all-append : (xs ys : List ℤ) → clamp_all (xs ++ ys) ≡ clamp_all xs ++ clamp_all ys
+clamp_all-append [] ys = refl
+clamp_all-append (x ∷ xs) ys = grind (clamp_all-append xs ys)
+
+pub embed_nodes-drop : (ns : List Node) (i : ℕ) → i < length ns
+    → embed_nodes (drop i ns) ≡ embed_node (get_or ns i Node.Now) ∷ embed_nodes (drop (suc i) ns)
+embed_nodes-drop [] i h = grind
+embed_nodes-drop (n ∷ ns) zero h = refl
+embed_nodes-drop (n ∷ ns) (suc i) h = embed_nodes-drop ns i (grind h)
+
+pub embed_nodes-drop-end : (ns : List Node) (i : ℕ) → length ns ≤ i → embed_nodes (drop i ns) ≡ []
+embed_nodes-drop-end [] i h = grind
+embed_nodes-drop-end (n ∷ ns) zero h = grind
+embed_nodes-drop-end (n ∷ ns) (suc i) h = embed_nodes-drop-end ns i (grind h)
+
+pub embed_values-set : (vs : List Value) (i : ℕ) (v : Value)
+    → embed_values (set vs i v) ≡ set_at (embed_values vs) i (embed_value v)
+embed_values-set [] i v = refl
+embed_values-set (w ∷ vs) zero v = refl
+embed_values-set (w ∷ vs) (suc i) v = grind (embed_values-set vs i v)
+
+pub read_all-step : (tys : List STy) (m : List SValue) (n f : ℕ) → f < n
+    → read_all_from tys m (n - f) f ≡ read_field tys m f ∷ read_all_from tys m (n - suc f) (suc f)
+read_all-step tys m n f h = grind (n - suc f)
+
+pub read_all-end : (tys : List STy) (m : List SValue) (n f : ℕ) → n ≤ f → read_all_from tys m (n - f) f ≡ []
+read_all-end tys m n f h = grind (n - f)
+
+pub set_pairs-step : (l : List SetSpec) (s e : ℕ) (x : SetSpec) → s < e → get_elem? l s ≡ Some x
+    → set_pairs (take (e - s) (drop s l)) ≡ (x.field , x.value) ∷ set_pairs (take (e - suc s) (drop (suc s) l))
+set_pairs-step [] s e x h g = grind
+set_pairs-step (y ∷ l) zero e x h g = grind (e - 1)
+set_pairs-step (y ∷ l) (suc s) e x h g = grind (set_pairs-step l s (e - 1) x (grind h) g)
+
+pub set_pairs-end-count : (l : List SetSpec) (s e : ℕ) → e ≤ s → set_pairs (take (e - s) (drop s l)) ≡ []
+set_pairs-end-count l s e h = let z : e - s ≡ 0 = omega in grind (z)
+
+pub set_pairs-end-list : (l : List SetSpec) (s e : ℕ) → length l ≤ s → set_pairs (take (e - s) (drop s l)) ≡ []
+set_pairs-end-list l s e h = grind (drop_of_length-le l h)
+
+-- Clamping lands in range, and changes nothing in range (were holes in proofs/Twins.antt).
+pub clamp_in_range : (x : ℤ) → in_range (clamp x) ≡ true
+clamp_in_range x = grind (integers)
+
+pub clamp_identity : (x : ℤ) → in_range x ≡ true → clamp x ≡ x
+clamp_identity x h = grind (integers, h)
+
+-- `bytes_eq` is equality of byte strings.
+pub bytes_eq-refl : (a : List ℕ) → bytes_eq a a ≡ true
+bytes_eq-refl [] = refl
+bytes_eq-refl (x ∷ xs) = grind (bytes_eq-refl xs)
+
+pub bytes_eq-length : (a b : List ℕ) → length a ≢ length b → bytes_eq a b ≡ false
+bytes_eq-length [] [] h = absurd (h refl)
+bytes_eq-length [] (y ∷ ys) h = refl
+bytes_eq-length (x ∷ xs) [] h = refl
+bytes_eq-length (x ∷ xs) (y ∷ ys) h = grind (bytes_eq-length xs ys (λ e. h (grind e)))
+
+pub bytes_eq-at : (a b : List ℕ) (i x y : ℕ) → get_elem? a i ≡ Some x → get_elem? b i ≡ Some y → x ≢ y
+    → bytes_eq a b ≡ false
+bytes_eq-at [] b i x y ha hb hxy = grind
+bytes_eq-at (u ∷ a) [] i x y ha hb hxy = grind
+bytes_eq-at (u ∷ a) (w ∷ b) zero x y ha hb hxy = grind
+bytes_eq-at (u ∷ a) (w ∷ b) (suc i) x y ha hb hxy = grind (bytes_eq-at a b i x y ha hb hxy)
+
+-- `rm_from` is `remove_at` from position 0, and keeps everything for a negative index.
+pub rm_from-below : {A : Type 0} (j m : ℕ) (xs : List A) → m < j → rm_from j (pos m) xs ≡ xs
+rm_from-below j m [] h = refl
+rm_from-below j m (x ∷ xs) h = grind (rm_from-below (suc j) m xs (grind h))
+
+pub rm_from-at : {A : Type 0} (j m : ℕ) (xs : List A) → rm_from j (pos (j + m)) xs ≡ remove_at xs m
+rm_from-at j m [] = grind
+rm_from-at j zero (x ∷ xs) = grind (rm_from-below (suc j) j xs (grind))
+rm_from-at j (suc m) (x ∷ xs) = grind (rm_from-at (suc j) m xs)
+
+pub rm_from-neg : {A : Type 0} (j k : ℕ) (xs : List A) → rm_from j (negsuc k) xs ≡ xs
+rm_from-neg j k [] = refl
+rm_from-neg j k (x ∷ xs) = grind (rm_from-neg (suc j) k xs)
+
+pub rm_from-zero : {A : Type 0} (m : ℕ) (xs : List A) → rm_from 0 (pos m) xs ≡ remove_at xs m
+rm_from-zero m xs = grind (rm_from-at 0 m xs)
+
+-- One step of `digits_fuel`, with the fuel as a variable.
+pub digits_fuel-lt : (f v : ℕ) (acc : List ℕ) → 0 < f → v < 10 → digits_fuel f v acc ≡ (48 + v) ∷ acc
+digits_fuel-lt zero v acc h g = absurd (grind h)
+digits_fuel-lt (suc f) v acc h g = grind
+
+pub digits_fuel-ge : (f v : ℕ) (acc : List ℕ) → 0 < f → 10 ≤ v
+    → digits_fuel f v acc ≡ digits_fuel (f - 1) (v / 10) ((48 + v % 10) ∷ acc)
+digits_fuel-ge zero v acc h g = absurd (grind h)
+digits_fuel-ge (suc f) v acc h g = grind
+
+-- One step of `list_remove`'s loop, on `rm_from` over what is left (`drop k xs`, with k = j).
+pub rm_from-skip : {A : Type 0} (j : ℕ) (i : ℤ) (k : ℕ) (xs : List A) → k < length xs → pos 0 ≤ℤ i
+    → positive_part i ≡ j → rm_from j i (drop k xs) ≡ rm_from (suc j) i (drop (suc k) xs)
+rm_from-skip j i k [] h p e = absurd (grind h)
+rm_from-skip j (negsuc m) zero (x ∷ xs) h p e = absurd (grind p)
+rm_from-skip j (pos m) zero (x ∷ xs) h p e = grind
+rm_from-skip j i (suc k) (x ∷ xs) h p e = rm_from-skip j i k xs (grind h) p e
+
+pub rm_from-keep-neg : {A : Type 0} (j : ℕ) (i : ℤ) (k : ℕ) (xs : List A) (x : A) → get_elem? xs k ≡ Some x
+    → i <ℤ pos 0 → rm_from j i (drop k xs) ≡ x ∷ rm_from (suc j) i (drop (suc k) xs)
+rm_from-keep-neg j i k [] x h n = absurd (grind h)
+rm_from-keep-neg j (pos m) zero (y ∷ xs) x h n = absurd (grind n)
+rm_from-keep-neg j (negsuc m) zero (y ∷ xs) x h n = grind
+rm_from-keep-neg j i (suc k) (y ∷ xs) x h n = rm_from-keep-neg j i k xs x h n
+
+pub rm_from-keep-ne : {A : Type 0} (j : ℕ) (i : ℤ) (k : ℕ) (xs : List A) (x : A) → get_elem? xs k ≡ Some x
+    → positive_part i ≢ j → rm_from j i (drop k xs) ≡ x ∷ rm_from (suc j) i (drop (suc k) xs)
+rm_from-keep-ne j i k [] x h n = absurd (grind h)
+rm_from-keep-ne j (pos m) zero (y ∷ xs) x h n = grind
+rm_from-keep-ne j (negsuc m) zero (y ∷ xs) x h n = grind
+rm_from-keep-ne j i (suc k) (y ∷ xs) x h n = rm_from-keep-ne j i k xs x h n
+
+-- Walking `l[s .. e]` (cut at the end of `l`) one element at a time.
+pub take_drop-step : {A : Type 0} (l : List A) (s e : ℕ) (x : A) → s < e → get_elem? l s ≡ Some x
+    → take (e - s) (drop s l) ≡ x ∷ take (e - suc s) (drop (suc s) l)
+take_drop-step [] s e x h g = absurd (grind g)
+take_drop-step (y ∷ l) zero e x h g = let k : e ≡ suc (e - 1) = omega in grind (k)
+take_drop-step (y ∷ l) (suc s) e x h g =
+    let k : e - suc s ≡ (e - 1) - s = omega in
+    let k2 : e - suc (suc s) ≡ (e - 1) - suc s = omega in
+    grind (k, k2, take_drop-step l s (e - 1) x (grind h) g)
+
+pub take_drop-end-count : {A : Type 0} (l : List A) (s e : ℕ) → e ≤ s → take (e - s) (drop s l) ≡ []
+take_drop-end-count l s e h = let z : e - s ≡ 0 = omega in grind (z)
+
+pub take_drop-end-list : {A : Type 0} (l : List A) (s e : ℕ) → length l ≤ s → take (e - s) (drop s l) ≡ []
+take_drop-end-list l s e h = grind (drop_of_length-le l h)
+
+-- `set_at` past the end changes nothing.
+pub set_at-past : {A : Type 0} (l : List A) (i : ℕ) (v : A) → length l ≤ i → set_at l i v ≡ l
+set_at-past [] i v h = refl
+set_at-past (x ∷ l) zero v h = absurd (grind h)
+set_at-past (x ∷ l) (suc i) v h = grind (set_at-past l i v (grind h))
+
+pub embed_valss-append : (xs ys : List (List Value)) → embed_valss (xs ++ ys) ≡ embed_valss xs ++ embed_valss ys
+embed_valss-append [] ys = refl
+embed_valss-append (x ∷ xs) ys = grind (embed_valss-append xs ys)
+
+-- Lookups by recursion agree with the element at that index.
+pub msg_shape_at-at : (ms : List MsgDecl) (t : ℕ) (m : MsgDecl) → get_elem? ms t ≡ Some m
+    → msg_shape_at ms t ≡ payload_shape m.payload
+msg_shape_at-at [] t m h = grind
+msg_shape_at-at (x ∷ ms) zero m h = grind
+msg_shape_at-at (x ∷ ms) (suc t) m h = msg_shape_at-at ms t m h
+
+pub msg_shape_at-past : (ms : List MsgDecl) (t : ℕ) → length ms ≤ t → msg_shape_at ms t ≡ 4096
+msg_shape_at-past [] t h = refl
+msg_shape_at-past (x ∷ ms) zero h = grind
+msg_shape_at-past (x ∷ ms) (suc t) h = msg_shape_at-past ms t (grind h)
+
+pub shape_at-at : (ss : List wire-Shape) (k : ℕ) (x : wire-Shape) → get_elem? ss k ≡ Some x
+    → shape_at ss k ≡ Some (shape_of x)
+shape_at-at [] k x h = grind
+shape_at-at (y ∷ ss) zero x h = grind
+shape_at-at (y ∷ ss) (suc k) x h = shape_at-at ss k x h
+
+pub shape_at-past : (ss : List wire-Shape) (k : ℕ) → length ss ≤ k → shape_at ss k ≡ None
+shape_at-past [] k h = refl
+shape_at-past (y ∷ ss) zero h = grind
+shape_at-past (y ∷ ss) (suc k) h = shape_at-past ss k (grind h)
+
+pub proc_arity-at : (ps : List wire-ProcSig) (k : ℕ) (q : wire-ProcSig) → get_elem? ps k ≡ Some q
+    → proc_arity ps k ≡ length q.args.fields
+proc_arity-at [] k q h = grind
+proc_arity-at (y ∷ ps) zero q h = grind
+proc_arity-at (y ∷ ps) (suc k) q h = proc_arity-at ps k q h
+
+pub field_ty_at-at : (fs : List wire-FieldShape) (i : ℕ) (f : wire-FieldShape) → get_elem? fs i ≡ Some f
+    → field_ty_at (shape_fields fs) i ≡ Some (bound_ty f.bound)
+field_ty_at-at [] i f h = grind
+field_ty_at-at (g ∷ fs) zero f h = grind
+field_ty_at-at (g ∷ fs) (suc i) f h = field_ty_at-at fs i f h
+
+pub field_ty_at-past : (fs : List wire-FieldShape) (i : ℕ) → length fs ≤ i → field_ty_at (shape_fields fs) i ≡ None
+field_ty_at-past [] i h = refl
+field_ty_at-past (g ∷ fs) zero h = grind
+field_ty_at-past (g ∷ fs) (suc i) h = field_ty_at-past fs i (grind h)
+
+-- One step of `call_values`' loop.
+pub call_arg_vals-step : (v : List SValue) (c : List ℕ) (s j n : ℕ) → j < n
+    → call_arg_vals v c (s + j) (n - j)
+      ≡ cond (ltb (s + j) (length c) && ltb (get_or c (s + j) 0) (length v))
+          (get_or v (get_or c (s + j) 0) (v_int (pos 0))) (v_int (pos 0))
+        ∷ call_arg_vals v c (s + suc j) (n - suc j)
+call_arg_vals-step v c s j n h = let k : n - j ≡ suc (n - suc j) = omega in grind (k)
+
+pub call_arg_vals-end : (v : List SValue) (c : List ℕ) (s j n : ℕ) → n ≤ j → call_arg_vals v c (s + j) (n - j) ≡ []
+call_arg_vals-end v c s j n h = let k : n - j ≡ 0 = omega in grind (k)
+
+pub embed_tys-length : (ts : List Ty) → length (embed_tys ts) ≡ length ts
+embed_tys-length [] = refl
+embed_tys-length (t ∷ ts) = grind (embed_tys-length ts)
+
+pub embed_tys-append : (xs ys : List Ty) → embed_tys (xs ++ ys) ≡ embed_tys xs ++ embed_tys ys
+embed_tys-append [] ys = refl
+embed_tys-append (x ∷ xs) ys = grind (embed_tys-append xs ys)
+
+pub ty_at-embed_tys : (ts : List Ty) (j : ℕ) (t : Ty) → get_elem? ts j ≡ Some t → ty_at (embed_tys ts) j ≡ Some (embed_ty t)
+ty_at-embed_tys [] j t h = grind
+ty_at-embed_tys (u ∷ ts) zero t h = grind
+ty_at-embed_tys (u ∷ ts) (suc j) t h = ty_at-embed_tys ts j t h
+
+pub ty_at-field_tys : (fs : List FieldDecl) (j : ℕ) (f : FieldDecl) → get_elem? fs j ≡ Some f
+    → ty_at (field_tys fs) j ≡ Some (embed_ty f.ty)
+ty_at-field_tys [] j f h = grind
+ty_at-field_tys (u ∷ fs) zero f h = grind
+ty_at-field_tys (u ∷ fs) (suc j) f h = ty_at-field_tys fs j f h
+
+pub ty_at-field_tys-past : (fs : List FieldDecl) (j : ℕ) → length fs ≤ j → ty_at (field_tys fs) j ≡ None
+ty_at-field_tys-past [] j h = refl
+ty_at-field_tys-past (u ∷ fs) zero h = grind
+ty_at-field_tys-past (u ∷ fs) (suc j) h = ty_at-field_tys-past fs j (grind h)
+
+-- `is_int_text` as `int_text_ok` computes it: the sign, then 1 to 15 digits.
+pub is_int_text-alt : (s : List ℕ) → is_int_text s
+    ≡ (all_digits (drop (sign_len s) s) && leb 1 (length s - sign_len s) && leb (length s - sign_len s) 15)
+is_int_text-alt [] = refl
+is_int_text-alt (b ∷ rest) = grind
+
+pub to_int_text-alt : (s : List ℕ) → is_int_text s ≡ true
+    → to_int_text s ≡ cond (eqb (sign_len s) 1) (neg_ℤ (pos (digits_value 0 (drop 1 s)))) (pos (digits_value 0 s))
+to_int_text-alt [] h = absurd (grind h)
+to_int_text-alt (b ∷ rest) h = grind (h)
+
+pub pow10-mono : (a b : ℕ) → a ≤ b → 10 ^ a ≤ 10 ^ b
+pow10-mono a zero h = grind
+pow10-mono zero (suc b) h = grind (pow10-mono zero b (grind))
+pow10-mono (suc a) (suc b) h = grind (pow10-mono a b (grind h))
+
+-- `digits_value` grows, and is below 10^15 for at most 15 digits.
+pub digits_value-ge : (acc : ℕ) (l : List ℕ) → acc ≤ digits_value acc l
+digits_value-ge acc [] = grind
+digits_value-ge acc (b ∷ rest) = grind (digits_value-ge (acc * 10 + (b - 48)) rest)
+
+pub digits_value-lt : (acc : ℕ) (l : List ℕ) → all_digits l ≡ true → digits_value acc l < (acc + 1) * 10 ^ length l
+digits_value-lt acc [] h = grind
+digits_value-lt acc (b ∷ rest) h =
+    let ih : digits_value (acc * 10 + (b - 48)) rest < (acc * 10 + (b - 48) + 1) * 10 ^ length rest =
+        digits_value-lt (acc * 10 + (b - 48)) rest (grind h) in
+    let d : b - 48 ≤ 9 = grind h in
+    let m : (acc * 10 + (b - 48) + 1) * 10 ^ length rest ≤ ((acc + 1) * 10) * 10 ^ length rest = grind (d) in
+    grind (ih, m)
+
+pub int_text-bound : (s : List ℕ) → is_int_text s ≡ true → digits_value 0 (drop (sign_len s) s) < 10 ^ 15
+int_text-bound s h =
+    let alt = is_int_text-alt s in
+    let all : all_digits (drop (sign_len s) s) ≡ true = grind (alt, h) in
+    let len : length (drop (sign_len s) s) ≤ 15 = grind (alt, h) in
+    grind (digits_value-lt 0 (drop (sign_len s) s) all, pow10-mono (length (drop (sign_len s) s)) 15 len)
+
+-- One step of `int_text_value`'s loop does not pass the final value.
+pub digits_value-step : (acc b : ℕ) (rest : List ℕ) → acc * 10 + (b - 48) ≤ digits_value acc (b ∷ rest)
+digits_value-step acc b rest = grind (digits_value-ge (acc * 10 + (b - 48)) rest)
+
+-- Per-node operand facts give the whole ordering.
+pub ordered-from-refs : (ns : List Node) (k nstrs : ℕ)
+    → ((j : ℕ) (n : Node) → get_elem? ns j ≡ Some n → node_refs_ok (k + j) nstrs (embed_node n) ≡ true)
+    → nodes_ordered_from k (embed_nodes ns) ≡ true
+ordered-from-refs [] k nstrs h = refl
+ordered-from-refs (n ∷ ns) k nstrs h =
+    let here : node_refs_ok (k + 0) nstrs (embed_node n) ≡ true = h 0 n refl in
+    let rest : nodes_ordered_from (suc k) (embed_nodes ns) ≡ true =
+        ordered-from-refs ns (suc k) nstrs (λ j m g. let e : k + suc j ≡ suc k + j = omega in grind (h (suc j) m g, e)) in
+    grind (here, rest)
+
+pub int_text-digits : (s : List ℕ) → is_int_text s ≡ true → all_digits (drop (sign_len s) s) ≡ true
+int_text-digits s h = grind (is_int_text-alt s, h)
+
+pub sign_len-at0 : (s : List ℕ) (b : ℕ) → get_elem? s 0 ≡ Some b → sign_len s ≡ cond (eqb b 45) 1 0
+sign_len-at0 [] b h = grind
+sign_len-at0 (c ∷ s) b h = grind
+
+pub sign_len-nil : (s : List ℕ) → length s ≡ 0 → sign_len s ≡ 0
+sign_len-nil [] h = refl
+sign_len-nil (c ∷ s) h = grind
+
+pub frame_blocks-append : (xs ys : List Frame) → frame_blocks (xs ++ ys) ≡ frame_blocks xs + frame_blocks ys
+frame_blocks-append [] ys = grind
+frame_blocks-append (x ∷ xs) ys = grind (frame_blocks-append xs ys)
+
+pub frame_blocks-le : (xs : List Frame) → frame_blocks xs ≤ length xs
+frame_blocks-le [] = grind
+frame_blocks-le (Frame.Elem ∷ xs) = grind (frame_blocks-le xs)
+frame_blocks-le (Frame.When ∷ xs) = grind (frame_blocks-le xs)
+frame_blocks-le (Frame.Each m c ∷ xs) = grind (frame_blocks-le xs)
+
+pub frame_blocks-set-each : (xs : List Frame) (i : ℕ) (m c m2 c2 : ℕ) → get_elem? xs i ≡ Some (Frame.Each m c)
+    → frame_blocks (set xs i (Frame.Each m2 c2)) ≡ frame_blocks xs
+frame_blocks-set-each [] i m c m2 c2 h = grind
+frame_blocks-set-each (x ∷ xs) zero m c m2 c2 h = grind
+frame_blocks-set-each (x ∷ xs) (suc i) m c m2 c2 h = grind (frame_blocks-set-each xs i m c m2 c2 h)
+
+pub frame_blocks-last : (l : List Frame) (f : Frame) → get_elem? l (length l - 1) ≡ Some f
+    → frame_blocks l ≡ frame_blocks (take (length l - 1) l) + frame_block f
+frame_blocks-last [] f h = grind
+frame_blocks-last (x ∷ []) f h = grind
+frame_blocks-last (x ∷ y ∷ rest) f h = grind (frame_blocks-last (y ∷ rest) f (grind h))
+
+pub rev_onto-append : (xs ys acc : List ℕ) → rev_onto (xs ++ ys) acc ≡ rev_onto ys (rev_onto xs acc)
+rev_onto-append [] ys acc = refl
+rev_onto-append (x ∷ xs) ys acc = grind (rev_onto-append xs ys (x ∷ acc))
+
+pub rev_onto-snoc : (xs : List ℕ) (d : ℕ) → rev_onto (xs ++ (d ∷ [])) [] ≡ d ∷ rev_onto xs []
+rev_onto-snoc xs d = grind (rev_onto-append xs (d ∷ []) [])
+
+pub take-last : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ Some x → take (suc i) l ≡ take i l ++ (x ∷ [])
+take-last [] i x h = grind
+take-last (y ∷ l) zero x h = grind
+take-last (y ∷ l) (suc i) x h = grind (take-last l i x (grind h))
+
+
+-- `fnv1a_hex`'s digit loop, one step: emit the low digit, keep the rest of `h`.
+pub hex-step : (k h d : ℕ) (rev target : List ℕ) → k < 16 → d ≡ hex_digit (h % 16)
+    → hex_fuel (16 - k) h (rev_onto rev []) ≡ target
+    → hex_fuel (16 - suc k) (h / 16) (rev_onto (rev ++ (d ∷ [])) []) ≡ target
+hex-step k h d rev target lt hd inv =
+    let e : 16 - k ≡ suc (16 - suc k) = omega in
+    grind (e, inv, hd, rev_onto-snoc rev d)
+
+-- `fnv1a_hex`'s copy loop, one step: `rev[i]` moves from the reversed prefix to `out`.
+pub rev_copy-step : (out rev target : List ℕ) (i x : ℕ) → get_elem? rev i ≡ Some x
+    → out ++ rev_onto (take (suc i) rev) [] ≡ target
+    → (out ++ (x ∷ [])) ++ rev_onto (take i rev) [] ≡ target
+rev_copy-step out rev target i x g inv =
+    let tl = take-last rev i x g in
+    let ro = rev_onto-snoc (take i rev) x in
+    grind (tl, ro, inv, append_assoc out (x ∷ []) (rev_onto (take i rev) []))
+
+-- Every element of the list is below `n` (`block_ends`' open blocks).
+abbrev pub all_below : ℕ → List ℕ → Bool
+all_below n [] = true
+all_below n (x ∷ xs) = ltb x n && all_below n xs
+
+pub all_below-snoc : (n m : ℕ) (xs : List ℕ) → all_below n xs ≡ true → m < suc n → all_below (suc n) (xs ++ (m ∷ [])) ≡ true
+all_below-snoc n m [] h lt = grind
+all_below-snoc n m (x ∷ xs) h lt = grind (all_below-snoc n m xs (grind h) lt)
+
+pub all_below-suc : (n : ℕ) (xs : List ℕ) → all_below n xs ≡ true → all_below (suc n) xs ≡ true
+all_below-suc n [] h = refl
+all_below-suc n (x ∷ xs) h = grind (all_below-suc n xs (grind h))
+
+pub all_below-take : (n k : ℕ) (xs : List ℕ) → all_below n xs ≡ true → all_below n (take k xs) ≡ true
+all_below-take n zero xs h = grind
+all_below-take n (suc k) [] h = grind
+all_below-take n (suc k) (x ∷ xs) h = grind (all_below-take n k xs (grind h))
+
+pub all_below-get : (n j x : ℕ) (xs : List ℕ) → all_below n xs ≡ true → get_elem? xs j ≡ Some x → x < n
+all_below-get n j x [] h g = grind
+all_below-get n zero x (y ∷ xs) h g = grind
+all_below-get n (suc j) x (y ∷ xs) h g = grind (all_below-get n j x xs (grind h) (grind g))
+
+pub is_empty-eqb : {A : Type 0} (xs : List A) → is_empty xs ≡ eqb (length xs) 0
+is_empty-eqb [] = refl
+is_empty-eqb (_ ∷ _) = grind
+
+pub embed_field_bounds-length : (fs : List wire-FieldShape) → length (embed_field_bounds fs) ≡ length fs
+embed_field_bounds-length [] = refl
+embed_field_bounds-length (f ∷ fs) = grind (embed_field_bounds-length fs)
+
+pub embed_field_bounds-drop : (fs : List wire-FieldShape) (i : ℕ) (f : wire-FieldShape) → get_elem? fs i ≡ Some f
+    → embed_field_bounds (drop i fs) ≡ embed_bound f.bound ∷ embed_field_bounds (drop (suc i) fs)
+embed_field_bounds-drop [] i f h = grind
+embed_field_bounds-drop (g ∷ fs) zero f h = grind
+embed_field_bounds-drop (g ∷ fs) (suc i) f h = embed_field_bounds-drop fs i f h
+
+pub embed_values-drop : (vs : List Value) (i : ℕ) (v : Value) → get_elem? vs i ≡ Some v
+    → embed_values (drop i vs) ≡ embed_value v ∷ embed_values (drop (suc i) vs)
+embed_values-drop [] i v h = grind
+embed_values-drop (w ∷ vs) zero v h = grind
+embed_values-drop (w ∷ vs) (suc i) v h = embed_values-drop vs i v h
+
+pub conforms-length-ne : (bs : List SBound) (vs : List SValue) → length bs ≢ length vs → conforms bs vs ≡ false
+conforms-length-ne [] [] h = absurd (h refl)
+conforms-length-ne [] (v ∷ vs) h = refl
+conforms-length-ne (b ∷ bs) [] h = refl
+conforms-length-ne (b ∷ bs) (v ∷ vs) h = grind (conforms-length-ne bs vs (λ e. h (grind e)))
+
+pub conforms-end : (fs : List wire-FieldShape) (vs : List Value) (i : ℕ) → length fs ≡ length vs → length fs ≤ i
+    → conforms (embed_field_bounds (drop i fs)) (embed_values (drop i vs)) ≡ true
+conforms-end fs vs i eq le =
+    let d1 = drop_of_length-le fs {i = i} le in
+    let d2 = drop_of_length-le vs {i = i} (grind (eq, le)) in
+    grind (d1, d2)
+
+pub strs_fit-small : (cap : ℕ) (ss : List (List ℕ)) → cap ≤ 65536 → strs_fit cap ss ≡ true → strs_small ss ≡ true
+strs_fit-small cap [] le h = refl
+strs_fit-small cap (s ∷ ss) le h = grind (strs_fit-small cap ss le (grind h))
+
+pub conforms_field-blob_fit : (b : wire-Bound) (v : Value) → bound_ok b ≡ true
+    → conforms_field (embed_bound b) (embed_value v) ≡ true → blob_value_fits (embed_value v) ≡ true
+conforms_field-blob_fit (wire-Bound.Int _ _) (Value.Int _) ok cf = refl
+conforms_field-blob_fit wire-Bound.Bool (Value.Bool _) ok cf = refl
+conforms_field-blob_fit (wire-Bound.Str cap) (Value.Str s) ok cf = grind (ok, cf)
+conforms_field-blob_fit (wire-Bound.Ints max_len _ _) (Value.Ints xs) ok cf = grind (ok, cf)
+conforms_field-blob_fit (wire-Bound.Strs max_len cap) (Value.Strs ss) ok cf =
+    grind (ok, cf, strs_fit-small cap ss (grind ok) (grind cf))
+conforms_field-blob_fit (wire-Bound.Int _ _) (Value.Bool _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Int _ _) (Value.Str _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Int _ _) (Value.Ints _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Int _ _) (Value.Strs _) ok cf = absurd (grind cf)
+conforms_field-blob_fit wire-Bound.Bool (Value.Int _) ok cf = absurd (grind cf)
+conforms_field-blob_fit wire-Bound.Bool (Value.Str _) ok cf = absurd (grind cf)
+conforms_field-blob_fit wire-Bound.Bool (Value.Ints _) ok cf = absurd (grind cf)
+conforms_field-blob_fit wire-Bound.Bool (Value.Strs _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Str _) (Value.Int _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Str _) (Value.Bool _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Str _) (Value.Ints _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Str _) (Value.Strs _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Ints _ _ _) (Value.Int _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Ints _ _ _) (Value.Bool _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Ints _ _ _) (Value.Str _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Ints _ _ _) (Value.Strs _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Strs _ _) (Value.Int _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Strs _ _) (Value.Bool _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Strs _ _) (Value.Str _) ok cf = absurd (grind cf)
+conforms_field-blob_fit (wire-Bound.Strs _ _) (Value.Ints _) ok cf = absurd (grind cf)
+
+pub conforms_blob_fit : (fs : List wire-FieldShape) (vs : List Value)
+    → ((i : ℕ) (f : wire-FieldShape) → get_elem? fs i ≡ Some f → bound_ok f.bound ≡ true)
+    → conforms (embed_field_bounds fs) (embed_values vs) ≡ true
+    → blob_values_fit (embed_values vs) ≡ true
+conforms_blob_fit [] [] ok cf = refl
+conforms_blob_fit [] (v ∷ vs) ok cf = absurd (grind cf)
+conforms_blob_fit (f ∷ fs) [] ok cf = absurd (grind cf)
+conforms_blob_fit (f ∷ fs) (v ∷ vs) ok cf =
+    let f_ok = ok 0 f refl in
+    let rest_ok : (i : ℕ) (g : wire-FieldShape) → get_elem? fs i ≡ Some g → bound_ok g.bound ≡ true =
+        λ i g hg. ok (suc i) g hg in
+    grind (conforms_field-blob_fit f.bound v f_ok (grind cf), conforms_blob_fit fs vs rest_ok (grind cf))
+
+pub utf8_go-short1 : (lo hi : ℕ) (s : List ℕ) → length s < 1 → utf8_go 1 lo hi s ≡ false
+utf8_go-short1 lo hi [] lt = refl
+utf8_go-short1 lo hi (b ∷ _) lt = absurd (grind lt)
+
+pub utf8_go-short2 : (lo hi : ℕ) (s : List ℕ) → length s < 2 → utf8_go 2 lo hi s ≡ false
+utf8_go-short2 lo hi [] lt = refl
+utf8_go-short2 lo hi (b ∷ []) lt = grind
+utf8_go-short2 lo hi (b ∷ c ∷ _) lt = absurd (grind lt)
+
+pub utf8_go-short3 : (lo hi : ℕ) (s : List ℕ) → length s < 3 → utf8_go 3 lo hi s ≡ false
+utf8_go-short3 lo hi [] lt = refl
+utf8_go-short3 lo hi (b ∷ []) lt = grind
+utf8_go-short3 lo hi (b ∷ c ∷ []) lt = grind
+utf8_go-short3 lo hi (b ∷ c ∷ d ∷ _) lt = absurd (grind lt)
+
+pub drop-at : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ Some x
+    → drop i xs ≡ x ∷ drop (suc i) xs
+drop-at [] i x h = absurd (grind h)
+drop-at (y ∷ xs) zero x h = grind
+drop-at (y ∷ xs) (suc i) x h = drop-at xs i x h
+
+pub utf8_go-step1 : (s : List ℕ) (i b0 : ℕ) → get_elem? s i ≡ Some b0 → b0 < 128
+    → utf8_go 0 0 0 (drop i s) ≡ utf8_go 0 0 0 (drop (i + 1) s)
+utf8_go-step1 s i b0 g0 lt =
+    let d0 = drop-at s i b0 g0 in
+    let e : suc i ≡ i + 1 = omega in
+    grind (d0, e)
+
+pub utf8_go-step2 : (s : List ℕ) (i b0 b1 : ℕ) → get_elem? s i ≡ Some b0 → get_elem? s (i + 1) ≡ Some b1
+    → 194 ≤ b0 → b0 ≤ 223 → is_cont b1 ≡ true
+    → utf8_go 0 0 0 (drop i s) ≡ utf8_go 0 0 0 (drop (i + 2) s)
+utf8_go-step2 s i b0 b1 g0 g1 ge le c1 =
+    let d0 = drop-at s i b0 g0 in
+    let e1 : suc i ≡ i + 1 = omega in
+    let d1 = drop-at s (i + 1) b1 g1 in
+    let e2 : suc (i + 1) ≡ i + 2 = omega in
+    grind (d0, e1, d1, e2, ge, le, c1)
+
+pub utf8_go-step3 : (s : List ℕ) (i b0 b1 b2 : ℕ) → get_elem? s i ≡ Some b0 → get_elem? s (i + 1) ≡ Some b1
+    → get_elem? s (i + 2) ≡ Some b2 → 224 ≤ b0 → b0 ≤ 239 → is_cont b1 ≡ true → is_cont b2 ≡ true
+    → (b0 ≡ 224 → 160 ≤ b1) → (b0 ≡ 237 → b1 < 160)
+    → utf8_go 0 0 0 (drop i s) ≡ utf8_go 0 0 0 (drop (i + 3) s)
+utf8_go-step3 s i b0 b1 b2 g0 g1 g2 ge le c1 c2 h224 h237 =
+    let d0 = drop-at s i b0 g0 in
+    let e1 : suc i ≡ i + 1 = omega in
+    let d1 = drop-at s (i + 1) b1 g1 in
+    let e2 : suc (i + 1) ≡ i + 2 = omega in
+    let d2 = drop-at s (i + 2) b2 g2 in
+    let e3 : suc (i + 2) ≡ i + 3 = omega in
+    grind (d0, e1, d1, e2, d2, e3, ge, le, c1, c2, h224, h237)
+
+pub utf8_go-step4 : (s : List ℕ) (i b0 b1 b2 b3 : ℕ) → get_elem? s i ≡ Some b0 → get_elem? s (i + 1) ≡ Some b1
+    → get_elem? s (i + 2) ≡ Some b2 → get_elem? s (i + 3) ≡ Some b3
+    → 240 ≤ b0 → b0 ≤ 244 → is_cont b1 ≡ true → is_cont b2 ≡ true → is_cont b3 ≡ true
+    → (b0 ≡ 240 → 144 ≤ b1) → (b0 ≡ 244 → b1 < 144)
+    → utf8_go 0 0 0 (drop i s) ≡ utf8_go 0 0 0 (drop (i + 4) s)
+utf8_go-step4 s i b0 b1 b2 b3 g0 g1 g2 g3 ge le c1 c2 c3 h240 h244 =
+    let d0 = drop-at s i b0 g0 in
+    let e1 : suc i ≡ i + 1 = omega in
+    let d1 = drop-at s (i + 1) b1 g1 in
+    let e2 : suc (i + 1) ≡ i + 2 = omega in
+    let d2 = drop-at s (i + 2) b2 g2 in
+    let e3 : suc (i + 2) ≡ i + 3 = omega in
+    let d3 = drop-at s (i + 3) b3 g3 in
+    let e4 : suc (i + 3) ≡ i + 4 = omega in
+    grind (d0, e1, d1, e2, d2, e3, d3, e4, ge, le, c1, c2, c3, h240, h244)
+
+-- Core <-> client_expr spec equivalences for HTML/attribute escaping and bytes
+pub core_escape_text-eq : (s : List ℕ) → core.escape_text s ≡ escape_text s
+core_escape_text-eq [] = refl
+core_escape_text-eq (b ∷ rest) = grind (core_escape_text-eq rest)
+
+pub core_escape_attr-eq : (s : List ℕ) → core.escape_attribute s ≡ escape_attribute s
+core_escape_attr-eq [] = refl
+core_escape_attr-eq (b ∷ rest) = grind (core_escape_attr-eq rest)
+
+pub core_attribute-eq : (n v : List ℕ) → core.attribute n v ≡ (32 ∷ n) ++ (61 ∷ 34 ∷ escape_attribute v) ++ (34 ∷ [])
+core_attribute-eq n v = grind (core_escape_attr-eq v, append_assoc)
+
+pub core_element_bytes-eq : (t a c : List ℕ)
+    → core.element_bytes t a c ≡ ((60 ∷ t) ++ a ++ (62 ∷ [])) ++ c ++ ((60 ∷ 47 ∷ t) ++ (62 ∷ []))
+core_element_bytes-eq t a c = grind (append_assoc)
+
+pub core_void_element_bytes-eq : (t a : List ℕ)
+    → core.void_element_bytes t a ≡ (60 ∷ t) ++ a ++ (62 ∷ [])
+core_void_element_bytes-eq t a = grind (append_assoc)
+
+pub get_or-at : {A : Type 0} (xs : List A) (i : ℕ) (x d : A) → get_elem? xs i ≡ Some x → get_or xs i d ≡ x
+get_or-at [] i x d h = absurd (grind h)
+get_or-at (y ∷ xs) zero x d h = grind
+get_or-at (y ∷ xs) (suc i) x d h = get_or-at xs i x d h
+
+pub get_name_bytes-at : (ids : List Name) (i : ℕ) (n : Name) → get_elem? ids i ≡ Some n → get_name_bytes ids i ≡ n.bytes
+get_name_bytes-at [] i n h = absurd (grind h)
+get_name_bytes-at (m ∷ ids) zero n h = grind
+get_name_bytes-at (m ∷ ids) (suc i) n h = get_name_bytes-at ids i n h
+
+-- `stack_bytes` / `stack_tags` under `append`
+pub stack_bytes-set-last : (st : List OpenElem) (o : OpenElem) (h : List ℕ)
+    → 0 < length st → get_elem? st (length st - 1) ≡ Some o
+    → stack_bytes (set st (length st - 1) (record { tag = o.tag ; attrs = o.attrs ; children = o.children ++ h }))
+      ≡ stack_bytes st ++ h
+stack_bytes-set-last [] o h lt g = absurd (grind lt)
+stack_bytes-set-last (x ∷ []) o h lt g = grind (append_assoc, append-nil)
+stack_bytes-set-last (x ∷ y ∷ st) o h lt g =
+    let ih = stack_bytes-set-last (y ∷ st) o h (grind) (grind g) in
+    grind (ih, append_assoc)
+
+pub stack_tags-set-last : (st : List OpenElem) (o : OpenElem) (h : List ℕ)
+    → 0 < length st → get_elem? st (length st - 1) ≡ Some o
+    → stack_tags (set st (length st - 1) (record { tag = o.tag ; attrs = o.attrs ; children = o.children ++ h }))
+      ≡ stack_tags st
+stack_tags-set-last [] o h lt g = absurd (grind lt)
+stack_tags-set-last (x ∷ []) o h lt g = grind
+stack_tags-set-last (x ∷ y ∷ st) o h lt g =
+    let ih = stack_tags-set-last (y ∷ st) o h (grind) (grind g) in
+    grind (ih)
+
+-- `embed_frames` lemmas for `check_view`
+pub embed_frames-append : (xs ys : List Frame) → embed_frames (xs ++ ys) ≡ embed_frames xs ++ embed_frames ys
+embed_frames-append [] ys = refl
+embed_frames-append (x ∷ xs) ys = grind (embed_frames-append xs ys)
+
+pub embed_frames-init : (xs : List Frame) → embed_frames (take (length xs - 1) xs) ≡ fs_init (embed_frames xs)
+embed_frames-init [] = refl
+embed_frames-init (x ∷ []) = refl
+embed_frames-init (x ∷ y ∷ xs) = grind (embed_frames-init (y ∷ xs))
+
+pub embed_frames-last-some : (xs : List Frame) (f : Frame) → get_elem? xs (length xs - 1) ≡ Some f
+    → fs_last (embed_frames xs) ≡ Some (embed_frame f)
+embed_frames-last-some [] f h = absurd (grind h)
+embed_frames-last-some (x ∷ []) f h = grind
+embed_frames-last-some (x ∷ y ∷ xs) f h = embed_frames-last-some (y ∷ xs) f (grind h)
+
+pub embed_frames-last-none : (xs : List Frame) → length xs ≡ 0 → fs_last (embed_frames xs) ≡ None
+embed_frames-last-none [] h = refl
+embed_frames-last-none (x ∷ xs) h = absurd (grind h)
+
+pub embed_frames-set-last : (xs : List Frame) (f g : Frame) → get_elem? xs (length xs - 1) ≡ Some f
+    → embed_frames (set xs (length xs - 1) g) ≡ fs_set_last (embed_frames xs) (embed_frame g)
+embed_frames-set-last [] f g h = absurd (grind h)
+embed_frames-set-last (x ∷ []) f g h = refl
+embed_frames-set-last (x ∷ y ∷ xs) f g h = grind (embed_frames-set-last (y ∷ xs) f g (grind h))
+
+pub sf_blocks-embed : (xs : List Frame) → sf_blocks (embed_frames xs) ≡ frame_blocks xs
+sf_blocks-embed [] = refl
+sf_blocks-embed (Frame.Elem ∷ xs) = grind (sf_blocks-embed xs)
+sf_blocks-embed (Frame.When ∷ xs) = grind (sf_blocks-embed xs)
+sf_blocks-embed (Frame.Each m zero ∷ xs) = grind (sf_blocks-embed xs)
+sf_blocks-embed (Frame.Each m (suc c) ∷ xs) = grind (sf_blocks-embed xs)
+
+pub sf_has_each-eq : (fs : List SFrame) → sf_has_each fs ≡ ltb 0 (sf_each_count fs)
+sf_has_each-eq [] = refl
+sf_has_each-eq (sf_elem ∷ fs) = sf_has_each-eq fs
+sf_has_each-eq (sf_when ∷ fs) = sf_has_each-eq fs
+sf_has_each-eq (sf_each0 ∷ fs) = grind
+sf_has_each-eq (sf_each1 ∷ fs) = grind
+
+pub sf_each_count-append : (xs ys : List SFrame) → sf_each_count (xs ++ ys) ≡ sf_each_count xs + sf_each_count ys
+sf_each_count-append [] ys = grind
+sf_each_count-append (sf_elem ∷ xs) ys = sf_each_count-append xs ys
+sf_each_count-append (sf_when ∷ xs) ys = sf_each_count-append xs ys
+sf_each_count-append (sf_each0 ∷ xs) ys = grind (sf_each_count-append xs ys)
+sf_each_count-append (sf_each1 ∷ xs) ys = grind (sf_each_count-append xs ys)
+
+pub sf_each_count-set-each1 : (fs : List SFrame) → fs_last fs ≡ Some sf_each0
+    → sf_each_count (fs_set_last fs sf_each1) ≡ sf_each_count fs
+sf_each_count-set-each1 [] h = refl
+sf_each_count-set-each1 (f ∷ []) h = grind h
+sf_each_count-set-each1 (sf_elem ∷ x ∷ fs) h = sf_each_count-set-each1 (x ∷ fs) h
+sf_each_count-set-each1 (sf_when ∷ x ∷ fs) h = sf_each_count-set-each1 (x ∷ fs) h
+sf_each_count-set-each1 (sf_each0 ∷ x ∷ fs) h = grind (sf_each_count-set-each1 (x ∷ fs) h)
+sf_each_count-set-each1 (sf_each1 ∷ x ∷ fs) h = grind (sf_each_count-set-each1 (x ∷ fs) h)
+
+pub sf_each_count-init-each1 : (fs : List SFrame) → fs_last fs ≡ Some sf_each1
+    → sf_each_count (fs_init fs) + 1 ≡ sf_each_count fs
+sf_each_count-init-each1 [] h = absurd (grind h)
+sf_each_count-init-each1 (f ∷ []) h = grind h
+sf_each_count-init-each1 (sf_elem ∷ x ∷ fs) h = sf_each_count-init-each1 (x ∷ fs) h
+sf_each_count-init-each1 (sf_when ∷ x ∷ fs) h = sf_each_count-init-each1 (x ∷ fs) h
+sf_each_count-init-each1 (sf_each0 ∷ x ∷ fs) h = grind (sf_each_count-init-each1 (x ∷ fs) h)
+sf_each_count-init-each1 (sf_each1 ∷ x ∷ fs) h = grind (sf_each_count-init-each1 (x ∷ fs) h)
+
+pub sf_each_count-init-other : (fs : List SFrame) → fs_last fs ≡ Some sf_elem ⊎ fs_last fs ≡ Some sf_when
+    → sf_each_count (fs_init fs) ≡ sf_each_count fs
+sf_each_count-init-other [] h = refl
+sf_each_count-init-other (sf_elem ∷ []) h = refl
+sf_each_count-init-other (sf_when ∷ []) h = refl
+sf_each_count-init-other (sf_each0 ∷ []) (inl h) = absurd (grind h)
+sf_each_count-init-other (sf_each0 ∷ []) (inr h) = absurd (grind h)
+sf_each_count-init-other (sf_each1 ∷ []) (inl h) = absurd (grind h)
+sf_each_count-init-other (sf_each1 ∷ []) (inr h) = absurd (grind h)
+sf_each_count-init-other (sf_elem ∷ x ∷ fs) h = sf_each_count-init-other (x ∷ fs) h
+sf_each_count-init-other (sf_when ∷ x ∷ fs) h = sf_each_count-init-other (x ∷ fs) h
+sf_each_count-init-other (sf_each0 ∷ x ∷ fs) h = grind (sf_each_count-init-other (x ∷ fs) h)
+sf_each_count-init-other (sf_each1 ∷ x ∷ fs) h = grind (sf_each_count-init-other (x ∷ fs) h)
+
+-- `block_ends` helpers
+pub in_list-append-fresh : (x y : ℕ) (xs : List ℕ) → x ≢ y → in_list x (xs ++ (y ∷ [])) ≡ in_list x xs
+in_list-append-fresh x y [] ne = grind ne
+in_list-append-fresh x y (z ∷ xs) ne = grind (in_list-append-fresh x y xs ne)
+
+pub in_list-append-same : (x : ℕ) (xs : List ℕ) → in_list x (xs ++ (x ∷ [])) ≡ true
+in_list-append-same x [] = grind
+in_list-append-same x (z ∷ xs) = grind (in_list-append-same x xs)
+
+pub in_list-init-fresh : (x : ℕ) (xs : List ℕ) → all_below x xs ≡ true → in_list x xs ≡ false
+in_list-init-fresh x [] h = refl
+in_list-init-fresh x (y ∷ xs) h = grind (in_list-init-fresh x xs (grind h))
+
+pub in_list-take-ne : (x j : ℕ) (xs : List ℕ) → 0 < length xs → get_elem? xs (length xs - 1) ≡ Some j
+    → x ≢ j → in_list x (take (length xs - 1) xs) ≡ in_list x xs
+in_list-take-ne x j [] lt g ne = absurd (grind lt)
+in_list-take-ne x j (y ∷ []) lt g ne = grind (g, ne)
+in_list-take-ne x j (y ∷ z ∷ xs) lt g ne = grind (in_list-take-ne x j (z ∷ xs) (grind) (grind g) ne)
+
+pub all_below-no-eq : (x : ℕ) (xs : List ℕ) → all_below x xs ≡ true → in_list x xs ≡ false
+all_below-no-eq x [] h = refl
+all_below-no-eq x (y ∷ xs) h = grind (all_below-no-eq x xs (grind h))
+
+pub all_gt-snoc : (x y : ℕ) (xs : List ℕ) → all_gt x xs ≡ true → x < y → all_gt x (xs ++ (y ∷ [])) ≡ true
+all_gt-snoc x y [] h lt = grind lt
+all_gt-snoc x y (z ∷ xs) h lt = grind (all_gt-snoc x y xs (grind h) lt)
+
+pub strict_inc-snoc : (y : ℕ) (xs : List ℕ) → strict_inc xs ≡ true → all_below y xs ≡ true
+    → strict_inc (xs ++ (y ∷ [])) ≡ true
+strict_inc-snoc y [] h ab = refl
+strict_inc-snoc y (x ∷ xs) h ab = grind (all_gt-snoc x y xs (grind h) (grind ab), strict_inc-snoc y xs (grind h) (grind ab))
+
+pub all_gt-take : (x k : ℕ) (xs : List ℕ) → all_gt x xs ≡ true → all_gt x (take k xs) ≡ true
+all_gt-take x zero xs h = refl
+all_gt-take x (suc k) [] h = refl
+all_gt-take x (suc k) (y ∷ xs) h = grind (all_gt-take x k xs (grind h))
+
+pub strict_inc-take : (k : ℕ) (xs : List ℕ) → strict_inc xs ≡ true → strict_inc (take k xs) ≡ true
+strict_inc-take zero xs h = refl
+strict_inc-take (suc k) [] h = refl
+strict_inc-take (suc k) (x ∷ xs) h = grind (all_gt-take x k xs (grind h), strict_inc-take k xs (grind h))
+
+pub all_gt-last : (x y : ℕ) (xs : List ℕ) → 0 < length xs → get_elem? xs (length xs - 1) ≡ Some y
+    → all_gt x xs ≡ true → x < y
+all_gt-last x y [] lt g h = absurd (grind lt)
+all_gt-last x y (z ∷ []) lt g h = grind
+all_gt-last x y (z ∷ w ∷ xs) lt g h = all_gt-last x y (w ∷ xs) (grind) (grind g) (grind h)
+
+pub strict_inc-last-not-in-init : (j : ℕ) (xs : List ℕ) → strict_inc xs ≡ true → 0 < length xs
+    → get_elem? xs (length xs - 1) ≡ Some j → in_list j (take (length xs - 1) xs) ≡ false
+strict_inc-last-not-in-init j [] inc lt g = absurd (grind lt)
+strict_inc-last-not-in-init j (x ∷ []) inc lt g = refl
+strict_inc-last-not-in-init j (x ∷ y ∷ xs) inc lt g =
+    let ltxj : x < j = all_gt-last x j (y ∷ xs) (grind) (grind g) (grind inc) in
+    let ih = strict_inc-last-not-in-init j (y ∷ xs) (grind inc) (grind) (grind g) in
+    grind (ltxj, ih)
+
+pub open_count-step : (ts : List Token) (i d : ℕ) (t : Token) → get_elem? ts i ≡ Some t
+    → open_count d (drop i ts) ≡ Some 0 → open_count d (t ∷ drop (suc i) ts) ≡ Some 0
+open_count-step ts i d t g h =
+    let d0 = drop-at ts i t g in
+    grind (d0, h)
+
+-- `block_ends` push / pop / step preservation lemmas
+pub get_elem-snoc : {A : Type 0} (xs : List A) (y : A) (p : ℕ) (x : A) → get_elem? (xs ++ (y ∷ [])) p ≡ Some x
+    → (p < length xs × get_elem? xs p ≡ Some x) ⊎ (p ≡ length xs × x ≡ y)
+    -- wait: polymorphic in A for `x : A`
+get_elem-snoc [] y zero x h = inr (grind h)
+get_elem-snoc [] y (suc p) x h = absurd (grind h)
+get_elem-snoc (z ∷ xs) y zero x h = inl (grind h)
+get_elem-snoc (z ∷ xs) y (suc p) x h =
+    let f : _ → (suc p < length (z ∷ xs) × get_elem? (z ∷ xs) (suc p) ≡ Some x) ⊎ (suc p ≡ length (z ∷ xs) × x ≡ y) =
+        elim [ inl q ↦ inl (grind q) | inr q ↦ inr (grind q) ] in
+    f (get_elem-snoc xs y p x (grind h))
+
+pub get_elem-set : {A : Type 0} (xs : List A) (k j : ℕ) (v x : A) → get_elem? (set xs k v) j ≡ Some x
+    → (j ≡ k × x ≡ v) ⊎ (j ≢ k × get_elem? xs j ≡ Some x)
+get_elem-set [] k j v x h = absurd (grind h)
+get_elem-set (y ∷ xs) zero zero v x h = inl (grind h)
+get_elem-set (y ∷ xs) zero (suc j) v x h = inr (grind h)
+get_elem-set (y ∷ xs) (suc k) zero v x h = inr (grind h)
+get_elem-set (y ∷ xs) (suc k) (suc j) v x h =
+    let f : _ → (suc j ≡ suc k × x ≡ v) ⊎ (suc j ≢ suc k × get_elem? (y ∷ xs) (suc j) ≡ Some x) =
+        elim [ inl q ↦ inl (grind q) | inr q ↦ inr (grind q) ] in
+    f (get_elem-set xs k j v x h)
+
+pub get_elem-take : {A : Type 0} (xs : List A) (k p : ℕ) (x : A) → get_elem? (take k xs) p ≡ Some x
+    → p < k × get_elem? xs p ≡ Some x
+get_elem-take [] k p x h = absurd (grind h)
+get_elem-take (y ∷ xs) zero p x h = absurd (grind h)
+get_elem-take (y ∷ xs) (suc k) zero x h = grind h
+get_elem-take (y ∷ xs) (suc k) (suc p) x h =
+    let r = get_elem-take xs k p x h in
+    grind r
+
+pub length-take-le : {A : Type 0} (k : ℕ) (xs : List A) → k ≤ length xs → length (take k xs) ≡ k
+length-take-le zero xs h = refl
+length-take-le (suc k) [] h = absurd (grind h)
+length-take-le (suc k) (y ∷ xs) h = grind (length-take-le k xs (grind h))
+
+-- `render` helpers
+pub rec_value-none-arg : (rs : Option SShape) (strs : List (List ℕ)) (s : ℕ) (want : STy)
+    → rec_value rs strs a_none s want ≡ rec_value None strs a_none s want
+rec_value-none-arg None strs s want = refl
+rec_value-none-arg (Some _) strs s want = refl
+
+pub eval_node-none-arg : (strs : List (List ℕ)) (tys : List STy) (model : List SValue) (now : ℤ)
+    (rs : Option SShape) (item : SValue) (index : ℤ) (vals : List SValue) (n : SNode)
+    → eval_node strs tys model now a_none rs item index vals n
+      ≡ eval_node strs tys model now a_none None item index vals n
+eval_node-none-arg strs tys model now rs item index vals (n_rec t s) = rec_value-none-arg rs strs s t
+eval_node-none-arg _ _ _ _ _ _ _ _ _ = refl
+
+pub eval_from-none-arg : (strs : List (List ℕ)) (tys : List STy) (model : List SValue) (now : ℤ)
+    (rs : Option SShape) (item : SValue) (index : ℤ) (vals : List SValue) (ns : List SNode)
+    → eval_from strs tys model now a_none rs item index vals ns
+      ≡ eval_from strs tys model now a_none None item index vals ns
+eval_from-none-arg strs tys model now rs item index vals [] = refl
+eval_from-none-arg strs tys model now rs item index vals (n ∷ ns) =
+    grind (eval_node-none-arg strs tys model now rs item index vals n,
+           eval_from-none-arg strs tys model now rs item index (vals ++ (eval_node strs tys model now a_none None item index vals n ∷ [])) ns)
+
+pub eval_all-none-arg : (strs : List (List ℕ)) (tys : List STy) (model : List SValue) (now : ℤ)
+    (rs : Option SShape) (item : SValue) (index : ℤ) (ns : List SNode)
+    → eval_all strs tys model now a_none rs item index ns
+      ≡ eval_all strs tys model now a_none None item index ns
+eval_all-none-arg strs tys model now rs item index ns =
+    eval_from-none-arg strs tys model now rs item index [] ns
+
+pub sf_blocks-append : (xs ys : List SFrame) → sf_blocks (xs ++ ys) ≡ sf_blocks xs + sf_blocks ys
+sf_blocks-append [] ys = omega
+sf_blocks-append (x ∷ xs) ys = grind (sf_blocks-append xs ys)
+
+pub sf_has_each-append : (xs ys : List SFrame) → sf_has_each (xs ++ ys) ≡ (sf_has_each xs || sf_has_each ys)
+sf_has_each-append [] ys = refl
+sf_has_each-append (sf_elem ∷ xs) ys = sf_has_each-append xs ys
+sf_has_each-append (sf_when ∷ xs) ys = sf_has_each-append xs ys
+sf_has_each-append (sf_each0 ∷ xs) ys = refl
+sf_has_each-append (sf_each1 ∷ xs) ys = refl
+
+pub sf_elems-append : (xs ys : List SFrame) → sf_elems (xs ++ ys) ≡ sf_elems xs + sf_elems ys
+sf_elems-append [] ys = omega
+sf_elems-append (sf_elem ∷ xs) ys = grind (sf_elems-append xs ys)
+sf_elems-append (sf_when ∷ xs) ys = sf_elems-append xs ys
+sf_elems-append (sf_each0 ∷ xs) ys = sf_elems-append xs ys
+sf_elems-append (sf_each1 ∷ xs) ys = sf_elems-append xs ys
+
+pub fs_last-append : (xs ys : List SFrame) → 0 < length ys → fs_last (xs ++ ys) ≡ fs_last ys
+fs_last-append [] ys lt = refl
+fs_last-append (x ∷ xs) [] lt = absurd (grind lt)
+fs_last-append (x ∷ xs) (y ∷ ys) lt = grind (fs_last-append xs (y ∷ ys) lt)
+
+pub fs_init-append : (xs ys : List SFrame) → 0 < length ys → fs_init (xs ++ ys) ≡ xs ++ fs_init ys
+fs_init-append [] ys lt = refl
+fs_init-append (x ∷ xs) [] lt = absurd (grind lt)
+fs_init-append (x ∷ xs) (y ∷ ys) lt = grind (fs_init-append xs (y ∷ ys) lt)
+
+pub fs_set_last-append : (xs ys : List SFrame) (z : SFrame) → 0 < length ys → fs_set_last (xs ++ ys) z ≡ xs ++ fs_set_last ys z
+fs_set_last-append [] ys z lt = refl
+fs_set_last-append (x ∷ xs) [] z lt = absurd (grind lt)
+fs_set_last-append (x ∷ xs) (y ∷ ys) z lt = grind (fs_set_last-append xs (y ∷ ys) z lt)
+
+pub fs_last-zero-blocks : (suf : List SFrame) → sf_blocks suf ≡ 0 → 0 < length suf → fs_last suf ≡ Some sf_elem
+fs_last-zero-blocks [] b lt = absurd (grind lt)
+fs_last-zero-blocks (sf_elem ∷ []) b lt = refl
+fs_last-zero-blocks (sf_when ∷ _) b lt = absurd (grind b)
+fs_last-zero-blocks (sf_each0 ∷ _) b lt = absurd (grind b)
+fs_last-zero-blocks (sf_each1 ∷ _) b lt = absurd (grind b)
+fs_last-zero-blocks (sf_elem ∷ x ∷ suf) b lt = fs_last-zero-blocks (x ∷ suf) (grind b) (grind)
+
+pub sf_has_each-false-last : (fs : List SFrame) → sf_has_each fs ≡ false → fs_last fs ≢ Some sf_each1
+sf_has_each-false-last [] h e = absurd (grind e)
+sf_has_each-false-last (sf_each1 ∷ _) h e = absurd (grind h)
+sf_has_each-false-last (sf_each0 ∷ _) h e = absurd (grind h)
+sf_has_each-false-last (sf_elem ∷ []) h e = absurd (grind e)
+sf_has_each-false-last (sf_when ∷ []) h e = absurd (grind e)
+sf_has_each-false-last (sf_elem ∷ x ∷ fs) h e = sf_has_each-false-last (x ∷ fs) h e
+sf_has_each-false-last (sf_when ∷ x ∷ fs) h e = sf_has_each-false-last (x ∷ fs) h e
+
+pub sf_has_each-last-each1 : (fs : List SFrame) → fs_last fs ≡ Some sf_each1 → sf_has_each fs ≡ true
+sf_has_each-last-each1 [] e = absurd (grind e)
+sf_has_each-last-each1 (sf_each1 ∷ []) e = refl
+sf_has_each-last-each1 (sf_elem ∷ []) e = absurd (grind e)
+sf_has_each-last-each1 (sf_when ∷ []) e = absurd (grind e)
+sf_has_each-last-each1 (sf_each0 ∷ []) e = absurd (grind e)
+sf_has_each-last-each1 (sf_elem ∷ x ∷ fs) e = sf_has_each-last-each1 (x ∷ fs) e
+sf_has_each-last-each1 (sf_when ∷ x ∷ fs) e = sf_has_each-last-each1 (x ∷ fs) e
+sf_has_each-last-each1 (sf_each0 ∷ x ∷ fs) e = refl
+sf_has_each-last-each1 (sf_each1 ∷ x ∷ fs) e = refl
+
+pub sf_elems-pop-elem : (fs : List SFrame) → fs_last fs ≡ Some sf_elem → suc (sf_elems (fs_init fs)) ≡ sf_elems fs
+sf_elems-pop-elem [] h = absurd (grind h)
+sf_elems-pop-elem (sf_elem ∷ []) h = refl
+sf_elems-pop-elem (sf_when ∷ []) h = absurd (grind h)
+sf_elems-pop-elem (sf_each0 ∷ []) h = absurd (grind h)
+sf_elems-pop-elem (sf_each1 ∷ []) h = absurd (grind h)
+sf_elems-pop-elem (sf_elem ∷ x ∷ fs) h = grind (sf_elems-pop-elem (x ∷ fs) h)
+sf_elems-pop-elem (sf_when ∷ x ∷ fs) h = sf_elems-pop-elem (x ∷ fs) h
+sf_elems-pop-elem (sf_each0 ∷ x ∷ fs) h = sf_elems-pop-elem (x ∷ fs) h
+sf_elems-pop-elem (sf_each1 ∷ x ∷ fs) h = sf_elems-pop-elem (x ∷ fs) h
+
+pub sf_blocks-pop-elem : (fs : List SFrame) → fs_last fs ≡ Some sf_elem → sf_blocks (fs_init fs) ≡ sf_blocks fs
+sf_blocks-pop-elem [] h = absurd (grind h)
+sf_blocks-pop-elem (sf_elem ∷ []) h = refl
+sf_blocks-pop-elem (sf_when ∷ []) h = absurd (grind h)
+sf_blocks-pop-elem (sf_each0 ∷ []) h = absurd (grind h)
+sf_blocks-pop-elem (sf_each1 ∷ []) h = absurd (grind h)
+sf_blocks-pop-elem (sf_elem ∷ x ∷ fs) h = grind (sf_blocks-pop-elem (x ∷ fs) h)
+sf_blocks-pop-elem (sf_when ∷ x ∷ fs) h = grind (sf_blocks-pop-elem (x ∷ fs) h)
+sf_blocks-pop-elem (sf_each0 ∷ x ∷ fs) h = grind (sf_blocks-pop-elem (x ∷ fs) h)
+sf_blocks-pop-elem (sf_each1 ∷ x ∷ fs) h = grind (sf_blocks-pop-elem (x ∷ fs) h)
+
+pub sf_elems-pop-when : (fs : List SFrame) → fs_last fs ≡ Some sf_when → sf_elems (fs_init fs) ≡ sf_elems fs
+sf_elems-pop-when [] h = absurd (grind h)
+sf_elems-pop-when (sf_elem ∷ []) h = absurd (grind h)
+sf_elems-pop-when (sf_when ∷ []) h = refl
+sf_elems-pop-when (sf_each0 ∷ []) h = absurd (grind h)
+sf_elems-pop-when (sf_each1 ∷ []) h = absurd (grind h)
+sf_elems-pop-when (sf_elem ∷ x ∷ fs) h = grind (sf_elems-pop-when (x ∷ fs) h)
+sf_elems-pop-when (sf_when ∷ x ∷ fs) h = sf_elems-pop-when (x ∷ fs) h
+sf_elems-pop-when (sf_each0 ∷ x ∷ fs) h = sf_elems-pop-when (x ∷ fs) h
+sf_elems-pop-when (sf_each1 ∷ x ∷ fs) h = sf_elems-pop-when (x ∷ fs) h
+
+pub sf_blocks-pop-when : (fs : List SFrame) → fs_last fs ≡ Some sf_when → suc (sf_blocks (fs_init fs)) ≡ sf_blocks fs
+sf_blocks-pop-when [] h = absurd (grind h)
+sf_blocks-pop-when (sf_elem ∷ []) h = absurd (grind h)
+sf_blocks-pop-when (sf_when ∷ []) h = refl
+sf_blocks-pop-when (sf_each0 ∷ []) h = absurd (grind h)
+sf_blocks-pop-when (sf_each1 ∷ []) h = absurd (grind h)
+sf_blocks-pop-when (sf_elem ∷ x ∷ fs) h = grind (sf_blocks-pop-when (x ∷ fs) h)
+sf_blocks-pop-when (sf_when ∷ x ∷ fs) h = grind (sf_blocks-pop-when (x ∷ fs) h)
+sf_blocks-pop-when (sf_each0 ∷ x ∷ fs) h = grind (sf_blocks-pop-when (x ∷ fs) h)
+sf_blocks-pop-when (sf_each1 ∷ x ∷ fs) h = grind (sf_blocks-pop-when (x ∷ fs) h)
+
+pub sf_has_each-init : (fs : List SFrame) → sf_has_each fs ≡ false → sf_has_each (fs_init fs) ≡ false
+sf_has_each-init [] h = refl
+sf_has_each-init (sf_elem ∷ []) h = refl
+sf_has_each-init (sf_when ∷ []) h = refl
+sf_has_each-init (sf_each0 ∷ _) h = absurd (grind h)
+sf_has_each-init (sf_each1 ∷ _) h = absurd (grind h)
+sf_has_each-init (sf_elem ∷ x ∷ fs) h = sf_has_each-init (x ∷ fs) h
+sf_has_each-init (sf_when ∷ x ∷ fs) h = sf_has_each-init (x ∷ fs) h
+
+pub sf_has_each-set-each1 : (fs : List SFrame) → fs_last fs ≡ Some sf_each0
+    → sf_has_each (fs_set_last fs sf_each1) ≡ sf_has_each fs
+sf_has_each-set-each1 [] h = absurd (grind h)
+sf_has_each-set-each1 (sf_each0 ∷ []) h = refl
+sf_has_each-set-each1 (sf_elem ∷ []) h = absurd (grind h)
+sf_has_each-set-each1 (sf_when ∷ []) h = absurd (grind h)
+sf_has_each-set-each1 (sf_each1 ∷ []) h = absurd (grind h)
+sf_has_each-set-each1 (sf_elem ∷ x ∷ fs) h = sf_has_each-set-each1 (x ∷ fs) h
+sf_has_each-set-each1 (sf_when ∷ x ∷ fs) h = sf_has_each-set-each1 (x ∷ fs) h
+sf_has_each-set-each1 (sf_each0 ∷ x ∷ fs) h = refl
+sf_has_each-set-each1 (sf_each1 ∷ x ∷ fs) h = refl
+
+pub sf_blocks-set-each1 : (fs : List SFrame) → fs_last fs ≡ Some sf_each0
+    → sf_blocks (fs_set_last fs sf_each1) ≡ sf_blocks fs
+sf_blocks-set-each1 [] h = absurd (grind h)
+sf_blocks-set-each1 (sf_each0 ∷ []) h = refl
+sf_blocks-set-each1 (sf_elem ∷ []) h = absurd (grind h)
+sf_blocks-set-each1 (sf_when ∷ []) h = absurd (grind h)
+sf_blocks-set-each1 (sf_each1 ∷ []) h = absurd (grind h)
+sf_blocks-set-each1 (sf_elem ∷ x ∷ fs) h = grind (sf_blocks-set-each1 (x ∷ fs) h)
+sf_blocks-set-each1 (sf_when ∷ x ∷ fs) h = grind (sf_blocks-set-each1 (x ∷ fs) h)
+sf_blocks-set-each1 (sf_each0 ∷ x ∷ fs) h = grind (sf_blocks-set-each1 (x ∷ fs) h)
+sf_blocks-set-each1 (sf_each1 ∷ x ∷ fs) h = grind (sf_blocks-set-each1 (x ∷ fs) h)
+
+pub sf_elems-set-each1 : (fs : List SFrame) → fs_last fs ≡ Some sf_each0
+    → sf_elems (fs_set_last fs sf_each1) ≡ sf_elems fs
+sf_elems-set-each1 [] h = absurd (grind h)
+sf_elems-set-each1 (sf_each0 ∷ []) h = refl
+sf_elems-set-each1 (sf_elem ∷ []) h = absurd (grind h)
+sf_elems-set-each1 (sf_when ∷ []) h = absurd (grind h)
+sf_elems-set-each1 (sf_each1 ∷ []) h = absurd (grind h)
+sf_elems-set-each1 (sf_elem ∷ x ∷ fs) h = grind (sf_elems-set-each1 (x ∷ fs) h)
+sf_elems-set-each1 (sf_when ∷ x ∷ fs) h = sf_elems-set-each1 (x ∷ fs) h
+sf_elems-set-each1 (sf_each0 ∷ x ∷ fs) h = sf_elems-set-each1 (x ∷ fs) h
+sf_elems-set-each1 (sf_each1 ∷ x ∷ fs) h = sf_elems-set-each1 (x ∷ fs) h
+
+pub fs_last-has-each1 : (fs : List SFrame) → fs_last fs ≡ Some sf_each1 → sf_has_each fs ≡ true
+fs_last-has-each1 fs e = sf_has_each-last-each1 fs e
+
+pub view_step_child_last-keep : (fs : List SFrame) (t : Token) (last : Option SFrame) (fs' : List SFrame)
+    → last ≡ fs_last fs → view_step_child_last fs t last ≡ Some fs'
+    → (fs' ≡ fs) ⊎ (last ≡ Some sf_each0 × fs' ≡ fs_set_last fs sf_each1)
+view_step_child_last-keep fs t None fs' e h = inl (grind h)
+view_step_child_last-keep fs t (Some sf_elem) fs' e h = inl (grind h)
+view_step_child_last-keep fs t (Some sf_when) fs' e h = inl (grind h)
+view_step_child_last-keep fs t (Some sf_each0) fs' e h = inr (grind h)
+view_step_child_last-keep fs t (Some sf_each1) fs' e h = absurd (grind h)
+
+pub view_step_child-keep : (fs : List SFrame) (t : Token) (fs' : List SFrame)
+    → view_step_child fs t ≡ Some fs'
+    → (fs' ≡ fs) ⊎ (fs_last fs ≡ Some sf_each0 × fs' ≡ fs_set_last fs sf_each1)
+view_step_child-keep fs Token.Close fs' h = inl (grind h)
+view_step_child-keep fs Token.EndWhen fs' h = inl (grind h)
+view_step_child-keep fs Token.EndEach fs' h = inl (grind h)
+view_step_child-keep fs (Token.Open tg s n) fs' h = view_step_child_last-keep fs (Token.Open tg s n) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.Void tg s n) fs' h = view_step_child_last-keep fs (Token.Void tg s n) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.Slot tg s n) fs' h = view_step_child_last-keep fs (Token.Slot tg s n) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.Text n) fs' h = view_step_child_last-keep fs (Token.Text n) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.When n) fs' h = view_step_child_last-keep fs (Token.When n) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.Each n k) fs' h = view_step_child_last-keep fs (Token.Each n k) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.Textarea s n v) fs' h = view_step_child_last-keep fs (Token.Textarea s n v) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.Select s n a b c d e) fs' h = view_step_child_last-keep fs (Token.Select s n a b c d e) (fs_last fs) fs' refl h
+view_step_child-keep fs (Token.Control tg s n) fs' h = view_step_child_last-keep fs (Token.Control tg s n) (fs_last fs) fs' refl h
+
+pub sf_blocks-child : (fs : List SFrame) (t : Token) (fs' : List SFrame)
+    → view_step_child fs t ≡ Some fs' → sf_blocks fs' ≡ sf_blocks fs
+sf_blocks-child fs t fs' h =
+    let f : _ → sf_blocks fs' ≡ sf_blocks fs = elim
+        [ inl e ↦ grind e
+        | inr p ↦ grind (sf_blocks-set-each1 fs p.0, p.1) ] in
+    f (view_step_child-keep fs t fs' h)
+
+pub sf_has_each-child : (fs : List SFrame) (t : Token) (fs' : List SFrame)
+    → view_step_child fs t ≡ Some fs' → sf_has_each fs' ≡ sf_has_each fs
+sf_has_each-child fs t fs' h =
+    let f : _ → sf_has_each fs' ≡ sf_has_each fs = elim
+        [ inl e ↦ grind e
+        | inr p ↦ grind (sf_has_each-set-each1 fs p.0, p.1) ] in
+    f (view_step_child-keep fs t fs' h)
+
+pub sf_elems-child : (fs : List SFrame) (t : Token) (fs' : List SFrame)
+    → view_step_child fs t ≡ Some fs' → sf_elems fs' ≡ sf_elems fs
+sf_elems-child fs t fs' h =
+    let f : _ → sf_elems fs' ≡ sf_elems fs = elim
+        [ inl e ↦ grind e
+        | inr p ↦ grind (sf_elems-set-each1 fs p.0, p.1) ] in
+    f (view_step_child-keep fs t fs' h)
+
+pub close_elem-ok_aux : (fs1 : List SFrame) (l : Option SFrame) (ts : List Token)
+    → l ≡ fs_last fs1 → view_ok_opt (view_step_main_close fs1 sf_elem l) ts ≡ true
+    → (fs_last fs1 ≡ Some sf_elem) × (view_ok_from (fs_init fs1) ts ≡ true)
+close_elem-ok_aux fs1 None ts e h = absurd (grind h)
+close_elem-ok_aux fs1 (Some sf_elem) ts e h = (grind e , h)
+close_elem-ok_aux fs1 (Some sf_when) ts e h = absurd (grind h)
+close_elem-ok_aux fs1 (Some sf_each0) ts e h = absurd (grind h)
+close_elem-ok_aux fs1 (Some sf_each1) ts e h = absurd (grind h)
+
+pub close_elem-ok : (fs1 : List SFrame) (ts : List Token)
+    → view_ok_opt (view_step_main_close fs1 sf_elem (fs_last fs1)) ts ≡ true
+    → (fs_last fs1 ≡ Some sf_elem) × (view_ok_from (fs_init fs1) ts ≡ true)
+close_elem-ok fs1 ts h = close_elem-ok_aux fs1 (fs_last fs1) ts refl h
+
+pub close_when-ok_aux : (fs1 : List SFrame) (l : Option SFrame) (ts : List Token)
+    → l ≡ fs_last fs1 → view_ok_opt (view_step_main_close fs1 sf_when l) ts ≡ true
+    → (fs_last fs1 ≡ Some sf_when) × (view_ok_from (fs_init fs1) ts ≡ true)
+close_when-ok_aux fs1 None ts e h = absurd (grind h)
+close_when-ok_aux fs1 (Some sf_elem) ts e h = absurd (grind h)
+close_when-ok_aux fs1 (Some sf_when) ts e h = (grind e , h)
+close_when-ok_aux fs1 (Some sf_each0) ts e h = absurd (grind h)
+close_when-ok_aux fs1 (Some sf_each1) ts e h = absurd (grind h)
+
+pub close_when-ok : (fs1 : List SFrame) (ts : List Token)
+    → view_ok_opt (view_step_main_close fs1 sf_when (fs_last fs1)) ts ≡ true
+    → (fs_last fs1 ≡ Some sf_when) × (view_ok_from (fs_init fs1) ts ≡ true)
+close_when-ok fs1 ts h = close_when-ok_aux fs1 (fs_last fs1) ts refl h
+
+pub close_each-ok_aux : (fs1 : List SFrame) (l : Option SFrame) (ts : List Token)
+    → l ≡ fs_last fs1 → view_ok_opt (view_step_main_close fs1 sf_each1 l) ts ≡ true
+    → (fs_last fs1 ≡ Some sf_each1) × (view_ok_from (fs_init fs1) ts ≡ true)
+close_each-ok_aux fs1 None ts e h = absurd (grind h)
+close_each-ok_aux fs1 (Some sf_elem) ts e h = absurd (grind h)
+close_each-ok_aux fs1 (Some sf_when) ts e h = absurd (grind h)
+close_each-ok_aux fs1 (Some sf_each0) ts e h = absurd (grind h)
+close_each-ok_aux fs1 (Some sf_each1) ts e h = (grind e , h)
+
+pub close_each-ok : (fs1 : List SFrame) (ts : List Token)
+    → view_ok_opt (view_step_main_close fs1 sf_each1 (fs_last fs1)) ts ≡ true
+    → (fs_last fs1 ≡ Some sf_each1) × (view_ok_from (fs_init fs1) ts ≡ true)
+close_each-ok fs1 ts h = close_each-ok_aux fs1 (fs_last fs1) ts refl h
+
+pub sf_blocks-pop-each : (fs : List SFrame) → fs_last fs ≡ Some sf_each1 → suc (sf_blocks (fs_init fs)) ≡ sf_blocks fs
+sf_blocks-pop-each [] h = absurd (grind h)
+sf_blocks-pop-each (sf_elem ∷ []) h = absurd (grind h)
+sf_blocks-pop-each (sf_when ∷ []) h = absurd (grind h)
+sf_blocks-pop-each (sf_each0 ∷ []) h = absurd (grind h)
+sf_blocks-pop-each (sf_each1 ∷ []) h = refl
+sf_blocks-pop-each (sf_elem ∷ x ∷ fs) h = grind (sf_blocks-pop-each (x ∷ fs) h)
+sf_blocks-pop-each (sf_when ∷ x ∷ fs) h = grind (sf_blocks-pop-each (x ∷ fs) h)
+sf_blocks-pop-each (sf_each0 ∷ x ∷ fs) h = grind (sf_blocks-pop-each (x ∷ fs) h)
+sf_blocks-pop-each (sf_each1 ∷ x ∷ fs) h = grind (sf_blocks-pop-each (x ∷ fs) h)
+
+pub sf_elems-pop-each : (fs : List SFrame) → fs_last fs ≡ Some sf_each1 → sf_elems (fs_init fs) ≡ sf_elems fs
+sf_elems-pop-each [] h = absurd (grind h)
+sf_elems-pop-each (sf_elem ∷ []) h = absurd (grind h)
+sf_elems-pop-each (sf_when ∷ []) h = absurd (grind h)
+sf_elems-pop-each (sf_each0 ∷ []) h = absurd (grind h)
+sf_elems-pop-each (sf_each1 ∷ []) h = refl
+sf_elems-pop-each (sf_elem ∷ x ∷ fs) h = grind (sf_elems-pop-each (x ∷ fs) h)
+sf_elems-pop-each (sf_when ∷ x ∷ fs) h = sf_elems-pop-each (x ∷ fs) h
+sf_elems-pop-each (sf_each0 ∷ x ∷ fs) h = sf_elems-pop-each (x ∷ fs) h
+sf_elems-pop-each (sf_each1 ∷ x ∷ fs) h = sf_elems-pop-each (x ∷ fs) h
+
+pub view_step-blocks-step : (fs : List SFrame) (t : Token) (ts : List Token)
+    → ((fs' : List SFrame) → view_ok_from fs' ts ≡ true → open_count (sf_blocks fs') ts ≡ Some 0)
+    → (oc : Option (List SFrame)) → oc ≡ view_step_child fs t
+    → view_ok_opt (view_step_bind oc t) ts ≡ true
+    → open_count (sf_blocks fs) (t ∷ ts) ≡ Some 0
+view_step-blocks-step fs t ts ih None eq h = absurd (grind h)
+view_step-blocks-step fs (Token.Open tg s n) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.Open tg s n) fs1 (grind eq), ih (fs1 ++ (sf_elem ∷ [])) (grind h), sf_blocks-append fs1 (sf_elem ∷ []))
+view_step-blocks-step fs (Token.Void tg s n) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.Void tg s n) fs1 (grind eq), ih fs1 h)
+view_step-blocks-step fs (Token.Slot tg s n) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.Slot tg s n) fs1 (grind eq), ih fs1 (grind h))
+view_step-blocks-step fs (Token.Text n) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.Text n) fs1 (grind eq), ih fs1 h)
+view_step-blocks-step fs (Token.Textarea s n v) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.Textarea s n v) fs1 (grind eq), ih fs1 h)
+view_step-blocks-step fs (Token.Select s n a b c d e) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.Select s n a b c d e) fs1 (grind eq), ih fs1 h)
+view_step-blocks-step fs (Token.Control tg s n) ts ih (Some fs1) eq h = absurd (grind h)
+view_step-blocks-step fs (Token.When n) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.When n) fs1 (grind eq), ih (fs1 ++ (sf_when ∷ [])) (grind h), sf_blocks-append fs1 (sf_when ∷ []))
+view_step-blocks-step fs (Token.Each n k) ts ih (Some fs1) eq h =
+    grind (sf_blocks-child fs (Token.Each n k) fs1 (grind eq), ih (fs1 ++ (sf_each0 ∷ [])) (grind h), sf_blocks-append fs1 (sf_each0 ∷ []))
+view_step-blocks-step fs Token.Close ts ih (Some fs1) eq h =
+    let ok = close_elem-ok fs1 ts h in
+    grind (sf_blocks-child fs Token.Close fs1 (grind eq), sf_blocks-pop-elem fs1 ok.0, ih (fs_init fs1) ok.1)
+view_step-blocks-step fs Token.EndWhen ts ih (Some fs1) eq h =
+    let ok = close_when-ok fs1 ts h in
+    grind (sf_blocks-child fs Token.EndWhen fs1 (grind eq), sf_blocks-pop-when fs1 ok.0, ih (fs_init fs1) ok.1)
+view_step-blocks-step fs Token.EndEach ts ih (Some fs1) eq h =
+    let ok = close_each-ok fs1 ts h in
+    grind (sf_blocks-child fs Token.EndEach fs1 (grind eq), sf_blocks-pop-each fs1 ok.0, ih (fs_init fs1) ok.1)
+
+pub view_ok-open_count : (fs : List SFrame) (ts : List Token) → view_ok_from fs ts ≡ true
+    → open_count (sf_blocks fs) ts ≡ Some 0
+view_ok-open_count [] [] h = refl
+view_ok-open_count (x ∷ fs) [] h = absurd (grind h)
+view_ok-open_count fs (t ∷ ts) h =
+    view_step-blocks-step fs t ts (λ fs' hv. view_ok-open_count fs' ts hv) (view_step_child fs t) refl h
+
+pub sf_blocks-zero-elems : (suf : List SFrame) → sf_blocks suf ≡ 0 → suf ≢ [] → fs_last suf ≡ Some sf_elem
+sf_blocks-zero-elems [] b ne = absurd (ne refl)
+sf_blocks-zero-elems (sf_elem ∷ []) b ne = refl
+sf_blocks-zero-elems (sf_when ∷ _) b ne = absurd (grind b)
+sf_blocks-zero-elems (sf_each0 ∷ _) b ne = absurd (grind b)
+sf_blocks-zero-elems (sf_each1 ∷ _) b ne = absurd (grind b)
+sf_blocks-zero-elems (sf_elem ∷ x ∷ suf) b ne = fs_last-zero-blocks (x ∷ suf) (grind b) (grind)
+
+pub sf_has_each-false-each0 : (fs : List SFrame) → sf_has_each fs ≡ false → fs_last fs ≢ Some sf_each0
+sf_has_each-false-each0 [] h e = absurd (grind e)
+sf_has_each-false-each0 (sf_each1 ∷ _) h e = absurd (grind h)
+sf_has_each-false-each0 (sf_each0 ∷ _) h e = absurd (grind h)
+sf_has_each-false-each0 (sf_elem ∷ []) h e = absurd (grind e)
+sf_has_each-false-each0 (sf_when ∷ []) h e = absurd (grind e)
+sf_has_each-false-each0 (sf_elem ∷ x ∷ fs) h e = sf_has_each-false-each0 (x ∷ fs) h e
+sf_has_each-false-each0 (sf_when ∷ x ∷ fs) h e = sf_has_each-false-each0 (x ∷ fs) h e
+
+pub sf_has_each-false-not-end-each : (fs suf : List SFrame) → sf_has_each suf ≡ false → 0 < sf_blocks suf
+    → fs_last (fs ++ suf) ≢ Some sf_each1
+sf_has_each-false-not-end-each fs [] hs hb e = absurd (grind hb)
+sf_has_each-false-not-end-each fs (x ∷ suf) hs hb e =
+    let l = fs_last-append fs (x ∷ suf) (grind) in
+    sf_has_each-false-last (x ∷ suf) hs (grind (l, e))
+
+pub view_step_child_cons_inr : (fs : List SFrame) (bf : SFrame) (suf : List SFrame) (fs1 : List SFrame)
+    → (C : Type 0)
+    → ((bf' : SFrame) (suf' : List SFrame) → (bf' ≡ bf ⊎ bf' ≡ sf_each1) → sf_block bf' ≡ 1 → sf_blocks suf' ≡ sf_blocks suf
+        → sf_elems suf' ≡ sf_elems suf → fs1 ≡ fs ++ (bf' ∷ suf') → sf_has_each suf' ≡ sf_has_each suf → C)
+    → sf_block bf ≡ 1 → fs_last (fs ++ (bf ∷ suf)) ≡ Some sf_each0
+    → fs1 ≡ fs_set_last (fs ++ (bf ∷ suf)) sf_each1 → C
+view_step_child_cons_inr fs bf [] fs1 C k bbf gl e1 =
+    k sf_each1 [] (inr refl) refl refl refl (grind (e1, fs_set_last-append fs (bf ∷ []) sf_each1 (grind), append_assoc)) refl
+view_step_child_cons_inr fs bf (x ∷ xs) fs1 C k bbf gl e1 =
+    let glx : fs_last (x ∷ xs) ≡ Some sf_each0 = grind (gl, fs_last-append fs (bf ∷ x ∷ xs) (grind)) in
+    let es : fs1 ≡ fs ++ (bf ∷ fs_set_last (x ∷ xs) sf_each1) =
+        grind (e1, fs_set_last-append fs (bf ∷ x ∷ xs) sf_each1 (grind)) in
+    k bf (fs_set_last (x ∷ xs) sf_each1) (inl refl) bbf (sf_blocks-set-each1 (x ∷ xs) glx) (sf_elems-set-each1 (x ∷ xs) glx) es (sf_has_each-set-each1 (x ∷ xs) glx)
+
+pub view_step_child_cons : (fs : List SFrame) (bf : SFrame) (suf : List SFrame) (t : Token) (fs1 : List SFrame)
+    → (C : Type 0)
+    → ((bf' : SFrame) (suf' : List SFrame) → (bf' ≡ bf ⊎ bf' ≡ sf_each1) → sf_block bf' ≡ 1 → sf_blocks suf' ≡ sf_blocks suf
+        → sf_elems suf' ≡ sf_elems suf → fs1 ≡ fs ++ (bf' ∷ suf') → sf_has_each suf' ≡ sf_has_each suf → C)
+    → sf_block bf ≡ 1 → view_step_child (fs ++ (bf ∷ suf)) t ≡ Some fs1 → C
+view_step_child_cons fs bf suf t fs1 C k bbf hc =
+    let f : _ → C = elim
+        [ inl e ↦ k bf suf (inl refl) bbf refl refl e refl
+        | inr p ↦ view_step_child_cons_inr fs bf suf fs1 C k bbf p.0 p.1 ] in
+    f (view_step_child-keep (fs ++ (bf ∷ suf)) t fs1 hc)
+
+pub sf_has_each-pop-other : (fs : List SFrame) → fs_last fs ≡ Some sf_elem ⊎ fs_last fs ≡ Some sf_when
+    → sf_has_each (fs_init fs) ≡ sf_has_each fs
+sf_has_each-pop-other [] (inl h) = absurd (grind h)
+sf_has_each-pop-other [] (inr h) = absurd (grind h)
+sf_has_each-pop-other (sf_elem ∷ []) h = refl
+sf_has_each-pop-other (sf_when ∷ []) h = refl
+sf_has_each-pop-other (sf_each0 ∷ []) (inl h) = absurd (grind h)
+sf_has_each-pop-other (sf_each0 ∷ []) (inr h) = absurd (grind h)
+sf_has_each-pop-other (sf_each1 ∷ []) (inl h) = absurd (grind h)
+sf_has_each-pop-other (sf_each1 ∷ []) (inr h) = absurd (grind h)
+sf_has_each-pop-other (sf_elem ∷ x ∷ fs) h = sf_has_each-pop-other (x ∷ fs) h
+sf_has_each-pop-other (sf_when ∷ x ∷ fs) h = sf_has_each-pop-other (x ∷ fs) h
+sf_has_each-pop-other (sf_each0 ∷ x ∷ fs) h = refl
+sf_has_each-pop-other (sf_each1 ∷ x ∷ fs) h = refl
+
+pub view_step_child_ok : (fs : List SFrame) (t : Token) (ts : List Token) (C : Type 0)
+    → ((fs1 : List SFrame) → view_step_child fs t ≡ Some fs1 → view_ok_opt (view_step_main fs1 t) ts ≡ true → C)
+    → (oc : Option (List SFrame)) → oc ≡ view_step_child fs t → view_ok_opt (view_step_bind oc t) ts ≡ true → C
+view_step_child_ok fs t ts C k None eq h = absurd (grind h)
+view_step_child_ok fs t ts C k (Some fs1) eq h = k fs1 (grind eq) h
+
+pub close_elem-cons : (fs : List SFrame) (bf : SFrame) (suf : List SFrame) (ts : List Token)
+    → (C : Type 0)
+    → ((suf' : List SFrame) → sf_blocks suf' ≡ sf_blocks suf → suc (sf_elems suf') ≡ sf_elems suf → sf_has_each suf' ≡ sf_has_each suf
+        → view_ok_from (fs ++ (bf ∷ suf')) ts ≡ true → C)
+    → sf_block bf ≡ 1 → view_ok_opt (view_step_main_close (fs ++ (bf ∷ suf)) sf_elem (fs_last (fs ++ (bf ∷ suf)))) ts ≡ true → C
+close_elem-cons fs bf [] ts C k bbf h =
+    let ok = close_elem-ok (fs ++ (bf ∷ [])) ts h in
+    absurd (grind (bbf, ok.0, fs_last-append fs (bf ∷ []) (grind)))
+close_elem-cons fs bf (x ∷ xs) ts C k bbf h =
+    let ok = close_elem-ok (fs ++ (bf ∷ x ∷ xs)) ts h in
+    let glx : fs_last (x ∷ xs) ≡ Some sf_elem = grind (ok.0, fs_last-append fs (bf ∷ x ∷ xs) (grind)) in
+    let ini : fs_init (fs ++ (bf ∷ x ∷ xs)) ≡ fs ++ (bf ∷ fs_init (x ∷ xs)) =
+        grind (fs_init-append fs (bf ∷ x ∷ xs) (grind)) in
+    k (fs_init (x ∷ xs)) (sf_blocks-pop-elem (x ∷ xs) glx) (sf_elems-pop-elem (x ∷ xs) glx) (sf_has_each-pop-other (x ∷ xs) (inl glx)) (grind (ini, ok.1))
+
+pub close_when-cons : (fs : List SFrame) (bf : SFrame) (suf : List SFrame) (ts : List Token)
+    → (C : Type 0)
+    → (suf ≡ [] → sf_blocks suf ≡ 0 → view_ok_from fs ts ≡ true → C)
+    → ((suf' : List SFrame) → suc (sf_blocks suf') ≡ sf_blocks suf → sf_elems suf' ≡ sf_elems suf → sf_has_each suf' ≡ sf_has_each suf
+        → view_ok_from (fs ++ (bf ∷ suf')) ts ≡ true → C)
+    → sf_block bf ≡ 1 → view_ok_opt (view_step_main_close (fs ++ (bf ∷ suf)) sf_when (fs_last (fs ++ (bf ∷ suf)))) ts ≡ true → C
+close_when-cons fs bf [] ts C k0 k1 bbf h =
+    let ok = close_when-ok (fs ++ (bf ∷ [])) ts h in
+    let ini : fs_init (fs ++ (bf ∷ [])) ≡ fs = grind (fs_init-append fs (bf ∷ []) (grind), append-nil) in
+    k0 refl refl (grind (ini, ok.1))
+close_when-cons fs bf (x ∷ xs) ts C k0 k1 bbf h =
+    let ok = close_when-ok (fs ++ (bf ∷ x ∷ xs)) ts h in
+    let glx : fs_last (x ∷ xs) ≡ Some sf_when = grind (ok.0, fs_last-append fs (bf ∷ x ∷ xs) (grind)) in
+    let ini : fs_init (fs ++ (bf ∷ x ∷ xs)) ≡ fs ++ (bf ∷ fs_init (x ∷ xs)) =
+        grind (fs_init-append fs (bf ∷ x ∷ xs) (grind)) in
+    k1 (fs_init (x ∷ xs)) (sf_blocks-pop-when (x ∷ xs) glx) (sf_elems-pop-when (x ∷ xs) glx) (sf_has_each-pop-other (x ∷ xs) (inr glx)) (grind (ini, ok.1))
+
+pub close_each-cons : (fs : List SFrame) (bf : SFrame) (suf : List SFrame) (ts : List Token)
+    → (C : Type 0)
+    → (suf ≡ [] → sf_blocks suf ≡ 0 → view_ok_from fs ts ≡ true → C)
+    → ((suf' : List SFrame) → suc (sf_blocks suf') ≡ sf_blocks suf → fs_last suf ≡ Some sf_each1
+        → view_ok_from (fs ++ (bf ∷ suf')) ts ≡ true → C)
+    → sf_block bf ≡ 1 → view_ok_opt (view_step_main_close (fs ++ (bf ∷ suf)) sf_each1 (fs_last (fs ++ (bf ∷ suf)))) ts ≡ true → C
+close_each-cons fs bf [] ts C k0 k1 bbf h =
+    let ok = close_each-ok (fs ++ (bf ∷ [])) ts h in
+    let ini : fs_init (fs ++ (bf ∷ [])) ≡ fs = grind (fs_init-append fs (bf ∷ []) (grind), append-nil) in
+    k0 refl refl (grind (ini, ok.1))
+close_each-cons fs bf (x ∷ xs) ts C k0 k1 bbf h =
+    let ok = close_each-ok (fs ++ (bf ∷ x ∷ xs)) ts h in
+    let glx : fs_last (x ∷ xs) ≡ Some sf_each1 = grind (ok.0, fs_last-append fs (bf ∷ x ∷ xs) (grind)) in
+    let ini : fs_init (fs ++ (bf ∷ x ∷ xs)) ≡ fs ++ (bf ∷ fs_init (x ∷ xs)) =
+        grind (fs_init-append fs (bf ∷ x ∷ xs) (grind)) in
+    k1 (fs_init (x ∷ xs)) (sf_blocks-pop-each (x ∷ xs) glx) glx (grind (ini, ok.1))
+
+pub view_ok-skip-main : (fs suf : List SFrame) (bf : SFrame) (t : Token) (ts : List Token)
+    → ((fs' suf' : List SFrame) (bf' : SFrame) → sf_block bf' ≡ 1 → view_ok_from (fs' ++ (bf' ∷ suf')) ts ≡ true
+        → view_ok_from fs' (tok_skip (sf_blocks suf') ts) ≡ true)
+    → sf_block bf ≡ 1 → view_ok_opt (view_step_main (fs ++ (bf ∷ suf)) t) ts ≡ true
+    → view_ok_from fs (tok_skip (sf_blocks suf) (t ∷ ts)) ≡ true
+view_ok-skip-main fs suf bf (Token.Open tg s n) ts ih bbf h =
+    grind (ih fs (suf ++ (sf_elem ∷ [])) bf bbf (grind (h, append_assoc)), sf_blocks-append suf (sf_elem ∷ []))
+view_ok-skip-main fs suf bf Token.Close ts ih bbf h =
+    close_elem-cons fs bf suf ts (view_ok_from fs (tok_skip (sf_blocks suf) (Token.Close ∷ ts)) ≡ true)
+      (λ suf' eblk _ _ hv. grind (ih fs suf' bf bbf hv, eblk)) bbf h
+view_ok-skip-main fs suf bf (Token.Void tg s n) ts ih bbf h = ih fs suf bf bbf h
+view_ok-skip-main fs suf bf (Token.Slot tg s n) ts ih bbf h =
+    -- Slot requires sf_blocks (fs ++ bf ∷ suf) ≡ 0, impossible since sf_block bf ≡ 1
+    absurd (grind (bbf, h, sf_blocks-append fs (bf ∷ suf)))
+view_ok-skip-main fs suf bf (Token.Text n) ts ih bbf h = ih fs suf bf bbf h
+view_ok-skip-main fs suf bf (Token.Textarea s n v) ts ih bbf h = ih fs suf bf bbf h
+view_ok-skip-main fs suf bf (Token.Select s n a b c d e) ts ih bbf h = ih fs suf bf bbf h
+view_ok-skip-main fs suf bf (Token.Control tg s n) ts ih bbf h = absurd (grind h)
+view_ok-skip-main fs suf bf (Token.When n) ts ih bbf h =
+    grind (ih fs (suf ++ (sf_when ∷ [])) bf bbf (grind (h, append_assoc)), sf_blocks-append suf (sf_when ∷ []))
+view_ok-skip-main fs suf bf Token.EndWhen ts ih bbf h =
+    close_when-cons fs bf suf ts (view_ok_from fs (tok_skip (sf_blocks suf) (Token.EndWhen ∷ ts)) ≡ true)
+      (λ e1 e2 hv. grind (e2, hv))
+      (λ suf' eblk _ _ hv. grind (ih fs suf' bf bbf hv, eblk)) bbf h
+view_ok-skip-main fs suf bf (Token.Each n k) ts ih bbf h =
+    grind (ih fs (suf ++ (sf_each0 ∷ [])) bf bbf (grind (h, append_assoc)), sf_blocks-append suf (sf_each0 ∷ []))
+view_ok-skip-main fs suf bf Token.EndEach ts ih bbf h =
+    close_each-cons fs bf suf ts (view_ok_from fs (tok_skip (sf_blocks suf) (Token.EndEach ∷ ts)) ≡ true)
+      (λ e1 e2 hv. grind (e2, hv))
+      (λ suf' eblk _ hv. grind (ih fs suf' bf bbf hv, eblk)) bbf h
+
+pub view_ok-skip : (fs suf : List SFrame) (bf : SFrame) (ts : List Token)
+    → sf_block bf ≡ 1 → view_ok_from (fs ++ (bf ∷ suf)) ts ≡ true
+    → view_ok_from fs (tok_skip (sf_blocks suf) ts) ≡ true
+view_ok-skip fs suf bf [] bbf h = absurd (grind h)
+view_ok-skip fs suf bf (t ∷ ts) bbf h =
+    view_step_child_ok (fs ++ (bf ∷ suf)) t ts (view_ok_from fs (tok_skip (sf_blocks suf) (t ∷ ts)) ≡ true)
+      (λ fs1 hc hm.
+        view_step_child_cons fs bf suf t fs1 (view_ok_from fs (tok_skip (sf_blocks suf) (t ∷ ts)) ≡ true)
+          (λ bf' suf' _ bbf' eblk _ efs1 _.
+            grind (eblk, view_ok-skip-main fs suf' bf' t ts (λ fs2 s2 b2. view_ok-skip fs2 s2 b2 ts) bbf' (grind (efs1, hm))))
+          bbf hc)
+      (view_step_child (fs ++ (bf ∷ suf)) t) refl h
+
+pub view_ok-skip-len-main : (fs suf : List SFrame) (bf : SFrame) (t : Token) (ts : List Token)
+    → ((fs' suf' : List SFrame) (bf' : SFrame) → sf_block bf' ≡ 1 → view_ok_from (fs' ++ (bf' ∷ suf')) ts ≡ true
+        → length (tok_skip (sf_blocks suf') ts) + sf_blocks suf' + 1 ≤ length ts)
+    → sf_block bf ≡ 1 → view_ok_opt (view_step_main (fs ++ (bf ∷ suf)) t) ts ≡ true
+    → length (tok_skip (sf_blocks suf) (t ∷ ts)) + sf_blocks suf + 1 ≤ length (t ∷ ts)
+view_ok-skip-len-main fs suf bf (Token.Open tg s n) ts ih bbf h =
+    grind (ih fs (suf ++ (sf_elem ∷ [])) bf bbf (grind (h, append_assoc)), sf_blocks-append suf (sf_elem ∷ []))
+view_ok-skip-len-main fs suf bf Token.Close ts ih bbf h =
+    close_elem-cons fs bf suf ts (length (tok_skip (sf_blocks suf) (Token.Close ∷ ts)) + sf_blocks suf + 1 ≤ length (Token.Close ∷ ts))
+      (λ suf' eblk _ _ hv. grind (ih fs suf' bf bbf hv, eblk)) bbf h
+view_ok-skip-len-main fs suf bf (Token.Void tg s n) ts ih bbf h = grind (ih fs suf bf bbf h)
+view_ok-skip-len-main fs suf bf (Token.Slot tg s n) ts ih bbf h =
+    absurd (grind (bbf, h, sf_blocks-append fs (bf ∷ suf)))
+view_ok-skip-len-main fs suf bf (Token.Text n) ts ih bbf h = grind (ih fs suf bf bbf h)
+view_ok-skip-len-main fs suf bf (Token.Textarea s n v) ts ih bbf h = grind (ih fs suf bf bbf h)
+view_ok-skip-len-main fs suf bf (Token.Select s n a b c d e) ts ih bbf h = grind (ih fs suf bf bbf h)
+view_ok-skip-len-main fs suf bf (Token.Control tg s n) ts ih bbf h = absurd (grind h)
+view_ok-skip-len-main fs suf bf (Token.When n) ts ih bbf h =
+    grind (ih fs (suf ++ (sf_when ∷ [])) bf bbf (grind (h, append_assoc)), sf_blocks-append suf (sf_when ∷ []))
+view_ok-skip-len-main fs suf bf Token.EndWhen ts ih bbf h =
+    close_when-cons fs bf suf ts (length (tok_skip (sf_blocks suf) (Token.EndWhen ∷ ts)) + sf_blocks suf + 1 ≤ length (Token.EndWhen ∷ ts))
+      (λ e1 e2 hv. grind e2)
+      (λ suf' eblk _ _ hv. grind (ih fs suf' bf bbf hv, eblk)) bbf h
+view_ok-skip-len-main fs suf bf (Token.Each n k) ts ih bbf h =
+    grind (ih fs (suf ++ (sf_each0 ∷ [])) bf bbf (grind (h, append_assoc)), sf_blocks-append suf (sf_each0 ∷ []))
+view_ok-skip-len-main fs suf bf Token.EndEach ts ih bbf h =
+    close_each-cons fs bf suf ts (length (tok_skip (sf_blocks suf) (Token.EndEach ∷ ts)) + sf_blocks suf + 1 ≤ length (Token.EndEach ∷ ts))
+      (λ e1 e2 hv. grind e2)
+      (λ suf' eblk _ hv. grind (ih fs suf' bf bbf hv, eblk)) bbf h
+
+pub view_ok-skip-len : (fs suf : List SFrame) (bf : SFrame) (ts : List Token)
+    → sf_block bf ≡ 1 → view_ok_from (fs ++ (bf ∷ suf)) ts ≡ true
+    → length (tok_skip (sf_blocks suf) ts) + sf_blocks suf + 1 ≤ length ts
+view_ok-skip-len fs suf bf [] bbf h = absurd (grind h)
+view_ok-skip-len fs suf bf (t ∷ ts) bbf h =
+    view_step_child_ok (fs ++ (bf ∷ suf)) t ts (length (tok_skip (sf_blocks suf) (t ∷ ts)) + sf_blocks suf + 1 ≤ length (t ∷ ts))
+      (λ fs1 hc hm.
+        view_step_child_cons fs bf suf t fs1 (length (tok_skip (sf_blocks suf) (t ∷ ts)) + sf_blocks suf + 1 ≤ length (t ∷ ts))
+          (λ bf' suf' _ bbf' eblk _ efs1 _.
+            grind (eblk, view_ok-skip-len-main fs suf' bf' t ts (λ fs2 s2 b2. view_ok-skip-len fs2 s2 b2 ts) bbf' (grind (efs1, hm))))
+          bbf hc)
+      (view_step_child (fs ++ (bf ∷ suf)) t) refl h
+
+pub embed_toks-length : (c : Checked) (ts : List Token) → length (embed_toks c ts) ≡ length ts
+embed_toks-length c [] = refl
+embed_toks-length c (t ∷ ts) = grind (embed_toks-length c ts)
+
+pub embed_toks-drop : (c : Checked) (ts : List Token) (i : ℕ) → drop i (embed_toks c ts) ≡ embed_toks c (drop i ts)
+embed_toks-drop c [] zero = refl
+embed_toks-drop c [] (suc i) = refl
+embed_toks-drop c (t ∷ ts) zero = refl
+embed_toks-drop c (t ∷ ts) (suc i) = embed_toks-drop c ts i
+
+pub skip-body-main : (c : Checked) (fs suf : List SFrame) (bf : SFrame) (t : Token) (ts : List Token)
+    → ((fs' suf' : List SFrame) (bf' : SFrame) → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) → sf_has_each suf' ≡ false
+        → view_ok_from (fs' ++ (bf' ∷ suf')) ts ≡ true → (d : ℕ) → d < sf_blocks suf'
+        → skip d (body (embed_toks c ts)) ≡ body (embed_toks c (tok_skip d ts)))
+    → (bf ≡ sf_each0 ⊎ bf ≡ sf_each1) → sf_has_each suf ≡ false
+    → view_ok_opt (view_step_main (fs ++ (bf ∷ suf)) t) ts ≡ true
+    → (d : ℕ) → d < sf_blocks suf
+    → skip d (body (embed_toks c (t ∷ ts))) ≡ body (embed_toks c (tok_skip d (t ∷ ts)))
+skip-body-main c fs suf bf (Token.Open tg s n) ts ih bbf hs h d lt =
+    let P = skip d (body (embed_toks c (Token.Open tg s n ∷ ts))) ≡ body (embed_toks c (tok_skip d (Token.Open tg s n ∷ ts))) in
+    grind (ih fs (suf ++ (sf_elem ∷ [])) bf bbf (grind (hs, sf_has_each-append suf (sf_elem ∷ []))) (grind (h, append_assoc)) d (grind (lt, sf_blocks-append suf (sf_elem ∷ []))))
+skip-body-main c fs suf bf Token.Close ts ih bbf hs h d lt =
+    let bbf1 : sf_block bf ≡ 1 = grind bbf in
+    close_elem-cons fs bf suf ts (skip d (body (embed_toks c (Token.Close ∷ ts))) ≡ body (embed_toks c (tok_skip d (Token.Close ∷ ts))))
+      (λ suf' eblk _ eh hv. grind (ih fs suf' bf bbf (grind (hs, eh)) hv d (grind (lt, eblk)))) bbf1 h
+skip-body-main c fs suf bf (Token.Void tg s n) ts ih bbf hs h d lt =
+    grind (ih fs suf bf bbf hs h d lt)
+skip-body-main c fs suf bf (Token.Slot tg s n) ts ih bbf hs h d lt =
+    absurd (grind (bbf, h, sf_blocks-append fs (bf ∷ suf)))
+skip-body-main c fs suf bf (Token.Text n) ts ih bbf hs h d lt =
+    grind (ih fs suf bf bbf hs h d lt)
+skip-body-main c fs suf bf (Token.Textarea s n v) ts ih bbf hs h d lt =
+    grind (ih fs suf bf bbf hs h d lt)
+skip-body-main c fs suf bf (Token.Select s n a b e f g) ts ih bbf hs h d lt =
+    grind (ih fs suf bf bbf hs h d lt)
+skip-body-main c fs suf bf (Token.Control tg s n) ts ih bbf hs h d lt = absurd (grind h)
+skip-body-main c fs suf bf (Token.When n) ts ih bbf hs h d lt =
+    grind (ih fs (suf ++ (sf_when ∷ [])) bf bbf (grind (hs, sf_has_each-append suf (sf_when ∷ []))) (grind (h, append_assoc)) (suc d) (grind (lt, sf_blocks-append suf (sf_when ∷ []))))
+skip-body-main c fs suf bf (Token.Each n k) ts ih bbf hs h d lt =
+    -- `Each` is illegal when `bf` is already `sf_each0` / `sf_each1`!
+    absurd (grind (bbf, h, sf_has_each-append fs (bf ∷ suf)))
+skip-body-main c fs suf bf Token.EndEach ts ih bbf hs h d lt =
+    let bbf1 : sf_block bf ≡ 1 = grind bbf in
+    close_each-cons fs bf suf ts (skip d (body (embed_toks c (Token.EndEach ∷ ts))) ≡ body (embed_toks c (tok_skip d (Token.EndEach ∷ ts))))
+      (λ e1 e2 hv. absurd (grind (lt, e2)))
+      (λ suf' eblk glx hv. absurd (grind (sf_has_each-false-last suf hs glx))) bbf1 h
+skip-body-main c fs suf bf Token.EndWhen ts ih bbf hs h zero lt = refl
+skip-body-main c fs suf bf Token.EndWhen ts ih bbf hs h (suc d') lt =
+    let bbf1 : sf_block bf ≡ 1 = grind bbf in
+    close_when-cons fs bf suf ts (skip (suc d') (body (embed_toks c (Token.EndWhen ∷ ts))) ≡ body (embed_toks c (tok_skip (suc d') (Token.EndWhen ∷ ts))))
+      (λ e1 e2 hv. absurd (grind (lt, e2)))
+      (λ suf' eblk _ eh hv. grind (ih fs suf' bf bbf (grind (hs, eh)) hv d' (grind (lt, eblk)))) bbf1 h
+
+pub skip-body : (c : Checked) (fs suf : List SFrame) (bf : SFrame) (ts : List Token)
+    → (bf ≡ sf_each0 ⊎ bf ≡ sf_each1) → sf_has_each suf ≡ false
+    → view_ok_from (fs ++ (bf ∷ suf)) ts ≡ true → (d : ℕ) → d < sf_blocks suf
+    → skip d (body (embed_toks c ts)) ≡ body (embed_toks c (tok_skip d ts))
+skip-body c fs suf bf [] bbf hs h d lt = absurd (grind h)
+skip-body c fs suf bf (t ∷ ts) bbf hs h d lt =
+    let bbf1 : sf_block bf ≡ 1 = grind bbf in
+    let P = skip d (body (embed_toks c (t ∷ ts))) ≡ body (embed_toks c (tok_skip d (t ∷ ts))) in
+    view_step_child_ok (fs ++ (bf ∷ suf)) t ts P
+      (λ fs1 hc hm.
+        view_step_child_cons fs bf suf t fs1 P
+          (λ bf' suf' eb _ eblk _ efs1 eh.
+            let bbf' : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind (e, bbf) | inr e ↦ inr e ] in
+                g eb in
+            let r = skip-body-main c fs suf' bf' t ts (λ fs2 s2 b2. skip-body c fs2 s2 b2 ts) bbf' (grind (hs, eh)) (grind (efs1, hm)) d (grind (lt, eblk)) in
+            grind (r, eblk))
+          bbf1 hc)
+      (view_step_child (fs ++ (bf ∷ suf)) t) refl h
+
+pub embed_toks-at : (c : Checked) (ts : List Token) (i : ℕ) (t : Token) → get_elem? ts i ≡ Some t
+    → drop i (embed_toks c ts) ≡ embed_tok c t ∷ embed_toks c (drop (suc i) ts)
+embed_toks-at c ts i t g = grind (embed_toks-drop c ts i, drop-at ts i t g)
+
+pub skip-embed : (c : Checked) (d : ℕ) (ts : List Token)
+    → skip d (embed_toks c ts) ≡ embed_toks c (tok_skip d ts)
+skip-embed c d [] = refl
+skip-embed c d (Token.Open _ _ _ ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Close ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Void _ _ _ ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Slot _ _ _ ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Text _ ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Textarea _ _ _ ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Select _ _ _ _ _ _ _ ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Control _ _ _ ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.When _ ∷ ts) = skip-embed c (suc d) ts
+skip-embed c zero (Token.EndWhen ∷ ts) = refl
+skip-embed c (suc d) (Token.EndWhen ∷ ts) = skip-embed c d ts
+skip-embed c d (Token.Each _ _ ∷ ts) = skip-embed c (suc d) ts
+skip-embed c zero (Token.EndEach ∷ ts) = refl
+skip-embed c (suc d) (Token.EndEach ∷ ts) = skip-embed c d ts
+
+pub tok_skip-comp : (d e : ℕ) (ts : List Token) → tok_skip d (tok_skip e ts) ≡ tok_skip (suc (d + e)) ts
+tok_skip-comp d e [] = refl
+tok_skip-comp d e (Token.When _ ∷ ts) = grind (tok_skip-comp d (suc e) ts)
+tok_skip-comp d e (Token.Each _ _ ∷ ts) = grind (tok_skip-comp d (suc e) ts)
+tok_skip-comp d zero (Token.EndWhen ∷ ts) = let e : d + 0 ≡ d = omega in grind e
+tok_skip-comp d zero (Token.EndEach ∷ ts) = let e : d + 0 ≡ d = omega in grind e
+tok_skip-comp d (suc e) (Token.EndWhen ∷ ts) = grind (tok_skip-comp d e ts)
+tok_skip-comp d (suc e) (Token.EndEach ∷ ts) = grind (tok_skip-comp d e ts)
+tok_skip-comp d e (Token.Open _ _ _ ∷ ts) = tok_skip-comp d e ts
+tok_skip-comp d e (Token.Close ∷ ts) = tok_skip-comp d e ts
+tok_skip-comp d e (Token.Void _ _ _ ∷ ts) = tok_skip-comp d e ts
+tok_skip-comp d e (Token.Slot _ _ _ ∷ ts) = tok_skip-comp d e ts
+tok_skip-comp d e (Token.Text _ ∷ ts) = tok_skip-comp d e ts
+tok_skip-comp d e (Token.Textarea _ _ _ ∷ ts) = tok_skip-comp d e ts
+tok_skip-comp d e (Token.Select _ _ _ _ _ _ _ ∷ ts) = tok_skip-comp d e ts
+tok_skip-comp d e (Token.Control _ _ _ ∷ ts) = tok_skip-comp d e ts
+
+pub length-skip : (d : ℕ) (ts : List STok) → length (skip d ts) ≤ length ts
+length-skip d [] = grind
+length-skip d (k_when _ ∷ ts) = grind (length-skip (suc d) ts)
+length-skip d (k_each _ ∷ ts) = grind (length-skip (suc d) ts)
+length-skip zero (k_end_when ∷ ts) = grind
+length-skip zero (k_end_each ∷ ts) = grind
+length-skip (suc d) (k_end_when ∷ ts) = grind (length-skip d ts)
+length-skip (suc d) (k_end_each ∷ ts) = grind (length-skip d ts)
+length-skip d (k_open _ _ ∷ ts) = grind (length-skip d ts)
+length-skip d (k_close ∷ ts) = grind (length-skip d ts)
+length-skip d (k_void _ _ ∷ ts) = grind (length-skip d ts)
+length-skip d (k_slot _ _ ∷ ts) = grind (length-skip d ts)
+length-skip d (k_text _ ∷ ts) = grind (length-skip d ts)
+length-skip d (k_textarea _ _ ∷ ts) = grind (length-skip d ts)
+length-skip d (k_select _ _ _ _ ∷ ts) = grind (length-skip d ts)
+
+pub render_from-fuel : (f1 f2 : ℕ) (vals : List SValue) (each_vals : ℕ → ℕ → List SValue)
+    (slots opened : List (List ℕ)) (ts : List STok) → length ts ≤ f1 → length ts ≤ f2
+    → render_from f1 vals each_vals slots opened ts ≡ render_from f2 vals each_vals slots opened ts
+render_from-fuel zero zero vals ev slots opened ts h1 h2 = refl
+render_from-fuel zero (suc f2) vals ev slots opened [] h1 h2 = refl
+render_from-fuel zero (suc f2) vals ev slots opened (t ∷ ts) h1 h2 = absurd (grind h1)
+render_from-fuel (suc f1) zero vals ev slots opened [] h1 h2 = refl
+render_from-fuel (suc f1) zero vals ev slots opened (t ∷ ts) h1 h2 = absurd (grind h2)
+render_from-fuel (suc f1) (suc f2) vals ev slots opened [] h1 h2 = refl
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_open t attrs ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots (t ∷ opened) ts (grind h1) (grind h2))
+render_from-fuel (suc f1) (suc f2) vals ev slots [] (k_close ∷ ts) h1 h2 =
+    render_from-fuel f1 f2 vals ev slots [] ts (grind h1) (grind h2)
+render_from-fuel (suc f1) (suc f2) vals ev slots (t ∷ opened) (k_close ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2))
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_void t attrs ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2))
+render_from-fuel (suc f1) (suc f2) vals ev [] opened (k_slot t attrs ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev [] opened ts (grind h1) (grind h2))
+render_from-fuel (suc f1) (suc f2) vals ev (s ∷ slots) opened (k_slot t attrs ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2))
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_text i ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2))
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_when i ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2),
+           render_from-fuel f1 f2 vals ev slots opened (skip 0 ts) (grind (h1, length-skip 0 ts)) (grind (h2, length-skip 0 ts)))
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_each i ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened (skip 0 ts) (grind (h1, length-skip 0 ts)) (grind (h2, length-skip 0 ts)))
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_end_when ∷ ts) h1 h2 =
+    render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2)
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_end_each ∷ ts) h1 h2 =
+    render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2)
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_textarea attrs v ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2))
+render_from-fuel (suc f1) (suc f2) vals ev slots opened (k_select attrs vs ls sel ∷ ts) h1 h2 =
+    grind (render_from-fuel f1 f2 vals ev slots opened ts (grind h1) (grind h2))
+
+pub render_body-fuel : (f1 f2 : ℕ) (vals : List SValue) (opened : List (List ℕ)) (ts : List STok)
+    → length ts ≤ f1 → length ts ≤ f2
+    → render_body f1 vals opened ts ≡ render_body f2 vals opened ts
+render_body-fuel zero zero vals opened ts h1 h2 = refl
+render_body-fuel zero (suc f2) vals opened [] h1 h2 = refl
+render_body-fuel zero (suc f2) vals opened (t ∷ ts) h1 h2 = absurd (grind h1)
+render_body-fuel (suc f1) zero vals opened [] h1 h2 = refl
+render_body-fuel (suc f1) zero vals opened (t ∷ ts) h1 h2 = absurd (grind h2)
+render_body-fuel (suc f1) (suc f2) vals opened [] h1 h2 = refl
+render_body-fuel (suc f1) (suc f2) vals opened (k_open t attrs ∷ ts) h1 h2 =
+    grind (render_body-fuel f1 f2 vals (t ∷ opened) ts (grind h1) (grind h2))
+render_body-fuel (suc f1) (suc f2) vals [] (k_close ∷ ts) h1 h2 =
+    render_body-fuel f1 f2 vals [] ts (grind h1) (grind h2)
+render_body-fuel (suc f1) (suc f2) vals (t ∷ opened) (k_close ∷ ts) h1 h2 =
+    grind (render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2))
+render_body-fuel (suc f1) (suc f2) vals opened (k_void t attrs ∷ ts) h1 h2 =
+    grind (render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2))
+render_body-fuel (suc f1) (suc f2) vals opened (k_text i ∷ ts) h1 h2 =
+    grind (render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2))
+render_body-fuel (suc f1) (suc f2) vals opened (k_when i ∷ ts) h1 h2 =
+    grind (render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2),
+           render_body-fuel f1 f2 vals opened (skip 0 ts) (grind (h1, length-skip 0 ts)) (grind (h2, length-skip 0 ts)))
+render_body-fuel (suc f1) (suc f2) vals opened (k_slot _ _ ∷ ts) h1 h2 =
+    render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2)
+render_body-fuel (suc f1) (suc f2) vals opened (k_each _ ∷ ts) h1 h2 =
+    render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2)
+render_body-fuel (suc f1) (suc f2) vals opened (k_end_when ∷ ts) h1 h2 =
+    render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2)
+render_body-fuel (suc f1) (suc f2) vals opened (k_end_each ∷ ts) h1 h2 =
+    render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2)
+render_body-fuel (suc f1) (suc f2) vals opened (k_textarea attrs v ∷ ts) h1 h2 =
+    grind (render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2))
+render_body-fuel (suc f1) (suc f2) vals opened (k_select attrs vs ls sel ∷ ts) h1 h2 =
+    grind (render_body-fuel f1 f2 vals opened ts (grind h1) (grind h2))
+
+pub render_items-unfold : (item_vals : ℕ → List SValue) (b : List STok) (k m : ℕ)
+    → render_items item_vals b k (suc m) ≡ render_body (length b) (item_vals k) [] b ++ render_items item_vals b (suc k) m
+render_items-unfold iv b k m = refl
+
+pub render_items-step : (item_vals : ℕ → List SValue) (b : List STok) (k n : ℕ) → k < n
+    → render_items item_vals b k (n - k) ≡ render_body (length b) (item_vals k) [] b ++ render_items item_vals b (suc k) (n - suc k)
+render_items-step iv b k n lt =
+    let e : n - k ≡ suc (n - suc k) = omega in
+    grind (e, render_items-unfold iv b k (n - suc k))
+
+pub stack_bytes-snoc : (os : List OpenElem) (o : OpenElem)
+    → stack_bytes (os ++ (o ∷ [])) ≡ stack_bytes os ++ ((60 ∷ core.tag_bytes o.tag) ++ o.attrs ++ (62 ∷ [])) ++ o.children
+stack_bytes-snoc [] o = grind (append-nil)
+stack_bytes-snoc (x ∷ os) o = grind (stack_bytes-snoc os o, append_assoc)
+
+pub stack_tags-snoc : (os : List OpenElem) (o : OpenElem)
+    → stack_tags (os ++ (o ∷ [])) ≡ core.tag_bytes o.tag ∷ stack_tags os
+stack_tags-snoc [] o = refl
+stack_tags-snoc (x ∷ os) o = grind (stack_tags-snoc os o, append_assoc)
+
+pub stack_bytes-take-last : (os : List OpenElem) (o : OpenElem) → 0 < length os → get_elem? os (length os - 1) ≡ Some o
+    → stack_bytes os ≡ stack_bytes (take (length os - 1) os) ++ ((60 ∷ core.tag_bytes o.tag) ++ o.attrs ++ (62 ∷ [])) ++ o.children
+stack_bytes-take-last [] o lt g = absurd (grind lt)
+stack_bytes-take-last (x ∷ []) o lt g = grind (append-nil, g)
+stack_bytes-take-last (x ∷ y ∷ os) o lt g = grind (stack_bytes-take-last (y ∷ os) o (grind) (grind g), append_assoc)
+
+pub stack_tags-take-last : (os : List OpenElem) (o : OpenElem) → 0 < length os → get_elem? os (length os - 1) ≡ Some o
+    → stack_tags os ≡ core.tag_bytes o.tag ∷ stack_tags (take (length os - 1) os)
+stack_tags-take-last [] o lt g = absurd (grind lt)
+stack_tags-take-last (x ∷ []) o lt g = grind g
+stack_tags-take-last (x ∷ y ∷ os) o lt g = grind (stack_tags-take-last (y ∷ os) o (grind) (grind g))
+
+pub stack_bytes-nil : (os : List OpenElem) → length os ≡ 0 → stack_bytes os ≡ []
+stack_bytes-nil [] e = refl
+stack_bytes-nil (x ∷ _) e = absurd (grind e)
+
+pub stack_tags-nil : (os : List OpenElem) → length os ≡ 0 → stack_tags os ≡ []
+stack_tags-nil [] e = refl
+stack_tags-nil (x ∷ _) e = absurd (grind e)
+
+pub reverse-reverse : {A : Type 0} (xs : List A) → reverse (reverse xs) ≡ xs
+reverse-reverse [] = refl
+reverse-reverse (x ∷ xs) = grind (reverse-cons x xs, reverse-append (reverse xs) (x ∷ []), reverse-reverse xs)
+
+pub reverse-take-last : {A : Type 0} (xs : List A) (x : A) → 0 < length xs → get_elem? xs (length xs - 1) ≡ Some x
+    → reverse xs ≡ x ∷ reverse (take (length xs - 1) xs)
+reverse-take-last [] x lt g = absurd (grind lt)
+reverse-take-last (y ∷ []) x lt g = grind g
+reverse-take-last (y ∷ z ∷ xs) x lt g = grind (reverse-cons y (z ∷ xs), reverse-cons y (take (length (z ∷ xs) - 1) (z ∷ xs)), reverse-take-last (z ∷ xs) x (grind) (grind g))
+
+pub reverse-nil : {A : Type 0} (xs : List A) → length xs ≡ 0 → reverse xs ≡ []
+reverse-nil [] e = refl
+reverse-nil (y ∷ _) e = absurd (grind e)
+
+pub drop-add : {A : Type 0} (xs : List A) (a d : ℕ) → drop (a + d) xs ≡ drop d (drop a xs)
+drop-add xs zero d = let e : 0 + d ≡ d = omega in grind e
+drop-add [] (suc a) zero = let e : suc a + 0 ≡ suc a = omega in grind e
+drop-add [] (suc a) (suc d) = let e : suc a + suc d ≡ suc (a + suc d) = omega in grind e
+drop-add (x ∷ xs) (suc a) d = let e : suc a + d ≡ suc (a + d) = omega in grind (e, drop-add xs a d)
+
+pub toks_work-drop : (outer : List Value) (k : ℕ) (ts : List Token) → toks_work outer (drop k ts) ≤ toks_work outer ts
+toks_work-drop outer zero ts = grind
+toks_work-drop outer (suc k) [] = grind
+toks_work-drop outer (suc k) (Token.Each _ _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Open _ _ _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Close ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Void _ _ _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Slot _ _ _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Text _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.When _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.EndWhen ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.EndEach ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Textarea _ _ _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Select _ _ _ _ _ _ _ ∷ ts) = grind (toks_work-drop outer k ts)
+toks_work-drop outer (suc k) (Token.Control _ _ _ ∷ ts) = grind (toks_work-drop outer k ts)
+
+pub toks_work-drop-le : (outer : List Value) (a b : ℕ) (ts : List Token) → a ≤ b → toks_work outer (drop b ts) ≤ toks_work outer (drop a ts)
+toks_work-drop-le outer a b ts le =
+    let e : a + (b - a) ≡ b = omega in
+    grind (e, drop-add ts a (b - a), toks_work-drop outer (b - a) (drop a ts))
+
+pub drop-suffix-eq : {A : Type 0} (xs : List A) (a b : ℕ) → a ≤ length xs → b ≤ length xs → drop a xs ≡ drop b xs → a ≡ b
+drop-suffix-eq xs a b ha hb eq =
+    let l1 : length (drop a xs) ≡ length xs - a = grind (lengths) in
+    let l2 : length (drop b xs) ≡ length xs - b = grind (lengths) in
+    grind (ha, hb, eq, l1, l2)
+
+abbrev pub tok_each_n : Option Token → ℕ
+tok_each_n (Some (Token.Each n _)) = n
+tok_each_n _ = 0
+
+pub is_each_tok-elim_aux : (opt : Option Token) (C : Type 0)
+    → ((n : ℕ) (k : Key) → opt ≡ Some (Token.Each n k) → C)
+    → opt ≡ opt → is_each_tok opt ≡ true → C
+is_each_tok-elim_aux None C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.Each n k)) C f e h = f n k refl
+is_each_tok-elim_aux (Some (Token.Open _ _ _)) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some Token.Close) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.Void _ _ _)) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.Slot _ _ _)) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.Text _)) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.When _)) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some Token.EndWhen) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some Token.EndEach) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.Textarea _ _ _)) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.Select _ _ _ _ _ _ _)) C f e h = absurd (grind h)
+is_each_tok-elim_aux (Some (Token.Control _ _ _)) C f e h = absurd (grind h)
+
+pub is_each_tok-elim : (opt : Option Token) (C : Type 0)
+    → ((n : ℕ) (k : Key) → opt ≡ Some (Token.Each n k) → C)
+    → is_each_tok opt ≡ true → C
+is_each_tok-elim opt C f h = is_each_tok-elim_aux opt C f refl h
+
+pub sf_elems-last-elem : (fs : List SFrame) → fs_last fs ≡ Some sf_elem → 0 < sf_elems fs
+sf_elems-last-elem [] h = absurd (grind h)
+sf_elems-last-elem (sf_elem ∷ []) h = grind
+sf_elems-last-elem (sf_when ∷ []) h = absurd (grind h)
+sf_elems-last-elem (sf_each0 ∷ []) h = absurd (grind h)
+sf_elems-last-elem (sf_each1 ∷ []) h = absurd (grind h)
+sf_elems-last-elem (sf_elem ∷ x ∷ fs) h = grind
+sf_elems-last-elem (sf_when ∷ x ∷ fs) h = sf_elems-last-elem (x ∷ fs) h
+sf_elems-last-elem (sf_each0 ∷ x ∷ fs) h = sf_elems-last-elem (x ∷ fs) h
+sf_elems-last-elem (sf_each1 ∷ x ∷ fs) h = sf_elems-last-elem (x ∷ fs) h
+
+pub length-stack_tags : (os : List OpenElem) → length (stack_tags os) ≡ length os
+length-stack_tags [] = refl
+length-stack_tags (o ∷ os) = grind (length-stack_tags os, lengths)
+
+pub view_step_child_last-not-each : (fs : List SFrame) (t : Token) (l : Option SFrame)
+    → l ≡ fs_last fs → sf_has_each fs ≡ false → view_step_child_last fs t l ≡ Some fs
+view_step_child_last-not-each fs t None e hs = refl
+view_step_child_last-not-each fs t (Some sf_elem) e hs = refl
+view_step_child_last-not-each fs t (Some sf_when) e hs = refl
+view_step_child_last-not-each fs t (Some sf_each0) e hs = absurd (sf_has_each-false-each0 fs hs (grind e))
+view_step_child_last-not-each fs t (Some sf_each1) e hs = absurd (sf_has_each-false-last fs hs (grind e))
+
+pub view_step_child-not-each : (fs : List SFrame) (t : Token) → sf_has_each fs ≡ false → view_step_child fs t ≡ Some fs
+view_step_child-not-each fs Token.Close hs = refl
+view_step_child-not-each fs Token.EndWhen hs = refl
+view_step_child-not-each fs Token.EndEach hs = refl
+view_step_child-not-each fs (Token.Open tg s n) hs = view_step_child_last-not-each fs (Token.Open tg s n) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.Void tg s n) hs = view_step_child_last-not-each fs (Token.Void tg s n) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.Slot tg s n) hs = view_step_child_last-not-each fs (Token.Slot tg s n) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.Text n) hs = view_step_child_last-not-each fs (Token.Text n) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.When n) hs = view_step_child_last-not-each fs (Token.When n) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.Each n k) hs = view_step_child_last-not-each fs (Token.Each n k) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.Textarea s n v) hs = view_step_child_last-not-each fs (Token.Textarea s n v) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.Select s n a b c d e) hs = view_step_child_last-not-each fs (Token.Select s n a b c d e) (fs_last fs) refl hs
+view_step_child-not-each fs (Token.Control tg s n) hs = view_step_child_last-not-each fs (Token.Control tg s n) (fs_last fs) refl hs
+
+pub get_elem-in-bounds : {A : Type 0} (xs : List A) (i : ℕ) (d : A) → i < length xs
+    → get_elem? xs i ≡ Some (get_or xs i d)
+get_elem-in-bounds [] i d lt = absurd (grind lt)
+get_elem-in-bounds (x ∷ xs) zero d lt = refl
+get_elem-in-bounds (x ∷ xs) (suc i) d lt = get_elem-in-bounds xs i d (grind lt)
+
+pub mul-suc-lt : (a b c d : ℕ) → b < c → a * c + b < suc a * c + d
+mul-suc-lt a b c d lt = grind
+
+pub each-enter-lt : (n w e r1 r2 : ℕ) → 0 < n → e ≤ w → r1 ≤ r2
+    → (n - 1) * w + e + r1 < 1 + (n + 1) * w + r2
+each-enter-lt zero w e r1 r2 lt ew rr = absurd (grind lt)
+each-enter-lt (suc n) w e r1 r2 lt ew rr = grind
+
+pub step_lt_ends : (tokens : List Token) (fs_out fs_in : List SFrame) (bf : SFrame) (k ends_at : ℕ)
+    → ends_at < length tokens → k ≤ length tokens → sf_block bf ≡ 1
+    → view_ok_from (fs_out ++ (bf ∷ fs_in)) (drop k tokens) ≡ true
+    → tok_skip (sf_blocks fs_in) (drop k tokens) ≡ drop (ends_at + 1) tokens
+    → k + sf_blocks fs_in ≤ ends_at
+step_lt_ends tokens fs_out fs_in bf k ends_at hlt hk bbf hv hts =
+    let sl = view_ok-skip-len fs_out fs_in bf (drop k tokens) bbf hv in
+    let l1 : length (tok_skip (sf_blocks fs_in) (drop k tokens)) ≡ length tokens - (ends_at + 1) = grind (hts, lengths) in
+    let l2 : length (drop k tokens) ≡ length tokens - k = grind (lengths) in
+    grind (hlt, hk, sl, l1, l2)

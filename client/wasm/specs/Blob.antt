@@ -1,0 +1,219 @@
+-- Bytes that cross the boundary (WASM-DESIGN.md §5): model blobs and messages.
+-- The twins of src/lib.rt's `encode_model`, `decode_model`, `encode_message` and
+-- `decode_message`, and what the module's `mount` / `step` read (Layout.antt).
+--
+-- STATUS: elaborated by the Rattle build of client_wasm (no hole); proofs/BlobExamples.antt
+-- runs them by `refl` on the bytes the Rattle code produced; lemmas/BlobRoundTrip.antt proves
+-- `decode_model ∘ encode_values` is the identity on well-typed models.
+--
+-- Message kinds 3 (record blob) and 4 (error) of WASM-DESIGN.md §5.2 are NOT specified here:
+-- `read_arg` reads them as `a_none`, which is what src/lib.rt does only when the kind does not
+-- fit the declared payload. The message contracts are therefore stated for kinds 0..2.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, pos, true, ℕ, ℤ,
+    ◌%◌, ◌++◌, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌∷◌
+from RattleIntegers.Integer use negsuc
+from native.List use get_or
+from Rattle.client_expr.specs use
+    STy, t_int, t_bool, t_str, t_ints, t_strs, SValue, v_int, v_bool, v_str, v_ints, v_strs,
+    SArg, a_none, a_int, a_str, a_rec, a_err, SChecked, clamp, SBound, conforms
+
+abbrev pub obind : {A B : Type 0} → Option A → (A → Option B) → Option B
+obind None k = None
+obind (Some a) k = k a
+
+abbrev pub two64 : ℕ
+two64 = 18446744073709551616
+
+abbrev pub two63 : ℕ
+two63 = 9223372036854775808
+
+abbrev pub none32 : ℕ
+none32 = 4294967295
+
+-- `le k n`: the k little-endian bytes of n mod 256^k. `unle`: the value of LE bytes.
+abbrev pub le : ℕ → ℕ → List ℕ
+le zero n = []
+le (suc k) n = n % 256 ∷ le k (n / 256)
+
+abbrev pub unle : List ℕ → ℕ
+unle [] = 0
+unle (b ∷ bs) = b + 256 * unle bs
+
+-- 64-bit two's complement, both ways.
+abbrev pub u64_of : ℤ → ℕ
+u64_of (pos n) = n % two64
+u64_of (negsuc n) = two64 - suc n
+
+abbrev pub z_of_u64 : ℕ → ℤ
+z_of_u64 v = cond (ltb v two63) (pos v) (negsuc (two64 - suc v))
+
+-- ---------------------------------------------------------------------------
+-- §5.1 Blobs
+-- ---------------------------------------------------------------------------
+
+abbrev pub encode_str : List ℕ → List ℕ
+encode_str s = le 4 (length s) ++ s
+
+abbrev pub encode_ints_from : List ℤ → List ℕ
+encode_ints_from [] = []
+encode_ints_from (x ∷ xs) = le 8 (u64_of x) ++ encode_ints_from xs
+
+abbrev pub encode_strs_from : List (List ℕ) → List ℕ
+encode_strs_from [] = []
+encode_strs_from (s ∷ ss) = encode_str s ++ encode_strs_from ss
+
+abbrev pub encode_value : SValue → List ℕ
+encode_value (v_int n) = le 8 (u64_of n)
+encode_value (v_bool b) = cond b (1 ∷ []) (0 ∷ [])
+encode_value (v_str s) = encode_str s
+encode_value (v_ints xs) = le 4 (length xs) ++ encode_ints_from xs
+encode_value (v_strs ss) = le 4 (length ss) ++ encode_strs_from ss
+
+-- A model blob (or a record blob): the values in order, concatenated.
+abbrev pub encode_values : List SValue → List ℕ
+encode_values [] = []
+encode_values (v ∷ vs) = encode_value v ++ encode_values vs
+
+-- Exactly `n` bytes off the front.
+abbrev pub split : ℕ → List ℕ → Option (List ℕ × List ℕ)
+split zero bs = Some ([] , bs)
+split (suc n) [] = None
+split (suc n) (b ∷ rest) = obind (split n rest) (λ p. Some (b ∷ p.0 , p.1))
+
+abbrev pub dec_u32 : List ℕ → Option (ℕ × List ℕ)
+dec_u32 bs = obind (split 4 bs) (λ p. Some (unle p.0 , p.1))
+
+abbrev pub dec_int : List ℕ → Option (ℤ × List ℕ)
+dec_int bs = obind (split 8 bs) (λ p. Some (clamp (z_of_u64 (unle p.0)) , p.1))
+
+abbrev pub dec_str : List ℕ → Option (List ℕ × List ℕ)
+dec_str bs = obind (dec_u32 bs) (λ p. split p.0 p.1)
+
+abbrev pub dec_ints : ℕ → List ℕ → Option (List ℤ × List ℕ)
+dec_ints zero bs = Some ([] , bs)
+dec_ints (suc n) bs = obind (dec_int bs) (λ p. obind (dec_ints n p.1) (λ q. Some (p.0 ∷ q.0 , q.1)))
+
+abbrev pub dec_strs : ℕ → List ℕ → Option (List (List ℕ) × List ℕ)
+dec_strs zero bs = Some ([] , bs)
+dec_strs (suc n) bs = obind (dec_str bs) (λ p. obind (dec_strs n p.1) (λ q. Some (p.0 ∷ q.0 , q.1)))
+
+abbrev pub dec_bool : List ℕ → Option (Bool × List ℕ)
+dec_bool [] = None
+dec_bool (b ∷ rest) = cond (eqb b 0) (Some (false , rest)) (cond (eqb b 1) (Some (true , rest)) None)
+
+abbrev pub dec_value : STy → List ℕ → Option (SValue × List ℕ)
+dec_value t_int bs = obind (dec_int bs) (λ p. Some (v_int p.0 , p.1))
+dec_value t_bool bs = obind (dec_bool bs) (λ p. Some (v_bool p.0 , p.1))
+dec_value t_str bs = obind (dec_str bs) (λ p. Some (v_str p.0 , p.1))
+dec_value t_ints bs = obind (dec_u32 bs) (λ p. obind (dec_ints p.0 p.1) (λ q. Some (v_ints q.0 , q.1)))
+dec_value t_strs bs = obind (dec_u32 bs) (λ p. obind (dec_strs p.0 p.1) (λ q. Some (v_strs q.0 , q.1)))
+
+abbrev pub dec_values : List STy → List ℕ → Option (List SValue × List ℕ)
+dec_values [] bs = Some ([] , bs)
+dec_values (t ∷ ts) bs = obind (dec_value t bs) (λ p. obind (dec_values ts p.1) (λ q. Some (p.0 ∷ q.0 , q.1)))
+
+abbrev pub only_if_empty : {A : Type 0} → A → List ℕ → Option A
+only_if_empty a [] = Some a
+only_if_empty a (_ ∷ _) = None
+
+-- §5.1: exact length; every length inside the blob; a Bool byte is 0 or 1; Ints clamped.
+abbrev pub decode_model : List STy → List ℕ → Option (List SValue)
+decode_model tys bs = obind (dec_values tys bs) (λ p. only_if_empty p.0 p.1)
+
+-- ---------------------------------------------------------------------------
+-- §5.2 Messages
+-- ---------------------------------------------------------------------------
+
+pub record SMessage : Type 0 where
+  pub tag : ℕ
+  pub arg : SArg
+  pub now : ℤ
+
+-- What malformed bytes read as: a tag no island has, which `client_expr`'s `step` ignores.
+abbrev pub no_message : SMessage
+no_message = record { tag = none32 ; arg = a_none ; now = pos 0 }
+
+abbrev pub kind_of : SArg → ℕ
+kind_of a_none = 0
+kind_of (a_int _) = 1
+kind_of (a_str _) = 2
+kind_of (a_rec _) = 3
+kind_of (a_err _ _) = 4
+
+abbrev pub encode_issues : List (List ℕ × List ℕ) → List ℕ
+encode_issues [] = []
+encode_issues (p ∷ ps) = encode_str p.0 ++ encode_str [] ++ encode_str p.1 ++ encode_issues ps
+
+abbrev pub payload_bytes : SArg → List ℕ
+payload_bytes a_none = []
+payload_bytes (a_int n) = le 8 (u64_of n)
+payload_bytes (a_str s) = encode_str s
+payload_bytes (a_rec vs) = encode_values vs
+payload_bytes (a_err code issues) = le 8 (u64_of code) ++ le 4 (length issues) ++ encode_issues issues
+
+abbrev pub encode_message : SMessage → List ℕ
+encode_message m = le 4 m.tag ++ le 4 (kind_of m.arg) ++ le 8 (u64_of m.now) ++ payload_bytes m.arg
+
+-- `payloads`: per message tag, its declared payload (0 none, 1 Int, 2 Str); the module
+-- carries this table in static data (Layout.antt, `payloads`).
+abbrev pub opt_msg : Option SMessage → SMessage
+opt_msg None = no_message
+opt_msg (Some m) = m
+
+abbrev pub with_arg : ℕ → ℤ → SArg → SMessage
+with_arg tag now a = record { tag = tag ; arg = a ; now = now }
+
+-- The argument of kind `kind`, from the bytes after the 16-byte head, given the declared
+-- payload `p`: None if the payload overruns; `a_none` if the kind does not fit.
+abbrev pub read_arg : ℕ → ℕ → List ℕ → Option SArg
+read_arg p kind rest =
+    cond (eqb kind 1)
+      (obind (split 8 rest) (λ q. Some (cond (eqb p 1) (a_int (z_of_u64 (unle q.0))) a_none)))
+      (cond (eqb kind 2)
+        (obind (dec_str rest) (λ q. Some (cond (eqb p 2) (a_str q.0) a_none)))
+        (Some a_none))
+
+abbrev pub decode_message_with : List ℕ → List ℕ → SMessage
+decode_message_with payloads bs = opt_msg (obind (split 16 bs) (λ h.
+    obind (split 4 h.0) (λ t. obind (split 4 t.1) (λ k.
+      cond (ltb (unle t.0) (length payloads))
+        (obind (read_arg (get_or payloads (unle t.0) 0) (unle k.0) h.1)
+          (λ a. Some (with_arg (unle t.0) (z_of_u64 (unle k.1)) a)))
+        None))))
+
+-- The island's per-tag payload codes (Embed.antt `c_payloads`: 0 none, 1 Int, 2 Str, 3 Err,
+-- 4 Rec), which client_expr's `SChecked` does not carry.
+abbrev pub decode_message : List ℕ → List ℕ → SMessage
+decode_message payloads bs = decode_message_with payloads bs
+
+-- The message kind word (bytes 4..8), 0 if the bytes are shorter. The message contracts in
+-- src/lib.rt are stated for kinds 0..2; kinds 3 (record) and 4 (error) are read by
+-- `client_expr::wire::record_from_blob` / issue decoding, whose functional twins are open.
+abbrev pub opt_kind : Option (List ℕ × List ℕ) → ℕ
+opt_kind None = 0
+opt_kind (Some p) = unle p.0
+
+abbrev pub bytes_kind : List ℕ → ℕ
+bytes_kind bs = opt_kind (obind (split 4 bs) (λ p. split 4 p.1))
+
+-- What decoding the encoding of `m` gives (the contract of `encode_message`): the
+-- argument is dropped when its kind does not fit the declared payload; an unknown tag
+-- reads as no message.
+abbrev pub fit_arg : ℕ → SArg → SArg
+fit_arg p a_none = a_none
+fit_arg p (a_int n) = cond (eqb p 1) (a_int n) a_none
+fit_arg p (a_str s) = cond (eqb p 2) (a_str s) a_none
+fit_arg p (a_rec vs) = cond (eqb p 4) (a_rec vs) a_none
+fit_arg p (a_err c is) = cond (eqb p 3) (a_err c is) a_none
+
+abbrev pub fit_message_with : List ℕ → SMessage → SMessage
+fit_message_with payloads m =
+    cond (ltb m.tag (length payloads))
+      (with_arg m.tag m.now (fit_arg (get_or payloads m.tag 0) m.arg))
+      no_message
+
+abbrev pub fit_message : List ℕ → SMessage → SMessage
+fit_message payloads m = fit_message_with payloads m

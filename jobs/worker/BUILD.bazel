@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The Rust-dialect shell of background jobs (crate root src/lib.rs). It has no contracts, so a
+# build only type-checks it; it is tested by tests/ (see ../PROOF-STATUS.md). Not analysed yet:
+# db/'s BUILD files still use the former module's labels (docs/building.md, "Known problems").
+rattle_library(
+    name = "cascabel_jobs_worker",
+    deps = [
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//jobs:cascabel_jobs",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

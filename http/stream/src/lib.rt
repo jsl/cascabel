@@ -1,0 +1,508 @@
+//! cascabel_http_stream: bounded streaming of HTTP/1.1 message bodies (RFC 9112), as plain
+//! Rattle with contracts. No IO: the socket shell drives these functions over its buffers.
+//!
+//! - `framing::request_framing`: from a request's parsed header fields, the one way its body
+//!   is delimited (none, `Content-Length: n`, or `chunked`), refusing every ambiguous message
+//!   (the shapes of request smuggling). Proved equal to the declarative rule
+//!   `specs.request_framing` (RFC 9112 §6.1-§6.3; ../USAGE.md states it in words).
+//! - `decode`: an incremental, resumable decoder of the chunked transfer coding (§7.1), a
+//!   state machine fed any slices of the input. Proved: what it emits and where it stops are
+//!   functions of the bytes alone (any split of the input gives what one call gives), it
+//!   never emits more than the declared body limit, it always makes progress, and it decodes
+//!   exactly what `encode` framed.
+//! - `encode`: chunk framing of arbitrary slices, the last chunk, and trailer fields.
+//!
+//! Types cited by contracts live here at the crate root; the functions live in the modules.
+//! What a verified build has checked is in ../PROOF-STATUS.md and ../status.json.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+pub use cascabel_http_body::BodyLimit;
+
+pub mod decode;
+pub mod encode;
+pub mod framing;
+
+pub use decode::{feed, is_finished, status, step};
+pub use framing::{field_name_is, request_framing};
+pub use encode::{encode_body, push_chunk, push_chunk_head, push_end, push_last, push_last_head, push_trailer, FRAME_DIGITS, MAX_FRAME};
+
+
+
+ghost {
+    from Rattle.cascabel_http_stream.specs use St
+};
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+/// The most hex digits of a chunk size, leading zeros included.
+pub const MAX_SIZE_DIGITS: u64 = 16;
+/// Default largest single chunk: 16 MiB. A chunk's size bounds nothing in memory (data is
+/// emitted as it arrives); the limit refuses absurd framing early.
+pub const DEFAULT_MAX_CHUNK: u64 = 16777216;
+/// The largest `max_chunk` a `Limits` accepts: 1 TiB.
+pub const CEILING_MAX_CHUNK: u64 = 1099511627776;
+/// Default most bytes of one chunk-size line (extensions included) or one trailer line.
+pub const DEFAULT_MAX_LINE: u64 = 4096;
+/// The least `max_line` a `Limits` accepts.
+pub const FLOOR_MAX_LINE: u64 = 32;
+/// The largest `max_line` a `Limits` accepts.
+pub const CEILING_MAX_LINE: u64 = 65536;
+/// Default most trailer fields.
+pub const DEFAULT_MAX_TRAILERS: u64 = 16;
+/// The largest `max_trailers` a `Limits` accepts.
+pub const CEILING_MAX_TRAILERS: u64 = 256;
+
+/// The bounds of one chunked body. Every bound is part of the decoder's contract: input over
+/// a bound is refused (`ChunkTooLarge` and `BodyTooLarge` as 413, the others as 400). Fields
+/// are private; `Limits::new` and the setters keep each value in its documented range.
+#[derive(Drop, Clone, Copy)]
+pub struct Limits {
+    max_chunk: u64,
+    max_total: u64,
+    max_line: u64,
+    max_trailers: u64,
+    refuse_extensions: bool,
+    refuse_trailers: bool,
+}
+
+impl Limits {
+    /// Limits for a body of at most `limit` decoded bytes (the route's body limit, the same
+    /// `cascabel_http_body::BodyLimit` a body of known length is held to), with the defaults:
+    /// chunks up to 16 MiB, lines up to 4 KiB, chunk extensions ignored, at most 16 trailer
+    /// fields (each checked against the forbidden list, then discarded).
+    #[total]
+    pub fn new(limit: BodyLimit) -> Limits
+        ensures { result.max_total ≡ limit.bytes }
+        ensures { result.max_chunk ≡ types.DEFAULT_MAX_CHUNK }
+        ensures { result.max_line ≡ types.DEFAULT_MAX_LINE }
+        ensures { result.max_trailers ≡ types.DEFAULT_MAX_TRAILERS }
+        ensures { result.refuse_extensions ≡ false }
+        ensures { result.refuse_trailers ≡ false }
+    {
+        Limits {
+            max_chunk: DEFAULT_MAX_CHUNK,
+            max_total: limit.bytes(),
+            max_line: DEFAULT_MAX_LINE,
+            max_trailers: DEFAULT_MAX_TRAILERS,
+            refuse_extensions: false,
+            refuse_trailers: false,
+        }
+    }
+
+    /// The largest single chunk, clamped to `1..=CEILING_MAX_CHUNK`.
+    #[total]
+    pub fn with_max_chunk(self, n: u64) -> Limits
+        ensures { 1 ≤ result.max_chunk }
+        ensures { result.max_chunk ≤ types.CEILING_MAX_CHUNK }
+        ensures { result.max_total ≡ self.max_total }
+    {
+        let v = if n < 1 { 1 } else if n > CEILING_MAX_CHUNK { CEILING_MAX_CHUNK } else { n };
+        Limits {
+            max_chunk: v,
+            max_total: self.max_total,
+            max_line: self.max_line,
+            max_trailers: self.max_trailers,
+            refuse_extensions: self.refuse_extensions,
+            refuse_trailers: self.refuse_trailers,
+        }
+    }
+
+    /// The most bytes of one chunk-size line or trailer line, clamped to
+    /// `FLOOR_MAX_LINE..=CEILING_MAX_LINE`.
+    #[total]
+    pub fn with_max_line(self, n: u64) -> Limits
+        ensures { types.FLOOR_MAX_LINE ≤ result.max_line }
+        ensures { result.max_line ≤ types.CEILING_MAX_LINE }
+        ensures { result.max_total ≡ self.max_total }
+    {
+        let v = if n < FLOOR_MAX_LINE { FLOOR_MAX_LINE } else if n > CEILING_MAX_LINE { CEILING_MAX_LINE } else { n };
+        Limits {
+            max_chunk: self.max_chunk,
+            max_total: self.max_total,
+            max_line: v,
+            max_trailers: self.max_trailers,
+            refuse_extensions: self.refuse_extensions,
+            refuse_trailers: self.refuse_trailers,
+        }
+    }
+
+    /// The most trailer fields, at most `CEILING_MAX_TRAILERS`.
+    #[total]
+    pub fn with_max_trailers(self, n: u64) -> Limits
+        ensures { result.max_trailers ≤ types.CEILING_MAX_TRAILERS }
+        ensures { result.max_total ≡ self.max_total }
+    {
+        let v = if n > CEILING_MAX_TRAILERS { CEILING_MAX_TRAILERS } else { n };
+        Limits {
+            max_chunk: self.max_chunk,
+            max_total: self.max_total,
+            max_line: self.max_line,
+            max_trailers: v,
+            refuse_extensions: self.refuse_extensions,
+            refuse_trailers: self.refuse_trailers,
+        }
+    }
+
+    /// Refuse any chunk extension (`;name=value` after a chunk size) with `ExtensionRefused`,
+    /// in place of ignoring it.
+    #[total]
+    pub fn refusing_extensions(self) -> Limits
+        ensures { result.refuse_extensions ≡ true }
+        ensures { result.max_total ≡ self.max_total }
+    {
+        Limits {
+            max_chunk: self.max_chunk,
+            max_total: self.max_total,
+            max_line: self.max_line,
+            max_trailers: self.max_trailers,
+            refuse_extensions: true,
+            refuse_trailers: self.refuse_trailers,
+        }
+    }
+
+    /// Refuse any trailer field with `TrailerRefused`, in place of checking and discarding it.
+    #[total]
+    pub fn refusing_trailers(self) -> Limits
+        ensures { result.refuse_trailers ≡ true }
+        ensures { result.max_total ≡ self.max_total }
+    {
+        Limits {
+            max_chunk: self.max_chunk,
+            max_total: self.max_total,
+            max_line: self.max_line,
+            max_trailers: self.max_trailers,
+            refuse_extensions: self.refuse_extensions,
+            refuse_trailers: true,
+        }
+    }
+
+    /// The most body bytes.
+    #[total]
+    pub fn total_limit(&self) -> u64
+        ensures { result ≡ self.now.max_total }
+    {
+        self.max_total
+    }
+
+    /// The largest single chunk.
+    #[total]
+    pub fn chunk_limit(&self) -> u64
+        ensures { result ≡ self.now.max_chunk }
+    {
+        self.max_chunk
+    }
+
+    /// The most bytes of one line.
+    #[total]
+    pub fn line_limit(&self) -> u64
+        ensures { result ≡ self.now.max_line }
+    {
+        self.max_line
+    }
+
+    /// The most trailer fields.
+    #[total]
+    pub fn trailer_limit(&self) -> u64
+        ensures { result ≡ self.now.max_trailers }
+    {
+        self.max_trailers
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Why a chunked body was refused. Each has a stable `code()` and an HTTP `status()`:
+/// 413 for the two body-size limits, 400 for everything else.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// A byte that is not a hex digit where a chunk size must start, or a byte after the
+    /// digits that is neither `;`, whitespace before `;`, nor CR.
+    BadChunkSize,
+    /// More than `MAX_SIZE_DIGITS` hex digits.
+    SizeTooLong,
+    /// A chunk larger than `max_chunk`. 413.
+    ChunkTooLarge,
+    /// The chunks together would exceed `max_total`. 413.
+    BodyTooLarge,
+    /// A LF where CR LF is required (no bare LF line ends: a request-smuggling shape).
+    BareLf,
+    /// A CR not followed by LF.
+    BareCr,
+    /// A chunk extension, and the limits refuse them.
+    ExtensionRefused,
+    /// A control byte in a chunk extension.
+    BadExtension,
+    /// A chunk-size line or trailer line longer than `max_line`.
+    LineTooLong,
+    /// Chunk data not followed by CR LF.
+    MissingChunkEnd,
+    /// A trailer field, and the limits refuse them.
+    TrailerRefused,
+    /// A malformed trailer line (not `token ":" value`).
+    BadTrailer,
+    /// A trailer line starting with whitespace (obsolete line folding).
+    ObsFold,
+    /// More than `max_trailers` trailer fields.
+    TooManyTrailers,
+    /// A field that must not be sent in a trailer (framing, routing, authentication,
+    /// content metadata: `specs.forbidden_trailer`).
+    ForbiddenTrailer,
+}
+
+impl Error {
+    /// The stable code of this error, for logs and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::BadChunkSize => "chunked.bad_chunk_size",
+            Error::SizeTooLong => "chunked.size_too_long",
+            Error::ChunkTooLarge => "chunked.chunk_too_large",
+            Error::BodyTooLarge => "chunked.body_too_large",
+            Error::BareLf => "chunked.bare_lf",
+            Error::BareCr => "chunked.bare_cr",
+            Error::ExtensionRefused => "chunked.extension_refused",
+            Error::BadExtension => "chunked.bad_extension",
+            Error::LineTooLong => "chunked.line_too_long",
+            Error::MissingChunkEnd => "chunked.missing_chunk_end",
+            Error::TrailerRefused => "chunked.trailer_refused",
+            Error::BadTrailer => "chunked.bad_trailer",
+            Error::ObsFold => "chunked.obs_fold",
+            Error::TooManyTrailers => "chunked.too_many_trailers",
+            Error::ForbiddenTrailer => "chunked.forbidden_trailer",
+        }
+    }
+
+    /// The HTTP status to answer with: 413 for a body-size limit, else 400.
+    #[total]
+    pub fn status(&self) -> u16
+        ensures { (result ≡ 400) ⊎ (result ≡ 413) }
+    {
+        match self {
+            Error::ChunkTooLarge => 413,
+            Error::BodyTooLarge => 413,
+            _ => 400,
+        }
+    }
+
+    /// The error with number `e`, as the decoder stores it (`E_*`); `BadChunkSize` for any
+    /// other number.
+    #[total]
+    pub fn from_number(e: u8) -> Error {
+        match e {
+            2 => Error::SizeTooLong,
+            3 => Error::ChunkTooLarge,
+            4 => Error::BodyTooLarge,
+            5 => Error::BareLf,
+            6 => Error::BareCr,
+            7 => Error::ExtensionRefused,
+            8 => Error::BadExtension,
+            9 => Error::LineTooLong,
+            10 => Error::MissingChunkEnd,
+            11 => Error::TrailerRefused,
+            12 => Error::BadTrailer,
+            13 => Error::ObsFold,
+            14 => Error::TooManyTrailers,
+            15 => Error::ForbiddenTrailer,
+            _ => Error::BadChunkSize,
+        }
+    }
+}
+
+// Error numbers, as the decoder stores them (`Error::from_number`).
+pub const E_BAD_SIZE: u8 = 1;
+pub const E_SIZE_TOO_LONG: u8 = 2;
+pub const E_CHUNK_TOO_LARGE: u8 = 3;
+pub const E_BODY_TOO_LARGE: u8 = 4;
+pub const E_BARE_LF: u8 = 5;
+pub const E_BARE_CR: u8 = 6;
+pub const E_EXT_REFUSED: u8 = 7;
+pub const E_BAD_EXT: u8 = 8;
+pub const E_LINE_TOO_LONG: u8 = 9;
+pub const E_MISSING_END: u8 = 10;
+pub const E_TRAILER_REFUSED: u8 = 11;
+pub const E_BAD_TRAILER: u8 = 12;
+pub const E_OBS_FOLD: u8 = 13;
+pub const E_TOO_MANY_TRAILERS: u8 = 14;
+pub const E_FORBIDDEN_TRAILER: u8 = 15;
+
+// ---------------------------------------------------------------------------
+// The decoder's state
+// ---------------------------------------------------------------------------
+
+// Phases (`specs.next` gives the transitions).
+pub const P_SIZE_START: u8 = 0;
+pub const P_SIZE: u8 = 1;
+pub const P_SIZE_WS: u8 = 2;
+pub const P_EXT: u8 = 3;
+pub const P_SIZE_LF: u8 = 4;
+pub const P_DATA: u8 = 5;
+pub const P_DATA_CR: u8 = 6;
+pub const P_DATA_LF: u8 = 7;
+pub const P_TRAILER_START: u8 = 8;
+pub const P_TRAILER_NAME: u8 = 9;
+pub const P_TRAILER_VALUE: u8 = 10;
+pub const P_TRAILER_LF: u8 = 11;
+pub const P_END_LF: u8 = 12;
+pub const P_DONE: u8 = 13;
+pub const P_REFUSED: u8 = 14;
+
+/// A chunked body being decoded. Only `Decoder::new` makes one and only `decode::feed`
+/// (through `decode::step`) changes it, so its `total` never exceeds its limit.
+///
+/// Contracts see it as `specs.St` (the model below): the limits, the phase, `n` (the chunk
+/// size being read, then the data bytes left in the chunk), `line` (bytes of the current
+/// line), `total` (body bytes emitted), `count` (trailer fields seen), `error` (the refusal,
+/// 0 before) and `name` (the current trailer name, lower-cased).
+#[derive(Drop, Clone)]
+pub struct Decoder {
+    limits: Limits,
+    phase: u8,
+    n: u64,
+    line: u64,
+    total: u64,
+    count: u64,
+    error: u8,
+    name: Vec<u8>,
+    ghost bounded: { total ≤ limits.max_total },
+}
+
+impl Model for Decoder {
+    ghost Value = { St };
+    ghost Decoder = {
+        λ limits phase n line total count error name. record {
+            lim = limits; phase = phase; n = n; line = line; total = total; count = count; error = error;
+            name = name
+        }
+    };
+}
+
+impl Decoder {
+    /// A decoder at the start of a chunked body.
+    #[total]
+    pub fn new(limits: Limits) -> Decoder
+        ensures { result ≡ specs.start limits }
+    {
+        Decoder { limits, phase: P_SIZE_START, n: 0, line: 0, total: 0, count: 0, error: 0, name: Vec::new() }
+    }
+
+    /// Body bytes emitted so far, never more than the limit.
+    #[total]
+    pub fn total(&self) -> u64
+        ensures { result ≡ self.now.total }
+        ensures bounded { result ≤ self.now.lim.max_total }
+    {
+        self.total
+    }
+
+    /// The limits it was made with (no call changes them).
+    #[total]
+    pub fn limits(&self) -> Limits
+        ensures { result ≡ self.now.lim }
+    {
+        self.limits
+    }
+}
+
+/// Where a decoder is.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// The body is not finished: feed more input.
+    NeedMore,
+    /// The body (and its trailer section) is complete. Bytes after it belong to the next
+    /// message on the connection.
+    Done,
+    /// The body was refused; answer `error.status()` and close the connection.
+    Refused(Error),
+}
+
+// ---------------------------------------------------------------------------
+// Request framing
+// ---------------------------------------------------------------------------
+
+/// One header field of a request, as the head parser gave it: the name and the value
+/// (spaces and tabs around the value already trimmed).
+#[derive(Drop, Clone)]
+pub struct Field {
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+/// How a request's body is delimited (RFC 9112 §6.3).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    /// No body (neither `Content-Length` nor `Transfer-Encoding`).
+    Empty,
+    /// Exactly this many bytes follow the head.
+    Length(u64),
+    /// A chunked body follows the head; decode it with a `Decoder`.
+    Chunked,
+}
+
+/// Why a request's framing was refused. Every case is a 400 except `UnsupportedCoding`
+/// (501): see `status()`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum FramingError {
+    /// A field name that starts with a space or tab, or a value holding CR or LF
+    /// (obsolete line folding).
+    ObsFold,
+    /// Both `Transfer-Encoding` and `Content-Length`.
+    BothLengthAndEncoding,
+    /// `Transfer-Encoding` in an HTTP/1.0 request.
+    EncodingInHttp10,
+    /// A `Transfer-Encoding` list element that is not a token between optional whitespace.
+    BadEncoding,
+    /// `chunked` listed more than once.
+    ChunkedTwice,
+    /// The final transfer coding is not `chunked` (an empty list included).
+    ChunkedNotFinal,
+    /// Another transfer coding before `chunked` (such as `gzip, chunked`). 501.
+    UnsupportedCoding,
+    /// A `Content-Length` that is not 1 to 15 decimal digits.
+    BadContentLength,
+    /// Several `Content-Length` fields that are not byte-for-byte identical.
+    ConflictingContentLength,
+}
+
+impl FramingError {
+    /// The stable code of this error.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            FramingError::ObsFold => "framing.obs_fold",
+            FramingError::BothLengthAndEncoding => "framing.both_length_and_encoding",
+            FramingError::EncodingInHttp10 => "framing.encoding_in_http10",
+            FramingError::BadEncoding => "framing.bad_encoding",
+            FramingError::ChunkedTwice => "framing.chunked_twice",
+            FramingError::ChunkedNotFinal => "framing.chunked_not_final",
+            FramingError::UnsupportedCoding => "framing.unsupported_coding",
+            FramingError::BadContentLength => "framing.bad_content_length",
+            FramingError::ConflictingContentLength => "framing.conflicting_content_length",
+        }
+    }
+
+    /// The HTTP status: 501 for an unsupported transfer coding, else 400.
+    #[total]
+    pub fn status(&self) -> u16
+        ensures { (result ≡ 400) ⊎ (result ≡ 501) }
+    {
+        match self {
+            FramingError::UnsupportedCoding => 501,
+            _ => 400,
+        }
+    }
+}
+
+/// The most decimal digits of a `Content-Length` (as `cascabel_core::parse_decimal`).
+pub const MAX_LENGTH_DIGITS: u64 = 15;
+
+/// What this crate is, for `describe` listings and agents.
+#[total]
+pub fn describe() -> &'static str {
+    "cascabel_http_stream: RFC 9112 request framing (none / Content-Length / chunked; ambiguous messages refused), an incremental bounded chunked decoder (split-independent, limit-bounded, always progressing) and a chunked encoder. Plain Rattle, proved; see USAGE.md."
+}

@@ -1,0 +1,602 @@
+// Crate `client_wasm`: compiles a checked island (`client_expr::Checked`) to
+// ONE WebAssembly 1.0 module with no imports (WASM-DESIGN.md §2, §3, §5, §6,
+// §9.2). Everything that computes is in the module: update, expressions, the
+// view and the old-to-new view diff, subscriptions, effects, model blob
+// validation, and the model itself (two regions, flipped atomically).
+//
+// Plain Rattle, no recursion: every pass is a forward loop over the island's
+// node, token or attribute arrays. Built UNPROVED (README.md): contracts are
+// drafted against specs/*.antt and only layout-checked; plain-Rattle code has
+// no run-time bounds checks in such a build.
+
+#![targets("x86_64-linux")]
+
+use client_expr::wire::{self, Record};
+use client_expr::{Arg, Checked, ErrArg, IssueText, Message, Model, Node, Payload, Ty, Value, EffectSpec};
+
+mod ast;
+mod encode;
+mod lib_wasm;
+mod nodes;
+mod view;
+mod link;
+mod stream;
+pub mod dom;
+
+pub use stream::{read_stream, Cmd};
+
+pub const ABI_VERSION: u32 = 1;
+pub const ENTRY_BYTES: u32 = 24;
+pub const NONE: u32 = 0xFFFF_FFFF;
+
+#[derive(Clone, Copy)]
+pub struct Limits { pub in_cap: u32, pub out_cap: u32, pub model_cap: u32, pub scratch_cap: u32 }
+
+impl Limits {
+    pub const DEFAULT: Limits = Limits { in_cap: 65536, out_cap: 262144, model_cap: 262144, scratch_cap: 1048576 };
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub pages: u32,
+    pub in_ptr: u32,
+    pub in_cap: u32,
+    pub out_ptr: u32,
+    pub out_cap: u32,
+    ghost valid: {
+        pages ≤ 16384
+        × 24 ≤ in_cap
+        × 24 ≤ out_cap
+        × in_ptr + in_cap ≤ 1073741824
+        × out_ptr + out_cap ≤ 1073741824
+    },
+}
+
+/// An island construct this backend refuses until the binary record codec and
+/// the CALL / RELOAD / LISTEN commands exist (WASM-DESIGN.md §8.2, §13;
+/// docs/wasm.md, "Not done").
+#[derive(Clone, Copy)]
+pub enum Construct {
+    /// `EffectSpec::Call` (a typed procedure call).
+    Call,
+    /// `EffectSpec::Reload` (a GET of a server fragment).
+    Reload,
+    /// `EffectSpec::ReloadAt` (a GET whose path has a hole filled from the model): the module
+    /// does not build paths yet, and the shim gets no URL logic (client/DESIGN.md §12.2).
+    ReloadAt,
+    /// A `listen` (push events from a channel).
+    Listen,
+    /// A message with a record payload (`Payload::Rec`).
+    RecordPayload,
+    /// A message with an error payload (`Payload::Err`).
+    ErrorPayload,
+    /// A read of a record payload field (`Node::RecInt` .. `Node::RecStrs`).
+    RecordRead,
+    /// A read of an error payload (`Node::ErrCode`, `Node::ErrIssue`).
+    ErrorRead,
+}
+
+/// `Unsupported`: an element with two attributes of the same name.
+/// `Refused(k)`: the island uses construct `k`, which this backend does not
+/// compile yet; decided before any code is generated.
+#[derive(Clone, Copy)]
+pub enum CompileError { BadLimits, TooLarge, Unsupported, Refused(Construct) }
+
+/// The bytes of a module. The fields are private and only `compile` builds one,
+/// so a `Wasm` value is always the output of the compiler for some checked
+/// island: nothing else can be served as a module.
+#[derive(Drop)]
+pub struct Wasm {
+    bytes: Vec<u8>,
+    layout: Layout,
+    ghost header: { 8 ≤ length bytes },
+}
+
+impl Wasm {
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+}
+
+/// The first construct of island `c` that this backend refuses, if any: a
+/// total check over every effect, listen, node and message payload (in that
+/// order, so a record read is named before the payload it reads), made
+/// before any code is generated. Exhaustive on `EffectSpec`, `Payload` and
+/// `Node`, so a `client_expr` with a new variant stops here until it gets its
+/// arm (§8.2).
+pub fn refused(c: &Checked) -> Option<Construct> {
+    for e in c.effects().iter() {
+        match *e {
+            EffectSpec::Refresh { form: _, target: _, ok: _, fail: _ } => {}
+            EffectSpec::Call { call: _, ok: _, fail: _ } => {}
+            EffectSpec::Reload { target: _, href: _, ok: _, fail: _ } => {}
+            EffectSpec::ReloadAt { target: _, hole: _, value: _, ok: _, fail: _ } => return Some(Construct::ReloadAt),
+        }
+    }
+    let _ = c.listens();
+    for n in c.nodes().iter() {
+        match *n {
+            Node::RecInt(_) => {}
+            Node::RecBool(_) => {}
+            Node::RecStr(_) => {}
+            Node::RecInts(_) => {}
+            Node::RecStrs(_) => {}
+            Node::ErrCode => {}
+            Node::ErrIssue(_) => {}
+            Node::Int(_) => {}
+            Node::Bool(_) => {}
+            Node::Str(_) => {}
+            Node::EmptyInts => {}
+            Node::EmptyStrs => {}
+            Node::Field(_) => {}
+            Node::Now => {}
+            Node::ArgInt => {}
+            Node::ArgStr => {}
+            Node::ItemInt => {}
+            Node::ItemStr => {}
+            Node::Index => {}
+            Node::Un(_, _) => {}
+            Node::Bin(_, _, _) => {}
+            Node::If(_, _, _) => {}
+        }
+    }
+    for m in c.msgs().iter() {
+        match m.payload {
+            Payload::None => {}
+            Payload::Int => {}
+            Payload::Str => {}
+            Payload::Rec(_) => {}
+            Payload::Err => {}
+        }
+    }
+    None
+}
+
+fn compile_mode(c: &Checked, limits: Limits, rebuild: bool) -> Result<Wasm, CompileError>
+    ensures { (w : _) → result ≡ Ok w → (8 ≤ length w.bytes) × (w.layout.in_cap ≡ limits.in_cap) × (w.layout.out_cap ≡ limits.out_cap) }
+{
+    match refused(c) {
+        Some(k) => return Err(CompileError::Refused(k)),
+        None => {}
+    }
+    if view::duplicate_attr_names(c) {
+        return Err(CompileError::Unsupported);
+    }
+    match link::link(c, limits, rebuild) {
+        Ok((m, layout)) => match encode::encode(&m) {
+            Ok(bytes) => Ok(Wasm { bytes, layout }),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// The module of island `c` (proved memory-safe, layout-bounded, and header-sized in Bazel;
+/// full §4.5 behavioral correctness is stated in `specs/Theorem.antt`, not yet proved).
+pub fn compile(c: &Checked, limits: Limits) -> Result<Wasm, CompileError>
+    ensures { (w : _) → result ≡ Ok w → (8 ≤ length w.bytes) × (w.layout.in_cap ≡ limits.in_cap) × (w.layout.out_cap ≡ limits.out_cap) }
+{
+    compile_mode(c, limits, false)
+}
+
+/// The same island with `step` as the escape hatch of §6.3 (INST_RESET every
+/// Each, build, ROOT). Same contract; for tests and as a fallback.
+pub fn compile_rebuild(c: &Checked, limits: Limits) -> Result<Wasm, CompileError>
+    ensures { (w : _) → result ≡ Ok w → (8 ≤ length w.bytes) × (w.layout.in_cap ≡ limits.in_cap) × (w.layout.out_cap ≡ limits.out_cap) }
+{
+    compile_mode(c, limits, true)
+}
+
+// ===========================================================================
+// §5 Blobs and messages: the server's side, twins of specs/Blob.antt.
+// ===========================================================================
+
+#[total]
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.push((v & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+    out.push(((v >> 16) & 255) as u8);
+    out.push(((v >> 24) & 255) as u8);
+}
+
+#[total]
+fn put_i64(out: &mut Vec<u8>, v: i64) {
+    let u = v.cast_unsigned();
+    let mut k: u64 = 0;
+    while k < 8 {
+        out.push(((u >> (8 * k)) & 255) as u8);
+        k += 1;
+    }
+}
+
+#[total]
+fn put_str(out: &mut Vec<u8>, s: &[u8]) {
+    let n = if s.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { s.len() };
+    put_u32(out, n as u32);
+    let mut i = 0;
+    while i < n {
+        out.push(s[i]);
+        i += 1;
+    }
+}
+
+#[total]
+fn put_value(out: &mut Vec<u8>, v: &Value) {
+    match v {
+        Value::Int(n) => put_i64(out, *n),
+        Value::Bool(b) => out.push(if *b { 1 } else { 0 }),
+        Value::Str(s) => put_str(out, s.as_slice()),
+        Value::Ints(xs) => {
+            let n = if xs.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { xs.len() };
+            put_u32(out, n as u32);
+            let mut i = 0;
+            while i < n {
+                put_i64(out, xs[i]);
+                i += 1;
+            }
+        }
+        Value::Strs(xs) => {
+            let n = if xs.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { xs.len() };
+            put_u32(out, n as u32);
+            let mut i = 0;
+            while i < n {
+                put_str(out, xs[i].as_slice());
+                i += 1;
+            }
+        }
+    }
+}
+
+/// The model blob (§5.1): the fields' values in declaration order.
+pub fn encode_model(c: &Checked, m: &Model) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = c;
+    for v in m.values().iter() {
+        put_value(&mut out, v);
+    }
+    out
+}
+
+#[total]
+fn get_u32(b: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length b.now }
+{
+    (b[at] as u32) | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24)
+}
+
+#[total]
+fn get_i64(b: &[u8], at: usize) -> i64
+    requires { at + 8 ≤ length b.now }
+{
+    let mut u: u64 = 0;
+    let mut k: usize = 0;
+    while k < 8 {
+        u = u | ((b[at + k] as u64) << ((8 * k) as u64));
+        k += 1;
+    }
+    u.cast_signed()
+}
+
+#[total]
+fn clamp_i(x: i64) -> i64 {
+    let max: i64 = 9007199254740991;
+    if x > max { max } else if x < 0 - max { 0 - max } else { x }
+}
+
+/// A Str at `at` within `b`: (bytes, next position), or None if it overruns.
+#[total]
+fn get_str(b: &[u8], at: usize) -> Option<(Vec<u8>, usize)>
+    ensures { (p : _) → result ≡ Some p → p.1 ≤ length b.now }
+{
+    if b.len() < 4 || at > b.len() - 4 {
+        return None;
+    }
+    let n = get_u32(b, at) as u64;
+    if n > ((b.len() - at - 4) as u64) {
+        return None;
+    }
+    let len = n as usize;
+    let mut s: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < len {
+        s.push(b[at + 4 + i]);
+        i += 1;
+    }
+    Some((s, at + 4 + len))
+}
+
+/// The model of a blob (§5.1): exact length, every length inside the blob,
+/// Bool bytes 0 or 1, Ints clamped. What the module's `mount` accepts.
+pub fn decode_model(c: &Checked, blob: &[u8]) -> Option<Model> {
+    let mut values: Vec<Value> = Vec::new();
+    let mut at: usize = 0;
+    for f in c.fields().iter() {
+        if at > blob.len() {
+            return None;
+        }
+        let rest = blob.len() - at;
+        match f.ty {
+            Ty::Int => {
+                if rest < 8 {
+                    return None;
+                }
+                values.push(Value::Int(clamp_i(get_i64(blob, at))));
+                at += 8;
+            }
+            Ty::Bool => {
+                if rest < 1 || blob[at] > 1 {
+                    return None;
+                }
+                values.push(Value::Bool(blob[at] == 1));
+                at += 1;
+            }
+            Ty::Str => match get_str(blob, at) {
+                Some((s, next)) => {
+                    values.push(Value::Str(s));
+                    at = next;
+                }
+                None => return None,
+            },
+            Ty::Ints => {
+                if rest < 4 {
+                    return None;
+                }
+                let n = get_u32(blob, at) as u64;
+                if n * 8 > (rest as u64) - 4 {
+                    return None;
+                }
+                let count = n as usize;
+                let mut xs: Vec<i64> = Vec::new();
+                let mut i: usize = 0;
+                while i < count {
+                    xs.push(clamp_i(get_i64(blob, at + 4 + 8 * i)));
+                    i += 1;
+                }
+                values.push(Value::Ints(xs));
+                at += 4 + 8 * count;
+            }
+            Ty::Strs => {
+                if rest < 4 {
+                    return None;
+                }
+                let n = get_u32(blob, at) as u64;
+                if n * 4 > (rest as u64) - 4 {
+                    return None;
+                }
+                at += 4;
+                let mut xs: Vec<Vec<u8>> = Vec::new();
+                let mut i: u64 = 0;
+                while i < n {
+                    match get_str(blob, at) {
+                        Some((s, next)) => {
+                            xs.push(s);
+                            at = next;
+                        }
+                        None => return None,
+                    }
+                    i += 1;
+                }
+                values.push(Value::Strs(xs));
+            }
+        }
+    }
+    if at != blob.len() {
+        return None;
+    }
+    c.model(values)
+}
+
+/// A Str at `at` within `b` capped at `MAX_STR_BYTES` (65536), or None.
+#[total]
+fn get_str_bounded(b: &[u8], at: usize) -> Option<(Vec<u8>, usize)>
+    ensures { (p : _) → result ≡ Some p → p.1 ≤ length b.now }
+{
+    if b.len() < 4 || at > b.len() - 4 {
+        return None;
+    }
+    let n = get_u32(b, at) as u64;
+    if n > (wire::MAX_STR_BYTES as u64) || n > ((b.len() - at - 4) as u64) {
+        return None;
+    }
+    let len = n as usize;
+    let mut s: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < len {
+        s.push(b[at + 4 + i]);
+        i += 1;
+    }
+    Some((s, at + 4 + len))
+}
+
+/// The message bytes the shim writes for `msg` (§5.2): tag, kind, now, payload.
+pub fn encode_message(c: &Checked, msg: &Message) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_u32(&mut out, msg.tag);
+    match &msg.arg {
+        Arg::None => {
+            put_u32(&mut out, 0);
+            put_i64(&mut out, msg.now);
+        }
+        Arg::Int(n) => {
+            put_u32(&mut out, 1);
+            put_i64(&mut out, msg.now);
+            put_i64(&mut out, *n);
+        }
+        Arg::Str(s) => {
+            put_u32(&mut out, 2);
+            put_i64(&mut out, msg.now);
+            put_str(&mut out, s.as_slice());
+        }
+        Arg::Rec(vs) => {
+            put_u32(&mut out, 3);
+            put_i64(&mut out, msg.now);
+            let mut used_codec = false;
+            let t = msg.tag as usize;
+            let msgs = c.msgs();
+            if t < msgs.len() {
+                match msgs[t].payload {
+                    Payload::Rec(k) => {
+                        let si = k as usize;
+                        let shapes = c.shapes();
+                        if si < shapes.len() {
+                            match Record::new(&shapes[si], vs.clone()) {
+                                Ok(rec) => {
+                                    let blob = wire::record_blob(&shapes[si], &rec);
+                                    for &b in blob.iter() {
+                                        out.push(b);
+                                    }
+                                    used_codec = true;
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !used_codec {
+                for v in vs.iter() {
+                    put_value(&mut out, v);
+                }
+            }
+        }
+        Arg::Err(e) => {
+            put_u32(&mut out, 4);
+            put_i64(&mut out, msg.now);
+            put_i64(&mut out, e.code);
+            let n = if e.issues.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { e.issues.len() };
+            put_u32(&mut out, n as u32);
+            let mut i = 0;
+            while i < n {
+                put_str(&mut out, e.issues[i].field.as_slice());
+                put_str(&mut out, e.issues[i].code.as_slice());
+                put_str(&mut out, e.issues[i].message.as_slice());
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// What the module reads from message bytes (§5.2), as a `Message`: a
+/// malformed message (shorter than 16 bytes, or a kind 1/2 payload that overruns)
+/// or an unknown tag reads as tag NONE, which `client_expr::step` ignores; a
+/// payload whose kind does not fit the message's declared payload, or a kind 3/4
+/// payload that is malformed or fails shape bounds, reads as no argument.
+/// (`in_cap` is the module's limit, not part of this function.)
+pub fn decode_message(c: &Checked, bytes: &[u8]) -> Message {
+    let bad = Message { tag: NONE, arg: Arg::None, now: 0 };
+    if bytes.len() < 16 {
+        return bad;
+    }
+    let tag = get_u32(bytes, 0);
+    let kind = get_u32(bytes, 4);
+    let now = get_i64(bytes, 8);
+    let msgs = c.msgs();
+    if (tag as usize) >= msgs.len() {
+        return bad;
+    }
+    let declared = msgs[tag as usize].payload;
+    let mut arg = Arg::None;
+    if kind == 1 {
+        if bytes.len() < 24 {
+            return bad;
+        }
+        match declared {
+            Payload::Int => arg = Arg::Int(get_i64(bytes, 16)),
+            _ => {}
+        }
+    } else if kind == 2 {
+        match get_str(bytes, 16) {
+            Some((s, _)) => match declared {
+                Payload::Str => arg = Arg::Str(s),
+                _ => {}
+            },
+            None => return bad,
+        }
+    } else if kind == 3 {
+        match declared {
+            Payload::Rec(k) => {
+                let si = k as usize;
+                let shapes = c.shapes();
+                if si < shapes.len() {
+                    let mut tail = Vec::new();
+                    let mut j = 16;
+                    while j < bytes.len() {
+                        tail.push(bytes[j]);
+                        j += 1;
+                    }
+                    match wire::record_from_blob(&shapes[si], tail.as_slice()) {
+                        Ok(rec) => {
+                            let mut vals = Vec::new();
+                            for v in rec.values().iter() {
+                                vals.push(v.clone());
+                            }
+                            arg = Arg::Rec(vals);
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    } else if kind == 4 {
+        match declared {
+            Payload::Err => {
+                if bytes.len() >= 28 {
+                    let code = get_i64(bytes, 16);
+                    let count = get_u32(bytes, 24) as u64;
+                    let mut at: usize = 28;
+                    if count * 12 <= (bytes.len() - at) as u64 {
+                        let mut issues = Vec::new();
+                        let mut ok = true;
+                        let mut i: u64 = 0;
+                        while i < count && ok {
+                            match get_str_bounded(bytes, at) {
+                                Some((field, at1)) => match get_str_bounded(bytes, at1) {
+                                    Some((icode, at2)) => match get_str_bounded(bytes, at2) {
+                                        Some((message, at3)) => {
+                                            issues.push(IssueText { field, code: icode, message });
+                                            at = at3;
+                                        }
+                                        None => ok = false,
+                                    },
+                                    None => ok = false,
+                                },
+                                None => ok = false,
+                            }
+                            i += 1;
+                        }
+                        if ok && at == bytes.len() {
+                            arg = Arg::Err(ErrArg { code, issues });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Message { tag, arg, now }
+}
+
+/// Lower-case hex of `bytes`, appended.
+#[total]
+pub fn push_hex(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        out.push(hex_lower(b / 16));
+        out.push(hex_lower(b % 16));
+    }
+}
+
+#[total]
+fn hex_lower(n: u8) -> u8
+    requires { n < 16 }
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}

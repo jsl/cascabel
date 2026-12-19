@@ -1,0 +1,63 @@
+-- Loop invariants and measures for crate `cascabel_money`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length,
+    ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌,
+    ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_money.crate.given use
+    text-push_fixed-given, text-push_whole-given, text-well_formed-given, text-impl-Decimal-parse-given, currency-currency-given,
+    allocate-allocate_minor-given, amount-impl-Money-C-allocate-given
+from Rattle.cascabel_money.specs use fixed, strip, wf_body, digits_value, after_from, after_point, sum
+from Rattle.cascabel_money.specs use well_formed as wf_spec, sum_minor
+
+abbrev pub text-push_fixed {𝓁} : text-push_fixed-given {𝓁, _}
+text-push_fixed = record {
+  loop-i = λ now. (now.i ≤ now.k) × (now.k ≤ 36)
+    × (now.out.old ++ fixed now.i now.n ≡ now.args.out.old ++ fixed now.k now.n);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub text-push_whole {𝓁} : text-push_whole-given {𝓁, _}
+text-push_whole = record {
+  loop-i = λ now. (now.i ≤ 18) × (0 < now.n)
+    × (now.out.old ++ cond now.started (fixed now.i now.n) (strip (fixed now.i now.n)) ≡ now.args.out.old ++ strip (fixed 18 now.n));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub text-well_formed {𝓁} : text-well_formed-given {𝓁, _}
+text-well_formed = record {
+  loop-i = λ now. (now.i ≤ length now.text.now) × (now.int_digits + now.frac_digits ≤ now.i)
+    × (wf_body now.int_digits now.dot now.frac_digits (drop now.i now.text.now) ≡ wf_spec now.text.now);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub text-impl-Decimal-parse {𝓁} : text-impl-Decimal-parse-given {𝓁, _}
+text-impl-Decimal-parse = record {
+  loop-c = λ now. (now.mag ≤ 999999999999999999) × (now.scale ≤ 18)
+    × (digits_value now.mag now.c-iterator ≡ digits_value 0 now.text.now)
+    × (now.scale + after_from now.dot now.c-iterator ≡ after_point now.text.now);
+}
+
+abbrev pub currency-currency {𝓁} : currency-currency-given {𝓁, _}
+currency-currency = record {
+  loop-i = λ now. (now.i ≤ 43) × (length now.code.now ≡ 3);
+  loop-i-measure = λ now. 43 - now.i;
+}
+
+abbrev pub allocate-allocate_minor {𝓁} : allocate-allocate_minor-given {𝓁, _}
+allocate-allocate_minor = record {
+  loop-r = λ now. (now.sum + sum now.r-iterator ≡ sum now.ratios.now) × (now.sum < 2 ^ 64);
+  loop-r-2 = λ now. (now.so_far + sum now.r-iterator ≡ now.whole) × (0 < now.whole) × (now.whole < 2 ^ 64)
+    × (now.given ≡ now.total * now.so_far / now.whole) × (sum now.parts ≡ now.given)
+    × (length now.parts + length now.r-iterator ≡ length now.ratios.now);
+}
+
+abbrev pub amount-impl-Money-C-allocate {𝓁} : (generics : _) → amount-impl-Money-C-allocate-given {𝓁, _} generics
+amount-impl-Money-C-allocate generics = record {
+  loop-m = λ now. sum_minor now.parts + sum now.m-iterator ≡ sum now.minors;
+}

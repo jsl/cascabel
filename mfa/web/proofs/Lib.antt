@@ -1,0 +1,9 @@
+-- Proofs for crate `cascabel_mfa_web` (Rust dialect). The dialect's own rules make it
+-- safe; the default tactic closes the goals it leaves. No axiom, no unproved module.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+
+pub ruleset default_tactic = (auto, with_lists, with_elements)

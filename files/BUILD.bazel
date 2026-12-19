@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Uploads: plain Rattle with contracts (crate root src/lib.rt and its modules src/*.rt, specs
+# in specs/, proofs in proofs/). A build proves it; what is proved is in PROOF-STATUS.md.
+# The multipart parser, magic-byte sniffing, display-name sanitising, the content-addressed
+# path builder and the download headers live here. store/ is the shell crate (its own BUILD.bazel); tests/,
+# broken/, examples/ and scripts/ are not part of the crate.
+rattle_library(
+    name = "cascabel_files",
+    deps = [
+        "//authz:cascabel_authz",
+        "//ws:cascabel_ws",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,615 @@
+//! PostgreSQL v3 wire messages (protocol 3.0, "Message Formats" of the PostgreSQL manual).
+//! Plain Rattle, no IO. Checked by the verified build (PROOF-STATUS.md says what it proves).
+//!
+//! Frontend messages are built here and nowhere else. Backend messages are cut out of the
+//! shell's receive buffer by `split`, which refuses a declared length above the caller's bound
+//! before any byte of the body is read, and decoded by the `decode_*` functions, each of which
+//! is total: a malformed body is `None`, never a read past the end.
+
+/// Protocol 3.0, as the StartupMessage spells it (3 << 16).
+pub const PROTOCOL_V3: u32 = 196608;
+
+/// The wire format counts parameters in an Int16.
+pub const MAX_PARAMS_WIRE: usize = 32767;
+
+/// What can go wrong building a frontend message.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum WireError {
+    /// A text that the wire format terminates with NUL contains a NUL.
+    Nul,
+    /// More parameters than an Int16 can count, or a value longer than an Int32 can.
+    TooLarge,
+}
+
+impl WireError {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            WireError::Nul => "nul_in_text",
+            WireError::TooLarge => "too_large",
+        }
+    }
+}
+
+// ---- integers ----------------------------------------------------------------------------------
+
+/// Appends `v` big-endian in four bytes.
+#[total]
+pub fn push_u32(out: &mut Vec<u8>, v: u32)
+    ensures { out.new ≡ out.old ++ specs.be32 v }
+{
+    out.push((v / 16777216) as u8);
+    out.push(((v / 65536) % 256) as u8);
+    out.push(((v / 256) % 256) as u8);
+    out.push((v % 256) as u8);
+}
+
+/// Appends `v` big-endian in two bytes.
+#[total]
+pub fn push_u16(out: &mut Vec<u8>, v: u16)
+    ensures { out.new ≡ out.old ++ specs.be16 v }
+{
+    out.push((v / 256) as u8);
+    out.push((v % 256) as u8);
+}
+
+/// Appends every byte of `bytes`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+/// Appends `text` and a NUL; refuses a text that contains a NUL.
+#[total]
+pub fn push_cstr(out: &mut Vec<u8>, text: &[u8]) -> Result<(), WireError>
+    ensures { result ≡ Ok tt → out.new ≡ out.old ++ text.now ++ (0 ∷ []) }
+{
+    for &b in text {
+        if b == 0 {
+            return Err(WireError::Nul);
+        }
+    }
+    push_all(out, text);
+    out.push(0);
+    Ok(())
+}
+
+/// The four bytes at `at` as a big-endian u32; None past the end.
+#[total]
+pub fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    if at > bytes.len() || bytes.len() - at < 4 {
+        return None;
+    }
+    let a = bytes[at] as u32;
+    let b = bytes[at + 1] as u32;
+    let c = bytes[at + 2] as u32;
+    let d = bytes[at + 3] as u32;
+    Some(a * 16777216 + b * 65536 + c * 256 + d)
+}
+
+/// The two bytes at `at` as a big-endian u16; None past the end.
+#[total]
+pub fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    if at > bytes.len() || bytes.len() - at < 2 {
+        return None;
+    }
+    Some((bytes[at] as u16) * 256 + (bytes[at + 1] as u16))
+}
+
+/// The NUL-terminated text starting at `at` and the offset just past its NUL; None when no NUL
+/// follows.
+#[total]
+pub fn read_cstr(bytes: &[u8], at: usize) -> Option<(Vec<u8>, usize)> {
+    let mut i = at;
+    let mut out: Vec<u8> = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0 {
+            return Some((out, i + 1));
+        }
+        out.push(b);
+        i += 1;
+    }
+    None
+}
+
+/// A message: an optional type byte, then Int32 length (itself included), then the body.
+#[total]
+fn finish(tag: u8, body: &[u8]) -> Result<Vec<u8>, WireError> {
+    if body.len() > 1073741819 {
+        return Err(WireError::TooLarge);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    if tag != 0 {
+        out.push(tag);
+    }
+    push_u32(&mut out, (body.len() + 4) as u32);
+    push_all(&mut out, body);
+    Ok(out)
+}
+
+// ---- frontend messages -------------------------------------------------------------------------
+
+/// StartupMessage: protocol 3.0 and `name\0value\0` pairs, then a final NUL.
+#[total]
+pub fn startup(params: &[(String, String)]) -> Result<Vec<u8>, WireError> {
+    let mut body: Vec<u8> = Vec::new();
+    push_u32(&mut body, PROTOCOL_V3);
+    for (name, value) in params.iter() {
+        push_cstr(&mut body, name.as_bytes())?;
+        push_cstr(&mut body, value.as_bytes())?;
+    }
+    body.push(0);
+    finish(0, &body)
+}
+
+/// PasswordMessage with a cleartext password (only sent when the shell's configuration allows
+/// it explicitly).
+#[total]
+pub fn password(secret: &[u8]) -> Result<Vec<u8>, WireError> {
+    let mut body: Vec<u8> = Vec::new();
+    push_cstr(&mut body, secret)?;
+    finish(b'p', &body)
+}
+
+/// SASLInitialResponse: the mechanism, then the client-first message with its Int32 length.
+#[total]
+pub fn sasl_initial(mechanism: &[u8], data: &[u8]) -> Result<Vec<u8>, WireError> {
+    let mut body: Vec<u8> = Vec::new();
+    push_cstr(&mut body, mechanism)?;
+    if data.len() > 1073741000 {
+        return Err(WireError::TooLarge);
+    }
+    push_u32(&mut body, data.len() as u32);
+    push_all(&mut body, data);
+    finish(b'p', &body)
+}
+
+/// SASLResponse: the client-final message.
+#[total]
+pub fn sasl_response(data: &[u8]) -> Result<Vec<u8>, WireError> {
+    finish(b'p', data)
+}
+
+/// Parse into the unnamed statement, with one explicit type OID per parameter (0 lets the
+/// server infer it).
+#[total]
+pub fn parse(sql: &str, types: &[u32]) -> Result<Vec<u8>, WireError> {
+    if types.len() > MAX_PARAMS_WIRE {
+        return Err(WireError::TooLarge);
+    }
+    let mut body: Vec<u8> = Vec::new();
+    body.push(0);
+    push_cstr(&mut body, sql.as_bytes())?;
+    push_u16(&mut body, types.len() as u16);
+    for t in types.iter() {
+        push_u32(&mut body, *t);
+    }
+    finish(b'P', &body)
+}
+
+/// Bind the unnamed statement to the unnamed portal: every parameter in binary format (None is
+/// SQL NULL), every result column in binary format.
+#[total]
+pub fn bind(params: &[Option<Vec<u8>>]) -> Result<Vec<u8>, WireError> {
+    if params.len() > MAX_PARAMS_WIRE {
+        return Err(WireError::TooLarge);
+    }
+    let mut body: Vec<u8> = Vec::new();
+    body.push(0); // portal ""
+    body.push(0); // statement ""
+    if params.is_empty() {
+        push_u16(&mut body, 0);
+    } else {
+        push_u16(&mut body, 1);
+        push_u16(&mut body, 1); // all parameters binary
+    }
+    push_u16(&mut body, params.len() as u16);
+    for p in params.iter() {
+        match p {
+            None => push_u32(&mut body, 4294967295), // Int32 -1: NULL
+            Some(bytes) => {
+                if bytes.len() > 1073741000 {
+                    return Err(WireError::TooLarge);
+                }
+                push_u32(&mut body, bytes.len() as u32);
+                push_all(&mut body, bytes);
+            }
+        }
+    }
+    push_u16(&mut body, 1);
+    push_u16(&mut body, 1); // all results binary
+    finish(b'B', &body)
+}
+
+/// Describe the unnamed portal: the server answers RowDescription or NoData.
+#[total]
+pub fn describe_portal() -> Vec<u8> {
+    vec![b'D', 0, 0, 0, 6, b'P', 0]
+}
+
+/// Execute the unnamed portal with no row limit.
+#[total]
+pub fn execute() -> Vec<u8> {
+    vec![b'E', 0, 0, 0, 9, 0, 0, 0, 0, 0]
+}
+
+/// Sync: ends a pipeline; outside BEGIN the implicit transaction commits (or, after an error,
+/// rolls back) here.
+#[total]
+pub fn sync() -> Vec<u8> {
+    vec![b'S', 0, 0, 0, 4]
+}
+
+/// Terminate.
+#[total]
+pub fn terminate() -> Vec<u8> {
+    vec![b'X', 0, 0, 0, 4]
+}
+
+/// A simple Query (used only for the fixed transaction-control texts).
+#[total]
+pub fn query(sql: &str) -> Result<Vec<u8>, WireError> {
+    let mut body: Vec<u8> = Vec::new();
+    push_cstr(&mut body, sql.as_bytes())?;
+    finish(b'Q', &body)
+}
+
+/// The SSLRequest code (1234 << 16 | 5679), sent instead of a protocol version.
+pub const SSL_REQUEST_CODE: u32 = 80877103;
+
+/// SSLRequest: length 8 and the request code, no type byte. The server answers with one
+/// byte (`ssl_answer`), and on `S` the TLS handshake starts on the same socket.
+#[total]
+pub fn ssl_request() -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_u32(&mut out, 8);
+    push_u32(&mut out, SSL_REQUEST_CODE);
+    out
+}
+
+/// The server's one-byte answer to SSLRequest.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum SslAnswer {
+    /// `S`: the server will run a TLS handshake now.
+    Accept,
+    /// `N`: the server will not encrypt this connection.
+    Refuse,
+    /// Anything else (an ErrorResponse `E` from a server that does not know SSLRequest, or
+    /// garbage): never a reason to go on in plaintext.
+    Bad,
+}
+
+/// Classifies the answer byte. Only `S` leads to TLS, and only `N` is a refusal the caller
+/// may (when it explicitly allowed plaintext) continue from.
+#[total]
+pub fn ssl_answer(byte: u8) -> SslAnswer
+    ensures { result ≡ types.frame-SslAnswer.Accept → byte ≡ 83 }
+{
+    if byte == b'S' {
+        SslAnswer::Accept
+    } else if byte == b'N' {
+        SslAnswer::Refuse
+    } else {
+        SslAnswer::Bad
+    }
+}
+
+// ---- backend messages --------------------------------------------------------------------------
+
+/// The first backend message in a receive buffer.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    /// Not a whole message yet: read more.
+    Need,
+    /// A whole message: its type byte and the body at `start..end`.
+    Frame { tag: u8, start: usize, end: usize },
+    /// The declared length is above `max_body` bytes: refused before reading the body.
+    TooLarge,
+    /// The declared length is below 4, which no message has.
+    Bad,
+}
+
+/// Cuts the first message out of `buf`; a body is at most `max_body` bytes.
+#[total]
+pub fn split(buf: &[u8], max_body: usize) -> Split
+    ensures { (tag : _) → (start : _) → (end : _) → result ≡ types.frame-Split.Frame tag start end → (start ≤ end) × (end ≤ length buf.now) }
+{
+    if buf.len() < 5 {
+        return Split::Need;
+    }
+    let len = match read_u32(buf, 1) {
+        Some(n) => n as usize,
+        None => return Split::Need,
+    };
+    if len < 4 {
+        return Split::Bad;
+    }
+    let body = len - 4;
+    if body > max_body {
+        return Split::TooLarge;
+    }
+    if buf.len() - 5 < body {
+        return Split::Need;
+    }
+    Split::Frame { tag: buf[0], start: 5, end: 5 + body }
+}
+
+/// An Authentication ('R') request.
+#[derive(Drop, Clone)]
+pub enum Auth {
+    Ok,
+    Cleartext,
+    Md5,
+    /// AuthenticationSASL: the mechanisms the server offers.
+    Sasl(Vec<Vec<u8>>),
+    SaslContinue(Vec<u8>),
+    SaslFinal(Vec<u8>),
+    /// Any other request (Kerberos, GSS, SSPI, ...): refused by the shell.
+    Other(u32),
+}
+
+#[total]
+fn tail(body: &[u8], from: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = from;
+    while i < body.len() {
+        out.push(body[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Decodes an Authentication body.
+#[total]
+pub fn decode_auth(body: &[u8]) -> Option<Auth> {
+    let code = read_u32(body, 0)?;
+    match code {
+        0 => Some(Auth::Ok),
+        3 => Some(Auth::Cleartext),
+        5 => Some(Auth::Md5),
+        10 => {
+            let mut names: Vec<Vec<u8>> = Vec::new();
+            let mut at: usize = 4;
+            // read_cstr gives None at the end of the body and otherwise `next > at`; the loop
+            // states both so that it visibly ends.
+            while at < body.len() {
+                let (name, next) = read_cstr(body, at)?;
+                if name.is_empty() {
+                    return Some(Auth::Sasl(names));
+                }
+                if next <= at {
+                    return None;
+                }
+                names.push(name);
+                at = next;
+            }
+            None
+        }
+        11 => Some(Auth::SaslContinue(tail(body, 4))),
+        12 => Some(Auth::SaslFinal(tail(body, 4))),
+        other => Some(Auth::Other(other)),
+    }
+}
+
+/// ReadyForQuery: the transaction status, `I` (idle), `T` (in a block) or `E` (failed block).
+#[total]
+pub fn decode_ready(body: &[u8]) -> Option<u8> {
+    if body.len() != 1 {
+        return None;
+    }
+    let s = body[0];
+    if s == b'I' || s == b'T' || s == b'E' { Some(s) } else { None }
+}
+
+/// ParameterStatus: name and value.
+#[total]
+pub fn decode_parameter_status(body: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (name, next) = read_cstr(body, 0)?;
+    let (value, end) = read_cstr(body, next)?;
+    if end != body.len() {
+        return None;
+    }
+    Some((name, value))
+}
+
+/// One column of a RowDescription: its type OID and format code (0 text, 1 binary).
+#[derive(Drop, Clone, Copy)]
+pub struct Column {
+    pub type_oid: u32,
+    pub format: u16,
+}
+
+/// RowDescription: every column's type OID and format.
+#[total]
+pub fn decode_row_description(body: &[u8]) -> Option<Vec<Column>> {
+    let n = read_u16(body, 0)? as usize;
+    let mut at: usize = 2;
+    let mut out: Vec<Column> = Vec::new();
+    let mut k: usize = 0;
+    while k < n {
+        let (_, next) = read_cstr(body, at)?;
+        if next > body.len() {
+            return None;
+        }
+        // table oid (4), column number (2), type oid (4), type size (2), modifier (4), format (2)
+        let type_oid = read_u32(body, next + 6)?;
+        let format = read_u16(body, next + 16)?;
+        out.push(Column { type_oid, format });
+        at = next + 18;
+        k += 1;
+    }
+    if at != body.len() {
+        return None;
+    }
+    Some(out)
+}
+
+/// DataRow: each column's bytes, None for SQL NULL.
+#[total]
+pub fn decode_data_row(body: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
+    let n = read_u16(body, 0)? as usize;
+    let mut at: usize = 2;
+    let mut out: Vec<Option<Vec<u8>>> = Vec::new();
+    let mut k: usize = 0;
+    while k < n {
+        let len = read_u32(body, at)?;
+        // read_u32 succeeded, so four bytes follow `at`; stated for the overflow and bounds goals.
+        if at > body.len() || body.len() - at < 4 {
+            return None;
+        }
+        at += 4;
+        if len == 4294967295 {
+            out.push(None);
+        } else {
+            let len = len as usize;
+            if len > body.len() - at {
+                return None;
+            }
+            let mut v: Vec<u8> = Vec::new();
+            push_all(&mut v, &body[at..at + len]);
+            out.push(Some(v));
+            at += len;
+        }
+        k += 1;
+    }
+    if at != body.len() {
+        return None;
+    }
+    Some(out)
+}
+
+/// The row count of a CommandComplete tag: the last word, for INSERT, UPDATE, DELETE, SELECT,
+/// MERGE, MOVE, FETCH and COPY; 0 for any other tag (DDL, transaction control). None when the
+/// tag is not NUL-terminated text or the count is not a decimal that fits a u64.
+#[total]
+pub fn tag_changed(body: &[u8]) -> Option<u64> {
+    let (tag, end) = read_cstr(body, 0)?;
+    if end != body.len() {
+        return None;
+    }
+    let counted = starts_with(&tag, b"INSERT ") || starts_with(&tag, b"UPDATE ") || starts_with(&tag, b"DELETE ")
+        || starts_with(&tag, b"SELECT ") || starts_with(&tag, b"MERGE ") || starts_with(&tag, b"MOVE ")
+        || starts_with(&tag, b"FETCH ") || starts_with(&tag, b"COPY ");
+    if !counted {
+        return Some(0);
+    }
+    let mut start = tag.len();
+    while start > 0 && tag[start - 1] != b' ' {
+        start -= 1;
+    }
+    if start == tag.len() {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i = start;
+    while i < tag.len() {
+        let b = tag[i];
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        n = match n.checked_mul(10) {
+            Some(m) => match m.checked_add((b - b'0') as u64) {
+                Some(s) => s,
+                None => return None,
+            },
+            None => return None,
+        };
+        i += 1;
+    }
+    Some(n)
+}
+
+#[total]
+pub fn starts_with(bytes: &[u8], prefix: &[u8]) -> bool {
+    if bytes.len() < prefix.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len() {
+        if bytes[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The fields of an ErrorResponse (or NoticeResponse) that the backend uses.
+#[derive(Drop, Clone)]
+pub struct ErrorFields {
+    /// `S`: ERROR, FATAL, PANIC (or a notice severity).
+    pub severity: String,
+    /// `C`: the five-character SQLSTATE.
+    pub code: String,
+    /// `M`: the primary message.
+    pub message: String,
+    /// `n`: the constraint name, when the error is about one.
+    pub constraint: String,
+    /// `t`: the table name.
+    pub table: String,
+    /// `c`: the column name.
+    pub column: String,
+}
+
+#[total]
+fn text_of(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => String::from("(not UTF-8)"),
+    }
+}
+
+/// Decodes the `type byte, text NUL` fields up to the final NUL. None when malformed or when
+/// the SQLSTATE is missing or not five characters.
+#[total]
+pub fn decode_error(body: &[u8]) -> Option<ErrorFields> {
+    let mut out = ErrorFields {
+        severity: String::new(),
+        code: String::new(),
+        message: String::new(),
+        constraint: String::new(),
+        table: String::new(),
+        column: String::new(),
+    };
+    let mut at: usize = 0;
+    loop {
+        if at >= body.len() {
+            return None;
+        }
+        let kind = body[at];
+        if kind == 0 {
+            if at + 1 != body.len() {
+                return None;
+            }
+            break;
+        }
+        let (value, next) = read_cstr(body, at + 1)?;
+        if next <= at {
+            return None;
+        }
+        let text = text_of(value);
+        if kind == b'S' {
+            out.severity = text;
+        } else if kind == b'C' {
+            out.code = text;
+        } else if kind == b'M' {
+            out.message = text;
+        } else if kind == b'n' {
+            out.constraint = text;
+        } else if kind == b't' {
+            out.table = text;
+        } else if kind == b'c' {
+            out.column = text;
+        }
+        at = next;
+    }
+    if out.code.len() != 5 {
+        return None;
+    }
+    Some(out)
+}

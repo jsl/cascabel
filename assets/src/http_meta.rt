@@ -1,0 +1,461 @@
+// HTTP caching, ETag formatting & RFC 9110 conditional GET (`If-None-Match`),
+// and `Accept-Encoding` content negotiation (`select_encoding`).
+
+use crate::error::AssetError;
+use crate::mime::eq_ascii_lower;
+use crate::path::{bytes_eq, push_slice};
+use cascabel_crypto::hex_encode;
+
+ghost { from native.List use get_elem? };
+
+/// Maximum accepted byte length for `If-None-Match` headers.
+pub const MAX_IF_NONE_MATCH_BYTES: usize = 2048;
+/// Maximum accepted byte length for `Accept-Encoding` headers.
+pub const MAX_ACCEPT_ENCODING_BYTES: usize = 1024;
+/// Maximum accepted byte length for an ETag in `etag_matches`.
+pub const MAX_ETAG_BYTES: usize = 128;
+
+/// Immutable cache policy for fingerprinted assets (`1 year`).
+pub const CACHE_CONTROL_IMMUTABLE: &[u8] = b"public, max-age=31536000, immutable";
+/// Revalidating cache policy for un-fingerprinted assets (`60s`, never `immutable`).
+pub const CACHE_CONTROL_REVALIDATE: &[u8] = b"public, max-age=60, must-revalidate";
+
+/// Returns `public, max-age=31536000, immutable` when `fingerprinted == true`,
+/// and `public, max-age=60, must-revalidate` when `fingerprinted == false`.
+/// Proved: an un-fingerprinted asset NEVER receives `immutable`.
+#[total]
+pub fn select_cache_control(fingerprinted: bool) -> &'static [u8]
+    ensures { result.now ≡ specs.cache_control_for fingerprinted }
+    ensures never_immutable { fingerprinted ≡ false → specs.has_immutable result.now ≡ false }
+{
+    if fingerprinted {
+        b"public, max-age=31536000, immutable"
+    } else {
+        b"public, max-age=60, must-revalidate"
+    }
+}
+
+#[total]
+fn is_lower_hex(b: u8) -> bool
+    ensures { result ≡ specs.is_lower_hex b }
+{
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+}
+
+/// Checks that `hex` is exactly 16 lowercase hexadecimal bytes.
+#[total]
+pub fn is_hex16(hex: &[u8]) -> bool
+    ensures { result ≡ specs.hex16_ok hex.now }
+{
+    if hex.len() != 16 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 16 {
+        if !is_lower_hex(hex[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Formats a 16-char lowercase hex digest into a strong quoted ETag `"<16-hex>"`.
+#[total]
+pub fn format_etag(digest_hex: &[u8]) -> Result<Vec<u8>, AssetError>
+    ensures ok {
+        (out : List ℕ) → result ≡ Ok out →
+            (length out ≡ 18)
+                × (specs.strong_etag_ok out ≡ true)
+                × (out ≡ (34 ∷ digest_hex.now) ++ (34 ∷ []))
+    }
+    ensures err { specs.hex16_ok digest_hex.now ≡ false → result ≡ Err types.error-AssetError.InvalidEtag }
+{
+    if !is_hex16(digest_hex) {
+        return Err(AssetError::InvalidEtag);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.push(34);
+    push_slice(&mut out, digest_hex);
+    out.push(34);
+    Ok(out)
+}
+
+/// Formats a 32-byte SHA-256 digest into a strong quoted ETag `"<16-hex>"`
+/// using the first 8 bytes (16 lowercase hex chars).
+#[total]
+pub fn format_etag_from_sha256(sha256_bytes: &[u8]) -> Result<Vec<u8>, AssetError>
+    ensures ok {
+        (out : List ℕ) → result ≡ Ok out →
+            (length out ≡ 18) × (specs.strong_etag_ok out ≡ true)
+    }
+    ensures err { length sha256_bytes.now ≢ 32 → result ≡ Err types.error-AssetError.InvalidDigest }
+{
+    if sha256_bytes.len() != 32 {
+        return Err(AssetError::InvalidDigest);
+    }
+    let hex = hex_encode(&sha256_bytes[0..8]);
+    let mut out: Vec<u8> = Vec::new();
+    out.push(34);
+    push_slice(&mut out, hex.as_slice());
+    out.push(34);
+    Ok(out)
+}
+
+/// Validates a strong quoted ETag (`"..."`, non-empty opaque tag, length `<= 128`,
+/// no inner quotes or control bytes).
+#[total]
+pub fn is_valid_strong_etag(etag: &[u8]) -> bool
+    ensures { result ≡ specs.strong_etag_ok etag.now }
+{
+    if etag.len() < 3 || etag.len() > MAX_ETAG_BYTES {
+        return false;
+    }
+    if etag[0] != 34 || etag[etag.len() - 1] != 34 {
+        return false;
+    }
+    let mut i: usize = 1;
+    while i < etag.len() - 1 {
+        let b = etag[i];
+        if b == 34 || b < 32 || b == 127 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+pub(crate) fn is_ows(b: u8) -> bool
+    ensures { result ≡ specs.is_ows b }
+{
+    b == 32 || b == 9
+}
+
+#[total]
+fn skip_ows_idx(s: &[u8], pos: usize) -> usize
+    requires { pos ≤ length s.now }
+    ensures { (pos ≤ result) × (result ≤ length s.now) }
+    ensures spec { drop result s.now ≡ specs.trim_left_ows (drop pos s.now) }
+{
+    let mut p = pos;
+    while p < s.len() && is_ows(s[p]) {
+        p += 1;
+    }
+    p
+}
+
+#[total]
+pub(crate) fn trim_ows(bytes: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim_ows bytes.now }
+{
+    let start = skip_ows_idx(bytes, 0);
+    let mut end: usize = bytes.len();
+    while end > start && is_ows(bytes[end - 1]) {
+        end -= 1;
+    }
+    &bytes[start..end]
+}
+
+#[total]
+pub(crate) fn find_byte_or_end(s: &[u8], pos: usize, target: u8) -> usize
+    requires { pos ≤ length s.now }
+    ensures { (pos ≤ result) × (result ≤ length s.now) }
+    ensures found { result < length s.now → get_elem? s.now result ≡ Some target }
+    ensures prefix {
+        take (result - pos) (drop pos s.now) ≡ specs.take_until_byte (drop pos s.now) target
+    }
+    ensures rest {
+        drop result s.now ≡ specs.drop_until_byte (drop pos s.now) target
+    }
+{
+    let mut p = pos;
+    while p < s.len() && s[p] != target {
+        p += 1;
+    }
+    p
+}
+
+#[derive(Drop, Clone, Copy)]
+struct EtagStep {
+    valid: bool,
+    matched: bool,
+    next_pos: usize,
+}
+
+#[total]
+fn parse_etag_item(s: &[u8], pos: usize, etag: &[u8]) -> EtagStep
+    requires { pos < length s.now }
+    ensures {
+        (result.valid ≡ true → pos < result.next_pos)
+            × (result.next_pos ≤ length s.now)
+    }
+    ensures spec { result.matched ≡ specs.etag_step_matched (drop pos s.now) etag.now }
+    ensures spec_valid { result.valid ≡ specs.etag_step_valid (drop pos s.now) }
+    ensures spec_next {
+        result.valid ≡ true →
+            drop result.next_pos s.now ≡ specs.etag_step_rest (drop pos s.now)
+    }
+{
+    let mut p = skip_ows_idx(s, pos);
+    if p >= s.len() {
+        return EtagStep { valid: false, matched: false, next_pos: s.len() };
+    }
+    if p + 1 < s.len() && s[p] == 87 && s[p + 1] == 47 {
+        p += 2;
+    }
+    if p >= s.len() || s[p] != 34 {
+        return EtagStep { valid: false, matched: false, next_pos: s.len() };
+    }
+    let quote_start = p;
+    let q_end = find_byte_or_end(s, quote_start + 1, 34);
+    if q_end >= s.len() {
+        return EtagStep { valid: false, matched: false, next_pos: s.len() };
+    }
+    let matched = bytes_eq(&s[quote_start..q_end + 1], etag);
+    let after = skip_ows_idx(s, q_end + 1);
+    if after == s.len() {
+        return EtagStep { valid: true, matched, next_pos: s.len() };
+    }
+    if s[after] != 44 {
+        return EtagStep { valid: false, matched: false, next_pos: s.len() };
+    }
+    EtagStep { valid: true, matched, next_pos: after + 1 }
+}
+
+/// RFC 9110 §13.1.2 `If-None-Match` matcher: handles `*`, comma-separated lists
+/// of entity-tags, optional `W/` weak comparison prefix, and exact quoted tag
+/// comparison against `etag`. Bounded (`<= 2048` bytes) and `#[total]`.
+#[total]
+pub fn etag_matches(if_none_match: &[u8], etag: &[u8]) -> bool
+    ensures { result ≡ specs.etag_matches if_none_match.now etag.now }
+{
+    if !is_valid_strong_etag(etag) {
+        return false;
+    }
+    if if_none_match.len() == 0 || if_none_match.len() > MAX_IF_NONE_MATCH_BYTES {
+        return false;
+    }
+    let trimmed = trim_ows(if_none_match);
+    if trimmed.len() == 0 {
+        return false;
+    }
+    if trimmed.len() == 1 && trimmed[0] == 42 {
+        return true;
+    }
+    let mut pos: usize = 0;
+    while pos < trimmed.len() {
+        let step = parse_etag_item(trimmed, pos, etag);
+        if !step.valid {
+            return false;
+        }
+        if step.matched {
+            return true;
+        }
+        pos = step.next_pos;
+    }
+    false
+}
+
+/// Negotiated HTTP content coding.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    Identity,
+    Gzip,
+}
+
+impl Encoding {
+    #[total]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Encoding::Identity => "identity",
+            Encoding::Gzip => "gzip",
+        }
+    }
+}
+
+#[total]
+fn is_digit(b: u8) -> bool
+    ensures { result ≡ specs.is_digit b }
+{
+    b >= 48 && b <= 57
+}
+
+/// Parses an RFC 9110 `qvalue` (`0..=1000`, e.g. `"0"` -> `0`, `"0.5"` -> `500`, `"1.0"` -> `1000`).
+#[total]
+fn parse_qvalue(raw: &[u8]) -> Option<u16>
+    ensures { result ≡ specs.parse_qvalue raw.now }
+{
+    if raw.len() == 1 {
+        if raw[0] == 48 {
+            return Some(0);
+        } else if raw[0] == 49 {
+            return Some(1000);
+        } else {
+            return None;
+        }
+    }
+    if raw.len() == 3 && raw[1] == 46 {
+        if raw[0] == 49 && raw[2] == 48 {
+            return Some(1000);
+        }
+        if raw[0] == 48 && is_digit(raw[2]) {
+            return Some(((raw[2] - 48) as u16) * 100);
+        }
+        return None;
+    }
+    if raw.len() == 4 && raw[1] == 46 {
+        if raw[0] == 49 && raw[2] == 48 && raw[3] == 48 {
+            return Some(1000);
+        }
+        if raw[0] == 48 && is_digit(raw[2]) && is_digit(raw[3]) {
+            return Some(((raw[2] - 48) as u16) * 100 + ((raw[3] - 48) as u16) * 10);
+        }
+        return None;
+    }
+    if raw.len() == 5 && raw[1] == 46 {
+        if raw[0] == 49 && raw[2] == 48 && raw[3] == 48 && raw[4] == 48 {
+            return Some(1000);
+        }
+        if raw[0] == 48 && is_digit(raw[2]) && is_digit(raw[3]) && is_digit(raw[4]) {
+            return Some(
+                ((raw[2] - 48) as u16) * 100
+                    + ((raw[3] - 48) as u16) * 10
+                    + ((raw[4] - 48) as u16),
+            );
+        }
+        return None;
+    }
+    None
+}
+
+/// Parses `;q=...` from the parameter tail of an `Accept-Encoding` item.
+#[total]
+fn parse_coding_q(params: &[u8]) -> Option<u16>
+    ensures { result ≡ specs.parse_coding_q params.now }
+{
+    let t = trim_ows(params);
+    if t.len() < 2 {
+        return None;
+    }
+    if (t[0] != 113 && t[0] != 81) || t[1] != 61 {
+        return None;
+    }
+    parse_qvalue(&t[2..t.len()])
+}
+
+/// Parses one comma-separated coding from `Accept-Encoding` starting at `pos`:
+/// returns `(kind, q, next_pos)` where `kind`: `0` = other/ignored, `1` = `gzip`/`x-gzip`, `2` = `*`.
+#[derive(Drop, Clone, Copy)]
+struct CodingStep {
+    kind: u8,
+    q: u16,
+    next_pos: usize,
+}
+
+#[total]
+fn parse_coding_step(header: &[u8], pos: usize) -> CodingStep
+    requires { pos < length header.now }
+    ensures { (pos < result.next_pos) × (result.next_pos ≤ length header.now) }
+    ensures spec { result.kind ≡ specs.coding_step_kind (drop pos header.now) }
+    ensures spec_q { result.q ≡ specs.coding_step_q (drop pos header.now) }
+    ensures spec_rest { drop result.next_pos header.now ≡ specs.coding_step_rest (drop pos header.now) }
+{
+    let item_end = find_byte_or_end(header, pos, 44);
+    let next_pos = if item_end < header.len() { item_end + 1 } else { header.len() };
+    let item = trim_ows(&header[pos..item_end]);
+    if item.len() == 0 {
+        return CodingStep { kind: 0, q: 0, next_pos };
+    }
+    let semi = find_byte_or_end(item, 0, 59);
+    let coding = trim_ows(&item[0..semi]);
+    let q: u16 = if semi == item.len() {
+        1000
+    } else {
+        match parse_coding_q(&item[semi + 1..item.len()]) {
+            Some(v) => v,
+            None => 0,
+        }
+    };
+    let kind: u8 = if eq_ascii_lower(coding, b"gzip") || eq_ascii_lower(coding, b"x-gzip") {
+        1
+    } else if coding.len() == 1 && coding[0] == 42 {
+        2
+    } else {
+        0
+    };
+    CodingStep { kind, q, next_pos }
+}
+
+/// Returns `true` iff `Accept-Encoding` accepts `gzip` with `q > 0` (respecting
+/// explicit `gzip;q=0` refusal even when `*` is present). Bounded and `#[total]`.
+#[total]
+pub fn accepts_gzip(header: &[u8]) -> bool
+    ensures { result ≡ specs.accepts_gzip header.now }
+{
+    if header.len() == 0 || header.len() > MAX_ACCEPT_ENCODING_BYTES {
+        return false;
+    }
+    let mut gzip_q: Option<u16> = None;
+    let mut star_q: Option<u16> = None;
+    let mut pos: usize = 0;
+    while pos < header.len() {
+        let step = parse_coding_step(header, pos);
+        if step.kind == 1 {
+            match gzip_q {
+                None => {
+                    gzip_q = Some(step.q);
+                }
+                Some(_) => {
+                    if step.q == 0 {
+                        gzip_q = Some(0);
+                    }
+                }
+            }
+        } else if step.kind == 2 {
+            if star_q.is_none() {
+                star_q = Some(step.q);
+            }
+        }
+        pos = step.next_pos;
+    }
+    match gzip_q {
+        Some(q) => q > 0,
+        None => match star_q {
+            Some(q) => q > 0,
+            None => false,
+        },
+    }
+}
+
+/// Negotiates response `Content-Encoding`: returns `Encoding::Gzip` ONLY when
+/// `has_gzip && compressible` and `accept_encoding` accepts `gzip` (`q > 0`).
+/// Proved: if `!has_gzip || !compressible`, ALWAYS returns `Encoding::Identity`.
+#[total]
+pub fn select_encoding(
+    accept_encoding: Option<&[u8]>,
+    has_gzip: bool,
+    compressible: bool,
+) -> Encoding
+    ensures {
+        result ≡ specs.select_encoding
+            (elim accept_encoding [ | Some s ↦ Some s.now | None ↦ None ])
+            has_gzip compressible
+    }
+    ensures no_gzip { has_gzip ≡ false → result ≡ types.http_meta-Encoding.Identity }
+    ensures incompressible { compressible ≡ false → result ≡ types.http_meta-Encoding.Identity }
+{
+    if !has_gzip || !compressible {
+        return Encoding::Identity;
+    }
+    match accept_encoding {
+        Some(hdr) => {
+            if accepts_gzip(hdr) {
+                Encoding::Gzip
+            } else {
+                Encoding::Identity
+            }
+        }
+        None => Encoding::Identity,
+    }
+}

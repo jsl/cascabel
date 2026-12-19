@@ -1,0 +1,1865 @@
+{
+  "checks": [
+    "startup",
+    "authorization",
+    "commit",
+    "replay",
+    "delivery",
+    "replacement",
+    "drain",
+    "migration",
+    "restore",
+    "binding"
+  ],
+  "manifest": [
+    "schema=cascabel-production-plan/1",
+    "transport=plain_tcp",
+    "bind_addr=127.0.0.1:<evidence-port>",
+    "max_connections=16",
+    "max_per_peer_connections=16",
+    "max_tls_handshakes=4",
+    "max_request_bytes=16384",
+    "max_aggregate_request_bytes=65536",
+    "max_response_bytes=65536",
+    "max_pending_requests=6",
+    "max_pending_bytes=65536",
+    "worker_threads=3",
+    "max_db_conns=1",
+    "max_outbound_conns=1",
+    "max_stream_subscribers=1",
+    "handshake_timeout_ms=2000",
+    "read_timeout_ms=2000",
+    "handler_timeout_ms=4000",
+    "drain_grace_ms=2000",
+    "restart_max_restarts=3",
+    "restart_window_ms=5000",
+    "trusted_proxy_cidrs=0",
+    "trusted_proxy_loopback=false",
+    "livez_path=/livez",
+    "readyz_path=/readyz",
+    "require_deps_healthy=false",
+    "fail_closed_on_drain=true",
+    "body_limit=8192",
+    "41 account=1 owner=1 approve=owner view=owner+manager job=delegated",
+    "| resource | action | member | manager |",
+    "|---|---|---|---|",
+    "| document | enter | yes | yes |",
+    "| document | approve | own |  |",
+    "| document | view | own | yes |",
+    "",
+    "Every grant is inside the subject's own account; anything not listed is refused.",
+    "| method | path | rule |",
+    "|---|---|---|",
+    "| POST | `/login` | public |",
+    "| GET | `/openapi` | public |",
+    "| GET | `/session` | document.enter |",
+    "| GET | `/documents/{id}` | document.enter |",
+    "| POST | `/documents/{id}` | document.enter |",
+    "| GET | `/api/approval` | document.enter |",
+    "| POST | `/attachment` | document.enter |",
+    "| GET | `/attachment` | document.enter |",
+    ""
+  ],
+  "sqlite": {
+    "fixture": {
+      "adapter_sha256": "52823314a439f112cbdeeade2d967f01beda8d286951aa24c6946030999e3be1",
+      "assurance": "tested only, no binary verdict",
+      "builder_sha256": "9bfa8ed9787e6370f05e17beead8f77fc6bab04f1a6f9ece991119fca3ac7510",
+      "library": "system SQLite library, not the pinned amalgamation"
+    },
+    "foreign": {
+      "assumptions": [
+        "db_sqlite::ffi::cascabel_sqlite_bind_blob",
+        "db_sqlite::ffi::cascabel_sqlite_bind_double",
+        "db_sqlite::ffi::cascabel_sqlite_bind_int64",
+        "db_sqlite::ffi::cascabel_sqlite_bind_null",
+        "db_sqlite::ffi::cascabel_sqlite_bind_text",
+        "db_sqlite::ffi::cascabel_sqlite_busy_timeout",
+        "db_sqlite::ffi::cascabel_sqlite_changes",
+        "db_sqlite::ffi::cascabel_sqlite_clear_bindings",
+        "db_sqlite::ffi::cascabel_sqlite_close",
+        "db_sqlite::ffi::cascabel_sqlite_column_blob",
+        "db_sqlite::ffi::cascabel_sqlite_column_bytes",
+        "db_sqlite::ffi::cascabel_sqlite_column_count",
+        "db_sqlite::ffi::cascabel_sqlite_column_double",
+        "db_sqlite::ffi::cascabel_sqlite_column_int64",
+        "db_sqlite::ffi::cascabel_sqlite_column_text",
+        "db_sqlite::ffi::cascabel_sqlite_column_type",
+        "db_sqlite::ffi::cascabel_sqlite_errmsg",
+        "db_sqlite::ffi::cascabel_sqlite_extended_errcode",
+        "db_sqlite::ffi::cascabel_sqlite_extended_result_codes",
+        "db_sqlite::ffi::cascabel_sqlite_finalize",
+        "db_sqlite::ffi::cascabel_sqlite_last_insert_rowid",
+        "db_sqlite::ffi::cascabel_sqlite_open",
+        "db_sqlite::ffi::cascabel_sqlite_prepare",
+        "db_sqlite::ffi::cascabel_sqlite_reset",
+        "db_sqlite::ffi::cascabel_sqlite_step",
+        "db_sqlite::ffi::sqlite3_libversion_number"
+      ],
+      "axioms_sha256": "f28c22148acc3025faff9c717711cb045a19fdc9d40fb532d27d3399d3530091",
+      "declarations": [
+        "cascabel_sqlite_bind_blob",
+        "cascabel_sqlite_bind_double",
+        "cascabel_sqlite_bind_int64",
+        "cascabel_sqlite_bind_null",
+        "cascabel_sqlite_bind_text",
+        "cascabel_sqlite_busy_timeout",
+        "cascabel_sqlite_changes",
+        "cascabel_sqlite_clear_bindings",
+        "cascabel_sqlite_close",
+        "cascabel_sqlite_column_blob",
+        "cascabel_sqlite_column_bytes",
+        "cascabel_sqlite_column_count",
+        "cascabel_sqlite_column_double",
+        "cascabel_sqlite_column_int64",
+        "cascabel_sqlite_column_text",
+        "cascabel_sqlite_column_type",
+        "cascabel_sqlite_errmsg",
+        "cascabel_sqlite_extended_errcode",
+        "cascabel_sqlite_extended_result_codes",
+        "cascabel_sqlite_finalize",
+        "cascabel_sqlite_last_insert_rowid",
+        "cascabel_sqlite_open",
+        "cascabel_sqlite_prepare",
+        "cascabel_sqlite_reset",
+        "cascabel_sqlite_step",
+        "sqlite3_libversion_number"
+      ],
+      "ffi_sha256": "b01aec6844028d2853a50549d3a7d1faf2ce4e92a54f1af0862e25bcd3738e60",
+      "inventory_sha256": "43edd3e0ea1d178e7849cc6ba064eacfbc64097d65e5d2c3d0015d2b72e32e59",
+      "shim_sha256": "72ed5bda6c14d132e370857f7a484d943e3efcee33892a464112bffb99636995"
+    },
+    "verdicts": {
+      "//db/sqlite/check:check": {
+        "contract_locks": {
+          "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+          "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9"
+        },
+        "exceptions": {
+          "//db/schema:db_schema": {
+            "--unproved-module": [
+              "selfcheck"
+            ]
+          },
+          "//db/schema:db_schema.tests": {
+            "--unproved-module": [
+              "selfcheck"
+            ]
+          },
+          "//db/sqlite/check:check": {
+            "--axiom": [
+              "db_sqlite::ffi::cascabel_sqlite_bind_blob",
+              "db_sqlite::ffi::cascabel_sqlite_bind_double",
+              "db_sqlite::ffi::cascabel_sqlite_bind_int64",
+              "db_sqlite::ffi::cascabel_sqlite_bind_null",
+              "db_sqlite::ffi::cascabel_sqlite_bind_text",
+              "db_sqlite::ffi::cascabel_sqlite_busy_timeout",
+              "db_sqlite::ffi::cascabel_sqlite_changes",
+              "db_sqlite::ffi::cascabel_sqlite_clear_bindings",
+              "db_sqlite::ffi::cascabel_sqlite_close",
+              "db_sqlite::ffi::cascabel_sqlite_column_blob",
+              "db_sqlite::ffi::cascabel_sqlite_column_bytes",
+              "db_sqlite::ffi::cascabel_sqlite_column_count",
+              "db_sqlite::ffi::cascabel_sqlite_column_double",
+              "db_sqlite::ffi::cascabel_sqlite_column_int64",
+              "db_sqlite::ffi::cascabel_sqlite_column_text",
+              "db_sqlite::ffi::cascabel_sqlite_column_type",
+              "db_sqlite::ffi::cascabel_sqlite_errmsg",
+              "db_sqlite::ffi::cascabel_sqlite_extended_errcode",
+              "db_sqlite::ffi::cascabel_sqlite_extended_result_codes",
+              "db_sqlite::ffi::cascabel_sqlite_finalize",
+              "db_sqlite::ffi::cascabel_sqlite_last_insert_rowid",
+              "db_sqlite::ffi::cascabel_sqlite_open",
+              "db_sqlite::ffi::cascabel_sqlite_prepare",
+              "db_sqlite::ffi::cascabel_sqlite_reset",
+              "db_sqlite::ffi::cascabel_sqlite_step",
+              "db_sqlite::ffi::sqlite3_libversion_number"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc": {
+            "--unproved-module": [
+              "alloc-unproved",
+              "object-unproved",
+              "vec-unproved"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc.tests": {
+            "--unproved-module": [
+              "alloc-unproved",
+              "object-unproved",
+              "vec-unproved"
+            ]
+          },
+          "@@rattle+//library/core:core": {
+            "--unproved-module": [
+              "any-outline-unproved",
+              "mem-unproved",
+              "object-unproved",
+              "slice-disjoint-unproved"
+            ]
+          },
+          "@@rattle+//library/core:core.tests": {
+            "--unproved-module": [
+              "any-outline-unproved",
+              "mem-unproved",
+              "object-unproved",
+              "slice-disjoint-unproved"
+            ]
+          },
+          "@@rattle+//library/std:std": {
+            "--unproved-module": [
+              "error-unproved",
+              "object-unproved",
+              "rc-object-counts-unproved",
+              "string-unproved",
+              "sync-arc-object-counts-unproved"
+            ]
+          },
+          "@@rattle+//library/std:std.tests": {
+            "--unproved-module": [
+              "error-unproved",
+              "object-unproved",
+              "rc-object-counts-unproved",
+              "string-unproved",
+              "sync-arc-object-counts-unproved"
+            ]
+          }
+        },
+        "foreign_verdict": {
+          "sha256": "43edd3e0ea1d178e7849cc6ba064eacfbc64097d65e5d2c3d0015d2b72e32e59",
+          "symbols": [
+            "db_sqlite::ffi::cascabel_sqlite_bind_blob",
+            "db_sqlite::ffi::cascabel_sqlite_bind_double",
+            "db_sqlite::ffi::cascabel_sqlite_bind_int64",
+            "db_sqlite::ffi::cascabel_sqlite_bind_null",
+            "db_sqlite::ffi::cascabel_sqlite_bind_text",
+            "db_sqlite::ffi::cascabel_sqlite_busy_timeout",
+            "db_sqlite::ffi::cascabel_sqlite_changes",
+            "db_sqlite::ffi::cascabel_sqlite_clear_bindings",
+            "db_sqlite::ffi::cascabel_sqlite_close",
+            "db_sqlite::ffi::cascabel_sqlite_column_blob",
+            "db_sqlite::ffi::cascabel_sqlite_column_bytes",
+            "db_sqlite::ffi::cascabel_sqlite_column_count",
+            "db_sqlite::ffi::cascabel_sqlite_column_double",
+            "db_sqlite::ffi::cascabel_sqlite_column_int64",
+            "db_sqlite::ffi::cascabel_sqlite_column_text",
+            "db_sqlite::ffi::cascabel_sqlite_column_type",
+            "db_sqlite::ffi::cascabel_sqlite_errmsg",
+            "db_sqlite::ffi::cascabel_sqlite_extended_errcode",
+            "db_sqlite::ffi::cascabel_sqlite_extended_result_codes",
+            "db_sqlite::ffi::cascabel_sqlite_finalize",
+            "db_sqlite::ffi::cascabel_sqlite_last_insert_rowid",
+            "db_sqlite::ffi::cascabel_sqlite_open",
+            "db_sqlite::ffi::cascabel_sqlite_prepare",
+            "db_sqlite::ffi::cascabel_sqlite_reset",
+            "db_sqlite::ffi::cascabel_sqlite_step",
+            "db_sqlite::ffi::sqlite3_libversion_number"
+          ]
+        },
+        "native_rules": {
+          "//db/sqlite/check:check_shims_crate": "rust_library",
+          "//db/sqlite:db_sqlite_shims_crate": "rust_library",
+          "//db/sqlite:sqlite3_c": "cc_library"
+        },
+        "proof_targets": {
+          "//db/query:db_query": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query.tests",
+              "//db/schema:db_schema",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/query:db_query.tests": {
+            "kind": "_library",
+            "requires": [
+              "//db/schema:db_schema",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/schema:db_schema": {
+            "kind": "_library",
+            "requires": [
+              "//db/schema:db_schema.tests",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/schema:db_schema.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite/check:check": {
+            "kind": "_conditional_binary",
+            "requires": [
+              "//db/sqlite/check:check.crate"
+            ]
+          },
+          "//db/sqlite/check:check.crate": {
+            "kind": "_library",
+            "requires": [
+              "//db/sqlite/check:check.tests",
+              "//db/sqlite/check:check_shims",
+              "//db/sqlite:db_sqlite",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite/check:check.tests": {
+            "kind": "_library",
+            "requires": [
+              "//db/sqlite/check:check_shims",
+              "//db/sqlite:db_sqlite",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite:db_sqlite": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query",
+              "//db/schema:db_schema",
+              "//db/sqlite:db_sqlite.tests",
+              "//db/sqlite:db_sqlite_shims",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite:db_sqlite.tests": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query",
+              "//db/schema:db_schema",
+              "//db/sqlite:db_sqlite_shims",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "@@rattle+//library/access:access": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access.tests",
+              "@rattle//library/core:core",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/access:access.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/alloc:alloc.tests",
+              "@rattle//library/core:core",
+              "@rattle//library/global:global"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/global:global"
+            ]
+          },
+          "@@rattle+//library/core:core": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core.tests"
+            ]
+          },
+          "@@rattle+//library/core:core.tests": {
+            "kind": "_library",
+            "requires": []
+          },
+          "@@rattle+//library/global:global": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/global:global.tests"
+            ]
+          },
+          "@@rattle+//library/global:global.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core"
+            ]
+          },
+          "@@rattle+//library/heap:heap": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/core:core",
+              "@rattle//library/heap:heap.tests",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/heap:heap.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/core:core",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/os:os": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/os:os.tests"
+            ]
+          },
+          "@@rattle+//library/os:os.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core"
+            ]
+          },
+          "@@rattle+//library/std:std": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/alloc:alloc",
+              "@rattle//library/core:core",
+              "@rattle//library/global:global",
+              "@rattle//library/heap:heap",
+              "@rattle//library/os:os",
+              "@rattle//library/std:std.tests"
+            ]
+          },
+          "@@rattle+//library/std:std.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/alloc:alloc",
+              "@rattle//library/core:core",
+              "@rattle//library/global:global",
+              "@rattle//library/heap:heap",
+              "@rattle//library/os:os"
+            ]
+          }
+        },
+        "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+        "target": "//db/sqlite/check:check"
+      },
+      "//db/sqlite/verdict:sqlite_verdict": {
+        "contract_locks": {
+          "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+          "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9"
+        },
+        "exceptions": {
+          "//db/schema:db_schema": {
+            "--unproved-module": [
+              "selfcheck"
+            ]
+          },
+          "//db/schema:db_schema.tests": {
+            "--unproved-module": [
+              "selfcheck"
+            ]
+          },
+          "//db/sqlite/verdict:sqlite_verdict": {
+            "--axiom": [
+              "db_sqlite::ffi::cascabel_sqlite_bind_blob",
+              "db_sqlite::ffi::cascabel_sqlite_bind_double",
+              "db_sqlite::ffi::cascabel_sqlite_bind_int64",
+              "db_sqlite::ffi::cascabel_sqlite_bind_null",
+              "db_sqlite::ffi::cascabel_sqlite_bind_text",
+              "db_sqlite::ffi::cascabel_sqlite_busy_timeout",
+              "db_sqlite::ffi::cascabel_sqlite_changes",
+              "db_sqlite::ffi::cascabel_sqlite_clear_bindings",
+              "db_sqlite::ffi::cascabel_sqlite_close",
+              "db_sqlite::ffi::cascabel_sqlite_column_blob",
+              "db_sqlite::ffi::cascabel_sqlite_column_bytes",
+              "db_sqlite::ffi::cascabel_sqlite_column_count",
+              "db_sqlite::ffi::cascabel_sqlite_column_double",
+              "db_sqlite::ffi::cascabel_sqlite_column_int64",
+              "db_sqlite::ffi::cascabel_sqlite_column_text",
+              "db_sqlite::ffi::cascabel_sqlite_column_type",
+              "db_sqlite::ffi::cascabel_sqlite_errmsg",
+              "db_sqlite::ffi::cascabel_sqlite_extended_errcode",
+              "db_sqlite::ffi::cascabel_sqlite_extended_result_codes",
+              "db_sqlite::ffi::cascabel_sqlite_finalize",
+              "db_sqlite::ffi::cascabel_sqlite_last_insert_rowid",
+              "db_sqlite::ffi::cascabel_sqlite_open",
+              "db_sqlite::ffi::cascabel_sqlite_prepare",
+              "db_sqlite::ffi::cascabel_sqlite_reset",
+              "db_sqlite::ffi::cascabel_sqlite_step",
+              "db_sqlite::ffi::sqlite3_libversion_number"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc": {
+            "--unproved-module": [
+              "alloc-unproved",
+              "object-unproved",
+              "vec-unproved"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc.tests": {
+            "--unproved-module": [
+              "alloc-unproved",
+              "object-unproved",
+              "vec-unproved"
+            ]
+          },
+          "@@rattle+//library/core:core": {
+            "--unproved-module": [
+              "any-outline-unproved",
+              "mem-unproved",
+              "object-unproved",
+              "slice-disjoint-unproved"
+            ]
+          },
+          "@@rattle+//library/core:core.tests": {
+            "--unproved-module": [
+              "any-outline-unproved",
+              "mem-unproved",
+              "object-unproved",
+              "slice-disjoint-unproved"
+            ]
+          },
+          "@@rattle+//library/std:std": {
+            "--unproved-module": [
+              "error-unproved",
+              "object-unproved",
+              "rc-object-counts-unproved",
+              "string-unproved",
+              "sync-arc-object-counts-unproved"
+            ]
+          },
+          "@@rattle+//library/std:std.tests": {
+            "--unproved-module": [
+              "error-unproved",
+              "object-unproved",
+              "rc-object-counts-unproved",
+              "string-unproved",
+              "sync-arc-object-counts-unproved"
+            ]
+          }
+        },
+        "foreign_verdict": {
+          "sha256": "43edd3e0ea1d178e7849cc6ba064eacfbc64097d65e5d2c3d0015d2b72e32e59",
+          "symbols": [
+            "db_sqlite::ffi::cascabel_sqlite_bind_blob",
+            "db_sqlite::ffi::cascabel_sqlite_bind_double",
+            "db_sqlite::ffi::cascabel_sqlite_bind_int64",
+            "db_sqlite::ffi::cascabel_sqlite_bind_null",
+            "db_sqlite::ffi::cascabel_sqlite_bind_text",
+            "db_sqlite::ffi::cascabel_sqlite_busy_timeout",
+            "db_sqlite::ffi::cascabel_sqlite_changes",
+            "db_sqlite::ffi::cascabel_sqlite_clear_bindings",
+            "db_sqlite::ffi::cascabel_sqlite_close",
+            "db_sqlite::ffi::cascabel_sqlite_column_blob",
+            "db_sqlite::ffi::cascabel_sqlite_column_bytes",
+            "db_sqlite::ffi::cascabel_sqlite_column_count",
+            "db_sqlite::ffi::cascabel_sqlite_column_double",
+            "db_sqlite::ffi::cascabel_sqlite_column_int64",
+            "db_sqlite::ffi::cascabel_sqlite_column_text",
+            "db_sqlite::ffi::cascabel_sqlite_column_type",
+            "db_sqlite::ffi::cascabel_sqlite_errmsg",
+            "db_sqlite::ffi::cascabel_sqlite_extended_errcode",
+            "db_sqlite::ffi::cascabel_sqlite_extended_result_codes",
+            "db_sqlite::ffi::cascabel_sqlite_finalize",
+            "db_sqlite::ffi::cascabel_sqlite_last_insert_rowid",
+            "db_sqlite::ffi::cascabel_sqlite_open",
+            "db_sqlite::ffi::cascabel_sqlite_prepare",
+            "db_sqlite::ffi::cascabel_sqlite_reset",
+            "db_sqlite::ffi::cascabel_sqlite_step",
+            "db_sqlite::ffi::sqlite3_libversion_number"
+          ]
+        },
+        "native_rules": {
+          "//db/sqlite/verdict:sqlite_verdict_shims_crate": "rust_library",
+          "//db/sqlite:db_sqlite_shims_crate": "rust_library",
+          "//db/sqlite:sqlite3_c": "cc_library"
+        },
+        "proof_targets": {
+          "//db/query:db_query": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query.tests",
+              "//db/schema:db_schema",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/query:db_query.tests": {
+            "kind": "_library",
+            "requires": [
+              "//db/schema:db_schema",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/schema:db_schema": {
+            "kind": "_library",
+            "requires": [
+              "//db/schema:db_schema.tests",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/schema:db_schema.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite/verdict:sqlite_verdict": {
+            "kind": "_conditional_binary",
+            "requires": [
+              "//db/sqlite/verdict:sqlite_verdict.crate"
+            ]
+          },
+          "//db/sqlite/verdict:sqlite_verdict.crate": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query",
+              "//db/schema:db_schema",
+              "//db/sqlite/verdict:sqlite_verdict.tests",
+              "//db/sqlite/verdict:sqlite_verdict_shims",
+              "//db/sqlite:db_sqlite",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite/verdict:sqlite_verdict.tests": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query",
+              "//db/schema:db_schema",
+              "//db/sqlite/verdict:sqlite_verdict_shims",
+              "//db/sqlite:db_sqlite",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite:db_sqlite": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query",
+              "//db/schema:db_schema",
+              "//db/sqlite:db_sqlite.tests",
+              "//db/sqlite:db_sqlite_shims",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "//db/sqlite:db_sqlite.tests": {
+            "kind": "_library",
+            "requires": [
+              "//db/query:db_query",
+              "//db/schema:db_schema",
+              "//db/sqlite:db_sqlite_shims",
+              "@rattle//library/core:core",
+              "@rattle//library/std:std"
+            ]
+          },
+          "@@rattle+//library/access:access": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access.tests",
+              "@rattle//library/core:core",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/access:access.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/alloc:alloc.tests",
+              "@rattle//library/core:core",
+              "@rattle//library/global:global"
+            ]
+          },
+          "@@rattle+//library/alloc:alloc.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/global:global"
+            ]
+          },
+          "@@rattle+//library/core:core": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core.tests"
+            ]
+          },
+          "@@rattle+//library/core:core.tests": {
+            "kind": "_library",
+            "requires": []
+          },
+          "@@rattle+//library/global:global": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/global:global.tests"
+            ]
+          },
+          "@@rattle+//library/global:global.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core"
+            ]
+          },
+          "@@rattle+//library/heap:heap": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/core:core",
+              "@rattle//library/heap:heap.tests",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/heap:heap.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/core:core",
+              "@rattle//library/os:os"
+            ]
+          },
+          "@@rattle+//library/os:os": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core",
+              "@rattle//library/os:os.tests"
+            ]
+          },
+          "@@rattle+//library/os:os.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/core:core"
+            ]
+          },
+          "@@rattle+//library/std:std": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/alloc:alloc",
+              "@rattle//library/core:core",
+              "@rattle//library/global:global",
+              "@rattle//library/heap:heap",
+              "@rattle//library/os:os",
+              "@rattle//library/std:std.tests"
+            ]
+          },
+          "@@rattle+//library/std:std.tests": {
+            "kind": "_library",
+            "requires": [
+              "@rattle//library/access:access",
+              "@rattle//library/alloc:alloc",
+              "@rattle//library/core:core",
+              "@rattle//library/global:global",
+              "@rattle//library/heap:heap",
+              "@rattle//library/os:os"
+            ]
+          }
+        },
+        "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+        "target": "//db/sqlite/verdict:sqlite_verdict"
+      }
+    }
+  },
+  "store": {
+    "contract_locks": {
+      "authz": "b815287ccfd9c54741218e202c18233b1ba9fc8bd7541d4d654140b11f123d48",
+      "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+      "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9",
+      "json": "22d177e97076ffa523113a5956d2655ac7a39cb33048df607a92d49dad1a32f8",
+      "link/commands": "4809ddbb48fa79dc0de5c270e3dd0890596918ee7fbe680957690986394822a0",
+      "link/commands/jobs": "81ca5c6cbd34765af920a3e9bea8ee96b7436e4d2c9fd8e98ec3f20c9ba56e22",
+      "link/scoped_jobs": "309ea718d9b051189a5ee86e29a7927a5f421e2195e26804e069eb920d01015b",
+      "scope/command": "abdf5d9e4f5e759c7efbf0cec7691f1aadaab363c15acd7208e8ca01eb32e297",
+      "scope/rule": "79ebb300bd509ac81199bfd9a8c3698bfc0f305625dfa953bbede1acf39a4212"
+    },
+    "exceptions": {
+      "//db/schema:db_schema": {
+        "--unproved-module": [
+          "selfcheck"
+        ]
+      },
+      "//db/schema:db_schema.tests": {
+        "--unproved-module": [
+          "selfcheck"
+        ]
+      },
+      "@@rattle+//library/alloc:alloc": {
+        "--unproved-module": [
+          "alloc-unproved",
+          "object-unproved",
+          "vec-unproved"
+        ]
+      },
+      "@@rattle+//library/alloc:alloc.tests": {
+        "--unproved-module": [
+          "alloc-unproved",
+          "object-unproved",
+          "vec-unproved"
+        ]
+      },
+      "@@rattle+//library/core:core": {
+        "--unproved-module": [
+          "any-outline-unproved",
+          "mem-unproved",
+          "object-unproved",
+          "slice-disjoint-unproved"
+        ]
+      },
+      "@@rattle+//library/core:core.tests": {
+        "--unproved-module": [
+          "any-outline-unproved",
+          "mem-unproved",
+          "object-unproved",
+          "slice-disjoint-unproved"
+        ]
+      },
+      "@@rattle+//library/std:std": {
+        "--unproved-module": [
+          "error-unproved",
+          "object-unproved",
+          "rc-object-counts-unproved",
+          "string-unproved",
+          "sync-arc-object-counts-unproved"
+        ]
+      },
+      "@@rattle+//library/std:std.tests": {
+        "--unproved-module": [
+          "error-unproved",
+          "object-unproved",
+          "rc-object-counts-unproved",
+          "string-unproved",
+          "sync-arc-object-counts-unproved"
+        ]
+      }
+    },
+    "native_rules": {},
+    "proof_targets": {
+      "//authz:cascabel_authz": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//authz:cascabel_authz.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//db/query:db_query": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query.tests",
+          "//db/schema:db_schema",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//db/query:db_query.tests": {
+        "kind": "_library",
+        "requires": [
+          "//db/schema:db_schema",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//db/runtime:db_runtime": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/runtime:db_runtime.tests",
+          "//db/schema:db_schema",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//db/runtime:db_runtime.tests": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/schema:db_schema",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//db/schema:db_schema": {
+        "kind": "_library",
+        "requires": [
+          "//db/schema:db_schema.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//db/schema:db_schema.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//examples/production_evidence/store:production_store": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//examples/production_evidence/store:production_store.tests",
+          "//jobs/worker:cascabel_jobs_worker",
+          "//link/commands/jobs:cascabel_delivery_jobs",
+          "//link/commands:cascabel_delivery",
+          "//link/scoped_jobs:cascabel_scoped_jobs",
+          "//scope/command:cascabel_command",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//examples/production_evidence/store:production_store.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//jobs/worker:cascabel_jobs_worker",
+          "//link/commands/jobs:cascabel_delivery_jobs",
+          "//link/commands:cascabel_delivery",
+          "//link/scoped_jobs:cascabel_scoped_jobs",
+          "//scope/command:cascabel_command",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//jobs/worker:cascabel_jobs_worker": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//jobs/worker:cascabel_jobs_worker.tests",
+          "//jobs:cascabel_jobs",
+          "//json:cascabel_json",
+          "//observe:cascabel_observe",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//jobs/worker:cascabel_jobs_worker.tests": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//jobs:cascabel_jobs",
+          "//json:cascabel_json",
+          "//observe:cascabel_observe",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//jobs:cascabel_jobs": {
+        "kind": "_library",
+        "requires": [
+          "//jobs:cascabel_jobs.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//jobs:cascabel_jobs.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//json:cascabel_json": {
+        "kind": "_library",
+        "requires": [
+          "//json:cascabel_json.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//json:cascabel_json.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//link/commands/jobs:cascabel_delivery_jobs": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//jobs/worker:cascabel_jobs_worker",
+          "//link/commands/jobs:cascabel_delivery_jobs.tests",
+          "//link/commands:cascabel_delivery",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//link/commands/jobs:cascabel_delivery_jobs.tests": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//jobs/worker:cascabel_jobs_worker",
+          "//link/commands:cascabel_delivery",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//link/commands:cascabel_delivery": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//link/commands:cascabel_delivery.tests",
+          "//scope/command:cascabel_command",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//link/commands:cascabel_delivery.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//scope/command:cascabel_command",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//link/scoped_jobs:cascabel_scoped_jobs": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//jobs/worker:cascabel_jobs_worker",
+          "//link/scoped_jobs:cascabel_scoped_jobs.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//link/scoped_jobs:cascabel_scoped_jobs.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//jobs/worker:cascabel_jobs_worker",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//observe:cascabel_observe": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//json:cascabel_json",
+          "//observe:cascabel_observe.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//observe:cascabel_observe.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//json:cascabel_json",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//scope/command:cascabel_command": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//scope/command:cascabel_command.tests",
+          "//scope/rule:cascabel_scope_rule",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//scope/command:cascabel_command.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//db/query:db_query",
+          "//db/runtime:db_runtime",
+          "//db/schema:db_schema",
+          "//scope/rule:cascabel_scope_rule",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//scope/rule:cascabel_scope_rule": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/schema:db_schema",
+          "//scope/rule:cascabel_scope_rule.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//scope/rule:cascabel_scope_rule.tests": {
+        "kind": "_library",
+        "requires": [
+          "//db/query:db_query",
+          "//db/schema:db_schema",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "@@rattle+//library/access:access": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/access:access.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/alloc:alloc": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/alloc:alloc.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/global:global"
+        ]
+      },
+      "@@rattle+//library/alloc:alloc.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/global:global"
+        ]
+      },
+      "@@rattle+//library/core:core": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core.tests"
+        ]
+      },
+      "@@rattle+//library/core:core.tests": {
+        "kind": "_library",
+        "requires": []
+      },
+      "@@rattle+//library/global:global": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/global:global.tests"
+        ]
+      },
+      "@@rattle+//library/global:global.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core"
+        ]
+      },
+      "@@rattle+//library/heap:heap": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/core:core",
+          "@rattle//library/heap:heap.tests",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/heap:heap.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/core:core",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/os:os": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/os:os.tests"
+        ]
+      },
+      "@@rattle+//library/os:os.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core"
+        ]
+      },
+      "@@rattle+//library/std:std": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/alloc:alloc",
+          "@rattle//library/core:core",
+          "@rattle//library/global:global",
+          "@rattle//library/heap:heap",
+          "@rattle//library/os:os",
+          "@rattle//library/std:std.tests"
+        ]
+      },
+      "@@rattle+//library/std:std.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/alloc:alloc",
+          "@rattle//library/core:core",
+          "@rattle//library/global:global",
+          "@rattle//library/heap:heap",
+          "@rattle//library/os:os"
+        ]
+      }
+    },
+    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "target": "//examples/production_evidence/store:production_store"
+  },
+  "web": {
+    "contract_locks": {
+      "api": "aed9e1a0801bbdb6251061b0ee5cfe4d352998d4a3362c9613bc75f9402fd421",
+      "authz": "b815287ccfd9c54741218e202c18233b1ba9fc8bd7541d4d654140b11f123d48",
+      "client/expr": "e946a1eca95f1317439b6bd351a8d3e2d79844ef2a957206c3152938c789291f",
+      "concurrency": "00169e20968a8ae905133a6f4b102d3f67a96a03e685fd3ad913520a27f0eb15",
+      "core": "dc75cd3f55caf23b68c98289984383ca08ddcd133765e455229d74a225f742a3",
+      "deploy": "46708ec599470aa12037d05c06026455880bd0a61a86a8f0a34612baec5b2dc2",
+      "json": "22d177e97076ffa523113a5956d2655ac7a39cb33048df607a92d49dad1a32f8",
+      "runtime/dispatch": "a68e1ac7dbaad580c227f9ce044e9c733c3814eafd6f9e66babacc537f7a55be",
+      "runtime/production": "a1ca479d22d32d12c116d8fe98efd6b55ab6a91ece793c11c4ccc58d704eff16",
+      "runtime/supervision": "f9506e492ef1e5f73b67314bc6a4b8ebb376e3d27fdc2379cc40d2733ccc3319",
+      "ws": "c7a328a5884d417a915ae4274b5a87c808188d8cfe15a8f2ada9773eb93ce24a"
+    },
+    "exceptions": {
+      "@@rattle+//library/alloc:alloc": {
+        "--unproved-module": [
+          "alloc-unproved",
+          "object-unproved",
+          "vec-unproved"
+        ]
+      },
+      "@@rattle+//library/alloc:alloc.tests": {
+        "--unproved-module": [
+          "alloc-unproved",
+          "object-unproved",
+          "vec-unproved"
+        ]
+      },
+      "@@rattle+//library/core:core": {
+        "--unproved-module": [
+          "any-outline-unproved",
+          "mem-unproved",
+          "object-unproved",
+          "slice-disjoint-unproved"
+        ]
+      },
+      "@@rattle+//library/core:core.tests": {
+        "--unproved-module": [
+          "any-outline-unproved",
+          "mem-unproved",
+          "object-unproved",
+          "slice-disjoint-unproved"
+        ]
+      },
+      "@@rattle+//library/std:std": {
+        "--unproved-module": [
+          "error-unproved",
+          "object-unproved",
+          "rc-object-counts-unproved",
+          "string-unproved",
+          "sync-arc-object-counts-unproved"
+        ]
+      },
+      "@@rattle+//library/std:std.tests": {
+        "--unproved-module": [
+          "error-unproved",
+          "object-unproved",
+          "rc-object-counts-unproved",
+          "string-unproved",
+          "sync-arc-object-counts-unproved"
+        ]
+      }
+    },
+    "native_rules": {},
+    "proof_targets": {
+      "//accounts:cascabel_accounts": {
+        "kind": "_library",
+        "requires": [
+          "//accounts:cascabel_accounts.tests",
+          "//crypto:cascabel_crypto",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//accounts:cascabel_accounts.tests": {
+        "kind": "_library",
+        "requires": [
+          "//crypto:cascabel_crypto",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//api/shell:cascabel_api_shell": {
+        "kind": "_library",
+        "requires": [
+          "//api/shell:cascabel_api_shell.tests",
+          "//api:cascabel_api",
+          "//core:cascabel_core",
+          "//json:cascabel_json",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//api/shell:cascabel_api_shell.tests": {
+        "kind": "_library",
+        "requires": [
+          "//api:cascabel_api",
+          "//core:cascabel_core",
+          "//json:cascabel_json",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//api:cascabel_api": {
+        "kind": "_library",
+        "requires": [
+          "//api:cascabel_api.tests",
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//api:cascabel_api.tests": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//authz:cascabel_authz": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//authz:cascabel_authz.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//client/expr:client_expr": {
+        "kind": "_library",
+        "requires": [
+          "//client/expr:client_expr.tests",
+          "//core:cascabel_core",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//client/expr:client_expr.tests": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//concurrency:cascabel_concurrency": {
+        "kind": "_library",
+        "requires": [
+          "//concurrency:cascabel_concurrency.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//concurrency:cascabel_concurrency.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//core:cascabel_core": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//core:cascabel_core.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//crypto:cascabel_crypto": {
+        "kind": "_library",
+        "requires": [
+          "//crypto:cascabel_crypto.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//crypto:cascabel_crypto.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//deploy/shell:cascabel_deploy_shell": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//deploy/shell:cascabel_deploy_shell.tests",
+          "//deploy:cascabel_deploy",
+          "//json:cascabel_json",
+          "//observe/shell:cascabel_observe_shell",
+          "//observe:cascabel_observe",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//deploy/shell:cascabel_deploy_shell.tests": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//deploy:cascabel_deploy",
+          "//json:cascabel_json",
+          "//observe/shell:cascabel_observe_shell",
+          "//observe:cascabel_observe",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//deploy:cascabel_deploy": {
+        "kind": "_library",
+        "requires": [
+          "//deploy:cascabel_deploy.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//deploy:cascabel_deploy.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//examples/production_evidence:production_evidence": {
+        "kind": "_binary",
+        "requires": [
+          "//api/shell:cascabel_api_shell",
+          "//api:cascabel_api",
+          "//authz:cascabel_authz",
+          "//deploy/shell:cascabel_deploy_shell",
+          "//deploy:cascabel_deploy",
+          "//examples/production_evidence:production_evidence.tests",
+          "//files:cascabel_files",
+          "//runtime/production:cascabel_production",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//examples/production_evidence:production_evidence.tests": {
+        "kind": "_library",
+        "requires": [
+          "//api/shell:cascabel_api_shell",
+          "//api:cascabel_api",
+          "//authz:cascabel_authz",
+          "//deploy/shell:cascabel_deploy_shell",
+          "//deploy:cascabel_deploy",
+          "//files:cascabel_files",
+          "//runtime/production:cascabel_production",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//files:cascabel_files": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//files:cascabel_files.tests",
+          "//ws:cascabel_ws",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//files:cascabel_files.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//ws:cascabel_ws",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//flash:cascabel_flash": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "//flash:cascabel_flash.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//flash:cascabel_flash.tests": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//json:cascabel_json": {
+        "kind": "_library",
+        "requires": [
+          "//json:cascabel_json.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//json:cascabel_json.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//observe/shell:cascabel_observe_shell": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//json:cascabel_json",
+          "//observe/shell:cascabel_observe_shell.tests",
+          "//observe:cascabel_observe",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//observe/shell:cascabel_observe_shell.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//json:cascabel_json",
+          "//observe:cascabel_observe",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//observe:cascabel_observe": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//json:cascabel_json",
+          "//observe:cascabel_observe.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//observe:cascabel_observe.tests": {
+        "kind": "_library",
+        "requires": [
+          "//authz:cascabel_authz",
+          "//json:cascabel_json",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//runtime/dispatch:cascabel_dispatch": {
+        "kind": "_library",
+        "requires": [
+          "//concurrency:cascabel_concurrency",
+          "//runtime/dispatch:cascabel_dispatch.tests",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//runtime/dispatch:cascabel_dispatch.tests": {
+        "kind": "_library",
+        "requires": [
+          "//concurrency:cascabel_concurrency",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//runtime/production:cascabel_production": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//deploy/shell:cascabel_deploy_shell",
+          "//deploy:cascabel_deploy",
+          "//json:cascabel_json",
+          "//observe/shell:cascabel_observe_shell",
+          "//observe:cascabel_observe",
+          "//runtime/dispatch:cascabel_dispatch",
+          "//runtime/production:cascabel_production.tests",
+          "//runtime/supervision:cascabel_worker",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//runtime/production:cascabel_production.tests": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//deploy/shell:cascabel_deploy_shell",
+          "//deploy:cascabel_deploy",
+          "//json:cascabel_json",
+          "//observe/shell:cascabel_observe_shell",
+          "//observe:cascabel_observe",
+          "//runtime/dispatch:cascabel_dispatch",
+          "//runtime/supervision:cascabel_worker",
+          "//server:cascabel",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//runtime/supervision:cascabel_worker": {
+        "kind": "_library",
+        "requires": [
+          "//runtime/supervision:cascabel_worker.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//runtime/supervision:cascabel_worker.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//server/csrf:cascabel_csrf": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "//server/csrf:cascabel_csrf.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//server/csrf:cascabel_csrf.tests": {
+        "kind": "_library",
+        "requires": [
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//server:cascabel": {
+        "kind": "_library",
+        "requires": [
+          "//accounts:cascabel_accounts",
+          "//authz:cascabel_authz",
+          "//client/expr:client_expr",
+          "//concurrency:cascabel_concurrency",
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "//flash:cascabel_flash",
+          "//json:cascabel_json",
+          "//server/csrf:cascabel_csrf",
+          "//server:cascabel.tests",
+          "//ws:cascabel_ws",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//server:cascabel.tests": {
+        "kind": "_library",
+        "requires": [
+          "//accounts:cascabel_accounts",
+          "//authz:cascabel_authz",
+          "//client/expr:client_expr",
+          "//concurrency:cascabel_concurrency",
+          "//core:cascabel_core",
+          "//crypto:cascabel_crypto",
+          "//flash:cascabel_flash",
+          "//json:cascabel_json",
+          "//server/csrf:cascabel_csrf",
+          "//ws:cascabel_ws",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//ws:cascabel_ws": {
+        "kind": "_library",
+        "requires": [
+          "//ws:cascabel_ws.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "//ws:cascabel_ws.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/std:std"
+        ]
+      },
+      "@@rattle+//library/access:access": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/access:access.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/alloc:alloc": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/alloc:alloc.tests",
+          "@rattle//library/core:core",
+          "@rattle//library/global:global"
+        ]
+      },
+      "@@rattle+//library/alloc:alloc.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/global:global"
+        ]
+      },
+      "@@rattle+//library/core:core": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core.tests"
+        ]
+      },
+      "@@rattle+//library/core:core.tests": {
+        "kind": "_library",
+        "requires": []
+      },
+      "@@rattle+//library/global:global": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/global:global.tests"
+        ]
+      },
+      "@@rattle+//library/global:global.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core"
+        ]
+      },
+      "@@rattle+//library/heap:heap": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/core:core",
+          "@rattle//library/heap:heap.tests",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/heap:heap.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/core:core",
+          "@rattle//library/os:os"
+        ]
+      },
+      "@@rattle+//library/os:os": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core",
+          "@rattle//library/os:os.tests"
+        ]
+      },
+      "@@rattle+//library/os:os.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/core:core"
+        ]
+      },
+      "@@rattle+//library/std:std": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/alloc:alloc",
+          "@rattle//library/core:core",
+          "@rattle//library/global:global",
+          "@rattle//library/heap:heap",
+          "@rattle//library/os:os",
+          "@rattle//library/std:std.tests"
+        ]
+      },
+      "@@rattle+//library/std:std.tests": {
+        "kind": "_library",
+        "requires": [
+          "@rattle//library/access:access",
+          "@rattle//library/alloc:alloc",
+          "@rattle//library/core:core",
+          "@rattle//library/global:global",
+          "@rattle//library/heap:heap",
+          "@rattle//library/os:os"
+        ]
+      }
+    },
+    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "target": "//examples/production_evidence:production_evidence"
+  }
+}

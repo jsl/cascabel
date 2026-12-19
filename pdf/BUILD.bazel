@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_pdf: PDF documents from a declared value, plain Rattle with contracts (crate root
+# src/lib.rt, specs in specs/, proofs in proofs/). What a build proves is in PROOF-STATUS.md
+# and status.json. tests/, examples/ and broken/ are built by check-with-rattle.sh (through
+# tools/agent/check) and are not part of the crate.
+rattle_library(
+    name = "cascabel_pdf",
+    deps = [
+        "//civil:cascabel_civil",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

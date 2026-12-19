@@ -1,0 +1,188 @@
+this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom db_sqlite::ffi::sqlite3_libversion_number, of the symbol `sqlite3_libversion_number`
+    // Its type is `fn() -> i32`.
+    pub safe fn sqlite3_libversion_number() -> c_int;
+
+axiom db_sqlite::ffi::cascabel_sqlite_open, of the symbol `cascabel_sqlite_open`
+    // Its type is `fn(core::slice::RefSlice<'0, u8>, &'1 mut u64, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_open(path: &[u8], db: &mut u64, flags: c_int) -> c_int
+        requires { (flags ≡ pos 32774) ⊎ (flags ≡ pos 32769) }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_close, of the symbol `cascabel_sqlite_close`
+    // Its type is `fn(u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_close(db: u64) -> c_int
+        requires { 0 < db }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_busy_timeout, of the symbol `cascabel_sqlite_busy_timeout`
+    // Its type is `fn(u64, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_busy_timeout(db: u64, millis: c_int) -> c_int
+        requires { 0 < db }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_extended_result_codes, of the symbol `cascabel_sqlite_extended_result_codes`
+    // Its type is `fn(u64, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_extended_result_codes(db: u64, on: c_int) -> c_int
+        requires { 0 < db }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_extended_errcode, of the symbol `cascabel_sqlite_extended_errcode`
+    // Its type is `fn(u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_extended_errcode(db: u64) -> c_int
+        requires { 0 < db }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_changes, of the symbol `cascabel_sqlite_changes`
+    // Its type is `fn(u64) -> i64`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_changes(db: u64) -> i64
+        requires { 0 < db }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_last_insert_rowid, of the symbol `cascabel_sqlite_last_insert_rowid`
+    // Its type is `fn(u64) -> i64`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_last_insert_rowid(db: u64) -> i64
+        requires { 0 < db }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_errmsg, of the symbol `cascabel_sqlite_errmsg`
+    // Its type is `fn(u64, core::slice::MutSlice<'0, u8>) -> usize`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_errmsg(db: u64, out: &mut [u8]) -> usize
+        requires { 0 < db }
+        ensures { result ≤ length out.old }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_prepare, of the symbol `cascabel_sqlite_prepare`
+    // Its type is `fn(u64, core::slice::RefSlice<'0, u8>, &'1 mut u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_prepare(db: u64, sql: &[u8], stmt: &mut u64) -> c_int
+        requires { 0 < db }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_finalize, of the symbol `cascabel_sqlite_finalize`
+    // Its type is `fn(u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_finalize(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_step, of the symbol `cascabel_sqlite_step`
+    // Its type is `fn(u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_step(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_reset, of the symbol `cascabel_sqlite_reset`
+    // Its type is `fn(u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_reset(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_clear_bindings, of the symbol `cascabel_sqlite_clear_bindings`
+    // Its type is `fn(u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_clear_bindings(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_bind_null, of the symbol `cascabel_sqlite_bind_null`
+    // Its type is `fn(u64, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_bind_null(stmt: u64, index: c_int) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_bind_int64, of the symbol `cascabel_sqlite_bind_int64`
+    // Its type is `fn(u64, i32, i64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_bind_int64(stmt: u64, index: c_int, value: i64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_bind_double, of the symbol `cascabel_sqlite_bind_double`
+    // Its type is `fn(u64, i32, f64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_bind_double(stmt: u64, index: c_int, value: f64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_bind_text, of the symbol `cascabel_sqlite_bind_text`
+    // Its type is `fn(u64, i32, core::slice::RefSlice<'0, u8>) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_bind_text(stmt: u64, index: c_int, text: &[u8]) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_bind_blob, of the symbol `cascabel_sqlite_bind_blob`
+    // Its type is `fn(u64, i32, core::slice::RefSlice<'0, u8>) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_bind_blob(stmt: u64, index: c_int, data: &[u8]) -> c_int
+        requires { 0 < stmt }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_column_count, of the symbol `cascabel_sqlite_column_count`
+    // Its type is `fn(u64) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_column_count(stmt: u64) -> c_int
+        requires { 0 < stmt }
+        ensures { pos 0 ≤ℤ result }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_column_type, of the symbol `cascabel_sqlite_column_type`
+    // Its type is `fn(u64, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_column_type(stmt: u64, column: c_int) -> c_int
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_column_int64, of the symbol `cascabel_sqlite_column_int64`
+    // Its type is `fn(u64, i32) -> i64`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_column_int64(stmt: u64, column: c_int) -> i64
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_column_double, of the symbol `cascabel_sqlite_column_double`
+    // Its type is `fn(u64, i32) -> f64`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_column_double(stmt: u64, column: c_int) -> f64
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_column_bytes, of the symbol `cascabel_sqlite_column_bytes`
+    // Its type is `fn(u64, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_column_bytes(stmt: u64, column: c_int) -> c_int
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+        ensures { pos 0 ≤ℤ result }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_column_text, of the symbol `cascabel_sqlite_column_text`
+    // Its type is `fn(u64, i32, core::slice::MutSlice<'0, u8>) -> usize`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_column_text(stmt: u64, column: c_int, out: &mut [u8]) -> usize
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+        ensures { result ≤ length out.old }
+    ;
+
+axiom db_sqlite::ffi::cascabel_sqlite_column_blob, of the symbol `cascabel_sqlite_column_blob`
+    // Its type is `fn(u64, i32, core::slice::MutSlice<'0, u8>) -> usize`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub unsafe fn cascabel_sqlite_column_blob(stmt: u64, column: c_int, out: &mut [u8]) -> usize
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+        ensures { result ≤ length out.old }
+    ;
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.

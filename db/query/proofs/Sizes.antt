@@ -1,0 +1,22 @@
+-- Sizes of filters: every element of an And/Or list is smaller than the list (the termination
+-- goals of check_filter, emit_filter and emit_junction). Checks reuse db_schema's sizes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl
+from Rattle.db_query.types use ast-Filter, ast-Filter-list, ast-Filter-list-back, ast-Filter-list-nil, ast-Filter-list-cons
+from Rattle.db_schema.types use check-Check, check-Check-list, check-Check-list-back, def-EntityDef
+from Rattle.db_query.specs use filter_size, filters_size, fsizes, checks_ok, checks_list_ok
+from Rattle.db_schema.specs use check_size, checks_size, sizes
+from Prim.Native.Nat use ℕ
+
+pub fback_sizes : (l : List ast-Filter) → filters_size (ast-Filter-list-back l) ≡ fsizes l
+fback_sizes [] = refl
+fback_sizes (y ∷ ys) = let ih = fback_sizes ys in grind
+
+pub cback_sizes : (l : List check-Check) → checks_size (check-Check-list-back l) ≡ sizes l
+cback_sizes [] = refl
+cback_sizes (y ∷ ys) = let ih = cback_sizes ys in grind
+
+pub cback_checks_ok : (def : def-EntityDef) (l : List check-Check) (d : ℕ) → checks_ok def (check-Check-list-back l) d ≡ checks_list_ok def l d
+cback_checks_ok def [] d = refl
+cback_checks_ok def (y ∷ ys) d = let ih = cback_checks_ok def ys d in grind

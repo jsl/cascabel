@@ -1,0 +1,648 @@
+//! The multipart parser: the boundary and Content-Disposition grammar, `next_part`, `parse`
+//! and `encode`. `Limits`, `Part` and `Step` are at the crate root.
+
+use crate::*;
+
+// ---------------------------------------------------------------------------
+// The boundary (RFC 2046 §5.1.1) and the request's Content-Type
+// ---------------------------------------------------------------------------
+
+/// A byte RFC 2046 allows in a boundary (`bchars`).
+#[total]
+pub fn is_bchar(b: u8) -> bool
+    ensures { result ≡ specs.bchar b }
+{
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 39 && b <= 41)
+        || (b >= 43 && b <= 47) || b == 58 || b == 61 || b == 63 || b == 95 || b == 32
+}
+
+/// Whether every byte of `xs` is a `bchar`.
+#[total]
+pub fn all_bchars(xs: &[u8]) -> bool
+    ensures { result ≡ specs.all_bchar xs.now }
+{
+    for &b in xs {
+        if !is_bchar(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `text` is a boundary: 1 to 70 `bchars`, not ending in a space.
+#[total]
+pub fn is_boundary(text: &[u8]) -> bool
+    ensures { result ≡ specs.boundary_ok text.now }
+{
+    let sp: [u8; 1] = [32];
+    text.len() >= 1 && text.len() <= 70 && all_bchars(text) && !matches_at(text, text.len() - 1, &sp)
+}
+
+/// A checked boundary, with the two byte strings the parser looks for: the delimiter
+/// `CRLF--boundary` that ends every part, and the opening line `--boundary CRLF`.
+#[derive(Drop)]
+pub struct Boundary {
+    text: Vec<u8>,
+    delim: Vec<u8>,
+    opening: Vec<u8>,
+    ghost ok: { specs.boundary_ok text ≡ true },
+    ghost delim_is: { delim ≡ 13 ∷ 10 ∷ 45 ∷ 45 ∷ text },
+    ghost open_is: { opening ≡ 45 ∷ 45 ∷ (text ++ 13 ∷ 10 ∷ []) },
+}
+
+impl Boundary {
+    /// `None` unless `text` is a boundary.
+    #[total]
+    pub fn new(text: &[u8]) -> Option<Boundary>
+        ensures { result ≡ None ↔ specs.boundary_ok text.now ≡ false }
+    {
+        if !is_boundary(text) {
+            return None;
+        }
+        let mut t: Vec<u8> = Vec::new();
+        push_all(&mut t, text);
+        let mut delim: Vec<u8> = Vec::new();
+        delim.push(13);
+        delim.push(10);
+        delim.push(45);
+        delim.push(45);
+        push_all(&mut delim, text);
+        let mut opening: Vec<u8> = Vec::new();
+        opening.push(45);
+        opening.push(45);
+        push_all(&mut opening, text);
+        opening.push(13);
+        opening.push(10);
+        Some(Boundary { text: t, delim, opening })
+    }
+
+    /// The boundary's text.
+    #[total]
+    pub fn text(&self) -> &[u8] {
+        self.text.as_slice()
+    }
+
+    /// The delimiter that ends a part: `CRLF--boundary`.
+    #[total]
+    pub fn delimiter(&self) -> &[u8] {
+        self.delim.as_slice()
+    }
+}
+
+/// The index of the first byte at or after `i` that is not a space or tab.
+#[total]
+fn skip_ws(v: &[u8], i: usize) -> usize
+    requires { i ≤ length v.now }
+    ensures { (i ≤ result) × (result ≤ length v.now) }
+{
+    let mut k = i;
+    while k < v.len() && (v[k] == 32 || v[k] == 9) {
+        k += 1;
+    }
+    k
+}
+
+/// A `token` byte (RFC 9110 §5.6.2).
+#[total]
+fn is_token(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 33 || (b >= 35 && b <= 39)
+        || b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126
+}
+
+/// The index after the token that starts at `i`.
+#[total]
+fn scan_token(v: &[u8], i: usize) -> usize
+    requires { i ≤ length v.now }
+    ensures { (i ≤ result) × (result ≤ length v.now) }
+{
+    let mut k = i;
+    while k < v.len() && is_token(v[k]) {
+        k += 1;
+    }
+    k
+}
+
+/// The index of the first `"` at or after `i`, or the length.
+#[total]
+fn scan_quoted(v: &[u8], i: usize) -> usize
+    requires { i ≤ length v.now }
+    ensures { (i ≤ result) × (result ≤ length v.now) }
+{
+    let mut k = i;
+    while k < v.len() && v[k] != 34 {
+        k += 1;
+    }
+    k
+}
+
+/// One `; name=value` parameter, its name in lower case.
+#[derive(Drop)]
+struct Param {
+    name: Vec<u8>,
+    value: Vec<u8>,
+}
+
+/// The parameters after index `i` of a header value, as `*( OWS ";" OWS token "=" (token /
+/// quoted-string) ) OWS`. A quoted string runs to the next `"` with no escapes (browsers
+/// percent-encode quotes, CR and LF in names). `None` for anything else.
+#[total]
+fn parse_params(v: &[u8], i: usize) -> Option<Vec<Param>>
+    requires { i ≤ length v.now }
+{
+    let n = v.len();
+    let mut out: Vec<Param> = Vec::new();
+    let mut k = skip_ws(v, i);
+    while k < n {
+        if v[k] != 59 {
+            return None;
+        }
+        k = skip_ws(v, k + 1);
+        let ns = k;
+        k = scan_token(v, k);
+        let ne = k;
+        if ns == ne || k >= n || v[k] != 61 {
+            return None;
+        }
+        k = k + 1;
+        let mut value: Vec<u8> = Vec::new();
+        if k < n && v[k] == 34 {
+            let vs = k + 1;
+            k = scan_quoted(v, vs);
+            if k >= n {
+                return None;
+            }
+            value = copy_range(v, vs, k);
+            k = k + 1;
+        } else {
+            let vs = k;
+            k = scan_token(v, k);
+            if vs == k {
+                return None;
+            }
+            value = copy_range(v, vs, k);
+        }
+        let mut name: Vec<u8> = Vec::new();
+        let mut j = ns;
+        while j < ne {
+            name.push(lower(v[j]));
+            j += 1;
+        }
+        out.push(Param { name, value });
+        k = skip_ws(v, k);
+    }
+    Some(out)
+}
+
+/// The boundary of a request whose `Content-Type` value is `content_type`: it must be
+/// `multipart/form-data` (any case) with exactly one `boundary` parameter.
+#[total]
+pub fn boundary_of(content_type: &[u8]) -> Option<Boundary> {
+    let n = content_type.len();
+    let i = skip_ws(content_type, 0);
+    if !matches_ci(content_type, i, b"multipart/form-data") || n - i < 19 {
+        return None;
+    }
+    let params = match parse_params(content_type, i + 19) {
+        Some(p) => p,
+        None => return None,
+    };
+    let mut found: Option<Boundary> = None;
+    let mut twice = false;
+    for p in params.iter() {
+        if same(p.name.as_slice(), b"boundary") {
+            if found.is_some() {
+                twice = true;
+            }
+            found = Boundary::new(p.value.as_slice());
+        }
+    }
+    if twice {
+        return None;
+    }
+    found
+}
+
+// ---------------------------------------------------------------------------
+// The multipart parser
+// ---------------------------------------------------------------------------
+
+/// Why a body was refused. `code()` is stable and machine-readable.
+#[derive(Clone, Copy)]
+pub enum Refusal {
+    /// The request's Content-Type is not `multipart/form-data` with one valid boundary.
+    BadContentType,
+    /// The body is longer than the declarations allow.
+    BodyTooLarge,
+    /// The body does not start with `--boundary` CRLF.
+    NoOpening,
+    /// A part's headers are longer than the limit.
+    HeaderTooLong,
+    /// A header line has a control byte, no colon, or repeats Content-Disposition.
+    BadHeader,
+    /// A part has no Content-Disposition.
+    NoDisposition,
+    /// The Content-Disposition is not `form-data` with exactly one `name`.
+    BadDisposition,
+    /// The field name is not 1 to 64 bytes of `[A-Za-z0-9_.-]`.
+    BadFieldName,
+    /// The body ends inside a part or without the closing delimiter.
+    Truncated,
+    /// A delimiter is followed by neither CRLF nor `--`.
+    BadDelimiter,
+    /// More parts than the declarations allow.
+    TooManyParts,
+    /// Bytes other than one CRLF after the closing delimiter.
+    TrailingBytes,
+}
+
+impl Refusal {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            Refusal::BadContentType => "files.multipart.content_type",
+            Refusal::BodyTooLarge => "files.multipart.too_large",
+            Refusal::NoOpening => "files.multipart.no_opening",
+            Refusal::HeaderTooLong => "files.multipart.header_too_long",
+            Refusal::BadHeader => "files.multipart.bad_header",
+            Refusal::NoDisposition => "files.multipart.no_disposition",
+            Refusal::BadDisposition => "files.multipart.bad_disposition",
+            Refusal::BadFieldName => "files.multipart.bad_field_name",
+            Refusal::Truncated => "files.multipart.truncated",
+            Refusal::BadDelimiter => "files.multipart.bad_delimiter",
+            Refusal::TooManyParts => "files.multipart.too_many_parts",
+            Refusal::TrailingBytes => "files.multipart.trailing_bytes",
+        }
+    }
+}
+
+impl Limits {
+    /// At most `max_parts` parts, `max_header_bytes` bytes of headers per part, and a body
+    /// of `max_total` bytes.
+    #[total]
+    pub fn new(max_parts: usize, max_header_bytes: usize, max_total: usize) -> Limits {
+        Limits { max_parts, max_header_bytes, max_total }
+    }
+
+    #[total]
+    pub fn max_parts(&self) -> usize {
+        self.max_parts
+    }
+
+    #[total]
+    pub fn max_header_bytes(&self) -> usize {
+        self.max_header_bytes
+    }
+
+    #[total]
+    pub fn max_total(&self) -> usize {
+        self.max_total
+    }
+}
+
+impl Part {
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn is_file(&self) -> bool {
+        self.is_file
+    }
+
+    /// The sanitised display name (never the client's text as sent).
+    #[total]
+    pub fn filename(&self) -> &[u8] {
+        self.filename.as_slice()
+    }
+
+    /// The first byte of the content in the body.
+    #[total]
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    /// One past the last byte of the content in the body.
+    #[total]
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    /// The content's length.
+    #[total]
+    pub fn len(&self) -> usize {
+        self.end - self.start
+    }
+}
+
+/// What a header line is.
+#[derive(Drop)]
+enum Line {
+    Disposition(Vec<u8>, Option<Vec<u8>>),
+    Other,
+    Bad,
+    BadDisposition,
+}
+
+/// Reads one header line (without its CRLF).
+#[total]
+fn parse_line(line: &[u8]) -> Line {
+    let n = line.len();
+    let mut colon = n;
+    let mut i: usize = 0;
+    while i < n {
+        let b = line[i];
+        if (b < 32 && b != 9) || b == 127 {
+            return Line::Bad;
+        }
+        if b == 58 && colon == n {
+            colon = i;
+        }
+        i += 1;
+    }
+    if colon == n || colon == 0 || scan_token(line, 0) != colon {
+        return Line::Bad;
+    }
+    if colon != 19 || !matches_ci(line, 0, b"content-disposition") {
+        return Line::Other;
+    }
+    let v = skip_ws(line, colon + 1);
+    if !matches_ci(line, v, b"form-data") || n - v < 9 {
+        return Line::BadDisposition;
+    }
+    let params = match parse_params(line, v + 9) {
+        Some(p) => p,
+        None => return Line::BadDisposition,
+    };
+    let mut name: Option<Vec<u8>> = None;
+    let mut filename: Option<Vec<u8>> = None;
+    let mut twice = false;
+    for p in params.iter() {
+        if same(p.name.as_slice(), b"name") {
+            if name.is_some() {
+                twice = true;
+            }
+            let mut copy: Vec<u8> = Vec::new();
+            push_all(&mut copy, p.value.as_slice());
+            name = Some(copy);
+        } else if same(p.name.as_slice(), b"filename") {
+            if filename.is_some() {
+                twice = true;
+            }
+            let mut copy: Vec<u8> = Vec::new();
+            push_all(&mut copy, p.value.as_slice());
+            filename = Some(copy);
+        }
+    }
+    if twice {
+        return Line::BadDisposition;
+    }
+    match name {
+        Some(nm) => Line::Disposition(nm, filename),
+        None => Line::BadDisposition,
+    }
+}
+
+/// One part of `buf`, whose headers start at `at` (just after a delimiter line). With
+/// `last` false the buffer may be a prefix of the body, and the step asks for more instead
+/// of refusing a cut-off part, so a shell can call it as bytes arrive.
+///
+/// Proved: the part lies in `buf` after `at`; it ends exactly where the delimiter
+/// `CRLF--boundary` starts, and no delimiter starts anywhere inside it, so no part's
+/// content can hold a boundary; its headers took at most `max_header_bytes`; the next
+/// part starts after this one; and its name and display name are safe (`Part`'s
+/// invariants).
+#[total]
+pub fn next_part(buf: &[u8], at: usize, b: &Boundary, limits: &Limits, last: bool) -> Step
+    ensures bounds {
+        (p : types.Part) (next : ℕ) (closing : Bool) → result ≡ types.Step.Got p next closing
+        → (at ≤ p.start) × (p.end ≤ length buf.now) × (at < next) × (next ≤ length buf.now)
+    }
+    ensures sealed {
+        (p : types.Part) (next : ℕ) (closing : Bool) → result ≡ types.Step.Got p next closing
+        → (j : ℕ) → p.start ≤ j → j < p.end → specs.is_prefix b.now.delim (drop j buf.now) ≡ false
+    }
+    ensures ends {
+        (p : types.Part) (next : ℕ) (closing : Bool) → result ≡ types.Step.Got p next closing
+        → specs.is_prefix b.now.delim (drop p.end buf.now) ≡ true
+    }
+    ensures header {
+        (p : types.Part) (next : ℕ) (closing : Bool) → result ≡ types.Step.Got p next closing
+        → p.start ≤ at + limits.now.max_header_bytes + 2
+    }
+    ensures more { result ≡ types.Step.NeedMore → last ≡ false }
+{
+    let n = buf.len();
+    if at > n {
+        return Step::Refused(Refusal::Truncated);
+    }
+    let crlf: [u8; 2] = [13, 10];
+    let mut name: Vec<u8> = Vec::new();
+    let mut filename: Option<Vec<u8>> = None;
+    let mut seen = false;
+    let mut p = at;
+    while n - p >= 2 {
+        if buf[p] == 13 && buf[p + 1] == 10 {
+            if !seen {
+                return Step::Refused(Refusal::NoDisposition);
+            }
+            if !is_field_name(name.as_slice()) {
+                return Step::Refused(Refusal::BadFieldName);
+            }
+            let start = p + 2;
+            let (is_file, shown) = match filename {
+                Some(f) => (f.len() > 0, display_name(f.as_slice())),
+                None => (false, display_name(b"")),
+            };
+            let found = find(buf, start, b.delim.as_slice());
+            let e = match found {
+                Some(e) => e,
+                None => {
+                    if last {
+                        return Step::Refused(Refusal::Truncated);
+                    }
+                    return Step::NeedMore;
+                }
+            };
+            let d = b.delim.len();
+            if e > n || n - e < d {
+                return Step::Refused(Refusal::Truncated);
+            }
+            let after = e + d;
+            if n - after < 2 {
+                if last {
+                    return Step::Refused(Refusal::Truncated);
+                }
+                return Step::NeedMore;
+            }
+            let closing = buf[after] == 45 && buf[after + 1] == 45;
+            if !closing && !(buf[after] == 13 && buf[after + 1] == 10) {
+                return Step::Refused(Refusal::BadDelimiter);
+            }
+            let part = Part { name, is_file, filename: shown, start, end: e };
+            return Step::Got(part, after + 2, closing);
+        }
+        let found = find(buf, p, &crlf);
+        let q = match found {
+            Some(q) => q,
+            None => {
+                if n - at > limits.max_header_bytes {
+                    return Step::Refused(Refusal::HeaderTooLong);
+                }
+                if last {
+                    return Step::Refused(Refusal::Truncated);
+                }
+                return Step::NeedMore;
+            }
+        };
+        if q > n || n - q < 2 {
+            return Step::Refused(Refusal::Truncated);
+        }
+        if q + 2 - at > limits.max_header_bytes {
+            return Step::Refused(Refusal::HeaderTooLong);
+        }
+        let line = copy_range(buf, p, q);
+        match parse_line(line.as_slice()) {
+            Line::Disposition(nm, f) => {
+                if seen {
+                    return Step::Refused(Refusal::BadHeader);
+                }
+                seen = true;
+                name = nm;
+                filename = f;
+            }
+            Line::Other => {}
+            Line::Bad => return Step::Refused(Refusal::BadHeader),
+            Line::BadDisposition => return Step::Refused(Refusal::BadDisposition),
+        }
+        p = q + 2;
+    }
+    if n - at > limits.max_header_bytes {
+        return Step::Refused(Refusal::HeaderTooLong);
+    }
+    if last {
+        return Step::Refused(Refusal::Truncated);
+    }
+    Step::NeedMore
+}
+
+/// Every part of a whole body. The body must be at most `max_total` bytes, start with
+/// `--boundary` CRLF (no preamble), and end with the closing delimiter, optionally
+/// followed by one CRLF (no other epilogue). At most `max_parts` parts.
+#[total]
+pub fn parse(buf: &[u8], b: &Boundary, limits: &Limits) -> Result<Vec<Part>, Refusal>
+    ensures count { (ps : List types.Part) → result ≡ Ok ps → length ps ≤ limits.now.max_parts }
+{
+    let n = buf.len();
+    if n > limits.max_total {
+        return Err(Refusal::BodyTooLarge);
+    }
+    if !matches_at(buf, 0, b.opening.as_slice()) {
+        return Err(Refusal::NoOpening);
+    }
+    let mut at = b.opening.len();
+    let mut parts: Vec<Part> = Vec::new();
+    while at < n {
+        match next_part(buf, at, b, limits, true) {
+            Step::Got(part, next, closing) => {
+                if parts.len() >= limits.max_parts {
+                    return Err(Refusal::TooManyParts);
+                }
+                parts.push(part);
+                if closing {
+                    if next == n || (n - next == 2 && buf[next] == 13 && buf[next + 1] == 10) {
+                        return Ok(parts);
+                    }
+                    return Err(Refusal::TrailingBytes);
+                }
+                at = next;
+            }
+            Step::NeedMore => return Err(Refusal::Truncated),
+            Step::Refused(r) => return Err(r),
+        }
+    }
+    Err(Refusal::Truncated)
+}
+
+// ---------------------------------------------------------------------------
+// The encoder (for clients and tests): the canonical form the parser reads back
+// ---------------------------------------------------------------------------
+
+/// A field to encode.
+#[derive(Drop)]
+pub struct Field {
+    name: Vec<u8>,
+    filename: Option<Vec<u8>>,
+    content: Vec<u8>,
+}
+
+impl Field {
+    /// A plain field.
+    #[total]
+    pub fn text(name: &[u8], value: &[u8]) -> Field {
+        let mut n: Vec<u8> = Vec::new();
+        push_all(&mut n, name);
+        let mut d: Vec<u8> = Vec::new();
+        push_all(&mut d, value);
+        Field { name: n, filename: None, content: d }
+    }
+
+    /// A file field.
+    #[total]
+    pub fn file(name: &[u8], filename: &[u8], data: &[u8]) -> Field {
+        let mut n: Vec<u8> = Vec::new();
+        push_all(&mut n, name);
+        let mut f: Vec<u8> = Vec::new();
+        push_all(&mut f, filename);
+        let mut d: Vec<u8> = Vec::new();
+        push_all(&mut d, data);
+        Field { name: n, filename: Some(f), content: d }
+    }
+}
+
+/// The body for `fields` under boundary `b`, in the form browsers send. `None` if a name
+/// is not a field name, a filename is not a safe display name, or some content holds the
+/// delimiter (choose another boundary).
+#[total]
+pub fn encode(b: &Boundary, fields: &[Field]) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let d = b.delim.as_slice();
+    for f in fields {
+        if !is_field_name(f.name.as_slice()) {
+            return None;
+        }
+        match find(f.content.as_slice(), 0, d) {
+            Some(_) => return None,
+            None => {}
+        }
+        if out.len() == 0 {
+            push_all(&mut out, b.opening.as_slice());
+        } else {
+            push_all(&mut out, d);
+            out.push(13);
+            out.push(10);
+        }
+        push_all(&mut out, b"Content-Disposition: form-data; name=\"");
+        push_all(&mut out, f.name.as_slice());
+        out.push(34);
+        match &f.filename {
+            Some(name) => {
+                if !same(display_name(name.as_slice()).as_slice(), name.as_slice()) {
+                    return None;
+                }
+                push_all(&mut out, b"; filename=\"");
+                push_all(&mut out, name.as_slice());
+                push_all(&mut out, b"\"\r\nContent-Type: application/octet-stream");
+            }
+            None => {}
+        }
+        push_all(&mut out, b"\r\n\r\n");
+        push_all(&mut out, f.content.as_slice());
+    }
+    if out.len() == 0 {
+        return None;
+    }
+    push_all(&mut out, d);
+    push_all(&mut out, b"--\r\n");
+    Some(out)
+}

@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Outbound HTTP's pure half: plain Rattle with contracts (crate root src/lib.rt, specs in
+# specs/, proofs in proofs/). A build proves it; what is proved is in PROOF-STATUS.md.
+# shell/ (Rust dialect: sockets, DNS, the client loop, describe) and webhook/ (signature
+# checks) are packages of their own; tests/ is the self-check binary.
+rattle_library(
+    name = "cascabel_fetch",
+    deps = [
+        "//core:cascabel_core",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

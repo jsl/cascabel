@@ -1,0 +1,60 @@
+-- Loop invariants and measures for crate `cascabel_mfa`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_mfa.crate.given use
+    hmac_sha1-padded-given, otp-decimal-given, factor-search-given, recovery-find_slot-given, recovery-impl-Recovery-left-given,
+    base32-base32-given, uri-percent_encode-given
+from Rattle.cascabel_mfa.specs use pad_from, dec_from, slot, base32, all_b32, pct, uri_safe
+
+abbrev pub hmac_sha1-padded {𝓁} : hmac_sha1-padded-given {𝓁, _}
+hmac_sha1-padded = record {
+  loop-i = λ now. (now.i ≤ 64)
+    × (now.out ++ pad_from (64 - now.i) now.i now.key.now now.pad ≡ pad_from 64 0 now.key.now now.pad);
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub otp-decimal {𝓁} : otp-decimal-given {𝓁, _}
+otp-decimal = record {
+  loop-k = λ now. (now.k ≤ now.digits) × (now.digits ≤ 9)
+    × (now.out ++ dec_from now.k now.value ≡ dec_from now.digits now.value);
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub factor-search {𝓁} : factor-search-given {𝓁, _}
+factor-search = record {
+  loop-s = λ st. (st.lo ≤ st.s) × (st.s ≤ st.hi + 1);
+  loop-s-measure = λ st. st.hi + 1 - st.s;
+}
+
+abbrev pub recovery-find_slot {𝓁} : recovery-find_slot-given {𝓁, _}
+recovery-find_slot = record {
+  loop-i = λ st. (st.i ≤ 10) × (length st.hashes.now ≡ 320)
+    × ((j : ℕ) → st.found ≡ Some j → (j < 10) × (slot st.hashes.now j ≡ st.presented.now));
+  loop-i-measure = λ st. 10 - st.i;
+}
+
+abbrev pub recovery-impl-Recovery-left {𝓁} : recovery-impl-Recovery-left-given {𝓁, _}
+recovery-impl-Recovery-left = record {
+  loop-i = λ st. (st.i ≤ 10) × (st.n ≤ st.i);
+  loop-i-measure = λ st. 10 - st.i;
+}
+
+abbrev pub base32-base32 {𝓁} : base32-base32-given {𝓁, _}
+base32-base32 = record {
+  loop-i = λ st. (st.n ≡ length st.bytes.now) × (st.i ≤ st.n) × ((st.n - st.i) % 5 ≡ 0)
+    × (st.out ++ base32 (drop st.i st.bytes.now) ≡ base32 st.bytes.now);
+  loop-i-measure = λ st. length st.bytes - st.i;
+}
+
+abbrev pub uri-percent_encode {𝓁} : uri-percent_encode-given {𝓁, _}
+uri-percent_encode = record {
+  loop-b = λ st. st.out ++ pct st.b-iterator ≡ pct st.bytes.now;
+}

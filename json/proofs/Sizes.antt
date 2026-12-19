@@ -1,0 +1,77 @@
+-- Lemmas on the sizes of specs/Sizes.antt, for the measures of `dispose_all`,
+-- `dispose_members` and `encode`.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], length, take, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from native.List use get_elem?
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, items_of, members_of
+from Rattle.cascabel_json.specs.Sizes use nodes, items_nodes, members_nodes, list_nodes, member_list_nodes, Below
+
+pub list_nodes-append : (a b : List JValue) → list_nodes (a ++ b) ≡ list_nodes a + list_nodes b
+list_nodes-append [] b = grind
+list_nodes-append (x ∷ a) b = let r = list_nodes-append a b in omega only r
+
+pub member_list_nodes-append : (a b : List (List ℕ × JValue))
+    → member_list_nodes (a ++ b) ≡ member_list_nodes a + member_list_nodes b
+member_list_nodes-append [] b = grind
+member_list_nodes-append (x ∷ a) b = let r = member_list_nodes-append a b in omega only r
+
+pub items_nodes-of : (l : List JValue) → items_nodes (items_of l) ≡ list_nodes l
+items_nodes-of [] = refl
+items_nodes-of (x ∷ l) = let r = items_nodes-of l in omega only r
+
+pub members_nodes-of : (l : List (List ℕ × JValue)) → members_nodes (members_of l) ≡ member_list_nodes l
+members_nodes-of [] = refl
+members_nodes-of (x ∷ l) = let r = members_nodes-of l in omega only r
+
+-- What `Vec::pop` gives, as a split of the old list.
+pub popped_split : {A : Type 0} (old : List A) (x : A)
+    → get_elem? old (length old - 1) ≡ Some x → old ≡ take (length old - 1) old ++ [ x ]
+popped_split old x at = with_last old (length old - 1) (omega) at
+
+pub pop_nodes : (old new : List JValue) (x : JValue)
+    → get_elem? old (length old - 1) ≡ Some x → new ≡ take (length old - 1) old
+    → list_nodes old ≡ list_nodes new + nodes x
+pop_nodes old new x at rest =
+    let s = popped_split old x at in
+    let a = list_nodes-append (take (length old - 1) old) [ x ] in
+    let e1 = ap list_nodes s in
+    let e2 = ap list_nodes rest in
+    omega only (a, e1, e2)
+
+pub pop_member_nodes : (old new : List (List ℕ × JValue)) (x : List ℕ × JValue)
+    → get_elem? old (length old - 1) ≡ Some x → new ≡ take (length old - 1) old
+    → member_list_nodes old ≡ member_list_nodes new + (1 + nodes x.1)
+pop_member_nodes old new x at rest =
+    let s = popped_split old x at in
+    let a = member_list_nodes-append (take (length old - 1) old) [ x ] in
+    let e1 = ap member_list_nodes s in
+    let e2 = ap member_list_nodes rest in
+    omega only (a, e1, e2)
+
+pub push_nodes : (old new : List JValue) (x : JValue) → new ≡ old ++ [ x ] → list_nodes new ≡ list_nodes old + nodes x
+push_nodes old new x e = let a = list_nodes-append old [ x ] in let e1 = ap list_nodes e in omega only (a, e1)
+
+pub empty_nodes : (l : List JValue) → length l ≡ 0 → list_nodes l ≡ 0
+empty_nodes [] _ = refl
+empty_nodes (x ∷ l) e = absurd (omega only e)
+
+pub empty_member_nodes : (l : List (List ℕ × JValue)) → length l ≡ 0 → member_list_nodes l ≡ 0
+empty_member_nodes [] _ = refl
+empty_member_nodes (x ∷ l) e = absurd (omega only e)
+
+abbrev or_zero : Option ℕ → ℕ
+or_zero (Some x) = x
+or_zero None = 0
+
+pub below_at : (n : ℕ) (l : List ℕ) (i x : ℕ) → Below n l → get_elem? l i ≡ Some x → x < n
+below_at n [] i x _ e = absurd (cc only e)
+below_at n (y ∷ l) zero x b e = subst (λ z. z < n) (ap or_zero e) b.0
+below_at n (y ∷ l) (suc i) x b e = below_at n l i x b.1 e
+
+pub below_push : (n : ℕ) (l : List ℕ) (x : ℕ) → Below n l → x < n → Below n (l ++ [ x ])
+below_push n [] x _ h = grind (h)
+below_push n (y ∷ l) x b h = let r = below_push n l x b.1 h in grind (b.0, r)

@@ -1,0 +1,47 @@
+-- The resource policy's byte-level model: which resource targets are accepted (a same-origin
+-- relative or root-relative path), which are refused as possibly off-origin, and ASCII
+-- lower-casing for keyword and function-name matching.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌, ◌∷◌, length
+from Rattle.cascabel_css.specs.Model use is_lower, is_digit
+
+-- `A`..`Z`
+abbrev pub is_upper : ℕ → Bool
+is_upper b = leb 65 b && leb b 90
+
+-- ASCII lower-casing (CSS matches keywords and function names ASCII case-insensitively).
+abbrev pub ascii_lower : ℕ → ℕ
+ascii_lower b = cond (is_upper b) (b + 32) b
+
+-- A byte an accepted target may hold: letters, digits, and `- . _ ~ / % ? = & # + , @`.
+-- No `:` (so no scheme), no `\`, no white space or control byte, no quote or parenthesis.
+abbrev pub target_byte : ℕ → Bool
+target_byte b = is_lower b || is_upper b || is_digit b || eqb b 45 || eqb b 46 || eqb b 95
+    || eqb b 126 || eqb b 47 || eqb b 37 || eqb b 63 || eqb b 61 || eqb b 38 || eqb b 35
+    || eqb b 43 || eqb b 44 || eqb b 64
+
+abbrev pub all_target : List ℕ → Bool
+all_target [] = true
+all_target (b ∷ rest) = target_byte b && all_target rest
+
+abbrev pub has_colon : List ℕ → Bool
+has_colon [] = false
+has_colon (b ∷ rest) = eqb b 58 || has_colon rest
+
+-- Starts with `//` (a protocol-relative reference: another host).
+abbrev pub two_slashes : List ℕ → Bool
+two_slashes [] = false
+two_slashes (a ∷ []) = false
+two_slashes (a ∷ (b ∷ rest)) = eqb a 47 && eqb b 47
+
+-- An accepted target: 1..2048 bytes of `target_byte`, not starting with `//`.
+abbrev pub local_target : List ℕ → Bool
+local_target t = leb 1 (length t) && leb (length t) 2048 && not (two_slashes t) && all_target t
+
+-- A target refused as possibly off-origin: a `:` anywhere (a scheme such as `http:`, `data:`,
+-- `javascript:`), or a leading `//`.
+abbrev pub leaves_origin : List ℕ → Bool
+leaves_origin t = has_colon t || two_slashes t

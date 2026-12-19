@@ -1,0 +1,29 @@
+-- specs/Layout.antt's `layout` by `refl` against the layouts the Rattle build wrote into
+-- tests/gen_wtraces.rs's traces (counter: in_ptr 176, out_ptr 65712, 30 pages; lists: 368,
+-- 65904, 30), and the limits tests/self_check.rs refuses. `static_end` is given as in_ptr
+-- (align8 of an aligned number is itself).
+
+from RattleGenerated.Prelude use refl, ◌≡◌
+from Rattle.client_wasm.specs.Layout use
+    layout, place, default_limits, l_ok, l_err, bad_limits, too_large, Limits
+
+pub counter_ok : layout 1 176 default_limits ≡ l_ok (place 176 default_limits)
+counter_ok = refl
+
+pub counter_out : (place 176 default_limits).out_ptr ≡ 65712
+counter_out = refl
+
+pub counter_pages : (place 176 default_limits).pages ≡ 30
+counter_pages = refl
+
+pub lists_out : (place 368 default_limits).out_ptr ≡ 65904
+lists_out = refl
+
+pub lists_pages : (place 368 default_limits).pages ≡ 30
+lists_pages = refl
+
+pub in_cap_16 : layout 1 176 (record { in_cap = 16 ; out_cap = 262144 ; model_cap = 262144 ; scratch_cap = 1048576 }) ≡ l_err bad_limits
+in_cap_16 = refl
+
+pub huge : layout 1 176 (record { in_cap = 268435456 ; out_cap = 268435456 ; model_cap = 268435456 ; scratch_cap = 268435456 }) ≡ l_err too_large
+huge = refl

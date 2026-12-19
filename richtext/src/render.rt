@@ -1,0 +1,390 @@
+// Events to `Html`, and the public entry points. The renderer is the security gate: whatever
+// events it is given (from this crate's parser or not, balanced or not), its output is derived
+// by `specs.IsRich` for the policy, so the element names, attribute names and attribute values
+// that can appear are exactly the declared allow-list. A construct the policy turns off is
+// rendered as its content (a heading as a paragraph); a link whose `Href` fails core's
+// `is_href` (none can: `Href::parse` checked it) is rendered as its label.
+//
+// Nesting deeper than the policy's `max_depth` is flattened: the element is dropped and its
+// content kept, so the recursion is bounded by `MAX_DEPTH`.
+
+use cascabel_core::{is_href, push_all, AttrName, Attrs, Href, Html, Tag, UrlAttr, VoidTag};
+use crate::block::parse;
+use crate::{Doc, Error, Event, Kind, Policy};
+
+/// A byte a code block's language token may hold: `[A-Za-z0-9_+.#-]`.
+#[total]
+pub fn is_lang_byte(b: u8) -> bool
+    ensures { result ≡ specs.lang_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 43 || b == 46 || b == 35 || b == 45
+}
+
+/// Whether `lang` is a language token: non-empty, language bytes only.
+#[total]
+pub fn is_lang(lang: &[u8]) -> bool
+    ensures { result ≡ specs.lang_ok lang.now }
+{
+    if lang.len() == 0 {
+        return false;
+    }
+    let mut ok = true;
+    for &b in lang {
+        if !is_lang_byte(b) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Whether `input` is a plain line of text, which every Markdown reader shows as itself: it
+/// starts with a letter (or a non-ASCII byte) and holds only letters, digits, spaces,
+/// non-ASCII bytes and `, . ' " ? ! ; : / - ( )`.
+#[total]
+pub fn is_plain(input: &[u8]) -> bool
+    ensures { result ≡ specs.plain_input input.now }
+{
+    let n = input.len();
+    if n == 0 {
+        return false;
+    }
+    if !is_plain_first(input[0]) {
+        return false;
+    }
+    let mut ok = true;
+    for &b in input {
+        if !is_plain_byte(b) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+#[total]
+fn is_plain_first(b: u8) -> bool
+    ensures { result ≡ specs.plain_first b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b >= 128
+}
+
+#[total]
+fn is_plain_byte(b: u8) -> bool
+    ensures { result ≡ specs.plain_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b >= 128
+        || b == 32 || b == 44 || b == 46 || b == 39 || b == 34 || b == 63 || b == 33 || b == 59 || b == 58
+        || b == 47 || b == 45 || b == 40 || b == 41
+}
+
+/// The length of `input` without its trailing spaces: CommonMark strips a paragraph's final
+/// spaces, so the plain fast path leaves them out as the general parser does.
+#[total]
+pub fn content_len(input: &[u8]) -> usize
+    ensures { result ≡ specs.content_len input.now }
+    ensures within { result ≤ length input.now }
+{
+    let mut cut: usize = 0;
+    let mut n: usize = 0;
+    for &b in input {
+        n += 1;
+        if b != 32 {
+            cut = n;
+        }
+    }
+    cut
+}
+
+/// The element an `Open(kind)` makes around `child`.
+#[total]
+fn wrap(policy: &Policy, kind: Kind, child: Html) -> Html
+    requires { specs.IsRich policy.now child }
+    ensures { specs.IsRich policy.now result }
+{
+    match kind {
+        Kind::Paragraph => {
+            return Html::element(Tag::P, Attrs::new(), child);
+        }
+        Kind::TightParagraph => {
+            return child;
+        }
+        Kind::Heading(level) => {
+            return heading(policy, level, child);
+        }
+        Kind::Quote => {
+            if policy.quotes() {
+                return Html::element(Tag::Div, Attrs::new().set(AttrName::Class, b"blockquote"), child);
+            }
+            return child;
+        }
+        Kind::BulletList => {
+            if policy.lists() {
+                return Html::element(Tag::Ul, Attrs::new(), child);
+            }
+            return child;
+        }
+        Kind::OrderedList => {
+            if policy.lists() {
+                return Html::element(Tag::Ol, Attrs::new(), child);
+            }
+            return child;
+        }
+        Kind::Item => {
+            if policy.lists() {
+                return Html::element(Tag::Li, Attrs::new(), child);
+            }
+            return child;
+        }
+        Kind::Emphasis => {
+            return Html::element(Tag::Em, Attrs::new(), child);
+        }
+        Kind::Strong => {
+            return Html::element(Tag::Strong, Attrs::new(), child);
+        }
+    }
+}
+
+/// A heading: never above the policy's floor, never below `h4`; a paragraph when headings
+/// are off.
+#[total]
+fn heading(policy: &Policy, level: usize, child: Html) -> Html
+    requires { specs.IsRich policy.now child }
+    ensures { specs.IsRich policy.now result }
+{
+    if !policy.headings() {
+        return Html::element(Tag::P, Attrs::new(), child);
+    }
+    let floor = policy.heading_floor();
+    if level <= 2 && floor <= 2 {
+        return Html::element(Tag::H2, Attrs::new(), child);
+    }
+    if level <= 3 && floor <= 3 {
+        return Html::element(Tag::H3, Attrs::new(), child);
+    }
+    Html::element(Tag::H4, Attrs::new(), child)
+}
+
+/// A link around `child`, with `rel="nofollow noopener ugc"`; its content alone when links are
+/// off or the `Href` fails `is_href`.
+#[total]
+fn link(policy: &Policy, href: &Href, child: Html) -> Html
+    requires { specs.IsRich policy.now child }
+    ensures { specs.IsRich policy.now result }
+{
+    if !policy.links() {
+        return child;
+    }
+    if !is_href(href.as_bytes()) {
+        return child;
+    }
+    let attrs = Attrs::new().url(UrlAttr::Href, href).set(AttrName::Rel, b"nofollow noopener ugc");
+    Html::element(Tag::A, attrs, child)
+}
+
+/// An inline code span, or its text when code is off.
+#[total]
+fn code_span(policy: &Policy, text: &[u8]) -> Html
+    ensures { specs.IsRich policy.now result }
+{
+    if !policy.code() {
+        return Html::text(text);
+    }
+    Html::element(Tag::Code, Attrs::new(), Html::text(text))
+}
+
+/// The `code` element of a code block: with `class="language-x"` for a language token.
+#[total]
+fn code_element(lang: &[u8], text: &[u8]) -> Html
+    ensures { specs.CodeElement result }
+{
+    if !is_lang(lang) {
+        return Html::element(Tag::Code, Attrs::new(), Html::text(text));
+    }
+    let mut class = Vec::new();
+    push_all(&mut class, b"language-");
+    push_all(&mut class, lang);
+    Html::element(Tag::Code, Attrs::new().set(AttrName::Class, class.as_slice()), Html::text(text))
+}
+
+/// A code block, `<pre><code class="language-x">`; the class only for a language token. A
+/// paragraph of its text when code is off.
+#[total]
+fn code_block(policy: &Policy, lang: &[u8], text: &[u8]) -> Html
+    ensures { specs.IsRich policy.now result }
+{
+    if !policy.code() {
+        return Html::element(Tag::P, Attrs::new(), Html::text(text));
+    }
+    Html::element(Tag::Pre, Attrs::new(), code_element(lang, text))
+}
+
+/// `<hr>`, or nothing when rules are off.
+#[total]
+fn rule(policy: &Policy) -> Html
+    ensures { specs.IsRich policy.now result }
+{
+    if !policy.rules() {
+        return Html::empty();
+    }
+    Html::void_element(VoidTag::Hr, Attrs::new())
+}
+
+/// `<br>` and a newline.
+#[total]
+fn hard_break(policy: &Policy) -> Html
+    ensures { specs.IsRich policy.now result }
+{
+    let mut html = Html::void_element(VoidTag::Br, Attrs::new());
+    html.push(Html::text(b"\n"));
+    html
+}
+
+/// The markup of one event that opens nothing: text, code, breaks and rules.
+#[total]
+fn leaf(policy: &Policy, event: &Event) -> Html
+    ensures { specs.IsRich policy.now result }
+{
+    match event {
+        Event::Text(text) => {
+            return Html::text(text.as_slice());
+        }
+        Event::Code(text) => {
+            return code_span(policy, text.as_slice());
+        }
+        Event::CodeBlock(lang, text) => {
+            return code_block(policy, lang.as_slice(), text.as_slice());
+        }
+        Event::SoftBreak => {
+            return Html::text(b"\n");
+        }
+        Event::HardBreak => {
+            return hard_break(policy);
+        }
+        Event::Rule => {
+            return rule(policy);
+        }
+        Event::Open(_kind) => {
+            return Html::empty();
+        }
+        Event::Link(_href) => {
+            return Html::empty();
+        }
+        Event::Close => {
+            return Html::empty();
+        }
+    }
+}
+
+/// The markup of `events[start..]` up to the `Close` that ends this level (at depth 0, to the
+/// end), and the position after it. Opens past the policy's depth are flattened: their
+/// content stays, their element goes, and `skip` counts the `Close`s that are theirs.
+#[total]
+fn render_range(policy: &Policy, events: &[Event], start: usize, depth: usize) -> (Html, usize)
+    requires { depth ≤ types.MAX_DEPTH }
+    ensures rich { specs.IsRich policy.now result.0 }
+    ensures after { start ≤ result.1 }
+{
+    let mut acc = Html::empty();
+    let mut i = start;
+    let mut skip: usize = 0;
+    let n = events.len();
+    while i < n {
+        let mut next = i + 1;
+        match &events[i] {
+            Event::Close => {
+                if skip > 0 {
+                    skip -= 1;
+                } else if depth > 0 {
+                    return (acc, i + 1);
+                }
+            }
+            Event::Open(kind) => {
+                if depth < policy.max_depth() {
+                    let (child, after) = render_range(policy, events, i + 1, depth + 1);
+                    acc.push(wrap(policy, *kind, child));
+                    next = after;
+                } else if skip < n {
+                    skip += 1;
+                }
+            }
+            Event::Link(href) => {
+                if depth < policy.max_depth() {
+                    let (child, after) = render_range(policy, events, i + 1, depth + 1);
+                    acc.push(link(policy, href, child));
+                    next = after;
+                } else if skip < n {
+                    skip += 1;
+                }
+            }
+            event => {
+                acc.push(leaf(policy, event));
+            }
+        }
+        i = if next > i { next } else { i + 1 };
+    }
+    (acc, i)
+}
+
+/// `<p>`, the text escaped, `</p>`.
+#[total]
+fn paragraph(text: &[u8]) -> Html
+    ensures { result ≡ specs.paragraph text.now }
+{
+    Html::element(Tag::P, Attrs::new(), Html::text(text))
+}
+
+/// The markup of a parsed document. A document that met its cap is rendered as one
+/// paragraph of the whole input's text, so no content is silently lost.
+#[total]
+pub fn render_doc(policy: &Policy, doc: &Doc, input: &[u8]) -> Html
+    ensures rich { specs.IsRich policy.now result }
+{
+    if doc.overflowed() {
+        return paragraph(input);
+    }
+    let (html, _end) = render_range(policy, doc.events(), 0, 0);
+    html
+}
+
+/// `input`, read as Markdown under `policy`, as typed `Html`.
+///
+/// - `Err(TooLarge)` exactly when the input is longer than the policy's `max_input`; no other
+///   error.
+/// - Every result is derived by `specs.IsRich` for the policy (the allow-list, every `href`
+///   passing core's `href_ok`, no heading above the floor), and so is core `IsMarkup`
+///   (`specs.rich_markup`).
+/// - A plain line of text (`is_plain`) is exactly `<p>` + core's escape of it, without its
+///   trailing spaces, + `</p>`: the bytes the general parser gives for it.
+#[total]
+pub fn to_html(policy: &Policy, input: &[u8]) -> Result<Html, Error>
+    ensures refused { result ≡ Err types.Error.TooLarge ↔ policy.now.max_input < length input.now }
+    ensures only { (e : types.Error) → result ≡ Err e → e ≡ types.Error.TooLarge }
+    ensures rich { (h : _) → result ≡ Ok h → specs.IsRich policy.now h }
+    ensures plain {
+        (h : _) → result ≡ Ok h → specs.plain_input input.now ≡ true
+          → h ≡ specs.paragraph (take (specs.content_len input.now) input.now)
+    }
+{
+    if input.len() > policy.max_input() {
+        return Err(Error::TooLarge);
+    }
+    if is_plain(input) {
+        return Ok(paragraph(&input[..content_len(input)]));
+    }
+    match parse(policy, input) {
+        Ok(doc) => Ok(render_doc(policy, &doc, input)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `input` is acceptable for a field with `policy` (for form validation): `Err` exactly
+/// when `to_html` would refuse it.
+#[total]
+pub fn check(policy: &Policy, input: &[u8]) -> Result<(), Error>
+    ensures { result ≡ Err types.Error.TooLarge ↔ policy.now.max_input < length input.now }
+    ensures only { (e : types.Error) → result ≡ Err e → e ≡ types.Error.TooLarge }
+{
+    if input.len() > policy.max_input() {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}

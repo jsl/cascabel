@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The back office's shell (src/lib.rs, Rust dialect): declarations, describe, the
+# tenant-scoped store and the typed-Html pages, whose lists are cascabel_lists lists. Tested, not
+# proved (no contracts of its own).
+rattle_library(
+    name = "cascabel_admin_web",
+    deps = [
+        "//admin:cascabel_admin",
+        "//authz:cascabel_authz",
+        "//core:cascabel_core",
+        "//json:cascabel_json",
+        "//lists:cascabel_lists",
+        "//lists/web:cascabel_lists_web",
+        "//server:cascabel",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,103 @@
+-- The byte-level model: identifier bytes, namespaces, class names, class lists, the names
+-- the scanner records, and byte-string equality and membership. Bytes are natural numbers,
+-- byte strings are `List ℕ`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌, ◌∷◌, length
+
+-- `a`..`z`
+abbrev pub is_lower : ℕ → Bool
+is_lower b = leb 97 b && leb b 122
+
+-- `0`..`9`
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+-- A byte a class name may hold: `a`..`z`, `0`..`9`, `-`, `_`.
+abbrev pub ident_byte : ℕ → Bool
+ident_byte b = is_lower b || is_digit b || eqb b 45 || eqb b 95
+
+abbrev pub all_ident : List ℕ → Bool
+all_ident [] = true
+all_ident (b ∷ rest) = ident_byte b && all_ident rest
+
+-- A namespace's bytes: `[a-z0-9]`, so no `_` and no `-`.
+abbrev pub ns_byte : ℕ → Bool
+ns_byte b = is_lower b || is_digit b
+
+abbrev pub ns_bytes : List ℕ → Bool
+ns_bytes [] = true
+ns_bytes (b ∷ rest) = ns_byte b && ns_bytes rest
+
+-- A class name's bytes: `[a-z0-9-]`, so no `_`.
+abbrev pub name_byte : ℕ → Bool
+name_byte b = is_lower b || is_digit b || eqb b 45
+
+abbrev pub name_bytes : List ℕ → Bool
+name_bytes [] = true
+name_bytes (b ∷ rest) = name_byte b && name_bytes rest
+
+abbrev pub starts_lower : List ℕ → Bool
+starts_lower [] = false
+starts_lower (b ∷ rest) = is_lower b
+
+-- A valid namespace: 1..24 bytes, starts with a letter, `[a-z0-9]` only.
+abbrev pub ns_ok : List ℕ → Bool
+ns_ok t = starts_lower t && leb (length t) 24 && ns_bytes t
+
+-- A valid class name: 1..48 bytes, starts with a letter, `[a-z0-9-]` only.
+abbrev pub name_ok : List ℕ → Bool
+name_ok t = starts_lower t && leb (length t) 48 && name_bytes t
+
+-- The class name in the file of class `n` in namespace `ns`: `ns_n`.
+abbrev pub class_name : List ℕ → List ℕ → List ℕ
+class_name ns n = ns ++ (95 ∷ n)
+
+-- A name the scanner records: starts with a letter, `[a-z0-9_-]` only, at most 128 bytes.
+abbrev pub found_ok : List ℕ → Bool
+found_ok t = starts_lower t && leb (length t) 128 && all_ident t
+
+abbrev pub all_found : List (List ℕ) → Bool
+all_found [] = true
+all_found (n ∷ rest) = found_ok n && all_found rest
+
+-- A class attribute value: identifier bytes and spaces.
+abbrev pub class_list_byte : ℕ → Bool
+class_list_byte b = ident_byte b || eqb b 32
+
+abbrev pub class_list_ok : List ℕ → Bool
+class_list_ok [] = true
+class_list_ok (b ∷ rest) = class_list_byte b && class_list_ok rest
+
+-- Byte-string equality and membership.
+abbrev pub eq_bytes : List ℕ → List ℕ → Bool
+eq_bytes [] [] = true
+eq_bytes [] (y ∷ ys) = false
+eq_bytes (x ∷ xs) [] = false
+eq_bytes (x ∷ xs) (y ∷ ys) = eqb x y && eq_bytes xs ys
+
+abbrev pub mem_bytes : List ℕ → List (List ℕ) → Bool
+mem_bytes t [] = false
+mem_bytes t (n ∷ rest) = eq_bytes t n || mem_bytes t rest
+
+-- Every name of the first list is in the second.
+abbrev pub all_mem : List (List ℕ) → List (List ℕ) → Bool
+all_mem [] ys = true
+all_mem (x ∷ xs) ys = mem_bytes x ys && all_mem xs ys
+
+-- A class list in its exact shape: identifier bytes and spaces, never a space first, last,
+-- or after another space; so names of `[a-z0-9_-]` separated by single spaces. `p` is the
+-- byte before (32 at the start, so a first space is refused).
+abbrev pub words_from : ℕ → List ℕ → Bool
+words_from p [] = not (eqb p 32)
+words_from p (b ∷ rest) = class_list_byte b && not (eqb p 32 && eqb b 32) && words_from b rest
+
+abbrev pub words_ok : List ℕ → Bool
+words_ok [] = true
+words_ok (b ∷ rest) = words_from 32 (b ∷ rest)
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (b ∷ rest) = false

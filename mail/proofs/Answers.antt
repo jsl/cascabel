@@ -1,0 +1,68 @@
+-- Answers to the goals that the default tactic leaves: one step of the loop of
+-- `base64_encode` and the one or two bytes it has left at the end (as in cascabel_ws), and
+-- the line-length clause of `wrap76`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb,
+    not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc, append-nil
+from native.List use get_elem?
+from Rattle.cascabel_mail.specs use base64, b64_char, wrap
+from Rattle.cascabel_mail.crate.proofs.Lemmas use
+    base64-drop3, base64-drop2, base64-drop1, base64-drop0, base64-length, wrap-lines
+from Rattle.cascabel_mail.crate.needs use
+    wire-base64_encode-loop-i-preserved-goal, wire-base64_encode-returns-goal, wire-base64_encode-returns-clause-size-goal,
+    wire-wrap76-returns-clause-lines-goal
+
+pub wire-base64_encode-loop-i-preserved {𝓁} : wire-base64_encode-loop-i-preserved-goal {𝓁}
+wire-base64_encode-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.input.now in
+    let i = known.loop-i.i in
+    let step = base64-drop3 xs i known.element-input.value known.element-input-2.value known.element-input-3.value
+        known.element-input.is known.element-input-2.is known.element-input-3.is in
+    (inv.0, omega, grind (inv.2, step, known.push.ensures.value, known.push-2.ensures.value, known.push-3.ensures.value,
+                         known.push-4.ensures.value, known.base64_char.ensures.value, known.base64_char-2.ensures.value,
+                         known.base64_char-3.ensures.value, known.base64_char-4.ensures.value, known.i.is, append_assoc))
+
+pub wire-base64_encode-returns {𝓁} : wire-base64_encode-returns-goal {𝓁}
+wire-base64_encode-returns known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.input.now in
+    let i = known.loop-i.i in
+    elim known.if-i-n.branch [
+      inl way ↦
+        let step = base64-drop2 xs i way.element-input.value way.element-input-2.value way.element-input.is
+            way.element-input-2.is (grind (inv.0, way.if-i-n.is)) in
+        grind (inv.2, step, way.push-then-i-n.ensures.value, way.push-then-i-n-2.ensures.value,
+               way.push-then-i-n-3.ensures.value, way.push-then-i-n-4.ensures.value,
+               way.base64_char-then-i-n.ensures.value, way.base64_char-then-i-n-2.ensures.value,
+               way.base64_char-then-i-n-3.ensures.value, way.out-is, append_assoc)
+    | inr way ↦
+        elim way.if-i-n-else-i-n.branch [
+          inl w ↦
+            let step = base64-drop1 xs i w.element-input.value w.element-input.is (grind (inv.0, w.if-i-n-else-i-n.is)) in
+            grind (inv.2, step, w.push-then-i-n-5.ensures.value, w.push-then-i-n-6.ensures.value,
+                   w.push-then-i-n-7.ensures.value, w.push-then-i-n-8.ensures.value,
+                   w.base64_char-then-i-n-4.ensures.value, w.base64_char-then-i-n-5.ensures.value,
+                   w.out-is, way.out-is, append_assoc)
+        | inr w ↦
+            let at_end : length xs ≤ i = grind (inv.0, inv.1, known.loop-i-test.is, way.if-i-n.is, w.if-i-n-else-i-n.is) in
+            let step = base64-drop0 xs i at_end in
+            grind (inv.2, step, w.out-is, way.out-is, append-nil (known.loop-i.out))
+        ]
+    ]
+
+pub wire-base64_encode-returns-clause-size {𝓁} : wire-base64_encode-returns-clause-size-goal {𝓁}
+wire-base64_encode-returns-clause-size known =
+    grind (wire-base64_encode-returns known, base64-length known.args.input.now)
+
+pub wire-wrap76-returns-clause-lines {𝓁} : wire-wrap76-returns-clause-lines-goal {𝓁}
+wire-wrap76-returns-clause-lines known = λ nb.
+    let lem = wrap-lines 0 known.args.encoded.now (grind) nb in
+    grind (lem, known.loop-b.invariant.0, known.loop-b.invariant.1, known.push-3.ensures.value, known.push-4.ensures.value,
+           known.next.ensures.value, known.in-None.is, append_assoc)

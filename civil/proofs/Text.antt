@@ -1,0 +1,70 @@
+-- Answers for the text formatters: the date named by (y, m, d) is the one `ymd` found
+-- (days_of_injective), so its text is the one written.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Text ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cascabel_civil.crate.needs use
+    text-format_date-returns-goal, text-format_datetime-returns-goal, text-format_rfc3339_at-returns-in_err-local-clause-ok-goal,
+    text-rfc3339_round_trips-returns-goal
+from Rattle.cascabel_civil.specs.CivilFacts use days_of_injective, days_of_le_max
+from Rattle.cascabel_civil.specs.Calendar use days_of
+from Rattle.cascabel_civil.specs.Text use date_text, time_text
+from std.List use append_assoc
+from RattleGenerated.Prelude use ℕ, inl, inr, ◌++◌, ◌≡◌, ◌∷◌, [], ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Path use sym, ap, ◌∙◌
+
+pub text-format_date-returns {𝓁} : text-format_date-returns-goal {𝓁}
+text-format_date-returns known y m d v same =
+  let f = known.ymd.result in
+  let fe = known.ymd.ensures in
+  let inj = days_of_injective y m d f.year f.month f.day v.0 v.2 fe.valid.0 fe.valid.2 (same ∙ sym fe.same) in
+  known.push_date.ensures.value
+    ∙ ap (λ o. o ++ date_text f.year f.month f.day) known.new-out.ensures.value
+    ∙ ap (λ a. date_text a f.month f.day) (sym inj.0)
+    ∙ ap (λ b. date_text y b f.day) (sym inj.1)
+    ∙ ap (λ c. date_text y m c) (sym inj.2)
+
+pub text-format_datetime-returns {𝓁} : text-format_datetime-returns-goal {𝓁}
+text-format_datetime-returns known y m d v same =
+  let f = known.ymd.result in
+  let fe = known.ymd.ensures in
+  let inj = days_of_injective y m d f.year f.month f.day v.0 v.2 fe.valid.0 fe.valid.2
+    (same ∙ sym known.date.ensures.value ∙ sym fe.same) in
+  let n = known.nanos_of_day.result in
+  known.push_time.ensures.value
+    ∙ ap (λ o. o ++ time_text n) known.push.ensures.value
+    ∙ ap (λ o. (o ++ [ 84 ]) ++ time_text n) known.push_date.ensures.value
+    ∙ ap (λ o. ((o ++ date_text f.year f.month f.day) ++ [ 84 ]) ++ time_text n) known.new-out.ensures.value
+    ∙ append_assoc (date_text f.year f.month f.day) [ 84 ] (time_text n)
+    ∙ ap (λ a. date_text a f.month f.day ++ (84 ∷ time_text n)) (sym inj.0)
+    ∙ ap (λ b. date_text y b f.day ++ (84 ∷ time_text n)) (sym inj.1)
+    ∙ ap (λ c. date_text y m c ++ (84 ∷ time_text n)) (sym inj.2)
+    ∙ ap (λ k. date_text y m d ++ (84 ∷ time_text k)) (known.nanos_of_day.ensures.value.0 ∙ known.time.ensures.value)
+
+-- The local reading is before 10000-01-01 because the caller's date is a valid one.
+pub text-format_rfc3339_at-returns-in_err-local-clause-ok {𝓁} : text-format_rfc3339_at-returns-in_err-local-clause-ok-goal {𝓁}
+text-format_rfc3339_at-returns-in_err-local-clause-ok known y m d v whole lo same =
+  let le = days_of_le_max y m d v in
+  let e = known.to_offset-local.ensures.ok (lo, omega (le, same)) in
+  absurd (grind (e, known.in_err-local.is))
+
+-- Formatting at UTC then parsing: the parser's `complete` clause, at the fields `ymd` found,
+-- gives back days * 86400 s + time of day = the instant.
+pub text-rfc3339_round_trips-returns {𝓁} : text-rfc3339_round_trips-returns-goal {𝓁}
+text-rfc3339_round_trips-returns known =
+  let f = known.ymd-_fields.result in
+  let fe = known.ymd-_fields.ensures in
+  let i = known.args.instant in
+  let q = fe.same ∙ known.utc_date.ensures.value in
+  let bound = known.nanos_since_start-_n.ensures.value.1 in
+  let txt = known.format_rfc3339.ensures.value f.year f.month f.day fe.valid q in
+  let ok = known.parse_rfc3339.ensures.complete f.year f.month f.day (i % 86400000000000) 86400
+    fe.valid (omega) (omega) (omega) (omega) (grind (txt, known.deref.ensures.value))
+    (omega (q, known.nanos_since_start-_n.ensures.value)) (omega (q, known.nanos_since_start-_n.ensures.value)) in
+  let back : days_of f.year f.month f.day * 86400000000000 + i % 86400000000000 + 86400000000000 - 86400 * 1000000000 ≡ i =
+    omega (q) in
+  elim known.match-parse_rfc3339.branch [
+    inl a ↦ grind (ok, back, a.value-is, a.in-Ok.is, a.nanos_since_start.ensures.value, known.nanos_since_start-_n.ensures.value)
+  | inr a ↦ absurd (grind (ok, a.in-Err.is))
+  ]

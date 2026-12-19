@@ -1,0 +1,96 @@
+-- Lemmas about decimal and hex text, and answers for value.rt's text goals.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Text ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌*◌, ◌-◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false, Bool, ◌/◌, ◌%◌, ◌++◌, ◌&&◌, cond
+from native.Bool use eqb, ltb
+from Rattle.db_schema.specs use ascii, digit_byte
+from Rattle.core.specs.Numbers.Decimal use of_natural, digit
+from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit, value_grows
+from Rattle.core.specs.Numbers.Decimal use AreDigits, value_after
+from Rattle.db_schema.crate.needs use value-push_magnitude-loop-magnitude-preserved-goal, value-parse_int-loop-b-preserved-goal
+from std.List use reverse, reverse-append, append_assoc
+from std.Path use ap, sym, ◌∙◌, subst
+
+pub ascii_append : (xs ys : List ℕ) → ascii (xs ++ ys) ≡ (ascii xs && ascii ys)
+ascii_append [] ys = refl
+ascii_append (x ∷ xs) ys = let ih = ascii_append xs ys in grind
+
+-- The digits of n ≥ 10 are those of n / 10, then n's last.
+pub dec_step : (n : ℕ) → 10 ≤ n → of_natural n ≡ of_natural (n / 10) ++ (digit (n % 10) ∷ [])
+dec_step n h = let l = last_digit n in grind
+
+pub dec_last : (n : ℕ) → n < 10 → of_natural n ≡ digit (n % 10) ∷ []
+dec_last n h = let l = last_digit n in grind
+
+-- ---- push_magnitude ------------------------------------------------------------------------------
+
+pub value-push_magnitude-loop-magnitude-preserved {𝓁} : value-push_magnitude-loop-magnitude-preserved-goal {𝓁}
+value-push_magnitude-loop-magnitude-preserved known =
+  let inv = known.loop-magnitude.invariant in
+  let m = known.loop-magnitude.magnitude in
+  let old = known.loop-magnitude.reversed in
+  let db = known.digit_byte.result in
+  let big : 10 ≤ m = grind in
+  let step = dec_step m big in
+  let d : db ≡ digit (m % 10) = grind (known.digit_byte.ensures.value omega) in
+  let pushed : known.borrow-push.new ≡ old ++ (db ∷ []) = known.push.ensures.value in
+  let r : reverse (old ++ (db ∷ [])) ≡ db ∷ reverse old = reverse-append old (db ∷ []) in
+  let a = ascii_append old (db ∷ []) in
+  let pos : 0 < known.magnitude.result = grind in
+  let eq : of_natural known.args.magnitude ≡ of_natural known.magnitude.result ++ reverse known.borrow-push.new =
+    inv.1 ∙ grind (step, d, pushed, r, append_assoc (of_natural (m / 10)) (digit (m % 10) ∷ []) (reverse old)) in
+  (inl pos, eq, grind)
+
+-- ---- parse_int -----------------------------------------------------------------------------
+
+pub value-parse_int-loop-b-preserved {𝓁} : value-parse_int-loop-b-preserved-goal {𝓁}
+value-parse_int-loop-b-preserved known =
+  let b = known.in-Some-next.field-0.now in
+  let rest = known.borrow-next.new in
+  let m = known.loop-b.magnitude in
+  let it : known.loop-b.b-iterator ≡ b ∷ rest = grind (known.next.ensures.value, known.in-Some-next.is) in
+  let d : known.in-Some-checked_sub.field-0 ≡ b - 48 = grind (known.checked_sub.ensures.value, known.in-Some-checked_sub.is) in
+  let df : known.from-d.result ≡ known.in-Some-checked_sub.field-0 = grind known.from-d.ensures.value in
+  let fst : AreDigits known.after-match-split_first.value-field-1.now → value_after 0 known.after-match-split_first.value-field-1.now < 18446744073709551616 →
+    (known.if-not-overflow.overflow ≡ false)
+    × (value_after 0 known.after-match-split_first.value-field-1.now ≡ value_after known.if-not-overflow.magnitude rest)
+    × AreDigits rest = λ ad fits.
+    let inv = (known.loop-b.invariant).0 ad fits in
+    let ad_it : AreDigits (b ∷ rest) = subst AreDigits it inv.2 in
+    let v : value_after 0 known.after-match-split_first.value-field-1.now ≡ value_after (m * 10 + (b - 48)) rest =
+      inv.1 ∙ ap (λ l. value_after m l) it in
+    let g = value_grows (m * 10 + (b - 48)) rest in
+    elim known.if-not-overflow.branch [
+    | inl way ↦ elim way.match-checked_mul.branch [
+        | inl w ↦ elim w.match-checked_add.branch [
+            | inl w2 ↦ (grind, grind, ad_it.1)
+            | inr w2 ↦ absurd grind
+            ]
+        | inr w ↦ absurd grind
+        ]
+    | inr way ↦ absurd grind
+    ] in
+  let snd : known.if-not-overflow.overflow ≡ false →
+    (AreDigits rest → AreDigits known.after-match-split_first.value-field-1.now)
+    × (value_after known.if-not-overflow.magnitude rest ≡ value_after 0 known.after-match-split_first.value-field-1.now) = λ nof.
+    elim known.if-not-overflow.branch [
+    | inl way ↦
+      let inv2 = (known.loop-b.invariant).1 way.if-not-overflow.is in
+      let ar : AreDigits rest → AreDigits (b ∷ rest) = λ ad_rest. ((grind, grind), ad_rest) in
+      let ad_all : AreDigits rest → AreDigits known.after-match-split_first.value-field-1.now =
+        λ ad_rest. inv2.0 (subst AreDigits (sym it) (ar ad_rest)) in
+      elim way.match-checked_mul.branch [
+      | inl w ↦ elim w.match-checked_add.branch [
+          | inl w2 ↦
+            let v2 : value_after known.if-not-overflow.magnitude rest ≡ value_after m (b ∷ rest) = grind in
+            (ad_all, v2 ∙ sym (ap (λ l. value_after m l) it) ∙ inv2.1)
+          | inr w2 ↦ absurd grind
+          ]
+      | inr w ↦ absurd grind
+      ]
+    | inr way ↦ absurd grind
+    ] in
+  (fst, snd)

@@ -1,0 +1,834 @@
+// cascabel_accounts: the pure half of the account flows (sign-up, email verification,
+// password reset). Plain Rattle with contracts, proved by `bazel build //accounts:cascabel_accounts`.
+//
+// What lives here is the model the shell (`accounts/shell`, Rust dialect) stores and obeys:
+//
+// - `Account`: one user's credential state, as stored on the user row: verified or not, the
+//   session epoch, and for each token purpose the serial of the newest token issued.
+// - `Token`: one emailed token, as stored on a token row: its purpose, its user, the epoch and
+//   serial it was issued at, its state and its expiry. The random secret and its hash are the
+//   shell's; here a token only knows whether the presented secret matched (`matched`), which
+//   the shell computes with `verifier_matches` (constant time, proved equal to byte equality).
+// - Plans for the three public requests, and `Ack`, the one answer they all give.
+// - `PasswordRules`, `Lifetime`, `Moment`: declared values, checked once.
+//
+// The two counters on `Account` are what make "supersede" and "revoke everything" provable
+// without a loop over every token: a token is usable only while its epoch and serial are the
+// account's current ones, so issuing a new token (serial + 1) retires every older token of
+// that purpose, and completing a reset (epoch + 1) retires every token and every session the
+// user had. The shell also marks the old rows superseded, for the record (tested).
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use cascabel_crypto::{ct_eq, sha256};
+
+/// Bytes of a token's selector (looked up, not secret on its own).
+pub const SELECTOR_BYTES: usize = 16;
+/// Bytes of a token's verifier (the secret part; only its SHA-256 is stored).
+pub const VERIFIER_BYTES: usize = 32;
+/// Bytes of a stored verifier hash.
+pub const HASH_BYTES: usize = 32;
+/// The shortest token lifetime a declaration may give, in seconds.
+pub const MIN_LIFETIME: u64 = 60;
+/// The longest token lifetime a declaration may give, in seconds (30 days).
+pub const MAX_LIFETIME: u64 = 2592000;
+/// The latest moment the model accepts, in Unix seconds (9999-12-31T23:59:59Z).
+pub const MAX_TIME: u64 = 253402300799;
+/// The largest epoch or serial; a counter at this value refuses to move (never reached).
+pub const MAX_COUNTER: u64 = 4611686018427387903;
+/// No declaration may accept passwords shorter than this many bytes.
+pub const PASSWORD_FLOOR: usize = 8;
+/// No declaration may accept passwords longer than this many bytes (bounds hashing time).
+pub const PASSWORD_CEILING: usize = 1024;
+
+/// A declared value that was refused, each with a stable code.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Error {
+    /// A token lifetime below `MIN_LIFETIME`.
+    LifetimeTooShort,
+    /// A token lifetime above `MAX_LIFETIME`.
+    LifetimeTooLong,
+    /// A minimum password length below `PASSWORD_FLOOR`.
+    PasswordFloor,
+    /// A maximum password length above `PASSWORD_CEILING`.
+    PasswordCeiling,
+    /// A minimum password length above the maximum.
+    PasswordOrder,
+}
+
+impl Error {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::LifetimeTooShort => "accounts.lifetime_too_short",
+            Error::LifetimeTooLong => "accounts.lifetime_too_long",
+            Error::PasswordFloor => "accounts.password_floor",
+            Error::PasswordCeiling => "accounts.password_ceiling",
+            Error::PasswordOrder => "accounts.password_order",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Declared values
+// ---------------------------------------------------------------------------
+
+/// What a token is for. A token of one purpose never redeems as the other.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Purpose {
+    /// Confirms that the user controls the address.
+    Verify,
+    /// Lets the user choose a new password.
+    Reset,
+}
+
+impl Purpose {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Purpose::Verify => "verify",
+            Purpose::Reset => "reset",
+        }
+    }
+}
+
+/// How long a token stays usable: `MIN_LIFETIME..=MAX_LIFETIME` seconds.
+#[derive(Drop, Clone, Copy)]
+pub struct Lifetime {
+    seconds: u64,
+    ghost bounded: { (types.MIN_LIFETIME ≤ seconds) × (seconds ≤ types.MAX_LIFETIME) },
+}
+
+impl Lifetime {
+    #[total]
+    pub fn new(seconds: u64) -> Result<Lifetime, Error>
+        ensures short { result ≡ Err types.Error.LifetimeTooShort ↔ seconds < types.MIN_LIFETIME }
+        ensures long { result ≡ Err types.Error.LifetimeTooLong ↔ types.MAX_LIFETIME < seconds }
+        ensures kept { (l : types.Lifetime) → result ≡ Ok l → l.seconds ≡ seconds }
+    {
+        if seconds < MIN_LIFETIME {
+            return Err(Error::LifetimeTooShort);
+        }
+        if seconds > MAX_LIFETIME {
+            return Err(Error::LifetimeTooLong);
+        }
+        Ok(Lifetime { seconds })
+    }
+
+    #[total]
+    pub fn seconds(&self) -> u64
+        ensures { result ≡ self.now.seconds }
+    {
+        self.seconds
+    }
+}
+
+/// A moment in Unix seconds, `0..=MAX_TIME`: the clock reading a flow runs at.
+#[derive(Drop, Clone, Copy)]
+pub struct Moment {
+    seconds: u64,
+    ghost bounded: { seconds ≤ types.MAX_TIME },
+}
+
+impl Moment {
+    /// `None` past `MAX_TIME` (a clock that far off is refused, not wrapped).
+    #[total]
+    pub fn at(seconds: u64) -> Option<Moment>
+        ensures some { result ≢ None ↔ seconds ≤ types.MAX_TIME }
+        ensures kept { (m : types.Moment) → result ≡ Some m → m.seconds ≡ seconds }
+    {
+        if seconds > MAX_TIME {
+            return None;
+        }
+        Some(Moment { seconds })
+    }
+
+    #[total]
+    pub fn seconds(&self) -> u64
+        ensures { result ≡ self.now.seconds }
+    {
+        self.seconds
+    }
+}
+
+/// What a password must satisfy: a length in bytes between `min` and `max`, with
+/// `PASSWORD_FLOOR ≤ min ≤ max ≤ PASSWORD_CEILING`.
+#[derive(Drop, Clone, Copy)]
+pub struct PasswordRules {
+    min: usize,
+    max: usize,
+    ghost bounded: { (types.PASSWORD_FLOOR ≤ min) × (min ≤ max) × (max ≤ types.PASSWORD_CEILING) },
+}
+
+/// Why a password was refused.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum PasswordProblem {
+    TooShort,
+    TooLong,
+}
+
+impl PasswordProblem {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            PasswordProblem::TooShort => "accounts.password_too_short",
+            PasswordProblem::TooLong => "accounts.password_too_long",
+        }
+    }
+}
+
+impl PasswordRules {
+    #[total]
+    pub fn new(min: usize, max: usize) -> Result<PasswordRules, Error>
+        ensures floor { result ≡ Err types.Error.PasswordFloor ↔ min < types.PASSWORD_FLOOR }
+        ensures ok { (r : types.PasswordRules) → result ≡ Ok r → (r.min ≡ min) × (r.max ≡ max) }
+    {
+        if min < PASSWORD_FLOOR {
+            return Err(Error::PasswordFloor);
+        }
+        if max > PASSWORD_CEILING {
+            return Err(Error::PasswordCeiling);
+        }
+        if min > max {
+            return Err(Error::PasswordOrder);
+        }
+        Ok(PasswordRules { min, max })
+    }
+
+    #[total]
+    pub fn min(&self) -> usize
+        ensures { result ≡ self.now.min }
+    {
+        self.min
+    }
+
+    #[total]
+    pub fn max(&self) -> usize
+        ensures { result ≡ self.now.max }
+    {
+        self.max
+    }
+
+    /// `Ok` exactly when the password's length is within `min..=max`.
+    #[total]
+    pub fn check(&self, password: &[u8]) -> Result<(), PasswordProblem>
+        ensures short { result ≡ Err types.PasswordProblem.TooShort ↔ length password.now < self.now.min }
+        ensures long { result ≡ Err types.PasswordProblem.TooLong ↔ self.now.max < length password.now }
+        ensures ok { (u : _) → result ≡ Ok u → (self.now.min ≤ length password.now) × (length password.now ≤ self.now.max) }
+    {
+        if password.len() < self.min {
+            return Err(PasswordProblem::TooShort);
+        }
+        if password.len() > self.max {
+            return Err(PasswordProblem::TooLong);
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secrets: hashing the verifier, comparing in constant time
+// ---------------------------------------------------------------------------
+
+/// The value stored for a verifier: its SHA-256 (32 bytes). The verifier itself is never stored.
+#[total]
+pub fn hash_verifier(verifier: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 32 }
+{
+    sha256(verifier)
+}
+
+/// Whether a presented verifier's hash equals the stored hash: `cascabel_crypto::ct_eq`, with
+/// no early exit and no data-dependent branch.
+#[total]
+pub fn verifier_matches(stored: &[u8], presented_hash: &[u8]) -> bool
+    ensures { result ≡ true ↔ stored.now ≡ presented_hash.now }
+{
+    ct_eq(stored, presented_hash)
+}
+
+// ---------------------------------------------------------------------------
+// Tokens
+// ---------------------------------------------------------------------------
+
+/// A token's stored state. `Used`, `Expired` and `Superseded` are final.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum TokenState {
+    Issued,
+    Used,
+    Expired,
+    Superseded,
+}
+
+impl TokenState {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            TokenState::Issued => "issued",
+            TokenState::Used => "used",
+            TokenState::Expired => "expired",
+            TokenState::Superseded => "superseded",
+        }
+    }
+}
+
+/// One emailed token, bound to a purpose, a user, the account's epoch and the purpose's serial
+/// at issue, with its state and expiry (Unix seconds).
+#[derive(Drop, Clone, Copy)]
+pub struct Token {
+    purpose: Purpose,
+    user: u64,
+    epoch: u64,
+    serial: u64,
+    state: TokenState,
+    expires_at: u64,
+    ghost bounded: { (expires_at ≤ types.MAX_TIME + types.MAX_LIFETIME) × (epoch ≤ types.MAX_COUNTER) × (serial ≤ types.MAX_COUNTER) },
+}
+
+impl Token {
+    /// A token as stored; `None` when a number is out of range (a row edited by hand).
+    #[total]
+    pub fn restore(purpose: Purpose, user: u64, epoch: u64, serial: u64, state: TokenState, expires_at: u64) -> Option<Token>
+        ensures some { result ≢ None ↔ (expires_at ≤ types.MAX_TIME + types.MAX_LIFETIME) × (epoch ≤ types.MAX_COUNTER) × (serial ≤ types.MAX_COUNTER) }
+        ensures kept { (t : types.Token) → result ≡ Some t → (t.purpose ≡ purpose) × (t.user ≡ user) × (t.epoch ≡ epoch) × (t.serial ≡ serial) × (t.state ≡ state) × (t.expires_at ≡ expires_at) }
+    {
+        if expires_at > MAX_TIME + MAX_LIFETIME || epoch > MAX_COUNTER || serial > MAX_COUNTER {
+            return None;
+        }
+        Some(Token { purpose, user, epoch, serial, state, expires_at })
+    }
+
+    #[total]
+    pub fn purpose(&self) -> Purpose
+        ensures { result ≡ self.now.purpose }
+    {
+        self.purpose
+    }
+
+    #[total]
+    pub fn user(&self) -> u64
+        ensures { result ≡ self.now.user }
+    {
+        self.user
+    }
+
+    #[total]
+    pub fn epoch(&self) -> u64
+        ensures { result ≡ self.now.epoch }
+    {
+        self.epoch
+    }
+
+    #[total]
+    pub fn serial(&self) -> u64
+        ensures { result ≡ self.now.serial }
+    {
+        self.serial
+    }
+
+    #[total]
+    pub fn state(&self) -> TokenState
+        ensures { result ≡ self.now.state }
+    {
+        self.state
+    }
+
+    #[total]
+    pub fn expires_at(&self) -> u64
+        ensures { result ≡ self.now.expires_at }
+    {
+        self.expires_at
+    }
+
+    /// The token with another state, everything else kept.
+    #[total]
+    fn with_state(&self, state: TokenState) -> Token
+        ensures { (result.state ≡ state) × (result.purpose ≡ self.now.purpose) × (result.user ≡ self.now.user) × (result.epoch ≡ self.now.epoch) × (result.serial ≡ self.now.serial) × (result.expires_at ≡ self.now.expires_at) }
+    {
+        Token {
+            purpose: self.purpose,
+            user: self.user,
+            epoch: self.epoch,
+            serial: self.serial,
+            state,
+            expires_at: self.expires_at,
+        }
+    }
+
+    /// The token marked superseded if it was still issued; a final state never changes.
+    #[total]
+    pub fn superseded(&self) -> Token
+        ensures issued { self.now.state ≡ types.TokenState.Issued → result.state ≡ types.TokenState.Superseded }
+        ensures settled { self.now.state ≢ types.TokenState.Issued → result ≡ self.now }
+        ensures same { (result.purpose ≡ self.now.purpose) × (result.user ≡ self.now.user) × (result.epoch ≡ self.now.epoch) × (result.serial ≡ self.now.serial) × (result.expires_at ≡ self.now.expires_at) }
+    {
+        if self.state == TokenState::Issued {
+            return self.with_state(TokenState::Superseded);
+        }
+        *self
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The account
+// ---------------------------------------------------------------------------
+
+/// Whether a declaration lets an unverified account sign in.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum SignInPolicy {
+    /// Only a verified account gets `Verified` evidence (the default).
+    VerifiedOnly,
+    /// Any account with the right password signs in; `Verified::address_confirmed` says which.
+    AllowUnverified,
+}
+
+/// One user's credential state, as stored on the user row.
+#[derive(Drop, Clone, Copy)]
+pub struct Account {
+    user: u64,
+    verified: bool,
+    epoch: u64,
+    verify_serial: u64,
+    reset_serial: u64,
+    ghost bounded: { (epoch ≤ types.MAX_COUNTER) × (verify_serial ≤ types.MAX_COUNTER) × (reset_serial ≤ types.MAX_COUNTER) },
+}
+
+/// Evidence that an account may start a session: made only by `Account::sign_in`. It names
+/// the user and the epoch its sessions belong to; a session of an older epoch is revoked.
+#[derive(Drop, Clone, Copy)]
+pub struct Verified {
+    user: u64,
+    epoch: u64,
+    confirmed: bool,
+}
+
+impl Verified {
+    #[total]
+    pub fn user(&self) -> u64
+        ensures { result ≡ self.now.user }
+    {
+        self.user
+    }
+
+    #[total]
+    pub fn epoch(&self) -> u64
+        ensures { result ≡ self.now.epoch }
+    {
+        self.epoch
+    }
+
+    /// Whether the address was confirmed (always true under `SignInPolicy::VerifiedOnly`).
+    #[total]
+    pub fn address_confirmed(&self) -> bool
+        ensures { result ≡ self.now.confirmed }
+    {
+        self.confirmed
+    }
+}
+
+/// A newly issued token and the account that now names it as current.
+#[derive(Drop, Clone, Copy)]
+pub struct Issuance {
+    account: Account,
+    token: Token,
+}
+
+impl Issuance {
+    #[total]
+    pub fn account(&self) -> Account
+        ensures { result ≡ self.now.account }
+    {
+        self.account
+    }
+
+    #[total]
+    pub fn token(&self) -> Token
+        ensures { result ≡ self.now.token }
+    {
+        self.token
+    }
+}
+
+/// What redeeming a token found.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Outcome {
+    /// It was current, unexpired, of the asked purpose and user, and its secret matched.
+    Accepted,
+    /// The secret did not match. Nothing changes.
+    Mismatch,
+    /// Of the other purpose, or of another user. Nothing changes.
+    WrongPurpose,
+    /// It was used before.
+    Spent,
+    /// Its time had passed (now marked expired).
+    Expired,
+    /// A newer token, or a completed reset, retired it (now marked superseded).
+    Superseded,
+    /// The account's epoch is at `MAX_COUNTER` (never reached in practice). Nothing changes.
+    Exhausted,
+}
+
+impl Outcome {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Outcome::Accepted => "accepted",
+            Outcome::Mismatch => "mismatch",
+            Outcome::WrongPurpose => "wrong_purpose",
+            Outcome::Spent => "spent",
+            Outcome::Expired => "expired",
+            Outcome::Superseded => "superseded",
+            Outcome::Exhausted => "exhausted",
+        }
+    }
+}
+
+/// The result of a redemption: the account and the token to store, and what happened.
+#[derive(Drop, Clone, Copy)]
+pub struct Redeemed {
+    account: Account,
+    token: Token,
+    outcome: Outcome,
+}
+
+impl Redeemed {
+    #[total]
+    pub fn account(&self) -> Account
+        ensures { result ≡ self.now.account }
+    {
+        self.account
+    }
+
+    #[total]
+    pub fn token(&self) -> Token
+        ensures { result ≡ self.now.token }
+    {
+        self.token
+    }
+
+    #[total]
+    pub fn outcome(&self) -> Outcome
+        ensures { result ≡ self.now.outcome }
+    {
+        self.outcome
+    }
+}
+
+impl Account {
+    /// A new account: unverified, epoch 0, no token issued.
+    #[total]
+    pub fn new(user: u64) -> Account
+        ensures { (result.user ≡ user) × (result.verified ≡ false) × (result.epoch ≡ 0) × (result.verify_serial ≡ 0) × (result.reset_serial ≡ 0) }
+    {
+        Account { user, verified: false, epoch: 0, verify_serial: 0, reset_serial: 0 }
+    }
+
+    /// An account as stored; `None` when a counter is out of range.
+    #[total]
+    pub fn restore(user: u64, verified: bool, epoch: u64, verify_serial: u64, reset_serial: u64) -> Option<Account>
+        ensures some { result ≢ None ↔ (epoch ≤ types.MAX_COUNTER) × (verify_serial ≤ types.MAX_COUNTER) × (reset_serial ≤ types.MAX_COUNTER) }
+        ensures kept { (a : types.Account) → result ≡ Some a → (a.user ≡ user) × (a.verified ≡ verified) × (a.epoch ≡ epoch) × (a.verify_serial ≡ verify_serial) × (a.reset_serial ≡ reset_serial) }
+    {
+        if epoch > MAX_COUNTER || verify_serial > MAX_COUNTER || reset_serial > MAX_COUNTER {
+            return None;
+        }
+        Some(Account { user, verified, epoch, verify_serial, reset_serial })
+    }
+
+    #[total]
+    pub fn user(&self) -> u64
+        ensures { result ≡ self.now.user }
+    {
+        self.user
+    }
+
+    #[total]
+    pub fn verified(&self) -> bool
+        ensures { result ≡ self.now.verified }
+    {
+        self.verified
+    }
+
+    #[total]
+    pub fn epoch(&self) -> u64
+        ensures { result ≡ self.now.epoch }
+    {
+        self.epoch
+    }
+
+    #[total]
+    pub fn verify_serial(&self) -> u64
+        ensures { result ≡ self.now.verify_serial }
+    {
+        self.verify_serial
+    }
+
+    #[total]
+    pub fn reset_serial(&self) -> u64
+        ensures { result ≡ self.now.reset_serial }
+    {
+        self.reset_serial
+    }
+
+    /// The serial of the newest token of `purpose`.
+    #[total]
+    pub fn serial(&self, purpose: Purpose) -> u64
+        ensures { result ≡ specs.serial_of self.now purpose }
+    {
+        match purpose {
+            Purpose::Verify => self.verify_serial,
+            Purpose::Reset => self.reset_serial,
+        }
+    }
+
+    /// Whether `token` is this account's current token of its purpose: same user, same epoch,
+    /// the newest serial.
+    #[total]
+    pub fn current(&self, token: &Token) -> bool
+        ensures { result ≡ specs.current self.now token.now }
+    {
+        token.user == self.user && token.epoch == self.epoch && token.serial == self.serial(token.purpose)
+    }
+
+    /// Whether `token` would redeem at `now` (given a matching secret).
+    #[total]
+    pub fn usable(&self, token: &Token, now: Moment) -> bool
+        ensures { result ≡ specs.usable self.now token.now now.seconds }
+    {
+        token.state == TokenState::Issued && self.current(token) && now.seconds < token.expires_at
+    }
+
+    /// Whether a session started at epoch `session_epoch` is still valid: only the current
+    /// epoch's sessions are.
+    #[total]
+    pub fn session_current(&self, session_epoch: u64) -> bool
+        ensures { result ≡ specs.session_ok self.now session_epoch }
+    {
+        session_epoch == self.epoch
+    }
+
+    /// Evidence to start a session, under the declared policy: `Some` exactly when the address
+    /// is verified, or the policy allows unverified accounts.
+    #[total]
+    pub fn sign_in(&self, policy: SignInPolicy) -> Option<Verified>
+        ensures some { result ≢ None ↔ (self.now.verified ≡ true) ⊎ (policy ≡ types.SignInPolicy.AllowUnverified) }
+        ensures who { (v : types.Verified) → result ≡ Some v → (v.user ≡ self.now.user) × (v.epoch ≡ self.now.epoch) × (v.confirmed ≡ self.now.verified) }
+    {
+        if self.verified || policy == SignInPolicy::AllowUnverified {
+            return Some(Verified { user: self.user, epoch: self.epoch, confirmed: self.verified });
+        }
+        None
+    }
+
+    /// Issues a new token of `purpose` at `now`, usable for `life`: the purpose's serial goes
+    /// up by one, so every older token of that purpose stops being usable. `None` only when
+    /// the serial is at `MAX_COUNTER`.
+    #[total]
+    pub fn issue(&self, purpose: Purpose, now: Moment, life: Lifetime) -> Option<Issuance>
+        ensures some { result ≢ None ↔ specs.serial_of self.now purpose < types.MAX_COUNTER }
+        ensures fresh { (i : types.Issuance) → result ≡ Some i → specs.usable i.account i.token now.seconds ≡ true }
+        ensures bound { (i : types.Issuance) → result ≡ Some i → (i.token.purpose ≡ purpose) × (i.token.user ≡ self.now.user) × (i.token.state ≡ types.TokenState.Issued) × (i.token.expires_at ≡ now.seconds + life.seconds) }
+        ensures next { (i : types.Issuance) → result ≡ Some i → specs.serial_of i.account purpose ≡ specs.serial_of self.now purpose + 1 }
+        ensures keeps { (i : types.Issuance) → result ≡ Some i → (i.account.user ≡ self.now.user) × (i.account.verified ≡ self.now.verified) × (i.account.epoch ≡ self.now.epoch) }
+        ensures supersedes { (i : types.Issuance) → (t : types.Token) → (n : ℕ) → result ≡ Some i → t.purpose ≡ purpose → specs.usable self.now t n ≡ true → specs.usable i.account t n ≡ false }
+    {
+        let serial = self.serial(purpose);
+        if serial >= MAX_COUNTER {
+            return None;
+        }
+        let next = serial + 1;
+        let account = match purpose {
+            Purpose::Verify => Account {
+                user: self.user,
+                verified: self.verified,
+                epoch: self.epoch,
+                verify_serial: next,
+                reset_serial: self.reset_serial,
+            },
+            Purpose::Reset => Account {
+                user: self.user,
+                verified: self.verified,
+                epoch: self.epoch,
+                verify_serial: self.verify_serial,
+                reset_serial: next,
+            },
+        };
+        let token = Token {
+            purpose,
+            user: self.user,
+            epoch: self.epoch,
+            serial: next,
+            state: TokenState::Issued,
+            expires_at: now.seconds + life.seconds,
+        };
+        Some(Issuance { account, token })
+    }
+
+    /// Redeems `token` for `purpose` at `now`; `matched` is `verifier_matches` of its secret.
+    ///
+    /// Accepted exactly when the token is usable, of `purpose`, and the secret matched. Then it
+    /// is marked used; a verification marks the address verified; a reset also marks it
+    /// verified (the mail reached its owner) and moves the epoch on, which revokes every
+    /// session and every outstanding token of the user. Otherwise the account is unchanged,
+    /// and the token only moves to a final state (`Expired`, `Superseded`) it had reached in fact.
+    #[total]
+    pub fn redeem(&self, token: &Token, purpose: Purpose, matched: bool, now: Moment) -> Redeemed
+        ensures accepted { result.outcome ≡ types.Outcome.Accepted ↔ (specs.usable self.now token.now now.seconds ≡ true) × (token.now.purpose ≡ purpose) × (matched ≡ true) × (self.now.epoch < types.MAX_COUNTER) }
+        ensures used { result.outcome ≡ types.Outcome.Accepted → result.token.state ≡ types.TokenState.Used }
+        ensures spent { token.now.state ≡ types.TokenState.Used → (result.outcome ≢ types.Outcome.Accepted) × (result.token.state ≡ types.TokenState.Used) }
+        ensures settled { token.now.state ≢ types.TokenState.Issued → result.token ≡ token.now }
+        ensures same_token { (result.token.purpose ≡ token.now.purpose) × (result.token.user ≡ token.now.user) × (result.token.epoch ≡ token.now.epoch) × (result.token.serial ≡ token.now.serial) × (result.token.expires_at ≡ token.now.expires_at) }
+        ensures unchanged { result.outcome ≢ types.Outcome.Accepted → result.account ≡ self.now }
+        ensures verifies { result.outcome ≡ types.Outcome.Accepted → (result.account.verified ≡ true) × (result.account.user ≡ self.now.user) × (result.account.verify_serial ≡ self.now.verify_serial) × (result.account.reset_serial ≡ self.now.reset_serial) }
+        ensures verify_keeps { result.outcome ≡ types.Outcome.Accepted → purpose ≡ types.Purpose.Verify → result.account.epoch ≡ self.now.epoch }
+        ensures revokes { result.outcome ≡ types.Outcome.Accepted → purpose ≡ types.Purpose.Reset → result.account.epoch ≡ self.now.epoch + 1 }
+        ensures revokes_sessions { result.outcome ≡ types.Outcome.Accepted → purpose ≡ types.Purpose.Reset → specs.session_ok result.account self.now.epoch ≡ false }
+        ensures revokes_tokens { (t : types.Token) → (n : ℕ) → result.outcome ≡ types.Outcome.Accepted → purpose ≡ types.Purpose.Reset → specs.usable self.now t n ≡ true → specs.usable result.account t n ≡ false }
+        ensures no_reuse { (n : ℕ) → result.outcome ≡ types.Outcome.Accepted → specs.usable result.account result.token n ≡ false }
+    {
+        if token.state != TokenState::Issued {
+            let outcome = match token.state {
+                TokenState::Used => Outcome::Spent,
+                TokenState::Expired => Outcome::Expired,
+                _ => Outcome::Superseded,
+            };
+            return Redeemed { account: *self, token: *token, outcome };
+        }
+        if token.purpose != purpose || token.user != self.user {
+            return Redeemed { account: *self, token: *token, outcome: Outcome::WrongPurpose };
+        }
+        if !self.current(token) {
+            return Redeemed { account: *self, token: token.with_state(TokenState::Superseded), outcome: Outcome::Superseded };
+        }
+        if now.seconds >= token.expires_at {
+            return Redeemed { account: *self, token: token.with_state(TokenState::Expired), outcome: Outcome::Expired };
+        }
+        if !matched {
+            return Redeemed { account: *self, token: *token, outcome: Outcome::Mismatch };
+        }
+        if self.epoch >= MAX_COUNTER {
+            return Redeemed { account: *self, token: *token, outcome: Outcome::Exhausted };
+        }
+        let used = token.with_state(TokenState::Used);
+        let account = match purpose {
+            Purpose::Verify => Account {
+                user: self.user,
+                verified: true,
+                epoch: self.epoch,
+                verify_serial: self.verify_serial,
+                reset_serial: self.reset_serial,
+            },
+            Purpose::Reset => Account {
+                user: self.user,
+                verified: true,
+                epoch: self.epoch + 1,
+                verify_serial: self.verify_serial,
+                reset_serial: self.reset_serial,
+            },
+        };
+        Redeemed { account, token: used, outcome: Outcome::Accepted }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The public requests: plans, and the one answer
+// ---------------------------------------------------------------------------
+
+/// What the store found for an address.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Known {
+    Absent,
+    Unverified,
+    Confirmed,
+}
+
+/// Which mail a request sends. Every plan sends exactly one mail, to the address given, so the
+/// outbox write is the same whether or not an account exists.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Plan {
+    /// Sign-up for a free address: create the account, send a verification link.
+    CreateAndVerify,
+    /// A verification link to an unverified account (sign-up again, or a resend).
+    SendVerification,
+    /// "You already have an account" (sign-up for a verified address).
+    AlreadyRegistered,
+    /// "Your address is already verified" (a resend for a verified account).
+    AlreadyVerified,
+    /// A reset link to an existing account.
+    SendReset,
+    /// "Someone asked about an account at this address; there is none" (a resend or a reset
+    /// for an unknown address).
+    NoAccount,
+}
+
+impl Plan {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Plan::CreateAndVerify => "create_and_verify",
+            Plan::SendVerification => "send_verification",
+            Plan::AlreadyRegistered => "already_registered",
+            Plan::AlreadyVerified => "already_verified",
+            Plan::SendReset => "send_reset",
+            Plan::NoAccount => "no_account",
+        }
+    }
+}
+
+/// Sign-up: create the account if the address is free; otherwise mail its owner.
+#[total]
+pub fn plan_sign_up(known: Known) -> Plan
+    ensures absent { known ≡ types.Known.Absent ↔ result ≡ types.Plan.CreateAndVerify }
+    ensures unverified { known ≡ types.Known.Unverified ↔ result ≡ types.Plan.SendVerification }
+    ensures verified { known ≡ types.Known.Confirmed ↔ result ≡ types.Plan.AlreadyRegistered }
+{
+    match known {
+        Known::Absent => Plan::CreateAndVerify,
+        Known::Unverified => Plan::SendVerification,
+        Known::Confirmed => Plan::AlreadyRegistered,
+    }
+}
+
+/// Resend verification.
+#[total]
+pub fn plan_resend(known: Known) -> Plan
+    ensures absent { known ≡ types.Known.Absent ↔ result ≡ types.Plan.NoAccount }
+    ensures unverified { known ≡ types.Known.Unverified ↔ result ≡ types.Plan.SendVerification }
+    ensures verified { known ≡ types.Known.Confirmed ↔ result ≡ types.Plan.AlreadyVerified }
+{
+    match known {
+        Known::Absent => Plan::NoAccount,
+        Known::Unverified => Plan::SendVerification,
+        Known::Confirmed => Plan::AlreadyVerified,
+    }
+}
+
+/// Forgot password: a reset link for any existing account (verified or not).
+#[total]
+pub fn plan_forgot(known: Known) -> Plan
+    ensures absent { known ≡ types.Known.Absent ↔ result ≡ types.Plan.NoAccount }
+    ensures present { known ≢ types.Known.Absent ↔ result ≡ types.Plan.SendReset }
+{
+    match known {
+        Known::Absent => Plan::NoAccount,
+        _ => Plan::SendReset,
+    }
+}
+
+/// The answer to sign-up, resend and forgot-password: "if that address can receive mail, a
+/// message is on its way". It carries no field an outsider could read, and `acknowledge` is
+/// proved to give the same value for every plan, so the answer cannot depend on whether the
+/// account exists.
+#[derive(Drop, Clone, Copy)]
+pub struct Ack {
+    sealed: u8,
+}
+
+/// The answer for a request whose plan was `plan`: the same `Ack` whatever the plan.
+#[total]
+pub fn acknowledge(plan: Plan) -> Ack
+    ensures { result.sealed ≡ 0 }
+{
+    let _ = plan;
+    Ack { sealed: 0 }
+}

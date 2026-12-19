@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# A fixture for tools/contracts tests: contracts seeded with the threat model's misleading forms.
+# Never built.
+rattle_library(
+    name = "weak_fixture",
+    deps = ["@rattle//library/std"],
+    axioms = ["Prim.Axiom.lem"],
+    unproved = ["extra"],
+)

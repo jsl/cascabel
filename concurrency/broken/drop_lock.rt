@@ -1,0 +1,17 @@
+// DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
+// Bug: acquiring a `HeldLock` and returning without calling `release_lock`.
+
+#![targets("x86_64-linux")]
+
+use cascabel_concurrency::{acquire_lock, LEVEL_APP, LEVEL_NONE};
+
+pub fn forget_unlock() -> bool {
+    let guard = match acquire_lock(LEVEL_NONE, LEVEL_APP) {
+        Some(g) => g,
+        None => return false,
+    };
+    let _ = guard;
+    true
+}
+
+fn main() {}

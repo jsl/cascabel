@@ -1,0 +1,1320 @@
+// cascabel_jobs: the pure half of background jobs and the scheduler, as plain Rattle.
+//
+// Everything that decides what happens to a job lives here: the declaration of a job kind
+// (`JobDecl`), its backoff arithmetic, the state machine over one stored job (`Job`), the
+// linear `Claim` a handler must end in exactly one of `complete`, `retry` or `fail`, the
+// `Settled` value that records that decision, cron-like schedules and the cursor that fires
+// each tick at most once. The worker shell (`jobs/worker/`, Rust dialect) only moves rows
+// between the database and these functions, and runs handlers on threads.
+//
+// Every public function is `#[total]` and takes no `requires`: the shell is unproved Rust
+// dialect and could not discharge one. What a verified build has checked is in
+// ../PROOF-STATUS.md; an unproved build skips all of it and has no run-time bounds checks.
+//
+// Times are milliseconds since the Unix epoch, at most `MAX_TIME_MS` (2^62 - 1), so every
+// time fits the database's signed 64-bit integers and a sum of a time and a delay cannot
+// overflow.
+
+#![targets("x86_64-linux")]
+
+use std::marker::PhantomData;
+
+pub mod outbox;
+
+pub use outbox::{key_byte, valid_key, Dispatch, Parcel, MAX_KEY_BYTES, MAX_PARCEL_BYTES, MIN_KEY_BYTES};
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+/// The latest time a job or a lease may carry: 2^62 - 1 ms.
+pub const MAX_TIME_MS: u64 = 4611686018427387903;
+/// The most attempts a job kind may declare.
+pub const MAX_ATTEMPTS: u32 = 1000;
+/// The longest delay a backoff may produce: 30 days.
+pub const MAX_DELAY_MS: u64 = 2592000000;
+/// The longest lease (a job's timeout): one day.
+pub const MAX_LEASE_MS: u64 = 86400000;
+/// The shortest and longest interval of an `every` schedule: one second, 366 days.
+pub const MIN_INTERVAL_MS: u64 = 1000;
+pub const MAX_INTERVAL_MS: u64 = 31622400000;
+/// The longest name of a job kind or schedule entry.
+pub const MAX_NAME_BYTES: usize = 48;
+/// The largest encoded payload.
+pub const MAX_PAYLOAD_BYTES: usize = 4096;
+/// How far `Cron::next_after` looks ahead: 8 years and 2 days of minutes (covers 29 February
+/// across a century year that is not a leap year).
+pub const CRON_HORIZON_MINUTES: u64 = 4210560;
+/// The same horizon in ms.
+pub const CRON_HORIZON_MS: u64 = 252633600000;
+
+// ---------------------------------------------------------------------------
+// Errors: stable machine-readable codes
+// ---------------------------------------------------------------------------
+
+/// Every error of this library and its shell. `code()` is stable and machine-readable.
+#[derive(Drop, Clone, Copy)]
+pub enum JobError {
+    /// A job kind or schedule name is not `[a-z][a-z0-9_]*` of 1 to 48 bytes.
+    BadName,
+    /// `max_attempts` is not 1 to 1000.
+    BadAttempts,
+    /// A backoff's base is 0, its cap is below its base, or its cap is above 30 days.
+    BadBackoff,
+    /// A timeout (lease) is not 1 ms to one day.
+    BadTimeout,
+    /// An interval is not one second to 366 days.
+    BadInterval,
+    /// A cron field is empty, names a value out of range, or the whole never matches.
+    BadCron,
+    /// Two job kinds, or two schedule entries, share a name.
+    DuplicateName,
+    /// A job kind no handler was registered for (an enqueue, or a schedule entry).
+    UnknownKind,
+    /// An enqueue's declaration differs from the registered one of that name (another
+    /// payload type, attempts, backoff, timeout or uniqueness).
+    KindMismatch,
+    /// An encoded payload is larger than 4096 bytes.
+    PayloadTooLarge,
+    /// The app's schema lacks the job tables, or they differ from `jobs_worker::entities()`.
+    TablesMissing,
+    /// A stored job row breaks the state machine's invariant (it was edited by hand).
+    BadRow,
+    /// A settle found the job no longer held by this claim: its lease expired and another
+    /// worker took it, or the claim did not come from the store.
+    LeaseLost,
+    /// The store stayed busy through every retry.
+    StoreBusy,
+    /// The store refused or failed for another reason.
+    StoreFailed,
+    /// The pool or the workers were shut down.
+    Closed,
+    /// The clock is past `MAX_TIME_MS`.
+    ClockOutOfRange,
+}
+
+impl JobError {
+    /// The stable code, `jobs.` followed by the error's name in snake case.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            JobError::BadName => "jobs.bad_name",
+            JobError::BadAttempts => "jobs.bad_attempts",
+            JobError::BadBackoff => "jobs.bad_backoff",
+            JobError::BadTimeout => "jobs.bad_timeout",
+            JobError::BadInterval => "jobs.bad_interval",
+            JobError::BadCron => "jobs.bad_cron",
+            JobError::DuplicateName => "jobs.duplicate_name",
+            JobError::UnknownKind => "jobs.unknown_kind",
+            JobError::KindMismatch => "jobs.kind_mismatch",
+            JobError::PayloadTooLarge => "jobs.payload_too_large",
+            JobError::TablesMissing => "jobs.tables_missing",
+            JobError::BadRow => "jobs.bad_row",
+            JobError::LeaseLost => "jobs.lease_lost",
+            JobError::StoreBusy => "jobs.store_busy",
+            JobError::StoreFailed => "jobs.store_failed",
+            JobError::Closed => "jobs.closed",
+            JobError::ClockOutOfRange => "jobs.clock_out_of_range",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Names
+// ---------------------------------------------------------------------------
+
+/// Whether `name` is `[a-z][a-z0-9_]*` of 1 to 48 bytes.
+#[total]
+pub fn valid_name(name: &str) -> bool
+    ensures { result ≡ true → (1 ≤ length name.now) × (length name.now ≤ 48) }
+{
+    let bytes = name.as_bytes();
+    if bytes.len() == 0 || bytes.len() > MAX_NAME_BYTES {
+        return false;
+    }
+    let mut first = true;
+    for &b in bytes {
+        let lower = b >= 97 && b <= 122;
+        let ok = if first { lower } else { lower || (b >= 48 && b <= 57) || b == 95 };
+        if !ok {
+            return false;
+        }
+        first = false;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Time arithmetic that cannot overflow
+// ---------------------------------------------------------------------------
+
+/// `at + delay`, or `MAX_TIME_MS` if that is later. Never earlier than `at`.
+#[total]
+pub fn later(at: u64, delay: u64) -> u64
+    ensures { result ≡ specs.later at delay }
+    ensures after { at ≤ 4611686018427387903 → at ≤ result }
+    ensures bounded { result ≤ 4611686018427387903 }
+{
+    if at >= MAX_TIME_MS || delay >= MAX_TIME_MS - at {
+        MAX_TIME_MS
+    } else {
+        at + delay
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backoff
+// ---------------------------------------------------------------------------
+
+/// How long a retry waits after attempt n (n counts from 1). Private fields: a backoff is
+/// made by `fixed`, `linear` or `exponential`, each of which checks its numbers, so every
+/// `Backoff` that exists has `0 < base ≤ cap ≤ 30 days`.
+#[derive(Drop, Clone, Copy)]
+pub struct Backoff {
+    kind: u8,
+    base: u64,
+    cap: u64,
+    ghost ok: { (kind ≤ 2) × (0 < base) × (base ≤ cap) × (cap ≤ 2592000000) },
+}
+
+impl Backoff {
+    /// The same delay after every attempt.
+    #[total]
+    pub fn fixed(ms: u64) -> Result<Backoff, JobError>
+        ensures { (b : types.Backoff) → result ≡ Ok b → (b.base ≡ ms) × (b.cap ≡ ms) × (b.kind ≡ 0) }
+    {
+        if ms == 0 || ms > MAX_DELAY_MS {
+            return Err(JobError::BadBackoff);
+        }
+        Ok(Backoff { kind: 0, base: ms, cap: ms })
+    }
+
+    /// `base * n` after attempt n, at most `cap`.
+    #[total]
+    pub fn linear(base: u64, cap: u64) -> Result<Backoff, JobError>
+        ensures { (b : types.Backoff) → result ≡ Ok b → (b.base ≡ base) × (b.cap ≡ cap) × (b.kind ≡ 1) }
+    {
+        if base == 0 || base > cap || cap > MAX_DELAY_MS {
+            return Err(JobError::BadBackoff);
+        }
+        Ok(Backoff { kind: 1, base, cap })
+    }
+
+    /// `base * 2^(n-1)` after attempt n, at most `cap`.
+    #[total]
+    pub fn exponential(base: u64, cap: u64) -> Result<Backoff, JobError>
+        ensures { (b : types.Backoff) → result ≡ Ok b → (b.base ≡ base) × (b.cap ≡ cap) × (b.kind ≡ 2) }
+    {
+        if base == 0 || base > cap || cap > MAX_DELAY_MS {
+            return Err(JobError::BadBackoff);
+        }
+        Ok(Backoff { kind: 2, base, cap })
+    }
+
+    /// 0 fixed, 1 linear, 2 exponential.
+    #[total]
+    pub fn kind(&self) -> u8
+        ensures { result ≡ self.now.kind }
+    {
+        self.kind
+    }
+
+    #[total]
+    pub fn base(&self) -> u64
+        ensures { result ≡ self.now.base }
+    {
+        self.base
+    }
+
+    #[total]
+    pub fn cap(&self) -> u64
+        ensures { result ≡ self.now.cap }
+    {
+        self.cap
+    }
+
+    /// The delay after attempt `attempt`: between `base` and `cap`, and equal to the spec.
+    #[total]
+    pub fn delay(&self, attempt: u32) -> u64
+        ensures { result ≡ specs.delay self.now.kind self.now.base self.now.cap attempt }
+        ensures floor { self.now.base ≤ result }
+        ensures ceiling { result ≤ self.now.cap }
+    {
+        if self.kind == 0 {
+            return self.base;
+        }
+        if self.kind == 1 {
+            let n = attempt as u64;
+            if n <= 1 {
+                return self.base;
+            }
+            if n > self.cap / self.base {
+                return self.cap;
+            }
+            return self.base * n;
+        }
+        let mut d = self.base;
+        let mut i: u32 = 1;
+        while i < attempt && d < self.cap {
+            if d > self.cap / 2 {
+                d = self.cap;
+            } else {
+                d = d * 2;
+            }
+            i += 1;
+        }
+        d
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Declarations
+// ---------------------------------------------------------------------------
+
+/// A job's argument: the typed payload of one job kind. The encoding is the stored bytes.
+pub trait Payload {
+    fn encode(&self, out: &mut Vec<u8>);
+    fn decode(bytes: &[u8]) -> Option<Self>;
+}
+
+/// Eight big-endian bytes.
+impl Payload for u64 {
+    fn encode(&self, out: &mut Vec<u8>) {
+        push_be64(out, *self);
+    }
+
+    fn decode(bytes: &[u8]) -> Option<u64> {
+        if bytes.len() != 8 {
+            return None;
+        }
+        Some(read_be64(bytes))
+    }
+}
+
+/// Two `u64`s, sixteen bytes.
+impl Payload for (u64, u64) {
+    fn encode(&self, out: &mut Vec<u8>) {
+        push_be64(out, self.0);
+        push_be64(out, self.1);
+    }
+
+    fn decode(bytes: &[u8]) -> Option<(u64, u64)> {
+        if bytes.len() != 16 {
+            return None;
+        }
+        let (a, b) = bytes.split_at(8);
+        Some((read_be64(a), read_be64(b)))
+    }
+}
+
+/// Appends `n` as eight big-endian bytes.
+#[total]
+fn push_be64(out: &mut Vec<u8>, n: u64)
+    ensures { length out.new ≡ length out.old + 8 }
+{
+    out.push((n / 72057594037927936) as u8);
+    out.push(((n / 281474976710656) % 256) as u8);
+    out.push(((n / 1099511627776) % 256) as u8);
+    out.push(((n / 4294967296) % 256) as u8);
+    out.push(((n / 16777216) % 256) as u8);
+    out.push(((n / 65536) % 256) as u8);
+    out.push(((n / 256) % 256) as u8);
+    out.push((n % 256) as u8);
+}
+
+/// The first eight bytes, big-endian.
+#[total]
+fn read_be64(b: &[u8]) -> u64
+    requires { 8 ≤ length b.now }
+{
+    (b[0] as u64) * 72057594037927936
+        + (b[1] as u64) * 281474976710656
+        + (b[2] as u64) * 1099511627776
+        + (b[3] as u64) * 4294967296
+        + (b[4] as u64) * 16777216
+        + (b[5] as u64) * 65536
+        + (b[6] as u64) * 256
+        + (b[7] as u64)
+}
+
+/// Whether a kind keeps at most one pending job per payload.
+#[derive(Drop, Clone, Copy)]
+pub enum Unique {
+    /// Every enqueue makes a job.
+    No,
+    /// While a job of this kind with the same encoded payload is ready, claimed or waiting
+    /// to retry, enqueueing it again returns that job instead of a second one.
+    ByPayload,
+}
+
+/// One job kind: its name, the type of its payload `P`, how often it may run, how long a
+/// retry waits, how long one run may hold its lease, and whether it is unique. Private
+/// fields: only `JobDecl::new` makes one, and it checks every number.
+#[derive(Clone, Copy)]
+pub struct JobDecl<P> {
+    name: &'static str,
+    max_attempts: u32,
+    backoff: Backoff,
+    timeout: u64,
+    unique: Unique,
+    payload: PhantomData<P>,
+    ghost ok: { (1 ≤ max_attempts) × (max_attempts ≤ 1000) × (0 < timeout) × (timeout ≤ 86400000) },
+}
+
+impl<P> JobDecl<P> {
+    /// A job kind. `Err` names the first problem: `BadName`, `BadAttempts` or `BadTimeout`
+    /// (a `Backoff` is already checked).
+    #[total]
+    pub fn new(name: &'static str, max_attempts: u32, backoff: Backoff, timeout_ms: u64, unique: Unique) -> Result<JobDecl<P>, JobError>
+        ensures { (d : types.JobDecl P) → result ≡ Ok d → (d.max_attempts ≡ max_attempts) × (d.timeout ≡ timeout_ms) }
+    {
+        if !valid_name(name) {
+            return Err(JobError::BadName);
+        }
+        if max_attempts == 0 || max_attempts > MAX_ATTEMPTS {
+            return Err(JobError::BadAttempts);
+        }
+        if timeout_ms == 0 || timeout_ms > MAX_LEASE_MS {
+            return Err(JobError::BadTimeout);
+        }
+        Ok(JobDecl { name, max_attempts, backoff, timeout: timeout_ms, unique, payload: PhantomData })
+    }
+
+    #[total]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    #[total]
+    pub fn max_attempts(&self) -> u32
+        ensures { result ≡ self.now.max_attempts }
+        ensures bounded { (1 ≤ result) × (result ≤ 1000) }
+    {
+        self.max_attempts
+    }
+
+    #[total]
+    pub fn backoff(&self) -> Backoff {
+        self.backoff
+    }
+
+    /// The lease of one run, in ms.
+    #[total]
+    pub fn timeout(&self) -> u64
+        ensures { result ≡ self.now.timeout }
+        ensures bounded { (0 < result) × (result ≤ 86400000) }
+    {
+        self.timeout
+    }
+
+    #[total]
+    pub fn unique(&self) -> Unique {
+        self.unique
+    }
+
+    /// The job this declaration makes, ready at `run_at` (`None` past `MAX_TIME_MS`).
+    #[total]
+    pub fn fresh(&self, run_at: u64) -> Option<Job>
+        ensures ready { (j : types.Job) → result ≡ Some j → (j.state ≡ 0) × (j.attempts ≡ 0) × (j.run_at ≡ run_at) }
+        ensures limit { (j : types.Job) → result ≡ Some j → j.max_attempts ≡ self.now.max_attempts }
+    {
+        Job::new(self.max_attempts, run_at)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The state machine of one job
+// ---------------------------------------------------------------------------
+
+/// Where a job is. Every job is in exactly one of these.
+#[derive(Drop, Clone, Copy)]
+pub enum State {
+    /// Waiting for `run_at`, then for a worker.
+    Ready,
+    /// Held by a worker until `lease_until`.
+    Claimed,
+    /// Completed.
+    Done,
+    /// Failed, or out of attempts: the dead set.
+    Dead,
+}
+
+pub const READY: u8 = 0;
+pub const CLAIMED: u8 = 1;
+pub const DONE: u8 = 2;
+pub const DEAD: u8 = 3;
+
+/// One stored job, as the state machine sees it. Private fields and a ghost invariant: in
+/// every `Job` that exists the state is one of four, attempts never exceed the declared
+/// maximum, a ready job has an attempt left, a claimed job has used one, and its times fit.
+/// The lease token is the attempt number: each claim increments it, so a stale holder's
+/// token never matches again.
+#[derive(Drop, Clone, Copy)]
+pub struct Job {
+    state: u8,
+    attempts: u32,
+    max_attempts: u32,
+    run_at: u64,
+    lease_until: u64,
+    ghost ok: {
+        (state ≤ 3) × (1 ≤ max_attempts) × (max_attempts ≤ 1000) × (attempts ≤ max_attempts)
+        × (state ≡ 0 → attempts < max_attempts) × (state ≡ 1 → 1 ≤ attempts)
+        × (run_at ≤ 4611686018427387903) × (lease_until ≤ 4611686018427387903)
+    },
+}
+
+impl Job {
+    /// A ready job with no attempt used; `None` if `max_attempts` is not 1 to 1000 or
+    /// `run_at` is past `MAX_TIME_MS`.
+    #[total]
+    pub fn new(max_attempts: u32, run_at: u64) -> Option<Job>
+        ensures ready { (j : types.Job) → result ≡ Some j → (j.state ≡ 0) × (j.attempts ≡ 0) × (j.run_at ≡ run_at) }
+        ensures limit { (j : types.Job) → result ≡ Some j → j.max_attempts ≡ max_attempts }
+        ensures some { (1 ≤ max_attempts) × (max_attempts ≤ 1000) × (run_at ≤ 4611686018427387903) → result ≢ None }
+    {
+        if max_attempts == 0 || max_attempts > MAX_ATTEMPTS || run_at > MAX_TIME_MS {
+            return None;
+        }
+        Some(Job { state: READY, attempts: 0, max_attempts, run_at, lease_until: 0 })
+    }
+
+    /// A job read back from the store; `None` if the numbers break the invariant.
+    #[total]
+    pub fn restore(state: u8, attempts: u32, max_attempts: u32, run_at: u64, lease_until: u64) -> Option<Job>
+        ensures same {
+            (j : types.Job) → result ≡ Some j
+            → (j.state ≡ state) × (j.attempts ≡ attempts) × (j.max_attempts ≡ max_attempts) × (j.run_at ≡ run_at)
+              × (j.lease_until ≡ lease_until)
+        }
+    {
+        if state > DEAD || max_attempts == 0 || max_attempts > MAX_ATTEMPTS || attempts > max_attempts {
+            return None;
+        }
+        if state == READY && attempts >= max_attempts {
+            return None;
+        }
+        if state == CLAIMED && attempts == 0 {
+            return None;
+        }
+        if run_at > MAX_TIME_MS || lease_until > MAX_TIME_MS {
+            return None;
+        }
+        Some(Job { state, attempts, max_attempts, run_at, lease_until })
+    }
+
+    #[total]
+    pub fn state(&self) -> State {
+        if self.state == READY {
+            State::Ready
+        } else if self.state == CLAIMED {
+            State::Claimed
+        } else if self.state == DONE {
+            State::Done
+        } else {
+            State::Dead
+        }
+    }
+
+    /// 0 ready, 1 claimed, 2 done, 3 dead.
+    #[total]
+    pub fn state_code(&self) -> u8
+        ensures { result ≡ self.now.state }
+        ensures bounded { result ≤ 3 }
+    {
+        self.state
+    }
+
+    #[total]
+    pub fn attempts(&self) -> u32
+        ensures { result ≡ self.now.attempts }
+        ensures bounded { result ≤ self.now.max_attempts }
+    {
+        self.attempts
+    }
+
+    #[total]
+    pub fn max_attempts(&self) -> u32
+        ensures { result ≡ self.now.max_attempts }
+    {
+        self.max_attempts
+    }
+
+    #[total]
+    pub fn run_at(&self) -> u64
+        ensures { result ≡ self.now.run_at }
+    {
+        self.run_at
+    }
+
+    #[total]
+    pub fn lease_until(&self) -> u64
+        ensures { result ≡ self.now.lease_until }
+    {
+        self.lease_until
+    }
+
+    /// Whether the job is held under a lease that is still valid at `now`.
+    #[total]
+    pub fn held_at(&self, now: u64) -> bool
+        ensures { result ≡ true ↔ (self.now.state ≡ 1) × (now < self.now.lease_until) }
+    {
+        self.state == CLAIMED && now < self.lease_until
+    }
+
+    /// Takes the job for `lease_ms`: only a ready job whose `run_at` has come. The result is
+    /// claimed, has used one more attempt (its new token) and a lease that is valid at `now`.
+    /// A claimed job, valid lease or not, is never claimed here: an expired lease goes
+    /// through `reap` first.
+    #[total]
+    pub fn claim(&self, now: u64, lease_ms: u64) -> Option<Job>
+        ensures when { result ≢ None ↔ (self.now.state ≡ 0) × (self.now.run_at ≤ now) × (now < 4611686018427387903) × (0 < lease_ms) }
+        ensures claimed {
+            (j : types.Job) → result ≡ Some j
+            → (j.state ≡ 1) × (j.attempts ≡ self.now.attempts + 1) × (j.max_attempts ≡ self.now.max_attempts)
+              × (now < j.lease_until) × (j.lease_until ≡ specs.later now lease_ms)
+        }
+    {
+        if self.state != READY || self.run_at > now || now >= MAX_TIME_MS || lease_ms == 0 {
+            return None;
+        }
+        Some(Job {
+            state: CLAIMED,
+            attempts: self.attempts + 1,
+            max_attempts: self.max_attempts,
+            run_at: self.run_at,
+            lease_until: later(now, lease_ms),
+        })
+    }
+
+    /// What becomes of a job whose holder vanished: a claimed job whose lease has expired at
+    /// `now` is ready again at `now` if it has an attempt left, and dead if not. Every other
+    /// job, in particular one held under a valid lease, is returned unchanged.
+    #[total]
+    pub fn reap(&self, now: u64) -> Job
+        ensures kept { (result.attempts ≡ self.now.attempts) × (result.max_attempts ≡ self.now.max_attempts) }
+        ensures held { ((self.now.state ≡ 1) × (self.now.lease_until ≤ now) → ⊥) → result ≡ self.now }
+        ensures expired {
+            (self.now.state ≡ 1) × (self.now.lease_until ≤ now)
+            → (self.now.attempts < self.now.max_attempts → (result.state ≡ 0) × (result.attempts ≡ self.now.attempts))
+              × (self.now.attempts ≡ self.now.max_attempts → result.state ≡ 3)
+        }
+    {
+        if self.state != CLAIMED || self.lease_until > now {
+            return *self;
+        }
+        if self.attempts < self.max_attempts {
+            let at = if now > MAX_TIME_MS { MAX_TIME_MS } else { now };
+            Job { state: READY, attempts: self.attempts, max_attempts: self.max_attempts, run_at: at, lease_until: 0 }
+        } else {
+            Job { state: DEAD, attempts: self.attempts, max_attempts: self.max_attempts, run_at: self.run_at, lease_until: 0 }
+        }
+    }
+
+    /// Applies a handler's decision. `None` unless the job is claimed under the token the
+    /// decision was made with (the lease was lost to another worker otherwise). Complete is
+    /// done; fail is dead; retry is ready again after the delay if an attempt is left, and
+    /// dead if not. The number of attempts never changes here.
+    #[total]
+    pub fn settle(&self, decision: &Settled, now: u64) -> Option<Job>
+        ensures token { result ≢ None ↔ (self.now.state ≡ 1) × (self.now.attempts ≡ decision.now.attempt) }
+        ensures kept { (j : types.Job) → result ≡ Some j → (j.attempts ≡ self.now.attempts) × (j.max_attempts ≡ self.now.max_attempts) }
+        ensures done { (j : types.Job) → result ≡ Some j → decision.now.outcome ≡ 0 → j.state ≡ 2 }
+        ensures dead { (j : types.Job) → result ≡ Some j → decision.now.outcome ≡ 2 → j.state ≡ 3 }
+        ensures retry {
+            (j : types.Job) → result ≡ Some j → decision.now.outcome ≡ 1
+            → (self.now.attempts < self.now.max_attempts → (j.state ≡ 0) × (j.run_at ≡ specs.later now decision.now.delay))
+              × (self.now.attempts ≡ self.now.max_attempts → j.state ≡ 3)
+        }
+    {
+        if self.state != CLAIMED || self.attempts != decision.attempt {
+            return None;
+        }
+        let a = self.attempts;
+        let m = self.max_attempts;
+        if decision.outcome == 0 {
+            return Some(Job { state: DONE, attempts: a, max_attempts: m, run_at: self.run_at, lease_until: 0 });
+        }
+        if decision.outcome == 1 && a < m {
+            return Some(Job { state: READY, attempts: a, max_attempts: m, run_at: later(now, decision.delay), lease_until: 0 });
+        }
+        Some(Job { state: DEAD, attempts: a, max_attempts: m, run_at: self.run_at, lease_until: 0 })
+    }
+}
+
+/// How many jobs are in each state.
+#[derive(Drop, Clone, Copy)]
+pub struct Census {
+    pub ready: u64,
+    pub claimed: u64,
+    pub done: u64,
+    pub dead: u64,
+}
+
+/// Counts `jobs` by state. Every job is counted exactly once: the four counts add up to the
+/// number of jobs, so a step that keeps the number of jobs loses none.
+#[total]
+pub fn census(jobs: &[Job]) -> Census
+    ensures total { result.ready + result.claimed + result.done + result.dead ≡ length jobs.now }
+    ensures each {
+        (result.ready ≡ specs.count 0 jobs.now) × (result.claimed ≡ specs.count 1 jobs.now)
+        × (result.done ≡ specs.count 2 jobs.now) × (result.dead ≡ specs.count 3 jobs.now)
+    }
+{
+    let mut c = Census { ready: 0, claimed: 0, done: 0, dead: 0 };
+    for j in jobs {
+        if j.state == READY {
+            c.ready += 1;
+        } else if j.state == CLAIMED {
+            c.claimed += 1;
+        } else if j.state == DONE {
+            c.done += 1;
+        } else {
+            c.dead += 1;
+        }
+    }
+    c
+}
+
+/// One thing that can happen to a stored job.
+#[derive(Drop, Clone, Copy)]
+pub enum Event {
+    /// A worker asks for it at `now`, for `lease_ms`.
+    Claim { now: u64, lease_ms: u64 },
+    /// The reaper looks at it at `now`.
+    Reap { now: u64 },
+    /// Its holder's decision arrives at `now`.
+    Settle { decision: Settled, now: u64 },
+}
+
+/// The job after `event`. An event that does not apply leaves it unchanged; no event removes
+/// a job, lowers its attempts or changes its maximum.
+#[total]
+pub fn transition(job: &Job, event: &Event) -> Job
+    ensures kept { result.max_attempts ≡ job.now.max_attempts }
+    ensures grows { job.now.attempts ≤ result.attempts }
+    ensures bounded { result.attempts ≤ result.max_attempts }
+{
+    match event {
+        Event::Claim { now, lease_ms } => match job.claim(*now, *lease_ms) {
+            Some(j) => j,
+            None => *job,
+        },
+        Event::Reap { now } => job.reap(*now),
+        Event::Settle { decision, now } => match job.settle(decision, *now) {
+            Some(j) => j,
+            None => *job,
+        },
+    }
+}
+
+/// Appends every job of `xs` to `out`.
+#[total]
+fn push_jobs(out: &mut Vec<Job>, xs: &[Job])
+    ensures { out.new ≡ out.old ++ xs.now }
+{
+    for &x in xs {
+        out.push(x);
+    }
+}
+
+/// The queue after `event` happens to job `at` (no change if there is no such job): as many
+/// jobs as before, and every job before and after `at` unchanged. With `census`, no step
+/// loses or duplicates a job. The worker shell does the same to rows: it updates a job's row
+/// in place and never deletes one.
+#[total]
+pub fn step(jobs: &[Job], at: usize, event: &Event) -> Vec<Job>
+    ensures size { length result ≡ length jobs.now }
+    ensures before { take at result ≡ take at jobs.now }
+    ensures after { drop (at + 1) result ≡ drop (at + 1) jobs.now }
+{
+    let mut out: Vec<Job> = Vec::new();
+    if at >= jobs.len() {
+        push_jobs(&mut out, jobs);
+        return out;
+    }
+    let (head, rest) = jobs.split_at(at);
+    let (one, tail) = rest.split_at(1);
+    push_jobs(&mut out, head);
+    out.push(transition(&one[0], event));
+    push_jobs(&mut out, tail);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The claim a handler holds, and the decision it ends in
+// ---------------------------------------------------------------------------
+
+/// A job held by this worker. It is linear: it has no `Drop`, so it cannot be dropped,
+/// forgotten in a branch, or lost by an early return or `?`; the only ways to use it up are
+/// `complete`, `retry`, `retry_after` and `fail`, each of which returns the `Settled` the
+/// handler must return. A claim made anywhere but the worker settles nothing: the store
+/// checks the job id and the attempt (the lease token) it was granted under.
+pub struct Claim {
+    id: i64,
+    attempt: u32,
+    max_attempts: u32,
+    lease_until: u64,
+    backoff: Backoff,
+}
+
+/// Why a handler gave up on a job for good.
+#[derive(Drop, Clone, Copy)]
+pub enum FailReason {
+    /// The handler decided the job can never succeed.
+    Permanent,
+    /// The stored payload does not decode as the kind's payload type (the worker decides this
+    /// before any handler runs).
+    BadPayload,
+}
+
+/// The decision about one claimed job: its id, the attempt (token) it was made under, and
+/// what to do. Private fields: only the methods of `Claim` make one, each consuming it, so a
+/// handler's `Settled` comes from exactly one decision about exactly one claim.
+#[derive(Drop, Clone, Copy)]
+pub struct Settled {
+    id: i64,
+    attempt: u32,
+    outcome: u8,
+    delay: u64,
+    reason: u8,
+    ghost ok: { (outcome ≤ 2) × (delay ≤ 2592000000) × (reason ≤ 1) },
+}
+
+impl Claim {
+    /// The claim on job `id` under the attempt that `job` (claimed) holds. `None` unless the
+    /// job is claimed.
+    #[total]
+    pub fn granted(id: i64, job: &Job, backoff: Backoff) -> Option<Claim>
+        ensures { result ≢ None ↔ job.now.state ≡ 1 }
+    {
+        if job.state != CLAIMED {
+            return None;
+        }
+        Some(Claim { id, attempt: job.attempts, max_attempts: job.max_attempts, lease_until: job.lease_until, backoff })
+    }
+
+    #[total]
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// This run's attempt, from 1.
+    #[total]
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    /// When the lease ends (ms): a handler still running then may be run again elsewhere,
+    /// and its decision will be refused.
+    #[total]
+    pub fn lease_until(&self) -> u64 {
+        self.lease_until
+    }
+
+    /// Whether a retry would go to the dead set instead.
+    #[total]
+    pub fn is_last_attempt(&self) -> bool {
+        self.attempt >= self.max_attempts
+    }
+
+    /// The job is done.
+    #[total]
+    pub fn complete(self) -> Settled
+        ensures { (result.outcome ≡ 0) × (result.attempt ≡ self.attempt) }
+    {
+        let Claim { id, attempt, max_attempts: _, lease_until: _, backoff: _ } = self;
+        Settled { id, attempt, outcome: 0, delay: 0, reason: 0 }
+    }
+
+    /// Run again after the declared backoff for this attempt (dead if none is left).
+    #[total]
+    pub fn retry(self) -> Settled
+        ensures { (result.outcome ≡ 1) × (result.attempt ≡ self.attempt) }
+        ensures declared { result.delay ≡ specs.delay self.backoff.kind self.backoff.base self.backoff.cap self.attempt }
+    {
+        let Claim { id, attempt, max_attempts: _, lease_until: _, backoff } = self;
+        let delay = backoff.delay(attempt);
+        Settled { id, attempt, outcome: 1, delay, reason: 0 }
+    }
+
+    /// Run again after `at_least_ms` or the declared backoff, whichever is later (at most
+    /// 30 days): never sooner than the declaration allows.
+    #[total]
+    pub fn retry_after(self, at_least_ms: u64) -> Settled
+        ensures { (result.outcome ≡ 1) × (result.attempt ≡ self.attempt) }
+        ensures declared { specs.delay self.backoff.kind self.backoff.base self.backoff.cap self.attempt ≤ result.delay }
+    {
+        let Claim { id, attempt, max_attempts: _, lease_until: _, backoff } = self;
+        let declared = backoff.delay(attempt);
+        let asked = if at_least_ms > MAX_DELAY_MS { MAX_DELAY_MS } else { at_least_ms };
+        let delay = if asked > declared { asked } else { declared };
+        Settled { id, attempt, outcome: 1, delay, reason: 0 }
+    }
+
+    /// Give up: the job goes to the dead set now.
+    #[total]
+    pub fn fail(self, reason: FailReason) -> Settled
+        ensures { (result.outcome ≡ 2) × (result.attempt ≡ self.attempt) }
+    {
+        let Claim { id, attempt, max_attempts: _, lease_until: _, backoff: _ } = self;
+        let code = match reason {
+            FailReason::Permanent => 0,
+            FailReason::BadPayload => 1,
+        };
+        Settled { id, attempt, outcome: 2, delay: 0, reason: code }
+    }
+}
+
+impl Settled {
+    #[total]
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    #[total]
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    /// 0 complete, 1 retry, 2 fail.
+    #[total]
+    pub fn outcome(&self) -> u8
+        ensures { result ≡ self.now.outcome }
+    {
+        self.outcome
+    }
+
+    #[total]
+    pub fn delay(&self) -> u64 {
+        self.delay
+    }
+
+    /// The stable code recorded with the job: `ok`, `retry`, `failed` or `bad_payload`.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        if self.outcome == 0 {
+            "ok"
+        } else if self.outcome == 1 {
+            "retry"
+        } else if self.reason == 1 {
+            "bad_payload"
+        } else {
+            "failed"
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cron-like schedules
+// ---------------------------------------------------------------------------
+
+/// One field of a cron schedule: a set of values, built from `any`, `at`, `between`,
+/// `every` and `or`. Values out of the field's range are refused by `Cron::new`.
+#[derive(Drop, Clone, Copy)]
+pub struct Field {
+    bits: [bool; 64],
+    any: bool,
+}
+
+impl Field {
+    /// Every value (`*`).
+    #[total]
+    pub fn any() -> Field {
+        Field { bits: [true; 64], any: true }
+    }
+
+    /// Exactly `n`.
+    #[total]
+    pub fn at(n: u8) -> Field {
+        let mut bits: [bool; 64] = [false; 64];
+        let mut out_of_range = false;
+        if (n as usize) < 64 {
+            bits[n as usize] = true;
+        } else {
+            out_of_range = true;
+        }
+        if out_of_range {
+            bits[63] = true;
+        }
+        Field { bits, any: false }
+    }
+
+    /// `lo` to `hi`, both included (empty if `lo > hi`).
+    #[total]
+    pub fn between(lo: u8, hi: u8) -> Field {
+        let mut bits: [bool; 64] = [false; 64];
+        let lo64 = lo as u64;
+        let hi64 = hi as u64;
+        let mut i: usize = 0;
+        while i < 64 {
+            let v = i as u64;
+            if lo64 <= v && v <= hi64 {
+                bits[i] = true;
+            }
+            i += 1;
+        }
+        if hi > 63 && lo <= hi {
+            bits[63] = true;
+        }
+        Field { bits, any: false }
+    }
+
+    /// `start`, `start + step`, ... up to `last` (`*/15` on minutes is `every(0, 15, 59)`).
+    /// Values past 63 are dropped; `Cron::new` refuses values past the field's range.
+    #[total]
+    pub fn every(start: u8, step: u8, last: u8) -> Field {
+        let mut bits: [bool; 64] = [false; 64];
+        if step == 0 {
+            return Field { bits, any: false };
+        }
+        let first = start as u64;
+        let top = last as u64;
+        let stride = step as u64;
+        let mut i: usize = 0;
+        while i < 64 {
+            let v = i as u64;
+            if first <= v && v <= top && (v - first) % stride == 0 {
+                bits[i] = true;
+            }
+            i += 1;
+        }
+        Field { bits, any: false }
+    }
+
+    /// Either field's values.
+    #[total]
+    pub fn or(self, other: Field) -> Field {
+        let mut bits: [bool; 64] = [false; 64];
+        let mut i: usize = 0;
+        while i < 64 {
+            bits[i] = self.bits[i] || other.bits[i];
+            i += 1;
+        }
+        Field { bits, any: self.any && other.any }
+    }
+
+    /// Whether `n` is in the field.
+    #[total]
+    pub fn has(&self, n: u64) -> bool {
+        if n >= 64 {
+            return false;
+        }
+        self.bits[n as usize]
+    }
+
+    /// Whether `*`.
+    #[total]
+    pub fn is_any(&self) -> bool {
+        self.any
+    }
+}
+
+/// A cron schedule in UTC: minute, hour, day of month, month, day of week (0 is Sunday).
+/// When both day fields are restricted a day matches if either does, as in cron. Private
+/// fields: only `Cron::new` makes one, and it refuses a field that is empty or names a
+/// value outside its range, and a schedule that never matches in 8 years.
+#[derive(Drop, Clone, Copy)]
+pub struct Cron {
+    minute: Field,
+    hour: Field,
+    day: Field,
+    month: Field,
+    weekday: Field,
+}
+
+/// Whether `f` has a value in `lo..=hi` and none outside it.
+#[total]
+fn field_ok(f: &Field, lo: usize, hi: usize) -> bool {
+    if f.any {
+        return true;
+    }
+    let mut seen = false;
+    let mut i: usize = 0;
+    while i < 64 {
+        if f.bits[i] {
+            if i < lo || i > hi {
+                return false;
+            }
+            seen = true;
+        }
+        i += 1;
+    }
+    seen
+}
+
+/// Month (1 to 12) and day (1 to 31) of the day `days` after 1970-01-01, by H. Hinnant's
+/// `civil_from_days` for days on or after 0000-03-01. That this is the Gregorian calendar is
+/// tested (`tests/self_check.rs` walks every day from 1970 to 2400), not proved.
+#[total]
+pub fn month_day(days: u64) -> (u64, u64) {
+    let z = if days > 1000000000 { 1000000000 + 719468 } else { days + 719468 };
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year_days = 365 * yoe + yoe / 4 - yoe / 100;
+    let doy = if doe >= year_days { doe - year_days } else { 0 };
+    let mp = (5 * doy + 2) / 153;
+    let first = (153 * mp + 2) / 5;
+    let d = if doy >= first { doy - first + 1 } else { 1 };
+    let m = if mp < 10 { mp + 3 } else if mp >= 9 { mp - 9 } else { 1 };
+    (m, d)
+}
+
+impl Cron {
+    /// A schedule; `Err(BadCron)` if a field is empty, a field names a value out of its
+    /// range (minute 0-59, hour 0-23, day 1-31, month 1-12, weekday 0-6), or the schedule
+    /// does not match once in the 8 years from 1970 (such as 30 February).
+    #[total]
+    pub fn new(minute: Field, hour: Field, day: Field, month: Field, weekday: Field) -> Result<Cron, JobError> {
+        if !field_ok(&minute, 0, 59) || !field_ok(&hour, 0, 23) || !field_ok(&day, 1, 31) || !field_ok(&month, 1, 12)
+            || !field_ok(&weekday, 0, 6)
+        {
+            return Err(JobError::BadCron);
+        }
+        let cron = Cron { minute, hour, day, month, weekday };
+        match cron.next_after(0) {
+            Some(_) => Ok(cron),
+            None => Err(JobError::BadCron),
+        }
+    }
+
+    /// Whether the minute `m` (minutes since 1970-01-01 00:00 UTC) matches.
+    #[total]
+    pub fn matches(&self, m: u64) -> bool {
+        let days = m / 1440;
+        let in_day = m % 1440;
+        if !self.minute.has(in_day % 60) || !self.hour.has(in_day / 60) {
+            return false;
+        }
+        let (month, day) = month_day(days);
+        if !self.month.has(month) {
+            return false;
+        }
+        let weekday = (days + 4) % 7;
+        let by_day = self.day.has(day);
+        let by_weekday = self.weekday.has(weekday);
+        if self.day.any || self.weekday.any {
+            by_day && by_weekday
+        } else {
+            by_day || by_weekday
+        }
+    }
+
+    /// The first matching minute strictly after `after_ms`, as ms; `None` if none comes
+    /// within `CRON_HORIZON_MINUTES` or before `MAX_TIME_MS`.
+    #[total]
+    pub fn next_after(&self, after_ms: u64) -> Option<u64>
+        ensures later { (r : ℕ) → result ≡ Some r → after_ms < r }
+        ensures whole { (r : ℕ) → result ≡ Some r → r % 60000 ≡ 0 }
+        ensures bounded { (r : ℕ) → result ≡ Some r → r ≤ 4611686018427387903 }
+    {
+        if after_ms >= MAX_TIME_MS - CRON_HORIZON_MS {
+            return None;
+        }
+        let mut t = after_ms - after_ms % 60000 + 60000;
+        let mut k: u64 = 0;
+        while k < CRON_HORIZON_MINUTES {
+            if self.matches(t / 60000) {
+                return Some(t);
+            }
+            t += 60000;
+            k += 1;
+        }
+        None
+    }
+}
+
+/// When a schedule entry fires: every `interval` ms (at multiples of it since the epoch), or
+/// on a cron schedule. Private fields: built by `every` (checks the interval) or `cron`.
+#[derive(Drop, Clone, Copy)]
+pub struct Schedule {
+    kind: u8,
+    interval: u64,
+    cron: Cron,
+    ghost ok: { (kind ≤ 1) × (kind ≡ 0 → (1000 ≤ interval) × (interval ≤ 31622400000)) },
+}
+
+impl Schedule {
+    /// Every `interval_ms`, at multiples of it since 1970-01-01 UTC.
+    #[total]
+    pub fn every(interval_ms: u64) -> Result<Schedule, JobError> {
+        if interval_ms < MIN_INTERVAL_MS || interval_ms > MAX_INTERVAL_MS {
+            return Err(JobError::BadInterval);
+        }
+        Ok(Schedule { kind: 0, interval: interval_ms, cron: Cron::placeholder() })
+    }
+
+    /// On a cron schedule.
+    #[total]
+    pub fn cron(cron: Cron) -> Schedule {
+        Schedule { kind: 1, interval: 0, cron }
+    }
+
+    /// 0 every, 1 cron.
+    #[total]
+    pub fn kind(&self) -> u8 {
+        self.kind
+    }
+
+    #[total]
+    pub fn interval(&self) -> u64 {
+        self.interval
+    }
+
+    #[total]
+    pub fn cron_fields(&self) -> Cron {
+        self.cron
+    }
+
+    /// The first tick strictly after `after_ms`.
+    #[total]
+    pub fn next_after(&self, after_ms: u64) -> Option<u64>
+        ensures later { (r : ℕ) → result ≡ Some r → after_ms < r }
+        ensures bounded { (r : ℕ) → result ≡ Some r → r ≤ 4611686018427387903 }
+        ensures every { self.now.kind ≡ 0 → after_ms < 4611686018427387903 - 31622400000 → result ≢ None }
+        ensures within { (r : ℕ) → result ≡ Some r → self.now.kind ≡ 0 → (r ≤ after_ms + self.now.interval) × (r % self.now.interval ≡ 0) }
+    {
+        if self.kind == 0 {
+            if after_ms >= MAX_TIME_MS - MAX_INTERVAL_MS {
+                return None;
+            }
+            let next = (after_ms / self.interval + 1) * self.interval;
+            if next <= after_ms {
+                return None;
+            }
+            return Some(next);
+        }
+        self.cron.next_after(after_ms)
+    }
+}
+
+impl Cron {
+    /// Every minute; held by an `every` schedule, never read.
+    #[total]
+    fn placeholder() -> Cron {
+        Cron { minute: Field::any(), hour: Field::any(), day: Field::any(), month: Field::any(), weekday: Field::any() }
+    }
+
+    #[total]
+    pub fn minute(&self) -> Field {
+        self.minute
+    }
+
+    #[total]
+    pub fn hour(&self) -> Field {
+        self.hour
+    }
+
+    #[total]
+    pub fn day(&self) -> Field {
+        self.day
+    }
+
+    #[total]
+    pub fn month(&self) -> Field {
+        self.month
+    }
+
+    #[total]
+    pub fn weekday(&self) -> Field {
+        self.weekday
+    }
+}
+
+/// One entry of the app's schedule: on `schedule`, enqueue a job of the declared kind with
+/// this payload. Private fields: only `ScheduleEntry::new` makes one, from a `JobDecl<P>` and
+/// a `P`, so the payload has the kind's type.
+#[derive(Drop, Clone)]
+pub struct ScheduleEntry {
+    name: &'static str,
+    kind: &'static str,
+    payload: Vec<u8>,
+    schedule: Schedule,
+}
+
+impl ScheduleEntry {
+    /// `Err(BadName)` for a name that is not `[a-z][a-z0-9_]*` of 1 to 48 bytes, and
+    /// `Err(PayloadTooLarge)` for a payload over 4096 bytes. Not `#[total]`: it calls the
+    /// payload's `encode`, which a trait impl supplies.
+    pub fn new<P: Payload>(name: &'static str, decl: &JobDecl<P>, payload: &P, schedule: Schedule) -> Result<ScheduleEntry, JobError> {
+        if !valid_name(name) {
+            return Err(JobError::BadName);
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        payload.encode(&mut bytes);
+        if bytes.len() > MAX_PAYLOAD_BYTES {
+            return Err(JobError::PayloadTooLarge);
+        }
+        Ok(ScheduleEntry { name, kind: decl.name, payload: bytes, schedule })
+    }
+
+    #[total]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The job kind it enqueues.
+    #[total]
+    pub fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    #[total]
+    pub fn payload(&self) -> &[u8] {
+        self.payload.as_slice()
+    }
+
+    #[total]
+    pub fn schedule(&self) -> Schedule {
+        self.schedule
+    }
+}
+
+/// Where one schedule entry is: the next tick it will fire. Each tick is fired at most once
+/// by a cursor, and the next tick only moves forward. (Across processes the store's unique
+/// (entry, tick) row makes it at most once in all.)
+#[derive(Drop, Clone, Copy)]
+pub struct Cursor {
+    next: u64,
+    ghost ok: { next ≤ 4611686018427387903 },
+}
+
+impl Cursor {
+    /// A cursor whose first tick is the first one strictly after `after_ms`.
+    #[total]
+    pub fn start(schedule: &Schedule, after_ms: u64) -> Cursor
+        ensures { after_ms < 4611686018427387903 → after_ms < result.next }
+    {
+        match schedule.next_after(after_ms) {
+            Some(t) => Cursor { next: t },
+            None => Cursor { next: MAX_TIME_MS },
+        }
+    }
+
+    #[total]
+    pub fn next(&self) -> u64
+        ensures { result ≡ self.now.next }
+    {
+        self.next
+    }
+
+    /// At `now`: if the next tick has come, returns it and moves to the first tick strictly
+    /// after `now` (ticks missed while nothing polled are skipped, not fired in a burst).
+    /// Otherwise returns `None` and stays.
+    #[total]
+    pub fn poll(&mut self, schedule: &Schedule, now: u64) -> Option<u64>
+        ensures fired { (t : ℕ) → result ≡ Some t → (t ≡ self.old.next) × (t ≤ now) }
+        ensures moved { (t : ℕ) → result ≡ Some t → now < 4611686018427387903 → (now < self.new.next) × (t < self.new.next) }
+        ensures waits { result ≡ None → self.new.next ≡ self.old.next }
+    {
+        if now < self.next {
+            return None;
+        }
+        let tick = self.next;
+        self.next = match schedule.next_after(now) {
+            Some(t) => t,
+            None => MAX_TIME_MS,
+        };
+        Some(tick)
+    }
+}

@@ -1,0 +1,43 @@
+-- Answers to the goals that the default tactic leaves: that a blob's path continues past
+-- the root only with `[0-9a-z/-]`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, refl, take, true, ℕ, ⊤,
+    ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use append_assoc, append-nil
+from native.List use get_elem?, get_or, drop_left, get_elem?-eq-get_or, drop_of_length-le
+from Rattle.cascabel_files.specs use blob_tail, hex, hex1, tail_ok
+from Rattle.cascabel_files.crate.proofs.Lemmas use blob_tail-tail, root-step
+from Rattle.cascabel_files.crate.needs use
+    paths-blob_path-returns-clause-tail-goal, paths-root_ok-returns-then-not-is_root_byte-goal, paths-root_ok-returns-goal
+
+pub paths-blob_path-returns-clause-tail {𝓁} : paths-blob_path-returns-clause-tail-goal {𝓁}
+paths-blob_path-returns-clause-tail known =
+    let r = known.args.root.now.path in
+    let bs = known.args.d.now.bytes in
+    let whole : known.borrow-push_all-2.new ≡ r ++ blob_tail bs =
+        grind (known.new-out.ensures.value, known.as_slice.ensures.value, known.push_all.ensures.value,
+               known.push.ensures.value, known.as_slice-bytes.ensures.value, known.element-bytes.is,
+               known.push_hex.ensures.value, known.push-2.ensures.value, known.element-bytes-2.is,
+               known.push_hex-2.ensures.value, known.push-3.ensures.value, known.hex_encode-h.ensures.value,
+               known.as_slice-2.ensures.value, known.push_all-2.ensures.value, append_assoc, append-nil,
+               get_elem?-eq-get_or) in
+    grind (whole, drop_left r (blob_tail bs), blob_tail-tail bs)
+
+pub paths-root_ok-returns-then-not-is_root_byte {𝓁} : paths-root_ok-returns-then-not-is_root_byte-goal {𝓁}
+paths-root_ok-returns-then-not-is_root_byte known =
+    let inv = known.loop-i.invariant in
+    let st = root-step known.args.path.now known.loop-i.i known.element-path.value known.element-path.is in
+    grind (inv.2, inv.3, st, known.is_root_byte.ensures.value, known.if-not-is_root_byte.is)
+
+pub paths-root_ok-returns {𝓁} : paths-root_ok-returns-goal {𝓁}
+paths-root_ok-returns known =
+    let inv = known.loop-i.invariant in
+    let z : drop known.loop-i.i known.args.path.now ≡ [] =
+        drop_of_length-le known.args.path.now {i = known.loop-i.i}
+          (grind (inv.0, known.loop-i-test.is, known.len-n.ensures.value)) in
+    grind (inv.2, inv.3, z)

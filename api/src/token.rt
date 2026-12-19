@@ -1,0 +1,414 @@
+// Scoped Bearer API token parsing (`csk_<env>_<prefix>_<secret>`) and verification.
+//
+// `ApiPrincipal` has private fields and can only be constructed by `verify_token` /
+// `verify_token_against_digest`, whose proved contracts enforce:
+//   1. `record.revoked == false`
+//   2. `now_ms < record.expires_at_ms` (strict expiry)
+//   3. `(record.scopes & required_scopes) == required_scopes`
+//   4. `env` and `prefix` match AND `ct_eq(sha256(secret), record.secret_hash) == true`
+
+use cascabel_crypto::{ct_eq, sha256};
+
+use crate::cors::{bytes_eq, copy_bytes};
+use crate::error::TokenError;
+
+/// Maximum byte length accepted for an `Authorization` header.
+pub const MAX_BEARER_HEADER_BYTES: usize = 256;
+pub const MIN_ENV_LEN: usize = 2;
+pub const MAX_ENV_LEN: usize = 16;
+pub const MIN_PREFIX_LEN: usize = 4;
+pub const MAX_PREFIX_LEN: usize = 16;
+pub const MIN_SECRET_LEN: usize = 32;
+pub const MAX_SECRET_LEN: usize = 128;
+pub const SHA256_BYTES: usize = 32;
+
+#[total]
+fn is_lower_alnum(b: u8) -> bool
+    ensures { result ≡ specs.lower_alnum b }
+{
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+}
+
+#[total]
+fn is_lower_hex(b: u8) -> bool
+    ensures { result ≡ specs.lower_hex b }
+{
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+}
+
+#[total]
+fn is_bearer_prefix(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.bearer_scheme bytes.now }
+{
+    bytes.len() >= 7
+        && (bytes[0] == 66 || bytes[0] == 98)
+        && (bytes[1] == 69 || bytes[1] == 101)
+        && (bytes[2] == 65 || bytes[2] == 97)
+        && (bytes[3] == 82 || bytes[3] == 114)
+        && (bytes[4] == 69 || bytes[4] == 101)
+        && (bytes[5] == 82 || bytes[5] == 114)
+        && bytes[6] == 32
+}
+
+/// Validated `Bearer csk_<env>_<prefix>_<secret>` token components.
+#[derive(Drop, Clone)]
+pub struct ParsedBearer {
+    env: Vec<u8>,
+    prefix: Vec<u8>,
+    secret: Vec<u8>,
+    ghost ok: {
+        (2 ≤ length env)
+          × (length env ≤ 16)
+          × (4 ≤ length prefix)
+          × (length prefix ≤ 16)
+          × (32 ≤ length secret)
+          × (length secret ≤ 128)
+          × (specs.all_lower_alnum env ≡ true)
+          × (specs.all_lower_alnum prefix ≡ true)
+          × (specs.all_lower_hex secret ≡ true)
+    },
+}
+
+impl ParsedBearer {
+    #[total]
+    pub fn env(&self) -> &[u8]
+        ensures { result.now ≡ self.now.env }
+    {
+        self.env.as_slice()
+    }
+
+    #[total]
+    pub fn prefix(&self) -> &[u8]
+        ensures { result.now ≡ self.now.prefix }
+    {
+        self.prefix.as_slice()
+    }
+}
+
+/// Stored API token metadata (never holds plaintext secret, only `sha256(secret)`).
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub struct TokenRecord {
+    pub tenant_id: u64,
+    pub token_id: u64,
+    pub env: Vec<u8>,
+    pub prefix: Vec<u8>,
+    pub secret_hash: Vec<u8>,
+    pub scopes: u64,
+    pub expires_at_ms: u64,
+    pub revoked: bool,
+}
+
+impl TokenRecord {
+    /// Builds a `TokenRecord` by hashing `raw_secret` with `cascabel_crypto::sha256`.
+    #[total]
+    pub fn from_raw_secret(
+        tenant_id: u64,
+        token_id: u64,
+        env: &[u8],
+        prefix: &[u8],
+        raw_secret: &[u8],
+        scopes: u64,
+        expires_at_ms: u64,
+        revoked: bool,
+    ) -> TokenRecord {
+        TokenRecord {
+            tenant_id,
+            token_id,
+            env: copy_bytes(env),
+            prefix: copy_bytes(prefix),
+            secret_hash: sha256(raw_secret),
+            scopes,
+            expires_at_ms,
+            revoked,
+        }
+    }
+}
+
+/// Authenticated API principal. Fields are private; only `verify_token` and
+/// `verify_token_against_digest` construct one.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct ApiPrincipal {
+    tenant_id: u64,
+    token_id: u64,
+    granted_scopes: u64,
+    required_scopes: u64,
+    ghost scopes_ok: { bit_and granted_scopes required_scopes ≡ required_scopes },
+}
+
+impl ApiPrincipal {
+    #[total]
+    pub fn tenant_id(&self) -> u64
+        ensures { result ≡ self.now.tenant_id }
+    {
+        self.tenant_id
+    }
+
+    #[total]
+    pub fn token_id(&self) -> u64
+        ensures { result ≡ self.now.token_id }
+    {
+        self.token_id
+    }
+
+    #[total]
+    pub fn granted_scopes(&self) -> u64
+        ensures { result ≡ self.now.granted_scopes }
+    {
+        self.granted_scopes
+    }
+
+    #[total]
+    pub fn required_scopes(&self) -> u64
+        ensures { result ≡ self.now.required_scopes }
+    {
+        self.required_scopes
+    }
+
+    #[total]
+    pub fn has_scope(&self, scope_mask: u64) -> bool {
+        (self.granted_scopes & scope_mask) == scope_mask
+    }
+}
+
+/// Computes the 32-byte SHA-256 digest of a token secret.
+#[total]
+pub fn hash_token_secret(secret: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 32 }
+{
+    sha256(secret)
+}
+
+#[total]
+fn scan_lower_alnum_segment(bytes: &[u8], start: usize, min_len: usize, max_len: usize) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures ok {
+        (end : ℕ) → result ≡ Some end →
+            (start + min_len ≤ end)
+              × (end ≤ start + max_len)
+              × (end < length bytes.now)
+              × (specs.byte_at_eq bytes.now end 95 ≡ true)
+              × (specs.all_lower_alnum (take (end - start) (drop start bytes.now)) ≡ true)
+    }
+{
+    let mut i: usize = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 95 {
+            let seg_len = i - start;
+            if seg_len >= min_len && seg_len <= max_len {
+                return Some(i);
+            }
+            return None;
+        }
+        if !is_lower_alnum(b) {
+            return None;
+        }
+        if i - start >= max_len {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+#[total]
+fn copy_range(bytes: &[u8], start: usize, end: usize) -> Vec<u8>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { result ≡ take (end - start) (drop start bytes.now) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = start;
+    while i < end {
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn copy_from(bytes: &[u8], start: usize) -> Vec<u8>
+    requires { start ≤ length bytes.now }
+    ensures { result ≡ drop start bytes.now }
+{
+    copy_range(bytes, start, bytes.len())
+}
+
+/// Parses `Authorization: Bearer csk_<env>_<prefix>_<secret>` without panicking.
+///
+/// Enforces exact `Bearer ` prefix, `csk_` token tag, `[a-z0-9]` env (`2..=16`),
+/// `[a-z0-9]` prefix (`4..=16`), and `[0-9a-f]` secret (`32..=128`).
+#[total]
+pub fn parse_bearer(auth_header: &[u8]) -> Result<ParsedBearer, TokenError>
+    ensures empty {
+        (length auth_header.now ≡ 0) → result ≡ Err types.error-TokenError.MissingHeader
+    }
+    ensures ok {
+        (p : types.token-ParsedBearer) → result ≡ Ok p →
+            (length auth_header.now ≤ 256)
+              × (specs.bearer_scheme auth_header.now ≡ true)
+              × (specs.csk_token_parts (drop 7 auth_header.now) p.env p.prefix p.secret ≡ true)
+    }
+{
+    if auth_header.len() == 0 {
+        return Err(TokenError::MissingHeader);
+    }
+    if auth_header.len() > MAX_BEARER_HEADER_BYTES {
+        return Err(TokenError::MalformedToken);
+    }
+    if !is_bearer_prefix(auth_header) {
+        return Err(TokenError::NotBearer);
+    }
+    // Check `csk_` right after `"Bearer "` (bytes 7..11).
+    if auth_header.len() < 11
+        || auth_header[7] != 99
+        || auth_header[8] != 115
+        || auth_header[9] != 107
+        || auth_header[10] != 95
+    {
+        return Err(TokenError::MalformedToken);
+    }
+
+    let env_start: usize = 11;
+    let env_end = match scan_lower_alnum_segment(auth_header, env_start, MIN_ENV_LEN, MAX_ENV_LEN) {
+        Some(idx) => idx,
+        None => return Err(TokenError::MalformedToken),
+    };
+    let prefix_start = env_end + 1;
+    let prefix_end = match scan_lower_alnum_segment(auth_header, prefix_start, MIN_PREFIX_LEN, MAX_PREFIX_LEN) {
+        Some(idx) => idx,
+        None => return Err(TokenError::MalformedToken),
+    };
+    let secret_start = prefix_end + 1;
+    let secret_len = auth_header.len() - secret_start;
+    if secret_len < MIN_SECRET_LEN || secret_len > MAX_SECRET_LEN {
+        return Err(TokenError::MalformedToken);
+    }
+    let mut i: usize = secret_start;
+    while i < auth_header.len() {
+        if !is_lower_hex(auth_header[i]) {
+            return Err(TokenError::MalformedToken);
+        }
+        i += 1;
+    }
+
+    let env = copy_range(auth_header, env_start, env_end);
+    let prefix = copy_range(auth_header, prefix_start, prefix_end);
+    let secret = copy_from(auth_header, secret_start);
+    Ok(ParsedBearer { env, prefix, secret })
+}
+
+/// Verifies `parsed` against `record` using a precomputed SHA-256 digest of `parsed.secret`.
+///
+/// Proved authorization & liveness contracts: returns `Ok(ApiPrincipal)` ONLY when:
+///   1. `record.revoked == false`
+///   2. `now_ms < record.expires_at_ms`
+///   3. `(record.scopes & required_scopes) == required_scopes`
+///   4. `env` and `prefix` match AND `ct_eq(computed_digest, record.secret_hash) == true`
+#[total]
+pub fn verify_token_against_digest(
+    parsed: &ParsedBearer,
+    record: &TokenRecord,
+    now_ms: u64,
+    required_scopes: u64,
+    computed_digest: &[u8],
+) -> Result<ApiPrincipal, TokenError>
+    ensures ok {
+        (p : types.token-ApiPrincipal) → result ≡ Ok p →
+            (record.now.revoked ≡ false)
+              × (now_ms < record.now.expires_at_ms)
+              × (bit_and record.now.scopes required_scopes ≡ required_scopes)
+              × (specs.eq_bytes parsed.now.env record.now.env ≡ true)
+              × (specs.eq_bytes parsed.now.prefix record.now.prefix ≡ true)
+              × (length record.now.secret_hash ≡ 32)
+              × (computed_digest.now ≡ record.now.secret_hash)
+              × (p.tenant_id ≡ record.now.tenant_id)
+              × (p.token_id ≡ record.now.token_id)
+              × (p.granted_scopes ≡ record.now.scopes)
+              × (p.required_scopes ≡ required_scopes)
+    }
+    ensures refuses_revoked {
+        (record.now.revoked ≡ true) →
+            (p : types.token-ApiPrincipal) → result ≢ Ok p
+    }
+    ensures refuses_expired {
+        (record.now.expires_at_ms ≤ now_ms) →
+            (p : types.token-ApiPrincipal) → result ≢ Ok p
+    }
+    ensures refuses_missing_scope {
+        (bit_and record.now.scopes required_scopes ≢ required_scopes) →
+            (p : types.token-ApiPrincipal) → result ≢ Ok p
+    }
+    ensures refuses_digest_mismatch {
+        (computed_digest.now ≢ record.now.secret_hash) →
+            (p : types.token-ApiPrincipal) → result ≢ Ok p
+    }
+{
+    if record.secret_hash.len() != SHA256_BYTES {
+        return Err(TokenError::InvalidRecord);
+    }
+    if !bytes_eq(parsed.env.as_slice(), record.env.as_slice())
+        || !bytes_eq(parsed.prefix.as_slice(), record.prefix.as_slice())
+    {
+        return Err(TokenError::PrefixMismatch);
+    }
+    if !ct_eq(computed_digest, record.secret_hash.as_slice()) {
+        return Err(TokenError::InvalidSecret);
+    }
+    if record.revoked {
+        return Err(TokenError::Revoked);
+    }
+    if now_ms >= record.expires_at_ms {
+        return Err(TokenError::Expired);
+    }
+    if (record.scopes & required_scopes) != required_scopes {
+        return Err(TokenError::InsufficientScope);
+    }
+    Ok(ApiPrincipal {
+        tenant_id: record.tenant_id,
+        token_id: record.token_id,
+        granted_scopes: record.scopes,
+        required_scopes,
+    })
+}
+
+/// Verifies a parsed Bearer token against `record` at `now_ms` for `required_scopes`.
+///
+/// Computes `sha256(parsed.secret)` and checks `ct_eq` against `record.secret_hash`,
+/// enforcing non-revocation, strict expiry (`now_ms < expires_at_ms`), prefix/env match,
+/// and scope bitmask inclusion.
+#[total]
+pub fn verify_token(
+    parsed: &ParsedBearer,
+    record: &TokenRecord,
+    now_ms: u64,
+    required_scopes: u64,
+) -> Result<ApiPrincipal, TokenError>
+    ensures ok {
+        (p : types.token-ApiPrincipal) → result ≡ Ok p →
+            (record.now.revoked ≡ false)
+              × (now_ms < record.now.expires_at_ms)
+              × (bit_and record.now.scopes required_scopes ≡ required_scopes)
+              × (specs.eq_bytes parsed.now.env record.now.env ≡ true)
+              × (specs.eq_bytes parsed.now.prefix record.now.prefix ≡ true)
+              × (length record.now.secret_hash ≡ 32)
+              × (p.tenant_id ≡ record.now.tenant_id)
+              × (p.token_id ≡ record.now.token_id)
+              × (p.granted_scopes ≡ record.now.scopes)
+              × (p.required_scopes ≡ required_scopes)
+    }
+    ensures refuses_revoked {
+        (record.now.revoked ≡ true) →
+            (p : types.token-ApiPrincipal) → result ≢ Ok p
+    }
+    ensures refuses_expired {
+        (record.now.expires_at_ms ≤ now_ms) →
+            (p : types.token-ApiPrincipal) → result ≢ Ok p
+    }
+    ensures refuses_missing_scope {
+        (bit_and record.now.scopes required_scopes ≢ required_scopes) →
+            (p : types.token-ApiPrincipal) → result ≢ Ok p
+    }
+{
+    let digest = sha256(parsed.secret.as_slice());
+    verify_token_against_digest(parsed, record, now_ms, required_scopes, digest.as_slice())
+}

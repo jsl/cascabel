@@ -1,0 +1,54 @@
+-- specs/Blob.antt run on bytes the Rattle build produced (by `refl`).
+-- The stopwatch blob and message are copied from tests/gen_wtraces.rs's output
+-- (stopwatch.wtrace.json, step 2: message `start` at now = 1000, and the model after it).
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, None, Some, [], false, true, pos, refl, ◌≡◌, ◌∷◌
+from RattleIntegers.Integer use negsuc
+from Rattle.client_expr.specs use STy, t_int, t_bool, SValue, v_int, v_bool, a_none, a_int
+from Rattle.client_wasm.specs.Blob use encode_values, decode_model, encode_message, decode_message_with, SMessage, no_message
+
+abbrev sw_tys : List STy
+sw_tys = t_bool ∷ t_int ∷ t_int ∷ t_int ∷ t_int ∷ []
+
+abbrev sw_model : List SValue
+sw_model = v_bool true ∷ v_int (pos 1000) ∷ v_int (pos 0) ∷ v_int (pos 1000) ∷ v_int (pos 0) ∷ []
+
+pub sw_encodes : encode_values sw_model ≡ (1 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+sw_encodes = refl
+
+pub sw_decodes : decode_model sw_tys (1 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ Some sw_model
+sw_decodes = refl
+
+pub minus_one : encode_values (v_int (negsuc 0) ∷ []) ≡ (255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ [])
+minus_one = refl
+
+pub clamps : decode_model (t_int ∷ []) (255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 127 ∷ []) ≡ Some (v_int (pos 9007199254740991) ∷ [])
+clamps = refl
+
+pub bool_two : decode_model (t_bool ∷ []) (2 ∷ []) ≡ None
+bool_two = refl
+
+pub too_long : decode_model (t_bool ∷ []) (1 ∷ 0 ∷ []) ≡ None
+too_long = refl
+
+abbrev start : SMessage
+start = record { tag = 2 ; arg = a_none ; now = pos 1000 }
+
+pub start_encodes : encode_message start ≡ (2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+start_encodes = refl
+
+-- stopwatch's three messages take no payload
+pub start_decodes : decode_message_with (0 ∷ 0 ∷ 0 ∷ []) (2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ start
+start_decodes = refl
+
+pub short_is_none : decode_message_with (0 ∷ 0 ∷ 0 ∷ []) (2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ no_message
+short_is_none = refl
+
+pub unknown_tag : decode_message_with (0 ∷ 0 ∷ []) (2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ no_message
+unknown_tag = refl
+
+-- an Int argument on a message without payload is dropped
+pub int_dropped : decode_message_with (0 ∷ 0 ∷ 0 ∷ []) (encode_message (record { tag = 1 ; arg = a_int (pos 5) ; now = pos 0 }))
+    ≡ record { tag = 1 ; arg = a_none ; now = pos 0 }
+int_dropped = refl

@@ -1,0 +1,114 @@
+-- Sizes of checks: every element of an And/Or list is smaller than the list. These answer the
+-- termination goals of the derived Drop/Clone/PartialEq of `Check`, and of check_eval,
+-- check_depth, check_type_issue, encode_check.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, true, false, eqb, Bool, inl, inr, ◌⊎◌, ⊤
+from native.List use get_elem?, length, get_elem?-eq-none
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Traits.Cmp use list_eq
+from RattleOwnership.References use RefValue
+from std.Option use Option
+from std.Option use some, none
+from Rattle.db_schema.types use check-Check, check-Check-list, check-Check-list-back, check-Check-list-nil, check-Check-list-cons
+from Rattle.db_schema.specs use checks_text, checks_list_text, checks_count, fields_ok, fspecs_of, bytes_eq, check_size, checks_size, sizes, and_list, or_list, and_of, or_of, check_of, cand, cor, at, vals_of, val_of, vnull
+from Rattle.db_schema.types use check-Check-list-view, value-Value, def-FieldDef
+
+pub back_cons : (y : check-Check) (ys : List check-Check) → check-Check-list-back (y ∷ ys) ≡ check-Check-list-cons y (check-Check-list-back ys)
+back_cons y ys = refl
+
+pub elem_smaller : (l : List check-Check) (i : ℕ) (x : check-Check) → get_elem? l i ≡ some x → check_size x ≤ checks_size (check-Check-list-back l)
+elem_smaller [] i x h = absurd grind
+elem_smaller (y ∷ ys) zero x h = grind
+elem_smaller (y ∷ ys) (suc i) x h = let ih = elem_smaller ys i x h in omega
+
+pub back_sizes : (l : List check-Check) → checks_size (check-Check-list-back l) ≡ sizes l
+back_sizes [] = refl
+back_sizes (y ∷ ys) = let ih = back_sizes ys in grind
+
+pub back_and : (l : List check-Check) → and_of (check-Check-list-back l) ≡ and_list l
+back_and [] = refl
+back_and (y ∷ ys) = let ih = back_and ys in grind
+
+pub back_or : (l : List check-Check) → or_of (check-Check-list-back l) ≡ or_list l
+back_or [] = refl
+back_or (y ∷ ys) = let ih = back_or ys in grind
+
+-- A row's value at a column, as the spec's `at` sees it.
+pub at_vals_some : (vs : List value-Value) (i : ℕ) (v : value-Value) → get_elem? vs i ≡ some v → at (vals_of vs) i ≡ val_of v
+at_vals_some [] i v h = absurd grind
+at_vals_some (w ∷ ws) zero v h = grind
+at_vals_some (w ∷ ws) (suc i) v h = at_vals_some ws i v h
+
+pub at_vals_none : (vs : List value-Value) (i : ℕ) → get_elem? vs i ≡ none → at (vals_of vs) i ≡ vnull
+at_vals_none [] i h = refl
+at_vals_none (w ∷ ws) zero h = absurd grind
+at_vals_none (w ∷ ws) (suc i) h = at_vals_none ws i h
+
+-- What `slice.get(i)` returned, as a fact about the list.
+pub get_some : {A : Type 0} (vs : List A) (i : ℕ) (res : Option (RefValue A)) (x : RefValue A)
+  → Gets (i < length vs) (λ el. HasAt vs i el.now) res → res ≡ some x → get_elem? vs i ≡ some x.now
+get_some vs i none x g eq = absurd grind
+get_some vs i (some y) x g eq = let y_is : y ≡ x = cc in grind
+
+pub get_none : {A : Type 0} (vs : List A) (i : ℕ) (res : Option (RefValue A))
+  → Gets (i < length vs) (λ el. HasAt vs i el.now) res → res ≡ none → get_elem? vs i ≡ none
+get_none vs i none g eq = get_elem?-eq-none vs {n = i} omega
+get_none vs i (some y) g eq = absurd grind
+
+pub bytes_eq_self : (a : List ℕ) → bytes_eq a a ≡ true
+bytes_eq_self [] = refl
+bytes_eq_self (x ∷ xs) = let ih = bytes_eq_self xs in grind
+
+pub bytes_eq_same : (a b : List ℕ) → bytes_eq a b ≡ true → a ≡ b
+bytes_eq_same [] [] h = refl
+bytes_eq_same [] (y ∷ ys) h = absurd grind
+bytes_eq_same (x ∷ xs) [] h = absurd grind
+bytes_eq_same (x ∷ xs) (y ∷ ys) h =
+  let hx : eqb x y ≡ true = grind in
+  let hs : bytes_eq xs ys ≡ true = grind in
+  let ih = bytes_eq_same xs ys hs in
+  grind
+
+pub bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub fields_ok_length : (fs : List def-FieldDef) (vs : List value-Value) → fields_ok (fspecs_of fs) (vals_of vs) ≡ true → length fs ≡ length vs
+fields_ok_length [] [] h = refl
+fields_ok_length [] (v ∷ vs) h = absurd grind
+fields_ok_length (f ∷ fs) [] h = absurd grind
+fields_ok_length (f ∷ fs) (v ∷ vs) h =
+  let hs : fields_ok (fspecs_of fs) (vals_of vs) ≡ true = grind in
+  let ih = fields_ok_length fs vs hs in
+  omega
+
+pub fields_ok_unequal : (fs : List def-FieldDef) (vs : List value-Value) → (length fs ≡ length vs → ⊥) → fields_ok (fspecs_of fs) (vals_of vs) ≡ false
+fields_ok_unequal fs vs ne = elim (bool_cases (fields_ok (fspecs_of fs) (vals_of vs))) [
+  | inl h ↦ absurd (ne (fields_ok_length fs vs h))
+  | inr h ↦ h
+  ]
+
+-- The proof inside an `exact` that computes to `some`.
+abbrev pub IsSome : {A : Type 0} → Option A → Type 0
+IsSome none = ⊥
+IsSome (some x) = ⊤
+
+pub from_some : {A : Type 0} (o : Option A) → IsSome o → A
+from_some none h = absurd h
+from_some (some x) h = x
+
+-- `==` on byte slices is the spec's `bytes_eq`, given that `==` on bytes is `eqb`.
+pub list_eq_bytes : (eq : ℕ → ℕ → Bool) → ((x y : ℕ) → eq x y ≡ eqb x y) → (a b : List ℕ) → list_eq eq a b ≡ bytes_eq a b
+list_eq_bytes eq h [] [] = refl
+list_eq_bytes eq h [] (y ∷ ys) = refl
+list_eq_bytes eq h (x ∷ xs) [] = refl
+list_eq_bytes eq h (x ∷ xs) (y ∷ ys) = let ih = list_eq_bytes eq h xs ys in let e = h x y in grind
+
+pub back_text : (l : List check-Check) → checks_text (check-Check-list-back l) ≡ checks_list_text l
+back_text [] = refl
+back_text (y ∷ ys) = let ih = back_text ys in grind
+
+pub back_count : (l : List check-Check) → checks_count (check-Check-list-back l) ≡ length l
+back_count [] = refl
+back_count (y ∷ ys) = let ih = back_count ys in grind

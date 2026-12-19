@@ -1,0 +1,116 @@
+[
+ {
+  "name": "redeem accepts at the moment of expiry",
+  "file": "src/lib.rt",
+  "old": "if now.seconds >= token.expires_at {",
+  "new": "if now.seconds > token.expires_at {"
+ },
+ {
+  "name": "redeem accepts a wrong secret",
+  "file": "src/lib.rt",
+  "old": "        if !matched {\n            return Redeemed",
+  "new": "        if false && !matched {\n            return Redeemed"
+ },
+ {
+  "name": "a completed reset keeps the epoch (sessions survive)",
+  "file": "src/lib.rt",
+  "old": "                verified: true,\n                epoch: self.epoch + 1,",
+  "new": "                verified: true,\n                epoch: self.epoch,"
+ },
+ {
+  "name": "a spent token is handed back as issued",
+  "file": "src/lib.rt",
+  "old": "            return Redeemed { account: *self, token: *token, outcome };",
+  "new": "            return Redeemed { account: *self, token: token.with_state(TokenState::Issued), outcome };"
+ },
+ {
+  "name": "redeem skips the current-token check (superseded tokens work)",
+  "file": "src/lib.rt",
+  "old": "        if !self.current(token) {",
+  "new": "        if false {"
+ },
+ {
+  "name": "redeem skips the purpose check",
+  "file": "src/lib.rt",
+  "old": "        if token.purpose != purpose || token.user != self.user {",
+  "new": "        if token.user != self.user {"
+ },
+ {
+  "name": "issue does not move the serial (older tokens stay usable)",
+  "file": "src/lib.rt",
+  "old": "        let next = serial + 1;",
+  "new": "        let next = serial;"
+ },
+ {
+  "name": "issuing a verify token moves the reset serial",
+  "file": "src/lib.rt",
+  "old": "                epoch: self.epoch,\n                verify_serial: next,\n                reset_serial: self.reset_serial,",
+  "new": "                epoch: self.epoch,\n                verify_serial: self.verify_serial,\n                reset_serial: next,"
+ },
+ {
+  "name": "unverified accounts may always sign in",
+  "file": "src/lib.rt",
+  "old": "        if self.verified || policy == SignInPolicy::AllowUnverified {",
+  "new": "        if true {"
+ },
+ {
+  "name": "the answer depends on the plan (enumeration)",
+  "file": "src/lib.rt",
+  "old": "    let _ = plan;\n    Ack { sealed: 0 }",
+  "new": "    Ack { sealed: if plan == Plan::NoAccount { 1 } else { 0 } }"
+ },
+ {
+  "name": "forgot-password ignores unverified accounts",
+  "file": "src/lib.rt",
+  "old": "        Known::Absent => Plan::NoAccount,\n        _ => Plan::SendReset,",
+  "new": "        Known::Absent => Plan::NoAccount,\n        Known::Unverified => Plan::NoAccount,\n        _ => Plan::SendReset,"
+ },
+ {
+  "name": "password minimum off by one",
+  "file": "src/lib.rt",
+  "old": "        if password.len() < self.min {",
+  "new": "        if password.len() + 1 < self.min {"
+ },
+ {
+  "name": "verifier comparison checks only the length",
+  "file": "src/lib.rt",
+  "old": "    ct_eq(stored, presented_hash)",
+  "new": "    stored.len() == presented_hash.len()"
+ },
+ {
+  "name": "superseded() moves a used token",
+  "file": "src/lib.rt",
+  "old": "        if self.state == TokenState::Issued {\n            return self.with_state(TokenState::Superseded);",
+  "new": "        if self.state != TokenState::Superseded {\n            return self.with_state(TokenState::Superseded);"
+ },
+ {
+  "name": "lifetime ceiling doubled",
+  "file": "src/lib.rt",
+  "old": "        if seconds > MAX_LIFETIME {",
+  "new": "        if seconds > MAX_LIFETIME * 2 {"
+ },
+ {
+  "name": "usable at the expiry second",
+  "file": "src/lib.rt",
+  "old": "        token.state == TokenState::Issued && self.current(token) && now.seconds < token.expires_at",
+  "new": "        token.state == TokenState::Issued && self.current(token) && now.seconds <= token.expires_at"
+ },
+ {
+  "name": "verification does not mark the address verified",
+  "file": "src/lib.rt",
+  "old": "            Purpose::Verify => Account {\n                user: self.user,\n                verified: true,",
+  "new": "            Purpose::Verify => Account {\n                user: self.user,\n                verified: self.verified,"
+ },
+ {
+  "name": "sign-up for a verified address creates an account",
+  "file": "src/lib.rt",
+  "old": "        Known::Confirmed => Plan::AlreadyRegistered,",
+  "new": "        Known::Confirmed => Plan::CreateAndVerify,"
+ },
+ {
+  "name": "the session check accepts any older epoch",
+  "file": "src/lib.rt",
+  "old": "        session_epoch == self.epoch\n",
+  "new": "        session_epoch <= self.epoch\n"
+ }
+]

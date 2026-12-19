@@ -1,0 +1,40 @@
+-- The string half of the round trip: what `encode_string` writes is a string literal that
+-- decodes back to the same bytes. Standalone (specs and AnTT's std/native only).
+-- CHECKED with the standalone `antt`, no holes (see ../README.md).
+
+from Rattle.cascabel_json.specs.Grammar use
+    StringText, char_step, encode_string, json_escape, json_escape_byte, unescape, valid_utf8
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from native.List use length, length-append
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- One escaped byte is read back as that byte, whatever follows it.
+pub char_step-escape :
+    (b : ℕ) (rest : List ℕ) → char_step (json_escape_byte b ++ rest) ≡ some (b ∷ [], rest)
+char_step-escape b rest = grind
+
+-- An escaped byte takes at least one byte.
+pub length-escape_byte : (b : ℕ) → 1 ≤ length (json_escape_byte b)
+length-escape_byte b = grind
+
+pub length-escape : (s : List ℕ) → length s ≤ length (json_escape s)
+length-escape [] = omega
+length-escape (b ∷ rest) =
+    omega (length-append (json_escape_byte b) (json_escape rest), length-escape_byte b, length-escape rest)
+
+-- With enough fuel, the escaped text unescapes to the bytes.
+pub unescape-escape :
+    (s : List ℕ) (fuel : ℕ) → length s ≤ fuel → unescape fuel (json_escape s) ≡ some s
+unescape-escape [] zero _ = refl
+unescape-escape [] (suc fuel) _ = refl
+unescape-escape (b ∷ rest) zero h = absurd omega
+unescape-escape (b ∷ rest) (suc fuel) h =
+    rw (char_step-escape b (json_escape rest), unescape-escape rest fuel omega) refl
+
+-- So the encoder's string is a string literal of the same bytes, if they are UTF-8.
+pub encode_string-text : (s : List ℕ) → valid_utf8 s ≡ true → StringText (encode_string s) s
+encode_string-text s utf8 =
+    (json_escape s, refl, unescape-escape s (length (json_escape s)) (length-escape s), utf8)

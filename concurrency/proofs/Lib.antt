@@ -1,0 +1,25 @@
+-- Proofs for crate `cascabel_concurrency`: the default tactic, and answers to the goals it leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc, reverse-cons, reverse-append
+from native.List use elements, lengths, drop_of_length-le, take-length
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.cascabel_concurrency.crate.proofs.Lemmas use
+    seqs_from-snoc, seqs_from-get, in_log-get, all_seq_le-mono, all_seq_le-snoc,
+    strictly_increasing_from-snoc, strictly_increasing_seqs-snoc,
+    decimal-ge, digits_fuel-lt, digits_fuel-ge, cursor_ok-format_cursor,
+    cut-empty, cut-snoc, free_of-snoc
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, drop_of_length-le, take-length,
+     append-nil, append_assoc, reverse-cons, reverse-append, drop_next, take_next,
+     seqs_from-snoc, seqs_from-get, in_log-get, all_seq_le-mono, all_seq_le-snoc,
+     strictly_increasing_from-snoc, strictly_increasing_seqs-snoc,
+     decimal-ge, digits_fuel-lt, digits_fuel-ge, cursor_ok-format_cursor,
+     cut-empty, cut-snoc, free_of-snoc)

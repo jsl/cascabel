@@ -1,0 +1,545 @@
+// The enrolment state machine, the replay-safe verifier and sign-in completion.
+//
+//   none ──begin──▶ pending ──confirm(Possession)──▶ active ──disable(fresh SecondFactor)──▶ none
+//                      ▲  └─begin (supersedes)─┘        │
+//                      └──── begin(fresh SecondFactor) ─┘   (the old factor stays active
+//                                                            until the new one is confirmed)
+//
+// A factor becomes active only through `confirm`, which takes a `Possession` (a correct code
+// for the pending secret, made only by `verify_pending`). Every other transition keeps
+// `active` or clears it (each says so in its contract). `verify` accepts a code only for a
+// fresh step (after the last accepted one) within the window, and records that step, so a
+// code is never accepted twice and the replay state never moves back.
+
+use cascabel_accounts::Verified;
+use cascabel_crypto::ct_eq;
+
+use crate::otp::hotp;
+use crate::{
+    Admitted, Authenticated, Challenge, ChallengeLife, Checked, Factor, Freshness, Method, Moment, Possession,
+    Refusal, Secret, SecondFactor, Totp, MAX_COUNTER, MAX_TIME,
+};
+
+/// The step in the window around `now` whose code is `presented`, fresh for the replay state
+/// (`used`, `last`): the earliest if several. Codes are compared with `ct_eq`.
+#[total]
+fn search(totp: &Totp, secret: &Secret, now: Moment, presented: &[u8], used: bool, last: u64) -> Option<u64>
+    ensures window { (s : ℕ) → result ≡ Some s → specs.in_window (now.seconds / totp.now.period) totp.now.skew s ≡ true }
+    ensures fresh { (s : ℕ) → result ≡ Some s → specs.fresh_step used last s ≡ true }
+    ensures bound { (s : ℕ) → result ≡ Some s → s ≤ types.MAX_TIME }
+    ensures matches { (s : ℕ) → result ≡ Some s → totp.now.algorithm ≡ types.Algorithm.Sha1 → presented.now ≡ specs.hotp_text secret.now.bytes s totp.now.digits }
+{
+    let c = now.seconds / totp.period;
+    let lo = if c > totp.skew { c - totp.skew } else { 0 };
+    let hi = c + totp.skew;
+    let mut s = lo;
+    while s <= hi {
+        if !used || last < s {
+            let code = hotp(totp.algorithm, secret.bytes.as_slice(), s, totp.digits);
+            if ct_eq(code.as_slice(), presented) {
+                return Some(s);
+            }
+        }
+        s += 1;
+    }
+    None
+}
+
+impl Factor {
+    /// A user with no factor: nothing active, nothing pending, no secret issued.
+    #[total]
+    pub fn new(user: u64) -> Factor
+        ensures { (result.user ≡ user) × (result.active ≡ false) × (result.pending ≡ false) × (result.serial ≡ 0) × (result.generation ≡ 0) × (result.used ≡ false) × (result.challenge ≡ 0) }
+    {
+        Factor { user, active: false, generation: 0, pending: false, serial: 0, used: false, last: 0, challenge: 0 }
+    }
+
+    /// A factor as stored; `None` when the numbers break the invariant (a row edited by hand).
+    #[total]
+    pub fn restore(user: u64, active: bool, generation: u64, pending: bool, serial: u64, used: bool, last: u64, challenge: u64) -> Option<Factor>
+        ensures some { result ≢ None ↔ (generation ≤ serial) × (serial ≤ types.MAX_COUNTER) × (last ≤ types.MAX_TIME) × (challenge ≤ types.MAX_COUNTER) }
+        ensures kept { (f : types.Factor) → result ≡ Some f → (f.user ≡ user) × (f.active ≡ active) × (f.generation ≡ generation) × (f.pending ≡ pending) × (f.serial ≡ serial) × (f.used ≡ used) × (f.last ≡ last) × (f.challenge ≡ challenge) }
+    {
+        if generation > serial || serial > MAX_COUNTER || last > MAX_TIME || challenge > MAX_COUNTER {
+            return None;
+        }
+        Some(Factor { user, active, generation, pending, serial, used, last, challenge })
+    }
+
+    #[total]
+    pub fn user(&self) -> u64
+        ensures { result ≡ self.now.user }
+    {
+        self.user
+    }
+
+    #[total]
+    pub fn active(&self) -> bool
+        ensures { result ≡ self.now.active }
+    {
+        self.active
+    }
+
+    #[total]
+    pub fn generation(&self) -> u64
+        ensures { result ≡ self.now.generation }
+    {
+        self.generation
+    }
+
+    #[total]
+    pub fn pending(&self) -> bool
+        ensures { result ≡ self.now.pending }
+    {
+        self.pending
+    }
+
+    #[total]
+    pub fn serial(&self) -> u64
+        ensures { result ≡ self.now.serial }
+    {
+        self.serial
+    }
+
+    #[total]
+    pub fn used(&self) -> bool
+        ensures { result ≡ self.now.used }
+    {
+        self.used
+    }
+
+    #[total]
+    pub fn last(&self) -> u64
+        ensures { result ≡ self.now.last }
+    {
+        self.last
+    }
+
+    #[total]
+    pub fn challenge(&self) -> u64
+        ensures { result ≡ self.now.challenge }
+    {
+        self.challenge
+    }
+
+    /// Whether a code for step `s` could still be accepted.
+    #[total]
+    pub fn fresh(&self, s: u64) -> bool
+        ensures { result ≡ specs.fresh self.now s }
+    {
+        !self.used || self.last < s
+    }
+
+    /// Starts an enrolment: a new secret (number `serial + 1`) is pending, and supersedes any
+    /// earlier pending one. With a factor active, this needs a fresh second factor for it
+    /// (`step_up`), and that factor stays active until the new one is confirmed.
+    #[total]
+    pub fn begin(&self, step_up: Option<SecondFactor>, now: Moment, fresh: Freshness) -> Result<Factor, Refusal>
+        ensures opens { (f : types.Factor) → result ≡ Ok f → (f.pending ≡ true) × (f.serial ≡ self.now.serial + 1) × (f.user ≡ self.now.user) × (f.active ≡ self.now.active) × (f.generation ≡ self.now.generation) × (f.used ≡ self.now.used) × (f.last ≡ self.now.last) × (f.challenge ≡ self.now.challenge) }
+        ensures guarded { (f : types.Factor) → result ≡ Ok f → self.now.active ≡ true → specs.step_up_ok self.now step_up now.seconds fresh.seconds ≡ true }
+        ensures exhausted { result ≡ Err types.Refusal.Exhausted ↔ types.MAX_COUNTER ≤ self.now.serial }
+    {
+        if self.serial >= MAX_COUNTER {
+            return Err(Refusal::Exhausted);
+        }
+        if self.active {
+            let ok = match step_up {
+                Some(e) => e.user == self.user && e.generation == self.generation && e.at <= now.seconds && now.seconds <= e.at + fresh.seconds,
+                None => false,
+            };
+            if !ok {
+                return Err(Refusal::NeedsSecondFactor);
+            }
+        }
+        Ok(Factor {
+            user: self.user,
+            active: self.active,
+            generation: self.generation,
+            pending: true,
+            serial: self.serial + 1,
+            used: self.used,
+            last: self.last,
+            challenge: self.challenge,
+        })
+    }
+
+    /// Checks a code for the pending secret. `Some` is the evidence that its holder has it.
+    #[total]
+    pub fn verify_pending(&self, totp: &Totp, secret: &Secret, now: Moment, presented: &[u8]) -> Option<Possession>
+        ensures some { (p : types.Possession) → result ≡ Some p → (self.now.pending ≡ true) × (p.user ≡ self.now.user) × (p.generation ≡ self.now.serial) × (p.at ≡ now.seconds) × (specs.in_window (now.seconds / totp.now.period) totp.now.skew p.step ≡ true) }
+        ensures matches { (p : types.Possession) → result ≡ Some p → totp.now.algorithm ≡ types.Algorithm.Sha1 → presented.now ≡ specs.hotp_text secret.now.bytes p.step totp.now.digits }
+    {
+        if !self.pending {
+            return None;
+        }
+        match search(totp, secret, now, presented, false, 0) {
+            Some(s) => Some(Possession { user: self.user, generation: self.serial, step: s, at: now.seconds }),
+            None => None,
+        }
+    }
+
+    /// Activates the pending secret with the evidence that its holder typed a correct code.
+    /// The confirming code's step is recorded, so that code cannot also sign in; the result
+    /// carries a `SecondFactor` (method `Enrolment`) for a sign-in that waited on enrolment.
+    #[total]
+    pub fn confirm(&self, proof: Possession) -> Result<Checked, Refusal>
+        ensures activates { (c : types.Checked) → result ≡ Ok c → (self.now.pending ≡ true) × (proof.user ≡ self.now.user) × (proof.generation ≡ self.now.serial) × (c.factor.active ≡ true) × (c.factor.generation ≡ self.now.serial) × (c.factor.pending ≡ false) × (c.factor.serial ≡ self.now.serial) × (c.factor.used ≡ true) × (c.factor.last ≡ proof.step) × (c.factor.user ≡ self.now.user) × (c.factor.challenge ≡ self.now.challenge) × (c.step ≡ proof.step) }
+        ensures evidence { (c : types.Checked) → (e : types.SecondFactor) → result ≡ Ok c → c.evidence ≡ Some e → (e.user ≡ self.now.user) × (e.generation ≡ self.now.serial) × (e.at ≡ proof.at) × (e.method ≡ types.Method.Enrolment) }
+        ensures some { (c : types.Checked) → result ≡ Ok c → c.evidence ≢ None }
+    {
+        if !self.pending || proof.generation != self.serial {
+            return Err(Refusal::NotPending);
+        }
+        if proof.user != self.user {
+            return Err(Refusal::Mismatch);
+        }
+        let factor = Factor {
+            user: self.user,
+            active: true,
+            generation: self.serial,
+            pending: false,
+            serial: self.serial,
+            used: true,
+            last: proof.step,
+            challenge: self.challenge,
+        };
+        let evidence = SecondFactor { user: self.user, generation: self.serial, at: proof.at, method: Method::Enrolment };
+        Ok(Checked { factor, evidence: Some(evidence), step: proof.step })
+    }
+
+    /// Checks a code for the active factor at `now`. Accepted exactly for a fresh step within
+    /// the window whose code is `presented`; then that step is recorded, so neither this code
+    /// nor any code of an earlier step is ever accepted again.
+    #[total]
+    pub fn verify(&self, totp: &Totp, secret: &Secret, now: Moment, presented: &[u8]) -> Checked
+        ensures accepted { (e : types.SecondFactor) → result.evidence ≡ Some e → (self.now.active ≡ true) × (specs.in_window (now.seconds / totp.now.period) totp.now.skew result.step ≡ true) × (specs.fresh self.now result.step ≡ true) × (e.user ≡ self.now.user) × (e.generation ≡ self.now.generation) × (e.at ≡ now.seconds) × (e.method ≡ types.Method.Code) }
+        ensures matches { (e : types.SecondFactor) → result.evidence ≡ Some e → totp.now.algorithm ≡ types.Algorithm.Sha1 → presented.now ≡ specs.hotp_text secret.now.bytes result.step totp.now.digits }
+        ensures advances { (e : types.SecondFactor) → result.evidence ≡ Some e → (result.factor.used ≡ true) × (result.factor.last ≡ result.step) × (result.factor.user ≡ self.now.user) × (result.factor.active ≡ self.now.active) × (result.factor.generation ≡ self.now.generation) × (result.factor.pending ≡ self.now.pending) × (result.factor.serial ≡ self.now.serial) × (result.factor.challenge ≡ self.now.challenge) }
+        ensures unchanged { result.evidence ≡ None → result.factor ≡ self.now }
+        ensures no_replay { (e : types.SecondFactor) → (s : ℕ) → result.evidence ≡ Some e → s ≤ result.step → specs.fresh result.factor s ≡ false }
+        ensures spent_stays { (s : ℕ) → specs.fresh result.factor s ≡ true → specs.fresh self.now s ≡ true }
+        ensures monotone { self.now.used ≡ true → self.now.last ≤ result.factor.last }
+    {
+        if !self.active {
+            return Checked { factor: *self, evidence: None, step: 0 };
+        }
+        match search(totp, secret, now, presented, self.used, self.last) {
+            Some(s) => {
+                let factor = Factor {
+                    user: self.user,
+                    active: self.active,
+                    generation: self.generation,
+                    pending: self.pending,
+                    serial: self.serial,
+                    used: true,
+                    last: s,
+                    challenge: self.challenge,
+                };
+                let evidence = SecondFactor { user: self.user, generation: self.generation, at: now.seconds, method: Method::Code };
+                Checked { factor, evidence: Some(evidence), step: s }
+            }
+            None => Checked { factor: *self, evidence: None, step: 0 },
+        }
+    }
+
+    /// Turns the factor off, with a fresh second factor for it (a code or a recovery code).
+    /// Its secret and replay state are forgotten; a pending secret is dropped too.
+    #[total]
+    pub fn disable(&self, proof: SecondFactor, now: Moment, fresh: Freshness) -> Result<Factor, Refusal>
+        ensures guarded { (f : types.Factor) → result ≡ Ok f → (specs.binds self.now proof ≡ true) × (specs.recent proof now.seconds fresh.seconds ≡ true) }
+        ensures off { (f : types.Factor) → result ≡ Ok f → (f.active ≡ false) × (f.pending ≡ false) × (f.used ≡ false) × (f.user ≡ self.now.user) × (f.serial ≡ self.now.serial) × (f.generation ≡ self.now.generation) × (f.challenge ≡ self.now.challenge) }
+    {
+        if !self.active {
+            return Err(Refusal::NotActive);
+        }
+        if proof.user != self.user || proof.generation != self.generation {
+            return Err(Refusal::Mismatch);
+        }
+        if proof.at > now.seconds || now.seconds > proof.at + fresh.seconds {
+            return Err(Refusal::NotFresh);
+        }
+        Ok(Factor {
+            user: self.user,
+            active: false,
+            generation: self.generation,
+            pending: false,
+            serial: self.serial,
+            used: false,
+            last: 0,
+            challenge: self.challenge,
+        })
+    }
+
+    /// The factor with a new challenge serial: every older sign-in challenge stops working.
+    #[total]
+    pub fn next_challenge(&self) -> Option<Factor>
+        ensures some { result ≢ None ↔ self.now.challenge < types.MAX_COUNTER }
+        ensures moved { (f : types.Factor) → result ≡ Some f → (f.challenge ≡ self.now.challenge + 1) × (f.user ≡ self.now.user) × (f.active ≡ self.now.active) × (f.generation ≡ self.now.generation) × (f.pending ≡ self.now.pending) × (f.serial ≡ self.now.serial) × (f.used ≡ self.now.used) × (f.last ≡ self.now.last) }
+    {
+        if self.challenge >= MAX_COUNTER {
+            return None;
+        }
+        Some(Factor {
+            user: self.user,
+            active: self.active,
+            generation: self.generation,
+            pending: self.pending,
+            serial: self.serial,
+            used: self.used,
+            last: self.last,
+            challenge: self.challenge + 1,
+        })
+    }
+
+    /// The sign-in challenge for the password evidence `verified`, numbered with this
+    /// factor's current challenge serial, alive for `life` from `now`.
+    #[total]
+    pub fn challenge_for(&self, verified: &Verified, now: Moment, life: ChallengeLife) -> Challenge
+        ensures { (result.user ≡ self.now.user) × (result.epoch ≡ verified.now.epoch) × (result.serial ≡ self.now.challenge) × (result.issued_at ≡ now.seconds) × (result.expires_at ≡ now.seconds + life.seconds) }
+    {
+        Challenge { user: self.user, epoch: verified.epoch(), serial: self.challenge, issued_at: now.seconds, expires_at: now.seconds + life.seconds }
+    }
+
+    /// `Authenticated` from the password alone: only when this user has no active factor and
+    /// the declaration does not require one (`required`).
+    #[total]
+    pub fn password_only(&self, verified: &Verified, required: bool, now: Moment) -> Option<Authenticated>
+        ensures some { result ≢ None ↔ (self.now.active ≡ false) × (required ≡ false) × (verified.now.user ≡ self.now.user) }
+        ensures what { (a : types.Authenticated) → result ≡ Some a → (a.verified ≡ verified.now) × (a.second_factor ≡ false) × (a.at ≡ now.seconds) }
+    {
+        if self.active || required || verified.user() != self.user {
+            return None;
+        }
+        Some(Authenticated { verified: *verified, second_factor: false, at: now.seconds })
+    }
+
+    /// Completes a sign-in: the challenge is this user's newest and alive, it is for the same
+    /// password evidence (user and epoch), and the second factor is for the active factor and
+    /// was shown after the challenge was issued. The challenge serial then moves on, so the
+    /// challenge is single-use.
+    #[total]
+    pub fn complete(&self, challenge: &Challenge, verified: &Verified, proof: SecondFactor, now: Moment) -> Result<Admitted, Refusal>
+        ensures sound { (a : types.Admitted) → result ≡ Ok a → (challenge.now.serial ≡ self.now.challenge) × (now.seconds < challenge.now.expires_at) × (challenge.now.user ≡ self.now.user) × (verified.now.user ≡ self.now.user) × (challenge.now.epoch ≡ verified.now.epoch) × (challenge.now.issued_at ≤ proof.at) × (proof.at ≤ now.seconds) × (specs.binds self.now proof ≡ true) }
+        ensures single_use { (a : types.Admitted) → result ≡ Ok a → (a.factor.challenge ≡ self.now.challenge + 1) × (a.factor.user ≡ self.now.user) × (a.factor.active ≡ self.now.active) × (a.factor.generation ≡ self.now.generation) × (a.factor.pending ≡ self.now.pending) × (a.factor.serial ≡ self.now.serial) × (a.factor.used ≡ self.now.used) × (a.factor.last ≡ self.now.last) }
+        ensures grants { (a : types.Admitted) → result ≡ Ok a → (a.authenticated.verified ≡ verified.now) × (a.authenticated.second_factor ≡ true) × (a.authenticated.at ≡ now.seconds) }
+    {
+        if challenge.serial != self.challenge || challenge.user != self.user {
+            return Err(Refusal::ChallengeSpent);
+        }
+        if now.seconds >= challenge.expires_at {
+            return Err(Refusal::ChallengeExpired);
+        }
+        if challenge.user != verified.user() || challenge.epoch != verified.epoch() {
+            return Err(Refusal::Mismatch);
+        }
+        if !self.active {
+            return Err(Refusal::NotActive);
+        }
+        if proof.user != self.user || proof.generation != self.generation {
+            return Err(Refusal::Mismatch);
+        }
+        if proof.at < challenge.issued_at || proof.at > now.seconds {
+            return Err(Refusal::NotFresh);
+        }
+        if self.challenge >= MAX_COUNTER {
+            return Err(Refusal::Exhausted);
+        }
+        let factor = Factor {
+            user: self.user,
+            active: self.active,
+            generation: self.generation,
+            pending: self.pending,
+            serial: self.serial,
+            used: self.used,
+            last: self.last,
+            challenge: self.challenge + 1,
+        };
+        Ok(Admitted { factor, authenticated: Authenticated { verified: *verified, second_factor: true, at: now.seconds } })
+    }
+}
+
+impl Checked {
+    #[total]
+    pub fn factor(&self) -> Factor
+        ensures { result ≡ self.now.factor }
+    {
+        self.factor
+    }
+
+    #[total]
+    pub fn step(&self) -> u64
+        ensures { result ≡ self.now.step }
+    {
+        self.step
+    }
+
+    #[total]
+    pub fn accepted(&self) -> bool
+        ensures { result ≡ true ↔ self.now.evidence ≢ None }
+    {
+        match &self.evidence {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The factor to store and the evidence, if the code was accepted.
+    #[total]
+    pub fn into_parts(self) -> (Factor, Option<SecondFactor>) {
+        (self.factor, self.evidence)
+    }
+}
+
+impl Admitted {
+    #[total]
+    pub fn factor(&self) -> Factor
+        ensures { result ≡ self.now.factor }
+    {
+        self.factor
+    }
+
+    #[total]
+    pub fn into_parts(self) -> (Factor, Authenticated) {
+        (self.factor, self.authenticated)
+    }
+}
+
+impl Possession {
+    #[total]
+    pub fn generation(&self) -> u64
+        ensures { result ≡ self.now.generation }
+    {
+        self.generation
+    }
+
+    #[total]
+    pub fn step(&self) -> u64
+        ensures { result ≡ self.now.step }
+    {
+        self.step
+    }
+}
+
+impl SecondFactor {
+    #[total]
+    pub fn user(&self) -> u64
+        ensures { result ≡ self.now.user }
+    {
+        self.user
+    }
+
+    #[total]
+    pub fn generation(&self) -> u64
+        ensures { result ≡ self.now.generation }
+    {
+        self.generation
+    }
+
+    #[total]
+    pub fn at(&self) -> u64
+        ensures { result ≡ self.now.at }
+    {
+        self.at
+    }
+
+    #[total]
+    pub fn method(&self) -> Method
+        ensures { result ≡ self.now.method }
+    {
+        self.method
+    }
+
+    /// Whether this evidence is at most `fresh` old at `now` (a step-up check).
+    #[total]
+    pub fn recent(&self, now: Moment, fresh: Freshness) -> bool
+        ensures { result ≡ specs.recent self.now now.seconds fresh.seconds }
+    {
+        self.at <= now.seconds && now.seconds <= self.at + fresh.seconds
+    }
+}
+
+impl Challenge {
+    /// A challenge as the shell read it back from a token whose signature it checked; `None`
+    /// when a number is out of range.
+    #[total]
+    pub fn restore(user: u64, epoch: u64, serial: u64, issued_at: u64, expires_at: u64) -> Option<Challenge>
+        ensures some { result ≢ None ↔ (issued_at ≤ types.MAX_TIME) × (expires_at ≤ types.MAX_TIME + types.MAX_CHALLENGE) × (serial ≤ types.MAX_COUNTER) }
+        ensures kept { (c : types.Challenge) → result ≡ Some c → (c.user ≡ user) × (c.epoch ≡ epoch) × (c.serial ≡ serial) × (c.issued_at ≡ issued_at) × (c.expires_at ≡ expires_at) }
+    {
+        if issued_at > MAX_TIME || expires_at > MAX_TIME + crate::MAX_CHALLENGE || serial > MAX_COUNTER {
+            return None;
+        }
+        Some(Challenge { user, epoch, serial, issued_at, expires_at })
+    }
+
+    #[total]
+    pub fn user(&self) -> u64
+        ensures { result ≡ self.now.user }
+    {
+        self.user
+    }
+
+    #[total]
+    pub fn epoch(&self) -> u64
+        ensures { result ≡ self.now.epoch }
+    {
+        self.epoch
+    }
+
+    #[total]
+    pub fn serial(&self) -> u64
+        ensures { result ≡ self.now.serial }
+    {
+        self.serial
+    }
+
+    #[total]
+    pub fn issued_at(&self) -> u64
+        ensures { result ≡ self.now.issued_at }
+    {
+        self.issued_at
+    }
+
+    #[total]
+    pub fn expires_at(&self) -> u64
+        ensures { result ≡ self.now.expires_at }
+    {
+        self.expires_at
+    }
+}
+
+impl Authenticated {
+    /// The password evidence, for `Cx::start_session_verified` (through `cascabel_mfa_web`).
+    #[total]
+    pub fn verified(&self) -> Verified
+        ensures { result ≡ self.now.verified }
+    {
+        self.verified
+    }
+
+    #[total]
+    pub fn user(&self) -> u64 {
+        self.verified.user()
+    }
+
+    #[total]
+    pub fn epoch(&self) -> u64 {
+        self.verified.epoch()
+    }
+
+    /// Whether a second factor was shown (false only for an account with no factor, under a
+    /// declaration that does not require one).
+    #[total]
+    pub fn second_factor(&self) -> bool
+        ensures { result ≡ self.now.second_factor }
+    {
+        self.second_factor
+    }
+
+    #[total]
+    pub fn at(&self) -> u64
+        ensures { result ≡ self.now.at }
+    {
+        self.at
+    }
+}

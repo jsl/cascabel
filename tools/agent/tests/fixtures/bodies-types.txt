@@ -1,0 +1,13 @@
+error: expected `bool`, found `u32`
+ --> /workspace/scratch/lanes/lib-agentkit/probe/b/src/lib.rt:2:19
+  |
+2 |     let y: bool = x;
+  |                   ^
+
+error: nothing named `zork` is in scope
+ --> /workspace/scratch/lanes/lib-agentkit/probe/b/src/lib.rt:3:5
+  |
+3 |     zork(y)
+  |     ^^^^
+
+found 2 errors

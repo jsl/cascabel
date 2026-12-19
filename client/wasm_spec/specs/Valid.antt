@@ -1,0 +1,336 @@
+-- Validation of the subset (WASM-DESIGN.md §3.4), after the W3C WebAssembly Core Specification
+-- 1.0, §3 "Validation", in the algorithmic form of its Appendix §7.3 ("Validation Algorithm"):
+-- an operand stack whose entries are a value type or `unknown`, and a flag for the
+-- stack-polymorphic code after `unreachable`, `br` and `return`.
+--
+-- Block types are always empty, so every block, loop and if starts with an empty operand stack,
+-- ends with one, and every label of a block or loop has arity 0; only the function's own label
+-- (the target of `return`, and of a `br` to the outermost depth) carries the result type.
+--
+-- `valid` also checks what the abstract syntax of Syntax.antt leaves to the numbers (a constant
+-- below 2^32 or 2^64, an offset below 2^32), which the decoder always meets, so that a module
+-- built by other means (the compiler's AST through `model`) is held to the same ranges.
+--
+-- Each clause names the spec's typing rule it transcribes, as `[§3.x.y rule]`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from Rattle.wasm_spec.specs.Syntax use
+    ValType, i32, i64, Rel32, Bin32, Rel64, Bin64, Instr, Instrs, inil, icons,
+    unreachable, block, loop, if_, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u,
+    FuncType, Func, ExportDesc, func, memory, Module
+from Rattle.wasm_spec.specs.Binary use obind
+
+-- ---------------------------------------------------------------------------
+-- Operand stacks (Appendix §7.3.1)
+-- ---------------------------------------------------------------------------
+
+abbrev pub valtype_eqb : ValType → ValType → Bool
+valtype_eqb i32 i32 = true
+valtype_eqb i64 i64 = true
+valtype_eqb i32 i64 = false
+valtype_eqb i64 i32 = false
+
+-- `val_type ::= i32 | i64 | Unknown`
+pub data Opd : Type 0 where
+  known : ValType → Opd
+  unknown : Opd
+
+-- The current control frame's operand stack (top first) and its `unreachable` flag. The
+-- frame's height is always 0 here (block types are empty).
+pub record St : Type 0 where
+  pub opds : List Opd
+  pub dead : Bool
+
+abbrev pub st0 : St
+st0 = record { opds = []; dead = false }
+
+abbrev pub push : Opd → St → St
+push o st = record { opds = o ∷ st.opds; dead = st.dead }
+
+abbrev pub push_t : ValType → St → St
+push_t t st = push (known t) st
+
+abbrev pub push_ts : List ValType → St → St
+push_ts [] st = st
+push_ts (t ∷ ts) st = push_ts ts (push_t t st)
+
+-- `pop_val()`: at the frame's height, Unknown if unreachable, else an error.
+abbrev pub pop_any : St → Option (Opd × St)
+pop_any st = elim st.opds [
+    [] ↦ cond st.dead (some (unknown , st)) none
+  | o ∷ rest ↦ some (o , record { opds = rest; dead = st.dead }) ]
+
+-- `pop_val(expect)`
+abbrev pub matches : ValType → Opd → Bool
+matches t (known u) = valtype_eqb t u
+matches t unknown = true
+
+abbrev pub pop_t : ValType → St → Option St
+pop_t t st = obind (pop_any st) (λ p. cond (matches t p.0) (some p.1) none)
+
+-- `pop_vals(types)`: the last type first.
+abbrev pub pop_rev : List ValType → St → Option St
+pop_rev [] st = some st
+pop_rev (t ∷ ts) st = obind (pop_t t st) (λ st'. pop_rev ts st')
+
+abbrev pub reverse_onto : {A : Type 0} → List A → List A → List A
+reverse_onto [] acc = acc
+reverse_onto (a ∷ rest) acc = reverse_onto rest (a ∷ acc)
+
+abbrev pub pop_ts : List ValType → St → Option St
+pop_ts ts st = pop_rev (reverse_onto ts []) st
+
+-- `unreachable()`: drop to the frame's height, mark it.
+abbrev pub kill : St → St
+kill st = record { opds = []; dead = true }
+
+-- At `end`: pop the frame's end types, then the stack must be at the frame's height.
+abbrev pub ends_with : List ValType → St → Bool
+ends_with ts st = elim (pop_ts ts st) [
+    none ↦ false
+  | some st' ↦ elim st'.opds [ [] ↦ true | o ∷ rest ↦ false ] ]
+
+-- ---------------------------------------------------------------------------
+-- Contexts (§3.1.1), restricted
+-- ---------------------------------------------------------------------------
+
+abbrev pub len : {A : Type 0} → List A → ℕ
+len [] = 0
+len (a ∷ rest) = suc (len rest)
+
+abbrev pub nth : {A : Type 0} → ℕ → List A → Option A
+nth n [] = none
+nth zero (a ∷ rest) = some a
+nth (suc n) (a ∷ rest) = nth n rest
+
+-- C.types, C.funcs (the type of each function), C.globals (how many: all are `mut i32`),
+-- C.locals, C.labels (innermost first; the function's own label is last), C.return.
+pub record Ctx : Type 0 where
+  pub types : List FuncType
+  pub funcs : List FuncType
+  pub nglobals : ℕ
+  pub locals : List ValType
+  pub labels : List (List ValType)
+  pub return : List ValType
+
+abbrev pub with_label : Ctx → Ctx
+with_label c = record { types = c.types; funcs = c.funcs; nglobals = c.nglobals; locals = c.locals;
+                        labels = [] ∷ c.labels; return = c.return }
+
+abbrev pub below : ℕ → ℕ → Bool
+below bits n = ltb n (2 ^ bits)
+
+-- ---------------------------------------------------------------------------
+-- Instructions (§3.3)
+-- ---------------------------------------------------------------------------
+
+abbrev pub unop : ValType → ValType → St → Option St
+unop a r st = obind (pop_t a st) (λ st'. some (push_t r st'))
+
+abbrev pub binop : ValType → ValType → St → Option St
+binop a r st = obind (pop_t a st) (λ s1. obind (pop_t a s1) (λ s2. some (push_t r s2)))
+
+abbrev pub load : ValType → ℕ → St → Option St
+load t off st = cond (below 32 off) (unop i32 t st) none
+
+abbrev pub store : ValType → ℕ → St → Option St
+store t off st = cond (below 32 off) (obind (pop_t t st) (λ s1. pop_t i32 s1)) none
+
+-- [§3.3.2 select]: the operands must agree; the result is the one that is known.
+abbrev pub pick : Opd → Opd → Option Opd
+pick unknown o = some o
+pick (known t) unknown = some (known t)
+pick (known t) (known u) = cond (valtype_eqb t u) (some (known t)) none
+
+abbrev pub check_select : St → Option St
+check_select st =
+    obind (pop_t i32 st) (λ s1.
+    obind (pop_any s1) (λ p1.
+    obind (pop_any p1.1) (λ p2.
+    obind (pick p1.0 p2.0) (λ o. some (push o p2.1)))))
+
+-- [§3.3.5.6 br l]: pop the label's types, then the rest is unreachable.
+abbrev pub check_br : Ctx → ℕ → St → Option St
+check_br c l st = obind (nth l c.labels) (λ ts. obind (pop_ts ts st) (λ st'. some (kill st')))
+
+-- [§3.3.5.7 br_if l]: pop i32, pop the label's types, push them back.
+abbrev pub check_br_if : Ctx → ℕ → St → Option St
+check_br_if c l st =
+    obind (nth l c.labels) (λ ts.
+    obind (pop_t i32 st) (λ s1.
+    obind (pop_ts ts s1) (λ s2. some (push_ts ts s2))))
+
+-- [§3.3.5.10 call x]
+abbrev pub check_call : Ctx → ℕ → St → Option St
+check_call c x st = obind (nth x c.funcs) (λ ft. obind (pop_ts ft.params st) (λ s1. some (push_ts ft.results s1)))
+
+abbrev pub check_local : Ctx → ℕ → Option ValType
+check_local c x = nth x c.locals
+
+abbrev pub check_plain : Ctx → Instr → St → Option St
+check_plain c unreachable st = some (kill st)                                -- [§3.3.5.2 unreachable]
+check_plain c (br l) st = check_br c l st                                    -- [§3.3.5.6 br]
+check_plain c (br_if l) st = check_br_if c l st                              -- [§3.3.5.7 br_if]
+check_plain c return_ st = obind (pop_ts c.return st) (λ s1. some (kill s1)) -- [§3.3.5.9 return]
+check_plain c (call x) st = check_call c x st                                -- [§3.3.5.10 call]
+check_plain c drop st = obind (pop_any st) (λ p. some p.1)                   -- [§3.3.2 drop]
+check_plain c select st = check_select st                                    -- [§3.3.2 select]
+check_plain c (local_get x) st =                                             -- [§3.3.3 local.get]
+    obind (check_local c x) (λ t. some (push_t t st))
+check_plain c (local_set x) st =                                             -- [§3.3.3 local.set]
+    obind (check_local c x) (λ t. pop_t t st)
+check_plain c (local_tee x) st =                                             -- [§3.3.3 local.tee]
+    obind (check_local c x) (λ t. unop t t st)
+check_plain c (global_get x) st =                                            -- [§3.3.3 global.get]
+    cond (ltb x c.nglobals) (some (push_t i32 st)) none
+check_plain c (global_set x) st =                                            -- [§3.3.3 global.set] (all are mut)
+    cond (ltb x c.nglobals) (pop_t i32 st) none
+check_plain c (i32_load o) st = load i32 o st                                -- [§3.3.4 t.load] (align 0 ≤ 2)
+check_plain c (i64_load o) st = load i64 o st
+check_plain c (i32_load8_u o) st = load i32 o st                             -- [§3.3.4 t.loadN_sx]
+check_plain c (i32_store o) st = store i32 o st                              -- [§3.3.4 t.store]
+check_plain c (i64_store o) st = store i64 o st
+check_plain c (i32_store8 o) st = store i32 o st                             -- [§3.3.4 t.storeN]
+check_plain c (i32_const n) st = cond (below 32 n) (some (push_t i32 st)) none  -- [§3.3.1 t.const]
+check_plain c (i64_const n) st = cond (below 64 n) (some (push_t i64 st)) none
+check_plain c i32_eqz st = unop i32 i32 st                                   -- [§3.3.1 t.testop]
+check_plain c (i32_rel r) st = binop i32 i32 st                              -- [§3.3.1 t.relop]
+check_plain c (i32_bin b) st = binop i32 i32 st                              -- [§3.3.1 t.binop]
+check_plain c i64_eqz st = unop i64 i32 st
+check_plain c (i64_rel r) st = binop i64 i32 st
+check_plain c (i64_bin b) st = binop i64 i64 st
+check_plain c i32_wrap_i64 st = unop i64 i32 st                              -- [§3.3.1 t2.cvtop_t1]
+check_plain c i64_extend_i32_u st = unop i32 i64 st
+check_plain c (block b) st = none                                            -- (structured: below)
+check_plain c (loop b) st = none
+check_plain c (if_ a b) st = none
+
+-- A block's body (checked under one more label of arity 0, from the empty stack) ends at the
+-- empty stack.
+abbrev pub closes : Option St → Bool
+closes r = elim r [ none ↦ false | some st ↦ ends_with [] st ]
+
+-- The structured instructions and sequences.
+--   [§3.3.5.3 block]  C,labels [] ⊢ instr* : [] → []   ⇒  C ⊢ block instr* end : [] → []
+--   [§3.3.5.4 loop]   C,labels [] ⊢ instr* : [] → []   ⇒  C ⊢ loop instr* end : [] → []
+--   [§3.3.5.5 if]     C,labels [] ⊢ instr1*, instr2* : [] → []  ⇒  C ⊢ if … : [i32] → []
+--   [§3.3.6 instruction sequences]: one after the other on the operand stack.
+abbrev mutual
+  pub check : Ctx → Instr → St → Option St
+  check c (block b) st = cond (closes (check_seq (with_label c) b st0)) (some st) none
+  check c (loop b) st = cond (closes (check_seq (with_label c) b st0)) (some st) none
+  check c (if_ a b) st =
+      obind (pop_t i32 st) (λ s1.
+        cond (closes (check_seq (with_label c) a st0) && closes (check_seq (with_label c) b st0)) (some s1) none)
+  check c unreachable st = check_plain c unreachable st
+  check c (br l) st = check_plain c (br l) st
+  check c (br_if l) st = check_plain c (br_if l) st
+  check c return_ st = check_plain c return_ st
+  check c (call x) st = check_plain c (call x) st
+  check c drop st = check_plain c drop st
+  check c select st = check_plain c select st
+  check c (local_get x) st = check_plain c (local_get x) st
+  check c (local_set x) st = check_plain c (local_set x) st
+  check c (local_tee x) st = check_plain c (local_tee x) st
+  check c (global_get x) st = check_plain c (global_get x) st
+  check c (global_set x) st = check_plain c (global_set x) st
+  check c (i32_load o) st = check_plain c (i32_load o) st
+  check c (i64_load o) st = check_plain c (i64_load o) st
+  check c (i32_load8_u o) st = check_plain c (i32_load8_u o) st
+  check c (i32_store o) st = check_plain c (i32_store o) st
+  check c (i64_store o) st = check_plain c (i64_store o) st
+  check c (i32_store8 o) st = check_plain c (i32_store8 o) st
+  check c (i32_const n) st = check_plain c (i32_const n) st
+  check c (i64_const n) st = check_plain c (i64_const n) st
+  check c i32_eqz st = check_plain c i32_eqz st
+  check c (i32_rel r) st = check_plain c (i32_rel r) st
+  check c (i32_bin b) st = check_plain c (i32_bin b) st
+  check c i64_eqz st = check_plain c i64_eqz st
+  check c (i64_rel r) st = check_plain c (i64_rel r) st
+  check c (i64_bin b) st = check_plain c (i64_bin b) st
+  check c i32_wrap_i64 st = check_plain c i32_wrap_i64 st
+  check c i64_extend_i32_u st = check_plain c i64_extend_i32_u st
+
+  pub check_seq : Ctx → Instrs → St → Option St
+  check_seq c inil st = some st
+  check_seq c (icons i rest) st = obind (check c i st) (λ st'. check_seq c rest st')
+
+-- A function body is a `List Instr`.
+abbrev pub check_list : Ctx → List Instr → St → Option St
+check_list c [] st = some st
+check_list c (i ∷ rest) st = obind (check c i st) (λ st'. check_list c rest st')
+
+-- ---------------------------------------------------------------------------
+-- Modules (§3.4)
+-- ---------------------------------------------------------------------------
+
+abbrev pub func_types : List FuncType → List Func → Option (List FuncType)
+func_types ts [] = some []
+func_types ts (f ∷ rest) = obind (nth f.type ts) (λ ft. obind (func_types ts rest) (λ more. some (ft ∷ more)))
+
+-- [§3.4.1 functions]: C,locals t1* t*,labels [t2*],return [t2*] ⊢ expr : [t2*]
+abbrev pub func_ok : List FuncType → List FuncType → ℕ → Func → Bool
+func_ok ts fts ng f = elim (nth f.type ts) [
+    none ↦ false
+  | some ft ↦
+      let c : Ctx = record { types = ts; funcs = fts; nglobals = ng; locals = ft.params ++ f.locals;
+                             labels = ft.results ∷ []; return = ft.results } in
+      elim (check_list c f.body st0) [ none ↦ false | some st ↦ ends_with ft.results st ] ]
+
+abbrev pub all_funcs_ok : List FuncType → List FuncType → ℕ → List Func → Bool
+all_funcs_ok ts fts ng [] = true
+all_funcs_ok ts fts ng (f ∷ rest) = func_ok ts fts ng f && all_funcs_ok ts fts ng rest
+
+-- [§3.2.1 functype]: at most one result (Wasm 1.0).
+abbrev pub types_ok : List FuncType → Bool
+types_ok [] = true
+types_ok (t ∷ rest) = leb (len t.results) 1 && types_ok rest
+
+-- [§3.2.4 limits], [§3.2.5 memtype]: min ≤ max ≤ 2^16 pages (min = max here).
+abbrev pub memory_ok : ℕ → Bool
+memory_ok pages = leb pages 65536
+
+-- [§3.4.4 globals]: the initialiser is a constant of the global's type.
+abbrev pub globals_ok : List ℕ → Bool
+globals_ok [] = true
+globals_ok (g ∷ rest) = below 32 g && globals_ok rest
+
+-- [§3.4.7 data]: memory 0 exists (always) and the offset is a constant i32.
+abbrev pub datas_ok : List (ℕ × List ℕ) → Bool
+datas_ok [] = true
+datas_ok (d ∷ rest) = below 32 d.0 && datas_ok rest
+
+abbrev pub bytes_eqb : List ℕ → List ℕ → Bool
+bytes_eqb [] [] = true
+bytes_eqb [] (b ∷ bs) = false
+bytes_eqb (a ∷ as') [] = false
+bytes_eqb (a ∷ as') (b ∷ bs) = eqb a b && bytes_eqb as' bs
+
+abbrev pub name_absent : List ℕ → List (List ℕ × ExportDesc) → Bool
+name_absent n [] = true
+name_absent n (e ∷ rest) = not (bytes_eqb n e.0) && name_absent n rest
+
+abbrev pub desc_ok : ℕ → ExportDesc → Bool
+desc_ok nfuncs (func x) = ltb x nfuncs
+desc_ok nfuncs memory = true
+
+-- [§3.4.8 exports], [§3.4.10 module]: each desc is in range; the names are distinct.
+abbrev pub exports_ok : ℕ → List (List ℕ × ExportDesc) → Bool
+exports_ok nfuncs [] = true
+exports_ok nfuncs (e ∷ rest) = desc_ok nfuncs e.1 && name_absent e.0 rest && exports_ok nfuncs rest
+
+-- [§3.4.10 module]
+abbrev pub valid : Module → Bool
+valid m = elim (func_types m.types m.funcs) [
+    none ↦ false
+  | some fts ↦
+      types_ok m.types && memory_ok m.pages && globals_ok m.globals && datas_ok m.datas
+      && exports_ok (len m.funcs) m.exports
+      && all_funcs_ok m.types fts (len m.globals) m.funcs ]

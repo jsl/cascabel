@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# A proved program whose verdict takes cascabel_tls_ffi's contracts as axioms. The verdict writes
+# tls_verdict.verdict.axioms beside the binary; tls/AXIOMS.md explains each one.
+rattle_binary(
+    name = "tls_verdict",
+    axioms = ["cascabel_tls_ffi"],
+    rust_deps = [],
+    deps = [
+        "//tls/ffi:cascabel_tls_ffi",
+        "//tls/pure:cascabel_tls_pure",
+        "@rattle//library/std",
+    ],
+)

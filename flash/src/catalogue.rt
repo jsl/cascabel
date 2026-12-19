@@ -1,0 +1,241 @@
+// The app's declared messages and how a flash is shown.
+//
+// A catalogue is a list of entries (name, level, text), declared once at start-up and checked
+// then: names are unique and well-formed, texts are non-empty and bounded. A flash carries
+// only catalogue indices, so no text travels through the client. Rendering builds core's
+// `Html`: the text goes through `Html::text` (core's `escape_text`, proved `text_safe`) and the
+// class through `Attrs::set` (core's attribute escaping), and every `Html` value satisfies
+// core's proved `IsMarkup` invariant, so a message cannot inject markup.
+
+use cascabel_core::{AttrName, Attrs, Html, Tag};
+use crate::text::{is_message_name, same};
+use crate::{Flash, FlashError, MessageKey, FLASH_TTL_SECONDS, MAX_CATALOGUE, MAX_EXPIRES, MAX_TEXT};
+
+/// How a message is shown. Each level has a fixed class (`flash flash-LEVEL`) and ARIA role
+/// (`status`, or `alert` for warnings and errors).
+#[derive(Drop, Clone, Copy)]
+pub enum Level {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl Level {
+    /// `info`, `success`, `warning` or `error`.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Info => "info",
+            Level::Success => "success",
+            Level::Warning => "warning",
+            Level::Error => "error",
+        }
+    }
+
+    /// The `class` attribute of a message at this level.
+    #[total]
+    pub fn class(self) -> &'static [u8] {
+        match self {
+            Level::Info => b"flash flash-info",
+            Level::Success => b"flash flash-success",
+            Level::Warning => b"flash flash-warning",
+            Level::Error => b"flash flash-error",
+        }
+    }
+
+    /// The ARIA role: `alert` interrupts a screen reader, `status` does not.
+    #[total]
+    pub fn role(self) -> &'static [u8] {
+        match self {
+            Level::Info => b"status",
+            Level::Success => b"status",
+            Level::Warning => b"alert",
+            Level::Error => b"alert",
+        }
+    }
+}
+
+/// One declared message.
+#[derive(Drop, Clone, Copy)]
+pub struct Entry {
+    name: &'static str,
+    level: Level,
+    text: &'static str,
+}
+
+impl Entry {
+    /// A message named `name` (`[a-z0-9_.-]`, at most 40 bytes), shown at `level` as `text`
+    /// (plain text, escaped when shown; at most 200 bytes). Checked by `Catalogue::new`.
+    #[total]
+    pub fn new(name: &'static str, level: Level, text: &'static str) -> Entry {
+        Entry { name, level, text }
+    }
+
+    #[total]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    #[total]
+    pub fn level(&self) -> Level {
+        self.level
+    }
+
+    #[total]
+    pub fn text(&self) -> &'static str {
+        self.text
+    }
+}
+
+/// The app's messages. Made once by `Catalogue::new`, which refuses a bad declaration.
+#[derive(Drop)]
+pub struct Catalogue {
+    entries: Vec<Entry>,
+    ghost bounded: { (0 < length entries) × (length entries ≤ types.MAX_CATALOGUE) },
+}
+
+/// The first problem with one entry, if any.
+#[total]
+fn check_entry(entry: &Entry) -> Option<FlashError> {
+    if !is_message_name(entry.name.as_bytes()) {
+        return Some(FlashError::BadName);
+    }
+    let n = entry.text.as_bytes().len();
+    if n == 0 {
+        return Some(FlashError::EmptyText);
+    }
+    if n > MAX_TEXT {
+        return Some(FlashError::TextTooLong);
+    }
+    None
+}
+
+/// Whether an entry of `entries` is named `name`.
+#[total]
+fn has_name(entries: &[Entry], name: &[u8]) -> bool {
+    for other in entries {
+        if same(other.name.as_bytes(), name) {
+            return true;
+        }
+    }
+    false
+}
+
+impl Catalogue {
+    /// The catalogue of `entries`, in order (a message's index is its position), or the first
+    /// problem: no entry, more than `MAX_CATALOGUE`, a bad name, a duplicate name, an empty or
+    /// too long text.
+    #[total]
+    pub fn new(entries: &[Entry]) -> Result<Catalogue, FlashError>
+        ensures { (c : types.catalogue-Catalogue) → result ≡ Ok c → length c.entries ≡ length entries.now }
+    {
+        if entries.len() == 0 {
+            return Err(FlashError::EmptyCatalogue);
+        }
+        if entries.len() > MAX_CATALOGUE {
+            return Err(FlashError::CatalogueFull);
+        }
+        let mut kept: Vec<Entry> = Vec::new();
+        for entry in entries {
+            match check_entry(entry) {
+                Some(e) => return Err(e),
+                None => {}
+            }
+            if has_name(kept.as_slice(), entry.name.as_bytes()) {
+                return Err(FlashError::DuplicateName);
+            }
+            kept.push(*entry);
+        }
+        Ok(Catalogue { entries: kept })
+    }
+
+    /// How many entries it declares.
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.entries }
+        ensures bounded { (0 < result) × (result ≤ types.MAX_CATALOGUE) }
+    {
+        self.entries.len()
+    }
+
+    /// The entries, in order.
+    #[total]
+    pub fn entries(&self) -> &[Entry] {
+        self.entries.as_slice()
+    }
+
+    /// The key of the entry named `name`, or `UnknownKey`. Resolve keys once, at start-up.
+    #[total]
+    pub fn key(&self, name: &str) -> Result<MessageKey, FlashError>
+        ensures { (k : types.MessageKey) → result ≡ Ok k → k.index < length self.now.entries }
+    {
+        let mut i: usize = 0;
+        while i < self.entries.len() {
+            if same(self.entries[i].name.as_bytes(), name.as_bytes()) {
+                return Ok(MessageKey::at(i as u8));
+            }
+            i += 1;
+        }
+        Err(FlashError::UnknownKey)
+    }
+
+    /// The entry a key names, if it is from this catalogue.
+    #[total]
+    pub fn entry(&self, key: MessageKey) -> Option<Entry> {
+        let i = key.index() as usize;
+        if i < self.entries.len() {
+            Some(self.entries[i])
+        } else {
+            None
+        }
+    }
+
+    /// An empty flash that expires `FLASH_TTL_SECONDS` after `now` (seconds since 1970).
+    #[total]
+    pub fn flash(&self, now: u64) -> Result<Flash, FlashError> {
+        if now > MAX_EXPIRES - FLASH_TTL_SECONDS {
+            return Err(FlashError::BadClock);
+        }
+        Flash::empty(now + FLASH_TTL_SECONDS)
+    }
+
+    /// A flash with one message, the common case: `catalogue.one(now, saved)`.
+    #[total]
+    pub fn one(&self, now: u64, key: MessageKey) -> Result<Flash, FlashError> {
+        let mut flash = self.flash(now)?;
+        flash.push(key)?;
+        Ok(flash)
+    }
+
+    /// One message as `<p class="flash flash-LEVEL" role="...">text</p>`; empty if the key
+    /// is not from this catalogue.
+    #[total]
+    pub fn render_one(&self, key: MessageKey) -> Html {
+        match self.entry(key) {
+            Some(entry) => {
+                let attrs = Attrs::new().set(AttrName::Class, entry.level.class()).set(AttrName::Role, entry.level.role());
+                Html::element(Tag::P, attrs, Html::text(entry.text.as_bytes()))
+            }
+            None => Html::empty(),
+        }
+    }
+
+    /// The flash as `<div class="flashes">` holding one `<p>` per message, or no markup for
+    /// an empty or absent flash. Message texts are escaped by core's `Html::text`.
+    #[total]
+    pub fn render(&self, flash: Option<&Flash>) -> Html {
+        let f = match flash {
+            Some(f) => f,
+            None => return Html::empty(),
+        };
+        if f.is_empty() {
+            return Html::empty();
+        }
+        let mut items = Html::empty();
+        for &index in f.indices() {
+            items.push(self.render_one(MessageKey::at(index)));
+        }
+        Html::element(Tag::Div, Attrs::new().set(AttrName::Class, b"flashes"), items)
+    }
+}

@@ -1,0 +1,852 @@
+// cascabel_authz: the pure half of access control, as plain Rattle.
+//
+// Everything that decides who may do what, and everything that reads a byte an attacker
+// could have chosen on the way to that decision, lives here: the policy and its decision
+// function, the evidence types a handler must hold (`Allowed`, `Tenant`), SHA-256 and
+// HMAC-SHA-256, a constant-time comparison, hex, signed tokens, the session cookie's
+// payload, PBKDF2 password hashing, and `Secret`. The server shell (`server/src/access.rs`,
+// Rust dialect) only moves bytes and clocks between a request and these functions.
+//
+// Every public function is `#[total]` and has `ensures` clauses against `specs/Lib.antt`.
+// What a verified build has checked is in ../PROOF-STATUS.md; an unproved build
+// (`rattle build --unproved`) skips all of it and has no run-time bounds checks here.
+// The design is docs/access-control.md.
+
+#![targets("x86_64-linux")]
+
+// ---------------------------------------------------------------------------
+// Appending bytes
+// ---------------------------------------------------------------------------
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SHA-256 (FIPS 180-4 §6.2). That this is SHA-256 is tested against the FIPS
+// vectors (tests/self_check.rs), not proved: the contracts give lengths only.
+// ---------------------------------------------------------------------------
+
+const K: [u32; 64] = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
+];
+
+const IV: [u32; 8] = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225];
+
+/// One 64-byte block at `at`, folded into the state `h`.
+#[total]
+fn compress(h: [u32; 8], bytes: &[u8], at: usize) -> [u32; 8]
+    requires { at + 64 ≤ length bytes.now }
+    ensures { result ≡ specs.sha256_block h bytes.now at }
+{
+    let mut w: [u32; 64] = [0; 64];
+    let mut t: usize = 0;
+    while t < 16 {
+        let i = at + 4 * t;
+        w[t] = ((bytes[i] as u32) << 24) | ((bytes[i + 1] as u32) << 16) | ((bytes[i + 2] as u32) << 8)
+            | (bytes[i + 3] as u32);
+        t += 1;
+    }
+    while t < 64 {
+        let x = w[t - 15];
+        let y = w[t - 2];
+        let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+        let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+        w[t] = w[t - 16].wrapping_add(s0).wrapping_add(w[t - 7]).wrapping_add(s1);
+        t += 1;
+    }
+    let mut a = h[0];
+    let mut b = h[1];
+    let mut c = h[2];
+    let mut d = h[3];
+    let mut e = h[4];
+    let mut f = h[5];
+    let mut g = h[6];
+    let mut k = h[7];
+    let mut r: usize = 0;
+    while r < 64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ (!e & g);
+        let t1 = k.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[r]).wrapping_add(w[r]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        k = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+        r += 1;
+    }
+    [
+        h[0].wrapping_add(a), h[1].wrapping_add(b), h[2].wrapping_add(c), h[3].wrapping_add(d),
+        h[4].wrapping_add(e), h[5].wrapping_add(f), h[6].wrapping_add(g), h[7].wrapping_add(k),
+    ]
+}
+
+/// Appends `word` as four big-endian bytes.
+#[total]
+fn push_be32(out: &mut Vec<u8>, word: u32)
+    ensures { out.new ≡ out.old ++ specs.be4 word }
+{
+    out.push((word / 16777216) as u8);
+    out.push(((word / 65536) % 256) as u8);
+    out.push(((word / 256) % 256) as u8);
+    out.push((word % 256) as u8);
+}
+
+/// The 32 bytes of a state.
+#[total]
+fn digest(h: [u32; 8]) -> Vec<u8>
+    ensures { length result ≡ 32 }
+    ensures exact { result ≡ specs.digest_bytes h }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_be32(&mut out, h[0]);
+    push_be32(&mut out, h[1]);
+    push_be32(&mut out, h[2]);
+    push_be32(&mut out, h[3]);
+    push_be32(&mut out, h[4]);
+    push_be32(&mut out, h[5]);
+    push_be32(&mut out, h[6]);
+    push_be32(&mut out, h[7]);
+    out
+}
+
+/// The state after `message`, starting from `h`, which has already absorbed `prior` bytes
+/// (0, or one 64-byte block for HMAC's precomputed pads): padding and the length in bits
+/// count those bytes too.
+#[total]
+fn absorb(h: [u32; 8], prior: u64, message: &[u8]) -> [u32; 8]
+    ensures { result ≡ specs.sha256_absorb h prior message.now } {
+    let mut data: Vec<u8> = Vec::new();
+    push_all(&mut data, message);
+    data.push(128);
+    let rest = data.len() % 64;
+    let zeros = if rest <= 56 { 56 - rest } else { 120 - rest };
+    let mut z: usize = 0;
+    while z < zeros {
+        data.push(0);
+        z += 1;
+    }
+    let bits: u64 = prior.wrapping_add(message.len() as u64).wrapping_mul(8);
+    data.push((bits >> 56) as u8);
+    data.push(((bits >> 48) % 256) as u8);
+    data.push(((bits >> 40) % 256) as u8);
+    data.push(((bits >> 32) % 256) as u8);
+    data.push(((bits >> 24) % 256) as u8);
+    data.push(((bits >> 16) % 256) as u8);
+    data.push(((bits >> 8) % 256) as u8);
+    data.push((bits % 256) as u8);
+    let mut state = h;
+    let padded = data.as_slice();
+    let mut at: usize = 0;
+    while padded.len() - at >= 64 {
+        state = compress(state, padded, at);
+        at += 64;
+    }
+    state
+}
+
+/// The SHA-256 digest of `message`: 32 bytes.
+#[total]
+pub fn sha256(message: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 32 }
+    ensures exact { result ≡ specs.sha256 message.now }
+{
+    digest(absorb(IV, 0, message))
+}
+
+// ---------------------------------------------------------------------------
+// HMAC-SHA-256 (RFC 2104, FIPS 198-1), with the two padded keys absorbed once.
+// ---------------------------------------------------------------------------
+
+/// A key ready to sign: the SHA-256 states after `key ⊕ ipad` and `key ⊕ opad`. It has no
+/// `Debug`, `Display`, `Clone` or accessor, so the key material cannot be printed.
+#[derive(Drop)]
+pub struct Hmac {
+    inner: [u32; 8],
+    outer: [u32; 8],
+}
+
+impl Hmac {
+    /// The HMAC key `key`; a key longer than a block is hashed first (RFC 2104 §2).
+    #[total]
+    pub fn new(key: &[u8]) -> Hmac
+        ensures { (result.inner ≡ specs.hmac_inner key.now) × (result.outer ≡ specs.hmac_outer key.now) } {
+        let mut block: [u8; 64] = [0; 64];
+        if key.len() > 64 {
+            let hashed = sha256(key);
+            let h = hashed.as_slice();
+            let mut i: usize = 0;
+            while i < 32 {
+                block[i] = h[i];
+                i += 1;
+            }
+        } else {
+            let mut i: usize = 0;
+            while i < key.len() {
+                block[i] = key[i];
+                i += 1;
+            }
+        }
+        let mut ipad: [u8; 64] = [0; 64];
+        let mut opad: [u8; 64] = [0; 64];
+        let mut j: usize = 0;
+        while j < 64 {
+            ipad[j] = block[j] ^ 54;
+            opad[j] = block[j] ^ 92;
+            j += 1;
+        }
+        Hmac { inner: compress(IV, ipad.as_slice(), 0), outer: compress(IV, opad.as_slice(), 0) }
+    }
+
+    /// Consumes a `Secret`: the only function outside this file that reads its bytes.
+    #[total]
+    pub fn from_secret(secret: Secret) -> Hmac {
+        let Secret { bytes } = secret;
+        Hmac::new(bytes.as_slice())
+    }
+
+    /// HMAC-SHA-256 of `message` under this key: 32 bytes.
+    #[total]
+    pub fn tag(&self, message: &[u8]) -> Vec<u8>
+        ensures { length result ≡ 32 }
+        ensures exact { result ≡ specs.hmac_tag_states self.now.inner self.now.outer message.now }
+    {
+        let inner = digest(absorb(self.inner, 64, message));
+        digest(absorb(self.outer, 64, inner.as_slice()))
+    }
+}
+
+/// HMAC-SHA-256 of `message` under `key`: 32 bytes.
+#[total]
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 32 }
+    ensures exact { result ≡ specs.hmac_sha256 key.now message.now }
+{
+    Hmac::new(key).tag(message)
+}
+
+// ---------------------------------------------------------------------------
+// Constant-time comparison
+// ---------------------------------------------------------------------------
+
+/// Whether `a` and `b` are the same bytes. Lengths are compared first (a length is not a
+/// secret here: tags and hashes have fixed lengths); then every byte is compared with no
+/// early exit and no branch on the data. For bytes `x` and `y`,
+/// `((x + 256 - y) % 256 + 255) / 256` is 0 when they are equal and 1 otherwise, computed
+/// with an add, a mask and a shift; the mismatches are summed.
+#[total]
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut differ: usize = 0;
+    let mut i: usize = 0;
+    while i < a.len() {
+        let x = a[i] as usize;
+        let y = b[i] as usize;
+        differ += ((x + 256 - y) % 256 + 255) / 256;
+        i += 1;
+    }
+    differ == 0
+}
+
+// ---------------------------------------------------------------------------
+// Hex: lowercase, canonical. Every byte string has exactly one accepted spelling.
+// ---------------------------------------------------------------------------
+
+/// The lowercase hex digit of `v`.
+#[total]
+pub fn hex_digit(v: u8) -> u8
+    requires { v < 16 }
+    ensures { result ≡ specs.hex_digit v }
+{
+    if v < 10 { 48 + v } else { 87 + v }
+}
+
+/// The value of a lowercase hex digit, or 16 for any other byte.
+#[total]
+pub fn hex_value(c: u8) -> u8
+    ensures { result ≡ specs.hex_value c }
+{
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else {
+        16
+    }
+}
+
+/// `bytes` as lowercase hex.
+#[total]
+pub fn hex_encode(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.hex bytes.now }
+    ensures size { length result ≡ 2 * length bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        out.push(hex_digit(b / 16));
+        out.push(hex_digit(b % 16));
+    }
+    out
+}
+
+/// The bytes whose lowercase hex is `text`; `None` for anything else (odd length, upper
+/// case, any other byte). Accepts exactly the outputs of `hex_encode`.
+#[total]
+pub fn hex_decode(text: &[u8]) -> Option<Vec<u8>>
+    ensures canonical { (b : List ℕ) → result ≡ Some b → specs.hex b ≡ text.now }
+    ensures complete { result ≡ None ↔ specs.hex_ok text.now ≡ false }
+    ensures exact { result ≡ specs.hex_decode_spec text.now }
+{
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while text.len() - i >= 2 {
+        let hi = hex_value(text[i]);
+        let lo = hex_value(text[i + 1]);
+        if hi > 15 || lo > 15 {
+            return None;
+        }
+        out.push(hi * 16 + lo);
+        i += 2;
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// Signed tokens: hex(payload ‖ HMAC-SHA-256(key, payload))
+// ---------------------------------------------------------------------------
+
+pub const TAG_LEN: usize = 32;
+
+/// `payload` signed under `key`, as hex text safe in a cookie or a header.
+#[total]
+pub fn seal(key: &Hmac, payload: &[u8]) -> Vec<u8>
+    ensures size { length result ≡ 2 * (length payload.now + 32) }
+    ensures prefix { take (2 * length payload.now) result ≡ specs.hex payload.now }
+{
+    let tag = key.tag(payload);
+    let mut all: Vec<u8> = Vec::new();
+    push_all(&mut all, payload);
+    push_all(&mut all, tag.as_slice());
+    hex_encode(all.as_slice())
+}
+
+/// The payload of a token that `seal` made under `key`; `None` if the text is not canonical
+/// hex, is shorter than a tag, or its tag differs (compared in constant time) from the tag
+/// recomputed over its payload.
+#[total]
+pub fn unseal(key: &Hmac, token: &[u8]) -> Option<Vec<u8>>
+    ensures size { (p : List ℕ) → result ≡ Some p → length token.now ≡ 2 * (length p + 32) }
+    ensures prefix { (p : List ℕ) → result ≡ Some p → take (2 * length p) token.now ≡ specs.hex p }
+    ensures exact { result ≡ specs.unseal_token key.now.inner key.now.outer token.now }
+{
+    let bytes = match hex_decode(token) {
+        Some(b) => b,
+        None => return None,
+    };
+    if bytes.len() < TAG_LEN {
+        return None;
+    }
+    let (payload, tag) = bytes.as_slice().split_at(bytes.len() - TAG_LEN);
+    let expected = key.tag(payload);
+    if !ct_eq(expected.as_slice(), tag) {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, payload);
+    Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// The policy and its decision
+// ---------------------------------------------------------------------------
+
+/// A rule's `role` that matches every role.
+pub const ANY_ROLE: u8 = 255;
+
+/// One row of the policy: subjects with `role` (or any role) may do `action` on `resource`;
+/// with `owner_only`, only on objects that they own. Rules only grant; there is no deny.
+#[derive(Drop, Clone, Copy)]
+pub struct Rule {
+    pub resource: u8,
+    pub action: u8,
+    pub role: u8,
+    pub owner_only: bool,
+}
+
+/// Who is asking. Private fields: a `Subject` comes only from a verified session
+/// (`open_session`), so code cannot make up an identity and authorise it.
+#[derive(Drop, Clone, Copy)]
+pub struct Subject {
+    principal: u64,
+    account: u64,
+    role: u8,
+}
+
+impl Subject {
+    #[total]
+    pub fn principal(&self) -> u64
+        ensures { result ≡ self.now.principal }
+    {
+        self.principal
+    }
+
+    #[total]
+    pub fn account(&self) -> u64
+        ensures { result ≡ self.now.account }
+    {
+        self.account
+    }
+
+    #[total]
+    pub fn role(&self) -> u8
+        ensures { result ≡ self.now.role }
+    {
+        self.role
+    }
+}
+
+/// What is being done, to what. `object` and `owner` are 0 for an action on the
+/// collection (create, list); `account` is the tenant that owns the object.
+#[derive(Drop, Clone, Copy)]
+pub struct Target {
+    pub resource: u8,
+    pub action: u8,
+    pub object: u64,
+    pub account: u64,
+    pub owner: u64,
+}
+
+/// A target in the subject's own account with no object: create or list.
+#[total]
+pub fn own_collection(subject: &Subject, resource: u8, action: u8) -> Target
+    ensures { result.resource ≡ resource }
+    ensures { result.action ≡ action }
+    ensures { result.account ≡ subject.now.account }
+    ensures { result.object ≡ 0 }
+    ensures { result.owner ≡ 0 }
+{
+    Target { resource, action, object: 0, account: subject.account, owner: 0 }
+}
+
+/// The rules, in any order: the decision does not depend on it.
+#[derive(Drop, Clone)]
+pub struct Policy {
+    rules: Vec<Rule>,
+}
+
+impl Policy {
+    #[total]
+    pub fn new(rules: Vec<Rule>) -> Policy
+        ensures { result.rules ≡ rules }
+    {
+        Policy { rules }
+    }
+
+    #[total]
+    pub fn rules(&self) -> &[Rule]
+        ensures { result.now ≡ self.now.rules }
+    {
+        self.rules.as_slice()
+    }
+}
+
+/// Whether `rule` grants `target` to `subject`, ignoring accounts.
+#[total]
+pub fn grants(rule: &Rule, subject: &Subject, target: &Target) -> bool
+    ensures { result ≡ specs.grants rule.now subject.now target.now }
+{
+    rule.resource == target.resource
+        && rule.action == target.action
+        && (rule.role == ANY_ROLE || rule.role == subject.role)
+        && (!rule.owner_only || (target.owner > 0 && subject.principal == target.owner))
+}
+
+/// The decision: the subject's account is the target's, and some rule grants it.
+#[total]
+pub fn decide(policy: &Policy, subject: &Subject, target: &Target) -> bool
+    ensures { result ≡ specs.allowed policy.now.rules subject.now target.now }
+{
+    if subject.account != target.account {
+        return false;
+    }
+    let rules = policy.rules.as_slice();
+    for &r in rules {
+        if grants(&r, subject, target) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Evidence that `subject` may do `target`: the only constructor is `authorize`, and the
+/// invariant says what it checked. A handler that receives `&Allowed` was not called
+/// without the check, and the object it may touch is `object()`.
+#[derive(Drop, Clone)]
+pub struct Allowed {
+    subject: Subject,
+    target: Target,
+    rule: Rule,
+    ghost checked: { (specs.grants rule subject target ≡ true) × (subject.account ≡ target.account) },
+}
+
+/// `Some` exactly when the policy allows it, holding that subject and target.
+#[total]
+pub fn authorize(policy: &Policy, subject: Subject, target: Target) -> Option<Allowed>
+    ensures { result ≡ None ↔ specs.allowed policy.now.rules subject target ≡ false }
+    ensures evidence { (a : types.Allowed) → result ≡ Some a → (a.subject ≡ subject) × (a.target ≡ target) }
+{
+    if subject.account != target.account {
+        return None;
+    }
+    let rules = policy.rules.as_slice();
+    for &r in rules {
+        if grants(&r, &subject, &target) {
+            return Some(Allowed { subject, target, rule: r });
+        }
+    }
+    None
+}
+
+/// The tenant an `Allowed` was checked in: the subject's account (equal to the target's).
+#[derive(Drop, Clone, Copy)]
+pub struct Tenant {
+    account: u64,
+}
+
+impl Tenant {
+    #[total]
+    pub fn account(&self) -> u64
+        ensures { result ≡ self.now.account }
+    {
+        self.account
+    }
+}
+
+impl Allowed {
+    #[total]
+    pub fn subject(&self) -> Subject
+        ensures { result ≡ self.now.subject }
+    {
+        self.subject
+    }
+
+    #[total]
+    pub fn target(&self) -> Target
+        ensures { result ≡ self.now.target }
+    {
+        self.target
+    }
+
+    /// The object this evidence is for (0 for a collection action).
+    #[total]
+    pub fn object(&self) -> u64
+        ensures { result ≡ self.now.target.object }
+    {
+        self.target.object
+    }
+
+    #[total]
+    pub fn tenant(&self) -> Tenant
+        ensures { result.account ≡ self.now.subject.account }
+        ensures same { result.account ≡ self.now.target.account }
+    {
+        Tenant { account: self.subject.account }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Session cookies: 42 bytes of payload, signed
+// ---------------------------------------------------------------------------
+
+pub const SESSION_VERSION: u8 = 1;
+pub const NONCE_LEN: usize = 16;
+pub const SESSION_PAYLOAD: usize = 42;
+/// The cookie's length in bytes: hex of payload and tag.
+pub const SESSION_COOKIE_LEN: usize = 148;
+
+/// Appends `n` as eight big-endian bytes.
+#[total]
+fn push_be64(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.be8 n }
+{
+    out.push((n / 72057594037927936) as u8);
+    out.push(((n / 281474976710656) % 256) as u8);
+    out.push(((n / 1099511627776) % 256) as u8);
+    out.push(((n / 4294967296) % 256) as u8);
+    out.push(((n / 16777216) % 256) as u8);
+    out.push(((n / 65536) % 256) as u8);
+    out.push(((n / 256) % 256) as u8);
+    out.push((n % 256) as u8);
+}
+
+/// Eight big-endian bytes at `at`.
+#[total]
+fn read_be64(b: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length b.now }
+    ensures { result ≡ specs.read_be64_at b.now at }
+{
+    (b[at] as u64) * 72057594037927936
+        + (b[at + 1] as u64) * 281474976710656
+        + (b[at + 2] as u64) * 1099511627776
+        + (b[at + 3] as u64) * 4294967296
+        + (b[at + 4] as u64) * 16777216
+        + (b[at + 5] as u64) * 65536
+        + (b[at + 6] as u64) * 256
+        + (b[at + 7] as u64)
+}
+
+/// The payload of a session: version, nonce, principal, account, role, expiry.
+#[total]
+pub fn session_payload(nonce: &[u8], principal: u64, account: u64, role: u8, expires: u64) -> Vec<u8>
+    requires { length nonce.now ≡ 16 }
+    ensures { result ≡ specs.session_bytes nonce.now principal account role expires }
+    ensures size { length result ≡ 42 }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(SESSION_VERSION);
+    push_all(&mut out, nonce);
+    push_be64(&mut out, principal);
+    push_be64(&mut out, account);
+    out.push(role);
+    push_be64(&mut out, expires);
+    out
+}
+
+/// A session cookie: `seal` of its payload.
+#[total]
+pub fn issue_session(key: &Hmac, nonce: &[u8], principal: u64, account: u64, role: u8, expires: u64) -> Vec<u8>
+    requires { length nonce.now ≡ 16 }
+    ensures size { length result ≡ 148 }
+    ensures prefix { take 84 result ≡ specs.hex (specs.session_bytes nonce.now principal account role expires) }
+{
+    let payload = session_payload(nonce, principal, account, role, expires);
+    seal(key, payload.as_slice())
+}
+
+/// A verified session: who, and until when.
+#[derive(Drop, Clone)]
+pub struct Opened {
+    subject: Subject,
+    nonce: Vec<u8>,
+    expires: u64,
+}
+
+impl Opened {
+    #[total]
+    pub fn subject(&self) -> Subject
+        ensures { result ≡ self.now.subject }
+    {
+        self.subject
+    }
+
+    #[total]
+    pub fn nonce(&self) -> &[u8]
+        ensures { result.now ≡ self.now.nonce }
+    {
+        self.nonce.as_slice()
+    }
+
+    #[total]
+    pub fn expires(&self) -> u64
+        ensures { result ≡ self.now.expires }
+    {
+        self.expires
+    }
+}
+
+/// The session in `cookie`, if it is a cookie `issue_session` made under `key` that has not
+/// expired at `now` (Unix seconds) and names a real principal (not 0).
+#[total]
+pub fn open_session(key: &Hmac, cookie: &[u8], now: u64) -> Option<Opened>
+    ensures fresh { (o : types.Opened) → result ≡ Some o → now < o.expires }
+    ensures real { (o : types.Opened) → result ≡ Some o → 0 < o.subject.principal }
+    ensures size { (o : types.Opened) → result ≡ Some o → length cookie.now ≡ 148 }
+    ensures nonce { (o : types.Opened) → result ≡ Some o → length o.nonce ≡ 16 }
+    ensures exact { result ≡ specs.open_session_spec key.now.inner key.now.outer cookie.now now }
+{
+    if cookie.len() != SESSION_COOKIE_LEN {
+        return None;
+    }
+    let payload = match unseal(key, cookie) {
+        Some(p) => p,
+        None => return None,
+    };
+    let p = payload.as_slice();
+    if p.len() != SESSION_PAYLOAD || p[0] != SESSION_VERSION {
+        return None;
+    }
+    let mut nonce: Vec<u8> = Vec::new();
+    let mut i: usize = 1;
+    while i < 17 {
+        nonce.push(p[i]);
+        i += 1;
+    }
+    let principal = read_be64(p, 17);
+    let account = read_be64(p, 25);
+    let role = p[33];
+    let expires = read_be64(p, 34);
+    if principal == 0 || expires <= now {
+        return None;
+    }
+    Some(Opened { subject: Subject { principal, account, role }, nonce, expires })
+}
+
+// ---------------------------------------------------------------------------
+// Passwords: PBKDF2-HMAC-SHA-256 (RFC 8018 §5.2), one 32-byte block
+// ---------------------------------------------------------------------------
+
+/// The iteration count of every new hash, and the least a stored hash may have.
+pub const PBKDF2_ITERATIONS: u32 = 600000;
+/// The most a stored hash may ask for (so a stored value cannot stall a login).
+pub const PBKDF2_MAX_ITERATIONS: u32 = 10000000;
+pub const SALT_LEN: usize = 16;
+pub const PASSWORD_VERSION: u8 = 1;
+/// A stored hash: hex of version (1), iterations (4), salt (16), key (32).
+pub const STORED_HASH_LEN: usize = 106;
+
+/// PBKDF2-HMAC-SHA-256 of `password` and `salt`, `iterations` rounds, 32 bytes.
+#[total]
+pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> Vec<u8>
+    ensures { length result ≡ 32 }
+    ensures exact { result ≡ specs.pbkdf2_sha256 password.now salt.now iterations }
+{
+    let mac = Hmac::new(password);
+    let mut first: Vec<u8> = Vec::new();
+    push_all(&mut first, salt);
+    first.push(0);
+    first.push(0);
+    first.push(0);
+    first.push(1);
+    let mut u = mac.tag(first.as_slice());
+    let u0 = u.as_slice();
+    let mut t: [u8; 32] = [0; 32];
+    let mut j: usize = 0;
+    while j < 32 {
+        t[j] = u0[j];
+        j += 1;
+    }
+    let mut n: u32 = 1;
+    while n < iterations {
+        u = mac.tag(u.as_slice());
+        let us = u.as_slice();
+        let mut m: usize = 0;
+        while m < 32 {
+            t[m] = t[m] ^ us[m];
+            m += 1;
+        }
+        n += 1;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, t.as_slice());
+    out
+}
+
+/// A value to store for `password`: hex of version, iterations, `salt` and the derived key.
+#[total]
+pub fn hash_password(password: &[u8], salt: &[u8]) -> Vec<u8>
+    requires { length salt.now ≡ 16 }
+    ensures { length result ≡ 106 }
+{
+    let key = pbkdf2_sha256(password, salt, PBKDF2_ITERATIONS);
+    let mut all: Vec<u8> = Vec::new();
+    all.push(PASSWORD_VERSION);
+    push_be32(&mut all, PBKDF2_ITERATIONS);
+    push_all(&mut all, salt);
+    push_all(&mut all, key.as_slice());
+    hex_encode(all.as_slice())
+}
+
+/// Whether `attempt` is the password `stored` was made from. A stored value that is
+/// malformed, of another version, or below `PBKDF2_ITERATIONS` (or above the maximum) is
+/// refused, never accepted: a weak hash cannot pass silently.
+#[total]
+pub fn verify_password(stored: &[u8], attempt: &[u8]) -> bool
+    ensures { result ≡ true → length stored.now ≡ 106 }
+    ensures exact { result ≡ specs.verify_password_spec stored.now attempt.now }
+{
+    if stored.len() != STORED_HASH_LEN {
+        return false;
+    }
+    let bytes = match hex_decode(stored) {
+        Some(b) => b,
+        None => return false,
+    };
+    let b = bytes.as_slice();
+    if b.len() != 53 || b[0] != PASSWORD_VERSION {
+        return false;
+    }
+    let iterations = (b[1] as u32) * 16777216 + (b[2] as u32) * 65536 + (b[3] as u32) * 256 + (b[4] as u32);
+    if iterations < PBKDF2_ITERATIONS || iterations > PBKDF2_MAX_ITERATIONS {
+        return false;
+    }
+    let (head, key) = b.split_at(21);
+    let (_, salt) = head.split_at(5);
+    let derived = pbkdf2_sha256(attempt, salt, iterations);
+    ct_eq(derived.as_slice(), key)
+}
+
+// ---------------------------------------------------------------------------
+// Secrets
+// ---------------------------------------------------------------------------
+
+/// Bytes that must never be shown: no `Debug`, `Display`, `Clone` or accessor. Only `Drop`
+/// is derived (plain Rattle allows no other derive but `Clone` and `Copy`), and another
+/// crate cannot implement `Display` for it. Its bytes leave only through a one-way
+/// function: `Hmac::from_secret` (a MAC key) or `Secret::password_hash` (a stored hash).
+#[derive(Drop)]
+pub struct Secret {
+    bytes: Vec<u8>,
+}
+
+impl Secret {
+    #[total]
+    pub fn new(bytes: Vec<u8>) -> Secret
+        ensures { result.bytes ≡ bytes }
+    {
+        Secret { bytes }
+    }
+
+    /// How many bytes it has (for a start-up length check; the length is not secret).
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.bytes }
+    {
+        self.bytes.len()
+    }
+
+    /// `hash_password` of the secret: for a password given as configuration, so that only
+    /// its hash is kept.
+    #[total]
+    pub fn password_hash(&self, salt: &[u8]) -> Vec<u8>
+        requires { length salt.now ≡ 16 }
+        ensures { length result ≡ 106 }
+    {
+        hash_password(self.bytes.as_slice(), salt)
+    }
+}

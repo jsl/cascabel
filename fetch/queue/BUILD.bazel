@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Outbound HTTP calls and webhook deliveries through the jobs library's durable outbox (Rust
+# dialect): the `Call` and `HookPost` parcels, their outbox kinds, and the senders a jobs
+# worker runs. Tested by ../tests/queue_check.rs; a build of it waits on //json:cascabel_json
+# (through the fetch shell and the jobs worker), like every shell here.
+rattle_library(
+    name = "cascabel_fetch_queue",
+    deps = [
+        "//fetch:cascabel_fetch",
+        "//fetch/shell:cascabel_fetch_shell",
+        "//fetch/webhook:cascabel_webhook",
+        "//jobs:cascabel_jobs",
+        "//jobs/worker:cascabel_jobs_worker",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

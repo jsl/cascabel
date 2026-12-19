@@ -1,0 +1,6 @@
+crate cascabel_api api/src/lib.rt core std cascabel_core cascabel_crypto
+crate cascabel_api_shell api/shell/src/lib.rs core std cascabel_core cascabel_crypto cascabel_json cascabel cascabel_api
+bin api_check api/tests/self_check.rs core std cascabel_core cascabel_crypto cascabel_json cascabel_api
+bin api_shell_check api/shell/tests/shell_check.rs core std cascabel_core cascabel_crypto cascabel_json cascabel cascabel_api cascabel_api_shell
+bin api_example api/examples/minimal.rs core std cascabel_core cascabel_crypto cascabel_json cascabel cascabel_api cascabel_api_shell
+#! expect api_example preflight=204 denied_preflight=403 auth_ok=true scope_denied=403 openapi_paths=2

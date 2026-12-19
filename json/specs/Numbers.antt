@@ -1,0 +1,29 @@
+-- `number_ok` (Grammar.antt) as a state machine over the bytes, for `number_text_ok` in
+-- src/lib.rt. State codes:
+--   0 number_ok   1 int_start   2 int_more   3 after_int   4 frac   5 frac_more
+--   6 exp_sign    7 exp_digits  8 digits_to_end   anything else: refused.
+from Prim.Native.Nat use ℕ, suc, zero
+from std.Bool use Bool, false, not, ◌&&◌, ◌||◌
+from native.Bool use eqb
+from std.List use List, [], ◌∷◌
+from Rattle.cascabel_json.specs.Grammar use
+    number_ok, int_start, int_more, after_int, frac, frac_more, exp_sign, exp_digits, digits_to_end,
+    is_digit, all_digits, is_empty
+
+abbrev pub number_state : ℕ → List ℕ → Bool
+number_state zero xs = number_ok xs
+number_state (suc zero) xs = int_start xs
+number_state (suc (suc zero)) xs = int_more xs
+number_state (suc (suc (suc zero))) xs = after_int xs
+number_state (suc (suc (suc (suc zero)))) xs = frac xs
+number_state (suc (suc (suc (suc (suc zero))))) xs = frac_more xs
+number_state (suc (suc (suc (suc (suc (suc zero)))))) xs = exp_sign xs
+number_state (suc (suc (suc (suc (suc (suc (suc zero))))))) xs = exp_digits xs
+number_state (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) xs = digits_to_end xs
+number_state (suc (suc (suc (suc (suc (suc (suc (suc (suc _))))))))) _ = false
+
+-- The decimal text of a natural number, most significant digit first: digits only, at
+-- least one, and no leading `0` unless it is the only digit (what `push_decimal` writes).
+abbrev pub decimal_ok : List ℕ → Bool
+decimal_ok [] = false
+decimal_ok (d ∷ rest) = is_digit d && all_digits rest && (not (eqb d 48) || is_empty rest)

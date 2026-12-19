@@ -1,0 +1,694 @@
+// The declaration: what a document is, as values. An app builds a `Document` (page, metadata,
+// blocks in reading order, an optional page-number footer) and calls `render`; it never writes
+// a PDF operator, a content-stream byte or a coordinate. Each building block checks its values
+// once, when it is made, and holds the result in private fields, so a block that exists is a
+// block the writer can lay out.
+
+use cascabel_civil::Instant;
+use crate::fonts::Font;
+use crate::text::Text;
+use crate::Error;
+
+/// The largest length: 14,400 points (200 inches), the largest page side PDF allows (§C.2).
+pub const MAX_LENGTH: u64 = 14400000;
+/// The smallest font size, in thousandths of a point (1 pt).
+pub const MIN_SIZE: u64 = 1000;
+/// The largest font size, in thousandths of a point (500 pt).
+pub const MAX_SIZE: u64 = 500000;
+/// The most columns in a table.
+pub const MAX_COLUMNS: usize = 64;
+/// The most rows in one table.
+pub const MAX_ROWS: usize = 100000;
+/// The most blocks in one document.
+pub const MAX_BLOCKS: usize = 100000;
+/// The largest column share.
+pub const MAX_SHARE: u64 = 1000;
+
+/// A length in thousandths of a point (1 pt = 1/72 inch), from 0 to `MAX_LENGTH`. The
+/// constructors saturate at `MAX_LENGTH`: no page side or offset is larger.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct Length {
+    milli: u64,
+    ghost bounded: { milli ≤ types.doc-MAX_LENGTH },
+}
+
+impl Length {
+    #[total]
+    pub fn zero() -> Length {
+        Length { milli: 0 }
+    }
+
+    /// `n` thousandths of a point.
+    #[total]
+    pub fn milli(n: u64) -> Length
+        ensures { n ≤ types.doc-MAX_LENGTH → result.milli ≡ n }
+    {
+        if n > MAX_LENGTH {
+            Length { milli: MAX_LENGTH }
+        } else {
+            Length { milli: n }
+        }
+    }
+
+    /// `n` points.
+    #[total]
+    pub fn pt(n: u64) -> Length {
+        if n > MAX_LENGTH / 1000 {
+            Length { milli: MAX_LENGTH }
+        } else {
+            Length { milli: n * 1000 }
+        }
+    }
+
+    /// `n` millimetres (1 mm = 72/25.4 pt), rounded down to a thousandth of a point.
+    #[total]
+    pub fn mm(n: u64) -> Length {
+        if n > 5080 {
+            Length { milli: MAX_LENGTH }
+        } else {
+            Length { milli: n * 720000 / 254 }
+        }
+    }
+
+    /// The length in thousandths of a point.
+    #[total]
+    pub fn get(self) -> u64
+        ensures { result ≡ self.milli }
+        ensures bounded { result ≤ types.doc-MAX_LENGTH }
+    {
+        self.milli
+    }
+}
+
+/// A font size from 1 pt to 500 pt.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct FontSize {
+    milli: u64,
+    ghost bounded: { (types.doc-MIN_SIZE ≤ milli) × (milli ≤ types.doc-MAX_SIZE) },
+}
+
+impl FontSize {
+    /// `n` points; `BadSize` outside 1 to 500.
+    #[total]
+    pub fn pt(n: u64) -> Result<FontSize, Error> {
+        if n < 1 || n > 500 {
+            return Err(Error::BadSize);
+        }
+        Ok(FontSize { milli: n * 1000 })
+    }
+
+    /// `n` thousandths of a point; `BadSize` outside 1000 to 500000.
+    #[total]
+    pub fn milli(n: u64) -> Result<FontSize, Error> {
+        if n < MIN_SIZE || n > MAX_SIZE {
+            return Err(Error::BadSize);
+        }
+        Ok(FontSize { milli: n })
+    }
+
+    #[total]
+    pub fn get(self) -> u64
+        ensures { result ≡ self.milli }
+        ensures bounded { (types.doc-MIN_SIZE ≤ result) × (result ≤ types.doc-MAX_SIZE) }
+    {
+        self.milli
+    }
+}
+
+/// A colour in RGB, each channel in thousandths (0 = none, 1000 = full).
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct Color {
+    r: u64,
+    g: u64,
+    b: u64,
+    ghost bounded: { (r ≤ 1000) × (g ≤ 1000) × (b ≤ 1000) },
+}
+
+impl Color {
+    /// `BadColor` when a channel is above 1000.
+    #[total]
+    pub fn rgb(r: u64, g: u64, b: u64) -> Result<Color, Error> {
+        if r > 1000 || g > 1000 || b > 1000 {
+            return Err(Error::BadColor);
+        }
+        Ok(Color { r, g, b })
+    }
+
+    /// A grey: 0 is black, 1000 white; above 1000 is white.
+    #[total]
+    pub fn gray(level: u64) -> Color {
+        let v = if level > 1000 { 1000 } else { level };
+        Color { r: v, g: v, b: v }
+    }
+
+    #[total]
+    pub fn black() -> Color {
+        Color { r: 0, g: 0, b: 0 }
+    }
+
+    /// The red channel, at most 1000.
+    #[total]
+    pub fn red(self) -> u64
+        ensures { result ≤ 1000 }
+    {
+        self.r
+    }
+
+    /// The green channel, at most 1000.
+    #[total]
+    pub fn green(self) -> u64
+        ensures { result ≤ 1000 }
+    {
+        self.g
+    }
+
+    /// The blue channel, at most 1000.
+    #[total]
+    pub fn blue(self) -> u64
+        ensures { result ≤ 1000 }
+    {
+        self.b
+    }
+}
+
+/// How lines sit between the left and right edges of their box.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// A font, a size, the distance between baselines (never less than the size) and a colour.
+#[derive(Clone, Copy, Drop)]
+pub struct Style {
+    font: Font,
+    size: FontSize,
+    leading: u64,
+    color: Color,
+    ghost lead: { (size.milli ≤ leading) × (leading ≤ types.doc-MAX_LENGTH) },
+}
+
+impl Style {
+    /// `font` at `size`, black, with leading 1.2 times the size.
+    #[total]
+    pub fn new(font: Font, size: FontSize) -> Style {
+        let s = size.get();
+        Style { font, size, leading: s * 6 / 5, color: Color::black() }
+    }
+
+    /// The same style with leading `leading`, or the size if `leading` is smaller.
+    #[total]
+    pub fn leading(self, leading: Length) -> Style {
+        let s = self.size.get();
+        let l = if leading.get() < s { s } else { leading.get() };
+        Style { font: self.font, size: self.size, leading: l, color: self.color }
+    }
+
+    /// The same style in `color`.
+    #[total]
+    pub fn color(self, color: Color) -> Style {
+        Style { font: self.font, size: self.size, leading: self.leading, color }
+    }
+
+    #[total]
+    pub fn font(&self) -> Font {
+        self.font
+    }
+
+    #[total]
+    pub fn size(&self) -> u64
+        ensures { (types.doc-MIN_SIZE ≤ result) × (result ≤ types.doc-MAX_SIZE) }
+    {
+        self.size.get()
+    }
+
+    #[total]
+    pub fn line_height(&self) -> u64
+        ensures { (types.doc-MIN_SIZE ≤ result) × (result ≤ types.doc-MAX_LENGTH) }
+    {
+        self.leading
+    }
+
+    #[total]
+    pub fn text_color(&self) -> Color {
+        self.color
+    }
+}
+
+/// The four margins of a page.
+#[derive(Clone, Copy, Drop)]
+pub struct Margins {
+    pub top: Length,
+    pub right: Length,
+    pub bottom: Length,
+    pub left: Length,
+}
+
+impl Margins {
+    #[total]
+    pub fn all(m: Length) -> Margins {
+        Margins { top: m, right: m, bottom: m, left: m }
+    }
+}
+
+/// A page size and its margins, with at least 36 pt (half an inch) of content each way.
+#[derive(Clone, Copy, Drop)]
+pub struct Page {
+    width: u64,
+    height: u64,
+    top: u64,
+    right: u64,
+    bottom: u64,
+    left: u64,
+    ghost fits: {
+        (width ≤ types.doc-MAX_LENGTH) × (height ≤ types.doc-MAX_LENGTH)
+          × (left + right + 36000 ≤ width) × (top + bottom + 36000 ≤ height)
+    },
+}
+
+impl Page {
+    /// `BadPage` when the margins leave less than 36 pt across or down.
+    #[total]
+    pub fn new(width: Length, height: Length, margins: Margins) -> Result<Page, Error> {
+        let w = width.get();
+        let h = height.get();
+        let l = margins.left.get();
+        let r = margins.right.get();
+        let t = margins.top.get();
+        let b = margins.bottom.get();
+        if l + r + 36000 > w || t + b + 36000 > h {
+            return Err(Error::BadPage);
+        }
+        Ok(Page { width: w, height: h, top: t, right: r, bottom: b, left: l })
+    }
+
+    /// ISO A4 (210 mm by 297 mm) with `margins`.
+    #[total]
+    pub fn a4(margins: Margins) -> Result<Page, Error> {
+        Page::new(Length::mm(210), Length::mm(297), margins)
+    }
+
+    /// US Letter (8.5 in by 11 in) with `margins`.
+    #[total]
+    pub fn letter(margins: Margins) -> Result<Page, Error> {
+        Page::new(Length::pt(612), Length::pt(792), margins)
+    }
+
+    #[total]
+    pub fn width(&self) -> u64
+        ensures { result ≤ types.doc-MAX_LENGTH }
+    {
+        self.width
+    }
+
+    #[total]
+    pub fn height(&self) -> u64
+        ensures { result ≤ types.doc-MAX_LENGTH }
+    {
+        self.height
+    }
+
+    /// The left margin.
+    #[total]
+    pub fn left(&self) -> u64
+        ensures { result ≤ types.doc-MAX_LENGTH }
+    {
+        self.left
+    }
+
+    /// The bottom margin.
+    #[total]
+    pub fn bottom(&self) -> u64
+        ensures { result ≤ types.doc-MAX_LENGTH }
+    {
+        self.bottom
+    }
+
+    /// The top margin.
+    #[total]
+    pub fn top(&self) -> u64
+        ensures { result ≤ types.doc-MAX_LENGTH }
+    {
+        self.top
+    }
+
+    /// The width between the margins, at least 36 pt.
+    #[total]
+    pub fn content_width(&self) -> u64
+        ensures { (36000 ≤ result) × (result ≤ types.doc-MAX_LENGTH) }
+    {
+        self.width - self.left - self.right
+    }
+
+    /// The height between the margins, at least 36 pt.
+    #[total]
+    pub fn content_height(&self) -> u64
+        ensures { (36000 ≤ result) × (result ≤ types.doc-MAX_LENGTH) }
+    {
+        self.height - self.top - self.bottom
+    }
+}
+
+/// How wide a table column is: a fixed length, or a share of what the fixed columns leave.
+#[derive(Clone, Copy, Drop)]
+pub enum Width {
+    Fixed(Length),
+    Share(u64),
+}
+
+/// A table column: its width, how its cells align, and its header.
+#[derive(Clone, Drop)]
+pub struct Column {
+    width: Width,
+    align: Align,
+    header: Text,
+}
+
+impl Column {
+    /// A column `width` wide.
+    #[total]
+    pub fn fixed(width: Length, align: Align, header: Text) -> Column {
+        Column { width: Width::Fixed(width), align, header }
+    }
+
+    /// A column that takes `share` parts of the width the fixed columns leave (1 to 1000;
+    /// 0 counts as 1 and more than 1000 as 1000).
+    #[total]
+    pub fn share(share: u64, align: Align, header: Text) -> Column {
+        let s = if share == 0 { 1 } else if share > MAX_SHARE { MAX_SHARE } else { share };
+        Column { width: Width::Share(s), align, header }
+    }
+
+    #[total]
+    pub fn width(&self) -> Width {
+        self.width
+    }
+
+    #[total]
+    pub fn align(&self) -> Align {
+        self.align
+    }
+
+    #[total]
+    pub fn header(&self) -> &Text {
+        &self.header
+    }
+}
+
+/// A table: columns, a header row that repeats at the top of every page the table reaches,
+/// and body rows with exactly one cell per column (`row` refuses any other count).
+#[derive(Clone, Drop)]
+pub struct Table {
+    columns: Vec<Column>,
+    rows: Vec<Vec<Text>>,
+    body: Style,
+    head: Style,
+    padding: u64,
+    header_fill: Option<Color>,
+    rules: Option<Color>,
+    ghost sized: { (1 ≤ length columns) × (length columns ≤ types.doc-MAX_COLUMNS) × (padding ≤ 72000) },
+}
+
+impl Table {
+    /// `NoColumns` for none, `TooManyColumns` past `MAX_COLUMNS`. Cells are padded 4 pt left
+    /// and right and 2 pt above and below.
+    #[total]
+    pub fn new(columns: Vec<Column>, head: Style, body: Style) -> Result<Table, Error> {
+        if columns.len() == 0 {
+            return Err(Error::NoColumns);
+        }
+        if columns.len() > MAX_COLUMNS {
+            return Err(Error::TooManyColumns);
+        }
+        Ok(Table { columns, rows: Vec::new(), body, head, padding: 4000, header_fill: None, rules: None })
+    }
+
+    /// Adds a body row. `CellCount` unless there is one cell per column; `TooManyRows` past
+    /// `MAX_ROWS`.
+    #[total]
+    pub fn row(&mut self, cells: Vec<Text>) -> Result<(), Error> {
+        if cells.len() != self.columns.len() {
+            return Err(Error::CellCount);
+        }
+        if self.rows.len() >= MAX_ROWS {
+            return Err(Error::TooManyRows);
+        }
+        self.rows.push(cells);
+        Ok(())
+    }
+
+    /// Fills the header row's background with `color`.
+    #[total]
+    pub fn header_fill(&mut self, color: Color) {
+        self.header_fill = Some(color);
+    }
+
+    /// Draws a thin line in `color` under the header and under every row.
+    #[total]
+    pub fn rules(&mut self, color: Color) {
+        self.rules = Some(color);
+    }
+
+    /// The horizontal cell padding (at most 72 pt; the vertical padding is half of it).
+    #[total]
+    pub fn padding(&mut self, padding: Length) {
+        let p = padding.get();
+        self.padding = if p > 72000 { 72000 } else { p };
+    }
+
+    #[total]
+    pub fn columns(&self) -> &[Column]
+        ensures { (1 ≤ length result.now) × (length result.now ≤ types.doc-MAX_COLUMNS) }
+    {
+        self.columns.as_slice()
+    }
+
+    #[total]
+    pub fn rows(&self) -> &[Vec<Text>] {
+        self.rows.as_slice()
+    }
+
+    #[total]
+    pub fn head_style(&self) -> Style {
+        self.head
+    }
+
+    #[total]
+    pub fn body_style(&self) -> Style {
+        self.body
+    }
+
+    #[total]
+    pub fn cell_padding(&self) -> u64
+        ensures { result ≤ 72000 }
+    {
+        self.padding
+    }
+
+    #[total]
+    pub fn fill(&self) -> Option<Color> {
+        self.header_fill
+    }
+
+    #[total]
+    pub fn rule_color(&self) -> Option<Color> {
+        self.rules
+    }
+}
+
+/// A rectangle's outline: a line width and a colour.
+#[derive(Clone, Copy, Drop)]
+pub struct Stroke {
+    pub width: Length,
+    pub color: Color,
+}
+
+/// One block of the flow, laid out top to bottom across the content width.
+#[derive(Clone, Drop)]
+pub enum Block {
+    /// Text wrapped to the content width at spaces (and inside a word longer than a line),
+    /// with LF as a forced break.
+    Paragraph(Style, Align, Text),
+    Table(Table),
+    /// Empty vertical space.
+    Spacer(Length),
+    /// A horizontal line across the content width.
+    Rule(Length, Color),
+    /// A rectangle across the content width, `height` tall, filled and/or outlined.
+    Rect(Length, Option<Color>, Option<Stroke>),
+    /// The next block starts on a new page.
+    PageBreak,
+}
+
+/// Page numbers in the bottom margin: `before`, the page number, `between`, the page count
+/// (for example `Page ` and ` of `).
+#[derive(Clone, Drop)]
+pub struct Footer {
+    style: Style,
+    align: Align,
+    before: Text,
+    between: Text,
+}
+
+impl Footer {
+    #[total]
+    pub fn page_numbers(style: Style, align: Align, before: Text, between: Text) -> Footer {
+        Footer { style, align, before, between }
+    }
+
+    #[total]
+    pub fn style(&self) -> Style {
+        self.style
+    }
+
+    #[total]
+    pub fn align(&self) -> Align {
+        self.align
+    }
+
+    #[total]
+    pub fn before(&self) -> &Text {
+        &self.before
+    }
+
+    #[total]
+    pub fn between(&self) -> &Text {
+        &self.between
+    }
+}
+
+/// The document information dictionary (§14.3.3). The creation time is given, never read from
+/// a clock, so the same document renders to the same bytes.
+#[derive(Clone, Drop)]
+pub struct Info {
+    pub(crate) created: Instant,
+    pub(crate) title: Option<Text>,
+    pub(crate) author: Option<Text>,
+    pub(crate) subject: Option<Text>,
+    pub(crate) keywords: Option<Text>,
+    pub(crate) creator: Option<Text>,
+}
+
+impl Info {
+    #[total]
+    pub fn new(created: Instant) -> Info {
+        Info { created, title: None, author: None, subject: None, keywords: None, creator: None }
+    }
+
+    #[total]
+    pub fn title(self, t: Text) -> Info {
+        Info { created: self.created, title: Some(t), author: self.author, subject: self.subject, keywords: self.keywords, creator: self.creator }
+    }
+
+    #[total]
+    pub fn author(self, t: Text) -> Info {
+        Info { created: self.created, title: self.title, author: Some(t), subject: self.subject, keywords: self.keywords, creator: self.creator }
+    }
+
+    #[total]
+    pub fn subject(self, t: Text) -> Info {
+        Info { created: self.created, title: self.title, author: self.author, subject: Some(t), keywords: self.keywords, creator: self.creator }
+    }
+
+    #[total]
+    pub fn keywords(self, t: Text) -> Info {
+        Info { created: self.created, title: self.title, author: self.author, subject: self.subject, keywords: Some(t), creator: self.creator }
+    }
+
+    /// The application that made the document (the producer is always `Cascabel pdf`).
+    #[total]
+    pub fn creator(self, t: Text) -> Info {
+        Info { created: self.created, title: self.title, author: self.author, subject: self.subject, keywords: self.keywords, creator: Some(t) }
+    }
+
+    #[total]
+    pub fn created(&self) -> Instant {
+        self.created
+    }
+}
+
+/// A document: the page, the information dictionary, an optional page-number footer, and the
+/// blocks in reading order. `render` (write.rt) turns it into the bytes of a PDF file.
+#[derive(Clone, Drop)]
+pub struct Document {
+    page: Page,
+    info: Info,
+    footer: Option<Footer>,
+    blocks: Vec<Block>,
+}
+
+impl Document {
+    #[total]
+    pub fn new(page: Page, info: Info) -> Document {
+        Document { page, info, footer: None, blocks: Vec::new() }
+    }
+
+    #[total]
+    pub fn footer(&mut self, footer: Footer) {
+        self.footer = Some(footer);
+    }
+
+    /// Adds a block; `TooManyBlocks` past `MAX_BLOCKS`.
+    #[total]
+    pub fn push(&mut self, block: Block) -> Result<(), Error> {
+        if self.blocks.len() >= MAX_BLOCKS {
+            return Err(Error::TooManyBlocks);
+        }
+        self.blocks.push(block);
+        Ok(())
+    }
+
+    #[total]
+    pub fn paragraph(&mut self, style: Style, align: Align, text: Text) -> Result<(), Error> {
+        self.push(Block::Paragraph(style, align, text))
+    }
+
+    #[total]
+    pub fn table(&mut self, table: Table) -> Result<(), Error> {
+        self.push(Block::Table(table))
+    }
+
+    #[total]
+    pub fn spacer(&mut self, height: Length) -> Result<(), Error> {
+        self.push(Block::Spacer(height))
+    }
+
+    #[total]
+    pub fn rule(&mut self, thickness: Length, color: Color) -> Result<(), Error> {
+        self.push(Block::Rule(thickness, color))
+    }
+
+    #[total]
+    pub fn rect(&mut self, height: Length, fill: Option<Color>, stroke: Option<Stroke>) -> Result<(), Error> {
+        self.push(Block::Rect(height, fill, stroke))
+    }
+
+    #[total]
+    pub fn page_break(&mut self) -> Result<(), Error> {
+        self.push(Block::PageBreak)
+    }
+
+    #[total]
+    pub fn page(&self) -> &Page {
+        &self.page
+    }
+
+    #[total]
+    pub fn info(&self) -> &Info {
+        &self.info
+    }
+
+    #[total]
+    pub fn footer_spec(&self) -> Option<&Footer> {
+        match &self.footer {
+            Some(f) => Some(f),
+            None => None,
+        }
+    }
+
+    #[total]
+    pub fn blocks(&self) -> &[Block] {
+        self.blocks.as_slice()
+    }
+}

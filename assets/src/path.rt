@@ -1,0 +1,256 @@
+// Validated static asset paths, traversal/query/fragment rejection, and
+// deterministic content-hash fingerprinting (`fingerprint_path`).
+
+use crate::error::AssetError;
+use crate::mime::eq_ascii_lower;
+use cascabel_crypto::hex_encode;
+
+ghost { from native.List use get_elem? };
+
+/// Maximum byte length of an asset URL prefix (e.g. `"/assets"`).
+pub const MAX_PREFIX_BYTES: usize = 128;
+/// Maximum byte length of a logical or fingerprinted asset path.
+pub const MAX_PATH_BYTES: usize = 512;
+/// Expected length of a SHA-256 digest in bytes.
+pub const SHA256_BYTES: usize = 32;
+/// Number of digest bytes encoded into the filename fingerprint (8 bytes = 16 hex chars).
+pub const FINGERPRINT_DIGEST_BYTES: usize = 8;
+/// Byte length of the lowercase hex fingerprint (`16`).
+pub const FINGERPRINT_HEX_LEN: usize = 16;
+
+/// Appends `bytes` to `out`.
+#[total]
+pub(crate) fn push_slice(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+/// A validated clean asset path: starts with `/`, length in `2..=512`, no empty
+/// segments (`//` or trailing `/`), no `.` or `..` segments, no `\`, `?`, `#`, `%`,
+/// spaces, or control/non-ASCII bytes.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub struct AssetPath {
+    bytes: Vec<u8>,
+    ghost ok: { specs.clean_asset_path bytes ≡ true },
+}
+
+impl AssetPath {
+    /// Parses and validates a clean logical or URL asset path.
+    #[total]
+    pub fn parse(path: &[u8]) -> Result<AssetPath, AssetError>
+        ensures ok { (p : types.path-AssetPath) → result ≡ Ok p → p.bytes ≡ path.now }
+        ensures err { specs.clean_asset_path path.now ≡ false → result ≡ Err types.error-AssetError.InvalidPath }
+    {
+        if !is_clean_asset_path(path) {
+            return Err(AssetError::InvalidPath);
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        push_slice(&mut bytes, path);
+        Ok(AssetPath { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+
+    /// The path as UTF-8 `&str` (guaranteed ASCII by `AssetPath`'s invariant).
+    pub fn as_str(&self) -> &str {
+        match core::str::from_utf8(self.bytes.as_slice()) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    }
+}
+
+/// Bytes allowed inside a clean asset path: printable ASCII (`33..=126`)
+/// excluding `\`, `?`, `#`, and `%`.
+#[total]
+pub fn is_safe_path_byte(b: u8) -> bool
+    ensures { result ≡ specs.safe_path_byte b }
+{
+    b >= 33 && b <= 126 && b != 92 && b != 63 && b != 35 && b != 37
+}
+
+/// Validates a clean asset path: starts with `/`, length `2..=512`, no empty
+/// segments, no `.` or `..` segments, and only `is_safe_path_byte` bytes.
+#[total]
+pub fn is_clean_asset_path(path: &[u8]) -> bool
+    ensures { result ≡ specs.clean_asset_path path.now }
+{
+    if path.len() < 2 || path.len() > MAX_PATH_BYTES || path[0] != 47 {
+        return false;
+    }
+    let mut i: usize = 1;
+    let mut nonempty = false;
+    let mut dots: usize = 0;
+    while i < path.len() {
+        let b = path[i];
+        if !is_safe_path_byte(b) {
+            return false;
+        }
+        if b == 47 {
+            if !nonempty || dots == 1 || dots == 2 {
+                return false;
+            }
+            nonempty = false;
+            dots = 0;
+        } else {
+            nonempty = true;
+            if b == 46 {
+                if dots < 3 {
+                    dots += 1;
+                }
+            } else {
+                dots = 3;
+            }
+        }
+        i += 1;
+    }
+    nonempty && dots != 1 && dots != 2
+}
+
+/// Validates an asset mount prefix: either `"/"` or a clean asset path of at
+/// most `MAX_PREFIX_BYTES` (`128`) bytes.
+#[total]
+pub fn is_valid_prefix(prefix: &[u8]) -> bool
+    ensures { result ≡ specs.valid_prefix prefix.now }
+{
+    if prefix.len() == 1 && prefix[0] == 47 {
+        return true;
+    }
+    if prefix.len() > MAX_PREFIX_BYTES {
+        return false;
+    }
+    is_clean_asset_path(prefix)
+}
+
+/// Checks that `path` starts with `prefix` at a `/` segment boundary.
+#[total]
+pub fn has_asset_prefix(prefix: &[u8], path: &[u8]) -> bool
+    requires { specs.valid_prefix prefix.now ≡ true }
+    requires { specs.clean_asset_path path.now ≡ true }
+    ensures { result ≡ specs.has_asset_prefix prefix.now path.now }
+{
+    if prefix.len() == 1 {
+        return path[0] == 47;
+    }
+    if path.len() <= prefix.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len() {
+        if path[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    path[prefix.len()] == 47
+}
+
+/// Returns `true` iff `prefix` is a valid asset prefix, `path` is a clean asset
+/// path (no `..`, empty segments, `\`, `?`, `#`, `%`, or control bytes), and
+/// `path` is strictly prefixed by `prefix` at a segment boundary.
+#[total]
+pub fn is_valid_asset_url(prefix: &[u8], path: &[u8]) -> bool
+    ensures { result ≡ specs.valid_asset_url prefix.now path.now }
+{
+    if !is_valid_prefix(prefix) || !is_clean_asset_path(path) {
+        return false;
+    }
+    has_asset_prefix(prefix, path)
+}
+
+/// Deterministic fingerprinted path: inserts `-<16-hex>` (from the first 8 bytes
+/// of `sha256_bytes`) before the final `.ext` in `logical_path`, or appends
+/// `-<16-hex>` if the filename has no extension, prefixed by `prefix`.
+#[total]
+pub fn fingerprint_path(
+    prefix: &[u8],
+    logical_path: &[u8],
+    sha256_bytes: &[u8],
+) -> Result<AssetPath, AssetError>
+    ensures ok {
+        (p : types.path-AssetPath) → result ≡ Ok p →
+            (specs.clean_asset_path p.bytes ≡ true) × (specs.valid_asset_url prefix.now p.bytes ≡ true)
+    }
+    ensures err_prefix { specs.valid_prefix prefix.now ≡ false → result ≡ Err types.error-AssetError.InvalidPrefix }
+    ensures err_path {
+        (specs.valid_prefix prefix.now ≡ true) → (specs.clean_asset_path logical_path.now ≡ false)
+            → result ≡ Err types.error-AssetError.InvalidPath
+    }
+    ensures err_digest {
+        (specs.valid_prefix prefix.now ≡ true) → (specs.clean_asset_path logical_path.now ≡ true)
+            → (length sha256_bytes.now ≢ 32)
+            → result ≡ Err types.error-AssetError.InvalidDigest
+    }
+{
+    if !is_valid_prefix(prefix) {
+        return Err(AssetError::InvalidPrefix);
+    }
+    if !is_clean_asset_path(logical_path) {
+        return Err(AssetError::InvalidPath);
+    }
+    if sha256_bytes.len() != SHA256_BYTES {
+        return Err(AssetError::InvalidDigest);
+    }
+    let prefix_add: usize = if prefix.len() == 1 { 0 } else { prefix.len() };
+    if prefix_add + logical_path.len() + 17 > MAX_PATH_BYTES {
+        return Err(AssetError::PathTooLong);
+    }
+
+    let hex = hex_encode(&sha256_bytes[0..8]);
+
+    let mut last_slash: usize = 0;
+    let mut i: usize = 0;
+    while i < logical_path.len() {
+        if logical_path[i] == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+
+    let mut dot_pos: usize = 0;
+    let mut j: usize = last_slash + 1;
+    while j < logical_path.len() {
+        if logical_path[j] == 46 && j > last_slash + 1 {
+            dot_pos = j;
+        }
+        j += 1;
+    }
+    let insert_at: usize = if dot_pos > 0 { dot_pos } else { logical_path.len() };
+
+    let mut out: Vec<u8> = Vec::new();
+    if prefix.len() > 1 {
+        push_slice(&mut out, prefix);
+    }
+    push_slice(&mut out, &logical_path[0..insert_at]);
+    out.push(45);
+    push_slice(&mut out, hex.as_slice());
+    push_slice(&mut out, &logical_path[insert_at..logical_path.len()]);
+
+    Ok(AssetPath { bytes: out })
+}
+
+/// Checks whether two byte slices are identical.
+#[total]
+pub(crate) fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.eq_bytes a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

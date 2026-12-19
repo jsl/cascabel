@@ -1,0 +1,183 @@
+// The declaration an app writes for Fernet keys it inherits, beside cascabel_crypto's
+// `KeyDecl`s:
+//
+//     let legacy = FernetKeyDecl::read_legacy("legacy field encryption", "LEGACY_FERNET_KEYS");
+//
+// The setting holds one or more Fernet keys (each 32 bytes as padded base64url, the form the
+// reference implementation's `generate_key` writes), separated by commas, newest first:
+// the first encrypts, all are tried when reading (key rotation). The purpose fixes the
+// algorithm and the declaration loads only as `FernetKeys`. `row()` is the review row,
+// in the same columns as cascabel_crypto's `describe_markdown`, and `check` refuses a name
+// or setting shared with any other declaration, Fernet or not.
+
+use cascabel_crypto::declare::{KeyRow, Source};
+use crate::token::{FernetError, FernetKey, FernetKeys};
+
+/// One declared Fernet key list.
+#[derive(Drop)]
+pub struct FernetKeyDecl {
+    name: &'static str,
+    setting: &'static str,
+}
+
+/// A declaration for review: names and settings, never a value.
+#[derive(Drop, Clone, Copy)]
+pub struct FernetRow {
+    pub name: &'static str,
+    pub setting: &'static str,
+}
+
+/// What every Fernet declaration is for, as the review table says it.
+pub const PURPOSE: &'static str = "read legacy Fernet data";
+pub const ALGORITHM: &'static str = "Fernet (AES-128-CBC + HMAC-SHA-256)";
+pub const KEY_FORM: &'static str = "one or more 32-byte keys as padded base64url, comma-separated, newest first";
+
+impl FernetKeyDecl {
+    /// Keys for data another stack stored as Fernet tokens: to read it, and to write it
+    /// back in the same format while it is migrated.
+    #[total]
+    pub fn read_legacy(name: &'static str, setting: &'static str) -> FernetKeyDecl {
+        FernetKeyDecl { name, setting }
+    }
+
+    #[total]
+    pub fn row(&self) -> FernetRow {
+        FernetRow { name: self.name, setting: self.setting }
+    }
+
+    #[total]
+    pub fn setting(&self) -> &'static str {
+        self.setting
+    }
+
+    /// The keys from the setting's value: `BadKey` for an entry that is not a key,
+    /// `NoKeys` for an empty value or an empty entry (two commas, a trailing comma).
+    #[total]
+    pub fn load(&self, value: &[u8]) -> Result<FernetKeys, FernetError> {
+        load_list(value)
+    }
+}
+
+/// The key list in `value`, split on `,`, newest first.
+#[total]
+pub fn load_list(value: &[u8]) -> Result<FernetKeys, FernetError> {
+    let mut keys: Option<FernetKeys> = None;
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i <= value.len() {
+        if i == value.len() || value[i] == 44 {
+            if i == start {
+                return Err(FernetError::NoKeys);
+            }
+            let (_, rest) = value.split_at(start);
+            let (entry, _) = rest.split_at(i - start);
+            let key = FernetKey::from_base64url(entry)?;
+            keys = match keys {
+                None => Some(FernetKeys::new(key)),
+                Some(k) => Some(k.then(key)),
+            };
+            start = i + 1;
+        }
+        i += 1;
+    }
+    match keys {
+        Some(k) => Ok(k),
+        None => Err(FernetError::NoKeys),
+    }
+}
+
+#[total]
+fn same_text(a: &str, b: &str) -> bool {
+    let x = a.as_bytes();
+    let y = b.as_bytes();
+    if x.len() != y.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < x.len() {
+        if x[i] != y[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `Ok` when every Fernet name and setting is non-empty (else `EmptyDeclaration`) and unique, and no name or setting is shared
+/// with another Fernet declaration or with any of cascabel_crypto's `rows`; otherwise the
+/// problem and the Fernet declaration's name.
+#[total]
+pub fn check(rows: &[KeyRow], fernet: &[FernetRow]) -> Result<(), (FernetError, &'static str)> {
+    let mut i: usize = 0;
+    while i < fernet.len() {
+        let f = fernet[i];
+        if f.name.len() == 0 || f.setting.len() == 0 {
+            return Err((FernetError::EmptyDeclaration, f.name));
+        }
+        let mut j: usize = 0;
+        while j < i {
+            if same_text(f.name, fernet[j].name) || same_text(f.setting, fernet[j].setting) {
+                return Err((FernetError::DuplicateDeclaration, f.name));
+            }
+            j += 1;
+        }
+        for &r in rows {
+            if same_text(f.name, r.name) {
+                return Err((FernetError::DuplicateDeclaration, f.name));
+            }
+            match r.source {
+                Source::Setting(s) => {
+                    if same_text(f.setting, s) {
+                        return Err((FernetError::DuplicateDeclaration, f.name));
+                    }
+                }
+                Source::Fresh => {}
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+#[total]
+fn push_str(out: &mut Vec<u8>, s: &str) {
+    for &b in s.as_bytes() {
+        out.push(b);
+    }
+}
+
+/// A table cell: `|` is escaped and a line break becomes a space.
+#[total]
+fn push_cell(out: &mut Vec<u8>, s: &str) {
+    for &b in s.as_bytes() {
+        if b == 124 {
+            out.push(92);
+            out.push(124);
+        } else if b == 10 || b == 13 {
+            out.push(32);
+        } else {
+            out.push(b);
+        }
+    }
+}
+
+/// The rows of the review table, without the header, in cascabel_crypto's columns (key,
+/// purpose, algorithm, source, key form), to append below its `describe_markdown`.
+#[total]
+pub fn describe_rows(fernet: &[FernetRow]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for &f in fernet {
+        push_str(&mut out, "| ");
+        push_cell(&mut out, f.name);
+        push_str(&mut out, " | ");
+        push_str(&mut out, PURPOSE);
+        push_str(&mut out, " | ");
+        push_str(&mut out, ALGORITHM);
+        push_str(&mut out, " | setting `");
+        push_cell(&mut out, f.setting);
+        push_str(&mut out, "` | ");
+        push_str(&mut out, KEY_FORM);
+        push_str(&mut out, " |\n");
+    }
+    out
+}

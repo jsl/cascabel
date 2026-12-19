@@ -1,0 +1,49 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# The C side of db_sqlite: the SQLite amalgamation, vendored by scripts/fetch-sqlite.sh into
+# vendor/ (not committed: run the script first; it checks the release's published SHA3-256),
+# and c/cascabel_sqlite.c, the 25 handle-checking functions that src/ffi.rt declares. The
+# defines match scripts/build-ffi.sh and DESIGN.md 6.4. Both files are trusted code (see
+# docs/sqlite-verification.md). Manual, because vendor/ may be absent.
+cc_library(
+    name = "sqlite3_c",
+    srcs = [
+        "c/cascabel_sqlite.c",
+        "vendor/sqlite3.c",
+        "vendor/sqlite3.h",
+    ],
+    copts = [
+        "-DSQLITE_THREADSAFE=2",
+        "-DSQLITE_DQS=0",
+        "-DSQLITE_OMIT_SHARED_CACHE",
+        "-DSQLITE_OMIT_LOAD_EXTENSION",
+        "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
+        # c/cascabel_sqlite.c takes its prototypes from the amalgamation's header.
+        "-DCASCABEL_SQLITE_HEADER",
+        "-Idb/sqlite/vendor",
+    ],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+# The backends, in the Rust dialect, apart from src/ffi.rt: plain Rattle, because it holds the
+# contract of every foreign function (a .rs file cannot hold one). A binary that links this
+# crate with a verdict lists each import of src/ffi.rt by its path in `axioms`, as
+# check/BUILD.bazel does; docs/sqlite-verification.md reviews each one.
+#
+# const_eval: the statics `NEXT_FILE` (selfcheck.rs) and `BACKUPS` (migration_tests.rs) call
+# core's `AtomicU64::new` while compiling.
+rattle_library(
+    name = "db_sqlite",
+    # src/conn.rs and src/ffi.rt exist only with this feature (see src/lib.rs).
+    crate_features = ["sqlite"],
+    cc_deps = [":sqlite3_c"],
+    const_eval = True,
+    deps = [
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

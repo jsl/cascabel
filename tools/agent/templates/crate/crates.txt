@@ -1,0 +1,3 @@
+# The lines the root build.sh needs for {{dir}}/ (NAME PATH DEP...; see tools/agent/README.md).
+crate {{crate}} {{dir}}/src/lib.rt core std
+bin {{name}}_check {{dir}}/tests/self_check.rs core std {{crate}}

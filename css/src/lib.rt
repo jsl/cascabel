@@ -1,0 +1,213 @@
+// cascabel_css: typed class linkage for ordinary `.css` files. Plain Rattle with contracts.
+//
+// The app writes an ordinary `.css` file and serves it, byte for byte, through assets/ (with
+// its fingerprint). In Rattle it declares the classes it uses from that file under a
+// validated namespace (`Declaration<S>`; S is a marker type it owns). `finalize` consumes the
+// declaration and checks it against the file's bytes: the bytes must be the ones the asset
+// manifest fingerprinted, and every declared class must occur as a class selector in them
+// (`scan_classes`); otherwise it is refused with the missing names. Only the result,
+// `Linked<S>`, issues class handles (`Class<S>`), and only handles go into a class attribute
+// (`Classes<S>`, `ClassAttr`). This library never writes or rewrites CSS.
+//
+// - `name`:   namespace and name validation, class naming, byte-string membership
+// - `selector`: `selector_list_ok`, the conservative check of a rule's selector list
+// - `scan`:   `scan_classes`, the conservative class-selector scanner, and `ClassSet`
+// - `policy`: `resource_policy`, the linked-stylesheet resource policy `finalize` applies
+//             (no `@import`, no off-origin or unclassifiable resource)
+// - `link`:   `Declaration`, `finalize`, `Linked`, `Class`, `Refusal`
+// - `attr`:   `Classes`, `ClassAttr`
+//
+// Types cited in contracts are declared here, at the crate root. What a verified build
+// proves is in ../PROOF-STATUS.md.
+#![targets("x86_64-linux")]
+
+use core::marker::{Model, PhantomData};
+
+pub mod name;
+pub mod selector;
+pub mod scan;
+pub mod policy;
+pub mod link;
+pub mod attr;
+
+pub use name::{bytes_equal, class_name, contains_name, is_name, is_namespace};
+pub use scan::{is_found_name, scan_classes, MAX_DEPTH};
+pub use policy::{ascii_lower, is_local_target, is_resource_function, resource_policy, PolicyChecked, MAX_TARGET_BYTES};
+pub use selector::{layer_prelude_ok, selector_list_ok, MAX_PRELUDE_BYTES};
+
+/// The longest namespace, in bytes.
+pub const MAX_NAMESPACE_BYTES: usize = 24;
+/// The longest declared class name (without its namespace), in bytes.
+pub const MAX_NAME_BYTES: usize = 48;
+/// The most classes one declaration may hold.
+pub const MAX_CLASSES: usize = 256;
+/// The most classes in one `Classes` or `ClassAttr`; one more is refused (`class_list_full`).
+pub const MAX_ATTR_CLASSES: usize = 32;
+/// The largest `.css` file `scan_classes` reads, in bytes (2 MiB); larger is refused.
+pub const MAX_CSS_BYTES: usize = 2097152;
+/// The most distinct class names `scan_classes` records; more is refused.
+pub const MAX_FOUND: usize = 4096;
+/// The longest class name `scan_classes` records; a longer one is not recorded.
+pub const MAX_FOUND_NAME_BYTES: usize = 128;
+
+/// What can go wrong, each with a stable machine-readable code.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum CssError {
+    /// A namespace or class name outside its grammar (`invalid_name`).
+    InvalidName,
+    /// A class the declaration already holds (`duplicate_class`).
+    DuplicateClass,
+    /// More than `MAX_CLASSES` classes in one declaration (`too_many_classes`).
+    TooManyClasses,
+    /// The logical path is not in the asset manifest (`unknown_asset`).
+    UnknownAsset,
+    /// The manifest entry is not served as `text/css` (`not_css`).
+    NotCss,
+    /// The bytes given are not the bytes the manifest fingerprinted (`bytes_mismatch`).
+    BytesMismatch,
+    /// The file is over `MAX_CSS_BYTES`, holds more than `MAX_FOUND` class names, or nests
+    /// blocks deeper than `MAX_DEPTH` (`css_too_large`).
+    CssTooLarge,
+    /// Declared classes that the file does not hold as class selectors (`missing_classes`);
+    /// the `Refusal` lists them.
+    MissingClasses,
+    /// The file holds an `@import` (`import_refused`): a linked stylesheet loads no other
+    /// stylesheet.
+    ImportRefused,
+    /// A resource target that is or may be on another origin (`off_origin_resource`): a `:`
+    /// (a scheme such as `http:` or `data:`) or a leading `//`.
+    OffOriginResource,
+    /// Syntax the resource policy does not classify, refused conservatively
+    /// (`unsupported_syntax`): see the contract at the top of `policy.rt`.
+    UnsupportedSyntax,
+    /// A class name the finalized declaration does not hold (`unknown_class`).
+    UnknownClass,
+    /// More than `MAX_ATTR_CLASSES` classes in one class attribute (`class_list_full`).
+    ClassListFull,
+}
+
+impl CssError {
+    /// The stable code of this error, for reports and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            CssError::InvalidName => "invalid_name",
+            CssError::DuplicateClass => "duplicate_class",
+            CssError::TooManyClasses => "too_many_classes",
+            CssError::UnknownAsset => "unknown_asset",
+            CssError::NotCss => "not_css",
+            CssError::BytesMismatch => "bytes_mismatch",
+            CssError::CssTooLarge => "css_too_large",
+            CssError::MissingClasses => "missing_classes",
+            CssError::ImportRefused => "import_refused",
+            CssError::OffOriginResource => "off_origin_resource",
+            CssError::UnsupportedSyntax => "unsupported_syntax",
+            CssError::UnknownClass => "unknown_class",
+            CssError::ClassListFull => "class_list_full",
+        }
+    }
+}
+
+/// A valid namespace: `[a-z][a-z0-9]*`, 1 to 24 bytes (no `-`, no `_`).
+#[derive(Drop, Clone)]
+pub struct Namespace {
+    bytes: Vec<u8>,
+    ghost ok: { specs.ns_ok bytes ≡ true },
+}
+
+/// A valid class name: `[a-z][a-z0-9-]*`, 1 to 48 bytes (no `_`).
+#[derive(Drop, Clone)]
+pub struct Name {
+    bytes: Vec<u8>,
+    ghost ok: { specs.name_ok bytes ≡ true },
+}
+
+/// Distinct class names found in a `.css` file, in the order first found. Each is a
+/// lower-case-led `[a-z0-9_-]` name of at most `MAX_FOUND_NAME_BYTES` bytes.
+#[derive(Drop)]
+pub struct ClassSet {
+    names: Vec<Vec<u8>>,
+    ghost ok: { (specs.all_found names ≡ true) × (length names ≤ 4096) },
+}
+
+/// The classes an app uses from one `.css` file, under one namespace, before they are
+/// checked against the file. It issues no class handle: only `finalize`, which consumes
+/// it, leads to one.
+#[derive(Drop)]
+pub struct Declaration<S> {
+    ns: Namespace,
+    names: Vec<Vec<u8>>,
+    marker: PhantomData<S>,
+    ghost ok: { length names ≤ 256 },
+}
+
+/// A finalized declaration: the fingerprinted URL of the `.css` asset whose bytes were
+/// checked, the declared class names (emitted form, `ns_name`), the class names the scan
+/// found, and the evidence that the bytes passed the resource policy (`PolicyChecked`, which
+/// only `resource_policy` makes). Every declared name is among the found ones (ghost
+/// invariant). Made only by `Declaration::finalize`; it has no method that adds a class.
+#[derive(Drop)]
+pub struct Linked<S> {
+    ns: Namespace,
+    url: Vec<u8>,
+    names: Vec<Vec<u8>>,
+    found: ClassSet,
+    policy: policy::PolicyChecked,
+    marker: PhantomData<S>,
+    ghost ok: { specs.all_mem names found.names ≡ true },
+}
+
+/// A class of the finalized stylesheet of marker `S`. Made only by `Linked::class`, which
+/// issues it only for a name the finalized declaration holds. Its emitted name is
+/// `namespace_name`, which no other (namespace, name) pair gives
+/// (`specs.class_name-injective`).
+#[derive(Drop)]
+pub struct Class<S> {
+    emitted: Vec<u8>,
+    marker: PhantomData<S>,
+    ghost ok: {
+        (specs.class_list_ok emitted ≡ true) × (specs.words_ok emitted ≡ true) × (specs.is_empty emitted ≡ false)
+    },
+}
+
+/// Why `finalize` refused: the error, and for `MissingClasses` the declared classes (emitted
+/// names, in declaration order) that the file does not hold.
+#[derive(Drop)]
+pub struct Refusal {
+    error: CssError,
+    missing: Vec<Vec<u8>>,
+}
+
+/// Classes of one stylesheet, for one element: emitted names separated by single spaces
+/// (`specs.words_ok`: no space first, last or twice).
+/// Adding a class past `MAX_ATTR_CLASSES` marks it full, and `attr` then refuses.
+#[derive(Drop)]
+pub struct Classes<S> {
+    bytes: Vec<u8>,
+    count: usize,
+    full: bool,
+    marker: PhantomData<S>,
+    ghost ok: {
+        (specs.class_list_ok bytes ≡ true) × (specs.words_ok bytes ≡ true)
+          × (specs.is_empty bytes ≡ eqb count 0) × (count ≤ 32)
+    },
+}
+
+/// A class attribute value: classes of one or more finalized stylesheets. Its bytes are
+/// `[a-z0-9_-]` names separated by single spaces (`specs.words_ok`), so HTML attribute
+/// escaping leaves them unchanged.
+#[derive(Drop)]
+pub struct ClassAttr {
+    bytes: Vec<u8>,
+    count: usize,
+    ghost ok: {
+        (specs.class_list_ok bytes ≡ true) × (specs.words_ok bytes ≡ true)
+          × (specs.is_empty bytes ≡ eqb count 0) × (count ≤ 32)
+    },
+}
+
+/// Contracts (here and in other crates) see a `ClassAttr` as its bytes.
+impl Model for ClassAttr {
+    ghost Value = { List ℕ };
+    ghost ClassAttr = { λ bytes count. bytes };
+}

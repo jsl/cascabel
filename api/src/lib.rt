@@ -1,0 +1,42 @@
+// cascabel_api: pure plain-Rattle public JSON API layer primitives.
+//
+// - `cors`: `CorsPolicy`, `CorsDecision`, `AllowOrigin`, `CorsHeaders`, `eval_cors`,
+//   and `parse_request_headers`. Proved fail-closed startup (`allow_credentials &&
+//   allow_any_origin` always refused) and non-reflection (`Access-Control-Allow-Origin`
+//   never reflects undeclared origins).
+// - `token`: `ParsedBearer`, `TokenRecord`, `ApiPrincipal`, `parse_bearer`,
+//   `verify_token`, `verify_token_against_digest`, `hash_token_secret`.
+//   Proved authorization & liveness: `Ok(ApiPrincipal)` only when non-revoked,
+//   `now_ms < expires_at_ms`, all `required_scopes` granted, prefix/env match,
+//   and `ct_eq(sha256(secret), secret_hash) == true`.
+// - `openapi`: `ApiDecl`, `EndpointDecl`, `FieldDecl`, `FieldType`, `HttpMethod`,
+//   `ApiDecl::validate`, `render_openapi`. Deterministic OpenAPI 3.1.0 JSON via
+//   `cascabel_core::push_json_string`.
+//
+// What a verified build proves is in ../PROOF-STATUS.md. The Rust-dialect HTTP
+// adapter shell (`apply_cors`, `handle_preflight`, `authenticate_bearer`,
+// `openapi_response`, `TokenStore`) is in ../shell/.
+
+#![targets("x86_64-linux")]
+
+pub mod cors;
+pub mod error;
+pub mod openapi;
+pub mod token;
+
+pub use cors::{
+    eval_cors, is_valid_header_name, is_valid_method, is_valid_origin, parse_request_headers,
+    AllowOrigin, CorsDecision, CorsHeaders, CorsPolicy, MAX_ALLOWED_ORIGINS, MAX_CORS_ITEMS,
+    MAX_CORS_ITEM_BYTES, MAX_ORIGIN_BYTES, MAX_PREFLIGHT_HEADERS_BYTES,
+};
+pub use error::{ApiError, TokenError};
+pub use openapi::{
+    is_valid_api_path, is_valid_nonempty_text, render_openapi, ApiDecl, EndpointDecl, FieldDecl,
+    FieldType, HttpMethod, MAX_API_ENDPOINTS, MAX_API_FIELDS, MAX_API_PATH_BYTES,
+    MAX_API_TEXT_BYTES,
+};
+pub use token::{
+    hash_token_secret, parse_bearer, verify_token, verify_token_against_digest, ApiPrincipal,
+    ParsedBearer, TokenRecord, MAX_BEARER_HEADER_BYTES, MAX_ENV_LEN, MAX_PREFIX_LEN,
+    MAX_SECRET_LEN, MIN_ENV_LEN, MIN_PREFIX_LEN, MIN_SECRET_LEN, SHA256_BYTES,
+};

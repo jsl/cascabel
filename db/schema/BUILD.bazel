@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# db_schema: plain Rattle with contracts (src/*.rt) plus a Rust-dialect self-check (src/selfcheck.rs).
+# `bazel build //schema:db_schema` checks the theorem of every module but those in `unproved`
+# below (and checks what the others use of those). PROOF-STATUS.md has the table.
+rattle_library(
+    name = "db_schema",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+    # Left out of the theorem: selfcheck, a test harness that calls the typed accessors with
+    # broken preconditions on purpose (PROOF-STATUS.md).
+    unproved = ["selfcheck"],
+)

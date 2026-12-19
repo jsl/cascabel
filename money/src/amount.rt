@@ -1,0 +1,228 @@
+//! Money<C> operations. The type and its checked constructor `money` are at the crate root.
+
+use core::marker::PhantomData;
+use crate::{allocate_minor, money, pow10, scale_up, Currency, CurrencyInfo, Decimal, Error, Money, Percent, Rate, Rounding};
+
+impl<C: Currency> Money<C> {
+    #[total]
+    pub fn zero() -> Money<C>
+        ensures { (result.minor ≡ 0) × (result.neg ≡ false) }
+    {
+        Money { neg: false, minor: 0, exponent: C::info().exponent(), currency: PhantomData }
+    }
+
+    /// `minor` minor units (cents for USD).
+    #[total]
+    pub fn from_minor(minor: i64) -> Result<Money<C>, Error>
+        ensures { (m : types.Money C) → result ≡ Ok m → (m.minor ≡ specs.magnitude minor) × ((m.neg ≡ true) ↔ (minor <ℤ pos 0)) }
+    {
+        money(minor < 0, minor.unsigned_abs() as u128, C::info().exponent())
+    }
+
+    /// The signed amount in minor units; always fits an i64.
+    #[total]
+    pub fn minor_units(self) -> i64
+        ensures { result ≡ specs.signed self.neg self.minor }
+    {
+        if self.neg { 0 - (self.minor as i64) } else { self.minor as i64 }
+    }
+
+    #[total]
+    pub fn is_negative(self) -> bool
+        ensures { result ≡ self.neg }
+    {
+        self.neg
+    }
+
+    #[total]
+    pub fn is_zero(self) -> bool
+        ensures { result ≡ eqb self.minor 0 }
+    {
+        self.minor == 0
+    }
+
+    #[total]
+    pub fn currency(self) -> CurrencyInfo {
+        C::info()
+    }
+
+    /// The amount as a decimal at the currency's exponent.
+    #[total]
+    pub fn to_decimal(self) -> Decimal
+        ensures { (result.neg ≡ self.neg) × (result.mag ≡ self.minor) × (result.scale ≡ self.exponent) }
+    {
+        Decimal { neg: self.neg, mag: self.minor, scale: self.exponent }
+    }
+
+    /// `d` rounded once, by `mode`, to the currency's minor unit.
+    #[total]
+    pub fn from_decimal(d: Decimal, mode: Rounding) -> Result<Money<C>, Error>
+        ensures {
+            (m : types.Money C) → result ≡ Ok m →
+            (m.minor ≡ specs.rescale mode d.mag d.scale m.exponent) × (m.neg ≡ (d.neg && ltb 0 m.minor)) }
+    {
+        let exponent = C::info().exponent();
+        match d.rescale(exponent, mode) {
+            Ok(r) => money(r.neg, r.mag, exponent),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `d` exactly, or `Inexact` if it has a non-zero digit below the minor unit.
+    #[total]
+    pub fn from_decimal_exact(d: Decimal) -> Result<Money<C>, Error>
+        ensures exact {
+            (m : types.Money C) → result ≡ Ok m →
+            (m.minor * 10 ^ d.scale ≡ d.mag * 10 ^ m.exponent) × (m.neg ≡ (d.neg && ltb 0 m.minor)) }
+    {
+        let exponent = C::info().exponent();
+        if d.scale <= exponent {
+            money(d.neg, scale_up(d.mag, exponent - d.scale), exponent)
+        } else {
+            let p = pow10(d.scale - exponent);
+            if d.mag % p != 0 {
+                return Err(Error::Inexact);
+            }
+            money(d.neg, d.mag / p, exponent)
+        }
+    }
+
+    /// Reads decimal text ("12.50") exactly; more digits than the minor unit holds are
+    /// `Inexact` unless they are zeros. Nothing is rounded silently.
+    #[total]
+    pub fn parse(text: &[u8]) -> Result<Money<C>, Error>
+        ensures exact {
+            (m : types.Money C) → result ≡ Ok m →
+            m.minor * 10 ^ specs.after_point text.now ≡ specs.digits_value 0 text.now * 10 ^ m.exponent }
+    {
+        match Decimal::parse(text) {
+            Ok(d) => Money::from_decimal_exact(d),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The decimal text at the currency's exponent ("12.50", "-3", "0.125").
+    #[total]
+    pub fn format(self) -> Vec<u8>
+        ensures { result ≡ specs.format self.neg self.minor self.exponent }
+    {
+        self.to_decimal().format()
+    }
+
+    /// self + other, exactly.
+    #[total]
+    pub fn add(self, other: Money<C>) -> Result<Money<C>, Error>
+        ensures {
+            (m : types.Money C) → result ≡ Ok m →
+            (m.minor ≡ specs.sum_mag self.neg self.minor other.neg other.minor)
+              × (m.neg ≡ specs.sum_neg self.neg self.minor other.neg other.minor) }
+    {
+        if self.neg == other.neg {
+            money(self.neg, self.minor + other.minor, self.exponent)
+        } else if other.minor <= self.minor {
+            money(self.neg, self.minor - other.minor, self.exponent)
+        } else {
+            money(other.neg, other.minor - self.minor, self.exponent)
+        }
+    }
+
+    /// self − other, exactly.
+    #[total]
+    pub fn sub(self, other: Money<C>) -> Result<Money<C>, Error>
+        ensures {
+            (m : types.Money C) → result ≡ Ok m →
+            (m.minor ≡ specs.sum_mag self.neg self.minor (not other.neg && ltb 0 other.minor) other.minor)
+              × (m.neg ≡ specs.sum_neg self.neg self.minor (not other.neg && ltb 0 other.minor) other.minor) }
+    {
+        self.add(other.negate())
+    }
+
+    #[total]
+    pub fn negate(self) -> Money<C>
+        ensures { (result.minor ≡ self.minor) × (result.neg ≡ (not self.neg && ltb 0 self.minor)) }
+    {
+        Money { neg: !self.neg && self.minor > 0, minor: self.minor, exponent: self.exponent, currency: PhantomData }
+    }
+
+    #[total]
+    pub fn equals(self, other: Money<C>) -> bool
+        ensures { result ≡ (eqb self.minor other.minor && specs.same self.neg other.neg) }
+    {
+        self.minor == other.minor && self.neg == other.neg
+    }
+
+    #[total]
+    pub fn less_than(self, other: Money<C>) -> bool
+        ensures {
+            result ≡ cond self.neg (cond other.neg (ltb other.minor self.minor) true)
+              (cond other.neg false (ltb self.minor other.minor)) }
+    {
+        if self.neg {
+            if other.neg { other.minor < self.minor } else { true }
+        } else {
+            if other.neg { false } else { self.minor < other.minor }
+        }
+    }
+
+    /// self · factor, rounded once, by `mode`, to the minor unit.
+    #[total]
+    pub fn times(self, factor: Decimal, mode: Rounding) -> Result<Money<C>, Error>
+        ensures {
+            (m : types.Money C) → result ≡ Ok m →
+            (m.minor ≡ specs.rescale mode (self.minor * factor.mag) (self.exponent + factor.scale) self.exponent)
+              × (m.neg ≡ (specs.differ self.neg factor.neg && ltb 0 m.minor)) }
+    {
+        match self.to_decimal().mul(factor, self.exponent, mode) {
+            Ok(d) => money(d.neg, d.mag, self.exponent),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `rate` percent of self, rounded once, by `mode`, to the minor unit.
+    #[total]
+    pub fn percent(self, rate: Percent, mode: Rounding) -> Result<Money<C>, Error>
+        ensures {
+            (m : types.Money C) → result ≡ Ok m →
+            (m.minor ≡ specs.rescale mode (self.minor * rate.value.mag) (self.exponent + (rate.value.scale + 2)) self.exponent)
+              × (m.neg ≡ (specs.differ self.neg rate.value.neg && ltb 0 m.minor)) }
+    {
+        self.times(rate.fraction(), mode)
+    }
+
+    /// Splits self by `ratios` (see `allocate_minor`): the parts add up to self exactly, and
+    /// each carries self's sign.
+    #[total]
+    pub fn allocate(self, ratios: &[u32]) -> Result<Vec<Money<C>>, Error>
+        ensures conserves { (parts : List (types.Money C)) → result ≡ Ok parts → specs.sum_minor parts ≡ self.minor }
+    {
+        match allocate_minor(self.minor, ratios) {
+            Ok(minors) => {
+                let mut parts: Vec<Money<C>> = Vec::new();
+                for &m in minors.as_slice() {
+                    match money(self.neg, m, self.exponent) {
+                        Ok(part) => parts.push(part),
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(parts)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// self in `To`, at `rate`, rounded once, by `mode`, to `To`'s minor unit. A `Rate`
+    /// names both currencies, so a wrong-way rate does not type-check.
+    #[total]
+    pub fn convert<To: Currency>(self, rate: Rate<C, To>, mode: Rounding) -> Result<Money<To>, Error>
+        ensures {
+            (m : types.Money To) → result ≡ Ok m →
+            (m.minor ≡ specs.rescale mode (self.minor * rate.value.mag) (self.exponent + rate.value.scale) m.exponent)
+              × (m.neg ≡ (self.neg && ltb 0 m.minor)) }
+    {
+        let exponent = To::info().exponent();
+        match self.to_decimal().mul(rate.value, exponent, mode) {
+            Ok(d) => money(d.neg, d.mag, exponent),
+            Err(e) => Err(e),
+        }
+    }
+}

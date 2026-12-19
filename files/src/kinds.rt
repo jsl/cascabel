@@ -1,0 +1,229 @@
+//! Kinds, sniffed from the content's first bytes, and sets of kinds. The types `Kind` and
+//! `KindSet` are at the crate root.
+
+use crate::*;
+
+// ---------------------------------------------------------------------------
+// Kinds, sniffed from the content's first bytes
+// ---------------------------------------------------------------------------
+
+/// Whether byte `i` of `xs` exists and is `v`.
+#[total]
+pub fn byte_is(xs: &[u8], i: usize, v: u8) -> bool
+    ensures { result ≡ specs.byte_is xs.now i v }
+{
+    i < xs.len() && xs[i] == v
+}
+
+/// Whether `b` may appear in text: not a control byte other than tab, LF and CR.
+#[total]
+pub fn text_byte(b: u8) -> bool
+    ensures { result ≡ specs.text_byte b }
+{
+    (b >= 32 && b != 127) || b == 9 || b == 10 || b == 13
+}
+
+/// Whether `xs` has no byte that `text_byte` refuses.
+#[total]
+pub fn no_controls(xs: &[u8]) -> bool
+    ensures { result ≡ specs.no_controls xs.now }
+{
+    for &b in xs {
+        if !text_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `xs` is non-empty UTF-8 text with no control bytes but tab, LF and CR.
+#[total]
+pub fn is_text(xs: &[u8]) -> bool
+    ensures { result ≡ specs.is_text xs.now }
+{
+    xs.len() > 0 && no_controls(xs) && is_utf8(xs)
+}
+
+#[total]
+fn is_png(c: &[u8]) -> bool
+    ensures { result ≡ specs.png c.now }
+{
+    byte_is(c, 0, 137) && byte_is(c, 1, 80) && byte_is(c, 2, 78) && byte_is(c, 3, 71) && byte_is(c, 4, 13)
+        && byte_is(c, 5, 10) && byte_is(c, 6, 26) && byte_is(c, 7, 10)
+}
+
+#[total]
+fn is_jpeg(c: &[u8]) -> bool
+    ensures { result ≡ specs.jpeg c.now }
+{
+    byte_is(c, 0, 255) && byte_is(c, 1, 216) && byte_is(c, 2, 255)
+}
+
+#[total]
+fn is_gif(c: &[u8]) -> bool
+    ensures { result ≡ specs.gif c.now }
+{
+    byte_is(c, 0, 71) && byte_is(c, 1, 73) && byte_is(c, 2, 70) && byte_is(c, 3, 56)
+        && (byte_is(c, 4, 55) || byte_is(c, 4, 57)) && byte_is(c, 5, 97)
+}
+
+#[total]
+fn is_webp(c: &[u8]) -> bool
+    ensures { result ≡ specs.webp c.now }
+{
+    byte_is(c, 0, 82) && byte_is(c, 1, 73) && byte_is(c, 2, 70) && byte_is(c, 3, 70) && byte_is(c, 8, 87)
+        && byte_is(c, 9, 69) && byte_is(c, 10, 66) && byte_is(c, 11, 80)
+}
+
+#[total]
+fn is_pdf(c: &[u8]) -> bool
+    ensures { result ≡ specs.pdf c.now }
+{
+    byte_is(c, 0, 37) && byte_is(c, 1, 80) && byte_is(c, 2, 68) && byte_is(c, 3, 70) && byte_is(c, 4, 45)
+}
+
+#[total]
+fn is_zip(c: &[u8]) -> bool
+    ensures { result ≡ specs.zip c.now }
+{
+    byte_is(c, 0, 80) && byte_is(c, 1, 75) && byte_is(c, 2, 3) && byte_is(c, 3, 4)
+}
+
+/// The kind of `content`, from its magic bytes (PNG, JPEG, GIF87a/89a, WebP, PDF, ZIP),
+/// else plain text if it is non-empty UTF-8 with no control bytes, else `None`.
+#[total]
+pub fn sniff(content: &[u8]) -> Option<Kind>
+    ensures { result ≡ specs.sniff content.now }
+{
+    if is_png(content) {
+        Some(Kind::Png)
+    } else if is_jpeg(content) {
+        Some(Kind::Jpeg)
+    } else if is_gif(content) {
+        Some(Kind::Gif)
+    } else if is_webp(content) {
+        Some(Kind::Webp)
+    } else if is_pdf(content) {
+        Some(Kind::Pdf)
+    } else if is_zip(content) {
+        Some(Kind::Zip)
+    } else if is_text(content) {
+        Some(Kind::PlainText)
+    } else {
+        None
+    }
+}
+
+impl Kind {
+    /// The media type served for this kind.
+    #[total]
+    pub fn mime(self) -> &'static [u8] {
+        match self {
+            Kind::Png => b"image/png",
+            Kind::Jpeg => b"image/jpeg",
+            Kind::Gif => b"image/gif",
+            Kind::Webp => b"image/webp",
+            Kind::Pdf => b"application/pdf",
+            Kind::Zip => b"application/zip",
+            Kind::PlainText => b"text/plain; charset=utf-8",
+        }
+    }
+
+    /// A stable lower-case name, for declarations and descriptions.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Png => "png",
+            Kind::Jpeg => "jpeg",
+            Kind::Gif => "gif",
+            Kind::Webp => "webp",
+            Kind::Pdf => "pdf",
+            Kind::Zip => "zip",
+            Kind::PlainText => "text",
+        }
+    }
+
+    /// Whether a browser may be told to show this kind inline. Only raster images are;
+    /// everything else is served as an attachment.
+    #[total]
+    pub fn inline_safe(self) -> bool
+        ensures { result ≡ specs.inline_safe self }
+    {
+        match self {
+            Kind::Png => true,
+            Kind::Jpeg => true,
+            Kind::Gif => true,
+            Kind::Webp => true,
+            Kind::Pdf => false,
+            Kind::Zip => false,
+            Kind::PlainText => false,
+        }
+    }
+}
+
+/// Every kind, in a fixed order.
+pub const ALL_KINDS: [Kind; 7] = [Kind::Png, Kind::Jpeg, Kind::Gif, Kind::Webp, Kind::Pdf, Kind::Zip, Kind::PlainText];
+
+impl KindSet {
+    /// The empty set.
+    #[total]
+    pub fn none() -> KindSet {
+        KindSet { png: false, jpeg: false, gif: false, webp: false, pdf: false, zip: false, text: false }
+    }
+
+    /// The set of `kinds`.
+    #[total]
+    pub fn of(kinds: &[Kind]) -> KindSet {
+        let mut s = KindSet::none();
+        for &k in kinds {
+            s = s.with(k);
+        }
+        s
+    }
+
+    /// This set and `k`.
+    #[total]
+    pub fn with(self, k: Kind) -> KindSet
+        ensures { specs.allows result k ≡ true }
+    {
+        let mut s = self;
+        match k {
+            Kind::Png => s.png = true,
+            Kind::Jpeg => s.jpeg = true,
+            Kind::Gif => s.gif = true,
+            Kind::Webp => s.webp = true,
+            Kind::Pdf => s.pdf = true,
+            Kind::Zip => s.zip = true,
+            Kind::PlainText => s.text = true,
+        }
+        s
+    }
+
+    /// Raster images: PNG, JPEG, GIF, WebP.
+    #[total]
+    pub fn images() -> KindSet {
+        KindSet { png: true, jpeg: true, gif: true, webp: true, pdf: false, zip: false, text: false }
+    }
+
+    /// Whether `k` is in the set.
+    #[total]
+    pub fn allows(self, k: Kind) -> bool
+        ensures { result ≡ specs.allows self k }
+    {
+        match k {
+            Kind::Png => self.png,
+            Kind::Jpeg => self.jpeg,
+            Kind::Gif => self.gif,
+            Kind::Webp => self.webp,
+            Kind::Pdf => self.pdf,
+            Kind::Zip => self.zip,
+            Kind::PlainText => self.text,
+        }
+    }
+
+    /// Whether the set is empty.
+    #[total]
+    pub fn is_empty(self) -> bool {
+        !(self.png || self.jpeg || self.gif || self.webp || self.pdf || self.zip || self.text)
+    }
+}

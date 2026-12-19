@@ -1,0 +1,99 @@
+-- Keyset paging, proved over a spec: a snapshot is a list sorted strictly by the page order
+-- `lt`; a page is a prefix of what is left; the next page is the rows strictly after the
+-- last row shown (`keep (lt c) rows`, which is what plan.rt's `after_filter` asks the store
+-- for). Then the next page starts exactly at the row after the last one shown: no row is
+-- shown twice and none is skipped (K1, K2). `lex` is the order plan.rt uses, (key, id) with the unique id as tiebreak; it is
+-- irreflexive and asymmetric (L1, L2), which is all K1 and K2 need of an order.
+-- That `after_filter` means `lt c` in SQL is tested, not proved (lists_check: memory and SQLite).
+
+from Prim.Native.Nat use suc, zero
+from std.List use append_assoc
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, ltb, not, refl, take, drop, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+
+pub keep : {A : Type 0} → (A → Bool) → List A → List A
+keep p [] = []
+keep p (x ∷ rest) = cond (p x) (x ∷ keep p rest) (keep p rest)
+
+pub every : {A : Type 0} → (A → Bool) → List A → Bool
+every p [] = true
+every p (x ∷ rest) = p x && every p rest
+
+-- Strictly sorted: each row is before every later row.
+pub sorted : {A : Type 0} → (A → A → Bool) → List A → Bool
+sorted lt [] = true
+sorted lt (x ∷ rest) = every (lt x) rest && sorted lt rest
+
+-- The order on (key, id) rows: key first, then the unique id.
+pub lex : ℕ × ℕ → ℕ × ℕ → Bool
+lex a b = ltb a.0 b.0 || (eqb a.0 b.0 && ltb a.1 b.1)
+
+pub L1-irreflexive : (a : ℕ × ℕ) → lex a a ≡ false
+unfolding lex
+L1-irreflexive a = grind
+
+pub L2-asymmetric : (a b : ℕ × ℕ) → lex a b ≡ true → lex b a ≡ false
+unfolding lex
+L2-asymmetric a b h = grind (h)
+
+pub keep-every : {A : Type 0} (p : A → Bool) (xs : List A) → every p xs ≡ true → keep p xs ≡ xs
+unfolding keep every
+keep-every p [] h = refl
+keep-every p (x ∷ rest) h = let r = keep-every p rest (grind (h)) in grind (h, r)
+
+pub keep-none : {A : Type 0} (p : A → Bool) (xs : List A)
+    → every (λ y. not (p y)) xs ≡ true → keep p xs ≡ []
+unfolding keep every
+keep-none p [] h = refl
+keep-none p (x ∷ rest) h = let r = keep-none p rest (grind (h)) in grind (h, r)
+
+pub every-append : {A : Type 0} (p : A → Bool) (xs ys : List A)
+    → every p (xs ++ ys) ≡ true → every p ys ≡ true
+unfolding every
+every-append p [] ys h = h
+every-append p (x ∷ rest) ys h = every-append p rest ys (grind (h))
+
+pub keep-append : {A : Type 0} (p : A → Bool) (xs ys : List A) → keep p (xs ++ ys) ≡ keep p xs ++ keep p ys
+unfolding keep
+keep-append p [] ys = refl
+keep-append p (x ∷ rest) ys = let r = keep-append p rest ys in grind (r)
+
+-- Every row shown before `c` is before `c`, so (asymmetry) `c` is not before it.
+pub before-c : {A : Type 0} (lt : A → A → Bool) (asym : (a b : A) → lt a b ≡ true → lt b a ≡ false)
+    (ys zs : List A) (c : A) → sorted lt (ys ++ c ∷ zs) ≡ true
+    → every (λ y. not (lt c y)) ys ≡ true
+unfolding every sorted
+before-c lt asym [] zs c h = refl
+before-c lt asym (y ∷ rest) zs c h =
+    let below : every (lt y) (rest ++ c ∷ zs) ≡ true = grind (h) in
+    let yc : lt y c ≡ true = grind (every-append (lt y) rest (c ∷ zs) below) in
+    let r = before-c lt asym rest zs c (grind (h)) in
+    grind (asym y c yc, r)
+
+pub sorted-append : {A : Type 0} (lt : A → A → Bool) (xs ys : List A)
+    → sorted lt (xs ++ ys) ≡ true → sorted lt ys ≡ true
+unfolding sorted
+sorted-append lt [] ys h = h
+sorted-append lt (x ∷ rest) ys h = sorted-append lt rest ys (grind (h))
+
+-- K1: the rows after the last row shown, `c`, are exactly the rows that follow `c`.
+pub K1-after : {A : Type 0} (lt : A → A → Bool)
+    (irrefl : (a : A) → lt a a ≡ false) (asym : (a b : A) → lt a b ≡ true → lt b a ≡ false)
+    (ys zs : List A) (c : A) → sorted lt (ys ++ c ∷ zs) ≡ true
+    → keep (lt c) (ys ++ c ∷ zs) ≡ zs
+unfolding keep every sorted
+K1-after lt irrefl asym ys zs c h =
+    let none = keep-none (lt c) ys (before-c lt asym ys zs c h) in
+    let tail : sorted lt (c ∷ zs) ≡ true = sorted-append lt ys (c ∷ zs) h in
+    let all = keep-every (lt c) zs (grind (tail)) in
+    grind (keep-append (lt c) ys (c ∷ zs), none, all, irrefl c)
+
+-- K2: a page, then the next page's rows: the snapshot again (no overlap, no gap).
+pub K2-seam : {A : Type 0} (lt : A → A → Bool)
+    (irrefl : (a : A) → lt a a ≡ false) (asym : (a b : A) → lt a b ≡ true → lt b a ≡ false)
+    (ys zs : List A) (c : A) → sorted lt (ys ++ c ∷ zs) ≡ true
+    → (ys ++ c ∷ []) ++ keep (lt c) (ys ++ c ∷ zs) ≡ ys ++ c ∷ zs
+K2-seam lt irrefl asym ys zs c h =
+    rw (K1-after lt irrefl asym ys zs c h, append_assoc ys (c ∷ []) zs)
+

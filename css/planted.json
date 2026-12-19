@@ -1,0 +1,261 @@
+[
+  {
+    "name": "scan-class-byte-upper",
+    "why": "a found-name byte check admits upper-case letters (`.App_x` would be found as a different class)",
+    "file": "src/scan.rt",
+    "old": "    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95\n",
+    "new": "    (b >= 65 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95\n"
+  },
+  {
+    "name": "found-name-no-length",
+    "why": "the found-name check forgets its length bound",
+    "file": "src/scan.rt",
+    "old": "    starts_lower(t) && t.len() <= MAX_FOUND_NAME_BYTES && all_class_bytes(t)",
+    "new": "    starts_lower(t) && all_class_bytes(t)"
+  },
+  {
+    "name": "insert-skips-validity",
+    "why": "the class set records a run without checking it is a found name",
+    "file": "src/scan.rt",
+    "old": "        if !is_found_name(t) || contains_name(self.names.as_slice(), t) {",
+    "new": "        if contains_name(self.names.as_slice(), t) {"
+  },
+  {
+    "name": "insert-no-limit",
+    "why": "the class set grows past MAX_FOUND",
+    "file": "src/scan.rt",
+    "old": "        if self.names.len() >= MAX_FOUND {\n            return false;\n        }\n",
+    "new": "\n"
+  },
+  {
+    "name": "scan-no-size-check",
+    "why": "the scanner reads a file over MAX_CSS_BYTES",
+    "file": "src/scan.rt",
+    "old": "    if css.len() > MAX_CSS_BYTES {\n        return Err(CssError::CssTooLarge);\n    }\n    let mut found",
+    "new": "    let mut found"
+  },
+  {
+    "name": "finalize-skips-missing",
+    "why": "finalize links without checking the declared classes against the scan (the missing-class detection is gone)",
+    "file": "src/link.rt",
+    "old": "        if !all_found_in(self.names.as_slice(), &found) {",
+    "new": "        if false {"
+  },
+  {
+    "name": "all-found-in-wrong",
+    "why": "the membership check of all declared names accepts a name the file lacks",
+    "file": "src/link.rt",
+    "old": "        if !found.contains(n.as_slice()) {\n            return false;\n        }\n    }\n    true",
+    "new": "        let _ = found.contains(n.as_slice());\n    }\n    true"
+  },
+  {
+    "name": "class-skips-membership",
+    "why": "Linked::class issues a handle for a name the finalized declaration does not hold (the old defect)",
+    "file": "src/link.rt",
+    "old": "        if !contains_name(self.names.as_slice(), emitted.as_slice()) {\n            return Err(CssError::UnknownClass);\n        }\n        Ok(Class { emitted, marker: PhantomData })",
+    "new": "        Ok(Class { emitted, marker: PhantomData })"
+  },
+  {
+    "name": "declare-no-limit",
+    "why": "a declaration grows past MAX_CLASSES",
+    "file": "src/link.rt",
+    "old": "        if self.names.len() >= MAX_CLASSES {\n            return Err(CssError::TooManyClasses);\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "classes-no-limit",
+    "why": "Classes adds a 33rd class instead of refusing",
+    "file": "src/attr.rt",
+    "old": "        if self.count >= MAX_ATTR_CLASSES {\n            self.full = true;\n            return self;\n        }\n        if self.count > 0 {\n            self.bytes.push(32);\n        }\n        push_slice(&mut self.bytes, c.emitted.as_slice());",
+    "new": "        if self.count > 0 {\n            self.bytes.push(32);\n        }\n        push_slice(&mut self.bytes, c.emitted.as_slice());"
+  },
+  {
+    "name": "classes-truncates-silently",
+    "why": "Classes drops a 33rd class silently instead of marking the list full",
+    "file": "src/attr.rt",
+    "old": "        if self.count >= MAX_ATTR_CLASSES {\n            self.full = true;\n            return self;\n        }",
+    "new": "        if self.count >= MAX_ATTR_CLASSES {\n            return self;\n        }"
+  },
+  {
+    "name": "classes-leading-space",
+    "why": "Classes writes a space before the first class",
+    "file": "src/attr.rt",
+    "old": "        if self.count > 0 {\n            self.bytes.push(32);\n        }\n        push_slice(&mut self.bytes, c.emitted.as_slice());",
+    "new": "        self.bytes.push(32);\n        push_slice(&mut self.bytes, c.emitted.as_slice());"
+  },
+  {
+    "name": "attr-ignores-full",
+    "why": "ClassAttr accepts a Classes that overflowed",
+    "file": "src/attr.rt",
+    "old": "        if classes.full || classes.count > MAX_ATTR_CLASSES - self.count {",
+    "new": "        if classes.count > MAX_ATTR_CLASSES - self.count {"
+  },
+  {
+    "name": "attr-no-total-limit",
+    "why": "ClassAttr passes MAX_ATTR_CLASSES when joining stylesheets",
+    "file": "src/attr.rt",
+    "old": "        if classes.full || classes.count > MAX_ATTR_CLASSES - self.count {",
+    "new": "        if classes.full {"
+  },
+  {
+    "name": "attr-double-space",
+    "why": "ClassAttr joins with two spaces",
+    "file": "src/attr.rt",
+    "old": "        if self.count > 0 {\n            self.bytes.push(32);\n        }\n        push_slice(&mut self.bytes, classes.bytes.as_slice());",
+    "new": "        if self.count > 0 {\n            self.bytes.push(32);\n            self.bytes.push(32);\n        }\n        push_slice(&mut self.bytes, classes.bytes.as_slice());"
+  },
+  {
+    "name": "namespace-admits-dash",
+    "why": "a namespace may hold `-` (`[a-z0-9-]`), so namespaced class names could collide",
+    "file": "src/name.rt",
+    "old": "    (b >= 97 && b <= 122) || (b >= 48 && b <= 57)\n}",
+    "new": "    (b >= 97 && b <= 122) || (b >= 45 && b <= 57)\n}"
+  },
+  {
+    "name": "namespace-no-length",
+    "why": "the namespace check forgets its length bound",
+    "file": "src/name.rt",
+    "old": "    starts_lower(t) && t.len() <= MAX_NAMESPACE_BYTES && all_ns_bytes(t)",
+    "new": "    starts_lower(t) && all_ns_bytes(t)"
+  },
+  {
+    "name": "class-name-no-separator",
+    "why": "the emitted class name drops the `_` between namespace and name",
+    "file": "src/name.rt",
+    "old": "    push_slice(&mut out, ns.bytes.as_slice());\n    out.push(95);",
+    "new": "    push_slice(&mut out, ns.bytes.as_slice());"
+  },
+  {
+    "name": "bytes-equal-prefix",
+    "why": "byte-string equality compares only a prefix",
+    "file": "src/name.rt",
+    "old": "        if a[i] != b[i] {",
+    "new": "        if i > 0 && a[i] != b[i] {"
+  },
+  {
+    "name": "contains-name-first-only",
+    "why": "membership looks at the first name only",
+    "file": "src/name.rt",
+    "old": "        if bytes_equal(t, n.as_slice()) {\n            return true;\n        }",
+    "new": "        return bytes_equal(t, n.as_slice());"
+  },
+  {
+    "name": "selector-compound-no-progress",
+    "why": "the compound parser stops checking that each part moves forward (it may loop forever)",
+    "file": "src/selector.rt",
+    "old": "                if e <= j || e > p.len() || parts >= p.len() {",
+    "new": "                if parts >= p.len() {"
+  },
+  {
+    "name": "selector-an-plus-b-unbounded",
+    "why": "An+B parsing reads past the prelude",
+    "file": "src/selector.rt",
+    "old": "    if to > p.len() || from >= to {\n        return false;\n    }",
+    "new": "    if from >= to {\n        return false;\n    }"
+  },
+  {
+    "name": "selector-ident-past-end",
+    "why": "the identifier scan reads one byte past the prelude",
+    "file": "src/selector.rt",
+    "old": "    while j < p.len() && is_name_char(p[j]) {",
+    "new": "    while j <= p.len() && is_name_char(p[j]) {"
+  },
+  {
+    "name": "policy-target-admits-colon",
+    "why": "the target byte check admits `:`, so `http:` or `data:` targets pass",
+    "file": "src/policy.rt",
+    "old": "        || b == 43 || b == 44 || b == 64\n}",
+    "new": "        || b == 43 || b == 44 || b == 64 || b == 58\n}"
+  },
+  {
+    "name": "policy-target-admits-backslash",
+    "why": "the target byte check admits `\\` (a browser reads `/\\host` as another host)",
+    "file": "src/policy.rt",
+    "old": "        || b == 43 || b == 44 || b == 64\n}",
+    "new": "        || b == 43 || b == 44 || b == 64 || b == 92\n}"
+  },
+  {
+    "name": "policy-target-protocol-relative",
+    "why": "an accepted target may start with `//` (another host)",
+    "file": "src/policy.rt",
+    "old": "    t.len() >= 1 && t.len() <= MAX_TARGET_BYTES && !starts_two_slashes(t) && all_target_bytes(t)",
+    "new": "    t.len() >= 1 && t.len() <= MAX_TARGET_BYTES && all_target_bytes(t)"
+  },
+  {
+    "name": "policy-target-no-length",
+    "why": "the accepted target grammar forgets its length bound",
+    "file": "src/policy.rt",
+    "old": "    t.len() >= 1 && t.len() <= MAX_TARGET_BYTES && !starts_two_slashes(t) && all_target_bytes(t)",
+    "new": "    t.len() >= 1 && !starts_two_slashes(t) && all_target_bytes(t)"
+  },
+  {
+    "name": "policy-target-empty",
+    "why": "an empty target is accepted",
+    "file": "src/policy.rt",
+    "old": "    t.len() >= 1 && t.len() <= MAX_TARGET_BYTES && !starts_two_slashes(t) && all_target_bytes(t)",
+    "new": "    t.len() <= MAX_TARGET_BYTES && !starts_two_slashes(t) && all_target_bytes(t)"
+  },
+  {
+    "name": "policy-two-slashes-first-only",
+    "why": "the `//` check looks at the first byte only",
+    "file": "src/policy.rt",
+    "old": "    t.len() >= 2 && t[0] == 47 && t[1] == 47",
+    "new": "    t.len() >= 2 && t[0] == 47"
+  },
+  {
+    "name": "policy-colon-first-only",
+    "why": "the `:` check returns after the first byte",
+    "file": "src/policy.rt",
+    "old": "        if b == 58 {\n            return true;\n        }",
+    "new": "        return b == 58;"
+  },
+  {
+    "name": "policy-verdict-skips-grammar",
+    "why": "the target verdict accepts a target outside the grammar when it has no `:` and no `//`",
+    "file": "src/policy.rt",
+    "old": "    if !is_local_target(t) {\n        return Err(CssError::UnsupportedSyntax);\n    }\n    Ok(())",
+    "new": "    Ok(())"
+  },
+  {
+    "name": "policy-verdict-off-origin-mislabelled",
+    "why": "an off-origin target is refused with the wrong code",
+    "file": "src/policy.rt",
+    "old": "    if has_colon(t) || starts_two_slashes(t) {\n        return Err(CssError::OffOriginResource);",
+    "new": "    if has_colon(t) || starts_two_slashes(t) {\n        return Err(CssError::UnsupportedSyntax);"
+  },
+  {
+    "name": "policy-lower-off-by-one",
+    "why": "ASCII lower-casing also changes `[` (so `[` would match `{`)",
+    "file": "src/policy.rt",
+    "old": "    if b >= 65 && b <= 90 { b + 32 } else { b }",
+    "new": "    if b >= 65 && b <= 91 { b + 32 } else { b }"
+  },
+  {
+    "name": "policy-no-size-check",
+    "why": "the policy reads a file over MAX_CSS_BYTES",
+    "file": "src/policy.rt",
+    "old": "    if css.len() > MAX_CSS_BYTES {\n        return Err(CssError::CssTooLarge);\n    }\n    if css.len() >= 2",
+    "new": "    if css.len() >= 2"
+  },
+  {
+    "name": "policy-lookahead-past-end",
+    "why": "the comment lookahead reads one byte past the file",
+    "file": "src/policy.rt",
+    "old": "        if b == 47 && i < css.len() && css[i] == 42 {",
+    "new": "        if b == 47 && i <= css.len() && css[i] == 42 {"
+  },
+  {
+    "name": "policy-bom-past-end",
+    "why": "the byte-order-mark check reads bytes a short file does not have",
+    "file": "src/policy.rt",
+    "old": "    if css.len() >= 3 && css[0] == 239",
+    "new": "    if css.len() >= 2 && css[0] == 239"
+  },
+  {
+    "name": "policy-close-empty-stack",
+    "why": "a `)` with no open block pops the empty stack",
+    "file": "src/policy.rt",
+    "old": "        if (b == 41 && (top == F_OTHER || top == F_RES || top == F_TYPE))",
+    "new": "        if (b == 41 && top != F_BRACKET && top != F_BRACE)"
+  }
+]

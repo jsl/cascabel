@@ -1,0 +1,17 @@
+-- Proofs for crate `cascabel_lists`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //lists:cascabel_lists.dev` and `bazel build //lists:cascabel_lists`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Keyset
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_lists.crate.proofs.Lemmas use head-push
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, head-push)

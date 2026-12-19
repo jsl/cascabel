@@ -1,0 +1,340 @@
+// Sealing a flash into its cookie, opening it again, and the one-shot obligation.
+//
+// The cookie value is the lowercase hex of `payload ++ tag`, where the tag is HMAC-SHA-256
+// (cascabel_crypto) over `DOMAIN ++ SHA-256(binding) ++ payload`. The binding names the
+// session the flash is for, so a flash cookie copied into another session does not open
+// there. Every `Set-Cookie` value this module makes is `__Host-flash=VALUE; Max-Age=N; Path=/;
+// Secure; HttpOnly; SameSite=Lax`: the attributes are literals here, and no caller passes any.
+//
+// Opening is total: a missing, truncated, tampered, expired, foreign or re-bound cookie is
+// `None`, never a different flash and never a panic. That a tampered cookie fails the tag
+// check rests on HMAC-SHA-256 (trusted, tested against published vectors in crypto/); what is
+// proved is that whatever `open` returns is exactly the flash the cookie's payload encodes,
+// unexpired and from the catalogue.
+
+use cascabel_core::{is_header_value, push_all};
+use cascabel_crypto::{hex_decode, hex_encode, sha256, HmacKey, Prk};
+use crate::catalogue::Catalogue;
+use crate::codec::{decode_payload, encode_payload};
+use crate::{Flash, SetCookie, MAX_COOKIE_VALUE, TAG_LEN};
+
+/// The cookie's name. The `__Host-` prefix makes a browser refuse it unless it is `Secure`,
+/// has `Path=/` and no `Domain`, so a subdomain cannot plant or overwrite it.
+pub const COOKIE_NAME: &[u8] = b"__Host-flash";
+/// What every MAC input starts with, so a flash tag is never valid for another purpose.
+pub const DOMAIN: &[u8] = b"cascabel-flash/1";
+
+/// The signing key of flash cookies. Make it from a `sign_tokens` key of its own
+/// (`FlashKey::new`) or derive it from a master key (`FlashKey::derive`).
+#[derive(Drop)]
+pub struct FlashKey {
+    mac: HmacKey,
+}
+
+impl FlashKey {
+    /// A key from an HMAC key declared for flash cookies (crypto's `KeyDecl::sign_tokens`).
+    #[total]
+    pub fn new(mac: HmacKey) -> FlashKey {
+        FlashKey { mac }
+    }
+
+    /// A key derived from a master key with HKDF (info `cascabel flash v1`), so the master
+    /// key itself never signs a cookie.
+    #[total]
+    pub fn derive(master: &Prk) -> FlashKey {
+        let key = master.expand_key(b"cascabel flash v1");
+        FlashKey { mac: HmacKey::from_key(&key) }
+    }
+}
+
+/// Whose flash it is: the session that will read it. A flash sealed for one binding opens
+/// only under the same binding.
+#[derive(Drop, Clone)]
+pub struct Binding {
+    digest: Vec<u8>,
+}
+
+impl Binding {
+    /// Bound to a session: pass the session's secret identifier (for Cascabel's sessions, the
+    /// nonce `Access::identify` returns). Only its SHA-256 enters the MAC.
+    #[total]
+    pub fn session(id: &[u8]) -> Binding {
+        let mut input: Vec<u8> = Vec::new();
+        push_all(&mut input, b"session:");
+        push_all(&mut input, id);
+        Binding { digest: sha256(input.as_slice()) }
+    }
+
+    /// For a visitor with no session (after sign-out, before sign-in).
+    #[total]
+    pub fn anonymous() -> Binding {
+        Binding { digest: sha256(b"anonymous") }
+    }
+}
+
+/// The bytes the tag covers.
+#[total]
+fn mac_input(binding: &Binding, payload: &[u8]) -> Vec<u8> {
+    let mut input: Vec<u8> = Vec::new();
+    push_all(&mut input, DOMAIN);
+    push_all(&mut input, binding.digest.as_slice());
+    push_all(&mut input, payload);
+    input
+}
+
+/// The cookie value of `flash`: hex of the payload and its tag. At most `MAX_COOKIE_VALUE`
+/// bytes. Never `None` (`HmacKey::sign` always produces a 32-byte tag).
+#[total]
+pub fn seal(key: &FlashKey, flash: &Flash, binding: &Binding) -> Option<Vec<u8>>
+    ensures always { result ≢ None }
+    ensures size { (v : List ℕ) → result ≡ Some v → length v ≤ types.MAX_COOKIE_VALUE }
+    ensures exact_len {
+        (v : List ℕ) → result ≡ Some v
+            → length v ≡ 2 * (length (specs.encode flash.now.expires flash.now.keys) + 32)
+    }
+    ensures prefix {
+        (v : List ℕ) → result ≡ Some v
+            → take (2 * length (specs.encode flash.now.expires flash.now.keys)) v
+                ≡ specs.hex (specs.encode flash.now.expires flash.now.keys)
+    }
+    ensures canonical { (v : List ℕ) → result ≡ Some v → specs.hex_ok v ≡ true }
+    ensures decodes { (v : List ℕ) → result ≡ Some v → specs.hex_decode_spec v ≢ None }
+    ensures round_trip_payload {
+        (v r : List ℕ) → result ≡ Some v → specs.hex_decode_spec v ≡ Some r
+            → (length r ≡ length (specs.encode flash.now.expires flash.now.keys) + 32)
+                × (take (length (specs.encode flash.now.expires flash.now.keys)) r
+                    ≡ specs.encode flash.now.expires flash.now.keys)
+    }
+{
+    let payload = encode_payload(flash);
+    let tag = key.mac.sign(mac_input(binding, payload.as_slice()).as_slice());
+    let tag_bytes = tag.as_bytes();
+    let mut raw: Vec<u8> = Vec::new();
+    push_all(&mut raw, payload.as_slice());
+    push_all(&mut raw, tag_bytes);
+    Some(hex_encode(raw.as_slice()))
+}
+
+/// The flash in cookie value `value`, when its tag verifies under `key` and `binding`, it has
+/// not expired at `now`, and every message is in `catalogue`; otherwise `None`. Total.
+#[total]
+pub fn open(key: &FlashKey, catalogue: &Catalogue, value: &[u8], binding: &Binding, now: u64) -> Option<Flash>
+    ensures fresh { (f : types.Flash) → result ≡ Some f → now < f.expires }
+    ensures known { (f : types.Flash) → result ≡ Some f → specs.below (length catalogue.now.entries) f.keys ≡ true }
+    ensures exact {
+        (f : types.Flash) → result ≡ Some f
+            → take (2 * length (specs.encode f.expires f.keys)) value.now ≡ specs.hex (specs.encode f.expires f.keys)
+    }
+    ensures round_trip {
+        (f g : types.Flash) → f.expires < 18446744073709551616 → specs.all_bytes f.keys ≡ true
+            → length value.now ≡ 2 * (length (specs.encode f.expires f.keys) + 32)
+            → take (2 * length (specs.encode f.expires f.keys)) value.now
+                ≡ specs.hex (specs.encode f.expires f.keys)
+            → result ≡ Some g → (g.expires ≡ f.expires) × (g.keys ≡ f.keys)
+    }
+{
+    if value.len() > MAX_COOKIE_VALUE {
+        return None;
+    }
+    let raw = match hex_decode(value) {
+        Some(raw) => raw,
+        None => return None,
+    };
+    if raw.len() < TAG_LEN {
+        return None;
+    }
+    let (payload, tag) = raw.as_slice().split_at(raw.len() - TAG_LEN);
+    if !key.mac.verify(mac_input(binding, payload).as_slice(), tag) {
+        return None;
+    }
+    let flash = match decode_payload(payload, catalogue.len()) {
+        Some(f) => f,
+        None => return None,
+    };
+    if flash.expires() <= now {
+        return None;
+    }
+    Some(flash)
+}
+
+/// Proves the non-cryptographic `seal` -> `hex_decode` -> `split_at` -> `decode_payload`
+/// round trip end-to-end (completeness up to `HmacKey::verify`, whose contract in
+/// `cascabel_crypto` specifies only tag length).
+#[total]
+fn seal_decode_round_trip(key: &FlashKey, catalogue: &Catalogue, flash: &Flash, binding: &Binding) -> Option<Flash>
+    requires { specs.below (length catalogue.now.entries) flash.now.keys ≡ true }
+    ensures some { result ≢ None }
+    ensures exact { (g : types.Flash) → result ≡ Some g → (g.expires ≡ flash.now.expires) × (g.keys ≡ flash.now.keys) }
+{
+    let value = match seal(key, flash, binding) {
+        Some(v) => v,
+        None => return None,
+    };
+    let raw = match hex_decode(value.as_slice()) {
+        Some(r) => r,
+        None => return None,
+    };
+    if raw.len() < TAG_LEN {
+        return None;
+    }
+    let (payload, _tag) = raw.as_slice().split_at(raw.len() - TAG_LEN);
+    decode_payload(payload, catalogue.len())
+}
+
+// ---------------------------------------------------------------------------
+// Set-Cookie values
+// ---------------------------------------------------------------------------
+
+/// The attributes after `Max-Age`, the same on every value this crate makes.
+const TAIL: &[u8] = b"; Path=/; Secure; HttpOnly; SameSite=Lax";
+
+/// `__Host-flash=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax`: expires the cookie.
+#[total]
+pub fn clear_cookie() -> SetCookie
+    ensures { result.bytes ≡ specs.clear_text }
+{
+    let mut bytes: Vec<u8> = Vec::new();
+    push_all(&mut bytes, b"__Host-flash=; Max-Age=0");
+    push_all(&mut bytes, TAIL);
+    SetCookie::of(bytes)
+}
+
+/// The `Set-Cookie` value that carries `flash` to the next request of `binding`'s session.
+/// Proved non-clearing (`Max-Age=300`), well-formed (`header_value_ok`), and with fixed
+/// `__Host-flash=...; Path=/; Secure; HttpOnly; SameSite=Lax` attributes.
+#[total]
+pub fn set_cookie(key: &FlashKey, flash: &Flash, binding: &Binding) -> SetCookie
+    ensures attributes { specs.flash_attributes result.bytes }
+    ensures non_clear { result.bytes ≢ specs.clear_text }
+{
+    let value = match seal(key, flash, binding) {
+        Some(v) => v,
+        None => return clear_cookie(),
+    };
+    let mut bytes: Vec<u8> = Vec::new();
+    push_all(&mut bytes, b"__Host-flash=");
+    push_all(&mut bytes, value.as_slice());
+    push_all(&mut bytes, b"; Max-Age=300");
+    push_all(&mut bytes, TAIL);
+    SetCookie::of(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Reading: the one-shot obligation
+// ---------------------------------------------------------------------------
+
+/// `__Host-flash=`: the name and the `=` that a cookie pair starts with.
+const NAME_EQ: &[u8] = b"__Host-flash=";
+
+/// The value in one `name=value` pair of a `Cookie` header, if its name is `__Host-flash`
+/// (spaces and tabs before the name are skipped).
+#[total]
+fn value_in(pair: &[u8]) -> Option<Vec<u8>> {
+    let mut leading = true;
+    let mut matched: usize = 0;
+    let mut value: Vec<u8> = Vec::new();
+    for &b in pair {
+        if leading && (b == 32 || b == 9) {
+            continue;
+        }
+        leading = false;
+        if matched < 13 {
+            if b != NAME_EQ[matched] {
+                return None;
+            }
+            matched += 1;
+        } else {
+            value.push(b);
+        }
+    }
+    if matched < 13 {
+        return None;
+    }
+    Some(value)
+}
+
+/// The value of the first cookie named `__Host-flash` in a `Cookie` request header, if any.
+#[total]
+pub fn find_cookie(header: &[u8]) -> Option<Vec<u8>> {
+    let mut pair: Vec<u8> = Vec::new();
+    for &b in header {
+        if b == 59 {
+            match value_in(pair.as_slice()) {
+                Some(v) => return Some(v),
+                None => {}
+            }
+            pair = Vec::new();
+        } else {
+            pair.push(b);
+        }
+    }
+    value_in(pair.as_slice())
+}
+
+/// What `take` read: the flash (if a valid one came) and the obligation to clear the cookie.
+/// `Taken` has no `Drop`: the compiler refuses code that lets it go out of scope. Its only
+/// ways out are `clearing` (the `Set-Cookie` that expires the cookie, if one was sent) and
+/// `replace` (a new flash's `Set-Cookie`, which overwrites it).
+pub struct Taken {
+    flash: Option<Flash>,
+    present: bool,
+}
+
+impl Taken {
+    /// The flash read, if a valid one came (a copy; reading does not discharge the obligation).
+    #[total]
+    pub fn flash(&self) -> Option<Flash> {
+        self.flash.clone()
+    }
+
+    /// Whether the request carried a flash cookie at all (valid or not).
+    #[total]
+    pub fn was_sent(&self) -> bool {
+        self.present
+    }
+
+    /// Discharges the obligation: the `Set-Cookie` that expires the flash cookie, or `None`
+    /// when the request sent none (nothing to clear).
+    #[total]
+    pub fn clearing(self) -> Option<SetCookie>
+        ensures { (c : types.SetCookie) → result ≡ Some c → c.bytes ≡ specs.clear_text }
+        ensures sent { self.present ≡ true → result ≢ None }
+    {
+        let Taken { flash, present } = self;
+        let _ = flash;
+        if present {
+            Some(clear_cookie())
+        } else {
+            None
+        }
+    }
+
+    /// Discharges the obligation with a new flash for the next request, which overwrites
+    /// the cookie that was read.
+    #[total]
+    pub fn replace(self, next: SetCookie) -> SetCookie {
+        let Taken { flash, present } = self;
+        let _ = flash;
+        let _ = present;
+        next
+    }
+}
+
+/// Reads the flash a request carried. `cookie_header` is the request's `Cookie` header, if
+/// any; `binding` is its session (or `Binding::anonymous()`); `now` is seconds since 1970.
+#[total]
+pub fn take(key: &FlashKey, catalogue: &Catalogue, cookie_header: Option<&[u8]>, binding: &Binding, now: u64) -> Taken
+    ensures fresh { (f : types.Flash) → result.flash ≡ Some f → now < f.expires }
+    ensures known { (f : types.Flash) → result.flash ≡ Some f → specs.below (length catalogue.now.entries) f.keys ≡ true }
+    ensures cleared { (f : types.Flash) → result.flash ≡ Some f → result.present ≡ true }
+{
+    let header = match cookie_header {
+        Some(h) => h,
+        None => return Taken { flash: None, present: false },
+    };
+    let value = match find_cookie(header) {
+        Some(v) => v,
+        None => return Taken { flash: None, present: false },
+    };
+    Taken { flash: open(key, catalogue, value.as_slice(), binding, now), present: true }
+}

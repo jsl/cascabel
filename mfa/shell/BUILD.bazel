@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_mfa_shell: the second-factor flows' IO half (Rust dialect): declaration, storage
+# (sealed secret, hashed recovery codes), challenge tokens, throttles, log. Tested by
+# ../tests/shell_check.rs (memory and real SQLite). Its verified build passes (no contracts of
+# its own: totality, overflow and index goals only); see ../PROOF-STATUS.md.
+rattle_library(
+    name = "cascabel_mfa_shell",
+    deps = [
+        "//accounts:cascabel_accounts",
+        "//crypto:cascabel_crypto",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//mfa:cascabel_mfa",
+        "//observe:cascabel_observe",
+        "//ratelimit:cascabel_ratelimit",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

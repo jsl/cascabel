@@ -1,0 +1,120 @@
+// The weak fixture: each public function below carries one misleading form from
+// Rattle's THREAT_MODEL_DETAILS.md "Contracts that mislead". Never built.
+
+#![targets("x86_64-linux")]
+
+pub mod extra;
+
+pub const LIMIT: usize = 16;
+
+pub struct Tally {
+    count: usize,
+    ghost small: { count ≤ types.LIMIT },
+}
+
+/// A constant's name in a pattern binds a variable.
+#[total]
+pub fn bare_constant(n: usize) -> Option<usize>
+    ensures { result ≡ Some LIMIT }
+{
+    Some(n)
+}
+
+#[total]
+pub fn suffixed(n: u8) -> Option<u8>
+    ensures { result ≡ Some 1u8 }
+{
+    Some(n)
+}
+
+#[total]
+pub fn dash_comment(n: usize) -> usize
+    ensures { result ≡ n -- + 1 }
+{
+    n
+}
+
+#[total]
+pub fn unspaced(b: u8) -> Vec<u8>
+    ensures { result ≡ b∷[] }
+{
+    let mut v = Vec::new();
+    v.push(b);
+    v
+}
+
+#[total]
+pub fn new_in_requires(out: &mut Vec<u8>)
+    requires { length out.new ≡ 0 }
+    ensures { out.new ≡ out.old }
+{
+}
+
+#[total]
+pub fn lookalike(n: usize) -> usize
+    ensures { result ≡ specs.dоuble n }
+{
+    n + n
+}
+
+#[total]
+pub fn existential(n: usize) -> usize
+    ensures { (t : types.Tally) × (result ≡ 0) }
+{
+    0
+}
+
+#[total]
+pub fn never_called(n: u64) -> u64
+    requires { n < 0 }
+    ensures { result ≡ 7 }
+{
+    n
+}
+
+#[total]
+pub fn contradiction(a: bool) -> bool
+    requires { a ≡ true }
+    requires { a ≡ false }
+    ensures { result ≡ a }
+{
+    a
+}
+
+#[total]
+pub fn placeholder(xs: &[u8]) -> bool
+    ensures { specs.unspecified xs.now ≡ result }
+{
+    true
+}
+
+/// Parses a thing: the contract only bounds it.
+#[total]
+pub fn parse_thing(bytes: &[u8]) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → n ≤ length bytes.now }
+{
+    None
+}
+
+#[total]
+pub fn no_contract(bytes: &[u8]) -> usize {
+    bytes.len()
+}
+
+pub fn nothing_cited(a: usize, b: usize) -> usize
+    ensures { a ≤ result }
+{
+    a + b
+}
+
+pub fn power(n: u64) -> u64
+    ensures { result ≡ specs.quad n ^ 2 }
+{
+    n
+}
+
+pub fn writes(n: u8) -> u8
+    ensures io { result ≡ n }
+{
+    n
+}

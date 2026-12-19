@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "hello",
+    # `const TITLE: Field = Field::new(..)` runs another crate's `const fn`.
+    const_eval = True,
+    deps = [
+        "//core:cascabel_core",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+)

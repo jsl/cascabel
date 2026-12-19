@@ -1,0 +1,99 @@
+-- What shim.js writes into a module's memory and how it reads the page and the refs
+-- (client/WASM-DESIGN.md §5.2, §5.3, §6.1): the byte-level half of hypotheses H1, H2 and H5
+-- of §7.2, as total functions. The other half, what each command does to the DOM, is
+-- client_wasm's specs/Dom.antt (`apply`), which this file does not repeat.
+--
+-- Standalone: imports only AnTT's std and native libraries, so `antt check` type-checks it
+-- without a Rattle compiler (check-specs.sh). proofs/Examples.antt evaluates it by `refl` on
+-- the exact bytes that test/units.js observes the REAL shim writing under Node.
+--
+-- NOT PROVED about shim.js: nothing here is a theorem about the JavaScript. It is the
+-- statement a reviewer compares shim.js against, and the bytes test/units.js and
+-- test/wdiff.js check the real shim produces.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+abbrev pub len : List ℕ → ℕ
+len [] = 0
+len (b ∷ rest) = suc (len rest)
+
+abbrev pub obind : {A B : Type 0} → Option A → (A → Option B) → Option B
+obind none k = none
+obind (some a) k = k a
+
+-- `le k n`: n modulo 256^k as k little-endian bytes (DataView with littleEndian = true).
+abbrev pub le : ℕ → ℕ → List ℕ
+le zero n = []
+le (suc k) n = (n % 256) ∷ le k (n / 256)
+
+abbrev pub u32 : ℕ → List ℕ
+u32 n = le 4 n
+
+-- A signed number as its sign (true: negative) and magnitude, the way JavaScript's numbers
+-- reach the shim (Date.now(), an Int payload); kept off native ℤ so examples compute by refl.
+pub data Signed : Type 0 where
+  pos : ℕ → Signed
+  neg : ℕ → Signed
+
+-- `setBigInt64(at, BigInt(x), true)`: two's complement in 8 bytes (|x| at most 2^63).
+abbrev pub i64 : Signed → List ℕ
+i64 (pos n) = le 8 n
+i64 (neg zero) = le 8 0
+i64 (neg (suc n)) = le 8 (18446744073709551616 - suc n)
+
+-- The payload argument of CascabelWasm.send, already in bytes: none; an Int (kind 1); the
+-- UTF-8 of a string (what TextEncoder.encodeInto writes; a lone surrogate is already U+FFFD);
+-- raw bytes (a Uint8Array, kinds 3 and 4).
+pub data Payload : Type 0 where
+  p_none : Payload
+  p_int : Signed → Payload
+  p_str : List ℕ → Payload
+  p_raw : List ℕ → Payload
+
+abbrev pub payload_bytes : Payload → List ℕ
+payload_bytes p_none = []
+payload_bytes (p_int x) = i64 x
+payload_bytes (p_str s) = u32 (len s) ++ s
+payload_bytes (p_raw b) = b
+
+-- §5.2: tag u32, kind u32, now i64, payload. The shim calls step with this length.
+abbrev pub message : ℕ → ℕ → Signed → Payload → List ℕ
+message tag kind now p = u32 tag ++ (u32 kind ++ (i64 now ++ payload_bytes p))
+
+-- H2 + H5: the bytes written at in_ptr, or `none` when they would not fit in in_cap (the
+-- shim then drops the event with a warning and calls nothing).
+abbrev pub sent : ℕ → ℕ → ℕ → Signed → Payload → Option (List ℕ)
+sent in_cap tag kind now p = cond (leb (len (message tag kind now p)) in_cap) (some (message tag kind now p)) none
+
+-- §5.3: the `cascabel-model` input is lower-case hex; anything else is refused (`none`) and
+-- the island is not loaded (one logged error).
+abbrev pub hexval : ℕ → Option ℕ
+hexval c = cond (leb 48 c && leb c 57) (some (c - 48)) (cond (leb 97 c && leb c 102) (some (c - 87)) none)
+
+abbrev pub unhex : List ℕ → Option (List ℕ)
+unhex [] = some []
+unhex (a ∷ []) = none
+unhex (a ∷ b ∷ rest) = obind (hexval a) (λ x. obind (hexval b) (λ y. obind (unhex rest) (λ r. some ((16 * x + y) ∷ r))))
+
+-- §2.3, H1: the header the shim requires before it calls mount: "CSB1", then version 1.
+abbrev pub prefix : List ℕ → List ℕ → Bool
+prefix [] bs = true
+prefix (a ∷ xs) [] = false
+prefix (a ∷ xs) (b ∷ bs) = eqb a b && prefix xs bs
+
+abbrev pub header_ok : List ℕ → Bool
+header_ok h = prefix (67 ∷ 83 ∷ 66 ∷ 49 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ []) h
+
+-- §6.1: ref = inst · 4096 + tok; the shim's table is indexed tbl[tok][inst].
+abbrev pub tok : ℕ → ℕ
+tok r = r % 4096
+
+abbrev pub inst : ℕ → ℕ
+inst r = r / 4096
+
+abbrev pub ref : ℕ → ℕ → ℕ
+ref i t = i * 4096 + t

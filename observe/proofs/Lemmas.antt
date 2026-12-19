@@ -1,0 +1,133 @@
+-- Lemmas about the specs that the contracts of src/*.rt need: printable text survives
+-- concatenation, and cascabel_json's escaping of ASCII text is printable.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, not, refl, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_json.specs.Grammar use encode_string, json_escape, json_escape_byte, hex_digit
+from Rattle.cascabel_observe.specs use
+    printable, printable_byte, sanitize, ascii, json_string, all_id, sum, bump, bucket, increasing, any_down, mask, masks
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at, has_some
+from native.List use get_elem?, set, drop_of_length-le
+
+pub printable-append : (xs ys : List ℕ) → printable (xs ++ ys) ≡ (printable xs && printable ys)
+printable-append [] ys = refl
+printable-append (x ∷ rest) ys = let r = printable-append rest ys in grind (r)
+
+pub escape-byte-printable : (b : ℕ) → b < 128 → printable (json_escape_byte b) ≡ true
+escape-byte-printable b below = grind
+
+pub escape-printable : (xs : List ℕ) → ascii xs ≡ true → printable (json_escape xs) ≡ true
+escape-printable [] a = refl
+escape-printable (x ∷ rest) a =
+    let ar : ascii rest ≡ true = grind (a) in
+    let xb : x < 128 = grind (a) in
+    let r = escape-printable rest ar in
+    let e = escape-byte-printable x xb in
+    grind (r, e, printable-append (json_escape_byte x) (json_escape rest))
+
+pub sanitize-ascii : (xs : List ℕ) → ascii (sanitize xs) ≡ true
+sanitize-ascii [] = refl
+sanitize-ascii (x ∷ rest) = let r = sanitize-ascii rest in grind (r)
+
+pub string-printable : (xs : List ℕ) → printable (json_string (sanitize xs)) ≡ true
+string-printable xs =
+    let e = escape-printable (sanitize xs) (sanitize-ascii xs) in
+    grind (e, printable-append (json_escape (sanitize xs)) (34 ∷ []))
+
+-- ---------------------------------------------------------------------------
+-- Lists built by pushing
+-- ---------------------------------------------------------------------------
+
+pub sum-append : (xs ys : List ℕ) → sum (xs ++ ys) ≡ sum xs + sum ys
+sum-append [] ys = grind
+sum-append (x ∷ rest) ys = let r = sum-append rest ys in grind (r)
+
+pub all_id-append : (xs ys : List ℕ) → all_id (xs ++ ys) ≡ (all_id xs && all_id ys)
+all_id-append [] ys = refl
+all_id-append (x ∷ rest) ys = let r = all_id-append rest ys in grind (r)
+
+-- ---------------------------------------------------------------------------
+-- Histogram buckets
+-- ---------------------------------------------------------------------------
+
+pub elem-le-sum : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → x ≤ sum xs
+elem-le-sum [] i x found = absurd (grind only found)
+elem-le-sum (c ∷ rest) zero x found = grind (found)
+elem-le-sum (c ∷ rest) (suc i) x found = let r = elem-le-sum rest i x found in grind (r)
+
+pub set-bump : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → set xs i (x + 1) ≡ bump i xs
+set-bump [] i x found = absurd (grind only found)
+set-bump (c ∷ rest) zero x found = grind (found)
+set-bump (c ∷ rest) (suc i) x found = let r = set-bump rest i x found in grind (r)
+
+pub sum-bump : (xs : List ℕ) (i : ℕ) → i < length xs → sum (bump i xs) ≡ sum xs + 1
+sum-bump [] i below = absurd (omega only below)
+sum-bump (c ∷ rest) zero below = grind
+sum-bump (c ∷ rest) (suc i) below = let r = sum-bump rest i (omega only below) in grind (r)
+
+pub length-bump : (xs : List ℕ) (i : ℕ) → length (bump i xs) ≡ length xs
+length-bump [] i = refl
+length-bump (c ∷ rest) zero = refl
+length-bump (c ∷ rest) (suc i) = let r = length-bump rest i in grind (r)
+
+pub bucket-step : (xs : List ℕ) (i b v : ℕ) → get_elem? xs i ≡ Some b
+    → bucket (drop i xs) v ≡ cond (ltb b v) (1 + bucket (drop (i + 1) xs) v) 0
+bucket-step xs i b v found = let d = drop_at xs i found in grind (d)
+
+pub bucket-end : (xs : List ℕ) (i v : ℕ) → length xs ≤ i → bucket (drop i xs) v ≡ 0
+bucket-end xs i v end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub increasing-step : (xs : List ℕ) (i a b : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → increasing (drop i xs) ≡ (ltb a b && increasing (drop (i + 1) xs))
+increasing-step xs i a b ea eb =
+    let d0 = drop_at xs i ea in
+    let d1 = drop_at xs (i + 1) eb in
+    grind (d0, d1)
+
+pub increasing-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i + 1 → increasing (drop i xs) ≡ true
+increasing-end [] i end = grind
+increasing-end (x ∷ []) zero end = refl
+increasing-end (x ∷ y ∷ rest) zero end = absurd (omega only end)
+increasing-end (x ∷ rest) (suc i) end = increasing-end rest i (omega only end)
+
+-- ---------------------------------------------------------------------------
+-- Health
+-- ---------------------------------------------------------------------------
+
+pub down-step-ok : (cs os : List Bool) (i : ℕ) (c o : Bool) → get_elem? cs i ≡ Some c → get_elem? os i ≡ Some o
+    → any_down (drop i cs) (drop i os) ≡ ((c && not o) || any_down (drop (i + 1) cs) (drop (i + 1) os))
+down-step-ok cs os i c o ec eo =
+    let dc = drop_at cs i ec in
+    let d0 = drop_at os i eo in
+    grind (dc, d0)
+
+pub down-step-missing : (cs os : List Bool) (i : ℕ) (c : Bool) → get_elem? cs i ≡ Some c → length os ≤ i
+    → any_down (drop i cs) (drop i os) ≡ (c || any_down (drop (i + 1) cs) (drop (i + 1) os))
+down-step-missing cs os i c ec end =
+    let dc = drop_at cs i ec in
+    let z0 = drop_of_length-le os {i = i} end in
+    let z1 = drop_of_length-le os {i = i + 1} (omega only end) in
+    grind (dc, z0, z1)
+
+pub down-end : (cs os : List Bool) (i : ℕ) → length cs ≤ i → any_down (drop i cs) (drop i os) ≡ false
+down-end cs os i end = let z = drop_of_length-le cs {i = i} end in grind (z)
+
+pub down-step-false : (cs os : List Bool) (i : ℕ) → get_elem? cs i ≡ Some false
+    → any_down (drop i cs) (drop i os) ≡ any_down (drop (i + 1) cs) (drop (i + 1) os)
+down-step-false [] os i found = absurd (grind only found)
+down-step-false (c ∷ cs) [] zero found = grind (found)
+down-step-false (c ∷ cs) (o ∷ os) zero found = grind (found)
+down-step-false (c ∷ cs) [] (suc i) found = let r = down-step-false cs [] i found in grind (r)
+down-step-false (c ∷ cs) (o ∷ os) (suc i) found = let r = down-step-false cs os i found in grind (r)
+
+-- ---------------------------------------------------------------------------
+-- Prefix redaction
+-- ---------------------------------------------------------------------------
+
+pub masks-take-step : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x
+    → masks (take (i + 1) xs) ≡ masks (take i xs) ++ (mask x ∷ [])
+masks-take-step [] i x found = absurd (grind only found)
+masks-take-step (c ∷ rest) zero x found = grind (found)
+masks-take-step (c ∷ rest) (suc i) x found = let r = masks-take-step rest i x found in grind (r)

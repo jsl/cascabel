@@ -1,0 +1,7 @@
+error: `Lin` has no visible field `v`
+ --> /workspace/scratch/lanes/lib-agentkit/probe/a/src/main.rs:1:30
+  |
+1 | fn main() { let l = a::Lin { v: Vec::new() }; println!("{}", a::lose(1)); }
+  |                              ^
+
+found 1 error

@@ -1,0 +1,101 @@
+-- Loop invariants and measures for crate `cascabel_admin`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_admin.crate.given use
+    fields_ok-given, editable_at-given, declared_pair-given, all_declared-given, count_clashes-given,
+    all_ops_ok-given, ops_unique-given, has_view-given, ops_declared-given, entities_ok-given,
+    derive_routes-given, list_shape-given, is_sent-given, unchecked_boxes-given
+from Rattle.cascabel_admin.specs use
+    fields_ok as s_fields_ok, use_at, edit_use, sort_use, filter_use, list_use, hidden_use, indices, indices_from, mem, unchecked_from,
+    declared_pair as s_declared_pair,
+    all_declared as s_all_declared, count_clash, all_ops_ok as s_all_ops_ok, unique_in, has_view as s_has_view,
+    ops_declared as s_ops_declared, all_entities_ok, all_entities_declared
+
+abbrev pub fields_ok {𝓁} : fields_ok-given {𝓁, _}
+fields_ok = record {
+  loop-u = λ now. s_fields_ok now.fields.now ≡ s_fields_ok now.u-iterator;
+}
+
+abbrev pub editable_at {𝓁} : editable_at-given {𝓁, _}
+editable_at = record {
+  loop-u = λ now. (now.i ≤ now.f) × (use_at edit_use now.fields.now now.f ≡ use_at edit_use now.u-iterator (now.f - now.i));
+}
+
+abbrev pub list_shape {𝓁} : list_shape-given {𝓁, _}
+list_shape = record {
+  loop-u = λ now. (now.columns ++ indices_from list_use now.i now.u-iterator ≡ indices list_use now.fields.now)
+    × (now.filters ++ indices_from filter_use now.i now.u-iterator ≡ indices filter_use now.fields.now)
+    × (now.sorts ++ indices_from sort_use now.i now.u-iterator ≡ indices sort_use now.fields.now)
+    × (now.hidden ++ indices_from hidden_use now.i now.u-iterator ≡ indices hidden_use now.fields.now)
+    × (now.i + length now.u-iterator ≡ length now.fields.now);
+}
+
+abbrev pub is_sent {𝓁} : is_sent-given {𝓁, _}
+is_sent = record {
+  loop-s = λ now. mem now.sent.now now.f ≡ mem now.s-iterator now.f;
+}
+
+abbrev pub unchecked_boxes {𝓁} : unchecked_boxes-given {𝓁, _}
+unchecked_boxes = record {
+  loop-u = λ now. (now.out ++ unchecked_from now.i now.u-iterator now.sent.now ≡ unchecked_from 0 now.fields.now now.sent.now)
+    × (now.i + length now.u-iterator ≡ length now.fields.now);
+}
+
+abbrev pub declared_pair {𝓁} : declared_pair-given {𝓁, _}
+declared_pair = record {
+  loop-d = λ now. s_declared_pair now.declared.now now.resource now.action ≡ s_declared_pair now.d-iterator now.resource now.action;
+}
+
+abbrev pub all_declared {𝓁} : all_declared-given {𝓁, _}
+all_declared = record {
+  loop-r = λ now. s_all_declared now.declared.now now.routes.now ≡ s_all_declared now.declared.now now.r-iterator;
+}
+
+abbrev pub count_clashes {𝓁} : count_clashes-given {𝓁, _}
+count_clashes = record {
+  loop-p = λ now. (now.n + count_clash now.o.now now.p-iterator ≡ count_clash now.o.now now.ops.now)
+    × (now.n + length now.p-iterator ≤ length now.ops.now) × (length now.ops.now ≤ 32);
+}
+
+abbrev pub all_ops_ok {𝓁} : all_ops_ok-given {𝓁, _}
+all_ops_ok = record {
+  loop-o = λ now. s_all_ops_ok now.declared.now now.resource now.fields.now now.ops.now
+    ≡ s_all_ops_ok now.declared.now now.resource now.fields.now now.o-iterator;
+}
+
+abbrev pub ops_unique {𝓁} : ops_unique-given {𝓁, _}
+ops_unique = record {
+  loop-o = λ now. (unique_in now.ops.now now.ops.now ≡ unique_in now.ops.now now.o-iterator) × (length now.ops.now ≤ 32);
+}
+
+abbrev pub has_view {𝓁} : has_view-given {𝓁, _}
+has_view = record {
+  loop-o = λ now. s_has_view now.ops.now ≡ s_has_view now.o-iterator;
+}
+
+abbrev pub ops_declared {𝓁} : ops_declared-given {𝓁, _}
+ops_declared = record {
+  loop-o = λ now. s_ops_declared now.declared.now now.resource now.ops.now ≡ s_ops_declared now.declared.now now.resource now.o-iterator;
+}
+
+abbrev pub entities_ok {𝓁} : entities_ok-given {𝓁, _}
+entities_ok = record {
+  loop-e = λ now. (all_entities_ok now.declared.now now.entities.now ≡ all_entities_ok now.declared.now now.e-iterator)
+    × (length now.entities.now ≤ 64);
+}
+
+abbrev pub derive_routes {𝓁} : derive_routes-given {𝓁, _}
+derive_routes = record {
+  loop-spec = λ now. (s_all_declared now.declared.now now.out ≡ true)
+    × (all_entities_declared now.declared.now now.spec-iterator ≡ true);
+  loop-o = λ now. (s_all_declared now.declared.now now.out ≡ true)
+    × (s_ops_declared now.declared.now now.spec.now.resource now.o-iterator ≡ true)
+    × (all_entities_declared now.declared.now now.spec-iterator ≡ true);
+}

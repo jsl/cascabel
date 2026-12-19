@@ -1,0 +1,806 @@
+// Linking: the static data, the layout (§2.3, §2.4), the exported functions
+// `mount`, `step`, `snapshot` and the helper `commit`, and the module.
+
+use cascabel_core::{attr_name, flag_name, tag_name, url_attr_name, void_tag_name};
+use client_expr::wire::Bound;
+use client_expr::{control_tag_name, AttrSpec, Checked, EffectSpec, Payload, Token, Ty};
+use crate::ast::{Data, Export, ExportDesc, Func, Module, Rel32, ValType};
+use crate::lib_wasm::{
+    helpers, Code, Lay, Types, F_ALLOC, F_BUILD, F_COMMIT, F_COPY, F_CPINTS, F_CPSTR, F_CPSTRS, F_DBOOL, F_DINT,
+    F_DINTS, F_DREC, F_DSTR, F_DSTRS, F_EINTS, F_EPUT, F_ESTR, F_ESTRS, F_EVAL, F_MOUNT, F_PATCH, F_SNAPSHOT,
+    F_STEP, F_VALERR, G_BUMP, G_CUR, G_MEND, G_MP, G_NOUT, G_TMP, GLOBALS,
+};
+use crate::nodes::gen_eval;
+use crate::view::{
+    cmd, gen_build_fn, gen_patch_fn, Cx, A, OP_CALL, OP_DISPATCH, OP_LISTEN, OP_REFRESH, OP_RELOAD, OP_TIMER,
+    OP_UNLISTEN, OP_UNTIMER,
+};
+use crate::{CompileError, Layout, Limits, ABI_VERSION, NONE};
+
+pub const HEADER: u32 = 64;
+pub const EMPTY: u32 = 64;
+pub const PAYLOADS: u32 = 72;
+
+#[total]
+pub fn bytes_same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn align8(x: u64) -> u64
+    requires { x ≤ 1152921504606846976 }
+    ensures { x ≤ result × result ≤ x + 7 }
+{
+    (x + 7) / 8 * 8
+}
+
+#[total]
+fn push_u32(out: &mut Vec<u8>, v: u32)
+    ensures { length out.new ≡ length out.old + 4 }
+{
+    out.push((v & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+    out.push(((v >> 16) & 255) as u8);
+    out.push(((v >> 24) & 255) as u8);
+}
+
+#[total]
+fn push_i64(out: &mut Vec<u8>, v: i64) {
+    let u = v.cast_unsigned();
+    let mut k: u64 = 0;
+    while k < 8 {
+        out.push(((u >> (8 * k)) & 255) as u8);
+        k += 1;
+    }
+}
+
+/// The static Str objects, interned: `[len: u32][bytes]` each, after the
+/// payload table. The empty string is the shared EMPTY object at address 64.
+#[derive(Drop)]
+pub struct Statics {
+    base: u32,
+    bytes: Vec<u8>,
+    keys: Vec<Vec<u8>>,
+    addrs: Vec<u32>,
+    ghost bounds: { base + length bytes ≤ 1073741824 },
+}
+
+impl Statics {
+    #[total]
+    pub fn new(base: u32) -> Statics
+        requires { base ≤ 1073741824 }
+    {
+        Statics { base, bytes: Vec::new(), keys: Vec::new(), addrs: Vec::new() }
+    }
+    #[total]
+    pub fn intern(&mut self, s: &[u8]) {
+        if s.len() == 0 || self.lookup(s) != NONE {
+            return;
+        }
+        let next = (self.base as u64) + (self.bytes.len() as u64) + 4 + (s.len() as u64);
+        if next > 1073741824 {
+            return;
+        }
+        let at = self.base + self.bytes.len() as u32;
+        push_u32(&mut self.bytes, s.len() as u32);
+        for &b in s {
+            self.bytes.push(b);
+        }
+        let mut k: Vec<u8> = Vec::new();
+        for &b in s {
+            k.push(b);
+        }
+        self.keys.push(k);
+        self.addrs.push(at);
+    }
+    #[total]
+    fn lookup(&self, s: &[u8]) -> u32 {
+        let mut i = 0;
+        while i < self.keys.len() && i < self.addrs.len() {
+            if bytes_same(self.keys[i].as_slice(), s) {
+                return self.addrs[i];
+            }
+            i += 1;
+        }
+        NONE
+    }
+    /// The address of an interned string (EMPTY for the empty string).
+    #[total]
+    pub fn find(&self, s: &[u8]) -> u32 {
+        if s.len() == 0 {
+            return EMPTY;
+        }
+        self.lookup(s)
+    }
+    #[total]
+    pub fn end(&self) -> u32 {
+        self.base + self.bytes.len() as u32
+    }
+}
+
+/// Every string the emitted code names.
+fn collect_statics(c: &Checked, st: &mut Statics) {
+    for s in c.strings().iter() {
+        st.intern(s.as_slice());
+    }
+    for h in c.hrefs().iter() {
+        st.intern(h.as_bytes());
+    }
+    for n in c.ids().iter() {
+        st.intern(n.as_bytes());
+    }
+    for p in c.procs().iter() {
+        st.intern(p.path().as_slice());
+        st.intern(p.hash());
+    }
+    for ch in c.chans().iter() {
+        st.intern(ch.key().as_slice());
+    }
+    st.intern(b"id");
+    for t in c.element_tokens().iter() {
+        match *t {
+            Token::Open(tag, _, _) => st.intern(tag_name(tag)),
+            Token::Slot(tag, _, _) => st.intern(tag_name(tag)),
+            Token::Void(tag, _, _) => st.intern(void_tag_name(tag)),
+            Token::Control(k, _, _) => st.intern(control_tag_name(k)),
+            _ => {}
+        }
+    }
+    for a in c.attrs().iter() {
+        match *a {
+            AttrSpec::Static(n, _) => st.intern(attr_name(n)),
+            AttrSpec::Dyn(n, _) => st.intern(attr_name(n)),
+            AttrSpec::Flag(f, _) => st.intern(flag_name(f)),
+            AttrSpec::Url(u, _) => st.intern(url_attr_name(u)),
+            _ => {}
+        }
+    }
+}
+
+/// The layout for `limits` after `static_end` bytes of static data, or why not.
+pub fn layout(c: &Checked, limits: Limits, static_end: u32) -> Result<Lay, CompileError>
+    ensures { (l : _) → result ≡ Ok l → (l.in_cap ≡ limits.in_cap) × (l.out_cap ≡ limits.out_cap) }
+{
+    let cap_max: u32 = 1 << 28;
+    let fields_len = c.fields().len();
+    let msgs_len = c.msgs().len();
+    let nodes_len = c.nodes().len();
+    if fields_len > (cap_max as usize) || msgs_len > (cap_max as usize) || nodes_len > 536870911 {
+        return Err(CompileError::TooLarge);
+    }
+    let fields = fields_len as u32;
+    if limits.in_cap < 24 || limits.out_cap < 24 || limits.scratch_cap < 8 || limits.model_cap < 8
+        || limits.in_cap > cap_max || limits.out_cap > cap_max || limits.model_cap > cap_max || limits.scratch_cap > cap_max
+        || (limits.model_cap as u64) < 8 * (fields as u64)
+    {
+        return Err(CompileError::BadLimits);
+    }
+    if (static_end as u64) > (1u64 << 30) {
+        return Err(CompileError::TooLarge);
+    }
+    let in_ptr = align8(static_end as u64);
+    if in_ptr > (1u64 << 30) {
+        return Err(CompileError::TooLarge);
+    }
+    let out_ptr = align8(in_ptr + limits.in_cap as u64);
+    if out_ptr > (1u64 << 30) {
+        return Err(CompileError::TooLarge);
+    }
+    let region_a = align8(out_ptr + limits.out_cap as u64);
+    if region_a > (1u64 << 30) {
+        return Err(CompileError::TooLarge);
+    }
+    let region_b = align8(region_a + limits.model_cap as u64);
+    if region_b > (1u64 << 30) {
+        return Err(CompileError::TooLarge);
+    }
+    let arena = align8(region_b + limits.model_cap as u64);
+    if arena > (1u64 << 30) {
+        return Err(CompileError::TooLarge);
+    }
+    let arena_end = arena + limits.scratch_cap as u64;
+    let pages = (arena_end + 65535) / 65536;
+    // At most 1 GiB (16384 pages): every address and every sum the code forms stays below 2^31.
+    if arena_end > (1u64 << 30) || pages > 16384 {
+        return Err(CompileError::TooLarge);
+    }
+    Ok(Lay {
+        pages: pages as u32,
+        empty: EMPTY,
+        payloads: PAYLOADS,
+        in_ptr: in_ptr as u32,
+        in_cap: limits.in_cap,
+        out_ptr: out_ptr as u32,
+        out_cap: limits.out_cap,
+        region_a: region_a as u32,
+        region_b: region_b as u32,
+        model_cap: limits.model_cap,
+        arena: arena as u32,
+        arena_end: arena_end as u32,
+        fields,
+        msgs: msgs_len as u32,
+        nodes: nodes_len as u32,
+    })
+}
+
+/// Static shape descriptors at `shape_base`: per shape, `[shape_idx: u32][nfields: u32]`
+/// followed by `nfields` 24-byte field entries `[kind: u32][cap1: u32][min_or_cap2: i64][max: i64]`.
+fn collect_shapes(c: &Checked, shape_base: u32) -> Result<(Vec<u32>, Vec<u8>, u32), CompileError> {
+    if (shape_base as u64) > 1073741824 {
+        return Err(CompileError::TooLarge);
+    }
+    let shapes = c.shapes();
+    let mut addrs: Vec<u32> = Vec::new();
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut s = 0;
+    while s < shapes.len() {
+        let cur = (shape_base as u64) + (bytes.len() as u64);
+        if cur > 1073741824 || s > 0xFFFF_FFFF {
+            return Err(CompileError::TooLarge);
+        }
+        let addr = cur as u32;
+        addrs.push(addr);
+        let fields = shapes[s].fields();
+        if fields.len() > 0xFFFF_FFFF {
+            return Err(CompileError::TooLarge);
+        }
+        push_u32(&mut bytes, s as u32);
+        push_u32(&mut bytes, fields.len() as u32);
+        for f in fields.iter() {
+            match f.bound {
+                Bound::Int { min, max } => {
+                    push_u32(&mut bytes, 0);
+                    push_u32(&mut bytes, 0);
+                    push_i64(&mut bytes, min);
+                    push_i64(&mut bytes, max);
+                }
+                Bound::Bool => {
+                    push_u32(&mut bytes, 1);
+                    push_u32(&mut bytes, 0);
+                    push_i64(&mut bytes, 0);
+                    push_i64(&mut bytes, 0);
+                }
+                Bound::Str { max_bytes } => {
+                    push_u32(&mut bytes, 2);
+                    push_u32(&mut bytes, max_bytes);
+                    push_i64(&mut bytes, 0);
+                    push_i64(&mut bytes, 0);
+                }
+                Bound::Ints { max_len, min, max } => {
+                    push_u32(&mut bytes, 3);
+                    push_u32(&mut bytes, max_len);
+                    push_i64(&mut bytes, min);
+                    push_i64(&mut bytes, max);
+                }
+                Bound::Strs { max_len, max_bytes } => {
+                    push_u32(&mut bytes, 4);
+                    push_u32(&mut bytes, max_len);
+                    push_u32(&mut bytes, max_bytes);
+                    push_u32(&mut bytes, 0);
+                    push_i64(&mut bytes, 0);
+                }
+            }
+        }
+        s += 1;
+    }
+    let end64 = (shape_base as u64) + (bytes.len() as u64);
+    if end64 > 1073741824 {
+        return Err(CompileError::TooLarge);
+    }
+    Ok((addrs, bytes, end64 as u32))
+}
+
+#[total]
+fn payload_word(p: Payload, shape_addrs: &[u32]) -> u32 {
+    match p {
+        Payload::None => 0,
+        Payload::Int => 1,
+        Payload::Str => 2,
+        Payload::Err => 3,
+        Payload::Rec(s) => {
+            let si = s as usize;
+            if si < shape_addrs.len() { shape_addrs[si] } else { 0 }
+        }
+    }
+}
+
+/// The two data segments: the header (§2.3) at 0, and EMPTY, the u32 payload
+/// table, the shape descriptors, and the static strings from 64.
+fn datas(c: &Checked, shape_addrs: &[u32], shape_base: u32, shape_bytes: &[u8], st: &Statics, l: &Lay) -> Vec<Data> {
+    let mut h: Vec<u8> = Vec::new();
+    push_u32(&mut h, 0x3142_5343);
+    push_u32(&mut h, ABI_VERSION);
+    push_u32(&mut h, l.in_ptr);
+    push_u32(&mut h, l.in_cap);
+    push_u32(&mut h, l.out_ptr);
+    push_u32(&mut h, l.out_cap);
+    push_u32(&mut h, l.fields);
+    push_u32(&mut h, l.msgs);
+    while h.len() < 64 {
+        h.push(0);
+    }
+    let mut s: Vec<u8> = Vec::new();
+    let mut k = 0;
+    while k < 8 {
+        s.push(0);
+        k += 1;
+    }
+    for m in c.msgs().iter() {
+        push_u32(&mut s, payload_word(m.payload, shape_addrs));
+    }
+    while (EMPTY as u64) + (s.len() as u64) < (shape_base as u64) {
+        s.push(0);
+    }
+    for &b in shape_bytes.iter() {
+        s.push(b);
+    }
+    while (EMPTY as u64) + (s.len() as u64) < (st.base as u64) {
+        s.push(0);
+    }
+    for &b in st.bytes.iter() {
+        s.push(b);
+    }
+    let mut v: Vec<Data> = Vec::new();
+    v.push(Data { offset: 0, bytes: h });
+    v.push(Data { offset: EMPTY, bytes: s });
+    v
+}
+
+/// commit(src): the model at `src` (8-byte field slots) deep-copied into the
+/// inactive region; the region flag ($cur) is set by the LAST instruction.
+fn gen_commit(t: &mut Types, c: &Checked, l: &Lay) -> Func {
+    let mut k = Code::new(1);
+    let dst = k.local(ValType::I32);
+    k.gg(G_CUR); k.k32(l.region_a); k.rel32(Rel32::Eq);
+    k.if_(); k.k32(l.region_b); k.ls(dst); k.else_(); k.k32(l.region_a); k.ls(dst); k.end();
+    k.lg(dst); k.k32(8 * l.fields); k.add32(); k.gs(G_MP);
+    k.lg(dst); k.k32(l.model_cap); k.add32(); k.gs(G_MEND);
+    let fields = c.fields();
+    let nf = if fields.len() > 536870911 { 536870911 } else { fields.len() };
+    let mut f = 0;
+    while f < nf {
+        let o = 8 * (f as u32);
+        k.lg(dst);
+        match fields[f].ty {
+            Ty::Int | Ty::Bool => { k.lg(0); k.ld64(o); }
+            Ty::Str => { k.lg(0); k.ld64(o); k.wrap(); k.call(F_CPSTR); k.ext(); }
+            Ty::Ints => { k.lg(0); k.ld64(o); k.wrap(); k.call(F_CPINTS); k.ext(); }
+            Ty::Strs => { k.lg(0); k.ld64(o); k.wrap(); k.call(F_CPSTRS); k.ext(); }
+        }
+        k.st64(o);
+        f += 1;
+    }
+    k.lg(dst); k.gs(G_CUR);
+    k.finish(t.sig(b"i", b""))
+}
+
+/// The TIMER commands of the subscriptions active in frame `frame`.
+fn start_timers(k: &mut Code, c: &Checked, frame: u32) {
+    let subs = c.subs();
+    let ns = if subs.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { subs.len() };
+    let mut i = 0;
+    while i < ns {
+        let s = subs[i];
+        if s.active < 536870912 {
+            k.lg(frame); k.ld64(8 * s.active); k.truth(); k.if_();
+            cmd(k, OP_TIMER, A::K(i as u32), A::K(s.interval_ms), A::K(s.msg), A::K(0), A::K(0));
+            k.end();
+        } else {
+            k.trap();
+        }
+        i += 1;
+    }
+}
+
+/// The LISTEN commands of the listens active in frame `frame`.
+fn start_listens(k: &mut Code, c: &Checked, st: &Statics, frame: u32) {
+    let listens = c.listens();
+    let chans = c.chans();
+    let nl = if listens.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { listens.len() };
+    let mut i = 0;
+    while i < nl {
+        let ls = listens[i];
+        let ci = ls.chan as usize;
+        if ci < chans.len() && ls.active < 536870912 {
+            let ch_addr = st.find(chans[ci].key().as_slice());
+            k.lg(frame); k.ld64(8 * ls.active); k.truth(); k.if_();
+            cmd(k, OP_LISTEN, A::K(i as u32), A::K(ch_addr), A::K(ls.msg), A::K(opt_tag(ls.resync)), A::K(0));
+            k.end();
+        } else {
+            k.trap();
+        }
+        i += 1;
+    }
+}
+
+/// The plain eval call: frame, model, now = 0, no argument, no item.
+#[total]
+fn eval_plain(k: &mut Code, l: &Lay, frame: u32, model: u32) {
+    k.lg(frame); k.lg(model); k.k64(0); k.k64(0); k.k32(l.empty); k.k64(0); k.k32(l.empty); k.k64(0);
+    k.k32(0); k.k32(NONE); k.k64(0); k.k32(0);
+    k.call(F_EVAL);
+}
+
+/// mount(len) -> count | NONE.
+fn gen_mount(t: &mut Types, c: &Checked, st: &Statics, l: &Lay) -> Func {
+    let mut k = Code::new(1);
+    let pos = k.local(ValType::I32);
+    let end = k.local(ValType::I32);
+    let frame = k.local(ValType::I32);
+    let model = k.local(ValType::I32);
+    k.gg(G_CUR); k.ret_if(NONE);
+    k.lg(0); k.k32(l.in_cap); k.rel32(Rel32::GtU); k.ret_if(NONE);
+    k.k32(l.arena); k.gs(G_BUMP);
+    k.k32(0); k.gs(G_NOUT);
+    k.k32(l.region_a + 8 * l.fields); k.gs(G_MP);
+    k.k32(l.region_a + l.model_cap); k.gs(G_MEND);
+    k.k32(l.in_ptr); k.ls(pos);
+    k.k32(l.in_ptr); k.lg(0); k.add32(); k.ls(end);
+    let fields = c.fields();
+    let nf = if fields.len() > (l.fields as usize) { l.fields as usize } else { fields.len() };
+    let mut f = 0;
+    while f < nf {
+        let slot = l.region_a + 8 * (f as u32);
+        match fields[f].ty {
+            Ty::Int => { k.lg(pos); k.lg(end); k.k32(slot); k.call(F_DINT); k.ls(pos); }
+            Ty::Bool => { k.lg(pos); k.lg(end); k.k32(slot); k.call(F_DBOOL); k.ls(pos); }
+            Ty::Str => { k.lg(pos); k.lg(end); k.call(F_DSTR); k.ls(pos); }
+            Ty::Ints => { k.lg(pos); k.lg(end); k.call(F_DINTS); k.ls(pos); }
+            Ty::Strs => { k.lg(pos); k.lg(end); k.call(F_DSTRS); k.ls(pos); }
+        }
+        k.lg(pos); k.k32(NONE); k.rel32(Rel32::Eq); k.ret_if(NONE);
+        match fields[f].ty {
+            Ty::Str | Ty::Ints | Ty::Strs => { k.k32(slot); k.gg(G_TMP); k.ext(); k.st64(0); }
+            _ => {}
+        }
+        f += 1;
+    }
+    k.lg(pos); k.lg(end); k.rel32(Rel32::Ne); k.ret_if(NONE);
+    k.k32(l.region_a); k.ls(model);
+    k.k32(8 * l.nodes); k.call(F_ALLOC); k.ls(frame);
+    eval_plain(&mut k, l, frame, model);
+    k.lg(frame); k.lg(model); k.call(F_BUILD);
+    start_timers(&mut k, c, frame);
+    start_listens(&mut k, c, st, frame);
+    let mount_tag = c.mount();
+    if mount_tag >= 0 {
+        cmd(&mut k, OP_DISPATCH, A::K(mount_tag as u32), A::K(0), A::K(0), A::K(0), A::K(0));
+    }
+    k.k32(l.region_a); k.gs(G_CUR);
+    k.gg(G_NOUT);
+    k.finish(t.sig(b"i", b"i"))
+}
+
+#[total]
+fn opt_tag(t: i32) -> u32 {
+    if t < 0 { NONE } else { t as u32 }
+}
+
+/// step(len) -> count | NONE.
+fn gen_step(t: &mut Types, c: &Checked, st: &Statics, l: &Lay) -> Func {
+    let mut k = Code::new(1);
+    let tag = k.local(ValType::I32);
+    let kind = k.local(ValType::I32);
+    let now = k.local(ValType::I64);
+    let arg_i = k.local(ValType::I64);
+    let arg_s = k.local(ValType::I32);
+    let arg_rec = k.local(ValType::I32);
+    let arg_shape = k.local(ValType::I32);
+    let arg_err_code = k.local(ValType::I64);
+    let arg_err_ptr = k.local(ValType::I32);
+    let pay = k.local(ValType::I32);
+    let body = k.local(ValType::I32);
+    let fu = k.local(ValType::I32);
+    let newm = k.local(ValType::I32);
+    let fo = k.local(ValType::I32);
+    let fnw = k.local(ValType::I32);
+    let cur = k.local(ValType::I32);
+    k.gg(G_CUR); k.eqz32(); k.ret_if(NONE);
+    k.gg(G_CUR); k.ls(cur);
+    k.k32(l.arena); k.gs(G_BUMP);
+    k.k32(0); k.gs(G_NOUT);
+    k.lg(0); k.k32(16); k.rel32(Rel32::LtU); k.lg(0); k.k32(l.in_cap); k.rel32(Rel32::GtU); k.or32(); k.ret_if(0);
+    k.k32(l.in_ptr); k.ld32(0); k.ls(tag);
+    k.k32(l.in_ptr); k.ld32(4); k.ls(kind);
+    k.k32(l.in_ptr); k.ld64(8); k.ls(now);
+    k.lg(tag); k.k32(l.msgs); k.rel32(Rel32::GeU); k.ret_if(0);
+    k.k32(l.payloads); k.lg(tag); k.k32(4); k.mul32(); k.add32(); k.ld32(0); k.ls(pay);
+    k.k64(0); k.ls(arg_i);
+    k.k32(l.empty); k.ls(arg_s);
+    k.k32(0); k.ls(arg_rec);
+    k.k32(NONE); k.ls(arg_shape);
+    k.k64(0); k.ls(arg_err_code);
+    k.k32(0); k.ls(arg_err_ptr);
+    // kind 1: an Int payload
+    k.lg(kind); k.k32(1); k.rel32(Rel32::Eq); k.if_();
+    k.lg(0); k.k32(24); k.rel32(Rel32::LtU); k.ret_if(0);
+    k.lg(pay); k.k32(1); k.rel32(Rel32::Eq);
+    k.if_(); k.k32(l.in_ptr); k.ld64(16); k.ls(arg_i); k.end();
+    k.else_();
+    // kind 2: a Str payload
+    k.lg(kind); k.k32(2); k.rel32(Rel32::Eq); k.if_();
+    k.lg(0); k.k32(20); k.rel32(Rel32::LtU); k.ret_if(0);
+    k.k32(l.in_ptr); k.ld32(16); k.lg(0); k.k32(20); k.sub32(); k.rel32(Rel32::GtU); k.ret_if(0);
+    k.lg(pay); k.k32(2); k.rel32(Rel32::Eq);
+    k.if_(); k.k32(l.in_ptr + 16); k.ls(arg_s); k.end();
+    k.else_();
+    // kind 3: a record blob payload (malformed / bounds-failing falls back to no argument)
+    k.lg(kind); k.k32(3); k.rel32(Rel32::Eq); k.if_();
+    k.lg(pay); k.k32(4); k.rel32(Rel32::GeU); k.if_();
+    k.k32(l.in_ptr + 16); k.k32(l.in_ptr); k.lg(0); k.add32(); k.lg(pay); k.call(F_DREC); k.ls(arg_rec);
+    k.lg(arg_rec); k.if_(); k.lg(pay); k.ld32(0); k.ls(arg_shape); k.end();
+    k.end();
+    k.else_();
+    // kind 4: an error payload (malformed falls back to no argument)
+    k.lg(kind); k.k32(4); k.rel32(Rel32::Eq); k.if_();
+    k.lg(pay); k.k32(3); k.rel32(Rel32::Eq); k.if_();
+    k.k32(l.in_ptr); k.lg(0); k.call(F_VALERR); k.ls(arg_err_ptr);
+    k.lg(arg_err_ptr); k.if_(); k.k32(l.in_ptr); k.ld64(16); k.ls(arg_err_code); k.end();
+    k.end();
+    k.end();
+    k.end();
+    k.end();
+    k.end();
+    // update: every node under the old model and the message
+    k.k32(8 * l.nodes); k.call(F_ALLOC); k.ls(fu);
+    k.lg(fu); k.lg(cur); k.lg(now); k.lg(arg_i); k.lg(arg_s); k.k64(0); k.k32(l.empty); k.k64(0);
+    k.lg(arg_rec); k.lg(arg_shape); k.lg(arg_err_code); k.lg(arg_err_ptr);
+    k.call(F_EVAL);
+    // the new model: the old slots, then the arm's sets in order
+    k.k32(8 * l.fields); k.call(F_ALLOC); k.ls(newm);
+    k.lg(newm); k.lg(cur); k.k32(8 * l.fields); k.call(F_COPY);
+    let arms = c.arms();
+    let sets = c.sets();
+    let n_arms = if arms.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { arms.len() };
+    let mut tg = 0;
+    while tg < n_arms {
+        let arm = arms[tg];
+        if arm.sets_count > 0 {
+            k.lg(tag); k.k32(tg as u32); k.rel32(Rel32::Eq); k.if_();
+            let s64 = arm.sets_start as u64;
+            let e64 = s64 + (arm.sets_count as u64);
+            let e = if e64 > (sets.len() as u64) { sets.len() } else { e64 as usize };
+            let mut s = if s64 > (e as u64) { e } else { s64 as usize };
+            while s < e {
+                let set = sets[s];
+                if set.value < 536870912 && set.field < 536870912 {
+                    k.lg(newm); k.lg(fu); k.ld64(8 * set.value); k.st64(8 * set.field);
+                } else {
+                    k.trap();
+                }
+                s += 1;
+            }
+            k.end();
+        }
+        tg += 1;
+    }
+    // the view under both models, and the DOM commands between them
+    k.k32(8 * l.nodes); k.call(F_ALLOC); k.ls(fo);
+    eval_plain(&mut k, l, fo, cur);
+    k.k32(8 * l.nodes); k.call(F_ALLOC); k.ls(fnw);
+    eval_plain(&mut k, l, fnw, newm);
+    k.lg(fo); k.lg(fnw); k.lg(cur); k.lg(newm); k.call(F_PATCH);
+    // subscriptions that changed
+    let subs = c.subs();
+    let n_subs = if subs.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { subs.len() };
+    let mut i = 0;
+    while i < n_subs {
+        let s = subs[i];
+        if s.active < 536870912 {
+            k.lg(fo); k.ld64(8 * s.active); k.eqz64(); k.lg(fnw); k.ld64(8 * s.active); k.truth(); k.and32(); k.if_();
+            cmd(&mut k, OP_TIMER, A::K(i as u32), A::K(s.interval_ms), A::K(s.msg), A::K(0), A::K(0));
+            k.end();
+            k.lg(fo); k.ld64(8 * s.active); k.truth(); k.lg(fnw); k.ld64(8 * s.active); k.eqz64(); k.and32(); k.if_();
+            cmd(&mut k, OP_UNTIMER, A::K(i as u32), A::K(0), A::K(0), A::K(0), A::K(0));
+            k.end();
+        } else {
+            k.trap();
+        }
+        i += 1;
+    }
+    // listens that changed
+    let listens = c.listens();
+    let chans = c.chans();
+    let n_listens = if listens.len() > 0xFFFF_FFFF { 0xFFFF_FFFF } else { listens.len() };
+    i = 0;
+    while i < n_listens {
+        let ls = listens[i];
+        let ci = ls.chan as usize;
+        if ci < chans.len() && ls.active < 536870912 {
+            let ch_addr = st.find(chans[ci].key().as_slice());
+            k.lg(fo); k.ld64(8 * ls.active); k.eqz64(); k.lg(fnw); k.ld64(8 * ls.active); k.truth(); k.and32(); k.if_();
+            cmd(&mut k, OP_LISTEN, A::K(i as u32), A::K(ch_addr), A::K(ls.msg), A::K(opt_tag(ls.resync)), A::K(0));
+            k.end();
+            k.lg(fo); k.ld64(8 * ls.active); k.truth(); k.lg(fnw); k.ld64(8 * ls.active); k.eqz64(); k.and32(); k.if_();
+            cmd(&mut k, OP_UNLISTEN, A::K(i as u32), A::K(0), A::K(0), A::K(0), A::K(0));
+            k.end();
+        } else {
+            k.trap();
+        }
+        i += 1;
+    }
+    // effects, in the arm's order
+    let effects = c.effects();
+    let ids = c.ids();
+    let hrefs = c.hrefs();
+    let calls = c.calls();
+    let procs = c.procs();
+    let call_args = c.call_args();
+    tg = 0;
+    while tg < n_arms {
+        let arm = arms[tg];
+        if arm.effects_count > 0 {
+            k.lg(tag); k.k32(tg as u32); k.rel32(Rel32::Eq); k.if_();
+            let e64 = arm.effects_start as u64;
+            let ee64 = e64 + (arm.effects_count as u64);
+            let ee = if ee64 > (effects.len() as u64) { effects.len() } else { ee64 as usize };
+            let mut e = if e64 > (ee as u64) { ee } else { e64 as usize };
+            while e < ee {
+                match effects[e] {
+                    EffectSpec::Refresh { form, target, ok, fail } => {
+                        let fi = form as usize;
+                        let ti = target as usize;
+                        let fa = if fi < ids.len() { st.find(ids[fi].as_bytes()) } else { l.empty };
+                        let ta = if ti < ids.len() { st.find(ids[ti].as_bytes()) } else { l.empty };
+                        cmd(&mut k, OP_REFRESH, A::K(fa), A::K(ta), A::K(opt_tag(ok)), A::K(opt_tag(fail)), A::K(0));
+                    }
+                    EffectSpec::Call { call, ok, fail } => {
+                        let call_i = call as usize;
+                        if call_i < calls.len() {
+                            let cs = calls[call_i];
+                            let proc_i = cs.proc as usize;
+                            if proc_i < procs.len() && cs.when < 536870912 {
+                                let proc = &procs[proc_i];
+                                let pa = st.find(proc.path().as_slice());
+                                let ha = st.find(proc.hash());
+                                k.lg(fu); k.ld64(8 * cs.when); k.truth(); k.if_();
+                                k.k32(4); k.call(F_ALLOC); k.ls(body);
+                                k.gg(G_BUMP); k.gs(G_MP);
+                                k.k32(l.arena_end); k.gs(G_MEND);
+                                let fields = proc.args().fields();
+                                let mut j = 0;
+                                while j < fields.len() {
+                                    let arg_ix = (cs.args_start as u64) + (j as u64);
+                                    if arg_ix < (call_args.len() as u64) {
+                                        let node = call_args[arg_ix as usize];
+                                        if node < 536870912 {
+                                            let o = 8 * node;
+                                            match fields[j].bound {
+                                                Bound::Int { min: _, max: _ } => { k.lg(fu); k.k32(o); k.add32(); k.k32(8); k.call(F_EPUT); }
+                                                Bound::Bool => { k.lg(fu); k.k32(o); k.add32(); k.k32(1); k.call(F_EPUT); }
+                                                Bound::Str { max_bytes: _ } => { k.lg(fu); k.ld64(o); k.wrap(); k.call(F_ESTR); }
+                                                Bound::Ints { max_len: _, min: _, max: _ } => { k.lg(fu); k.ld64(o); k.wrap(); k.call(F_EINTS); }
+                                                Bound::Strs { max_len: _, max_bytes: _ } => { k.lg(fu); k.ld64(o); k.wrap(); k.call(F_ESTRS); }
+                                            }
+                                        } else {
+                                            k.trap();
+                                        }
+                                    } else {
+                                        k.trap();
+                                    }
+                                    j += 1;
+                                }
+                                k.lg(body); k.gg(G_MP); k.lg(body); k.k32(4); k.add32(); k.sub32(); k.st32(0);
+                                k.gg(G_MP); k.gs(G_BUMP);
+                                cmd(&mut k, OP_CALL, A::K(pa), A::K(ha), A::L(body), A::K(opt_tag(ok)), A::K(opt_tag(fail)));
+                                k.end();
+                            } else {
+                                k.trap();
+                            }
+                        } else {
+                            k.trap();
+                        }
+                    }
+                    EffectSpec::Reload { target, href, ok, fail } => {
+                        let ti = target as usize;
+                        let hi = href as usize;
+                        let ta = if ti < ids.len() { st.find(ids[ti].as_bytes()) } else { l.empty };
+                        let ha = if hi < hrefs.len() { st.find(hrefs[hi].as_bytes()) } else { l.empty };
+                        cmd(&mut k, OP_RELOAD, A::K(ta), A::K(ha), A::K(opt_tag(ok)), A::K(opt_tag(fail)), A::K(0));
+                    }
+                    // Refused before code generation (`refused`, Construct::ReloadAt).
+                    EffectSpec::ReloadAt { target: _, hole: _, value: _, ok: _, fail: _ } => {}
+                }
+                e += 1;
+            }
+            k.end();
+        }
+        tg += 1;
+    }
+    k.lg(newm); k.call(F_COMMIT);
+    k.gg(G_NOUT);
+    k.finish(t.sig(b"i", b"i"))
+}
+
+/// snapshot() -> length | NONE: the active model's blob at out_ptr.
+fn gen_snapshot(t: &mut Types, c: &Checked, l: &Lay) -> Func {
+    let mut k = Code::new(0);
+    k.gg(G_CUR); k.eqz32(); k.ret_if(NONE);
+    k.k32(l.out_ptr); k.gs(G_MP);
+    k.k32(l.out_ptr + l.out_cap); k.gs(G_MEND);
+    let fields = c.fields();
+    let nf = if fields.len() > 536870911 { 536870911 } else { fields.len() };
+    let mut f = 0;
+    while f < nf {
+        let o = 8 * (f as u32);
+        match fields[f].ty {
+            Ty::Int => { k.gg(G_CUR); k.k32(o); k.add32(); k.k32(8); k.call(F_EPUT); }
+            Ty::Bool => { k.gg(G_CUR); k.k32(o); k.add32(); k.k32(1); k.call(F_EPUT); }
+            Ty::Str => { k.gg(G_CUR); k.ld64(o); k.wrap(); k.call(F_ESTR); }
+            Ty::Ints => { k.gg(G_CUR); k.ld64(o); k.wrap(); k.call(F_EINTS); }
+            Ty::Strs => { k.gg(G_CUR); k.ld64(o); k.wrap(); k.call(F_ESTRS); }
+        }
+        f += 1;
+    }
+    k.gg(G_MP); k.k32(l.out_ptr); k.sub32();
+    k.finish(t.sig(b"", b"i"))
+}
+
+#[total]
+fn export(name: &[u8], desc: ExportDesc) -> Export {
+    let mut n: Vec<u8> = Vec::new();
+    for &b in name {
+        n.push(b);
+    }
+    Export { name: n, desc }
+}
+
+/// The module for island `c` under `limits`, and its layout. `rebuild`
+/// selects the escape hatch of §6.3 for `step` (full rebuild, then ROOT).
+pub fn link(c: &Checked, limits: Limits, rebuild: bool) -> Result<(Module, Layout), CompileError>
+    ensures { (p : _) → result ≡ Ok p → (p.1.in_cap ≡ limits.in_cap) × (p.1.out_cap ≡ limits.out_cap) }
+{
+    let msgs_len = c.msgs().len();
+    if msgs_len > (1 << 28) {
+        return Err(CompileError::TooLarge);
+    }
+    let shape_base = align8((PAYLOADS as u64) + 4 * (msgs_len as u64)) as u32;
+    let (shape_addrs, shape_bytes, st_base) = match collect_shapes(c, shape_base) {
+        Ok(x) => x,
+        Err(e) => return Err(e),
+    };
+    if (st_base as u64) > 1073741824 {
+        return Err(CompileError::TooLarge);
+    }
+    let mut st = Statics::new(st_base);
+    collect_statics(c, &mut st);
+    let l = match layout(c, limits, st.end()) {
+        Ok(l) => l,
+        Err(e) => return Err(e),
+    };
+    let mut t = Types::new();
+    let mut funcs = helpers(&mut t, &l);
+    let expanded = c.element_tokens();
+    let cx = Cx { c, toks: expanded.as_slice(), st: &st, l };
+    funcs.push(gen_eval(&mut t, c, &st, &l));
+    funcs.push(gen_build_fn(&mut t, &cx));
+    funcs.push(gen_patch_fn(&mut t, &cx, rebuild));
+    funcs.push(gen_commit(&mut t, c, &l));
+    funcs.push(gen_mount(&mut t, c, &st, &l));
+    funcs.push(gen_step(&mut t, c, &st, &l));
+    funcs.push(gen_snapshot(&mut t, c, &l));
+    let mut globals: Vec<u32> = Vec::new();
+    let mut g = 0;
+    while g < GLOBALS {
+        globals.push(if g == G_BUMP { l.arena } else { 0 });
+        g += 1;
+    }
+    let mut exports: Vec<Export> = Vec::new();
+    exports.push(export(b"memory", ExportDesc::Memory));
+    exports.push(export(b"mount", ExportDesc::Func(F_MOUNT)));
+    exports.push(export(b"step", ExportDesc::Func(F_STEP)));
+    exports.push(export(b"snapshot", ExportDesc::Func(F_SNAPSHOT)));
+    let datas = datas(c, shape_addrs.as_slice(), shape_base, shape_bytes.as_slice(), &st, &l);
+    let layout = Layout { pages: l.pages, in_ptr: l.in_ptr, in_cap: l.in_cap, out_ptr: l.out_ptr, out_cap: l.out_cap };
+    Ok((Module { types: t.into_list(), funcs, pages: l.pages, globals, exports, datas }, layout))
+}

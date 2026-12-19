@@ -1,0 +1,11 @@
+# Configure optional local caches in the user override file.
+build --@rules_rust//rust/toolchain/channel=nightly
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+build --keep_going
+build --experimental_convenience_symlinks=ignore
+# Keep one lane's proofs under ~12 GiB (Bazel schedules by these reservations, not by measured use).
+build --local_resources=cpu=12 --local_resources=memory=12288
+test --test_output=errors
+test --test_timeout=600,1800,10800,10800
+try-import %workspace%/user.bazelrc

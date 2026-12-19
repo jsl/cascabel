@@ -1,0 +1,9 @@
+-- Proofs for crate `{{crate}}`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //{{dir}}:{{crate}}` (tools/agent/check {{dir}} runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

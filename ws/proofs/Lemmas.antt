@@ -1,0 +1,115 @@
+-- Lemmas about the specs that the loops of src/lib.rt need: base64 read from an index on,
+-- base64's length and alphabet, and the UTF-8 automaton over a concatenation.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from native.List use get_elem?, drop_of_length-le, set
+from Rattle.cascabel_ws.specs use
+    base64, b64_char, is_b64_char, header_safe, utf8_run, utf8_step, all_b64,
+    elem0, zeros_list, be8_from, sha1_pad
+
+-- Every value has a character of the alphabet (values past 63 fall into the last case).
+pub b64_char-safe : (v : ℕ) → is_b64_char (b64_char v) ≡ true
+b64_char-safe v = grind
+
+pub base64-safe : (xs : List ℕ) → header_safe (base64 xs) ≡ true
+base64-safe [] = refl
+base64-safe (a ∷ []) = grind (b64_char-safe (a / 4), b64_char-safe ((a % 4) * 16))
+base64-safe (a ∷ b ∷ []) =
+    grind (b64_char-safe (a / 4), b64_char-safe ((a % 4) * 16 + b / 16), b64_char-safe ((b % 16) * 4))
+base64-safe (a ∷ b ∷ c ∷ rest) =
+    grind (b64_char-safe (a / 4), b64_char-safe ((a % 4) * 16 + b / 16), b64_char-safe ((b % 16) * 4 + c / 64),
+           b64_char-safe (c % 64), base64-safe rest)
+
+pub base64-length : (xs : List ℕ) → length (base64 xs) ≡ 4 * ((length xs + 2) / 3)
+base64-length [] = refl
+base64-length (a ∷ []) = refl
+base64-length (a ∷ b ∷ []) = refl
+base64-length (a ∷ b ∷ c ∷ rest) = let r = base64-length rest in grind (r)
+
+-- The loop of `base64_encode`: three bytes at `i`, two at the end, one at the end, none.
+pub base64-drop3 : (xs : List ℕ) (i a b c : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → get_elem? xs (i + 2) ≡ Some c
+    → base64 (drop i xs) ≡ b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4 + c / 64)
+        ∷ b64_char (c % 64) ∷ base64 (drop (i + 3) xs)
+base64-drop3 xs i a b c e0 e1 e2 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let s : drop i xs ≡ a ∷ b ∷ c ∷ drop (i + 3) xs = grind (d0, d1, d2) in
+    grind (s)
+
+pub base64-drop2 : (xs : List ℕ) (i a b : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → length xs ≤ i + 2
+    → base64 (drop i xs) ≡ b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4) ∷ 61 ∷ []
+base64-drop2 xs i a b e0 e1 end =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let z : drop (i + 2) xs ≡ [] = drop_of_length-le xs {i = i + 2} end in
+    let s : drop i xs ≡ a ∷ b ∷ [] = grind (d0, d1, z) in
+    grind (s)
+
+pub base64-drop1 : (xs : List ℕ) (i a : ℕ) → get_elem? xs i ≡ Some a → length xs ≤ i + 1
+    → base64 (drop i xs) ≡ b64_char (a / 4) ∷ b64_char ((a % 4) * 16) ∷ 61 ∷ 61 ∷ []
+base64-drop1 xs i a e0 end =
+    let d0 = drop_next xs i e0 in
+    let z : drop (i + 1) xs ≡ [] = drop_of_length-le xs {i = i + 1} end in
+    let s : drop i xs ≡ a ∷ [] = grind (d0, z) in
+    grind (s)
+
+pub base64-drop0 : (xs : List ℕ) (i : ℕ) → length xs ≤ i → base64 (drop i xs) ≡ []
+base64-drop0 xs i end = let z : drop i xs ≡ [] = drop_of_length-le xs {i = i} end in grind (z)
+
+-- The automaton over `xs ++ ys` is the automaton over `ys` from where `xs` left it.
+pub run-append : (s : ℕ) (xs ys : List ℕ) → utf8_run s (xs ++ ys) ≡ utf8_run (utf8_run s xs) ys
+run-append s [] ys = refl
+run-append s (x ∷ rest) ys = run-append (utf8_step s x) rest ys
+
+-- The loop of `is_valid_key`: the first 22 bytes, read from an index on.
+pub b64-take-step : (xs : List ℕ) (i b : ℕ) → i < 22 → get_elem? xs i ≡ Some b
+    → all_b64 (take (22 - i) (drop i xs)) ≡ (is_b64_char b && all_b64 (take (22 - (i + 1)) (drop (i + 1) xs)))
+b64-take-step xs i b below e =
+    let d = drop_next xs i e in
+    let k : 22 - i ≡ suc (22 - (i + 1)) = omega in
+    grind (d, k)
+
+pub elem0-some : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ Some v → elem0 xs i ≡ v
+elem0-some [] i v h = absurd grind
+elem0-some (x ∷ xs) zero v h = grind
+elem0-some (x ∷ xs) (suc i) v h = elem0-some xs i v h
+
+pub zeros-len : (n : ℕ) → length (zeros_list n) ≡ n
+zeros-len zero = refl
+zeros-len (suc n) = let ih = zeros-len n in omega
+
+pub be8-len : (k bits : ℕ) → length (be8_from k bits) ≡ k
+be8-len zero bits = refl
+be8-len (suc k) bits = let ih = be8-len k bits in omega
+
+pub take-all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take-all [] = refl
+take-all (x ∷ xs) = let ih = take-all xs in grind
+
+pub set-len : (xs : List ℕ) (i : ℕ) {v : ℕ} → length (set xs i v) ≡ length xs
+set-len [] i = refl
+set-len (x ∷ xs) zero = refl
+set-len (x ∷ xs) (suc i) {v = v} = let ih = set-len xs i {v = v} in omega ih
+
+pub len-append : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+len-append [] ys = omega
+len-append (x ∷ xs) ys = let ih = len-append xs ys in omega
+
+pub sha1_pad-mod64 : (msg : List ℕ) → length (sha1_pad msg) % 64 ≡ 0
+sha1_pad-mod64 msg =
+    let rest = (length msg + 1) % 64 in
+    let zeros = cond (leb rest 56) (56 - rest) (120 - rest) in
+    let bits = (length msg * 8) % 2 ^ 64 in
+    let l1 = len-append msg (128 ∷ zeros_list zeros ++ be8_from 8 bits) in
+    let l2 = len-append (zeros_list zeros) (be8_from 8 bits) in
+    let z = zeros-len zeros in
+    let b = be8-len 8 bits in
+    grind (l1, l2, z, b)

@@ -1,0 +1,92 @@
+[
+  {
+    "name": "untrusted peer trusts spoofed X-Forwarded-For",
+    "file": "src/proxy.rt",
+    "old": "    if !proxies.is_trusted(peer_ip) {\n        return ForwardedInfo {\n            client_ip: peer_ip,\n            is_https: false,\n            forwarded_host: None,\n            via_trusted_proxy: false,\n        };\n    }",
+    "new": "    if !proxies.is_trusted(peer_ip) {\n        let spoofed_ip = match xff_header {\n            Some(bytes) => match parse_xff_rtl(bytes) {\n                Some(ips_rtl) => first_untrusted_rtl(proxies, peer_ip, ips_rtl.as_slice()),\n                None => peer_ip,\n            },\n            None => peer_ip,\n        };\n        return ForwardedInfo {\n            client_ip: spoofed_ip,\n            is_https: false,\n            forwarded_host: None,\n            via_trusted_proxy: false,\n        };\n    }"
+  },
+  {
+    "name": "untrusted peer trusts X-Forwarded-Proto https",
+    "file": "src/proxy.rt",
+    "old": "    if !proxies.is_trusted(peer_ip) {\n        return ForwardedInfo {\n            client_ip: peer_ip,\n            is_https: false,\n            forwarded_host: None,\n            via_trusted_proxy: false,\n        };\n    }",
+    "new": "    if !proxies.is_trusted(peer_ip) {\n        return ForwardedInfo {\n            client_ip: peer_ip,\n            is_https: true,\n            forwarded_host: None,\n            via_trusted_proxy: false,\n        };\n    }"
+  },
+  {
+    "name": "untrusted peer trusts X-Forwarded-Host",
+    "file": "src/proxy.rt",
+    "old": "        return ForwardedInfo {\n            client_ip: peer_ip,\n            is_https: false,\n            forwarded_host: None,\n            via_trusted_proxy: false,\n        };",
+    "new": "        let spoof_host = match xfh_header {\n            Some(bytes) => if valid_forwarded_host(bytes) { Some(copy_bytes(bytes)) } else { None },\n            None => None,\n        };\n        return ForwardedInfo {\n            client_ip: peer_ip,\n            is_https: false,\n            forwarded_host: spoof_host,\n            via_trusted_proxy: false,\n        };"
+  },
+  {
+    "name": "cidr_contains ignores subnet mask",
+    "file": "src/proxy.rt",
+    "old": "pub fn cidr_contains(cidr: Cidr, ip: Ipv4) -> bool\n    ensures { result ≡ specs.cidr_matches cidr ip }\n{\n    (ip.addr & cidr.mask) == (cidr.network & cidr.mask)\n}",
+    "new": "pub fn cidr_contains(cidr: Cidr, ip: Ipv4) -> bool\n    ensures { result ≡ specs.cidr_matches cidr ip }\n{\n    ip.addr == cidr.network\n}"
+  },
+  {
+    "name": "is_https_proto accepts plain http",
+    "file": "src/proxy.rt",
+    "old": "    if bytes.len() != 5 {\n        return false;\n    }",
+    "new": "    if bytes.len() == 4 && bytes[0] == 104 && bytes[1] == 116 && bytes[2] == 116 && bytes[3] == 112 {\n        return true;\n    }\n    if bytes.len() != 5 {\n        return false;\n    }"
+  },
+  {
+    "name": "valid_forwarded_host allows space byte",
+    "file": "src/proxy.rt",
+    "old": "        if b <= 32 || b >= 127 || b == 44 || b == 47 || b == 63 || b == 64 || b == 92 || b == 35 {",
+    "new": "        if b < 32 || b >= 127 || b == 44 || b == 47 || b == 63 || b == 64 || b == 92 || b == 35 {"
+  },
+  {
+    "name": "mark_ready allows Draining to Ready regression",
+    "file": "src/lifecycle.rt",
+    "old": "            LifecycleState::Ready => true,\n            LifecycleState::Draining | LifecycleState::Stopped => false,",
+    "new": "            LifecycleState::Ready => true,\n            LifecycleState::Draining => {\n                self.state = LifecycleState::Ready;\n                true\n            }\n            LifecycleState::Stopped => false,"
+  },
+  {
+    "name": "admit allows new request while Draining",
+    "file": "src/lifecycle.rt",
+    "old": "            LifecycleState::Ready => {\n                if self.in_flight < self.max_in_flight {\n                    self.in_flight += 1;\n                    let id = self.next_token_id;\n                    self.next_token_id = self.next_token_id.wrapping_add(1);\n                    Some(InFlightToken { id })\n                } else {\n                    None\n                }\n            }\n            LifecycleState::Starting | LifecycleState::Draining | LifecycleState::Stopped => None,",
+    "new": "            LifecycleState::Ready | LifecycleState::Draining => {\n                if self.in_flight < self.max_in_flight {\n                    self.in_flight += 1;\n                    let id = self.next_token_id;\n                    self.next_token_id = self.next_token_id.wrapping_add(1);\n                    Some(InFlightToken { id })\n                } else {\n                    None\n                }\n            }\n            LifecycleState::Starting | LifecycleState::Stopped => None,"
+  },
+  {
+    "name": "admit exceeds max_in_flight",
+    "file": "src/lifecycle.rt",
+    "old": "                if self.in_flight < self.max_in_flight {",
+    "new": "                if self.in_flight <= self.max_in_flight {"
+  },
+  {
+    "name": "readyz_status returns 200 while Draining",
+    "file": "src/lifecycle.rt",
+    "old": "            LifecycleState::Ready => {\n                if deps_healthy { 200 } else { 503 }\n            }\n            LifecycleState::Starting | LifecycleState::Draining | LifecycleState::Stopped => 503,",
+    "new": "            LifecycleState::Ready | LifecycleState::Draining => {\n                if deps_healthy { 200 } else { 503 }\n            }\n            LifecycleState::Starting | LifecycleState::Stopped => 503,"
+  },
+  {
+    "name": "livez_status returns 200 when Stopped",
+    "file": "src/lifecycle.rt",
+    "old": "            LifecycleState::Stopped => 503,\n            LifecycleState::Starting | LifecycleState::Ready | LifecycleState::Draining => 200,",
+    "new": "            LifecycleState::Stopped => 200,\n            LifecycleState::Starting | LifecycleState::Ready | LifecycleState::Draining => 200,"
+  },
+  {
+    "name": "can_exit returns true before drain deadline with in-flight requests",
+    "file": "src/lifecycle.rt",
+    "old": "            LifecycleState::Draining => self.in_flight == 0 || now_ms >= self.deadline_ms,",
+    "new": "            LifecycleState::Draining => true,"
+  },
+  {
+    "name": "select_expired_backups prunes the newest backup",
+    "file": "src/backup.rt",
+    "old": "    let prune_count = sorted_timestamps.len() - policy.keep_count;",
+    "new": "    let prune_count = sorted_timestamps.len();"
+  },
+  {
+    "name": "select_expired_backups accepts unsorted timestamps",
+    "file": "src/backup.rt",
+    "old": "    if !is_sorted_asc(sorted_timestamps) {\n        return Err(DeployError::UnsortedBackups);\n    }",
+    "new": ""
+  },
+  {
+    "name": "BackupPolicy::new allows keep_count = 0",
+    "file": "src/backup.rt",
+    "old": "        if keep_count == 0 {\n            return Err(DeployError::ZeroKeepCount);\n        }",
+    "new": ""
+  }
+]

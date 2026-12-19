@@ -1,0 +1,759 @@
+-- Proofs for the core crate: the default tactic, and answers to the single
+-- goals that it leaves. Checked by `bazel run //core:cascabel_core.dev`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Safety
+pub mod Numbers
+pub mod Decoding
+pub mod Spans
+pub mod Markup
+pub mod Paths
+pub mod Links
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths, drop_of_length-le
+from Rattle.cascabel_core.crate.proofs.Numbers use ten-pow-le, ten-pow-lt, decimal-ge
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_elements, has_some, drop_next
+from native.List use get_elem?, get_elem?-eq-none, length-append, take_of_length-le
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_core.specs use path_part, plus, is_hex, hex_value, spans_in_bounds, pairs_in_bounds, pair_in_bounds, span_in_bounds, find_head_end_from, split_lines_from,
+    split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices
+from Rattle.cascabel_core.crate.proofs.Spans use
+    all-snoc, spans-snoc, pairs-snoc, spans-nil, pairs-nil,
+    find_head_end-hit, find_head_end-miss, find_head_end-step0, find_head_end-step1, find_head_end-step2, find_head_end-step3,
+    finish_line-cut, split_lines-crlf, split_lines-last, split_lines-other,
+    cut-nonempty, pair_slices-snoc, length-pair_slices,
+    split_pair_at_eq-step, split_pair_at_eq-hit, split_pair_at_eq-miss,
+    split_urlencoded-nonempty-end, split_urlencoded-nonempty-amp,
+    split_urlencoded-push-end, split_urlencoded-push-amp, split_urlencoded-skip-amp, split_urlencoded-other
+from Rattle.cascabel_core.crate.proofs.Decoding use
+    path_part-step, path_part-stop, starts_hex, decode-drop-escape, decode-drop-plain, short-no-escape, first-no-hex, second-no-hex
+from Rattle.cascabel_core.crate.proofs.Paths use
+    cut-empty, cut-snoc, segments-slash, segments-other, slices-snoc, path_segments-drop, clean_path-slash,
+    starts_slash-at, at-slices, drop-slices, at-starts_slash, length-slices
+from Rattle.cascabel_core.crate.proofs.Links use each-bytes, push-segment-ok, query-start-ok, query-push-ok
+from Rattle.cascabel_core.specs use segment_value_ok as specs-segment_value_ok
+from Rattle.cascabel_core.specs use encode, path_builder_ok, query_builder_ok, all_bytes
+from Rattle.cascabel_core.crate.proofs.Markup use attrs-after-attribute, attrs-after-flag, href-header
+from Rattle.cascabel_core.specs use IsAttrs, IsMarkup, doctype, all_clean, clean_segment, decode, slices, cut
+from Rattle.cascabel_core.crate.needs use
+    impl-Attrs-new-invariant_of-result-goal, impl-Attrs-set-invariant_of-self-goal,
+    impl-Attrs-flag-invariant_of-self-goal, impl-Attrs-url-invariant_of-self-goal,
+    impl-Attrs-data-invariant_of-self-goal, impl-Html-empty-invariant_of-result-goal,
+    impl-Html-doctype-invariant_of-result-goal, impl-Html-text-invariant_of-result-goal,
+    impl-Html-script_src-invariant_of-attrs-goal, impl-Html-script_src-invariant_of-result-goal,
+    impl-Html-void_element-invariant_of-result-goal, impl-Html-push-invariant_of-self-goal,
+    element_bytes-returns-clause-markup-goal, impl-Node-InForm-input-of-requires-goal,
+    impl-Node-InForm-textarea-of-requires-goal, impl-Node-InForm-fieldset-of-requires-goal,
+    impl-Node-InSelect-option-of-requires-goal, impl-HeaderValue-from_href-invariant_of-result-goal,
+    impl-PathBuilder-query-invariant_of-result-goal, impl-QueryBuilder-push-invariant_of-self-goal,
+    impl-PathBuilder-push_segment-invariant_of-self-goal
+from Rattle.cascabel_core.crate.needs use path_part-loop-end-preserved-goal, path_part-returns-goal,
+    match_path-returns-in-CatchAll-goal, match_path-loop-p-preserved-goal,
+    parse_head-loop-n-preserved-goal, split_path-returns-clause-segments-goal,
+    is_clean_path-loop-n-preserved-goal, is_clean_path-returns-goal, is_clean_path-returns-then-not-is_clean_segment-goal,
+    split_urlencoded-loop-i-preserved-goal, split_urlencoded-loop-eq-preserved-goal,
+    split_urlencoded-returns-then-len-ge256-clause-pairs-goal, split_urlencoded-returns-clause-pairs-goal,
+    split_path-loop-i-preserved-goal, split_path-returns-goal,
+    split_lines-loop-i-preserved-goal, split_lines-returns-goal, split_lines-returns-clause-lines-goal,
+    find_head_end-returns-then-buffer-eq10-clause-exact-goal, find_head_end-loop-i-preserved-goal, find_head_end-returns-clause-exact-goal,
+    percent_decode-loop-i-preserved-goal, bytes_equal-returns-goal, parse_decimal-overflow_mul-value-goal, parse_decimal-overflow_add-value-goal
+from Rattle.cascabel_core.crate.proofs.Safety use
+    escape_text-append, escape_attribute-append, encode-append, json_escape-append,
+    escape_text-safe, escape_attribute-safe
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, drop_of_length-le,
+     escape_text-append, escape_attribute-append, encode-append, json_escape-append, decimal-ge,
+     escape_text-safe, escape_attribute-safe, spans-snoc, pairs-snoc, spans-nil, pairs-nil)
+
+
+pub parse_decimal-overflow_mul-value {𝓁} : parse_decimal-overflow_mul-value-goal {𝓁}
+parse_decimal-overflow_mul-value known = grind (ten-pow-lt known.loop-b.value _ known.loop-b.invariant.1)
+
+pub parse_decimal-overflow_add-value {𝓁} : parse_decimal-overflow_add-value-goal {𝓁}
+parse_decimal-overflow_add-value known = grind (ten-pow-lt known.loop-b.value _ known.loop-b.invariant.1)
+
+-- Equal lengths, and equal at every index below the length: equal lists.
+pub bytes_equal-returns {𝓁} : bytes_equal-returns-goal {𝓁}
+bytes_equal-returns known =
+    let inv = known.loop-i.invariant in
+    let at : (j : ℕ) → get_elem? known.args.a.now j ≡ get_elem? known.args.b.now j =
+        λ j. let cases : (j < known.loop-i.i) ⊎ (known.loop-i.i ≤ j) = omega in
+             elim cases [
+               inl lt ↦ inv.2 j lt
+             | inr ge ↦ get_elem?-eq-none known.args.a.now (omega) ∙ sym (get_elem?-eq-none known.args.b.now (omega))
+             ] in
+    (λ _. same_elements known.args.a.now known.args.b.now at, λ _. refl)
+
+-- One step of `percent_decode`: an escape, or one byte as it is.
+pub percent_decode-loop-i-preserved {𝓁} : percent_decode-loop-i-preserved-goal {𝓁}
+percent_decode-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.input.now in
+    let p = known.args.plus_as_space in
+    let i = known.loop-i.i in
+    let b = known.element-input.value in
+    elim known.after-if-b-eq37.branch [
+      inl way ↦
+        let e0 : get_elem? xs i ≡ Some 37 = grind (known.element-input.is, way.if-b-eq37.is) in
+        let hh : is_hex way.element-input-2.value ≡ true = grind (way.is_hex.ensures.value, way.if-is_hex.is) in
+        let hl : is_hex way.element-input-3.value ≡ true =
+            grind (way.is_hex-then-is_hex.ensures.value, way.if-is_hex-then-is_hex.is) in
+        let step = decode-drop-escape p xs i way.element-input-2.value way.element-input-3.value
+            e0 way.element-input-2.is way.element-input-3.is hh hl in
+        (omega, grind (inv.1, step, way.push.ensures.value, way.hex_value.ensures.value,
+                       way.hex_value-then-is_hex.ensures.value, way.out-is, way.i-is, way.i.is, append_assoc))
+    | inr way ↦
+        let ne : (eqb b 37 && starts_hex (drop (i + 1) xs)) ≡ false =
+          elim way.not-then-b-eq37.branch [
+            inl w ↦ grind (w.if-b-eq37.is)
+          | inr (inl w) ↦ grind (short-no-escape xs i (omega))
+          | inr (inr (inl w)) ↦
+              grind (first-no-hex xs i w.element-input-2.value w.element-input-2.is
+                       (grind (w.is_hex.ensures.value, w.if-is_hex.is)))
+          | inr (inr (inr w)) ↦
+              grind (second-no-hex xs i w.element-input-2.value w.element-input-3.value w.element-input-2.is w.element-input-3.is
+                       (grind (w.is_hex-then-is_hex.ensures.value, w.if-is_hex-then-is_hex.is)))
+          ] in
+        let step = decode-drop-plain p xs i b known.element-input.is ne in
+        elim way.after-if-plus_as_space.branch [
+          inl w ↦ (omega, grind (inv.1, step, w.push-then-b-eq43.ensures.value, w.if-plus_as_space.is,
+                                 w.if-b-eq43.is, w.out-is, w.i-is, w.i.is, way.out-is, way.i-is, append_assoc))
+        | inr w ↦
+            let pl : plus p b ≡ b =
+              elim w.not-then-plus_as_space.branch [
+                inl v ↦ grind (v.if-plus_as_space.is)
+              | inr v ↦ grind (v.if-b-eq43.is)
+              ] in
+            (omega, grind (inv.1, step, pl, w.push-else-plus_as_space.ensures.value, w.out-is, w.i-is, w.i.is,
+                           way.out-is, way.i-is, append_assoc))
+        ]
+    ]
+
+pub split_lines-loop-i-preserved {𝓁} : split_lines-loop-i-preserved-goal {𝓁}
+split_lines-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let n = length xs in
+    let i = known.loop-i.i in
+    let a = known.loop-i.start in
+    let i-lt : i < n = grind (known.loop-i-test.is, known.len.ensures.value) in
+    elim known.after-if-i-len.branch [
+      inl way ↦
+        let crlf = split_lines-crlf xs a i
+            (grind (way.element-bytes.is, way.if-bytes-eq13.is))
+            (grind (way.element-bytes-2.is, way.if-bytes-eq10.is)) in
+        let snoc = slices-snoc xs known.loop-i.lines (record { start = a; end = i }) in
+        (grind (way.start-is, way.i-is), grind (way.i-is, way.i.is, way.if-i-len.is, known.len-2.ensures.value),
+         rw (way.lines-is, way.push.ensures.value)
+           (spans-snoc n known.loop-i.lines _ inv.2 inv.0 (grind (i-lt))),
+         rw (way.lines-is, way.push.ensures.value, way.start-is, way.i-is, way.i.is)
+           (grind (inv.3, crlf, snoc, append_assoc)))
+    | inr way ↦
+        let step : split_lines_from (cut xs a i) (drop i xs) ≡ split_lines_from (cut xs a (i + 1)) (drop (i + 1) xs) =
+          elim way.not-then-i-len.branch [
+            inl w ↦ split_lines-last xs a i inv.0 i-lt (grind (w.if-i-len.is, known.len-2.ensures.value))
+          | inr (inl w) ↦
+              let p = has_some xs (i + 1) (grind (w.if-i-len.is, known.len-2.ensures.value)) in
+              split_lines-other xs a i w.element-bytes.value p.0 inv.0 w.element-bytes.is p.1 (grind (w.if-bytes-eq13.is))
+          | inr (inr w) ↦
+              split_lines-other xs a i w.element-bytes.value w.element-bytes-2.value inv.0
+                w.element-bytes.is w.element-bytes-2.is (grind (w.if-bytes-eq10.is))
+          ] in
+        (grind (way.start-is, way.i-is, way.i.is, inv.0),
+         grind (way.i-is, way.i.is, i-lt),
+         rw (way.lines-is) inv.2,
+         rw (way.lines-is, way.start-is, way.i-is, way.i.is) (grind (inv.3, step)))
+    ]
+
+pub split_lines-returns {𝓁} : split_lines-returns-goal {𝓁}
+split_lines-returns known =
+    let inv = known.loop-i.invariant in
+    let n = length known.args.bytes.now in
+    elim known.if-start-len.branch [
+      inl way ↦
+        rw (way.lines-is, way.push-then-start-len.ensures.value)
+          (spans-snoc n known.loop-i.lines _ inv.2 (grind (way.if-start-len.is, known.len-3.ensures.value, way.len-then-start-len.ensures.value))
+             (grind (way.len-then-start-len.ensures.value)))
+    | inr way ↦ rw (way.lines-is) inv.2
+    ]
+
+pub split_lines-returns-clause-lines {𝓁} : split_lines-returns-clause-lines-goal {𝓁}
+split_lines-returns-clause-lines known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let n = length xs in
+    let i = known.loop-i.i in
+    let a = known.loop-i.start in
+    let at-end : i ≡ n = grind (known.loop-i-test.is, known.len.ensures.value, inv.1) in
+    let gone : drop i xs ≡ [] = drop_of_length-le xs {i = i} (grind (at-end)) in
+    elim known.if-start-len.branch [
+      inl way ↦
+        let len-n : way.len-then-start-len.result ≡ n = grind (way.len-then-start-len.ensures.value) in
+        let lt : a < n = grind (way.if-start-len.is, known.len-3.ensures.value) in
+        let fl = finish_line-cut xs a n lt (omega) in
+        let snoc = slices-snoc xs known.loop-i.lines (record { start = a; end = way.len-then-start-len.result }) in
+        rw (way.lines-is, way.push-then-start-len.ensures.value)
+          (grind (inv.3, gone, at-end, len-n, fl, snoc))
+    | inr way ↦
+        let at-a : a ≡ n = grind (way.if-start-len.is, known.len-3.ensures.value, inv.0, at-end) in
+        let emp = cut-empty xs n in
+        rw (way.lines-is) (grind (inv.3, gone, at-end, at-a, emp, append-nil))
+    ]
+
+pub find_head_end-returns-then-buffer-eq10-clause-exact {𝓁} : find_head_end-returns-then-buffer-eq10-clause-exact-goal {𝓁}
+find_head_end-returns-then-buffer-eq10-clause-exact known =
+    let xs = known.args.buffer.now in
+    let i = known.loop-i.i in
+    let hit = find_head_end-hit xs i
+        (grind (known.element-buffer.is, known.if-buffer-eq13.is))
+        (grind (known.element-buffer-2.is, known.if-buffer-eq10.is))
+        (grind (known.element-buffer-3.is, known.if-buffer-eq13-then-buffer-eq10.is))
+        (grind (known.element-buffer-4.is, known.if-buffer-eq10-then-buffer-eq13.is)) in
+    sym hit ∙ known.loop-i.invariant.1
+
+pub find_head_end-loop-i-preserved {𝓁} : find_head_end-loop-i-preserved-goal {𝓁}
+find_head_end-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.buffer.now in
+    let i = known.loop-i.i in
+    let lt : i + 3 < length xs = grind (known.loop-i-test.is, known.len.ensures.value) in
+    let step : find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) (drop (i + 1) xs) =
+      elim known.not-then-buffer-eq13.branch [
+        inl way ↦ find_head_end-step0 xs i known.element-buffer.value known.element-buffer.is way.if-buffer-eq13.is lt
+      | inr (inl way) ↦ find_head_end-step1 xs i known.element-buffer.value way.element-buffer-2.value
+          known.element-buffer.is way.element-buffer-2.is way.if-buffer-eq10.is lt
+      | inr (inr (inl way)) ↦ find_head_end-step2 xs i known.element-buffer.value way.element-buffer-2.value way.element-buffer-3.value
+          known.element-buffer.is way.element-buffer-2.is way.element-buffer-3.is way.if-buffer-eq13-then-buffer-eq10.is lt
+      | inr (inr (inr way)) ↦ find_head_end-step3 xs i known.element-buffer.value way.element-buffer-2.value way.element-buffer-3.value way.element-buffer-4.value
+          known.element-buffer.is way.element-buffer-2.is way.element-buffer-3.is way.element-buffer-4.is way.if-buffer-eq10-then-buffer-eq13.is
+      ] in
+    (grind (known.i.is, lt), rw (known.i.is) (sym step ∙ inv.1))
+
+pub find_head_end-returns-clause-exact {𝓁} : find_head_end-returns-clause-exact-goal {𝓁}
+find_head_end-returns-clause-exact known =
+    let xs = known.args.buffer.now in
+    let i = known.loop-i.i in
+    let miss = find_head_end-miss xs i (grind (known.loop-i-test.is, known.len.ensures.value)) in
+    sym miss ∙ known.loop-i.invariant.1
+
+pub split_path-loop-i-preserved {𝓁} : split_path-loop-i-preserved-goal {𝓁}
+split_path-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.path.now in
+    let n = length xs in
+    let i = known.loop-i.i in
+    let a = known.loop-i.start in
+    let i-lt : i < n = grind (known.loop-i-test.is, known.len-3.ensures.value) in
+    elim known.if-path-eq47.branch [
+      inl way ↦
+        let e47 : get_elem? xs i ≡ Some 47 = grind (known.element-path-2.is, way.if-path-eq47.is) in
+        let seg = segments-slash xs a i e47 in
+        let snoc = slices-snoc xs known.loop-i.segments (record { start = a; end = i }) in
+        (grind (way.start-is, way.start.is, known.i.is), grind (known.i.is, i-lt),
+         rw (way.segments-is, way.push.ensures.value)
+           (spans-snoc n known.loop-i.segments _ inv.2 inv.0 (grind (i-lt))),
+         grind (way.start-is, way.start.is),
+         rw (way.segments-is, way.push.ensures.value, way.start-is, way.start.is, known.i.is)
+           (grind (inv.4, seg, snoc, append_assoc)))
+    | inr way ↦
+        let other = segments-other xs a i known.element-path-2.value known.element-path-2.is way.if-path-eq47.is inv.0 in
+        (grind (way.start-is, known.i.is, inv.0),
+         grind (known.i.is, i-lt),
+         rw (way.segments-is) inv.2,
+         grind (way.start-is, inv.3),
+         rw (way.segments-is, way.start-is, known.i.is) (grind (inv.4, other)))
+    ]
+
+pub split_path-returns {𝓁} : split_path-returns-goal {𝓁}
+split_path-returns known =
+    let inv = known.loop-i.invariant in
+    let n = length known.args.path.now in
+    rw (known.push-2.ensures.value)
+      (spans-snoc n known.loop-i.segments _ inv.2 (grind (inv.0, inv.1, known.len-4.ensures.value))
+         (grind (known.len-4.ensures.value)))
+
+pub split_path-returns-clause-segments {𝓁} : split_path-returns-clause-segments-goal {𝓁}
+split_path-returns-clause-segments known slash =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.path.now in
+    let n = length xs in
+    let a = known.loop-i.start in
+    let at-end : known.loop-i.i ≡ n = grind (known.loop-i-test.is, known.len-3.ensures.value, inv.1) in
+    let len-n : known.len-4.result ≡ n = grind (known.len-4.ensures.value) in
+    let gone : drop known.loop-i.i xs ≡ [] = drop_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let two : 2 ≤ n = grind (known.if-len-eq1.is, known.if-len-eq0.is, known.len.ensures.value, known.len-2.ensures.value) in
+    let snoc = slices-snoc xs known.loop-i.segments (record { start = a; end = known.len-4.result }) in
+    rw (known.push-2.ensures.value)
+      (grind (snoc, inv.4, gone, at-end, len-n, path_segments-drop xs two, append_assoc))
+
+
+pub split_urlencoded-loop-eq-preserved {𝓁} : split_urlencoded-loop-eq-preserved-goal {𝓁}
+split_urlencoded-loop-eq-preserved known =
+    let inv = known.loop-eq.invariant in
+    let xs = known.args.input.now in
+    let eq = known.loop-eq.eq in
+    let step = split_pair_at_eq-step xs known.loop-i.start eq known.loop-i.i
+        known.element-input.value inv.0 (grind (known.if-eq-i.is)) inv.2
+        known.element-input.is known.if-input-ne61.is in
+    (grind (known.eq.is, inv.0, known.if-eq-i.is), grind (known.eq.is, known.if-eq-i.is),
+     inv.2, inv.3, inv.4,
+     rw (known.eq.is) (sym step ∙ inv.5))
+
+pub split_urlencoded-returns-then-len-ge256-clause-pairs {𝓁} : split_urlencoded-returns-then-len-ge256-clause-pairs-goal {𝓁}
+split_urlencoded-returns-then-len-ge256-clause-pairs known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.input.now in
+    let n = length xs in
+    let i = known.loop-i.i in
+    let a = known.loop-i.start in
+    let ps = known.loop-i.pairs in
+    let i-le : i ≤ n = grind (known.loop-i-test.is, known.len.ensures.value) in
+    let lt : a < i = grind (known.if-i-start.is) in
+    let ne : 0 < length (cut xs a i) = cut-nonempty xs a i lt i-le in
+    let tail-len : 1 ≤ length (split_urlencoded_from (cut xs a i) (drop i xs)) =
+      elim known.after-if-i-len-2.branch [
+        inl w ↦
+          let gone : drop i xs ≡ [] = drop_of_length-le xs {i = i} (grind (w.if-i-len.is, known.len-2.ensures.value)) in
+          subst (λ ys. 1 ≤ length (split_urlencoded_from (cut xs a i) ys)) (sym gone)
+            (split_urlencoded-nonempty-end (cut xs a i) ne)
+      | inr w ↦
+          let e38 : get_elem? xs i ≡ Some 38 = grind (w.element-input.is, w.if-input-eq38.is) in
+          let d = drop_next xs i e38 in
+          subst (λ ys. 1 ≤ length (split_urlencoded_from (cut xs a i) ys)) (sym d)
+            (split_urlencoded-nonempty-amp (cut xs a i) (drop (i + 1) xs) ne)
+      ] in
+    let total : pair_slices xs ps ++ split_urlencoded_from (cut xs a i) (drop i xs) ≡ split_urlencoded_list xs =
+        grind (inv.4, i-le) in
+    let total-len : length (split_urlencoded_list xs) ≡ length (pair_slices xs ps ++ split_urlencoded_from (cut xs a i) (drop i xs)) =
+        ap length (sym total) in
+    let lp = length-pair_slices xs ps in
+    let la = length-append (pair_slices xs ps) (split_urlencoded_from (cut xs a i) (drop i xs)) in
+    let over : 256 < length (split_urlencoded_list xs) =
+        omega (total-len, lp, la, tail-len, known.if-len-ge256.is, known.len-then-i-start.ensures.value) in
+    grind (over)
+
+pub split_urlencoded-returns-clause-pairs {𝓁} : split_urlencoded-returns-clause-pairs-goal {𝓁}
+split_urlencoded-returns-clause-pairs known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.input.now in
+    let ps = known.loop-i.pairs in
+    let eq : pair_slices xs ps ≡ split_urlencoded_list xs =
+        grind (inv.4, known.loop-i-test.is, known.len.ensures.value) in
+    let le : length (split_urlencoded_list xs) ≤ 256 =
+        grind (eq, length-pair_slices xs ps, inv.3) in
+    grind (eq, le)
+
+pub split_urlencoded-loop-i-preserved {𝓁} : split_urlencoded-loop-i-preserved-goal {𝓁}
+split_urlencoded-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.input.now in
+    let n = length xs in
+    let i = known.loop-i.i in
+    let a = known.loop-i.start in
+    let ps = known.loop-i.pairs in
+    let i-le : i ≤ n = grind (known.loop-i-test.is, known.len.ensures.value) in
+    elim known.after-if-i-len.branch [
+      inl way ↦
+        let new-ps-eq : pair_slices xs known.after-if-i-len.pairs
+              ≡ cond (leb (length (cut xs a i)) 0)
+                  (pair_slices xs ps)
+                  (pair_slices xs ps ++ (split_pair_at_eq [] (cut xs a i) ∷ [])) =
+          elim way.if-i-start.branch [
+            inl w ↦
+              let einv = w.loop-eq.invariant in
+              let eq = w.loop-eq.eq in
+              let ne : leb (length (cut xs a i)) 0 ≡ false =
+                  grind (cut-nonempty xs a i (grind (w.if-i-start.is)) i-le) in
+              let pair-val : split_pair_at_eq (cut xs a eq) (cut xs eq i) ≡ split_pair_at_eq [] (cut xs a i) = einv.5 in
+              elim w.if-eq-i-then-i-start.branch [
+                inl v ↦
+                  let e61 : get_elem? xs eq ≡ Some 61 =
+                    elim w.not-then-eq-i.branch [
+                      inl u ↦ absurd (omega (u.if-eq-i.is, v.if-eq-i-then-i-start.is))
+                    | inr u ↦ grind (u.element-input.is, u.if-input-ne61.is)
+                    ] in
+                  let hit = split_pair_at_eq-hit xs a eq i einv.0 (grind (v.if-eq-i-then-i-start.is)) i-le e61 in
+                  let snoc = pair_slices-snoc xs ps (record { key = record { start = a; end = eq }; value = record { start = eq + 1; end = i } }) in
+                  rw (way.pairs-is, w.pairs-is, v.pairs-is, v.push.ensures.value, ne)
+                    (grind (snoc, hit, pair-val))
+              | inr v ↦
+                  let at-i : eq ≡ i = grind (einv.1, v.if-eq-i-then-i-start.is) in
+                  let miss = split_pair_at_eq-miss xs a i in
+                  let snoc = pair_slices-snoc xs ps (record { key = record { start = a; end = i }; value = record { start = i; end = i } }) in
+                  rw (way.pairs-is, w.pairs-is, v.pairs-is, v.push-else-eq-i.ensures.value, ne)
+                    (grind (snoc, miss, at-i, pair-val))
+              ]
+          | inr w ↦
+              let at-i : a ≡ i = grind (inv.0, w.if-i-start.is) in
+              let emp : leb (length (cut xs a i)) 0 ≡ true = grind (at-i, cut-empty xs i) in
+              rw (way.pairs-is, w.pairs-is, emp) refl
+          ] in
+        let fn-eq : (cond (leb (i + 1) n)
+                       (pair_slices xs known.after-if-i-len.pairs ++ split_urlencoded_from (cut xs (i + 1) (i + 1)) (drop (i + 1) xs))
+                       (pair_slices xs known.after-if-i-len.pairs))
+                    ≡ split_urlencoded_list xs =
+          elim way.after-if-i-len-2.branch [
+            inl w ↦
+              let at-n : i ≡ n = grind (w.if-i-len.is, known.len-2.ensures.value) in
+              let gone : drop i xs ≡ [] = drop_of_length-le xs {i = i} (grind (at-n)) in
+              let next-f : leb (i + 1) n ≡ false = grind (at-n) in
+              elim way.if-i-start.branch [
+                inl s ↦
+                  let lt : a < i = grind (s.if-i-start.is) in
+                  let push-e = split_urlencoded-push-end xs a i lt i-le in
+                  let ne : leb (length (cut xs a i)) 0 ≡ false = grind (cut-nonempty xs a i lt i-le) in
+                  grind (inv.4, i-le, gone, push-e, new-ps-eq, ne, next-f)
+              | inr s ↦
+                  let at-i : a ≡ i = grind (inv.0, s.if-i-start.is) in
+                  let emp : leb (length (cut xs a i)) 0 ≡ true = grind (at-i, cut-empty xs i) in
+                  grind (inv.4, i-le, gone, at-i, cut-empty xs i, new-ps-eq, emp, next-f, append-nil)
+              ]
+          | inr w ↦
+              let lt-n : i + 1 ≤ n = grind (i-le, w.if-i-len.is, known.len-2.ensures.value) in
+              let next-t : leb (i + 1) n ≡ true = grind (lt-n) in
+              let e38 : get_elem? xs i ≡ Some 38 = grind (w.element-input.is, w.if-input-eq38.is) in
+              elim way.if-i-start.branch [
+                inl s ↦
+                  let lt : a < i = grind (s.if-i-start.is) in
+                  let push-a = split_urlencoded-push-amp xs a i lt i-le e38 in
+                  let ne : leb (length (cut xs a i)) 0 ≡ false = grind (cut-nonempty xs a i lt i-le) in
+                  grind (inv.4, i-le, push-a, new-ps-eq, ne, next-t, append_assoc)
+              | inr s ↦
+                  let at-i : a ≡ i = grind (inv.0, s.if-i-start.is) in
+                  let skip-a = split_urlencoded-skip-amp xs i e38 in
+                  let emp : leb (length (cut xs a i)) 0 ≡ true = grind (at-i, cut-empty xs i) in
+                  grind (inv.4, i-le, at-i, skip-a, new-ps-eq, emp, next-t)
+              ]
+          ] in
+        elim way.if-i-start.branch [
+          inl w ↦
+            let einv = w.loop-eq.invariant in
+            let room : length ps < 256 = grind (w.if-len-ge256.is, w.len-then-i-start.ensures.value) in
+            elim w.if-eq-i-then-i-start.branch [
+              inl v ↦
+                (grind (way.start-is, way.start.is, known.i.is), grind (known.i.is, i-le),
+                 rw (way.pairs-is, w.pairs-is, v.pairs-is, v.push.ensures.value)
+                   (pairs-snoc n ps _ inv.2 einv.0 (grind (v.if-eq-i-then-i-start.is, i-le))
+                      (grind (v.if-eq-i-then-i-start.is)) i-le),
+                 rw (way.pairs-is, w.pairs-is, v.pairs-is, v.push.ensures.value)
+                   (grind (length-append ps [ _ ], room)),
+                 rw (way.start-is, way.start.is, known.i.is) fn-eq)
+            | inr v ↦
+                (grind (way.start-is, way.start.is, known.i.is), grind (known.i.is, i-le),
+                 rw (way.pairs-is, w.pairs-is, v.pairs-is, v.push-else-eq-i.ensures.value)
+                   (pairs-snoc n ps _ inv.2 (grind (w.if-i-start.is)) i-le (grind) i-le),
+                 rw (way.pairs-is, w.pairs-is, v.pairs-is, v.push-else-eq-i.ensures.value)
+                   (grind (length-append ps [ _ ], room)),
+                 rw (way.start-is, way.start.is, known.i.is) fn-eq)
+            ]
+        | inr w ↦
+            (grind (way.start-is, way.start.is, known.i.is), grind (known.i.is, i-le),
+             rw (way.pairs-is, w.pairs-is) inv.2, rw (way.pairs-is, w.pairs-is) inv.3,
+             rw (way.start-is, way.start.is, known.i.is) fn-eq)
+        ]
+    | inr way ↦
+        let lt-n : i < n = grind (i-le, way.if-i-len.is, known.len-2.ensures.value) in
+        let step = split_urlencoded-other xs a i way.element-input.value inv.0 way.element-input.is way.if-input-eq38.is in
+        (grind (way.start-is, known.i.is, inv.0, lt-n), grind (known.i.is, lt-n),
+         rw (way.pairs-is) inv.2, rw (way.pairs-is) inv.3,
+         rw (way.pairs-is, way.start-is, known.i.is) (grind (inv.4, i-le, lt-n, step)))
+    ]
+
+pub parse_head-loop-n-preserved {𝓁} : parse_head-loop-n-preserved-goal {𝓁}
+parse_head-loop-n-preserved known =
+    let inv = known.loop-n.invariant in
+    let n = length known.args.head.now in
+    let hs = known.loop-n.headers in
+    elim known.if-end-start.branch [
+      inl way ↦
+        let room : length hs < 100 = grind (way.if-len-ge100.is, way.len-then-end-start.ensures.value) in
+        let ok : pair_in_bounds n way.in-Some.field-0 =
+            way.parse_header_line.ensures.value way.in-Some.field-0 way.in-Some.is in
+        (inv.0,
+         rw (way.headers-is, way.push.ensures.value) (all-snoc (pair_in_bounds n) hs way.in-Some.field-0 inv.1 ok),
+         rw (way.headers-is, way.push.ensures.value) (grind (length-append hs [ way.in-Some.field-0 ], room)))
+    | inr way ↦ (inv.0, rw (way.headers-is) inv.1, rw (way.headers-is) inv.2)
+    ]
+
+pub match_path-returns-in-CatchAll {𝓁} : match_path-returns-in-CatchAll-goal {𝓁}
+match_path-returns-in-CatchAll known caps e =
+    let inv = known.loop-p.invariant in
+    let n = length known.args.path.now in
+    let seg = known.element-value.value in
+    let at : get_elem? known.split_path-segments.result known.loop-p.p ≡ Some seg =
+        grind (known.deref-segment.ensures.value, known.element-value.is) in
+    let bnd : span_in_bounds n seg = inv.0 known.loop-p.p seg at in
+    let ce : known.borrow-push-in-CatchAll.new ≡ caps = cc (e) in
+    subst (spans_in_bounds n) ce
+      (rw (known.push-in-CatchAll.ensures.value)
+         (spans-snoc n known.loop-p.captures _ inv.1 (grind (bnd, known.len-in-CatchAll.ensures.value))
+            (grind (known.len-in-CatchAll.ensures.value))))
+
+pub match_path-loop-p-preserved {𝓁} : match_path-loop-p-preserved-goal {𝓁}
+match_path-loop-p-preserved known =
+    let inv = known.loop-p.invariant in
+    let n = length known.args.path.now in
+    let seg = known.element-value.value in
+    let at : get_elem? known.split_path-segments.result known.loop-p.p ≡ Some seg =
+        grind (known.deref-segment.ensures.value, known.element-value.is) in
+    let bnd : span_in_bounds n seg = inv.0 known.loop-p.p seg at in
+    elim known.match-pattern.branch [
+      inl way ↦ (inv.0, rw (way.captures-is) inv.1)
+    | inr way ↦
+        (inv.0, rw (way.captures-is, way.push.ensures.value) (all-snoc (span_in_bounds n) known.loop-p.captures seg inv.1 bnd))
+    ]
+
+pub path_part-loop-end-preserved {𝓁} : path_part-loop-end-preserved-goal {𝓁}
+path_part-loop-end-preserved known =
+    let inv = known.loop-end.invariant in
+    let xs = known.args.bytes.now in
+    let e = known.loop-end.end in
+    (grind (known.end.is, known.if-end-len.is, known.len.ensures.value),
+     rw (known.end.is)
+       (sym (path_part-step xs e known.element-bytes.value known.element-bytes.is known.if-bytes-ne63.is
+               known.if-bytes-ne35.is) ∙ inv.1))
+
+pub path_part-returns {𝓁} : path_part-returns-goal {𝓁}
+path_part-returns known =
+    let inv = known.loop-end.invariant in
+    let xs = known.args.bytes.now in
+    let e = known.loop-end.end in
+    let rest : path_part (drop e xs) ≡ [] =
+      elim known.not-then-end-len.branch [
+        inl way ↦ grind (drop_of_length-le xs {i = e} (grind (way.if-end-len.is, known.len.ensures.value)))
+      | inr (inl way) ↦ path_part-stop xs e way.element-bytes.value way.element-bytes.is (grind (way.if-bytes-ne63.is))
+      | inr (inr way) ↦ path_part-stop xs e way.element-bytes.value way.element-bytes.is (grind (way.if-bytes-ne35.is))
+      ] in
+    grind (known.index.ensures.value, inv.1, rest, append-nil (take e xs))
+
+-- ---------------------------------------------------------------------------
+-- The ghost invariants of Attrs, Html and HeaderValue.
+-- ---------------------------------------------------------------------------
+
+pub impl-Attrs-new-invariant_of-result {𝓁} : impl-Attrs-new-invariant_of-result-goal {𝓁}
+impl-Attrs-new-invariant_of-result known = record { ok = rw (known.new.ensures.value) IsAttrs.none }
+
+pub impl-Attrs-set-invariant_of-self {𝓁} : impl-Attrs-set-invariant_of-self-goal {𝓁}
+impl-Attrs-set-invariant_of-self known =
+    record { ok = attrs-after-attribute known.fields_of-self.bytes known.borrow-push_attribute.new known.attr_name.result.now
+                    known.args.value.now known.push_attribute.result known.invariant_of-self.ok
+                    known.push_attribute.ensures.value known.push_attribute.ensures.unnamed-2 }
+
+pub impl-Attrs-flag-invariant_of-self {𝓁} : impl-Attrs-flag-invariant_of-self-goal {𝓁}
+impl-Attrs-flag-invariant_of-self known =
+    let inv = known.invariant_of-self.ok in
+    record { ok = elim known.if-on.branch [
+      inl way ↦ rw (way.self-bytes-is)
+          (attrs-after-flag known.fields_of-self.bytes way.borrow-push_flag.new way.flag_name.result.now way.push_flag.result inv
+             way.push_flag.ensures.value way.push_flag.ensures.unnamed-2)
+    | inr way ↦ rw (way.self-bytes-is) inv
+    ] }
+
+pub impl-Attrs-url-invariant_of-self {𝓁} : impl-Attrs-url-invariant_of-self-goal {𝓁}
+impl-Attrs-url-invariant_of-self known =
+    record { ok = attrs-after-attribute known.fields_of-self.bytes known.borrow-push_attribute.new known.url_attr_name.result.now
+                    known.as_slice.result.now known.push_attribute.result known.invariant_of-self.ok
+                    known.push_attribute.ensures.value known.push_attribute.ensures.unnamed-2 }
+
+pub impl-Attrs-data-invariant_of-self {𝓁} : impl-Attrs-data-invariant_of-self-goal {𝓁}
+impl-Attrs-data-invariant_of-self known =
+    record { ok = attrs-after-attribute known.fields_of-self.bytes known.borrow-push_attribute.new known.as_slice.result.now
+                    known.args.value.now known.push_attribute.result known.invariant_of-self.ok
+                    known.push_attribute.ensures.value known.push_attribute.ensures.unnamed-2 }
+
+pub impl-Html-empty-invariant_of-result {𝓁} : impl-Html-empty-invariant_of-result-goal {𝓁}
+impl-Html-empty-invariant_of-result known = record { markup = rw (known.new.ensures.value) IsMarkup.empty }
+
+pub impl-Html-doctype-invariant_of-result {𝓁} : impl-Html-doctype-invariant_of-result-goal {𝓁}
+impl-Html-doctype-invariant_of-result known =
+    record { markup = rw (known.push_all.ensures.value, known.new-bytes.ensures.value) IsMarkup.the_doctype }
+
+pub impl-Html-text-invariant_of-result {𝓁} : impl-Html-text-invariant_of-result-goal {𝓁}
+impl-Html-text-invariant_of-result known =
+    record { markup = rw (known.escape_text.ensures.value) (IsMarkup.text known.args.text.now) }
+
+pub impl-Html-script_src-invariant_of-attrs {𝓁} : impl-Html-script_src-invariant_of-attrs-goal {𝓁}
+impl-Html-script_src-invariant_of-attrs known =
+    let src-ok : IsAttrs known.fields_of-attrs.bytes =
+        subst IsAttrs (sym (grind (known.new.ensures.value, known.url-attrs.ensures.value)))
+          (IsAttrs.valued (115 ∷ 114 ∷ 99 ∷ []) known.args.src.now [] refl IsAttrs.none) in
+    record { ok = attrs-after-flag known.fields_of-attrs.bytes known.borrow-push_flag.new _ known.push_flag.result
+                    src-ok known.push_flag.ensures.value known.push_flag.ensures.unnamed-2 }
+
+pub impl-Html-script_src-invariant_of-result {𝓁} : impl-Html-script_src-invariant_of-result-goal {𝓁}
+impl-Html-script_src-invariant_of-result known =
+    record { markup = known.element_bytes.ensures.markup IsMarkup.empty }
+
+pub impl-Html-void_element-invariant_of-result {𝓁} : impl-Html-void_element-invariant_of-result-goal {𝓁}
+impl-Html-void_element-invariant_of-result known =
+    let name = known.void_tag_name.result.now in
+    let attrs = known.fields_of-attrs.bytes in
+    let eq : known.borrow-push-2.new ≡ 60 ∷ name ++ attrs ++ (62 ∷ []) =
+        grind (known.push-2.ensures.value, known.push_all-2.ensures.value, known.as_slice.ensures.value,
+               known.push_all.ensures.value, known.push.ensures.value, known.new-bytes.ensures.value,
+               append_assoc, append-nil) in
+    record { markup = subst IsMarkup (sym eq)
+      (IsMarkup.void name attrs known.void_tag_name.ensures.value known.invariant_of-attrs.ok) }
+
+pub impl-Html-push-invariant_of-self {𝓁} : impl-Html-push-invariant_of-self-goal {𝓁}
+impl-Html-push-invariant_of-self known =
+    let a = known.fields_of-self.bytes in
+    let b = known.fields_of-next.bytes in
+    let eq : known.borrow-push_all.new ≡ a ++ b = grind (known.push_all.ensures.value, known.as_slice.ensures.value) in
+    record { markup = subst IsMarkup (sym eq)
+      (IsMarkup.sequence a b known.invariant_of-self.markup known.invariant_of-next.markup) }
+
+pub element_bytes-returns-clause-markup {𝓁} : element_bytes-returns-clause-markup-goal {𝓁}
+element_bytes-returns-clause-markup known children-ok =
+    let name = known.args.name.now in
+    let attrs = known.fields_of-attrs.bytes in
+    let children = known.args.children.now in
+    let eq : known.borrow-push-5.new ≡ 60 ∷ name ++ attrs ++ (62 ∷ children ++ (60 ∷ 47 ∷ name ++ (62 ∷ []))) =
+        grind (known.push-5.ensures.value, known.push_all-4.ensures.value, known.push-4.ensures.value,
+               known.push-3.ensures.value, known.push_all-3.ensures.value, known.push-2.ensures.value,
+               known.push_all-2.ensures.value, known.as_slice.ensures.value, known.push_all.ensures.value,
+               known.push.ensures.value, known.new-bytes.ensures.value, append_assoc, append-nil) in
+    subst IsMarkup (sym eq)
+      (IsMarkup.element name attrs children known.requires known.invariant_of-attrs.ok children-ok)
+
+pub impl-Node-InForm-input-of-requires {𝓁} : impl-Node-InForm-input-of-requires-goal {𝓁}
+impl-Node-InForm-input-of-requires known =
+    let name = known.push_all.ensures.value in
+    let attrs = known.fields_of-attrs.bytes in
+    let eq : known.borrow-push-2.new ≡ 60 ∷ (105 ∷ 110 ∷ 112 ∷ 117 ∷ 116 ∷ []) ++ attrs ++ (62 ∷ []) =
+        grind (known.push-2.ensures.value, known.push_all-2.ensures.value, known.as_slice.ensures.value,
+               known.push_all.ensures.value, known.push.ensures.value, known.new-bytes.ensures.value,
+               append_assoc, append-nil) in
+    subst IsMarkup (sym eq)
+      (IsMarkup.void (105 ∷ 110 ∷ 112 ∷ 117 ∷ 116 ∷ []) attrs refl known.invariant_of-attrs.ok)
+
+pub impl-Node-InForm-textarea-of-requires {𝓁} : impl-Node-InForm-textarea-of-requires-goal {𝓁}
+impl-Node-InForm-textarea-of-requires known =
+    known.element_bytes.ensures.markup
+      (rw (known.as_slice.ensures.value, known.escape_text-text.ensures.value) (IsMarkup.text known.args.value.now))
+
+pub impl-Node-InSelect-option-of-requires {𝓁} : impl-Node-InSelect-option-of-requires-goal {𝓁}
+impl-Node-InSelect-option-of-requires known =
+    known.element_bytes.ensures.markup
+      (rw (known.as_slice.ensures.value, known.escape_text-text.ensures.value) (IsMarkup.text known.args.label.now))
+
+pub impl-Node-InForm-fieldset-of-requires {𝓁} : impl-Node-InForm-fieldset-of-requires-goal {𝓁}
+impl-Node-InForm-fieldset-of-requires known =
+    let legend = known.element_bytes-inner.ensures.markup
+        (rw (known.as_slice.ensures.value) known.invariant_of-legend.markup) in
+    let items = known.fields_of-items-html.bytes in
+    let inner-ok : IsMarkup known.borrow-push_all.new =
+        subst IsMarkup (sym (grind (known.push_all.ensures.value, known.as_slice-2.ensures.value)))
+          (IsMarkup.sequence known.element_bytes-inner.result items legend known.invariant_of-items-html.markup) in
+    known.element_bytes.ensures.markup (rw (known.as_slice-3.ensures.value) inner-ok)
+
+pub impl-HeaderValue-from_href-invariant_of-result {𝓁} : impl-HeaderValue-from_href-invariant_of-result-goal {𝓁}
+impl-HeaderValue-from_href-invariant_of-result known =
+    let eq : known.borrow-push_all.new ≡ known.fields_of-href.bytes =
+        grind (known.push_all.ensures.value, known.as_slice.ensures.value, known.new-bytes.ensures.value) in
+    record { clean = rw (eq) (href-header known.fields_of-href.bytes known.invariant_of-href.safe) }
+
+-- ---------------------------------------------------------------------------
+-- is_clean_path follows clean_path: every segment, decoded, is clean.
+-- ---------------------------------------------------------------------------
+
+pub is_clean_path-loop-n-preserved {𝓁} : is_clean_path-loop-n-preserved-goal {𝓁}
+is_clean_path-loop-n-preserved known =
+    let inv = known.loop-n.invariant in
+    let xs = known.args.path.now in
+    let ss = known.split_path-segments.result in
+    let n = known.loop-n.n in
+    let seg = known.element-value.value in
+    let at : get_elem? ss n ≡ Some seg = grind (known.deref-span.ensures.value, known.element-value.is) in
+    let step = drop-slices xs ss n seg at in
+    let clean : clean_segment (decode false (cut xs seg.start seg.end)) ≡ true =
+        grind (known.is_clean_segment.ensures.value, known.if-not-is_clean_segment.is, known.as_slice.ensures.value,
+               known.percent_decode-decoded.ensures.value, known.index.ensures.value) in
+    (inv.0, grind (known.n.is, known.loop-n-test.is, known.len-2.ensures.value),
+     rw (known.n.is) (grind (inv.2, step, clean)))
+
+pub is_clean_path-returns-then-not-is_clean_segment {𝓁} : is_clean_path-returns-then-not-is_clean_segment-goal {𝓁}
+is_clean_path-returns-then-not-is_clean_segment known =
+    let inv = known.loop-n.invariant in
+    let xs = known.args.path.now in
+    let ss = known.split_path-segments.result in
+    let n = known.loop-n.n in
+    let seg = known.element-value.value in
+    let at : get_elem? ss n ≡ Some seg = grind (known.deref-span.ensures.value, known.element-value.is) in
+    let step = drop-slices xs ss n seg at in
+    let dirty : clean_segment (decode false (cut xs seg.start seg.end)) ≡ false =
+        grind (known.is_clean_segment.ensures.value, known.if-not-is_clean_segment.is, known.as_slice.ensures.value,
+               known.percent_decode-decoded.ensures.value, known.index.ensures.value) in
+    let e47 : get_elem? xs 0 ≡ Some 47 = grind (known.element-path.is, known.if-path-ne47.is) in
+    let segs = known.split_path-segments.ensures.segments (at-starts_slash xs e47) in
+    sym (grind (clean_path-slash xs e47, segs, inv.2, step, dirty))
+
+pub is_clean_path-returns {𝓁} : is_clean_path-returns-goal {𝓁}
+is_clean_path-returns known =
+    let inv = known.loop-n.invariant in
+    let xs = known.args.path.now in
+    let ss = known.split_path-segments.result in
+    let n = known.loop-n.n in
+    let gone : drop n (slices xs ss) ≡ [] =
+        drop_of_length-le (slices xs ss) {i = n}
+          (grind (length-slices xs ss, known.loop-n-test.is, known.len-2.ensures.value)) in
+    let e47 : get_elem? xs 0 ≡ Some 47 = grind (known.element-path.is, known.if-path-ne47.is) in
+    let segs = known.split_path-segments.ensures.segments (at-starts_slash xs e47) in
+    sym (grind (clean_path-slash xs e47, segs, inv.2, gone))
+
+-- ---------------------------------------------------------------------------
+-- Typed links: the ghost invariants of PathBuilder and QueryBuilder.
+-- ---------------------------------------------------------------------------
+
+pub impl-PathBuilder-query-invariant_of-result {𝓁} : impl-PathBuilder-query-invariant_of-result-goal {𝓁}
+impl-PathBuilder-query-invariant_of-result known =
+    record { safe = query-start-ok known.args.self.bytes known.ranges.self-invariant.safe }
+
+pub impl-QueryBuilder-push-invariant_of-self {𝓁} : impl-QueryBuilder-push-invariant_of-self-goal {𝓁}
+impl-QueryBuilder-push-invariant_of-self known =
+    let xs = known.args.self.bytes in
+    let hp = known.args.self.has_pair in
+    let k = known.args.key.now in
+    let v = known.args.value.now in
+    let bk : all_bytes k ≡ true = each-bytes k known.ranges.key-items in
+    let bv : all_bytes v ≡ true = each-bytes v known.ranges.value-items in
+    let sep : known.if-has_pair.self-bytes ≡ xs ++ (cond hp 38 63 ∷ []) =
+      elim known.if-has_pair.branch [
+        inl way ↦ grind (way.self-bytes-is, way.push.ensures.value, way.if-has_pair.is)
+      | inr way ↦ grind (way.self-bytes-is, way.push-else-has_pair.ensures.value, way.if-has_pair.is)
+      ] in
+    let eq : known.borrow-push_all-2.new ≡ xs ++ (cond hp 38 63 ∷ (encode k ++ (61 ∷ encode v))) =
+        grind (sep, known.push_all.ensures.value, known.as_slice.ensures.value, known.percent_encode-k.ensures.value,
+               known.push-2.ensures.value, known.push_all-2.ensures.value, known.as_slice-2.ensures.value,
+               known.percent_encode-v.ensures.value, append_assoc) in
+    record { safe = rw (eq) (query-push-ok xs k v hp known.ranges.self-invariant.safe bk bv) }
+
+pub impl-PathBuilder-push_segment-invariant_of-self {𝓁} : impl-PathBuilder-push_segment-invariant_of-self-goal {𝓁}
+impl-PathBuilder-push_segment-invariant_of-self known =
+    let xs = known.args.self.bytes in
+    let s = known.args.segment.now in
+    let v = known.element-value.value in
+    let bs : all_bytes s ≡ true = each-bytes s known.ranges.segment-items in
+    let at : get_elem? xs (length xs - 1) ≡ Some v =
+        grind (known.deref.ensures.value, known.element-value.is, known.last.is, known.len.ensures.value) in
+    let sv : specs-segment_value_ok s ≡ true =
+        grind (known.is_segment_value.ensures.value, known.if-not-is_segment_value.is) in
+    let mid : known.if-deref-ne47.self-bytes ≡ cond (eqb v 47) xs (xs ++ (47 ∷ [])) =
+      elim known.if-deref-ne47.branch [
+        inl way ↦ grind (way.self-bytes-is, way.push.ensures.value, way.if-deref-ne47.is)
+      | inr way ↦ grind (way.self-bytes-is, way.if-deref-ne47.is)
+      ] in
+    let eq : known.borrow-push_all.new ≡ cond (eqb v 47) (xs ++ encode s) (xs ++ (47 ∷ encode s)) =
+        grind (mid, known.push_all.ensures.value, known.as_slice.ensures.value,
+               known.percent_encode-encoded.ensures.value, append_assoc) in
+    record { safe = rw (eq) (push-segment-ok xs s v known.ranges.self-invariant.safe at sv bs) }

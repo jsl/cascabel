@@ -1,0 +1,19 @@
+-- Proofs for crate `cascabel_ratelimit`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //ratelimit:cascabel_ratelimit.dev` and
+-- `bazel build //ratelimit:cascabel_ratelimit` (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+pub mod Trace
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements, with_powers
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+
+from Rattle.cascabel_ratelimit.crate.proofs.Lemmas use live-length, live-head, live-desc, desc-at, at-elem, head-elem, get-set, get-push
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, with_powers, elements, lengths, append-nil, append_assoc, live-length, live-head, live-desc, desc-at, at-elem, head-elem, get-set, get-push)

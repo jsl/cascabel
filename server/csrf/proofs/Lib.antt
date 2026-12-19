@@ -1,0 +1,15 @@
+-- Proofs for crate `cascabel_csrf`: the default tactic and the lemmas it may use.
+-- Checked by `bazel build //server/csrf:cascabel_csrf` (tools/agent/check server/csrf runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_csrf.crate.proofs.Lemmas use no_field-without
+
+pub mod Lemmas
+pub mod Answers
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, no_field-without)

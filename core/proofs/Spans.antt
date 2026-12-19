@@ -1,0 +1,268 @@
+-- Lists of spans and pairs that stay inside their buffer: what a push keeps.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_end, drop_next, has_some, at_take
+from native.List use get_elem?, length-append, length-drop, length-take, drop_of_length-le
+from std.List use append_assoc, append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_core.types use Span, Pair
+from Rattle.cascabel_core.specs use
+    span_in_bounds, spans_in_bounds, pair_in_bounds, pairs_in_bounds,
+    find_head_end_from, cut, finish_line, split_lines_from,
+    split_pair_at_eq, split_urlencoded_from, pair_slice, pair_slices
+from Rattle.cascabel_core.crate.proofs.Paths use cut-empty, cut-snoc
+
+-- What holds of every element still holds after a push of one more that has it.
+pub all-snoc : {A : Type 0} (P : A → Type 0) (xs : List A) (x : A)
+    → ((i : ℕ) (a : A) → get_elem? xs i ≡ Some a → P a) → P x
+    → (i : ℕ) (a : A) → get_elem? (xs ++ [ x ]) i ≡ Some a → P a
+all-snoc P xs x all px i a e =
+    let cases : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim cases [
+      inl lt ↦ all i a (sym (at_front xs [ x ] i lt) ∙ e)
+    | inr ge ↦
+        let bound : i < length (xs ++ [ x ]) = at_bound (xs ++ [ x ]) i e in
+        let at : i ≡ length xs = omega (bound, length-append xs [ x ]) in
+        let e2 : Some x ≡ Some a = sym (ap (λ k. get_elem? (xs ++ [ x ]) k) at ∙ at_end xs x) ∙ e in
+        let xa : x ≡ a = cc (e2) in
+        subst P xa px
+    ]
+
+pub spans-snoc : (n : ℕ) (xs : List Span) (s : Span) → spans_in_bounds n xs → s.start ≤ s.end → s.end ≤ n
+    → spans_in_bounds n (xs ++ [ s ])
+spans-snoc n xs s all le1 le2 = all-snoc (span_in_bounds n) xs s all (le1, le2)
+
+pub pairs-snoc : (n : ℕ) (xs : List Pair) (p : Pair) → pairs_in_bounds n xs
+    → p.key.start ≤ p.key.end → p.key.end ≤ n → p.value.start ≤ p.value.end → p.value.end ≤ n
+    → pairs_in_bounds n (xs ++ [ p ])
+pairs-snoc n xs p all a b c d = all-snoc (pair_in_bounds n) xs p all ((a, b), (c, d))
+
+pub spans-nil : (n : ℕ) → spans_in_bounds n []
+spans-nil n i s e = absurd (cc (e))
+
+pub pairs-nil : (n : ℕ) → pairs_in_bounds n []
+pairs-nil n i s e = absurd (cc (e))
+
+-- ---------------------------------------------------------------------------
+-- find_head_end lemmas
+-- ---------------------------------------------------------------------------
+
+pub find_head_end-hit : (xs : List ℕ) (i : ℕ)
+    → get_elem? xs i ≡ Some 13 → get_elem? xs (i + 1) ≡ Some 10
+    → get_elem? xs (i + 2) ≡ Some 13 → get_elem? xs (i + 3) ≡ Some 10
+    → find_head_end_from i (drop i xs) ≡ Some (i + 4)
+find_head_end-hit xs i e0 e1 e2 e3 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let d3 = drop_next xs (i + 3) e3 in
+    grind (d0, d1, d2, d3)
+
+pub find_head_end-miss : (xs : List ℕ) (i : ℕ) → length xs ≤ i + 3
+    → find_head_end_from i (drop i xs) ≡ None
+find_head_end-miss xs i le = go (drop i xs) (length-drop i xs)
+  where
+    go : (ys : List ℕ) → length ys ≡ length xs - i → find_head_end_from i ys ≡ None
+    go [] _ = refl
+    go (_ ∷ []) _ = refl
+    go (_ ∷ _ ∷ []) _ = refl
+    go (_ ∷ _ ∷ _ ∷ []) _ = refl
+    go (_ ∷ _ ∷ _ ∷ _ ∷ _) e = absurd (omega e)
+
+pub find_head_end-step0 : (xs : List ℕ) (i a : ℕ)
+    → get_elem? xs i ≡ Some a → (a ≢ 13) → i + 3 < length xs
+    → find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) (drop (i + 1) xs)
+find_head_end-step0 xs i a e0 ne lt =
+    let d0 = drop_next xs i e0 in
+    go (drop (i + 1) xs) d0 (length-drop (i + 1) xs)
+  where
+    go : (ys : List ℕ) → drop i xs ≡ a ∷ ys → length ys ≡ length xs - (i + 1)
+        → find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) ys
+    go [] _ e = absurd (omega e)
+    go (_ ∷ []) _ e = absurd (omega e)
+    go (_ ∷ _ ∷ []) _ e = absurd (omega e)
+    go (b ∷ c ∷ d ∷ rest) eq _ = grind (eq, ne)
+
+pub find_head_end-step1 : (xs : List ℕ) (i a b : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b → (b ≢ 10) → i + 3 < length xs
+    → find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) (drop (i + 1) xs)
+find_head_end-step1 xs i a b e0 e1 ne lt =
+    let d0 = drop_next xs i e0 in
+    let d1 : drop (i + 1) xs ≡ b ∷ drop (i + 2) xs = grind (drop_next xs (i + 1) e1) in
+    go (drop (i + 2) xs) d0 d1 (length-drop (i + 2) xs)
+  where
+    go : (ys : List ℕ) → drop i xs ≡ a ∷ drop (i + 1) xs → drop (i + 1) xs ≡ b ∷ ys
+        → length ys ≡ length xs - (i + 2)
+        → find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) (drop (i + 1) xs)
+    go [] _ _ e = absurd (omega e)
+    go (_ ∷ []) _ _ e = absurd (omega e)
+    go (c ∷ d ∷ rest) eq0 eq1 _ = grind (eq0, eq1, ne)
+
+pub find_head_end-step2 : (xs : List ℕ) (i a b c : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b → get_elem? xs (i + 2) ≡ Some c
+    → (c ≢ 13) → i + 3 < length xs
+    → find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) (drop (i + 1) xs)
+find_head_end-step2 xs i a b c e0 e1 e2 ne lt =
+    let d0 = drop_next xs i e0 in
+    let d1 : drop (i + 1) xs ≡ b ∷ drop (i + 2) xs = grind (drop_next xs (i + 1) e1) in
+    let d2 : drop (i + 2) xs ≡ c ∷ drop (i + 3) xs = grind (drop_next xs (i + 2) e2) in
+    go (drop (i + 3) xs) d0 d1 d2 (length-drop (i + 3) xs)
+  where
+    go : (ys : List ℕ) → drop i xs ≡ a ∷ drop (i + 1) xs → drop (i + 1) xs ≡ b ∷ drop (i + 2) xs
+        → drop (i + 2) xs ≡ c ∷ ys → length ys ≡ length xs - (i + 3)
+        → find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) (drop (i + 1) xs)
+    go [] _ _ _ e = absurd (omega e)
+    go (d ∷ rest) eq0 eq1 eq2 _ = grind (eq0, eq1, eq2, ne)
+
+pub find_head_end-step3 : (xs : List ℕ) (i a b c d : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → get_elem? xs (i + 2) ≡ Some c → get_elem? xs (i + 3) ≡ Some d → (d ≢ 10)
+    → find_head_end_from i (drop i xs) ≡ find_head_end_from (i + 1) (drop (i + 1) xs)
+find_head_end-step3 xs i a b c d e0 e1 e2 e3 ne =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let d3 = drop_next xs (i + 3) e3 in
+    grind (d0, d1, d2, d3, ne)
+
+-- ---------------------------------------------------------------------------
+-- split_lines lemmas
+-- ---------------------------------------------------------------------------
+
+pub finish_line-snoc : (xs : List ℕ) (b : ℕ) → finish_line (xs ++ (b ∷ [])) ≡ (xs ++ (b ∷ [])) ∷ []
+finish_line-snoc [] b = refl
+finish_line-snoc (_ ∷ _) b = refl
+
+pub finish_line-nonempty : (ys : List ℕ) → 0 < length ys → finish_line ys ≡ ys ∷ []
+finish_line-nonempty [] lt = absurd (omega lt)
+finish_line-nonempty (_ ∷ _) _ = refl
+
+pub finish_line-cut : (xs : List ℕ) (a b : ℕ) → a < b → b ≤ length xs
+    → finish_line (cut xs a b) ≡ cut xs a b ∷ []
+finish_line-cut xs a b lt le =
+    let l1 = length-drop a (take b xs) in
+    let l2 = length-take b xs in
+    finish_line-nonempty (cut xs a b) (omega (lt, le, l1, l2))
+
+pub split_lines-crlf : (xs : List ℕ) (a i : ℕ) → get_elem? xs i ≡ Some 13 → get_elem? xs (i + 1) ≡ Some 10
+    → split_lines_from (cut xs a i) (drop i xs)
+        ≡ cut xs a i ∷ split_lines_from (cut xs (i + 2) (i + 2)) (drop (i + 2) xs)
+split_lines-crlf xs a i e0 e1 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    grind (d0, d1, cut-empty xs (i + 2))
+
+pub split_lines-last : (xs : List ℕ) (a i : ℕ) → a ≤ i → i < length xs → length xs ≤ i + 1
+    → split_lines_from (cut xs a i) (drop i xs)
+        ≡ split_lines_from (cut xs a (i + 1)) (drop (i + 1) xs)
+split_lines-last xs a i le lt len-le =
+    let p = has_some xs i lt in
+    let b = p.0 in
+    let eb = p.1 in
+    let d0 = drop_next xs i eb in
+    let gone : drop (i + 1) xs ≡ [] = drop_of_length-le xs {i = i + 1} len-le in
+    let cs = cut-snoc xs a i b eb le in
+    let fl = finish_line-snoc (cut xs a i) b in
+    grind (d0, gone, cs, fl)
+
+pub split_lines-other : (xs : List ℕ) (a i b c : ℕ) → a ≤ i
+    → get_elem? xs i ≡ Some b → get_elem? xs (i + 1) ≡ Some c → (eqb b 13 && eqb c 10) ≡ false
+    → split_lines_from (cut xs a i) (drop i xs)
+        ≡ split_lines_from (cut xs a (i + 1)) (drop (i + 1) xs)
+split_lines-other xs a i b c le e0 e1 ne =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let cs = cut-snoc xs a i b e0 le in
+    grind (d0, d1, cs, ne)
+
+-- ---------------------------------------------------------------------------
+-- split_urlencoded lemmas
+-- ---------------------------------------------------------------------------
+
+pub cut-cons : (xs : List ℕ) (a b x : ℕ) → a < b → b ≤ length xs → get_elem? xs a ≡ Some x
+    → cut xs a b ≡ x ∷ cut xs (a + 1) b
+cut-cons xs a b x lt le e =
+    let at : get_elem? (take b xs) a ≡ Some x = at_take xs b a lt ∙ e in
+    grind (drop_next (take b xs) a at)
+
+pub cut-nonempty : (xs : List ℕ) (a b : ℕ) → a < b → b ≤ length xs → 0 < length (cut xs a b)
+cut-nonempty xs a b lt le =
+    let l1 = length-drop a (take b xs) in
+    let l2 = length-take b xs in
+    omega (lt, le, l1, l2)
+
+pub pair_slices-snoc : (xs : List ℕ) (ps : List Pair) (p : Pair)
+    → pair_slices xs (ps ++ (p ∷ [])) ≡ pair_slices xs ps ++ (pair_slice xs p ∷ [])
+pair_slices-snoc xs [] p = refl
+pair_slices-snoc xs (_ ∷ rest) p = grind (pair_slices-snoc xs rest p)
+
+pub length-pair_slices : (xs : List ℕ) (ps : List Pair) → length (pair_slices xs ps) ≡ length ps
+length-pair_slices xs [] = refl
+length-pair_slices xs (_ ∷ rest) = grind (length-pair_slices xs rest)
+
+pub split_pair_at_eq-step : (xs : List ℕ) (a eq i b : ℕ) → a ≤ eq → eq < i → i ≤ length xs
+    → get_elem? xs eq ≡ Some b → (b ≢ 61)
+    → split_pair_at_eq (cut xs a eq) (cut xs eq i)
+        ≡ split_pair_at_eq (cut xs a (eq + 1)) (cut xs (eq + 1) i)
+split_pair_at_eq-step xs a eq i b le lt ile e ne =
+    let cc = cut-cons xs eq i b lt ile e in
+    let cs = cut-snoc xs a eq b e le in
+    grind (cc, cs, ne)
+
+pub split_pair_at_eq-hit : (xs : List ℕ) (a eq i : ℕ) → a ≤ eq → eq < i → i ≤ length xs
+    → get_elem? xs eq ≡ Some 61
+    → split_pair_at_eq (cut xs a eq) (cut xs eq i) ≡ (cut xs a eq , cut xs (eq + 1) i)
+split_pair_at_eq-hit xs a eq i le lt ile e =
+    let cc = cut-cons xs eq i 61 lt ile e in
+    grind (cc)
+
+pub split_pair_at_eq-miss : (xs : List ℕ) (a i : ℕ)
+    → split_pair_at_eq (cut xs a i) (cut xs i i) ≡ (cut xs a i , cut xs i i)
+split_pair_at_eq-miss xs a i = grind (cut-empty xs i)
+
+pub split_urlencoded-nonempty-end : (acc : List ℕ) → 0 < length acc
+    → 1 ≤ length (split_urlencoded_from acc [])
+split_urlencoded-nonempty-end [] lt = absurd (omega lt)
+split_urlencoded-nonempty-end (_ ∷ _) _ = omega
+
+pub split_urlencoded-nonempty-amp : (acc rest : List ℕ) → 0 < length acc
+    → 1 ≤ length (split_urlencoded_from acc (38 ∷ rest))
+split_urlencoded-nonempty-amp [] rest lt = absurd (omega lt)
+split_urlencoded-nonempty-amp (x ∷ xs) rest _ = grind
+
+pub split_urlencoded-push-end : (xs : List ℕ) (a n : ℕ) → a < n → n ≤ length xs
+    → split_urlencoded_from (cut xs a n) [] ≡ split_pair_at_eq [] (cut xs a n) ∷ []
+split_urlencoded-push-end xs a n lt le = go (cut xs a n) (cut-nonempty xs a n lt le)
+  where
+    go : (ys : List ℕ) → 0 < length ys → split_urlencoded_from ys [] ≡ split_pair_at_eq [] ys ∷ []
+    go [] h = absurd (omega h)
+    go (_ ∷ _) _ = refl
+
+pub split_urlencoded-push-amp : (xs : List ℕ) (a i : ℕ) → a < i → i ≤ length xs
+    → get_elem? xs i ≡ Some 38
+    → split_urlencoded_from (cut xs a i) (drop i xs)
+        ≡ split_pair_at_eq [] (cut xs a i) ∷ split_urlencoded_from (cut xs (i + 1) (i + 1)) (drop (i + 1) xs)
+split_urlencoded-push-amp xs a i lt le e =
+    let d = drop_next xs i e in
+    let ne : 0 < length (cut xs a i) = cut-nonempty xs a i lt le in
+    let nz : eqb (length (cut xs a i)) 0 ≡ false = grind (ne) in
+    grind (d, nz, cut-empty xs (i + 1))
+
+pub split_urlencoded-skip-amp : (xs : List ℕ) (i : ℕ) → get_elem? xs i ≡ Some 38
+    → split_urlencoded_from (cut xs i i) (drop i xs)
+        ≡ split_urlencoded_from (cut xs (i + 1) (i + 1)) (drop (i + 1) xs)
+split_urlencoded-skip-amp xs i e =
+    let d = drop_next xs i e in
+    grind (d, cut-empty xs i, cut-empty xs (i + 1))
+
+pub split_urlencoded-other : (xs : List ℕ) (a i b : ℕ) → a ≤ i → get_elem? xs i ≡ Some b → (b ≢ 38)
+    → split_urlencoded_from (cut xs a i) (drop i xs)
+        ≡ split_urlencoded_from (cut xs a (i + 1)) (drop (i + 1) xs)
+split_urlencoded-other xs a i b le e ne =
+    let d = drop_next xs i e in
+    let cs = cut-snoc xs a i b e le in
+    grind (d, cs, ne)

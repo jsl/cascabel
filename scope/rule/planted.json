@@ -1,0 +1,18 @@
+[
+  {"name": "guard forgets the tenant predicate (the caller's filter alone)", "file": "src/lib.rt",
+   "old": "    parts.push(predicate(account_field, account));\n", "new": ""},
+  {"name": "the predicate compares with != instead of =", "file": "src/lib.rt",
+   "old": "op: CmpOp::Eq, value: Value::Int(account.id) }", "new": "op: CmpOp::Ne, value: Value::Int(account.id) }"},
+  {"name": "scope_filter lets a global entity through unguarded", "file": "src/lib.rt",
+   "old": "Some(&Mark::Global) => Err(FilterRefused { why: Refusal::Global, filter }),", "new": "Some(&Mark::Global) => Ok(filter),"},
+  {"name": "scope_filter lets an unknown entity through unguarded", "file": "src/lib.rt",
+   "old": "None => Err(FilterRefused { why: Refusal::OutOfRange, filter }),", "new": "None => Ok(filter),"},
+  {"name": "scope_select drops the limit", "file": "src/lib.rt",
+   "old": "Ok(f) => Ok(Select { entity, filter: f, order, limit, offset }),", "new": "Ok(f) => Ok(Select { entity, filter: f, order, limit: None, offset }),"},
+  {"name": "in_tenant accepts any positive account", "file": "src/lib.rt",
+   "old": "if *n == account.id {", "new": "if *n > 0 {"},
+  {"name": "in_tenant reads the first column instead of the account column", "file": "src/lib.rt",
+   "old": "    match &values[a] {", "new": "    match &values[0] {"},
+  {"name": "ref_probe looks the target up without the tenant guard", "file": "src/lib.rt",
+   "old": "filter: guard(a, account, by_id),", "new": "filter: by_id,"}
+]

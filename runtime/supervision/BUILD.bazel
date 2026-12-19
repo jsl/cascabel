@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "cascabel_worker",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

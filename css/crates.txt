@@ -1,0 +1,16 @@
+# The lines the root build.sh needs for css/ (NAME PATH DEP...; see tools/agent/README.md).
+# cascabel_assets and cascabel_assets_shell are not in the root build.sh yet; their lines are
+# copied from assets/crates.txt so this folder builds on its own.
+crate cascabel_assets assets/src/lib.rt core std cascabel_crypto
+crate cascabel_assets_shell assets/shell/src/lib.rs core std cascabel_core cascabel_crypto cascabel cascabel_assets
+crate cascabel_css css/src/lib.rt core std cascabel_crypto cascabel_assets
+crate cascabel_css_html css/html/src/lib.rt core std cascabel_core cascabel_crypto cascabel_assets cascabel_css
+bin css_check css/tests/self_check.rs core std cascabel_crypto cascabel_assets cascabel_css
+bin css_example css/examples/minimal.rs core std cascabel_core cascabel_crypto cascabel cascabel_assets cascabel_assets_shell cascabel_css cascabel_css_html
+#! expect css_example unused=card_legacy
+#! expect css_example url=/assets/app-
+#! expect css_example html=<link rel="stylesheet" href="/assets/app-
+#! expect css_example <div class="card_root card_selected"><h2 class="card_title">Invoices</h2></div>
+bin css_browser_page css/examples/browser_page.rs core std cascabel_core cascabel_crypto cascabel cascabel_assets cascabel_assets_shell cascabel_css cascabel_css_html
+#! selfcheck css_browser_page
+#! expect css_browser_page unlinked status=200 unchanged=true finalize=import_refused

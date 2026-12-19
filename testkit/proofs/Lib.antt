@@ -1,0 +1,12 @@
+-- Proofs for crate `cascabel_testkit`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //testkit:cascabel_testkit.dev` and `bazel build //testkit:cascabel_testkit`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from native.List use elements, lengths
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths)

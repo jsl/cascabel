@@ -1,0 +1,85 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import check
+import metadata
+
+
+def rules():
+    return "<query>" + "".join(
+        f'<rule name="//a:a{suffix}" class="_library">'
+        '<boolean name="proved" value="true"/><boolean name="proves_on_build" value="true"/>'
+        '<label name="with_tests" value="//a:a.tests"/></rule>'
+        for suffix in ("", ".tests")) + "</query>"
+
+
+def graph():
+    targets = [{"id": 1, "label": "//a:a"}, {"id": 2, "label": "//a:a.tests"}]
+    return {"targets": targets, "actions": [
+        {"targetId": t["id"], "mnemonic": step, "arguments": ["rattle", "theorem", "--crate-name", "a"]}
+        for t in targets for step in sorted(check.STEPS)]}
+
+
+class VerifyTests(unittest.TestCase):
+    def run_report(self, fault="", xml=None, actions=None):
+        with tempfile.TemporaryDirectory(dir=check.ROOT) as directory:
+            stub = Path(directory) / "bazel"
+            stub.write_text("""#!/bin/sh
+case "$1" in
+query) echo "$RULES";;
+aquery) echo "$ACTIONS";;
+build) exit 0;;
+*) exit 3;;
+esac
+if [ "$1" = "$FAULT" ]; then exit 7; fi
+""")
+            stub.chmod(0o700)
+            env = dict(os.environ, BAZEL=str(stub), RULES=xml or rules(), LOGS=directory,
+                       VERIFY_STRICT="1", FAULT=fault, RATTLE_CHECKOUT="",
+                       ACTIONS=json.dumps(graph() if actions is None else actions))
+            result = subprocess.run(["./verify.sh"], cwd=check.ROOT, env=env,
+                                    text=True, capture_output=True)
+            return result.returncode, result.stdout
+
+    def test_partial_output_before_nonzero_exit_never_counts(self):
+        for phase in ["query", "aquery"]:
+            with self.subTest(phase=phase):
+                self.assertEqual(self.run_report(phase), (2, ""))
+
+    def test_empty_or_malformed_discovery_and_missing_opt_out_metadata(self):
+        for xml in ["<query/>", "<query>", rules().replace('name="proved"', 'name="other"')]:
+            self.assertEqual(self.run_report(xml=xml), (2, ""))
+
+    def test_incomplete_or_malformed_actions_are_unavailable(self):
+        data = graph()
+        data["actions"] = [a for a in data["actions"] if a["mnemonic"] != "RattleTheorem"]
+        for actions in [{}, data]:
+            self.assertEqual(self.run_report(actions=actions), (2, ""))
+
+    def test_opt_out_and_disabled_default_proofs_cannot_pass(self):
+        for flag in ["proved", "proves_on_build"]:
+            xml = rules().replace(f'name="{flag}" value="true"', f'name="{flag}" value="false"')
+            self.assertEqual(self.run_report(xml=xml)[0], 1)
+
+    def test_silently_truncated_theorem_arguments_are_unavailable(self):
+        xml = rules().replace("</rule>", '<list name="unproved"><string value="store"/></list></rule>')
+        self.assertEqual(self.run_report(xml=xml), (2, ""))
+
+    def test_no_exceptions_is_a_real_success(self):
+        status, report = self.run_report()
+        self.assertEqual(status, 0)
+        self.assertIn("| proved | none | none |", report)
+
+    def test_binary_requires_verdict_and_includes_foreign_assumptions(self):
+        data = graph()
+        with patch.object(metadata, "bazel", return_value=json.dumps(data)):
+            with self.assertRaisesRegex(ValueError, "RattleVerdict"):
+                metadata.direct("//a:a", "_binary", "//a:a", "//a:a.tests", {"//a:a": {}, "//a:a.tests": {}})
+        data["actions"].append({"targetId": 1, "mnemonic": "RattleVerdict",
+                                "arguments": ["rattle", "verdict", "--crate-name", "a", "--axiom", "ffi"]})
+        self.assertEqual(metadata.proof_actions(data)[2], {"//a:a": {"--axiom": {"ffi"}}})

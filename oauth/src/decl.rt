@@ -1,0 +1,508 @@
+// Provider declarations: what a reviewer reads about every external provider an app connects
+// to. A `Provider` names its authorize URL and redirect URI (`ProviderUrl`, built from a
+// checked host and path, never from text), its token endpoint (a `cascabel_fetch` endpoint the
+// app declared, so the token exchange goes through fetch's address rules), its scopes, and
+// where the client id and secret come from (settings, by default named after the provider).
+// `OAuthDecl::add` checks a provider against the app's `OutboundDecl`: the token endpoint must
+// exist, allow POST, and be `https` (plain `http` only to an `.internal()` loopback endpoint,
+// which the review table marks as a test fixture).
+
+use cascabel_core::{bytes_equal, push_all};
+use cascabel_fetch::{is_path_prefix, EndpointId, Host, Method, OutboundDecl, Scheme};
+use crate::text::{all_scope_bytes, all_vschar, is_name, is_setting, push_decimal};
+use crate::{OAuthError, DEFAULT_FLOW_TTL, MAX_CLIENT_ID, MAX_FLOW_TTL, MAX_ISSUER, MAX_PROVIDERS, MAX_SCOPE, MAX_SCOPES, MIN_FLOW_TTL};
+
+/// An absolute URL at a provider or in the app (an authorize URL, a redirect URI): `https`, a
+/// checked host, an optional port, a checked path. The only `http` form is
+/// `ProviderUrl::loopback`, for a test provider on 127.0.0.1.
+#[derive(Drop, Clone)]
+pub struct ProviderUrl {
+    secure: bool,
+    host: Host,
+    port: u16,
+    path: Vec<u8>,
+    ghost path_ok: { specs.all_prefix path ≡ true },
+}
+
+impl ProviderUrl {
+    /// `https://HOST/PATH` on port 443. `host` is a canonical DNS name or IPv4 literal (fetch's
+    /// rules); `path` starts with `/` and has no empty, `.` or `..` segment, query or fragment.
+    #[total]
+    pub fn https(host: &[u8], path: &[u8]) -> Result<ProviderUrl, OAuthError> {
+        let h = match Host::parse(host) {
+            Some(h) => h,
+            None => return Err(OAuthError::BadHost),
+        };
+        if !is_path_prefix(path) {
+            return Err(OAuthError::BadPath);
+        }
+        let mut p: Vec<u8> = Vec::new();
+        push_all(&mut p, path);
+        Ok(ProviderUrl { secure: true, host: h, port: 443, path: p })
+    }
+
+    /// `http://127.0.0.1:PORT/PATH`: a provider or callback on this machine, for tests only.
+    /// The review table marks it.
+    #[total]
+    pub fn loopback(port: u16, path: &[u8]) -> Result<ProviderUrl, OAuthError> {
+        if port == 0 {
+            return Err(OAuthError::BadPort);
+        }
+        let h = match Host::parse(b"127.0.0.1") {
+            Some(h) => h,
+            None => return Err(OAuthError::BadHost),
+        };
+        if !is_path_prefix(path) {
+            return Err(OAuthError::BadPath);
+        }
+        let mut p: Vec<u8> = Vec::new();
+        push_all(&mut p, path);
+        Ok(ProviderUrl { secure: false, host: h, port, path: p })
+    }
+
+    /// The same URL on another port (`https` only; a loopback URL names its port already).
+    #[total]
+    pub fn port(mut self, port: u16) -> Result<ProviderUrl, OAuthError> {
+        if port == 0 || !self.secure {
+            return Err(OAuthError::BadPort);
+        }
+        self.port = port;
+        Ok(self)
+    }
+
+    #[total]
+    pub fn is_secure(&self) -> bool {
+        self.secure
+    }
+
+    #[total]
+    pub fn host(&self) -> &[u8] {
+        self.host.as_bytes()
+    }
+
+    #[total]
+    pub fn port_number(&self) -> u16 {
+        self.port
+    }
+
+    #[total]
+    pub fn path(&self) -> &[u8] {
+        self.path.as_slice()
+    }
+
+    /// Appends the URL: scheme, host, the port unless it is the scheme's default, the path.
+    #[total]
+    pub fn push_to(&self, out: &mut Vec<u8>) {
+        if self.secure {
+            push_all(out, b"https://");
+        } else {
+            push_all(out, b"http://");
+        }
+        push_all(out, self.host.as_bytes());
+        if (self.secure && self.port != 443) || (!self.secure && self.port != 80) {
+            out.push(58);
+            push_decimal(out, self.port as u64);
+        }
+        push_all(out, self.path.as_slice());
+    }
+
+    /// The URL as bytes.
+    #[total]
+    pub fn text(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        self.push_to(&mut out);
+        out
+    }
+}
+
+/// How the client authenticates at the token endpoint (RFC 6749 §2.3.1).
+#[derive(Drop, Clone, Copy)]
+pub enum ClientAuth {
+    /// HTTP Basic with the form-encoded id and secret (`client_secret_basic`, the default).
+    Basic,
+    /// `client_id` and `client_secret` in the form body (`client_secret_post`).
+    Post,
+}
+
+/// Where the client id comes from.
+#[derive(Drop, Clone)]
+pub enum ClientIdSource {
+    /// Written in the declaration (a client id is public; it appears in every authorize URL).
+    Literal(Vec<u8>),
+    /// Read from a setting at start-up.
+    Setting(Vec<u8>),
+}
+
+/// Where the client secret comes from. A secret is never written in a declaration.
+#[derive(Drop, Clone)]
+pub enum SecretSource {
+    /// A public client (a native or single-page app): no secret, PKCE only.
+    Public,
+    /// Read from a setting at start-up, sent as `ClientAuth` says.
+    Setting(Vec<u8>, ClientAuth),
+}
+
+/// One external provider, declared once. Build it with `Provider::new` and the methods below;
+/// `OAuthDecl::add` checks it against the app's outbound declaration.
+#[derive(Drop, Clone)]
+pub struct Provider {
+    name: Vec<u8>,
+    authorize: ProviderUrl,
+    token: EndpointId,
+    redirect: ProviderUrl,
+    scopes: Vec<Vec<u8>>,
+    client_id: ClientIdSource,
+    secret: SecretSource,
+    flow_ttl: u64,
+    issuer: Vec<u8>,
+    iss_required: bool,
+    ghost ttl_ok: { (types.MIN_FLOW_TTL ≤ flow_ttl) × (flow_ttl ≤ types.MAX_FLOW_TTL) },
+    ghost scopes_ok: { length scopes ≤ types.MAX_SCOPES },
+}
+
+/// `OAUTH_` ++ upper-case `name` ++ `suffix`: the setting names a provider gets by default.
+#[total]
+fn setting_name(name: &[u8], suffix: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"OAUTH_");
+    for &b in name {
+        if b >= 97 && b <= 122 {
+            out.push(b - 32);
+        } else {
+            out.push(b);
+        }
+    }
+    push_all(&mut out, suffix);
+    out
+}
+
+impl Provider {
+    /// A provider with safe defaults: no scopes yet, a confidential client whose id and secret
+    /// are read from the settings `OAUTH_<NAME>_CLIENT_ID` and `OAUTH_<NAME>_CLIENT_SECRET`
+    /// (HTTP Basic), flows that expire after `DEFAULT_FLOW_TTL` seconds, PKCE S256 always.
+    /// `name` is 1 to 40 bytes of `a-z`, `0-9`, `_`. `token` is an endpoint of the app's
+    /// `OutboundDecl`; `redirect` is the app's own callback URL, which this provider must know.
+    #[total]
+    pub fn new(name: &[u8], authorize: ProviderUrl, token: EndpointId, redirect: ProviderUrl) -> Result<Provider, OAuthError> {
+        if !is_name(name) {
+            return Err(OAuthError::BadName);
+        }
+        let mut n: Vec<u8> = Vec::new();
+        push_all(&mut n, name);
+        let id = setting_name(name, b"_CLIENT_ID");
+        let secret = setting_name(name, b"_CLIENT_SECRET");
+        Ok(Provider {
+            name: n,
+            authorize,
+            token,
+            redirect,
+            scopes: Vec::new(),
+            client_id: ClientIdSource::Setting(id),
+            secret: SecretSource::Setting(secret, ClientAuth::Basic),
+            flow_ttl: DEFAULT_FLOW_TTL,
+            issuer: Vec::new(),
+            iss_required: false,
+        })
+    }
+
+    /// Requests one more scope (RFC 6749 §3.3 scope-token: 1 to 64 visible bytes but `"` and
+    /// `\`). Duplicates are ignored; at most `MAX_SCOPES`.
+    #[total]
+    pub fn scope(mut self, scope: &[u8]) -> Result<Provider, OAuthError> {
+        if scope.len() == 0 || scope.len() > MAX_SCOPE || !all_scope_bytes(scope) {
+            return Err(OAuthError::BadScope);
+        }
+        for s in self.scopes.as_slice() {
+            if bytes_equal(s.as_slice(), scope) {
+                return Ok(self);
+            }
+        }
+        if self.scopes.len() >= MAX_SCOPES {
+            return Err(OAuthError::TooManyScopes);
+        }
+        let mut s: Vec<u8> = Vec::new();
+        push_all(&mut s, scope);
+        self.scopes.push(s);
+        Ok(self)
+    }
+
+    /// The client id, written here (it is public).
+    #[total]
+    pub fn client_id(mut self, id: &[u8]) -> Result<Provider, OAuthError> {
+        if id.len() == 0 || id.len() > MAX_CLIENT_ID || !all_vschar(id) {
+            return Err(OAuthError::BadClientId);
+        }
+        let mut v: Vec<u8> = Vec::new();
+        push_all(&mut v, id);
+        self.client_id = ClientIdSource::Literal(v);
+        Ok(self)
+    }
+
+    /// The client id, from the setting `name` instead of the default one.
+    #[total]
+    pub fn client_id_setting(mut self, name: &[u8]) -> Result<Provider, OAuthError> {
+        if !is_setting(name) {
+            return Err(OAuthError::BadSetting);
+        }
+        let mut v: Vec<u8> = Vec::new();
+        push_all(&mut v, name);
+        self.client_id = ClientIdSource::Setting(v);
+        Ok(self)
+    }
+
+    /// The client secret, from the setting `name` instead of the default one, sent as `auth`.
+    #[total]
+    pub fn client_secret_setting(mut self, name: &[u8], auth: ClientAuth) -> Result<Provider, OAuthError> {
+        if !is_setting(name) {
+            return Err(OAuthError::BadSetting);
+        }
+        let mut v: Vec<u8> = Vec::new();
+        push_all(&mut v, name);
+        self.secret = SecretSource::Setting(v, auth);
+        Ok(self)
+    }
+
+    /// A public client: no secret is sent; PKCE alone binds the code to this flow.
+    #[total]
+    pub fn public_client(mut self) -> Provider {
+        self.secret = SecretSource::Public;
+        self
+    }
+
+    /// How long a flow may take, from `begin` to the callback: 30 s to 1 h.
+    #[total]
+    pub fn flow_ttl(mut self, seconds: u64) -> Result<Provider, OAuthError> {
+        if seconds < MIN_FLOW_TTL || seconds > MAX_FLOW_TTL {
+            return Err(OAuthError::BadTtl);
+        }
+        self.flow_ttl = seconds;
+        Ok(self)
+    }
+
+    /// An OpenID Connect provider with issuer `issuer` (compared byte for byte with the ID
+    /// token's `iss` and a callback's `iss`, RFC 9207). Adds the `openid` scope and a nonce to
+    /// every flow.
+    #[total]
+    pub fn openid(mut self, issuer: &[u8]) -> Result<Provider, OAuthError> {
+        if issuer.len() == 0 || issuer.len() > MAX_ISSUER || !all_vschar(issuer) {
+            return Err(OAuthError::BadIssuer);
+        }
+        let mut v: Vec<u8> = Vec::new();
+        push_all(&mut v, issuer);
+        self.issuer = v;
+        self.scope(b"openid")
+    }
+
+    /// Every callback must carry `iss` naming this provider's issuer (RFC 9207: for a
+    /// provider that advertises `authorization_response_iss_parameter_supported`). Without
+    /// it, a callback with no `iss` is accepted and one with another `iss` is refused; with
+    /// it, a missing `iss` is refused too. Only after `openid` (`BadIssuer` otherwise).
+    #[total]
+    pub fn requires_iss(mut self) -> Result<Provider, OAuthError> {
+        if self.issuer.len() == 0 {
+            return Err(OAuthError::BadIssuer);
+        }
+        self.iss_required = true;
+        Ok(self)
+    }
+
+    /// Whether every callback must name the issuer (`requires_iss`).
+    #[total]
+    pub fn iss_required(&self) -> bool {
+        self.iss_required
+    }
+
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn authorize(&self) -> &ProviderUrl {
+        &self.authorize
+    }
+
+    #[total]
+    pub fn token_endpoint(&self) -> EndpointId {
+        self.token
+    }
+
+    #[total]
+    pub fn redirect(&self) -> &ProviderUrl {
+        &self.redirect
+    }
+
+    #[total]
+    pub fn scopes(&self) -> &[Vec<u8>] {
+        self.scopes.as_slice()
+    }
+
+    #[total]
+    pub fn client_id_source(&self) -> &ClientIdSource {
+        &self.client_id
+    }
+
+    #[total]
+    pub fn secret_source(&self) -> &SecretSource {
+        &self.secret
+    }
+
+    #[total]
+    pub fn ttl(&self) -> u64
+        ensures { (types.MIN_FLOW_TTL ≤ result) × (result ≤ types.MAX_FLOW_TTL) }
+    {
+        self.flow_ttl
+    }
+
+    /// Whether this is an OpenID Connect provider (it declared an issuer).
+    #[total]
+    pub fn is_openid(&self) -> bool {
+        self.issuer.len() > 0
+    }
+
+    /// The declared issuer; empty unless `is_openid`.
+    #[total]
+    pub fn issuer(&self) -> &[u8] {
+        self.issuer.as_slice()
+    }
+
+    /// The scopes joined by single spaces, as the authorize URL sends them.
+    #[total]
+    pub fn scope_text(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        for s in self.scopes.as_slice() {
+            if out.len() > 0 {
+                out.push(32);
+            }
+            push_all(&mut out, s.as_slice());
+        }
+        out
+    }
+}
+
+/// A handle to a declared provider. Only `OAuthDecl::add` and `find` make one. It holds the
+/// provider's position and a 64-bit FNV-1a tag of its name; `OAuthDecl::provider` checks
+/// both, so a handle from another declaration resolves only to a provider of the same name.
+#[derive(Drop, Clone, Copy)]
+pub struct ProviderId {
+    index: usize,
+    tag: u64,
+}
+
+/// FNV-1a (64 bit) of a provider name: the tag a `ProviderId` carries.
+#[total]
+fn name_tag(name: &[u8]) -> u64 {
+    let mut h: u64 = 14695981039346656037;
+    for &b in name {
+        h = (h ^ (b as u64)).wrapping_mul(1099511628211);
+    }
+    h
+}
+
+impl ProviderId {
+    #[total]
+    pub fn index(&self) -> usize
+        ensures { result ≡ self.now.index }
+    {
+        self.index
+    }
+}
+
+/// Whether the endpoint `token` of `outbound` may carry a token exchange: it exists, allows
+/// POST, and is `https`, or plain `http` to an `.internal()` endpoint on 127.0.0.1 (a test
+/// provider on this machine).
+#[total]
+pub fn check_token_endpoint(outbound: &OutboundDecl, token: EndpointId) -> Result<(), OAuthError> {
+    let e = match outbound.endpoint(token) {
+        Ok(e) => e,
+        Err(_) => return Err(OAuthError::UnknownEndpoint),
+    };
+    if !e.allows(Method::Post) {
+        return Err(OAuthError::PostNotAllowed);
+    }
+    match e.scheme() {
+        Scheme::Https => Ok(()),
+        Scheme::Http => {
+            if e.is_internal() && bytes_equal(e.host().as_bytes(), b"127.0.0.1") {
+                Ok(())
+            } else {
+                Err(OAuthError::InsecureEndpoint)
+            }
+        }
+    }
+}
+
+/// Every provider an app connects to. A reviewer reads it as a table (`describe_markdown` in
+/// the shell).
+#[derive(Drop, Clone)]
+pub struct OAuthDecl {
+    providers: Vec<Provider>,
+    ghost bounded: { length providers ≤ types.MAX_PROVIDERS },
+}
+
+impl OAuthDecl {
+    #[total]
+    pub fn new() -> OAuthDecl {
+        OAuthDecl { providers: Vec::new() }
+    }
+
+    /// Declares `p`, checked against `outbound` (`check_token_endpoint`). Names are unique;
+    /// at most `MAX_PROVIDERS`.
+    #[total]
+    pub fn add(&mut self, p: Provider, outbound: &OutboundDecl) -> Result<ProviderId, OAuthError>
+        ensures { (id : types.decl-ProviderId) → result ≡ Ok id → id.index < length self.new.providers }
+    {
+        if self.providers.len() >= MAX_PROVIDERS {
+            return Err(OAuthError::TooManyProviders);
+        }
+        for q in self.providers.as_slice() {
+            if bytes_equal(q.name.as_slice(), p.name.as_slice()) {
+                return Err(OAuthError::DuplicateProvider);
+            }
+        }
+        match check_token_endpoint(outbound, p.token) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let index = self.providers.len();
+        let tag = name_tag(p.name.as_slice());
+        self.providers.push(p);
+        Ok(ProviderId { index, tag })
+    }
+
+    #[total]
+    pub fn providers(&self) -> &[Provider] {
+        self.providers.as_slice()
+    }
+
+    /// The provider behind `id`; `UnknownProvider` when `id` names no provider of this
+    /// declaration: out of range, or a handle from another declaration whose provider at that
+    /// position has another name.
+    #[total]
+    pub fn provider(&self, id: ProviderId) -> Result<&Provider, OAuthError> {
+        if id.index >= self.providers.len() {
+            return Err(OAuthError::UnknownProvider);
+        }
+        let p = &self.providers.as_slice()[id.index];
+        if name_tag(p.name.as_slice()) != id.tag {
+            return Err(OAuthError::UnknownProvider);
+        }
+        Ok(p)
+    }
+
+    /// The provider declared under `name`.
+    #[total]
+    pub fn find(&self, name: &[u8]) -> Option<ProviderId>
+        ensures { (id : types.decl-ProviderId) → result ≡ Some id → (id.index < length self.now.providers) × specs.provider_has_name self.now.providers id.index name.now }
+    {
+        let n = self.providers.len();
+        let mut i: usize = 0;
+        while i < n {
+            if bytes_equal(self.providers.as_slice()[i].name.as_slice(), name) {
+                return Some(ProviderId { index: i, tag: name_tag(name) });
+            }
+            i += 1;
+        }
+        None
+    }
+}

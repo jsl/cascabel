@@ -1,0 +1,468 @@
+//! The chunked decoder (RFC 9112 §7.1): `size [ext] CRLF data CRLF ... 0 [ext] CRLF
+//! trailers CRLF`, one byte at a time. `step` is `specs.next` and `specs.emit`; `feed` is
+//! `specs.run` and `specs.emitted` over a slice, stopping where the body ends. The
+//! theorems about the machine (specs/Theorems.antt) are what make it safe to feed slices of
+//! any size: the result never depends on where the reads were split.
+
+use cascabel_core::{hex_value, is_hex, is_token_byte, lower};
+
+use crate::{
+    Decoder, Error, Status, E_BAD_EXT, E_BAD_SIZE, E_BAD_TRAILER, E_BARE_CR, E_BARE_LF, E_BODY_TOO_LARGE,
+    E_CHUNK_TOO_LARGE, E_EXT_REFUSED, E_FORBIDDEN_TRAILER, E_LINE_TOO_LONG, E_MISSING_END, E_OBS_FOLD,
+    E_SIZE_TOO_LONG, E_TOO_MANY_TRAILERS, E_TRAILER_REFUSED, P_DATA, P_DATA_CR, P_DATA_LF, P_DONE, P_END_LF,
+    P_EXT, P_REFUSED, P_SIZE, P_SIZE_LF, P_SIZE_START, P_SIZE_WS, P_TRAILER_LF, P_TRAILER_NAME,
+    P_TRAILER_START, P_TRAILER_VALUE,
+};
+
+// The largest chunk size that can take one more hex digit without passing 2^64.
+const SIZE_GUARD: u64 = 1152921504606846976;
+
+/// A space or a tab.
+#[total]
+pub fn is_ows(b: u8) -> bool
+    ensures { result ≡ specs.is_ows b }
+{
+    b == 32 || b == 9
+}
+
+/// A byte allowed in a chunk extension or trailer value: tab, space, visible ASCII, obs-text.
+#[total]
+pub fn is_text_byte(b: u8) -> bool
+    ensures { result ≡ specs.text_byte b }
+{
+    b == 9 || (b >= 32 && b <= 126) || b >= 128
+}
+
+/// Byte-string equality.
+#[total]
+pub fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.leq a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether a lower-cased field name must not appear in a trailer section.
+#[total]
+pub fn is_forbidden_trailer(name: &[u8]) -> bool
+    ensures { result ≡ specs.forbidden_trailer name.now }
+{
+    same_bytes(name, b"content-length")
+        || same_bytes(name, b"transfer-encoding")
+        || same_bytes(name, b"host")
+        || same_bytes(name, b"trailer")
+        || same_bytes(name, b"te")
+        || same_bytes(name, b"connection")
+        || same_bytes(name, b"keep-alive")
+        || same_bytes(name, b"upgrade")
+        || same_bytes(name, b"expect")
+        || same_bytes(name, b"content-encoding")
+        || same_bytes(name, b"content-type")
+        || same_bytes(name, b"content-range")
+        || same_bytes(name, b"authorization")
+        || same_bytes(name, b"proxy-authorization")
+        || same_bytes(name, b"cookie")
+        || same_bytes(name, b"set-cookie")
+        || same_bytes(name, b"max-forwards")
+}
+
+#[total]
+fn fail(d: &mut Decoder, e: u8)
+    ensures { d.new ≡ specs.fail d.old e }
+{
+    d.phase = P_REFUSED;
+    d.error = e;
+}
+
+#[total]
+fn go(d: &mut Decoder, p: u8, n: u64, line: u64)
+    ensures { d.new ≡ specs.go d.old p n line }
+{
+    d.phase = p;
+    d.n = n;
+    d.line = line;
+}
+
+#[total]
+fn full(d: &Decoder) -> bool
+    ensures { result ≡ specs.full d.now }
+{
+    d.line >= d.limits.max_line
+}
+
+#[total]
+fn next0(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next0 d.old b }
+{
+    if is_hex(b) {
+        let v = hex_value(b) as u64;
+        if v > d.limits.max_chunk {
+            fail(d, E_CHUNK_TOO_LARGE);
+        } else {
+            go(d, P_SIZE, v, 1);
+        }
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else {
+        fail(d, E_BAD_SIZE);
+    }
+}
+
+#[total]
+fn next1(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next1 d.old b }
+{
+    if is_hex(b) {
+        if d.line >= 16 {
+            fail(d, E_SIZE_TOO_LONG);
+        } else if d.n >= SIZE_GUARD {
+            fail(d, E_CHUNK_TOO_LARGE);
+        } else {
+            let v = d.n * 16 + (hex_value(b) as u64);
+            if v > d.limits.max_chunk {
+                fail(d, E_CHUNK_TOO_LARGE);
+            } else {
+                let l = d.line + 1;
+                go(d, P_SIZE, v, l);
+            }
+        }
+    } else if b == 59 {
+        if d.limits.refuse_extensions {
+            fail(d, E_EXT_REFUSED);
+        } else if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            let k = d.n;
+            let l = d.line + 1;
+            go(d, P_EXT, k, l);
+        }
+    } else if is_ows(b) {
+        if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            let k = d.n;
+            let l = d.line + 1;
+            go(d, P_SIZE_WS, k, l);
+        }
+    } else if b == 13 {
+        let k = d.n;
+        let l = d.line;
+        go(d, P_SIZE_LF, k, l);
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else {
+        fail(d, E_BAD_SIZE);
+    }
+}
+
+#[total]
+fn next2(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next2 d.old b }
+{
+    if is_ows(b) {
+        if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            let k = d.n;
+            let l = d.line + 1;
+            go(d, P_SIZE_WS, k, l);
+        }
+    } else if b == 59 {
+        if d.limits.refuse_extensions {
+            fail(d, E_EXT_REFUSED);
+        } else if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            let k = d.n;
+            let l = d.line + 1;
+            go(d, P_EXT, k, l);
+        }
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else {
+        fail(d, E_BAD_SIZE);
+    }
+}
+
+#[total]
+fn next3(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next3 d.old b }
+{
+    if b == 13 {
+        let k = d.n;
+        let l = d.line;
+        go(d, P_SIZE_LF, k, l);
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else if is_text_byte(b) {
+        if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            let k = d.n;
+            let l = d.line + 1;
+            go(d, P_EXT, k, l);
+        }
+    } else {
+        fail(d, E_BAD_EXT);
+    }
+}
+
+#[total]
+fn next4(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next4 d.old b }
+{
+    if b == 10 {
+        if d.n == 0 {
+            go(d, P_TRAILER_START, 0, 0);
+        } else if d.total > d.limits.max_total || d.n > d.limits.max_total - d.total {
+            fail(d, E_BODY_TOO_LARGE);
+        } else {
+            let k = d.n;
+            go(d, P_DATA, k, 0);
+        }
+    } else {
+        fail(d, E_BARE_CR);
+    }
+}
+
+#[total]
+fn next5(d: &mut Decoder, b: u8, out: &mut Vec<u8>)
+    ensures { d.new ≡ specs.next5 d.old b }
+    ensures { out.new ≡ out.old ++ specs.emit5 d.old b }
+{
+    if d.n == 0 || d.total >= d.limits.max_total {
+        fail(d, E_BODY_TOO_LARGE);
+    } else {
+        out.push(b);
+        d.phase = if d.n == 1 { P_DATA_CR } else { P_DATA };
+        d.n = d.n - 1;
+        d.total = d.total + 1;
+    }
+}
+
+#[total]
+fn next6(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next6 d.old b }
+{
+    if b == 13 {
+        go(d, P_DATA_LF, 0, 0);
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else {
+        fail(d, E_MISSING_END);
+    }
+}
+
+#[total]
+fn next7(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next7 d.old b }
+{
+    if b == 10 {
+        go(d, P_SIZE_START, 0, 0);
+    } else {
+        fail(d, E_BARE_CR);
+    }
+}
+
+#[total]
+fn next8(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next8 d.old b }
+{
+    if b == 13 {
+        go(d, P_END_LF, 0, 0);
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else if is_ows(b) {
+        fail(d, E_OBS_FOLD);
+    } else if is_token_byte(b) {
+        if d.limits.refuse_trailers {
+            fail(d, E_TRAILER_REFUSED);
+        } else if d.count >= d.limits.max_trailers {
+            fail(d, E_TOO_MANY_TRAILERS);
+        } else {
+            let mut name: Vec<u8> = Vec::new();
+            name.push(lower(b));
+            d.name = name;
+            d.phase = P_TRAILER_NAME;
+            d.line = 1;
+            d.count = d.count + 1;
+        }
+    } else {
+        fail(d, E_BAD_TRAILER);
+    }
+}
+
+#[total]
+fn next9(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next9 d.old b }
+{
+    if is_token_byte(b) {
+        if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            d.name.push(lower(b));
+            d.phase = P_TRAILER_NAME;
+            d.line = d.line + 1;
+        }
+    } else if b == 58 {
+        if is_forbidden_trailer(d.name.as_slice()) {
+            fail(d, E_FORBIDDEN_TRAILER);
+        } else if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            let k = d.n;
+            let l = d.line + 1;
+            go(d, P_TRAILER_VALUE, k, l);
+        }
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else {
+        fail(d, E_BAD_TRAILER);
+    }
+}
+
+#[total]
+fn next10(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next10 d.old b }
+{
+    if b == 13 {
+        let k = d.n;
+        let l = d.line;
+        go(d, P_TRAILER_LF, k, l);
+    } else if b == 10 {
+        fail(d, E_BARE_LF);
+    } else if is_text_byte(b) {
+        if full(d) {
+            fail(d, E_LINE_TOO_LONG);
+        } else {
+            let k = d.n;
+            let l = d.line + 1;
+            go(d, P_TRAILER_VALUE, k, l);
+        }
+    } else {
+        fail(d, E_BAD_TRAILER);
+    }
+}
+
+#[total]
+fn next11(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next11 d.old b }
+{
+    if b == 10 {
+        go(d, P_TRAILER_START, 0, 0);
+    } else {
+        fail(d, E_BARE_CR);
+    }
+}
+
+#[total]
+fn next12(d: &mut Decoder, b: u8)
+    ensures { d.new ≡ specs.next12 d.old b }
+{
+    if b == 10 {
+        go(d, P_DONE, 0, 0);
+    } else {
+        fail(d, E_BARE_CR);
+    }
+}
+
+/// One byte of input: the transition `specs.next`, and the body bytes `specs.emit` (the
+/// byte itself, inside chunk data). A finished decoder is left as it is.
+#[total]
+pub fn step(d: &mut Decoder, b: u8, out: &mut Vec<u8>)
+    ensures { d.new ≡ specs.next d.old b }
+    ensures output { out.new ≡ out.old ++ specs.emit d.old b }
+{
+    let p = d.phase;
+    if p == 0 {
+        next0(d, b);
+    } else if p == 1 {
+        next1(d, b);
+    } else if p == 2 {
+        next2(d, b);
+    } else if p == 3 {
+        next3(d, b);
+    } else if p == 4 {
+        next4(d, b);
+    } else if p == 5 {
+        next5(d, b, out);
+    } else if p == 6 {
+        next6(d, b);
+    } else if p == 7 {
+        next7(d, b);
+    } else if p == 8 {
+        next8(d, b);
+    } else if p == 9 {
+        next9(d, b);
+    } else if p == 10 {
+        next10(d, b);
+    } else if p == 11 {
+        next11(d, b);
+    } else if p == 12 {
+        next12(d, b);
+    }
+}
+
+/// Whether the body is complete or refused (no more input is taken).
+#[total]
+pub fn is_finished(d: &Decoder) -> bool
+    ensures { result ≡ specs.finished d.now }
+{
+    d.phase >= P_DONE
+}
+
+/// Where the decoder is: still reading, done, or refused (with why).
+#[total]
+pub fn status(d: &Decoder) -> Status
+    ensures more { d.now.phase < 13 → result ≡ types.Status.NeedMore }
+    ensures done { d.now.phase ≡ 13 → result ≡ types.Status.Done }
+    ensures refused { 14 ≤ d.now.phase → result ≢ types.Status.NeedMore }
+    ensures refused_only { (e : types.Error) → result ≡ types.Status.Refused e → 14 ≤ d.now.phase }
+{
+    if d.phase < P_DONE {
+        Status::NeedMore
+    } else if d.phase == P_DONE {
+        Status::Done
+    } else {
+        Status::Refused(Error::from_number(d.error))
+    }
+}
+
+/// Feeds a slice of the input. Body bytes are appended to `out`; the result is how many
+/// input bytes were taken. It stops early only when the body is complete or refused, so
+/// bytes after the result belong to the next message (pipelining). Feeding a slice in
+/// several calls gives exactly what one call gives (`specs.Theorems.split_*`).
+#[total]
+pub fn feed(d: &mut Decoder, input: &[u8], out: &mut Vec<u8>) -> usize
+    ensures whole { d.new ≡ specs.run d.old input.now }
+    ensures whole_output { out.new ≡ out.old ++ specs.emitted d.old input.now }
+    ensures consumed { result ≤ length input.now }
+    ensures prefix { d.new ≡ specs.run d.old (take result input.now) }
+    ensures stops { result < length input.now → specs.finished d.new ≡ true }
+    ensures progress { 0 < length input.now → specs.finished d.old ≡ false → 0 < result }
+    ensures first { 0 < result → specs.finished (specs.run d.old (take (result - 1) input.now)) ≡ false }
+    ensures bounded { d.old.total + (length out.new - length out.old) ≤ d.old.lim.max_total }
+    ensures counted { d.new.total ≡ d.old.total + (length out.new - length out.old) }
+    ensures same_limits { d.new.lim ≡ d.old.lim }
+{
+    // Reading `total` brings the decoder's invariant (`total ≤ max_total`) into the proof.
+    let _within = d.total();
+    let mut i: usize = 0;
+    while i < input.len() {
+        if is_finished(d) {
+            return i;
+        }
+        step(d, input[i], out);
+        i += 1;
+    }
+    i
+}

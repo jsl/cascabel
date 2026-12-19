@@ -1,0 +1,860 @@
+//! Aggregate lists: rows of a list grouped by declared fields, with a count and sums.
+//!
+//! An `AggDecl` is declared over a checked `ListDecl` (its base) and may only group or sum what
+//! that list shows: a group is a shown field (or a Ref the list shows through a join), with an
+//! optional date bucket over a field with a date format; a sum is a shown Int field. Its query
+//! is the base list's query (the same filters and search, parsed by `query::parse`) plus its
+//! own `size` and `page`; `sort` and `after` are refused, because groups are always in key order.
+//!
+//! The rows are read with the base list's own statement (`plan::statement`: tenant first,
+//! proved), page by page, and folded into `Groups` here. db_query's `Statement` has no GROUP BY,
+//! so nothing is pushed to SQL: this is sound over the existing AST, and bounded by the
+//! caller's row bound (the shell refuses past it). `Grouping` has private fields and only `add`
+//! changes it: each row updates its group and the totals together or not at all, and a row
+//! through a declaration of another shape is refused, so the totals are the sums of the groups
+//! (tested, not proved). `Grouping::finish` gives the read-only `Groups`. A sum that does not
+//! fit in i64 refuses the aggregate. Grouping n rows costs O(n log n + n * FRESH_GROUPS) plus
+//! O(n) per `FRESH_GROUPS` new groups, in any row order.
+
+use db_schema::{int_text, is_identifier, Row, Value};
+
+use crate::decl::{contains, Kind, ListDecl, MAX_PAGE_NUMBER, MAX_PAGE_SIZE};
+use crate::error::{DeclCode, DeclIssue, ListError, QueryCode, QueryIssue};
+use crate::format::{bucket_start, Bucket, Format};
+use crate::query::{parse, print, ListQuery};
+
+/// Most group fields of one aggregate.
+pub const MAX_GROUPS: usize = 4;
+/// Most sums of one aggregate.
+pub const MAX_SUMS: usize = 8;
+
+/// One group: a field of the base list, optionally bucketed by date.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Group {
+    pub field: usize,
+    pub bucket: Option<Bucket>,
+}
+
+/// A checked aggregate declaration. Private fields: the only constructor is
+/// `AggBuilder::finish`; the invariant says what it checked of the page sizes.
+#[derive(Drop, Clone)]
+pub struct AggDecl {
+    name: String,
+    base: ListDecl,
+    groups: Vec<Group>,
+    sums: Vec<usize>,
+    default_size: u32,
+    max_size: u32,
+    csv: bool,
+    ghost sized: { (1 ≤ default_size) × (default_size ≤ max_size) × (max_size ≤ 500) },
+}
+
+/// The aggregate being written. Nothing is checked until `finish`.
+#[derive(Drop, Clone)]
+pub struct AggBuilder {
+    name: String,
+    groups: Vec<Group>,
+    sums: Vec<usize>,
+    default_size: u32,
+    max_size: u32,
+    csv: bool,
+}
+
+/// Starts the declaration of aggregate `name`. Defaults: 25 groups a page, at most 100; no CSV.
+#[total]
+pub fn aggregate(name: &str) -> AggBuilder {
+    AggBuilder {
+        name: String::from(name),
+        groups: Vec::new(),
+        sums: Vec::new(),
+        default_size: 25,
+        max_size: 100,
+        csv: false,
+    }
+}
+
+impl AggBuilder {
+    /// Group by the field's value.
+    #[total]
+    pub fn group(mut self, field: usize) -> AggBuilder {
+        self.groups.push(Group { field, bucket: None });
+        self
+    }
+
+    /// Group by the date bucket of the field (which must have a date format in the base list).
+    #[total]
+    pub fn group_by(mut self, field: usize, bucket: Bucket) -> AggBuilder {
+        self.groups.push(Group { field, bucket: Some(bucket) });
+        self
+    }
+
+    /// Sum the Int field in every group and in the totals.
+    #[total]
+    pub fn sum(mut self, field: usize) -> AggBuilder {
+        self.sums.push(field);
+        self
+    }
+
+    #[total]
+    pub fn page_size(mut self, default: u32, max: u32) -> AggBuilder {
+        self.default_size = default;
+        self.max_size = max;
+        self
+    }
+
+    /// The aggregate may be downloaded as CSV (every group, then the totals).
+    #[total]
+    pub fn csv(mut self) -> AggBuilder {
+        self.csv = true;
+        self
+    }
+
+    /// Checks the aggregate against its base list. Every problem is reported.
+    #[total]
+    pub fn finish(self, base: &ListDecl) -> Result<AggDecl, Vec<DeclIssue>> {
+        let mut issues: Vec<DeclIssue> = Vec::new();
+        if !is_identifier(&self.name) {
+            issues.push(DeclIssue { code: DeclCode::BadName, field: None });
+        }
+        if self.groups.is_empty() || self.groups.len() > MAX_GROUPS {
+            issues.push(DeclIssue { code: DeclCode::GroupCount, field: None });
+        }
+        let mut seen: Vec<usize> = Vec::new();
+        for g in self.groups.iter() {
+            match base.column(g.field) {
+                Some(c) => {
+                    if contains(&seen, g.field) {
+                        issues.push(DeclIssue { code: DeclCode::Duplicate, field: Some(g.field) });
+                    }
+                    let joined = match base.join_through(g.field) {
+                        Some(_) => true,
+                        None => false,
+                    };
+                    if !c.shown && !joined {
+                        issues.push(DeclIssue { code: DeclCode::NotPermitted, field: Some(g.field) });
+                    }
+                    let groupable = match c.kind {
+                        Kind::Real => false,
+                        Kind::Blob => false,
+                        _ => true,
+                    };
+                    let dated = match base.format_of(g.field) {
+                        Some(Format::Date { .. }) => true,
+                        _ => false,
+                    };
+                    if !groupable || (g.bucket.is_some() && !dated) {
+                        issues.push(DeclIssue { code: DeclCode::NotGroupable, field: Some(g.field) });
+                    }
+                }
+                None => issues.push(DeclIssue { code: DeclCode::UnknownField, field: Some(g.field) }),
+            }
+            seen.push(g.field);
+        }
+        if self.sums.len() > MAX_SUMS {
+            issues.push(DeclIssue { code: DeclCode::NotSummable, field: None });
+        }
+        let mut summed: Vec<usize> = Vec::new();
+        for s in self.sums.iter() {
+            match base.column(*s) {
+                Some(c) => {
+                    if contains(&summed, *s) {
+                        issues.push(DeclIssue { code: DeclCode::Duplicate, field: Some(*s) });
+                    }
+                    if !c.shown {
+                        issues.push(DeclIssue { code: DeclCode::NotPermitted, field: Some(*s) });
+                    }
+                    let int = match c.kind {
+                        Kind::Int { .. } => true,
+                        _ => false,
+                    };
+                    if !int {
+                        issues.push(DeclIssue { code: DeclCode::NotSummable, field: Some(*s) });
+                    }
+                }
+                None => issues.push(DeclIssue { code: DeclCode::UnknownField, field: Some(*s) }),
+            }
+            summed.push(*s);
+        }
+        let sizes_ok = self.default_size >= 1 && self.default_size <= self.max_size && self.max_size <= MAX_PAGE_SIZE;
+        if !sizes_ok {
+            issues.push(DeclIssue { code: DeclCode::PageBounds, field: None });
+        }
+        if !issues.is_empty() || !sizes_ok {
+            return Err(issues);
+        }
+        Ok(AggDecl {
+            name: self.name,
+            base: base.clone(),
+            groups: self.groups,
+            sums: self.sums,
+            default_size: self.default_size,
+            max_size: self.max_size,
+            csv: self.csv,
+        })
+    }
+}
+
+impl AggDecl {
+    #[total]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The list whose rows are grouped: its filters, search, tenant and statement are used.
+    #[total]
+    pub fn base(&self) -> &ListDecl {
+        &self.base
+    }
+    #[total]
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+    #[total]
+    pub fn sums(&self) -> &[usize] {
+        &self.sums
+    }
+    #[total]
+    pub fn default_size(&self) -> u32
+        ensures { result ≡ self.now.default_size }
+        ensures bounded { (1 ≤ result) × (result ≤ self.now.max_size) }
+    {
+        self.default_size
+    }
+    #[total]
+    pub fn max_size(&self) -> u32
+        ensures { result ≡ self.now.max_size }
+        ensures bounded { (1 ≤ result) × (result ≤ 500) }
+    {
+        self.max_size
+    }
+    #[total]
+    pub fn csv(&self) -> bool
+        ensures { result ≡ self.now.csv }
+    {
+        self.csv
+    }
+}
+
+// ---- the query ---------------------------------------------------------------------------------
+
+/// A parsed aggregate query: the base list's query (its filters and search, first page, the
+/// base's largest page size so the rows are read in few statements), and which page of groups.
+#[derive(Drop, Clone)]
+pub struct AggQuery {
+    list: String,
+    rows: ListQuery,
+    size: u32,
+    page: u64,
+    ghost sized: { (1 ≤ size) × (size ≤ 500) },
+}
+
+impl AggQuery {
+    #[total]
+    pub fn list(&self) -> &str {
+        &self.list
+    }
+    /// The base list's query whose rows are grouped (always its first page).
+    #[total]
+    pub fn rows(&self) -> &ListQuery {
+        &self.rows
+    }
+    /// Groups per page.
+    #[total]
+    pub fn size(&self) -> u32
+        ensures { result ≡ self.now.size }
+        ensures bounded { (1 ≤ result) × (result ≤ 500) }
+    {
+        self.size
+    }
+    /// The page of groups, from 1.
+    #[total]
+    pub fn page(&self) -> u64 {
+        self.page
+    }
+    /// The same query at page `n` (refused outside 1..=MAX_PAGE_NUMBER).
+    #[total]
+    pub fn with_page(&self, n: u64) -> Option<AggQuery> {
+        if n < 1 || n > MAX_PAGE_NUMBER {
+            return None;
+        }
+        let mut q = self.clone();
+        q.page = n;
+        Some(q)
+    }
+    #[total]
+    pub fn first(&self) -> AggQuery {
+        let mut q = self.clone();
+        q.page = 1;
+        q
+    }
+}
+
+#[total]
+fn push_issue(issues: &mut Vec<QueryIssue>, code: QueryCode, key: &str) {
+    let mut short = String::new();
+    let mut n: usize = 0;
+    for c in key.chars() {
+        if n >= 64 {
+            break;
+        }
+        short.push(c);
+        n = n.saturating_add(1);
+    }
+    issues.push(QueryIssue { code, key: short });
+}
+
+/// `n` in 1..=bound, or the issue.
+#[total]
+fn in_range(text: &str, bound: u64) -> Result<u64, QueryCode>
+    ensures { (n : ℕ) → result ≡ Ok n → (1 ≤ n) × (n ≤ bound) }
+{
+    match db_schema::parse_int(text.as_bytes()) {
+        Ok(v) => {
+            if v < 1 {
+                return Err(QueryCode::OutOfRange);
+            }
+            match u64::try_from(v) {
+                Ok(n) => {
+                    if n > bound {
+                        Err(QueryCode::OutOfRange)
+                    } else {
+                        Ok(n)
+                    }
+                }
+                Err(_) => Err(QueryCode::OutOfRange),
+            }
+        }
+        Err(_) => Err(QueryCode::Malformed),
+    }
+}
+
+/// The typed aggregate query from decoded pairs, or every issue. `size` and `page` are the
+/// aggregate's (bounded by its declaration); `sort` and `after` are refused; every other key is
+/// the base list's and is parsed by `query::parse`, with its issues.
+#[total]
+pub fn parse_agg(decl: &AggDecl, pairs: &[(String, String)]) -> Result<AggQuery, Vec<QueryIssue>>
+    ensures sized { (q : types.agg-AggQuery) → result ≡ Ok q → (1 ≤ q.size) × (q.size ≤ decl.now.max_size) }
+{
+    let mut issues: Vec<QueryIssue> = Vec::new();
+    let mut rest: Vec<(String, String)> = Vec::new();
+    let mut size: Option<u32> = None;
+    let mut page: Option<u64> = None;
+    let mut seen_size = false;
+    let mut seen_page = false;
+    for pair in pairs.iter() {
+        let key = pair.0.as_str();
+        let value = pair.1.as_str();
+        let k = key.as_bytes();
+        if k == b"size" {
+            if !value.is_empty() {
+                if seen_size {
+                    push_issue(&mut issues, QueryCode::DuplicateParam, key);
+                } else {
+                    match in_range(value, u64::from(decl.max_size())) {
+                        Ok(n) => match u32::try_from(n) {
+                            Ok(m) => size = Some(m),
+                            Err(_) => push_issue(&mut issues, QueryCode::OutOfRange, key),
+                        },
+                        Err(code) => push_issue(&mut issues, code, key),
+                    }
+                }
+                seen_size = true;
+            }
+        } else if k == b"page" {
+            if !value.is_empty() {
+                if seen_page {
+                    push_issue(&mut issues, QueryCode::DuplicateParam, key);
+                } else {
+                    match in_range(value, MAX_PAGE_NUMBER) {
+                        Ok(n) => page = Some(n),
+                        Err(code) => push_issue(&mut issues, code, key),
+                    }
+                }
+                seen_page = true;
+            }
+        } else if k == b"sort" || k == b"after" {
+            push_issue(&mut issues, QueryCode::UnknownParam, key);
+        } else {
+            rest.push((pair.0.clone(), pair.1.clone()));
+        }
+    }
+    rest.push((String::from("size"), int_text(i64::from(decl.base.max_size()))));
+    let rows = match parse(&decl.base, &rest) {
+        Ok(q) => Some(q),
+        Err(es) => {
+            for e in es.iter() {
+                issues.push(e.clone());
+            }
+            None
+        }
+    };
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    let rows = match rows {
+        Some(q) => q,
+        None => return Err(issues),
+    };
+    Ok(AggQuery {
+        list: decl.name.clone(),
+        rows,
+        size: match size {
+            Some(n) => n,
+            None => decl.default_size(),
+        },
+        page: match page {
+            Some(n) => n,
+            None => 1,
+        },
+    })
+}
+
+/// The pairs that `parse_agg` reads back as `q`. Defaults are left out.
+#[total]
+pub fn print_agg(decl: &AggDecl, q: &AggQuery) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for pair in print(&decl.base, &q.rows).into_iter() {
+        if pair.0.as_str() != "size" {
+            out.push(pair);
+        }
+    }
+    if q.size != decl.default_size {
+        out.push((String::from("size"), int_text(i64::from(q.size))));
+    }
+    if q.page != 1 {
+        match i64::try_from(q.page) {
+            Ok(v) => out.push((String::from("page"), int_text(v))),
+            Err(_) => {}
+        }
+    }
+    out
+}
+
+// ---- grouping ----------------------------------------------------------------------------------
+
+/// One group (or the totals, whose key is empty): its key values, its row count and its sums
+/// (one per declared sum, Null counted as 0).
+#[derive(Drop, Clone)]
+pub struct GroupRow {
+    key: Vec<Value>,
+    count: u64,
+    sums: Vec<i64>,
+}
+
+impl GroupRow {
+    #[total]
+    pub fn key(&self) -> &[Value] {
+        &self.key
+    }
+    #[total]
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+    #[total]
+    pub fn sums(&self) -> &[i64] {
+        &self.sums
+    }
+}
+
+/// Most new groups held apart from the sorted groups before they are merged in (`Grouping`).
+pub const FRESH_GROUPS: usize = 256;
+
+/// The groups of an aggregate being folded, row by row. Private fields: made by `grouping`,
+/// changed only by `add`, read through `finish`. A row's group is found by binary search in
+/// `rows` (sorted) or `fresh` (sorted, fewer than `FRESH_GROUPS`); a new group goes into `fresh`,
+/// which is merged into `rows` when full, so each row costs O(log n + FRESH_GROUPS) and each
+/// merge O(n) once per `FRESH_GROUPS` new groups, whatever order the rows come in.
+///
+/// It remembers the shape of the declaration it was made for (aggregate name, base list, groups,
+/// sums) and refuses a row through any declaration of another shape, so every group and the
+/// totals always have one sum per declared sum.
+#[derive(Drop, Clone)]
+pub struct Grouping {
+    list: String,
+    base: String,
+    shape_groups: Vec<Group>,
+    shape_sums: Vec<usize>,
+    rows: Vec<GroupRow>,
+    fresh: Vec<GroupRow>,
+    total: GroupRow,
+}
+
+/// The groups of an aggregate, in key order, and their totals. Private fields: made only by
+/// `Grouping::finish`.
+#[derive(Drop, Clone)]
+pub struct Groups {
+    rows: Vec<GroupRow>,
+    total: GroupRow,
+}
+
+/// No rows yet: no groups, totals zero.
+#[total]
+pub fn grouping(decl: &AggDecl) -> Grouping {
+    let mut zero: Vec<i64> = Vec::new();
+    for _ in decl.sums.iter() {
+        zero.push(0);
+    }
+    Grouping {
+        list: decl.name.clone(),
+        base: String::from(decl.base.name()),
+        shape_groups: decl.groups.clone(),
+        shape_sums: decl.sums.clone(),
+        rows: Vec::new(),
+        fresh: Vec::new(),
+        total: GroupRow { key: Vec::new(), count: 0, sums: zero },
+    }
+}
+
+/// Rank of a value's kind in the group order: Null, Int, Real, Text, Blob.
+#[total]
+fn rank(v: &Value) -> u8 {
+    match v {
+        Value::Null => 0,
+        Value::Int(_) => 1,
+        Value::Real(_) => 2,
+        Value::Text(_) => 3,
+        Value::Blob(_) => 4,
+    }
+}
+
+/// Bytewise order: -1, 0 or 1.
+#[total]
+fn bytes_cmp(a: &[u8], b: &[u8]) -> i8 {
+    for (x, y) in a.iter().zip(b.iter()) {
+        if *x < *y {
+            return -1;
+        }
+        if *x > *y {
+            return 1;
+        }
+    }
+    if a.len() < b.len() {
+        -1
+    } else if a.len() > b.len() {
+        1
+    } else {
+        0
+    }
+}
+
+/// The group order of two values: -1, 0 or 1.
+#[total]
+pub fn value_cmp(a: &Value, b: &Value) -> i8 {
+    let (ra, rb) = (rank(a), rank(b));
+    if ra < rb {
+        return -1;
+    }
+    if ra > rb {
+        return 1;
+    }
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => {
+            if *x < *y {
+                -1
+            } else if *x > *y {
+                1
+            } else {
+                0
+            }
+        }
+        (Value::Real(x), Value::Real(y)) => {
+            if *x < *y {
+                -1
+            } else if *x > *y {
+                1
+            } else {
+                0
+            }
+        }
+        (Value::Text(x), Value::Text(y)) => bytes_cmp(x.as_bytes(), y.as_bytes()),
+        (Value::Blob(x), Value::Blob(y)) => bytes_cmp(x, y),
+        _ => 0,
+    }
+}
+
+/// Lexicographic order of two keys.
+#[total]
+pub fn key_cmp(a: &[Value], b: &[Value]) -> i8 {
+    for (x, y) in a.iter().zip(b.iter()) {
+        let c = value_cmp(x, y);
+        if c != 0 {
+            return c;
+        }
+    }
+    if a.len() < b.len() {
+        -1
+    } else if a.len() > b.len() {
+        1
+    } else {
+        0
+    }
+}
+
+/// The group key of a row: each group field's value, a bucketed date as its bucket's first day.
+#[total]
+pub fn group_key(decl: &AggDecl, row: &Row) -> Vec<Value> {
+    let mut key: Vec<Value> = Vec::new();
+    for g in decl.groups.iter() {
+        let v = match row.get(g.field) {
+            Some(v) => v.clone(),
+            None => Value::Null,
+        };
+        let epoch = match decl.base.format_of(g.field) {
+            Some(Format::Date { epoch }) => Some(*epoch),
+            _ => None,
+        };
+        let bucketed = match (g.bucket, epoch, &v) {
+            (Some(b), Some(e), Value::Int(n)) => Value::Int(bucket_start(e, b, *n)),
+            _ => v,
+        };
+        key.push(bucketed);
+    }
+    key
+}
+
+/// Where `key` is in `rows` (sorted by key): `(true, i)` if `rows[i]` has it, else `(false, i)`
+/// with `i` where it would be inserted. Binary search, at most 64 halvings.
+#[total]
+fn locate(rows: &[GroupRow], key: &[Value]) -> (bool, usize) {
+    let mut lo: usize = 0;
+    let mut hi: usize = rows.len();
+    for _ in 0..64 {
+        if lo >= hi {
+            break;
+        }
+        let mid = lo.saturating_add(hi.saturating_sub(lo) / 2);
+        match rows.get(mid) {
+            Some(r) => {
+                let c = key_cmp(&r.key, key);
+                if c == 0 {
+                    return (true, mid);
+                } else if c < 0 {
+                    lo = mid.saturating_add(1);
+                } else {
+                    hi = mid;
+                }
+            }
+            None => return (false, lo),
+        }
+    }
+    (false, lo)
+}
+
+/// `sums + values`, element by element, or `None` if one does not fit in i64 or the two do not
+/// have the same length.
+#[total]
+fn added(sums: &[i64], values: &[i64]) -> Option<Vec<i64>> {
+    if sums.len() != values.len() {
+        return None;
+    }
+    let mut out: Vec<i64> = Vec::new();
+    for (s, v) in sums.iter().zip(values.iter()) {
+        match s.checked_add(*v) {
+            Some(x) => out.push(x),
+            None => return None,
+        }
+    }
+    Some(out)
+}
+
+/// `a` and `b` (each sorted by key, no key in both) as one sorted vector.
+#[total]
+fn merge(a: Vec<GroupRow>, b: Vec<GroupRow>) -> Vec<GroupRow> {
+    let n = a.len().saturating_add(b.len());
+    let mut out: Vec<GroupRow> = Vec::with_capacity(n);
+    let mut ai = a.into_iter();
+    let mut bi = b.into_iter();
+    let mut x = ai.next();
+    let mut y = bi.next();
+    for _ in 0..n {
+        let take_a = match (&x, &y) {
+            (Some(p), Some(q)) => key_cmp(&p.key, &q.key) <= 0,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if take_a {
+            match x.take() {
+                Some(r) => out.push(r),
+                None => {}
+            }
+            x = ai.next();
+        } else {
+            match y.take() {
+                Some(r) => out.push(r),
+                None => {}
+            }
+            y = bi.next();
+        }
+    }
+    out
+}
+
+/// Whether two buckets are the same.
+#[total]
+fn same_bucket(a: Option<Bucket>, b: Option<Bucket>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(Bucket::Day), Some(Bucket::Day)) => true,
+        (Some(Bucket::Week), Some(Bucket::Week)) => true,
+        (Some(Bucket::Month), Some(Bucket::Month)) => true,
+        _ => false,
+    }
+}
+
+/// Whether two group lists are the same, field by field and bucket by bucket.
+#[total]
+fn same_groups(a: &[Group], b: &[Group]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if x.field != y.field || !same_bucket(x.bucket, y.bucket) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether two field lists are the same.
+#[total]
+fn same_fields(a: &[usize], b: &[usize]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if *x != *y {
+            return false;
+        }
+    }
+    true
+}
+
+/// Adds `values` to the group at `at` of `rows`, and counts the row; `false` (nothing changed)
+/// when a sum would not fit.
+#[total]
+fn bump(rows: &mut Vec<GroupRow>, at: usize, values: &[i64]) -> bool {
+    match rows.get_mut(at) {
+        Some(g) => match added(&g.sums, values) {
+            Some(s) => {
+                g.sums = s;
+                g.count = g.count.saturating_add(1);
+                true
+            }
+            None => false,
+        },
+        None => false,
+    }
+}
+
+impl Grouping {
+    /// Adds one row of the base list: to its group (made when new) and to the totals, both or
+    /// neither. `SumOverflow` when a sum would not fit; `Mismatch` for a declaration of another
+    /// shape than the one this grouping was made for.
+    #[total]
+    pub fn add(&mut self, decl: &AggDecl, row: &Row) -> Result<(), ListError> {
+        if self.list != decl.name
+            || self.base.as_str() != decl.base.name()
+            || !same_groups(&self.shape_groups, &decl.groups)
+            || !same_fields(&self.shape_sums, &decl.sums)
+        {
+            return Err(ListError::Mismatch);
+        }
+        let key = group_key(decl, row);
+        let mut values: Vec<i64> = Vec::new();
+        for f in decl.sums.iter() {
+            match row.get(*f) {
+                Some(Value::Int(v)) => values.push(*v),
+                _ => values.push(0),
+            }
+        }
+        let total = match added(&self.total.sums, &values) {
+            Some(t) => t,
+            None => return Err(ListError::SumOverflow),
+        };
+        let (found, at) = locate(&self.rows, &key);
+        if found {
+            if !bump(&mut self.rows, at, &values) {
+                return Err(ListError::SumOverflow);
+            }
+        } else {
+            let (found_fresh, at_fresh) = locate(&self.fresh, &key);
+            if found_fresh {
+                if !bump(&mut self.fresh, at_fresh, &values) {
+                    return Err(ListError::SumOverflow);
+                }
+            } else {
+                if at_fresh > self.fresh.len() {
+                    return Err(ListError::Mismatch);
+                }
+                self.fresh.insert(at_fresh, GroupRow { key, count: 1, sums: values });
+                if self.fresh.len() >= FRESH_GROUPS {
+                    self.settle();
+                }
+            }
+        }
+        self.total.sums = total;
+        self.total.count = self.total.count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Merges the new groups into the sorted ones.
+    #[total]
+    fn settle(&mut self) {
+        let rows = core::mem::take(&mut self.rows);
+        let fresh = core::mem::take(&mut self.fresh);
+        self.rows = merge(rows, fresh);
+    }
+
+    /// How many groups so far.
+    #[total]
+    pub fn group_count(&self) -> usize {
+        self.rows.len().saturating_add(self.fresh.len())
+    }
+
+    /// The totals so far: every row's count and sums.
+    #[total]
+    pub fn total(&self) -> &GroupRow {
+        &self.total
+    }
+
+    /// Every group, in key order, and the totals.
+    #[total]
+    pub fn finish(mut self) -> Groups {
+        self.settle();
+        Groups { rows: self.rows, total: self.total }
+    }
+}
+
+impl Groups {
+    /// Every group, in key order.
+    #[total]
+    pub fn rows(&self) -> &[GroupRow] {
+        &self.rows
+    }
+
+    /// The totals: every row's count and sums.
+    #[total]
+    pub fn total(&self) -> &GroupRow {
+        &self.total
+    }
+
+    /// The groups of page `q.page()`, and whether a later page has any.
+    #[total]
+    pub fn page(&self, q: &AggQuery) -> (&[GroupRow], bool) {
+        let size = usize::try_from(q.size).unwrap_or(500);
+        let skip = q.page.saturating_sub(1).saturating_mul(u64::from(q.size));
+        let start = match usize::try_from(skip) {
+            Ok(s) => s,
+            Err(_) => self.rows.len(),
+        };
+        let len = self.rows.len();
+        if start >= len {
+            return (&[], false);
+        }
+        let end = if start.saturating_add(size) < len { start.saturating_add(size) } else { len };
+        match self.rows.get(start..end) {
+            Some(s) => (s, end < len),
+            None => (&[], false),
+        }
+    }
+}

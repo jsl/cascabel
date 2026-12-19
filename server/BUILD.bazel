@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The shell, in the Rust dialect. The dialect is proved safe without
+# handwritten proofs; if a construct here gets no proof, add `proved = False`.
+rattle_library(
+    name = "cascabel",
+    deps = [
+        "//authz:cascabel_authz",
+        "//concurrency:cascabel_concurrency",
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//flash:cascabel_flash",
+        "//accounts:cascabel_accounts",
+        "//server/csrf:cascabel_csrf",
+        "//json:cascabel_json",
+        "//ws:cascabel_ws",
+        "//client/expr:client_expr",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+    # A constant needs core::str::RefStr's codegen interface (the theorem and contracts steps
+    # said so once //authz was a dependency).
+    const_eval = True,
+)

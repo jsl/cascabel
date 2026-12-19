@@ -1,0 +1,128 @@
+[
+ {
+  "name": "size cap off by one (a chunk of exactly max_chunk refused)",
+  "file": "src/decode.rt",
+  "old": "            if v > d.limits.max_chunk {",
+  "new": "            if v >= d.limits.max_chunk {"
+ },
+ {
+  "name": "size cap skipped on the first digit",
+  "file": "src/decode.rt",
+  "old": "        let v = hex_value(b) as u64;\n        if v > d.limits.max_chunk {\n            fail(d, E_CHUNK_TOO_LARGE);\n        } else {\n            go(d, P_SIZE, v, 1);\n        }",
+  "new": "        let v = hex_value(b) as u64;\n        go(d, P_SIZE, v, 1);"
+ },
+ {
+  "name": "hex overflow: no guard before size * 16",
+  "file": "src/decode.rt",
+  "old": "        } else if d.n >= SIZE_GUARD {\n            fail(d, E_CHUNK_TOO_LARGE);\n        } else {\n            let v = d.n * 16",
+  "new": "        } else {\n            let v = d.n * 16"
+ },
+ {
+  "name": "more than 16 size digits accepted",
+  "file": "src/decode.rt",
+  "old": "        if d.line >= 16 {\n            fail(d, E_SIZE_TOO_LONG);\n        } else if",
+  "new": "        if d.line >= 17 {\n            fail(d, E_SIZE_TOO_LONG);\n        } else if"
+ },
+ {
+  "name": "bare LF accepted after chunk data",
+  "file": "src/decode.rt",
+  "old": "    } else if b == 10 {\n        fail(d, E_BARE_LF);\n    } else {\n        fail(d, E_MISSING_END);\n    }",
+  "new": "    } else if b == 10 {\n        go(d, P_SIZE_START, 0, 0);\n    } else {\n        fail(d, E_MISSING_END);\n    }"
+ },
+ {
+  "name": "bare LF accepted as the end of a size line",
+  "file": "src/decode.rt",
+  "old": "    } else if b == 13 {\n        let k = d.n;\n        let l = d.line;\n        go(d, P_SIZE_LF, k, l);\n    } else if b == 10 {\n        fail(d, E_BARE_LF);\n    } else {\n        fail(d, E_BAD_SIZE);\n    }\n}\n\n#[total]\nfn next2",
+  "new": "    } else if b == 13 || b == 10 {\n        let k = d.n;\n        let l = d.line;\n        go(d, P_SIZE_LF, k, l);\n    } else {\n        fail(d, E_BAD_SIZE);\n    }\n}\n\n#[total]\nfn next2"
+ },
+ {
+  "name": "emits one byte past max_total",
+  "file": "src/decode.rt",
+  "old": "    if d.n == 0 || d.total >= d.limits.max_total {",
+  "new": "    if d.n == 0 || d.total > d.limits.max_total {"
+ },
+ {
+  "name": "chunk admitted past what is left of max_total",
+  "file": "src/decode.rt",
+  "old": "d.n > d.limits.max_total - d.total {",
+  "new": "d.n > d.limits.max_total - d.total + 1 {"
+ },
+ {
+  "name": "feed leaves the last byte of every slice (split-dependent)",
+  "file": "src/decode.rt",
+  "old": "    while i < input.len() {\n        if is_finished(d) {",
+  "new": "    while i + 1 < input.len() {\n        if is_finished(d) {"
+ },
+ {
+  "name": "feed takes bytes after the body ends",
+  "file": "src/decode.rt",
+  "old": "        if is_finished(d) {\n            return i;\n        }\n        step(d, input[i], out);",
+  "new": "        step(d, input[i], out);"
+ },
+ {
+  "name": "forbidden trailers miss Host",
+  "file": "src/decode.rt",
+  "old": "        || same_bytes(name, b\"host\")\n",
+  "new": ""
+ },
+ {
+  "name": "obsolete line folding in trailers read as a field",
+  "file": "src/decode.rt",
+  "old": "    } else if is_ows(b) {\n        fail(d, E_OBS_FOLD);\n    } else if is_token_byte(b) {",
+  "new": "    } else if is_token_byte(b) || is_ows(b) {"
+ },
+ {
+  "name": "Transfer-Encoding with Content-Length accepted",
+  "file": "src/framing.rt",
+  "old": "        if cl.len() != 0 {\n            return Err(FramingError::BothLengthAndEncoding);\n        }\n",
+  "new": ""
+ },
+ {
+  "name": "Transfer-Encoding in HTTP/1.0 accepted",
+  "file": "src/framing.rt",
+  "old": "        if minor == 0 {\n            return Err(FramingError::EncodingInHttp10);\n        }\n",
+  "new": ""
+ },
+ {
+  "name": "chunked twice accepted",
+  "file": "src/framing.rt",
+  "old": "    if chunked_count(ks) >= 2 {",
+  "new": "    if chunked_count(ks) >= 3 {"
+ },
+ {
+  "name": "final coding not checked",
+  "file": "src/framing.rt",
+  "old": "    if last_kind(ks) != 1 {",
+  "new": "    if last_kind(ks) == 3 {"
+ },
+ {
+  "name": "differing Content-Length values accepted",
+  "file": "src/framing.rt",
+  "old": "    if !all_same(v.as_slice(), vs) {\n        return Err(FramingError::ConflictingContentLength);\n    }\n",
+  "new": ""
+ },
+ {
+  "name": "obsolete line folding in a header value not refused",
+  "file": "src/framing.rt",
+  "old": "        if b == 13 || b == 10 {",
+  "new": "        if b == 13 {"
+ },
+ {
+  "name": "encoder writes a wrong size digit",
+  "file": "src/encode.rt",
+  "old": "    out.push(hex_digit((n / 16 % 16) as u8));",
+  "new": "    out.push(hex_digit((n / 15 % 16) as u8));"
+ },
+ {
+  "name": "encoder writes an empty chunk (which ends the body)",
+  "file": "src/encode.rt",
+  "old": "    if n == 0 {\n        return true;\n    }\n    push_hex8(out, n as u64);",
+  "new": "    push_hex8(out, n as u64);"
+ },
+ {
+  "name": "encoder accepts a forbidden trailer",
+  "file": "src/encode.rt",
+  "old": "    if is_forbidden_trailer(lowered.as_slice()) || !all_text(value) {",
+  "new": "    if !all_text(value) {"
+ }
+]

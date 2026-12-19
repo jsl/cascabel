@@ -1,0 +1,186 @@
+-- Specs for crate `cascabel_richtext`. Contracts in src/*.rt name these as `specs.NAME`.
+--
+-- The heart is `IsRich p`: the grammar of every output the renderer can give under policy `p`.
+-- It is core's `IsMarkup` cut down to a fixed vocabulary. Its only elements are p, h2, h3, h4,
+-- em, strong, code, pre, ul, ol, li, div, a, br and hr; its only attributes are href (whose value
+-- must pass core's `href_ok`: a same-origin path, so no `javascript:`, `data:` or other scheme,
+-- and no other host), rel (always exactly `nofollow noopener ugc`) and class (exactly
+-- `blockquote` on a div, or `language-` and a language token on a code block's code). A
+-- heading needs headings on and the floor at or below its level, so with a floor of 2 or more
+-- there is no `h1` at all; links, lists, quotes, code and rules each need their switch on.
+-- Text is core's `escape_text`. `rich_markup` proves every such output is core `IsMarkup`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    leb, length, ltb, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from Rattle.cascabel_core.specs use
+    IsMarkup, IsAttrs, attribute, element_bytes, void_element_bytes, escape_text, href_ok, in_range,
+    tag_bytes, void_tag_bytes, attr_bytes, url_attr_bytes
+from Rattle.cascabel_core.types use Tag, VoidTag, AttrName, UrlAttr
+from Rattle.cascabel_richtext.types use Policy
+
+-- ---------------------------------------------------------------------------
+-- Fixed attribute values
+-- ---------------------------------------------------------------------------
+
+-- `blockquote`
+abbrev pub quote_class : List ℕ
+quote_class = 98 ∷ 108 ∷ 111 ∷ 99 ∷ 107 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 101 ∷ []
+
+-- `nofollow noopener ugc`
+abbrev pub link_rel : List ℕ
+link_rel = 110 ∷ 111 ∷ 102 ∷ 111 ∷ 108 ∷ 108 ∷ 111 ∷ 119 ∷ 32 ∷ 110 ∷ 111 ∷ 111 ∷ 112 ∷ 101 ∷ 110 ∷ 101 ∷ 114
+    ∷ 32 ∷ 117 ∷ 103 ∷ 99 ∷ []
+
+-- `language-`
+abbrev pub language_prefix : List ℕ
+language_prefix = 108 ∷ 97 ∷ 110 ∷ 103 ∷ 117 ∷ 97 ∷ 103 ∷ 101 ∷ 45 ∷ []
+
+-- A code block's language token: `[A-Za-z0-9_+.#-]`, non-empty.
+abbrev pub lang_byte : ℕ → Bool
+lang_byte b =
+    in_range 97 122 b || in_range 65 90 b || in_range 48 57 b
+      || eqb b 95 || eqb b 43 || eqb b 46 || eqb b 35 || eqb b 45
+
+abbrev pub all_lang : List ℕ → Bool
+all_lang [] = true
+all_lang (b ∷ rest) = lang_byte b && all_lang rest
+
+abbrev pub lang_ok : List ℕ → Bool
+lang_ok [] = false
+lang_ok (b ∷ rest) = all_lang (b ∷ rest)
+
+-- The `code` element of a code block: escaped text, with no attribute or a class naming its
+-- language.
+pub data CodeElement : List ℕ → Type 0 where
+  plain : (t : List ℕ) → CodeElement (element_bytes (tag_bytes Tag.Code) [] (escape_text t))
+  language : (l t : List ℕ) → lang_ok l ≡ true
+    → CodeElement (element_bytes (tag_bytes Tag.Code) (attribute (attr_bytes AttrName.Class) (language_prefix ++ l))
+        (escape_text t))
+
+-- ---------------------------------------------------------------------------
+-- The allow-list grammar
+-- ---------------------------------------------------------------------------
+
+pub data IsRich (p : Policy) : List ℕ → Type 0 where
+  empty : IsRich p []
+  text : (t : List ℕ) → IsRich p (escape_text t)
+  sequence : (a b : List ℕ) → IsRich p a → IsRich p b → IsRich p (a ++ b)
+  para : (c : List ℕ) → IsRich p c → IsRich p (element_bytes (tag_bytes Tag.P) [] c)
+  h2 : (c : List ℕ) → p.headings ≡ true → p.heading_floor ≤ 2 → IsRich p c
+    → IsRich p (element_bytes (tag_bytes Tag.H2) [] c)
+  h3 : (c : List ℕ) → p.headings ≡ true → p.heading_floor ≤ 3 → IsRich p c
+    → IsRich p (element_bytes (tag_bytes Tag.H3) [] c)
+  h4 : (c : List ℕ) → p.headings ≡ true → p.heading_floor ≤ 4 → IsRich p c
+    → IsRich p (element_bytes (tag_bytes Tag.H4) [] c)
+  quote : (c : List ℕ) → p.quotes ≡ true → IsRich p c
+    → IsRich p (element_bytes (tag_bytes Tag.Div) (attribute (attr_bytes AttrName.Class) quote_class) c)
+  bullets : (c : List ℕ) → p.lists ≡ true → IsRich p c → IsRich p (element_bytes (tag_bytes Tag.Ul) [] c)
+  numbered : (c : List ℕ) → p.lists ≡ true → IsRich p c → IsRich p (element_bytes (tag_bytes Tag.Ol) [] c)
+  item : (c : List ℕ) → p.lists ≡ true → IsRich p c → IsRich p (element_bytes (tag_bytes Tag.Li) [] c)
+  emphasis : (c : List ℕ) → IsRich p c → IsRich p (element_bytes (tag_bytes Tag.Em) [] c)
+  strong : (c : List ℕ) → IsRich p c → IsRich p (element_bytes (tag_bytes Tag.Strong) [] c)
+  code : (t : List ℕ) → p.code ≡ true → IsRich p (element_bytes (tag_bytes Tag.Code) [] (escape_text t))
+  code_block : (c : List ℕ) → p.code ≡ true → CodeElement c → IsRich p (element_bytes (tag_bytes Tag.Pre) [] c)
+  link : (h c : List ℕ) → p.links ≡ true → href_ok h ≡ true → IsRich p c
+    → IsRich p (element_bytes (tag_bytes Tag.A)
+        (attribute (url_attr_bytes UrlAttr.Href) h ++ attribute (attr_bytes AttrName.Rel) link_rel) c)
+  hard_break : IsRich p (void_element_bytes (void_tag_bytes VoidTag.Br) [])
+  rule : p.rules ≡ true → IsRich p (void_element_bytes (void_tag_bytes VoidTag.Hr) [])
+
+-- A code block's `code` element is core markup.
+pub code_markup : {c : List ℕ} → CodeElement c → IsMarkup c
+code_markup (CodeElement.plain t) =
+    IsMarkup.element (tag_bytes Tag.Code) [] (escape_text t) refl IsAttrs.none (IsMarkup.text t)
+code_markup (CodeElement.language l t ok) =
+    IsMarkup.element (tag_bytes Tag.Code) (attribute (attr_bytes AttrName.Class) (language_prefix ++ l)) (escape_text t)
+      refl (IsAttrs.valued (attr_bytes AttrName.Class) (language_prefix ++ l) [] refl IsAttrs.none) (IsMarkup.text t)
+
+-- Every output of the grammar is markup by core's own grammar, so the allow-list only narrows
+-- core's guarantee.
+pub rich_markup : (p : Policy) {xs : List ℕ} → IsRich p xs → IsMarkup xs
+rich_markup p IsRich.empty = IsMarkup.empty
+rich_markup p (IsRich.text t) = IsMarkup.text t
+rich_markup p (IsRich.sequence a b ra rb) = IsMarkup.sequence a b (rich_markup p ra) (rich_markup p rb)
+rich_markup p (IsRich.para c r) = IsMarkup.element (tag_bytes Tag.P) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.h2 c _ _ r) = IsMarkup.element (tag_bytes Tag.H2) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.h3 c _ _ r) = IsMarkup.element (tag_bytes Tag.H3) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.h4 c _ _ r) = IsMarkup.element (tag_bytes Tag.H4) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.quote c _ r) =
+    IsMarkup.element (tag_bytes Tag.Div) (attribute (attr_bytes AttrName.Class) quote_class) c refl
+      (IsAttrs.valued (attr_bytes AttrName.Class) quote_class [] refl IsAttrs.none) (rich_markup p r)
+rich_markup p (IsRich.bullets c _ r) = IsMarkup.element (tag_bytes Tag.Ul) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.numbered c _ r) = IsMarkup.element (tag_bytes Tag.Ol) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.item c _ r) = IsMarkup.element (tag_bytes Tag.Li) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.emphasis c r) = IsMarkup.element (tag_bytes Tag.Em) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.strong c r) =
+    IsMarkup.element (tag_bytes Tag.Strong) [] c refl IsAttrs.none (rich_markup p r)
+rich_markup p (IsRich.code t _) =
+    IsMarkup.element (tag_bytes Tag.Code) [] (escape_text t) refl IsAttrs.none (IsMarkup.text t)
+rich_markup p (IsRich.code_block c _ e) = IsMarkup.element (tag_bytes Tag.Pre) [] c refl IsAttrs.none (code_markup e)
+rich_markup p (IsRich.link h c _ _ r) =
+    IsMarkup.element (tag_bytes Tag.A)
+      (attribute (url_attr_bytes UrlAttr.Href) h ++ attribute (attr_bytes AttrName.Rel) link_rel) c refl
+      (IsAttrs.valued (attr_bytes AttrName.Rel) link_rel (attribute (url_attr_bytes UrlAttr.Href) h) refl
+        (IsAttrs.valued (url_attr_bytes UrlAttr.Href) h [] refl IsAttrs.none))
+      (rich_markup p r)
+rich_markup p IsRich.hard_break = IsMarkup.void (void_tag_bytes VoidTag.Br) [] refl IsAttrs.none
+rich_markup p (IsRich.rule _) = IsMarkup.void (void_tag_bytes VoidTag.Hr) [] refl IsAttrs.none
+
+-- A plain paragraph: `<p>`, the text escaped, `</p>`.
+abbrev pub paragraph : List ℕ → List ℕ
+paragraph t = element_bytes (tag_bytes Tag.P) [] (escape_text t)
+
+-- ---------------------------------------------------------------------------
+-- Plain input: a line every Markdown reader shows as itself
+-- ---------------------------------------------------------------------------
+
+abbrev pub plain_byte : ℕ → Bool
+plain_byte b =
+    in_range 97 122 b || in_range 65 90 b || in_range 48 57 b || leb 128 b
+      || eqb b 32 || eqb b 44 || eqb b 46 || eqb b 39 || eqb b 34 || eqb b 63 || eqb b 33 || eqb b 59 || eqb b 58
+      || eqb b 47 || eqb b 45 || eqb b 40 || eqb b 41
+
+abbrev pub all_plain : List ℕ → Bool
+all_plain [] = true
+all_plain (b ∷ rest) = plain_byte b && all_plain rest
+
+abbrev pub plain_first : ℕ → Bool
+plain_first b = in_range 97 122 b || in_range 65 90 b || leb 128 b
+
+-- Starts with a letter or a non-ASCII byte, only plain bytes.
+abbrev pub plain_input : List ℕ → Bool
+plain_input [] = false
+plain_input (b ∷ rest) = plain_first b && all_plain (b ∷ rest)
+
+-- The length of a list without its trailing spaces (byte 32): `trail c n rest` is that length
+-- for a list of which `n` bytes are read, the last non-space among them ending at `c`, and
+-- `rest` follows. CommonMark strips a paragraph's final spaces, so the plain fast path
+-- renders `take (content_len t) t`.
+abbrev pub trail : ℕ → ℕ → List ℕ → ℕ
+trail c n [] = c
+trail c n (b ∷ rest) = cond (eqb b 32) (trail c (suc n) rest) (trail (suc n) (suc n) rest)
+
+abbrev pub content_len : List ℕ → ℕ
+content_len t = trail 0 0 t
+
+-- ---------------------------------------------------------------------------
+-- Plain text out: no control byte but a newline (`plain_ok`), or none at all (`line_ok`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub plain_out_byte : ℕ → Bool
+plain_out_byte b = eqb b 10 || (leb 32 b && not (eqb b 127))
+
+abbrev pub plain_ok : List ℕ → Bool
+plain_ok [] = true
+plain_ok (b ∷ rest) = plain_out_byte b && plain_ok rest
+
+abbrev pub line_byte : ℕ → Bool
+line_byte b = leb 32 b && not (eqb b 127)
+
+abbrev pub line_ok : List ℕ → Bool
+line_ok [] = true
+line_ok (b ∷ rest) = line_byte b && line_ok rest

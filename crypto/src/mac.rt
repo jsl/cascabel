@@ -1,0 +1,392 @@
+// HMAC-SHA-256 and HMAC-SHA-512 (RFC 2104, FIPS 198-1), HKDF-SHA-256 (RFC 5869) and
+// PBKDF2-HMAC-SHA-256 password hashes (RFC 8018 §5.2).
+//
+// As in sha2, the contracts are about lengths, bounds and termination; that these are the
+// standard functions rests on RFC 4231, RFC 5869 and RFC 7914 vectors (src/vectors.rs).
+
+use crate::codec::{hex_decode, hex_encode};
+use crate::ct::ct_eq;
+use crate::keys::{CryptoError, Key, Salt, Tag};
+use crate::sha2::{absorb256, absorb512, compress256, compress512, digest256, digest512, push_be32, IV256, IV512};
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub(crate) fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HMAC
+// ---------------------------------------------------------------------------
+
+/// The key block for a block size of `size` (64 or 128): `key`, or its digest when longer
+/// than a block, padded with zeros, then xored with `pad` (0x36 or 0x5c).
+#[total]
+fn padded_key(key: &[u8], size: usize, pad: u8) -> Vec<u8>
+    requires { size ≡ 64 ⊎ size ≡ 128 }
+    ensures { length result ≡ size }
+{
+    let mut block: Vec<u8> = Vec::new();
+    if key.len() > size {
+        let hashed = if size == 64 { crate::sha2::sha256(key) } else { crate::sha2::sha512(key) };
+        push_all(&mut block, hashed.as_slice());
+    } else {
+        push_all(&mut block, key);
+    }
+    while block.len() < size {
+        block.push(0);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut j: usize = 0;
+    while j < size {
+        out.push(block[j] ^ pad);
+        j += 1;
+    }
+    out
+}
+
+/// An HMAC-SHA-256 key: the SHA-256 states after `key ⊕ ipad` and `key ⊕ opad`. It has no
+/// `Debug`, `Display`, `Clone` or accessor, so its material cannot be printed or copied.
+#[derive(Drop)]
+pub struct HmacKey {
+    inner: [u32; 8],
+    outer: [u32; 8],
+}
+
+/// The least length of a key given to `HmacKey::new`/`HmacKey512::new` (RFC 2104 §3
+/// recommends at least the digest length; 16 bytes is the floor this library accepts).
+pub const MIN_HMAC_KEY: usize = 16;
+
+#[total]
+fn hmac256_key(key: &[u8]) -> HmacKey {
+    let ipad = padded_key(key, 64, 54);
+    let opad = padded_key(key, 64, 92);
+    HmacKey { inner: compress256(IV256, ipad.as_slice(), 0), outer: compress256(IV256, opad.as_slice(), 0) }
+}
+
+impl HmacKey {
+    /// A signing key from secret bytes (a configured secret, a webhook secret a provider
+    /// gave you). Shorter than `MIN_HMAC_KEY` bytes is refused with `BadLength`.
+    #[total]
+    pub fn new(secret: &[u8]) -> Result<HmacKey, CryptoError> {
+        if secret.len() < MIN_HMAC_KEY {
+            return Err(CryptoError::KeyTooShort);
+        }
+        Ok(hmac256_key(secret))
+    }
+
+    /// A signing key from a 32-byte `Key` (from a declaration or HKDF).
+    #[total]
+    pub fn from_key(key: &Key<32>) -> HmacKey {
+        hmac256_key(key.expose())
+    }
+
+    /// HMAC-SHA-256 of `message`.
+    #[total]
+    pub fn sign(&self, message: &[u8]) -> Tag
+        ensures { length result.bytes ≡ 32 }
+    {
+        Tag::new(self.tag(message))
+    }
+
+    #[total]
+    pub(crate) fn tag(&self, message: &[u8]) -> Vec<u8>
+        ensures { length result ≡ 32 }
+    {
+        let inner = digest256(absorb256(self.inner, 64, message));
+        digest256(absorb256(self.outer, 64, inner.as_slice()))
+    }
+
+    /// Whether `tag` (raw bytes) is the HMAC of `message`, compared in constant time.
+    #[total]
+    pub fn verify(&self, message: &[u8], tag: &[u8]) -> bool
+        ensures { result ≡ true → length tag.now ≡ 32 }
+    {
+        let expected = self.tag(message);
+        ct_eq(expected.as_slice(), tag)
+    }
+
+    /// Whether `tag_hex` (lowercase hex, as webhook providers send) is the HMAC of `message`.
+    /// Text that is not canonical lowercase hex is refused.
+    #[total]
+    pub fn verify_hex(&self, message: &[u8], tag_hex: &[u8]) -> bool
+        ensures { result ≡ true → length tag_hex.now ≡ 64 }
+        ensures canonical { result ≡ true → specs.hex_ok tag_hex.now ≡ true }
+    {
+        match hex_decode(tag_hex) {
+            Some(tag) => self.verify(message, tag.as_slice()),
+            None => false,
+        }
+    }
+}
+
+/// An HMAC-SHA-512 key (128-byte blocks, 64-byte tags).
+#[derive(Drop)]
+pub struct HmacKey512 {
+    inner: [u64; 8],
+    outer: [u64; 8],
+}
+
+#[total]
+fn hmac512_key(key: &[u8]) -> HmacKey512 {
+    let ipad = padded_key(key, 128, 54);
+    let opad = padded_key(key, 128, 92);
+    HmacKey512 { inner: compress512(IV512, ipad.as_slice(), 0), outer: compress512(IV512, opad.as_slice(), 0) }
+}
+
+impl HmacKey512 {
+    #[total]
+    pub fn new(secret: &[u8]) -> Result<HmacKey512, CryptoError> {
+        if secret.len() < MIN_HMAC_KEY {
+            return Err(CryptoError::KeyTooShort);
+        }
+        Ok(hmac512_key(secret))
+    }
+
+    #[total]
+    pub fn sign(&self, message: &[u8]) -> Tag
+        ensures { length result.bytes ≡ 64 }
+    {
+        Tag::new(self.tag(message))
+    }
+
+    #[total]
+    pub(crate) fn tag(&self, message: &[u8]) -> Vec<u8>
+        ensures { length result ≡ 64 }
+    {
+        let inner = digest512(absorb512(self.inner, 128, message));
+        digest512(absorb512(self.outer, 128, inner.as_slice()))
+    }
+
+    /// Whether `tag` (raw bytes) is the HMAC-SHA-512 of `message`, compared in constant time.
+    #[total]
+    pub fn verify(&self, message: &[u8], tag: &[u8]) -> bool
+        ensures { result ≡ true → length tag.now ≡ 64 }
+    {
+        let expected = self.tag(message);
+        ct_eq(expected.as_slice(), tag)
+    }
+}
+
+/// HMAC-SHA-256 of `message` under `key` (any length; for test vectors and protocols that
+/// fix the key). Prefer `HmacKey`, whose `verify` compares in constant time.
+#[total]
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 32 }
+{
+    hmac256_key(key).tag(message)
+}
+
+/// HMAC-SHA-512 of `message` under `key`.
+#[total]
+pub fn hmac_sha512(key: &[u8], message: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 64 }
+{
+    hmac512_key(key).tag(message)
+}
+
+// ---------------------------------------------------------------------------
+// HKDF-SHA-256 (RFC 5869)
+// ---------------------------------------------------------------------------
+
+/// The most bytes one `expand` may produce: 255 blocks of 32.
+pub const HKDF_MAX: usize = 8160;
+
+/// A pseudorandom key: the output of HKDF-Extract, the input of HKDF-Expand. Zeroised when
+/// dropped, never printed.
+#[derive(Drop)]
+pub struct Prk {
+    key: Key<32>,
+}
+
+impl Prk {
+    /// HKDF-Extract(salt, ikm).
+    #[total]
+    pub fn extract(salt: &[u8], ikm: &[u8]) -> Prk {
+        let t = hmac256_key(salt).tag(ikm);
+        Prk { key: Key::from_vec32(t) }
+    }
+
+    /// A configured master key used as the PRK directly (it is already uniformly random).
+    #[total]
+    pub fn from_key(key: Key<32>) -> Prk {
+        Prk { key }
+    }
+
+    /// HKDF-Expand(prk, info, len). More than `HKDF_MAX` bytes is `TooLong`.
+    #[total]
+    pub fn expand(&self, info: &[u8], len: usize) -> Result<Vec<u8>, CryptoError> {
+        if len > HKDF_MAX {
+            return Err(CryptoError::TooLong);
+        }
+        Ok(expand_raw(self.key.expose(), info, len))
+    }
+
+    /// A 32-byte key for one purpose, named by `info` (e.g. `b"cookies v1"`).
+    #[total]
+    pub fn expand_key(&self, info: &[u8]) -> Key<32> {
+        Key::from_vec32(expand_raw(self.key.expose(), info, 32))
+    }
+}
+
+#[total]
+fn expand_raw(prk: &[u8], info: &[u8], len: usize) -> Vec<u8>
+    requires { len ≤ 8160 }
+    ensures { length result ≡ len }
+{
+    let mac = hmac256_key(prk);
+    let blocks = (len + 31) / 32;
+    let mut out: Vec<u8> = Vec::new();
+    let mut previous: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < blocks {
+        let mut input: Vec<u8> = Vec::new();
+        push_all(&mut input, previous.as_slice());
+        push_all(&mut input, info);
+        input.push((i + 1) as u8);
+        previous = mac.tag(input.as_slice());
+        let mut j: usize = 0;
+        while j < 32 && out.len() < len {
+            out.push(previous[j]);
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// HKDF-SHA-256 in one call: `None` when `len` is over `HKDF_MAX`.
+#[total]
+pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Option<Vec<u8>> {
+    if len > HKDF_MAX {
+        return None;
+    }
+    let prk = hmac256_key(salt).tag(ikm);
+    Some(expand_raw(prk.as_slice(), info, len))
+}
+
+// ---------------------------------------------------------------------------
+// Passwords: PBKDF2-HMAC-SHA-256, one 32-byte block
+// ---------------------------------------------------------------------------
+
+/// The iteration count of every new hash, and the least a stored hash may have.
+pub const PBKDF2_ITERATIONS: u32 = 600000;
+/// The most a stored hash may ask for (so a stored value cannot stall a login).
+pub const PBKDF2_MAX_ITERATIONS: u32 = 10000000;
+/// A stored hash: hex of version (1), iterations (4), salt (16), key (32). The same format
+/// as `cascabel_authz::hash_password`, so either crate verifies the other's hashes.
+pub const STORED_HASH_LEN: usize = 106;
+const PASSWORD_VERSION: u8 = 1;
+
+/// PBKDF2-HMAC-SHA-256 of `password` and `salt`, `iterations` rounds, 32 bytes.
+#[total]
+pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> Vec<u8>
+    ensures { length result ≡ 32 }
+{
+    let mac = hmac256_key(password);
+    let mut first: Vec<u8> = Vec::new();
+    push_all(&mut first, salt);
+    first.push(0);
+    first.push(0);
+    first.push(0);
+    first.push(1);
+    let mut u = mac.tag(first.as_slice());
+    let mut t: [u8; 32] = [0; 32];
+    let mut j: usize = 0;
+    while j < 32 {
+        t[j] = u[j];
+        j += 1;
+    }
+    let mut n: u32 = 1;
+    while n < iterations {
+        u = mac.tag(u.as_slice());
+        let mut m: usize = 0;
+        while m < 32 {
+            t[m] = t[m] ^ u[m];
+            m += 1;
+        }
+        n += 1;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, t.as_slice());
+    out
+}
+
+/// A stored password hash. Made from a password and a fresh `Salt` (only the OS random
+/// source makes one), or parsed from storage, which refuses anything malformed or weaker
+/// than `PBKDF2_ITERATIONS`. It is the only thing a password can be checked against.
+#[derive(Drop)]
+pub struct PasswordHash {
+    text: Vec<u8>,
+}
+
+impl PasswordHash {
+    /// Hashes `password` with `PBKDF2_ITERATIONS` rounds.
+    #[total]
+    pub fn new(password: &[u8], salt: Salt) -> PasswordHash {
+        let s = salt.into_bytes();
+        let key = pbkdf2_sha256(password, s.as_slice(), PBKDF2_ITERATIONS);
+        let mut all: Vec<u8> = Vec::new();
+        all.push(PASSWORD_VERSION);
+        push_be32(&mut all, PBKDF2_ITERATIONS);
+        push_all(&mut all, s.as_slice());
+        push_all(&mut all, key.as_slice());
+        PasswordHash { text: hex_encode(all.as_slice()) }
+    }
+
+    /// A stored hash, checked: 106 lowercase hex characters, version 1, iterations within
+    /// `PBKDF2_ITERATIONS..=PBKDF2_MAX_ITERATIONS`.
+    #[total]
+    pub fn parse(stored: &[u8]) -> Result<PasswordHash, CryptoError> {
+        if stored.len() != STORED_HASH_LEN {
+            return Err(CryptoError::BadLength);
+        }
+        let bytes = match hex_decode(stored) {
+            Some(b) => b,
+            None => return Err(CryptoError::NotCanonical),
+        };
+        let b = bytes.as_slice();
+        if b.len() != 53 || b[0] != PASSWORD_VERSION {
+            return Err(CryptoError::NotCanonical);
+        }
+        let iterations = (b[1] as u32) * 16777216 + (b[2] as u32) * 65536 + (b[3] as u32) * 256 + (b[4] as u32);
+        if iterations < PBKDF2_ITERATIONS || iterations > PBKDF2_MAX_ITERATIONS {
+            return Err(CryptoError::WeakHash);
+        }
+        let mut text: Vec<u8> = Vec::new();
+        push_all(&mut text, stored);
+        Ok(PasswordHash { text })
+    }
+
+    /// The text to store (106 characters of lowercase hex).
+    #[total]
+    pub fn as_text(&self) -> &[u8] {
+        self.text.as_slice()
+    }
+
+    /// Whether `attempt` is the password this hash was made from (constant-time compare of
+    /// the derived keys).
+    #[total]
+    pub fn verify(&self, attempt: &[u8]) -> bool {
+        let bytes = match hex_decode(self.text.as_slice()) {
+            Some(b) => b,
+            None => return false,
+        };
+        let b = bytes.as_slice();
+        if b.len() != 53 || b[0] != PASSWORD_VERSION {
+            return false;
+        }
+        let iterations = (b[1] as u32) * 16777216 + (b[2] as u32) * 65536 + (b[3] as u32) * 256 + (b[4] as u32);
+        if iterations < PBKDF2_ITERATIONS || iterations > PBKDF2_MAX_ITERATIONS {
+            return false;
+        }
+        let (head, key) = b.split_at(21);
+        let (_, salt) = head.split_at(5);
+        let derived = pbkdf2_sha256(attempt, salt, iterations);
+        ct_eq(derived.as_slice(), key)
+    }
+}

@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Exact decimals and money: plain Rattle with contracts (crate root src/lib.rt and its
+# modules src/*.rt, specs in specs/, proofs in proofs/). A build proves it; what is proved
+# is in PROOF-STATUS.md.
+# tests/, examples/, decl/ (the Rust-dialect declaration shell) and broken/ are not part of
+# the crate.
+rattle_library(
+    name = "cascabel_money",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

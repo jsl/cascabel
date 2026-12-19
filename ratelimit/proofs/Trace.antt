@@ -1,0 +1,215 @@
+-- Theorems about whole runs of the specs: the guarantees a reviewer reads in
+-- ../PROOF-STATUS.md. The code is proved equal to the step specs (src/lib.rt); these show
+-- what any run of those steps admits. Checked by the same `bazel build`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, refl,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_ratelimit.specs use
+    at, desc, head_or, live, sw_time, sw_ok, sw_next, sw_wait, sw_idle, sw_log, sw_hist, windowed, count_in,
+    gc_ok, gc_next, gc_wait, gc_idle, gc_tat, gc_hist, below, spaced, backoff, lo_count, lo_failures, lo_locked,
+    lo_idle
+from Rattle.cascabel_ratelimit.crate.proofs.Lemmas use live-live, live-stops, live-at, live-length, desc-at, count-below
+
+-- ---------------------------------------------------------------------------
+-- Sliding window
+-- ---------------------------------------------------------------------------
+
+-- What a run keeps: the history is newest first, the log has the history's newest time,
+-- from that time on the log and the history have the same live part, and the history has
+-- the window property.
+abbrev pub SwInv : ℕ → ℕ → List ℕ → List ℕ → Type 0
+SwInv n w L h = (desc h ≡ true) × (head_or L ≡ head_or h)
+    × ((u : ℕ) → head_or h ≤ u → live w u L ≡ live w u h) × (windowed n w h ≡ true)
+
+sw-case : (n w t : ℕ) (L h : List ℕ) (b : Bool) → sw_ok n w L t ≡ b → SwInv n w L h
+    → SwInv n w (cond b (sw_time L t ∷ live w (sw_time L t) L) L) (cond b (sw_time L t ∷ h) h)
+sw-case n w t L h false ok inv = inv
+sw-case n w t L h true ok inv =
+    let he : head_or h ≤ sw_time L t = grind (inv.1) in
+    let d : desc (sw_time L t ∷ h) ≡ true = grind (he, inv.0) in
+    let lv : (u : ℕ) → sw_time L t ≤ u → live w u (sw_time L t ∷ live w (sw_time L t) L) ≡ live w u (sw_time L t ∷ h) =
+        λ u eu.
+            let ll = live-live w (sw_time L t) u L eu in
+            let i = inv.2 u (grind (he, eu)) in
+            grind (ll, i) in
+    let i0 = inv.2 (sw_time L t) he in
+    let win : windowed n w (sw_time L t ∷ h) ≡ true = grind (ok, i0, inv.3) in
+    (d, refl, lv, win)
+
+pub sw-run : (n w : ℕ) (ts : List ℕ) → SwInv n w (sw_log n w ts) (sw_hist n w ts)
+sw-run n w [] = (refl, refl, λ u _. refl, refl)
+sw-run n w (t ∷ ts) =
+    sw-case n w t (sw_log n w ts) (sw_hist n w ts) (sw_ok n w (sw_log n w ts) t) refl (sw-run n w ts)
+
+-- At most `n` admissions in any window of `w` ms, counted directly.
+cnt-live : (w s a : ℕ) (xs : List ℕ) → desc xs ≡ true → head_or xs ≤ a → a < s + w
+    → count_in w s xs ≤ length (live w a xs)
+cnt-live w s a [] d h1 h2 = grind
+cnt-live w s a (x ∷ rest) d h1 h2 =
+    let r = cnt-live w s a rest (grind (d)) (grind (d, h1)) h2 in
+    let z = count-below w s rest (grind (d)) in
+    grind (r, z, d, h1, h2)
+
+pub windowed-count : (n w s : ℕ) (h : List ℕ) → desc h ≡ true → windowed n w h ≡ true → count_in w s h ≤ n
+windowed-count n w s [] d win = grind
+windowed-count n w s (a ∷ older) d win =
+    let r = windowed-count n w s older (grind (d)) (grind (win)) in
+    let c = cnt-live w s a older (grind (d)) (grind (d)) in
+    let z = count-below w s (a ∷ older) d in
+    grind (r, c, z, win)
+
+-- THE SLIDING-WINDOW THEOREM. For any sequence of requests to one key, fed to a fresh
+-- state, the admitted times are newest first and no window of `w` ms holds more than `n`
+-- of them.
+pub sliding-window-bound : (n w s : ℕ) (ts : List ℕ)
+    → (desc (sw_hist n w ts) ≡ true) × (windowed n w (sw_hist n w ts) ≡ true) × (count_in w s (sw_hist n w ts) ≤ n)
+sliding-window-bound n w s ts =
+    let i = sw-run n w ts in
+    (i.0, i.3, windowed-count n w s (sw_hist n w ts) i.0 i.3)
+
+-- Eviction is sound: a log idle at `t` decides and steps like an empty one at any `u ≥ t`.
+pub sw-idle-fresh : (n w t u : ℕ) (L : List ℕ) → 1 ≤ n → sw_idle w L t ≡ true → t ≤ u
+    → (sw_ok n w L u ≡ sw_ok n w [] u) × (sw_next n w L u ≡ sw_next n w [] u)
+sw-idle-fresh n w t u [] hn idle tu = (refl, refl)
+sw-idle-fresh n w t u (x ∷ rest) hn idle tu = (grind (hn, idle, tu), grind (hn, idle, tu))
+
+-- Retry-After is honest: a refused request retried after the wait (and nothing admitted
+-- in between) is admitted.
+pub sw-wait-honest : (n w t : ℕ) (L : List ℕ) → 1 ≤ n → desc L ≡ true → sw_ok n w L t ≡ false
+    → sw_ok n w L (sw_time L t + sw_wait n w L t) ≡ true
+sw-wait-honest n w t L hn d refused =
+    let full : n ≤ length (live w (sw_time L t) L) = grind (refused) in
+    let la = live-at w (sw_time L t) L (n - 1) (grind (full, hn)) in
+    let top = desc-at L (n - 1) d in
+    let stop = live-stops w (at (n - 1) L + w) L (n - 1) d (grind) in
+    grind (la, top, stop, hn)
+
+-- ---------------------------------------------------------------------------
+-- Token bucket (generic cell rate algorithm)
+-- ---------------------------------------------------------------------------
+
+below-mono : (b c p d : ℕ) (xs : List ℕ) → below b p d xs ≡ true → b ≤ c → below c p d xs ≡ true
+below-mono b c p d [] h bc = refl
+below-mono b c p d (x ∷ rest) h bc =
+    let r = below-mono b c p (suc d) rest (grind (h)) bc in
+    grind (r, h, bc)
+
+below-shift : (b p d : ℕ) (xs : List ℕ) → below b p d xs ≡ true → below (b + p) p (suc d) xs ≡ true
+below-shift b p d [] h = refl
+below-shift b p d (x ∷ rest) h =
+    let r = below-shift b p (suc d) rest (grind (h)) in
+    grind (r, h)
+
+abbrev pub GcInv : ℕ → ℕ → ℕ → List ℕ → Type 0
+GcInv p tau tat h = (below tat p 1 h ≡ true) × (spaced p tau h ≡ true)
+
+gc-case : (p tau t tat : ℕ) (h : List ℕ) (b : Bool) → gc_ok tau tat t ≡ b → GcInv p tau tat h
+    → GcInv p tau (cond b (max tat t + p) tat) (cond b (t ∷ h) h)
+gc-case p tau t tat h false ok inv = inv
+gc-case p tau t tat h true ok inv =
+    let sh = below-shift tat p 1 h inv.0 in
+    let m1 = below-mono (tat + p) (max tat t + p) p 2 h sh (grind) in
+    let m2 = below-mono tat (t + tau) p 1 h inv.0 (grind (ok)) in
+    (grind (m1), grind (m2, inv.1))
+
+pub gc-run : (p tau : ℕ) (ts : List ℕ) → GcInv p tau (gc_tat p tau ts) (gc_hist p tau ts)
+gc-run p tau [] = (refl, refl)
+gc-run p tau (t ∷ ts) =
+    gc-case p tau t (gc_tat p tau ts) (gc_hist p tau ts) (gc_ok tau (gc_tat p tau ts) t) refl (gc-run p tau ts)
+
+-- THE TOKEN-BUCKET THEOREM. For any sequence of requests to one key, an admission and the
+-- one `d` admissions before it are at least `d * period - tau` ms apart.
+pub token-bucket-bound : (p tau : ℕ) (ts : List ℕ) → spaced p tau (gc_hist p tau ts) ≡ true
+token-bucket-bound p tau ts = (gc-run p tau ts).1
+
+-- Counting a bucket's admissions in a window `[s, s + L)`: if `c ≥ 1` of them are in it,
+-- `(c - 1) * period ≤ L - 1 + tau`. With `tau = (burst - 1) * period` that is
+-- `c ≤ burst + ⌊(L - 1) / period⌋`.
+gc-count-older : (L s B p d : ℕ) (xs : List ℕ) → below B p d xs ≡ true → 1 ≤ count_in L s xs
+    → (d + count_in L s xs - 1) * p + s ≤ B
+gc-count-older L s B p d [] h c = grind (c)
+gc-count-older L s B p d (x ∷ rest) h c =
+    let tail : below B p (suc d) rest ≡ true = grind (h) in
+    let here : x + d * p ≤ B = grind (h) in
+    elim (leb 1 (count_in L s rest)) as (λ b. leb 1 (count_in L s rest) ≡ b → (d + count_in L s (x ∷ rest) - 1) * p + s ≤ B) [
+      true ↦ λ e. let r = gc-count-older L s B p (suc d) rest tail (grind (e)) in grind (r, here, c)
+    | false ↦ λ e. grind (e, here, c)
+    ] refl
+
+pub token-bucket-count : (p tau L s : ℕ) (h : List ℕ) → spaced p tau h ≡ true → 1 ≤ count_in L s h
+    → (count_in L s h - 1) * p ≤ L - 1 + tau
+token-bucket-count p tau L s [] sp c = grind (c)
+token-bucket-count p tau L s (a ∷ older) sp c =
+    let bl : below (a + tau) p 1 older ≡ true = grind (sp) in
+    let rest : spaced p tau older ≡ true = grind (sp) in
+    elim (leb s a && ltb a (s + L)) as (λ b. (leb s a && ltb a (s + L)) ≡ b → (count_in L s (a ∷ older) - 1) * p ≤ L - 1 + tau) [
+      true ↦ λ inw.
+        elim (leb 1 (count_in L s older)) as (λ b. leb 1 (count_in L s older) ≡ b → (count_in L s (a ∷ older) - 1) * p ≤ L - 1 + tau) [
+          true ↦ λ e. let g = gc-count-older L s (a + tau) p 1 older bl (grind (e)) in grind (g, inw, e)
+        | false ↦ λ e. grind (inw, e)
+        ] refl
+    | false ↦ λ out. let r = token-bucket-count p tau L s older rest (grind (c, out)) in grind (r, out, c)
+    ] refl
+
+-- THE TOKEN-BUCKET WINDOW BOUND, for any run.
+pub token-bucket-window-bound : (p tau L s : ℕ) (ts : List ℕ) → 1 ≤ count_in L s (gc_hist p tau ts)
+    → (count_in L s (gc_hist p tau ts) - 1) * p ≤ L - 1 + tau
+token-bucket-window-bound p tau L s ts c = token-bucket-count p tau L s (gc_hist p tau ts) (token-bucket-bound p tau ts) c
+
+pub gc-idle-fresh : (p tau t u tat : ℕ) → gc_idle tat t ≡ true → t ≤ u
+    → (gc_ok tau tat u ≡ gc_ok tau 0 u) × (gc_next p tau tat u ≡ gc_next p tau 0 u)
+gc-idle-fresh p tau t u tat idle tu = (grind (idle, tu), grind (idle, tu))
+
+pub gc-wait-honest : (tau tat t : ℕ) → gc_ok tau tat t ≡ false → gc_ok tau tat (t + gc_wait tau tat t) ≡ true
+gc-wait-honest tau tat t refused = grind (refused)
+
+-- ---------------------------------------------------------------------------
+-- Lockout
+-- ---------------------------------------------------------------------------
+
+pub backoff-bounded : (base cap k : ℕ) → backoff base cap k ≤ cap
+backoff-bounded base cap k = grind
+
+pub backoff-grows : (base cap k : ℕ) → backoff base cap k ≤ backoff base cap (suc k)
+backoff-grows base cap k = grind
+
+pub lo-idle-fresh : (most forget f until last t u : ℕ) → lo_idle forget until last t ≡ true → t ≤ u
+    → (lo_locked until u ≡ lo_locked 0 u) × (lo_failures most forget f last u ≡ lo_failures most forget 0 0 u)
+lo-idle-fresh most forget f until last t u idle tu = (grind (idle, tu), grind (idle, tu))
+
+-- ---------------------------------------------------------------------------
+-- Worked examples: the specs say what the guarantees above claim they say.
+-- ---------------------------------------------------------------------------
+
+-- 2 per 10 ms; requests at 10, 11, 12 and 25 (newest first): 12 is refused, 25 admitted.
+pub ex-sliding : sw_hist 2 10 (25 ∷ 12 ∷ 11 ∷ 10 ∷ []) ≡ 25 ∷ 11 ∷ 10 ∷ []
+ex-sliding = refl
+
+-- A clock that steps back (to 5) is read as the latest admission (11): refused, not reset.
+pub ex-backwards : sw_hist 2 10 (5 ∷ 11 ∷ 10 ∷ []) ≡ 11 ∷ 10 ∷ []
+ex-backwards = refl
+
+-- Three admissions inside one 10 ms window break the property, and are counted as three.
+pub ex-not-windowed : windowed 2 10 (12 ∷ 11 ∷ 10 ∷ []) ≡ false
+ex-not-windowed = refl
+
+pub ex-count : count_in 10 5 (12 ∷ 11 ∷ 10 ∷ 2 ∷ []) ≡ 3
+ex-count = refl
+
+-- Burst 2, one token every 10 ms (tau = 10): at 0, 0, 0, 10, 15, 20 the third and the 15
+-- are refused.
+pub ex-bucket : gc_hist 10 10 (20 ∷ 15 ∷ 10 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ 20 ∷ 10 ∷ 0 ∷ 0 ∷ []
+ex-bucket = refl
+
+-- In that run, the 11 ms window from 0 holds 3 admissions: (3 - 1) * 10 ≤ 10 + 10, tight.
+pub ex-bucket-count : count_in 11 0 (20 ∷ 10 ∷ 0 ∷ 0 ∷ []) ≡ 3
+ex-bucket-count = refl
+
+pub ex-not-spaced : spaced 10 10 (5 ∷ 0 ∷ 0 ∷ []) ≡ false
+ex-not-spaced = refl
+
+-- First lock 1000 ms, doubling, at most 8000 ms.
+pub ex-backoff : (backoff 1000 8000 0 ≡ 1000) × (backoff 1000 8000 2 ≡ 4000) × (backoff 1000 8000 5 ≡ 8000)
+ex-backoff = (refl, refl, refl)

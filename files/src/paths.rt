@@ -1,0 +1,226 @@
+//! Digests (SHA-256, lowercase hex) and the content-addressed paths built from them under a
+//! storage root.
+
+use crate::*;
+
+// ---------------------------------------------------------------------------
+// Hex (lower case) and the content address
+// ---------------------------------------------------------------------------
+
+/// The lowercase hex digit of `v`.
+#[total]
+pub fn hex_digit(v: u8) -> u8
+    requires { v < 16 }
+    ensures { result ≡ specs.hexd v }
+{
+    if v < 10 { 48 + v } else { 87 + v }
+}
+
+/// `bytes` as lowercase hex.
+#[total]
+pub fn hex_encode(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.hex bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        out.push(hex_digit((b / 16) % 16));
+        out.push(hex_digit(b % 16));
+    }
+    out
+}
+
+/// A lowercase hex digit's value, or 16 for any other byte.
+#[total]
+fn hex_value(c: u8) -> u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else {
+        16
+    }
+}
+
+/// A SHA-256 digest: exactly 32 bytes. Made by hashing content, or by reading back the
+/// 64 lowercase hex digits of one; never from other text. Storage paths are built only
+/// from a `Digest`.
+#[derive(Drop, Clone)]
+pub struct Digest {
+    bytes: Vec<u8>,
+    ghost size: { length bytes ≡ 32 },
+}
+
+impl Digest {
+    /// The SHA-256 digest of `content` (`cascabel_authz::sha256`).
+    #[total]
+    pub fn of(content: &[u8]) -> Digest {
+        Digest { bytes: sha256(content) }
+    }
+
+    /// The digest whose lowercase hex is `text`; `None` for anything else.
+    #[total]
+    pub fn from_hex(text: &[u8]) -> Option<Digest> {
+        if text.len() != 64 {
+            return None;
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut i: usize = 0;
+        while i < 32 {
+            let hi = hex_value(text[2 * i]);
+            let lo = hex_value(text[2 * i + 1]);
+            if hi > 15 || lo > 15 {
+                return None;
+            }
+            bytes.push(hi * 16 + lo);
+            i += 1;
+        }
+        Some(Digest { bytes })
+    }
+
+    /// The 32 bytes.
+    #[total]
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    /// The 64 lowercase hex digits.
+    #[total]
+    pub fn hex(&self) -> Vec<u8>
+        ensures { result ≡ specs.hex self.now.bytes }
+    {
+        hex_encode(self.bytes.as_slice())
+    }
+
+    /// Whether two digests are the same.
+    #[total]
+    pub fn same(&self, other: &Digest) -> bool {
+        same(self.bytes.as_slice(), other.bytes.as_slice())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The storage root and the paths under it
+// ---------------------------------------------------------------------------
+
+/// The directory blobs live under: an absolute path of `[A-Za-z0-9_./-]` that does not
+/// end in `/` and has no component starting with `.` (so no `.` or `..`).
+#[derive(Drop)]
+pub struct Root {
+    path: Vec<u8>,
+    ghost ok: { specs.root_ok path ≡ true },
+}
+
+impl Root {
+    /// `None` for anything that is not such a path.
+    #[total]
+    pub fn new(path: &[u8]) -> Option<Root>
+        ensures { result ≡ None ↔ specs.root_ok path.now ≡ false }
+    {
+        if !root_ok(path) {
+            return None;
+        }
+        let mut copy: Vec<u8> = Vec::new();
+        push_all(&mut copy, path);
+        Some(Root { path: copy })
+    }
+
+    /// The path's bytes.
+    #[total]
+    pub fn path(&self) -> &[u8] {
+        self.path.as_slice()
+    }
+}
+
+/// A byte a root path may hold.
+#[total]
+pub fn is_root_byte(b: u8) -> bool
+    ensures { result ≡ specs.root_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45 || b == 46 || b == 47
+}
+
+/// Whether `path` may be a storage root (see `Root`).
+#[total]
+pub fn root_ok(path: &[u8]) -> bool
+    ensures { result ≡ specs.root_ok path.now }
+{
+    let n = path.len();
+    if n < 2 || n > 512 || !byte_is(path, 0, 47) || byte_is(path, n - 1, 47) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n {
+        if !is_root_byte(path[i]) {
+            return false;
+        }
+        if path[i] == 47 && byte_is(path, i + 1, 46) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Appends the two hex digits of `b`.
+#[total]
+fn push_hex(out: &mut Vec<u8>, b: u8)
+    ensures { out.new ≡ out.old ++ specs.hex (b ∷ []) }
+{
+    out.push(hex_digit((b / 16) % 16));
+    out.push(hex_digit(b % 16));
+}
+
+/// Where the blob with digest `d` lives: `ROOT/ab/cd/abcd…` (two fan-out levels from the
+/// first two bytes, then all 64 hex digits). Only `Root` and `Digest` go in, so no client
+/// text can reach a path.
+#[total]
+pub fn blob_path(root: &Root, d: &Digest) -> Vec<u8>
+    ensures { result ≡ root.now.path ++ specs.blob_tail d.now.bytes }
+    ensures under { take (length root.now.path) result ≡ root.now.path }
+    ensures tail { specs.tail_ok (drop (length root.now.path) result) ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, root.path.as_slice());
+    let bytes = d.bytes.as_slice();
+    out.push(47);
+    push_hex(&mut out, bytes[0]);
+    out.push(47);
+    push_hex(&mut out, bytes[1]);
+    out.push(47);
+    let h = hex_encode(bytes);
+    push_all(&mut out, h.as_slice());
+    out
+}
+
+/// The directory `blob_path` puts the blob in: `ROOT/ab/cd`.
+#[total]
+pub fn blob_dir(root: &Root, d: &Digest) -> Vec<u8>
+    ensures { result ≡ root.now.path ++ specs.dir_tail d.now.bytes }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, root.path.as_slice());
+    let bytes = d.bytes.as_slice();
+    out.push(47);
+    push_hex(&mut out, bytes[0]);
+    out.push(47);
+    push_hex(&mut out, bytes[1]);
+    out
+}
+
+/// A temporary file for a blob being written: `ROOT/tmp/<hex of nonce>`. Same file system
+/// as the blobs, so the final rename is atomic.
+#[total]
+pub fn temp_path(root: &Root, nonce: &[u8]) -> Vec<u8>
+    ensures { result ≡ root.now.path ++ specs.temp_tail nonce.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, root.path.as_slice());
+    out.push(47);
+    out.push(116);
+    out.push(109);
+    out.push(112);
+    out.push(47);
+    let h = hex_encode(nonce);
+    push_all(&mut out, h.as_slice());
+    out
+}

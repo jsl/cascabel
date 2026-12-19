@@ -1,0 +1,14 @@
+use crate::pool::Slot;
+use std::sync::Arc;
+use cascabel_concurrency::ReplyToken;
+
+/// The transport owns one pending response until completion or disconnect.
+pub struct Pending {
+    pub(crate) slot: Arc<Slot>,
+    pub(crate) token: ReplyToken,
+}
+
+pub enum Poll {
+    Waiting(Pending),
+    Done(crate::Completion),
+}

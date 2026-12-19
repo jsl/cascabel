@@ -1,0 +1,276 @@
+//! Decimal arithmetic: exact, or rounded once by a named `Rounding`. The type and its
+//! checked constructor `make` are at the crate root.
+
+use crate::{make, pow10, round_div, scale_up, Decimal, Error, Rounding, MAX_COEFFICIENT, MAX_SCALE};
+
+/// The larger of two scales.
+#[total]
+fn max_scale(a: u8, b: u8) -> u8
+    ensures { result ≡ max a b }
+{
+    if a < b { b } else { a }
+}
+
+impl Decimal {
+    /// Zero, at scale 0.
+    #[total]
+    pub fn zero() -> Decimal
+        ensures { (result.mag ≡ 0) × (result.scale ≡ 0) × (result.neg ≡ false) }
+    {
+        Decimal { neg: false, mag: 0, scale: 0 }
+    }
+
+    /// (−1)^negative · magnitude / 10^scale, or `Overflow`/`ScaleTooLarge`.
+    #[total]
+    pub fn from_parts(negative: bool, magnitude: u128, scale: u8) -> Result<Decimal, Error>
+        ensures {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.mag ≡ magnitude) × (d.scale ≡ scale) × (d.neg ≡ (negative && ltb 0 magnitude)) }
+    {
+        make(negative, magnitude, scale)
+    }
+
+    /// coefficient / 10^scale.
+    #[total]
+    pub fn from_i128(coefficient: i128, scale: u8) -> Result<Decimal, Error>
+        ensures {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.mag ≡ specs.magnitude coefficient) × ((d.neg ≡ true) ↔ (coefficient <ℤ pos 0)) × (d.scale ≡ scale) }
+    {
+        make(coefficient < 0, coefficient.unsigned_abs(), scale)
+    }
+
+    /// A whole number.
+    #[total]
+    pub fn from_i64(n: i64) -> Result<Decimal, Error>
+        ensures {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.mag ≡ specs.magnitude n) × ((d.neg ≡ true) ↔ (n <ℤ pos 0)) × (d.scale ≡ 0) }
+    {
+        make(n < 0, n.unsigned_abs() as u128, 0)
+    }
+
+    #[total]
+    pub fn is_negative(self) -> bool
+        ensures { result ≡ self.neg }
+    {
+        self.neg
+    }
+
+    #[total]
+    pub fn is_zero(self) -> bool
+        ensures { result ≡ eqb self.mag 0 }
+    {
+        self.mag == 0
+    }
+
+    #[total]
+    pub fn magnitude(self) -> u128
+        ensures { result ≡ self.mag }
+    {
+        self.mag
+    }
+
+    #[total]
+    pub fn scale(self) -> u8
+        ensures { result ≡ self.scale }
+    {
+        self.scale
+    }
+
+    /// The signed coefficient: the value times 10^scale.
+    #[total]
+    pub fn coefficient(self) -> i128
+        ensures { result ≡ specs.signed self.neg self.mag }
+    {
+        if self.neg { 0 - (self.mag as i128) } else { self.mag as i128 }
+    }
+
+    /// The same value with the opposite sign (zero stays zero).
+    #[total]
+    pub fn negate(self) -> Decimal
+        ensures { (result.mag ≡ self.mag) × (result.scale ≡ self.scale) × (result.neg ≡ (not self.neg && ltb 0 self.mag)) }
+    {
+        Decimal { neg: !self.neg && self.mag > 0, mag: self.mag, scale: self.scale }
+    }
+
+    /// self + other, exactly, at the larger scale.
+    #[total]
+    pub fn add(self, other: Decimal) -> Result<Decimal, Error>
+        ensures exact {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.scale ≡ max self.scale other.scale) × (d.mag ≡ specs.add_mag self other) × (d.neg ≡ specs.add_neg self other) }
+        ensures overflow { (e : types.Error) → result ≡ Err e → (e ≡ types.Error.Overflow) × (999999999999999999 < specs.add_mag self other) }
+    {
+        let s = max_scale(self.scale, other.scale);
+        let a = scale_up(self.mag, s - self.scale);
+        let b = scale_up(other.mag, s - other.scale);
+        if self.neg == other.neg {
+            make(self.neg, a + b, s)
+        } else if b <= a {
+            make(self.neg, a - b, s)
+        } else {
+            make(other.neg, b - a, s)
+        }
+    }
+
+    /// self − other, exactly, at the larger scale.
+    #[total]
+    pub fn sub(self, other: Decimal) -> Result<Decimal, Error>
+        ensures exact {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.scale ≡ max self.scale other.scale) × (d.mag ≡ specs.sub_mag self other) × (d.neg ≡ specs.sub_neg self other) }
+        ensures overflow {
+            (e : types.Error) → result ≡ Err e → (e ≡ types.Error.Overflow) × (999999999999999999 < specs.sub_mag self other) }
+    {
+        self.add(other.negate())
+    }
+
+    /// The same value at `scale`: exact when `scale` is at least the current one, else
+    /// rounded once by `mode`.
+    #[total]
+    pub fn rescale(self, scale: u8, mode: Rounding) -> Result<Decimal, Error>
+        ensures exact {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.scale ≡ scale) × (d.mag ≡ specs.rescale mode self.mag self.scale scale) × (d.neg ≡ (self.neg && ltb 0 d.mag)) }
+        ensures refused {
+            (e : types.Error) → result ≡ Err e →
+              ((e ≡ types.Error.Overflow) × (999999999999999999 < specs.rescale mode self.mag self.scale scale))
+              ⊎ ((e ≡ types.Error.ScaleTooLarge) × (18 < scale)) }
+    {
+        if scale > MAX_SCALE {
+            return Err(Error::ScaleTooLarge);
+        }
+        if scale >= self.scale {
+            make(self.neg, scale_up(self.mag, scale - self.scale), scale)
+        } else {
+            make(self.neg, round_div(self.mag, pow10(self.scale - scale), mode), scale)
+        }
+    }
+
+    /// self · other, exactly, at the sum of the scales (`ScaleTooLarge` above 18).
+    #[total]
+    pub fn mul_exact(self, other: Decimal) -> Result<Decimal, Error>
+        ensures exact {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.scale ≡ self.scale + other.scale) × (d.mag ≡ self.mag * other.mag) × (d.neg ≡ (specs.differ self.neg other.neg && ltb 0 d.mag)) }
+    {
+        let s = self.scale + other.scale;
+        if s > MAX_SCALE {
+            return Err(Error::ScaleTooLarge);
+        }
+        let p = product(self.mag, other.mag);
+        make(self.neg != other.neg, p, s)
+    }
+
+    /// self · other at `scale`, rounded once by `mode`.
+    #[total]
+    pub fn mul(self, other: Decimal, scale: u8, mode: Rounding) -> Result<Decimal, Error>
+        ensures exact {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.scale ≡ scale) × (d.mag ≡ specs.rescale mode (self.mag * other.mag) (self.scale + other.scale) scale)
+              × (d.neg ≡ (specs.differ self.neg other.neg && ltb 0 d.mag)) }
+        ensures refused {
+            (e : types.Error) → result ≡ Err e →
+              ((e ≡ types.Error.Overflow)
+                × (999999999999999999 < specs.rescale mode (self.mag * other.mag) (self.scale + other.scale) scale))
+              ⊎ ((e ≡ types.Error.ScaleTooLarge) × (18 < scale)) }
+    {
+        if scale > MAX_SCALE {
+            return Err(Error::ScaleTooLarge);
+        }
+        let p = product(self.mag, other.mag);
+        let s = self.scale + other.scale;
+        let neg = self.neg != other.neg;
+        if scale >= s {
+            if p > MAX_COEFFICIENT {
+                return Err(Error::Overflow);
+            }
+            make(neg, scale_up(p, scale - s), scale)
+        } else {
+            make(neg, round_div(p, pow10(s - scale), mode), scale)
+        }
+    }
+
+    /// self / other at `scale`, rounded once by `mode`.
+    #[total]
+    pub fn div(self, other: Decimal, scale: u8, mode: Rounding) -> Result<Decimal, Error>
+        ensures exact {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.scale ≡ scale)
+              × (d.mag ≡ specs.round mode (self.mag * 10 ^ (other.scale + scale)) (other.mag * 10 ^ self.scale))
+              × (d.neg ≡ (specs.differ self.neg other.neg && ltb 0 d.mag)) }
+        ensures zero { result ≡ Err types.Error.DivideByZero → other.mag ≡ 0 }
+    {
+        if other.mag == 0 {
+            return Err(Error::DivideByZero);
+        }
+        if scale > MAX_SCALE {
+            return Err(Error::ScaleTooLarge);
+        }
+        let neg = self.neg != other.neg;
+        // value = self.mag · 10^(other.scale + scale) / (other.mag · 10^self.scale)
+        let up = other.scale + scale;
+        if up >= self.scale {
+            // A scaled numerator of 2^127 or more over a denominator below 10^18 gives a
+            // quotient above 10^18, so `None` from `quotient` is a true overflow.
+            match quotient(self.mag, up - self.scale, other.mag, mode) {
+                Some(q) => make(neg, q, scale),
+                None => Err(Error::Overflow),
+            }
+        } else {
+            make(neg, round_div(self.mag, scale_up(other.mag, self.scale - up), mode), scale)
+        }
+    }
+
+    /// The value equals the other's, whatever the scales.
+    #[total]
+    pub fn equals(self, other: Decimal) -> bool
+        ensures { result ≡ specs.same_value self other }
+    {
+        self.neg == other.neg && scale_up(self.mag, other.scale) == scale_up(other.mag, self.scale)
+    }
+
+    /// The value is below the other's, whatever the scales.
+    #[total]
+    pub fn less_than(self, other: Decimal) -> bool
+        ensures { result ≡ specs.less self other }
+    {
+        let a = scale_up(self.mag, other.scale);
+        let b = scale_up(other.mag, self.scale);
+        if self.neg {
+            if other.neg { b < a } else { true }
+        } else {
+            if other.neg { false } else { a < b }
+        }
+    }
+}
+
+/// ma · mb for two magnitudes within the limit: below 10^36.
+#[total]
+fn product(a: u128, b: u128) -> u128
+    requires { a ≤ 999999999999999999 }
+    requires { b ≤ 999999999999999999 }
+    ensures { result ≡ a * b }
+{
+    a * b
+}
+
+/// round(n · 10^e / d) when n · 10^e is below 2^127, else `None`.
+#[total]
+fn quotient(n: u128, e: u8, d: u128, mode: Rounding) -> Option<u128>
+    requires { 0 < d }
+    requires { e ≤ 36 }
+    ensures { (q : ℕ) → result ≡ Some q → q ≡ specs.round mode (n * 10 ^ e) d }
+    ensures big { result ≡ None → 2 ^ 127 ≤ n * 10 ^ e }
+{
+    match n.checked_mul(pow10(e)) {
+        Some(num) => {
+            if num >= 170141183460469231731687303715884105728 {
+                return None;
+            }
+            Some(round_div(num, d, mode))
+        }
+        None => None,
+    }
+}

@@ -1,0 +1,277 @@
+// The declaration an app writes: each key it uses, what for, and where it comes from.
+//
+//     let cookies = KeyDecl::encrypt_cookies("session cookie", "COOKIE_KEY");
+//     let webhooks = KeyDecl::verify_webhooks("stripe webhooks", "STRIPE_WEBHOOK_SECRET");
+//
+// A purpose fixes the algorithm (there is no algorithm parameter) and the type the
+// declaration loads (`KeyDecl<XKey>`, `KeyDecl<HmacKey>`, ...), so a cookie key cannot be
+// loaded as a signing key: that is a type error, not a run-time check. `row()` erases the
+// type for review: `check` refuses duplicate names and settings, `describe_markdown` renders
+// the table a reviewer reads (the JSON form is in cascabel_crypto_shell).
+
+use crate::keys::{CryptoError, FreshKey, Key, XKey};
+use crate::mac::{HmacKey, Prk};
+use crate::mac::push_all;
+use std::marker::PhantomData;
+
+/// What a key is for. Each purpose has exactly one algorithm.
+#[derive(Drop, Clone, Copy)]
+pub enum Purpose {
+    /// Session and other cookies: XChaCha20-Poly1305, random nonces.
+    EncryptCookies,
+    /// Values stored in the database or in files: XChaCha20-Poly1305, random nonces.
+    EncryptAtRest,
+    /// Tokens the app issues and checks itself (links, CSRF): HMAC-SHA-256.
+    SignTokens,
+    /// Signatures a provider puts on its webhooks: HMAC-SHA-256 with the provider's secret.
+    VerifyWebhooks,
+    /// A master key that other keys are derived from: HKDF-SHA-256.
+    DeriveKeys,
+    /// Short-lived encryption inside one process run: ChaCha20-Poly1305, counter nonces,
+    /// a fresh random key per start (never configured).
+    EncryptEphemeral,
+}
+
+impl Purpose {
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Purpose::EncryptCookies => "encrypt cookies",
+            Purpose::EncryptAtRest => "encrypt at rest",
+            Purpose::SignTokens => "sign tokens",
+            Purpose::VerifyWebhooks => "verify webhooks",
+            Purpose::DeriveKeys => "derive keys",
+            Purpose::EncryptEphemeral => "encrypt ephemeral",
+        }
+    }
+
+    #[total]
+    pub fn algorithm(self) -> &'static str {
+        match self {
+            Purpose::EncryptCookies => "XChaCha20-Poly1305",
+            Purpose::EncryptAtRest => "XChaCha20-Poly1305",
+            Purpose::SignTokens => "HMAC-SHA-256",
+            Purpose::VerifyWebhooks => "HMAC-SHA-256",
+            Purpose::DeriveKeys => "HKDF-SHA-256",
+            Purpose::EncryptEphemeral => "ChaCha20-Poly1305 (counter nonce)",
+        }
+    }
+
+    /// The key: its length and how its setting is written.
+    #[total]
+    pub fn key_form(self) -> &'static str {
+        match self {
+            Purpose::VerifyWebhooks => "the provider's secret, at least 16 bytes, as given",
+            Purpose::EncryptEphemeral => "32 random bytes made at start-up",
+            _ => "32 bytes, base64url",
+        }
+    }
+}
+
+/// Where a key comes from.
+#[derive(Drop, Clone, Copy)]
+pub enum Source {
+    /// The named setting (an environment variable), read once at start-up.
+    Setting(&'static str),
+    /// Made from OS randomness at each start; never stored.
+    Fresh,
+}
+
+/// One declared key that loads as a `K`.
+#[derive(Drop)]
+pub struct KeyDecl<K> {
+    name: &'static str,
+    purpose: Purpose,
+    source: Source,
+    kind: PhantomData<K>,
+}
+
+/// A declaration with its type erased, for `check` and `describe_markdown`.
+#[derive(Drop, Clone, Copy)]
+pub struct KeyRow {
+    pub name: &'static str,
+    pub purpose: Purpose,
+    pub source: Source,
+}
+
+impl<K> KeyDecl<K> {
+    #[total]
+    pub fn row(&self) -> KeyRow {
+        KeyRow { name: self.name, purpose: self.purpose, source: self.source }
+    }
+
+    /// The setting this key is read from (`None` for a fresh key).
+    #[total]
+    pub fn setting(&self) -> Option<&'static str> {
+        match self.source {
+            Source::Setting(s) => Some(s),
+            Source::Fresh => None,
+        }
+    }
+}
+
+impl KeyDecl<XKey> {
+    #[total]
+    pub fn encrypt_cookies(name: &'static str, setting: &'static str) -> KeyDecl<XKey> {
+        KeyDecl { name, purpose: Purpose::EncryptCookies, source: Source::Setting(setting), kind: PhantomData }
+    }
+
+    #[total]
+    pub fn encrypt_at_rest(name: &'static str, setting: &'static str) -> KeyDecl<XKey> {
+        KeyDecl { name, purpose: Purpose::EncryptAtRest, source: Source::Setting(setting), kind: PhantomData }
+    }
+
+    /// The key from its setting's value: 32 bytes as base64url.
+    #[total]
+    pub fn load(&self, value: &[u8]) -> Result<XKey, CryptoError> {
+        match Key::<32>::from_base64url(value) {
+            Ok(k) => Ok(XKey::new(k)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl KeyDecl<HmacKey> {
+    /// Tokens the app signs and checks itself. The setting is 32 bytes as base64url.
+    #[total]
+    pub fn sign_tokens(name: &'static str, setting: &'static str) -> KeyDecl<HmacKey> {
+        KeyDecl { name, purpose: Purpose::SignTokens, source: Source::Setting(setting), kind: PhantomData }
+    }
+
+    /// A provider's webhook secret, used as given (at least 16 bytes).
+    #[total]
+    pub fn verify_webhooks(name: &'static str, setting: &'static str) -> KeyDecl<HmacKey> {
+        KeyDecl { name, purpose: Purpose::VerifyWebhooks, source: Source::Setting(setting), kind: PhantomData }
+    }
+
+    #[total]
+    pub fn load(&self, value: &[u8]) -> Result<HmacKey, CryptoError> {
+        match self.purpose {
+            Purpose::VerifyWebhooks => HmacKey::new(value),
+            _ => match Key::<32>::from_base64url(value) {
+                Ok(k) => Ok(HmacKey::from_key(&k)),
+                Err(e) => Err(e),
+            },
+        }
+    }
+}
+
+impl KeyDecl<Prk> {
+    /// A master key (32 bytes, base64url) from which `Prk::expand_key` derives keys by name.
+    #[total]
+    pub fn derive_keys(name: &'static str, setting: &'static str) -> KeyDecl<Prk> {
+        KeyDecl { name, purpose: Purpose::DeriveKeys, source: Source::Setting(setting), kind: PhantomData }
+    }
+
+    #[total]
+    pub fn load(&self, value: &[u8]) -> Result<Prk, CryptoError> {
+        match Key::<32>::from_base64url(value) {
+            Ok(k) => Ok(Prk::from_key(k)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl KeyDecl<FreshKey> {
+    /// A key made at each start, for `SealingKey` (counter nonces).
+    #[total]
+    pub fn encrypt_ephemeral(name: &'static str) -> KeyDecl<FreshKey> {
+        KeyDecl { name, purpose: Purpose::EncryptEphemeral, source: Source::Fresh, kind: PhantomData }
+    }
+}
+
+#[total]
+fn same_text(a: &str, b: &str) -> bool {
+    let x = a.as_bytes();
+    let y = b.as_bytes();
+    if x.len() != y.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < x.len() {
+        if x[i] != y[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `Ok` when every name is non-empty and unique and no setting is used twice; otherwise the
+/// first problem and the name of the declaration it was found at.
+#[total]
+pub fn check(rows: &[KeyRow]) -> Result<(), (CryptoError, &'static str)> {
+    let mut i: usize = 0;
+    while i < rows.len() {
+        if rows[i].name.len() == 0 {
+            return Err((CryptoError::DuplicateDeclaration, rows[i].name));
+        }
+        let mut j: usize = 0;
+        while j < i {
+            if same_text(rows[i].name, rows[j].name) {
+                return Err((CryptoError::DuplicateDeclaration, rows[i].name));
+            }
+            match (rows[i].source, rows[j].source) {
+                (Source::Setting(a), Source::Setting(b)) => {
+                    if same_text(a, b) {
+                        return Err((CryptoError::DuplicateDeclaration, rows[i].name));
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+#[total]
+fn push_str(out: &mut Vec<u8>, s: &str) {
+    push_all(out, s.as_bytes());
+}
+
+/// A table cell: `|` is escaped and a line break becomes a space, so a name cannot add a
+/// column or a row.
+#[total]
+fn push_cell(out: &mut Vec<u8>, s: &str) {
+    for &b in s.as_bytes() {
+        if b == 124 {
+            out.push(92);
+            out.push(124);
+        } else if b == 10 || b == 13 {
+            out.push(32);
+        } else {
+            out.push(b);
+        }
+    }
+}
+
+/// The declaration as a Markdown table: name, purpose, algorithm, source, key form. Names and
+/// settings only; never a value.
+#[total]
+pub fn describe_markdown(rows: &[KeyRow]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_str(&mut out, "| key | purpose | algorithm | source | key form |\n|---|---|---|---|---|\n");
+    for &r in rows {
+        push_str(&mut out, "| ");
+        push_cell(&mut out, r.name);
+        push_str(&mut out, " | ");
+        push_str(&mut out, r.purpose.name());
+        push_str(&mut out, " | ");
+        push_str(&mut out, r.purpose.algorithm());
+        push_str(&mut out, " | ");
+        match r.source {
+            Source::Setting(s) => {
+                push_str(&mut out, "setting `");
+                push_cell(&mut out, s);
+                push_str(&mut out, "`");
+            }
+            Source::Fresh => push_str(&mut out, "fresh at start-up"),
+        }
+        push_str(&mut out, " | ");
+        push_str(&mut out, r.purpose.key_form());
+        push_str(&mut out, " |\n");
+    }
+    out
+}

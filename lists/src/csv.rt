@@ -1,0 +1,312 @@
+//! CSV (RFC 4180) with formula-injection neutralisation, and a total parser.
+//!
+//! Encoding: every record ends with CRLF; a field is quoted when it is empty or holds `,`,
+//! `"`, CR or LF, and a `"` inside quotes is doubled. A text cell whose first byte is one of
+//! `=`, `+`, `-`, `@`, TAB or CR gets a leading `'` first, so a spreadsheet shows it as text
+//! instead of running it as a formula. Number cells (made only by `Cell::int`) are decimal
+//! and are not changed.
+//!
+//! Parsing is the inverse on what the encoder writes: `parse_csv(encode(rows))` gives back
+//! every record, with text cells neutralised. The parser also takes bare LF line ends and a
+//! last record without a line end, and refuses a `"` inside an unquoted field, anything but
+//! `,` or a line end after a closing quote, a CR not followed by LF, and an unclosed quote.
+
+use db_schema::int_text;
+
+/// Records of fields of bytes.
+pub type CsvRows = Vec<Vec<Vec<u8>>>;
+
+/// One cell to export. Private fields: a number cell can only come from `Cell::int`.
+#[derive(Drop, Clone)]
+pub struct Cell {
+    bytes: Vec<u8>,
+    number: bool,
+}
+
+impl Cell {
+    /// A text cell; neutralised when encoded.
+    #[total]
+    pub fn text(bytes: &[u8]) -> Cell {
+        let mut out: Vec<u8> = Vec::new();
+        for &b in bytes {
+            out.push(b);
+        }
+        Cell { bytes: out, number: false }
+    }
+
+    /// A decimal integer, written as is.
+    #[total]
+    pub fn int(value: i64) -> Cell {
+        let text = int_text(value);
+        let mut out: Vec<u8> = Vec::new();
+        for &b in text.as_bytes() {
+            out.push(b);
+        }
+        Cell { bytes: out, number: true }
+    }
+
+    #[total]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[total]
+    pub fn is_number(&self) -> bool {
+        self.number
+    }
+}
+
+/// Bytes a spreadsheet would read as the start of a formula: `=`, `+`, `-`, `@`, TAB, CR.
+#[total]
+pub fn is_formula_start(b: u8) -> bool
+    ensures { result ≡ specs.formula_start b }
+{
+    b == 61 || b == 43 || b == 45 || b == 64 || b == 9 || b == 13
+}
+
+/// `'` in front of a text that starts like a formula; anything else unchanged.
+#[total]
+pub fn neutralise(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.neutralise text.now }
+    ensures safe { specs.safe_start result ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    match text.first() {
+        Some(b) => {
+            if is_formula_start(*b) {
+                out.push(39);
+            }
+        }
+        None => {}
+    }
+    for &b in text {
+        out.push(b);
+    }
+    out
+}
+
+/// Whether a field must be quoted: empty, or holding `,`, `"`, CR or LF.
+#[total]
+pub fn needs_quotes(field: &[u8]) -> bool
+    ensures { result ≡ specs.needs_quotes field.now }
+{
+    if field.is_empty() {
+        return true;
+    }
+    for &b in field {
+        if b == 44 || b == 34 || b == 13 || b == 10 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Appends one field, quoted when needed.
+#[total]
+pub fn push_field(out: &mut Vec<u8>, field: &[u8])
+    ensures { out.new ≡ out.old ++ specs.field_text field.now }
+{
+    if needs_quotes(field) {
+        out.push(34);
+        for &b in field {
+            if b == 34 {
+                out.push(34);
+            }
+            out.push(b);
+        }
+        out.push(34);
+    } else {
+        for &b in field {
+            out.push(b);
+        }
+    }
+}
+
+/// Appends a cell: a number as is, a text neutralised; then quoted when needed.
+#[total]
+pub fn push_cell(out: &mut Vec<u8>, cell: &Cell) {
+    if cell.number {
+        push_field(out, &cell.bytes);
+    } else {
+        let safe = neutralise(&cell.bytes);
+        push_field(out, &safe);
+    }
+}
+
+/// Appends one record: the cells joined by `,`, then CRLF. A record of no cells is written
+/// as one empty field.
+#[total]
+pub fn push_record(out: &mut Vec<u8>, cells: &[Cell]) {
+    if cells.is_empty() {
+        out.push(34);
+        out.push(34);
+    }
+    let mut first = true;
+    for cell in cells.iter() {
+        if !first {
+            out.push(44);
+        }
+        push_cell(out, cell);
+        first = false;
+    }
+    out.push(13);
+    out.push(10);
+}
+
+/// Every record, in order.
+#[total]
+pub fn encode(records: &[Vec<Cell>]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for r in records.iter() {
+        push_record(&mut out, r);
+    }
+    out
+}
+
+/// Why `parse_csv` refused its input, with the byte offset where it noticed.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum CsvError {
+    /// A `"` inside an unquoted field.
+    QuoteInField(usize),
+    /// After a closing `"`, something other than `,`, CR or LF.
+    AfterQuote(usize),
+    /// A CR not followed by LF.
+    BareCr(usize),
+    /// The input ended inside a quoted field.
+    Unterminated(usize),
+}
+
+impl CsvError {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            CsvError::QuoteInField(_) => "lists.csv.quote_in_field",
+            CsvError::AfterQuote(_) => "lists.csv.after_quote",
+            CsvError::BareCr(_) => "lists.csv.bare_cr",
+            CsvError::Unterminated(_) => "lists.csv.unterminated",
+        }
+    }
+
+    #[total]
+    pub fn offset(self) -> usize {
+        match self {
+            CsvError::QuoteInField(n) => n,
+            CsvError::AfterQuote(n) => n,
+            CsvError::BareCr(n) => n,
+            CsvError::Unterminated(n) => n,
+        }
+    }
+}
+
+// Parser states.
+const START: u8 = 0; // at the start of a field
+const PLAIN: u8 = 1; // inside an unquoted field
+const QUOTED: u8 = 2; // inside a quoted field
+const CLOSING: u8 = 3; // a `"` seen inside a quoted field: an end or the first of `""`
+const CR_SEEN: u8 = 4; // a record ended with CR; LF must follow
+
+/// The parser's state between bytes.
+#[derive(Drop)]
+pub struct Parser {
+    state: u8,
+    field: Vec<u8>,
+    record: Vec<Vec<u8>>,
+    rows: CsvRows,
+}
+
+#[total]
+fn end_field(p: &mut Parser) {
+    let field = core::mem::take(&mut p.field);
+    p.record.push(field);
+}
+
+#[total]
+fn end_record(p: &mut Parser) {
+    end_field(p);
+    let record = core::mem::take(&mut p.record);
+    p.rows.push(record);
+}
+
+/// One byte. `false`: the input is refused at this byte (the caller reports which error from
+/// the state).
+#[total]
+fn step(p: &mut Parser, b: u8) -> bool {
+    let s = p.state;
+    if s == CR_SEEN {
+        if b == 10 {
+            p.state = START;
+            return true;
+        }
+        return false;
+    }
+    if s == QUOTED {
+        if b == 34 {
+            p.state = CLOSING;
+        } else {
+            p.field.push(b);
+        }
+        return true;
+    }
+    if s == CLOSING && b == 34 {
+        p.field.push(34);
+        p.state = QUOTED;
+        return true;
+    }
+    // START, PLAIN, or CLOSING with anything but `"`.
+    if b == 44 {
+        end_field(p);
+        p.state = START;
+        return true;
+    }
+    if b == 10 {
+        end_record(p);
+        p.state = START;
+        return true;
+    }
+    if b == 13 {
+        end_record(p);
+        p.state = CR_SEEN;
+        return true;
+    }
+    if s == CLOSING {
+        return false;
+    }
+    if b == 34 {
+        if s == START {
+            p.state = QUOTED;
+            return true;
+        }
+        return false;
+    }
+    p.field.push(b);
+    p.state = PLAIN;
+    true
+}
+
+/// Every record of `input`. Total: any byte string gives records or an error, never a panic.
+#[total]
+pub fn parse_csv(input: &[u8]) -> Result<CsvRows, CsvError> {
+    let mut p = Parser { state: START, field: Vec::new(), record: Vec::new(), rows: Vec::new() };
+    let mut at: usize = 0;
+    for &b in input {
+        let before = p.state;
+        if !step(&mut p, b) {
+            if before == CR_SEEN {
+                return Err(CsvError::BareCr(at));
+            }
+            if before == CLOSING {
+                return Err(CsvError::AfterQuote(at));
+            }
+            return Err(CsvError::QuoteInField(at));
+        }
+        at = at.saturating_add(1);
+    }
+    if p.state == QUOTED {
+        return Err(CsvError::Unterminated(at));
+    }
+    if p.state == PLAIN || p.state == CLOSING || (p.state == START && !p.record.is_empty()) {
+        end_record(&mut p);
+    }
+    Ok(p.rows)
+}

@@ -1,0 +1,11 @@
+[
+  {"name": "write_to drops a Number's text", "file": "json.rs", "old": "Json::Number(n) => out.extend_from_slice(n.text()),", "new": "Json::Number(_n) => out.extend_from_slice(b\"0\"),"},
+  {"name": "write_to rounds a Number through f64", "file": "json.rs", "old": "Json::Number(n) => out.extend_from_slice(n.text()),", "new": "Json::Number(n) => out.extend_from_slice(String::from_utf8_lossy(n.text()).parse::<f64>().unwrap_or(0.0).to_string().as_bytes()),"},
+  {"name": "decimal skips validation (any text becomes a number)", "file": "json.rs", "old": "match Number::parse(bytes) {\n            Some(n) => Some(Json::Number(n)),\n            None => None,\n        }", "new": "match Number::parse(bytes) {\n            Some(n) => Some(Json::Number(n)),\n            None => Some(Json::Str(text.to_string())),\n        }"},
+  {"name": "decimal trims the input before validating", "file": "json.rs", "old": "let bytes = text.as_bytes();", "new": "let bytes = text.trim().as_bytes();"},
+  {"name": "to_value turns a Number into null", "file": "json.rs", "old": "Json::Number(n) => Value::Number(n.clone()),", "new": "Json::Number(_n) => Value::Null,"},
+  {"name": "number writes as a string", "file": "json.rs", "old": "Json::Number(n) => out.extend_from_slice(n.text()),", "new": "Json::Number(n) => crate::pure::push_json_string(out, n.text()),"},
+  {"name": "decimal accepts exponent forms", "file": "json.rs", "old": "bytes.len() > Json::MAX_DECIMAL_LEN || bytes.iter().any(|b| *b == b'e' || *b == b'E')", "new": "bytes.len() > Json::MAX_DECIMAL_LEN"},
+  {"name": "decimal skips the length bound", "file": "json.rs", "old": "bytes.len() > Json::MAX_DECIMAL_LEN || bytes", "new": "bytes"},
+  {"name": "decimal bound off by one", "file": "json.rs", "old": "bytes.len() > Json::MAX_DECIMAL_LEN ||", "new": "bytes.len() >= Json::MAX_DECIMAL_LEN ||"}
+]

@@ -1,0 +1,27 @@
+// cascabel_deploy: pure plain-Rattle production deployment & operational readiness primitives.
+//
+// - `proxy`: IPv4 parsing, CIDR matching, `TrustedProxies`, and proved spoof-proof
+//   right-to-left `X-Forwarded-*` resolution (`resolve_forwarded`).
+// - `lifecycle`: monotone graceful shutdown & health/readiness state machine (`Lifecycle`,
+//   linear non-Drop `InFlightToken`, `/livez` & `/readyz` status contracts).
+// - `backup`: SQLite backup retention planner (`BackupPolicy`, `select_expired_backups`).
+//
+// What a verified build proves is in ../PROOF-STATUS.md. The Rust-dialect IO shell
+// (`extract_client`, `livez_response`, `readyz_response`, `DrainCoordinator`, `sqlite_backup`)
+// is in ../shell/.
+
+#![targets("x86_64-linux")]
+
+pub mod backup;
+pub mod error;
+pub mod lifecycle;
+pub mod proxy;
+
+pub use backup::{is_sorted_asc, select_expired_backups, BackupPolicy, MAX_KEEP_BACKUPS};
+pub use error::DeployError;
+pub use lifecycle::{InFlightToken, Lifecycle, LifecycleState, MAX_IN_FLIGHT_CAP};
+pub use proxy::{
+    cidr_contains, is_https_proto, parse_ipv4, resolve_forwarded, valid_forwarded_host, Cidr,
+    ForwardedInfo, Ipv4, TrustedProxies, MAX_HOST_BYTES, MAX_TRUSTED_CIDRS, MAX_XFF_BYTES,
+    MAX_XFF_HOPS, MAX_XFP_BYTES,
+};

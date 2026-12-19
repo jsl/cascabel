@@ -1,0 +1,103 @@
+-- Loop invariants and measures for crate `cascabel_oauth`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, not,
+    refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌,
+    ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_oauth.crate.given use
+    text-all_vschar-given, text-all_unreserved-given, text-all_scope_bytes-given, text-all_scope_text-given,
+    text-all_name_bytes-given, text-all_setting_bytes-given, text-starts_ignore_case-given, text-push_decimal-given,
+    token-all_vschar_or_space-given, decl-impl-OAuthDecl-find-given, flow-value_in-given,
+    flow-impl-FlowTable-purge-given, flow-impl-FlowTable-take-given,
+    flow-impl-FlowTable-evict_soonest-given, flow-impl-FlowTable-count-given
+from Rattle.cascabel_oauth.specs use
+    all_vschar, all_unreserved, all_scope, all_scope_text, all_name, all_setting, all_vschar_or_space, none_has
+from Rattle.cascabel_oauth.types use flow-Pending
+
+abbrev pub text-all_vschar {𝓁} : text-all_vschar-given {𝓁, _}
+text-all_vschar = record {
+  loop-b = λ now. all_vschar now.bytes.now ≡ all_vschar now.b-iterator;
+}
+
+abbrev pub text-all_unreserved {𝓁} : text-all_unreserved-given {𝓁, _}
+text-all_unreserved = record {
+  loop-b = λ now. all_unreserved now.bytes.now ≡ all_unreserved now.b-iterator;
+}
+
+abbrev pub text-all_scope_bytes {𝓁} : text-all_scope_bytes-given {𝓁, _}
+text-all_scope_bytes = record {
+  loop-b = λ now. all_scope now.bytes.now ≡ all_scope now.b-iterator;
+}
+
+abbrev pub text-all_scope_text {𝓁} : text-all_scope_text-given {𝓁, _}
+text-all_scope_text = record {
+  loop-b = λ now. all_scope_text now.bytes.now ≡ all_scope_text now.b-iterator;
+}
+
+abbrev pub text-all_name_bytes {𝓁} : text-all_name_bytes-given {𝓁, _}
+text-all_name_bytes = record {
+  loop-b = λ now. all_name now.bytes.now ≡ all_name now.b-iterator;
+}
+
+abbrev pub text-all_setting_bytes {𝓁} : text-all_setting_bytes-given {𝓁, _}
+text-all_setting_bytes = record {
+  loop-b = λ now. all_setting now.bytes.now ≡ all_setting now.b-iterator;
+}
+
+abbrev pub token-all_vschar_or_space {𝓁} : token-all_vschar_or_space-given {𝓁, _}
+token-all_vschar_or_space = record {
+  loop-b = λ now. all_vschar_or_space now.bytes.now ≡ all_vschar_or_space now.b-iterator;
+}
+
+abbrev pub text-starts_ignore_case {𝓁} : text-starts_ignore_case-given {𝓁, _}
+text-starts_ignore_case = record {
+  loop-i = λ now. (now.i ≤ length now.prefix.now) × (length now.prefix.now ≤ length now.bytes.now);
+  loop-i-measure = λ now. length now.prefix - now.i;
+}
+
+abbrev pub text-push_decimal {𝓁} : text-push_decimal-given {𝓁, _}
+text-push_decimal = record {
+  loop-k = λ now. 1 ≤ now.p;
+  loop-k-measure = λ now. 20 - now.k;
+}
+
+abbrev pub decl-impl-OAuthDecl-find {𝓁} : decl-impl-OAuthDecl-find-given {𝓁, _}
+decl-impl-OAuthDecl-find = record {
+  loop-i = λ now. (now.n ≡ length now.self.now.providers) × (now.i ≤ now.n);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub flow-value_in {𝓁} : flow-value_in-given {𝓁, _}
+flow-value_in = record {
+  loop-b = λ now. now.matched ≤ 13;
+}
+
+abbrev pub flow-impl-FlowTable-purge {𝓁} : flow-impl-FlowTable-purge-given {𝓁, _}
+flow-impl-FlowTable-purge = record {
+  flows = λ now. length now.kept + length now.self.old.flows ≤ length now.args.self.old.flows;
+  flows-measure = λ now. length now.self.flows;
+}
+
+abbrev pub flow-impl-FlowTable-take {𝓁} : flow-impl-FlowTable-take-given {𝓁, _}
+flow-impl-FlowTable-take = record {
+  flows = λ now. none_has now.kept now.state.now
+    × ((p : flow-Pending) → now.found ≡ Some p → p.state ≡ now.state.now)
+    × (length now.kept + length now.self.old.flows ≤ length now.args.self.old.flows);
+  flows-measure = λ now. length now.self.flows;
+}
+
+abbrev pub flow-impl-FlowTable-evict_soonest {𝓁} : flow-impl-FlowTable-evict_soonest-given {𝓁, _}
+flow-impl-FlowTable-evict_soonest = record {
+  flows = λ now. length now.kept + length now.self.old.flows ≤ length now.args.self.old.flows;
+  flows-measure = λ now. length now.self.flows;
+}
+
+abbrev pub flow-impl-FlowTable-count {𝓁} : flow-impl-FlowTable-count-given {𝓁, _}
+flow-impl-FlowTable-count = record {
+  loop-p = λ now. now.n ≤ 1024;
+}

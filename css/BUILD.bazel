@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_css: typed class linkage for ordinary `.css` files served through assets/. Plain
+# Rattle with contracts (crate root src/lib.rt, specs in specs/, proofs in proofs/). A build
+# proves it; what is proved is in PROOF-STATUS.md and status.json. tests/ is the self-check
+# binary, examples/ the USAGE example and broken/ the must-not-compile demos; none of them is
+# in the crate.
+rattle_library(
+    name = "cascabel_css",
+    deps = [
+        "//assets:cascabel_assets",
+        "//crypto:cascabel_crypto",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

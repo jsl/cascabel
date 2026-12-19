@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Outbound client TLS adapters for cascabel_fetch_shell (TlsConnector) and cascabel_mailer
+# (TlsMailTransport). Rust dialect over //tls:cascabel_tls and //tls/pure:cascabel_tls_pure.
+rattle_library(
+    name = "cascabel_tls_client",
+    deps = [
+        "//fetch:cascabel_fetch",
+        "//fetch/shell:cascabel_fetch_shell",
+        "//mail:cascabel_mail",
+        "//mail/mailer:cascabel_mailer",
+        "//tls:cascabel_tls",
+        "//tls/pure:cascabel_tls_pure",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

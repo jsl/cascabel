@@ -1,0 +1,11 @@
+-- Specs for crate `cascabel_json`. Contracts in src/lib.rt import from
+-- `Rattle.cascabel_json.specs.Grammar`, which needs nothing but AnTT's std and native
+-- libraries, so the standalone checker can type-check it (../README.md).
+pub mod Grammar
+pub mod Sizes
+pub mod Numbers
+pub from Numbers use *
+pub mod Encoding
+pub mod Strings
+pub mod Sorting
+pub mod Decoder

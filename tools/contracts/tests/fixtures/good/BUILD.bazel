@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# A fixture for tools/contracts tests: plain contracts with nothing misleading. Never built.
+rattle_library(
+    name = "good_fixture",
+    deps = ["@rattle//library/std"],
+)

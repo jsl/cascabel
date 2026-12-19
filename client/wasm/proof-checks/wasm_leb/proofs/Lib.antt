@@ -1,0 +1,8 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Loop
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm_leb.specs use u32_leb, leb_u_small, leb_u_big, or128, and127
+
+pub ruleset default_tactic = (auto, u32_leb, leb_u_small, leb_u_big, or128, and127)

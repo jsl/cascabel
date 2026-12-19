@@ -1,0 +1,5 @@
+[
+  {"name": "table lookup takes a transition one second early", "file": "src/zone.rt", "old": "        if tr.at > t {\n            break;", "new": "        if tr.at >= t {\n            break;"},
+  {"name": "rule_day keeps a fifth week that runs past the month", "file": "src/zone.rt", "old": "if day + 1 > first + length { day - 7 } else { day }", "new": "if day > first + length { day - 7 } else { day }"},
+  {"name": "Compatible takes the earlier reading across a gap", "file": "src/zone.rt", "old": "                Disambiguation::Compatible => Ok(b),\n                Disambiguation::Earlier => Ok(a),\n                Disambiguation::Later => Ok(b),\n                Disambiguation::Reject => Err(CivilError::LocalTimeSkipped),", "new": "                Disambiguation::Compatible => Ok(a),\n                Disambiguation::Earlier => Ok(a),\n                Disambiguation::Later => Ok(b),\n                Disambiguation::Reject => Err(CivilError::LocalTimeSkipped),"}
+]

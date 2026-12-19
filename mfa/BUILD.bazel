@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_mfa: the pure half of TOTP two-factor sign-in, plain Rattle with contracts (crate
+# root src/lib.rt, specs in specs/, proofs in proofs/). A build proves it; what is proved is in
+# PROOF-STATUS.md and status.json. tests/, broken/, examples/, shell/ and web/ are not in
+# this crate.
+rattle_library(
+    name = "cascabel_mfa",
+    deps = [
+        "//accounts:cascabel_accounts",
+        "//crypto:cascabel_crypto",
+        "//ws:cascabel_ws",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

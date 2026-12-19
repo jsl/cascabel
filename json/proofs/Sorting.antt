@@ -1,0 +1,693 @@
+-- Goal answers for `bytes_equal`, `key_le`, `sorted_by_key`, `find_duplicate`.
+from RattleGenerated.Prelude use ThisTarget
+mod Sorting ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, inl, inr, true, length, take, drop, ℕ,
+    ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length-append, length-drop
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cascabel_json.specs.Grammar use list_eqb, members_of, distinct_keys
+from Rattle.cascabel_json.specs.Sizes use Below
+from Rattle.cascabel_json.specs.Sorting use list_le, count_in, count_slice, Perm, key_of, SortedSlice, BlocksSorted
+from Rattle.cascabel_json.crate.proofs.Sizes use below_push, below_at
+from Rattle.cascabel_json.crate.proofs.StringScan use bcases
+from Rattle.cascabel_json.crate.proofs.DecodeHelpers use get_elem-drop
+from Rattle.cascabel_json.crate.proofs.SortLemmas use
+    list_le-refl, list_le-trans, list_le-total, list_eqb-true, list_eqb-false,
+    count_in-append, count_slice-empty, count_slice-step, count_slice-split, count_slice-full,
+    count_in-two, distinct_keys-dup, sorted_distinct_keys,
+    mul_zero_left, mul_suc_left, mul_comm2, mul_le_of_lt, lt_of_mul_lt, mul_pos_right,
+    get_elem-push-left, get_elem-append-self, sorted_slice-push
+from Rattle.cascabel_json.crate.needs use
+    bytes_equal-returns-then-len-len-goal, bytes_equal-returns-then-a-b-goal, bytes_equal-loop-i-preserved-goal,
+    key_le-returns-then-a-b-goal, key_le-loop-i-preserved-goal, key_le-returns-goal,
+    sorted_by_key-loop-k-preserved-goal, sorted_by_key-passes-init-goal,
+    sorted_by_key-merge-init-goal, sorted_by_key-merge-preserved-goal,
+    sorted_by_key-runs-preserved-goal, sorted_by_key-passes-preserved-goal,
+    sorted_by_key-returns-clause-sorted-goal,
+    find_duplicate-loop-k-preserved-goal, find_duplicate-returns-clause-none-goal
+
+list_eqb-diff-len : (a b : List ℕ) → (length a ≢ length b) → list_eqb a b ≡ false
+list_eqb-diff-len [] [] h = absurd (h refl)
+list_eqb-diff-len [] (_ ∷ _) _ = refl
+list_eqb-diff-len (_ ∷ _) [] _ = refl
+list_eqb-diff-len (x ∷ a) (y ∷ b) h = grind (list_eqb-diff-len a b (λ e. h (ap suc e)))
+
+pub bytes_equal-returns-then-len-len {𝓁} : bytes_equal-returns-then-len-len-goal {𝓁}
+bytes_equal-returns-then-len-len known =
+    let neq : length known.args.a.now ≢ length known.args.b.now =
+        λ e. known.if-len-len.is (grind (e, known.len.ensures.value, known.len-2.ensures.value)) in
+    sym (list_eqb-diff-len known.args.a.now known.args.b.now neq)
+
+pub bytes_equal-returns-then-a-b {𝓁} : bytes_equal-returns-then-a-b-goal {𝓁}
+bytes_equal-returns-then-a-b known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let da = drop_next a i known.element-a.is in
+    let db = drop_next b i known.element-b.is in
+    let ne : eqb known.element-a.value known.element-b.value ≡ false = grind (known.if-a-b.is) in
+    grind (known.loop-i.invariant.2, da, db, ne)
+
+pub bytes_equal-loop-i-preserved {𝓁} : bytes_equal-loop-i-preserved-goal {𝓁}
+bytes_equal-loop-i-preserved known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let da = drop_next a i known.element-a.is in
+    let db = drop_next b i known.element-b.is in
+    let eq : eqb known.element-a.value known.element-b.value ≡ true = grind (known.if-a-b.is) in
+    ( omega (known.i.is, known.loop-i-test.is, known.len-3.ensures.value)
+    , known.loop-i.invariant.1
+    , grind (known.loop-i.invariant.2, da, db, eq, known.i.is) )
+
+pub key_le-returns-then-a-b {𝓁} : key_le-returns-then-a-b-goal {𝓁}
+key_le-returns-then-a-b known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let da = drop_next a i known.element-a.is in
+    let db = drop_next b i known.element-b.is in
+    let ne : eqb known.element-a.value known.element-b.value ≡ false = grind (known.if-a-b.is) in
+    grind (known.loop-i.invariant.2, da, db, ne)
+
+pub key_le-loop-i-preserved {𝓁} : key_le-loop-i-preserved-goal {𝓁}
+key_le-loop-i-preserved known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let da = drop_next a i known.element-a.is in
+    let db = drop_next b i known.element-b.is in
+    let eq : eqb known.element-a.value known.element-b.value ≡ true = grind (known.if-a-b.is) in
+    ( omega (known.i.is, known.if-i-len.is, known.len.ensures.value)
+    , omega (known.i.is, known.if-i-len-then-i-len.is, known.len-then-i-len.ensures.value)
+    , grind (known.loop-i.invariant.2, da, db, eq, known.i.is) )
+
+list_le-nonempty-nil : (xs : List ℕ) → 0 < length xs → list_le xs [] ≡ false
+list_le-nonempty-nil [] h = absurd (omega only h)
+list_le-nonempty-nil (_ ∷ _) _ = refl
+
+pub key_le-returns {𝓁} : key_le-returns-goal {𝓁}
+key_le-returns known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    elim known.not-then-i-len.branch [
+      inl way ↦
+        let ie : i ≡ length a = omega (inv.0, way.if-i-len.is, known.len.ensures.value) in
+        let ea : drop i a ≡ [] = grind (length-drop i a, ie) in
+        let ale : length a ≤ length b = omega (ie, inv.1) in
+        let lb : leb (length a) (length b) ≡ true = grind (ale) in
+        grind (inv.2, ea, lb, known.len-2.ensures.value, known.len-3.ensures.value)
+    | inr way ↦
+        let ie : i ≡ length b = omega (inv.1, way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value) in
+        let eb : drop i b ≡ [] = grind (length-drop i b, ie) in
+        let la : 0 < length (drop i a) = omega (length-drop i a, way.if-i-len.is, known.len.ensures.value) in
+        let f = list_le-nonempty-nil (drop i a) la in
+        let blt : length b < length a = omega (ie, way.if-i-len.is, known.len.ensures.value) in
+        let lb : leb (length a) (length b) ≡ false = grind (blt) in
+        grind (inv.2, eb, f, lb, known.len-2.ensures.value, known.len-3.ensures.value) ]
+
+-- ---------------------------------------------------------------------------
+-- sorted_by_key
+-- ---------------------------------------------------------------------------
+
+pub sorted_by_key-loop-k-preserved {𝓁} : sorted_by_key-loop-k-preserved-goal {𝓁}
+sorted_by_key-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let k = known.loop-k.k in
+    let n = known.len-n.result in
+    let pv = known.push.ensures.value in
+    ( inv.0
+    , omega (known.k.is, known.loop-k-test.is, inv.1)
+    , omega (inv.2, ap length pv, length-append known.loop-k.order [ k ], known.k.is)
+    , subst (λ z. Below n z) (sym pv) (below_push n known.loop-k.order k inv.3 known.loop-k-test.is)
+    , λ x.
+        let ca = count_in-append x known.loop-k.order [ k ] in
+        let prev = inv.4 x in
+        bcases (ltb x k)
+          (λ hlt.
+            let xlt : x < k = grind (hlt) in
+            let ne : eqb x k ≡ false = grind (xlt) in
+            let xlt1 : x < known.k.result = omega (xlt, known.k.is) in
+            let lt1 : ltb x known.k.result ≡ true = grind (xlt1) in
+            grind (ap (count_in x) pv, ca, prev, hlt, ne, lt1))
+          (λ hnlt.
+            let xge : k ≤ x = grind (hnlt) in
+            bcases (eqb x k)
+              (λ heq.
+                let xeq : x ≡ k = grind (heq) in
+                let xlt1 : x < known.k.result = omega (xeq, known.k.is) in
+                let lt1 : ltb x known.k.result ≡ true = grind (xlt1) in
+                grind (ap (count_in x) pv, ca, prev, hnlt, heq, lt1))
+              (λ hne.
+                let xne : x ≢ k = grind (hne) in
+                let xge1 : known.k.result ≤ x = omega (xge, xne, known.k.is) in
+                let lt1 : ltb x known.k.result ≡ false = grind (xge1) in
+                grind (ap (count_in x) pv, ca, prev, hnlt, hne, lt1))) )
+
+pub sorted_by_key-passes-init {𝓁} : sorted_by_key-passes-init-goal {𝓁}
+sorted_by_key-passes-init known =
+    let inv = known.loop-k.invariant in
+    let n = known.len-n.result in
+    let ke : known.loop-k.k ≡ n = omega (inv.1, known.loop-k-test.is) in
+    ( inv.0
+    , omega
+    , omega (inv.2, ke)
+    , inv.3
+    , λ x hx.
+        let xlt : x < known.loop-k.k = omega (hx, ke) in
+        let lt : ltb x known.loop-k.k ≡ true = grind (xlt) in
+        grind (inv.4 x, lt)
+    , λ r hr p q hp hpq hq a b ep eq.
+        let r1 : r * 1 + 1 ≡ suc r = omega in
+        let r1_id : r * 1 ≡ r = grind in
+        let bnd_le : r * 1 + 1 ≤ n = omega (hr) in
+        let pq : p ≡ q =
+            bcases (ltb (r * 1 + 1) n)
+              (λ t. let ceq : cond (ltb (r * 1 + 1) n) (r * 1 + 1) n ≡ r * 1 + 1 = grind (t) in omega (hp, hpq, hq, ceq, r1_id))
+              (λ f. let ceq : cond (ltb (r * 1 + 1) n) (r * 1 + 1) n ≡ n = grind (f) in let nle : n ≤ r * 1 + 1 = grind (f) in omega (hp, hpq, hq, ceq, bnd_le, nle, r1_id)) in
+        let eab : a ≡ b = grind (ep, eq, pq) in
+        grind (eab, list_le-refl (key_of known.args.members.now a)) )
+
+pub sorted_by_key-merge-init {𝓁} : sorted_by_key-merge-init-goal {𝓁}
+sorted_by_key-merge-init known =
+    let inv = known.runs.invariant in
+    let n = known.len-n.result in
+    let w = known.passes.width in
+    let low = known.runs.low in
+    let mid = known.if-n-width.mid in
+    let high = known.if-n-width-2.high in
+    let order = known.passes.order in
+    let merged = known.runs.merged in
+    let ms = known.args.members.now in
+    let q_pair = inv.11 known.runs-test.is in
+    let q = q_pair.0 in
+    let q_eq = q_pair.1 in
+    let mid_spec : mid ≡ cond (ltb (low + w) n) (low + w) n =
+        elim known.if-n-width.branch [
+          inl way ↦
+            let hlt : low + w < n = omega (way.if-n-width.is) in
+            let lt : ltb (low + w) n ≡ true = grind (hlt) in
+            grind (way.mid-is, way.mid.is, lt)
+        | inr way ↦
+            let hnlt : n ≤ low + w = omega (way.if-n-width.is) in
+            let nlt : ltb (low + w) n ≡ false = grind (hnlt) in
+            grind (way.mid-is, nlt) ] in
+    let high_spec : high ≡ cond (ltb (mid + w) n) (mid + w) n =
+        elim known.if-n-width-2.branch [
+          inl way ↦
+            let hlt : mid + w < n = omega (way.if-n-width-2.is) in
+            let lt : ltb (mid + w) n ≡ true = grind (hlt) in
+            grind (way.high-is, way.high.is, lt)
+        | inr way ↦
+            let hnlt : n ≤ mid + w = omega (way.if-n-width-2.is) in
+            let nlt : ltb (mid + w) n ≡ false = grind (hnlt) in
+            grind (way.high-is, nlt) ] in
+    let low_mid : low ≤ mid =
+        elim known.if-n-width.branch [
+          inl way ↦ omega (way.mid-is, way.mid.is)
+        | inr way ↦ omega (way.mid-is, inv.6) ] in
+    let mid_high : mid ≤ high =
+        elim known.if-n-width-2.branch [
+          inl way ↦ omega (way.high-is, way.high.is)
+        | inr way ↦
+            let mid_le_n : mid ≤ n = elim known.if-n-width.branch [
+              inl w1 ↦ omega (w1.mid-is, w1.mid.is, w1.if-n-width.is)
+            | inr w1 ↦ omega (w1.mid-is) ] in
+            omega (way.high-is, mid_le_n) ] in
+    let high_n : high ≤ n =
+        elim known.if-n-width-2.branch [
+          inl way ↦ omega (way.high-is, way.high.is, way.if-n-width-2.is)
+        | inr way ↦ omega (way.high-is) ] in
+    let low_lt_high : low < high =
+        elim known.if-n-width.branch [
+          inl w1 ↦ omega (w1.mid-is, w1.mid.is, inv.1, mid_high)
+        | inr w1 ↦ omega (w1.mid-is, known.runs-test.is, mid_high) ] in
+    let srt_low_mid : SortedSlice ms order low mid =
+        let r = 2 * q in
+        let rw_eq : r * w ≡ low = sym (mul_comm2 q w) ∙ sym q_eq in
+        let r_lt : r * w < n = subst (λ z. z < n) (sym rw_eq) known.runs-test.is in
+        let bs = inv.5 r r_lt in
+        subst (λ z. SortedSlice ms order z mid) rw_eq
+          (subst (λ z. SortedSlice ms order (r * w) z) (sym (grind (mid_spec, rw_eq))) bs) in
+    let srt_mid_high : SortedSlice ms order mid high =
+        elim known.if-n-width.branch [
+          inl w1 ↦
+            let mid_val : mid ≡ low + w = grind (w1.mid-is, w1.mid.is) in
+            let r = 2 * q + 1 in
+            let rw_eq : r * w ≡ mid =
+                let e0 : 2 * q + 1 ≡ suc (2 * q) = grind in
+                let e1 : (2 * q + 1) * w ≡ (2 * q) * w + w = omega (mul_suc_left (2 * q) w, e0) in
+                omega (e1, mul_comm2 q w, q_eq, mid_val) in
+            let r_lt : r * w < n = omega (rw_eq, mid_val, w1.if-n-width.is) in
+            let bs = inv.5 r r_lt in
+            subst (λ z. SortedSlice ms order z high) rw_eq
+              (subst (λ z. SortedSlice ms order (r * w) z) (sym (grind (high_spec, rw_eq))) bs)
+        | inr w1 ↦
+            let he : high ≡ n = elim known.if-n-width-2.branch [
+              inl w2 ↦ absurd (omega (w1.mid-is, w2.if-n-width-2.is, inv.1))
+            | inr w2 ↦ w2.high-is ] in
+            λ p q' hp hpq hq' _ _ _ _. absurd (omega (w1.mid-is, he, hp, hpq, hq')) ] in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5
+    , omega, low_mid, omega, mid_high, high_n, low_lt_high
+    , omega (inv.7), inv.8
+    , λ x hx.
+        let s1 = count_slice-split x order 0 low high omega (omega (low_mid, mid_high)) in
+        let s2 = count_slice-split x order low mid high low_mid mid_high in
+        omega (inv.9 x hx, s1, s2)
+    , inv.10
+    , λ p q' hp hpq hq' _ _ _ _. absurd (omega (inv.7, hp, hpq, hq'))
+    , λ p a hp hp_lt _. absurd (omega (inv.7, hp, hp_lt))
+    , srt_low_mid
+    , srt_mid_high
+    , q_pair
+    , mid_spec
+    , high_spec )
+
+pub sorted_by_key-merge-preserved {𝓁} : sorted_by_key-merge-preserved-goal {𝓁}
+sorted_by_key-merge-preserved known =
+    let inv = known.merge.invariant in
+    let n = known.len-n.result in
+    let w = known.passes.width in
+    let low = known.runs.low in
+    let mid = known.if-n-width.mid in
+    let high = known.if-n-width-2.high in
+    let order = known.passes.order in
+    let ms = known.args.members.now in
+    let merged0 = known.merge.merged in
+    let i0 = known.merge.i in
+    let j0 = known.merge.j in
+    let q_pair = inv.20 in
+    let q = q_pair.0 in
+    let q_eq = q_pair.1 in
+    let l_eq : length merged0 ≡ low + (i0 - low) + (j0 - mid) = inv.12 in
+    let low_le_len : low ≤ length merged0 = omega (l_eq, inv.6, inv.8) in
+    let blocks_push : (v : ℕ) → BlocksSorted ms (merged0 ++ [ v ]) (2 * w) low = λ v r hr.
+        let r_lt_q : r < q = lt_of_mul_lt r q (2 * w) (subst (λ z. r * (2 * w) < z) q_eq hr) in
+        let r_end_le : r * (2 * w) + 2 * w ≤ low = subst (λ z. r * (2 * w) + 2 * w ≤ z) (sym q_eq) (mul_le_of_lt r q (2 * w) r_lt_q) in
+        let bs = inv.15 r hr in
+        λ p q' hp hpq hq' a b ep eq.
+            let hi_le : cond (ltb (r * (2 * w) + 2 * w) low) (r * (2 * w) + 2 * w) low ≤ low =
+                bcases (ltb (r * (2 * w) + 2 * w) low)
+                  (λ t. let ceq : cond (ltb (r * (2 * w) + 2 * w) low) (r * (2 * w) + 2 * w) low ≡ r * (2 * w) + 2 * w = grind (t) in omega (r_end_le, ceq))
+                  (λ f. let ceq : cond (ltb (r * (2 * w) + 2 * w) low) (r * (2 * w) + 2 * w) low ≡ low = grind (f) in omega (ceq)) in
+            let ql : q' < length merged0 = omega (hq', hi_le, low_le_len) in
+            let pl : p < length merged0 = omega (hpq, ql) in
+            let ep' : get_elem? merged0 p ≡ Some a = sym (get_elem-push-left merged0 v p pl) ∙ ep in
+            let eq' : get_elem? merged0 q' ≡ Some b = sym (get_elem-push-left merged0 v q' ql) ∙ eq in
+            bs p q' hp hpq hq' a b ep' eq' in
+    elim known.if-take_left.branch [
+      inl way ↦
+        let v = way.element-value.value in
+        let pv = way.push-then-take_left.ensures.value in
+        let i_lt_mid : i0 < mid =
+            elim known.if-j-high-then-j-high.branch [
+              inl w1 ↦
+                elim known.after-if-i-mid-2.branch [
+                  inl w2 ↦ w2.if-i-mid.is
+                | inr w2 ↦ absurd (omega (w1.if-j-high-then-j-high.is, w2.if-j-high.is)) ]
+            | inr w1 ↦
+                elim w1.if-i-mid-else-j-high.branch [
+                  inl w2 ↦ absurd (grind (way.if-take_left.is, w1.take_left-is, w2.take_left-is))
+                | inr w2 ↦ w2.if-i-mid-else-j-high.is ] ] in
+        let ord_at_i : get_elem? order i0 ≡ Some v = grind (way.element-value.is, way.deref-then-take_left.ensures.value) in
+        let v_below : v < n = below_at n order i0 v (subst (λ z. Below z order) refl inv.3) ord_at_i in
+        let all_le_v : (p a : ℕ) → low ≤ p → p < length merged0 → get_elem? merged0 p ≡ Some a
+            → list_le (key_of ms a) (key_of ms v) ≡ true =
+            λ p a hp hp_lt ep. (inv.17 p a hp hp_lt ep).0 i_lt_mid v ord_at_i in
+        let srt_new = sorted_slice-push ms merged0 v low low_le_len inv.16 all_le_v in
+        let len_new : length known.if-take_left.merged ≡ length merged0 + 1 = grind (way.merged-is, ap length pv, length-append merged0 [ v ]) in
+        let key_i_le_j : j0 < high → (b : ℕ) → get_elem? order j0 ≡ Some b
+            → list_le (key_of ms v) (key_of ms b) ≡ true = λ j_lt_high b eb.
+            elim known.if-j-high-then-j-high.branch [
+              inl w1 ↦ absurd (omega (j_lt_high, w1.if-j-high-then-j-high.is))
+            | inr w1 ↦
+                elim w1.if-i-mid-else-j-high.branch [
+                  inl w2 ↦ absurd (omega (i_lt_mid, w2.if-i-mid-else-j-high.is))
+                | inr w2 ↦
+                    let kl_eq : list_le (key_of ms v) (key_of ms b) ≡ true =
+                        grind (way.if-take_left.is, w1.take_left-is, w2.take_left-is, w2.key_le-take_left.ensures.value,
+                               w2.as_slice.ensures.value, w2.as_slice-else-i-mid.ensures.value,
+                               w2.fields_of-value.is, w2.fields_of-value-2.is,
+                               w2.element-value.is, w2.element-value-2.is, w2.element-value-3.is, w2.element-value-4.is,
+                               way.element-value.is, way.deref-then-take_left.ensures.value, eb,
+                               w2.deref.ensures.value, w2.deref-else-i-mid.ensures.value,
+                               w2.deref-else-i-mid-2.ensures.value, w2.deref-else-i-mid-3.ensures.value) in
+                    kl_eq ] ] in
+        let lpush : length (merged0 ++ [ v ]) ≡ length merged0 + 1 = grind (ap length pv, length-append merged0 [ v ]) in
+        let m_eq : known.if-take_left.merged ≡ merged0 ++ [ v ] = way.merged-is ∙ pv in
+        ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5
+        , omega (way.i-is, way.i.is, inv.6), omega (way.i-is, way.i.is, i_lt_mid)
+        , subst (λ z. mid ≤ z) (sym way.j-is) inv.8, subst (λ z. z ≤ high) (sym way.j-is) inv.9, inv.10, inv.11
+        , omega (l_eq, len_new, way.i-is, way.i.is, way.j-is, inv.6, i_lt_mid)
+        , subst (λ z. Below n z) (sym m_eq) (below_push n merged0 v inv.13 v_below)
+        , λ x hx.
+            let ca = count_in-append x merged0 [ v ] in
+            let cs = count_slice-step x order i0 mid v i_lt_mid ord_at_i in
+            let prev = inv.14 x hx in
+            let ceq : count_in x [ v ] ≡ cond (eqb x v) 1 0 = bcases (eqb x v) (λ e. grind (e)) (λ e. grind (e)) in
+            let ci_eq : count_slice x order known.if-take_left.i mid ≡ count_slice x order (i0 + 1) mid =
+                ap (λ z. count_slice x order z mid) (way.i-is ∙ way.i.is) in
+            let cj_eq : count_slice x order known.if-take_left.j high ≡ count_slice x order j0 high =
+                ap (λ z. count_slice x order z high) way.j-is in
+            omega (ap (count_in x) m_eq, ca, cs, prev, ceq, ci_eq, cj_eq)
+        , subst (λ z. BlocksSorted ms z (2 * w) low) (sym m_eq) (blocks_push v)
+        , subst (λ z. SortedSlice ms z low (length z)) (sym m_eq)
+            (subst (λ z. SortedSlice ms (merged0 ++ [ v ]) low z) (sym lpush) srt_new)
+        , λ p a hp hp_lt ep.
+            let p_lt1 : p < length merged0 + 1 = omega (hp_lt, len_new, way.merged-is) in
+            bcases (ltb p (length merged0))
+              (λ hpl.
+                let pl : p < length merged0 = grind (hpl) in
+                let ep' : get_elem? merged0 p ≡ Some a = sym (get_elem-push-left merged0 v p pl) ∙ grind (ep, m_eq) in
+                let prev = inv.17 p a hp pl ep' in
+                ( λ i1_lt b eb.
+                    let i0_1 : i0 + 1 < mid = omega (i1_lt, way.i-is, way.i.is) in
+                    let t1 = prev.0 i_lt_mid v ord_at_i in
+                    let t2 = inv.18 i0 (i0 + 1) inv.6 omega i0_1 v b ord_at_i (subst (λ z. get_elem? order z ≡ Some b) (grind (way.i-is, way.i.is)) eb) in
+                    list_le-trans (key_of ms a) (key_of ms v) (key_of ms b) t1 t2
+                , λ j_lt b eb. prev.1 (subst (λ z. z < high) way.j-is j_lt) b (subst (λ z. get_elem? order z ≡ Some b) way.j-is eb) ))
+              (λ hpnl.
+                let pge : length merged0 ≤ p = grind (hpnl) in
+                let peq : p ≡ length merged0 = omega (pge, p_lt1) in
+                let av : a ≡ v = grind (ep, m_eq, peq, get_elem-append-self merged0 [ v ]) in
+                ( λ i1_lt b eb.
+                    let i0_1 : i0 + 1 < mid = omega (i1_lt, way.i-is, way.i.is) in
+                    let t2 = inv.18 i0 (i0 + 1) inv.6 omega i0_1 v b ord_at_i (subst (λ z. get_elem? order z ≡ Some b) (grind (way.i-is, way.i.is)) eb) in
+                    grind (av, t2)
+                , λ j_lt b eb.
+                    let t = key_i_le_j (subst (λ z. z < high) way.j-is j_lt) b (subst (λ z. get_elem? order z ≡ Some b) way.j-is eb) in
+                    grind (av, t) ))
+        , inv.18, inv.19, inv.20, inv.21, inv.22 )
+    | inr way ↦
+        let v = way.element-value.value in
+        let pv = way.push-else-take_left.ensures.value in
+        let j_lt_high : j0 < high =
+            elim known.if-j-high-then-j-high.branch [
+              inl w1 ↦ absurd (grind (way.if-take_left.is, w1.take_left-is))
+            | inr w1 ↦ w1.if-j-high-then-j-high.is ] in
+        let ord_at_j : get_elem? order j0 ≡ Some v = grind (way.element-value.is, way.deref-else-take_left.ensures.value) in
+        let v_below : v < n = below_at n order j0 v (subst (λ z. Below z order) refl inv.3) ord_at_j in
+        let all_le_v : (p a : ℕ) → low ≤ p → p < length merged0 → get_elem? merged0 p ≡ Some a
+            → list_le (key_of ms a) (key_of ms v) ≡ true =
+            λ p a hp hp_lt ep. (inv.17 p a hp hp_lt ep).1 j_lt_high v ord_at_j in
+        let srt_new = sorted_slice-push ms merged0 v low low_le_len inv.16 all_le_v in
+        let len_new : length known.if-take_left.merged ≡ length merged0 + 1 = grind (way.merged-is, ap length pv, length-append merged0 [ v ]) in
+        let key_j_le_i : i0 < mid → (b : ℕ) → get_elem? order i0 ≡ Some b
+            → list_le (key_of ms v) (key_of ms b) ≡ true = λ i_lt_mid b eb.
+            elim known.if-j-high-then-j-high.branch [
+              inl w1 ↦ absurd (omega (j_lt_high, w1.if-j-high-then-j-high.is))
+            | inr w1 ↦
+                elim w1.if-i-mid-else-j-high.branch [
+                  inl w2 ↦ absurd (omega (i_lt_mid, w2.if-i-mid-else-j-high.is))
+                | inr w2 ↦
+                    let kl_f : list_le (key_of ms b) (key_of ms v) ≡ false =
+                        grind (way.if-take_left.is, w1.take_left-is, w2.take_left-is, w2.key_le-take_left.ensures.value,
+                               w2.as_slice.ensures.value, w2.as_slice-else-i-mid.ensures.value,
+                               w2.fields_of-value.is, w2.fields_of-value-2.is,
+                               w2.element-value.is, w2.element-value-2.is, w2.element-value-3.is, w2.element-value-4.is,
+                               way.element-value.is, way.deref-else-take_left.ensures.value, eb,
+                               w2.deref.ensures.value, w2.deref-else-i-mid.ensures.value,
+                               w2.deref-else-i-mid-2.ensures.value, w2.deref-else-i-mid-3.ensures.value) in
+                    list_le-total (key_of ms b) (key_of ms v) kl_f ] ] in
+        let lpush : length (merged0 ++ [ v ]) ≡ length merged0 + 1 = grind (ap length pv, length-append merged0 [ v ]) in
+        let m_eq : known.if-take_left.merged ≡ merged0 ++ [ v ] = way.merged-is ∙ pv in
+        ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5
+        , subst (λ z. low ≤ z) (sym way.i-is) inv.6, subst (λ z. z ≤ mid) (sym way.i-is) inv.7
+        , omega (way.j-is, way.j.is, inv.8), omega (way.j-is, way.j.is, j_lt_high), inv.10, inv.11
+        , omega (l_eq, len_new, way.j-is, way.j.is, way.i-is, inv.8, j_lt_high)
+        , subst (λ z. Below n z) (sym m_eq) (below_push n merged0 v inv.13 v_below)
+        , λ x hx.
+            let ca = count_in-append x merged0 [ v ] in
+            let cs = count_slice-step x order j0 high v j_lt_high ord_at_j in
+            let prev = inv.14 x hx in
+            let ceq : count_in x [ v ] ≡ cond (eqb x v) 1 0 = bcases (eqb x v) (λ e. grind (e)) (λ e. grind (e)) in
+            let cj_eq : count_slice x order known.if-take_left.j high ≡ count_slice x order (j0 + 1) high =
+                ap (λ z. count_slice x order z high) (way.j-is ∙ way.j.is) in
+            let ci_eq : count_slice x order known.if-take_left.i mid ≡ count_slice x order i0 mid =
+                ap (λ z. count_slice x order z mid) way.i-is in
+            omega (ap (count_in x) m_eq, ca, cs, prev, ceq, cj_eq, ci_eq)
+        , subst (λ z. BlocksSorted ms z (2 * w) low) (sym m_eq) (blocks_push v)
+        , subst (λ z. SortedSlice ms z low (length z)) (sym m_eq)
+            (subst (λ z. SortedSlice ms (merged0 ++ [ v ]) low z) (sym lpush) srt_new)
+        , λ p a hp hp_lt ep.
+            let p_lt1 : p < length merged0 + 1 = omega (hp_lt, len_new, way.merged-is) in
+            bcases (ltb p (length merged0))
+              (λ hpl.
+                let pl : p < length merged0 = grind (hpl) in
+                let ep' : get_elem? merged0 p ≡ Some a = sym (get_elem-push-left merged0 v p pl) ∙ grind (ep, m_eq) in
+                let prev = inv.17 p a hp pl ep' in
+                ( λ i_lt b eb. prev.0 (subst (λ z. z < mid) way.i-is i_lt) b (subst (λ z. get_elem? order z ≡ Some b) way.i-is eb)
+                , λ j1_lt b eb.
+                    let j0_1 : j0 + 1 < high = omega (j1_lt, way.j-is, way.j.is) in
+                    let t1 = prev.1 j_lt_high v ord_at_j in
+                    let t2 = inv.19 j0 (j0 + 1) inv.8 omega j0_1 v b ord_at_j (subst (λ z. get_elem? order z ≡ Some b) (grind (way.j-is, way.j.is)) eb) in
+                    list_le-trans (key_of ms a) (key_of ms v) (key_of ms b) t1 t2 ))
+              (λ hpnl.
+                let pge : length merged0 ≤ p = grind (hpnl) in
+                let peq : p ≡ length merged0 = omega (pge, p_lt1) in
+                let av : a ≡ v = grind (ep, m_eq, peq, get_elem-append-self merged0 [ v ]) in
+                ( λ i_lt b eb.
+                    let t = key_j_le_i (subst (λ z. z < mid) way.i-is i_lt) b (subst (λ z. get_elem? order z ≡ Some b) way.i-is eb) in
+                    grind (av, t)
+                , λ j1_lt b eb.
+                    let j0_1 : j0 + 1 < high = omega (j1_lt, way.j-is, way.j.is) in
+                    let t2 = inv.19 j0 (j0 + 1) inv.8 omega j0_1 v b ord_at_j (subst (λ z. get_elem? order z ≡ Some b) (grind (way.j-is, way.j.is)) eb) in
+                    grind (av, t2) ))
+        , inv.18, inv.19, inv.20, inv.21, inv.22 ) ]
+
+pub sorted_by_key-runs-preserved {𝓁} : sorted_by_key-runs-preserved-goal {𝓁}
+sorted_by_key-runs-preserved known =
+    let inv = known.merge.invariant in
+    let rinv = known.runs.invariant in
+    let n = known.len-n.result in
+    let w = known.passes.width in
+    let low = known.runs.low in
+    let mid = known.if-n-width.mid in
+    let high = known.if-n-width-2.high in
+    let merged = known.merge.merged in
+    let ms = known.args.members.now in
+    let ie : known.merge.i ≡ mid = omega (inv.7, known.if-i-mid.is) in
+    let je : known.merge.j ≡ high = omega (inv.9, known.if-j-high.is) in
+    let len_eq : length merged ≡ high = omega (inv.12, ie, je, inv.6, inv.8) in
+    let q = inv.20.0 in
+    let q_eq = inv.20.1 in
+    let high_le_2w : high ≤ low + 2 * w =
+        let mid_le : mid ≤ low + w = bcases (ltb (low + w) n)
+          (λ t. let ceq : cond (ltb (low + w) n) (low + w) n ≡ low + w = grind (t) in omega (inv.21, ceq))
+          (λ f. let ceq : cond (ltb (low + w) n) (low + w) n ≡ n = grind (f) in let nle : n ≤ low + w = grind (f) in omega (inv.21, ceq, nle)) in
+        bcases (ltb (mid + w) n)
+          (λ t. let ceq : cond (ltb (mid + w) n) (mid + w) n ≡ mid + w = grind (t) in omega (inv.22, mid_le, ceq))
+          (λ f. let ceq : cond (ltb (mid + w) n) (mid + w) n ≡ n = grind (f) in let nle : n ≤ mid + w = grind (f) in omega (inv.22, mid_le, ceq, nle)) in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5
+    , inv.10, len_eq, inv.13
+    , λ x hx.
+        let ce1 = count_slice-empty x known.passes.order known.merge.i mid known.if-i-mid.is in
+        let ce2 = count_slice-empty x known.passes.order known.merge.j high known.if-j-high.is in
+        omega (inv.14 x hx, ce1, ce2)
+    , λ r hr.
+        let r_end : r * (2 * w) < high = hr in
+        let r_le_q : r ≤ q =
+            bcases (ltb q r)
+              (λ t.
+                let qlr : q < r = grind (t) in
+                let q1 : (q + 1) * (2 * w) ≤ r * (2 * w) =
+                    let e1 : q * (2 * w) + 2 * w ≤ r * (2 * w) = mul_le_of_lt q r (2 * w) qlr in
+                    omega only (e1, q_eq, mul_suc_left q (2 * w)) in
+                absurd (omega (r_end, high_le_2w, q1, q_eq)))
+              (λ f. grind (f)) in
+        bcases (eqb r q)
+          (λ rq.
+            let r_eq : r ≡ q = grind (rq) in
+            let rw_eq : r * (2 * w) ≡ low = subst (λ z. z * (2 * w) ≡ low) (sym r_eq) (sym q_eq) in
+            let bnd_eq : cond (ltb (r * (2 * w) + 2 * w) high) (r * (2 * w) + 2 * w) high ≡ high =
+                bcases (ltb (r * (2 * w) + 2 * w) high)
+                  (λ t.
+                    let lt : low + 2 * w < high = subst (λ z. z + 2 * w < high) rw_eq (grind (t)) in
+                    absurd (omega (lt, high_le_2w)))
+                  (λ f. grind (f)) in
+            subst (λ z. SortedSlice ms merged z (cond (ltb (r * (2 * w) + 2 * w) high) (r * (2 * w) + 2 * w) high)) (sym rw_eq)
+              (subst (λ z. SortedSlice ms merged low z) (sym bnd_eq)
+                (subst (λ z. SortedSlice ms merged low z) len_eq inv.16)))
+          (λ rne.
+            let rne_p : r ≢ q = grind (rne) in
+            let rq_lt : r < q = omega (r_le_q, rne_p) in
+            let r_end_low : r * (2 * w) + 2 * w ≤ low = subst (λ z. r * (2 * w) + 2 * w ≤ z) (sym q_eq) (mul_le_of_lt r q (2 * w) rq_lt) in
+            let r_lt_low : r * (2 * w) < low = omega (r_end_low, inv.1) in
+            let lt_high : ltb (r * (2 * w) + 2 * w) high ≡ true =
+                bcases (ltb (r * (2 * w) + 2 * w) high) (λ t. t) (λ f.
+                  let nle : high ≤ r * (2 * w) + 2 * w = grind (f) in
+                  absurd (omega (r_end_low, nle, inv.11))) in
+            let bs = inv.15 r r_lt_low in
+            bcases (ltb (r * (2 * w) + 2 * w) low)
+              (λ t. subst (λ z. SortedSlice ms merged (r * (2 * w)) z) (sym (grind (lt_high, t))) bs)
+              (λ f.
+                let nle : low ≤ r * (2 * w) + 2 * w = grind (f) in
+                let eq : r * (2 * w) + 2 * w ≡ low = omega (nle, r_end_low) in
+                subst (λ z. SortedSlice ms merged (r * (2 * w)) z) (sym (grind (lt_high, eq, f))) bs) )
+    , λ h_lt.
+        let m_eq : mid ≡ low + w = bcases (ltb (low + w) n)
+          (λ t. grind (inv.21, t))
+          (λ f.
+            let mid_n : mid ≡ n = grind (inv.21, f) in
+            let high_n : high ≡ n = bcases (ltb (mid + w) n)
+              (λ t2. let mw_lt : mid + w < n = grind (t2) in absurd (omega (mid_n, mw_lt, inv.1)))
+              (λ f2. grind (inv.22, f2)) in
+            absurd (omega (h_lt, high_n))) in
+        let hi_eq : high ≡ mid + w = bcases (ltb (mid + w) n)
+          (λ t. grind (inv.22, t))
+          (λ f. let hn : high ≡ n = grind (inv.22, f) in absurd (omega (h_lt, hn))) in
+        (q + 1, omega (hi_eq, m_eq, q_eq, mul_suc_left q (2 * w))) )
+
+pub sorted_by_key-passes-preserved {𝓁} : sorted_by_key-passes-preserved-goal {𝓁}
+sorted_by_key-passes-preserved known =
+    let inv = known.runs.invariant in
+    let n = known.len-n.result in
+    let w = known.passes.width in
+    let low_eq : known.runs.low ≡ n = omega (inv.6, known.runs-test.is) in
+    let perm_new : Perm n known.runs.merged = λ x hx.
+        inv.9 x hx ∙ grind (low_eq, sym inv.2, count_slice-full x known.passes.order) in
+    ( inv.0
+    , elim known.if-n-width-3.branch [
+        inl way ↦ omega (way.value-is, inv.1)
+      | inr way ↦ omega (way.value-is, known.passes-test.is, inv.1) ]
+    , omega (inv.7, low_eq)
+    , inv.8
+    , perm_new
+    , elim known.if-n-width-3.branch [
+        inl way ↦
+          let w_eq : known.if-n-width-3.value ≡ 2 * w = omega (way.value-is) in
+          subst (λ z. BlocksSorted known.args.members.now known.runs.merged z n) (sym w_eq)
+            (subst (λ z. BlocksSorted known.args.members.now known.runs.merged (2 * w) z) low_eq inv.10)
+      | inr way ↦
+          let w_eq : known.if-n-width-3.value ≡ n = way.value-is in
+          let n_le_2w : n ≤ 2 * w = omega (way.if-n-width-3.is) in
+          let bs0 = subst (λ z. BlocksSorted known.args.members.now known.runs.merged (2 * w) z) low_eq inv.10 in
+          λ r hr.
+            let r_eq : r ≡ 0 = bcases (ltb 0 r)
+              (λ t.
+                let r_pos : 0 < r = grind (t) in
+                let nw : n ≤ r * n = subst (λ z. z ≤ r * z) refl (mul_pos_right r n r_pos (omega (known.passes-test.is, inv.1))) in
+                let rn_lt : r * n < n = subst (λ z. r * z < n) w_eq hr in
+                absurd (omega (rn_lt, nw)))
+              (λ f. let r0f : r ≤ 0 = grind (f) in omega (r0f)) in
+            let r0 : r * known.if-n-width-3.value ≡ 0 = grind (r_eq) in
+            let n_pos : 0 < n = omega (known.passes-test.is, inv.1) in
+            let s0 = subst (λ z. SortedSlice known.args.members.now known.runs.merged z (cond (ltb (0 * (2 * w) + 2 * w) n) (0 * (2 * w) + 2 * w) n)) (mul_zero_left (2 * w))
+                (bs0 0 (subst (λ z. z < n) (sym (mul_zero_left (2 * w))) n_pos)) in
+            let bnd0 : cond (ltb (0 * (2 * w) + 2 * w) n) (0 * (2 * w) + 2 * w) n ≡ n =
+                bcases (ltb (0 * (2 * w) + 2 * w) n)
+                  (λ t. let w2_lt : 2 * w < n = grind (t) in absurd (omega (w2_lt, n_le_2w)))
+                  (λ f. grind (f)) in
+            let bnd1 : cond (ltb (r * known.if-n-width-3.value + known.if-n-width-3.value) n) (r * known.if-n-width-3.value + known.if-n-width-3.value) n ≡ n =
+                bcases (ltb (r * known.if-n-width-3.value + known.if-n-width-3.value) n)
+                  (λ t. let rw_lt : r * known.if-n-width-3.value + known.if-n-width-3.value < n = grind (t) in absurd (omega (rw_lt, r0, w_eq)))
+                  (λ f. grind (f)) in
+            subst (λ z. SortedSlice known.args.members.now known.runs.merged z (cond (ltb (r * known.if-n-width-3.value + known.if-n-width-3.value) n) (r * known.if-n-width-3.value + known.if-n-width-3.value) n)) (sym r0)
+              (subst (λ z. SortedSlice known.args.members.now known.runs.merged 0 z) (sym bnd1)
+                (subst (λ z. SortedSlice known.args.members.now known.runs.merged 0 z) bnd0 s0)) ] )
+
+pub sorted_by_key-returns-clause-sorted {𝓁} : sorted_by_key-returns-clause-sorted-goal {𝓁}
+sorted_by_key-returns-clause-sorted known =
+    let inv = known.passes.invariant in
+    let n = known.len-n.result in
+    let w = known.passes.width in
+    let n_le_w : n ≤ w = known.passes-test.is in
+    bcases (ltb 0 n)
+      (λ t.
+        let n_pos : 0 < n = grind (t) in
+        let s0 = subst (λ z. SortedSlice known.args.members.now known.passes.order z (cond (ltb (0 * w + w) n) (0 * w + w) n)) (mul_zero_left w)
+            (inv.5 0 (subst (λ z. z < n) (sym (mul_zero_left w)) n_pos)) in
+        let bnd : cond (ltb (0 * w + w) n) (0 * w + w) n ≡ n =
+            bcases (ltb (0 * w + w) n)
+              (λ t2. let w_lt : w < n = grind (t2) in absurd (omega (w_lt, n_le_w)))
+              (λ f2. grind (f2)) in
+        subst (λ z. SortedSlice known.args.members.now known.passes.order 0 z) (sym inv.2)
+          (subst (λ z. SortedSlice known.args.members.now known.passes.order 0 z) bnd s0))
+      (λ f.
+        let nle0 : n ≤ 0 = grind (f) in
+        let n0 : n ≡ 0 = omega (nle0) in
+        λ p q hp hpq hq _ _ _ _. absurd (omega (n0, inv.2, hp, hpq, hq)))
+
+-- ---------------------------------------------------------------------------
+-- find_duplicate
+-- ---------------------------------------------------------------------------
+
+pub find_duplicate-loop-k-preserved {𝓁} : find_duplicate-loop-k-preserved-goal {𝓁}
+find_duplicate-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let ms = known.args.members.now in
+    let order = known.sorted_by_key-order.result in
+    let k = known.loop-k.k in
+    let n = length ms in
+    let len_o : length order ≡ n = known.sorted_by_key-order.ensures.value in
+    let k_lt_o : k < length order = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let k_lt_n : k < n = omega (k_lt_o, len_o) in
+    let ea = known.element-value.value in
+    let la = known.element-value-2.value in
+    let ea_at : get_elem? order (k - 1) ≡ Some ea = grind (known.element-value.is, known.deref-earlier.ensures.value) in
+    let la_at : get_elem? order k ≡ Some la = grind (known.element-value-2.is, known.deref-later.ensures.value) in
+    let ea_lt : ea < n = below_at n order (k - 1) ea known.sorted_by_key-order.ensures.below ea_at in
+    let la_lt : la < n = below_at n order k la known.sorted_by_key-order.ensures.below la_at in
+    ( omega (known.k.is, inv.0)
+    , λ _. omega (known.k.is, k_lt_o)
+    , λ idx h_idx.
+        elim known.after-if-earlier-len.branch [
+          inl way ↦
+            let keq : key_of ms ea ≡ key_of ms la =
+                list_eqb-true (key_of ms ea) (key_of ms la)
+                  (grind (way.if-bytes_equal.is, way.bytes_equal.ensures.value,
+                          way.as_slice.ensures.value, way.as_slice-then-later-len.ensures.value,
+                          way.fields_of-value.is, way.fields_of-value-2.is,
+                          way.element-value-3.is, way.element-value-4.is,
+                          way.deref.ensures.value, way.deref-then-later-len.ensures.value)) in
+            let ne : (ea ≡ la → ⊥) = λ e_same.
+                let c2 = count_in-two ea order (k - 1) k (omega (inv.0)) k_lt_o ea_at (subst (λ z. get_elem? order k ≡ Some z) (sym e_same) la_at) in
+                let c1 = known.sorted_by_key-order.ensures.perm ea ea_lt in
+                omega (c1, c2) in
+            bcases (ltb ea la)
+              (λ t. distinct_keys-dup ms ea la (grind (t)) la_lt keq)
+              (λ f. let le_ea : la ≤ ea = grind (f) in distinct_keys-dup ms la ea (omega (ne, le_ea)) ea_lt (sym keq))
+        | inr way ↦ inv.2 idx (grind (h_idx, way.found-is)) ]
+    , λ h_none r hr1 hrk a b ra rb eq_ab.
+        elim known.after-if-earlier-len.branch [
+          inl way ↦
+            elim way.match-found.branch [
+              inl w1 ↦ absurd (grind (h_none, way.found-is, w1.value-is))
+            | inr w1 ↦ absurd (grind (h_none, way.found-is, w1.value-is)) ]
+        | inr way ↦
+            bcases (ltb r k)
+              (λ t. inv.3 (grind (h_none, way.found-is)) r hr1 (grind (t)) a b ra rb eq_ab)
+              (λ f.
+                let k_le_r : k ≤ r = grind (f) in
+                let r_eq : r ≡ k = omega (k_le_r, hrk, known.k.is) in
+                let a_eq : a ≡ ea = grind (ra, ea_at, r_eq) in
+                let b_eq : b ≡ la = grind (rb, la_at, r_eq) in
+                let keq : key_of ms ea ≡ key_of ms la = grind (eq_ab, a_eq, b_eq) in
+                elim way.not-then-earlier-len.branch [
+                  inl w1 ↦ absurd (omega (ea_lt, w1.if-earlier-len.is, known.len-2.ensures.value))
+                | inr (inl w1) ↦ absurd (omega (la_lt, w1.if-later-len.is, w1.len-then-earlier-len.ensures.value))
+                | inr (inr w1) ↦
+                    let kne = list_eqb-false (key_of ms ea) (key_of ms la)
+                        (grind (w1.if-bytes_equal.is, w1.bytes_equal.ensures.value,
+                                w1.as_slice.ensures.value, w1.as_slice-then-later-len.ensures.value,
+                                w1.fields_of-value.is, w1.fields_of-value-2.is,
+                                w1.element-value-3.is, w1.element-value-4.is,
+                                w1.deref.ensures.value, w1.deref-then-later-len.ensures.value)) in
+                    kne keq ]) ] )
+
+pub find_duplicate-returns-clause-none {𝓁} : find_duplicate-returns-clause-none-goal {𝓁}
+find_duplicate-returns-clause-none known h_none =
+    let inv = known.loop-k.invariant in
+    let order = known.sorted_by_key-order.result in
+    let len_o : length order ≡ length known.args.members.now = known.sorted_by_key-order.ensures.value in
+    let k_ge : length order ≤ known.loop-k.k = omega (known.loop-k-test.is, known.len.ensures.value) in
+    sorted_distinct_keys known.args.members.now order len_o
+      known.sorted_by_key-order.ensures.perm known.sorted_by_key-order.ensures.sorted
+      (λ r hr1 hrn a b ra rb eq_ab. inv.3 h_none r hr1 (omega (hrn, k_ge)) a b ra rb eq_ab)

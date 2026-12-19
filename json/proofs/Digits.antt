@@ -1,0 +1,18 @@
+-- `digits_value`: reading decimal digits only grows the value.
+from RattleGenerated.Prelude use ThisTarget
+mod Digits ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cascabel_json.crate.needs use digits_value-returns-then-value-d-goal
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], ℕ, ◌+◌, ◌-◌, ◌*◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_json.specs.Grammar use decimal
+
+pub decimal-grows : (acc : ℕ) (rest : List ℕ) → acc ≤ decimal acc rest
+decimal-grows acc [] = omega
+decimal-grows acc (b ∷ rest) = let r = decimal-grows (acc * 10 + (b - 48)) rest in omega only r
+
+pub digits_value-returns-then-value-d {𝓁} : digits_value-returns-then-value-d-goal {𝓁}
+digits_value-returns-then-value-d known =
+    let b = known.in-Some.field-0.now in
+    let grow = decimal-grows (known.loop-b.value * 10 + (b - 48)) known.borrow-next.new in
+    grind (known.loop-b.invariant.0, known.next.ensures.value, known.in-Some.is, grow, known.if-value-d.is, known.d.is)

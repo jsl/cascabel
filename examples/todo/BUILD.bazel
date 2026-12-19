@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Minimal todo example: schema-driven form + list/item islands compiled to WebAssembly,
+# WebSocket push on the `todos` channel, and SQLite persistence (unproved because of
+# foreign code in db_sqlite).
+rattle_binary(
+    name = "todo",
+    srcs = glob(["src/**"]),
+    cc_deps = ["//db/sqlite:sqlite3_c"],
+    const_eval = True,
+    crate_features = ["sqlite"],
+    foreign_stack = 1048576,
+    proved = False,
+    deps = [
+        "//client/expr:client_expr",
+        "//client/shim:client_shim",
+        "//client/wasm:client_wasm",
+        "//core:cascabel_core",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//db/sqlite:db_sqlite",
+        "//forms:cascabel_forms",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+)

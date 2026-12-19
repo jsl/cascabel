@@ -1,0 +1,850 @@
+//! The declaration a person reviews: which fields of one entity a list may filter, sort,
+//! search and show, its page-size bounds and its tenant column. Built with `list(..)` and the
+//! builder methods, checked once by `finish`; a `ListDecl` exists only after that check.
+
+use cascabel_money::currency;
+use db_schema::{is_identifier, FieldType, Schema};
+
+use crate::error::{DeclCode, DeclIssue};
+use crate::format::{DurationUnit, Epoch, Format, MAX_FIXED_SCALE};
+
+/// Largest page size any list may declare.
+pub const MAX_PAGE_SIZE: u32 = 500;
+/// Largest page number in offset mode (so an offset never exceeds 500 * 10000 rows).
+pub const MAX_PAGE_NUMBER: u64 = 10000;
+/// Most values one `field=a&field=b` filter may list.
+pub const MAX_IN: usize = 20;
+/// Longest search term or prefix, in bytes.
+pub const MAX_TERM: usize = 64;
+/// Most search fields.
+pub const MAX_SEARCH: usize = 8;
+/// Most joined columns on one list.
+pub const MAX_JOINS: usize = 8;
+
+/// What a field holds, as far as lists care. Derived from the schema, never written by hand.
+#[derive(Drop, Clone, PartialEq, Eq)]
+#[total]
+pub enum Kind {
+    Int { min: i64, max: i64 },
+    Bool,
+    Text { max_len: usize },
+    Enum { names: Vec<String> },
+    Ref,
+    Real,
+    Blob,
+}
+
+/// The order key of a list: the row id, or a declared sortable field.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum SortKey {
+    Id,
+    Field(usize),
+}
+
+/// One field of the entity, with what the declaration allows on it.
+#[derive(Drop, Clone)]
+pub struct Column {
+    pub field: usize,
+    pub name: String,
+    pub kind: Kind,
+    pub nullable: bool,
+    pub filter: bool,
+    pub sort: bool,
+    pub search: bool,
+    pub shown: bool,
+}
+
+/// A joined column: the value of `field` in the row that the Ref field `ref_field` points
+/// to, read through the list `list` (which must show `field`) and with that list's tenant rule.
+/// Private fields: made only by `ListBuilder::join` and checked by `finish`, so a `Join` never
+/// names a field its list hides, and its tenant column is the one that list declares.
+#[derive(Drop, Clone)]
+pub struct Join {
+    name: String,
+    ref_field: usize,
+    entity: usize,
+    entity_name: String,
+    list: String,
+    tenant: Option<usize>,
+    field: usize,
+    field_name: String,
+    kind: Kind,
+    format: Option<Format>,
+}
+
+impl Join {
+    /// The column's name (its table header and CSV header).
+    #[total]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The Ref field of this list's entity whose value is the looked-up id.
+    #[total]
+    pub fn ref_field(&self) -> usize
+        ensures { result ≡ self.now.ref_field }
+    {
+        self.ref_field
+    }
+    /// The referenced entity (a schema index).
+    #[total]
+    pub fn entity(&self) -> usize
+        ensures { result ≡ self.now.entity }
+    {
+        self.entity
+    }
+    #[total]
+    pub fn entity_name(&self) -> &str {
+        &self.entity_name
+    }
+    /// The list the value is read through.
+    #[total]
+    pub fn list(&self) -> &str {
+        &self.list
+    }
+    /// That list's tenant column, in the referenced entity.
+    #[total]
+    pub fn tenant(&self) -> Option<usize>
+        ensures { result ≡ self.now.tenant }
+    {
+        self.tenant
+    }
+    /// The field shown, in the referenced entity.
+    #[total]
+    pub fn field(&self) -> usize
+        ensures { result ≡ self.now.field }
+    {
+        self.field
+    }
+    #[total]
+    pub fn field_name(&self) -> &str {
+        &self.field_name
+    }
+    #[total]
+    pub fn kind(&self) -> &Kind {
+        &self.kind
+    }
+    /// The format that list declares on the field, used here too.
+    #[total]
+    pub fn format(&self) -> Option<&Format> {
+        match &self.format {
+            Some(f) => Some(f),
+            None => None,
+        }
+    }
+}
+
+/// A join as written, with whether the list it reads through shows the field.
+#[derive(Drop, Clone)]
+struct JoinSpec {
+    join: Join,
+    shown: bool,
+}
+
+/// A checked list declaration. Private fields: the only constructor is `ListBuilder::finish`,
+/// and the invariant says what it checked of the page sizes.
+#[derive(Drop, Clone)]
+pub struct ListDecl {
+    name: String,
+    entity: usize,
+    entity_name: String,
+    columns: Vec<Column>,
+    /// The shown fields, in the order a table and a CSV export show them.
+    shown: Vec<usize>,
+    tenant: Option<usize>,
+    default_size: u32,
+    max_size: u32,
+    default_sort: SortKey,
+    default_desc: bool,
+    csv: bool,
+    /// The declared formats, one per field at most, in declaration order.
+    formats: Vec<(usize, Format)>,
+    /// The joined columns, shown after the stored columns in declaration order.
+    joins: Vec<Join>,
+    ghost sized: { (1 ≤ default_size) × (default_size ≤ max_size) × (max_size ≤ 500) },
+}
+
+/// The declaration being written. Nothing is checked until `finish`.
+#[derive(Drop, Clone)]
+pub struct ListBuilder {
+    name: String,
+    entity: usize,
+    filters: Vec<usize>,
+    sorts: Vec<usize>,
+    searches: Vec<usize>,
+    hidden: Vec<usize>,
+    columns: Vec<usize>,
+    chosen: bool,
+    tenant: Option<usize>,
+    default_size: u32,
+    max_size: u32,
+    default_sort: SortKey,
+    default_desc: bool,
+    csv: bool,
+    formats: Vec<(usize, Format)>,
+    labels: Vec<(usize, Vec<String>)>,
+    bad_currency: Vec<usize>,
+    joins: Vec<JoinSpec>,
+}
+
+/// Starts the declaration of list `name` over entity `entity` (a schema index). Defaults:
+/// nothing filterable, sortable or searchable; every field shown, in field order; 25 rows a
+/// page, at most 100; ordered by id ascending; no CSV export; no tenant column.
+#[total]
+pub fn list(name: &str, entity: usize) -> ListBuilder {
+    ListBuilder {
+        name: String::from(name),
+        entity,
+        filters: Vec::new(),
+        sorts: Vec::new(),
+        searches: Vec::new(),
+        hidden: Vec::new(),
+        columns: Vec::new(),
+        chosen: false,
+        tenant: None,
+        default_size: 25,
+        max_size: 100,
+        default_sort: SortKey::Id,
+        default_desc: false,
+        csv: false,
+        formats: Vec::new(),
+        labels: Vec::new(),
+        bad_currency: Vec::new(),
+        joins: Vec::new(),
+    }
+}
+
+impl ListBuilder {
+    /// The field may be filtered: equality and `in` for every filterable kind, `min`/`max` for
+    /// Int, `prefix` for Text.
+    #[total]
+    pub fn filter(mut self, field: usize) -> ListBuilder {
+        self.filters.push(field);
+        self
+    }
+
+    /// The field may be the sort key (it must be non-null, and not Real or Blob).
+    #[total]
+    pub fn sort(mut self, field: usize) -> ListBuilder {
+        self.sorts.push(field);
+        self
+    }
+
+    /// The search term `q` matches rows whose Text field starts with it.
+    #[total]
+    pub fn search(mut self, field: usize) -> ListBuilder {
+        self.searches.push(field);
+        self
+    }
+
+    /// The field is never shown, exported, filtered or sorted.
+    #[total]
+    pub fn hide(mut self, field: usize) -> ListBuilder {
+        self.hidden.push(field);
+        self
+    }
+
+    /// The columns of the table and of the CSV export: exactly these fields are shown, in this
+    /// order (`columns(&[])` shows none, which `finish` refuses). A field that is not a column
+    /// (and not hidden) may still be filtered, sorted and searched. Without `columns`, every
+    /// field that is not hidden is shown, in field order. Repeated calls append.
+    #[total]
+    pub fn columns(mut self, fields: &[usize]) -> ListBuilder {
+        for f in fields {
+            self.columns.push(*f);
+        }
+        self.chosen = true;
+        self
+    }
+
+    /// Rows belong to the account in this non-null Int field. Every statement then needs a
+    /// `Tenant` and carries `field = tenant` first. The field is hidden.
+    #[total]
+    pub fn tenant(mut self, field: usize) -> ListBuilder {
+        self.tenant = Some(field);
+        self
+    }
+
+    #[total]
+    pub fn page_size(mut self, default: u32, max: u32) -> ListBuilder {
+        self.default_size = default;
+        self.max_size = max;
+        self
+    }
+
+    /// The order when the query names none. `field` must be declared sortable.
+    #[total]
+    pub fn default_sort(mut self, key: SortKey, descending: bool) -> ListBuilder {
+        self.default_sort = key;
+        self.default_desc = descending;
+        self
+    }
+
+    /// The list may be downloaded as CSV.
+    #[total]
+    pub fn csv(mut self) -> ListBuilder {
+        self.csv = true;
+        self
+    }
+
+    /// The Int field holds minor units of the currency `code` (ISO 4217): shown `150.00 USD`.
+    #[total]
+    pub fn money(mut self, field: usize, code: &str) -> ListBuilder {
+        match currency(code.as_bytes()) {
+            Ok(c) => self.formats.push((field, Format::Money { currency: c })),
+            Err(_) => self.bad_currency.push(field),
+        }
+        self
+    }
+
+    /// The Int field holds 10^-scale units: shown with `scale` digits after the point.
+    #[total]
+    pub fn fixed(mut self, field: usize, scale: u8) -> ListBuilder {
+        self.formats.push((field, Format::Fixed { scale }));
+        self
+    }
+
+    /// The Int field is a day number counted from `epoch`: shown `YYYY-MM-DD`.
+    #[total]
+    pub fn date(mut self, field: usize, epoch: Epoch) -> ListBuilder {
+        self.formats.push((field, Format::Date { epoch }));
+        self
+    }
+
+    /// The Int field counts seconds or minutes: shown `H:MM:SS` or `H:MM`.
+    #[total]
+    pub fn duration(mut self, field: usize, unit: DurationUnit) -> ListBuilder {
+        self.formats.push((field, Format::Duration { unit }));
+        self
+    }
+
+    /// The Enum field's names are shown as these labels, one per name in the enum's order.
+    /// Each label is one line: not empty, no control characters (`finish` refuses it otherwise).
+    #[total]
+    pub fn labels(mut self, field: usize, labels: &[&str]) -> ListBuilder {
+        let mut out: Vec<String> = Vec::new();
+        for l in labels {
+            out.push(String::from(*l));
+        }
+        self.labels.push((field, out));
+        self
+    }
+
+    /// A joined column `name`: the value of `field` in the row that the Ref field `ref_field`
+    /// points to, read through the list `through` over the referenced entity. `through` must
+    /// show `field`, and must be tenant-scoped exactly when this list is: a joined cell never
+    /// shows what `through` would not show the same caller. Joined columns follow the stored
+    /// columns, in the order declared.
+    #[total]
+    pub fn join(mut self, name: &str, ref_field: usize, through: &ListDecl, field: usize) -> ListBuilder {
+        let (shown, field_name, kind) = match through.column(field) {
+            Some(c) => (c.shown, c.name.clone(), c.kind.clone()),
+            None => (false, String::new(), Kind::Blob),
+        };
+        let format = match through.format_of(field) {
+            Some(f) => Some(f.clone()),
+            None => None,
+        };
+        self.joins.push(JoinSpec {
+            join: Join {
+                name: String::from(name),
+                ref_field,
+                entity: through.entity(),
+                entity_name: String::from(through.entity_name()),
+                list: String::from(through.name()),
+                tenant: through.tenant(),
+                field,
+                field_name,
+                kind,
+                format,
+            },
+            shown,
+        });
+        self
+    }
+
+    /// Checks the declaration against the schema. Every problem is reported, not just the first.
+    #[total]
+    pub fn finish(self, schema: &Schema) -> Result<ListDecl, Vec<DeclIssue>> {
+        let mut issues: Vec<DeclIssue> = Vec::new();
+        if !is_identifier(&self.name) {
+            issues.push(DeclIssue { code: DeclCode::BadName, field: None });
+        }
+        let def = match schema.entity(self.entity) {
+            Some(d) => d,
+            None => {
+                issues.push(DeclIssue { code: DeclCode::UnknownEntity, field: None });
+                return Err(issues);
+            }
+        };
+        let count = def.fields.len();
+        check_indexes(&self.filters, count, &mut issues);
+        check_indexes(&self.sorts, count, &mut issues);
+        check_indexes(&self.searches, count, &mut issues);
+        check_indexes(&self.hidden, count, &mut issues);
+        check_indexes(&self.columns, count, &mut issues);
+        if self.searches.len() > MAX_SEARCH {
+            issues.push(DeclIssue { code: DeclCode::TooManySearch, field: None });
+        }
+        let sizes_ok = self.default_size >= 1 && self.default_size <= self.max_size && self.max_size <= MAX_PAGE_SIZE;
+        if !sizes_ok {
+            issues.push(DeclIssue { code: DeclCode::PageBounds, field: None });
+        }
+        let chosen = self.chosen;
+        match self.tenant {
+            Some(t) => match def.fields.get(t) {
+                Some(f) => {
+                    let int = match f.ty {
+                        FieldType::Int { .. } => true,
+                        _ => false,
+                    };
+                    if !int || f.nullable {
+                        issues.push(DeclIssue { code: DeclCode::TenantField, field: Some(t) });
+                    }
+                    if contains(&self.filters, t) || contains(&self.sorts, t) || contains(&self.searches, t)
+                        || contains(&self.columns, t) || self.default_sort == SortKey::Field(t)
+                    {
+                        issues.push(DeclIssue { code: DeclCode::TenantExposed, field: Some(t) });
+                    }
+                }
+                None => issues.push(DeclIssue { code: DeclCode::UnknownField, field: Some(t) }),
+            },
+            None => {}
+        }
+        let mut columns: Vec<Column> = Vec::new();
+        let mut order: Vec<usize> = Vec::new();
+        let mut shown_any = false;
+        let mut i: usize = 0;
+        for f in def.fields.iter() {
+            let kind = kind_of(&f.ty);
+            let filter = contains(&self.filters, i);
+            let sort = contains(&self.sorts, i);
+            let search = contains(&self.searches, i);
+            let hidden = contains(&self.hidden, i) || self.tenant == Some(i);
+            let shown = !hidden && (!chosen || contains(&self.columns, i));
+            if filter && (kind == Kind::Real || kind == Kind::Blob) {
+                issues.push(DeclIssue { code: DeclCode::NotFilterable, field: Some(i) });
+            }
+            if sort && (f.nullable || kind == Kind::Real || kind == Kind::Blob) {
+                issues.push(DeclIssue { code: DeclCode::NotSortable, field: Some(i) });
+            }
+            if search && !is_text(&kind) {
+                issues.push(DeclIssue { code: DeclCode::NotSearchable, field: Some(i) });
+            }
+            if contains(&self.hidden, i) && (filter || sort || search || contains(&self.columns, i)) {
+                issues.push(DeclIssue { code: DeclCode::HiddenExposed, field: Some(i) });
+            }
+            if filter && is_reserved(f.name.as_bytes()) {
+                issues.push(DeclIssue { code: DeclCode::ReservedName, field: Some(i) });
+            }
+            if shown {
+                shown_any = true;
+                if !chosen {
+                    order.push(i);
+                }
+            }
+            columns.push(Column {
+                field: i,
+                name: f.name.clone(),
+                kind,
+                nullable: f.nullable,
+                filter,
+                sort,
+                search,
+                shown,
+            });
+            i = i.saturating_add(1);
+        }
+        match self.default_sort {
+            SortKey::Id => {}
+            SortKey::Field(d) => {
+                if !contains(&self.sorts, d) {
+                    issues.push(DeclIssue { code: DeclCode::DefaultSort, field: Some(d) });
+                }
+            }
+        }
+        let formats = check_formats(&self, schema, self.entity, &mut issues);
+        let joins = check_joins(&self, schema, self.entity, &mut issues);
+        if !shown_any && self.joins.is_empty() {
+            issues.push(DeclIssue { code: DeclCode::NoColumns, field: None });
+        }
+        if !issues.is_empty() || !sizes_ok {
+            return Err(issues);
+        }
+        let shown = if chosen { self.columns } else { order };
+        Ok(ListDecl {
+            name: self.name,
+            entity: self.entity,
+            entity_name: def.name.clone(),
+            columns,
+            shown,
+            tenant: self.tenant,
+            default_size: self.default_size,
+            max_size: self.max_size,
+            default_sort: self.default_sort,
+            default_desc: self.default_desc,
+            csv: self.csv,
+            formats,
+            joins,
+        })
+    }
+}
+
+/// Whether the field is hidden or the tenant column (nothing may show it).
+#[total]
+fn concealed(b: &ListBuilder, field: usize) -> bool {
+    contains(&b.hidden, field) || b.tenant == Some(field)
+}
+
+/// The issue for a field nothing may show: `TenantExposed` or `HiddenExposed`.
+#[total]
+fn conceal_issue(b: &ListBuilder, field: usize, issues: &mut Vec<DeclIssue>) {
+    if b.tenant == Some(field) {
+        issues.push(DeclIssue { code: DeclCode::TenantExposed, field: Some(field) });
+    } else {
+        issues.push(DeclIssue { code: DeclCode::HiddenExposed, field: Some(field) });
+    }
+}
+
+/// A label is one line of text: not empty, and no control character (no newline, tab, NUL,
+/// DEL), so it cannot break a table cell, a CSV line or the review table.
+#[total]
+fn label_ok(label: &str) -> bool {
+    if label.is_empty() {
+        return false;
+    }
+    for &b in label.as_bytes().iter() {
+        if b < 32 || b == 127 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Checks every format against its field; returns the formats (labels completed with the
+/// enum's names).
+#[total]
+fn check_formats(b: &ListBuilder, schema: &Schema, entity: usize, issues: &mut Vec<DeclIssue>) -> Vec<(usize, Format)> {
+    let mut out: Vec<(usize, Format)> = Vec::new();
+    let def = match schema.entity(entity) {
+        Some(d) => d,
+        None => return out,
+    };
+    let mut seen: Vec<usize> = Vec::new();
+    for f in b.bad_currency.iter() {
+        issues.push(DeclIssue { code: DeclCode::UnknownCurrency, field: Some(*f) });
+    }
+    for entry in b.formats.iter() {
+        let field = entry.0;
+        let fd = match def.fields.get(field) {
+            Some(fd) => fd,
+            None => {
+                issues.push(DeclIssue { code: DeclCode::UnknownField, field: Some(field) });
+                continue;
+            }
+        };
+        if concealed(b, field) {
+            conceal_issue(b, field, issues);
+        }
+        let int = match fd.ty {
+            FieldType::Int { .. } => true,
+            _ => false,
+        };
+        let fits = match &entry.1 {
+            Format::Fixed { scale } => int && *scale >= 1 && *scale <= MAX_FIXED_SCALE,
+            Format::Label { .. } => false,
+            _ => int,
+        };
+        if !fits || contains(&seen, field) || contains(&b.bad_currency, field) {
+            issues.push(DeclIssue { code: DeclCode::FormatKind, field: Some(field) });
+        }
+        seen.push(field);
+        out.push((field, entry.1.clone()));
+    }
+    for entry in b.labels.iter() {
+        let field = entry.0;
+        let fd = match def.fields.get(field) {
+            Some(fd) => fd,
+            None => {
+                issues.push(DeclIssue { code: DeclCode::UnknownField, field: Some(field) });
+                continue;
+            }
+        };
+        if concealed(b, field) {
+            conceal_issue(b, field, issues);
+        }
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut fits = !contains(&seen, field) && !contains(&b.bad_currency, field);
+        match &fd.ty {
+            FieldType::Enum { names } => {
+                if names.len() != entry.1.len() {
+                    fits = false;
+                }
+                for (n, l) in names.iter().zip(entry.1.iter()) {
+                    if !label_ok(l) {
+                        fits = false;
+                    }
+                    pairs.push((n.clone(), l.clone()));
+                }
+            }
+            _ => fits = false,
+        }
+        if !fits {
+            issues.push(DeclIssue { code: DeclCode::FormatKind, field: Some(field) });
+        }
+        seen.push(field);
+        out.push((field, Format::Label { pairs }));
+    }
+    out
+}
+
+/// Checks every join; returns the joins.
+#[total]
+fn check_joins(b: &ListBuilder, schema: &Schema, entity: usize, issues: &mut Vec<DeclIssue>) -> Vec<Join> {
+    let mut out: Vec<Join> = Vec::new();
+    let def = match schema.entity(entity) {
+        Some(d) => d,
+        None => return out,
+    };
+    if b.joins.len() > MAX_JOINS {
+        issues.push(DeclIssue { code: DeclCode::TooManyJoins, field: None });
+    }
+    let mut names: Vec<String> = Vec::new();
+    for spec in b.joins.iter() {
+        let j = &spec.join;
+        let r = j.ref_field;
+        let mut clash = !is_identifier(&j.name) || j.name.as_str() == "id";
+        for f in def.fields.iter() {
+            if f.name == j.name {
+                clash = true;
+            }
+        }
+        for n in names.iter() {
+            if *n == j.name {
+                clash = true;
+            }
+        }
+        if clash {
+            issues.push(DeclIssue { code: DeclCode::JoinName, field: Some(r) });
+        }
+        names.push(j.name.clone());
+        // The through-list's entity index must name the same entity in this schema.
+        let same_entity = match schema.entity(j.entity) {
+            Some(t) => t.name == j.entity_name,
+            None => false,
+        };
+        match def.fields.get(r) {
+            Some(fd) => {
+                let points = match &fd.ty {
+                    FieldType::Ref { entity: target, .. } => *target == j.entity_name,
+                    _ => false,
+                };
+                if !points || !same_entity {
+                    issues.push(DeclIssue { code: DeclCode::JoinTarget, field: Some(r) });
+                }
+            }
+            None => issues.push(DeclIssue { code: DeclCode::UnknownField, field: Some(r) }),
+        }
+        if concealed(b, r) {
+            conceal_issue(b, r, issues);
+        }
+        if !spec.shown {
+            issues.push(DeclIssue { code: DeclCode::JoinNotShown, field: Some(r) });
+        }
+        if b.tenant.is_some() != j.tenant.is_some() {
+            issues.push(DeclIssue { code: DeclCode::JoinTenant, field: Some(r) });
+        }
+        out.push(j.clone());
+    }
+    out
+}
+
+impl ListDecl {
+    #[total]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[total]
+    pub fn entity(&self) -> usize
+        ensures { result ≡ self.now.entity }
+    {
+        self.entity
+    }
+    #[total]
+    pub fn entity_name(&self) -> &str {
+        &self.entity_name
+    }
+    /// One per field of the entity, in field order (`columns()[i].field == i`).
+    #[total]
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+    #[total]
+    pub fn tenant(&self) -> Option<usize>
+        ensures { result ≡ self.now.tenant }
+    {
+        self.tenant
+    }
+    /// The fields shown by a table and a CSV export, in their order.
+    #[total]
+    pub fn shown(&self) -> &[usize] {
+        &self.shown
+    }
+    /// The fields that may be filtered, in field order.
+    #[total]
+    pub fn filter_fields(&self) -> Vec<usize>
+        ensures { result ≡ specs.filter_fields self.now.columns }
+    {
+        let mut out: Vec<usize> = Vec::new();
+        for c in self.columns.iter() {
+            if c.filter {
+                out.push(c.field);
+            }
+        }
+        out
+    }
+    /// The fields that may order the list (besides the id), in field order.
+    #[total]
+    pub fn sort_fields(&self) -> Vec<usize>
+        ensures { result ≡ specs.sort_fields self.now.columns }
+    {
+        let mut out: Vec<usize> = Vec::new();
+        for c in self.columns.iter() {
+            if c.sort {
+                out.push(c.field);
+            }
+        }
+        out
+    }
+    #[total]
+    pub fn default_size(&self) -> u32
+        ensures { result ≡ self.now.default_size }
+        ensures bounded { (1 ≤ result) × (result ≤ self.now.max_size) }
+    {
+        self.default_size
+    }
+    #[total]
+    pub fn max_size(&self) -> u32
+        ensures { result ≡ self.now.max_size }
+        ensures bounded { (1 ≤ result) × (result ≤ 500) }
+    {
+        self.max_size
+    }
+    #[total]
+    pub fn default_sort(&self) -> SortKey
+        ensures { result ≡ self.now.default_sort }
+    {
+        self.default_sort
+    }
+    #[total]
+    pub fn default_desc(&self) -> bool
+        ensures { result ≡ self.now.default_desc }
+    {
+        self.default_desc
+    }
+    #[total]
+    pub fn csv(&self) -> bool
+        ensures { result ≡ self.now.csv }
+    {
+        self.csv
+    }
+    /// The column of a field index.
+    #[total]
+    pub fn column(&self, field: usize) -> Option<&Column> {
+        self.columns.get(field)
+    }
+    /// The declared formats, `(field, format)`.
+    #[total]
+    pub fn formats(&self) -> &[(usize, Format)] {
+        &self.formats
+    }
+    /// The format declared on a field, if any.
+    #[total]
+    pub fn format_of(&self, field: usize) -> Option<&Format> {
+        for entry in self.formats.iter() {
+            if entry.0 == field {
+                return Some(&entry.1);
+            }
+        }
+        None
+    }
+    /// The joined columns, in the order shown (after the stored columns).
+    #[total]
+    pub fn joins(&self) -> &[Join] {
+        &self.joins
+    }
+    /// The join whose Ref field is `field`, if any (its index in `joins()` and the join).
+    #[total]
+    pub fn join_through(&self, field: usize) -> Option<(usize, &Join)> {
+        let mut i: usize = 0;
+        for j in self.joins.iter() {
+            if j.ref_field == field {
+                return Some((i, j));
+            }
+            i = i.saturating_add(1);
+        }
+        None
+    }
+    /// Whether `key` may order this list: the id always, a field when declared sortable.
+    #[total]
+    pub fn sortable(&self, key: SortKey) -> bool {
+        match key {
+            SortKey::Id => true,
+            SortKey::Field(f) => match self.columns.get(f) {
+                Some(c) => c.sort,
+                None => false,
+            },
+        }
+    }
+}
+
+#[total]
+pub fn kind_of(ty: &FieldType) -> Kind {
+    match ty {
+        FieldType::Int { min, max } => Kind::Int { min: *min, max: *max },
+        FieldType::Bool => Kind::Bool,
+        FieldType::Real => Kind::Real,
+        FieldType::Text { min_len: _, max_len } => Kind::Text { max_len: *max_len },
+        FieldType::Blob { .. } => Kind::Blob,
+        FieldType::Enum { names } => Kind::Enum { names: names.clone() },
+        FieldType::Ref { .. } => Kind::Ref,
+    }
+}
+
+#[total]
+fn is_text(kind: &Kind) -> bool {
+    match kind {
+        Kind::Text { .. } => true,
+        _ => false,
+    }
+}
+
+#[total]
+pub fn contains(xs: &[usize], x: usize) -> bool {
+    for y in xs.iter() {
+        if *y == x {
+            return true;
+        }
+    }
+    false
+}
+
+/// Every index in range and none repeated.
+#[total]
+fn check_indexes(xs: &[usize], count: usize, issues: &mut Vec<DeclIssue>) {
+    let mut seen: Vec<usize> = Vec::new();
+    for x in xs.iter() {
+        if *x >= count {
+            issues.push(DeclIssue { code: DeclCode::UnknownField, field: Some(*x) });
+        } else if contains(&seen, *x) {
+            issues.push(DeclIssue { code: DeclCode::Duplicate, field: Some(*x) });
+        }
+        seen.push(*x);
+    }
+}
+
+/// The parameter names a filterable field may not have.
+#[total]
+pub fn is_reserved(name: &[u8]) -> bool {
+    name == b"q" || name == b"sort" || name == b"size" || name == b"after" || name == b"page" || name == b"id"
+}

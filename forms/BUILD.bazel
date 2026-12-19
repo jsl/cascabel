@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_forms: plain Rattle modules (plan, check, island) proved, plus the Rust-dialect glue (glue.rs)
+# marked unproved like db_schema/db_query Rust-dialect modules.
+rattle_library(
+    name = "cascabel_forms",
+    deps = [
+        "//client/expr:client_expr",
+        "//core:cascabel_core",
+        "//db/schema:db_schema",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    unproved = ["glue"],
+    visibility = ["//visibility:public"],
+)

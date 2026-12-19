@@ -1,0 +1,602 @@
+-- Lemmas about string bodies (Grammar.antt, specs/Strings.antt) for `parse_string`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌, ◌*◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, take, drop
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.List use append_assoc, append-nil
+from native.List use length-append, take-append-drop
+from Rattle.cascabel_json.specs.Grammar use
+    char_step, escape_step, unicode_escape, low_after, simple_escape, unescape, utf8_step, utf8_ok, valid_utf8,
+    utf8_of, hex4, hex_value, is_high, is_low, combine, is_cont, in_range, cont1, lead3, lead4
+from Rattle.cascabel_json.specs.Strings use unescaped, hex_at, hex_fold, conts, cont_run, all_high, lead_info
+
+pub bcases {𝓁} : {G : Type 𝓁} (b : Bool) → (b ≡ true → G) → (b ≡ false → G) → G
+bcases true t f = t refl
+bcases false t f = f refl
+
+pub absurd-none {𝓁} : {A : Type 0} {G : Type 𝓁} {x : A} → (none ≡ some x) → G
+absurd-none h = absurd (grind (h))
+
+-- Each of these steps reads only the bytes that it consumes.
+abbrev pub LowFrame : ℕ → List ℕ → List ℕ → List ℕ → Type 0
+LowFrame h xs o r =
+    (u : List ℕ) × (xs ≡ u ++ r) × ((z : List ℕ) → low_after h (u ++ z) ≡ some (o, z))
+
+pub low_after-frame : (h : ℕ) (xs o r : List ℕ) → low_after h xs ≡ some (o, r) → LowFrame h xs o r
+low_after-frame h [] o r e = absurd-none e
+low_after-frame h (x ∷ []) o r e = absurd-none e
+low_after-frame h (x ∷ y ∷ []) o r e = absurd-none e
+low_after-frame h (x ∷ y ∷ a ∷ []) o r e = absurd-none e
+low_after-frame h (x ∷ y ∷ a ∷ b ∷ []) o r e = absurd-none e
+low_after-frame h (x ∷ y ∷ a ∷ b ∷ c ∷ []) o r e = absurd-none e
+low_after-frame h (x ∷ y ∷ a ∷ b ∷ c ∷ d ∷ rest) o r e =
+    (x ∷ y ∷ a ∷ b ∷ c ∷ d ∷ [], grind (e), λ z. grind (e))
+
+pub ocases {𝓁} : {A : Type 0} {G : Type 𝓁} (x : Option A) → (x ≡ none → G) → ((a : A) → x ≡ some a → G) → G
+ocases none n s = n refl
+ocases (some a) n s = s a refl
+
+abbrev pub UnicodeFrame : List ℕ → List ℕ → List ℕ → Type 0
+UnicodeFrame xs o r =
+    (u : List ℕ) × (xs ≡ u ++ r) × ((z : List ℕ) → unicode_escape (u ++ z) ≡ some (o, z))
+
+unicode_escape-frame-hex :
+    (a b c d : ℕ) (rest o r : List ℕ) (hv : Option ℕ) → hex4 a b c d ≡ hv
+    → unicode_escape (a ∷ b ∷ c ∷ d ∷ rest) ≡ some (o, r) → UnicodeFrame (a ∷ b ∷ c ∷ d ∷ rest) o r
+unicode_escape-frame-hex a b c d rest o r none hv e = absurd (grind (hv, e))
+unicode_escape-frame-hex a b c d rest o r (some u) hv e =
+    bcases (is_high u)
+      (λ hi.
+        let f = low_after-frame u rest o r (grind (hv, hi, e)) in
+        (a ∷ b ∷ c ∷ d ∷ f.0, grind (f.1), λ z. grind (hv, hi, f.2 z)))
+      (λ lo. (a ∷ b ∷ c ∷ d ∷ [], grind (hv, lo, e), λ z. grind (hv, lo, e)))
+
+pub unicode_escape-frame : (xs o r : List ℕ) → unicode_escape xs ≡ some (o, r) → UnicodeFrame xs o r
+unicode_escape-frame [] o r e = absurd-none e
+unicode_escape-frame (a ∷ []) o r e = absurd-none e
+unicode_escape-frame (a ∷ b ∷ []) o r e = absurd-none e
+unicode_escape-frame (a ∷ b ∷ c ∷ []) o r e = absurd-none e
+unicode_escape-frame (a ∷ b ∷ c ∷ d ∷ rest) o r e = unicode_escape-frame-hex a b c d rest o r (hex4 a b c d) refl e
+
+abbrev pub EscapeFrame : List ℕ → List ℕ → List ℕ → Type 0
+EscapeFrame xs o r =
+    (u : List ℕ) × (xs ≡ u ++ r) × ((z : List ℕ) → escape_step (u ++ z) ≡ some (o, z))
+
+pub escape_step-frame : (xs o r : List ℕ) → escape_step xs ≡ some (o, r) → EscapeFrame xs o r
+escape_step-frame [] o r e = absurd-none e
+escape_step-frame (c ∷ rest) o r e =
+    bcases (eqb c 117)
+      (λ isu.
+        let f = unicode_escape-frame rest o r (grind (isu, e)) in
+        (c ∷ f.0, grind (f.1), λ z. grind (isu, f.2 z)))
+      (λ nu. (c ∷ [], grind (nu, e), λ z. grind (nu, e)))
+
+-- One unit of a string body reads only its own bytes, and at least one.
+abbrev pub CharFrame : List ℕ → List ℕ → List ℕ → Type 0
+CharFrame xs o r =
+    (u : List ℕ) × (xs ≡ u ++ r) × (0 < length u) × ((z : List ℕ) → char_step (u ++ z) ≡ some (o, z))
+
+pub char_step-frame : (xs o r : List ℕ) → char_step xs ≡ some (o, r) → CharFrame xs o r
+char_step-frame [] o r e = absurd-none e
+char_step-frame (b ∷ rest) o r e =
+    bcases (eqb b 92)
+      (λ bs.
+        let f = escape_step-frame rest o r (grind (bs, e)) in
+        (b ∷ f.0, grind (f.1), grind, λ z. grind (bs, f.2 z)))
+      (λ nb. (b ∷ [], grind (nb, e), grind, λ z. grind (nb, e)))
+
+pub char_step-mono : (xs o r z : List ℕ) → char_step xs ≡ some (o, r) → char_step (xs ++ z) ≡ some (o, r ++ z)
+char_step-mono xs o r z e =
+    let f = char_step-frame xs o r e in
+    grind (f.1, f.3 (r ++ z), append_assoc)
+
+pub char_step-shorter : (xs o r : List ℕ) → char_step xs ≡ some (o, r) → length r < length xs
+char_step-shorter xs o r e =
+    let f = char_step-frame xs o r e in
+    omega (ap length f.1, length-append f.0 r, f.2)
+
+pub unescape-fuel : (f g : ℕ) (xs : List ℕ) → length xs ≤ f → length xs ≤ g → unescape f xs ≡ unescape g xs
+unescape-fuel zero zero xs _ _ = refl
+unescape-fuel zero (suc g) [] _ _ = refl
+unescape-fuel zero (suc g) (x ∷ xs) hf _ = absurd (omega (hf))
+unescape-fuel (suc f) zero [] _ _ = refl
+unescape-fuel (suc f) zero (x ∷ xs) _ hg = absurd (omega (hg))
+unescape-fuel (suc f) (suc g) xs hf hg =
+    ocases (char_step xs)
+      (λ n. grind (n))
+      (λ st e.
+        let sh = char_step-shorter xs st.0 st.1 (grind (e)) in
+        let ih = unescape-fuel f g st.1 (omega (sh, hf)) (omega (sh, hg)) in
+        grind (e, ih))
+
+pub unescaped-nil : unescaped [] ≡ some []
+unescaped-nil = refl
+
+-- One unit, then the rest.
+pub unescaped-step :
+    (xs o r : List ℕ) → char_step xs ≡ some (o, r)
+    → unescaped xs ≡ elim (unescaped r) [ none ↦ none | some t ↦ some (o ++ t) ]
+unescaped-step xs o r e =
+    let sh = char_step-shorter xs o r e in
+    let k = length xs - 1 in
+    let len : length xs ≡ suc k = omega (sh) in
+    let fuel = unescape-fuel k (length r) r (omega (sh)) (omega) in
+    let one : unescape (suc k) xs ≡ elim (unescape k r) [ none ↦ none | some t ↦ some (o ++ t) ] = grind (e) in
+    grind (len, fuel, one)
+
+pub unescaped-stuck : (x : ℕ) (xs : List ℕ) → char_step (x ∷ xs) ≡ none → unescaped (x ∷ xs) ≡ none
+unescaped-stuck x xs e = grind (e)
+
+pub unescaped-some-step :
+    (xs o r s : List ℕ) → char_step xs ≡ some (o, r) → unescaped xs ≡ some s
+    → (t : List ℕ) × (unescaped r ≡ some t) × (s ≡ o ++ t)
+unescaped-some-step xs o r s e u =
+    let st = unescaped-step xs o r e in
+    ocases (unescaped r)
+      (λ n. absurd (grind (st, n, u)))
+      (λ t is. (t, is, grind (st, is, u)))
+
+pub unescaped-cons :
+    (x : ℕ) (xs s : List ℕ) → unescaped (x ∷ xs) ≡ some s
+    → (o r : List ℕ) × (char_step (x ∷ xs) ≡ some (o, r))
+unescaped-cons x xs s u =
+    ocases (char_step (x ∷ xs))
+      (λ n. absurd (grind (unescaped-stuck x xs n, u)))
+      (λ st e. (st.0, st.1, grind (e)))
+
+-- Where a body that decodes ends: if `P` decodes to `out` and a string body `B` (closed by
+-- a quote) starts at the same place, then `B` runs on past `P`, and decodes to `out` and more.
+abbrev pub Rest : List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+Rest R t out s = (B' s' : List ℕ) × (R ≡ B' ++ (34 ∷ t)) × (unescaped B' ≡ some s') × (s ≡ out ++ s')
+
+pub string_rest :
+    (n : ℕ) (P R B t out s : List ℕ) → length P ≤ n → P ++ R ≡ B ++ (34 ∷ t)
+    → unescaped P ≡ some out → unescaped B ≡ some s → Rest R t out s
+string_rest n [] R B t out s _ eq up ub = (B, s, grind (eq), ub, grind (up))
+string_rest zero (p ∷ P) R B t out s h _ _ _ = absurd (omega (h))
+string_rest (suc n) (p ∷ P) R [] t out s h eq up ub =
+    let c = unescaped-cons p P out up in
+    absurd (grind (c.2, eq))
+string_rest (suc n) (p ∷ P) R (b ∷ B) t out s h eq up ub =
+    let cp = unescaped-cons p P out up in
+    let cb = unescaped-cons b B s ub in
+    let sp = unescaped-some-step (p ∷ P) cp.0 cp.1 out cp.2 up in
+    let sb = unescaped-some-step (b ∷ B) cb.0 cb.1 s cb.2 ub in
+    let mp = char_step-mono (p ∷ P) cp.0 cp.1 R cp.2 in
+    let mb = char_step-mono (b ∷ B) cb.0 cb.1 (34 ∷ t) cb.2 in
+    let same0 : cp.0 ≡ cb.0 = grind (mp, mb, eq) in
+    let same1 : cp.1 ++ R ≡ cb.1 ++ (34 ∷ t) = grind (mp, mb, eq) in
+    let sh = char_step-shorter (p ∷ P) cp.0 cp.1 cp.2 in
+    let ih = string_rest n cp.1 R cb.1 t sp.0 sb.0 (omega (sh, h)) same1 sp.1 sb.1 in
+    (ih.0, ih.1, ih.2, ih.3, grind (sp.2, sb.2, ih.4, same0, append_assoc))
+
+-- ---------------------------------------------------------------------------
+-- UTF-8
+-- ---------------------------------------------------------------------------
+
+pub cont1-conts : (xs : List ℕ) → cont1 xs ≡ conts 1 128 191 xs
+cont1-conts [] = refl
+cont1-conts (x ∷ r) = grind
+
+pub lead3-conts : (low high : ℕ) (xs : List ℕ) → lead3 low high xs ≡ conts 2 low high xs
+lead3-conts low high [] = refl
+lead3-conts low high (x ∷ []) = bcases (in_range low high x) (λ a. grind (a)) (λ a. grind (a))
+lead3-conts low high (x ∷ y ∷ r) =
+    bcases (in_range low high x) (λ a. bcases (is_cont y) (λ c. grind (a, c)) (λ c. grind (a, c))) (λ a. grind (a))
+
+pub lead4-conts : (low high : ℕ) (xs : List ℕ) → lead4 low high xs ≡ conts 3 low high xs
+lead4-conts low high [] = refl
+lead4-conts low high (x ∷ []) = bcases (in_range low high x) (λ a. grind (a)) (λ a. grind (a))
+lead4-conts low high (x ∷ y ∷ []) =
+    bcases (in_range low high x) (λ a. bcases (is_cont y) (λ c. grind (a, c)) (λ c. grind (a, c))) (λ a. grind (a))
+lead4-conts low high (x ∷ y ∷ z ∷ r) =
+    bcases (in_range low high x)
+      (λ a. bcases (is_cont y) (λ c. bcases (is_cont z) (λ d. grind (a, c, d)) (λ d. grind (a, c, d))) (λ c. grind (a, c)))
+      (λ a. grind (a))
+
+-- A lead byte's sequence is its continuation bytes.
+pub utf8_step-lead :
+    (b : ℕ) (rest : List ℕ) → 128 ≤ b
+    → utf8_step (b ∷ rest) ≡ elim (lead_info b) [ none ↦ none | some t ↦ conts t.0 t.1 t.2 rest ]
+utf8_step-lead b rest h =
+    grind (cont1-conts rest, lead3-conts 160 191 rest, lead3-conts 128 191 rest, lead3-conts 128 159 rest,
+           lead4-conts 144 191 rest, lead4-conts 128 191 rest, lead4-conts 128 143 rest, h)
+
+pub lead_info-range :
+    (b : ℕ) (t : ℕ × ℕ × ℕ) → lead_info b ≡ some t → (128 ≤ t.1) × (t.2 ≤ 191)
+lead_info-range b t e = (grind (e), grind (e))
+
+abbrev pub ContsFrame : ℕ → ℕ → ℕ → List ℕ → List ℕ → Type 0
+ContsFrame m low high xs r =
+    (u : List ℕ) × (xs ≡ u ++ r) × ((z : List ℕ) → conts m low high (u ++ z) ≡ some z)
+      × (128 ≤ low → all_high u ≡ true)
+
+pub conts-frame : (m low high : ℕ) (xs r : List ℕ) → conts m low high xs ≡ some r → ContsFrame m low high xs r
+conts-frame zero low high xs r e = ([], grind (e), λ z. refl, λ _. refl)
+conts-frame (suc m) low high [] r e = absurd-none e
+conts-frame (suc m) low high (x ∷ rest) r e =
+    bcases (in_range low high x)
+      (λ a.
+        let f = conts-frame m 128 191 rest r (grind (a, e)) in
+        (x ∷ f.0, grind (f.1), λ z. grind (a, f.2 z), λ lo. grind (a, lo, f.3 grind)))
+      (λ a. absurd (grind (a, e)))
+
+abbrev pub Utf8Frame : ℕ → List ℕ → List ℕ → Type 0
+Utf8Frame b rest r =
+    (u : List ℕ) × (rest ≡ u ++ r) × ((z : List ℕ) → utf8_step (b ∷ (u ++ z)) ≡ some z)
+      × (128 ≤ b → all_high (b ∷ u) ≡ true)
+
+pub utf8_step-frame : (b : ℕ) (rest r : List ℕ) → utf8_step (b ∷ rest) ≡ some r → Utf8Frame b rest r
+utf8_step-frame b rest r e =
+    bcases (ltb b 128)
+      (λ lo. ([], grind (lo, e), λ z. grind (lo), λ h. absurd (grind (lo, h))))
+      (λ hi.
+        let h : 128 ≤ b = grind (hi) in
+        let l = utf8_step-lead b rest h in
+        ocases (lead_info b)
+          (λ n. absurd (grind (l, n, e)))
+          (λ t is.
+            let rg = lead_info-range b t is in
+            let f = conts-frame t.0 t.1 t.2 rest r (grind (l, is, e)) in
+            (f.0, f.1, λ z. grind (utf8_step-lead b (f.0 ++ z) h, is, f.2 z), λ _. grind (h, f.3 rg.0))))
+
+pub utf8_step-shorter : (xs r : List ℕ) → utf8_step xs ≡ some r → length r < length xs
+utf8_step-shorter [] r e = absurd-none e
+utf8_step-shorter (b ∷ rest) r e =
+    let f = utf8_step-frame b rest r e in
+    omega (ap length f.1, length-append f.0 r)
+
+pub utf8_ok-fuel : (f g : ℕ) (xs : List ℕ) → length xs ≤ f → length xs ≤ g → utf8_ok f xs ≡ utf8_ok g xs
+utf8_ok-fuel f g [] _ _ = grind
+utf8_ok-fuel zero zero (x ∷ xs) _ _ = refl
+utf8_ok-fuel zero (suc g) (x ∷ xs) hf _ = absurd (omega (hf))
+utf8_ok-fuel (suc f) zero (x ∷ xs) _ hg = absurd (omega (hg))
+utf8_ok-fuel (suc f) (suc g) (x ∷ xs) hf hg =
+    ocases (utf8_step (x ∷ xs))
+      (λ n. grind (n))
+      (λ r e.
+        let sh = utf8_step-shorter (x ∷ xs) r e in
+        let ih = utf8_ok-fuel f g r (omega (sh, hf)) (omega (sh, hg)) in
+        grind (e, ih))
+
+pub valid_utf8-step :
+    (x : ℕ) (xs r : List ℕ) → utf8_step (x ∷ xs) ≡ some r → valid_utf8 (x ∷ xs) ≡ valid_utf8 r
+valid_utf8-step x xs r e =
+    let sh = utf8_step-shorter (x ∷ xs) r e in
+    let fuel = utf8_ok-fuel (length xs) (length r) r (omega (sh)) (omega) in
+    grind (e, fuel)
+
+pub valid_utf8-stuck : (x : ℕ) (xs : List ℕ) → utf8_step (x ∷ xs) ≡ none → valid_utf8 (x ∷ xs) ≡ false
+valid_utf8-stuck x xs e = grind (e)
+
+-- A valid prefix changes nothing about what follows.
+pub valid_utf8-prefix :
+    (n : ℕ) (a b : List ℕ) → length a ≤ n → valid_utf8 a ≡ true → valid_utf8 (a ++ b) ≡ valid_utf8 b
+valid_utf8-prefix n [] b _ _ = refl
+valid_utf8-prefix zero (x ∷ a) b h _ = absurd (omega (h))
+valid_utf8-prefix (suc n) (x ∷ a) b h v =
+    ocases (utf8_step (x ∷ a))
+      (λ none-is. absurd (grind (valid_utf8-stuck x a none-is, v)))
+      (λ r e.
+        let f = utf8_step-frame x a r e in
+        let sh = utf8_step-shorter (x ∷ a) r e in
+        let vr : valid_utf8 r ≡ true = grind (valid_utf8-step x a r e, v) in
+        let ih = valid_utf8-prefix n r b (omega (sh, h)) vr in
+        let e2 : utf8_step (x ∷ (a ++ b)) ≡ some (r ++ b) = grind (f.1, f.2 (r ++ b), append_assoc) in
+        grind (valid_utf8-step x (a ++ b) (r ++ b) e2, ih))
+
+pub valid_utf8-append :
+    (a b : List ℕ) → valid_utf8 a ≡ true → valid_utf8 b ≡ true → valid_utf8 (a ++ b) ≡ true
+valid_utf8-append a b va vb = grind (valid_utf8-prefix (length a) a b (omega) va, vb)
+
+
+-- ---------------------------------------------------------------------------
+-- Continuation bytes: an escape never decodes to one, so what a raw multi-byte
+-- sequence sees after it is the same in the input as in the decoded bytes.
+-- ---------------------------------------------------------------------------
+
+pub conts-run :
+    (m low high : ℕ) (x y : List ℕ) → 128 ≤ low → high ≤ 191
+    → conts m low high x ≡ none → cont_run x ≡ cont_run y → conts m low high y ≡ none
+conts-run zero low high x y lo hi e cr = absurd (grind (e))
+conts-run (suc m) low high [] [] lo hi e cr = refl
+conts-run (suc m) low high [] (c ∷ y) lo hi e cr =
+    bcases (is_cont c) (λ cc. absurd (grind (cr, cc))) (λ cc. grind (cc, lo, hi))
+conts-run (suc m) low high (a ∷ x) [] lo hi e cr = refl
+conts-run (suc m) low high (a ∷ x) (c ∷ y) lo hi e cr =
+    bcases (is_cont a)
+      (λ ca. bcases (is_cont c)
+        (λ cc.
+          let ac : c ≡ a = grind (cr, ca, cc) in
+          let rr : cont_run x ≡ cont_run y = grind (cr, ca, cc) in
+          bcases (in_range low high a)
+            (λ ia. let ih = conts-run m 128 191 x y (omega) (omega) (grind (e, ia)) rr in grind (ac, ia, ih))
+            (λ ia. grind (ac, ia)))
+        (λ cc. absurd (grind (cr, ca, cc))))
+      (λ ca. bcases (is_cont c) (λ cc. absurd (grind (cr, ca, cc))) (λ cc. grind (cc, lo, hi)))
+
+pub utf8_step-run :
+    (b : ℕ) (x y : List ℕ) → 128 ≤ b → utf8_step (b ∷ x) ≡ none → cont_run x ≡ cont_run y
+    → utf8_step (b ∷ y) ≡ none
+utf8_step-run b x y h e cr =
+    let lx = utf8_step-lead b x h in
+    let ly = utf8_step-lead b y h in
+    ocases (lead_info b)
+      (λ n. grind (ly, n))
+      (λ t is.
+        let rg = lead_info-range b t is in
+        grind (ly, is, conts-run t.0 t.1 t.2 x y rg.0 rg.1 (grind (lx, is, e)) cr))
+
+pub utf8_of-head : (u : ℕ) → (h : ℕ) × (o : List ℕ) × (utf8_of u ≡ h ∷ o) × (is_cont h ≡ false)
+utf8_of-head u =
+    bcases (ltb u 128)
+      (λ a. (u, [], grind (a), grind (a)))
+      (λ a. bcases (ltb u 2048)
+        (λ b. (192 + u / 64, (128 + u % 64) ∷ [], grind (a, b), grind (a, b)))
+        (λ b. bcases (ltb u 65536)
+          (λ c. (224 + u / 4096, (128 + (u / 64) % 64) ∷ (128 + u % 64) ∷ [], grind (a, b, c), grind (a, b, c)))
+          (λ c. (240 + u / 262144, (128 + (u / 4096) % 64) ∷ (128 + (u / 64) % 64) ∷ (128 + u % 64) ∷ [],
+                 grind (a, b, c), grind (a, b, c)))))
+
+abbrev pub HeadNotCont : List ℕ → Type 0
+HeadNotCont o = (h : ℕ) × (o' : List ℕ) × (o ≡ h ∷ o') × (is_cont h ≡ false)
+
+low_after-head : (hi : ℕ) (xs o r : List ℕ) → low_after hi xs ≡ some (o, r) → HeadNotCont o
+low_after-head hi [] o r e = absurd-none e
+low_after-head hi (x ∷ []) o r e = absurd-none e
+low_after-head hi (x ∷ y ∷ []) o r e = absurd-none e
+low_after-head hi (x ∷ y ∷ a ∷ []) o r e = absurd-none e
+low_after-head hi (x ∷ y ∷ a ∷ b ∷ []) o r e = absurd-none e
+low_after-head hi (x ∷ y ∷ a ∷ b ∷ c ∷ []) o r e = absurd-none e
+low_after-head hi (x ∷ y ∷ a ∷ b ∷ c ∷ d ∷ rest) o r e =
+    ocases (hex4 a b c d)
+      (λ n. absurd (grind (n, e)))
+      (λ low is. let w = utf8_of-head (combine hi low) in (w.0, w.1, grind (is, e, w.2), w.3))
+
+unicode_escape-head-hex :
+    (a b c d : ℕ) (rest o r : List ℕ) (hv : Option ℕ) → hex4 a b c d ≡ hv
+    → unicode_escape (a ∷ b ∷ c ∷ d ∷ rest) ≡ some (o, r) → HeadNotCont o
+unicode_escape-head-hex a b c d rest o r none hv e = absurd (grind (hv, e))
+unicode_escape-head-hex a b c d rest o r (some u) hv e =
+    bcases (is_high u)
+      (λ hi. low_after-head u rest o r (grind (hv, hi, e)))
+      (λ lo. let w = utf8_of-head u in (w.0, w.1, grind (hv, lo, e, w.2), w.3))
+
+unicode_escape-head : (xs o r : List ℕ) → unicode_escape xs ≡ some (o, r) → HeadNotCont o
+unicode_escape-head [] o r e = absurd-none e
+unicode_escape-head (a ∷ []) o r e = absurd-none e
+unicode_escape-head (a ∷ b ∷ []) o r e = absurd-none e
+unicode_escape-head (a ∷ b ∷ c ∷ []) o r e = absurd-none e
+unicode_escape-head (a ∷ b ∷ c ∷ d ∷ rest) o r e = unicode_escape-head-hex a b c d rest o r (hex4 a b c d) refl e
+
+pub escape_step-head : (xs o r : List ℕ) → escape_step xs ≡ some (o, r) → HeadNotCont o
+escape_step-head [] o r e = absurd-none e
+escape_step-head (c ∷ rest) o r e =
+    bcases (eqb c 117)
+      (λ isu. unicode_escape-head rest o r (grind (isu, e)))
+      (λ nu. ocases (simple_escape c)
+        (λ n. absurd (grind (nu, n, e)))
+        (λ v is. (v, [], grind (nu, is, e), grind (is))))
+
+-- The continuation bytes after a raw byte are the same before and after decoding.
+pub cont_run-body :
+    (n : ℕ) (X y t : List ℕ) → length X ≤ n → unescaped X ≡ some y → cont_run (X ++ (34 ∷ t)) ≡ cont_run y
+cont_run-body n [] y t _ u = grind (u)
+cont_run-body zero (x ∷ X) y t h _ = absurd (omega (h))
+cont_run-body (suc n) (x ∷ X) y t h u =
+    let c = unescaped-cons x X y u in
+    let s = unescaped-some-step (x ∷ X) c.0 c.1 y c.2 u in
+    bcases (eqb x 92)
+      (λ bs.
+        let hd = escape_step-head X c.0 c.1 (grind (bs, c.2)) in
+        grind (bs, s.2, hd.2, hd.3))
+      (λ nb.
+        let o1 : c.0 ≡ x ∷ [] = grind (nb, c.2) in
+        let r1 : c.1 ≡ X = grind (nb, c.2) in
+        let ih = cont_run-body n X s.0 t (omega (h)) (grind (s.1, r1)) in
+        bcases (is_cont x) (λ cx. grind (cx, s.2, o1, ih)) (λ cx. grind (cx, s.2, o1)))
+
+-- ---------------------------------------------------------------------------
+-- Escapes decode to valid UTF-8.
+-- ---------------------------------------------------------------------------
+
+pub utf8_of-valid :
+    (u : ℕ) → u < 1114112 → is_high u ≡ false → is_low u ≡ false → valid_utf8 (utf8_of u) ≡ true
+utf8_of-valid u lt nh nl =
+    bcases (ltb u 128)
+      (λ a. grind (a))
+      (λ a. bcases (ltb u 2048)
+        (λ b. grind (a, b))
+        (λ b. bcases (ltb u 65536)
+          (λ c. grind (a, b, c, nh, nl))
+          (λ c. grind (a, b, c, lt))))
+
+pub hex_value-range : (b d : ℕ) → hex_value b ≡ some d → d < 16
+hex_value-range b d e = grind (e)
+
+pub hex4-range : (a b c d u : ℕ) → hex4 a b c d ≡ some u → u < 65536
+hex4-range a b c d u e =
+    ocases (hex_value a) (λ n. absurd (grind (n, e))) (λ x hx.
+    ocases (hex_value b) (λ n. absurd (grind (hx, n, e))) (λ y hy.
+    ocases (hex_value c) (λ n. absurd (grind (hx, hy, n, e))) (λ z hz.
+    ocases (hex_value d) (λ n. absurd (grind (hx, hy, hz, n, e))) (λ w hw.
+      let eq : u ≡ x * 4096 + y * 256 + z * 16 + w = grind (hx, hy, hz, hw, e) in
+      omega (eq, hex_value-range a x hx, hex_value-range b y hy, hex_value-range c z hz, hex_value-range d w hw)))))
+
+low_after-valid : (hi : ℕ) (xs o r : List ℕ) → is_high hi ≡ true → low_after hi xs ≡ some (o, r) → valid_utf8 o ≡ true
+low_after-valid hi [] o r _ e = absurd-none e
+low_after-valid hi (x ∷ []) o r _ e = absurd-none e
+low_after-valid hi (x ∷ y ∷ []) o r _ e = absurd-none e
+low_after-valid hi (x ∷ y ∷ a ∷ []) o r _ e = absurd-none e
+low_after-valid hi (x ∷ y ∷ a ∷ b ∷ []) o r _ e = absurd-none e
+low_after-valid hi (x ∷ y ∷ a ∷ b ∷ c ∷ []) o r _ e = absurd-none e
+low_after-valid hi (x ∷ y ∷ a ∷ b ∷ c ∷ d ∷ rest) o r h e =
+    ocases (hex4 a b c d)
+      (λ n. absurd (grind (n, e)))
+      (λ low is.
+        bcases (is_low low)
+          (λ l.
+            let v = utf8_of-valid (combine hi low) (grind (h, l)) (grind (h, l)) (grind (h, l)) in
+            grind (is, l, e, v))
+          (λ l. absurd (grind (is, l, e))))
+
+unicode_escape-valid-hex :
+    (a b c d : ℕ) (rest o r : List ℕ) (hv : Option ℕ) → hex4 a b c d ≡ hv
+    → unicode_escape (a ∷ b ∷ c ∷ d ∷ rest) ≡ some (o, r) → valid_utf8 o ≡ true
+unicode_escape-valid-hex a b c d rest o r none hv e = absurd (grind (hv, e))
+unicode_escape-valid-hex a b c d rest o r (some u) hv e =
+    bcases (is_high u)
+      (λ hi. low_after-valid u rest o r hi (grind (hv, hi, e)))
+      (λ nh. bcases (is_low u)
+        (λ lo. absurd (grind (hv, nh, lo, e)))
+        (λ nl.
+          let v = utf8_of-valid u (grind (hex4-range a b c d u hv)) nh nl in
+          grind (hv, nh, nl, e, v)))
+
+unicode_escape-valid : (xs o r : List ℕ) → unicode_escape xs ≡ some (o, r) → valid_utf8 o ≡ true
+unicode_escape-valid [] o r e = absurd-none e
+unicode_escape-valid (a ∷ []) o r e = absurd-none e
+unicode_escape-valid (a ∷ b ∷ []) o r e = absurd-none e
+unicode_escape-valid (a ∷ b ∷ c ∷ []) o r e = absurd-none e
+unicode_escape-valid (a ∷ b ∷ c ∷ d ∷ rest) o r e = unicode_escape-valid-hex a b c d rest o r (hex4 a b c d) refl e
+
+pub escape_step-valid : (xs o r : List ℕ) → escape_step xs ≡ some (o, r) → valid_utf8 o ≡ true
+escape_step-valid [] o r e = absurd-none e
+escape_step-valid (c ∷ rest) o r e =
+    bcases (eqb c 117)
+      (λ isu. unicode_escape-valid rest o r (grind (isu, e)))
+      (λ nu. ocases (simple_escape c)
+        (λ n. absurd (grind (nu, n, e)))
+        (λ v is. grind (nu, is, e)))
+
+pub valid_utf8-ascii : (b : ℕ) → b < 128 → valid_utf8 (b ∷ []) ≡ true
+valid_utf8-ascii b h = grind (h)
+
+-- Raw bytes of at least 0x80 decode to themselves.
+pub unescaped-high : (u : List ℕ) → all_high u ≡ true → unescaped u ≡ some u
+unescaped-high [] _ = refl
+unescaped-high (b ∷ u) h =
+    let e : char_step (b ∷ u) ≡ some (b ∷ [], u) = grind (h) in
+    grind (unescaped-step (b ∷ u) (b ∷ []) u e, unescaped-high u (grind (h)))
+
+-- Decoding distributes over a prefix that decodes.
+pub unescaped-append :
+    (n : ℕ) (P w a b : List ℕ) → length P ≤ n → unescaped P ≡ some a → unescaped w ≡ some b
+    → unescaped (P ++ w) ≡ some (a ++ b)
+unescaped-append n [] w a b _ up uw = grind (up, uw)
+unescaped-append zero (p ∷ P) w a b h _ _ = absurd (omega (h))
+unescaped-append (suc n) (p ∷ P) w a b h up uw =
+    let c = unescaped-cons p P a up in
+    let s = unescaped-some-step (p ∷ P) c.0 c.1 a c.2 up in
+    let sh = char_step-shorter (p ∷ P) c.0 c.1 c.2 in
+    let ih = unescaped-append n c.1 w s.0 b (omega (sh, h)) s.1 uw in
+    let m = char_step-mono (p ∷ P) c.0 c.1 w c.2 in
+    grind (unescaped-step ((p ∷ P) ++ w) c.0 (c.1 ++ w) m, ih, s.2, append_assoc)
+
+-- One unit, read on its own.
+pub unescaped-unit :
+    (xs o r : List ℕ) → char_step xs ≡ some (o, r)
+    → (u : List ℕ) × (xs ≡ u ++ r) × (unescaped u ≡ some o)
+unescaped-unit xs o r e =
+    let f = char_step-frame xs o r e in
+    let e0 = f.3 [] in
+    (f.0, f.1, grind (unescaped-step (f.0 ++ []) o [] e0, append-nil))
+
+pub hex_at-fold : (xs : List ℕ) → hex_at xs ≡ hex_fold 4 0 xs
+hex_at-fold [] = refl
+hex_at-fold (a ∷ []) = ocases (hex_value a) (λ n. grind (n)) (λ d e. grind (e))
+hex_at-fold (a ∷ b ∷ []) =
+    ocases (hex_value a) (λ n. grind (n)) (λ x hx. ocases (hex_value b) (λ n. grind (hx, n)) (λ y hy. grind (hx, hy)))
+hex_at-fold (a ∷ b ∷ c ∷ []) =
+    ocases (hex_value a) (λ n. grind (n)) (λ x hx.
+    ocases (hex_value b) (λ n. grind (hx, n)) (λ y hy.
+    ocases (hex_value c) (λ n. grind (hx, hy, n)) (λ z hz. grind (hx, hy, hz))))
+hex_at-fold (a ∷ b ∷ c ∷ d ∷ rest) =
+    ocases (hex_value a) (λ n. grind (n)) (λ x hx.
+    ocases (hex_value b) (λ n. grind (hx, n)) (λ y hy.
+    ocases (hex_value c) (λ n. grind (hx, hy, n)) (λ z hz.
+    ocases (hex_value d) (λ n. grind (hx, hy, hz, n)) (λ w hw. grind (hx, hy, hz, hw)))))
+
+-- ---------------------------------------------------------------------------
+-- `unicode_escape` and `low_after`, read as the steps `decode_escape` takes.
+-- ---------------------------------------------------------------------------
+
+pub unicode_escape-hex :
+    (xs : List ℕ) → unicode_escape xs
+      ≡ elim (hex_at xs) [
+          none ↦ none
+        | some u ↦ cond (is_high u) (low_after u (drop 4 xs)) (cond (is_low u) none (some (utf8_of u, drop 4 xs))) ]
+unicode_escape-hex [] = refl
+unicode_escape-hex (a ∷ []) = refl
+unicode_escape-hex (a ∷ b ∷ []) = refl
+unicode_escape-hex (a ∷ b ∷ c ∷ []) = refl
+unicode_escape-hex (a ∷ b ∷ c ∷ d ∷ rest) = refl
+
+pub low_after-nil : (h : ℕ) → low_after h [] ≡ none
+low_after-nil h = refl
+
+pub low_after-one : (h x : ℕ) → low_after h (x ∷ []) ≡ none
+low_after-one h x = refl
+
+pub low_after-not92 : (h x : ℕ) (r : List ℕ) → eqb x 92 ≡ false → low_after h (x ∷ r) ≡ none
+low_after-not92 h x [] n = refl
+low_after-not92 h x (y ∷ []) n = refl
+low_after-not92 h x (y ∷ a ∷ []) n = refl
+low_after-not92 h x (y ∷ a ∷ b ∷ []) n = refl
+low_after-not92 h x (y ∷ a ∷ b ∷ c ∷ []) n = refl
+low_after-not92 h x (y ∷ a ∷ b ∷ c ∷ d ∷ r) n = grind (n)
+
+pub low_after-not117 : (h x y : ℕ) (r : List ℕ) → eqb y 117 ≡ false → low_after h (x ∷ y ∷ r) ≡ none
+low_after-not117 h x y [] n = refl
+low_after-not117 h x y (a ∷ []) n = refl
+low_after-not117 h x y (a ∷ b ∷ []) n = refl
+low_after-not117 h x y (a ∷ b ∷ c ∷ []) n = refl
+low_after-not117 h x y (a ∷ b ∷ c ∷ d ∷ r) n = grind (n)
+
+pub low_after-hex :
+    (h : ℕ) (r : List ℕ) → low_after h (92 ∷ 117 ∷ r)
+      ≡ elim (hex_at r) [
+          none ↦ none
+        | some low ↦ cond (is_low low) (some (utf8_of (combine h low), drop 4 r)) none ]
+low_after-hex h [] = refl
+low_after-hex h (a ∷ []) = refl
+low_after-hex h (a ∷ b ∷ []) = refl
+low_after-hex h (a ∷ b ∷ c ∷ []) = refl
+low_after-hex h (a ∷ b ∷ c ∷ d ∷ rest) = refl
+
+pub lead_info-high : (b : ℕ) (t : ℕ × ℕ × ℕ) → lead_info b ≡ some t → 194 ≤ b
+lead_info-high b t e = grind (e)
+
+-- ---------------------------------------------------------------------------
+-- The string literal at a position.
+-- ---------------------------------------------------------------------------
+
+pub string_at : (L B : List ℕ) (k : ℕ) → take k L ≡ 34 ∷ (B ++ (34 ∷ [])) → L ≡ 34 ∷ (B ++ (34 ∷ drop k L))
+string_at L B k e = grind (take-append-drop k L, append_assoc, e)
+
+pub take-closed : (P R : List ℕ) → take (length P + 1) (P ++ (34 ∷ R)) ≡ P ++ (34 ∷ [])
+take-closed [] R = grind
+take-closed (p ∷ P) R = grind (take-closed P R)
+
+pub rest-char :
+    (R B tt s : List ℕ) → R ≡ B ++ (34 ∷ tt) → unescaped B ≡ some s → char_step R ≡ none → R ≡ 34 ∷ tt
+rest-char R [] tt s eq _ _ = eq
+rest-char R (x ∷ B) tt s eq u n =
+    let c = unescaped-cons x B s u in
+    absurd (grind (char_step-mono (x ∷ B) c.0 c.1 (34 ∷ tt) c.2, eq, n))
+
+pub rest-utf8 :
+    (b : ℕ) (R B tt s : List ℕ) → b ∷ R ≡ B ++ (34 ∷ tt) → unescaped B ≡ some s → 128 ≤ b
+    → utf8_step (b ∷ R) ≡ none → valid_utf8 s ≡ false
+rest-utf8 b R [] tt s eq _ hb _ = absurd (grind (eq, hb))
+rest-utf8 b R (x ∷ B) tt s eq u hb n =
+    let xb : x ≡ b = grind (eq) in
+    let rr : R ≡ B ++ (34 ∷ tt) = grind (eq) in
+    let e : char_step (x ∷ B) ≡ some (x ∷ [], B) = grind (xb, hb) in
+    let st = unescaped-some-step (x ∷ B) (x ∷ []) B s e u in
+    let cr = cont_run-body (length B) B st.0 tt (omega) st.1 in
+    let un = utf8_step-run b R st.0 hb n (grind (rr, cr)) in
+    grind (st.2, xb, valid_utf8-stuck b st.0 un)

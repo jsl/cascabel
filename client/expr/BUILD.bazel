@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# client_expr: islands as checked values (../DESIGN.md §4) and the wire of
+# ../../DESIGN-SERVER-CALLS.md §2. Plain Rattle (src/lib.rt, src/wire.rt) with a
+# Rust-dialect module (src/examples.rs). A build proves it, and it is
+# fully proved: see PROOF-STATUS.md.
+rattle_library(
+    name = "client_expr",
+    deps = [
+        "@rattle//library/std",
+        "//core:cascabel_core",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,258 @@
+-- Specs for crate `cascabel_ws`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the proved build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_ws.types use Header, Mask, Close
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.List use replicate, set
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+-- ---------------------------------------------------------------------------
+-- Base64 (RFC 4648 §4)
+-- ---------------------------------------------------------------------------
+
+abbrev pub b64_char : ℕ → ℕ
+b64_char v =
+    cond (ltb v 26) (65 + v)
+      (cond (ltb v 52) (71 + v)
+        (cond (ltb v 62) (v - 4)
+          (cond (eqb v 62) 43 47)))
+
+abbrev pub is_b64_char : ℕ → Bool
+is_b64_char b = in_range 65 90 b || in_range 97 122 b || in_range 48 57 b || eqb b 43 || eqb b 47
+
+-- Three bytes become four characters; one or two left over are padded with `=` (61).
+abbrev pub base64 : List ℕ → List ℕ
+base64 [] = []
+base64 (a ∷ []) = b64_char (a / 4) ∷ b64_char ((a % 4) * 16) ∷ 61 ∷ 61 ∷ []
+base64 (a ∷ b ∷ []) = b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4) ∷ 61 ∷ []
+base64 (a ∷ b ∷ c ∷ rest) =
+    b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4 + c / 64) ∷ b64_char (c % 64)
+      ∷ base64 rest
+
+abbrev pub all_b64 : List ℕ → Bool
+all_b64 [] = true
+all_b64 (b ∷ rest) = is_b64_char b && all_b64 rest
+
+-- What may go in a header value: alphabet bytes and `=`. No CR, LF or space.
+abbrev pub header_safe : List ℕ → Bool
+header_safe [] = true
+header_safe (b ∷ rest) = (is_b64_char b || eqb b 61) && header_safe rest
+
+abbrev pub key_tail : List ℕ → Bool
+key_tail [] = false
+key_tail (a ∷ []) = false
+key_tail (a ∷ b ∷ rest) = eqb a 61 && eqb b 61
+
+-- A `Sec-WebSocket-Key`: 22 alphabet bytes and `==`, the base64 text of 16 bytes.
+abbrev pub valid_key : List ℕ → Bool
+valid_key k = eqb (length k) 24 && all_b64 (take 22 k) && key_tail (drop 22 k)
+
+-- ---------------------------------------------------------------------------
+-- SHA-1 (FIPS 180-4 §6.1) and Sec-WebSocket-Accept (RFC 6455 §4.2.2)
+-- ---------------------------------------------------------------------------
+
+abbrev pub guid : List ℕ
+guid =
+    50 ∷ 53 ∷ 56 ∷ 69 ∷ 65 ∷ 70 ∷ 65 ∷ 53 ∷ 45 ∷ 69 ∷ 57 ∷ 49 ∷ 52 ∷ 45 ∷ 52 ∷ 55 ∷ 68 ∷ 65 ∷ 45
+      ∷ 57 ∷ 53 ∷ 67 ∷ 65 ∷ 45 ∷ 67 ∷ 53 ∷ 65 ∷ 66 ∷ 48 ∷ 68 ∷ 67 ∷ 56 ∷ 53 ∷ 66 ∷ 49 ∷ 49 ∷ []
+
+abbrev pub be4 : ℕ → List ℕ
+be4 n = n / 2 ^ 24 % 256 ∷ n / 2 ^ 16 % 256 ∷ n / 2 ^ 8 % 256 ∷ n % 256 ∷ []
+
+abbrev pub elem0 : List ℕ → ℕ → ℕ
+elem0 [] i = 0
+elem0 (x ∷ xs) zero = x
+elem0 (x ∷ xs) (suc i) = elem0 xs i
+
+abbrev pub word32 : List ℕ → ℕ → ℕ
+word32 bs i =
+    bit_or (bit_or (bit_or ((elem0 bs i * 2 ^ 24) % 2 ^ 32) ((elem0 bs (i + 1) * 2 ^ 16) % 2 ^ 32))
+                   ((elem0 bs (i + 2) * 2 ^ 8) % 2 ^ 32))
+           (elem0 bs (i + 3))
+
+abbrev pub sha1_w1_step : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+sha1_w1_step w bs at t = set w t (word32 bs (at + 4 * t))
+
+abbrev pub sha1_w1_run : ℕ → ℕ → List ℕ → List ℕ → ℕ → List ℕ
+sha1_w1_run zero t w bs at = w
+sha1_w1_run (suc k) t w bs at = sha1_w1_run k (suc t) (sha1_w1_step w bs at t) bs at
+
+abbrev pub sha1_w2_step : List ℕ → ℕ → List ℕ
+sha1_w2_step w t =
+    set w t (rotate_left 32 (bit_xor (bit_xor (bit_xor (elem0 w (t - 3)) (elem0 w (t - 8))) (elem0 w (t - 14))) (elem0 w (t - 16))) 1)
+
+abbrev pub sha1_w2_run : ℕ → ℕ → List ℕ → List ℕ
+sha1_w2_run zero t w = w
+sha1_w2_run (suc k) t w = sha1_w2_run k (suc t) (sha1_w2_step w t)
+
+abbrev pub sha1_f : ℕ → ℕ → ℕ → ℕ → ℕ
+sha1_f r b c d =
+    cond (ltb r 20) (bit_or (bit_and b c) (bit_and (2 ^ 32 - 1 - b) d))
+      (cond (ltb r 40) (bit_xor (bit_xor b c) d)
+        (cond (ltb r 60) (bit_or (bit_or (bit_and b c) (bit_and b d)) (bit_and c d))
+          (bit_xor (bit_xor b c) d)))
+
+abbrev pub sha1_k : ℕ → ℕ
+sha1_k r =
+    cond (ltb r 20) 1518500249
+      (cond (ltb r 40) 1859775393
+        (cond (ltb r 60) 2400959708 3395469782))
+
+abbrev pub sha1_r_run : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → List ℕ
+sha1_r_run zero r a b c d e w h =
+    (elem0 h 0 + a) % 2 ^ 32 ∷ (elem0 h 1 + b) % 2 ^ 32 ∷ (elem0 h 2 + c) % 2 ^ 32
+      ∷ (elem0 h 3 + d) % 2 ^ 32 ∷ (elem0 h 4 + e) % 2 ^ 32 ∷ []
+sha1_r_run (suc n) r a b c d e w h =
+    let next = ((((rotate_left 32 a 5 + sha1_f r b c d) % 2 ^ 32 + e) % 2 ^ 32 + sha1_k r) % 2 ^ 32 + elem0 w r) % 2 ^ 32 in
+    sha1_r_run n (suc r) next a (rotate_left 32 b 30) c d w h
+
+abbrev pub sha1_block : List ℕ → List ℕ → ℕ → List ℕ
+sha1_block h bs at =
+    let w = sha1_w2_run 64 16 (sha1_w1_run 16 0 (replicate 80 0) bs at) in
+    sha1_r_run 80 0 (elem0 h 0) (elem0 h 1) (elem0 h 2) (elem0 h 3) (elem0 h 4) w h
+
+abbrev pub zeros_list : ℕ → List ℕ
+zeros_list zero = []
+zeros_list (suc n) = 0 ∷ zeros_list n
+
+abbrev pub be8_from : ℕ → ℕ → List ℕ
+be8_from zero bits = []
+be8_from (suc k) bits = (bits / 2 ^ (8 * k)) % 256 ∷ be8_from k bits
+
+abbrev pub sha1_pad : List ℕ → List ℕ
+sha1_pad msg =
+    let rest = (length msg + 1) % 64 in
+    let zeros = cond (leb rest 56) (56 - rest) (120 - rest) in
+    let bits = (length msg * 8) % 2 ^ 64 in
+    msg ++ (128 ∷ zeros_list zeros ++ be8_from 8 bits)
+
+abbrev pub sha1_init : List ℕ
+sha1_init = 1732584193 ∷ 4023233417 ∷ 2562383102 ∷ 271733878 ∷ 3285377520 ∷ []
+
+abbrev pub sha1_blocks_run : ℕ → List ℕ → List ℕ → ℕ → List ℕ
+sha1_blocks_run zero h padded at = h
+sha1_blocks_run (suc k) h padded at = sha1_blocks_run k (sha1_block h padded at) padded (at + 64)
+
+abbrev pub sha1 : List ℕ → List ℕ
+sha1 msg =
+    let padded = sha1_pad msg in
+    let h = sha1_blocks_run (length padded / 64) sha1_init padded 0 in
+    be4 (elem0 h 0) ++ be4 (elem0 h 1) ++ be4 (elem0 h 2) ++ be4 (elem0 h 3) ++ be4 (elem0 h 4)
+
+
+-- ---------------------------------------------------------------------------
+-- Frame headers (RFC 6455 §5.2)
+-- ---------------------------------------------------------------------------
+
+abbrev pub known_opcode : ℕ → Bool
+known_opcode op = eqb op 0 || eqb op 1 || eqb op 2 || eqb op 8 || eqb op 9 || eqb op 10
+
+abbrev pub flag : Bool → ℕ
+flag b = cond b 128 0
+
+-- The header's size for a payload length: 2, 4 or 10 bytes, and 4 more for a mask.
+abbrev pub size_for : ℕ → Bool → ℕ
+size_for len masked = cond (ltb len 126) 2 (cond (ltb len 65536) 4 10) + cond masked 4 0
+
+-- Eight big-endian bytes.
+abbrev pub be8 : ℕ → List ℕ
+be8 n =
+    n / 2 ^ 56 % 256 ∷ n / 2 ^ 48 % 256 ∷ n / 2 ^ 40 % 256 ∷ n / 2 ^ 32 % 256
+      ∷ n / 2 ^ 24 % 256 ∷ n / 2 ^ 16 % 256 ∷ n / 2 ^ 8 % 256 ∷ n % 256 ∷ []
+
+-- The second byte and the extended length, in the shortest form.
+abbrev pub len_bytes : ℕ → Bool → List ℕ
+len_bytes len masked =
+    cond (ltb len 126) ((flag masked + len) ∷ [])
+      (cond (ltb len 65536) ((flag masked + 126) ∷ len / 256 ∷ len % 256 ∷ [])
+        ((flag masked + 127) ∷ be8 len))
+
+abbrev pub mask_bytes : Bool → Mask → List ℕ
+mask_bytes masked m = cond masked (m.b0 ∷ m.b1 ∷ m.b2 ∷ m.b3 ∷ []) []
+
+-- The bytes of a header on the wire.
+abbrev pub header_bytes : Header → List ℕ
+header_bytes h = (flag h.fin + h.opcode) ∷ (len_bytes h.len h.masked ++ mask_bytes h.masked h.mask)
+
+abbrev pub zero_mask : Mask → Bool
+zero_mask m = eqb m.b0 0 && eqb m.b1 0 && eqb m.b2 0 && eqb m.b3 0
+
+-- A header that obeys RFC 6455's rules (no extension negotiated): a defined opcode, a
+-- length below 2^63, a size that matches the length's shortest form, a control frame
+-- final and at most 125 bytes, and no mask bytes kept for an unmasked frame.
+abbrev pub header_ok : Header → Bool
+header_ok h =
+    known_opcode h.opcode && ltb h.len (2 ^ 63) && eqb h.size (size_for h.len h.masked)
+      && (ltb h.opcode 8 || (h.fin && leb h.len 125))
+      && (h.masked || zero_mask h.mask)
+
+-- ---------------------------------------------------------------------------
+-- Masking (RFC 6455 §5.3)
+-- ---------------------------------------------------------------------------
+
+abbrev pub key_at : Mask → ℕ → ℕ
+key_at m i = cond (eqb i 0) m.b0 (cond (eqb i 1) m.b1 (cond (eqb i 2) m.b2 m.b3))
+
+abbrev pub next_key : ℕ → ℕ
+next_key i = cond (eqb i 3) 0 (i + 1)
+
+abbrev pub unmask_from : Mask → ℕ → List ℕ → List ℕ
+unmask_from m i [] = []
+unmask_from m i (b ∷ rest) = bit_xor b (key_at m i) ∷ unmask_from m (next_key i) rest
+
+abbrev pub unmask : Mask → ℕ → List ℕ → List ℕ
+unmask m offset xs = unmask_from m (offset % 4) xs
+
+-- ---------------------------------------------------------------------------
+-- Close codes (RFC 6455 §7.4)
+-- ---------------------------------------------------------------------------
+
+abbrev pub close_code_ok : ℕ → Bool
+close_code_ok c = in_range 1000 1003 c || in_range 1007 1011 c || in_range 3000 4999 c
+
+-- ---------------------------------------------------------------------------
+-- UTF-8 (Unicode Table 3-7) as an automaton
+-- ---------------------------------------------------------------------------
+
+abbrev pub utf8_lead : ℕ → ℕ
+utf8_lead b =
+    cond (ltb b 128) 0
+      (cond (in_range 194 223 b) 1
+        (cond (eqb b 224) 4
+          (cond (in_range 225 236 b || eqb b 238 || eqb b 239) 2
+            (cond (eqb b 237) 5
+              (cond (eqb b 240) 6
+                (cond (in_range 241 243 b) 3
+                  (cond (eqb b 244) 7 8)))))))
+
+abbrev pub utf8_step : ℕ → ℕ → ℕ
+utf8_step s b =
+    cond (eqb s 0) (utf8_lead b)
+      (cond (in_range 1 3 s) (cond (in_range 128 191 b) (s - 1) 8)
+        (cond (eqb s 4) (cond (in_range 160 191 b) 1 8)
+          (cond (eqb s 5) (cond (in_range 128 159 b) 1 8)
+            (cond (eqb s 6) (cond (in_range 144 191 b) 2 8)
+              (cond (eqb s 7) (cond (in_range 128 143 b) 2 8) 8)))))
+
+abbrev pub utf8_run : ℕ → List ℕ → ℕ
+utf8_run s [] = s
+utf8_run s (b ∷ rest) = utf8_run (utf8_step s b) rest
+
+abbrev pub utf8_ok : List ℕ → Bool
+utf8_ok xs = eqb (utf8_run 0 xs) 0
+
+abbrev pub parse_close : List ℕ → Close
+parse_close [] = Close.NoCode
+parse_close (a ∷ []) = Close.Bad 1002
+parse_close (a ∷ b ∷ rest) =
+    cond (close_code_ok (a * 256 + b))
+      (cond (utf8_ok rest) (Close.Code (a * 256 + b)) (Close.Bad 1007))
+      (Close.Bad 1002)

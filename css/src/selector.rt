@@ -1,0 +1,394 @@
+// A conservative check of a style rule's prelude (its selector list), so that the scanner
+// does not record a class from a rule a browser would drop for an invalid selector.
+//
+// `selector_list_ok(p)` gets the prelude's bytes with comments replaced by one space and
+// white space as space (the scanner refuses a prelude with a quote, an escape or more than
+// `MAX_PRELUDE_BYTES` bytes before calling it). It accepts a subset of Selectors Level 4:
+//   list     = complex ("," complex)*                      (spaces allowed around ",")
+//   complex  = compound ((" "+ | " "* comb " "*) compound)*   comb = ">" | "+" | "~"
+//   compound = (ident | "*")? sub*, at least one part
+//   sub      = "#" ident | "." ident | "[" attr "]" | ":" pseudo | "::" element
+//   attr     = ident (op ident)?      op = "=" "~=" "|=" "^=" "$=" "*="   (no quoted value)
+//   pseudo   = a listed pseudo-class, or `not(`simple list`)`, `is(…)`/`where(…)` (forgiving,
+//              any balanced content), `nth-child(…)` and its three siblings with an An+B of
+//              the forms `odd`, `even`, `N`, `Nn`, `Nn+M`, `Nn-M` (N may be empty or `-`; no
+//              spaces), `lang(ident)`, `dir(ltr|rtl)`
+//   element  = a listed pseudo-element; `:before` `:after` `:first-line` `:first-letter` too
+//   ident    = "-"? [a-zA-Z_] [a-zA-Z0-9_-]*
+// A simple list (inside `not(…)`) is compounds separated by "," with no combinator and no
+// functional pseudo-class. Anything else (namespaces `|`, `&`, `:has`, `--x` idents, unknown
+// pseudo-classes, quoted attribute values, An+B with spaces or `of`) is refused: the rule's
+// classes are then not found. A refusal never claims a class exists; an acceptance means the
+// prelude is in this subset, which browsers parse as a valid selector list (tested against
+// Chromium's parser in tests/browser_check.sh, not proved).
+
+/// The longest prelude the scanner checks; a longer one is refused.
+pub const MAX_PRELUDE_BYTES: usize = 1024;
+
+#[total]
+fn at(p: &[u8], i: usize) -> u8
+    ensures outside { i ≥ length p.now → result ≡ 0 }
+{
+    if i < p.len() { p[i] } else { 0 }
+}
+
+#[total]
+fn is_alpha(b: u8) -> bool
+    ensures letter { result ≡ true → 65 ≤ b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+}
+
+#[total]
+fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+#[total]
+fn is_name_char(b: u8) -> bool {
+    is_alpha(b) || is_digit(b) || b == 45 || b == 95
+}
+
+/// The end of an identifier starting at `i`, or `None`.
+#[total]
+fn ident(p: &[u8], i: usize) -> Option<usize> {
+    let mut j = i;
+    if at(p, j) == 45 {
+        j = j + 1;
+    }
+    if !(is_alpha(at(p, j)) || at(p, j) == 95) {
+        return None;
+    }
+    j = j + 1;
+    while j < p.len() && is_name_char(p[j]) {
+        j = j + 1;
+    }
+    Some(j)
+}
+
+#[total]
+fn spaces(p: &[u8], i: usize) -> usize {
+    let mut j = i;
+    while j < p.len() && p[j] == 32 {
+        j = j + 1;
+    }
+    j
+}
+
+/// Whether `p[from..to]` is exactly `word`.
+#[total]
+pub(crate) fn word_is(p: &[u8], from: usize, to: usize, word: &[u8]) -> bool {
+    if to < from || to - from != word.len() || to > p.len() {
+        return false;
+    }
+    let mut k = 0;
+    while k < word.len() {
+        if p[from + k] != word[k] {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+#[total]
+fn word_in(p: &[u8], from: usize, to: usize, words: &[&[u8]]) -> bool {
+    for w in words {
+        if word_is(p, from, to, w) {
+            return true;
+        }
+    }
+    false
+}
+
+const PSEUDO_CLASSES: [&[u8]; 30] = [
+    b"hover", b"focus", b"focus-visible", b"focus-within", b"active", b"visited", b"link",
+    b"any-link", b"checked", b"disabled", b"enabled", b"required", b"optional", b"invalid",
+    b"valid", b"empty", b"root", b"first-child", b"last-child", b"only-child", b"first-of-type",
+    b"last-of-type", b"only-of-type", b"target", b"placeholder-shown", b"read-only",
+    b"read-write", b"default", b"indeterminate", b"autofill",
+];
+
+const PSEUDO_ELEMENTS: [&[u8]; 9] = [
+    b"before", b"after", b"placeholder", b"marker", b"selection", b"first-line",
+    b"first-letter", b"backdrop", b"file-selector-button",
+];
+
+const LEGACY_ELEMENTS: [&[u8]; 4] = [b"before", b"after", b"first-line", b"first-letter"];
+
+const NTH: [&[u8]; 4] = [b"nth-child", b"nth-last-child", b"nth-of-type", b"nth-last-of-type"];
+
+/// The index of the `)` closing the `(` just before `i`, counting nested parentheses.
+#[total]
+fn close_paren(p: &[u8], i: usize) -> Option<usize>
+    ensures { (c : ℕ) → result ≡ Some c → c < length p.now }
+{
+    let mut depth: usize = 0;
+    let mut j = i;
+    while j < p.len() {
+        if p[j] == 40 {
+            depth = depth + 1;
+        } else if p[j] == 41 {
+            if depth == 0 {
+                return Some(j);
+            }
+            depth = depth - 1;
+        }
+        j = j + 1;
+    }
+    None
+}
+
+/// An+B in `p[from..to]`: `odd`, `even`, `N`, `Nn`, `Nn+M`, `Nn-M` (N digits, empty, `-`
+/// or `+`; M digits).
+#[total]
+fn an_plus_b(p: &[u8], from: usize, to: usize) -> bool {
+    if word_is(p, from, to, b"odd") || word_is(p, from, to, b"even") {
+        return true;
+    }
+    if to > p.len() || from >= to {
+        return false;
+    }
+    let mut j = from;
+    if p[j] == 43 || p[j] == 45 {
+        j = j + 1;
+    }
+    let digits_a = j;
+    while j < to && is_digit(p[j]) {
+        j = j + 1;
+    }
+    if j == to {
+        return j > digits_a;
+    }
+    if p[j] != 110 {
+        return false;
+    }
+    j = j + 1;
+    if j == to {
+        return true;
+    }
+    if p[j] != 43 && p[j] != 45 {
+        return false;
+    }
+    j = j + 1;
+    let digits_b = j;
+    while j < to && is_digit(p[j]) {
+        j = j + 1;
+    }
+    j == to && j > digits_b
+}
+
+/// One subclass part (`#id`, `.class`, `[attr]`, `:pseudo`, `::element`) at `i`; functional
+/// pseudo-classes only when `functional`. The end, or `None`.
+#[total]
+fn sub(p: &[u8], i: usize, functional: bool) -> Option<usize> {
+    let b = at(p, i);
+    if b == 35 || b == 46 {
+        return ident(p, i + 1);
+    }
+    if b == 91 {
+        let mut j = spaces(p, i + 1);
+        j = match ident(p, j) {
+            Some(e) => e,
+            None => return None,
+        };
+        j = spaces(p, j);
+        if at(p, j) == 93 {
+            return Some(j + 1);
+        }
+        if at(p, j) == 61 {
+            j = j + 1;
+        } else if (at(p, j) == 126 || at(p, j) == 124 || at(p, j) == 94 || at(p, j) == 36 || at(p, j) == 42)
+            && at(p, j + 1) == 61
+        {
+            j = j + 2;
+        } else {
+            return None;
+        }
+        j = spaces(p, j);
+        j = match ident(p, j) {
+            Some(e) => e,
+            None => return None,
+        };
+        j = spaces(p, j);
+        if at(p, j) == 93 {
+            return Some(j + 1);
+        }
+        return None;
+    }
+    if b != 58 {
+        return None;
+    }
+    if at(p, i + 1) == 58 {
+        let e = match ident(p, i + 2) {
+            Some(e) => e,
+            None => return None,
+        };
+        if word_in(p, i + 2, e, &PSEUDO_ELEMENTS) {
+            return Some(e);
+        }
+        return None;
+    }
+    let e = match ident(p, i + 1) {
+        Some(e) => e,
+        None => return None,
+    };
+    if at(p, e) != 40 {
+        if word_in(p, i + 1, e, &PSEUDO_CLASSES) || word_in(p, i + 1, e, &LEGACY_ELEMENTS) {
+            return Some(e);
+        }
+        return None;
+    }
+    if !functional {
+        return None;
+    }
+    let close = match close_paren(p, e + 1) {
+        Some(c) => c,
+        None => return None,
+    };
+    let ok = if word_is(p, i + 1, e, b"is") || word_is(p, i + 1, e, b"where") {
+        true
+    } else if word_is(p, i + 1, e, b"not") {
+        simple_list(p, e + 1, close)
+    } else if word_in(p, i + 1, e, &NTH) {
+        an_plus_b(p, e + 1, close)
+    } else if word_is(p, i + 1, e, b"lang") {
+        match ident(p, e + 1) {
+            Some(x) => x == close,
+            None => false,
+        }
+    } else if word_is(p, i + 1, e, b"dir") {
+        word_is(p, e + 1, close, b"ltr") || word_is(p, e + 1, close, b"rtl")
+    } else {
+        false
+    };
+    if ok { Some(close + 1) } else { None }
+}
+
+/// One compound selector at `i`; the end, or `None`.
+#[total]
+fn compound(p: &[u8], i: usize, functional: bool) -> Option<usize> {
+    let mut j = i;
+    let mut parts: usize = 0;
+    if at(p, j) == 42 {
+        j = j + 1;
+        parts = 1;
+    } else {
+        match ident(p, j) {
+            Some(e) => {
+                j = e;
+                parts = 1;
+            }
+            None => {}
+        }
+    }
+    while j < p.len() {
+        match sub(p, j, functional) {
+            Some(e) => {
+                if e <= j || e > p.len() || parts >= p.len() {
+                    return None;
+                }
+                j = e;
+                parts = parts + 1;
+            }
+            None => break,
+        }
+    }
+    if parts == 0 { None } else { Some(j) }
+}
+
+/// `p[from..to]` is compounds separated by "," (spaces around), no combinator, no functional
+/// pseudo-class.
+#[total]
+fn simple_list(p: &[u8], from: usize, to: usize) -> bool {
+    if to > p.len() {
+        return false;
+    }
+    let mut j = spaces(p, from);
+    while j < to {
+        let e = match compound(p, j, false) {
+            Some(e) => e,
+            None => return false,
+        };
+        if e <= j || e > to {
+            return false;
+        }
+        let k = spaces(p, e);
+        if k == to {
+            return true;
+        }
+        if k < e || k > to || p[k] != 44 {
+            return false;
+        }
+        let n = spaces(p, k + 1);
+        if n <= k {
+            return false;
+        }
+        j = n;
+    }
+    false
+}
+
+/// Whether `p` (a prelude: comments as one space, white space as space, no quote or escape)
+/// is a selector list in the subset described at the top of this file.
+#[total]
+pub fn selector_list_ok(p: &[u8]) -> bool {
+    let mut j = spaces(p, 0);
+    while j < p.len() {
+        let e = match compound(p, j, true) {
+            Some(e) => e,
+            None => return false,
+        };
+        if e <= j || e > p.len() {
+            return false;
+        }
+        // After a compound: the end, a list comma, or a combinator and another compound.
+        let k = spaces(p, e);
+        if k >= p.len() {
+            return true;
+        }
+        if k < e {
+            return false;
+        }
+        let b = p[k];
+        if b == 44 || b == 62 || b == 43 || b == 126 {
+            let n = spaces(p, k + 1);
+            if n >= p.len() || n <= k {
+                return false;
+            }
+            j = n;
+        } else if k > e {
+            j = k;
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `p` is an `@layer` prelude that opens a block of rules: empty, or one layer name
+/// `ident(.ident)*` with spaces around.
+#[total]
+pub fn layer_prelude_ok(p: &[u8]) -> bool {
+    let mut j = spaces(p, 0);
+    if j >= p.len() {
+        return true;
+    }
+    while j < p.len() {
+        let e = match ident(p, j) {
+            Some(e) => e,
+            None => return false,
+        };
+        if e <= j {
+            return false;
+        }
+        if e > p.len() {
+            return false;
+        }
+        if e == p.len() || p[e] != 46 {
+            return spaces(p, e) >= p.len();
+        }
+        j = e + 1;
+    }
+    false
+}

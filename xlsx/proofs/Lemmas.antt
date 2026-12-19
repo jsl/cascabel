@@ -1,0 +1,24 @@
+-- Lemmas about the specs that the proofs of src/*.rt need.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, not, true, ℕ, ◌&&◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+from Rattle.cascabel_xlsx.specs use escape, escape_byte, markup_byte, markup_free
+
+-- The escape of one byte holds no markup byte: an entity or reference, or the byte itself when
+-- it is not one.
+pub escape_byte-safe : (b : ℕ) → markup_free (escape_byte b) ≡ true
+escape_byte-safe b = grind
+
+pub markup_free-append : (xs ys : List ℕ) → markup_free (xs ++ ys) ≡ (markup_free xs && markup_free ys)
+markup_free-append [] ys = grind
+markup_free-append (x ∷ rest) ys = let r = markup_free-append rest ys in grind (r)
+
+-- Escaped text holds no markup byte.
+pub escape-safe : (t : List ℕ) → markup_free (escape t) ≡ true
+escape-safe [] = grind
+escape-safe (b ∷ rest) =
+    let r = escape-safe rest in
+    let a = markup_free-append (escape_byte b) (escape rest) in
+    let e = escape_byte-safe b in
+    grind (r, a, e)

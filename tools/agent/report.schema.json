@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cascabel-agent-check/1",
+  "title": "tools/agent/check report",
+  "description": "One run of tools/agent/check on one folder. Field meanings: tools/agent/REPORT.md.",
+  "type": "object",
+  "required": ["schema", "target", "root", "commit", "started", "mode", "only", "out", "steps", "proof",
+               "diagnostics", "changed_contracts", "lint", "next_actions", "gate", "seconds"],
+  "properties": {
+    "schema": {"const": "cascabel-agent-check/1"},
+    "target": {"type": "string"},
+    "root": {"type": "string"},
+    "commit": {"type": ["string", "null"]},
+    "started": {"type": "string"},
+    "mode": {"enum": ["full", "fast"]},
+    "only": {"type": "array", "items": {"type": "string"}},
+    "out": {"type": "string"},
+    "seconds": {"type": "number"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status", "seconds", "summary", "diagnostics"],
+        "properties": {
+          "name": {"enum": ["build", "selfcheck", "broken", "verify", "planted", "contracts"]},
+          "status": {"enum": ["passed", "failed", "error", "skipped"]},
+          "seconds": {"type": "number"},
+          "summary": {"type": "string"},
+          "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}},
+          "log": {"type": "string"},
+          "results": {"type": "array", "items": {"type": "object"}},
+          "crates": {"type": "array"},
+          "command": {"type": "array", "items": {"type": "string"}},
+          "counts": {
+            "description": "broken step only: how many demos ended in each status; total = every broken/*.rs|*.rt",
+            "type": "object",
+            "required": ["total", "refused", "accepted", "wrong_error", "unchecked", "bad_header", "error"],
+            "properties": {
+              "total": {"type": "integer"}, "refused": {"type": "integer"}, "accepted": {"type": "integer"},
+              "wrong_error": {"type": "integer"}, "unchecked": {"type": "integer"}, "bad_header": {"type": "integer"},
+              "error": {"type": "integer"}
+            }
+          }
+        }
+      }
+    },
+    "proof": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["crate", "dir", "verdict", "failed_step", "blocked_by", "axioms", "unproved_modules",
+                     "open_goals", "proved", "open", "contracted"],
+        "properties": {
+          "crate": {"type": "string"},
+          "dir": {"type": "string"},
+          "target": {"type": "string"},
+          "verdict": {"enum": ["proved", "built_unproved", "fails", "blocked", "not_analysed", "unknown", "not_run", "no_build_file"]},
+          "failed_step": {"type": ["string", "null"]},
+          "blocked_by": {"type": "array", "items": {"type": "string"}},
+          "axioms": {"type": "array", "items": {"type": "string"}},
+          "unproved_modules": {"type": "array", "items": {"type": "string"}},
+          "open_goals": {"type": "object", "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/goal"}}},
+          "proved": {"type": "array", "items": {"type": "string"}},
+          "open": {"type": "array", "items": {"type": "string"}},
+          "contracted": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}},
+    "changed_contracts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["class", "key", "reason", "dir"],
+        "properties": {
+          "class": {"enum": ["added", "removed", "changed"]},
+          "key": {"type": "string"},
+          "reason": {"type": "string"},
+          "dir": {"type": "string"}
+        }
+      }
+    },
+    "lint": {
+      "type": "object",
+      "required": ["warn", "info"],
+      "properties": {"warn": {"type": "integer"}, "info": {"type": "integer"}}
+    },
+    "next_actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["action", "text"],
+        "properties": {
+          "action": {"enum": ["nothing-to-build", "fix-compile-error", "fix-build", "fix-selfcheck", "demo-accepted",
+                              "demo-wrong-error", "demo-unchecked", "demo-bad-header", "demo-error", "open-goals", "false-goal", "step-fails", "blocked", "not-analysed",
+                              "review-trust", "verify-not-run", "planted-accepted", "planted-invalid", "planted-stale",
+                              "tool-error", "review-contract-change", "lint-warning", "adopt-lock"]},
+          "text": {"type": "string"},
+          "file": {"type": ["string", "null"]},
+          "line": {"type": ["integer", "null"]},
+          "function": {"type": "string"},
+          "goals": {"type": "array", "items": {"type": "string"}},
+          "kind": {"type": "string"}
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": ["passed", "failed_steps", "meaning"],
+      "properties": {
+        "passed": {"type": "boolean"},
+        "failed_steps": {"type": "array", "items": {"type": "string"}},
+        "meaning": {"type": "string"}
+      }
+    }
+  },
+  "$defs": {
+    "goal": {
+      "type": "object",
+      "required": ["name", "line", "statement", "advice", "counterexample"],
+      "properties": {
+        "name": {"type": "string"},
+        "line": {"type": "integer"},
+        "statement": {"type": "string"},
+        "advice": {"type": ["string", "null"]},
+        "counterexample": {"type": "boolean"}
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["tool", "severity", "file", "line", "column", "kind", "message", "hint"],
+      "properties": {
+        "tool": {"enum": ["rattle", "antt", "bazel"]},
+        "severity": {"enum": ["error", "warning"]},
+        "file": {"type": ["string", "null"]},
+        "line": {"type": ["integer", "null"]},
+        "column": {"type": ["integer", "null"]},
+        "code": {"type": ["string", "null"]},
+        "kind": {"type": "string"},
+        "message": {"type": "string"},
+        "hint": {"type": ["string", "null"]},
+        "step": {"type": ["string", "null"]},
+        "phase": {"type": "string"},
+        "target": {"type": ["string", "null"]},
+        "function": {"type": "string"},
+        "goals": {"type": "array", "items": {"$ref": "#/$defs/goal"}},
+        "notes": {"type": "array", "items": {"type": "string"}},
+        "crate": {"type": "string"},
+        "binary": {"type": "string"},
+        "declaration": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

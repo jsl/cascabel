@@ -1,0 +1,65 @@
+-- The encoder's half of the round trip: the encoder's text is accepted as the value it
+-- encodes (`round_trip`). Standalone (specs, Strings.antt, AnTT's std/native only).
+-- CHECKED with the standalone `antt`, no holes (see ../README.md).
+
+from Rattle.cascabel_json.specs.Grammar use
+    Accepts, Elems, Encodable, JItems, JMembers, JValue, Limits, Membs, StringText, Val,
+    elems_more, elems_one, encode, encode_string, icons, inil, items_tail, jarr, jbool, jnull,
+    jnum, jobj, jstr, mcons, members_tail, membs_more, membs_one, mnil, val_arr,
+    val_arr_empty, val_false, val_null, val_num, val_obj, val_obj_empty, val_str, val_true,
+    valid_utf8, wf_items, wf_members, well_formed
+from Rattle.cascabel_json.crate.proofs.Strings use encode_string-text
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use refl, sym, ◌≡◌
+
+pub and-split : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+and-split a b h = grind
+
+-- By mutual induction on the value. Each container's head comes with its `Val` already
+-- made, so that every call is on a part of the matched argument.
+mutual
+  pub val-encode : (v : JValue) → well_formed v ≡ true → Val (encode v) v
+  val-encode jnull _ = val_null
+  val-encode (jbool true) _ = val_true
+  val-encode (jbool false) _ = val_false
+  val-encode (jnum t) h = val_num t h
+  val-encode (jstr s) h = val_str (encode_string s) s (encode_string-text s h)
+  val-encode (jarr inil) _ = val_arr_empty [] refl
+  val-encode (jarr (icons v rest)) h =
+      let parts = and-split (well_formed v) (wf_items rest) h in
+      val_arr _ (icons v rest) (elems-encode v (val-encode v parts.0) rest parts.1)
+  val-encode (jobj mnil) _ = val_obj_empty [] refl
+  val-encode (jobj (mcons k v rest)) h =
+      let outer = and-split (valid_utf8 k && well_formed v) (wf_members rest) h in
+      let inner = and-split (valid_utf8 k) (well_formed v) outer.0 in
+      val_obj _ (mcons k v rest)
+        (membs-encode k (encode_string-text k inner.0) v (val-encode v inner.1) rest outer.1)
+
+  pub elems-encode :
+      (v : JValue) → Val (encode v) v → (rest : JItems) → wf_items rest ≡ true
+      → Elems (encode v ++ items_tail rest) (icons v rest)
+  elems-encode v head inil _ = elems_one [] (encode v) [] v refl head refl
+  elems-encode v head (icons w rest) h =
+      let parts = and-split (well_formed w) (wf_items rest) h in
+      elems_more [] (encode v) [] _ v (icons w rest) refl head refl
+        (elems-encode w (val-encode w parts.0) rest parts.1)
+
+  pub membs-encode :
+      (k : List ℕ) → StringText (encode_string k) k → (v : JValue) → Val (encode v) v
+      → (rest : JMembers) → wf_members rest ≡ true
+      → Membs (encode_string k ++ (58 ∷ (encode v ++ members_tail rest))) (mcons k v rest)
+  membs-encode k key v head mnil _ =
+      membs_one [] (encode_string k) [] [] (encode v) [] k v refl key refl refl head refl
+  membs-encode k key v head (mcons k2 v2 rest) h =
+      let outer = and-split (valid_utf8 k2 && well_formed v2) (wf_members rest) h in
+      let inner = and-split (valid_utf8 k2) (well_formed v2) outer.0 in
+      membs_more [] (encode_string k) [] [] (encode v) [] _ k v (mcons k2 v2 rest)
+        refl key refl refl head refl
+        (membs-encode k2 (encode_string-text k2 inner.0) v2 (val-encode v2 inner.1) rest outer.1)
+
+-- The encoder's text is accepted as `v`, with no whitespace around it.
+pub round_trip-encode : (lim : Limits) (v : JValue) → Encodable lim v → Accepts lim (encode v) v
+round_trip-encode lim v enc =
+    (enc.1, ([], encode v, [], sym (append-nil (encode v)), refl, refl, val-encode v enc.0), enc.2, enc.3)

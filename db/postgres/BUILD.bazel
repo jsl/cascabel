@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# db_postgres_wire: the plain-Rattle half of the PostgreSQL backend (src/*.rt: frame, value,
+# scram, sql, pgddl, errmap, pgevolve; specs in specs/). `bazel build //db/postgres:db_postgres_wire`
+# runs the verified build of that crate. The Rust-dialect shell (shell/, crate db_postgres: the
+# plain build from lib.rs, and the TLS build from lib_tls.rs, which adds tls.rs and links rustls
+# through cascabel_tls) and the check binaries (tests/) are built by scripts/build-unproved.sh
+# and scripts/build-tls.sh, not here.
+# What the verified build establishes, and what it does not: PROOF-STATUS.md.
+rattle_library(
+    name = "db_postgres_wire",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crypto:cascabel_crypto",
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+)

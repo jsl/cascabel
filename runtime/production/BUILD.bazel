@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "cascabel_production",
+    deps = [
+        "//core:cascabel_core",
+        "//deploy:cascabel_deploy",
+        "//deploy/shell:cascabel_deploy_shell",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe",
+        "//observe/shell:cascabel_observe_shell",
+        "//runtime/dispatch:cascabel_dispatch",
+        "//runtime/supervision:cascabel_worker",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

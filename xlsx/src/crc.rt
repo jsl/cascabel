@@ -1,0 +1,45 @@
+//! CRC-32 as ZIP uses it (ISO 3309 / IEEE 802.3: reflected polynomial 0xEDB88320, initial
+//! value and final XOR 0xFFFFFFFF), computed bit by bit, without a table.
+//!
+//! The contracts here are termination and safety only: a verified build shows these functions
+//! terminate and do no out-of-range arithmetic (shifts and XOR of u32 cannot overflow). That
+//! the result is CRC-32 rests on the check vector "123456789" -> 0xCBF43926 in
+//! tests/self_check.rs and on comparing whole archives with Python's `zlib.crc32` (see
+//! ../PROOF-STATUS.md); no spec of CRC-32 itself is written.
+
+/// The reflected CRC-32 polynomial.
+const POLY: u32 = 0xEDB88320;
+
+/// One bit of the register: shift right, and XOR the polynomial in when a 1 was shifted out.
+#[total]
+fn step(c: u32) -> u32 {
+    if c & 1 == 1 {
+        (c >> 1) ^ POLY
+    } else {
+        c >> 1
+    }
+}
+
+/// The running CRC register after `bytes`, starting from `register` (not inverted: callers
+/// start from 0xFFFFFFFF and invert at the end; `crc32` does both). Eight steps per byte.
+#[total]
+fn fold(register: u32, bytes: &[u8]) -> u32 {
+    let mut c = register;
+    for &b in bytes {
+        c = c ^ (b as u32);
+        c = step(step(step(step(step(step(step(step(c))))))));
+    }
+    c
+}
+
+/// The CRC-32 of `prefix ++ bytes`, given `crc` = the CRC-32 of `prefix` (0 for no prefix).
+#[total]
+pub fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
+    fold(crc ^ 0xFFFFFFFF, bytes) ^ 0xFFFFFFFF
+}
+
+/// The CRC-32 of `bytes`.
+#[total]
+pub fn crc32(bytes: &[u8]) -> u32 {
+    crc32_update(0, bytes)
+}

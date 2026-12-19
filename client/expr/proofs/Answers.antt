@@ -1,0 +1,1595 @@
+-- Answers to single goals that the default tactic leaves (proof lane, 2026-12-18).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Rattle.client_expr.crate.needs use bytes_eq-loop-i-preserved-goal, eval_node-in_bounds-value-2-goal, impl-Builder-finish-returns-goal, check_view-overflow_sub-blocks-then-pop-eq1-goal,
+    wire-fnv1a_hex-loop-b-preserved-goal, wire-fnv1a_hex-loop-k-preserved-goal, wire-fnv1a_hex-loop-i-preserved-goal,
+    wire-is_utf8-loop-i-preserved-goal, wire-is_utf8-returns-then-not-is_cont-2-goal, wire-is_utf8-returns-then-not-is_cont-3-goal,
+    wire-shape_issues-loop-i-init-goal, wire-impl-Record-new-invariant_of-result-goal,
+    append-returns-goal, append-returns-clause-tags-goal, build_attrs-loop-k-preserved-goal,
+    check_view-loop-i-preserved-goal, block_ends-loop-i-preserved-goal,
+    render-loop-i-init-goal, render-build_attrs-requires-goal, render-build_attrs-in-Slot-requires-goal,
+    render-in_bounds-vals-goal, render-in_bounds-value-2-goal, render-overflow_add-each_k-goal,
+    render-in_bounds-value-4-goal, render-loop-i-preserved-goal, render-build_attrs-attrs-in-Textarea-requires-goal, render-build_attrs-attrs-in-Select-requires-goal, render-in_bounds-vals-3-goal, render-in_bounds-vals-4-goal, render-in_bounds-vals-5-goal, render-in_bounds-vals-6-goal, render-loop-i-smaller-goal, render-returns-goal
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.client_expr.specs.Facts use ordered-from-refs, frame_blocks-last, hex-step, rev_copy-step,
+    drop-at, utf8_go-short2, utf8_go-short3, utf8_go-step1, utf8_go-step2, utf8_go-step3, utf8_go-step4,
+    conforms-length-ne, conforms_blob_fit, is_empty-eqb, embed_field_bounds-length, embed_values-length, embed_values-at,
+    stack_bytes-set-last, stack_tags-set-last, core_attribute-eq, get_name_bytes-at, take_drop-step,
+    embed_frames-append, embed_frames-init, embed_frames-last-some, embed_frames-last-none, embed_frames-set-last,
+    sf_blocks-embed, sf_has_each-eq, sf_each_count-append, sf_each_count-set-each1, sf_each_count-init-each1, sf_each_count-init-other,
+    all_below-snoc, all_below-suc, all_below-no-eq, all_below-get, strict_inc-snoc, strict_inc-take, strict_inc-last-not-in-init,
+    in_list-append-fresh, in_list-append-same, in_list-take-ne, open_count-step, get_elem-snoc, get_elem-set, get_elem-take, length-take-le, frame_blocks-set-each, frame_blocks-append, all_below-take, get_or-at,
+    eval_all-none-arg, embed_toks-length, embed_toks-drop, embed_toks-at, skip-embed, tok_skip-comp,
+    view_ok-open_count, view_ok-skip, view_ok-skip-len, skip-body, close_elem-ok, close_when-ok, close_each-ok,
+    close_elem-cons, close_when-cons, close_each-cons, view_step_child_ok, view_step_child_cons, view_step_child-not-each,
+    sf_blocks-append, sf_has_each-append, sf_elems-append, sf_has_each-last-each1, sf_has_each-false-each0, fs_last-append,
+    sf_has_each-pop-other, sf_has_each-init, sf_elems-pop-elem, sf_elems-pop-when, sf_elems-last-elem,
+    render_from-fuel, render_body-fuel, render_items-step, length-skip, stack_bytes-snoc, stack_tags-snoc,
+    stack_bytes-take-last, stack_tags-take-last, stack_bytes-nil, stack_tags-nil, length-stack_tags,
+    reverse-reverse, reverse-take-last, reverse-nil, toks_work-drop-le, drop-suffix-eq, is_each_tok-elim, tok_each_n,
+    get_elem-in-bounds, mul-suc-lt, each-enter-lt, step_lt_ends,
+    core_escape_text-eq, core_element_bytes-eq, core_void_element_bytes-eq
+from Rattle.client_expr.specs use hex16, fnv1a, utf8_go, attrs_bytes, embed_attrs, embed_values,
+    embed_frames, sf_has_each, sf_each_count, sf_blocks, sf_block, sf_elems, sf_elem, sf_when, sf_each0, sf_each1,
+    view_step_child, view_step_main, view_ok_from, view_ok_opt, token_refs_ok,
+    open_count, tok_skip, is_block_open, in_list, strict_inc, frame_blocks,
+    eval_all as eval_all_spec, each_values, render_body, render_items, render_from, render_checked, embed_checked,
+    embed_tok, embed_toks, skip, body, toks_work, stack_bytes, stack_tags, a_none, v_int, c_strs, c_tys, c_nodes, c_shape, list_len, embed_value, SFrame, is_each_tok
+from Rattle.client_expr.specs.Facts use all_below
+from Rattle.client_expr.types use Value, Token, Key
+from RattleGenerated.Prelude use ◌*◌, ◌%◌, ◌≡◌, ◌++◌, ◌∷◌, [], inl, inr, drop, take, ◌+◌, ◌-◌, false, true, ◌≤◌, ◌<◌, Some, None, eqb, ⊤, length, ℕ, pos, List, refl, cond, ◌⊎◌, ◌^◌, ◌≢◌
+from std.List use append_assoc, append-nil, reverse
+from native.List use get_elem?, get_or, lengths, set, take-length, drop_of_length-le
+from Prim.Native.Nat use suc
+
+pub bytes_eq-loop-i-preserved {𝓁} : bytes_eq-loop-i-preserved-goal {𝓁}
+bytes_eq-loop-i-preserved known =
+    grind (take_next known.args.a.now known.loop-i.i known.element-a.is,
+           take_next known.args.b.now known.loop-i.i known.element-b.is)
+
+-- `strings[s]` for a `Str` node: the invariant `nodes_ok` of `Checked`.
+pub eval_node-in_bounds-value-2 {𝓁} : eval_node-in_bounds-value-2-goal {𝓁}
+eval_node-in_bounds-value-2 known = grind (known.ranges.c-invariant.nodes_ok known.args.i known.element-value.value)
+
+-- `finish`: the nodes are ordered (from `type_nodes`' per-node facts) and typed.
+pub impl-Builder-finish-returns {𝓁} : impl-Builder-finish-returns-goal {𝓁}
+impl-Builder-finish-returns known = λ c h.
+    grind (h, known.type_nodes.ensures.value known.in-Ok.field-0 known.in-Ok.is,
+      ordered-from-refs known.as_slice-2.result.now 0 known.len-2.result
+        (λ j n g. grind (known.type_nodes.ensures.refs known.in-Ok.field-0 known.in-Ok.is j n g)))
+
+-- `EndEach` pops an `Each` frame, so a block was open.
+pub check_view-overflow_sub-blocks-then-pop-eq1 {𝓁} : check_view-overflow_sub-blocks-then-pop-eq1-goal {𝓁}
+check_view-overflow_sub-blocks-then-pop-eq1 known =
+    grind (frame_blocks-last known.if-starts_child.stack known.in-Some-pop-2.field-0)
+
+-- FNV-1a: one byte step of the spec, with `wrapping_mul` at 64 bits.
+pub wire-fnv1a_hex-loop-b-preserved {𝓁} : wire-fnv1a_hex-loop-b-preserved-goal {𝓁}
+wire-fnv1a_hex-loop-b-preserved known =
+    let w : known.wrapping_mul-h.result ≡ (known.h.result * 1099511628211) % 18446744073709551616 =
+        grind (known.wrapping_mul-h.ensures.value, known.wide_words) in
+    ( grind (w, known.h.is, known.next.ensures.value, known.loop-b.invariant.0),
+      λ j x g. known.loop-b.invariant.1 (suc j) x (grind (g, known.next.ensures.value)) )
+
+-- One hex digit, low first: `hex_fuel (suc k)` emits it and moves on to `h / 16`.
+pub wire-fnv1a_hex-loop-k-preserved {𝓁} : wire-fnv1a_hex-loop-k-preserved-goal {𝓁}
+wire-fnv1a_hex-loop-k-preserved known =
+    grind (known.loop-k.invariant, known.push.ensures.value, known.h.is, known.k.is, known.d.is,
+           lengths, hex-step)
+
+-- Copying `rev` back to front: `take i rev` loses its last element to `out`.
+pub wire-fnv1a_hex-loop-i-preserved {𝓁} : wire-fnv1a_hex-loop-i-preserved-goal {𝓁}
+wire-fnv1a_hex-loop-i-preserved known =
+    grind (known.loop-i.invariant, known.push-2.ensures.value, known.i.is, known.element-value.is,
+           known.deref.ensures.value, rev_copy-step)
+
+pub wire-is_utf8-loop-i-preserved {𝓁} : wire-is_utf8-loop-i-preserved-goal {𝓁}
+wire-is_utf8-loop-i-preserved known =
+    let T = (known.if-b0-lt128.i ≤ known.len-n.result) × (utf8_go 0 0 0 (drop known.if-b0-lt128.i known.args.s.now) ≡ utf8_go 0 0 0 (drop known.loop-i.i known.args.s.now)) in
+    let h1 : _ → T = elim
+        [ inl b1 ↦ grind only (known.loop-i-test.is, b1.if-b0-lt128.is, b1.i.is, known.element-s.is, b1.i-is, utf8_go-step1)
+        | inr b1 ↦
+            let h2 : _ → T = elim
+              [ inl b2 ↦ grind only (b2.if-i-n.is, b2.if-b0-ge194.is, b2.if-b0-le223.is, b2.element-s-2.is, b2.is_cont.ensures.value, b2.if-not-is_cont.is, b2.i.is, known.element-s.is, b1.i-is, b2.i-is, utf8_go-step2)
+              | inr b2 ↦
+                  let h3 : _ → T = elim
+                    [ inl b3 ↦
+                        let f224 : _ → known.element-s.value ≡ 224 → 160 ≤ b3.element-s-2.value = elim
+                            [ inl x ↦ λ e. absurd (x.if-b0-eq224.is e)
+                            | inr x ↦ λ _. x.if-b1-lt160.is ] in
+                        let f237 : _ → known.element-s.value ≡ 237 → b3.element-s-2.value < 160 = elim
+                            [ inl x ↦ λ e. absurd (x.if-b0-eq237.is e)
+                            | inr x ↦ λ _. x.if-b1-ge160.is ] in
+                        let g224 = f224 b3.not-then-b0-eq224.branch in
+                        let g237 = f237 b3.not-then-b0-eq237.branch in
+                        grind only (b3.if-i-n-then-b0-le239.is, b3.if-b0-ge224.is, b3.if-b0-le239.is, b3.element-s-2.is, b3.element-s-3.is, b3.is_cont-else-i-n.ensures.value, b3.if-not-is_cont-else-i-n.is, b3.is_cont-else-not-is_cont.ensures.value, b3.if-not-is_cont-else-not-is_cont.is, g224, g237, b3.i.is, known.element-s.is, b1.i-is, b2.i-is, b3.i-is, utf8_go-step3)
+                    | inr b3 ↦
+                        let f240 : _ → known.element-s.value ≡ 240 → 144 ≤ b3.element-s-2.value = elim
+                            [ inl x ↦ λ e. absurd (x.if-b0-eq240.is e)
+                            | inr x ↦ λ _. x.if-b1-lt144.is ] in
+                        let f244 : _ → known.element-s.value ≡ 244 → b3.element-s-2.value < 144 = elim
+                            [ inl x ↦ λ e. absurd (x.if-b0-eq244.is e)
+                            | inr x ↦ λ _. x.if-b1-ge144.is ] in
+                        let g240 = f240 b3.not-then-b0-eq240.branch in
+                        let g244 = f244 b3.not-then-b0-eq244.branch in
+                        grind only (b3.if-i-n-then-b0-le244.is, b3.if-b0-ge240.is, b3.if-b0-le244.is, b3.element-s-2.is, b3.element-s-3.is, b3.element-s-4.is, b3.is_cont-else-i-n-2.ensures.value, b3.if-not-is_cont-else-i-n-2.is, b3.is_cont-else-not-is_cont-2.ensures.value, b3.if-not-is_cont-else-not-is_cont-2.is, b3.is_cont-else-not-is_cont-3.ensures.value, b3.if-not-is_cont-else-not-is_cont-3.is, g240, g244, b3.i.is, known.element-s.is, b1.i-is, b2.i-is, b3.i-is, utf8_go-step4) ] in
+                  h3 b2.after-if-b0-ge224.branch ] in
+            h2 b1.after-if-b0-ge194.branch ] in
+    let step : T = h1 known.if-b0-lt128.branch in
+    grind only (known.loop-i.invariant, known.ranges-if-b0-lt128.i, known.len-n.ensures.value, step)
+
+pub wire-is_utf8-returns-then-not-is_cont-2 {𝓁} : wire-is_utf8-returns-then-not-is_cont-2-goal {𝓁}
+wire-is_utf8-returns-then-not-is_cont-2 known =
+    let T = utf8_go 0 0 0 (drop known.loop-i.i known.args.s.now) ≡ false in
+    let h1 : _ → T = elim
+        [ inl a ↦
+            let h2 : _ → T = elim
+              [ inl b ↦
+                  let e1 : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+                  grind only (known.element-s.is, known.if-b0-ge224.is, known.if-b0-le239.is, known.len-n.ensures.value, b.if-i-n-then-b0-le239.is, drop-at, utf8_go-short2, lengths, e1)
+              | inr b ↦
+                  let e1 : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+                  grind only (known.element-s.is, known.if-b0-ge224.is, known.if-b0-le239.is, b.element-s-2.is, b.is_cont-else-i-n.ensures.value, b.if-not-is_cont-else-i-n.is, drop-at, e1) ] in
+            h2 a.after-if-i-n-then-b0-le239-3.branch
+        | inr a ↦
+            let e1 : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+            let e2 : suc (known.loop-i.i + 1) ≡ known.loop-i.i + 2 = omega in
+            grind only (known.element-s.is, known.if-b0-ge224.is, known.if-b0-le239.is, a.element-s-2.is, a.is_cont-else-i-n.ensures.value, a.if-not-is_cont-else-i-n.is, a.element-s-3.is, a.is_cont-else-not-is_cont.ensures.value, a.if-not-is_cont-else-not-is_cont.is, drop-at, e1, e2) ] in
+    let f : T = h1 known.after-if-i-n-then-b0-le239-2.branch in
+    grind only (known.loop-i.invariant, f)
+
+pub wire-is_utf8-returns-then-not-is_cont-3 {𝓁} : wire-is_utf8-returns-then-not-is_cont-3-goal {𝓁}
+wire-is_utf8-returns-then-not-is_cont-3 known =
+    let T = utf8_go 0 0 0 (drop known.loop-i.i known.args.s.now) ≡ false in
+    let h1 : _ → T = elim
+        [ inl a ↦
+            let h2 : _ → T = elim
+              [ inl b ↦
+                  let h3 : _ → T = elim
+                    [ inl c ↦
+                        let e1 : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+                        grind only (known.element-s.is, known.if-b0-ge240.is, known.if-b0-le244.is, known.len-n.ensures.value, c.if-i-n-then-b0-le244.is, drop-at, utf8_go-short3, lengths, e1)
+                    | inr c ↦
+                        let e1 : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+                        grind only (known.element-s.is, known.if-b0-ge240.is, known.if-b0-le244.is, c.element-s-2.is, c.is_cont-else-i-n-2.ensures.value, c.if-not-is_cont-else-i-n-2.is, drop-at, e1) ] in
+                  h3 b.after-if-i-n-then-b0-le244-4.branch
+              | inr b ↦
+                  let e1 : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+                  let e2 : suc (known.loop-i.i + 1) ≡ known.loop-i.i + 2 = omega in
+                  grind only (known.element-s.is, known.if-b0-ge240.is, known.if-b0-le244.is, b.element-s-2.is, b.is_cont-else-i-n-2.ensures.value, b.if-not-is_cont-else-i-n-2.is, b.element-s-3.is, b.is_cont-else-not-is_cont-2.ensures.value, b.if-not-is_cont-else-not-is_cont-2.is, drop-at, e1, e2) ] in
+            h2 a.after-if-i-n-then-b0-le244-3.branch
+        | inr a ↦
+            let e1 : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+            let e2 : suc (known.loop-i.i + 1) ≡ known.loop-i.i + 2 = omega in
+            let e3 : suc (known.loop-i.i + 2) ≡ known.loop-i.i + 3 = omega in
+            grind only (known.element-s.is, known.if-b0-ge240.is, known.if-b0-le244.is, a.element-s-2.is, a.is_cont-else-i-n-2.ensures.value, a.if-not-is_cont-else-i-n-2.is, a.element-s-3.is, a.is_cont-else-not-is_cont-2.ensures.value, a.if-not-is_cont-else-not-is_cont-2.is, a.element-s-4.is, a.is_cont-else-not-is_cont-3.ensures.value, a.if-not-is_cont-else-not-is_cont-3.is, drop-at, e1, e2, e3) ] in
+    let f : T = h1 known.after-if-i-n-then-b0-le244-2.branch in
+    grind only (known.loop-i.invariant, f)
+
+pub wire-shape_issues-loop-i-init {𝓁} : wire-shape_issues-loop-i-init-goal {𝓁}
+wire-shape_issues-loop-i-init known =
+    grind (conforms-length-ne, embed_field_bounds-length, embed_values-length, lengths)
+
+pub wire-impl-Record-new-invariant_of-result {𝓁} : wire-impl-Record-new-invariant_of-result-goal {𝓁}
+wire-impl-Record-new-invariant_of-result known =
+    grind (known.ranges.shape-invariant.bounds_ok, known.shape_issues-issues.ensures.value,
+           known.as_slice.ensures.value, known.len.ensures.value, known.if-len-gt0.is,
+           is_empty-eqb, conforms_blob_fit)
+
+pub append-returns {𝓁} : append-returns-goal {𝓁}
+append-returns known =
+    let T = known.args.out.new ++ Rattle.client_expr.specs.stack_bytes known.args.stack.new
+        ≡ (known.args.out.old ++ Rattle.client_expr.specs.stack_bytes known.args.stack.old) ++ known.args.h in
+    let h : _ → T = elim
+        [ inl a ↦ grind (a.if-n-gt0.is, a.deref_mut.ensures.before, a.deref_mut.ensures.after, a.element-value.is, a.push.ensures.value, a.end-value, a.end-out, known.len-n.ensures.value, stack_bytes-set-last, append_assoc)
+        | inr a ↦ grind (a.if-n-gt0.is, a.push-else-n-gt0.ensures.value, a.end-stack, known.len-n.ensures.value, append_assoc, append-nil) ] in
+    h known.if-n-gt0.branch
+
+pub append-returns-clause-tags {𝓁} : append-returns-clause-tags-goal {𝓁}
+append-returns-clause-tags known =
+    let T = Rattle.client_expr.specs.stack_tags known.args.stack.new ≡ Rattle.client_expr.specs.stack_tags known.args.stack.old in
+    let h : _ → T = elim
+        [ inl a ↦ grind (a.if-n-gt0.is, a.deref_mut.ensures.before, a.deref_mut.ensures.after, a.element-value.is, a.push.ensures.value, a.end-value, known.len-n.ensures.value, stack_tags-set-last)
+        | inr a ↦ grind (a.end-stack) ] in
+    h known.if-n-gt0.branch
+
+pub build_attrs-loop-k-preserved {𝓁} : build_attrs-loop-k-preserved-goal {𝓁}
+build_attrs-loop-k-preserved known =
+    let td = take_drop-step known.deref.result.now known.loop-k.k known.end.result known.element-value.value known.if-k-end.is known.element-value.is in
+    let e1 : suc known.loop-k.k ≡ known.k-2.result = omega in
+    let Tb = known.match-deref.value ++ attrs_bytes (embed_values known.args.vals.now) (embed_attrs known.args.c.now (take (known.end.result - known.k-2.result) (drop known.k-2.result known.args.c.now.attrs)))
+           ≡ attrs_bytes (embed_values known.args.vals.now) (embed_attrs known.args.c.now (take known.args.count (drop known.args.start known.args.c.now.attrs))) in
+    let step : Tb =
+      let h1 : _ → Tb = elim
+        [ inl b ↦ grind only (known.loop-k.invariant, known.deref.ensures.value, with_elements, td, e1, b.in-Static.is, b.as_slice.ensures.value, b.deref-in-Static.ensures.value, b.element-value-2.is, b.set-a.ensures.value, b.value-is, core_attribute-eq, get_or-at, append_assoc, append-nil)
+        | inr r1 ↦
+            let h2 : _ → Tb = elim
+              [ inl b ↦ grind only (known.loop-k.invariant, known.deref.ensures.value, with_elements, td, e1, b.in-Dyn.is, b.as_str.ensures.value, b.element-vals.is, b.set-a-in-Dyn.ensures.value, b.value-is, core_attribute-eq, embed_values-at, append_assoc, append-nil)
+              | inr r2 ↦
+                  let h3 : _ → Tb = elim
+                    [ inl b ↦ grind only (known.loop-k.invariant, known.deref.ensures.value, with_elements, td, e1, b.in-Flag.is, b.as_bool.ensures.value, b.element-vals.is, b.flag-a.ensures.value, b.value-is, embed_values-at, append_assoc, append-nil)
+                    | inr r3 ↦
+                        let h4 : _ → Tb = elim
+                          [ inl b ↦ grind only (known.loop-k.invariant, known.deref.ensures.value, with_elements, td, e1, b.in-Url.is, b.deref-in-Url.ensures.value, b.element-value-2.is, b.url-a.ensures.value, b.value-is, core_attribute-eq, get_or-at, append_assoc, append-nil)
+                          | inr r4 ↦
+                              let h5 : _ → Tb = elim
+                                [ inl b ↦ grind only (known.loop-k.invariant, known.deref.ensures.value, with_elements, td, e1, b.in-Id.is, b.deref-in-Id.ensures.value, b.element-value-2.is, b.as_bytes.ensures.value, b.set-a-in-Id.ensures.value, b.value-is, core_attribute-eq, get_name_bytes-at, append_assoc, append-nil)
+                                | inr b ↦ grind only (known.loop-k.invariant, known.deref.ensures.value, with_elements, td, e1, b.in-On.is, b.value-is, append_assoc, append-nil) ] in
+                              h5 r4 ] in
+                        h4 r3 ] in
+                  h3 r2 ] in
+            h2 r1 ] in
+      h1 known.match-deref.branch in
+    grind only (known.loop-k.invariant, known.if-k-end.is, known.k-2.is, step)
+
+pub check_view-loop-i-preserved {𝓁} : check_view-loop-i-preserved-goal {𝓁}
+check_view-loop-i-preserved known =
+    let Ts = (view_step_child (embed_frames known.loop-i.stack) known.element-tokens-2.value ≡ Some (embed_frames known.if-starts_child.stack))
+           × (sf_blocks (embed_frames known.if-starts_child.stack) ≡ known.loop-i.blocks)
+           × (sf_each_count (embed_frames known.if-starts_child.stack) ≡ sf_each_count (embed_frames known.loop-i.stack))
+           × (length known.if-starts_child.stack ≡ length known.loop-i.stack) in
+    let fs1 : _ → Ts = elim
+        [ inl a ↦
+            let fs2 : _ → Ts = elim
+              [ inl b ↦
+                  let fs3 : _ → Ts = elim
+                    [ inl c ↦
+                        let fe : _ → sf_each_count (embed_frames known.if-starts_child.stack) ≡ sf_each_count (embed_frames known.loop-i.stack) = elim
+                            [ inl d ↦ grind only (known.loop-i.invariant, a.stack-is, b.stack-is, c.stack-is, d.in-Open-tokens.is, known.match-tokens-2, a.len-top.ensures.value, b.deref.ensures.value, b.element-value.is, c.in-Each.is, c.if-count-gt0.is, c.deref_mut.ensures.before, c.deref_mut.ensures.after, c.element-value-2.is, c.end-value, with_elements, embed_frames-set-last, embed_frames-last-some, sf_each_count-set-each1)
+                            | inr r ↦
+                                let fe2 : _ → sf_each_count (embed_frames known.if-starts_child.stack) ≡ sf_each_count (embed_frames known.loop-i.stack) = elim
+                                  [ inl d ↦ grind only (known.loop-i.invariant, a.stack-is, b.stack-is, c.stack-is, d.in-Void.is, known.match-tokens-2, a.len-top.ensures.value, b.deref.ensures.value, b.element-value.is, c.in-Each.is, c.if-count-gt0.is, c.deref_mut.ensures.before, c.deref_mut.ensures.after, c.element-value-2.is, c.end-value, with_elements, embed_frames-set-last, embed_frames-last-some, sf_each_count-set-each1)
+                                  | inr d ↦
+                                      let fe3 : _ → sf_each_count (embed_frames known.if-starts_child.stack) ≡ sf_each_count (embed_frames known.loop-i.stack) = elim
+                                        [ inl e ↦ grind only (known.loop-i.invariant, a.stack-is, b.stack-is, c.stack-is, e.in-Textarea.is, known.match-tokens-2, a.len-top.ensures.value, b.deref.ensures.value, b.element-value.is, c.in-Each.is, c.if-count-gt0.is, c.deref_mut.ensures.before, c.deref_mut.ensures.after, c.element-value-2.is, c.end-value, with_elements, embed_frames-set-last, embed_frames-last-some, sf_each_count-set-each1)
+                                        | inr e ↦ absurd (grind only (c.if-not-element.is, e.element-is)) ] in
+                                      fe3 d ] in
+                                fe2 r ] in
+                        let f_el = fe c.match-tokens-in-Each.branch in
+                        grind only (known.loop-i.invariant, a.stack-is, b.stack-is, c.stack-is, a.if-starts_child.is, a.len-top.ensures.value, b.if-top-gt0.is, b.deref.ensures.value, b.element-value.is, c.in-Each.is, c.match-tokens-in-Each, c.if-not-element.is, c.if-count-gt0.is, c.deref_mut.ensures.before, c.deref_mut.ensures.after, c.element-value-2.is, c.end-value, c.deref_mut.range-last_length, with_elements, embed_frames-set-last, embed_frames-last-some, sf_blocks-embed, frame_blocks-set-each, f_el)
+                    | inr c ↦ grind only (known.loop-i.invariant, a.stack-is, b.stack-is, c.stack-is, a.if-starts_child.is, a.len-top.ensures.value, b.if-top-gt0.is, b.deref.ensures.value, b.element-value.is, c.in_default-deref.is, with_elements, embed_frames-last-some, sf_blocks-embed) ] in
+                  fs3 b.match-deref.branch
+              | inr b ↦ grind only (known.loop-i.invariant, a.stack-is, b.stack-is, a.if-starts_child.is, a.len-top.ensures.value, b.if-top-gt0.is, embed_frames-last-none, sf_blocks-embed) ] in
+            fs2 a.if-top-gt0.branch
+        | inr a ↦ grind only (known.loop-i.invariant, known.match-tokens-2, a.stack-is, a.if-starts_child.is, sf_blocks-embed) ] in
+    let sok : Ts = fs1 known.if-starts_child.branch in
+    let Tm = (view_step_main (embed_frames known.if-starts_child.stack) known.element-tokens-2.value ≡ Some (embed_frames known.match-tokens-3.stack))
+           × (sf_each_count (embed_frames known.match-tokens-3.stack) ≤ 1)
+           × (known.match-tokens-3.in_each ≡ sf_has_each (embed_frames known.match-tokens-3.stack))
+           × (known.match-tokens-3.blocks ≡ frame_blocks known.match-tokens-3.stack)
+           × (length known.match-tokens-3.places ≡ length known.loop-i.places)
+           × (token_refs_ok (length known.args.types.now) (length known.args.b.now.strings) (length known.args.b.now.hrefs) (length known.args.b.now.ids) known.args.b.now.attrs known.element-tokens-2.value) in
+    let fm1 : _ → Tm = elim
+        [ inl m ↦
+            let sub : _ → Tm = elim
+              [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-Open-tokens-2.is, m.check_attrs.ensures.value, m.check_attrs.ensures.refs, ok.in-Ok.is, ok.push-in-Ok.ensures.value, ok.stack-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, embed_frames-append, sf_each_count-append, sf_has_each-eq, sf_blocks-embed, frame_blocks-append)
+              | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is)) ] in
+            sub m.match-check_attrs.branch
+        | inr r1 ↦
+            let fm2 : _ → Tm = elim
+              [ inl m ↦
+                  let sub : _ → Tm = elim
+                    [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-Close-tokens.is, m.pop.ensures.last, m.pop.ensures.rest, ok.in-Some.is, ok.in-Elem.is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, embed_frames-last-some, embed_frames-init, sf_each_count-init-other, sf_has_each-eq, sf_blocks-embed, frame_blocks-last)
+                    | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is)) ] in
+                  sub m.after-match-pop.branch
+              | inr r2 ↦
+                  let fm3 : _ → Tm = elim
+                    [ inl m ↦
+                        let sub : _ → Tm = elim
+                          [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-Void-tokens.is, m.check_attrs-in-Void.ensures.value, m.check_attrs-in-Void.ensures.refs, ok.in-Ok-check_attrs.is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, sf_blocks-embed, sf_has_each-eq)
+                          | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is)) ] in
+                        sub m.match-check_attrs-in-Void.branch
+                    | inr r3 ↦
+                        let fm4 : _ → Tm = elim
+                          [ inl m ↦
+                              let sub : _ → Tm = elim
+                                [ inl err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is))
+                                | inr okb ↦
+                                    let sub2 : _ → Tm = elim
+                                      [ inl okc ↦
+                                          let sub3 : _ → Tm = elim
+                                            [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-Slot.is, okb.if-blocks-gt0.is, okb.check_attrs-else-blocks-gt0.ensures.value, okb.check_attrs-else-blocks-gt0.ensures.refs, okc.in-Ok-check_attrs-2.is, okb.places-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, sf_blocks-embed, sf_has_each-eq)
+                                            | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, okb.r-is, okc.r-is, err.r-is)) ] in
+                                          sub3 okc.if-check_attrs.branch
+                                      | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, okb.r-is, err.r-is)) ] in
+                                    sub2 okb.match-check_attrs-else-blocks-gt0.branch ] in
+                              sub m.if-blocks-gt0.branch
+                          | inr r4 ↦
+                              let fm5 : _ → Tm = elim
+                                [ inl m ↦ grind only (known.loop-i.invariant, sok, m.in-Text.is, m.check_use-r.ensures.value, known.in-Ok-r.is, m.r-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, sf_blocks-embed, sf_has_each-eq)
+                                | inr r5 ↦
+                                    let fm6 : _ → Tm = elim
+                                      [ inl m ↦
+                                          let sub : _ → Tm = elim
+                                            [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-When.is, m.check_use.ensures.value, ok.in-Ok-check_use.is, ok.push-in-Ok-2.ensures.value, ok.blocks.is, ok.blocks-is, ok.stack-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, embed_frames-append, sf_each_count-append, sf_has_each-eq, sf_blocks-embed, frame_blocks-append)
+                                            | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is)) ] in
+                                          sub m.match-check_use.branch
+                                      | inr r6 ↦
+                                          let fm7 : _ → Tm = elim
+                                            [ inl m ↦
+                                                let sub : _ → Tm = elim
+                                                  [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-EndWhen-tokens.is, m.pop-in-EndWhen.ensures.last, m.pop-in-EndWhen.ensures.rest, ok.in-Some-pop.is, ok.in-When-pop.is, ok.blocks.is, ok.blocks-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, embed_frames-last-some, embed_frames-init, sf_each_count-init-other, sf_has_each-eq, sf_blocks-embed, frame_blocks-last)
+                                                  | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is)) ] in
+                                                sub m.after-match-pop-in-EndWhen.branch
+                                            | inr r7 ↦
+                                                let fm8 : _ → Tm = elim
+                                                  [ inl m ↦
+                                                      let sub : _ → Tm = elim
+                                                        [ inl err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is))
+                                                        | inr n1 ↦
+                                                            let sub2 : _ → Tm = elim
+                                                              [ inl err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, n1.r-is, err.r-is))
+                                                              | inr n2 ↦
+                                                                  let sub3 : _ → Tm = elim
+                                                                    [ inl err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, n1.r-is, n2.r-is, err.r-is))
+                                                                    | inr n3 ↦
+                                                                        let sub4 : _ → Tm = elim
+                                                                          [ inl err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, n1.r-is, n2.r-is, n3.r-is, err.r-is))
+                                                                          | inr ok ↦ grind only (known.loop-i.invariant, sok, m.in-Each-tokens.is, n1.if-in_each.is, n1.ni.is, n1.len-else-in_each.ensures.value, n2.if-ni-len.is, n3.in-Some-mask.is, ok.push-else-needs-ne0.ensures.value, ok.blocks.is, ok.stack-is, ok.in_each-is, ok.blocks-is, n3.stack-is, n3.in_each-is, n3.blocks-is, n2.stack-is, n2.in_each-is, n2.blocks-is, n1.stack-is, n1.in_each-is, n1.blocks-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, embed_frames-append, sf_each_count-append, sf_has_each-eq, sf_blocks-embed, frame_blocks-append) ] in
+                                                                        sub4 n3.if-needs-ne0.branch ] in
+                                                                  sub3 n2.match-mask.branch ] in
+                                                            sub2 n1.if-ni-len.branch ] in
+                                                      sub m.if-in_each.branch
+                                                  | inr r8 ↦
+                                                      let fm9 : _ → Tm = elim
+                                                        [ inl m ↦
+                                                            let sub : _ → Tm = elim
+                                                              [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-EndEach-tokens.is, m.pop-in-EndEach.ensures.last, m.pop-in-EndEach.ensures.rest, ok.in-Some-pop-2.is, ok.in-Each-pop.is, ok.if-pop-eq1.is, ok.blocks.is, ok.blocks-is, ok.in_each-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, embed_frames-last-some, embed_frames-init, sf_each_count-init-each1, sf_has_each-eq, sf_blocks-embed, frame_blocks-last)
+                                                              | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is)) ] in
+                                                            sub m.after-match-pop-in-EndEach.branch
+                                                        | inr r9 ↦
+                                                            let fm10 : _ → Tm = elim
+                                                              [ inl m ↦
+                                                                  let sub : _ → Tm = elim
+                                                                    [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-Textarea-tokens.is, m.check_attrs-in-Textarea.ensures.value, m.check_attrs-in-Textarea.ensures.refs, ok.in-Ok-check_attrs-3.is, ok.check_use-r-in-Ok.ensures.value, known.in-Ok-r.is, m.r-is, ok.r-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, sf_blocks-embed, sf_has_each-eq)
+                                                                    | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, err.r-is)) ] in
+                                                                  sub m.match-check_attrs-in-Textarea.branch
+                                                              | inr r10 ↦
+                                                                  let fm11 : _ → Tm = elim
+                                                                    [ inl m ↦
+                                                                        let sub : _ → Tm = elim
+                                                                          [ inl b ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, b.r-is))
+                                                                          | inr b ↦
+                                                                              let sub2 : _ → Tm = elim
+                                                                                [ inl ok ↦ grind only (known.loop-i.invariant, sok, m.in-Select.is, b.check_attrs-else-in_each.ensures.value, b.check_attrs-else-in_each.ensures.refs, ok.in-Ok-check_attrs-4.is, ok.check_select_nodes-r.ensures.value, known.in-Ok-r.is, m.r-is, b.r-is, ok.r-is, b.places-is, m.places-is, m.stack-is, m.in_each-is, m.blocks-is, sf_blocks-embed, sf_has_each-eq)
+                                                                                | inr err ↦ absurd (grind only (known.in-Ok-r.is, m.r-is, b.r-is, err.r-is)) ] in
+                                                                              sub2 b.match-check_attrs-else-in_each.branch ] in
+                                                                        sub m.if-in_each-in-Select.branch
+                                                                    | inr m ↦ absurd (grind only (known.in-Ok-r.is, m.r-is)) ] in
+                                                                  fm11 r10 ] in
+                                                            fm10 r9 ] in
+                                                      fm9 r8 ] in
+                                                fm8 r7 ] in
+                                          fm7 r6 ] in
+                                    fm6 r5 ] in
+                              fm5 r4 ] in
+                        fm4 r3 ] in
+                  fm3 r2 ] in
+            fm2 r1 ] in
+    let mok : Tm = fm1 known.match-tokens-3.branch in
+    let e1 : suc known.loop-i.i ≡ known.i.result = omega in
+    let d0 = drop-at known.args.tokens.now known.loop-i.i known.element-tokens-2.value known.element-tokens-2.is in
+    grind only (known.loop-i.invariant, known.loop-i-test.is, known.len-3.ensures.value, known.element-tokens-2.is, known.if-len-gt64.is, known.len-4.ensures.value, known.i.is, sok, mok, e1, d0)
+
+pub block_ends-loop-i-preserved {𝓁} : block_ends-loop-i-preserved-goal {𝓁}
+block_ends-loop-i-preserved known =
+    let d0 = drop-at known.args.tokens.now known.loop-i.i known.element-tokens.value known.element-tokens.is in
+    let e1 : suc known.loop-i.i ≡ known.i.result = omega in
+    let T = (known.i.result ≤ length known.args.tokens.now) × (length known.match-tokens.ends ≡ known.i.result)
+          × (all_below known.i.result known.match-tokens.open ≡ true)
+          × (strict_inc known.match-tokens.open ≡ true)
+          × ((j e : ℕ) → get_elem? known.match-tokens.ends j ≡ Some e → e < length known.args.tokens.now)
+          × (open_count 0 known.args.tokens.now ≡ Some 0 → open_count (length known.match-tokens.open) (drop known.i.result known.args.tokens.now) ≡ Some 0)
+          × ((p j : ℕ) → get_elem? known.match-tokens.open p ≡ Some j
+              → tok_skip 0 (drop (suc j) known.args.tokens.now) ≡ tok_skip (length known.match-tokens.open - suc p) (drop known.i.result known.args.tokens.now))
+          × ((j : ℕ) (t : _) (e : ℕ) → j < known.i.result → get_elem? known.args.tokens.now j ≡ Some t → is_block_open t ≡ true
+              → in_list j known.match-tokens.open ≡ false → get_elem? known.match-tokens.ends j ≡ Some e
+              → (j < e) × (e < known.i.result) × (drop (suc e) known.args.tokens.now ≡ tok_skip 0 (drop (suc j) known.args.tokens.now))) in
+    let h1 : _ → T = elim
+        [ inl a ↦
+            let op : (p j : ℕ) → get_elem? a.borrow-push-in-When.new p ≡ Some j → _ =
+                λ p j g.
+                    let f : _ → tok_skip 0 (drop (suc j) known.args.tokens.now) ≡ tok_skip (length a.borrow-push-in-When.new - suc p) (drop known.i.result known.args.tokens.now) =
+                        elim [ inl q ↦ grind only (known.loop-i.invariant, known.i.is, a.in-When.is, a.push-in-When.ensures.value, d0, e1, lengths, q)
+                             | inr q ↦ grind only (known.loop-i.invariant, known.i.is, a.in-When.is, a.push-in-When.ensures.value, d0, e1, lengths, q) ] in
+                    f (get_elem-snoc known.loop-i.open known.loop-i.i p j (grind only (a.push-in-When.ensures.value, g))) in
+            grind only (known.loop-i.invariant, known.loop-i-test.is, known.len-2.ensures.value, known.ranges-if-len-gt0.last, known.if-len-gt0, known.len.ensures.value, known.push.ensures.value, known.element-tokens.is, known.i.is, a.in-When.is, a.push-in-When.ensures.value, a.ends-is, a.open-is, d0, e1, op, all_below-snoc, strict_inc-snoc, in_list-append-fresh, in_list-append-same, all_below-no-eq, lengths, get_elem-snoc)
+        | inr r1 ↦
+            let h2 : _ → T = elim
+              [ inl a ↦
+                  let sub : _ → T = elim
+                    [ inl b ↦
+                        let ends_lt : (j e : ℕ) → get_elem? known.match-tokens.ends j ≡ Some e → e < length known.args.tokens.now =
+                            λ j e g.
+                                let s1 : _ → e < length known.args.tokens.now = elim
+                                    [ inl q ↦ grind only (known.loop-i-test.is, known.len-2.ensures.value, known.len.ensures.value, q)
+                                    | inr q ↦
+                                        let s2 : _ → e < length known.args.tokens.now = elim
+                                            [ inl r ↦ grind only (known.loop-i.invariant, r)
+                                            | inr r ↦ grind only (known.if-len-gt0, known.len.ensures.value, known.len-2.ensures.value, known.loop-i-test.is, r) ] in
+                                        s2 (get_elem-snoc known.loop-i.ends known.if-len-gt0.last j e (grind only (known.push.ensures.value, q))) ] in
+                                s1 (get_elem-set known.borrow-push.new b.in-Some.field-0 j known.loop-i.i e (grind only (a.ends-is, b.ends-is, b.deref_mut.ensures.before, b.deref_mut.ensures.after, b.end-value, g))) in
+                        let match_ok : (j : ℕ) (t : _) (e : ℕ) → j < known.i.result → get_elem? known.args.tokens.now j ≡ Some t → is_block_open t ≡ true → in_list j known.match-tokens.open ≡ false → get_elem? known.match-tokens.ends j ≡ Some e → (j < e) × (e < known.i.result) × (drop (suc e) known.args.tokens.now ≡ tok_skip 0 (drop (suc j) known.args.tokens.now)) =
+                            λ j t e hlt gt hop hnot g.
+                                let s1 : _ → (j < e) × (e < known.i.result) × (drop (suc e) known.args.tokens.now ≡ tok_skip 0 (drop (suc j) known.args.tokens.now)) = elim
+                                    [ inl q ↦ grind only (known.loop-i.invariant, known.i.is, a.in-EndWhen.is, a.pop.ensures.last, a.pop.ensures.rest, b.in-Some.is, known.element-tokens.is, d0, e1, all_below-get, lengths, q)
+                                    | inr q ↦
+                                        let s2 : _ → (j < e) × (e < known.i.result) × (drop (suc e) known.args.tokens.now ≡ tok_skip 0 (drop (suc j) known.args.tokens.now)) = elim
+                                            [ inl r ↦ grind only (known.loop-i.invariant, known.i.is, a.pop.ensures.last, a.pop.ensures.rest, b.in-Some.is, a.open-is, hlt, gt, hop, hnot, in_list-take-ne, lengths, q, r)
+                                            | inr r ↦ absurd (grind only (known.loop-i.invariant, known.element-tokens.is, a.in-EndWhen.is, gt, hop, r)) ] in
+                                        s2 (get_elem-snoc known.loop-i.ends known.if-len-gt0.last j e (grind only (known.push.ensures.value, q))) ] in
+                                s1 (get_elem-set known.borrow-push.new b.in-Some.field-0 j known.loop-i.i e (grind only (a.ends-is, b.ends-is, b.deref_mut.ensures.before, b.deref_mut.ensures.after, b.end-value, g))) in
+                        let op_pop : (p j : ℕ) → get_elem? known.match-tokens.open p ≡ Some j → tok_skip 0 (drop (suc j) known.args.tokens.now) ≡ tok_skip (length known.match-tokens.open - suc p) (drop known.i.result known.args.tokens.now) =
+                            λ p j g.
+                                let gt = get_elem-take known.loop-i.open (length known.loop-i.open - 1) p j (grind only (a.open-is, a.pop.ensures.rest, g)) in
+                                let lt_o : 0 < length known.loop-i.open = grind only (a.pop.ensures.last, b.in-Some.is, lengths) in
+                                let el : length known.match-tokens.open ≡ length known.loop-i.open - 1 = grind only (a.open-is, a.pop.ensures.rest, length-take-le, lt_o) in
+                                let es : length known.loop-i.open - suc p ≡ suc ((length known.loop-i.open - 1) - suc p) = grind only (gt, lt_o) in
+                                grind only (known.loop-i.invariant, known.element-tokens.is, a.in-EndWhen.is, d0, e1, gt, el, es) in
+                        grind only (known.loop-i.invariant, known.loop-i-test.is, known.len-2.ensures.value, known.ranges-if-len-gt0.last, known.if-len-gt0, known.len.ensures.value, known.push.ensures.value, known.element-tokens.is, known.i.is, a.in-EndWhen.is, a.pop.ensures.last, a.pop.ensures.rest, b.in-Some.is, b.deref_mut.ensures.before, b.deref_mut.ensures.after, b.end-value, b.ends-is, a.ends-is, a.open-is, d0, e1, ends_lt, match_ok, op_pop, all_below-suc, all_below-take, all_below-get, strict_inc-take, strict_inc-last-not-in-init, in_list-take-ne, lengths)
+                    | inr b ↦ grind only (known.loop-i.invariant, known.loop-i-test.is, known.len-2.ensures.value, known.ranges-if-len-gt0.last, known.if-len-gt0, known.len.ensures.value, known.push.ensures.value, known.element-tokens.is, known.i.is, a.in-EndWhen.is, a.pop.ensures.some, a.pop.ensures.rest, b.in-None.is, b.ends-is, a.ends-is, a.open-is, d0, e1, all_below-suc, lengths, get_elem-snoc) ] in
+                  sub a.match-pop.branch
+              | inr a ↦ grind only (known.loop-i.invariant, known.loop-i-test.is, known.len-2.ensures.value, known.ranges-if-len-gt0.last, known.if-len-gt0, known.len.ensures.value, known.push.ensures.value, known.element-tokens.is, known.i.is, a.in_default.is, a.ends-is, a.open-is, d0, e1, all_below-suc, lengths, get_elem-snoc) ] in
+            h2 r1 ] in
+    h1 known.match-tokens.branch
+
+pub render-loop-i-init {𝓁} : render-loop-i-init-goal {𝓁}
+render-loop-i-init known =
+    let rev_eq : reverse known.borrow-deref_mut.new ≡ known.args.slots =
+        grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.reverse.ensures.value, reverse-reverse) in
+    let eval_eq = eval_all-none-arg (c_strs known.args.c.now) (c_tys known.args.c.now) (embed_values known.as_slice.result.now) (pos 0) (c_shape known.args.c.now 4096) (v_int (pos 0)) (pos 0) (c_nodes known.args.c.now) in
+    let fs0 : List SFrame = [] in
+    ( grind only
+    , grind only (known.as_slice-tokens.ensures.value)
+    , grind only (known.block_ends-ends.ensures.len)
+    , grind only (known.eval_all-outer.ensures.length)
+    , grind only (known.as_slice.ensures.value, known.eval_all-outer.ensures.unnamed-2, eval_eq)
+    , inl (refl , (fs0 , refl , grind only (known.new-stack.ensures.value) , grind only (known.as_slice-tokens.ensures.value, known.ranges.c-invariant.view_ok) , grind only (known.as_slice-tokens.ensures.value, known.as_slice.ensures.value, known.eval_all-outer.ensures.unnamed-2, known.new-stack.ensures.value, known.empty-out.ensures.value, rev_eq, eval_eq, embed_toks-length, append-nil))) )
+
+pub render-build_attrs-requires {𝓁} : render-build_attrs-requires-goal {𝓁}
+render-build_attrs-requires known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Void.is)
+
+pub render-build_attrs-in-Slot-requires {𝓁} : render-build_attrs-in-Slot-requires-goal {𝓁}
+render-build_attrs-in-Slot-requires known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Slot.is)
+
+pub render-build_attrs-attrs-in-Textarea-requires {𝓁} : render-build_attrs-attrs-in-Textarea-requires-goal {𝓁}
+render-build_attrs-attrs-in-Textarea-requires known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Textarea.is)
+
+pub render-build_attrs-attrs-in-Select-requires {𝓁} : render-build_attrs-attrs-in-Select-requires-goal {𝓁}
+render-build_attrs-attrs-in-Select-requires known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Select.is)
+
+pub render-in_bounds-vals-3 {𝓁} : render-in_bounds-vals-3-goal {𝓁}
+render-in_bounds-vals-3 known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Textarea.is)
+
+pub render-in_bounds-vals-4 {𝓁} : render-in_bounds-vals-4-goal {𝓁}
+render-in_bounds-vals-4 known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Select.is)
+
+pub render-in_bounds-vals-5 {𝓁} : render-in_bounds-vals-5-goal {𝓁}
+render-in_bounds-vals-5 known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Select.is)
+
+pub render-in_bounds-vals-6 {𝓁} : render-in_bounds-vals-6-goal {𝓁}
+render-in_bounds-vals-6 known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Select.is)
+
+pub render-in_bounds-vals {𝓁} : render-in_bounds-vals-goal {𝓁}
+render-in_bounds-vals known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    let ln : length known.if-in_each.value.now ≡ length known.args.c.now.nodes =
+        let h : _ → length known.if-in_each.value.now ≡ length known.args.c.now.nodes = elim
+            [ inl a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals.ensures.value, a.value-is)
+            | inr a ↦ grind only (known.loop-i.invariant, a.if-in_each.is, a.as_slice-vals-else-in_each.ensures.value, a.value-is) ] in
+        h known.if-in_each.branch in
+    grind only (tr, ln, known.in-Text.is)
+
+pub render-in_bounds-value-2 {𝓁} : render-in_bounds-value-2-goal {𝓁}
+render-in_bounds-value-2 known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+    grind only (tr, known.loop-i.invariant, known.in-Each.is, known.deref-list.ensures.value, with_elements)
+
+pub render-overflow_add-each_k {𝓁} : render-overflow_add-each_k-goal {𝓁}
+render-overflow_add-each_k known =
+    let h : _ → (known.loop-i.each_k + 1) < (RattleLanguage.Target.address_space known.target) = elim
+        [ inl q ↦
+            let d0 = drop-at known.as_slice-tokens.result.now known.loop-i.i known.element-tokens.value known.element-tokens.is in
+            let ok = close_each-ok q.1.0 (drop (suc known.loop-i.i) known.as_slice-tokens.result.now) (grind only (q, d0, known.in-EndEach.is)) in
+            absurd (grind only (q, sf_has_each-last-each1 q.1.0 ok.0))
+        | inr q ↦ grind only (q, known.wide_words) ] in
+    h known.loop-i.invariant.5
+
+pub render-in_bounds-value-4 {𝓁} : render-in_bounds-value-4-goal {𝓁}
+render-in_bounds-value-4 known =
+    let tr = known.ranges.c-invariant.view_refs known.loop-i.each_at known.element-tokens-2.value (grind only (known.loop-i.invariant, known.element-tokens-2.is)) in
+    grind only (tr, known.loop-i.invariant, known.in-Each-tokens.is, known.deref-list-in-Each.ensures.value, with_elements)
+
+pub render-returns {𝓁} : render-returns-goal {𝓁}
+render-returns known =
+    let h : _ → known.loop-i.out ≡ render_checked (embed_checked known.args.c.now) (embed_values known.args.m.now.values) known.args.slots = elim
+        [ inl q ↦
+            let ei : length known.as_slice-tokens.result.now ≤ known.loop-i.i = grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value) in
+            let dt = drop_of_length-le known.as_slice-tokens.result.now {i = known.loop-i.i} ei in
+            let dts = drop_of_length-le (embed_toks known.args.c.now known.as_slice-tokens.result.now) {i = known.loop-i.i} (grind only (ei, embed_toks-length)) in
+            grind only (q, ei, dt, dts, known.loop-i.invariant, known.eval_all-outer.ensures.unnamed-2, known.as_slice.ensures.value, length-stack_tags, stack_bytes-nil, stack_tags-nil, append-nil, eval_all-none-arg)
+        | inr q ↦ absurd (grind only (q, known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) ] in
+    h known.loop-i.invariant.5
+
+pub render-loop-i-smaller {𝓁} : render-loop-i-smaller-goal {𝓁}
+render-loop-i-smaller known =
+    let tokens = known.as_slice-tokens.result.now in
+    let outer = known.eval_all-outer.result in
+    let ends = known.block_ends-ends.result in
+    let oc : open_count 0 tokens ≡ Some 0 = grind only (known.as_slice-tokens.ensures.value, view_ok-open_count [] known.args.c.now.tokens known.ranges.c-invariant.view_ok) in
+    let d0 = drop-at tokens known.loop-i.i known.element-tokens.value known.element-tokens.is in
+    let m_after = cond known.match-tokens.in_each
+      ((known.match-tokens.each_len - known.match-tokens.each_k - 1) * (length tokens - known.match-tokens.each_at)
+         + (get_or ends known.match-tokens.each_at 0 - known.match-tokens.i) + 1
+         + toks_work outer (drop (get_or ends known.match-tokens.each_at 0 + 1) tokens))
+      (toks_work outer (drop known.match-tokens.i tokens)) in
+    let m_before = cond known.loop-i.in_each
+      ((known.loop-i.each_len - known.loop-i.each_k - 1) * (length tokens - known.loop-i.each_at)
+         + (get_or ends known.loop-i.each_at 0 - known.loop-i.i) + 1
+         + toks_work outer (drop (get_or ends known.loop-i.each_at 0 + 1) tokens))
+      (toks_work outer (drop known.loop-i.i tokens)) in
+    let T = m_after < m_before in
+    let hmode : _ → T = elim
+      [ inl q ↦
+          let h1 : _ → T = elim
+            [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-Open.is, a.i.is, a.in_each-is, a.i-is)
+            | inr r1 ↦
+                let h2 : _ → T = elim
+                  [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-Close.is, a.i.is, a.in_each-is, a.i-is)
+                  | inr r2 ↦
+                      let h3 : _ → T = elim
+                        [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-Void.is, a.i.is, a.in_each-is, a.i-is)
+                        | inr r3 ↦
+                            let h4 : _ → T = elim
+                              [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-Slot.is, a.i.is, a.in_each-is, a.i-is)
+                              | inr r4 ↦
+                                  let h5 : _ → T = elim
+                                    [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-Text.is, a.i.is, a.in_each-is, a.i-is)
+                                    | inr r5 ↦
+                                        let h6 : _ → T = elim
+                                          [ inl a ↦
+                                              let bw : _ → T = elim
+                                                [ inl b ↦ grind only (q, known.loop-i.invariant, d0, a.in-When.is, b.if-as_bool.is, b.i.is, b.i-is, a.in_each-is, a.i-is)
+                                                | inr b ↦
+                                                    let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value b.element-value.value known.element-tokens.is (grind only (a.in-When.is)) (grind only (b.deref.ensures.value, with_elements, b.element-value.is)) in
+                                                    let td = toks_work-drop-le outer (known.loop-i.i + 1) (b.element-value.value + 1) tokens (grind only (me)) in
+                                                    grind only (q, known.loop-i.invariant, d0, a.in-When.is, b.if-as_bool.is, b.i.is, b.i-is, a.in_each-is, a.i-is, td) ] in
+                                              bw a.if-as_bool.branch
+                                          | inr r6 ↦
+                                              let h7 : _ → T = elim
+                                                [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-EndWhen.is, a.i.is, a.in_each-is, a.i-is)
+                                                | inr r7 ↦
+                                                    let h8 : _ → T = elim
+                                                      [ inl a ↦
+                                                          let be : _ → T = elim
+                                                            [ inl b ↦
+                                                                let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value b.element-value-2.value known.element-tokens.is (grind only (a.in-Each.is)) (grind only (b.deref-then-each_len-eq0.ensures.value, with_elements, b.element-value-2.is)) in
+                                                                let td = toks_work-drop-le outer (known.loop-i.i + 1) (b.element-value-2.value + 1) tokens (grind only (me)) in
+                                                                let wk : toks_work outer (drop (b.element-value-2.value + 1) tokens) < toks_work outer (drop known.loop-i.i tokens) =
+                                                                    let l_e : length (drop (suc known.loop-i.i) tokens) ≡ length tokens - suc known.loop-i.i = grind only (lengths) in
+                                                                    let g0 : toks_work outer (drop (suc known.loop-i.i) tokens) < toks_work outer (drop known.loop-i.i tokens) = grind only (d0, a.in-Each.is) in
+                                                                    grind only (td, g0) in
+                                                                grind only (q, known.loop-i.invariant, b.if-each_len-eq0.is, b.i.is, b.in_each-is, b.i-is, a.in_each-is, a.i-is, wk)
+                                                            | inr b ↦
+                                                                let e = get_or ends known.loop-i.i 0 in
+                                                                let ge = get_elem-in-bounds ends known.loop-i.i 0 (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) in
+                                                                let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value e known.element-tokens.is (grind only (a.in-Each.is)) ge in
+                                                                let td = toks_work-drop-le outer (known.loop-i.i + 1) (e + 1) tokens (grind only (me)) in
+                                                                let ldrop : length (drop (known.loop-i.i + 1) tokens) + 1 ≡ length tokens - known.loop-i.i =
+                                                                    grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, lengths) in
+                                                                let tr = known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)) in
+                                                                let g_o = get_elem-in-bounds outer a.in-Each.field-0 (Value.Int (pos 0)) (grind only (tr, known.loop-i.invariant, a.in-Each.is)) in
+                                                                let ev : a.element-value.value ≡ get_or outer a.in-Each.field-0 (Value.Int (pos 0)) =
+                                                                    grind only (a.deref-list.ensures.value, with_elements, a.element-value.is, g_o) in
+                                                                let lt_e = each-enter-lt a.list_len-each_len.result (length tokens - known.loop-i.i) (e - known.loop-i.i) (toks_work outer (drop (e + 1) tokens)) (toks_work outer (drop (known.loop-i.i + 1) tokens)) (grind only (b.if-each_len-eq0.is)) (grind only (me)) td in
+                                                                grind only (q, known.loop-i.invariant, d0, a.in-Each.is, a.list_len-each_len.ensures.value, b.if-each_len-eq0.is, b.i.is, b.in_each-is, b.each_at-is, b.each_k-is, b.i-is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is, me, ldrop, ev, lt_e) ] in
+                                                          be a.if-each_len-eq0.branch
+                                                      | inr r8 ↦
+                                                          let h9 : _ → T = elim
+                                                            [ inl a ↦
+                                                                let ok = close_each-ok q.1.0 (drop (suc known.loop-i.i) tokens) (grind only (q, d0, a.in-EndEach.is)) in
+                                                                absurd (grind only (q, sf_has_each-last-each1 q.1.0 ok.0))
+                                                            | inr r9 ↦
+                                                                let h10 : _ → T = elim
+                                                                  [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-Textarea.is, a.i.is, a.in_each-is, a.i-is)
+                                                                  | inr r10 ↦
+                                                                      let h11 : _ → T = elim
+                                                                        [ inl a ↦ grind only (q, known.loop-i.invariant, d0, a.in-Select.is, a.i.is, a.in_each-is, a.i-is)
+                                                                        | inr a ↦ absurd (grind only (q, d0, a.in-Control.is, view_step_child-not-each q.1.0 known.element-tokens.value q.1.1)) ] in
+                                                                      h11 r10 ] in
+                                                                h10 r9 ] in
+                                                          h9 r8 ] in
+                                                    h8 r7 ] in
+                                              h7 r6 ] in
+                                        h6 r5 ] in
+                                  h5 r4 ] in
+                            h4 r3 ] in
+                      h3 r2 ] in
+                h2 r1 ] in
+          h1 known.match-tokens.branch
+      | inr q ↦
+          let sj : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+          let ends_at = get_or ends known.loop-i.each_at 0 in
+          let fs_out = q.2.9.0 in
+          let bf = q.2.9.1 in
+          let fs_in = q.2.9.2 in
+          let h1 : _ → T = elim
+            [ inl a ↦
+                view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                  (λ fs1 hc hm.
+                    view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                      (λ bf' suf' _ bbf' eblk _ efs1 _.
+                        let sl = step_lt_ends tokens fs_out (suf' ++ (sf_elem ∷ [])) bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' (grind only (q, d0, a.in-Open.is, hm, efs1, append_assoc)) (grind only (q, d0, a.in-Open.is, eblk, sf_blocks-append suf' (sf_elem ∷ []))) in
+                        grind only (q, known.loop-i.invariant, sl, a.i.is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                      (grind only (q)) hc)
+                  (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+            | inr r1 ↦
+                let h2 : _ → T = elim
+                  [ inl a ↦
+                      view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                        (λ fs1 hc hm.
+                          view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                            (λ bf' suf' _ bbf' eblk _ efs1 _.
+                              close_elem-cons fs_out bf' suf' (drop (suc known.loop-i.i) tokens) T
+                                (λ suf'' eblk2 _ _ hv.
+                                  let sl = step_lt_ends tokens fs_out suf'' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hv (grind only (q, d0, a.in-Close.is, eblk, eblk2)) in
+                                  grind only (q, known.loop-i.invariant, sl, a.i.is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                bbf' (grind only (a.in-Close.is, hm, efs1)))
+                            (grind only (q)) hc)
+                        (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                  | inr r2 ↦
+                      let h3 : _ → T = elim
+                        [ inl a ↦
+                            view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                              (λ fs1 hc hm.
+                                view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                  (λ bf' suf' _ bbf' eblk _ efs1 _.
+                                    let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' (grind only (a.in-Void.is, hm, efs1)) (grind only (q, d0, a.in-Void.is, eblk)) in
+                                    grind only (q, known.loop-i.invariant, sl, a.i.is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                  (grind only (q)) hc)
+                              (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                        | inr r3 ↦
+                            let h4 : _ → T = elim
+                              [ inl a ↦
+                                  view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                    (λ fs1 hc hm.
+                                      view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                        (λ bf' suf' _ bbf' eblk _ efs1 _.
+                                          absurd (grind only (q, a.in-Slot.is, hm, efs1, bbf', sf_blocks-append fs_out (bf' ∷ suf'))))
+                                        (grind only (q)) hc)
+                                    (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                              | inr r4 ↦
+                                  let h5 : _ → T = elim
+                                    [ inl a ↦
+                                        view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                          (λ fs1 hc hm.
+                                            view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                              (λ bf' suf' _ bbf' eblk _ efs1 _.
+                                                let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' (grind only (a.in-Text.is, hm, efs1)) (grind only (q, d0, a.in-Text.is, eblk)) in
+                                                grind only (q, known.loop-i.invariant, sl, a.i.is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                              (grind only (q)) hc)
+                                          (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                    | inr r5 ↦
+                                        let h6 : _ → T = elim
+                                          [ inl a ↦
+                                              let bw : _ → T = elim
+                                                [ inl b ↦
+                                                    view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                      (λ fs1 hc hm.
+                                                        view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                          (λ bf' suf' _ bbf' eblk _ efs1 _.
+                                                            let sl = step_lt_ends tokens fs_out (suf' ++ (sf_when ∷ [])) bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' (grind only (a.in-When.is, hm, efs1, append_assoc)) (grind only (q, d0, a.in-When.is, eblk, sf_blocks-append suf' (sf_when ∷ []))) in
+                                                            grind only (q, known.loop-i.invariant, sl, b.i.is, b.i-is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                                          (grind only (q)) hc)
+                                                      (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                | inr b ↦
+                                                    let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value b.element-value.value known.element-tokens.is (grind only (a.in-When.is)) (grind only (b.deref.ensures.value, with_elements, b.element-value.is)) in
+                                                    view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                      (λ fs1 hc hm.
+                                                        view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                          (λ bf' suf' _ bbf' eblk _ efs1 _.
+                                                            let vs = view_ok-skip (fs_out ++ (bf' ∷ suf')) [] sf_when (drop (suc known.loop-i.i) tokens) refl (grind only (a.in-When.is, hm, efs1, append_assoc)) in
+                                                            let se : suc b.element-value.value ≡ b.element-value.value + 1 = omega in
+                                                            let e_skip : drop (b.element-value.value + 1) tokens ≡ tok_skip 0 (drop (suc known.loop-i.i) tokens) = grind only (me.2, se) in
+                                                            let tc = tok_skip-comp (sf_blocks suf') 0 (drop (suc known.loop-i.i) tokens) in
+                                                            let ts_eq : tok_skip (sf_blocks suf') (drop (b.element-value.value + 1) tokens) ≡ drop (ends_at + 1) tokens =
+                                                                grind only (q, d0, a.in-When.is, eblk, e_skip, tc) in
+                                                            let sl = step_lt_ends tokens fs_out suf' bf' (b.element-value.value + 1) ends_at (grind only (q)) (grind only (me.0, me.1)) bbf' (grind only (vs, e_skip)) ts_eq in
+                                                            grind only (q, known.loop-i.invariant, me, sl, b.i.is, b.i-is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                                          (grind only (q)) hc)
+                                                      (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0)) ] in
+                                              bw a.if-as_bool.branch
+                                          | inr r6 ↦
+                                              let h7 : _ → T = elim
+                                                [ inl a ↦
+                                                    view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                      (λ fs1 hc hm.
+                                                        view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                          (λ bf' suf' eb bbf' eblk _ efs1 _.
+                                                            close_when-cons fs_out bf' suf' (drop (suc known.loop-i.i) tokens) T
+                                                              (λ esuf _ _.
+                                                                let ck = close_when-ok (fs_out ++ (bf' ∷ [])) (drop (suc known.loop-i.i) tokens) (grind only (a.in-EndWhen.is, hm, efs1, esuf)) in
+                                                                absurd (grind only (q, eb, ck, fs_last-append fs_out (bf' ∷ []) (grind))))
+                                                              (λ suf'' eblk2 _ _ hv.
+                                                                let sl = step_lt_ends tokens fs_out suf'' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hv (grind only (q, d0, a.in-EndWhen.is, eblk, eblk2)) in
+                                                                grind only (q, known.loop-i.invariant, sl, a.i.is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                                              bbf' (grind only (a.in-EndWhen.is, hm, efs1)))
+                                                          (grind only (q)) hc)
+                                                      (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                | inr r7 ↦
+                                                    let h8 : _ → T = elim
+                                                      [ inl a ↦
+                                                          view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                            (λ fs1 hc hm.
+                                                              view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                (λ bf' suf' eb _ eblk _ efs1 _.
+                                                                  absurd (grind only (q, eb, a.in-Each.is, hm, efs1, sf_has_each-append fs_out (bf' ∷ suf'))))
+                                                                (grind only (q)) hc)
+                                                            (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                      | inr r8 ↦
+                                                          let h9 : _ → T = elim
+                                                            [ inl a ↦
+                                                                view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                  (λ fs1 hc hm.
+                                                                    view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                      (λ bf' suf' _ bbf' eblk _ efs1 eh.
+                                                                        close_each-cons fs_out bf' suf' (drop (suc known.loop-i.i) tokens) T
+                                                                          (λ esuf eblk0 hv.
+                                                                            let ei : known.loop-i.i ≡ ends_at =
+                                                                                grind only (drop-suffix-eq tokens (suc known.loop-i.i) (ends_at + 1) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) (grind only (q)) (grind only (q, d0, a.in-EndEach.is, eblk, eblk0))) in
+                                                                            let be : _ → T = elim
+                                                                              [ inl b ↦
+                                                                                  let mlt = mul-suc-lt (known.loop-i.each_len - suc (suc known.loop-i.each_k)) (ends_at - known.loop-i.each_at) (length tokens - known.loop-i.each_at) (1 + toks_work outer (drop (ends_at + 1) tokens)) (grind only (q)) in
+                                                                                  grind only (q, ei, a.each_k.is, b.if-in_each-in-EndEach.is, b.if-each_k-each_len.is, b.i.is, b.in_each-is, b.i-is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is, mlt)
+                                                                              | inr b ↦ grind only (q, ei, a.each_k.is, b.i.is, b.in_each-is, b.i-is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is) ] in
+                                                                            be a.after-if-in_each.branch)
+                                                                          (λ suf'' eblk2 glx hv. absurd (grind only (q, eh, sf_has_each-last-each1 suf' glx)))
+                                                                          bbf' (grind only (a.in-EndEach.is, hm, efs1)))
+                                                                      (grind only (q)) hc)
+                                                                  (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                            | inr r9 ↦
+                                                                let h10 : _ → T = elim
+                                                                  [ inl a ↦ view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                              (λ fs1 hc hm.
+                                                                                view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                                  (λ bf' suf' _ bbf' eblk _ efs1 _.
+                                                                                    let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' (grind only (a.in-Textarea.is, hm, efs1)) (grind only (q, d0, a.in-Textarea.is, eblk)) in
+                                                                                    grind only (q, known.loop-i.invariant, sl, a.i.is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                                                                  (grind only (q)) hc)
+                                                                              (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                                  | inr r10 ↦
+                                                                      let h11 : _ → T = elim
+                                                                        [ inl a ↦ view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                                    (λ fs1 hc hm.
+                                                                                      view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                                        (λ bf' suf' _ bbf' eblk _ efs1 _.
+                                                                                          let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' (grind only (a.in-Select.is, hm, efs1)) (grind only (q, d0, a.in-Select.is, eblk)) in
+                                                                                          grind only (q, known.loop-i.invariant, sl, a.i.is, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is))
+                                                                                        (grind only (q)) hc)
+                                                                                    (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                                        | inr a ↦ view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                                    (λ fs1 hc hm. absurd (grind only (a.in-Control.is, hm)))
+                                                                                    (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0)) ] in
+                                                                      h11 r10 ] in
+                                                                h10 r9 ] in
+                                                          h9 r8 ] in
+                                                    h8 r7 ] in
+                                              h7 r6 ] in
+                                        h6 r5 ] in
+                                  h5 r4 ] in
+                            h4 r3 ] in
+                      h3 r2 ] in
+                h2 r1 ] in
+          h1 known.match-tokens.branch ] in
+    hmode known.loop-i.invariant.5
+
+pub render-loop-i-preserved {𝓁} : render-loop-i-preserved-goal {𝓁}
+render-loop-i-preserved known =
+    let tokens = known.as_slice-tokens.result.now in
+    let c = known.args.c.now in
+    let m = known.args.m.now in
+    let outer = known.eval_all-outer.result in
+    let ends = known.block_ends-ends.result in
+    let ts = embed_toks c tokens in
+    let lts : length ts ≡ length tokens = embed_toks-length c tokens in
+    let outer_s = eval_all_spec (c_strs c) (c_tys c) (embed_values m.values) (pos 0) a_none None (v_int (pos 0)) (pos 0) (c_nodes c) in
+    let each_fn = each_values (c_strs c) (c_tys c) (embed_values m.values) (c_nodes c) outer_s in
+    let target_html = render_checked (embed_checked c) (embed_values m.values) known.args.slots in
+    let oc : open_count 0 tokens ≡ Some 0 = grind only (known.as_slice-tokens.ensures.value, view_ok-open_count [] c.tokens known.ranges.c-invariant.view_ok) in
+    let d0 = drop-at tokens known.loop-i.i known.element-tokens.value known.element-tokens.is in
+    let dts : drop known.loop-i.i ts ≡ embed_tok c known.element-tokens.value ∷ drop (suc known.loop-i.i) ts =
+        grind only (embed_toks-at c tokens known.loop-i.i known.element-tokens.value known.element-tokens.is, embed_toks-drop c tokens (suc known.loop-i.i)) in
+    let eval_outer_eq = eval_all-none-arg (c_strs c) (c_tys c) (embed_values m.values) (pos 0) (c_shape c 4096) (v_int (pos 0)) (pos 0) (c_nodes c) in
+    let T_mode =
+      ((known.match-tokens.in_each ≡ false)
+       × ((fs : List SFrame)
+          × (sf_has_each fs ≡ false)
+          × (length (stack_tags known.match-tokens.stack) ≡ sf_elems fs)
+          × (view_ok_from fs (drop known.match-tokens.i tokens) ≡ true)
+          × ((known.match-tokens.out ++ stack_bytes known.match-tokens.stack)
+             ++ render_from (length ts - known.match-tokens.i) outer_s each_fn (reverse known.match-tokens.slots) (stack_tags known.match-tokens.stack) (drop known.match-tokens.i ts)
+             ≡ target_html)))
+      ⊎ ((known.match-tokens.in_each ≡ true)
+         × (known.match-tokens.each_at < known.match-tokens.i)
+         × (let ends_at = get_or ends known.match-tokens.each_at 0 in
+            let each_n = tok_each_n (get_elem? tokens known.match-tokens.each_at) in
+            let b = body (drop (known.match-tokens.each_at + 1) ts) in
+            let rem = body (drop known.match-tokens.i ts) in
+            (known.match-tokens.i ≤ ends_at)
+            × (ends_at < length tokens)
+            × (get_elem? ends known.match-tokens.each_at ≡ Some ends_at)
+            × (is_each_tok (get_elem? tokens known.match-tokens.each_at) ≡ true)
+            × (known.match-tokens.each_k < known.match-tokens.each_len)
+            × (known.match-tokens.each_len < 2 ^ 63)
+            × (known.match-tokens.each_len ≡ list_len (embed_value (get_or outer each_n (Value.Int (pos 0)))))
+            × (length known.match-tokens.inner ≡ length c.nodes)
+            × (embed_values known.match-tokens.inner ≡ each_fn each_n known.match-tokens.each_k)
+            × ((fs_out : List SFrame) × (bf : SFrame) × (fs_in : List SFrame)
+               × (sf_has_each fs_out ≡ false)
+               × (sf_has_each fs_in ≡ false)
+               × ((bf ≡ sf_each0) ⊎ (bf ≡ sf_each1))
+               × (view_ok_from (fs_out ++ (sf_each0 ∷ [])) (drop (known.match-tokens.each_at + 1) tokens) ≡ true)
+               × (view_ok_from (fs_out ++ (bf ∷ fs_in)) (drop known.match-tokens.i tokens) ≡ true)
+               × (tok_skip (sf_blocks fs_in) (drop known.match-tokens.i tokens) ≡ drop (ends_at + 1) tokens)
+               × (length (stack_tags known.match-tokens.stack) ≡ sf_elems fs_in + sf_elems fs_out)
+               × (let d_in = sf_elems fs_in in
+                  let tags_in = take d_in (stack_tags known.match-tokens.stack) in
+                  let tags_out = drop d_in (stack_tags known.match-tokens.stack) in
+                  (known.match-tokens.out ++ stack_bytes known.match-tokens.stack)
+                  ++ render_body (length rem) (embed_values known.match-tokens.inner) tags_in rem
+                  ++ render_items (each_fn each_n) b (suc known.match-tokens.each_k) (known.match-tokens.each_len - suc known.match-tokens.each_k)
+                  ++ render_from (length ts - (ends_at + 1)) outer_s each_fn (reverse known.match-tokens.slots) tags_out (drop (ends_at + 1) ts)
+                  ≡ target_html)))) in
+    let T = (known.match-tokens.i ≤ length tokens) × T_mode in
+    let hmode : _ → T = elim
+      [ inl q ↦
+          let fs = q.1.0 in
+          let vsc = view_step_child-not-each fs known.element-tokens.value q.1.1 in
+          let sj : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+          let z0 : sf_blocks [] ≡ 0 = refl in
+          let fl : length ts - known.loop-i.i ≡ suc (length ts - suc known.loop-i.i) =
+              grind only (known.loop-i-test.is, known.len.ensures.value, lts) in
+          let h1 : _ → T = elim
+            [ inl a ↦
+                let st_o : _ = a.push.ensures.value in
+                let sb_snoc = stack_bytes-snoc known.loop-i.stack record { tag = a.in-Open.field-0; attrs = a.build_attrs-attrs.result; children = a.empty.result } in
+                let st_snoc = stack_tags-snoc known.loop-i.stack record { tag = a.in-Open.field-0; attrs = a.build_attrs-attrs.result; children = a.empty.result } in
+                let vals_e : embed_values known.if-in_each.value.now ≡ outer_s =
+                    let hv : _ → embed_values known.if-in_each.value.now ≡ outer_s = elim
+                      [ inl b ↦ absurd (grind only (q, b.if-in_each.is))
+                      | inr b ↦ grind only (known.loop-i.invariant, b.value-is, b.as_slice-vals-else-in_each.ensures.value) ] in
+                    hv known.if-in_each.branch in
+                let fs' : List SFrame = fs ++ (sf_elem ∷ []) in
+                ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                , inl ( grind only (q, a.in_each-is)
+                      , ( fs'
+                        , grind only (q, sf_has_each-append fs (sf_elem ∷ []))
+                        , grind only (q, a.empty.ensures.value, st_o, a.stack-is, st_snoc, lengths, sf_elems-append fs (sf_elem ∷ []))
+                        , grind only (q, d0, a.in-Open.is, a.i.is, a.i-is, vsc)
+                        , grind only (q, dts, fl, a.in-Open.is, a.build_attrs-attrs.ensures.value, vals_e, a.empty.ensures.value, st_o, sb_snoc, st_snoc, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc, append-nil) ) ) )
+            | inr r1 ↦
+                let h2 : _ → T = elim
+                  [ inl a ↦
+                      let ok = close_elem-ok fs (drop (suc known.loop-i.i) tokens) (grind only (q, d0, a.in-Close.is)) in
+                      let lt_e = sf_elems-last-elem fs ok.0 in
+                      let lt_s : 0 < length known.loop-i.stack = grind only (q, lt_e, length-stack_tags known.loop-i.stack) in
+                      let sub : _ → T = elim
+                        [ inl b ↦
+                            let sb_t = stack_bytes-take-last known.loop-i.stack b.in-Some.field-0 lt_s (grind only (a.pop.ensures.last, b.in-Some.is)) in
+                            let st_t = stack_tags-take-last known.loop-i.stack b.in-Some.field-0 lt_s (grind only (a.pop.ensures.last, b.in-Some.is)) in
+                            let fs' = Rattle.client_expr.specs.fs_init fs in
+                            ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                            , inl ( grind only (q, a.in_each-is)
+                                  , ( fs'
+                                    , sf_has_each-init fs q.1.1
+                                    , grind only (q, lt_s, a.pop.ensures.rest, b.append.ensures.tags, b.stack-is, a.stack-is, st_t, lengths, sf_elems-pop-elem fs ok.0)
+                                    , let si : known.match-tokens.i ≡ suc known.loop-i.i = grind only (a.i.is, a.i-is) in grind only (ok.1, si)
+                                    , grind only (q, dts, fl, a.in-Close.is, a.pop.ensures.rest, b.in-Some.is, b.element-h.ensures.value, core_element_bytes-eq, b.append.ensures.value, b.append.ensures.tags, sb_t, st_t, b.stack-is, b.out-is, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc) ) ) )
+                        | inr b ↦ absurd (grind only (lt_s, a.pop.ensures.some, b.in-None.is)) ] in
+                      sub a.match-pop.branch
+                  | inr r2 ↦
+                      let h3 : _ → T = elim
+                        [ inl a ↦
+                            let vals_e : embed_values known.if-in_each.value.now ≡ outer_s =
+                                let hv : _ → embed_values known.if-in_each.value.now ≡ outer_s = elim
+                                  [ inl b ↦ absurd (grind only (q, b.if-in_each.is))
+                                  | inr b ↦ grind only (known.loop-i.invariant, b.value-is, b.as_slice-vals-else-in_each.ensures.value) ] in
+                                hv known.if-in_each.branch in
+                            ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                            , inl ( grind only (q, a.in_each-is)
+                                  , ( fs
+                                    , q.1.1
+                                    , grind only (q, a.append-in-Void.ensures.tags, a.stack-is)
+                                    , grind only (q, d0, a.in-Void.is, a.i.is, a.i-is, vsc)
+                                    , grind only (q, dts, fl, a.in-Void.is, a.build_attrs.ensures.value, vals_e, a.void_element-h.ensures.value, core_void_element_bytes-eq, a.append-in-Void.ensures.value, a.append-in-Void.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc) ) ) )
+                        | inr r3 ↦
+                            let h4 : _ → T = elim
+                              [ inl a ↦
+                                  let vals_e : embed_values known.if-in_each.value.now ≡ outer_s =
+                                      let hv : _ → embed_values known.if-in_each.value.now ≡ outer_s = elim
+                                        [ inl b ↦ absurd (grind only (q, b.if-in_each.is))
+                                        | inr b ↦ grind only (known.loop-i.invariant, b.value-is, b.as_slice-vals-else-in_each.ensures.value) ] in
+                                      hv known.if-in_each.branch in
+                                  let sub : _ → T = elim
+                                    [ inl b ↦
+                                        let lt_sl : 0 < length known.loop-i.slots = grind only (a.pop-in-Slot.ensures.last, b.in-Some-pop.is, lengths) in
+                                        let rs = reverse-take-last known.loop-i.slots b.in-Some-pop.field-0 lt_sl (grind only (a.pop-in-Slot.ensures.last, b.in-Some-pop.is)) in
+                                        ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                                        , inl ( grind only (q, a.in_each-is)
+                                              , ( fs
+                                                , q.1.1
+                                                , grind only (q, a.append-in-Slot.ensures.tags, a.stack-is)
+                                                , grind only (q, d0, a.in-Slot.is, a.i.is, a.i-is, vsc)
+                                                , grind only (q, dts, fl, a.in-Slot.is, a.pop-in-Slot.ensures.rest, b.in-Some-pop.is, b.kids-is, rs, a.build_attrs-in-Slot.ensures.value, vals_e, a.element-h-in-Slot.ensures.value, core_element_bytes-eq, a.append-in-Slot.ensures.value, a.append-in-Slot.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc) ) ) )
+                                    | inr b ↦
+                                        let l0 : length known.loop-i.slots ≡ 0 = grind only (a.pop-in-Slot.ensures.some, b.in-None-pop.is) in
+                                        let l1 : length a.borrow-pop-in-Slot.new ≡ 0 = grind only (l0, a.pop-in-Slot.ensures.rest, lengths) in
+                                        ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                                        , inl ( grind only (q, a.in_each-is)
+                                              , ( fs
+                                                , q.1.1
+                                                , grind only (q, a.append-in-Slot.ensures.tags, a.stack-is)
+                                                , grind only (q, d0, a.in-Slot.is, a.i.is, a.i-is, vsc)
+                                                , grind only (q, dts, fl, a.in-Slot.is, reverse-nil known.loop-i.slots l0, reverse-nil a.borrow-pop-in-Slot.new l1, b.empty-kids.ensures.value, b.kids-is, a.build_attrs-in-Slot.ensures.value, vals_e, a.element-h-in-Slot.ensures.value, core_element_bytes-eq, a.append-in-Slot.ensures.value, a.append-in-Slot.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc, append-nil) ) ) ) ] in
+                                  sub a.match-pop-in-Slot.branch
+                              | inr r4 ↦
+                                  let h5 : _ → T = elim
+                                    [ inl a ↦
+                                        let vals_e : embed_values known.if-in_each.value.now ≡ outer_s =
+                                            let hv : _ → embed_values known.if-in_each.value.now ≡ outer_s = elim
+                                              [ inl b ↦ absurd (grind only (q, b.if-in_each.is))
+                                              | inr b ↦ grind only (known.loop-i.invariant, b.value-is, b.as_slice-vals-else-in_each.ensures.value) ] in
+                                            hv known.if-in_each.branch in
+                                        let ev_at = embed_values-at known.if-in_each.value.now a.in-Text.field-0 a.element-vals.value a.element-vals.is in
+                                        ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                                        , inl ( grind only (q, a.in_each-is)
+                                              , ( fs
+                                                , q.1.1
+                                                , grind only (q, a.append-in-Text.ensures.tags, a.stack-is)
+                                                , grind only (q, d0, a.in-Text.is, a.i.is, a.i-is, vsc)
+                                                , grind only (q, dts, fl, a.in-Text.is, ev_at, vals_e, a.as_str.ensures.value, a.text-h.ensures.value, core_escape_text-eq, a.append-in-Text.ensures.value, a.append-in-Text.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc) ) ) )
+                                    | inr r5 ↦
+                                        let h6 : _ → T = elim
+                                          [ inl a ↦
+                                              let vals_e : embed_values known.if-in_each.value.now ≡ outer_s =
+                                                  let hv : _ → embed_values known.if-in_each.value.now ≡ outer_s = elim
+                                                    [ inl b ↦ absurd (grind only (q, b.if-in_each.is))
+                                                    | inr b ↦ grind only (known.loop-i.invariant, b.value-is, b.as_slice-vals-else-in_each.ensures.value) ] in
+                                                  hv known.if-in_each.branch in
+                                              let ev_at = embed_values-at known.if-in_each.value.now a.in-When.field-0 a.element-vals.value a.element-vals.is in
+                                              let bw : _ → T = elim
+                                                [ inl b ↦
+                                                    let fs' : List SFrame = fs ++ (sf_when ∷ []) in
+                                                    ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, b.i.is, b.i-is, a.i-is)
+                                                    , inl ( grind only (q, a.in_each-is)
+                                                          , ( fs'
+                                                            , grind only (q, sf_has_each-append fs (sf_when ∷ []))
+                                                            , grind only (q, a.stack-is, sf_elems-append fs (sf_when ∷ []))
+                                                            , grind only (q, d0, a.in-When.is, b.i.is, b.i-is, a.i-is, vsc)
+                                                            , grind only (q, dts, fl, a.in-When.is, ev_at, vals_e, a.as_bool.ensures.value, b.if-as_bool.is, a.slots-is, a.stack-is, a.out-is, b.i.is, b.i-is, a.i-is) ) ) )
+                                                | inr b ↦
+                                                    let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value b.element-value.value known.element-tokens.is (grind only (a.in-When.is)) (grind only (b.deref.ensures.value, with_elements, b.element-value.is)) in
+                                                    let vs = view_ok-skip fs [] sf_when (drop (suc known.loop-i.i) tokens) refl (grind only (q, d0, a.in-When.is, vsc, append_assoc)) in
+                                                    let ts_s : skip 0 (drop (suc known.loop-i.i) ts) ≡ drop (b.element-value.value + 1) ts =
+                                                        grind only (skip-embed c 0 (drop (suc known.loop-i.i) tokens), me.2, embed_toks-drop c tokens (suc known.loop-i.i), embed_toks-drop c tokens (b.element-value.value + 1)) in
+                                                    let rf = render_from-fuel (length ts - suc known.loop-i.i) (length ts - (b.element-value.value + 1)) outer_s each_fn (reverse known.loop-i.slots) (stack_tags known.loop-i.stack) (drop (b.element-value.value + 1) ts) (grind only (lts, me.0, me.1, lengths)) (grind only (lts, me.0, me.1, lengths)) in
+                                                    let ei : known.match-tokens.i ≡ suc b.element-value.value = grind only (b.i.is, b.i-is, a.i-is) in
+                                                    ( grind only (me.0, me.1, b.i.is, b.i-is, a.i-is)
+                                                    , inl ( grind only (q, a.in_each-is)
+                                                          , ( fs
+                                                            , q.1.1
+                                                            , grind only (q, a.stack-is)
+                                                            , grind only (vs, me.2, ei, sj, z0)
+                                                            , grind only (q, dts, fl, a.in-When.is, ev_at, vals_e, a.as_bool.ensures.value, b.if-as_bool.is, ts_s, rf, a.slots-is, a.stack-is, a.out-is, b.i.is, b.i-is, a.i-is) ) ) ) ] in
+                                              bw a.if-as_bool.branch
+                                          | inr r6 ↦
+                                              let h7 : _ → T = elim
+                                                [ inl a ↦
+                                                    let ok = close_when-ok fs (drop (suc known.loop-i.i) tokens) (grind only (q, d0, a.in-EndWhen.is)) in
+                                                    let fs' = Rattle.client_expr.specs.fs_init fs in
+                                                    ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                                                    , inl ( grind only (q, a.in_each-is)
+                                                          , ( fs'
+                                                            , sf_has_each-init fs q.1.1
+                                                            , grind only (q, a.stack-is, sf_elems-pop-when fs ok.0)
+                                                            , let si : known.match-tokens.i ≡ suc known.loop-i.i = grind only (a.i.is, a.i-is) in grind only (ok.1, si)
+                                                            , grind only (q, dts, fl, a.in-EndWhen.is, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is) ) ) )
+                                                | inr r7 ↦
+                                                    let h8 : _ → T = elim
+                                                      [ inl a ↦
+                                                          let g_o = get_elem-in-bounds outer a.in-Each.field-0 (Value.Int (pos 0)) (grind only (known.loop-i.invariant, known.ranges.c-invariant.view_refs known.loop-i.i known.element-tokens.value (grind only (known.loop-i.invariant, known.element-tokens.is)), a.in-Each.is)) in
+                                                          let ev : a.element-value.value ≡ get_or outer a.in-Each.field-0 (Value.Int (pos 0)) =
+                                                              grind only (a.deref-list.ensures.value, with_elements, a.element-value.is, g_o) in
+                                                          let ev_at = embed_values-at outer a.in-Each.field-0 a.element-value.value (grind only (a.deref-list.ensures.value, with_elements, a.element-value.is)) in
+                                                          let be : _ → T = elim
+                                                            [ inl b ↦
+                                                                let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value b.element-value-2.value known.element-tokens.is (grind only (a.in-Each.is)) (grind only (b.deref-then-each_len-eq0.ensures.value, with_elements, b.element-value-2.is)) in
+                                                                let vs = view_ok-skip fs [] sf_each0 (drop (suc known.loop-i.i) tokens) refl (grind only (q, d0, a.in-Each.is, vsc, append_assoc)) in
+                                                                let ts_s : skip 0 (drop (suc known.loop-i.i) ts) ≡ drop (b.element-value-2.value + 1) ts =
+                                                                    grind only (skip-embed c 0 (drop (suc known.loop-i.i) tokens), me.2, embed_toks-drop c tokens (suc known.loop-i.i), embed_toks-drop c tokens (b.element-value-2.value + 1)) in
+                                                                let rf = render_from-fuel (length ts - suc known.loop-i.i) (length ts - (b.element-value-2.value + 1)) outer_s each_fn (reverse known.loop-i.slots) (stack_tags known.loop-i.stack) (drop (b.element-value-2.value + 1) ts) (grind only (lts, me.0, me.1, lengths)) (grind only (lts, me.0, me.1, lengths)) in
+                                                                let ei : known.match-tokens.i ≡ suc b.element-value-2.value = grind only (b.i.is, b.i-is, a.i-is) in
+                                                                ( grind only (me.0, me.1, b.i.is, b.in_each-is, b.i-is, a.in_each-is, a.i-is)
+                                                                , inl ( grind only (q, b.in_each-is, a.in_each-is)
+                                                                      , ( fs
+                                                                        , q.1.1
+                                                                        , grind only (q, a.stack-is)
+                                                                        , grind only (vs, me.2, ei, sj, z0)
+                                                                        , grind only (q, known.loop-i.invariant.4, dts, fl, a.in-Each.is, ev, ev_at, a.list_len-each_len.ensures.value, b.if-each_len-eq0.is, ts_s, rf, a.slots-is, a.stack-is, a.out-is, b.i.is, b.i-is, a.i-is, append-nil) ) ) )
+                                                            | inr b ↦
+                                                                let e = get_or ends known.loop-i.i 0 in
+                                                                let ge = get_elem-in-bounds ends known.loop-i.i 0 (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) in
+                                                                let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value e known.element-tokens.is (grind only (a.in-Each.is)) ge in
+                                                                let se : suc e ≡ e + 1 = omega in
+                                                                let si : known.match-tokens.i ≡ suc known.loop-i.i = grind only (b.i.is, b.i-is, a.i-is) in
+                                                                let eval_in_eq = eval_all-none-arg (c_strs c) (c_tys c) (embed_values b.as_slice-else-each_len-eq0.result.now) (pos 0) (c_shape c 4096) (embed_value b.list_item.result) (pos 0) (c_nodes c) in
+                                                                let b_body = body (drop (known.loop-i.i + 1) ts) in
+                                                                let ri = render_items-step (each_fn a.in-Each.field-0) b_body 0 a.list_len-each_len.result (grind only (b.if-each_len-eq0.is)) in
+                                                                let ts_s : skip 0 (drop (suc known.loop-i.i) ts) ≡ drop (e + 1) ts =
+                                                                    grind only (skip-embed c 0 (drop (suc known.loop-i.i) tokens), me.2, se, embed_toks-drop c tokens (suc known.loop-i.i), embed_toks-drop c tokens (e + 1)) in
+                                                                let rf = render_from-fuel (length ts - suc known.loop-i.i) (length ts - (e + 1)) outer_s each_fn (reverse known.loop-i.slots) (stack_tags known.loop-i.stack) (drop (e + 1) ts) (grind only (lts, me.0, me.1, lengths)) (grind only (lts, me.0, me.1, lengths)) in
+                                                                let vk0 : view_ok_from (fs ++ (sf_each0 ∷ [])) (drop (known.loop-i.i + 1) tokens) ≡ true =
+                                                                    let sj : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+                                                                    grind only (q, d0, a.in-Each.is, vsc, sj) in
+                                                                ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, b.i.is, b.i-is, a.i-is)
+                                                                , inr ( grind only (b.in_each-is, a.in_each-is)
+                                                                      , grind only (b.each_at-is, b.i.is, b.i-is, a.each_at-is, a.i-is)
+                                                                      , ( grind only (me.0, b.each_at-is, b.i.is, b.i-is, a.each_at-is, a.i-is)
+                                                                        , grind only (me.1, b.each_at-is, a.each_at-is)
+                                                                        , grind only (ge, b.each_at-is, a.each_at-is)
+                                                                        , grind only (known.element-tokens.is, a.in-Each.is, b.each_at-is, a.each_at-is)
+                                                                        , grind only (b.each_k-is, b.if-each_len-eq0.is, a.each_k-is, a.each_len-is)
+                                                                        , grind only (a.list_len-each_len.ensures.value, a.each_len-is)
+                                                                        , grind only (known.element-tokens.is, a.in-Each.is, ev, a.list_len-each_len.ensures.value, b.each_at-is, a.each_at-is, a.each_len-is)
+                                                                        , grind only (b.eval_all-inner.ensures.length, b.inner-is, a.inner-is)
+                                                                        , grind only (known.loop-i.invariant, known.element-tokens.is, a.in-Each.is, ev_at, b.as_slice-else-each_len-eq0.ensures.value, b.list_item.ensures.value, b.eval_all-inner.ensures.unnamed-2, eval_in_eq, b.inner-is, b.each_at-is, b.each_k-is, a.inner-is, a.each_at-is, a.each_k-is)
+                                                                        , ( fs , sf_each0 , []
+                                                                          , q.1.1
+                                                                          , refl
+                                                                          , inl refl
+                                                                          , grind only (vk0, b.each_at-is, a.each_at-is)
+                                                                          , grind only (vk0, b.each_at-is, a.each_at-is, b.i.is, b.i-is, a.i-is)
+                                                                          , grind only (me.2, se, si, b.each_at-is, a.each_at-is)
+                                                                          , grind only (q, a.stack-is)
+                                                                          , grind only (q, known.loop-i.invariant.4, dts, fl, sj, known.element-tokens.is, a.in-Each.is, ev, ev_at, a.list_len-each_len.ensures.value, b.as_slice-else-each_len-eq0.ensures.value, b.list_item.ensures.value, b.eval_all-inner.ensures.unnamed-2, eval_in_eq, ri, ts_s, rf, a.slots-is, a.stack-is, a.out-is, b.inner-is, b.each_at-is, b.each_k-is, b.i.is, b.i-is, a.inner-is, a.each_at-is, a.each_len-is, a.each_k-is, a.i-is, append_assoc) ) ) ) ) ] in
+                                                          be a.if-each_len-eq0.branch
+                                                      | inr r8 ↦
+                                                          let h9 : _ → T = elim
+                                                            [ inl a ↦
+                                                                let ok = close_each-ok fs (drop (suc known.loop-i.i) tokens) (grind only (q, d0, a.in-EndEach.is)) in
+                                                                absurd (grind only (q, sf_has_each-last-each1 fs ok.0))
+                                                            | inr r9 ↦
+                                                                let h10 : _ → T = elim
+                                                                  [ inl a ↦
+                                                                      let ev_at = embed_values-at known.if-in_each.value.now a.in-Textarea.field-2 a.element-vals.value a.element-vals.is in
+                                                                      let vals_e : embed_values known.if-in_each.value.now ≡ outer_s =
+                                                                          let hv : _ → embed_values known.if-in_each.value.now ≡ outer_s = elim
+                                                                            [ inl b ↦ absurd (grind only (q, b.if-in_each.is))
+                                                                            | inr b ↦ grind only (known.loop-i.invariant, b.value-is, b.as_slice-vals-else-in_each.ensures.value) ] in
+                                                                          hv known.if-in_each.branch in
+                                                                      ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                                                                      , inl ( grind only (q, a.in_each-is)
+                                                                            , ( fs
+                                                                              , q.1.1
+                                                                              , grind only (q, a.append-in-Textarea.ensures.tags, a.stack-is)
+                                                                              , grind only (q, d0, a.in-Textarea.is, a.i.is, a.i-is, vsc)
+                                                                              , grind only (q, dts, fl, a.in-Textarea.is, a.build_attrs-attrs-in-Textarea.ensures.value, vals_e, ev_at, a.as_str-in-Textarea.ensures.value, a.textarea.ensures.value, a.into_flow-h.ensures.value, core_element_bytes-eq, core_escape_text-eq, a.append-in-Textarea.ensures.value, a.append-in-Textarea.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc) ) ) )
+                                                                  | inr r10 ↦
+                                                                      let h11 : _ → T = elim
+                                                                        [ inl a ↦
+                                                                            let ev_at = embed_values-at known.if-in_each.value.now a.in-Select.field-2 a.element-vals.value a.element-vals.is in
+                                                                            let ev_at2 = embed_values-at known.if-in_each.value.now a.in-Select.field-3 a.element-vals-2.value a.element-vals-2.is in
+                                                                            let ev_at3 = embed_values-at known.if-in_each.value.now a.in-Select.field-4 a.element-vals-3.value a.element-vals-3.is in
+                                                                            let vals_e : embed_values known.if-in_each.value.now ≡ outer_s =
+                                                                                let hv : _ → embed_values known.if-in_each.value.now ≡ outer_s = elim
+                                                                                  [ inl b ↦ absurd (grind only (q, b.if-in_each.is))
+                                                                                  | inr b ↦ grind only (known.loop-i.invariant, b.value-is, b.as_slice-vals-else-in_each.ensures.value) ] in
+                                                                                hv known.if-in_each.branch in
+                                                                            ( grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value, a.i.is, a.i-is)
+                                                                            , inl ( grind only (q, a.in_each-is)
+                                                                                  , ( fs
+                                                                                    , q.1.1
+                                                                                    , grind only (q, a.append-in-Select.ensures.tags, a.stack-is)
+                                                                                    , grind only (q, d0, a.in-Select.is, a.i.is, a.i-is, vsc)
+                                                                                    , grind only (q, dts, fl, a.in-Select.is, a.build_attrs-attrs-in-Select.ensures.value, vals_e, ev_at, ev_at2, ev_at3, a.as_str-in-Select.ensures.value, a.select_html-h.ensures.value, a.append-in-Select.ensures.value, a.append-in-Select.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.i.is, a.i-is, append_assoc) ) ) )
+                                                                        | inr a ↦ absurd (grind only (q, d0, a.in-Control.is, vsc)) ] in
+                                                                      h11 r10 ] in
+                                                                h10 r9 ] in
+                                                          h9 r8 ] in
+                                                    h8 r7 ] in
+                                              h7 r6 ] in
+                                        h6 r5 ] in
+                                  h5 r4 ] in
+                            h4 r3 ] in
+                      h3 r2 ] in
+                h2 r1 ] in
+          h1 known.match-tokens.branch
+      | inr q ↦
+          let sj : suc known.loop-i.i ≡ known.loop-i.i + 1 = omega in
+          let ends_at = get_or ends known.loop-i.each_at 0 in
+          let each_n = tok_each_n (get_elem? tokens known.loop-i.each_at) in
+          let fs_out = q.2.9.0 in
+          let bf = q.2.9.1 in
+          let fs_in = q.2.9.2 in
+          let vk0 = q.2.9.6 in
+          let b_body = body (drop (known.loop-i.each_at + 1) ts) in
+          let rem = body (drop known.loop-i.i ts) in
+          let bbf : sf_block bf ≡ 1 = grind only (q.2.9.5) in
+          let mk_same : (bf' : SFrame) (fs_in' : List SFrame)
+              → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1)
+              → sf_has_each fs_in' ≡ false
+              → view_ok_from (fs_out ++ (bf' ∷ fs_in')) (drop known.match-tokens.i tokens) ≡ true
+              → tok_skip (sf_blocks fs_in') (drop known.match-tokens.i tokens) ≡ drop (ends_at + 1) tokens
+              → length (stack_tags known.match-tokens.stack) ≡ sf_elems fs_in' + sf_elems fs_out
+              → known.match-tokens.i ≤ ends_at
+              → known.loop-i.i < known.match-tokens.i
+              → (known.match-tokens.out ++ stack_bytes known.match-tokens.stack)
+                ++ render_body (length (body (drop known.match-tokens.i ts))) (embed_values known.match-tokens.inner) (take (sf_elems fs_in') (stack_tags known.match-tokens.stack)) (body (drop known.match-tokens.i ts))
+                ++ render_items (each_fn each_n) b_body (suc known.match-tokens.each_k) (known.match-tokens.each_len - suc known.match-tokens.each_k)
+                ++ render_from (length ts - (ends_at + 1)) outer_s each_fn (reverse known.match-tokens.slots) (drop (sf_elems fs_in') (stack_tags known.match-tokens.stack)) (drop (ends_at + 1) ts)
+                ≡ target_html
+              → (known.match-tokens.in_each ≡ true) × (known.match-tokens.each_at ≡ known.loop-i.each_at)
+              × (known.match-tokens.each_len ≡ known.loop-i.each_len) × (known.match-tokens.each_k ≡ known.loop-i.each_k)
+              × (known.match-tokens.inner ≡ known.loop-i.inner) × (known.match-tokens.slots ≡ known.loop-i.slots)
+              → T =
+              λ bf' fs_in' bbf' hs' hvi' hts' hlen' hi_end' hi_gt' hb' hsame.
+                ( grind only (q, hlen' , hi_end')
+                , inr ( grind only (q, hsame)
+                      , grind only (q, hsame, hi_gt')
+                      , ( grind only (hi_end', hsame)
+                        , grind only (q, hsame)
+                        , grind only (q, hsame)
+                        , grind only (q, hsame)
+                        , grind only (q, hsame)
+                        , grind only (q, hsame)
+                        , grind only (q, hsame)
+                        , grind only (q, hsame)
+                        , grind only (q, hsame)
+                        , ( fs_out , bf' , fs_in'
+                          , q.2.9.3 , hs' , bbf' , grind only (vk0, hsame) , hvi' , grind only (hts', hsame) , hlen' , grind only (hsame, hb') ) ) ) ) in
+          let h1 : _ → T = elim
+            [ inl a ↦
+                view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                  (λ fs1 hc hm.
+                    view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                      (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                        let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                            let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                        let fs_in' = suf' ++ (sf_elem ∷ []) in
+                        let hts' : tok_skip (sf_blocks fs_in') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                            grind only (q, d0, a.in-Open.is, eblk, sf_blocks-append suf' (sf_elem ∷ [])) in
+                        let hvi' : view_ok_from (fs_out ++ (bf' ∷ fs_in')) (drop (suc known.loop-i.i) tokens) ≡ true =
+                            grind only (a.in-Open.is, hm, efs1, append_assoc) in
+                        let sl = step_lt_ends tokens fs_out fs_in' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hvi' hts' in
+                        let vals_e : embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner =
+                            let hv : _ → embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner = elim
+                              [ inl b ↦ grind only (b.value-is, b.as_slice-vals.ensures.value)
+                              | inr b ↦ absurd (grind only (q, b.if-in_each.is)) ] in
+                            hv known.if-in_each.branch in
+                        let st_o = a.push.ensures.value in
+                        let sb_snoc = stack_bytes-snoc known.loop-i.stack record { tag = a.in-Open.field-0; attrs = a.build_attrs-attrs.result; children = a.empty.result } in
+                        let st_snoc = stack_tags-snoc known.loop-i.stack record { tag = a.in-Open.field-0; attrs = a.build_attrs-attrs.result; children = a.empty.result } in
+                        let e_el : sf_elems fs_in' ≡ suc (sf_elems fs_in) = grind only (eelem, sf_elems-append suf' (sf_elem ∷ [])) in
+                        mk_same bf' fs_in' bbf'_s (grind only (q, eh, sf_has_each-append suf' (sf_elem ∷ [])))
+                          (grind only (hvi', a.i.is, a.i-is)) (grind only (hts', a.i.is, a.i-is))
+                          (grind only (q, a.empty.ensures.value, st_o, a.stack-is, st_snoc, lengths, e_el))
+                          (grind only (sl, a.i.is, a.i-is))
+                          (grind only (a.i.is, a.i-is))
+                          (grind only (q, dts, sj, lengths, a.in-Open.is, a.build_attrs-attrs.ensures.value, vals_e, a.empty.ensures.value, st_o, sb_snoc, st_snoc, e_el, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, a.i.is, a.i-is, append_assoc, append-nil))
+                          (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                      bbf hc)
+                  (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+            | inr r1 ↦
+                let h2 : _ → T = elim
+                  [ inl a ↦
+                      view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                        (λ fs1 hc hm.
+                          view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                            (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                              let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                  let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                              close_elem-cons fs_out bf' suf' (drop (suc known.loop-i.i) tokens) T
+                                (λ suf'' eblk2 ee2 eh2 hv.
+                                  let hts' : tok_skip (sf_blocks suf'') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                                      grind only (q, d0, a.in-Close.is, eblk, eblk2) in
+                                  let sl = step_lt_ends tokens fs_out suf'' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hv hts' in
+                                  let e_din : sf_elems fs_in ≡ suc (sf_elems suf'') = grind only (eelem, ee2) in
+                                  let lt_s : 0 < length known.loop-i.stack = grind only (q, e_din, length-stack_tags known.loop-i.stack) in
+                                  let sub : _ → T = elim
+                                    [ inl b ↦
+                                        let sb_t = stack_bytes-take-last known.loop-i.stack b.in-Some.field-0 lt_s (grind only (a.pop.ensures.last, b.in-Some.is)) in
+                                        let st_t = stack_tags-take-last known.loop-i.stack b.in-Some.field-0 lt_s (grind only (a.pop.ensures.last, b.in-Some.is)) in
+                                        mk_same bf' suf'' bbf'_s (grind only (q, eh, eh2))
+                                          (grind only (hv, a.i.is, a.i-is)) (grind only (hts', a.i.is, a.i-is))
+                                          (grind only (q, e_din, lt_s, a.pop.ensures.rest, b.append.ensures.tags, b.stack-is, a.stack-is, st_t, lengths))
+                                          (grind only (sl, a.i.is, a.i-is))
+                                          (grind only (a.i.is, a.i-is))
+                                          (grind only (q, dts, sj, lengths, e_din, lt_s, a.in-Close.is, a.pop.ensures.rest, b.in-Some.is, b.element-h.ensures.value, core_element_bytes-eq, b.append.ensures.value, b.append.ensures.tags, sb_t, st_t, b.stack-is, b.out-is, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, a.i.is, a.i-is, append_assoc))
+                                          (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is))
+                                    | inr b ↦ absurd (grind only (lt_s, a.pop.ensures.some, b.in-None.is)) ] in
+                                  sub a.match-pop.branch)
+                                bbf' (grind only (a.in-Close.is, hm, efs1)))
+                            bbf hc)
+                        (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                  | inr r2 ↦
+                      let h3 : _ → T = elim
+                        [ inl a ↦
+                            view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                              (λ fs1 hc hm.
+                                view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                  (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                                    let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                        let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                                    let hts' : tok_skip (sf_blocks suf') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                                        grind only (q, d0, a.in-Void.is, eblk) in
+                                    let hvi' : view_ok_from (fs_out ++ (bf' ∷ suf')) (drop (suc known.loop-i.i) tokens) ≡ true =
+                                        grind only (a.in-Void.is, hm, efs1) in
+                                    let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hvi' hts' in
+                                    let vals_e : embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner =
+                                        let hv : _ → embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner = elim
+                                          [ inl b ↦ grind only (b.value-is, b.as_slice-vals.ensures.value)
+                                          | inr b ↦ absurd (grind only (q, b.if-in_each.is)) ] in
+                                        hv known.if-in_each.branch in
+                                    mk_same bf' suf' bbf'_s (grind only (q, eh))
+                                      (grind only (hvi', a.i.is, a.i-is)) (grind only (hts', a.i.is, a.i-is))
+                                      (grind only (q, eelem, a.append-in-Void.ensures.tags, a.stack-is))
+                                      (grind only (sl, a.i.is, a.i-is))
+                                      (grind only (a.i.is, a.i-is))
+                                      (grind only (q, dts, sj, lengths, eelem, a.in-Void.is, a.build_attrs.ensures.value, vals_e, a.void_element-h.ensures.value, core_void_element_bytes-eq, a.append-in-Void.ensures.value, a.append-in-Void.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, a.i.is, a.i-is, append_assoc))
+                                      (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                                  bbf hc)
+                              (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                        | inr r3 ↦
+                            let h4 : _ → T = elim
+                              [ inl a ↦
+                                  view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                    (λ fs1 hc hm.
+                                      view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                        (λ bf' suf' _ bbf' _ _ efs1 _.
+                                          absurd (grind only (q, a.in-Slot.is, hm, efs1, bbf', sf_blocks-append fs_out (bf' ∷ suf'))))
+                                        bbf hc)
+                                    (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                              | inr r4 ↦
+                                  let h5 : _ → T = elim
+                                    [ inl a ↦
+                                        view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                          (λ fs1 hc hm.
+                                            view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                              (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                                                let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                                    let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                                                let hts' : tok_skip (sf_blocks suf') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                                                    grind only (q, d0, a.in-Text.is, eblk) in
+                                                let hvi' : view_ok_from (fs_out ++ (bf' ∷ suf')) (drop (suc known.loop-i.i) tokens) ≡ true =
+                                                    grind only (a.in-Text.is, hm, efs1) in
+                                                let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hvi' hts' in
+                                                let vals_e : embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner =
+                                                    let hv : _ → embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner = elim
+                                                      [ inl b ↦ grind only (b.value-is, b.as_slice-vals.ensures.value)
+                                                      | inr b ↦ absurd (grind only (q, b.if-in_each.is)) ] in
+                                                    hv known.if-in_each.branch in
+                                                let ev_at = embed_values-at known.if-in_each.value.now a.in-Text.field-0 a.element-vals.value a.element-vals.is in
+                                                mk_same bf' suf' bbf'_s (grind only (q, eh))
+                                                  (grind only (hvi', a.i.is, a.i-is)) (grind only (hts', a.i.is, a.i-is))
+                                                  (grind only (q, eelem, a.append-in-Text.ensures.tags, a.stack-is))
+                                                  (grind only (sl, a.i.is, a.i-is))
+                                                  (grind only (a.i.is, a.i-is))
+                                                  (grind only (q, dts, sj, lengths, eelem, a.in-Text.is, ev_at, vals_e, a.as_str.ensures.value, a.text-h.ensures.value, core_escape_text-eq, a.append-in-Text.ensures.value, a.append-in-Text.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, a.i.is, a.i-is, append_assoc))
+                                                  (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                                              bbf hc)
+                                          (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                    | inr r5 ↦
+                                        let h6 : _ → T = elim
+                                          [ inl a ↦
+                                              let vals_e : embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner =
+                                                  let hv : _ → embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner = elim
+                                                    [ inl b ↦ grind only (b.value-is, b.as_slice-vals.ensures.value)
+                                                    | inr b ↦ absurd (grind only (q, b.if-in_each.is)) ] in
+                                                  hv known.if-in_each.branch in
+                                              let ev_at = embed_values-at known.if-in_each.value.now a.in-When.field-0 a.element-vals.value a.element-vals.is in
+                                              let bw : _ → T = elim
+                                                [ inl b ↦
+                                                    view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                      (λ fs1 hc hm.
+                                                        view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                          (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                                                            let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                                                let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                                                            let fs_in' = suf' ++ (sf_when ∷ []) in
+                                                            let hts' : tok_skip (sf_blocks fs_in') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                                                                grind only (q, d0, a.in-When.is, eblk, sf_blocks-append suf' (sf_when ∷ [])) in
+                                                            let hvi' : view_ok_from (fs_out ++ (bf' ∷ fs_in')) (drop (suc known.loop-i.i) tokens) ≡ true =
+                                                                grind only (a.in-When.is, hm, efs1, append_assoc) in
+                                                            let sl = step_lt_ends tokens fs_out fs_in' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hvi' hts' in
+                                                            let e_el : sf_elems fs_in' ≡ sf_elems fs_in = grind only (eelem, sf_elems-append suf' (sf_when ∷ [])) in
+                                                            mk_same bf' fs_in' bbf'_s (grind only (q, eh, sf_has_each-append suf' (sf_when ∷ [])))
+                                                              (grind only (hvi', b.i.is, b.i-is, a.i-is)) (grind only (hts', b.i.is, b.i-is, a.i-is))
+                                                              (grind only (q, e_el, a.stack-is))
+                                                              (grind only (sl, b.i.is, b.i-is, a.i-is))
+                                                              (grind only (b.i.is, b.i-is, a.i-is))
+                                                              (grind only (q, dts, sj, lengths, e_el, a.in-When.is, ev_at, vals_e, a.as_bool.ensures.value, b.if-as_bool.is, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, b.i.is, b.i-is, a.i-is))
+                                                              (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                                                          bbf hc)
+                                                      (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                | inr b ↦
+                                                    let me = known.block_ends-ends.ensures.match_ends oc known.loop-i.i known.element-tokens.value b.element-value.value known.element-tokens.is (grind only (a.in-When.is)) (grind only (b.deref.ensures.value, with_elements, b.element-value.is)) in
+                                                    view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                      (λ fs1 hc hm.
+                                                        view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                          (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                                                            let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                                                let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                                                            let vs = view_ok-skip (fs_out ++ (bf' ∷ suf')) [] sf_when (drop (suc known.loop-i.i) tokens) refl (grind only (a.in-When.is, hm, efs1, append_assoc)) in
+                                                            let se : suc b.element-value.value ≡ b.element-value.value + 1 = omega in
+                                                            let e_skip : drop (b.element-value.value + 1) tokens ≡ tok_skip 0 (drop (suc known.loop-i.i) tokens) = grind only (me.2, se) in
+                                                            let tc = tok_skip-comp (sf_blocks suf') 0 (drop (suc known.loop-i.i) tokens) in
+                                                            let ts_eq : tok_skip (sf_blocks suf') (drop (b.element-value.value + 1) tokens) ≡ drop (ends_at + 1) tokens =
+                                                                grind only (q, d0, a.in-When.is, eblk, e_skip, tc) in
+                                                            let sl = step_lt_ends tokens fs_out suf' bf' (b.element-value.value + 1) ends_at (grind only (q)) (grind only (me.0, me.1)) bbf' (grind only (vs, e_skip)) ts_eq in
+                                                            let suf_w = suf' ++ (sf_when ∷ []) in
+                                                            let sb = skip-body c fs_out suf_w bf' (drop (suc known.loop-i.i) tokens) bbf'_s (grind only (q, eh, sf_has_each-append suf' (sf_when ∷ []))) (grind only (a.in-When.is, hm, efs1, append_assoc)) 0 (grind only (sf_blocks-append suf' (sf_when ∷ []))) in
+                                                            let b_skip : skip 0 (body (drop (suc known.loop-i.i) ts)) ≡ body (drop (b.element-value.value + 1) ts) =
+                                                                grind only (sb, embed_toks-drop c tokens (suc known.loop-i.i), embed_toks-drop c tokens (b.element-value.value + 1), e_skip) in
+                                                            let ls = length-skip 0 (body (drop (suc known.loop-i.i) ts)) in
+                                                            let rb = render_body-fuel (length (body (drop (suc known.loop-i.i) ts))) (length (body (drop (b.element-value.value + 1) ts))) (embed_values known.loop-i.inner) (take (sf_elems fs_in) (stack_tags known.loop-i.stack)) (body (drop (b.element-value.value + 1) ts)) (grind only (ls, b_skip)) (grind) in
+                                                            mk_same bf' suf' bbf'_s (grind only (q, eh))
+                                                              (grind only (vs, e_skip, b.i.is, b.i-is, a.i-is)) (grind only (ts_eq, b.i.is, b.i-is, a.i-is))
+                                                              (grind only (q, eelem, a.stack-is))
+                                                              (grind only (sl, b.i.is, b.i-is, a.i-is))
+                                                              (grind only (me.0, b.i.is, b.i-is, a.i-is))
+                                                              (grind only (q, dts, sj, lengths, eelem, a.in-When.is, ev_at, vals_e, a.as_bool.ensures.value, b.if-as_bool.is, b_skip, rb, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, b.i.is, b.i-is, a.i-is))
+                                                              (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                                                          bbf hc)
+                                                      (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0)) ] in
+                                              bw a.if-as_bool.branch
+                                          | inr r6 ↦
+                                              let h7 : _ → T = elim
+                                                [ inl a ↦
+                                                    view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                      (λ fs1 hc hm.
+                                                        view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                          (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                                                            let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                                                let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                                                            close_when-cons fs_out bf' suf' (drop (suc known.loop-i.i) tokens) T
+                                                              (λ esuf _ _.
+                                                                let ck = close_when-ok (fs_out ++ (bf' ∷ [])) (drop (suc known.loop-i.i) tokens) (grind only (a.in-EndWhen.is, hm, efs1, esuf)) in
+                                                                absurd (grind only (q, eb, ck, fs_last-append fs_out (bf' ∷ []) (grind))))
+                                                              (λ suf'' eblk2 ee2 eh2 hv.
+                                                                let hts' : tok_skip (sf_blocks suf'') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                                                                    grind only (q, d0, a.in-EndWhen.is, eblk, eblk2) in
+                                                                let sl = step_lt_ends tokens fs_out suf'' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hv hts' in
+                                                                let e_el : sf_elems suf'' ≡ sf_elems fs_in = grind only (eelem, ee2) in
+                                                                mk_same bf' suf'' bbf'_s (grind only (q, eh, eh2))
+                                                                  (grind only (hv, a.i.is, a.i-is)) (grind only (hts', a.i.is, a.i-is))
+                                                                  (grind only (q, e_el, a.stack-is))
+                                                                  (grind only (sl, a.i.is, a.i-is))
+                                                                  (grind only (a.i.is, a.i-is))
+                                                                  (grind only (q, dts, sj, lengths, e_el, a.in-EndWhen.is, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, a.i.is, a.i-is))
+                                                                  (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                                                              bbf' (grind only (a.in-EndWhen.is, hm, efs1)))
+                                                          bbf hc)
+                                                      (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                | inr r7 ↦
+                                                    let h8 : _ → T = elim
+                                                      [ inl a ↦
+                                                          view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                            (λ fs1 hc hm.
+                                                              view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                (λ bf' suf' eb _ _ _ efs1 _.
+                                                                  absurd (grind only (q, eb, a.in-Each.is, hm, efs1, sf_has_each-append fs_out (bf' ∷ suf'))))
+                                                                bbf hc)
+                                                            (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                      | inr r8 ↦
+                                                          let h9 : _ → T = elim
+                                                            [ inl a ↦
+                                                                view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                  (λ fs1 hc hm.
+                                                                    view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                      (λ bf' suf' _ bbf' eblk eelem efs1 eh.
+                                                                        close_each-cons fs_out bf' suf' (drop (suc known.loop-i.i) tokens) T
+                                                                          (λ esuf eblk0 hv.
+                                                                            let ei : known.loop-i.i ≡ ends_at =
+                                                                                grind only (drop-suffix-eq tokens (suc known.loop-i.i) (ends_at + 1) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) (grind only (q)) (grind only (q, d0, a.in-EndEach.is, eblk, eblk0))) in
+                                                                            let el_in : sf_elems fs_in ≡ 0 = grind only (eelem, esuf) in
+                                                                            let rem_nil : rem ≡ [] = grind only (dts, a.in-EndEach.is) in
+                                                                            let be : _ → T = elim
+                                                                              [ inl b ↦
+                                                                                  is_each_tok-elim (get_elem? tokens known.loop-i.each_at) T
+                                                                                    (λ en ek ge.
+                                                                                      let me_each = known.block_ends-ends.ensures.match_ends oc known.loop-i.each_at (Token.Each en ek) ends_at ge refl q.2.2 in
+                                                                                      let se1 : suc known.loop-i.each_at ≡ known.loop-i.each_at + 1 = omega in
+                                                                                      let se2 : suc ends_at ≡ ends_at + 1 = omega in
+                                                                                      let z0 : sf_blocks [] ≡ 0 = refl in
+                                                                                      let sk : known.loop-i.each_k + 1 ≡ suc known.loop-i.each_k = omega in
+                                                                                      let sub : _ → T = elim
+                                                                                        [ inl c0 ↦
+                                                                                            let m_each : each_n ≡ c0.in-Each-tokens.field-0 = grind only (ge, c0.in-Each-tokens.is, known.loop-i.invariant, b.element-tokens-2.is) in
+                                                                                            let ev_list : c0.element-value.value ≡ get_or outer each_n (Value.Int (pos 0)) =
+                                                                                                let g_o = get_elem-in-bounds outer c0.in-Each-tokens.field-0 (Value.Int (pos 0)) (grind only (known.loop-i.invariant, known.ranges.c-invariant.view_refs known.loop-i.each_at b.element-tokens-2.value (grind only (known.loop-i.invariant, b.element-tokens-2.is)), c0.in-Each-tokens.is)) in
+                                                                                                grind only (c0.deref-list-in-Each.ensures.value, with_elements, c0.element-value.is, g_o, m_each) in
+                                                                                            let ev_at = embed_values-at outer each_n c0.element-value.value (grind only (c0.deref-list-in-Each.ensures.value, with_elements, c0.element-value.is, m_each)) in
+                                                                                            let eval_in_eq = eval_all-none-arg (c_strs c) (c_tys c) (embed_values b.as_slice-then-each_k-each_len.result.now) (pos 0) (c_shape c 4096) (embed_value b.list_item-then-each_k-each_len.result) (pos a.each_k.result) (c_nodes c) in
+                                                                                            let ri = render_items-step (each_fn each_n) b_body (suc known.loop-i.each_k) known.loop-i.each_len (grind only (a.each_k.is, b.if-each_k-each_len.is)) in
+                                                                                            ( grind only (q, b.i.is, b.i-is, a.i-is)
+                                                                                            , inr ( grind only (q, b.in_each-is, a.in_each-is)
+                                                                                                  , grind only (q, b.i.is, b.i-is, a.each_at-is, a.i-is)
+                                                                                                  , ( grind only (q, b.i.is, b.i-is, a.each_at-is, a.i-is)
+                                                                                                    , grind only (q, a.each_at-is)
+                                                                                                    , grind only (q, a.each_at-is)
+                                                                                                    , grind only (q, a.each_at-is)
+                                                                                                    , grind only (a.each_k.is, b.if-each_k-each_len.is, a.each_k-is, a.each_len-is)
+                                                                                                    , grind only (q, a.each_len-is)
+                                                                                                    , grind only (q, a.each_at-is, a.each_len-is)
+                                                                                                    , grind only (b.eval_all-inner-then-each_k-each_len.ensures.length, b.inner-is, a.inner-is)
+                                                                                                    , grind only (q, known.loop-i.invariant.4, b.as_slice-then-each_k-each_len.ensures.value, b.list_item-then-each_k-each_len.ensures.value, b.eval_all-inner-then-each_k-each_len.ensures.unnamed-2, eval_in_eq, c0.list-is, ev_list, ev_at, m_each, sk, a.each_at-is, a.each_k.is, a.each_k-is, a.inner-is, b.inner-is)
+                                                                                                    , ( fs_out , sf_each0 , []
+                                                                                                      , q.2.9.3
+                                                                                                      , refl
+                                                                                                      , inl refl
+                                                                                                      , grind only (vk0, a.each_at-is)
+                                                                                                      , grind only (vk0, b.i.is, b.i-is, a.each_at-is, a.i-is)
+                                                                                                      , grind only (me_each.2, se1, se2, z0, b.i.is, b.i-is, a.each_at-is, a.i-is)
+                                                                                                      , grind only (q, el_in, a.stack-is)
+                                                                                                      , grind only (q, known.loop-i.invariant.4, rem_nil, el_in, a.each_k.is, sk, ri, b.as_slice-then-each_k-each_len.ensures.value, b.list_item-then-each_k-each_len.ensures.value, b.eval_all-inner-then-each_k-each_len.ensures.unnamed-2, eval_in_eq, c0.list-is, ev_list, ev_at, m_each, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_at-is, a.each_len-is, a.each_k-is, b.inner-is, b.i.is, b.i-is, a.i-is, append_assoc, append-nil) ) ) ) )
+                                                                                        | inr c0 ↦ absurd (grind only (ge, c0.in_default.is, b.element-tokens-2.is)) ] in
+                                                                                      sub b.match-tokens-then-each_k-each_len.branch)
+                                                                                    q.2.3
+                                                                              | inr b ↦
+                                                                                  let e_len0 : known.loop-i.each_len - suc known.loop-i.each_k ≡ 0 =
+                                                                                      let hlt : _ → known.loop-i.each_len - suc known.loop-i.each_k ≡ 0 = elim
+                                                                                        [ inl w ↦ absurd (grind only (q, w.if-in_each-in-EndEach.is))
+                                                                                        | inr w ↦ grind only (q, a.each_k.is, w.if-each_k-each_len.is) ] in
+                                                                                      hlt b.not-then-in_each.branch in
+                                                                                  ( grind only (q, ei, b.i.is, b.i-is, a.i-is)
+                                                                                  , inl ( grind only (b.in_each-is, a.in_each-is)
+                                                                                        , ( fs_out
+                                                                                          , q.2.9.3
+                                                                                          , grind only (q, el_in, a.stack-is)
+                                                                                          , let si : known.match-tokens.i ≡ suc known.loop-i.i = grind only (b.i.is, b.i-is, a.i-is) in grind only (hv, si)
+                                                                                          , grind only (q, ei, el_in, rem_nil, e_len0, a.slots-is, a.stack-is, a.out-is, b.i.is, b.i-is, a.i-is, append-nil) ) ) ) ] in
+                                                                            be a.after-if-in_each.branch)
+                                                                          (λ suf'' eblk2 glx hv. absurd (grind only (q, eh, sf_has_each-last-each1 suf' glx)))
+                                                                          bbf' (grind only (a.in-EndEach.is, hm, efs1)))
+                                                                      bbf hc)
+                                                                  (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                            | inr r9 ↦
+                                                                let h10 : _ → T = elim
+                                                                  [ inl a ↦
+                                                                      let ev_at = embed_values-at known.if-in_each.value.now a.in-Textarea.field-2 a.element-vals.value a.element-vals.is in
+                                                                      view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                        (λ fs1 hc hm.
+                                                                          view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                            (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                                                                              let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                                                                  let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                                                                              let hts' : tok_skip (sf_blocks suf') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                                                                                  grind only (q, d0, a.in-Textarea.is, eblk) in
+                                                                              let hvi' : view_ok_from (fs_out ++ (bf' ∷ suf')) (drop (suc known.loop-i.i) tokens) ≡ true =
+                                                                                  grind only (a.in-Textarea.is, hm, efs1) in
+                                                                              let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hvi' hts' in
+                                                                              let vals_e : embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner =
+                                                                                  let hv : _ → embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner = elim
+                                                                                    [ inl b ↦ grind only (b.value-is, b.as_slice-vals.ensures.value)
+                                                                                    | inr b ↦ absurd (grind only (q, b.if-in_each.is)) ] in
+                                                                                  hv known.if-in_each.branch in
+                                                                              mk_same bf' suf' bbf'_s (grind only (q, eh))
+                                                                                (grind only (hvi', a.i.is, a.i-is)) (grind only (hts', a.i.is, a.i-is))
+                                                                                (grind only (q, eelem, a.append-in-Textarea.ensures.tags, a.stack-is))
+                                                                                (grind only (sl, a.i.is, a.i-is))
+                                                                                (grind only (a.i.is, a.i-is))
+                                                                                (grind only (q, dts, sj, lengths, eelem, a.in-Textarea.is, a.build_attrs-attrs-in-Textarea.ensures.value, vals_e, ev_at, a.as_str-in-Textarea.ensures.value, a.textarea.ensures.value, a.into_flow-h.ensures.value, core_element_bytes-eq, core_escape_text-eq, a.append-in-Textarea.ensures.value, a.append-in-Textarea.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, a.i.is, a.i-is, append_assoc))
+                                                                                (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                                                                            bbf hc)
+                                                                        (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                                  | inr r10 ↦
+                                                                      let h11 : _ → T = elim
+                                                                        [ inl a ↦
+                                                                            let ev_at = embed_values-at known.if-in_each.value.now a.in-Select.field-2 a.element-vals.value a.element-vals.is in
+                                                                            let ev_at2 = embed_values-at known.if-in_each.value.now a.in-Select.field-3 a.element-vals-2.value a.element-vals-2.is in
+                                                                            let ev_at3 = embed_values-at known.if-in_each.value.now a.in-Select.field-4 a.element-vals-3.value a.element-vals-3.is in
+                                                                            view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                              (λ fs1 hc hm.
+                                                                                view_step_child_cons fs_out bf fs_in known.element-tokens.value fs1 T
+                                                                                  (λ bf' suf' eb bbf' eblk eelem efs1 eh.
+                                                                                    let bbf'_s : (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) =
+                                                                                        let g : _ → (bf' ≡ sf_each0 ⊎ bf' ≡ sf_each1) = elim [ inl e ↦ grind only (q, e) | inr e ↦ inr e ] in g eb in
+                                                                                    let hts' : tok_skip (sf_blocks suf') (drop (suc known.loop-i.i) tokens) ≡ drop (ends_at + 1) tokens =
+                                                                                        grind only (q, d0, a.in-Select.is, eblk) in
+                                                                                    let hvi' : view_ok_from (fs_out ++ (bf' ∷ suf')) (drop (suc known.loop-i.i) tokens) ≡ true =
+                                                                                        grind only (a.in-Select.is, hm, efs1) in
+                                                                                    let sl = step_lt_ends tokens fs_out suf' bf' (suc known.loop-i.i) ends_at (grind only (q)) (grind only (known.loop-i.invariant, known.loop-i-test.is, known.len.ensures.value)) bbf' hvi' hts' in
+                                                                                    let vals_e : embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner =
+                                                                                        let hv : _ → embed_values known.if-in_each.value.now ≡ embed_values known.loop-i.inner = elim
+                                                                                          [ inl b ↦ grind only (b.value-is, b.as_slice-vals.ensures.value)
+                                                                                          | inr b ↦ absurd (grind only (q, b.if-in_each.is)) ] in
+                                                                                        hv known.if-in_each.branch in
+                                                                                    mk_same bf' suf' bbf'_s (grind only (q, eh))
+                                                                                      (grind only (hvi', a.i.is, a.i-is)) (grind only (hts', a.i.is, a.i-is))
+                                                                                      (grind only (q, eelem, a.append-in-Select.ensures.tags, a.stack-is))
+                                                                                      (grind only (sl, a.i.is, a.i-is))
+                                                                                      (grind only (a.i.is, a.i-is))
+                                                                                      (grind only (q, dts, sj, lengths, eelem, a.in-Select.is, a.build_attrs-attrs-in-Select.ensures.value, vals_e, ev_at, ev_at2, ev_at3, a.as_str-in-Select.ensures.value, a.select_html-h.ensures.value, a.append-in-Select.ensures.value, a.append-in-Select.ensures.tags, a.slots-is, a.stack-is, a.out-is, a.inner-is, a.each_len-is, a.each_k-is, a.i.is, a.i-is, append_assoc))
+                                                                                      (grind only (q, a.in_each-is, a.each_at-is, a.each_len-is, a.each_k-is, a.inner-is, a.slots-is)))
+                                                                                  bbf hc)
+                                                                              (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0))
+                                                                        | inr a ↦ view_step_child_ok (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value (drop (suc known.loop-i.i) tokens) T
+                                                                                    (λ fs1 hc hm. absurd (grind only (a.in-Control.is, hm)))
+                                                                                    (view_step_child (fs_out ++ (bf ∷ fs_in)) known.element-tokens.value) refl (grind only (q, d0)) ] in
+                                                                      h11 r10 ] in
+                                                                h10 r9 ] in
+                                                          h9 r8 ] in
+                                                    h8 r7 ] in
+                                              h7 r6 ] in
+                                        h6 r5 ] in
+                                  h5 r4 ] in
+                            h4 r3 ] in
+                      h3 r2 ] in
+                h2 r1 ] in
+          h1 known.match-tokens.branch ] in
+    let res : T = hmode known.loop-i.invariant.5 in
+    ( res.0
+    , known.loop-i.invariant.1
+    , known.loop-i.invariant.2
+    , known.loop-i.invariant.3
+    , known.loop-i.invariant.4
+    , res.1 )

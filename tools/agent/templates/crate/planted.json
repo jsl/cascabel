@@ -1,0 +1,8 @@
+[
+  {"name": "Level::new lets MAX_LEVEL + 1 through", "file": "src/lib.rt",
+   "old": "if value > MAX_LEVEL {", "new": "if value > MAX_LEVEL + 1 {"},
+  {"name": "clamp returns high below the range", "file": "src/lib.rt",
+   "old": "    if value < low {\n        low", "new": "    if value < low {\n        high"},
+  {"name": "Level::get halves the value", "file": "src/lib.rt",
+   "old": "        self.value\n    }", "new": "        self.value / 2\n    }"}
+]

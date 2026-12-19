@@ -1,0 +1,75 @@
+-- Specs for crate `cascabel_flash`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, false, leb, ltb, take, true, ℕ, ◌≡◌, ◌≤◌, ◌<◌,
+    ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌&&◌, ◌∷◌, length
+pub from Rattle.cascabel_core.specs use header_value_ok
+pub from Rattle.cascabel_crypto.specs use all_bytes, hex, hex_decode_spec, hex_ok
+from Rattle.cascabel_flash.types use
+    ErrorKind, NotFound, Forbidden, MethodNotAllowed, PayloadTooLarge, Unprocessable, TooManyRequests,
+    Internal, Unavailable
+
+-- `n` as 8 big-endian bytes.
+abbrev pub be8 : ℕ → List ℕ
+be8 n =
+    n / 72057594037927936 ∷ n / 281474976710656 % 256 ∷ n / 1099511627776 % 256 ∷ n / 4294967296 % 256
+      ∷ n / 16777216 % 256 ∷ n / 65536 % 256 ∷ n / 256 % 256 ∷ n % 256 ∷ []
+
+-- The payload of a flash: version 1, the expiry, the catalogue indices.
+abbrev pub encode : ℕ → List ℕ → List ℕ
+encode expires keys = 1 ∷ (be8 expires ++ keys)
+
+-- Every index is below `n`.
+abbrev pub below : ℕ → List ℕ → Bool
+below n [] = true
+below n (k ∷ rest) = ltb k n && below n rest
+
+-- ---------------------------------------------------------------------------
+-- Cookies
+-- ---------------------------------------------------------------------------
+
+
+-- `__Host-flash=`
+abbrev pub cookie_prefix : List ℕ
+cookie_prefix = 95 ∷ 95 ∷ 72 ∷ 111 ∷ 115 ∷ 116 ∷ 45 ∷ 102 ∷ 108 ∷ 97 ∷ 115 ∷ 104 ∷ 61 ∷ []
+
+-- `; Path=/; Secure; HttpOnly; SameSite=Lax`
+abbrev pub cookie_tail : List ℕ
+cookie_tail =
+    59 ∷ 32 ∷ 80 ∷ 97 ∷ 116 ∷ 104 ∷ 61 ∷ 47 ∷ 59 ∷ 32 ∷ 83 ∷ 101 ∷ 99 ∷ 117 ∷ 114 ∷ 101 ∷ 59 ∷ 32 ∷ 72 ∷ 116
+      ∷ 116 ∷ 112 ∷ 79 ∷ 110 ∷ 108 ∷ 121 ∷ 59 ∷ 32 ∷ 83 ∷ 97 ∷ 109 ∷ 101 ∷ 83 ∷ 105 ∷ 116 ∷ 101 ∷ 61 ∷ 76 ∷ 97 ∷ 120 ∷ []
+
+-- `__Host-flash=; Max-Age=0` then the tail: the value that expires the cookie.
+abbrev pub clear_text : List ℕ
+clear_text =
+    (95 ∷ 95 ∷ 72 ∷ 111 ∷ 115 ∷ 116 ∷ 45 ∷ 102 ∷ 108 ∷ 97 ∷ 115 ∷ 104 ∷ 61 ∷ 59 ∷ 32 ∷ 77 ∷ 97 ∷ 120 ∷ 45 ∷ 65
+      ∷ 103 ∷ 101 ∷ 61 ∷ 48 ∷ []) ++ cookie_tail
+
+-- Starts with `__Host-flash=` and ends with the fixed attributes.
+abbrev pub flash_attributes : List ℕ → Type 0
+flash_attributes bytes = (take 13 bytes ≡ cookie_prefix) × (drop (length bytes - 40) bytes ≡ cookie_tail)
+
+-- `Set-Cookie: VALUE` CR LF.
+abbrev pub set_cookie_line : List ℕ → List ℕ
+set_cookie_line v = (83 ∷ 101 ∷ 116 ∷ 45 ∷ 67 ∷ 111 ∷ 111 ∷ 107 ∷ 105 ∷ 101 ∷ 58 ∷ 32 ∷ []) ++ v ++ (13 ∷ 10 ∷ [])
+
+-- ---------------------------------------------------------------------------
+-- Error kinds
+-- ---------------------------------------------------------------------------
+
+
+abbrev pub status : ErrorKind → ℕ
+status NotFound = 404
+status Forbidden = 403
+status MethodNotAllowed = 405
+status PayloadTooLarge = 413
+status Unprocessable = 422
+status TooManyRequests = 429
+status Internal = 500
+status Unavailable = 503
+
+-- `; Max-Age=300`
+abbrev pub max_age_300 : List ℕ
+max_age_300 = 59 ∷ 32 ∷ 77 ∷ 97 ∷ 120 ∷ 45 ∷ 65 ∷ 103 ∷ 101 ∷ 61 ∷ 51 ∷ 48 ∷ 48 ∷ []

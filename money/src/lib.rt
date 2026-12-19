@@ -1,0 +1,347 @@
+// cascabel_money: exact decimal numbers and money, as plain Rattle.
+//
+// `Decimal` is a sign, a magnitude below 10^18 and a scale of at most 18 digits: the value
+// (−1)^neg · mag / 10^scale. Every operation is exact or rounds once, by a `Rounding` the
+// caller names; nothing here uses a float. `Money<C>` is an amount in minor units of the
+// currency `C`, a marker type, so adding two currencies does not type-check. Allocation
+// splits an amount by ratios so that the parts add up to the whole. Conversion between
+// currencies goes only through a `Rate<From, To>` value.
+//
+// Why 18 digits: every intermediate product (at most 10^36) fits in a u128, so no operation
+// needs wide arithmetic, and every amount in minor units fits an i64 (a BIGINT column).
+//
+// Every public function is `#[total]`. Contracts refer to `specs/Lib.antt`; what a verified
+// build has checked is in ../PROOF-STATUS.md. An unproved build skips all of it and has no
+// run-time bounds or overflow checks here.
+
+#![targets("x86_64-linux")]
+
+// The crate is split into modules of about a few hundred lines each. The types that
+// contracts cite as `types.NAME` (Error, Rounding, Decimal, Money, Percent, TaxLine, Rate)
+// and their checked constructors stay here, at the crate root, so contract text and goal
+// names for the types are unchanged; their operations are in the modules:
+//   decimal.rt   Decimal arithmetic (add, sub, mul, div, rescale, compare)
+//   text.rt      Decimal text: format, parse, the round trip
+//   currency.rt  CurrencyInfo, the ISO 4217 table, the `Currency` marker types
+//   allocate.rt  allocation of minor units by ratios
+//   amount.rt    Money<C> operations
+//   tax.rt       Percent, TaxLine and Rate operations
+//   tagged.rt    AnyMoney operations (an amount whose currency is a run-time value) and
+//                the exact seams between AnyMoney and Money<C>
+
+pub mod decimal;
+pub mod text;
+pub mod currency;
+pub mod allocate;
+pub mod amount;
+pub mod tax;
+pub mod tagged;
+
+pub use text::canonical_round_trip;
+pub use currency::{
+    currency, currency_at, Currency, CurrencyInfo, AUD, BRL, CAD, CHF, CLF, CURRENCY_COUNT, EUR, GBP, JPY,
+    KWD, MXN, USD,
+};
+pub use allocate::{allocate_minor, MAX_PARTS};
+pub use tagged::{minor_round_trip, text_round_trip};
+
+use core::marker::PhantomData;
+
+// ---------------------------------------------------------------------------
+// Limits and errors
+// ---------------------------------------------------------------------------
+
+/// The largest magnitude of a coefficient: 10^18 − 1.
+pub const MAX_COEFFICIENT: u128 = 999999999999999999;
+/// The largest scale (digits after the point).
+pub const MAX_SCALE: u8 = 18;
+
+/// What can go wrong. `code()` is stable and machine-readable.
+#[derive(Clone, Copy, Drop)]
+pub enum Error {
+    /// The exact result needs more than 18 digits.
+    Overflow,
+    /// A scale above 18 was asked for or would be needed.
+    ScaleTooLarge,
+    /// Division by zero.
+    DivideByZero,
+    /// Text that is not `-?[0-9]+(\.[0-9]+)?`.
+    Syntax,
+    /// More digits after the point than the currency has, where rounding was not asked for.
+    Inexact,
+    /// Allocation with no ratios, or ratios that are all zero.
+    NoRatios,
+    /// A conversion rate that is zero or negative.
+    RateNotPositive,
+    /// A negative amount where the declaration allows none.
+    Negative,
+    /// A currency code that is not in the table.
+    UnknownCurrency,
+    /// An amount declared for one currency used as another.
+    CurrencyMismatch,
+    /// Allocation into more than `MAX_PARTS` parts.
+    TooManyParts,
+    /// A currency that is in the table but not in the set an app declared for a field.
+    CurrencyNotDeclared,
+}
+
+impl Error {
+    /// The stable code, `money.` followed by the variant in snake case.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            Error::Overflow => "money.overflow",
+            Error::ScaleTooLarge => "money.scale_too_large",
+            Error::DivideByZero => "money.divide_by_zero",
+            Error::Syntax => "money.syntax",
+            Error::Inexact => "money.inexact",
+            Error::NoRatios => "money.no_ratios",
+            Error::RateNotPositive => "money.rate_not_positive",
+            Error::Negative => "money.negative",
+            Error::UnknownCurrency => "money.unknown_currency",
+            Error::CurrencyMismatch => "money.currency_mismatch",
+            Error::TooManyParts => "money.too_many_parts",
+            Error::CurrencyNotDeclared => "money.currency_not_declared",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Powers of ten and rounding (on magnitudes)
+// ---------------------------------------------------------------------------
+
+/// 10^k, for k ≤ 36.
+#[total]
+pub fn pow10(k: u8) -> u128
+    requires { k ≤ 36 }
+    ensures { result ≡ 10 ^ k }
+    ensures small { k ≤ 18 → result ≤ 1000000000000000000 }
+    ensures positive { 0 < result }
+{
+    match k {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        3 => 1000,
+        4 => 10000,
+        5 => 100000,
+        6 => 1000000,
+        7 => 10000000,
+        8 => 100000000,
+        9 => 1000000000,
+        10 => 10000000000,
+        11 => 100000000000,
+        12 => 1000000000000,
+        13 => 10000000000000,
+        14 => 100000000000000,
+        15 => 1000000000000000,
+        16 => 10000000000000000,
+        17 => 100000000000000000,
+        18 => 1000000000000000000,
+        19 => 10000000000000000000,
+        20 => 100000000000000000000,
+        21 => 1000000000000000000000,
+        22 => 10000000000000000000000,
+        23 => 100000000000000000000000,
+        24 => 1000000000000000000000000,
+        25 => 10000000000000000000000000,
+        26 => 100000000000000000000000000,
+        27 => 1000000000000000000000000000,
+        28 => 10000000000000000000000000000,
+        29 => 100000000000000000000000000000,
+        30 => 1000000000000000000000000000000,
+        31 => 10000000000000000000000000000000,
+        32 => 100000000000000000000000000000000,
+        33 => 1000000000000000000000000000000000,
+        34 => 10000000000000000000000000000000000,
+        35 => 100000000000000000000000000000000000,
+        _ => 1000000000000000000000000000000000000,
+    }
+}
+
+/// How a result that does not fit the scale is rounded. All four are symmetric: they act on
+/// the magnitude, so −2.5 rounds as 2.5 does, with the sign kept (Python's `ROUND_HALF_EVEN`,
+/// `ROUND_HALF_UP`, `ROUND_DOWN`, `ROUND_UP`).
+#[derive(Clone, Copy, Drop)]
+pub enum Rounding {
+    /// To the nearest; a tie goes to the even neighbour (banker's rounding).
+    HalfEven,
+    /// To the nearest; a tie goes away from zero.
+    HalfUp,
+    /// Toward zero (truncation).
+    Down,
+    /// Away from zero.
+    Up,
+}
+
+impl Rounding {
+    /// The name used in reviews and JSON.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Rounding::HalfEven => "half_even",
+            Rounding::HalfUp => "half_up",
+            Rounding::Down => "down",
+            Rounding::Up => "up",
+        }
+    }
+}
+
+/// n / d rounded by `mode`. The four modes are defined in specs/Lib.antt (`round`), and
+/// specs/Facts.antt proves that each is the rounding it is named for.
+#[total]
+pub fn round_div(n: u128, d: u128, mode: Rounding) -> u128
+    requires { 0 < d }
+    requires { n < 2 ^ 127 }
+    ensures { result ≡ specs.round mode n d }
+{
+    let q = n / d;
+    let r = n % d;
+    let up = match mode {
+        Rounding::Down => false,
+        Rounding::Up => r > 0,
+        Rounding::HalfUp => r >= d - r,
+        Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    };
+    if up { q + 1 } else { q }
+}
+
+// ---------------------------------------------------------------------------
+// Decimal
+// ---------------------------------------------------------------------------
+
+/// An exact decimal: (−1)^neg · mag / 10^scale. Zero is never negative, so equal values at
+/// equal scales have equal fields. The only constructors check, so a `Decimal` in hand is
+/// within the limits.
+#[derive(Clone, Copy, Drop)]
+pub struct Decimal {
+    neg: bool,
+    mag: u128,
+    scale: u8,
+    ghost ok: { (mag ≤ 999999999999999999) × (scale ≤ 18) × (neg ≡ true → 0 < mag) },
+}
+
+/// The checked constructor every other one goes through. A zero magnitude drops the sign.
+#[total]
+fn make(neg: bool, mag: u128, scale: u8) -> Result<Decimal, Error>
+    ensures fits {
+        (d : types.Decimal) → result ≡ Ok d →
+        (d.mag ≡ mag) × (d.scale ≡ scale) × (d.neg ≡ (neg && ltb 0 mag)) }
+    ensures refused {
+        (e : types.Error) → result ≡ Err e →
+          ((e ≡ types.Error.Overflow) × (999999999999999999 < mag)) ⊎ ((e ≡ types.Error.ScaleTooLarge) × (18 < scale)) }
+{
+    if scale > MAX_SCALE {
+        return Err(Error::ScaleTooLarge);
+    }
+    if mag > MAX_COEFFICIENT {
+        return Err(Error::Overflow);
+    }
+    Ok(Decimal { neg: neg && mag > 0, mag, scale })
+}
+
+/// m · 10^k for m ≤ 10^18 − 1 and k ≤ 18: below 10^36, so it cannot overflow.
+#[total]
+fn scale_up(m: u128, k: u8) -> u128
+    requires { m ≤ 999999999999999999 }
+    requires { k ≤ 18 }
+    ensures { result ≡ m * 10 ^ k }
+    ensures bound { result ≤ 999999999999999999 * 1000000000000000000 }
+{
+    m * pow10(k)
+}
+
+
+// ---------------------------------------------------------------------------
+// Money
+// ---------------------------------------------------------------------------
+
+/// An amount of the currency `C`, in its minor units: (−1)^neg · minor / 10^exponent. Zero
+/// is never negative. `exponent` is always `C`'s (every constructor reads it from `C::info`),
+/// and is kept in the value so that contracts can state amounts as decimals. Built only by
+/// the checked functions below.
+#[derive(Clone, Copy, Drop)]
+pub struct Money<C> {
+    neg: bool,
+    minor: u128,
+    exponent: u8,
+    currency: PhantomData<C>,
+    ghost ok: { (minor ≤ 999999999999999999) × (neg ≡ true → 0 < minor) × (exponent ≤ 4) },
+}
+
+/// The checked constructor every other one goes through.
+#[total]
+fn money<C: Currency>(neg: bool, minor: u128, exponent: u8) -> Result<Money<C>, Error>
+    requires { exponent ≤ 4 }
+    ensures {
+        (m : types.Money C) → result ≡ Ok m →
+        (m.minor ≡ minor) × (m.neg ≡ (neg && ltb 0 minor)) × (m.exponent ≡ exponent) }
+    ensures overflow { result ≡ Err types.Error.Overflow → 999999999999999999 < minor }
+{
+    if minor > MAX_COEFFICIENT {
+        return Err(Error::Overflow);
+    }
+    Ok(Money { neg: neg && minor > 0, minor, exponent, currency: PhantomData })
+}
+
+// ---------------------------------------------------------------------------
+// Money whose currency is data
+// ---------------------------------------------------------------------------
+
+/// An amount of a currency held as a value, in its minor units: (−1)^neg · minor /
+/// 10^currency.exponent. For a currency read from a row, a form or JSON, where `Money<C>`
+/// would need one `match` arm per currency. Zero is never negative. Built only by the checked
+/// functions of tagged.rt; arithmetic on two amounts refuses different currencies with
+/// `CurrencyMismatch` (a value, where `Money<C>` gives a compile error), and
+/// `Money::from_any` / `Money::to_any` move between the two forms exactly.
+#[derive(Clone, Copy, Drop)]
+pub struct AnyMoney {
+    neg: bool,
+    minor: u128,
+    currency: CurrencyInfo,
+    ghost ok: { (minor ≤ 999999999999999999) × (neg ≡ true → 0 < minor) },
+}
+
+/// The checked constructor every other one goes through.
+#[total]
+fn any_money(neg: bool, minor: u128, currency: CurrencyInfo) -> Result<AnyMoney, Error>
+    ensures {
+        (m : types.AnyMoney) → result ≡ Ok m →
+        (m.minor ≡ minor) × (m.neg ≡ (neg && ltb 0 minor)) × (m.currency ≡ currency) }
+    ensures refused { (e : types.Error) → result ≡ Err e → (e ≡ types.Error.Overflow) × (999999999999999999 < minor) }
+{
+    if minor > MAX_COEFFICIENT {
+        return Err(Error::Overflow);
+    }
+    Ok(AnyMoney { neg: neg && minor > 0, minor, currency })
+}
+
+// ---------------------------------------------------------------------------
+// Percentages, tax and rates
+// ---------------------------------------------------------------------------
+
+/// A percentage such as 21 or 7.25, with at most 16 digits after the point so that the
+/// fraction (value / 100) is a `Decimal`.
+#[derive(Clone, Copy, Drop)]
+pub struct Percent {
+    value: Decimal,
+    ghost ok: { value.scale ≤ 16 },
+}
+
+/// One taxed line. The rounding point is the line: `tax` is `net` times the rate, rounded
+/// once to the minor unit, and `gross` is `net + tax` exactly.
+#[derive(Clone, Copy, Drop)]
+pub struct TaxLine<C> {
+    net: Money<C>,
+    tax: Money<C>,
+    gross: Money<C>,
+}
+
+/// How many units of `To` one unit of `From` buys. Positive by construction.
+#[derive(Clone, Copy, Drop)]
+pub struct Rate<From, To> {
+    value: Decimal,
+    from: PhantomData<From>,
+    to: PhantomData<To>,
+    ghost ok: { (value.neg ≡ false) × (0 < value.mag) },
+}

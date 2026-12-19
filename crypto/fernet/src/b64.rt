@@ -1,0 +1,64 @@
+// Padded base64url (RFC 4648 §5 with `=` padding), the spelling Fernet keys and tokens use.
+//
+// cascabel_crypto's base64url is unpadded, with one accepted spelling per value (proved
+// canonical there). Fernet's is the same alphabet padded with `=` to a multiple of four
+// characters. This module adds and checks the padding and leaves the rest to the proved
+// decoder, so the padded form also has exactly one accepted spelling: no missing or extra
+// `=`, no `+` or `/`, no whitespace, no non-zero padding bits.
+
+use cascabel_crypto::codec::{base64url_decode, base64url_encode};
+
+/// The `=` signs a body of `n` unpadded characters needs: 2 when n ≡ 2 (mod 4), 1 when
+/// n ≡ 3, else 0 (a body of n ≡ 1 is never written).
+#[total]
+fn padding_for(n: usize) -> usize
+    ensures { result ≤ 2 }
+{
+    if n % 4 == 2 {
+        2
+    } else if n % 4 == 3 {
+        1
+    } else {
+        0
+    }
+}
+
+/// `input` in padded base64url.
+#[total]
+pub(crate) fn encode(input: &[u8]) -> Vec<u8> {
+    let mut out = base64url_encode(input);
+    let n = padding_for(out.len());
+    let mut i: usize = 0;
+    while i < n {
+        out.push(61);
+        i += 1;
+    }
+    out
+}
+
+/// The bytes whose padded base64url is exactly `text`, or `None`.
+#[total]
+pub(crate) fn decode(text: &[u8]) -> Option<Vec<u8>> {
+    let len = text.len();
+    if len % 4 != 0 {
+        return None;
+    }
+    // The body ends before the trailing `=`s (at most two).
+    let mut body = len;
+    if body > 0 && text[body - 1] == 61 {
+        body -= 1;
+        if body > 0 && text[body - 1] == 61 {
+            body -= 1;
+        }
+    }
+    if len - body != padding_for(body) {
+        return None;
+    }
+    let mut unpadded: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < body {
+        unpadded.push(text[i]);
+        i += 1;
+    }
+    base64url_decode(unpadded.as_slice())
+}

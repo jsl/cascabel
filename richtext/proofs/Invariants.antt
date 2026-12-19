@@ -1,0 +1,70 @@
+-- Loop invariants, loop measures and recursion sizes for crate `cascabel_richtext`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, ⊤, ◌&&◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_richtext.crate.given use
+    inline-code_close-given, inline-tokenize-given, render-render_range-given, render-render_range-size-type,
+    render-is_lang-given, render-is_plain-given, render-content_len-given, plain-push_text-given, plain-text_of-given, plain-plain_line-given
+from Rattle.cascabel_richtext.types use MAX_DEPTH
+from Rattle.cascabel_richtext.specs use IsRich, all_lang, all_plain, plain_ok, line_ok, trail, content_len
+
+-- Each step moves `j` forward, never past `end`.
+abbrev pub inline-code_close {𝓁} : inline-code_close-given {𝓁, _}
+inline-code_close = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. now.end - now.j;
+}
+
+abbrev pub inline-tokenize {𝓁} : inline-tokenize-given {𝓁, _}
+inline-tokenize = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.end - now.i;
+  loop-k = λ now. ⊤;
+}
+
+-- A nested call is one level deeper, and the depth never passes MAX_DEPTH.
+abbrev pub render-render_range-size {𝓁} : render-render_range-size-type {𝓁}
+render-render_range-size policy events start depth = MAX_DEPTH - depth
+
+abbrev pub render-render_range {𝓁} : render-render_range-given {𝓁, _}
+render-render_range = record {
+  loop-i = λ now. (now.args.start ≤ now.i) × IsRich now.args.policy.now now.acc;
+  loop-i-measure = λ now. length now.events - now.i;
+}
+
+abbrev pub render-is_lang {𝓁} : render-is_lang-given {𝓁, _}
+render-is_lang = record {
+  loop-b = λ now. (now.ok && all_lang now.b-iterator) ≡ all_lang now.lang.now;
+}
+
+abbrev pub render-is_plain {𝓁} : render-is_plain-given {𝓁, _}
+render-is_plain = record {
+  loop-b = λ now. (now.ok && all_plain now.b-iterator) ≡ all_plain now.input.now;
+}
+
+-- `n` bytes are read and `cut` is where the last non-space among them ends; `trail` finishes
+-- the count over the bytes still to come.
+abbrev pub render-content_len {𝓁} : render-content_len-given {𝓁, _}
+render-content_len = record {
+  loop-b = λ now. (now.n + length now.b-iterator ≡ length now.input.now) × (now.cut ≤ now.n)
+    × (trail now.cut now.n now.b-iterator ≡ content_len now.input.now);
+}
+
+abbrev pub plain-push_text {𝓁} : plain-push_text-given {𝓁, _}
+plain-push_text = record {
+  loop-b = λ now. plain_ok now.out.old ≡ true;
+}
+
+abbrev pub plain-text_of {𝓁} : plain-text_of-given {𝓁, _}
+plain-text_of = record {
+  loop-event = λ now. plain_ok now.out ≡ true;
+}
+
+abbrev pub plain-plain_line {𝓁} : plain-plain_line-given {𝓁, _}
+plain-plain_line = record {
+  loop-b = λ now. line_ok now.out ≡ true;
+  loop-_round = λ now. now.cut ≤ now.args.max_len;
+}

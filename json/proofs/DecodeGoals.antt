@@ -1,0 +1,1575 @@
+-- Goal answers for `Stack::top`, `close_array`, `close_object`, `place`, `key`,
+-- `value_start`, `step`, and `decode_with`.
+from RattleGenerated.Prelude use ThisTarget
+mod DecodeGoals ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Some, [], eqb, false, inl, inr, leb, true, length, take, drop, ℕ,
+    ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌||◌
+from native.List use get_elem?, length-append, length-drop, length-reverse, take-length, take_of_length-le, take-append-drop, take-add, drop-drop, take_left, drop_left
+from std.List use append_assoc, append-nil, reverse, reverse-cons, reverse-reverse
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, with_last
+from Rattle.cascabel_json.types use Frame, Open, Expect, ErrorKind, Step, Placed
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, inil, icons, mnil, mcons,
+    Val, Elems, Membs, val_null, val_true, val_false, val_num, val_str, val_arr_empty, val_arr, val_obj_empty, val_obj,
+    lit_null, lit_true, lit_false, number_ok, is_ws, all_ws, is_digit, StringText, Limits, Accepts, Rejects,
+    items_of, members_of, items_len, members_len, depth, items_depth, members_depth, ok_nodes, ok_items, ok_members, distinct_keys
+from Rattle.cascabel_json.specs.Decoder use
+    is_delim, follows, nonws, items_append, members_append, JFrame, mk_member,
+    PartialElems, PartialElemsComma, PartialMembs, PartialMembsComma, PartialMembsColon,
+    FramesBoundsOk, Plug, GramCtx, RemOuter, RemValue, RemKeyVal, RemTarget, RemState,
+    ValueOpen, ValueComplete, StepContinueSound, StepCompleteSound, PlaceNestedFrames
+from Rattle.cascabel_json.crate.proofs.Unambiguous use
+    cancel-left, cancel-right, ws-split, follows-ws, follows-allws, val-nonws, text-nonws, val-first,
+    number-det', number_ok-head, string-det', inv-null2, inv-true, inv-false, inv-numhead, inv-str, inv-arr, inv-obj
+from Rattle.cascabel_json.crate.proofs.DecoderLemmas use
+    ws-append, ws-not-nonws, ws-no-nonws-tail, nonws_from_skip_ws, frames_bounds_depth, val-first-not-other, snoc_inj, rev_snoc, drop-take-split, take-add-slice, leb-max,
+    items_of-append, members_of-append, items_len-of, items_len-append, members_len-of, members_len-append,
+    partial_elems_comma-nil, partial_membs_comma-nil, partial_elems-snoc-comma, partial_membs-snoc-comma,
+    partial_membs_colon-from-comma, partial_elems-from-comma, partial_membs-from-colon,
+    plug_append_ws, gram_ctx_append_ws, rem_outer-follows, rem_state_from_accepts,
+    rem_value_open_depth, rem_state_open_array, rem_state_open_object, rem_state_after_key,
+    rem_state_next_array_comma, rem_state_next_object_comma,
+    frames_bounds_place_array, frames_bounds_place_member, rem_state_place_array, rem_state_place_member
+from Rattle.cascabel_json.crate.needs use
+    impl-Stack-top-returns-clause-some_arr-goal,
+    impl-Stack-top-returns-clause-some_obj-goal,
+    impl-Stack-top-returns-clause-some_mem-goal,
+    close_array-returns-clause-fails-goal,
+    close_object-returns-clause-fails-goal,
+    place-returns-then-len-max_container_len-clause-no_refuse_rem-goal,
+    place-returns-clause-no_refuse_rem-goal,
+    key-returns-then-input-ne34-clause-err_complete-goal,
+    key-returns-in-Err-clause-err_complete-goal,
+    key-returns-then-colon-len-clause-err_complete-goal,
+    key-returns-then-input-ne58-clause-err_complete-goal,
+    key-returns-then-len-max_container_len-clause-err_complete-goal,
+    key-returns-clause-continues-goal,
+    key-returns-clause-err_complete-goal,
+    value_start-returns-then-b-eq91-clause-continues-goal,
+    value_start-returns-then-b-eq91-clause-err_complete-goal,
+    value_start-returns-then-b-eq123-clause-continues-goal,
+    value_start-returns-then-b-eq123-clause-err_complete-goal,
+    value_start-returns-then-b-eq34-clause-completes-goal,
+    value_start-returns-then-b-eq34-clause-err_complete-goal,
+    value_start-returns-then-is_digit-clause-completes-goal,
+    value_start-returns-then-is_digit-clause-err_complete-goal,
+    value_start-returns-else-b-eq110-clause-err_complete-goal,
+    value_start-returns-clause-completes-goal,
+    value_start-returns-clause-err_complete-goal,
+    value_start-returns-then-b-eq34-clause-comp_det-goal,
+    value_start-returns-then-is_digit-clause-comp_det-goal,
+    value_start-returns-clause-comp_det-goal,
+    step-returns-clause-sound_cont-goal,
+    step-returns-clause-sound_comp-goal,
+    step-returns-clause-rem_fail-goal,
+    step-returns-clause-rem_cont-goal,
+    step-returns-clause-rem_comp-goal,
+    decode_with-returns-then-pos-len-clause-rejected-goal,
+    decode_with-returns-in-Fail-clause-rejected-goal,
+    decode_with-returns-in-Refused-clause-rejected-goal,
+    decode_with-returns-then-end-len-clause-rejected-goal,
+    decode_with-returns-in-Root-clause-accepted-goal,
+    decode_with-scan-preserved-goal
+
+-- ---------------------------------------------------------------------------
+-- `Stack::top`
+-- ---------------------------------------------------------------------------
+
+pub impl-Stack-top-returns-clause-some_arr {𝓁} : impl-Stack-top-returns-clause-some_arr-goal {𝓁}
+impl-Stack-top-returns-clause-some_arr known eq =
+    let n = known.len-n.result in
+    let at : get_elem? known.args.self.now.frames (n - 1) ≡ Some known.element-value.value =
+        grind (known.deref.ensures.value, known.element-value.is) in
+    let split : known.args.self.now.frames ≡ take (n - 1) known.args.self.now.frames ++ [ known.element-value.value ] =
+        with_last known.args.self.now.frames (n - 1) (omega (known.if-n-eq0.is, known.len-n.ensures.value)) at in
+    let fk = known.frame_kind.ensures.arr (grind (eq)) in
+    (take (n - 1) known.args.self.now.frames, fk.0, grind (split, fk.1))
+
+pub impl-Stack-top-returns-clause-some_obj {𝓁} : impl-Stack-top-returns-clause-some_obj-goal {𝓁}
+impl-Stack-top-returns-clause-some_obj known eq =
+    let n = known.len-n.result in
+    let at : get_elem? known.args.self.now.frames (n - 1) ≡ Some known.element-value.value =
+        grind (known.deref.ensures.value, known.element-value.is) in
+    let split : known.args.self.now.frames ≡ take (n - 1) known.args.self.now.frames ++ [ known.element-value.value ] =
+        with_last known.args.self.now.frames (n - 1) (omega (known.if-n-eq0.is, known.len-n.ensures.value)) at in
+    let fk = known.frame_kind.ensures.obj (grind (eq)) in
+    (take (n - 1) known.args.self.now.frames, fk.0, fk.1, grind (split, fk.2))
+
+pub impl-Stack-top-returns-clause-some_mem {𝓁} : impl-Stack-top-returns-clause-some_mem-goal {𝓁}
+impl-Stack-top-returns-clause-some_mem known eq =
+    let n = known.len-n.result in
+    let at : get_elem? known.args.self.now.frames (n - 1) ≡ Some known.element-value.value =
+        grind (known.deref.ensures.value, known.element-value.is) in
+    let split : known.args.self.now.frames ≡ take (n - 1) known.args.self.now.frames ++ [ known.element-value.value ] =
+        with_last known.args.self.now.frames (n - 1) (omega (known.if-n-eq0.is, known.len-n.ensures.value)) at in
+    let fk = known.frame_kind.ensures.mem (grind (eq)) in
+    (take (n - 1) known.args.self.now.frames, fk.0, fk.1, fk.2, grind (split, fk.3))
+
+-- ---------------------------------------------------------------------------
+-- `close_array` and `close_object`
+-- ---------------------------------------------------------------------------
+
+pub close_array-returns-clause-fails {𝓁} : close_array-returns-clause-fails-goal {𝓁}
+close_array-returns-clause-fails known offset kind ef =
+    ( grind (ef, known.match-pop.branch)
+    , λ items rest eq_old.
+        elim known.match-pop.branch [
+          inl w1 ↦
+            elim w1.match-pop-in-Some.branch [
+              inl w2 ↦ absurd (grind (ef, w1.value-2-is, w2.value-2-is))
+            | inr w2 ↦
+                let p = known.pop.ensures.popped w1.in-Some.field-0 w1.in-Some.is in
+                let s = snoc_inj _ _ _ _ (sym p ∙ eq_old) in
+                absurd (grind (w2.in_default.is, s.1)) ]
+        | inr w1 ↦
+            let p = known.pop.ensures.empty w1.in-None.is in
+            let len_z : 0 ≡ length (rest ++ [ Frame.Array items ]) = ap length (sym p.0 ∙ eq_old) in
+            absurd (omega only (len_z, length-append rest [ Frame.Array items ])) ] )
+
+pub close_object-returns-clause-fails {𝓁} : close_object-returns-clause-fails-goal {𝓁}
+close_object-returns-clause-fails known offset kind ef =
+    ( grind (ef, known.match-pop.branch)
+    , λ members offsets rest eq_old hdk.
+        elim known.match-pop.branch [
+          inl w1 ↦
+            elim w1.match-pop-in-Some.branch [
+              inl w2 ↦
+                let p = known.pop.ensures.popped w1.in-Some.field-0 w1.in-Some.is in
+                let f_eq : w1.in-Some.field-0 ≡ Frame.Object members offsets = (snoc_inj _ _ _ _ (sym p ∙ eq_old)).1 in
+                let m_eq : members ≡ w2.in-Object.members = grind (sym w2.in-Object.is ∙ f_eq) in
+                elim w2.match-duplicate.branch [
+                  inl w3 ↦ absurd (grind (ef, w1.value-2-is, w2.value-2-is, w3.value-is))
+                | inr w3 ↦
+                    elim w2.match-duplicate_keys.branch [
+                      inl r ↦
+                        let fd = r.find_duplicate-duplicate.ensures.some w3.in-Some-duplicate.field-0 (sym r.duplicate-is ∙ w3.in-Some-duplicate.is) in
+                        absurd (grind (fd, m_eq, r.in-Reject.is, known.fields_of-limits.is, hdk))
+                    | inr k ↦ absurd (grind (k.duplicate-is, w3.in-Some-duplicate.is)) ] ]
+            | inr w2 ↦
+                let p = known.pop.ensures.popped w1.in-Some.field-0 w1.in-Some.is in
+                let s = snoc_inj _ _ _ _ (sym p ∙ eq_old) in
+                absurd (grind (w2.in_default.is, s.1)) ]
+        | inr w1 ↦
+            let p = known.pop.ensures.empty w1.in-None-pop.is in
+            let len_z : 0 ≡ length (rest ++ [ Frame.Object members offsets ]) = ap length (sym p.0 ∙ eq_old) in
+            absurd (omega only (len_z, length-append rest [ Frame.Object members offsets ])) ] )
+
+-- ---------------------------------------------------------------------------
+-- `place`
+-- ---------------------------------------------------------------------------
+
+pub place-returns-then-len-max_container_len-clause-no_refuse_rem {𝓁} : place-returns-then-len-max_container_len-clause-no_refuse_rem-goal {𝓁}
+place-returns-then-len-max_container_len-clause-no_refuse_rem known z ro kind er =
+    let p = known.pop.ensures.popped known.in-Some.field-0 known.in-Some.is in
+    let r1 : reverse known.args.stack.old.frames ≡ known.in-Some.field-0 ∷ reverse known.borrow-pop.new.frames =
+        ap reverse p ∙ rev_snoc known.borrow-pop.new.frames known.in-Some.field-0 in
+    let rev_eq : reverse known.args.stack.old.frames ≡ Frame.Array known.in-Array.items ∷ reverse known.borrow-pop.new.frames =
+        r1 ∙ ap (λ f. f ∷ reverse known.borrow-pop.new.frames) known.in-Array.is in
+    let ro' : RemOuter known.args.limits.now (Frame.Array known.in-Array.items ∷ reverse known.borrow-pop.new.frames) known.args.value z =
+        subst (λ r. RemOuter known.args.limits.now r known.args.value z) rev_eq ro in
+    elim ro' [
+      inl q ↦ absurd (grind (q.3, known.len.ensures.value, known.if-len-max_container_len.is, known.fields_of-limits.is))
+    | inr q ↦
+        let la = items_len-append (items_of (known.in-Array.items ++ [ known.args.value ])) q.3 in
+        let lo = items_len-of (known.in-Array.items ++ [ known.args.value ]) in
+        let lap = length-append known.in-Array.items [ known.args.value ] in
+        absurd (grind (q.7, la, lo, lap, known.len.ensures.value, known.if-len-max_container_len.is, known.fields_of-limits.is)) ]
+
+pub place-returns-clause-no_refuse_rem {𝓁} : place-returns-clause-no_refuse_rem-goal {𝓁}
+place-returns-clause-no_refuse_rem known z ro kind er =
+    elim known.match-pop.branch [
+      inl w1 ↦ absurd (grind (er, w1.value-2-is))
+    | inr w1 ↦
+        let p = known.pop.ensures.popped w1.in-Some.field-0 w1.in-Some.is in
+        let inv_lim : length known.args.stack.old.frames ≤ known.args.stack.old.limit = known.ranges.stack-invariant.bounded in
+        let len_pop : length known.args.stack.old.frames ≡ length known.borrow-pop.new.frames + 1 =
+            ap length p ∙ length-append known.borrow-pop.new.frames [ w1.in-Some.field-0 ] in
+        let lim_pop : known.borrow-pop.new.limit ≡ known.args.stack.old.limit = known.pop.ensures.limit in
+        elim w1.match-pop-in-Some.branch [
+          inl w2 ↦
+            elim w2.match-push.branch [
+              inl w3 ↦ absurd (grind (er, w1.value-2-is, w2.value-2-is, w3.value-is))
+            | inr w3 ↦
+                let f = w2.push-in-Array.ensures.full w3.in-Err.field-0 w3.in-Err.is in
+                absurd (omega only (inv_lim, len_pop, lim_pop, f.2)) ]
+        | inr (inl w2) ↦
+            elim w2.match-push-in-Member.branch [
+              inl w3 ↦ absurd (grind (er, w1.value-2-is, w2.value-2-is, w3.value-is))
+            | inr w3 ↦
+                let f = w2.push-in-Member-2.ensures.full w3.in-Err-push.field-0 w3.in-Err-push.is in
+                absurd (omega only (inv_lim, len_pop, lim_pop, f.2)) ]
+        | inr (inr w2) ↦
+            let r1 : reverse known.args.stack.old.frames ≡ w1.in-Some.field-0 ∷ reverse known.borrow-pop.new.frames =
+                ap reverse p ∙ rev_snoc known.borrow-pop.new.frames w1.in-Some.field-0 in
+            let rev_eq : reverse known.args.stack.old.frames ≡ Frame.Object w2.in-Object.members w2.in-Object.offsets ∷ reverse known.borrow-pop.new.frames =
+                r1 ∙ ap (λ f. f ∷ reverse known.borrow-pop.new.frames) w2.in-Object.is in
+            absurd (subst (λ r. RemOuter known.args.limits.now r known.args.value z) rev_eq ro) ] ]
+
+-- ---------------------------------------------------------------------------
+-- `key`
+-- ---------------------------------------------------------------------------
+
+pub key-returns-then-input-ne34-clause-err_complete {𝓁} : key-returns-then-input-ne34-clause-err_complete-goal {𝓁}
+key-returns-then-input-ne34-clause-err_complete known members offsets rest rev_eq rkv offset kind ef =
+    let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+    absurd (grind (dn, known.if-input-ne34.is, rkv.7, rkv.8.1))
+
+pub key-returns-in-Err-clause-err_complete {𝓁} : key-returns-in-Err-clause-err_complete-goal {𝓁}
+key-returns-in-Err-clause-err_complete known members offsets rest rev_eq rkv offset kind ef =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let k_txt = rkv.0 in
+    let end_p = pos + length k_txt in
+    let diff_eq : end_p - pos ≡ length k_txt = omega in
+    let tl : take (end_p - pos) (drop pos inp) ≡ k_txt =
+        grind (diff_eq, rkv.7, take_left k_txt (rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4))))) in
+    let st' : StringText (take (end_p - pos) (drop pos inp)) rkv.5 =
+        subst (λ s. StringText s rkv.5) (sym tl) rkv.8 in
+    known.parse_string.ensures.err known.in-Err.field-0 known.in-Err.is end_p rkv.5 st'
+
+pub key-returns-then-colon-len-clause-err_complete {𝓁} : key-returns-then-colon-len-clause-err_complete-goal {𝓁}
+key-returns-then-colon-len-clause-err_complete known members offsets rest rev_eq rkv offset kind ef =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let after_s = known.in-Ok.field-0.1 in
+    let colon = known.skip_ws-colon.result in
+    let ps = known.parse_string.ensures.ok known.in-Ok.field-0.0 after_s known.in-Ok.is in
+    let ds = drop-take-split pos after_s inp (omega only ps.0) ps.1 in
+    let e1 : take (after_s - pos) (drop pos inp) ++ drop after_s inp ≡ rkv.0 ++ (rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4)))) =
+        sym ds ∙ rkv.7 in
+    let sd = string-det' (drop after_s inp) (rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4)))) ps.2 rkv.8 e1 in
+    let rem_eq : drop after_s inp ≡ rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4))) =
+        cancel-left (take (after_s - pos) (drop pos inp)) _ _ (grind (e1, sd.0)) in
+    let ws = known.skip_ws-colon.ensures.value in
+    let col_le = ws.1 ps.1 in
+    let col_eq : colon ≡ length inp = omega (col_le, known.if-colon-len.is, known.len.ensures.value) in
+    let len_d : length (drop after_s inp) ≤ colon - after_s =
+        omega (col_eq, length-drop after_s inp) in
+    let tk_all : take (colon - after_s) (drop after_s inp) ≡ drop after_s inp =
+        take_of_length-le (drop after_s inp) len_d in
+    let allws_rem : all_ws (drop after_s inp) ≡ true =
+        subst (λ s. all_ws s ≡ true) tk_all (ws.2 ps.1) in
+    ws-no-nonws-tail rkv.1 (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4))) (subst (λ s. all_ws s ≡ true) rem_eq allws_rem) refl
+
+pub key-returns-then-input-ne58-clause-err_complete {𝓁} : key-returns-then-input-ne58-clause-err_complete-goal {𝓁}
+key-returns-then-input-ne58-clause-err_complete known members offsets rest rev_eq rkv offset kind ef =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let after_s = known.in-Ok.field-0.1 in
+    let colon = known.skip_ws-colon.result in
+    let ps = known.parse_string.ensures.ok known.in-Ok.field-0.0 after_s known.in-Ok.is in
+    let ds = drop-take-split pos after_s inp (omega only ps.0) ps.1 in
+    let e1 : take (after_s - pos) (drop pos inp) ++ drop after_s inp ≡ rkv.0 ++ (rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4)))) =
+        sym ds ∙ rkv.7 in
+    let sd = string-det' (drop after_s inp) (rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4)))) ps.2 rkv.8 e1 in
+    let rem_eq : drop after_s inp ≡ rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4))) =
+        cancel-left (take (after_s - pos) (drop pos inp)) _ _ (grind (e1, sd.0)) in
+    let ws = known.skip_ws-colon.ensures.value in
+    let col_lt : colon < length inp = omega (known.if-colon-len.is, known.len.ensures.value) in
+    let ds2 = drop-take-split after_s colon inp (ws.0) (omega only col_lt) in
+    let dn2 = drop_next inp colon known.element-input-2.is in
+    let nws_col : is_ws known.element-input-2.value ≡ false = ws.3 col_lt known.element-input-2.value (drop (colon + 1) inp) dn2 in
+    let w_sp = ws-split (take (colon - after_s) (drop after_s inp)) rkv.1
+        (known.element-input-2.value ∷ drop (colon + 1) inp) (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4)))
+        (ws.2 ps.1) rkv.9 (grind (nws_col)) refl (sym (grind (ds2, dn2)) ∙ rem_eq) in
+    absurd (grind (known.if-input-ne58.is, w_sp.1))
+
+pub key-returns-then-len-max_container_len-clause-err_complete {𝓁} : key-returns-then-len-max_container_len-clause-err_complete-goal {𝓁}
+key-returns-then-len-max_container_len-clause-err_complete known members offsets rest rev_eq rkv offset kind ef =
+    let p = known.pop.ensures.popped known.in-Some.field-0 known.in-Some.is in
+    let r1 : reverse known.args.stack.old.frames ≡ known.in-Some.field-0 ∷ reverse known.borrow-pop.new.frames =
+        ap reverse p ∙ rev_snoc known.borrow-pop.new.frames known.in-Some.field-0 in
+    let r2 : Frame.Object members offsets ∷ rest ≡ Frame.Object known.in-Object.members known.in-Object.offsets ∷ reverse known.borrow-pop.new.frames =
+        sym rev_eq ∙ r1 ∙ ap (λ f. f ∷ reverse known.borrow-pop.new.frames) known.in-Object.is in
+    let m_eq : known.in-Object.members ≡ members = grind (r2) in
+    elim rkv.14 [
+      inl q ↦ absurd (grind (q.3, m_eq, known.len-in-Object.ensures.value, known.if-len-max_container_len.is, known.fields_of-limits.is))
+    | inr q ↦
+        let la = members_len-append (members_of (members ++ ((rkv.5, rkv.6) ∷ []))) q.3 in
+        let lo = members_len-of (members ++ ((rkv.5, rkv.6) ∷ [])) in
+        let lap = length-append members ((rkv.5, rkv.6) ∷ []) in
+        absurd (grind (q.7, la, lo, lap, m_eq, known.len-in-Object.ensures.value, known.if-len-max_container_len.is, known.fields_of-limits.is)) ]
+
+pub key-returns-clause-continues {𝓁} : key-returns-clause-continues-goal {𝓁}
+key-returns-clause-continues known nxt after ec =
+    elim known.match-pop.branch [
+      inr w1 ↦ absurd (grind (ec, w1.value-2-is))
+    | inl w1 ↦
+        elim w1.match-pop-in-Some.branch [
+          inr w2 ↦ absurd (grind (ec, w1.value-2-is, w2.value-2-is))
+        | inl w2 ↦
+            elim w2.match-push.branch [
+              inr w3 ↦ absurd (grind (ec, w1.value-2-is, w2.value-2-is, w3.value-is))
+            | inl w3 ↦
+                let inp = known.args.input.now in
+                let pos = known.args.pos in
+                let after_s = known.in-Ok.field-0.1 in
+                let colon = known.skip_ws-colon.result in
+                let ps = known.parse_string.ensures.ok known.in-Ok.field-0.0 after_s known.in-Ok.is in
+                let ws = known.skip_ws-colon.ensures.value in
+                let col_lt : colon < length inp = omega (known.if-colon-len.is, known.len.ensures.value) in
+                let eq_aft : after ≡ colon + 1 = grind (ec, w1.value-2-is, w2.value-2-is, w3.value-is) in
+                let ds1 = drop-take-split pos after_s inp (omega only ps.0) ps.1 in
+                let ds2 = drop-take-split after_s colon inp ws.0 (omega only col_lt) in
+                let dn2 = drop_next inp colon known.element-input-2.is in
+                let drop_eq : drop pos inp ≡ take (after_s - pos) (drop pos inp) ++ (take (colon - after_s) (drop after_s inp) ++ (58 ∷ drop after inp)) =
+                    grind (ds1, ds2, dn2, known.if-input-ne58.is, eq_aft) in
+                let pop_eq : known.args.stack.old.frames ≡ known.borrow-pop.new.frames ++ [ Frame.Object w2.in-Object.members w2.in-Object.offsets ] =
+                    known.pop.ensures.popped w1.in-Some.field-0 w1.in-Some.is ∙ ap (λ f. known.borrow-pop.new.frames ++ [ f ]) w2.in-Object.is in
+                let push_eq = (w2.push-in-Object.ensures.pushed (grind (w3.in-Ok-push.is))).0 in
+                let new_eq : known.args.stack.new.frames ≡ known.borrow-pop.new.frames ++ [ mk_member w2.in-Object.members (w2.in-Object.offsets ++ [ pos ]) known.in-Ok.field-0.0 ] =
+                    push_eq ∙ ap (λ os. known.borrow-pop.new.frames ++ [ mk_member w2.in-Object.members os known.in-Ok.field-0.0 ]) w2.push.ensures.value in
+                ( omega (ps.0, ws.0, eq_aft)
+                , omega (col_lt, eq_aft)
+                , grind (ec, w1.value-2-is, w2.value-2-is, w3.value-is)
+                , ( w2.in-Object.members, w2.in-Object.offsets, known.in-Ok.field-0.0, known.borrow-pop.new.frames
+                  , take (after_s - pos) (drop pos inp), take (colon - after_s) (drop after_s inp)
+                  , pop_eq, new_eq
+                  , grind (w2.len-in-Object.ensures.value, w2.if-len-max_container_len.is, known.fields_of-limits.is)
+                  , drop_eq, ps.2, ws.2 ps.1 ) ) ] ] ]
+
+pub key-returns-clause-err_complete {𝓁} : key-returns-clause-err_complete-goal {𝓁}
+key-returns-clause-err_complete known members offsets rest rev_eq rkv offset kind ef =
+    elim known.match-pop.branch [
+      inr w1 ↦
+        let p = known.pop.ensures.empty w1.in-None.is in
+        let l1 : length (reverse known.args.stack.old.frames) ≡ 0 =
+            length-reverse known.args.stack.old.frames ∙ ap length p.0 in
+        absurd (omega (l1, ap length rev_eq))
+    | inl w1 ↦
+        elim w1.match-pop-in-Some.branch [
+          inr w2 ↦
+            let p = known.pop.ensures.popped w1.in-Some.field-0 w1.in-Some.is in
+            let r1 : reverse known.args.stack.old.frames ≡ w1.in-Some.field-0 ∷ reverse known.borrow-pop.new.frames =
+                ap reverse p ∙ rev_snoc known.borrow-pop.new.frames w1.in-Some.field-0 in
+            absurd (grind (sym rev_eq ∙ r1, w2.in_default.is))
+        | inl w2 ↦
+            elim w2.match-push.branch [
+              inl w3 ↦ absurd (grind (ef, w1.value-2-is, w2.value-2-is, w3.value-is))
+            | inr w3 ↦
+                let inv_lim : length known.args.stack.old.frames ≤ known.args.stack.old.limit = known.ranges.stack-invariant.bounded in
+                let p = known.pop.ensures.popped w1.in-Some.field-0 w1.in-Some.is in
+                let len_pop : length known.args.stack.old.frames ≡ length known.borrow-pop.new.frames + 1 =
+                    ap length p ∙ length-append known.borrow-pop.new.frames [ w1.in-Some.field-0 ] in
+                let lim_pop : known.borrow-pop.new.limit ≡ known.args.stack.old.limit = known.pop.ensures.limit in
+                let f = w2.push-in-Object.ensures.full w3.in-Err-push.field-0 w3.in-Err-push.is in
+                absurd (omega only (inv_lim, len_pop, lim_pop, f.2)) ] ] ]
+
+-- ---------------------------------------------------------------------------
+-- `value_start`
+-- ---------------------------------------------------------------------------
+
+pub value_start-returns-then-b-eq91-clause-continues {𝓁} : value_start-returns-then-b-eq91-clause-continues-goal {𝓁}
+value_start-returns-then-b-eq91-clause-continues known next after ec =
+    let oc = known.open.ensures.continues next after ec in
+    let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+    ( omega (oc.1, known.requires)
+    , omega (oc.1, known.requires)
+    , oc.1
+    , oc.3
+    , inl (oc.0, grind (oc.2, known.new.ensures.value), grind (dn, known.if-b-eq91.is)) )
+
+pub value_start-returns-then-b-eq91-clause-err_complete {𝓁} : value_start-returns-then-b-eq91-clause-err_complete-goal {𝓁}
+value_start-returns-then-b-eq91-clause-err_complete known hlim rv offset kind ef =
+    let of = known.open.ensures.fails offset kind ef in
+    let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+    let rv' : RemValue known.args.limits.now (reverse known.args.stack.old.frames) (91 ∷ drop (known.args.pos + 1) known.args.input.now) =
+        subst (RemValue known.args.limits.now (reverse known.args.stack.old.frames)) (grind (dn, known.if-b-eq91.is)) rv in
+    let dep = rem_value_open_depth known.args.limits.now (reverse known.args.stack.old.frames) 91 (drop (known.args.pos + 1) known.args.input.now) (inl refl) rv' in
+    let lr = length-reverse known.args.stack.old.frames in
+    absurd (omega only (hlim, of.1, dep, lr))
+
+pub value_start-returns-then-b-eq123-clause-continues {𝓁} : value_start-returns-then-b-eq123-clause-continues-goal {𝓁}
+value_start-returns-then-b-eq123-clause-continues known next after ec =
+    let oc = known.open-then-b-eq123.ensures.continues next after ec in
+    let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+    ( omega (oc.1, known.requires)
+    , omega (oc.1, known.requires)
+    , oc.1
+    , oc.3
+    , inr (oc.0, grind (oc.2, known.new-then-b-eq123.ensures.value, known.new-then-b-eq123-2.ensures.value), grind (dn, known.if-b-eq123.is)) )
+
+pub value_start-returns-then-b-eq123-clause-err_complete {𝓁} : value_start-returns-then-b-eq123-clause-err_complete-goal {𝓁}
+value_start-returns-then-b-eq123-clause-err_complete known hlim rv offset kind ef =
+    let of = known.open-then-b-eq123.ensures.fails offset kind ef in
+    let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+    let rv' : RemValue known.args.limits.now (reverse known.args.stack.old.frames) (123 ∷ drop (known.args.pos + 1) known.args.input.now) =
+        subst (RemValue known.args.limits.now (reverse known.args.stack.old.frames)) (grind (dn, known.if-b-eq123.is)) rv in
+    let dep = rem_value_open_depth known.args.limits.now (reverse known.args.stack.old.frames) 123 (drop (known.args.pos + 1) known.args.input.now) (inr refl) rv' in
+    let lr = length-reverse known.args.stack.old.frames in
+    absurd (omega only (hlim, of.1, dep, lr))
+
+pub value_start-returns-then-b-eq34-clause-completes {𝓁} : value_start-returns-then-b-eq34-clause-completes-goal {𝓁}
+value_start-returns-then-b-eq34-clause-completes known v after ec =
+    elim known.match-parse_string.branch [
+      inr w ↦ absurd (grind (ec, w.value-2-is))
+    | inl w ↦
+        let ps = known.parse_string.ensures.ok w.in-Ok.field-0.0 w.in-Ok.field-0.1 w.in-Ok.is in
+        let eqs : (v ≡ jstr w.in-Ok.field-0.0) × (after ≡ w.in-Ok.field-0.1) = grind (ec, w.value-2-is) in
+        ( ap (λ s. s.frames) known.end-stack
+        , ( grind (ps.0, eqs.1)
+          , grind (ps.1, eqs.1)
+          , subst (λ x. Val (take (after - known.args.pos) (drop known.args.pos known.args.input.now)) x) (sym eqs.0)
+              (val_str (take (after - known.args.pos) (drop known.args.pos known.args.input.now)) w.in-Ok.field-0.0
+                (subst (λ x. StringText x w.in-Ok.field-0.0) (grind (eqs.1)) ps.2))
+          , grind (eqs.0)
+          , grind (eqs.0) ) ) ]
+
+pub value_start-returns-then-b-eq34-clause-err_complete {𝓁} : value_start-returns-then-b-eq34-clause-err_complete-goal {𝓁}
+value_start-returns-then-b-eq34-clause-err_complete known hlim rv offset kind ef =
+    elim known.match-parse_string.branch [
+      inl w ↦ absurd (grind (ef, w.value-2-is))
+    | inr w ↦
+        let h = val-first rv.4 in
+        let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+        let eb : h.0 ≡ 34 = grind (dn, rv.3, h.2, known.if-b-eq34.is) in
+        let is = inv-str rv.4 h.0 h.1 h.2 eb in
+        let t_txt = rv.0 in
+        let end_p = known.args.pos + length t_txt in
+        let diff_eq : end_p - known.args.pos ≡ length t_txt = omega in
+        let tl : take (end_p - known.args.pos) (drop known.args.pos known.args.input.now) ≡ t_txt =
+            grind (diff_eq, rv.3, take_left t_txt rv.1) in
+        let st' : StringText (take (end_p - known.args.pos) (drop known.args.pos known.args.input.now)) is.0 =
+            subst (λ s. StringText s is.0) (sym tl) is.1 in
+        known.parse_string.ensures.err w.in-Err.field-0 w.in-Err.is end_p is.0 st' ]
+
+pub value_start-returns-then-is_digit-clause-completes {𝓁} : value_start-returns-then-is_digit-clause-completes-goal {𝓁}
+value_start-returns-then-is_digit-clause-completes known v after ec =
+    elim known.match-scan_number.branch [
+      inr w ↦ absurd (grind (ec, w.value-2-is))
+    | inl w ↦
+        let sn = known.scan_number.ensures.value w.in-Ok-scan_number.field-0.0 w.in-Ok-scan_number.field-0.1 w.in-Ok-scan_number.is in
+        let eqs : (v ≡ jnum w.in-Ok-scan_number.field-0.0) × (after ≡ w.in-Ok-scan_number.field-0.1) = grind (ec, w.value-2-is) in
+        let t_eq : take (after - known.args.pos) (drop known.args.pos known.args.input.now) ≡ w.in-Ok-scan_number.field-0.0 =
+            grind (sn.2, eqs.1) in
+        ( ap (λ s. s.frames) known.end-stack
+        , ( grind (sn.0, eqs.1)
+          , grind (sn.1, eqs.1)
+          , subst (λ t. Val t v) (sym t_eq) (subst (λ x. Val w.in-Ok-scan_number.field-0.0 x) (sym eqs.0) (val_num w.in-Ok-scan_number.field-0.0 sn.4))
+          , grind (eqs.0)
+          , grind (eqs.0, sn.3, known.fields_of-limits.is) ) ) ]
+
+pub value_start-returns-then-is_digit-clause-err_complete {𝓁} : value_start-returns-then-is_digit-clause-err_complete-goal {𝓁}
+value_start-returns-then-is_digit-clause-err_complete known hlim rv offset kind ef =
+    elim known.match-scan_number.branch [
+      inl w ↦ absurd (grind (ef, w.value-2-is))
+    | inr w ↦
+        let b = known.element-input.value in
+        let b_head : (eqb b 45 || is_digit b) ≡ true =
+            elim known.after-if-b-eq45-2.branch [
+              inl l ↦ grind (l.if-b-eq45.is)
+            | inr r ↦ grind (r.is_digit.ensures.spec, r.if-is_digit.is) ] in
+        let h = val-first rv.4 in
+        let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+        let eb : h.0 ≡ b = grind (dn, rv.3, h.2) in
+        let inh = inv-numhead rv.4 h.0 h.1 h.2 (grind (eb, b_head)) in
+        let ok_n : ok_nodes known.args.limits.now (jnum rv.0) ≡ true =
+            subst (λ x. ok_nodes known.args.limits.now x ≡ true) inh.1 rv.6 in
+        let fz = rem_outer-follows rv.7 in
+        known.scan_number.ensures.err_complete w.in-Err-scan_number.field-0 w.in-Err-scan_number.is
+          rv.0 rv.1 rv.3 inh.0 fz (grind (ok_n, known.fields_of-limits.is)) ]
+
+pub value_start-returns-else-b-eq110-clause-err_complete {𝓁} : value_start-returns-else-b-eq110-clause-err_complete-goal {𝓁}
+value_start-returns-else-b-eq110-clause-err_complete known hlim rv offset kind ef =
+    let h = val-first rv.4 in
+    let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+    let eb : h.0 ≡ known.element-input.value = grind (dn, rv.3, h.2) in
+    val-first-not-other rv.4 h.0 h.1 h.2
+      (grind (eb, known.if-b-eq91.is)) (grind (eb, known.if-b-eq123.is))
+      (grind (eb, known.if-b-eq34.is)) (grind (eb, known.if-b-eq45.is))
+      (grind (eb, known.is_digit.ensures.spec, known.if-is_digit.is))
+      (grind (eb, known.if-b-eq116.is)) (grind (eb, known.if-b-eq102.is))
+      (grind (eb, known.if-b-eq110.is))
+
+pub value_start-returns-clause-completes {𝓁} : value_start-returns-clause-completes-goal {𝓁}
+value_start-returns-clause-completes known v after ec =
+    elim known.match-literal.branch [
+      inr w ↦ absurd (grind (ec, w.value-is))
+    | inl w ↦
+        let lt = known.literal.ensures.value w.in-Ok-literal.field-0 w.in-Ok-literal.is in
+        let eq_aft : after ≡ w.in-Ok-literal.field-0 = grind (ec, w.value-is) in
+        let pos = known.args.pos in
+        let inp = known.args.input.now in
+        let word = known.if-b-eq116.value-field-0.now in
+        let t_eq : take (after - pos) (drop pos inp) ≡ word =
+            grind (eq_aft, lt.0, lt.2, take_left word (drop w.in-Ok-literal.field-0 inp)) in
+        elim known.if-b-eq116.branch [
+          inl b_t ↦
+            let w_eq : word ≡ lit_true = grind (b_t.value-field-0-is) in
+            let v_eq : v ≡ jbool true = grind (ec, w.value-is, b_t.value-field-1-is) in
+            ( ap (λ s. s.frames) known.end-stack
+            , ( grind (eq_aft, lt.0, w_eq)
+              , grind (eq_aft, lt.1)
+              , subst (λ x. Val (take (after - pos) (drop pos inp)) x) (sym v_eq)
+                  (subst (λ t. Val t (jbool true)) (sym (t_eq ∙ w_eq)) val_true)
+              , grind (v_eq)
+              , grind (v_eq) ) )
+        | inr b_nt ↦
+            elim b_nt.if-b-eq102.branch [
+              inl b_f ↦
+                let w_eq : word ≡ lit_false = grind (b_nt.value-field-0-is, b_f.value-field-0-is) in
+                let v_eq : v ≡ jbool false = grind (ec, w.value-is, b_nt.value-field-1-is, b_f.value-field-1-is) in
+                ( ap (λ s. s.frames) known.end-stack
+                , ( grind (eq_aft, lt.0, w_eq)
+                  , grind (eq_aft, lt.1)
+                  , subst (λ x. Val (take (after - pos) (drop pos inp)) x) (sym v_eq)
+                      (subst (λ t. Val t (jbool false)) (sym (t_eq ∙ w_eq)) val_false)
+                  , grind (v_eq)
+                  , grind (v_eq) ) )
+            | inr b_n ↦
+                let w_eq : word ≡ lit_null = grind (b_nt.value-field-0-is, b_n.value-field-0-is) in
+                let v_eq : v ≡ jnull = grind (ec, w.value-is, b_nt.value-field-1-is, b_n.value-field-1-is) in
+                ( ap (λ s. s.frames) known.end-stack
+                , ( grind (eq_aft, lt.0, w_eq)
+                  , grind (eq_aft, lt.1)
+                  , subst (λ x. Val (take (after - pos) (drop pos inp)) x) (sym v_eq)
+                      (subst (λ t. Val t jnull) (sym (t_eq ∙ w_eq)) val_null)
+                  , grind (v_eq)
+                  , grind (v_eq) ) ) ] ] ]
+
+pub value_start-returns-clause-err_complete {𝓁} : value_start-returns-clause-err_complete-goal {𝓁}
+value_start-returns-clause-err_complete known hlim rv offset kind ef =
+    elim known.match-literal.branch [
+      inl w ↦ absurd (grind (ef, w.value-is))
+    | inr w ↦
+        let le = known.literal.ensures.err w.in-Err-literal.field-0 w.in-Err-literal.is in
+        let h = val-first rv.4 in
+        let dn = drop_next known.args.input.now known.args.pos known.element-input.is in
+        let eb : h.0 ≡ known.element-input.value = grind (dn, rv.3, h.2) in
+        elim known.if-b-eq116.branch [
+          inl b_t ↦
+            let it = inv-true rv.4 h.0 h.1 h.2 (eb ∙ b_t.if-b-eq116.is) in
+            let w_eq : known.if-b-eq116.value-field-0.now ≡ lit_true = grind (b_t.value-field-0-is) in
+            le.1 rv.1 (rv.3 ∙ grind (it.0, w_eq))
+        | inr b_nt ↦
+            elim b_nt.if-b-eq102.branch [
+              inl b_f ↦
+                let inf = inv-false rv.4 h.0 h.1 h.2 (eb ∙ b_f.if-b-eq102.is) in
+                let w_eq : known.if-b-eq116.value-field-0.now ≡ lit_false = grind (b_nt.value-field-0-is, b_f.value-field-0-is) in
+                le.1 rv.1 (rv.3 ∙ grind (inf.0, w_eq))
+            | inr b_n ↦
+                let inn = inv-null2 rv.4 h.0 h.1 h.2 (eb ∙ b_n.if-b-eq110.is) in
+                let w_eq : known.if-b-eq116.value-field-0.now ≡ lit_null = grind (b_nt.value-field-0-is, b_n.value-field-0-is) in
+                le.1 rv.1 (rv.3 ∙ grind (inn.0, w_eq)) ] ] ]
+
+pub value_start-returns-then-b-eq34-clause-comp_det {𝓁} : value_start-returns-then-b-eq34-clause-comp_det-goal {𝓁}
+value_start-returns-then-b-eq34-clause-comp_det known t z v_exp eq_t dv fz v after ec =
+    elim known.match-parse_string.branch [
+      inr w ↦ absurd (grind (ec, w.value-2-is))
+    | inl w ↦
+        let inp = known.args.input.now in
+        let pos = known.args.pos in
+        let ps = known.parse_string.ensures.ok w.in-Ok.field-0.0 w.in-Ok.field-0.1 w.in-Ok.is in
+        let h = val-first dv in
+        let dn = drop_next inp pos known.element-input.is in
+        let eb : h.0 ≡ 34 = grind (dn, eq_t, h.2, known.if-b-eq34.is) in
+        let is = inv-str dv h.0 h.1 h.2 eb in
+        let ds = drop-take-split pos w.in-Ok.field-0.1 inp (omega only ps.0) ps.1 in
+        let e1 : take (w.in-Ok.field-0.1 - pos) (drop pos inp) ++ drop w.in-Ok.field-0.1 inp ≡ t ++ z =
+            sym ds ∙ eq_t in
+        let sd = string-det' (drop w.in-Ok.field-0.1 inp) z ps.2 is.1 e1 in
+        let dz : drop after inp ≡ z =
+            cancel-left (take (w.in-Ok.field-0.1 - pos) (drop pos inp)) _ _ (grind (ec, w.value-2-is, e1, sd.0)) in
+        (grind (ec, w.value-2-is, sd.1, is.2), dz) ]
+
+pub value_start-returns-then-is_digit-clause-comp_det {𝓁} : value_start-returns-then-is_digit-clause-comp_det-goal {𝓁}
+value_start-returns-then-is_digit-clause-comp_det known t z v_exp eq_t dv fz v after ec =
+    elim known.match-scan_number.branch [
+      inr w ↦ absurd (grind (ec, w.value-2-is))
+    | inl w ↦
+        let inp = known.args.input.now in
+        let pos = known.args.pos in
+        let b = known.element-input.value in
+        let b_head : (eqb b 45 || is_digit b) ≡ true =
+            elim known.after-if-b-eq45-2.branch [
+              inl l ↦ grind (l.if-b-eq45.is)
+            | inr r ↦ grind (r.is_digit.ensures.spec, r.if-is_digit.is) ] in
+        let h = val-first dv in
+        let dn = drop_next inp pos known.element-input.is in
+        let eb : h.0 ≡ b = grind (dn, eq_t, h.2) in
+        let inh = inv-numhead dv h.0 h.1 h.2 (grind (eb, b_head)) in
+        let od = known.scan_number.ensures.ok_det w.in-Ok-scan_number.field-0.0 w.in-Ok-scan_number.field-0.1 w.in-Ok-scan_number.is t z eq_t inh.0 fz in
+        let eq_aft : after ≡ pos + length t = grind (ec, w.value-2-is, od.1) in
+        let dd : drop (pos + length t) inp ≡ drop (length t) (drop pos inp) = sym (drop-drop (length t) pos inp) in
+        let dz : drop after inp ≡ z =
+            subst (λ s. drop s inp ≡ z) (sym eq_aft) (dd ∙ ap (drop (length t)) eq_t ∙ drop_left t z) in
+        (grind (ec, w.value-2-is, od.0, inh.1), dz) ]
+
+pub value_start-returns-clause-comp_det {𝓁} : value_start-returns-clause-comp_det-goal {𝓁}
+value_start-returns-clause-comp_det known t z v_exp eq_t dv fz v after ec =
+    elim known.match-literal.branch [
+      inr w ↦ absurd (grind (ec, w.value-is))
+    | inl w ↦
+        let inp = known.args.input.now in
+        let pos = known.args.pos in
+        let lt = known.literal.ensures.value w.in-Ok-literal.field-0 w.in-Ok-literal.is in
+        let h = val-first dv in
+        let dn = drop_next inp pos known.element-input.is in
+        let eb : h.0 ≡ known.element-input.value = grind (dn, eq_t, h.2) in
+        elim known.if-b-eq116.branch [
+          inl b_t ↦
+            let it = inv-true dv h.0 h.1 h.2 (eb ∙ b_t.if-b-eq116.is) in
+            let w_eq : known.if-b-eq116.value-field-0.now ≡ lit_true = grind (b_t.value-field-0-is) in
+            let dz : drop after inp ≡ z =
+                cancel-left lit_true _ _ (grind (ec, w.value-is, lt.2, w_eq, eq_t, it.0)) in
+            (grind (ec, w.value-is, b_t.value-field-1-is, it.1), dz)
+        | inr b_nt ↦
+            elim b_nt.if-b-eq102.branch [
+              inl b_f ↦
+                let inf = inv-false dv h.0 h.1 h.2 (eb ∙ b_f.if-b-eq102.is) in
+                let w_eq : known.if-b-eq116.value-field-0.now ≡ lit_false = grind (b_nt.value-field-0-is, b_f.value-field-0-is) in
+                let dz : drop after inp ≡ z =
+                    cancel-left lit_false _ _ (grind (ec, w.value-is, lt.2, w_eq, eq_t, inf.0)) in
+                (grind (ec, w.value-is, b_nt.value-field-1-is, b_f.value-field-1-is, inf.1), dz)
+            | inr b_n ↦
+                let inn = inv-null2 dv h.0 h.1 h.2 (eb ∙ b_n.if-b-eq110.is) in
+                let w_eq : known.if-b-eq116.value-field-0.now ≡ lit_null = grind (b_nt.value-field-0-is, b_n.value-field-0-is) in
+                let dz : drop after inp ≡ z =
+                    cancel-left lit_null _ _ (grind (ec, w.value-is, lt.2, w_eq, eq_t, inn.0)) in
+                (grind (ec, w.value-is, b_nt.value-field-1-is, b_n.value-field-1-is, inn.1), dz) ] ] ]
+
+-- ---------------------------------------------------------------------------
+-- `step`
+-- ---------------------------------------------------------------------------
+
+-- Helper for `value_start` soundness on Continue: shared by `Value` and `FirstValue`!
+step_vs_sound_cont :
+    (lim : Limits) (inp : List ℕ) (pos : ℕ) (old_frames new_frames : List JFrame) (nxt : Expect) (after : ℕ)
+    (old_limit new_limit : ℕ)
+    → old_limit ≡ lim.max_depth → new_limit ≡ old_limit → length new_frames ≤ new_limit
+    → pos < after → after ≤ length inp → after ≡ pos + 1
+    → ValueOpen old_frames new_frames nxt inp pos
+    → FramesBoundsOk lim (reverse old_frames) → Plug (reverse old_frames) (take pos inp)
+    → FramesBoundsOk lim (reverse new_frames) × GramCtx (reverse new_frames) nxt (take after inp)
+step_vs_sound_cont lim inp pos old_frames new_frames nxt after old_lim new_lim hlim heql hinv hpa ha h1 (inl q) fb gp =
+    let rev_eq : reverse new_frames ≡ Frame.Array [] ∷ reverse old_frames =
+        ap reverse q.1 ∙ rev_snoc old_frames (Frame.Array []) in
+    let lr = length-reverse old_frames in
+    let len_new : length new_frames ≡ 1 + length (reverse old_frames) =
+        ap length q.1 ∙ length-append old_frames [ Frame.Array [] ] ∙ grind (lr) in
+    let fb_new : FramesBoundsOk lim (Frame.Array [] ∷ reverse old_frames) =
+        (grind (hlim, heql, hinv, len_new), grind, refl, fb) in
+    let tak_eq : take after inp ≡ take pos inp ++ (91 ∷ []) =
+        let sl = take-add-slice pos after inp (omega only hpa) ha in
+        let d_eq : after - pos ≡ 1 = omega only h1 in
+        sl ∙ ap (λ k. take pos inp ++ take k (drop pos inp)) d_eq ∙ ap (λ xs. take pos inp ++ take 1 xs) q.2 in
+    let gc_new : GramCtx (Frame.Array [] ∷ reverse old_frames) Expect.FirstValue (take after inp) =
+        ([], reverse old_frames, take pos inp, [], refl, refl, grind (tak_eq), refl, gp) in
+    ( subst (FramesBoundsOk lim) (sym rev_eq) fb_new
+    , subst (λ x. GramCtx (reverse new_frames) x (take after inp)) (sym q.0)
+        (subst (λ r. GramCtx r Expect.FirstValue (take after inp)) (sym rev_eq) gc_new) )
+step_vs_sound_cont lim inp pos old_frames new_frames nxt after old_lim new_lim hlim heql hinv hpa ha h1 (inr q) fb gp =
+    let rev_eq : reverse new_frames ≡ Frame.Object [] [] ∷ reverse old_frames =
+        ap reverse q.1 ∙ rev_snoc old_frames (Frame.Object [] []) in
+    let lr = length-reverse old_frames in
+    let len_new : length new_frames ≡ 1 + length (reverse old_frames) =
+        ap length q.1 ∙ length-append old_frames [ Frame.Object [] [] ] ∙ grind (lr) in
+    let fb_new : FramesBoundsOk lim (Frame.Object [] [] ∷ reverse old_frames) =
+        (grind (hlim, heql, hinv, len_new), grind, refl, fb) in
+    let tak_eq : take after inp ≡ take pos inp ++ (123 ∷ []) =
+        let sl = take-add-slice pos after inp (omega only hpa) ha in
+        let d_eq : after - pos ≡ 1 = omega only h1 in
+        sl ∙ ap (λ k. take pos inp ++ take k (drop pos inp)) d_eq ∙ ap (λ xs. take pos inp ++ take 1 xs) q.2 in
+    let gc_new : GramCtx (Frame.Object [] [] ∷ reverse old_frames) Expect.FirstKey (take after inp) =
+        ([], [], reverse old_frames, take pos inp, [], refl, refl, grind (tak_eq), refl, gp) in
+    ( subst (FramesBoundsOk lim) (sym rev_eq) fb_new
+    , subst (λ x. GramCtx (reverse new_frames) x (take after inp)) (sym q.0)
+        (subst (λ r. GramCtx r Expect.FirstKey (take after inp)) (sym rev_eq) gc_new) )
+
+step_vs_sound_comp :
+    (lim : Limits) (inp : List ℕ) (pos : ℕ) (old_frames new_frames : List JFrame) (v : JValue) (after : ℕ)
+    → new_frames ≡ old_frames → ValueComplete lim inp pos v after
+    → FramesBoundsOk lim (reverse old_frames) → Plug (reverse old_frames) (take pos inp)
+    → (p_outer t_val : List ℕ)
+        × (take after inp ≡ p_outer ++ t_val)
+        × Val t_val v
+        × FramesBoundsOk lim (reverse new_frames)
+        × Plug (reverse new_frames) p_outer
+        × (leb (depth v + length new_frames) lim.max_depth ≡ true)
+        × (ok_nodes lim v ≡ true)
+step_vs_sound_comp lim inp pos old_frames new_frames v after eq_f vc fb gp =
+    let tak_eq : take after inp ≡ take pos inp ++ take (after - pos) (drop pos inp) =
+        take-add-slice pos after inp (omega only vc.0) vc.1 in
+    let dep_rev = frames_bounds_depth lim (reverse old_frames) fb in
+    let lr = length-reverse old_frames in
+    let len_eq : length new_frames ≡ length (reverse old_frames) = ap length eq_f ∙ sym lr in
+    ( take pos inp, take (after - pos) (drop pos inp), tak_eq, vc.2
+    , subst (λ f. FramesBoundsOk lim (reverse f)) (sym eq_f) fb
+    , subst (λ f. Plug (reverse f) (take pos inp)) (sym eq_f) gp
+    , grind (vc.3, dep_rev, len_eq)
+    , vc.4 )
+
+pub step-returns-clause-sound_cont {𝓁} : step-returns-clause-sound_cont-goal {𝓁}
+step-returns-clause-sound_cont known hlim nxt after ec fb gc =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let lim = known.args.limits.now in
+    elim known.match-expect.branch [
+      inl w ↦
+        let vc = w.value_start.ensures.continues nxt after (grind (ec, w.value-is)) in
+        let gc' : Plug (reverse known.args.stack.old.frames) (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-Value.is gc in
+        step_vs_sound_cont lim inp pos known.args.stack.old.frames known.args.stack.new.frames nxt after
+          known.args.stack.old.limit known.args.stack.new.limit hlim w.value_start.ensures.limit vc.3
+          vc.0 vc.1 vc.2 vc.4 fb gc'
+    | inr (inl w) ↦
+        let gc' : GramCtx (reverse known.args.stack.old.frames) Expect.FirstValue (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-FirstValue.is gc in
+        elim w.if-b-eq93.branch [
+          inl w1 ↦ absurd (w1.close_array.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)))
+        | inr w1 ↦
+            let vc = w1.value_start-else-b-eq93.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)) in
+            let fb_nil : FramesBoundsOk lim (Frame.Array [] ∷ gc'.1) =
+                subst (FramesBoundsOk lim) (gc'.4 ∙ ap (λ xs. Frame.Array xs ∷ gc'.1) gc'.5) fb in
+            let pl_nil : Plug (Frame.Array [] ∷ gc'.1) (take pos inp) =
+                (gc'.2, gc'.3, gc'.6, gc'.8, partial_elems_comma-nil gc'.3 gc'.7) in
+            let fb'' = subst (FramesBoundsOk lim) (sym (gc'.4 ∙ ap (λ xs. Frame.Array xs ∷ gc'.1) gc'.5)) fb_nil in
+            let pl'' = subst (λ r. Plug r (take pos inp)) (sym (gc'.4 ∙ ap (λ xs. Frame.Array xs ∷ gc'.1) gc'.5)) pl_nil in
+            step_vs_sound_cont lim inp pos known.args.stack.old.frames known.args.stack.new.frames nxt after
+              known.args.stack.old.limit known.args.stack.new.limit hlim w1.value_start-else-b-eq93.ensures.limit vc.3
+              vc.0 vc.1 vc.2 vc.4 fb'' pl'' ]
+    | inr (inr (inl w)) ↦
+        let gc' : GramCtx (reverse known.args.stack.old.frames) Expect.FirstKey (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-FirstKey.is gc in
+        elim w.if-b-eq125.branch [
+          inl w1 ↦ absurd (w1.close_object.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)))
+        | inr w1 ↦
+            let kc = w1.key.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)) in
+            let rev_old : reverse known.args.stack.old.frames ≡ Frame.Object gc'.0 gc'.1 ∷ gc'.2 = gc'.5 in
+            let rev_old2 = ap reverse kc.3.6 ∙ rev_snoc kc.3.3 (Frame.Object kc.3.0 kc.3.1) in
+            let m_eq : kc.3.0 ≡ [] = grind (sym rev_old ∙ rev_old2, gc'.6) in
+            let r_eq : reverse kc.3.3 ≡ gc'.2 = grind (sym rev_old ∙ rev_old2) in
+            let rev_new : reverse known.args.stack.new.frames ≡ Frame.Member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ gc'.2 =
+                ap reverse kc.3.7 ∙ rev_snoc kc.3.3 (mk_member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2) ∙ grind (r_eq) in
+            let fb_old : FramesBoundsOk lim (Frame.Object kc.3.0 kc.3.1 ∷ gc'.2) =
+                subst (FramesBoundsOk lim) (rev_old2 ∙ ap (λ r. Frame.Object kc.3.0 kc.3.1 ∷ r) r_eq) fb in
+            let fb_new : FramesBoundsOk lim (Frame.Member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ gc'.2) =
+                (fb_old.0, kc.3.8, fb_old.2, fb_old.3) in
+            let pmc0 : PartialMembsComma gc'.4 kc.3.0 =
+                subst (PartialMembsComma gc'.4) (sym m_eq) (partial_membs_comma-nil gc'.4 gc'.8) in
+            let pmc = partial_membs_colon-from-comma gc'.4 kc.3.4 kc.3.5 kc.3.2 kc.3.0 pmc0 kc.3.10 kc.3.11 in
+            let sl = take-add-slice pos after inp (omega only kc.0) kc.1 in
+            let dt = drop-take-split pos after inp (omega only kc.0) kc.1 in
+            let k_eq : take (after - pos) (drop pos inp) ≡ kc.3.4 ++ (kc.3.5 ++ (58 ∷ [])) =
+                cancel-right (take (after - pos) (drop pos inp)) (kc.3.4 ++ (kc.3.5 ++ (58 ∷ []))) (drop after inp)
+                  (sym dt ∙ kc.3.9 ∙ grind (append_assoc)) in
+            let tak_eq : take after inp ≡ gc'.3 ++ (123 ∷ (gc'.4 ++ (kc.3.4 ++ (kc.3.5 ++ (58 ∷ []))))) =
+                grind (sl, k_eq, gc'.7, append_assoc) in
+            let pl_new : Plug (Frame.Member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ gc'.2) (take after inp) =
+                (gc'.3, gc'.4 ++ (kc.3.4 ++ (kc.3.5 ++ (58 ∷ []))), tak_eq, gc'.9, pmc) in
+            ( subst (FramesBoundsOk lim) (sym rev_new) fb_new
+            , subst (λ x. GramCtx (reverse known.args.stack.new.frames) x (take after inp)) (sym kc.2)
+                (subst (λ r. GramCtx r Expect.Value (take after inp)) (sym rev_new) pl_new) ) ]
+    | inr (inr (inr (inl w))) ↦
+        let gc' : GramCtx (reverse known.args.stack.old.frames) Expect.Key (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-Key.is gc in
+        let kc = w.key-in-Key.ensures.continues nxt after (grind (ec, w.value-is)) in
+        let rev_old : reverse known.args.stack.old.frames ≡ Frame.Object gc'.0 gc'.1 ∷ gc'.2 = gc'.5 in
+        let rev_old2 = ap reverse kc.3.6 ∙ rev_snoc kc.3.3 (Frame.Object kc.3.0 kc.3.1) in
+        let m_eq : kc.3.0 ≡ gc'.0 = grind (sym rev_old ∙ rev_old2) in
+        let o_eq : kc.3.1 ≡ gc'.1 = grind (sym rev_old ∙ rev_old2) in
+        let r_eq : reverse kc.3.3 ≡ gc'.2 = grind (sym rev_old ∙ rev_old2) in
+        let rev_new : reverse known.args.stack.new.frames ≡ Frame.Member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ gc'.2 =
+            ap reverse kc.3.7 ∙ rev_snoc kc.3.3 (mk_member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2) ∙ grind (r_eq) in
+        let fb_old : FramesBoundsOk lim (Frame.Object kc.3.0 kc.3.1 ∷ gc'.2) =
+            subst (FramesBoundsOk lim) (rev_old2 ∙ ap (λ r. Frame.Object kc.3.0 kc.3.1 ∷ r) r_eq) fb in
+        let fb_new : FramesBoundsOk lim (Frame.Member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ gc'.2) =
+            (fb_old.0, kc.3.8, fb_old.2, fb_old.3) in
+        let pmc0 : PartialMembsComma gc'.4 kc.3.0 = subst (PartialMembsComma gc'.4) (sym m_eq) gc'.9 in
+        let pmc = partial_membs_colon-from-comma gc'.4 kc.3.4 kc.3.5 kc.3.2 kc.3.0 pmc0 kc.3.10 kc.3.11 in
+        let sl = take-add-slice pos after inp (omega only kc.0) kc.1 in
+        let dt = drop-take-split pos after inp (omega only kc.0) kc.1 in
+        let k_eq : take (after - pos) (drop pos inp) ≡ kc.3.4 ++ (kc.3.5 ++ (58 ∷ [])) =
+            cancel-right (take (after - pos) (drop pos inp)) (kc.3.4 ++ (kc.3.5 ++ (58 ∷ []))) (drop after inp)
+              (sym dt ∙ kc.3.9 ∙ grind (append_assoc)) in
+        let tak_eq : take after inp ≡ gc'.3 ++ (123 ∷ (gc'.4 ++ (kc.3.4 ++ (kc.3.5 ++ (58 ∷ []))))) =
+            grind (sl, k_eq, gc'.7, append_assoc) in
+        let pl_new : Plug (Frame.Member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ gc'.2) (take after inp) =
+            (gc'.3, gc'.4 ++ (kc.3.4 ++ (kc.3.5 ++ (58 ∷ []))), tak_eq, gc'.8, pmc) in
+        ( subst (FramesBoundsOk lim) (sym rev_new) fb_new
+        , subst (λ x. GramCtx (reverse known.args.stack.new.frames) x (take after inp)) (sym kc.2)
+            (subst (λ r. GramCtx r Expect.Value (take after inp)) (sym rev_new) pl_new) )
+    | inr (inr (inr (inr w))) ↦
+        let gc' : GramCtx (reverse known.args.stack.old.frames) Expect.Next (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-Next.is gc in
+        elim w.match-top.branch [
+          inr w1 ↦ absurd (grind (ec, w.value-is, w1.value-is))
+        | inl w1 ↦
+            elim w1.match-top-in-Some.branch [
+              inl w2 ↦
+                elim gc' [
+                  inr g_o ↦
+                    let sa = w.top.ensures.some_arr (grind (w1.in-Some.is, w2.in-Array.is)) in
+                    absurd (grind (sym (ap reverse sa.2 ∙ rev_snoc sa.0 (Frame.Array sa.1)) ∙ g_o.5))
+                | inl g_a ↦
+                    elim w2.if-b-eq44.branch [
+                      inr w3 ↦
+                        elim w3.if-b-eq93-else-b-eq44.branch [
+                          inl w4 ↦ absurd (w4.close_array-then-b-eq93.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)))
+                        | inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) ]
+                    | inl w3 ↦
+                        let eqs : (nxt ≡ Expect.Value) × (after ≡ pos + 1) = grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is) in
+                        let dn = drop_next inp pos known.element-input.is in
+                        let sl = take-add-slice pos after inp (omega only eqs.1) (omega (known.requires, eqs.1)) in
+                        let tak_eq : take after inp ≡ g_a.2 ++ (91 ∷ (g_a.3 ++ (44 ∷ []))) =
+                            grind (sl, dn, eqs.1, w3.if-b-eq44.is, g_a.6, append_assoc) in
+                        let pec = partial_elems-snoc-comma g_a.3 g_a.0 g_a.8 in
+                        let pl_new : Plug (Frame.Array g_a.0 ∷ g_a.1) (take after inp) =
+                            (g_a.2, g_a.3 ++ (44 ∷ []), tak_eq, g_a.7, pec) in
+                        ( subst (λ s. FramesBoundsOk lim (reverse s.frames)) (sym w3.end-stack) fb
+                        , subst (λ x. GramCtx (reverse known.args.stack.new.frames) x (take after inp)) (sym eqs.0)
+                            (subst (λ s. GramCtx (reverse s.frames) Expect.Value (take after inp)) (sym w3.end-stack)
+                              (subst (λ r. GramCtx r Expect.Value (take after inp)) (sym g_a.4) pl_new)) ) ] ]
+            | inr (inl w2) ↦
+                elim gc' [
+                  inl g_a ↦
+                    let so = w.top.ensures.some_obj (grind (w1.in-Some.is, w2.in-Object.is)) in
+                    absurd (grind (sym (ap reverse so.3 ∙ rev_snoc so.0 (Frame.Object so.1 so.2)) ∙ g_a.4))
+                | inr g_o ↦
+                    elim w2.if-b-eq44-in-Object.branch [
+                      inr w3 ↦
+                        elim w3.if-b-eq125-else-b-eq44.branch [
+                          inl w4 ↦ absurd (w4.close_object-then-b-eq125.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)))
+                        | inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) ]
+                    | inl w3 ↦
+                        let eqs : (nxt ≡ Expect.Key) × (after ≡ pos + 1) = grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is) in
+                        let dn = drop_next inp pos known.element-input.is in
+                        let sl = take-add-slice pos after inp (omega only eqs.1) (omega (known.requires, eqs.1)) in
+                        let tak_eq : take after inp ≡ g_o.3 ++ (123 ∷ (g_o.4 ++ (44 ∷ []))) =
+                            grind (sl, dn, eqs.1, w3.if-b-eq44-in-Object.is, g_o.7, append_assoc) in
+                        let pmc = partial_membs-snoc-comma g_o.4 g_o.0 g_o.9 in
+                        let gk_new : GramCtx (Frame.Object g_o.0 g_o.1 ∷ g_o.2) Expect.Key (take after inp) =
+                            (g_o.0, g_o.1, g_o.2, g_o.3, g_o.4 ++ (44 ∷ []), refl, g_o.6, tak_eq, g_o.8, pmc) in
+                        ( subst (λ s. FramesBoundsOk lim (reverse s.frames)) (sym w3.end-stack) fb
+                        , subst (λ x. GramCtx (reverse known.args.stack.new.frames) x (take after inp)) (sym eqs.0)
+                            (subst (λ s. GramCtx (reverse s.frames) Expect.Key (take after inp)) (sym w3.end-stack)
+                              (subst (λ r. GramCtx r Expect.Key (take after inp)) (sym g_o.5) gk_new)) ) ] ]
+            | inr (inr w2) ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is)) ] ] ]
+
+pub step-returns-clause-sound_comp {𝓁} : step-returns-clause-sound_comp-goal {𝓁}
+step-returns-clause-sound_comp known v after ec fb gc =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let lim = known.args.limits.now in
+    elim known.match-expect.branch [
+      inl w ↦
+        let vc = w.value_start.ensures.completes v after (grind (ec, w.value-is)) in
+        let gc' : Plug (reverse known.args.stack.old.frames) (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-Value.is gc in
+        step_vs_sound_comp lim inp pos known.args.stack.old.frames known.args.stack.new.frames v after vc.0 vc.1 fb gc'
+    | inr (inl w) ↦
+        let gc' : GramCtx (reverse known.args.stack.old.frames) Expect.FirstValue (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-FirstValue.is gc in
+        elim w.if-b-eq93.branch [
+          inl w1 ↦
+            let ca = w1.close_array.ensures.completes v after (grind (ec, w.value-is, w1.value-is)) in
+            let rev_old : reverse known.args.stack.old.frames ≡ Frame.Array gc'.0 ∷ gc'.1 = gc'.4 in
+            let rev_old2 = ap reverse ca.1.1 ∙ rev_snoc known.args.stack.new.frames (Frame.Array ca.1.0) in
+            let i_eq : ca.1.0 ≡ [] = grind (sym rev_old ∙ rev_old2, gc'.5) in
+            let r_eq : gc'.1 ≡ reverse known.args.stack.new.frames = grind (sym rev_old ∙ rev_old2) in
+            let v_eq : v ≡ jarr inil = grind (ca.1.2, i_eq) in
+            let dn = drop_next inp pos known.element-input.is in
+            let sl = take-add-slice pos after inp (omega only ca.0) (omega (known.requires, ca.0)) in
+            let tak_eq : take after inp ≡ gc'.2 ++ (91 ∷ (gc'.3 ++ (93 ∷ []))) =
+                grind (sl, dn, ca.0, w1.if-b-eq93.is, gc'.6, append_assoc) in
+            let d_val : Val (91 ∷ (gc'.3 ++ (93 ∷ []))) v =
+                subst (Val (91 ∷ (gc'.3 ++ (93 ∷ [])))) (sym v_eq) (val_arr_empty gc'.3 gc'.7) in
+            let fb_old : FramesBoundsOk lim (Frame.Array gc'.0 ∷ gc'.1) = subst (FramesBoundsOk lim) rev_old fb in
+            let fb_rest : FramesBoundsOk lim (reverse known.args.stack.new.frames) = subst (FramesBoundsOk lim) r_eq fb_old.3 in
+            let pl_rest : Plug (reverse known.args.stack.new.frames) gc'.2 = subst (λ r. Plug r gc'.2) r_eq gc'.8 in
+            let lr = length-reverse known.args.stack.new.frames in
+            ( gc'.2, 91 ∷ (gc'.3 ++ (93 ∷ [])), tak_eq, d_val, fb_rest, pl_rest
+            , grind (fb_old.0, i_eq, r_eq, v_eq, lr)
+            , grind (fb_old.1, i_eq, v_eq) )
+        | inr w1 ↦
+            let vc = w1.value_start-else-b-eq93.ensures.completes v after (grind (ec, w.value-is, w1.value-is)) in
+            let fb_nil : FramesBoundsOk lim (Frame.Array [] ∷ gc'.1) =
+                subst (FramesBoundsOk lim) (gc'.4 ∙ ap (λ xs. Frame.Array xs ∷ gc'.1) gc'.5) fb in
+            let pl_nil : Plug (Frame.Array [] ∷ gc'.1) (take pos inp) =
+                (gc'.2, gc'.3, gc'.6, gc'.8, partial_elems_comma-nil gc'.3 gc'.7) in
+            let fb'' = subst (FramesBoundsOk lim) (sym (gc'.4 ∙ ap (λ xs. Frame.Array xs ∷ gc'.1) gc'.5)) fb_nil in
+            let pl'' = subst (λ r. Plug r (take pos inp)) (sym (gc'.4 ∙ ap (λ xs. Frame.Array xs ∷ gc'.1) gc'.5)) pl_nil in
+            step_vs_sound_comp lim inp pos known.args.stack.old.frames known.args.stack.new.frames v after vc.0 vc.1 fb'' pl'' ]
+    | inr (inr (inl w)) ↦
+        let gc' : GramCtx (reverse known.args.stack.old.frames) Expect.FirstKey (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-FirstKey.is gc in
+        elim w.if-b-eq125.branch [
+          inr w1 ↦ absurd (w1.key.ensures.completes v after (grind (ec, w.value-is, w1.value-is)))
+        | inl w1 ↦
+            let co = w1.close_object.ensures.completes v after (grind (ec, w.value-is, w1.value-is)) in
+            let rev_old : reverse known.args.stack.old.frames ≡ Frame.Object gc'.0 gc'.1 ∷ gc'.2 = gc'.5 in
+            let rev_old2 = ap reverse co.1.2 ∙ rev_snoc known.args.stack.new.frames (Frame.Object co.1.0 co.1.1) in
+            let m_eq : co.1.0 ≡ [] = grind (sym rev_old ∙ rev_old2, gc'.6) in
+            let r_eq : gc'.2 ≡ reverse known.args.stack.new.frames = grind (sym rev_old ∙ rev_old2) in
+            let v_eq : v ≡ jobj mnil = grind (co.1.3, m_eq) in
+            let dn = drop_next inp pos known.element-input.is in
+            let sl = take-add-slice pos after inp (omega only co.0) (omega (known.requires, co.0)) in
+            let tak_eq : take after inp ≡ gc'.3 ++ (123 ∷ (gc'.4 ++ (125 ∷ []))) =
+                grind (sl, dn, co.0, w1.if-b-eq125.is, gc'.7, append_assoc) in
+            let d_val : Val (123 ∷ (gc'.4 ++ (125 ∷ []))) v =
+                subst (Val (123 ∷ (gc'.4 ++ (125 ∷ [])))) (sym v_eq) (val_obj_empty gc'.4 gc'.8) in
+            let fb_old : FramesBoundsOk lim (Frame.Object gc'.0 gc'.1 ∷ gc'.2) = subst (FramesBoundsOk lim) rev_old fb in
+            let fb_rest : FramesBoundsOk lim (reverse known.args.stack.new.frames) = subst (FramesBoundsOk lim) r_eq fb_old.3 in
+            let pl_rest : Plug (reverse known.args.stack.new.frames) gc'.3 = subst (λ r. Plug r gc'.3) r_eq gc'.9 in
+            let lr = length-reverse known.args.stack.new.frames in
+            ( gc'.3, 123 ∷ (gc'.4 ++ (125 ∷ [])), tak_eq, d_val, fb_rest, pl_rest
+            , grind (fb_old.0, m_eq, r_eq, v_eq, lr)
+            , grind (fb_old.1, m_eq, v_eq) ) ]
+    | inr (inr (inr (inl w))) ↦ absurd (w.key-in-Key.ensures.completes v after (grind (ec, w.value-is)))
+    | inr (inr (inr (inr w))) ↦
+        let gc' : GramCtx (reverse known.args.stack.old.frames) Expect.Next (take pos inp) =
+            subst (λ ex. GramCtx (reverse known.args.stack.old.frames) ex (take pos inp)) w.in-Next.is gc in
+        elim w.match-top.branch [
+          inr w1 ↦ absurd (grind (ec, w.value-is, w1.value-is))
+        | inl w1 ↦
+            elim w1.match-top-in-Some.branch [
+              inr (inr w2) ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is))
+            | inl w2 ↦
+                elim w2.if-b-eq44.branch [
+                  inl w3 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is))
+                | inr w3 ↦
+                    elim w3.if-b-eq93-else-b-eq44.branch [
+                      inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is))
+                    | inl w4 ↦
+                        elim gc' [
+                          inr g_o ↦
+                            let sa = w.top.ensures.some_arr (grind (w1.in-Some.is, w2.in-Array.is)) in
+                            absurd (grind (sym (ap reverse sa.2 ∙ rev_snoc sa.0 (Frame.Array sa.1)) ∙ g_o.5))
+                        | inl g_a ↦
+                            let ca = w4.close_array-then-b-eq93.ensures.completes v after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) in
+                            let rev_old : reverse known.args.stack.old.frames ≡ Frame.Array g_a.0 ∷ g_a.1 = g_a.4 in
+                            let rev_old2 = ap reverse ca.1.1 ∙ rev_snoc known.args.stack.new.frames (Frame.Array ca.1.0) in
+                            let i_eq : ca.1.0 ≡ g_a.0 = grind (sym rev_old ∙ rev_old2) in
+                            let r_eq : g_a.1 ≡ reverse known.args.stack.new.frames = grind (sym rev_old ∙ rev_old2) in
+                            let v_eq : v ≡ jarr (items_of g_a.0) = grind (ca.1.2, i_eq) in
+                            let el_u : Elems g_a.3 (items_of g_a.0) = subst (λ xs. Elems xs (items_of g_a.0)) (append-nil g_a.3) (g_a.8 [] refl) in
+                            let dn = drop_next inp pos known.element-input.is in
+                            let sl = take-add-slice pos after inp (omega only ca.0) (omega (known.requires, ca.0)) in
+                            let tak_eq : take after inp ≡ g_a.2 ++ (91 ∷ (g_a.3 ++ (93 ∷ []))) =
+                                grind (sl, dn, ca.0, w4.if-b-eq93-else-b-eq44.is, g_a.6, append_assoc) in
+                            let d_val : Val (91 ∷ (g_a.3 ++ (93 ∷ []))) v =
+                                subst (Val (91 ∷ (g_a.3 ++ (93 ∷ [])))) (sym v_eq) (val_arr g_a.3 (items_of g_a.0) el_u) in
+                            let fb_old : FramesBoundsOk lim (Frame.Array g_a.0 ∷ g_a.1) = subst (FramesBoundsOk lim) rev_old fb in
+                            let fb_rest : FramesBoundsOk lim (reverse known.args.stack.new.frames) = subst (FramesBoundsOk lim) r_eq fb_old.3 in
+                            let pl_rest : Plug (reverse known.args.stack.new.frames) g_a.2 = subst (λ r. Plug r g_a.2) r_eq g_a.7 in
+                            let lr = length-reverse known.args.stack.new.frames in
+                            let lo = items_len-of g_a.0 in
+                            ( g_a.2, 91 ∷ (g_a.3 ++ (93 ∷ [])), tak_eq, d_val, fb_rest, pl_rest
+                            , grind (fb_old.0, r_eq, v_eq, lr)
+                            , grind (fb_old.1, fb_old.2, v_eq, lo) ) ] ] ]
+            | inr (inl w2) ↦
+                elim w2.if-b-eq44-in-Object.branch [
+                  inl w3 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is))
+                | inr w3 ↦
+                    elim w3.if-b-eq125-else-b-eq44.branch [
+                      inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is))
+                    | inl w4 ↦
+                        elim gc' [
+                          inl g_a ↦
+                            let so = w.top.ensures.some_obj (grind (w1.in-Some.is, w2.in-Object.is)) in
+                            absurd (grind (sym (ap reverse so.3 ∙ rev_snoc so.0 (Frame.Object so.1 so.2)) ∙ g_a.4))
+                        | inr g_o ↦
+                            let co = w4.close_object-then-b-eq125.ensures.completes v after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) in
+                            let rev_old : reverse known.args.stack.old.frames ≡ Frame.Object g_o.0 g_o.1 ∷ g_o.2 = g_o.5 in
+                            let rev_old2 = ap reverse co.1.2 ∙ rev_snoc known.args.stack.new.frames (Frame.Object co.1.0 co.1.1) in
+                            let m_eq : co.1.0 ≡ g_o.0 = grind (sym rev_old ∙ rev_old2) in
+                            let r_eq : g_o.2 ≡ reverse known.args.stack.new.frames = grind (sym rev_old ∙ rev_old2) in
+                            let v_eq : v ≡ jobj (members_of g_o.0) = grind (co.1.3, m_eq) in
+                            let mb_u : Membs g_o.4 (members_of g_o.0) = subst (λ xs. Membs xs (members_of g_o.0)) (append-nil g_o.4) (g_o.9 [] refl) in
+                            let dn = drop_next inp pos known.element-input.is in
+                            let sl = take-add-slice pos after inp (omega only co.0) (omega (known.requires, co.0)) in
+                            let tak_eq : take after inp ≡ g_o.3 ++ (123 ∷ (g_o.4 ++ (125 ∷ []))) =
+                                grind (sl, dn, co.0, w4.if-b-eq125-else-b-eq44.is, g_o.7, append_assoc) in
+                            let d_val : Val (123 ∷ (g_o.4 ++ (125 ∷ []))) v =
+                                subst (Val (123 ∷ (g_o.4 ++ (125 ∷ [])))) (sym v_eq) (val_obj g_o.4 (members_of g_o.0) mb_u) in
+                            let fb_old : FramesBoundsOk lim (Frame.Object g_o.0 g_o.1 ∷ g_o.2) = subst (FramesBoundsOk lim) rev_old fb in
+                            let fb_rest : FramesBoundsOk lim (reverse known.args.stack.new.frames) = subst (FramesBoundsOk lim) r_eq fb_old.3 in
+                            let pl_rest : Plug (reverse known.args.stack.new.frames) g_o.3 = subst (λ r. Plug r g_o.3) r_eq g_o.8 in
+                            let lr = length-reverse known.args.stack.new.frames in
+                            let lo = members_len-of g_o.0 in
+                            ( g_o.3, 123 ∷ (g_o.4 ++ (125 ∷ [])), tak_eq, d_val, fb_rest, pl_rest
+                            , grind (fb_old.0, r_eq, v_eq, lr)
+                            , grind (fb_old.1, fb_old.2, co.1.4, m_eq, v_eq, lo) ) ] ] ] ] ] ]
+
+pub step-returns-clause-rem_fail {𝓁} : step-returns-clause-rem_fail-goal {𝓁}
+step-returns-clause-rem_fail known hlim rt offset kind ef =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let lim = known.args.limits.now in
+    let dn = drop_next inp pos known.element-input.is in
+    elim known.match-expect.branch [
+      inl w ↦
+        let rv : RemValue lim (reverse known.args.stack.old.frames) (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Value.is rt in
+        w.value_start.ensures.err_complete hlim rv offset kind (grind (ef, w.value-is))
+    | inr (inl w) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.FirstValue (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-FirstValue.is rt in
+        elim w.if-b-eq93.branch [
+          inl w1 ↦
+            let cf = w1.close_array.ensures.fails offset kind (grind (ef, w.value-is, w1.value-is)) in
+            let eq_old : known.args.stack.old.frames ≡ reverse rt'.1 ++ [ Frame.Array rt'.0 ] =
+                sym (reverse-reverse known.args.stack.old.frames) ∙ ap reverse rt'.2 ∙ reverse-cons (Frame.Array rt'.0) rt'.1 in
+            cf.1 rt'.0 (reverse rt'.1) eq_old
+        | inr w1 ↦
+            elim rt'.4 [
+              inl q ↦ absurd (grind (dn, q.1, w1.if-b-eq93.is))
+            | inr rv ↦ w1.value_start-else-b-eq93.ensures.err_complete hlim rv offset kind (grind (ef, w.value-is, w1.value-is)) ] ]
+    | inr (inr (inl w)) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.FirstKey (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-FirstKey.is rt in
+        elim w.if-b-eq125.branch [
+          inl w1 ↦
+            let cf = w1.close_object.ensures.fails offset kind (grind (ef, w.value-is, w1.value-is)) in
+            let eq_old : known.args.stack.old.frames ≡ reverse rt'.2 ++ [ Frame.Object rt'.0 rt'.1 ] =
+                sym (reverse-reverse known.args.stack.old.frames) ∙ ap reverse rt'.3 ∙ reverse-cons (Frame.Object rt'.0 rt'.1) rt'.2 in
+            cf.1 rt'.0 rt'.1 (reverse rt'.2) eq_old (grind (rt'.4))
+        | inr w1 ↦
+            elim rt'.5 [
+              inl q ↦ absurd (grind (dn, q.1, w1.if-b-eq125.is))
+            | inr rkv ↦ w1.key.ensures.err_complete rt'.0 rt'.1 rt'.2 rt'.3 rkv offset kind (grind (ef, w.value-is, w1.value-is)) ] ]
+    | inr (inr (inr (inl w))) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.Key (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Key.is rt in
+        w.key-in-Key.ensures.err_complete rt'.0 rt'.1 rt'.2 rt'.3 rt'.4 offset kind (grind (ef, w.value-is))
+    | inr (inr (inr (inr w))) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.Next (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Next.is rt in
+        elim w.match-top.branch [
+          inr w1 ↦
+            let emp = (w.top.ensures.value.0) w1.in-None.is in
+            elim rt' [
+              inl q ↦ absurd (omega (ap length emp, length-reverse known.args.stack.old.frames, ap length q.2))
+            | inr q ↦ absurd (omega (ap length emp, length-reverse known.args.stack.old.frames, ap length q.3)) ]
+        | inl w1 ↦
+            elim w1.match-top-in-Some.branch [
+              inr (inr w2) ↦
+                let sm = w.top.ensures.some_mem (grind (w1.in-Some.is, w2.in-Member.is)) in
+                let rev_m = ap reverse sm.4 ∙ rev_snoc sm.0 (Frame.Member sm.1 sm.2 sm.3) in
+                elim rt' [
+                  inl q ↦ absurd (grind (sym rev_m ∙ q.2))
+                | inr q ↦ absurd (grind (sym rev_m ∙ q.3)) ]
+            | inl w2 ↦
+                elim w2.if-b-eq44.branch [
+                  inl w3 ↦ absurd (grind (ef, w.value-is, w1.value-is, w2.value-is, w3.value-is))
+                | inr w3 ↦
+                    elim rt' [
+                      inr q ↦
+                        let sa = w.top.ensures.some_arr (grind (w1.in-Some.is, w2.in-Array.is)) in
+                        let rev_a = ap reverse sa.2 ∙ rev_snoc sa.0 (Frame.Array sa.1) in
+                        absurd (grind (sym rev_a ∙ q.3))
+                    | inl q ↦
+                        elim w3.if-b-eq93-else-b-eq44.branch [
+                          inl w4 ↦
+                            let cf = w4.close_array-then-b-eq93.ensures.fails offset kind (grind (ef, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) in
+                            let eq_old : known.args.stack.old.frames ≡ reverse q.1 ++ [ Frame.Array q.0 ] =
+                                sym (reverse-reverse known.args.stack.old.frames) ∙ ap reverse q.2 ∙ reverse-cons (Frame.Array q.0) q.1 in
+                            cf.1 q.0 (reverse q.1) eq_old
+                        | inr w4 ↦
+                            elim q.3 [
+                              inl c ↦ absurd (grind (dn, c.1, w4.if-b-eq93-else-b-eq44.is))
+                            | inr c ↦ absurd (grind (dn, c.3, w3.if-b-eq44.is)) ] ] ] ]
+            | inr (inl w2) ↦
+                elim w2.if-b-eq44-in-Object.branch [
+                  inl w3 ↦ absurd (grind (ef, w.value-is, w1.value-is, w2.value-is, w3.value-is))
+                | inr w3 ↦
+                    elim rt' [
+                      inl q ↦
+                        let so = w.top.ensures.some_obj (grind (w1.in-Some.is, w2.in-Object.is)) in
+                        let rev_o = ap reverse so.3 ∙ rev_snoc so.0 (Frame.Object so.1 so.2) in
+                        absurd (grind (sym rev_o ∙ q.2))
+                    | inr q ↦
+                        elim w3.if-b-eq125-else-b-eq44.branch [
+                          inl w4 ↦
+                            elim q.4 [
+                              inr c ↦ absurd (grind (dn, c.3, w3.if-b-eq44-in-Object.is))
+                            | inl c ↦
+                                let cf = w4.close_object-then-b-eq125.ensures.fails offset kind (grind (ef, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) in
+                                let eq_old : known.args.stack.old.frames ≡ reverse q.2 ++ [ Frame.Object q.0 q.1 ] =
+                                    sym (reverse-reverse known.args.stack.old.frames) ∙ ap reverse q.3 ∙ reverse-cons (Frame.Object q.0 q.1) q.2 in
+                                cf.1 q.0 q.1 (reverse q.2) eq_old c.2 ]
+                        | inr w4 ↦
+                            elim q.4 [
+                              inl c ↦ absurd (grind (dn, c.1, w4.if-b-eq125-else-b-eq44.is))
+                            | inr c ↦ absurd (grind (dn, c.3, w3.if-b-eq44-in-Object.is)) ] ] ] ] ] ] ]
+
+step_vs_rem_cont :
+    (lim : Limits) (inp : List ℕ) (pos : ℕ) (old_frames new_frames : List JFrame) (nxt : Expect) (after : ℕ)
+    → after ≡ pos + 1 → ValueOpen old_frames new_frames nxt inp pos
+    → RemValue lim (reverse old_frames) (drop pos inp)
+    → RemState lim (reverse new_frames) nxt (drop after inp)
+step_vs_rem_cont lim inp pos old_frames new_frames nxt after h1 (inl q) rv =
+    let rev_new : reverse new_frames ≡ Frame.Array [] ∷ reverse old_frames =
+        ap reverse q.1 ∙ rev_snoc old_frames (Frame.Array []) in
+    let rv' : RemValue lim (reverse old_frames) (91 ∷ drop after inp) =
+        subst (RemValue lim (reverse old_frames)) (grind (q.2, h1)) rv in
+    let rs = rem_state_open_array lim (reverse old_frames) (drop after inp) rv' in
+    subst (λ x. RemState lim (reverse new_frames) x (drop after inp)) (sym q.0)
+      (subst (λ r. RemState lim r Expect.FirstValue (drop after inp)) (sym rev_new) rs)
+step_vs_rem_cont lim inp pos old_frames new_frames nxt after h1 (inr q) rv =
+    let rev_new : reverse new_frames ≡ Frame.Object [] [] ∷ reverse old_frames =
+        ap reverse q.1 ∙ rev_snoc old_frames (Frame.Object [] []) in
+    let rv' : RemValue lim (reverse old_frames) (123 ∷ drop after inp) =
+        subst (RemValue lim (reverse old_frames)) (grind (q.2, h1)) rv in
+    let rs = rem_state_open_object lim (reverse old_frames) (drop after inp) rv' in
+    subst (λ x. RemState lim (reverse new_frames) x (drop after inp)) (sym q.0)
+      (subst (λ r. RemState lim r Expect.FirstKey (drop after inp)) (sym rev_new) rs)
+
+pub step-returns-clause-rem_cont {𝓁} : step-returns-clause-rem_cont-goal {𝓁}
+step-returns-clause-rem_cont known rt nxt after ec =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let lim = known.args.limits.now in
+    let dn = drop_next inp pos known.element-input.is in
+    elim known.match-expect.branch [
+      inl w ↦
+        let vc = w.value_start.ensures.continues nxt after (grind (ec, w.value-is)) in
+        let rv : RemValue lim (reverse known.args.stack.old.frames) (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Value.is rt in
+        step_vs_rem_cont lim inp pos known.args.stack.old.frames known.args.stack.new.frames nxt after vc.2 vc.4 rv
+    | inr (inl w) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.FirstValue (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-FirstValue.is rt in
+        elim w.if-b-eq93.branch [
+          inl w1 ↦ absurd (w1.close_array.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)))
+        | inr w1 ↦
+            elim rt'.4 [
+              inl q ↦ absurd (grind (dn, q.1, w1.if-b-eq93.is))
+            | inr rv ↦
+                let vc = w1.value_start-else-b-eq93.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)) in
+                step_vs_rem_cont lim inp pos known.args.stack.old.frames known.args.stack.new.frames nxt after vc.2 vc.4 rv ] ]
+    | inr (inr (inl w)) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.FirstKey (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-FirstKey.is rt in
+        elim w.if-b-eq125.branch [
+          inl w1 ↦ absurd (w1.close_object.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)))
+        | inr w1 ↦
+            elim rt'.5 [
+              inl q ↦ absurd (grind (dn, q.1, w1.if-b-eq125.is))
+            | inr rkv ↦
+                let kc = w1.key.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is)) in
+                let rev1 = ap reverse kc.3.6 ∙ rev_snoc kc.3.3 (Frame.Object kc.3.0 kc.3.1) in
+                let rev2 = sym rt'.3 ∙ rev1 in
+                let m_eq : kc.3.0 ≡ rt'.0 = grind (rev2) in
+                let o_eq : kc.3.1 ≡ rt'.1 = grind (rev2) in
+                let r_eq : reverse kc.3.3 ≡ rt'.2 = grind (rev2) in
+                let rev_new : reverse known.args.stack.new.frames ≡ Frame.Member rt'.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ rt'.2 =
+                    ap reverse kc.3.7 ∙ rev_snoc kc.3.3 (mk_member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2) ∙ grind (m_eq, r_eq) in
+                let rkv' : RemKeyVal lim (Frame.Object rt'.0 rt'.1 ∷ rt'.2) rt'.0 rt'.1 rt'.2 (kc.3.4 ++ (kc.3.5 ++ (58 ∷ drop after inp))) =
+                    subst (λ r. RemKeyVal lim r rt'.0 rt'.1 rt'.2 (kc.3.4 ++ (kc.3.5 ++ (58 ∷ drop after inp)))) rt'.3
+                      (subst (RemKeyVal lim (reverse known.args.stack.old.frames) rt'.0 rt'.1 rt'.2) (grind (kc.3.9, append_assoc)) rkv) in
+                let rs = rem_state_after_key lim rt'.0 rt'.1 (kc.3.1 ++ [ pos ]) rt'.2 kc.3.4 kc.3.5 (drop after inp) kc.3.2 rkv' kc.3.10 kc.3.11 in
+                subst (λ x. RemState lim (reverse known.args.stack.new.frames) x (drop after inp)) (sym kc.2)
+                  (subst (λ r. RemState lim r Expect.Value (drop after inp)) (sym rev_new) rs) ] ]
+    | inr (inr (inr (inl w))) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.Key (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Key.is rt in
+        let kc = w.key-in-Key.ensures.continues nxt after (grind (ec, w.value-is)) in
+        let rev1 = ap reverse kc.3.6 ∙ rev_snoc kc.3.3 (Frame.Object kc.3.0 kc.3.1) in
+        let rev2 = sym rt'.3 ∙ rev1 in
+        let m_eq : kc.3.0 ≡ rt'.0 = grind (rev2) in
+        let r_eq : reverse kc.3.3 ≡ rt'.2 = grind (rev2) in
+        let rev_new : reverse known.args.stack.new.frames ≡ Frame.Member rt'.0 (kc.3.1 ++ [ pos ]) kc.3.2 ∷ rt'.2 =
+            ap reverse kc.3.7 ∙ rev_snoc kc.3.3 (mk_member kc.3.0 (kc.3.1 ++ [ pos ]) kc.3.2) ∙ grind (m_eq, r_eq) in
+        let rkv' : RemKeyVal lim (Frame.Object rt'.0 rt'.1 ∷ rt'.2) rt'.0 rt'.1 rt'.2 (kc.3.4 ++ (kc.3.5 ++ (58 ∷ drop after inp))) =
+            subst (λ r. RemKeyVal lim r rt'.0 rt'.1 rt'.2 (kc.3.4 ++ (kc.3.5 ++ (58 ∷ drop after inp)))) rt'.3
+              (subst (RemKeyVal lim (reverse known.args.stack.old.frames) rt'.0 rt'.1 rt'.2) (grind (kc.3.9, append_assoc)) rt'.4) in
+        let rs = rem_state_after_key lim rt'.0 rt'.1 (kc.3.1 ++ [ pos ]) rt'.2 kc.3.4 kc.3.5 (drop after inp) kc.3.2 rkv' kc.3.10 kc.3.11 in
+        subst (λ x. RemState lim (reverse known.args.stack.new.frames) x (drop after inp)) (sym kc.2)
+          (subst (λ r. RemState lim r Expect.Value (drop after inp)) (sym rev_new) rs)
+    | inr (inr (inr (inr w))) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.Next (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Next.is rt in
+        elim w.match-top.branch [
+          inr w1 ↦ absurd (grind (ec, w.value-is, w1.value-is))
+        | inl w1 ↦
+            elim w1.match-top-in-Some.branch [
+              inr (inr w2) ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is))
+            | inl w2 ↦
+                elim w2.if-b-eq44.branch [
+                  inr w3 ↦
+                    elim w3.if-b-eq93-else-b-eq44.branch [
+                      inl w4 ↦ absurd (w4.close_array-then-b-eq93.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)))
+                    | inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) ]
+                | inl w3 ↦
+                    elim rt' [
+                      inr q ↦
+                        let sa = w.top.ensures.some_arr (grind (w1.in-Some.is, w2.in-Array.is)) in
+                        let rev_a = ap reverse sa.2 ∙ rev_snoc sa.0 (Frame.Array sa.1) in
+                        absurd (grind (sym rev_a ∙ q.3))
+                    | inl q ↦
+                        let eqs : (nxt ≡ Expect.Value) × (after ≡ pos + 1) = grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is) in
+                        let d_eq : drop pos inp ≡ 44 ∷ drop after inp = grind (dn, w3.if-b-eq44.is, eqs.1) in
+                        let rt'' : RemTarget lim (Frame.Array q.0 ∷ q.1) Expect.Next (44 ∷ drop after inp) =
+                            subst (λ r. RemTarget lim r Expect.Next (44 ∷ drop after inp)) q.2
+                              (subst (λ s. RemTarget lim (reverse known.args.stack.old.frames) Expect.Next s) d_eq (inl q)) in
+                        let rs = rem_state_next_array_comma lim q.0 q.1 (drop after inp) rt'' in
+                        subst (λ x. RemState lim (reverse known.args.stack.new.frames) x (drop after inp)) (sym eqs.0)
+                          (subst (λ s. RemState lim (reverse s.frames) Expect.Value (drop after inp)) (sym w3.end-stack)
+                            (subst (λ r. RemState lim r Expect.Value (drop after inp)) (sym q.2) rs)) ] ]
+            | inr (inl w2) ↦
+                elim w2.if-b-eq44-in-Object.branch [
+                  inr w3 ↦
+                    elim w3.if-b-eq125-else-b-eq44.branch [
+                      inl w4 ↦ absurd (w4.close_object-then-b-eq125.ensures.continues nxt after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)))
+                    | inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) ]
+                | inl w3 ↦
+                    elim rt' [
+                      inl q ↦
+                        let so = w.top.ensures.some_obj (grind (w1.in-Some.is, w2.in-Object.is)) in
+                        let rev_o = ap reverse so.3 ∙ rev_snoc so.0 (Frame.Object so.1 so.2) in
+                        absurd (grind (sym rev_o ∙ q.2))
+                    | inr q ↦
+                        let eqs : (nxt ≡ Expect.Key) × (after ≡ pos + 1) = grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is) in
+                        let d_eq : drop pos inp ≡ 44 ∷ drop after inp = grind (dn, w3.if-b-eq44-in-Object.is, eqs.1) in
+                        let rt'' : RemTarget lim (Frame.Object q.0 q.1 ∷ q.2) Expect.Next (44 ∷ drop after inp) =
+                            subst (λ r. RemTarget lim r Expect.Next (44 ∷ drop after inp)) q.3
+                              (subst (λ s. RemTarget lim (reverse known.args.stack.old.frames) Expect.Next s) d_eq (inr q)) in
+                        let rs = rem_state_next_object_comma lim q.0 q.1 q.2 (drop after inp) rt'' in
+                        subst (λ x. RemState lim (reverse known.args.stack.new.frames) x (drop after inp)) (sym eqs.0)
+                          (subst (λ s. RemState lim (reverse s.frames) Expect.Key (drop after inp)) (sym w3.end-stack)
+                            (subst (λ r. RemState lim r Expect.Key (drop after inp)) (sym q.3) rs)) ] ] ] ] ]
+
+pub step-returns-clause-rem_comp {𝓁} : step-returns-clause-rem_comp-goal {𝓁}
+step-returns-clause-rem_comp known rt v after ec =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let lim = known.args.limits.now in
+    let dn = drop_next inp pos known.element-input.is in
+    elim known.match-expect.branch [
+      inl w ↦
+        let rv : RemValue lim (reverse known.args.stack.old.frames) (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Value.is rt in
+        let vc = w.value_start.ensures.completes v after (grind (ec, w.value-is)) in
+        let cd = w.value_start.ensures.comp_det rv.0 rv.1 rv.2 rv.3 rv.4 (rem_outer-follows rv.7) v after (grind (ec, w.value-is)) in
+        subst (λ f. RemOuter lim (reverse f) v (drop after inp)) (sym vc.0)
+          (subst (RemOuter lim (reverse known.args.stack.old.frames) v) (sym cd.1)
+            (subst (λ x. RemOuter lim (reverse known.args.stack.old.frames) x rv.1) (sym cd.0) rv.7))
+    | inr (inl w) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.FirstValue (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-FirstValue.is rt in
+        elim w.if-b-eq93.branch [
+          inl w1 ↦
+            let ca = w1.close_array.ensures.completes v after (grind (ec, w.value-is, w1.value-is)) in
+            let rev1 = ap reverse ca.1.1 ∙ rev_snoc known.args.stack.new.frames (Frame.Array ca.1.0) in
+            let rev2 = sym rt'.2 ∙ rev1 in
+            let i_eq : ca.1.0 ≡ [] = grind (rev2, rt'.3) in
+            let r_eq : rt'.1 ≡ reverse known.args.stack.new.frames = grind (rev2) in
+            let v_eq : v ≡ jarr inil = grind (ca.1.2, i_eq) in
+            elim rt'.4 [
+              inr rv ↦
+                let h = val-first rv.4 in
+                let eb : h.0 ≡ 93 = grind (dn, rv.3, h.2, w1.if-b-eq93.is) in
+                absurd (val-first-not-other rv.4 h.0 h.1 h.2
+                  (grind (eb)) (grind (eb)) (grind (eb)) (grind (eb)) (grind (eb)) (grind (eb)) (grind (eb)) (grind (eb)))
+            | inl q ↦
+                let z_eq : drop after inp ≡ q.0 = grind (dn, w1.if-b-eq93.is, ca.0, q.1) in
+                subst (RemOuter lim (reverse known.args.stack.new.frames) v) (sym z_eq)
+                  (subst (λ x. RemOuter lim (reverse known.args.stack.new.frames) x q.0) (sym v_eq)
+                    (subst (λ r. RemOuter lim r (jarr inil) q.0) r_eq q.2)) ]
+        | inr w1 ↦
+            elim rt'.4 [
+              inl q ↦ absurd (grind (dn, q.1, w1.if-b-eq93.is))
+            | inr rv ↦
+                let vc = w1.value_start-else-b-eq93.ensures.completes v after (grind (ec, w.value-is, w1.value-is)) in
+                let cd = w1.value_start-else-b-eq93.ensures.comp_det rv.0 rv.1 rv.2 rv.3 rv.4 (rem_outer-follows rv.7) v after (grind (ec, w.value-is, w1.value-is)) in
+                subst (λ f. RemOuter lim (reverse f) v (drop after inp)) (sym vc.0)
+                  (subst (RemOuter lim (reverse known.args.stack.old.frames) v) (sym cd.1)
+                    (subst (λ x. RemOuter lim (reverse known.args.stack.old.frames) x rv.1) (sym cd.0) rv.7)) ] ]
+    | inr (inr (inl w)) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.FirstKey (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-FirstKey.is rt in
+        elim w.if-b-eq125.branch [
+          inr w1 ↦ absurd (w1.key.ensures.completes v after (grind (ec, w.value-is, w1.value-is)))
+        | inl w1 ↦
+            let co = w1.close_object.ensures.completes v after (grind (ec, w.value-is, w1.value-is)) in
+            let rev1 = ap reverse co.1.2 ∙ rev_snoc known.args.stack.new.frames (Frame.Object co.1.0 co.1.1) in
+            let rev2 = sym rt'.3 ∙ rev1 in
+            let m_eq : co.1.0 ≡ [] = grind (rev2, rt'.4) in
+            let r_eq : rt'.2 ≡ reverse known.args.stack.new.frames = grind (rev2) in
+            let v_eq : v ≡ jobj mnil = grind (co.1.3, m_eq) in
+            elim rt'.5 [
+              inr rkv ↦ absurd (grind (dn, rkv.7, rkv.8.1, w1.if-b-eq125.is))
+            | inl q ↦
+                let z_eq : drop after inp ≡ q.0 = grind (dn, w1.if-b-eq125.is, co.0, q.1) in
+                subst (RemOuter lim (reverse known.args.stack.new.frames) v) (sym z_eq)
+                  (subst (λ x. RemOuter lim (reverse known.args.stack.new.frames) x q.0) (sym v_eq)
+                    (subst (λ r. RemOuter lim r (jobj mnil) q.0) r_eq q.2)) ] ]
+    | inr (inr (inr (inl w))) ↦ absurd (w.key-in-Key.ensures.completes v after (grind (ec, w.value-is)))
+    | inr (inr (inr (inr w))) ↦
+        let rt' : RemTarget lim (reverse known.args.stack.old.frames) Expect.Next (drop pos inp) =
+            subst (λ ex. RemTarget lim (reverse known.args.stack.old.frames) ex (drop pos inp)) w.in-Next.is rt in
+        elim w.match-top.branch [
+          inr w1 ↦ absurd (grind (ec, w.value-is, w1.value-is))
+        | inl w1 ↦
+            elim w1.match-top-in-Some.branch [
+              inr (inr w2) ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is))
+            | inl w2 ↦
+                elim w2.if-b-eq44.branch [
+                  inl w3 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is))
+                | inr w3 ↦
+                    elim w3.if-b-eq93-else-b-eq44.branch [
+                      inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is))
+                    | inl w4 ↦
+                        elim rt' [
+                          inr q ↦
+                            let sa = w.top.ensures.some_arr (grind (w1.in-Some.is, w2.in-Array.is)) in
+                            let rev_a = ap reverse sa.2 ∙ rev_snoc sa.0 (Frame.Array sa.1) in
+                            absurd (grind (sym rev_a ∙ q.3))
+                        | inl q ↦
+                            elim q.3 [
+                              inr c ↦ absurd (grind (dn, c.3, w4.if-b-eq93-else-b-eq44.is))
+                            | inl c ↦
+                                let ca = w4.close_array-then-b-eq93.ensures.completes v after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) in
+                                let rev1 = ap reverse ca.1.1 ∙ rev_snoc known.args.stack.new.frames (Frame.Array ca.1.0) in
+                                let rev2 = sym q.2 ∙ rev1 in
+                                let i_eq : ca.1.0 ≡ q.0 = grind (rev2) in
+                                let r_eq : q.1 ≡ reverse known.args.stack.new.frames = grind (rev2) in
+                                let v_eq : v ≡ jarr (items_of q.0) = grind (ca.1.2, i_eq) in
+                                let z_eq : drop after inp ≡ c.0 = grind (dn, w4.if-b-eq93-else-b-eq44.is, ca.0, c.1) in
+                                subst (RemOuter lim (reverse known.args.stack.new.frames) v) (sym z_eq)
+                                  (subst (λ x. RemOuter lim (reverse known.args.stack.new.frames) x c.0) (sym v_eq)
+                                    (subst (λ r. RemOuter lim r (jarr (items_of q.0)) c.0) r_eq c.2)) ] ] ] ]
+            | inr (inl w2) ↦
+                elim w2.if-b-eq44-in-Object.branch [
+                  inl w3 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is))
+                | inr w3 ↦
+                    elim w3.if-b-eq125-else-b-eq44.branch [
+                      inr w4 ↦ absurd (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is))
+                    | inl w4 ↦
+                        elim rt' [
+                          inl q ↦
+                            let so = w.top.ensures.some_obj (grind (w1.in-Some.is, w2.in-Object.is)) in
+                            let rev_o = ap reverse so.3 ∙ rev_snoc so.0 (Frame.Object so.1 so.2) in
+                            absurd (grind (sym rev_o ∙ q.2))
+                        | inr q ↦
+                            elim q.4 [
+                              inr c ↦ absurd (grind (dn, c.3, w4.if-b-eq125-else-b-eq44.is))
+                            | inl c ↦
+                                let co = w4.close_object-then-b-eq125.ensures.completes v after (grind (ec, w.value-is, w1.value-is, w2.value-is, w3.value-is, w4.value-is)) in
+                                let rev1 = ap reverse co.1.2 ∙ rev_snoc known.args.stack.new.frames (Frame.Object co.1.0 co.1.1) in
+                                let rev2 = sym q.3 ∙ rev1 in
+                                let m_eq : co.1.0 ≡ q.0 = grind (rev2) in
+                                let r_eq : q.2 ≡ reverse known.args.stack.new.frames = grind (rev2) in
+                                let v_eq : v ≡ jobj (members_of q.0) = grind (co.1.3, m_eq) in
+                                let z_eq : drop after inp ≡ c.0 = grind (dn, w4.if-b-eq125-else-b-eq44.is, co.0, c.1) in
+                                subst (RemOuter lim (reverse known.args.stack.new.frames) v) (sym z_eq)
+                                  (subst (λ x. RemOuter lim (reverse known.args.stack.new.frames) x c.0) (sym v_eq)
+                                    (subst (λ r. RemOuter lim r (jobj (members_of q.0)) c.0) r_eq c.3)) ] ] ] ] ] ] ]
+
+-- ---------------------------------------------------------------------------
+-- `decode_with`
+-- ---------------------------------------------------------------------------
+
+pub decode_with-returns-then-pos-len-clause-rejected {𝓁} : decode_with-returns-then-pos-len-clause-rejected-goal {𝓁}
+decode_with-returns-then-pos-len-clause-rejected known e er V Acc =
+    let inp = known.args.input.now in
+    let inv = known.scan.invariant in
+    let pos0 = known.scan.pos in
+    let pos1 = known.skip_ws-pos.result in
+    let ws = known.skip_ws-pos.ensures.value in
+    let rs = inv.5 V Acc in
+    let pos1_eq : pos1 ≡ length inp = omega (ws.1 inv.0, known.if-pos-len.is, known.len-len.ensures.value) in
+    let len_d : length (drop pos0 inp) ≤ pos1 - pos0 = omega (pos1_eq, length-drop pos0 inp) in
+    let tk_all : take (pos1 - pos0) (drop pos0 inp) ≡ drop pos0 inp = take_of_length-le (drop pos0 inp) len_d in
+    let allws_rem : all_ws (drop pos0 inp) ≡ true = subst (λ s. all_ws s ≡ true) tk_all (ws.2 inv.0) in
+    ws-no-nonws-tail rs.0 rs.1 (subst (λ s. all_ws s ≡ true) rs.2 allws_rem) rs.4
+
+pub decode_with-returns-in-Fail-clause-rejected {𝓁} : decode_with-returns-in-Fail-clause-rejected-goal {𝓁}
+decode_with-returns-in-Fail-clause-rejected known e er V Acc =
+    let inp = known.args.input.now in
+    let inv = known.scan.invariant in
+    let pos0 = known.scan.pos in
+    let pos1 = known.skip_ws-pos.result in
+    let ws = known.skip_ws-pos.ensures.value in
+    let pos1_lt : pos1 < length inp = omega (known.if-pos-len.is, known.len-len.ensures.value) in
+    let rs = inv.5 V Acc in
+    let ds = drop-take-split pos0 pos1 inp ws.0 (omega only pos1_lt) in
+    let nws = nonws_from_skip_ws inp pos1 pos1_lt (ws.3 pos1_lt) in
+    let sp = ws-split (take (pos1 - pos0) (drop pos0 inp)) rs.0 (drop pos1 inp) rs.1
+        (ws.2 inv.0) rs.3 nws rs.4 (sym ds ∙ rs.2) in
+    let rt : RemTarget known.args.limits (reverse known.scan.stack.frames) known.scan.expect (drop pos1 inp) =
+        subst (RemTarget known.args.limits (reverse known.scan.stack.frames) known.scan.expect) (sym sp.1) rs.5 in
+    known.step.ensures.rem_fail (grind (inv.2, known.fields_of-limits.is)) rt known.in-Fail.field-0 known.in-Fail.field-1 known.in-Fail.is
+
+pub decode_with-returns-in-Refused-clause-rejected {𝓁} : decode_with-returns-in-Refused-clause-rejected-goal {𝓁}
+decode_with-returns-in-Refused-clause-rejected known e er V Acc =
+    let inp = known.args.input.now in
+    let inv = known.scan.invariant in
+    let pos0 = known.scan.pos in
+    let pos1 = known.skip_ws-pos.result in
+    let ws = known.skip_ws-pos.ensures.value in
+    let pos1_lt : pos1 < length inp = omega (known.if-pos-len.is, known.len-len.ensures.value) in
+    let rs = inv.5 V Acc in
+    let ds = drop-take-split pos0 pos1 inp ws.0 (omega only pos1_lt) in
+    let nws = nonws_from_skip_ws inp pos1 pos1_lt (ws.3 pos1_lt) in
+    let sp = ws-split (take (pos1 - pos0) (drop pos0 inp)) rs.0 (drop pos1 inp) rs.1
+        (ws.2 inv.0) rs.3 nws rs.4 (sym ds ∙ rs.2) in
+    let rt : RemTarget known.args.limits (reverse known.scan.stack.frames) known.scan.expect (drop pos1 inp) =
+        subst (RemTarget known.args.limits (reverse known.scan.stack.frames) known.scan.expect) (sym sp.1) rs.5 in
+    let ro = known.step.ensures.rem_comp rt known.in-Complete.field-0 known.in-Complete.field-1 known.in-Complete.is in
+    known.place.ensures.no_refuse_rem (drop known.in-Complete.field-1 inp) ro known.in-Refused.field-0 known.in-Refused.is
+
+pub decode_with-returns-then-end-len-clause-rejected {𝓁} : decode_with-returns-then-end-len-clause-rejected-goal {𝓁}
+decode_with-returns-then-end-len-clause-rejected known e er V Acc =
+    let inp = known.args.input.now in
+    let inv = known.scan.invariant in
+    let pos0 = known.scan.pos in
+    let pos1 = known.skip_ws-pos.result in
+    let ws = known.skip_ws-pos.ensures.value in
+    let pos1_lt : pos1 < length inp = omega (known.if-pos-len.is, known.len-len.ensures.value) in
+    let rs = inv.5 V Acc in
+    let ds = drop-take-split pos0 pos1 inp ws.0 (omega only pos1_lt) in
+    let nws = nonws_from_skip_ws inp pos1 pos1_lt (ws.3 pos1_lt) in
+    let sp = ws-split (take (pos1 - pos0) (drop pos0 inp)) rs.0 (drop pos1 inp) rs.1
+        (ws.2 inv.0) rs.3 nws rs.4 (sym ds ∙ rs.2) in
+    let rt : RemTarget known.args.limits (reverse known.scan.stack.frames) known.scan.expect (drop pos1 inp) =
+        subst (RemTarget known.args.limits (reverse known.scan.stack.frames) known.scan.expect) (sym sp.1) rs.5 in
+    let ro = known.step.ensures.rem_comp rt known.in-Complete.field-0 known.in-Complete.field-1 known.in-Complete.is in
+    let pr = known.place.ensures.root known.in-Root.field-0 known.in-Root.is in
+    let ro_nil : all_ws (drop known.in-Complete.field-1 inp) ≡ true =
+        subst (λ r. RemOuter known.args.limits r known.in-Complete.field-0 (drop known.in-Complete.field-1 inp)) (ap reverse pr.1) ro in
+    let after = known.in-Complete.field-1 in
+    let end_p = known.skip_ws-end.result in
+    let ws_e = known.skip_ws-end.ensures.value in
+    let sc = known.step.ensures.comp_bounds known.in-Complete.field-0 after known.in-Complete.is in
+    let end_lt : end_p < length inp = omega (known.if-end-len.is, known.len-len.ensures.value) in
+    let ds_e = drop-take-split after end_p inp ws_e.0 (omega only end_lt) in
+    let nws_e = nonws_from_skip_ws inp end_p end_lt (ws_e.3 end_lt) in
+    ws-no-nonws-tail (take (end_p - after) (drop after inp)) (drop end_p inp)
+      (subst (λ s. all_ws s ≡ true) ds_e ro_nil) nws_e
+
+pub decode_with-returns-in-Root-clause-accepted {𝓁} : decode_with-returns-in-Root-clause-accepted-goal {𝓁}
+decode_with-returns-in-Root-clause-accepted known v ev =
+    let inp = known.args.input.now in
+    let lim = known.args.limits in
+    let inv = known.scan.invariant in
+    let pos0 = known.scan.pos in
+    let pos1 = known.skip_ws-pos.result in
+    let ws = known.skip_ws-pos.ensures.value in
+    let sl1 = take-add-slice pos0 pos1 inp ws.0 (ws.1 inv.0) in
+    let gc_pos1 = subst (GramCtx (reverse known.scan.stack.frames) known.scan.expect) (sym sl1)
+        (gram_ctx_append_ws (reverse known.scan.stack.frames) known.scan.expect (take pos0 inp) (take (pos1 - pos0) (drop pos0 inp)) (ws.2 inv.0) inv.4) in
+    let sc = known.step.ensures.sound_comp known.in-Complete.field-0 known.in-Complete.field-1 known.in-Complete.is inv.3 gc_pos1 in
+    let pr = known.place.ensures.root known.in-Root.field-0 known.in-Root.is in
+    let v_eq : v ≡ known.in-Complete.field-0 = grind (ev) ∙ pr.0 in
+    let all_w1 : all_ws sc.0 ≡ true = subst (λ r. Plug r sc.0) (ap reverse pr.1) sc.5 in
+    let after = known.in-Complete.field-1 in
+    let end_p = known.skip_ws-end.result in
+    let ws_e = known.skip_ws-end.ensures.value in
+    let stp_b = known.step.ensures.comp_bounds known.in-Complete.field-0 after known.in-Complete.is in
+    let end_eq : end_p ≡ length inp = omega (ws_e.1 stp_b.1, known.if-end-len.is, known.len-len.ensures.value) in
+    let len_d : length (drop after inp) ≤ end_p - after = omega (end_eq, length-drop after inp) in
+    let tk_all : take (end_p - after) (drop after inp) ≡ drop after inp = take_of_length-le (drop after inp) len_d in
+    let all_w2 : all_ws (drop after inp) ≡ true = subst (λ s. all_ws s ≡ true) tk_all (ws_e.2 stp_b.1) in
+    let inp_eq : inp ≡ sc.0 ++ (sc.1 ++ drop after inp) =
+        sym (take-append-drop after inp) ∙ grind (sc.2, append_assoc) in
+    ( grind (known.if-len-max_input.is, known.len-len.ensures.value, known.fields_of-limits.is)
+    , (sc.0, sc.1, drop after inp, inp_eq, all_w1, all_w2, subst (Val sc.1) (sym v_eq) sc.3)
+    , grind (sc.6, pr.1, v_eq)
+    , grind (sc.7, v_eq) )
+
+pub decode_with-scan-preserved {𝓁} : decode_with-scan-preserved-goal {𝓁}
+decode_with-scan-preserved known =
+    let inp = known.args.input.now in
+    let lim = known.args.limits in
+    let inv = known.scan.invariant in
+    let pos0 = known.scan.pos in
+    let pos1 = known.skip_ws-pos.result in
+    let ws = known.skip_ws-pos.ensures.value in
+    let pos1_lt : pos1 < length inp = omega (known.if-pos-len.is, known.len-len.ensures.value) in
+    let sl1 = take-add-slice pos0 pos1 inp ws.0 (ws.1 inv.0) in
+    let gc_pos1 = subst (GramCtx (reverse known.scan.stack.frames) known.scan.expect) (sym sl1)
+        (gram_ctx_append_ws (reverse known.scan.stack.frames) known.scan.expect (take pos0 inp) (take (pos1 - pos0) (drop pos0 inp)) (ws.2 inv.0) inv.4) in
+    let rt_pos1 : (V : JValue) → Accepts lim inp V → RemTarget lim (reverse known.scan.stack.frames) known.scan.expect (drop pos1 inp) =
+        λ V Acc.
+          let rs = inv.5 V Acc in
+          let ds = drop-take-split pos0 pos1 inp ws.0 (omega only pos1_lt) in
+          let nws = nonws_from_skip_ws inp pos1 pos1_lt (ws.3 pos1_lt) in
+          let sp = ws-split (take (pos1 - pos0) (drop pos0 inp)) rs.0 (drop pos1 inp) rs.1
+              (ws.2 inv.0) rs.3 nws rs.4 (sym ds ∙ rs.2) in
+          subst (RemTarget lim (reverse known.scan.stack.frames) known.scan.expect) (sym sp.1) rs.5 in
+    elim known.match-step.branch [
+      inl w ↦
+        let stb = known.step.ensures.cont_bounds w.in-Continue.field-0 w.in-Continue.field-1 w.in-Continue.is in
+        let sc = known.step.ensures.sound_cont (grind (inv.2, known.fields_of-limits.is)) w.in-Continue.field-0 w.in-Continue.field-1 w.in-Continue.is inv.3 gc_pos1 in
+        ( grind (w.pos-is, stb.1)
+        , inv.1
+        , grind (w.stack-is, known.step.ensures.limit, inv.2)
+        , grind (w.stack-is, sc.0)
+        , grind (w.stack-is, w.expect-is, w.pos-is, sc.1)
+        , λ V Acc.
+            let rem_c = known.step.ensures.rem_cont (rt_pos1 V Acc) w.in-Continue.field-0 w.in-Continue.field-1 w.in-Continue.is in
+            grind (w.stack-is, w.expect-is, w.pos-is, rem_c) )
+    | inr w ↦
+        let stb = known.step.ensures.comp_bounds w.in-Complete.field-0 w.in-Complete.field-1 w.in-Complete.is in
+        let sc = known.step.ensures.sound_comp w.in-Complete.field-0 w.in-Complete.field-1 w.in-Complete.is inv.3 gc_pos1 in
+        let pn = w.place.ensures.nested w.in-Nested.is in
+        elim pn [
+          inl a ↦
+            let rev_old : reverse known.borrow-step.new.frames ≡ Frame.Array a.1 ∷ reverse a.0 =
+                ap reverse a.2 ∙ rev_snoc a.0 (Frame.Array a.1) in
+            let rev_new : reverse known.match-step.stack.frames ≡ Frame.Array (a.1 ++ [ w.in-Complete.field-0 ]) ∷ reverse a.0 =
+                grind (w.stack-is, ap reverse a.3 ∙ rev_snoc a.0 (Frame.Array (a.1 ++ [ w.in-Complete.field-0 ]))) in
+            let lr = length-reverse a.0 in
+            let dep_ok : leb (depth w.in-Complete.field-0 + (1 + length (reverse a.0))) lim.max_depth ≡ true =
+                let la : length known.borrow-step.new.frames ≡ 1 + length (reverse a.0) =
+                    ap length a.2 ∙ length-append a.0 [ Frame.Array a.1 ] ∙ omega only lr in
+                grind (sc.6, la) in
+            let fb_old = subst (FramesBoundsOk lim) rev_old sc.4 in
+            let fb_new = frames_bounds_place_array lim a.1 (reverse a.0) w.in-Complete.field-0 fb_old a.4 dep_ok sc.7 in
+            let pl_old : Plug (Frame.Array a.1 ∷ reverse a.0) sc.0 = subst (λ r. Plug r sc.0) rev_old sc.5 in
+            let pe = partial_elems-from-comma pl_old.1 sc.1 a.1 w.in-Complete.field-0 pl_old.4 sc.3 in
+            let len_pos : 0 < length (a.1 ++ [ w.in-Complete.field-0 ]) =
+                omega only (length-append a.1 [ w.in-Complete.field-0 ]) in
+            let tak_eq : take known.match-step.pos inp ≡ pl_old.0 ++ (91 ∷ (pl_old.1 ++ sc.1)) =
+                grind (w.pos-is, sc.2, pl_old.2, append_assoc) in
+            let gc_new : GramCtx (Frame.Array (a.1 ++ [ w.in-Complete.field-0 ]) ∷ reverse a.0) Expect.Next (take known.match-step.pos inp) =
+                inl (a.1 ++ [ w.in-Complete.field-0 ], reverse a.0, pl_old.0, pl_old.1 ++ sc.1, refl, len_pos, tak_eq, pl_old.3, pe) in
+            ( grind (w.pos-is, stb.1)
+            , inv.1
+            , grind (w.stack-is, w.place.ensures.unnamed-4, known.step.ensures.limit, inv.2)
+            , subst (FramesBoundsOk lim) (sym rev_new) fb_new
+            , subst (λ x. GramCtx (reverse known.match-step.stack.frames) x (take known.match-step.pos inp)) (sym w.expect-is)
+                (subst (λ r. GramCtx r Expect.Next (take known.match-step.pos inp)) (sym rev_new) gc_new)
+            , λ V Acc.
+                let ro = known.step.ensures.rem_comp (rt_pos1 V Acc) w.in-Complete.field-0 w.in-Complete.field-1 w.in-Complete.is in
+                let ro_old = subst (λ r. RemOuter lim r w.in-Complete.field-0 (drop w.in-Complete.field-1 inp)) rev_old ro in
+                let rs_new = rem_state_place_array lim a.1 (reverse a.0) w.in-Complete.field-0 (drop w.in-Complete.field-1 inp) ro_old in
+                grind (w.expect-is, w.pos-is, subst (λ r. RemState lim r Expect.Next (drop w.in-Complete.field-1 inp)) (sym rev_new) rs_new) )
+        | inr m ↦
+            let rev_old : reverse known.borrow-step.new.frames ≡ Frame.Member m.1 m.2 m.3 ∷ reverse m.0 =
+                ap reverse m.4 ∙ rev_snoc m.0 (Frame.Member m.1 m.2 m.3) in
+            let rev_new : reverse known.match-step.stack.frames ≡ Frame.Object (m.1 ++ ((m.3, w.in-Complete.field-0) ∷ [])) m.2 ∷ reverse m.0 =
+                grind (w.stack-is, ap reverse m.5 ∙ rev_snoc m.0 (Frame.Object (m.1 ++ ((m.3, w.in-Complete.field-0) ∷ [])) m.2)) in
+            let lr = length-reverse m.0 in
+            let dep_ok : leb (depth w.in-Complete.field-0 + (1 + length (reverse m.0))) lim.max_depth ≡ true =
+                let la : length known.borrow-step.new.frames ≡ 1 + length (reverse m.0) =
+                    ap length m.4 ∙ length-append m.0 [ Frame.Member m.1 m.2 m.3 ] ∙ omega only lr in
+                grind (sc.6, la) in
+            let fb_old = subst (FramesBoundsOk lim) rev_old sc.4 in
+            let fb_new = frames_bounds_place_member lim m.1 m.2 m.3 (reverse m.0) w.in-Complete.field-0 fb_old dep_ok sc.7 in
+            let pl_old : Plug (Frame.Member m.1 m.2 m.3 ∷ reverse m.0) sc.0 = subst (λ r. Plug r sc.0) rev_old sc.5 in
+            let pm = partial_membs-from-colon pl_old.1 sc.1 m.3 m.1 w.in-Complete.field-0 pl_old.4 sc.3 in
+            let len_pos : 0 < length (m.1 ++ ((m.3, w.in-Complete.field-0) ∷ [])) =
+                omega only (length-append m.1 ((m.3, w.in-Complete.field-0) ∷ [])) in
+            let tak_eq : take known.match-step.pos inp ≡ pl_old.0 ++ (123 ∷ (pl_old.1 ++ sc.1)) =
+                grind (w.pos-is, sc.2, pl_old.2, append_assoc) in
+            let gc_new : GramCtx (Frame.Object (m.1 ++ ((m.3, w.in-Complete.field-0) ∷ [])) m.2 ∷ reverse m.0) Expect.Next (take known.match-step.pos inp) =
+                inr (m.1 ++ ((m.3, w.in-Complete.field-0) ∷ []), m.2, reverse m.0, pl_old.0, pl_old.1 ++ sc.1, refl, len_pos, tak_eq, pl_old.3, pm) in
+            ( grind (w.pos-is, stb.1)
+            , inv.1
+            , grind (w.stack-is, w.place.ensures.unnamed-4, known.step.ensures.limit, inv.2)
+            , subst (FramesBoundsOk lim) (sym rev_new) fb_new
+            , subst (λ x. GramCtx (reverse known.match-step.stack.frames) x (take known.match-step.pos inp)) (sym w.expect-is)
+                (subst (λ r. GramCtx r Expect.Next (take known.match-step.pos inp)) (sym rev_new) gc_new)
+            , λ V Acc.
+                let ro = known.step.ensures.rem_comp (rt_pos1 V Acc) w.in-Complete.field-0 w.in-Complete.field-1 w.in-Complete.is in
+                let ro_old = subst (λ r. RemOuter lim r w.in-Complete.field-0 (drop w.in-Complete.field-1 inp)) rev_old ro in
+                let rs_new = rem_state_place_member lim m.1 m.2 m.3 (reverse m.0) w.in-Complete.field-0 (drop w.in-Complete.field-1 inp) ro_old in
+                grind (w.expect-is, w.pos-is, subst (λ r. RemState lim r Expect.Next (drop w.in-Complete.field-1 inp)) (sym rev_new) rs_new) ) ] ]
+

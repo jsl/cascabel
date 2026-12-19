@@ -1,0 +1,217 @@
+-- Sanity checks of the specs by computation (`refl`): `decode`, `valid` and `invoke` run on
+-- real modules and give what V8 gives (the same calls under Node: test/node_diff.js).
+-- Nothing here is a proof about all modules.
+
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from Rattle.wasm_spec.specs.Syntax use
+    ValType, i32, i64, Rel32, Bin32, Rel64, Bin64, Instr, Instrs, inil, icons,
+    unreachable, block, loop, if_, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u,
+    FuncType, Func, ExportDesc, func, memory, Module
+from Rattle.wasm_spec.specs.Binary use decode, obind
+from Rattle.wasm_spec.specs.Valid use valid
+from Rattle.wasm_spec.specs.Exec use
+    Val, v32, v64, Store, Outcome, instantiate, invoke, store_write, store_read, returned_vals,
+    final_store, le_bytes
+
+-- ---------------------------------------------------------------------------
+-- 1. The 162-byte module of WASM-DESIGN.md §0.2
+-- ---------------------------------------------------------------------------
+
+abbrev seed : List ℕ
+seed = 0 ∷ 97 ∷ 115 ∷ 109 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 6 ∷ 1 ∷ 96 ∷ 1 ∷ 127 ∷ 1 ∷ 127 ∷ 3 ∷ 3 ∷ 2 ∷ 0 ∷ 0 ∷ 5 ∷ 4 ∷ 1 ∷ 1 ∷ 2 ∷ 2 ∷ 6 ∷ 7 ∷ 1 ∷ 127 ∷ 1 ∷ 65 ∷ 128 ∷ 32 ∷ 11 ∷ 7 ∷ 24 ∷ 3 ∷ 6 ∷ 109 ∷ 101 ∷ 109 ∷ 111 ∷ 114 ∷ 121 ∷ 2 ∷ 0 ∷ 4 ∷ 115 ∷ 116 ∷ 101 ∷ 112 ∷ 0 ∷ 0 ∷ 4 ∷ 98 ∷ 111 ∷ 111 ∷ 109 ∷ 0 ∷ 1 ∷ 10 ∷ 86 ∷ 2 ∷ 73 ∷ 1 ∷ 1 ∷ 126 ∷ 65 ∷ 16 ∷ 65 ∷ 8 ∷ 41 ∷ 0 ∷ 0 ∷ 32 ∷ 0 ∷ 41 ∷ 0 ∷ 0 ∷ 126 ∷ 34 ∷ 1 ∷ 66 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 15 ∷ 32 ∷ 1 ∷ 66 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 15 ∷ 87 ∷ 27 ∷ 55 ∷ 0 ∷ 0 ∷ 2 ∷ 64 ∷ 3 ∷ 64 ∷ 32 ∷ 0 ∷ 69 ∷ 13 ∷ 1 ∷ 32 ∷ 0 ∷ 65 ∷ 1 ∷ 107 ∷ 33 ∷ 0 ∷ 12 ∷ 0 ∷ 11 ∷ 11 ∷ 65 ∷ 0 ∷ 35 ∷ 0 ∷ 54 ∷ 0 ∷ 0 ∷ 65 ∷ 7 ∷ 11 ∷ 10 ∷ 0 ∷ 65 ∷ 0 ∷ 65 ∷ 99 ∷ 54 ∷ 0 ∷ 0 ∷ 0 ∷ 11 ∷ 11 ∷ 10 ∷ 1 ∷ 0 ∷ 65 ∷ 32 ∷ 11 ∷ 4 ∷ 67 ∷ 83 ∷ 66 ∷ 49 ∷ []
+
+abbrev max_int : ℕ
+max_int = 9007199254740991
+
+abbrev step_body : List Instr
+step_body =
+    i32_const 16 ∷ i32_const 8 ∷ i64_load 0 ∷ local_get 0 ∷ i64_load 0 ∷ i64_bin Bin64.mul ∷
+    local_tee 1 ∷ i64_const max_int ∷ local_get 1 ∷ i64_const max_int ∷ i64_rel Rel64.le_s ∷
+    select ∷ i64_store 0 ∷
+    block (icons (loop (
+        icons (local_get 0) (icons i32_eqz (icons (br_if 1) (
+        icons (local_get 0) (icons (i32_const 1) (icons (i32_bin Bin32.sub) (icons (local_set 0) (
+        icons (br 0) inil))))))))) inil) ∷
+    i32_const 0 ∷ global_get 0 ∷ i32_store 0 ∷ i32_const 7 ∷ []
+
+abbrev boom_body : List Instr
+boom_body = i32_const 0 ∷ i32_const 4294967267 ∷ i32_store 0 ∷ unreachable ∷ []
+
+abbrev ty : FuncType
+ty = record { params = i32 ∷ []; results = i32 ∷ [] }
+
+abbrev seed_module : Module
+seed_module = record {
+    types = ty ∷ [];
+    funcs = record { type = 0; locals = i64 ∷ []; body = step_body }
+          ∷ record { type = 0; locals = []; body = boom_body } ∷ [];
+    pages = 2;
+    globals = 4096 ∷ [];
+    exports = (109 ∷ 101 ∷ 109 ∷ 111 ∷ 114 ∷ 121 ∷ [] , memory)
+            ∷ (115 ∷ 116 ∷ 101 ∷ 112 ∷ [] , func 0)
+            ∷ (98 ∷ 111 ∷ 111 ∷ 109 ∷ [] , func 1) ∷ [];
+    datas = (32 , 67 ∷ 83 ∷ 66 ∷ 49 ∷ []) ∷ [] }
+
+abbrev step_name : List ℕ
+step_name = 115 ∷ 116 ∷ 101 ∷ 112 ∷ []
+
+abbrev boom_name : List ℕ
+boom_name = 98 ∷ 111 ∷ 111 ∷ 109 ∷ []
+
+-- As mk.js does: i64 3 at 8 and i64 5 at 40, then step(40).
+abbrev seed_store : Option Store
+seed_store = obind (instantiate seed_module) (λ s.
+    obind (store_write 8 (le_bytes 8 3) s) (λ s1. store_write 40 (le_bytes 8 5) s1))
+
+abbrev run_step : ℕ → Option Outcome
+run_step fuel = obind seed_store (λ s. some (invoke fuel seed_module s step_name (v32 40 ∷ [])))
+
+abbrev after_step : Option Store
+after_step = obind (run_step 1000) final_store
+
+seed-decodes : decode seed ≡ some seed_module
+seed-decodes = refl
+
+seed-valid : valid seed_module ≡ true
+seed-valid = refl
+
+-- the data segment "CSB1" is at 32
+seed-data : obind (instantiate seed_module) (λ s. store_read 32 4 s) ≡ some (67 ∷ 83 ∷ 66 ∷ 49 ∷ [])
+seed-data = refl
+
+-- step(40) returns 7 (V8: "step -> 7")
+seed-step : obind (run_step 1000) returned_vals ≡ some (v32 7 ∷ [])
+seed-step = refl
+
+-- mem[16..24) = 15 (V8: "mem16 15n"); mem[0..4) = the global, 4096 (V8: "global 4096")
+seed-mem16 : obind after_step (λ s. store_read 16 8 s) ≡ some (15 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+seed-mem16 = refl
+
+seed-mem0 : obind after_step (λ s. store_read 0 4 s) ≡ some (0 ∷ 16 ∷ 0 ∷ 0 ∷ [])
+seed-mem0 = refl
+
+-- step runs 13 instructions, 40 rounds of 8 in the loop, one more test (4 instructions:
+-- local.get, i32.eqz, br_if leaves the loop), and 4 more: 13 + 1 + 1 + 320 + 3 + 4 = 342
+-- (the Rust interpreter counts the same; README.md).
+seed-fuel-enough : obind (run_step 342) returned_vals ≡ some (v32 7 ∷ [])
+seed-fuel-enough = refl
+
+seed-fuel-short : run_step 341 ≡ some Outcome.diverges
+seed-fuel-short = refl
+
+-- boom(0) stores 0xFFFFFFE3 at 0, then traps; the store persists (V8: "mem0 after trap
+-- 4294967267"): a trap does not roll memory back.
+abbrev run_boom : Option Outcome
+run_boom = obind seed_store (λ s. some (invoke 100 seed_module s boom_name (v32 0 ∷ [])))
+
+seed-boom-traps : obind run_boom returned_vals ≡ none
+seed-boom-traps = refl
+
+seed-boom-store-persists : obind run_boom (λ o. obind (final_store o) (λ s. store_read 0 4 s)) ≡ some (227 ∷ 255 ∷ 255 ∷ 255 ∷ [])
+seed-boom-store-persists = refl
+
+-- a call with the wrong argument type, or of the memory export, is wrong
+seed-bad-arg : obind seed_store (λ s. some (invoke 100 seed_module s step_name (v64 40 ∷ []))) ≡ some Outcome.wrong
+seed-bad-arg = refl
+
+-- ---------------------------------------------------------------------------
+-- 2. ex2.wasm, written by test/modules.js (check-with-rattle.sh checks that these bytes are
+--    that file's): a recursive factorial, i64.div_s, and a store followed by a trap
+-- ---------------------------------------------------------------------------
+
+abbrev ex2 : List ℕ
+ex2 = 0 ∷ 97 ∷ 115 ∷ 109 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 16 ∷ 3 ∷ 96 ∷ 1 ∷ 126 ∷ 1 ∷ 126 ∷ 96 ∷ 2 ∷ 126 ∷ 126 ∷ 1 ∷ 126 ∷ 96 ∷ 1 ∷ 127 ∷ 0 ∷ 3 ∷ 4 ∷ 3 ∷ 0 ∷ 1 ∷ 2 ∷ 5 ∷ 4 ∷ 1 ∷ 1 ∷ 1 ∷ 1 ∷ 7 ∷ 30 ∷ 4 ∷ 4 ∷ 102 ∷ 97 ∷ 99 ∷ 116 ∷ 0 ∷ 0 ∷ 3 ∷ 100 ∷ 105 ∷ 118 ∷ 0 ∷ 1 ∷ 4 ∷ 112 ∷ 111 ∷ 107 ∷ 101 ∷ 0 ∷ 2 ∷ 6 ∷ 109 ∷ 101 ∷ 109 ∷ 111 ∷ 114 ∷ 121 ∷ 2 ∷ 0 ∷ 10 ∷ 49 ∷ 3 ∷ 23 ∷ 0 ∷ 32 ∷ 0 ∷ 66 ∷ 1 ∷ 87 ∷ 4 ∷ 64 ∷ 66 ∷ 1 ∷ 15 ∷ 11 ∷ 32 ∷ 0 ∷ 32 ∷ 0 ∷ 66 ∷ 1 ∷ 125 ∷ 16 ∷ 0 ∷ 126 ∷ 11 ∷ 7 ∷ 0 ∷ 32 ∷ 0 ∷ 32 ∷ 1 ∷ 127 ∷ 11 ∷ 15 ∷ 0 ∷ 32 ∷ 0 ∷ 65 ∷ 42 ∷ 58 ∷ 0 ∷ 0 ∷ 66 ∷ 1 ∷ 66 ∷ 0 ∷ 127 ∷ 26 ∷ 11 ∷ []
+
+abbrev ex2_module : Option Module
+ex2_module = decode ex2
+
+abbrev fact_name : List ℕ
+fact_name = 102 ∷ 97 ∷ 99 ∷ 116 ∷ []
+
+abbrev div_name : List ℕ
+div_name = 100 ∷ 105 ∷ 118 ∷ []
+
+abbrev poke_name : List ℕ
+poke_name = 112 ∷ 111 ∷ 107 ∷ 101 ∷ []
+
+abbrev ex2_call : ℕ → List ℕ → List Val → Option Outcome
+ex2_call fuel n args = obind ex2_module (λ m. obind (instantiate m) (λ s. some (invoke fuel m s n args)))
+
+abbrev ex2_fact_body : List Instr
+ex2_fact_body =
+    local_get 0 ∷ i64_const 1 ∷ i64_rel Rel64.le_s ∷
+    if_ (icons (i64_const 1) (icons return_ inil)) inil ∷
+    local_get 0 ∷ local_get 0 ∷ i64_const 1 ∷ i64_bin Bin64.sub ∷ call 0 ∷ i64_bin Bin64.mul ∷ []
+
+ex2-fact-decodes : obind ex2_module (λ m. elim m.funcs [ [] ↦ none | f ∷ rest ↦ some f.body ]) ≡ some ex2_fact_body
+ex2-fact-decodes = refl
+
+ex2-valid : obind ex2_module (λ m. some (valid m)) ≡ some true
+ex2-valid = refl
+
+-- fact 5 = 120 in exactly 46 instructions (wasm_run: "executed: 46"); with 45 it runs out
+ex2-fact-5 : obind (ex2_call 46 fact_name (v64 5 ∷ [])) returned_vals ≡ some (v64 120 ∷ [])
+ex2-fact-5 = refl
+
+ex2-fact-5-short : ex2_call 45 fact_name (v64 5 ∷ []) ≡ some Outcome.diverges
+ex2-fact-5-short = refl
+
+ex2-fact-20 : obind (ex2_call 1000 fact_name (v64 20 ∷ [])) returned_vals ≡ some (v64 2432902008176640000 ∷ [])
+ex2-fact-20 = refl
+
+-- -7 div_s 2 = -3 (truncation), as its unsigned representative
+ex2-div : obind (ex2_call 10 div_name (v64 18446744073709551609 ∷ v64 2 ∷ [])) returned_vals ≡ some (v64 18446744073709551613 ∷ [])
+ex2-div = refl
+
+-- MIN div_s -1 traps (overflow)
+ex2-div-overflow : obind (ex2_call 10 div_name (v64 9223372036854775808 ∷ v64 18446744073709551615 ∷ [])) returned_vals ≡ none
+ex2-div-overflow = refl
+
+-- poke(5) stores 42 at 5, then divides by zero: it traps and the byte stays
+ex2-poke : obind (ex2_call 10 poke_name (v32 5 ∷ [])) (λ o. obind (final_store o) (λ s. store_read 5 1 s)) ≡ some (42 ∷ [])
+ex2-poke = refl
+
+ex2-poke-traps : obind (ex2_call 10 poke_name (v32 5 ∷ [])) returned_vals ≡ none
+ex2-poke-traps = refl
+
+-- an argument of type i32 where fact takes i64 is wrong (the call never starts)
+ex2-fact-bad-arg : ex2_call 10 fact_name (v32 5 ∷ []) ≡ some Outcome.wrong
+ex2-fact-bad-arg = refl
+
+-- ---------------------------------------------------------------------------
+-- 3. The decoder on modules from test/modules.js's corpus: refusals and odd-but-legal forms
+-- ---------------------------------------------------------------------------
+
+-- reject/import.wasm: an import section (V8 validates it; the subset refuses it)
+decode-import : decode (0 ∷ 97 ∷ 115 ∷ 109 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 5 ∷ 1 ∷ 96 ∷ 0 ∷ 1 ∷ 127 ∷ 2 ∷ 9 ∷ 1 ∷ 3 ∷ 101 ∷ 110 ∷ 118 ∷ 1 ∷ 103 ∷ 0 ∷ 0 ∷ 5 ∷ 4 ∷ 1 ∷ 1 ∷ 1 ∷ 1 ∷ []) ≡ none
+decode-import = refl
+
+-- reject/align2.wasm: i32.load with alignment hint 2
+decode-align2 : decode (0 ∷ 97 ∷ 115 ∷ 109 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 5 ∷ 1 ∷ 96 ∷ 0 ∷ 1 ∷ 127 ∷ 3 ∷ 2 ∷ 1 ∷ 0 ∷ 5 ∷ 4 ∷ 1 ∷ 1 ∷ 1 ∷ 1 ∷ 7 ∷ 5 ∷ 1 ∷ 1 ∷ 102 ∷ 0 ∷ 0 ∷ 10 ∷ 9 ∷ 1 ∷ 7 ∷ 0 ∷ 65 ∷ 0 ∷ 40 ∷ 2 ∷ 0 ∷ 11 ∷ []) ≡ none
+decode-align2 = refl
+
+-- reject/sleb32-unused-bits.wasm: an i32.const whose fifth LEB byte has bad unused bits
+decode-sleb32 : decode (0 ∷ 97 ∷ 115 ∷ 109 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 5 ∷ 1 ∷ 96 ∷ 0 ∷ 1 ∷ 127 ∷ 3 ∷ 2 ∷ 1 ∷ 0 ∷ 5 ∷ 4 ∷ 1 ∷ 1 ∷ 1 ∷ 1 ∷ 7 ∷ 5 ∷ 1 ∷ 1 ∷ 102 ∷ 0 ∷ 0 ∷ 10 ∷ 10 ∷ 1 ∷ 8 ∷ 0 ∷ 65 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 79 ∷ 11 ∷ []) ≡ none
+decode-sleb32 = refl
+
+-- reject/mem-min-ne-max.wasm
+decode-min-max : decode (0 ∷ 97 ∷ 115 ∷ 109 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 5 ∷ 1 ∷ 96 ∷ 0 ∷ 1 ∷ 127 ∷ 5 ∷ 4 ∷ 1 ∷ 1 ∷ 1 ∷ 2 ∷ []) ≡ none
+decode-min-max = refl
+
+-- odd/leb.wasm: LEB128 forms longer than needed, a 2-byte memory limit, the export names
+-- "é→😀" and "": accepted, valid, and f(5) = 5
+abbrev leb : List ℕ
+leb = 0 ∷ 97 ∷ 115 ∷ 109 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 10 ∷ 129 ∷ 128 ∷ 128 ∷ 128 ∷ 0 ∷ 96 ∷ 1 ∷ 127 ∷ 1 ∷ 127 ∷ 3 ∷ 2 ∷ 1 ∷ 0 ∷ 5 ∷ 5 ∷ 1 ∷ 1 ∷ 129 ∷ 0 ∷ 1 ∷ 7 ∷ 20 ∷ 3 ∷ 1 ∷ 102 ∷ 0 ∷ 0 ∷ 9 ∷ 195 ∷ 169 ∷ 226 ∷ 134 ∷ 146 ∷ 240 ∷ 159 ∷ 152 ∷ 128 ∷ 0 ∷ 0 ∷ 0 ∷ 2 ∷ 0 ∷ 10 ∷ 41 ∷ 1 ∷ 39 ∷ 0 ∷ 65 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 0 ∷ 40 ∷ 128 ∷ 0 ∷ 132 ∷ 128 ∷ 128 ∷ 128 ∷ 0 ∷ 32 ∷ 128 ∷ 0 ∷ 106 ∷ 65 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 127 ∷ 106 ∷ 66 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 128 ∷ 0 ∷ 26 ∷ 11 ∷ 11 ∷ 10 ∷ 1 ∷ 0 ∷ 65 ∷ 4 ∷ 11 ∷ 4 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ []
+
+odd-leb-valid : obind (decode leb) (λ m. some (valid m)) ≡ some true
+odd-leb-valid = refl
+
+odd-leb-call : obind (decode leb) (λ m. obind (instantiate m) (λ s. returned_vals (invoke 100 m s (102 ∷ []) (v32 5 ∷ [])))) ≡ some (v32 5 ∷ [])
+odd-leb-call = refl

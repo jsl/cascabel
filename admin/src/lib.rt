@@ -1,0 +1,740 @@
+// cascabel_admin: the pure planning core of the back office, as plain Rattle.
+//
+// An app declares its back office (which entities appear, which fields are listed, filtered,
+// sorted and editable, which actions exist and the policy rule that guards each one). The
+// shell (`admin/web/`, Rust dialect) resolves those names against the schema and the policy
+// into the numbers below and calls `plan`. `plan` is the only constructor of `AdminPlan`, and
+// its ghost invariant states what was checked, so a shell holding an `AdminPlan` holds the
+// evidence that:
+//
+// - no secret, derived or tenant field is editable or the target of a bulk change;
+// - no secret or tenant field is listed, filtered or sorted on (they are never shown);
+// - an audit entry records the value of a field only if the field is plain (not personal,
+//   not secret, not derived, not a tenant column); by default no value is recorded at all;
+// - every entity has a view operation, no operation is declared twice, and every operation
+//   and the audit page name a (resource, action) rule the policy declares;
+// - every planned route carries such a declared rule.
+//
+// `list_shape` derives, from one entity's field uses, what its index page lets a list do:
+// the columns, filters and sort keys (exactly the fields the plan allows for each) and the
+// fields a list must hide (exactly the secret and tenant ones). The shell turns it into a
+// `cascabel_lists` declaration, so filtering, sorting, paging and CSV export are the lists
+// library's, under these bounds.
+//
+// Every public function is `#[total]` with `ensures` clauses against `specs/Lib.antt`. What a
+// verified build has checked is in ../PROOF-STATUS.md; an unproved build skips all of it and
+// has no run-time bounds checks here.
+
+#![targets("x86_64-linux")]
+
+// ---------------------------------------------------------------------------
+// Codes
+// ---------------------------------------------------------------------------
+
+/// Field kinds. A plain field may be shown, edited and (if declared) have its values audited.
+pub const KIND_PLAIN: u8 = 0;
+/// Personal data: shown and editable by those the policy allows, never written to the audit log.
+pub const KIND_PERSONAL: u8 = 1;
+/// Computed or set by the system: shown, never editable.
+pub const KIND_DERIVED: u8 = 2;
+/// Never shown, never editable, never listed, filtered or sorted, never audited.
+pub const KIND_SECRET: u8 = 3;
+/// The account or owner column: set from the evidence, never shown or edited.
+pub const KIND_TENANT: u8 = 4;
+
+/// Operations. View gives the index (list) and detail pages.
+pub const OP_VIEW: u8 = 0;
+pub const OP_CREATE: u8 = 1;
+pub const OP_EDIT: u8 = 2;
+pub const OP_DELETE: u8 = 3;
+/// A declared bulk action that deletes the selected rows.
+pub const OP_BULK_DELETE: u8 = 4;
+/// A declared bulk action that sets one editable field of the selected rows to one value.
+pub const OP_BULK_SET: u8 = 5;
+/// The CSV export of the index page's list (its own rule, so exporting is a separate grant).
+pub const OP_EXPORT: u8 = 6;
+
+/// Pages (routes). GET: index, detail, new, edit, confirm, audit, export. POST: create, update,
+/// delete, bulk.
+pub const PAGE_INDEX: u8 = 0;
+pub const PAGE_DETAIL: u8 = 1;
+pub const PAGE_NEW: u8 = 2;
+pub const PAGE_CREATE: u8 = 3;
+pub const PAGE_EDIT: u8 = 4;
+pub const PAGE_UPDATE: u8 = 5;
+pub const PAGE_CONFIRM: u8 = 6;
+pub const PAGE_DELETE: u8 = 7;
+pub const PAGE_BULK: u8 = 8;
+pub const PAGE_AUDIT: u8 = 9;
+pub const PAGE_EXPORT: u8 = 10;
+
+/// Limits, so every count fits the `u32` it is stored in.
+pub const MAX_ENTITIES: usize = 64;
+pub const MAX_FIELDS: usize = 256;
+pub const MAX_OPS: usize = 32;
+
+/// The audit page's route carries this entity number (it belongs to no entity).
+pub const NO_ENTITY: u32 = 4294967295;
+
+// ---------------------------------------------------------------------------
+// The input: what the shell resolved from the declaration
+// ---------------------------------------------------------------------------
+
+/// How one schema field is used by the back office. One per field, in schema order.
+#[derive(Drop, Clone, Copy)]
+pub struct FieldUse {
+    pub kind: u8,
+    pub listed: bool,
+    pub filter: bool,
+    pub sort: bool,
+    pub detail: bool,
+    pub editable: bool,
+    pub audit_value: bool,
+    /// The create and edit forms show this field as one checkbox (the shell sets it for a
+    /// non-null Bool field). A browser sends a checked box's key and leaves an unchecked one
+    /// out, so the form's decoding reads a missing key as false (`unchecked_boxes`).
+    pub checkbox: bool,
+}
+
+/// A policy rule by number: the shell numbers resource and action names.
+#[derive(Drop, Clone, Copy)]
+pub struct RuleRef {
+    pub resource: u32,
+    pub action: u32,
+}
+
+/// One declared operation: its code, the action of the rule that guards it (on the entity's
+/// resource) and, for a bulk change, the field it sets (0 otherwise).
+#[derive(Drop, Clone, Copy)]
+pub struct OpSpec {
+    pub op: u8,
+    pub action: u32,
+    pub field: u32,
+}
+
+/// One entity in the back office: its resource, its fields' uses and its operations.
+#[derive(Drop, Clone)]
+pub struct EntitySpec {
+    pub resource: u32,
+    pub fields: Vec<FieldUse>,
+    pub ops: Vec<OpSpec>,
+}
+
+/// A planned route: the entity (index into the plan's entities, or `NO_ENTITY`), the operation
+/// (index into the entity's ops), the page, and the rule the route is registered under.
+#[derive(Drop, Clone, Copy)]
+pub struct Route {
+    pub entity: u32,
+    pub op: u32,
+    pub page: u8,
+    pub rule: RuleRef,
+}
+
+// ---------------------------------------------------------------------------
+// Field checks
+// ---------------------------------------------------------------------------
+
+/// Whether a field of this kind may appear on a page (list column, filter, sort, detail).
+#[total]
+pub fn shown_kind(kind: u8) -> bool
+    ensures { result ≡ specs.shown_kind kind }
+{
+    kind <= KIND_DERIVED
+}
+
+/// Whether a field of this kind may be edited (form, bulk change).
+#[total]
+pub fn editable_kind(kind: u8) -> bool
+    ensures { result ≡ specs.editable_kind kind }
+{
+    kind <= KIND_PERSONAL
+}
+
+/// Whether one field's use respects its kind.
+#[total]
+pub fn field_ok(u: &FieldUse) -> bool
+    ensures { result ≡ specs.field_ok u.now }
+{
+    u.kind <= KIND_TENANT
+        && (!u.listed || shown_kind(u.kind))
+        && (!u.filter || shown_kind(u.kind))
+        && (!u.sort || shown_kind(u.kind))
+        && (!u.detail || shown_kind(u.kind))
+        && (!u.editable || editable_kind(u.kind))
+        && (!u.audit_value || u.kind == KIND_PLAIN)
+}
+
+/// Whether every field's use respects its kind.
+#[total]
+pub fn fields_ok(fields: &[FieldUse]) -> bool
+    ensures { result ≡ specs.fields_ok fields.now }
+{
+    for u in fields {
+        if !field_ok(u) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether field `f` exists and is declared editable (the target of a bulk change).
+#[total]
+pub fn editable_at(fields: &[FieldUse], f: u32) -> bool
+    ensures { result ≡ specs.use_at specs.edit_use fields.now f }
+{
+    let mut i: u32 = 0;
+    for u in fields {
+        if i == f {
+            return u.editable && editable_kind(u.kind);
+        }
+        i += 1;
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Rule checks
+// ---------------------------------------------------------------------------
+
+/// Whether the policy declares `rule`.
+#[total]
+pub fn declared_in(declared: &[RuleRef], rule: &RuleRef) -> bool
+    ensures { result ≡ specs.declared_pair declared.now rule.now.resource rule.now.action }
+{
+    declared_pair(declared, rule.resource, rule.action)
+}
+
+/// Whether the policy declares the rule (`resource`, `action`).
+#[total]
+pub fn declared_pair(declared: &[RuleRef], resource: u32, action: u32) -> bool
+    ensures { result ≡ specs.declared_pair declared.now resource action }
+{
+    for d in declared {
+        if d.resource == resource && d.action == action {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether every route's rule is declared.
+#[total]
+pub fn all_declared(declared: &[RuleRef], routes: &[Route]) -> bool
+    ensures { result ≡ specs.all_declared declared.now routes.now }
+{
+    for r in routes {
+        if !declared_in(declared, &r.rule) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether one operation is well formed: a known code, a declared rule on `resource`, and for
+/// a bulk change an editable target field.
+#[total]
+pub fn op_ok(declared: &[RuleRef], resource: u32, fields: &[FieldUse], o: &OpSpec) -> bool
+    ensures { result ≡ specs.op_ok declared.now resource fields.now o.now }
+{
+    o.op <= OP_EXPORT
+        && declared_pair(declared, resource, o.action)
+        && (o.op != OP_BULK_SET || editable_at(fields, o.field))
+}
+
+/// Whether an operation is a bulk action (one route per declared name).
+#[total]
+pub fn is_bulk(op: u8) -> bool
+    ensures { result ≡ specs.is_bulk op }
+{
+    op == OP_BULK_DELETE || op == OP_BULK_SET
+}
+
+/// Whether two operations would make the same route: the same page operation, or two bulk
+/// actions under the same action name.
+#[total]
+pub fn clash(a: &OpSpec, b: &OpSpec) -> bool
+    ensures { result ≡ specs.clash a.now b.now }
+{
+    if is_bulk(a.op) && is_bulk(b.op) {
+        a.action == b.action
+    } else {
+        a.op == b.op
+    }
+}
+
+/// How many of `ops` clash with `o` (`o` itself is one of them when it is in `ops`).
+#[total]
+pub fn count_clashes(o: &OpSpec, ops: &[OpSpec]) -> u32
+    requires { length ops.now ≤ 32 }
+    ensures { result ≡ specs.count_clash o.now ops.now }
+{
+    let mut n: u32 = 0;
+    for p in ops {
+        if clash(o, p) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Whether every operation is well formed.
+#[total]
+pub fn all_ops_ok(declared: &[RuleRef], resource: u32, fields: &[FieldUse], ops: &[OpSpec]) -> bool
+    ensures { result ≡ specs.all_ops_ok declared.now resource fields.now ops.now }
+{
+    for o in ops {
+        if !op_ok(declared, resource, fields, o) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether no operation clashes with another (each clashes only with itself).
+#[total]
+pub fn ops_unique(ops: &[OpSpec]) -> bool
+    requires { length ops.now ≤ 32 }
+    ensures { result ≡ specs.unique_in ops.now ops.now }
+{
+    for o in ops {
+        if count_clashes(o, ops) != 1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether one operation is View.
+#[total]
+pub fn has_view(ops: &[OpSpec]) -> bool
+    ensures { result ≡ specs.has_view ops.now }
+{
+    for o in ops {
+        if o.op == OP_VIEW {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether every operation's rule (on `resource`) is declared.
+#[total]
+pub fn ops_declared(declared: &[RuleRef], resource: u32, ops: &[OpSpec]) -> bool
+    ensures { result ≡ specs.ops_declared declared.now resource ops.now }
+{
+    for o in ops {
+        if !declared_pair(declared, resource, o.action) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether every operation is well formed and declared, none clashes, and one is View.
+#[total]
+pub fn ops_ok(declared: &[RuleRef], resource: u32, fields: &[FieldUse], ops: &[OpSpec]) -> bool
+    requires { length ops.now ≤ 32 }
+    ensures { result ≡ specs.ops_ok declared.now resource fields.now ops.now }
+{
+    all_ops_ok(declared, resource, fields, ops) && ops_declared(declared, resource, ops) && ops_unique(ops) && has_view(ops)
+}
+
+/// Whether one entity is well formed: bounded sizes, fields and operations.
+#[total]
+pub fn entity_ok(declared: &[RuleRef], e: &EntitySpec) -> bool
+    ensures { result ≡ specs.entity_ok declared.now e.now }
+{
+    e.fields.len() <= MAX_FIELDS
+        && e.ops.len() <= MAX_OPS
+        && fields_ok(e.fields.as_slice())
+        && ops_ok(declared, e.resource, e.fields.as_slice(), e.ops.as_slice())
+}
+
+/// Whether every entity is well formed (and there are at most `MAX_ENTITIES`).
+#[total]
+pub fn entities_ok(declared: &[RuleRef], entities: &[EntitySpec]) -> bool
+    ensures { result ≡ specs.entities_ok declared.now entities.now }
+{
+    if entities.len() > MAX_ENTITIES {
+        return false;
+    }
+    for e in entities {
+        if !entity_ok(declared, e) {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+/// The two pages of an operation (a bulk action and the export have one page, given twice).
+#[total]
+pub fn op_pages(op: u8) -> (u8, u8) {
+    if op == OP_VIEW {
+        (PAGE_INDEX, PAGE_DETAIL)
+    } else if op == OP_CREATE {
+        (PAGE_NEW, PAGE_CREATE)
+    } else if op == OP_EDIT {
+        (PAGE_EDIT, PAGE_UPDATE)
+    } else if op == OP_DELETE {
+        (PAGE_CONFIRM, PAGE_DELETE)
+    } else if op == OP_EXPORT {
+        (PAGE_EXPORT, PAGE_EXPORT)
+    } else {
+        (PAGE_BULK, PAGE_BULK)
+    }
+}
+
+/// Appends the routes of one operation: View gives index and detail, Create new and create,
+/// Edit edit and update, Delete confirm and delete, a bulk action one POST, the export one GET.
+/// Each carries the
+/// rule (`resource`, the operation's action), so if that rule is declared, every route is.
+#[total]
+pub fn push_op_routes(out: &mut Vec<Route>, declared: &[RuleRef], entity: u32, k: u32, resource: u32, o: &OpSpec)
+    ensures {
+        specs.all_declared declared.now out.old ≡ true → specs.declared_pair declared.now resource o.now.action ≡ true
+        → specs.all_declared declared.now out.new ≡ true
+    }
+{
+    let rule = RuleRef { resource, action: o.action };
+    let (first, second) = op_pages(o.op);
+    out.push(Route { entity, op: k, page: first, rule });
+    if first != second {
+        out.push(Route { entity, op: k, page: second, rule });
+    }
+}
+
+/// Every route of the back office, in declaration order, then the audit page. When every
+/// operation's rule and the audit rule are declared, every route's rule is.
+#[total]
+pub fn derive_routes(declared: &[RuleRef], entities: &[EntitySpec], audit: &RuleRef) -> Vec<Route>
+    requires { specs.all_entities_declared declared.now entities.now ≡ true }
+    requires { specs.declared_pair declared.now audit.now.resource audit.now.action ≡ true }
+    ensures { specs.all_declared declared.now result ≡ true }
+{
+    let mut out: Vec<Route> = Vec::new();
+    let mut e: u32 = 0;
+    for spec in entities {
+        let mut k: u32 = 0;
+        for o in spec.ops.as_slice() {
+            push_op_routes(&mut out, declared, e, k, spec.resource, o);
+            if k < 4294967295 {
+                k += 1;
+            }
+        }
+        if e < 4294967295 {
+            e += 1;
+        }
+    }
+    out.push(Route { entity: NO_ENTITY, op: 0, page: PAGE_AUDIT, rule: *audit });
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The plan
+// ---------------------------------------------------------------------------
+
+/// A checked back office. The only constructor is `plan`; the invariant says what it checked.
+/// Not `Clone`: share it behind an `Arc`.
+#[derive(Drop)]
+pub struct AdminPlan {
+    declared: Vec<RuleRef>,
+    entities: Vec<EntitySpec>,
+    audit: RuleRef,
+    routes: Vec<Route>,
+    ghost checked: {
+        (specs.entities_ok declared entities ≡ true)
+        × (specs.declared_pair declared audit.resource audit.action ≡ true)
+        × (specs.all_declared declared routes ≡ true)
+    },
+}
+
+/// Why a declaration was refused. Each has a stable code (`code()`); the shell adds names.
+#[derive(Drop, Clone, Copy)]
+pub enum PlanError {
+    /// More than `MAX_ENTITIES` entities, `MAX_FIELDS` fields or `MAX_OPS` operations.
+    TooLarge(u32),
+    /// Field kind code above `KIND_TENANT`: (entity, field).
+    UnknownKind(u32, u32),
+    /// A secret or tenant field listed, filtered, sorted on or shown: (entity, field).
+    HiddenField(u32, u32),
+    /// A secret, derived or tenant field declared editable: (entity, field).
+    NotEditable(u32, u32),
+    /// A non-plain field whose values would be audited: (entity, field).
+    AuditValue(u32, u32),
+    /// An operation code above `OP_EXPORT`: (entity, op).
+    UnknownOp(u32, u32),
+    /// An operation whose rule the policy does not declare: (entity, op).
+    UndeclaredRule(u32, u32),
+    /// A bulk change whose field is missing or not editable: (entity, op).
+    BadBulkField(u32, u32),
+    /// Two operations that would make the same route: (entity, op).
+    DuplicateOp(u32, u32),
+    /// An entity with no View operation (its index page): (entity).
+    NoView(u32),
+    /// The audit page's rule is not declared.
+    UndeclaredAuditRule,
+}
+
+impl PlanError {
+    /// A stable, machine-readable code.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            PlanError::TooLarge(_) => "admin.too_large",
+            PlanError::UnknownKind(_, _) => "admin.unknown_kind",
+            PlanError::HiddenField(_, _) => "admin.hidden_field",
+            PlanError::NotEditable(_, _) => "admin.not_editable",
+            PlanError::AuditValue(_, _) => "admin.audit_value",
+            PlanError::UnknownOp(_, _) => "admin.unknown_op",
+            PlanError::UndeclaredRule(_, _) => "admin.undeclared_rule",
+            PlanError::BadBulkField(_, _) => "admin.bad_bulk_field",
+            PlanError::DuplicateOp(_, _) => "admin.duplicate_op",
+            PlanError::NoView(_) => "admin.no_view",
+            PlanError::UndeclaredAuditRule => "admin.undeclared_audit_rule",
+        }
+    }
+}
+
+/// Every problem with one entity's fields, in field order.
+#[total]
+fn field_issues(out: &mut Vec<PlanError>, e: u32, fields: &[FieldUse]) {
+    let mut f: u32 = 0;
+    for u in fields {
+        if u.kind > KIND_TENANT {
+            out.push(PlanError::UnknownKind(e, f));
+        } else {
+            if (u.listed || u.filter || u.sort || u.detail) && !shown_kind(u.kind) {
+                out.push(PlanError::HiddenField(e, f));
+            }
+            if u.editable && !editable_kind(u.kind) {
+                out.push(PlanError::NotEditable(e, f));
+            }
+            if u.audit_value && u.kind != KIND_PLAIN {
+                out.push(PlanError::AuditValue(e, f));
+            }
+        }
+        if f < 4294967295 {
+            f += 1;
+        }
+    }
+}
+
+/// Every problem with one entity's operations, in operation order.
+#[total]
+fn op_issues(out: &mut Vec<PlanError>, declared: &[RuleRef], e: u32, spec: &EntitySpec) {
+    let ops = spec.ops.as_slice();
+    if ops.len() > MAX_OPS {
+        return;
+    }
+    let mut k: u32 = 0;
+    for o in ops {
+        if o.op > OP_EXPORT {
+            out.push(PlanError::UnknownOp(e, k));
+        } else {
+            if !declared_pair(declared, spec.resource, o.action) {
+                out.push(PlanError::UndeclaredRule(e, k));
+            }
+            if o.op == OP_BULK_SET && !editable_at(spec.fields.as_slice(), o.field) {
+                out.push(PlanError::BadBulkField(e, k));
+            }
+        }
+        if count_clashes(o, ops) != 1 {
+            out.push(PlanError::DuplicateOp(e, k));
+        }
+        if k < 4294967295 {
+            k += 1;
+        }
+    }
+    if !has_view(ops) {
+        out.push(PlanError::NoView(e));
+    }
+}
+
+/// Every problem with the declaration (for the shell to name), in order.
+#[total]
+pub fn issues(declared: &[RuleRef], entities: &[EntitySpec], audit: &RuleRef) -> Vec<PlanError> {
+    let mut out: Vec<PlanError> = Vec::new();
+    if entities.len() > MAX_ENTITIES {
+        out.push(PlanError::TooLarge(0));
+    }
+    let mut e: u32 = 0;
+    for spec in entities {
+        if spec.fields.len() > MAX_FIELDS || spec.ops.len() > MAX_OPS {
+            out.push(PlanError::TooLarge(e));
+        }
+        field_issues(&mut out, e, spec.fields.as_slice());
+        op_issues(&mut out, declared, e, spec);
+        if e < 4294967295 {
+            e += 1;
+        }
+    }
+    if !declared_in(declared, audit) {
+        out.push(PlanError::UndeclaredAuditRule);
+    }
+    out
+}
+
+/// The plan, or every problem. `Ok` exactly when the declaration is well formed: every field's
+/// use respects its kind, every operation is known and names a declared rule, no two clash,
+/// each entity has View, and the audit rule is declared. Then every route names a declared rule.
+#[total]
+pub fn plan(declared: Vec<RuleRef>, entities: Vec<EntitySpec>, audit: RuleRef) -> Result<AdminPlan, Vec<PlanError>>
+    ensures accepted {
+        (p : types.AdminPlan) → result ≡ Ok p
+        → (specs.entities_ok p.declared p.entities ≡ true) × (specs.all_declared p.declared p.routes ≡ true)
+          × (specs.declared_pair p.declared p.audit.resource p.audit.action ≡ true)
+          × (p.entities ≡ entities) × (p.declared ≡ declared) × (p.audit ≡ audit)
+    }
+    ensures refused {
+        (es : List types.PlanError) → result ≡ Err es
+        → (specs.entities_ok declared entities ≡ false) ⊎ (specs.declared_pair declared audit.resource audit.action ≡ false)
+    }
+{
+    let ok_entities = entities_ok(declared.as_slice(), entities.as_slice());
+    let ok_audit = declared_in(declared.as_slice(), &audit);
+    if !ok_entities || !ok_audit {
+        return Err(issues(declared.as_slice(), entities.as_slice(), &audit));
+    }
+    let routes = derive_routes(declared.as_slice(), entities.as_slice(), &audit);
+    Ok(AdminPlan { declared, entities, audit, routes })
+}
+
+impl AdminPlan {
+    #[total]
+    pub fn entities(&self) -> &[EntitySpec]
+        ensures { result.now ≡ self.now.entities }
+    {
+        self.entities.as_slice()
+    }
+
+    #[total]
+    pub fn routes(&self) -> &[Route]
+        ensures { result.now ≡ self.now.routes }
+        ensures declared { specs.all_declared self.now.declared result.now ≡ true }
+    {
+        self.routes.as_slice()
+    }
+
+    #[total]
+    pub fn declared(&self) -> &[RuleRef]
+        ensures { result.now ≡ self.now.declared }
+    {
+        self.declared.as_slice()
+    }
+
+    #[total]
+    pub fn audit(&self) -> RuleRef
+        ensures { result ≡ self.now.audit }
+        ensures declared { specs.declared_pair self.now.declared result.resource result.action ≡ true }
+    {
+        self.audit
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Decoding a submitted form: checkboxes
+// ---------------------------------------------------------------------------
+//
+// The create and edit forms render a non-null Bool field as ONE checkbox (value `true`) and
+// nothing else: a browser sends `F=true` when it is checked and leaves `F` out when it is not
+// (HTML's form submission rules). Every key is still read at most once (`Changeset::cast_form`
+// refuses a repeated key with `duplicate`, for every field, checkboxes included), so the one
+// thing to decide is what a missing checkbox key means: false. `unchecked_boxes` names exactly
+// those fields, and the shell adds `F=false` for each before the changeset casts the form.
+// So the decoded value of a checkbox field is: its one submitted value if its key was sent
+// (`true` for the `true` a checked box sends), false if it was not.
+
+/// Whether field `f` is among the fields whose keys the form sent.
+#[total]
+pub fn is_sent(sent: &[usize], f: usize) -> bool
+    ensures { result ≡ specs.mem sent.now f }
+{
+    for s in sent {
+        if *s == f {
+            return true;
+        }
+    }
+    false
+}
+
+/// The checkbox fields (editable, of an editable kind, shown as a checkbox) whose key is not
+/// among `sent` (the field indices of the submitted keys), in field order: exactly the boxes
+/// the browser left unchecked, which the form reads as false. A box whose key was sent is
+/// never in the result, so its own value is cast (and a repeated key still refused); a field
+/// that is not an editable checkbox is never in it, so no other field gains a value.
+#[total]
+pub fn unchecked_boxes(fields: &[FieldUse], sent: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.unchecked_from 0 fields.now sent.now }
+{
+    let mut out: Vec<usize> = Vec::new();
+    let mut i: usize = 0;
+    for u in fields {
+        if u.checkbox && u.editable && editable_kind(u.kind) && !is_sent(sent, i) {
+            out.push(i);
+        }
+        i += 1;
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The index page's list (the seam with `cascabel_lists`)
+// ---------------------------------------------------------------------------
+
+/// The page size of an index page by default, and the largest a request may ask for. The
+/// shell declares its lists with these; `cascabel_lists` proves every parsed query's size is
+/// between 1 and the declared maximum.
+pub const PAGE_SIZE: u32 = 25;
+pub const MAX_PAGE_SIZE: u32 = 100;
+
+/// What one entity's index page lets a list do, as field indices in field order. Made by
+/// `list_shape`; the shell declares exactly these in its `cascabel_lists` declaration.
+#[derive(Drop, Clone)]
+pub struct ListShape {
+    /// Listed fields of a kind that may be shown.
+    pub columns: Vec<usize>,
+    /// Fields declared filterable, of a kind that may be shown.
+    pub filters: Vec<usize>,
+    /// Fields declared sortable, of a kind that may be shown.
+    pub sorts: Vec<usize>,
+    /// Fields of a kind that is never shown (secret, tenant): the list hides them.
+    pub hidden: Vec<usize>,
+}
+
+/// The list of an entity with these field uses: its columns, filters and sort keys are
+/// exactly the fields the plan allows for each, and it hides exactly the secret and tenant
+/// fields. No index appears both in `hidden` and in another role.
+#[total]
+pub fn list_shape(fields: &[FieldUse]) -> ListShape
+    ensures columns { result.columns ≡ specs.indices specs.list_use fields.now }
+    ensures filters { result.filters ≡ specs.indices specs.filter_use fields.now }
+    ensures sorts { result.sorts ≡ specs.indices specs.sort_use fields.now }
+    ensures hidden { result.hidden ≡ specs.indices specs.hidden_use fields.now }
+{
+    let mut columns: Vec<usize> = Vec::new();
+    let mut filters: Vec<usize> = Vec::new();
+    let mut sorts: Vec<usize> = Vec::new();
+    let mut hidden: Vec<usize> = Vec::new();
+    let mut i: usize = 0;
+    for u in fields {
+        let shown = shown_kind(u.kind);
+        if u.listed && shown {
+            columns.push(i);
+        }
+        if u.filter && shown {
+            filters.push(i);
+        }
+        if u.sort && shown {
+            sorts.push(i);
+        }
+        if !shown {
+            hidden.push(i);
+        }
+        i += 1;
+    }
+    ListShape { columns, filters, sorts, hidden }
+}

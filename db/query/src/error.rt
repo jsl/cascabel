@@ -1,0 +1,132 @@
+//! The error type shared by every cascabel-db crate (DESIGN.md 5.1). Plain Rattle, no IO.
+//! Proved safe and total; contracts proved (PROOF-STATUS.md).
+
+use db_schema::{Issue, IssueCode, Target};
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum ConstraintKind { Unique, Check, NotNull, ForeignKey }
+
+#[derive(Drop, Clone)]
+pub enum DbError {
+    Busy,                                    // lock contention; the only retryable error
+    Constraint { kind: ConstraintKind, entity: String, name: String },
+    Invalid(Vec<Issue>),                     // validation, or a mapped constraint (5.5)
+    NotFound,
+    Corrupt(String),                         // stored data does not conform, or bad meta
+    Misuse(String),                          // statement does not fit the schema; bad tx state
+    Rule(String),                            // a store-level rule failed; its name
+    QueueFull,
+    Timeout,
+    Closed,                                  // pool shut down
+    Io(String),
+}
+
+/// True for `Busy` only.
+#[total]
+pub fn is_retryable(error: &DbError) -> bool
+    ensures { result ≡ specs.is_busy error.now }
+{
+    match error {
+        DbError::Busy => true,
+        _ => false,
+    }
+}
+
+/// One line, for logs and test output.
+#[total]
+pub fn describe(error: &DbError) -> String {
+    let mut out = String::new();
+    match error {
+        DbError::Busy => out.push_str("busy"),
+        DbError::Constraint { kind, entity, name } => {
+            out.push_str("constraint ");
+            out.push_str(constraint_kind_name(*kind));
+            out.push_str(" on ");
+            out.push_str(entity);
+            if !name.is_empty() {
+                out.push_str(": ");
+                out.push_str(name);
+            }
+        }
+        DbError::Invalid(issues) => {
+            out.push_str("invalid:");
+            for issue in issues {
+                out.push(' ');
+                describe_issue(issue, &mut out);
+            }
+        }
+        DbError::NotFound => out.push_str("not found"),
+        DbError::Corrupt(text) => {
+            out.push_str("corrupt: ");
+            out.push_str(text);
+        }
+        DbError::Misuse(text) => {
+            out.push_str("misuse: ");
+            out.push_str(text);
+        }
+        DbError::Rule(name) => {
+            out.push_str("rule failed: ");
+            out.push_str(name);
+        }
+        DbError::QueueFull => out.push_str("queue full"),
+        DbError::Timeout => out.push_str("timeout"),
+        DbError::Closed => out.push_str("closed"),
+        DbError::Io(text) => {
+            out.push_str("io: ");
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+#[total]
+pub fn constraint_kind_name(kind: ConstraintKind) -> &'static str {
+    match kind {
+        ConstraintKind::Unique => "unique",
+        ConstraintKind::Check => "check",
+        ConstraintKind::NotNull => "not-null",
+        ConstraintKind::ForeignKey => "foreign-key",
+    }
+}
+
+#[total]
+pub fn issue_code_name(code: IssueCode) -> &'static str {
+    match code {
+        IssueCode::Required => "required",
+        IssueCode::WrongType => "wrong-type",
+        IssueCode::TooSmall => "too-small",
+        IssueCode::TooLarge => "too-large",
+        IssueCode::TooShort => "too-short",
+        IssueCode::TooLong => "too-long",
+        IssueCode::NotInEnum => "not-in-enum",
+        IssueCode::NotANumber => "not-a-number",
+        IssueCode::CheckFailed => "check-failed",
+        IssueCode::UnknownField => "unknown-field",
+        IssueCode::NotAllowed => "not-allowed",
+        IssueCode::Malformed => "malformed",
+        IssueCode::Duplicate => "duplicate",
+        IssueCode::Unsupported => "unsupported",
+        IssueCode::NotUnique => "not-unique",
+        IssueCode::MissingRef => "missing-ref",
+        IssueCode::StillReferenced => "still-referenced",
+    }
+}
+
+/// `field#3:not-unique(title)` or `base:check-failed(ck_note_due_after_created)`.
+#[total]
+fn describe_issue(issue: &Issue, out: &mut String) {
+    match &issue.target {
+        Target::Field(i) => {
+            out.push_str("field#");
+            crate::render::push_u64(out, crate::render::usize_to_u64(*i));
+        }
+        Target::Base => out.push_str("base"),
+    }
+    out.push(':');
+    out.push_str(issue_code_name(issue.code));
+    if !issue.detail.is_empty() {
+        out.push('(');
+        out.push_str(&issue.detail);
+        out.push(')');
+    }
+}

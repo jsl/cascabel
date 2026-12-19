@@ -1,0 +1,78 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Notes ⦃this_target : ThisTarget⦄ where
+
+-- The typed accessors' preconditions, from a row's field specs (example.rt's Note).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, true, false, Bool, Some
+from native.List use get_elem?
+from std.Option use some, none
+from std.Path use ap, sym, ◌∙◌
+from Rattle.db_schema.types use def-FieldDef, def-FieldType, def-EntityDef
+from Rattle.db_schema.crate.needs use
+    example-impl-Note-body-text-requires-goal, example-impl-Note-priority-int-requires-goal, example-impl-Note-pinned-boolean-requires-goal, example-impl-Note-status-text-requires-goal, example-impl-Note-created_day-int-requires-goal, example-impl-Note-due_day-opt_int-requires-goal, example-impl-Note-author-opt_blob-requires-goal
+from Rattle.db_schema.specs use
+    bias,
+    fspecs_of, fspec, FSpec, Ty, ty_of, kind_ok, kind_of_ty, Kind, field_has, example_note_fields,
+    tint, tbool, treal, ttext, tblob, tenum, tref, KInt, KBool, KReal, KText, KBlob
+
+pub kind_of_ty_of : (t : def-FieldType) → (k : Kind) → kind_ok t k ≡ kind_of_ty (ty_of t) k
+kind_of_ty_of (def-FieldType.Int a b) = elim [ KInt ↦ refl | KBool ↦ refl | KReal ↦ refl | KText ↦ refl | KBlob ↦ refl ]
+kind_of_ty_of def-FieldType.Bool = elim [ KInt ↦ refl | KBool ↦ refl | KReal ↦ refl | KText ↦ refl | KBlob ↦ refl ]
+kind_of_ty_of def-FieldType.Real = elim [ KInt ↦ refl | KBool ↦ refl | KReal ↦ refl | KText ↦ refl | KBlob ↦ refl ]
+kind_of_ty_of (def-FieldType.Text a b) = elim [ KInt ↦ refl | KBool ↦ refl | KReal ↦ refl | KText ↦ refl | KBlob ↦ refl ]
+kind_of_ty_of (def-FieldType.Blob m) = elim [ KInt ↦ refl | KBool ↦ refl | KReal ↦ refl | KText ↦ refl | KBlob ↦ refl ]
+kind_of_ty_of (def-FieldType.Enum ns) = elim [ KInt ↦ refl | KBool ↦ refl | KReal ↦ refl | KText ↦ refl | KBlob ↦ refl ]
+kind_of_ty_of (def-FieldType.Ref e o) = elim [ KInt ↦ refl | KBool ↦ refl | KReal ↦ refl | KText ↦ refl | KBlob ↦ refl ]
+
+-- The field at a position of the specs is the spec of the field at that position.
+pub spec_at : (fs : List def-FieldDef) (i : ℕ) (t : Ty) (n : Bool) → get_elem? (fspecs_of fs) i ≡ some (fspec t n)
+  → (f : def-FieldDef) × (get_elem? fs i ≡ some f) × (ty_of f.ty ≡ t) × (f.nullable ≡ n)
+spec_at [] i t n h = absurd cc
+spec_at (f ∷ fs) zero t n h =
+  let e : fspec (ty_of f.ty) f.nullable ≡ fspec t n = cc in
+  (f, refl, cc, cc)
+spec_at (f ∷ fs) (suc i) t n h = spec_at fs i t n h
+
+-- A field whose spec is known gives the accessor's precondition.
+pub has_from_spec : (d : def-EntityDef) (i : ℕ) (k : Kind) (n : Bool) (t : Ty)
+  → get_elem? (fspecs_of d.fields) i ≡ some (fspec t n) → kind_of_ty t k ≡ true → field_has d i k n
+has_from_spec d i k n t h kt =
+  let r = spec_at d.fields i t n h in
+  (r.0, r.1, kind_of_ty_of r.0.ty k ∙ ap (λ u. kind_of_ty u k) r.2 ∙ kt, r.3)
+
+pub example-impl-Note-body-text-requires {𝓁} : example-impl-Note-body-text-requires-goal {𝓁}
+example-impl-Note-body-text-requires known =
+  let inv = known.ranges.self-invariant.is_note in
+  has_from_spec known.args.self.now.row.def 1 KText false (ttext 0 10000) (ap (λ l. get_elem? l 1) inv) refl
+
+pub example-impl-Note-priority-int-requires {𝓁} : example-impl-Note-priority-int-requires-goal {𝓁}
+example-impl-Note-priority-int-requires known =
+  let inv = known.ranges.self-invariant.is_note in
+  has_from_spec known.args.self.now.row.def 2 KInt false (tint (1 + bias) (5 + bias)) (ap (λ l. get_elem? l 2) inv) refl
+
+pub example-impl-Note-pinned-boolean-requires {𝓁} : example-impl-Note-pinned-boolean-requires-goal {𝓁}
+example-impl-Note-pinned-boolean-requires known =
+  let inv = known.ranges.self-invariant.is_note in
+  has_from_spec known.args.self.now.row.def 3 KBool false tbool (ap (λ l. get_elem? l 3) inv) refl
+
+pub example-impl-Note-status-text-requires {𝓁} : example-impl-Note-status-text-requires-goal {𝓁}
+example-impl-Note-status-text-requires known =
+  let inv = known.ranges.self-invariant.is_note in
+  has_from_spec known.args.self.now.row.def 4 KText false (tenum ((100 ∷ 114 ∷ 97 ∷ 102 ∷ 116 ∷ []) ∷ (112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 115 ∷ 104 ∷ 101 ∷ 100 ∷ []) ∷ (97 ∷ 114 ∷ 99 ∷ 104 ∷ 105 ∷ 118 ∷ 101 ∷ 100 ∷ []) ∷ [])) (ap (λ l. get_elem? l 4) inv) refl
+
+pub example-impl-Note-created_day-int-requires {𝓁} : example-impl-Note-created_day-int-requires-goal {𝓁}
+example-impl-Note-created_day-int-requires known =
+  let inv = known.ranges.self-invariant.is_note in
+  has_from_spec known.args.self.now.row.def 5 KInt false (tint bias (100000 + bias)) (ap (λ l. get_elem? l 5) inv) refl
+
+pub example-impl-Note-due_day-opt_int-requires {𝓁} : example-impl-Note-due_day-opt_int-requires-goal {𝓁}
+example-impl-Note-due_day-opt_int-requires known =
+  let inv = known.ranges.self-invariant.is_note in
+  has_from_spec known.args.self.now.row.def 6 KInt true (tint bias (100000 + bias)) (ap (λ l. get_elem? l 6) inv) refl
+
+pub example-impl-Note-author-opt_blob-requires {𝓁} : example-impl-Note-author-opt_blob-requires-goal {𝓁}
+example-impl-Note-author-opt_blob-requires known =
+  let inv = known.ranges.self-invariant.is_note in
+  has_from_spec known.args.self.now.row.def 7 KBlob true (tblob 64) (ap (λ l. get_elem? l 7) inv) refl
+

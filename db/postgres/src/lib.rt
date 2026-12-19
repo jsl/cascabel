@@ -1,0 +1,56 @@
+// db_postgres_wire: the pure half of the PostgreSQL backend for cascabel-db, as plain Rattle.
+//
+// Everything that reads a byte the server chose, and everything that decides what SQL text is
+// sent, lives here; the socket shell (`../shell`, Rust dialect) only moves bytes between the
+// network and these functions.
+//
+// Modules:
+//   frame    PostgreSQL v3 wire messages: frontend encoders, a bounded backend-message splitter,
+//            and decoders for the backend messages the shell reads (authentication, row
+//            descriptions, data rows, command tags, error fields, ready-for-query)
+//   value    `db_schema::Value` <-> the binary formats of int8, float8, text and bytea
+//   scram    the SCRAM-SHA-256 client (RFC 5802, RFC 7677) as a typed state machine, including
+//            the server-signature check
+//   sql      the total scanner that turns `db_query::render`'s SQLite text into Postgres text
+//   pgddl    the Postgres DDL renderer (mirrors db_query's ddl.rt), the Insert text, and the
+//            fixed texts the shell sends
+//   errmap   SQLSTATE + error fields -> `db_query::DbError`, matching the shared suites
+//   pgevolve the Postgres texts of a `db_query::evolve` plan (probes, rebuilds, foreign keys,
+//            the backup schema), for the shell's migration executor
+//
+// No function here accepts SQL text from a caller: the scanner only accepts what
+// `db_query::render` produced, and the DDL renderer only names that passed
+// `db_query::statement_check` (identifiers) plus the 63-byte limit of Postgres.
+//
+// Status (PROOF-STATUS.md): `bazel build //db/postgres:db_postgres_wire` passes with no axioms
+// and no unproved modules: every function is total (termination, no overflow, in-bounds
+// indexing, callee requires) and the written ensures are proved. Most behaviour (translation,
+// frame grammar, DDL and evolve texts, SQLSTATE mapping) has no ensures and is tested only. The
+// unproved build has no run-time bounds checks in plain Rattle, so indexes stay guarded by
+// explicit length tests.
+
+#![targets("x86_64-linux")]
+
+pub mod frame;
+pub mod value;
+pub mod scram;
+pub mod sql;
+pub mod pgddl;
+pub mod errmap;
+pub mod pgevolve;
+
+pub use frame::{
+    bind, decode_auth, decode_data_row, decode_error, decode_parameter_status, decode_ready, decode_row_description,
+    describe_portal, execute, parse, password, query, sasl_initial, sasl_response, split, ssl_answer, ssl_request, startup, sync, tag_changed,
+    terminate, Auth, SslAnswer, SSL_REQUEST_CODE, Column, ErrorFields, Split, WireError, MAX_PARAMS_WIRE, PROTOCOL_V3,
+};
+pub use value::{bits_i64, column_oid, decode_value, encode_param, i64_bits, param_type, OID_BOOL, OID_BYTEA, OID_FLOAT8, OID_INT2, OID_INT4, OID_INT8, OID_TEXT, OID_UNKNOWN, OID_VARCHAR};
+pub use scram::{client_first, ScramClient, ScramError, ScramVerifier};
+pub use sql::{translate, TranslateError};
+pub use pgddl::{
+    catalog_needed, ddl_texts, fk_name, insert_text, lock_key, pg_name_ok, pk_name, schema_texts, seq_name,
+    update_types, Catalog, CATALOG_SQL, META_GET_SQL, META_INIT_SQL, META_PUT_SQL, PG_MAX_NAME_BYTES,
+    SCHEMA_PRESENT_SQL,
+};
+pub use errmap::{map_error, statement_entity};
+pub use pgevolve::{pg_plan_sql, pg_probe_text, PgPlanSql};

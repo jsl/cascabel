@@ -1,0 +1,68 @@
+[
+  {
+    "name": "sliding window admits one too many",
+    "file": "src/lib.rt",
+    "old": "    if inside.len() < n {",
+    "new": "    if inside.len() <= n {"
+  },
+  {
+    "name": "sliding window records the raw clock, not the limiter's (a step back rewrites history)",
+    "file": "src/lib.rt",
+    "old": "        next.push(t);",
+    "new": "        next.push(now);"
+  },
+  {
+    "name": "an admission leaves the window a millisecond early",
+    "file": "src/lib.rt",
+    "old": "        if t < x || t - x < w {",
+    "new": "        if t < x || t - x + 1 < w {"
+  },
+  {
+    "name": "token bucket tolerates one extra period",
+    "file": "src/lib.rt",
+    "old": "    if tat <= now || tat - now <= tau {",
+    "new": "    if tat <= now || tat - now <= tau + period {"
+  },
+  {
+    "name": "token bucket refills from the old arrival time even when idle",
+    "file": "src/lib.rt",
+    "old": "        (State { log, tat: start + period, failures, until, last }, 0)",
+    "new": "        (State { log, tat: tat + period, failures, until, last }, 0)"
+  },
+  {
+    "name": "backoff ignores the longest lock",
+    "file": "src/lib.rt",
+    "old": "    if d < cap { d } else { cap }",
+    "new": "    d"
+  },
+  {
+    "name": "lockout forgets a failure one millisecond late",
+    "file": "src/lib.rt",
+    "old": "    let counted = if last <= t && t - last >= p.forget { 0 } else { failures };",
+    "new": "    let counted = if last <= t && t - last > p.forget { 0 } else { failures };"
+  },
+  {
+    "name": "the limiter's clock follows a clock that steps back",
+    "file": "src/lib.rt",
+    "old": "        let later = if now > self.clock { now } else { self.clock };",
+    "new": "        let later = now;"
+  },
+  {
+    "name": "eviction takes an entry that is still busy for a millisecond",
+    "file": "src/lib.rt",
+    "old": "        if wait == 0 {\n            return Ok(i);",
+    "new": "        if wait <= 1 {\n            return Ok(i);"
+  },
+  {
+    "name": "Retry-After rounds down",
+    "file": "src/lib.rt",
+    "old": "        let seconds = if self.wait_ms % 1000 > 0 { whole + 1 } else { whole };",
+    "new": "        let seconds = if self.wait_ms % 1000 > 500 { whole + 1 } else { whole };"
+  },
+  {
+    "name": "a full table still takes a new key",
+    "file": "src/lib.rt",
+    "old": "                if self.entries.len() < self.capacity {",
+    "new": "                if self.entries.len() <= self.capacity {"
+  }
+]

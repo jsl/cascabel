@@ -1,0 +1,171 @@
+-- Loop invariants and termination measures for crate `cascabel_assets`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, not,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+from Rattle.cascabel_assets.crate.given use
+    http_meta-accepts_gzip-given, http_meta-etag_matches-given, http_meta-find_byte_or_end-given,
+    http_meta-is_hex16-given, http_meta-is_valid_strong_etag-given, http_meta-skip_ows_idx-given,
+    http_meta-trim_ows-given,
+    manifest-impl-AssetManifest-lookup_fingerprinted-given,
+    manifest-impl-AssetManifest-lookup_logical-given,
+    mime-eq_ascii_lower-given, mime-mime_for_path-given,
+    path-bytes_eq-given, path-fingerprint_path-given, path-has_asset_prefix-given,
+    path-is_clean_asset_path-given, path-push_slice-given,
+    range-parse_u64_strict-given, range-push_u64_dec-given
+from Rattle.cascabel_assets.specs use
+    accepts_gzip_from, all_etag_inner, all_lower_hex, clean_asset_path, clean_segs, drop_until_byte,
+    eq_bytes, eq_bytes_ci, eq_bytes_prefix, etag_list_matches, no_byte, parse_u64_dec,
+    parse_u64_dec_from, take_until_byte, trim_left_ows, trim_right_ows
+
+abbrev pub path-push_slice {𝓁} : path-push_slice-given {𝓁, _}
+path-push_slice = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub path-bytes_eq {𝓁} : path-bytes_eq-given {𝓁, _}
+path-bytes_eq = record {
+  loop-i = λ now. (now.i ≤ length now.a.now)
+    × (length now.a.now ≡ length now.b.now)
+    × (eq_bytes now.a.now now.b.now ≡ eq_bytes (drop now.i now.a.now) (drop now.i now.b.now));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub path-is_clean_asset_path {𝓁} : path-is_clean_asset_path-given {𝓁, _}
+path-is_clean_asset_path = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.i ≤ length now.path.now)
+    × (2 ≤ length now.path.now) × (length now.path.now ≤ 512)
+    × (now.dots ≤ 3)
+    × (clean_segs (drop 1 now.path.now) false 0
+         ≡ clean_segs (drop now.i now.path.now) now.nonempty now.dots);
+  loop-i-measure = λ now. length now.path - now.i;
+}
+
+abbrev pub path-has_asset_prefix {𝓁} : path-has_asset_prefix-given {𝓁, _}
+path-has_asset_prefix = record {
+  loop-i = λ now. (now.i ≤ length now.prefix.now)
+    × (length now.prefix.now < length now.path.now)
+    × (eq_bytes_prefix now.prefix.now now.path.now
+         ≡ eq_bytes_prefix (drop now.i now.prefix.now) (drop now.i now.path.now));
+  loop-i-measure = λ now. length now.prefix - now.i;
+}
+
+abbrev pub path-fingerprint_path {𝓁} : path-fingerprint_path-given {𝓁, _}
+path-fingerprint_path = record {
+  loop-i = λ now. (now.i ≤ length now.logical_path.now)
+    × (now.last_slash < length now.logical_path.now)
+    × (get_elem? now.logical_path.now now.last_slash ≡ Some 47)
+    × (no_byte 47 (drop (now.last_slash + 1) (take now.i now.logical_path.now)) ≡ true)
+    × ((eqb now.i 0 ≡ true) ⊎ (now.last_slash < now.i));
+  loop-i-measure = λ now. length now.logical_path - now.i;
+  loop-j = λ now. (now.last_slash + 1 ≤ now.j) × (now.j ≤ length now.logical_path.now)
+    × (no_byte 47 (drop (now.last_slash + 1) now.logical_path.now) ≡ true)
+    × ((eqb now.dot_pos 0 ≡ true) ⊎ (now.last_slash + 1 < now.dot_pos × now.dot_pos < now.j));
+  loop-j-measure = λ now. length now.logical_path - now.j;
+}
+
+abbrev pub mime-eq_ascii_lower {𝓁} : mime-eq_ascii_lower-given {𝓁, _}
+mime-eq_ascii_lower = record {
+  loop-i = λ now. (now.i ≤ length now.a.now)
+    × (length now.a.now ≡ length now.lit.now)
+    × (eq_bytes_ci now.a.now now.lit.now ≡ eq_bytes_ci (drop now.i now.a.now) (drop now.i now.lit.now));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub mime-mime_for_path {𝓁} : mime-mime_for_path-given {𝓁, _}
+mime-mime_for_path = record {
+  loop-i = λ now. (now.i ≤ length now.path.now) × (0 < length now.path.now) × (now.last_slash < length now.path.now);
+  loop-i-measure = λ now. length now.path - now.i;
+  loop-j = λ now. (now.j ≤ length now.path.now) × (now.dot_pos ≤ now.j);
+  loop-j-measure = λ now. length now.path - now.j;
+}
+
+abbrev pub http_meta-is_hex16 {𝓁} : http_meta-is_hex16-given {𝓁, _}
+http_meta-is_hex16 = record {
+  loop-i = λ now. (now.i ≤ 16) × (length now.hex.now ≡ 16)
+    × (all_lower_hex now.hex.now ≡ all_lower_hex (drop now.i now.hex.now));
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub http_meta-is_valid_strong_etag {𝓁} : http_meta-is_valid_strong_etag-given {𝓁, _}
+http_meta-is_valid_strong_etag = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.i ≤ length now.etag.now - 1)
+    × (3 ≤ length now.etag.now) × (length now.etag.now ≤ 128)
+    × (all_etag_inner (take (length now.etag.now - 2) (drop 1 now.etag.now))
+         ≡ all_etag_inner (take (length now.etag.now - 1 - now.i) (drop now.i now.etag.now)));
+  loop-i-measure = λ now. length now.etag - 1 - now.i;
+}
+
+abbrev pub http_meta-skip_ows_idx {𝓁} : http_meta-skip_ows_idx-given {𝓁, _}
+http_meta-skip_ows_idx = record {
+  loop-p = λ now. (now.pos ≤ now.p) × (now.p ≤ length now.s.now)
+    × (trim_left_ows (drop now.pos now.s.now) ≡ trim_left_ows (drop now.p now.s.now));
+  loop-p-measure = λ now. length now.s - now.p;
+}
+
+abbrev pub http_meta-trim_ows {𝓁} : http_meta-trim_ows-given {𝓁, _}
+http_meta-trim_ows = record {
+  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now)
+    × (trim_right_ows (drop now.start now.bytes.now)
+         ≡ trim_right_ows (take (now.end - now.start) (drop now.start now.bytes.now)));
+  loop-end-measure = λ now. now.end - now.start;
+}
+
+abbrev pub http_meta-find_byte_or_end {𝓁} : http_meta-find_byte_or_end-given {𝓁, _}
+http_meta-find_byte_or_end = record {
+  loop-p = λ now. (now.pos ≤ now.p) × (now.p ≤ length now.s.now)
+    × (take_until_byte (drop now.pos now.s.now) now.target
+         ≡ take (now.p - now.pos) (drop now.pos now.s.now) ++ take_until_byte (drop now.p now.s.now) now.target)
+    × (drop_until_byte (drop now.pos now.s.now) now.target
+         ≡ drop_until_byte (drop now.p now.s.now) now.target);
+  loop-p-measure = λ now. length now.s - now.p;
+}
+
+abbrev pub http_meta-etag_matches {𝓁} : http_meta-etag_matches-given {𝓁, _}
+http_meta-etag_matches = record {
+  loop-pos = λ now. (now.pos ≤ length now.trimmed.now)
+    × (etag_list_matches now.trimmed.now now.etag.now
+         ≡ etag_list_matches (drop now.pos now.trimmed.now) now.etag.now);
+  loop-pos-measure = λ now. length now.trimmed - now.pos;
+}
+
+abbrev pub http_meta-accepts_gzip {𝓁} : http_meta-accepts_gzip-given {𝓁, _}
+http_meta-accepts_gzip = record {
+  loop-pos = λ now. (now.pos ≤ length now.header.now)
+    × (accepts_gzip_from now.header.now None None
+         ≡ accepts_gzip_from (drop now.pos now.header.now) now.gzip_q now.star_q);
+  loop-pos-measure = λ now. length now.header - now.pos;
+}
+
+abbrev pub range-push_u64_dec {𝓁} : range-push_u64_dec-given {𝓁, _}
+range-push_u64_dec = record {
+  loop-v = λ now. ⊤;
+  loop-v-measure = λ now. now.v;
+  loop-i = λ now. now.i ≤ length now.digits;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub range-parse_u64_strict {𝓁} : range-parse_u64_strict-given {𝓁, _}
+range-parse_u64_strict = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (1 ≤ length now.bytes.now) × (length now.bytes.now ≤ 20)
+    × (parse_u64_dec now.bytes.now ≡ parse_u64_dec_from (drop now.i now.bytes.now) now.val);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub manifest-impl-AssetManifest-lookup_logical {𝓁} : manifest-impl-AssetManifest-lookup_logical-given {𝓁, _}
+manifest-impl-AssetManifest-lookup_logical = record {
+  loop-i = λ now. now.i ≤ length now.self.now.entries;
+  loop-i-measure = λ now. length now.self.entries - now.i;
+}
+
+abbrev pub manifest-impl-AssetManifest-lookup_fingerprinted {𝓁} : manifest-impl-AssetManifest-lookup_fingerprinted-given {𝓁, _}
+manifest-impl-AssetManifest-lookup_fingerprinted = record {
+  loop-i = λ now. now.i ≤ length now.self.now.entries;
+  loop-i-measure = λ now. length now.self.entries - now.i;
+}

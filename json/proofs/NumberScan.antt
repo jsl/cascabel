@@ -1,0 +1,827 @@
+-- Goal answers for `scan_number` (`ok_det` and `err_complete`).
+from RattleGenerated.Prelude use ThisTarget
+mod NumberScan ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, true, length, take, drop, ℕ,
+    eqb, ltb, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌||◌
+from native.List use get_elem?, length-append, length-drop, take-length, take-append-drop, drop-drop, drop-take, take-append_of_le
+from std.List use append_assoc, append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cascabel_json.specs.Grammar use
+    number_ok, int_start, int_more, after_int, frac, frac_more, exp_sign, exp_digits, digits_to_end,
+    is_digit, is_exp_mark, all_digits, in_range
+from Rattle.cascabel_json.specs.Decoder use is_delim, follows
+from Rattle.cascabel_json.crate.proofs.StringScan use bcases
+from Rattle.cascabel_json.crate.needs use
+    scan_number-returns-then-i-len-clause-err_complete-goal,
+    scan_number-returns-else-is_digit-clause-err_complete-goal,
+    scan_number-returns-then-i-len-2-clause-err_complete-goal,
+    scan_number-returns-then-not-is_digit-clause-err_complete-goal,
+    scan_number-returns-then-i-len-3-clause-err_complete-goal,
+    scan_number-returns-then-not-is_digit-2-clause-err_complete-goal,
+    scan_number-returns-then-i-max_len-clause-err_complete-goal,
+    scan_number-returns-then-not-number_text_ok-clause-err_complete-goal,
+    scan_number-returns-clause-ok_det-goal
+
+-- ---------------------------------------------------------------------------
+-- Helpers for `follows` and `skip_digits`.
+-- ---------------------------------------------------------------------------
+
+delim-not-digit : (b : ℕ) → is_delim b ≡ true → is_digit b ≡ false
+delim-not-digit b h = bcases (is_digit b) (λ d. absurd (grind (h, d))) (λ d. d)
+
+delim-not-46 : (b : ℕ) (r : List ℕ) → follows (b ∷ r) ≡ true → (b ≡ 46 → ⊥)
+delim-not-46 b r h e = absurd (grind (h, e))
+
+delim-not-exp : (b : ℕ) (r : List ℕ) → follows (b ∷ r) ≡ true → is_exp_mark b ≡ false
+delim-not-exp b r h = bcases (is_exp_mark b) (λ x. absurd (grind (h, x))) (λ x. x)
+
+skip_digits-stop-head : (inp : List ℕ) (j0 j1 : ℕ)
+    → j0 ≤ j1 → j1 ≤ length inp
+    → all_digits (take (j1 - j0) (drop j0 inp)) ≡ true
+    → (b : ℕ) (rest : List ℕ) → drop j0 inp ≡ b ∷ rest → is_digit b ≡ false → j1 ≡ j0
+skip_digits-stop-head inp j0 j1 hle hlen had b rest dr nd =
+    bcases (ltb j0 j1)
+      (λ hlt.
+        let lt : j0 < j1 = grind (hlt) in
+        let diff : j1 - j0 ≡ suc (j1 - (j0 + 1)) = omega only lt in
+        let ad : all_digits (b ∷ take (j1 - (j0 + 1)) rest) ≡ true = grind (had, dr, diff) in
+        absurd (grind (ad, nd)))
+      (λ hnlt. let nle : j1 ≤ j0 = grind (hnlt) in omega only (hle, nle))
+
+skip_digits-stop-follows : (inp : List ℕ) (j0 j1 : ℕ) (z : List ℕ)
+    → j0 ≤ j1 → j1 ≤ length inp
+    → all_digits (take (j1 - j0) (drop j0 inp)) ≡ true
+    → drop j0 inp ≡ z → follows z ≡ true → j1 ≡ j0
+skip_digits-stop-follows inp j0 j1 [] hle hlen _ dz _ =
+    let le : length (drop j0 inp) ≡ 0 = ap length dz in
+    let j0_ge : length inp ≤ j0 = omega (le, length-drop j0 inp) in
+    omega only (hle, hlen, j0_ge)
+skip_digits-stop-follows inp j0 j1 (b ∷ rest) hle hlen had dz fz =
+    skip_digits-stop-head inp j0 j1 hle hlen had b rest dz (delim-not-digit b fz)
+
+skip_digits-step-head : (inp : List ℕ) (j0 j1 : ℕ)
+    → j0 ≤ j1 → j1 ≤ length inp
+    → (j1 < length inp → (b : ℕ) (r : List ℕ) → drop j1 inp ≡ b ∷ r → is_digit b ≡ false)
+    → (b : ℕ) (rest : List ℕ) → drop j0 inp ≡ b ∷ rest → is_digit b ≡ true → j0 + 1 ≤ j1
+skip_digits-step-head inp j0 j1 hle hlen hstop b rest dr db =
+    bcases (ltb j0 j1)
+      (λ hlt. let lt : j0 < j1 = grind (hlt) in omega only lt)
+      (λ hnlt.
+        let nle : j1 ≤ j0 = grind (hnlt) in
+        let eq : j1 ≡ j0 = omega only (hle, nle) in
+        let d_pos : 0 < length (drop j0 inp) = grind (dr) in
+        let j0_lt : j0 < length inp = omega (d_pos, length-drop j0 inp) in
+        let j1_lt : j1 < length inp = omega (eq, j0_lt) in
+        let nd = hstop j1_lt b rest (subst (λ k. drop k inp ≡ b ∷ rest) (sym eq) dr) in
+        absurd (grind (db, nd)))
+
+all_digits-tail : (inp : List ℕ) (j0 j1 : ℕ)
+    → j0 + 1 ≤ j1 → j1 ≤ length inp
+    → all_digits (take (j1 - j0) (drop j0 inp)) ≡ true
+    → all_digits (take (j1 - (j0 + 1)) (drop (j0 + 1) inp)) ≡ true
+all_digits-tail inp j0 j1 h1 hlen had = go (drop j0 inp) refl
+  where
+    go : (xs : List ℕ) → drop j0 inp ≡ xs → all_digits (take (j1 - (j0 + 1)) (drop (j0 + 1) inp)) ≡ true
+    go [] eq = absurd (omega (ap length eq, length-drop j0 inp, h1, hlen))
+    go (b ∷ rest) eq =
+        let diff : j1 - j0 ≡ suc (j1 - (j0 + 1)) = omega only h1 in
+        let ad : all_digits (b ∷ take (j1 - (j0 + 1)) rest) ≡ true = grind (had, eq, diff) in
+        let d1 : drop (j0 + 1) inp ≡ rest = grind (drop-drop 1 j0 inp, eq) in
+        grind (ad, d1)
+
+abbrev SkipAfterInt : List ℕ → ℕ → ℕ → List ℕ → Type 0
+SkipAfterInt inp j1 j_end z =
+    (t2 : List ℕ) × (drop j1 inp ≡ t2 ++ z) × (after_int t2 ≡ true) × (j1 + length t2 ≡ j_end)
+
+skip_int_more : (inp : List ℕ) (j0 j1 : ℕ) (t z : List ℕ)
+    → j0 ≤ j1 → j1 ≤ length inp
+    → all_digits (take (j1 - j0) (drop j0 inp)) ≡ true
+    → (j1 < length inp → (b : ℕ) (r : List ℕ) → drop j1 inp ≡ b ∷ r → is_digit b ≡ false)
+    → drop j0 inp ≡ t ++ z → int_more t ≡ true → follows z ≡ true
+    → SkipAfterInt inp j1 (j0 + length t) z
+skip_int_more inp j0 j1 [] z hle hlen had hstop dt hi fz =
+    let eq = skip_digits-stop-follows inp j0 j1 z hle hlen had dt fz in
+    ([], grind (eq, dt), refl, omega only eq)
+skip_int_more inp j0 j1 (b ∷ r) z hle hlen had hstop dt hi fz =
+    bcases (is_digit b)
+      (λ db.
+        let h1 = skip_digits-step-head inp j0 j1 hle hlen hstop b (r ++ z) dt db in
+        let ad1 = all_digits-tail inp j0 j1 h1 hlen had in
+        let d1 : drop (j0 + 1) inp ≡ r ++ z = grind (drop-drop 1 j0 inp, dt) in
+        let ih = skip_int_more inp (j0 + 1) j1 r z h1 hlen ad1 hstop d1 (grind (hi, db)) fz in
+        (ih.0, ih.1, ih.2, omega only ih.3))
+      (λ ndb.
+        let eq = skip_digits-stop-head inp j0 j1 hle hlen had b (r ++ z) dt ndb in
+        (b ∷ r, grind (eq, dt), grind (hi, ndb), omega only eq))
+
+abbrev ExpHead : List ℕ → Type 0
+ExpHead xs = (b : ℕ) × (r : List ℕ) × (xs ≡ b ∷ r) × (is_exp_mark b ≡ true) × (exp_sign r ≡ true)
+
+abbrev SkipAfterFrac : List ℕ → ℕ → ℕ → List ℕ → Type 0
+SkipAfterFrac inp j1 j_end z =
+    (t3 : List ℕ) × (drop j1 inp ≡ t3 ++ z) × ((t3 ≡ []) ⊎ ExpHead t3) × (j1 + length t3 ≡ j_end)
+
+skip_frac_more : (inp : List ℕ) (j0 j1 : ℕ) (t z : List ℕ)
+    → j0 ≤ j1 → j1 ≤ length inp
+    → all_digits (take (j1 - j0) (drop j0 inp)) ≡ true
+    → (j1 < length inp → (b : ℕ) (r : List ℕ) → drop j1 inp ≡ b ∷ r → is_digit b ≡ false)
+    → drop j0 inp ≡ t ++ z → frac_more t ≡ true → follows z ≡ true
+    → SkipAfterFrac inp j1 (j0 + length t) z
+skip_frac_more inp j0 j1 [] z hle hlen had hstop dt hf fz =
+    let eq = skip_digits-stop-follows inp j0 j1 z hle hlen had dt fz in
+    ([], grind (eq, dt), inl refl, omega only eq)
+skip_frac_more inp j0 j1 (b ∷ r) z hle hlen had hstop dt hf fz =
+    bcases (is_digit b)
+      (λ db.
+        let h1 = skip_digits-step-head inp j0 j1 hle hlen hstop b (r ++ z) dt db in
+        let ad1 = all_digits-tail inp j0 j1 h1 hlen had in
+        let d1 : drop (j0 + 1) inp ≡ r ++ z = grind (drop-drop 1 j0 inp, dt) in
+        let ih = skip_frac_more inp (j0 + 1) j1 r z h1 hlen ad1 hstop d1 (grind (hf, db)) fz in
+        (ih.0, ih.1, ih.2, omega only ih.3))
+      (λ ndb.
+        bcases (is_exp_mark b)
+          (λ xb.
+            let eq = skip_digits-stop-head inp j0 j1 hle hlen had b (r ++ z) dt ndb in
+            (b ∷ r, grind (eq, dt), inr (b, r, refl, xb, grind (hf, ndb, xb)), omega only eq))
+          (λ nxb. absurd (grind (hf, ndb, nxb))))
+
+skip_digits_to_end : (inp : List ℕ) (j0 j1 : ℕ) (t z : List ℕ)
+    → j0 ≤ j1 → j1 ≤ length inp
+    → all_digits (take (j1 - j0) (drop j0 inp)) ≡ true
+    → (j1 < length inp → (b : ℕ) (r : List ℕ) → drop j1 inp ≡ b ∷ r → is_digit b ≡ false)
+    → drop j0 inp ≡ t ++ z → digits_to_end t ≡ true → follows z ≡ true
+    → (drop j1 inp ≡ z) × (j1 ≡ j0 + length t)
+skip_digits_to_end inp j0 j1 [] z hle hlen had hstop dt hd fz =
+    let eq = skip_digits-stop-follows inp j0 j1 z hle hlen had dt fz in
+    (grind (eq, dt), omega only eq)
+skip_digits_to_end inp j0 j1 (b ∷ r) z hle hlen had hstop dt hd fz =
+    let db : is_digit b ≡ true = grind (hd) in
+    let h1 = skip_digits-step-head inp j0 j1 hle hlen hstop b (r ++ z) dt db in
+    let ad1 = all_digits-tail inp j0 j1 h1 hlen had in
+    let d1 : drop (j0 + 1) inp ≡ r ++ z = grind (drop-drop 1 j0 inp, dt) in
+    let ih = skip_digits_to_end inp (j0 + 1) j1 r z h1 hlen ad1 hstop d1 (grind (hd)) fz in
+    (ih.0, omega only ih.1)
+
+-- ---------------------------------------------------------------------------
+-- Stage lemmas matching `scan_number`'s four steps.
+-- ---------------------------------------------------------------------------
+
+abbrev Stage1 : List ℕ → ℕ → ℕ → List ℕ → Type 0
+Stage1 inp i1 end z = (t1 : List ℕ) × (drop i1 inp ≡ t1 ++ z) × (int_start t1 ≡ true) × (i1 + length t1 ≡ end)
+
+stage1_go : (inp : List ℕ) (start i1 : ℕ) (t z : List ℕ)
+    → drop start inp ≡ t ++ z → number_ok t ≡ true
+    → ((start < length inp × (b : ℕ) × (get_elem? inp start ≡ Some b) × (b ≡ 45) × (i1 ≡ start + 1))
+         ⊎ (((length inp ≤ start) ⊎ (start < length inp × (b : ℕ) × (get_elem? inp start ≡ Some b) × (b ≢ 45)))
+              × (i1 ≡ start)))
+    → Stage1 inp i1 (start + length t) z
+stage1_go inp start i1 [] z _ nt _ = absurd (grind (nt))
+stage1_go inp start i1 (c ∷ r) z dt nt br =
+    let d_pos : 0 < length (drop start inp) = grind (dt) in
+    let st_lt : start < length inp = omega (d_pos, length-drop start inp) in
+    elim br [
+      inl w ↦
+        let dn = drop_next inp start w.2 in
+        let cr : c ≡ 45 = grind (dt, dn, w.3) in
+        let dr1 : drop i1 inp ≡ r ++ z = grind (dt, dn, w.4, drop-drop 1 start inp) in
+        (r, dr1, grind (nt, cr), omega only w.4)
+    | inr w ↦
+        elim w.0 [
+          inl le ↦ absurd (omega (st_lt, le))
+        | inr w2 ↦
+            let dn = drop_next inp start w2.2 in
+            let ne : c ≢ 45 = λ e. w2.3 (grind (dt, dn, e)) in
+            let eq45 : eqb c 45 ≡ false = grind (ne) in
+            (c ∷ r, grind (dt, w.1), grind (nt, eq45), omega only w.1) ] ]
+
+stage2_fail_end : (inp : List ℕ) (i1 : ℕ) (t1 z : List ℕ)
+    → drop i1 inp ≡ t1 ++ z → int_start t1 ≡ true → length inp ≤ i1 → ⊥
+stage2_fail_end inp i1 [] z _ hi _ = absurd (grind (hi))
+stage2_fail_end inp i1 (c ∷ r) z dt _ hle =
+    absurd (omega (ap length dt, length-drop i1 inp, hle))
+
+stage2_fail_not_digit : (inp : List ℕ) (i1 b : ℕ) (t1 z : List ℕ)
+    → drop i1 inp ≡ t1 ++ z → int_start t1 ≡ true → get_elem? inp i1 ≡ Some b
+    → (b ≢ 48) → is_digit b ≡ false → ⊥
+stage2_fail_not_digit inp i1 b [] z _ hi _ _ _ = absurd (grind (hi))
+stage2_fail_not_digit inp i1 b (c ∷ r) z dt hi at ne nd =
+    let dn = drop_next inp i1 at in
+    let cb : c ≡ b = grind (dt, dn) in
+    let eq48 : eqb c 48 ≡ false = grind (cb, ne) in
+    let nir : in_range 49 57 c ≡ false = grind (cb, nd) in
+    absurd (grind (hi, eq48, nir))
+
+stage2_go : (inp : List ℕ) (i1 i2 end : ℕ) (t1 z : List ℕ)
+    → i1 < length inp → drop i1 inp ≡ t1 ++ z → int_start t1 ≡ true → follows z ≡ true → i1 + length t1 ≡ end
+    → (b : ℕ) → get_elem? inp i1 ≡ Some b
+    → ((b ≡ 48 × i2 ≡ i1 + 1)
+         ⊎ (b ≢ 48 × is_digit b ≡ true × (i1 + 1 ≤ i2) × (i1 + 1 ≤ length inp → i2 ≤ length inp)
+              × (i1 + 1 ≤ length inp → all_digits (take (i2 - (i1 + 1)) (drop (i1 + 1) inp)) ≡ true)
+              × (i2 < length inp → (b' : ℕ) (r' : List ℕ) → drop i2 inp ≡ b' ∷ r' → is_digit b' ≡ false)))
+    → SkipAfterInt inp i2 end z
+stage2_go inp i1 i2 end [] z _ _ hi _ _ _ _ _ = absurd (grind (hi))
+stage2_go inp i1 i2 end (c ∷ r) z ilt dt hi fz lend b at br =
+    let dn = drop_next inp i1 at in
+    let cb : c ≡ b = grind (dt, dn) in
+    let d1 : drop (i1 + 1) inp ≡ r ++ z = grind (drop-drop 1 i1 inp, dt) in
+    elim br [
+      inl w ↦
+        let eq48 : eqb c 48 ≡ true = grind (cb, w.0) in
+        (r, grind (d1, w.1), grind (hi, eq48), omega only (lend, w.1))
+    | inr w ↦
+        let eq48 : eqb c 48 ≡ false = grind (cb, w.0) in
+        let ir : in_range 49 57 c ≡ true = bcases (in_range 49 57 c) (λ t. t) (λ f. absurd (grind (hi, eq48, f))) in
+        let im : int_more r ≡ true = grind (hi, eq48, ir) in
+        let hlen = w.3 (omega only ilt) in
+        let had = w.4 (omega only ilt) in
+        let res = skip_int_more inp (i1 + 1) i2 r z w.2 hlen had w.5 d1 im fz in
+        (res.0, res.1, res.2, omega only (res.3, lend)) ]
+
+stage3_fail_len : (inp : List ℕ) (i2 b : ℕ) (t2 z : List ℕ)
+    → drop i2 inp ≡ t2 ++ z → after_int t2 ≡ true → follows z ≡ true
+    → get_elem? inp i2 ≡ Some b → b ≡ 46 → length inp ≤ i2 + 1 → ⊥
+stage3_fail_len inp i2 b [] z dt _ fz at eb _ =
+    let dn = drop_next inp i2 at in
+    let ez : z ≡ b ∷ drop (i2 + 1) inp = grind (dt, dn) in
+    delim-not-46 b (drop (i2 + 1) inp) (subst (λ k. follows k ≡ true) ez fz) eb
+stage3_fail_len inp i2 b (c ∷ r) z dt ha _ at eb hlen =
+    let dn = drop_next inp i2 at in
+    let c46 : c ≡ 46 = grind (dt, dn, eb) in
+    let fr : frac r ≡ true = grind (ha, c46) in
+    let lr : 0 < length r = go r fr in
+    absurd (omega (ap length dt, length-append (c ∷ r) z, length-drop i2 inp, lr, hlen))
+  where
+    go : (xs : List ℕ) → frac xs ≡ true → 0 < length xs
+    go [] h = absurd (grind (h))
+    go (_ ∷ _) _ = omega
+
+stage3_fail_digit : (inp : List ℕ) (i2 b d : ℕ) (t2 z : List ℕ)
+    → drop i2 inp ≡ t2 ++ z → after_int t2 ≡ true → follows z ≡ true
+    → get_elem? inp i2 ≡ Some b → b ≡ 46 → get_elem? inp (i2 + 1) ≡ Some d → is_digit d ≡ false → ⊥
+stage3_fail_digit inp i2 b d [] z dt _ fz at eb _ _ =
+    let dn = drop_next inp i2 at in
+    let ez : z ≡ b ∷ drop (i2 + 1) inp = grind (dt, dn) in
+    delim-not-46 b (drop (i2 + 1) inp) (subst (λ k. follows k ≡ true) ez fz) eb
+stage3_fail_digit inp i2 b d (c ∷ r) z dt ha _ at eb atd nd =
+    let dn = drop_next inp i2 at in
+    let c46 : c ≡ 46 = grind (dt, dn, eb) in
+    let fr : frac r ≡ true = grind (ha, c46) in
+    go r fr (grind (drop-drop 1 i2 inp, dt, drop_next inp (i2 + 1) atd))
+  where
+    go : (xs : List ℕ) → frac xs ≡ true → (xs ++ z ≡ d ∷ drop (i2 + 2) inp) → ⊥
+    go [] h _ = absurd (grind (h))
+    go (x ∷ _) h e = absurd (grind (h, e, nd))
+
+stage3_go : (inp : List ℕ) (i2 i3 end : ℕ) (t2 z : List ℕ)
+    → drop i2 inp ≡ t2 ++ z → after_int t2 ≡ true → follows z ≡ true → i2 + length t2 ≡ end
+    → ((i2 < length inp × (b : ℕ) × (get_elem? inp i2 ≡ Some b) × (b ≡ 46)
+          × (i2 + 1 < length inp)
+          × (i2 + 2 ≤ i3) × (i2 + 2 ≤ length inp → i3 ≤ length inp)
+          × (i2 + 2 ≤ length inp → all_digits (take (i3 - (i2 + 2)) (drop (i2 + 2) inp)) ≡ true)
+          × (i3 < length inp → (b' : ℕ) (r' : List ℕ) → drop i3 inp ≡ b' ∷ r' → is_digit b' ≡ false))
+         ⊎ (((length inp ≤ i2) ⊎ (i2 < length inp × (b : ℕ) × (get_elem? inp i2 ≡ Some b) × (b ≢ 46)))
+              × (i3 ≡ i2)))
+    → SkipAfterFrac inp i3 end z
+stage3_go inp i2 i3 end t2 z dt ha fz lend br =
+    elim br [
+      inl w ↦ go_dot t2 dt ha lend w.1 w.2 w.3 w.4 w.5 w.6 w.7 w.8
+    | inr w ↦ go_nodot t2 dt ha lend w.0 w.1 ]
+  where
+    go_dot : (xs : List ℕ) → drop i2 inp ≡ xs ++ z → after_int xs ≡ true → i2 + length xs ≡ end
+        → (b : ℕ) → get_elem? inp i2 ≡ Some b → b ≡ 46 → i2 + 1 < length inp
+        → i2 + 2 ≤ i3 → (i2 + 2 ≤ length inp → i3 ≤ length inp)
+        → (i2 + 2 ≤ length inp → all_digits (take (i3 - (i2 + 2)) (drop (i2 + 2) inp)) ≡ true)
+        → (i3 < length inp → (b' : ℕ) (r' : List ℕ) → drop i3 inp ≡ b' ∷ r' → is_digit b' ≡ false)
+        → SkipAfterFrac inp i3 end z
+    go_dot [] dt0 _ _ b at eb _ _ _ _ _ =
+        let dn = drop_next inp i2 at in
+        let ez : z ≡ b ∷ drop (i2 + 1) inp = grind (dt0, dn) in
+        absurd (delim-not-46 b (drop (i2 + 1) inp) (subst (λ k. follows k ≡ true) ez fz) eb)
+    go_dot (c ∷ []) dt0 ha0 _ _ _ _ _ _ _ _ _ = absurd (grind (ha0))
+    go_dot (c ∷ d ∷ r) dt0 ha0 lend0 b at eb i1_lt h23 hlen had hstop =
+        let dn = drop_next inp i2 at in
+        let c46 : c ≡ 46 = grind (dt0, dn, eb) in
+        let fm : frac_more r ≡ true = grind (ha0, c46) in
+        let d2 : drop (i2 + 2) inp ≡ r ++ z = grind (drop-drop 2 i2 inp, dt0) in
+        let res = skip_frac_more inp (i2 + 2) i3 r z h23 (hlen (omega only i1_lt)) (had (omega only i1_lt)) hstop d2 fm fz in
+        (res.0, res.1, res.2, omega only (res.3, lend0))
+
+    go_nodot : (xs : List ℕ) → drop i2 inp ≡ xs ++ z → after_int xs ≡ true → i2 + length xs ≡ end
+        → ((length inp ≤ i2) ⊎ (i2 < length inp × (b : ℕ) × (get_elem? inp i2 ≡ Some b) × (b ≢ 46)))
+        → i3 ≡ i2 → SkipAfterFrac inp i3 end z
+    go_nodot [] dt0 _ lend0 _ e3 = ([], grind (dt0, e3), inl refl, omega only (lend0, e3))
+    go_nodot (c ∷ r) dt0 ha0 lend0 nodot e3 =
+        let d_pos : 0 < length (drop i2 inp) = grind (dt0) in
+        let i2_lt : i2 < length inp = omega (d_pos, length-drop i2 inp) in
+        elim nodot [
+          inl le ↦ absurd (omega (i2_lt, le))
+        | inr w2 ↦
+            let dn = drop_next inp i2 w2.2 in
+            let ne46 : eqb c 46 ≡ false = grind (dt0, dn, w2.3) in
+            let xm : is_exp_mark c ≡ true = bcases (is_exp_mark c) (λ t. t) (λ f. absurd (grind (ha0, ne46, f))) in
+            (c ∷ r, grind (dt0, e3), inr (c, r, refl, xm, grind (ha0, ne46, xm)), omega only (lend0, e3)) ]
+
+stage4_exp_head : (inp : List ℕ) (i3 b : ℕ) (t3 z : List ℕ)
+    → drop i3 inp ≡ t3 ++ z → (t3 ≡ []) ⊎ ExpHead t3 → follows z ≡ true
+    → get_elem? inp i3 ≡ Some b → is_exp_mark b ≡ true → ExpHead t3
+stage4_exp_head inp i3 b t3 z dt eh fz at xb =
+    elim eh [
+      inl emp ↦
+        let dn = drop_next inp i3 at in
+        let ez : z ≡ b ∷ drop (i3 + 1) inp = grind (dt, emp, dn) in
+        let f' : follows (b ∷ drop (i3 + 1) inp) ≡ true = subst (λ k. follows k ≡ true) ez fz in
+        absurd (grind (xb, delim-not-exp b (drop (i3 + 1) inp) f'))
+    | inr h ↦ h ]
+
+stage4_after_sign : (inp : List ℕ) (i3 j0 : ℕ) (t3 z : List ℕ)
+    → drop i3 inp ≡ t3 ++ z → ExpHead t3
+    → ((i3 + 1 < length inp × (s : ℕ) × (get_elem? inp (i3 + 1) ≡ Some s) × ((s ≡ 43) ⊎ (s ≡ 45)) × (j0 ≡ i3 + 2))
+         ⊎ (((length inp ≤ i3 + 1) ⊎ (i3 + 1 < length inp × (s : ℕ) × (get_elem? inp (i3 + 1) ≡ Some s) × (s ≢ 43) × (s ≢ 45)))
+              × (j0 ≡ i3 + 1)))
+    → (ed : List ℕ) × (drop j0 inp ≡ ed ++ z) × (exp_digits ed ≡ true) × (j0 + length ed ≡ i3 + length t3)
+stage4_after_sign inp i3 j0 t3 z dt eh br =
+    let c = eh.0 in
+    let r = eh.1 in
+    let teq = eh.2 in
+    let es = eh.4 in
+    let d1_eh : drop (i3 + 1) inp ≡ eh.1 ++ z = grind (drop-drop 1 i3 inp, dt, eh.2) in
+    elim br [
+      inl w ↦ go_sign eh.1 d1_eh eh.4 refl w.1 w.2 w.3 w.4
+    | inr w ↦ go_nosign eh.1 d1_eh eh.4 refl w.0 w.1 ]
+  where
+    go_sign : (xs : List ℕ) → drop (i3 + 1) inp ≡ xs ++ z → exp_sign xs ≡ true → length eh.1 ≡ length xs
+        → (s : ℕ) → get_elem? inp (i3 + 1) ≡ Some s → ((s ≡ 43) ⊎ (s ≡ 45)) → j0 ≡ i3 + 2
+        → (ed : List ℕ) × (drop j0 inp ≡ ed ++ z) × (exp_digits ed ≡ true) × (j0 + length ed ≡ i3 + length t3)
+    go_sign [] _ es _ _ _ _ _ = absurd (grind (es))
+    go_sign (s' ∷ r') d1 es len_eq s ats sbr j0eq =
+        let dn = drop_next inp (i3 + 1) ats in
+        let ss : s' ≡ s = grind (d1, dn) in
+        let sm : (eqb s' 43 || eqb s' 45) ≡ true = elim sbr [ inl e ↦ grind (ss, e) | inr e ↦ grind (ss, e) ] in
+        let d2 : drop (i3 + 2) inp ≡ r' ++ z = grind (drop-drop 1 (i3 + 1) inp, d1) in
+        (r', grind (d2, j0eq), grind (es, sm), omega only (ap length eh.2, len_eq, j0eq))
+
+    go_nosign : (xs : List ℕ) → drop (i3 + 1) inp ≡ xs ++ z → exp_sign xs ≡ true → length eh.1 ≡ length xs
+        → ((length inp ≤ i3 + 1) ⊎ (i3 + 1 < length inp × (s : ℕ) × (get_elem? inp (i3 + 1) ≡ Some s) × (s ≢ 43) × (s ≢ 45)))
+        → j0 ≡ i3 + 1
+        → (ed : List ℕ) × (drop j0 inp ≡ ed ++ z) × (exp_digits ed ≡ true) × (j0 + length ed ≡ i3 + length t3)
+    go_nosign [] _ es _ _ _ = absurd (grind (es))
+    go_nosign (s' ∷ r') d1 es len_eq nbr j0eq =
+        let d_pos : 0 < length (drop (i3 + 1) inp) = grind (d1) in
+        let i1_lt : i3 + 1 < length inp = omega (d_pos, length-drop (i3 + 1) inp) in
+        elim nbr [
+          inl le ↦ absurd (omega (i1_lt, le))
+        | inr w2 ↦
+            let dn = drop_next inp (i3 + 1) w2.2 in
+            let n43 : s' ≢ 43 = λ e. w2.3 (grind (d1, dn, e)) in
+            let n45 : s' ≢ 45 = λ e. w2.4 (grind (d1, dn, e)) in
+            let sm : (eqb s' 43 || eqb s' 45) ≡ false = grind (n43, n45) in
+            (s' ∷ r', grind (d1, j0eq), grind (es, sm), omega only (ap length eh.2, len_eq, j0eq)) ]
+
+stage4_fail_len : (inp : List ℕ) (j0 : ℕ) (ed z : List ℕ)
+    → drop j0 inp ≡ ed ++ z → exp_digits ed ≡ true → length inp ≤ j0 → ⊥
+stage4_fail_len inp j0 [] z _ hed _ = absurd (grind (hed))
+stage4_fail_len inp j0 (_ ∷ _) z dj hed hle = absurd (omega (ap length dj, length-drop j0 inp, hle))
+
+stage4_fail_digit : (inp : List ℕ) (j0 d : ℕ) (ed z : List ℕ)
+    → drop j0 inp ≡ ed ++ z → exp_digits ed ≡ true → get_elem? inp j0 ≡ Some d → is_digit d ≡ false → ⊥
+stage4_fail_digit inp j0 d [] z _ hed _ _ = absurd (grind (hed))
+stage4_fail_digit inp j0 d (x ∷ _) z dj hed at nd =
+    let dn = drop_next inp j0 at in
+    absurd (grind (dj, dn, hed, nd))
+
+run_all_stages : (inp : List ℕ) (start i1 i2 i3 i4 : ℕ)
+    (s1_br : (start < length inp × (b : ℕ) × (get_elem? inp start ≡ Some b) × (b ≡ 45) × (i1 ≡ start + 1))
+               ⊎ (((length inp ≤ start) ⊎ (start < length inp × (b : ℕ) × (get_elem? inp start ≡ Some b) × (b ≢ 45)))
+                    × (i1 ≡ start)))
+    (i1_lt : i1 < length inp) (b1 : ℕ) (at1 : get_elem? inp i1 ≡ Some b1)
+    (s2_br : (b1 ≡ 48 × i2 ≡ i1 + 1)
+               ⊎ (b1 ≢ 48 × is_digit b1 ≡ true × (i1 + 1 ≤ i2) × (i1 + 1 ≤ length inp → i2 ≤ length inp)
+                    × (i1 + 1 ≤ length inp → all_digits (take (i2 - (i1 + 1)) (drop (i1 + 1) inp)) ≡ true)
+                    × (i2 < length inp → (b' : ℕ) (r' : List ℕ) → drop i2 inp ≡ b' ∷ r' → is_digit b' ≡ false)))
+    (s3_br : (i2 < length inp × (b : ℕ) × (get_elem? inp i2 ≡ Some b) × (b ≡ 46)
+                × (i2 + 1 < length inp)
+                × (i2 + 2 ≤ i3) × (i2 + 2 ≤ length inp → i3 ≤ length inp)
+                × (i2 + 2 ≤ length inp → all_digits (take (i3 - (i2 + 2)) (drop (i2 + 2) inp)) ≡ true)
+                × (i3 < length inp → (b' : ℕ) (r' : List ℕ) → drop i3 inp ≡ b' ∷ r' → is_digit b' ≡ false))
+               ⊎ (((length inp ≤ i2) ⊎ (i2 < length inp × (b : ℕ) × (get_elem? inp i2 ≡ Some b) × (b ≢ 46)))
+                    × (i3 ≡ i2)))
+    (s4_br : (i3 < length inp × (b : ℕ) × (get_elem? inp i3 ≡ Some b) × (is_exp_mark b ≡ true)
+                × (j0 : ℕ)
+                × ((i3 + 1 < length inp × (s : ℕ) × (get_elem? inp (i3 + 1) ≡ Some s) × ((s ≡ 43) ⊎ (s ≡ 45)) × (j0 ≡ i3 + 2))
+                     ⊎ (((length inp ≤ i3 + 1) ⊎ (i3 + 1 < length inp × (s : ℕ) × (get_elem? inp (i3 + 1) ≡ Some s) × (s ≢ 43) × (s ≢ 45)))
+                          × (j0 ≡ i3 + 1)))
+                × (j0 < length inp) × (d : ℕ) × (get_elem? inp j0 ≡ Some d) × (is_digit d ≡ true)
+                × (j0 + 1 ≤ i4) × (j0 + 1 ≤ length inp → i4 ≤ length inp)
+                × (j0 + 1 ≤ length inp → all_digits (take (i4 - (j0 + 1)) (drop (j0 + 1) inp)) ≡ true)
+                × (i4 < length inp → (b' : ℕ) (r' : List ℕ) → drop i4 inp ≡ b' ∷ r' → is_digit b' ≡ false))
+               ⊎ (((length inp ≤ i3) ⊎ (i3 < length inp × (b : ℕ) × (get_elem? inp i3 ≡ Some b) × (is_exp_mark b ≡ false)))
+                    × (i4 ≡ i3)))
+    (t z : List ℕ) → drop start inp ≡ t ++ z → number_ok t ≡ true → follows z ≡ true
+    → (drop i4 inp ≡ z) × (i4 ≡ start + length t)
+run_all_stages inp start i1 i2 i3 i4 s1_br i1_lt b1 at1 s2_br s3_br s4_br t z dt nt fz =
+    let s1 = stage1_go inp start i1 t z dt nt s1_br in
+    let s2 = stage2_go inp i1 i2 (start + length t) s1.0 z i1_lt s1.1 s1.2 fz s1.3 b1 at1 s2_br in
+    let s3 = stage3_go inp i2 i3 (start + length t) s2.0 z s2.1 s2.2 fz s2.3 s3_br in
+    elim s4_br [
+      inl w ↦
+        let b = w.1 in
+        let at3 = w.2 in
+        let xb = w.3 in
+        let j0 = w.4 in
+        let eh = stage4_exp_head inp i3 b s3.0 z s3.1 s3.2 fz at3 xb in
+        let s4 = stage4_after_sign inp i3 j0 s3.0 z s3.1 eh w.5 in
+        go_exp j0 s4.0 s4.1 s4.2 (s4.3 ∙ s3.3) w.6 w.7 w.8 w.9 w.10 w.11 w.12 w.13
+    | inr w ↦
+        go_noexp s3.0 s3.1 s3.2 s3.3 w.0 w.1 ]
+  where
+    go_exp : (j0 : ℕ) (ed : List ℕ) → drop j0 inp ≡ ed ++ z → exp_digits ed ≡ true → j0 + length ed ≡ start + length t
+        → j0 < length inp → (d : ℕ) → get_elem? inp j0 ≡ Some d → is_digit d ≡ true
+        → j0 + 1 ≤ i4 → (j0 + 1 ≤ length inp → i4 ≤ length inp)
+        → (j0 + 1 ≤ length inp → all_digits (take (i4 - (j0 + 1)) (drop (j0 + 1) inp)) ≡ true)
+        → (i4 < length inp → (b' : ℕ) (r' : List ℕ) → drop i4 inp ≡ b' ∷ r' → is_digit b' ≡ false)
+        → (drop i4 inp ≡ z) × (i4 ≡ start + length t)
+    go_exp j0 [] _ hed _ _ _ _ _ _ _ _ _ = absurd (grind (hed))
+    go_exp j0 (c ∷ r) dj hed lend j0lt d atd _ h14 hlen had hstop =
+        let de : digits_to_end r ≡ true = grind (hed) in
+        let d1 : drop (j0 + 1) inp ≡ r ++ z = grind (drop-drop 1 j0 inp, dj) in
+        let res = skip_digits_to_end inp (j0 + 1) i4 r z h14 (hlen (omega only j0lt)) (had (omega only j0lt)) hstop d1 de fz in
+        (res.0, omega only (res.1, lend))
+
+    go_noexp : (xs : List ℕ) → drop i3 inp ≡ xs ++ z → (xs ≡ []) ⊎ ExpHead xs → i3 + length xs ≡ start + length t
+        → ((length inp ≤ i3) ⊎ (i3 < length inp × (b : ℕ) × (get_elem? inp i3 ≡ Some b) × (is_exp_mark b ≡ false)))
+        → i4 ≡ i3 → (drop i4 inp ≡ z) × (i4 ≡ start + length t)
+    go_noexp [] dt0 _ lend _ e4 = (grind (dt0, e4), omega only (lend, e4))
+    go_noexp (c ∷ r) dt0 eh lend noexp _ =
+        let d_pos : 0 < length (drop i3 inp) = grind (dt0) in
+        let i3_lt : i3 < length inp = omega (d_pos, length-drop i3 inp) in
+        elim noexp [
+          inl le ↦ absurd (omega (i3_lt, le))
+        | inr w2 ↦
+            let dn = drop_next inp i3 w2.2 in
+            let xm : is_exp_mark c ≡ true = elim eh [ inl e ↦ absurd (grind (e)) | inr h ↦ grind (h.2, h.3) ] in
+            absurd (grind (dt0, dn, xm, w2.3)) ]
+
+-- ---------------------------------------------------------------------------
+-- All 9 goals on `scan_number`.
+-- ---------------------------------------------------------------------------
+
+pub scan_number-returns-then-i-len-clause-err_complete {𝓁} : scan_number-returns-then-i-len-clause-err_complete-goal {𝓁}
+scan_number-returns-then-i-len-clause-err_complete known e _ t z dt nt _ _ =
+    let inp = known.args.input.now in
+    let s1 = stage1_go inp known.args.start known.after-if-i-len.i t z dt nt
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ]) in
+    stage2_fail_end inp known.after-if-i-len.i s1.0 z s1.1 s1.2 (omega (known.if-i-len-2.is, known.len-len.ensures.value))
+
+pub scan_number-returns-else-is_digit-clause-err_complete {𝓁} : scan_number-returns-else-is_digit-clause-err_complete-goal {𝓁}
+scan_number-returns-else-is_digit-clause-err_complete known e _ t z dt nt _ _ =
+    let inp = known.args.input.now in
+    let s1 = stage1_go inp known.args.start known.after-if-i-len.i t z dt nt
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ]) in
+    stage2_fail_not_digit inp known.after-if-i-len.i known.element-input.value s1.0 z s1.1 s1.2
+      known.element-input.is known.if-input-eq48.is (grind (known.is_digit.ensures.spec, known.if-is_digit.is))
+
+pub scan_number-returns-then-i-len-2-clause-err_complete {𝓁} : scan_number-returns-then-i-len-2-clause-err_complete-goal {𝓁}
+scan_number-returns-then-i-len-2-clause-err_complete known e _ t z dt nt fz _ =
+    let inp = known.args.input.now in
+    let s1 = stage1_go inp known.args.start known.after-if-i-len.i t z dt nt
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ]) in
+    let s2 = stage2_go inp known.after-if-i-len.i known.if-input-eq48.i (known.args.start + length t) s1.0 z
+        (omega (known.if-i-len-2.is, known.len-len.ensures.value)) s1.1 s1.2 fz s1.3 known.element-input.value known.element-input.is
+        (elim known.if-input-eq48.branch [
+          inl w ↦ inl (w.if-input-eq48.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (w.if-input-eq48.is, grind (w.is_digit.ensures.spec, w.if-is_digit.is),
+                       subst (λ r. known.after-if-i-len.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (known.after-if-i-len.i + 1)) (drop (known.after-if-i-len.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr)) ]) in
+    stage3_fail_len inp known.if-input-eq48.i known.element-input-2.value s2.0 z s2.1 s2.2 fz
+      known.element-input-2.is known.if-input-eq46.is (omega (known.if-i-len-then-input-eq46.is, known.len-len.ensures.value, known.i.is))
+
+pub scan_number-returns-then-not-is_digit-clause-err_complete {𝓁} : scan_number-returns-then-not-is_digit-clause-err_complete-goal {𝓁}
+scan_number-returns-then-not-is_digit-clause-err_complete known e _ t z dt nt fz _ =
+    let inp = known.args.input.now in
+    let s1 = stage1_go inp known.args.start known.after-if-i-len.i t z dt nt
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ]) in
+    let s2 = stage2_go inp known.after-if-i-len.i known.if-input-eq48.i (known.args.start + length t) s1.0 z
+        (omega (known.if-i-len-2.is, known.len-len.ensures.value)) s1.1 s1.2 fz s1.3 known.element-input.value known.element-input.is
+        (elim known.if-input-eq48.branch [
+          inl w ↦ inl (w.if-input-eq48.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (w.if-input-eq48.is, grind (w.is_digit.ensures.spec, w.if-is_digit.is),
+                       subst (λ r. known.after-if-i-len.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (known.after-if-i-len.i + 1)) (drop (known.after-if-i-len.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr)) ]) in
+    stage3_fail_digit inp known.if-input-eq48.i known.element-input-2.value known.element-input-3.value s2.0 z s2.1 s2.2 fz
+      known.element-input-2.is known.if-input-eq46.is
+      (subst (λ k. get_elem? inp k ≡ Some known.element-input-3.value) known.i.is known.element-input-3.is)
+      (grind (known.is_digit-then-input-eq46.ensures.spec, known.if-not-is_digit.is))
+
+pub scan_number-returns-then-i-len-3-clause-err_complete {𝓁} : scan_number-returns-then-i-len-3-clause-err_complete-goal {𝓁}
+scan_number-returns-then-i-len-3-clause-err_complete known e _ t z dt nt fz _ =
+    let inp = known.args.input.now in
+    let s1 = stage1_go inp known.args.start known.after-if-i-len.i t z dt nt
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ]) in
+    let s2 = stage2_go inp known.after-if-i-len.i known.if-input-eq48.i (known.args.start + length t) s1.0 z
+        (omega (known.if-i-len-2.is, known.len-len.ensures.value)) s1.1 s1.2 fz s1.3 known.element-input.value known.element-input.is
+        (elim known.if-input-eq48.branch [
+          inl w ↦ inl (w.if-input-eq48.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (w.if-input-eq48.is, grind (w.is_digit.ensures.spec, w.if-is_digit.is),
+                       subst (λ r. known.after-if-i-len.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (known.after-if-i-len.i + 1)) (drop (known.after-if-i-len.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr)) ]) in
+    let s3 = stage3_go inp known.if-input-eq48.i known.after-if-i-len-2.i (known.args.start + length t) s2.0 z s2.1 s2.2 fz s2.3
+        (elim known.after-if-i-len-2.branch [
+          inl w ↦ inl (omega (w.if-i-len-3.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is, w.if-input-eq46.is,
+                       omega (w.if-i-len-then-input-eq46.is, known.len-len.ensures.value, w.i.is),
+                       omega (w.skip_digits-i-then-input-eq46.ensures.value.0, w.i-is, w.i.is),
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq46.ensures.value.1 (omega (h, w.i.is))),
+                       λ h. let d2 : w.i.result + 1 ≡ known.if-input-eq48.i + 2 = omega (w.i.is) in
+                              subst (λ r. all_digits (take (r - (known.if-input-eq48.i + 2)) (drop (known.if-input-eq48.i + 2) inp)) ≡ true) (sym w.i-is)
+                                (subst (λ k. all_digits (take (w.skip_digits-i-then-input-eq46.result - k) (drop k inp)) ≡ true) d2
+                                  (w.skip_digits-i-then-input-eq46.ensures.value.2 (omega (h, w.i.is)))),
+                       λ h b r dr. w.skip_digits-i-then-input-eq46.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-2.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-3.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-3.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is, w1.if-input-eq46.is) ], w.i-is) ]) in
+    let xm : is_exp_mark known.element-input-2.value ≡ true = elim known.after-if-input-eq101.branch [
+      inl w ↦ grind (w.if-input-eq101.is)
+    | inr w ↦ grind (w.if-input-eq69.is) ] in
+    let eh = stage4_exp_head inp known.after-if-i-len-2.i known.element-input-2.value s3.0 z s3.1 s3.2 fz known.element-input-2.is xm in
+    let s4 = stage4_after_sign inp known.after-if-i-len-2.i known.after-if-i-len-then-input-eq69.i s3.0 z s3.1 eh
+        (elim known.after-if-i-len-then-input-eq69.branch [
+          inl w ↦ inl (omega (w.if-i-len-then-input-eq69.is, known.len-len.ensures.value, known.i.is),
+                       w.element-input-3.value,
+                       subst (λ k. get_elem? inp k ≡ Some w.element-input-3.value) known.i.is w.element-input-3.is,
+                       elim w.after-if-input-eq43.branch [ inl w1 ↦ inl w1.if-input-eq43.is | inr w1 ↦ inr w1.if-input-eq45-else-input-eq43.is ],
+                       omega (w.i-is, w.i-2.is, known.i.is))
+        | inr w ↦ inr (elim w.not-then-i-len-then-input-eq69.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-then-input-eq69.is, known.len-len.ensures.value, known.i.is))
+          | inr w1 ↦ inr (omega (w1.if-i-len-then-input-eq69.is, known.len-len.ensures.value, known.i.is),
+                          w1.element-input-3.value,
+                          subst (λ k. get_elem? inp k ≡ Some w1.element-input-3.value) known.i.is w1.element-input-3.is,
+                          w1.if-input-eq43.is, w1.if-input-eq45-else-input-eq43.is) ], omega (w.i-is, known.i.is)) ]) in
+    stage4_fail_len inp known.after-if-i-len-then-input-eq69.i s4.0 z s4.1 s4.2 (omega (known.if-i-len-then-input-eq69-2.is, known.len-len.ensures.value))
+
+pub scan_number-returns-then-not-is_digit-2-clause-err_complete {𝓁} : scan_number-returns-then-not-is_digit-2-clause-err_complete-goal {𝓁}
+scan_number-returns-then-not-is_digit-2-clause-err_complete known e _ t z dt nt fz _ =
+    let inp = known.args.input.now in
+    let s1 = stage1_go inp known.args.start known.after-if-i-len.i t z dt nt
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ]) in
+    let s2 = stage2_go inp known.after-if-i-len.i known.if-input-eq48.i (known.args.start + length t) s1.0 z
+        (omega (known.if-i-len-2.is, known.len-len.ensures.value)) s1.1 s1.2 fz s1.3 known.element-input.value known.element-input.is
+        (elim known.if-input-eq48.branch [
+          inl w ↦ inl (w.if-input-eq48.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (w.if-input-eq48.is, grind (w.is_digit.ensures.spec, w.if-is_digit.is),
+                       subst (λ r. known.after-if-i-len.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (known.after-if-i-len.i + 1)) (drop (known.after-if-i-len.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr)) ]) in
+    let s3 = stage3_go inp known.if-input-eq48.i known.after-if-i-len-2.i (known.args.start + length t) s2.0 z s2.1 s2.2 fz s2.3
+        (elim known.after-if-i-len-2.branch [
+          inl w ↦ inl (omega (w.if-i-len-3.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is, w.if-input-eq46.is,
+                       omega (w.if-i-len-then-input-eq46.is, known.len-len.ensures.value, w.i.is),
+                       omega (w.skip_digits-i-then-input-eq46.ensures.value.0, w.i-is, w.i.is),
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq46.ensures.value.1 (omega (h, w.i.is))),
+                       λ h. let d2 : w.i.result + 1 ≡ known.if-input-eq48.i + 2 = omega (w.i.is) in
+                              subst (λ r. all_digits (take (r - (known.if-input-eq48.i + 2)) (drop (known.if-input-eq48.i + 2) inp)) ≡ true) (sym w.i-is)
+                                (subst (λ k. all_digits (take (w.skip_digits-i-then-input-eq46.result - k) (drop k inp)) ≡ true) d2
+                                  (w.skip_digits-i-then-input-eq46.ensures.value.2 (omega (h, w.i.is)))),
+                       λ h b r dr. w.skip_digits-i-then-input-eq46.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-2.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-3.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-3.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is, w1.if-input-eq46.is) ], w.i-is) ]) in
+    let xm : is_exp_mark known.element-input-2.value ≡ true = elim known.after-if-input-eq101.branch [
+      inl w ↦ grind (w.if-input-eq101.is)
+    | inr w ↦ grind (w.if-input-eq69.is) ] in
+    let eh = stage4_exp_head inp known.after-if-i-len-2.i known.element-input-2.value s3.0 z s3.1 s3.2 fz known.element-input-2.is xm in
+    let s4 = stage4_after_sign inp known.after-if-i-len-2.i known.after-if-i-len-then-input-eq69.i s3.0 z s3.1 eh
+        (elim known.after-if-i-len-then-input-eq69.branch [
+          inl w ↦ inl (omega (w.if-i-len-then-input-eq69.is, known.len-len.ensures.value, known.i.is),
+                       w.element-input-3.value,
+                       subst (λ k. get_elem? inp k ≡ Some w.element-input-3.value) known.i.is w.element-input-3.is,
+                       elim w.after-if-input-eq43.branch [ inl w1 ↦ inl w1.if-input-eq43.is | inr w1 ↦ inr w1.if-input-eq45-else-input-eq43.is ],
+                       omega (w.i-is, w.i-2.is, known.i.is))
+        | inr w ↦ inr (elim w.not-then-i-len-then-input-eq69.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-then-input-eq69.is, known.len-len.ensures.value, known.i.is))
+          | inr w1 ↦ inr (omega (w1.if-i-len-then-input-eq69.is, known.len-len.ensures.value, known.i.is),
+                          w1.element-input-3.value,
+                          subst (λ k. get_elem? inp k ≡ Some w1.element-input-3.value) known.i.is w1.element-input-3.is,
+                          w1.if-input-eq43.is, w1.if-input-eq45-else-input-eq43.is) ], omega (w.i-is, known.i.is)) ]) in
+    stage4_fail_digit inp known.after-if-i-len-then-input-eq69.i known.element-input-3.value s4.0 z s4.1 s4.2
+      known.element-input-3.is (grind (known.is_digit-then-input-eq69.ensures.spec, known.if-not-is_digit-then-input-eq69.is))
+
+pub scan_number-returns-then-i-max_len-clause-err_complete {𝓁} : scan_number-returns-then-i-max_len-clause-err_complete-goal {𝓁}
+scan_number-returns-then-i-max_len-clause-err_complete known e _ t z dt nt fz lt_max =
+    let inp = known.args.input.now in
+    let res = run_all_stages inp known.args.start known.after-if-i-len.i known.if-input-eq48.i
+        known.after-if-i-len-2.i known.after-if-i-len-3.i
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ])
+        (omega (known.if-i-len-2.is, known.len-len.ensures.value)) known.element-input.value known.element-input.is
+        (elim known.if-input-eq48.branch [
+          inl w ↦ inl (w.if-input-eq48.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (w.if-input-eq48.is, grind (w.is_digit.ensures.spec, w.if-is_digit.is),
+                       subst (λ r. known.after-if-i-len.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (known.after-if-i-len.i + 1)) (drop (known.after-if-i-len.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr)) ])
+        (elim known.after-if-i-len-2.branch [
+          inl w ↦ inl (omega (w.if-i-len-3.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is, w.if-input-eq46.is,
+                       omega (w.if-i-len-then-input-eq46.is, known.len-len.ensures.value, w.i.is),
+                       omega (w.skip_digits-i-then-input-eq46.ensures.value.0, w.i-is, w.i.is),
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq46.ensures.value.1 (omega (h, w.i.is))),
+                       λ h. let d2 : w.i.result + 1 ≡ known.if-input-eq48.i + 2 = omega (w.i.is) in
+                              subst (λ r. all_digits (take (r - (known.if-input-eq48.i + 2)) (drop (known.if-input-eq48.i + 2) inp)) ≡ true) (sym w.i-is)
+                                (subst (λ k. all_digits (take (w.skip_digits-i-then-input-eq46.result - k) (drop k inp)) ≡ true) d2
+                                  (w.skip_digits-i-then-input-eq46.ensures.value.2 (omega (h, w.i.is)))),
+                       λ h b r dr. w.skip_digits-i-then-input-eq46.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-2.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-3.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-3.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is, w1.if-input-eq46.is) ], w.i-is) ])
+        (elim known.after-if-i-len-3.branch [
+          inl w ↦ inl (omega (w.if-i-len-4.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is,
+                       elim w.after-if-input-eq101.branch [ inl w1 ↦ grind (w1.if-input-eq101.is) | inr w1 ↦ grind (w1.if-input-eq69.is) ],
+                       w.after-if-i-len-then-input-eq69.i,
+                       elim w.after-if-i-len-then-input-eq69.branch [
+                         inl w1 ↦ inl (omega (w1.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is),
+                                       w1.element-input-3.value,
+                                       subst (λ k. get_elem? inp k ≡ Some w1.element-input-3.value) w.i.is w1.element-input-3.is,
+                                       elim w1.after-if-input-eq43.branch [ inl w2 ↦ inl w2.if-input-eq43.is | inr w2 ↦ inr w2.if-input-eq45-else-input-eq43.is ],
+                                       omega (w1.i-is, w1.i-2.is, w.i.is))
+                       | inr w1 ↦ inr (elim w1.not-then-i-len-then-input-eq69.branch [
+                           inl w2 ↦ inl (omega (w2.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is))
+                         | inr w2 ↦ inr (omega (w2.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is),
+                                         w2.element-input-3.value,
+                                         subst (λ k. get_elem? inp k ≡ Some w2.element-input-3.value) w.i.is w2.element-input-3.is,
+                                         w2.if-input-eq43.is, w2.if-input-eq45-else-input-eq43.is) ], omega (w1.i-is, w.i.is)) ],
+                       omega (w.if-i-len-then-input-eq69-2.is, known.len-len.ensures.value), w.element-input-3.value, w.element-input-3.is,
+                       grind (w.is_digit-then-input-eq69.ensures.spec, w.if-not-is_digit-then-input-eq69.is),
+                       subst (λ r. w.after-if-i-len-then-input-eq69.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i-then-input-eq69.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq69.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (w.after-if-i-len-then-input-eq69.i + 1)) (drop (w.after-if-i-len-then-input-eq69.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i-then-input-eq69.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i-then-input-eq69.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-3.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-4.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-4.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is,
+                          grind (w1.if-input-eq101.is, w1.if-input-eq69.is)) ], w.i-is) ])
+        t z dt nt fz in
+    absurd (omega (res.1, known.if-i-max_len.is, lt_max))
+
+pub scan_number-returns-then-not-number_text_ok-clause-err_complete {𝓁} : scan_number-returns-then-not-number_text_ok-clause-err_complete-goal {𝓁}
+scan_number-returns-then-not-number_text_ok-clause-err_complete known e _ t z dt nt fz _ =
+    let inp = known.args.input.now in
+    let res = run_all_stages inp known.args.start known.after-if-i-len.i known.if-input-eq48.i
+        known.after-if-i-len-2.i known.after-if-i-len-3.i
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ])
+        (omega (known.if-i-len-2.is, known.len-len.ensures.value)) known.element-input.value known.element-input.is
+        (elim known.if-input-eq48.branch [
+          inl w ↦ inl (w.if-input-eq48.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (w.if-input-eq48.is, grind (w.is_digit.ensures.spec, w.if-is_digit.is),
+                       subst (λ r. known.after-if-i-len.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (known.after-if-i-len.i + 1)) (drop (known.after-if-i-len.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr)) ])
+        (elim known.after-if-i-len-2.branch [
+          inl w ↦ inl (omega (w.if-i-len-3.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is, w.if-input-eq46.is,
+                       omega (w.if-i-len-then-input-eq46.is, known.len-len.ensures.value, w.i.is),
+                       omega (w.skip_digits-i-then-input-eq46.ensures.value.0, w.i-is, w.i.is),
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq46.ensures.value.1 (omega (h, w.i.is))),
+                       λ h. let d2 : w.i.result + 1 ≡ known.if-input-eq48.i + 2 = omega (w.i.is) in
+                              subst (λ r. all_digits (take (r - (known.if-input-eq48.i + 2)) (drop (known.if-input-eq48.i + 2) inp)) ≡ true) (sym w.i-is)
+                                (subst (λ k. all_digits (take (w.skip_digits-i-then-input-eq46.result - k) (drop k inp)) ≡ true) d2
+                                  (w.skip_digits-i-then-input-eq46.ensures.value.2 (omega (h, w.i.is)))),
+                       λ h b r dr. w.skip_digits-i-then-input-eq46.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-2.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-3.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-3.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is, w1.if-input-eq46.is) ], w.i-is) ])
+        (elim known.after-if-i-len-3.branch [
+          inl w ↦ inl (omega (w.if-i-len-4.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is,
+                       elim w.after-if-input-eq101.branch [ inl w1 ↦ grind (w1.if-input-eq101.is) | inr w1 ↦ grind (w1.if-input-eq69.is) ],
+                       w.after-if-i-len-then-input-eq69.i,
+                       elim w.after-if-i-len-then-input-eq69.branch [
+                         inl w1 ↦ inl (omega (w1.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is),
+                                       w1.element-input-3.value,
+                                       subst (λ k. get_elem? inp k ≡ Some w1.element-input-3.value) w.i.is w1.element-input-3.is,
+                                       elim w1.after-if-input-eq43.branch [ inl w2 ↦ inl w2.if-input-eq43.is | inr w2 ↦ inr w2.if-input-eq45-else-input-eq43.is ],
+                                       omega (w1.i-is, w1.i-2.is, w.i.is))
+                       | inr w1 ↦ inr (elim w1.not-then-i-len-then-input-eq69.branch [
+                           inl w2 ↦ inl (omega (w2.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is))
+                         | inr w2 ↦ inr (omega (w2.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is),
+                                         w2.element-input-3.value,
+                                         subst (λ k. get_elem? inp k ≡ Some w2.element-input-3.value) w.i.is w2.element-input-3.is,
+                                         w2.if-input-eq43.is, w2.if-input-eq45-else-input-eq43.is) ], omega (w1.i-is, w.i.is)) ],
+                       omega (w.if-i-len-then-input-eq69-2.is, known.len-len.ensures.value), w.element-input-3.value, w.element-input-3.is,
+                       grind (w.is_digit-then-input-eq69.ensures.spec, w.if-not-is_digit-then-input-eq69.is),
+                       subst (λ r. w.after-if-i-len-then-input-eq69.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i-then-input-eq69.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq69.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (w.after-if-i-len-then-input-eq69.i + 1)) (drop (w.after-if-i-len-then-input-eq69.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i-then-input-eq69.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i-then-input-eq69.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-3.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-4.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-4.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is,
+                          grind (w1.if-input-eq101.is, w1.if-input-eq69.is)) ], w.i-is) ])
+        t z dt nt fz in
+    let sl : known.index.result.now ≡ t =
+        grind (known.index.ensures.value, drop-take known.args.start known.after-if-i-len-3.i inp, res.1, dt,
+               take-append_of_le (length t) t z omega, take-length t) in
+    absurd (grind (known.number_text_ok.ensures.value, known.if-not-number_text_ok.is, sl, nt))
+
+pub scan_number-returns-clause-ok_det {𝓁} : scan_number-returns-clause-ok_det-goal {𝓁}
+scan_number-returns-clause-ok_det known n end eq t z dt nt fz =
+    let inp = known.args.input.now in
+    let res = run_all_stages inp known.args.start known.after-if-i-len.i known.if-input-eq48.i
+        known.after-if-i-len-2.i known.after-if-i-len-3.i
+        (elim known.after-if-i-len.branch [
+          inl w ↦ inl (omega (w.if-i-len.is, known.len-len.ensures.value), w.element-input.value, w.element-input.is, w.if-input-eq45.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (elim w.not-then-i-len.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len.is, known.len-len.ensures.value), w1.element-input.value, w1.element-input.is, w1.if-input-eq45.is) ], w.i-is) ])
+        (omega (known.if-i-len-2.is, known.len-len.ensures.value)) known.element-input.value known.element-input.is
+        (elim known.if-input-eq48.branch [
+          inl w ↦ inl (w.if-input-eq48.is, w.i-is ∙ w.i.is)
+        | inr w ↦ inr (w.if-input-eq48.is, grind (w.is_digit.ensures.spec, w.if-is_digit.is),
+                       subst (λ r. known.after-if-i-len.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (known.after-if-i-len.i + 1)) (drop (known.after-if-i-len.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr)) ])
+        (elim known.after-if-i-len-2.branch [
+          inl w ↦ inl (omega (w.if-i-len-3.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is, w.if-input-eq46.is,
+                       omega (w.if-i-len-then-input-eq46.is, known.len-len.ensures.value, w.i.is),
+                       omega (w.skip_digits-i-then-input-eq46.ensures.value.0, w.i-is, w.i.is),
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq46.ensures.value.1 (omega (h, w.i.is))),
+                       λ h. let d2 : w.i.result + 1 ≡ known.if-input-eq48.i + 2 = omega (w.i.is) in
+                              subst (λ r. all_digits (take (r - (known.if-input-eq48.i + 2)) (drop (known.if-input-eq48.i + 2) inp)) ≡ true) (sym w.i-is)
+                                (subst (λ k. all_digits (take (w.skip_digits-i-then-input-eq46.result - k) (drop k inp)) ≡ true) d2
+                                  (w.skip_digits-i-then-input-eq46.ensures.value.2 (omega (h, w.i.is)))),
+                       λ h b r dr. w.skip_digits-i-then-input-eq46.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-2.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-3.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-3.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is, w1.if-input-eq46.is) ], w.i-is) ])
+        (elim known.after-if-i-len-3.branch [
+          inl w ↦ inl (omega (w.if-i-len-4.is, known.len-len.ensures.value), w.element-input-2.value, w.element-input-2.is,
+                       elim w.after-if-input-eq101.branch [ inl w1 ↦ grind (w1.if-input-eq101.is) | inr w1 ↦ grind (w1.if-input-eq69.is) ],
+                       w.after-if-i-len-then-input-eq69.i,
+                       elim w.after-if-i-len-then-input-eq69.branch [
+                         inl w1 ↦ inl (omega (w1.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is),
+                                       w1.element-input-3.value,
+                                       subst (λ k. get_elem? inp k ≡ Some w1.element-input-3.value) w.i.is w1.element-input-3.is,
+                                       elim w1.after-if-input-eq43.branch [ inl w2 ↦ inl w2.if-input-eq43.is | inr w2 ↦ inr w2.if-input-eq45-else-input-eq43.is ],
+                                       omega (w1.i-is, w1.i-2.is, w.i.is))
+                       | inr w1 ↦ inr (elim w1.not-then-i-len-then-input-eq69.branch [
+                           inl w2 ↦ inl (omega (w2.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is))
+                         | inr w2 ↦ inr (omega (w2.if-i-len-then-input-eq69.is, known.len-len.ensures.value, w.i.is),
+                                         w2.element-input-3.value,
+                                         subst (λ k. get_elem? inp k ≡ Some w2.element-input-3.value) w.i.is w2.element-input-3.is,
+                                         w2.if-input-eq43.is, w2.if-input-eq45-else-input-eq43.is) ], omega (w1.i-is, w.i.is)) ],
+                       omega (w.if-i-len-then-input-eq69-2.is, known.len-len.ensures.value), w.element-input-3.value, w.element-input-3.is,
+                       grind (w.is_digit-then-input-eq69.ensures.spec, w.if-not-is_digit-then-input-eq69.is),
+                       subst (λ r. w.after-if-i-len-then-input-eq69.i + 1 ≤ r) (sym w.i-is) w.skip_digits-i-then-input-eq69.ensures.value.0,
+                       λ h. subst (λ r. r ≤ length inp) (sym w.i-is) (w.skip_digits-i-then-input-eq69.ensures.value.1 h),
+                       λ h. subst (λ r. all_digits (take (r - (w.after-if-i-len-then-input-eq69.i + 1)) (drop (w.after-if-i-len-then-input-eq69.i + 1) inp)) ≡ true) (sym w.i-is) (w.skip_digits-i-then-input-eq69.ensures.value.2 h),
+                       λ h b r dr. w.skip_digits-i-then-input-eq69.ensures.value.3 (subst (λ k. k < length inp) w.i-is h) b r (subst (λ k. drop k inp ≡ b ∷ r) w.i-is dr))
+        | inr w ↦ inr (elim w.not-then-i-len-3.branch [
+            inl w1 ↦ inl (omega (w1.if-i-len-4.is, known.len-len.ensures.value))
+          | inr w1 ↦ inr (omega (w1.if-i-len-4.is, known.len-len.ensures.value), w1.element-input-2.value, w1.element-input-2.is,
+                          grind (w1.if-input-eq101.is, w1.if-input-eq69.is)) ], w.i-is) ])
+        t z dt nt fz in
+    let sl : known.index-2.result.now ≡ t =
+        grind (known.index-2.ensures.value, drop-take known.args.start known.after-if-i-len-3.i inp, res.1, dt,
+               take-append_of_le (length t) t z omega, take-length t) in
+    ( grind (eq, known.push_all.ensures.value, known.new-text.ensures.value, sl)
+    , grind (eq, res.1) )

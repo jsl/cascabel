@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Public JSON API layer shell (src/lib.rs, Rust dialect): HTTP Request/Response adapters
+# (`apply_cors`, `handle_preflight`, `authenticate_bearer`, `openapi_response`) and
+# `TokenStore` / `MemoryTokenStore`. Proved safe by Rattle's Rust dialect with 0 axioms.
+rattle_library(
+    name = "cascabel_api_shell",
+    deps = [
+        "//api:cascabel_api",
+        "//core:cascabel_core",
+        "//json:cascabel_json",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

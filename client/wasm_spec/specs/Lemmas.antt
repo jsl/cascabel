@@ -1,0 +1,7 @@
+-- Lemmas of wasm_spec that other crates may import (`lemmas/`): the LEB128 and instruction
+-- codec (Codec), the module encoder/decoder round trip (ModuleCodec, `encode_decodes`) and the
+-- flat-to-nested instruction folder (NestCodec, `nest_encode`). Checked with specs/, under the
+-- same rules (no hole, no axiom).
+pub mod Codec
+pub mod ModuleCodec
+pub mod NestCodec

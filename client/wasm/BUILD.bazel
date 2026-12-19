@@ -1,0 +1,85 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+# Crate `client_wasm` (WASM-DESIGN.md §2, §3, §5, §6, §9.2, §10): compiles a checked island
+# (client_expr) to one Wasm 1.0 module with no imports, plus the blob / message / stream
+# codecs and the DOM model (src/dom.rs, Rust dialect) the tests and the shim are measured by.
+# Plain Rattle (src/*.rt) with one Rust-dialect module (src/dom.rs).
+# Verified under Bazel (`//client/wasm:client_wasm`, `:wasm_self_check`, `:gen_wtraces`,
+# `:interp_diff` prove with `Axioms: none`, `Unproved modules: none`). The build checks every
+# spec, the P3-P7 and P9a lemmas (lemmas/) and the statement of the §4.5 theorem
+# (specs/Theorem.antt); no contract in src/ names that theorem yet (PROOF-STATUS.md).
+rattle_library(
+    name = "client_wasm",
+    specs = [
+        "specs/Lib.antt",
+        "specs/Layout.antt",
+        "specs/Stream.antt",
+        "specs/Dom.antt",
+        "specs/View.antt",
+        "specs/Encode.antt",
+        "specs/Blob.antt",
+        "specs/Embed.antt",
+        "specs/Theorem.antt",
+        "specs/Lemmas.antt",
+        "lemmas/Ints.antt",
+        "lemmas/IntTriples.antt",
+        "lemmas/Nodes.antt",
+        "lemmas/Heap.antt",
+        "lemmas/Commit.antt",
+        "lemmas/BlobRoundTrip.antt",
+        "lemmas/ViewAgrees.antt",
+        "lemmas/Valid.antt",
+    ],
+    proofs = [
+        "proofs/Lib.antt",
+        "proofs/Invariants.antt",
+        "proofs/EncodeLoop.antt",
+        "proofs/BlobExamples.antt",
+        "proofs/LayoutExamples.antt",
+        "proofs/StreamExamples.antt",
+    ],
+    deps = [
+        "@rattle//library/std",
+        "//core:cascabel_core",
+        "//client/expr:client_expr",
+        # The P3-P7 lemmas (lemmas/) are stated against wasm_spec's semantics and program logic.
+        "//client/wasm_spec:wasm_spec",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Module shape, blobs, messages, read_stream, dom::Dom refusals, compile errors.
+rattle_binary(
+    name = "wasm_self_check",
+    root = "tests/self_check.rs",
+    srcs = ["tests/self_check.rs"],
+    specs = [],
+    proofs = [],
+    deps = [":client_wasm", "//client/expr:client_expr", "//core:cascabel_core", "@rattle//library/std"],
+)
+
+# `gen_wtraces DIR`: the modules and *.wtrace.json traces test/wrun.js and interp_diff replay.
+rattle_binary(
+    name = "gen_wtraces",
+    root = "tests/gen_wtraces.rs",
+    srcs = ["tests/gen_wtraces.rs"],
+    specs = [],
+    proofs = [],
+    deps = [":client_wasm", "//client/expr:client_expr", "//core:cascabel_core", "@rattle//library/std"],
+)
+
+# `interp_diff DIR TRACE...`: every trace under wasm_spec's reference interpreter.
+rattle_binary(
+    name = "interp_diff",
+    root = "tests/interp_diff.rs",
+    srcs = ["tests/interp_diff.rs"],
+    specs = [],
+    proofs = [],
+    deps = [
+        ":client_wasm",
+        "//client/wasm_spec:wasm_spec",
+        "//client/expr:client_expr",
+        "//core:cascabel_core",
+        "@rattle//library/std",
+    ],
+)

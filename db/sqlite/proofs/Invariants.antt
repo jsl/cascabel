@@ -1,0 +1,15 @@
+-- Loop invariants of db_sqlite. Names are the ones that `bazel build //db/sqlite:db_sqlite`
+-- printed.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.db_sqlite.crate.given as given
+from RattleGenerated.Prelude use pos, ◌≤ℤ◌
+
+-- read_row's column index counts up from 0, so it is never negative: the `pos 0 ≤ℤ column`
+-- that cascabel_sqlite_column_type and the column reads require.
+abbrev pub conn-impl-SqliteConn-read_row {𝓁} : given.conn-impl-SqliteConn-read_row-given {𝓁, _}
+conn-impl-SqliteConn-read_row = record {
+  loop-i = λ now. pos 0 ≤ℤ now.i;
+}

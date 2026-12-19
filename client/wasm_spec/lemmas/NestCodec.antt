@@ -1,0 +1,327 @@
+-- Flat-to-nested instruction encoder theorem (`FInstr`, `nest`, matching `client/wasm/src/ast.rt`
+-- and `client/wasm/src/encode.rt`): connects the compiler's flat `Instr` bodies (opening
+-- `Block`/`Loop`/`If`, `Else`, `End`) to `ModuleCodec.enc_expr` and `ModuleCodec.encode_decodes`.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+from Rattle.wasm_spec.specs.Syntax use
+    Rel32, Bin32, Rel64, Bin64,
+    Instr, list_instrs, inil,
+    unreachable, block, loop, if_, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u
+from Rattle.wasm_spec.specs.Lemmas.Codec use enc_flat, Flat
+from Rattle.wasm_spec.specs.Lemmas.ModuleCodec use
+    All, enc_instr, enc_instrs, enc_expr, ValidInstr, ValidInstrs
+
+-- Flat instructions matching `client/wasm/src/ast.rt::Instr`.
+pub data FInstr : Type 0 where
+  f_plain : Instr → FInstr
+  f_block : FInstr
+  f_loop : FInstr
+  f_if : FInstr
+  f_else : FInstr
+  f_end : FInstr
+
+-- Byte encoding of one flat instruction, matching `client/wasm/src/encode.rt::encode_instr`.
+abbrev pub enc_finstr : FInstr → List ℕ
+enc_finstr (f_plain i) = enc_flat i
+enc_finstr f_block = 0x02 ∷ 0x40 ∷ []
+enc_finstr f_loop = 0x03 ∷ 0x40 ∷ []
+enc_finstr f_if = 0x04 ∷ 0x40 ∷ []
+enc_finstr f_else = 0x05 ∷ []
+enc_finstr f_end = 0x0B ∷ []
+
+abbrev pub enc_finstrs : List FInstr → List ℕ
+enc_finstrs [] = []
+enc_finstrs (f ∷ fs) = enc_finstr f ++ enc_finstrs fs
+
+abbrev pub ValidFInstr : FInstr → Type 0
+ValidFInstr (f_plain i) = Flat i
+ValidFInstr _ = Unit {0}
+
+-- `enc_list` and `ValidList` wrap `enc_instrs` / `ValidInstrs` on `List Instr`.
+abbrev pub enc_list : List Instr → List ℕ
+enc_list is = enc_instrs (list_instrs is)
+
+abbrev pub ValidList : List Instr → Type 0
+ValidList is = ValidInstrs (list_instrs is)
+
+-- Open control-frame stack during flat -> nested folding (`nest`).
+pub data NestFrame : Type 0 where
+  k_block : List Instr → NestFrame
+  k_loop : List Instr → NestFrame
+  k_if : List Instr → NestFrame
+  k_else : List Instr → List Instr → NestFrame
+
+abbrev pub nest_go : List FInstr → List NestFrame → List Instr → Option (List Instr)
+nest_go [] [] cur = some cur
+nest_go [] (_ ∷ _) cur = none
+nest_go (f_plain i ∷ fs) stk cur = nest_go fs stk (cur ++ (i ∷ []))
+nest_go (f_block ∷ fs) stk cur = nest_go fs (k_block cur ∷ stk) []
+nest_go (f_loop ∷ fs) stk cur = nest_go fs (k_loop cur ∷ stk) []
+nest_go (f_if ∷ fs) stk cur = nest_go fs (k_if cur ∷ stk) []
+nest_go (f_else ∷ fs) [] cur = none
+nest_go (f_else ∷ fs) (k_if acc ∷ stk) cur = nest_go fs (k_else acc cur ∷ stk) []
+nest_go (f_else ∷ fs) (_ ∷ stk) cur = none
+nest_go (f_end ∷ fs) [] cur = none
+nest_go (f_end ∷ fs) (k_block acc ∷ stk) cur = nest_go fs stk (acc ++ (block (list_instrs cur) ∷ []))
+nest_go (f_end ∷ fs) (k_loop acc ∷ stk) cur = nest_go fs stk (acc ++ (loop (list_instrs cur) ∷ []))
+nest_go (f_end ∷ fs) (k_if acc ∷ stk) cur = nest_go fs stk (acc ++ (if_ (list_instrs cur) inil ∷ []))
+nest_go (f_end ∷ fs) (k_else acc thn ∷ stk) cur = nest_go fs stk (acc ++ (if_ (list_instrs thn) (list_instrs cur) ∷ []))
+
+-- Fold a flat body into wasm_spec's nested `List Instr`, or `none` if block markers mismatch.
+abbrev pub nest : List FInstr → Option (List Instr)
+nest fs = nest_go fs [] []
+
+-- Associativity helpers (`◌++◌` is left-associative in std.List, so parenthesize right-nested `xs ++ (ys ++ zs)`).
+app_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app_assoc [] ys zs = refl
+app_assoc (x ∷ xs) ys zs = ap (λ tl. x ∷ tl) (app_assoc xs ys zs)
+
+app_mid : (a b c d : List ℕ) → (a ++ b ++ c) ++ d ≡ (a ++ b) ++ (c ++ d)
+app_mid a b c d = app_assoc (a ++ b) c d
+
+pub enc_list_append : (xs ys : List Instr) → enc_list (xs ++ ys) ≡ enc_list xs ++ enc_list ys
+enc_list_append [] ys = refl
+enc_list_append (x ∷ xs) ys = rw (enc_list_append xs ys) (sym (app_assoc (enc_instr x) (enc_list xs) (enc_list ys)))
+
+pub valid_list_append : (xs ys : List Instr) → ValidList xs → ValidList ys → ValidList (xs ++ ys)
+valid_list_append [] ys hx hy = hy
+valid_list_append (x ∷ xs) ys (h1 , hxs) hy = (h1 , valid_list_append xs ys hxs hy)
+
+-- Equivalence between `Flat i` and `ValidInstr i` + `enc_flat i ≡ enc_instr i` for flat instructions.
+pub flat_valid_instr : (i : Instr) → Flat i → ValidInstr i
+flat_valid_instr unreachable h = tt
+flat_valid_instr (block _) h = absurd h
+flat_valid_instr (loop _) h = absurd h
+flat_valid_instr (if_ _ _) h = absurd h
+flat_valid_instr (br x) h = h
+flat_valid_instr (br_if x) h = h
+flat_valid_instr return_ h = tt
+flat_valid_instr (call x) h = h
+flat_valid_instr drop h = tt
+flat_valid_instr select h = tt
+flat_valid_instr (local_get x) h = h
+flat_valid_instr (local_set x) h = h
+flat_valid_instr (local_tee x) h = h
+flat_valid_instr (global_get x) h = h
+flat_valid_instr (global_set x) h = h
+flat_valid_instr (i32_load x) h = h
+flat_valid_instr (i64_load x) h = h
+flat_valid_instr (i32_load8_u x) h = h
+flat_valid_instr (i32_store x) h = h
+flat_valid_instr (i64_store x) h = h
+flat_valid_instr (i32_store8 x) h = h
+flat_valid_instr (i32_const x) h = h
+flat_valid_instr (i64_const x) h = h
+flat_valid_instr i32_eqz h = tt
+flat_valid_instr (i32_rel _) h = tt
+flat_valid_instr (i32_bin _) h = tt
+flat_valid_instr i64_eqz h = tt
+flat_valid_instr (i64_rel _) h = tt
+flat_valid_instr (i64_bin _) h = tt
+flat_valid_instr i32_wrap_i64 h = tt
+flat_valid_instr i64_extend_i32_u h = tt
+
+pub flat_enc_eq : (i : Instr) → Flat i → enc_flat i ≡ enc_instr i
+flat_enc_eq unreachable h = refl
+flat_enc_eq (block _) h = absurd h
+flat_enc_eq (loop _) h = absurd h
+flat_enc_eq (if_ _ _) h = absurd h
+flat_enc_eq (br x) h = refl
+flat_enc_eq (br_if x) h = refl
+flat_enc_eq return_ h = refl
+flat_enc_eq (call x) h = refl
+flat_enc_eq drop h = refl
+flat_enc_eq select h = refl
+flat_enc_eq (local_get x) h = refl
+flat_enc_eq (local_set x) h = refl
+flat_enc_eq (local_tee x) h = refl
+flat_enc_eq (global_get x) h = refl
+flat_enc_eq (global_set x) h = refl
+flat_enc_eq (i32_load x) h = refl
+flat_enc_eq (i64_load x) h = refl
+flat_enc_eq (i32_load8_u x) h = refl
+flat_enc_eq (i32_store x) h = refl
+flat_enc_eq (i64_store x) h = refl
+flat_enc_eq (i32_store8 x) h = refl
+flat_enc_eq (i32_const x) h = refl
+flat_enc_eq (i64_const x) h = refl
+flat_enc_eq i32_eqz h = refl
+flat_enc_eq (i32_rel Rel32.eq) h = refl
+flat_enc_eq (i32_rel Rel32.ne) h = refl
+flat_enc_eq (i32_rel Rel32.lt_u) h = refl
+flat_enc_eq (i32_rel Rel32.gt_u) h = refl
+flat_enc_eq (i32_rel Rel32.le_u) h = refl
+flat_enc_eq (i32_rel Rel32.ge_u) h = refl
+flat_enc_eq (i32_bin Bin32.add) h = refl
+flat_enc_eq (i32_bin Bin32.sub) h = refl
+flat_enc_eq (i32_bin Bin32.mul) h = refl
+flat_enc_eq (i32_bin Bin32.and) h = refl
+flat_enc_eq (i32_bin Bin32.or) h = refl
+flat_enc_eq i64_eqz h = refl
+flat_enc_eq (i64_rel Rel64.eq) h = refl
+flat_enc_eq (i64_rel Rel64.ne) h = refl
+flat_enc_eq (i64_rel Rel64.lt_s) h = refl
+flat_enc_eq (i64_rel Rel64.gt_s) h = refl
+flat_enc_eq (i64_rel Rel64.le_s) h = refl
+flat_enc_eq (i64_rel Rel64.ge_s) h = refl
+flat_enc_eq (i64_bin Bin64.add) h = refl
+flat_enc_eq (i64_bin Bin64.sub) h = refl
+flat_enc_eq (i64_bin Bin64.mul) h = refl
+flat_enc_eq (i64_bin Bin64.div_s) h = refl
+flat_enc_eq (i64_bin Bin64.rem_s) h = refl
+flat_enc_eq i32_wrap_i64 h = refl
+flat_enc_eq i64_extend_i32_u h = refl
+
+-- Encoded prefix of the open frame stack.
+abbrev pub enc_stack : List NestFrame → List ℕ
+enc_stack [] = []
+enc_stack (k_block acc ∷ stk) = enc_stack stk ++ enc_list acc ++ (0x02 ∷ 0x40 ∷ [])
+enc_stack (k_loop acc ∷ stk) = enc_stack stk ++ enc_list acc ++ (0x03 ∷ 0x40 ∷ [])
+enc_stack (k_if acc ∷ stk) = enc_stack stk ++ enc_list acc ++ (0x04 ∷ 0x40 ∷ [])
+enc_stack (k_else acc thn ∷ stk) = enc_stack stk ++ enc_list acc ++ (0x04 ∷ 0x40 ∷ enc_list thn ++ (0x05 ∷ []))
+
+abbrev pub ValidStack : List NestFrame → Type 0
+ValidStack [] = Unit {0}
+ValidStack (k_block acc ∷ stk) = ValidStack stk × ValidList acc
+ValidStack (k_loop acc ∷ stk) = ValidStack stk × ValidList acc
+ValidStack (k_if acc ∷ stk) = ValidStack stk × ValidList acc
+ValidStack (k_else acc thn ∷ stk) = ValidStack stk × ValidList acc × ValidList thn
+
+-- `NoEmptyElseGo fs stk cur`: every `Else` marker in `fs` is followed by at least one instruction
+-- (so `encode_instr`'s `0x05` byte matches `ModuleCodec.enc_instr (if_ a (icons _ _))` byte-for-byte).
+abbrev pub NoEmptyElseGo : List FInstr → List NestFrame → List Instr → Type 0
+NoEmptyElseGo [] _ _ = Unit {0}
+NoEmptyElseGo (f_plain i ∷ fs) stk cur = NoEmptyElseGo fs stk (cur ++ (i ∷ []))
+NoEmptyElseGo (f_block ∷ fs) stk cur = NoEmptyElseGo fs (k_block cur ∷ stk) []
+NoEmptyElseGo (f_loop ∷ fs) stk cur = NoEmptyElseGo fs (k_loop cur ∷ stk) []
+NoEmptyElseGo (f_if ∷ fs) stk cur = NoEmptyElseGo fs (k_if cur ∷ stk) []
+NoEmptyElseGo (f_else ∷ fs) (k_if acc ∷ stk) cur = NoEmptyElseGo fs (k_else acc cur ∷ stk) []
+NoEmptyElseGo (f_else ∷ fs) _ cur = Unit {0}
+NoEmptyElseGo (f_end ∷ fs) (k_block acc ∷ stk) cur = NoEmptyElseGo fs stk (acc ++ (block (list_instrs cur) ∷ []))
+NoEmptyElseGo (f_end ∷ fs) (k_loop acc ∷ stk) cur = NoEmptyElseGo fs stk (acc ++ (loop (list_instrs cur) ∷ []))
+NoEmptyElseGo (f_end ∷ fs) (k_if acc ∷ stk) cur = NoEmptyElseGo fs stk (acc ++ (if_ (list_instrs cur) inil ∷ []))
+NoEmptyElseGo (f_end ∷ fs) (k_else acc thn ∷ stk) [] = ⊥
+NoEmptyElseGo (f_end ∷ fs) (k_else acc thn ∷ stk) (c0 ∷ cur') = NoEmptyElseGo fs stk (acc ++ (if_ (list_instrs thn) (list_instrs (c0 ∷ cur')) ∷ []))
+NoEmptyElseGo (f_end ∷ fs) [] cur = Unit {0}
+
+abbrev pub NoEmptyElse : List FInstr → Type 0
+NoEmptyElse fs = NoEmptyElseGo fs [] []
+
+some_inj : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+some_inj {x = x} e = ap (λ o. elim o [ none ↦ x | some z ↦ z ]) e
+
+none_ne_some : {A : Type 0} {x : A} → none ≡ some x → ⊥
+none_ne_some e = subst (λ o. elim o [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
+
+-- Helper for closing a block/loop/if/else frame at tag byte `b` (0x05 or 0x0B).
+close_tag_bytes : (b : ℕ) (stk acc op cur tail : List ℕ) →
+    (stk ++ (acc ++ (op ++ (cur ++ (b ∷ []))))) ++ tail ≡ ((stk ++ acc ++ op) ++ cur) ++ (b ∷ tail)
+close_tag_bytes b stk acc op cur tail =
+    let s1 = sym (app_assoc stk acc (op ++ (cur ++ (b ∷ [])))) in
+    let s2 = sym (app_assoc (stk ++ acc) op (cur ++ (b ∷ []))) in
+    let s3 = sym (app_assoc (stk ++ acc ++ op) cur (b ∷ [])) in
+    ap (λ x. x ++ tail) (s1 ∙ s2 ∙ s3)
+    ∙ app_assoc ((stk ++ acc ++ op) ++ cur) (b ∷ []) tail
+
+pub nest_go_sound : (fs : List FInstr) (stk : List NestFrame) (cur is : List Instr)
+    → All ValidFInstr fs → ValidStack stk → ValidList cur → NoEmptyElseGo fs stk cur
+    → nest_go fs stk cur ≡ some is
+    → ValidList is × (enc_stack stk ++ enc_list cur ++ enc_finstrs fs ≡ enc_list is)
+nest_go_sound [] [] cur is hfs hstk hcur _ h =
+    let e : cur ≡ is = some_inj h in
+    (rw (← e) hcur , rw (← e, append-nil (enc_list cur)) refl)
+nest_go_sound [] (f ∷ stk) cur is hfs hstk hcur _ h = absurd (none_ne_some h)
+nest_go_sound (f_plain i ∷ fs) stk cur is (hi , hfs) hstk hcur hne h =
+    let ih = nest_go_sound fs stk (cur ++ (i ∷ [])) is hfs hstk (valid_list_append cur (i ∷ []) hcur (flat_valid_instr i hi , tt)) hne h in
+    let step : enc_stack stk ++ enc_list (cur ++ (i ∷ [])) ++ enc_finstrs fs
+             ≡ enc_stack stk ++ enc_list cur ++ (enc_flat i ++ enc_finstrs fs) =
+        rw (enc_list_append cur (i ∷ []), append-nil (enc_instr i), flat_enc_eq i hi)
+          (ap (λ x. x ++ enc_finstrs fs) (sym (app_assoc (enc_stack stk) (enc_list cur) (enc_instr i)))
+           ∙ app_assoc (enc_stack stk ++ enc_list cur) (enc_instr i) (enc_finstrs fs)) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_block ∷ fs) stk cur is (_ , hfs) hstk hcur hne h =
+    let ih = nest_go_sound fs (k_block cur ∷ stk) [] is hfs (hstk , hcur) tt hne h in
+    let step : enc_stack (k_block cur ∷ stk) ++ enc_list [] ++ enc_finstrs fs
+             ≡ enc_stack stk ++ enc_list cur ++ (0x02 ∷ 0x40 ∷ enc_finstrs fs) =
+        rw (append-nil (enc_stack (k_block cur ∷ stk)))
+          (app_mid (enc_stack stk) (enc_list cur) (0x02 ∷ 0x40 ∷ []) (enc_finstrs fs)) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_loop ∷ fs) stk cur is (_ , hfs) hstk hcur hne h =
+    let ih = nest_go_sound fs (k_loop cur ∷ stk) [] is hfs (hstk , hcur) tt hne h in
+    let step : enc_stack (k_loop cur ∷ stk) ++ enc_list [] ++ enc_finstrs fs
+             ≡ enc_stack stk ++ enc_list cur ++ (0x03 ∷ 0x40 ∷ enc_finstrs fs) =
+        rw (append-nil (enc_stack (k_loop cur ∷ stk)))
+          (app_mid (enc_stack stk) (enc_list cur) (0x03 ∷ 0x40 ∷ []) (enc_finstrs fs)) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_if ∷ fs) stk cur is (_ , hfs) hstk hcur hne h =
+    let ih = nest_go_sound fs (k_if cur ∷ stk) [] is hfs (hstk , hcur) tt hne h in
+    let step : enc_stack (k_if cur ∷ stk) ++ enc_list [] ++ enc_finstrs fs
+             ≡ enc_stack stk ++ enc_list cur ++ (0x04 ∷ 0x40 ∷ enc_finstrs fs) =
+        rw (append-nil (enc_stack (k_if cur ∷ stk)))
+          (app_mid (enc_stack stk) (enc_list cur) (0x04 ∷ 0x40 ∷ []) (enc_finstrs fs)) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_else ∷ fs) [] cur is _ hstk hcur _ h = absurd (none_ne_some h)
+nest_go_sound (f_else ∷ fs) (k_block _ ∷ stk) cur is _ hstk hcur _ h = absurd (none_ne_some h)
+nest_go_sound (f_else ∷ fs) (k_loop _ ∷ stk) cur is _ hstk hcur _ h = absurd (none_ne_some h)
+nest_go_sound (f_else ∷ fs) (k_else _ _ ∷ stk) cur is _ hstk hcur _ h = absurd (none_ne_some h)
+nest_go_sound (f_else ∷ fs) (k_if acc ∷ stk) cur is (_ , hfs) (hstk' , hacc) hcur hne h =
+    let ih = nest_go_sound fs (k_else acc cur ∷ stk) [] is hfs (hstk' , hacc , hcur) tt hne h in
+    let c = close_tag_bytes 0x05 (enc_stack stk) (enc_list acc) (0x04 ∷ 0x40 ∷ []) (enc_list cur) (enc_finstrs fs) in
+    let a = app_assoc (enc_stack stk) (enc_list acc) (0x04 ∷ 0x40 ∷ (enc_list cur ++ (0x05 ∷ []))) in
+    let step : enc_stack (k_else acc cur ∷ stk) ++ enc_list [] ++ enc_finstrs fs
+             ≡ enc_stack (k_if acc ∷ stk) ++ enc_list cur ++ (0x05 ∷ enc_finstrs fs) =
+        rw (append-nil (enc_stack (k_else acc cur ∷ stk)))
+          (ap (λ x. x ++ enc_finstrs fs) a ∙ c) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_end ∷ fs) [] cur is _ hstk hcur _ h = absurd (none_ne_some h)
+nest_go_sound (f_end ∷ fs) (k_block acc ∷ stk) cur is (_ , hfs) (hstk' , hacc) hcur hne h =
+    let ih = nest_go_sound fs stk (acc ++ (block (list_instrs cur) ∷ [])) is hfs hstk' (valid_list_append acc _ hacc (hcur , tt)) hne h in
+    let step : enc_stack stk ++ enc_list (acc ++ (block (list_instrs cur) ∷ [])) ++ enc_finstrs fs
+             ≡ enc_stack (k_block acc ∷ stk) ++ enc_list cur ++ (0x0B ∷ enc_finstrs fs) =
+        rw (enc_list_append acc (block (list_instrs cur) ∷ []), append-nil (enc_list cur ++ (0x0B ∷ [])))
+          (close_tag_bytes 0x0B (enc_stack stk) (enc_list acc) (0x02 ∷ 0x40 ∷ []) (enc_list cur) (enc_finstrs fs)) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_end ∷ fs) (k_loop acc ∷ stk) cur is (_ , hfs) (hstk' , hacc) hcur hne h =
+    let ih = nest_go_sound fs stk (acc ++ (loop (list_instrs cur) ∷ [])) is hfs hstk' (valid_list_append acc _ hacc (hcur , tt)) hne h in
+    let step : enc_stack stk ++ enc_list (acc ++ (loop (list_instrs cur) ∷ [])) ++ enc_finstrs fs
+             ≡ enc_stack (k_loop acc ∷ stk) ++ enc_list cur ++ (0x0B ∷ enc_finstrs fs) =
+        rw (enc_list_append acc (loop (list_instrs cur) ∷ []), append-nil (enc_list cur ++ (0x0B ∷ [])))
+          (close_tag_bytes 0x0B (enc_stack stk) (enc_list acc) (0x03 ∷ 0x40 ∷ []) (enc_list cur) (enc_finstrs fs)) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_end ∷ fs) (k_if acc ∷ stk) cur is (_ , hfs) (hstk' , hacc) hcur hne h =
+    let ih = nest_go_sound fs stk (acc ++ (if_ (list_instrs cur) inil ∷ [])) is hfs hstk' (valid_list_append acc _ hacc ((hcur , tt) , tt)) hne h in
+    let step : enc_stack stk ++ enc_list (acc ++ (if_ (list_instrs cur) inil ∷ [])) ++ enc_finstrs fs
+             ≡ enc_stack (k_if acc ∷ stk) ++ enc_list cur ++ (0x0B ∷ enc_finstrs fs) =
+        rw (enc_list_append acc (if_ (list_instrs cur) inil ∷ []), append-nil (enc_list cur ++ (0x0B ∷ [])))
+          (close_tag_bytes 0x0B (enc_stack stk) (enc_list acc) (0x04 ∷ 0x40 ∷ []) (enc_list cur) (enc_finstrs fs)) in
+    (ih.0 , sym step ∙ ih.1)
+nest_go_sound (f_end ∷ fs) (k_else acc thn ∷ stk) [] is _ hstk' hcur hne h = absurd hne
+nest_go_sound (f_end ∷ fs) (k_else acc thn ∷ stk) (c0 ∷ cur') is (_ , hfs) (hstk' , hacc , hthn) hcur hne h =
+    let ih = nest_go_sound fs stk (acc ++ (if_ (list_instrs thn) (list_instrs (c0 ∷ cur')) ∷ [])) is hfs hstk' (valid_list_append acc _ hacc ((hthn , hcur) , tt)) hne h in
+    let op = 0x04 ∷ 0x40 ∷ enc_list thn ++ (0x05 ∷ []) in
+    let curB = enc_list (c0 ∷ cur') in
+    let tailB = enc_finstrs fs in
+    let c = close_tag_bytes 0x0B (enc_stack stk) (enc_list acc) op curB tailB in
+    let p = app_assoc (0x04 ∷ 0x40 ∷ []) (enc_list thn ++ (0x05 ∷ [])) (curB ++ (0x0B ∷ [])) in
+    let q = app_assoc (enc_list thn) (0x05 ∷ []) (curB ++ (0x0B ∷ [])) in
+    let r1 = app_assoc (enc_stack stk) (enc_list acc) (op ++ (curB ++ (0x0B ∷ []))) in
+    let r2 = app_assoc (enc_stack stk) (enc_list acc) (0x04 ∷ 0x40 ∷ enc_list thn ++ (0x05 ∷ [])) in
+    let ifB = 0x04 ∷ 0x40 ∷ (enc_list thn ++ (0x05 ∷ (curB ++ (0x0B ∷ [])))) in
+    let step : enc_stack stk ++ enc_list (acc ++ (if_ (list_instrs thn) (list_instrs (c0 ∷ cur')) ∷ [])) ++ tailB
+             ≡ enc_stack (k_else acc thn ∷ stk) ++ curB ++ (0x0B ∷ tailB) =
+        rw (enc_list_append acc (if_ (list_instrs thn) (list_instrs (c0 ∷ cur')) ∷ []), append-nil ifB)
+          (ap (λ x. (enc_stack stk ++ (enc_list acc ++ x)) ++ tailB) (ap (λ y. 0x04 ∷ 0x40 ∷ y) (sym q) ∙ sym p) ∙ c) in
+    (ih.0 , sym step ∙ ih.1)
+
+-- Flat instruction list + trailing `0x0B` produces the exact bytes of `enc_expr is`!
+pub nest_encode : (fs : List FInstr) (is : List Instr) → All ValidFInstr fs → NoEmptyElse fs → nest fs ≡ some is
+    → ValidList is × (enc_finstrs fs ++ (0x0B ∷ []) ≡ enc_expr is)
+nest_encode fs is hfs hne hn =
+    let s = nest_go_sound fs [] [] is hfs tt tt hne hn in
+    (s.0 , ap (λ xs. xs ++ (0x0B ∷ [])) s.1)

@@ -1,0 +1,109 @@
+-- Answers for check.rt goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Check ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false, Bool
+from Rattle.db_schema.crate.needs use check-operand_eval-returns-goal, check-check_eval-returns-goal, check-field_issue-returns-then-eq-goal, check-field_issue-loop-name-preserved-goal, value-value_eq-returns-goal
+from Rattle.db_schema.crate.proofs.Sizes use at_vals_some, at_vals_none, get_some, get_none, back_and, back_or, bytes_eq_self, bytes_eq_same, bool_cases, list_eq_bytes
+from Rattle.db_schema.specs use check_sem, check_of, vals_of, bytes_eq
+from std.Path use ap, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_eq, list_eq_itself
+from Rattle.core.contracts use cmp-scalars-impl-PartialEq-for-u8-members
+
+pub check-operand_eval-returns {𝓁} : check-operand_eval-returns-goal {𝓁}
+check-operand_eval-returns known = elim known.match-operand.branch [
+  | inl way ↦ grind
+  | inr (inl way) ↦ elim way.after-match-get.branch [
+      | inl w ↦
+          let g = get_some known.args.values.now way.in-Field.field-0 way.get.result w.in-Some.field-0 way.get.ensures.value w.in-Some.is in
+          grind (at_vals_some known.args.values.now way.in-Field.field-0 w.in-Some.field-0.now g)
+      | inr w ↦ elim w.not-in-Some.branch [
+          | inl n ↦
+              let g = get_none known.args.values.now way.in-Field.field-0 way.get.result way.get.ensures.value n.in-None.is in
+              grind (at_vals_none known.args.values.now way.in-Field.field-0 g)
+          | inr n ↦
+              let g = get_some known.args.values.now way.in-Field.field-0 way.get.result n.in-Some.field-0 way.get.ensures.value n.in-Some.is in
+              grind (at_vals_some known.args.values.now way.in-Field.field-0 n.in-Some.field-0.now g)
+          ]
+      ]
+  | inr (inr way) ↦ elim way.after-match-get-in-Len.branch [
+      | inl w ↦
+          let g = get_some known.args.values.now way.in-Len.field-0 way.get-in-Len.result w.in-Some-get.field-0 way.get-in-Len.ensures.value w.in-Some-get.is in
+          let a = at_vals_some known.args.values.now way.in-Len.field-0 w.in-Some-get.field-0.now g in
+          grind
+      | inr (inl w) ↦
+          let g = get_some known.args.values.now way.in-Len.field-0 way.get-in-Len.result w.in-Some-get.field-0 way.get-in-Len.ensures.value w.in-Some-get.is in
+          let a = at_vals_some known.args.values.now way.in-Len.field-0 w.in-Some-get.field-0.now g in
+          grind
+      | inr (inr w) ↦ elim w.match-get-in-Len.branch [
+          | inl n ↦
+              let g = get_some known.args.values.now way.in-Len.field-0 way.get-in-Len.result n.in-Some-get.field-0 way.get-in-Len.ensures.value n.in-Some-get.is in
+              grind (at_vals_some known.args.values.now way.in-Len.field-0 n.in-Some-get.field-0.now g)
+          | inr n ↦
+              let g = get_none known.args.values.now way.in-Len.field-0 way.get-in-Len.result way.get-in-Len.ensures.value n.in-None-get.is in
+              grind (at_vals_none known.args.values.now way.in-Len.field-0 g)
+          ]
+      ]
+  ]
+
+pub check-check_eval-returns {𝓁} : check-check_eval-returns-goal {𝓁}
+check-check_eval-returns known = elim known.match-check.branch [
+  | inl way ↦ grind
+  | inr (inl way) ↦ elim way.matches!after-match-get.branch [
+      | inl w ↦ elim w.matches!after-match-get-in-IsNull.branch [
+          | inl a ↦
+              let g = get_some known.args.values.now way.in-IsNull.field-0 way.matches!get.result a.matches!in-Some.field-0 way.matches!get.ensures.value a.matches!in-Some.is in
+              grind (at_vals_some known.args.values.now way.in-IsNull.field-0 a.matches!in-Some.field-0.now g)
+          | inr a ↦
+              let g = get_none known.args.values.now way.in-IsNull.field-0 way.matches!get.result way.matches!get.ensures.value a.matches!in-None-get.is in
+              grind (at_vals_none known.args.values.now way.in-IsNull.field-0 g)
+          ]
+      | inr w ↦
+              let g = get_some known.args.values.now way.in-IsNull.field-0 way.matches!get.result w.matches!in-Some-get.field-0 way.matches!get.ensures.value w.matches!in-Some-get.is in
+              grind (at_vals_some known.args.values.now way.in-IsNull.field-0 w.matches!in-Some-get.field-0.now g)
+      ]
+  | inr (inr (inl way)) ↦
+      let b = back_and way.in-And.field-0 in
+      let c = ap (λ c. check_sem (check_of c) (vals_of known.args.values.now)) way.in-And.is in
+      grind
+  | inr (inr (inr (inl way))) ↦
+      let b = back_or way.in-Or.field-0 in
+      let c = ap (λ c. check_sem (check_of c) (vals_of known.args.values.now)) way.in-Or.is in
+      grind
+  | inr (inr (inr (inr way))) ↦ grind
+  ]
+
+pub check-field_issue-returns-then-eq {𝓁} : check-field_issue-returns-then-eq-goal {𝓁}
+check-field_issue-returns-then-eq known =
+  let t = sym known.eq.ensures.value ∙ known.if-eq.is in
+  let same : known.as_bytes.result.now ≡ known.as_bytes-in-Text.result.now =
+    same_if_list_eq _ _ _ t (λ x y h. grind) in
+  let n = known.next.ensures.value in
+  let nm : known.in-Some.field-0.now ≡ known.in-Text-value-2.field-0 =
+    sym known.as_bytes.ensures.same ∙ same ∙ known.as_bytes-in-Text.ensures.same in
+  let inv = known.loop-name.invariant in
+  let self = bytes_eq_self known.in-Text-value-2.field-0 in
+  grind
+
+pub check-field_issue-loop-name-preserved {𝓁} : check-field_issue-loop-name-preserved-goal {𝓁}
+check-field_issue-loop-name-preserved known =
+  let n = known.next.ensures.value in
+  let inv = known.loop-name.invariant in
+  let differ : bytes_eq known.in-Text-value-2.field-0 known.in-Some.field-0.now ≡ false =
+    elim (bool_cases (bytes_eq known.in-Text-value-2.field-0 known.in-Some.field-0.now)) [
+      | inl h ↦
+          let e = bytes_eq_same _ _ h in
+          let lists : known.as_bytes.result.now ≡ known.as_bytes-in-Text.result.now =
+            known.as_bytes.ensures.same ∙ sym e ∙ sym known.as_bytes-in-Text.ensures.same in
+          let r = list_eq_itself (cmp-scalars-impl-PartialEq-for-u8-members {𝓁}).eq known.as_bytes.result.now (λ x. grind) in
+          absurd grind
+      | inr h ↦ h
+      ] in
+  grind
+
+pub value-value_eq-returns {𝓁} : value-value_eq-returns-goal {𝓁}
+value-value_eq-returns known =
+  let bytes = list_eq_bytes (cmp-scalars-impl-PartialEq-for-u8-members {𝓁}).eq (λ x y. grind) in
+  grind (bytes)

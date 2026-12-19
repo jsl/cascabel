@@ -1,0 +1,92 @@
+[
+ {
+  "name": "open accepts a length one above the limit",
+  "file": "src/lib.rt",
+  "old": "if declared > limit.bytes {\n            return Err(Error::TooLarge);",
+  "new": "if declared > limit.bytes + 1 {\n            return Err(Error::TooLarge);"
+ },
+ {
+  "name": "open lets a zero capacity through",
+  "file": "src/lib.rt",
+  "old": "let c = if capacity < 1 { 1 } else if",
+  "new": "let c = if capacity < 1 { 0 } else if"
+ },
+ {
+  "name": "credit ignores the buffer (reads past capacity)",
+  "file": "src/lib.rt",
+  "old": "        if left < room {\n            left\n        } else {\n            room\n        }",
+  "new": "        if left < room {\n            left\n        } else {\n            left\n        }"
+ },
+ {
+  "name": "credit ignores the declared length (reads past the body)",
+  "file": "src/lib.rt",
+  "old": "        if left < room {\n            left\n        } else {\n            room\n        }",
+  "new": "        if left < room {\n            room\n        } else {\n            room\n        }"
+ },
+ {
+  "name": "accept takes one byte past the credit",
+  "file": "src/lib.rt",
+  "old": "if n > self.credit() {",
+  "new": "if n > self.credit() + 1 {"
+ },
+ {
+  "name": "accept records fewer bytes than read",
+  "file": "src/lib.rt",
+  "old": "self.received = self.received + n;",
+  "new": "self.received = self.received + n / 2;"
+ },
+ {
+  "name": "consume hands on bytes never received",
+  "file": "src/lib.rt",
+  "old": "let k = if n < have { n } else { have };",
+  "new": "let k = n;"
+ },
+ {
+  "name": "wants_read ignores a full buffer (no backpressure)",
+  "file": "src/lib.rt",
+  "old": "self.received < self.declared && self.received - self.consumed < self.capacity",
+  "new": "self.received < self.declared"
+ },
+ {
+  "name": "end_of_input accepts a truncated body",
+  "file": "src/lib.rt",
+  "old": "        if self.received == self.declared {\n            Ok(())\n        } else {\n            Err(Error::Truncated)",
+  "new": "        if self.received <= self.declared {\n            Ok(())\n        } else {\n            Err(Error::Truncated)"
+ },
+ {
+  "name": "is_complete one byte early",
+  "file": "src/lib.rt",
+  "old": "self.received == self.declared\n    }\n\n    /// Every declared byte has been handed",
+  "new": "self.received + 1 >= self.declared\n    }\n\n    /// Every declared byte has been handed"
+ },
+ {
+  "name": "reservation is the capacity even for a smaller body",
+  "file": "src/lib.rt",
+  "old": "        if self.declared < self.capacity {\n            self.declared\n        } else {\n            self.capacity\n        }",
+  "new": "        if self.declared < self.capacity {\n            self.capacity\n        } else {\n            self.capacity\n        }"
+ },
+ {
+  "name": "buffered_limit ignores the head",
+  "file": "src/lib.rt",
+  "old": "let room = max_request_bytes - head_len;\n    if room < route.bytes {",
+  "new": "let room = max_request_bytes;\n    if room < route.bytes {"
+ },
+ {
+  "name": "stream_capacity ignores the budget",
+  "file": "src/lib.rt",
+  "old": "let c = if b > room { room } else { b };",
+  "new": "let c = b;"
+ },
+ {
+  "name": "BodyLimit::new does not clamp",
+  "file": "src/lib.rt",
+  "old": "        if bytes > CEILING {\n            BodyLimit { bytes: CEILING }",
+  "new": "        if bytes > CEILING + CEILING {\n            BodyLimit { bytes: CEILING }"
+ },
+ {
+  "name": "tighter keeps the larger",
+  "file": "src/lib.rt",
+  "old": "        if other.bytes < self.bytes {\n            other",
+  "new": "        if other.bytes > self.bytes {\n            other"
+ }
+]

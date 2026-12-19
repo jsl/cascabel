@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The hardened JSON decoder and encoder: plain Rattle with contracts, crate root
+# src/lib.rt, specs in specs/, proofs in proofs/. A build proves it; the crate's goal
+# answers (proofs/Invariants.antt) are drafted and have not been run. broken/, demo/ and
+# tests/ are not part of the crate.
+rattle_library(
+    name = "cascabel_json",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,250 @@
+-- Theorems about the chunked decoder machine of Machine.antt. Checked by every verified
+-- build of the crate (they are part of its specs); dependent crates may cite them.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, refl,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, ◌∙◌
+from Rattle.cascabel_http_stream.specs.Machine use
+    St, leq, next, emit, emit5, run, emitted, finished, next0, next1, next2, next3, next4, next5, next6,
+    next7, next8, next9, next10, next11, next12
+
+-- `leq` is false on lists of different lengths.
+pub leq-length : (a b : List ℕ) → (length a ≡ length b → ⊥) → leq a b ≡ false
+leq-length [] [] ne = absurd (ne refl)
+leq-length [] (y ∷ ys) ne = refl
+leq-length (x ∷ xs) [] ne = refl
+leq-length (x ∷ xs) (y ∷ ys) ne = let r = leq-length xs ys (λ e. ne (grind (e))) in grind (r)
+
+-- ---------------------------------------------------------------------------
+-- A finished decoder takes nothing and emits nothing.
+-- ---------------------------------------------------------------------------
+
+pub next-finished : (d : St) (b : ℕ) → finished d ≡ true → next d b ≡ d
+next-finished d b f = grind (f)
+
+pub emit-finished : (d : St) (b : ℕ) → finished d ≡ true → emit d b ≡ []
+emit-finished d b f = grind (f)
+
+pub run-finished : (d : St) (xs : List ℕ) → finished d ≡ true → run d xs ≡ d
+run-finished d [] f = refl
+run-finished d (b ∷ rest) f =
+    let s = next-finished d b f in
+    let ih = run-finished d rest f in
+    ap (λ e. run e rest) s ∙ ih
+
+pub emitted-finished : (d : St) (xs : List ℕ) → finished d ≡ true → emitted d xs ≡ []
+emitted-finished d [] f = refl
+emitted-finished d (b ∷ rest) f =
+    let s = next-finished d b f in
+    let e = emit-finished d b f in
+    let ih = emitted-finished d rest f in
+    grind (s, e, ih)
+
+-- ---------------------------------------------------------------------------
+-- Split independence: the machine over `xs ++ ys` is the machine over `ys` from where `xs`
+-- left it, and emits what `xs` emitted, then what `ys` emitted from there. So the state and
+-- the body after any sequence of `feed` calls depend only on the concatenated input.
+-- ---------------------------------------------------------------------------
+
+pub run-append : (d : St) (xs ys : List ℕ) → run d (xs ++ ys) ≡ run (run d xs) ys
+run-append d [] ys = refl
+run-append d (x ∷ rest) ys = run-append (next d x) rest ys
+
+pub emitted-append : (d : St) (xs ys : List ℕ) → emitted d (xs ++ ys) ≡ emitted d xs ++ emitted (run d xs) ys
+emitted-append d [] ys = refl
+emitted-append d (x ∷ rest) ys =
+    let ih = emitted-append (next d x) rest ys in
+    grind (ih, append_assoc (emit d x) (emitted (next d x) rest) (emitted (run (next d x) rest) ys))
+
+-- ---------------------------------------------------------------------------
+-- The body limit: the limits never change, `total` counts exactly the bytes emitted, and
+-- from a state within the limit the machine never emits past it.
+-- ---------------------------------------------------------------------------
+
+pub cond-elim : {A : Type 0} (P : A → Type 0) (c : Bool) {x y : A} → (c ≡ true → P x) → (c ≡ false → P y)
+    → P (cond c x y)
+cond-elim P true px py = px refl
+cond-elim P false px py = py refl
+
+-- Case analysis on the phase: a fact about each phase's transition is a fact about `next`.
+pub next-cases : (P : St → Type 0) (d : St) (b : ℕ)
+    → (eqb d.phase 0 ≡ true → P (next0 d b))
+    → (eqb d.phase 1 ≡ true → P (next1 d b))
+    → (eqb d.phase 2 ≡ true → P (next2 d b))
+    → (eqb d.phase 3 ≡ true → P (next3 d b))
+    → (eqb d.phase 4 ≡ true → P (next4 d b))
+    → (eqb d.phase 5 ≡ true → P (next5 d b))
+    → (eqb d.phase 6 ≡ true → P (next6 d b))
+    → (eqb d.phase 7 ≡ true → P (next7 d b))
+    → (eqb d.phase 8 ≡ true → P (next8 d b))
+    → (eqb d.phase 9 ≡ true → P (next9 d b))
+    → (eqb d.phase 10 ≡ true → P (next10 d b))
+    → (eqb d.phase 11 ≡ true → P (next11 d b))
+    → (eqb d.phase 12 ≡ true → P (next12 d b))
+    → (12 < d.phase → P d)
+    → P (next d b)
+next-cases P d b p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 pd =
+    cond-elim P (eqb d.phase 0) p0 (λ f0.
+    cond-elim P (eqb d.phase 1) p1 (λ f1.
+    cond-elim P (eqb d.phase 2) p2 (λ f2.
+    cond-elim P (eqb d.phase 3) p3 (λ f3.
+    cond-elim P (eqb d.phase 4) p4 (λ f4.
+    cond-elim P (eqb d.phase 5) p5 (λ f5.
+    cond-elim P (eqb d.phase 6) p6 (λ f6.
+    cond-elim P (eqb d.phase 7) p7 (λ f7.
+    cond-elim P (eqb d.phase 8) p8 (λ f8.
+    cond-elim P (eqb d.phase 9) p9 (λ f9.
+    cond-elim P (eqb d.phase 10) p10 (λ f10.
+    cond-elim P (eqb d.phase 11) p11 (λ f11.
+    cond-elim P (eqb d.phase 12) p12 (λ f12.
+    pd (grind (f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12)))))))))))))))
+
+-- ---------------------------------------------------------------------------
+-- The body limit: the limits never change, `total` counts exactly the bytes emitted, and
+-- from a state within the limit the machine never emits past it.
+-- ---------------------------------------------------------------------------
+
+-- What one transition keeps.
+abbrev pub Keeps : St → ℕ → St → Type 0
+Keeps d b e = (e.lim ≡ d.lim) × (e.total ≡ d.total + length (emit d b)) × (d.total ≤ d.lim.max_total → e.total ≤ d.lim.max_total)
+
+pub keeps0 : (d : St) (b : ℕ) → eqb d.phase 0 ≡ true → Keeps d b (next0 d b)
+keeps0 d b at = grind (at)
+
+pub keeps1 : (d : St) (b : ℕ) → eqb d.phase 1 ≡ true → Keeps d b (next1 d b)
+keeps1 d b at = grind (at)
+
+pub keeps2 : (d : St) (b : ℕ) → eqb d.phase 2 ≡ true → Keeps d b (next2 d b)
+keeps2 d b at = grind (at)
+
+pub keeps3 : (d : St) (b : ℕ) → eqb d.phase 3 ≡ true → Keeps d b (next3 d b)
+keeps3 d b at = grind (at)
+
+pub keeps4 : (d : St) (b : ℕ) → eqb d.phase 4 ≡ true → Keeps d b (next4 d b)
+keeps4 d b at = grind (at)
+
+pub keeps5 : (d : St) (b : ℕ) → eqb d.phase 5 ≡ true → Keeps d b (next5 d b)
+keeps5 d b at = grind (at)
+
+pub keeps6 : (d : St) (b : ℕ) → eqb d.phase 6 ≡ true → Keeps d b (next6 d b)
+keeps6 d b at = grind (at)
+
+pub keeps7 : (d : St) (b : ℕ) → eqb d.phase 7 ≡ true → Keeps d b (next7 d b)
+keeps7 d b at = grind (at)
+
+pub keeps8 : (d : St) (b : ℕ) → eqb d.phase 8 ≡ true → Keeps d b (next8 d b)
+keeps8 d b at = grind (at)
+
+pub keeps9 : (d : St) (b : ℕ) → eqb d.phase 9 ≡ true → Keeps d b (next9 d b)
+keeps9 d b at = grind (at)
+
+pub keeps10 : (d : St) (b : ℕ) → eqb d.phase 10 ≡ true → Keeps d b (next10 d b)
+keeps10 d b at = grind (at)
+
+pub keeps11 : (d : St) (b : ℕ) → eqb d.phase 11 ≡ true → Keeps d b (next11 d b)
+keeps11 d b at = grind (at)
+
+pub keeps12 : (d : St) (b : ℕ) → eqb d.phase 12 ≡ true → Keeps d b (next12 d b)
+keeps12 d b at = grind (at)
+
+pub keeps-next : (d : St) (b : ℕ) → Keeps d b (next d b)
+keeps-next d b =
+    next-cases (Keeps d b) d b (keeps0 d b) (keeps1 d b) (keeps2 d b) (keeps3 d b) (keeps4 d b) (keeps5 d b) (keeps6 d b) (keeps7 d b) (keeps8 d b) (keeps9 d b) (keeps10 d b) (keeps11 d b) (keeps12 d b) (λ above. grind (above))
+
+pub next-lim : (d : St) (b : ℕ) → (next d b).lim ≡ d.lim
+next-lim d b = (keeps-next d b).0
+
+pub next-total : (d : St) (b : ℕ) → (next d b).total ≡ d.total + length (emit d b)
+next-total d b = (keeps-next d b).1
+
+pub next-bounded : (d : St) (b : ℕ) → d.total ≤ d.lim.max_total → (next d b).total ≤ d.lim.max_total
+next-bounded d b within = (keeps-next d b).2 within
+
+pub run-lim : (d : St) (xs : List ℕ) → (run d xs).lim ≡ d.lim
+run-lim d [] = refl
+run-lim d (b ∷ rest) = run-lim (next d b) rest ∙ next-lim d b
+
+pub run-total : (d : St) (xs : List ℕ) → (run d xs).total ≡ d.total + length (emitted d xs)
+run-total d [] = grind
+run-total d (b ∷ rest) =
+    let ih = run-total (next d b) rest in
+    let s = next-total d b in
+    grind (ih, s)
+
+pub run-bounded : (d : St) (xs : List ℕ) → d.total ≤ d.lim.max_total → (run d xs).total ≤ d.lim.max_total
+run-bounded d [] within = within
+run-bounded d (b ∷ rest) within =
+    let s = next-bounded d b within in
+    let l = next-lim d b in
+    let ih = run-bounded (next d b) rest (grind (s, l)) in
+    grind (ih, l)
+
+-- The theorem: what any input yields, added to what was emitted before, is within the limit.
+pub emitted-bounded : (d : St) (xs : List ℕ) → d.total ≤ d.lim.max_total
+    → d.total + length (emitted d xs) ≤ d.lim.max_total
+emitted-bounded d xs within =
+    let t = run-total d xs in
+    let b = run-bounded d xs within in
+    grind (t, b)
+
+-- ---------------------------------------------------------------------------
+-- The chunk cap: in every state that holds a chunk size (phases 1 to 5), the size is at most
+-- `max_chunk`. It holds at the start and every transition keeps it, so no chunk larger than
+-- `max_chunk` is ever accepted, whichever digit pushes it over (the first included).
+-- ---------------------------------------------------------------------------
+
+abbrev pub cap_ok : St → Bool
+cap_ok d = not (leb 1 d.phase && leb d.phase 5) || leb d.n d.lim.max_chunk
+
+abbrev pub CapKept : St → St → Type 0
+CapKept d e = cap_ok d ≡ true → cap_ok e ≡ true
+
+pub cap0 : (d : St) (b : ℕ) → eqb d.phase 0 ≡ true → CapKept d (next0 d b)
+cap0 d b at = λ ok. grind (at, ok)
+
+pub cap1 : (d : St) (b : ℕ) → eqb d.phase 1 ≡ true → CapKept d (next1 d b)
+cap1 d b at = λ ok. grind (at, ok)
+
+pub cap2 : (d : St) (b : ℕ) → eqb d.phase 2 ≡ true → CapKept d (next2 d b)
+cap2 d b at = λ ok. grind (at, ok)
+
+pub cap3 : (d : St) (b : ℕ) → eqb d.phase 3 ≡ true → CapKept d (next3 d b)
+cap3 d b at = λ ok. grind (at, ok)
+
+pub cap4 : (d : St) (b : ℕ) → eqb d.phase 4 ≡ true → CapKept d (next4 d b)
+cap4 d b at = λ ok. grind (at, ok)
+
+pub cap5 : (d : St) (b : ℕ) → eqb d.phase 5 ≡ true → CapKept d (next5 d b)
+cap5 d b at = λ ok. grind (at, ok)
+
+pub cap6 : (d : St) (b : ℕ) → eqb d.phase 6 ≡ true → CapKept d (next6 d b)
+cap6 d b at = λ ok. grind (at, ok)
+
+pub cap7 : (d : St) (b : ℕ) → eqb d.phase 7 ≡ true → CapKept d (next7 d b)
+cap7 d b at = λ ok. grind (at, ok)
+
+pub cap8 : (d : St) (b : ℕ) → eqb d.phase 8 ≡ true → CapKept d (next8 d b)
+cap8 d b at = λ ok. grind (at, ok)
+
+pub cap9 : (d : St) (b : ℕ) → eqb d.phase 9 ≡ true → CapKept d (next9 d b)
+cap9 d b at = λ ok. grind (at, ok)
+
+pub cap10 : (d : St) (b : ℕ) → eqb d.phase 10 ≡ true → CapKept d (next10 d b)
+cap10 d b at = λ ok. grind (at, ok)
+
+pub cap11 : (d : St) (b : ℕ) → eqb d.phase 11 ≡ true → CapKept d (next11 d b)
+cap11 d b at = λ ok. grind (at, ok)
+
+pub cap12 : (d : St) (b : ℕ) → eqb d.phase 12 ≡ true → CapKept d (next12 d b)
+cap12 d b at = λ ok. grind (at, ok)
+
+pub cap-next : (d : St) (b : ℕ) → cap_ok d ≡ true → cap_ok (next d b) ≡ true
+cap-next d b =
+    next-cases (CapKept d) d b (cap0 d b) (cap1 d b) (cap2 d b) (cap3 d b) (cap4 d b) (cap5 d b) (cap6 d b) (cap7 d b) (cap8 d b) (cap9 d b) (cap10 d b) (cap11 d b) (cap12 d b) (λ above ok. ok)
+
+pub cap-run : (d : St) (xs : List ℕ) → cap_ok d ≡ true → cap_ok (run d xs) ≡ true
+cap-run d [] ok = ok
+cap-run d (b ∷ rest) ok = cap-run (next d b) rest (cap-next d b ok)

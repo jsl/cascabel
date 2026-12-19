@@ -1,0 +1,10 @@
+-- Proof root of wasm_spec: the `refl` examples (Examples) and the first copies of the
+-- program-logic proofs (Mono; LogicProofs re-exports specs/Logic.antt). The codec theorems are
+-- lemmas (../lemmas, `Rattle.wasm_spec.specs.Lemmas`), so client_wasm can import them.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Examples
+pub mod Mono
+pub mod LogicProofs

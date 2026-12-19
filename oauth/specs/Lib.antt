@@ -1,0 +1,72 @@
+-- Specs for crate `cascabel_oauth`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers and byte strings are `List ℕ`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌,
+    ◌&&◌, ◌||◌, ◌∷◌, length, ⊤
+from native.List use get_elem?
+pub from Rattle.cascabel_core.specs use header_value_ok, is_unreserved, all_unreserved
+pub from Rattle.cascabel_fetch.specs use all_prefix
+from Rattle.cascabel_oauth.types use decl-Provider, flow-Pending
+
+-- `lo ≤ b ≤ hi`.
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range lo hi b = leb lo b && leb b hi
+
+-- VSCHAR (RFC 6749 Appendix A): %x21-7E.
+abbrev pub is_vschar : ℕ → Bool
+is_vschar b = in_range 33 126 b
+
+abbrev pub all_vschar : List ℕ → Bool
+all_vschar [] = true
+all_vschar (b ∷ rest) = is_vschar b && all_vschar rest
+
+-- VSCHAR or a space: the bytes of an `Authorization` value this crate writes.
+abbrev pub all_vschar_or_space : List ℕ → Bool
+all_vschar_or_space [] = true
+all_vschar_or_space (b ∷ rest) = (eqb b 32 || in_range 33 126 b) && all_vschar_or_space rest
+
+-- A scope-token byte (RFC 6749 §3.3): %x21 / %x23-5B / %x5D-7E.
+abbrev pub is_scope_byte : ℕ → Bool
+is_scope_byte b = eqb b 33 || in_range 35 91 b || in_range 93 126 b
+
+abbrev pub all_scope : List ℕ → Bool
+all_scope [] = true
+all_scope (b ∷ rest) = is_scope_byte b && all_scope rest
+
+-- Scope text: scope-token bytes and spaces.
+abbrev pub all_scope_text : List ℕ → Bool
+all_scope_text [] = true
+all_scope_text (b ∷ rest) = (eqb b 32 || is_scope_byte b) && all_scope_text rest
+
+-- A provider-name byte: a-z, 0-9, _.
+abbrev pub is_name_byte : ℕ → Bool
+is_name_byte b = in_range 97 122 b || in_range 48 57 b || eqb b 95
+
+abbrev pub all_name : List ℕ → Bool
+all_name [] = true
+all_name (b ∷ rest) = is_name_byte b && all_name rest
+
+-- A setting-name byte: A-Z, 0-9, _.
+abbrev pub is_setting_byte : ℕ → Bool
+is_setting_byte b = in_range 65 90 b || in_range 48 57 b || eqb b 95
+
+abbrev pub all_setting : List ℕ → Bool
+all_setting [] = true
+all_setting (b ∷ rest) = is_setting_byte b && all_setting rest
+
+-- The shape of every state, verifier, challenge, nonce and flow cookie: 43 unreserved bytes
+-- (base64url of 32 bytes is 43 bytes of a subset of them).
+abbrev pub random_text : List ℕ → Bool
+random_text t = eqb (length t) 43 && all_unreserved t
+
+-- No pending flow in `flows` has state `s`: what `FlowTable::take` leaves behind.
+abbrev pub none_has : List flow-Pending → List ℕ → Type 0
+none_has [] s = ⊤
+none_has (p ∷ rest) s = (p.state ≢ s) × none_has rest s
+
+-- Provider `index` in `providers` has name `name`: what `OAuthDecl::find` returns.
+abbrev pub provider_has_name : List decl-Provider → ℕ → List ℕ → Type 0
+provider_has_name providers index name =
+    (p : decl-Provider) → get_elem? providers index ≡ Some p → p.name ≡ name

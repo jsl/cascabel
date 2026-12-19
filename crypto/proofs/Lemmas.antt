@@ -1,0 +1,170 @@
+-- Lemmas about the specs that the loops of src/*.rt need: hex over a concatenation and its
+-- length, mismatches, and base64 read from an index on.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+from native.List use get_elem?, drop_of_length-le
+from Rattle.cascabel_crypto.specs use
+    hex, hex_digit, hex_value, is_hex_byte, hex_ok, hex_decode_spec, all_bytes, each-bytes,
+    hex-is-hex_ok, hex_decode_spec-hex, mismatches, b64, b64_char, pad, xor_bytes, keystream, block
+
+pub hex-append : (xs ys : List ℕ) → hex (xs ++ ys) ≡ hex xs ++ hex ys
+hex-append [] ys = refl
+hex-append (x ∷ rest) ys = let r = hex-append rest ys in grind (r)
+
+pub hex-length : (xs : List ℕ) → length (hex xs) ≡ 2 * length xs
+hex-length [] = refl
+hex-length (x ∷ rest) = let r = hex-length rest in grind (r)
+
+-- Two valid digits read back as one byte give the same two digits.
+pub hex-pair : (c d : ℕ) → hex_value c ≤ 15 → hex_value d ≤ 15
+    → hex (((hex_value c * 16) + hex_value d) ∷ []) ≡ c ∷ d ∷ []
+hex-pair c d hc hd = grind
+
+pub hex_ok-odd : (xs : List ℕ) → length xs % 2 ≡ 1 → hex_ok xs ≡ false
+hex_ok-odd [] h = absurd (grind (h))
+hex_ok-odd (c ∷ []) h = refl
+hex_ok-odd (c ∷ d ∷ rest) h =
+    let ih = hex_ok-odd rest (omega (h)) in
+    grind (ih)
+
+pub hex_decode_spec-odd : (xs : List ℕ) → length xs % 2 ≡ 1 → hex_decode_spec xs ≡ None
+hex_decode_spec-odd [] h = absurd (grind (h))
+hex_decode_spec-odd (c ∷ []) h = refl
+hex_decode_spec-odd (c ∷ d ∷ rest) h =
+    let ih = hex_decode_spec-odd rest (omega (h)) in
+    grind (ih)
+
+pub hex_value-is_hex_byte : (c : ℕ) → (hex_value c ≤ 15 ↔ is_hex_byte c ≡ true)
+hex_value-is_hex_byte c = grind
+
+pub hex_decode_spec-none : (xs : List ℕ) → (hex_decode_spec xs ≡ None ↔ hex_ok xs ≡ false)
+hex_decode_spec-none [] = grind
+hex_decode_spec-none (c ∷ []) = grind
+hex_decode_spec-none (c ∷ d ∷ rest) =
+    let ih = hex_decode_spec-none rest in
+    grind (ih)
+
+pub hex_decode-step : (xs : List ℕ) (i c d : ℕ) → get_elem? xs i ≡ Some c → get_elem? xs (i + 1) ≡ Some d
+    → drop i xs ≡ c ∷ d ∷ drop (i + 2) xs
+hex_decode-step xs i c d ec ed =
+    let d0 = drop_next xs i ec in
+    let d1 = drop_next xs (i + 1) ed in
+    grind (d0, d1)
+
+-- Equal-length lists with no mismatch are equal, and conversely.
+pub mismatches-zero : (xs ys : List ℕ) → length xs ≡ length ys → (mismatches xs ys ≡ 0 ↔ xs ≡ ys)
+mismatches-zero [] [] e = grind
+mismatches-zero [] (y ∷ ys) e = grind (e)
+mismatches-zero (x ∷ xs) [] e = grind (e)
+mismatches-zero (x ∷ xs) (y ∷ ys) e =
+    let r = mismatches-zero xs ys (grind (e)) in
+    grind (r)
+
+-- The branch-free mismatch of two bytes.
+pub byte-mismatch : (x y : ℕ) → x < 256 → y < 256 → ((x + 256 - y) % 256 + 255) / 256 ≡ cond (eqb x y) 0 1
+byte-mismatch x y hx hy = grind
+
+-- The loop of `b64_encode`: three bytes at `i`, two at the end, one at the end, none.
+pub b64-drop3 : (u : Bool) (xs : List ℕ) (i a b c : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → get_elem? xs (i + 2) ≡ Some c
+    → b64 u (drop i xs) ≡ b64_char u (a / 4) ∷ b64_char u ((a % 4) * 16 + b / 16) ∷ b64_char u ((b % 16) * 4 + c / 64)
+        ∷ b64_char u (c % 64) ∷ b64 u (drop (i + 3) xs)
+b64-drop3 u xs i a b c e0 e1 e2 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let s : drop i xs ≡ a ∷ b ∷ c ∷ drop (i + 3) xs = grind (d0, d1, d2) in
+    grind (s)
+
+pub b64-drop2 : (u : Bool) (xs : List ℕ) (i a b : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → length xs ≤ i + 2
+    → b64 u (drop i xs) ≡ b64_char u (a / 4) ∷ b64_char u ((a % 4) * 16 + b / 16) ∷ b64_char u ((b % 16) * 4) ∷ pad u (61 ∷ [])
+b64-drop2 u xs i a b e0 e1 end =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let z : drop (i + 2) xs ≡ [] = drop_of_length-le xs {i = i + 2} end in
+    let s : drop i xs ≡ a ∷ b ∷ [] = grind (d0, d1, z) in
+    grind (s)
+
+pub b64-drop1 : (u : Bool) (xs : List ℕ) (i a : ℕ) → get_elem? xs i ≡ Some a → length xs ≤ i + 1
+    → b64 u (drop i xs) ≡ b64_char u (a / 4) ∷ b64_char u ((a % 4) * 16) ∷ pad u (61 ∷ 61 ∷ [])
+b64-drop1 u xs i a e0 end =
+    let d0 = drop_next xs i e0 in
+    let z : drop (i + 1) xs ≡ [] = drop_of_length-le xs {i = i + 1} end in
+    let s : drop i xs ≡ a ∷ [] = grind (d0, z) in
+    grind (s)
+
+pub b64-drop0 : (u : Bool) (xs : List ℕ) (i : ℕ) → length xs ≤ i → b64 u (drop i xs) ≡ []
+b64-drop0 u xs i end = let z : drop i xs ≡ [] = drop_of_length-le xs {i = i} end in grind (z)
+
+-- The last one or two bytes of a list, read by index.
+pub drop-two : (xs : List ℕ) (i a b : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → length xs ≤ i + 2 → drop i xs ≡ a ∷ b ∷ []
+drop-two xs i a b e0 e1 end =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let z : drop (i + 2) xs ≡ [] = drop_of_length-le xs {i = i + 2} end in
+    grind (d0, d1, z)
+
+pub drop-one : (xs : List ℕ) (i a : ℕ) → get_elem? xs i ≡ Some a → length xs ≤ i + 1 → drop i xs ≡ a ∷ []
+drop-one xs i a e0 end =
+    let d0 = drop_next xs i e0 in
+    let z : drop (i + 1) xs ≡ [] = drop_of_length-le xs {i = i + 1} end in
+    grind (d0, z)
+
+-- Four bytes at `i`, for `load_le32`.
+pub drop-four : (xs : List ℕ) (i a b c d : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → get_elem? xs (i + 2) ≡ Some c → get_elem? xs (i + 3) ≡ Some d
+    → drop i xs ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 4) xs
+drop-four xs i a b c d e0 e1 e2 e3 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let d3 = drop_next xs (i + 3) e3 in
+    grind (d0, d1, d2, d3)
+
+-- xor_bytes stops at the shorter list.
+pub xor-nil-r : (xs : List ℕ) → xor_bytes xs [] ≡ []
+xor-nil-r [] = refl
+xor-nil-r (x ∷ rest) = refl
+
+pub xor-length : (xs ys : List ℕ) → length (xor_bytes xs ys) ≡ min (length xs) (length ys)
+xor-length [] ys = grind
+xor-length (x ∷ rest) [] = grind
+xor-length (x ∷ rest) (y ∷ more) = let r = xor-length rest more in grind (r)
+
+-- Xoring with a key stream that grows by a block appends the next block's xor.
+pub xor-append : (xs ks bs : List ℕ) → length ks ≤ length xs
+    → xor_bytes xs (ks ++ bs) ≡ xor_bytes xs ks ++ xor_bytes (drop (length ks) xs) bs
+xor-append xs [] bs h = grind (xor-nil-r xs)
+xor-append [] (k ∷ ks) bs h = grind (h)
+xor-append (x ∷ rest) (k ∷ ks) bs h = let r = xor-append rest ks bs (grind (h)) in grind (r)
+
+pub xor-nil-l : (ys : List ℕ) → xor_bytes [] ys ≡ []
+xor-nil-l ys = refl
+
+-- One more byte pair, moved from the rest to the output.
+pub xor-step : (old ds ks : List ℕ) (d k : ℕ)
+    → old ++ xor_bytes (d ∷ ds) (k ∷ ks) ≡ (old ++ (bit_xor d k ∷ [])) ++ xor_bytes ds ks
+xor-step old ds ks d k = grind (append_assoc old (bit_xor d k ∷ []) (xor_bytes ds ks))
+
+ks-suc : (key : List ℕ) (ctr : ℕ) (nonce : List ℕ) (b : ℕ)
+    → keystream key ctr nonce (suc b) ≡ keystream key ctr nonce b ++ block key (ctr + b) nonce
+ks-suc key ctr nonce b = refl
+
+pub ks-next : (key : List ℕ) (ctr : ℕ) (nonce : List ℕ) (b : ℕ)
+    → keystream key ctr nonce (b + 1) ≡ keystream key ctr nonce b ++ block key (ctr + b) nonce
+ks-next key ctr nonce b =
+    let is_next : b + 1 ≡ suc b = omega in
+    ap (λ n. keystream key ctr nonce n) is_next ∙ ks-suc key ctr nonce b
+
+pub length-append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+length-append [] b = grind
+length-append (x ∷ rest) b = let r = length-append rest b in grind (r)

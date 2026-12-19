@@ -1,0 +1,379 @@
+{
+"island": "ask",
+"steps": [
+{
+"msg": null,
+"model": {
+"text": "",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"\"><span class=\"bytes\">0</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 0,
+"arg": "12",
+"now": 0
+},
+"model": {
+"text": "12",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"12\"><span class=\"bytes\">2</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 1,
+"arg": null,
+"now": 0
+},
+"model": {
+"text": "12",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [
+[
+"call",
+0,
+{
+"n": 12,
+"s": "12"
+},
+2,
+3
+]
+],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"12\"><span class=\"bytes\">2</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 0,
+"arg": "-000000000000042",
+"now": 0
+},
+"model": {
+"text": "-000000000000042",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"-000000000000042\"><span class=\"bytes\">16</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 1,
+"arg": null,
+"now": 0
+},
+"model": {
+"text": "-000000000000042",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [
+[
+"call",
+0,
+{
+"n": -42,
+"s": "-000000000000042"
+},
+2,
+3
+]
+],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"-000000000000042\"><span class=\"bytes\">16</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 0,
+"arg": "1234567890123456",
+"now": 0
+},
+"model": {
+"text": "1234567890123456",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"1234567890123456\"><span class=\"bytes\">16</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 1,
+"arg": null,
+"now": 0
+},
+"model": {
+"text": "1234567890123456",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"1234567890123456\"><span class=\"bytes\">16</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 0,
+"arg": "x\ud800\u00e9\ud83d\ude00",
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 1,
+"arg": null,
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 0,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">0</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 2,
+"arg": {
+"count": 7
+},
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 7,
+"err": "",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">7</span><span class=\"err\"></span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 3,
+"arg": {
+"e": 1,
+"i": [
+[
+"n",
+"too_large",
+"Too large."
+],
+[
+"",
+"x",
+"base"
+]
+]
+},
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 7,
+"err": "1:Too large.",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">7</span><span class=\"err\">1:Too large.</span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 3,
+"arg": {
+"e": 5,
+"i": []
+},
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 7,
+"err": "5:",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">7</span><span class=\"err\">5:</span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 2,
+"arg": {
+"count": 1.5
+},
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 0,
+"err": "5:",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">0</span><span class=\"err\">5:</span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 2,
+"arg": {
+"constructor": 9
+},
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 0,
+"err": "5:",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">0</span><span class=\"err\">5:</span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 4,
+"arg": null,
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 0,
+"err": "5:",
+"live": true
+},
+"effects": [],
+"listens": [
+true
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">0</span><span class=\"err\">5:</span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 5,
+"arg": {
+"count": 3
+},
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 3,
+"err": "5:",
+"live": true
+},
+"effects": [
+[
+"reload",
+"out",
+"/out",
+-1,
+3
+]
+],
+"listens": [
+true
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">3</span><span class=\"err\">5:</span><div id=\"out\"></div></div>",
+"subs": []
+},
+{
+"msg": {
+"tag": 4,
+"arg": null,
+"now": 0
+},
+"model": {
+"text": "x\ufffd\u00e9\ud83d\ude00",
+"n": 3,
+"err": "5:",
+"live": false
+},
+"effects": [],
+"listens": [
+false
+],
+"html": "<div class=\"ask\"><input type=\"text\" value=\"x\ufffd\u00e9\ud83d\ude00\"><span class=\"bytes\">10</span><button>Send</button><span class=\"n\">3</span><span class=\"err\">5:</span><div id=\"out\"></div></div>",
+"subs": []
+}
+]
+}

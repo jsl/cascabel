@@ -1,0 +1,4 @@
+crate cascabel_ratelimit ratelimit/src/lib.rt core std
+crate cascabel_ratelimit_shell ratelimit/shell/src/lib.rs core std cascabel_json cascabel_authz cascabel_ratelimit
+bin ratelimit_check ratelimit/tests/self_check.rs core std cascabel_ratelimit cascabel_ratelimit_shell
+bin ratelimit_usage ratelimit/examples/usage.rs core std cascabel_ratelimit cascabel_ratelimit_shell

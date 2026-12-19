@@ -1,0 +1,417 @@
+{
+  "contract_locks": {
+    "authz": "b815287ccfd9c54741218e202c18233b1ba9fc8bd7541d4d654140b11f123d48",
+    "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+    "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9",
+    "json": "22d177e97076ffa523113a5956d2655ac7a39cb33048df607a92d49dad1a32f8",
+    "link/commands": "4809ddbb48fa79dc0de5c270e3dd0890596918ee7fbe680957690986394822a0",
+    "link/commands/jobs": "81ca5c6cbd34765af920a3e9bea8ee96b7436e4d2c9fd8e98ec3f20c9ba56e22",
+    "scope/command": "abdf5d9e4f5e759c7efbf0cec7691f1aadaab363c15acd7208e8ca01eb32e297",
+    "scope/rule": "79ebb300bd509ac81199bfd9a8c3698bfc0f305625dfa953bbede1acf39a4212"
+  },
+  "exceptions": {
+    "//db/schema:db_schema": {
+      "--unproved-module": [
+        "selfcheck"
+      ]
+    },
+    "//db/schema:db_schema.tests": {
+      "--unproved-module": [
+        "selfcheck"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc.tests": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core.tests": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std.tests": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    }
+  },
+  "native_rules": {},
+  "proof_targets": {
+    "//authz:cascabel_authz": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//authz:cascabel_authz.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//db/query:db_query": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query.tests",
+        "//db/schema:db_schema",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//db/query:db_query.tests": {
+      "kind": "_library",
+      "requires": [
+        "//db/schema:db_schema",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//db/runtime:db_runtime": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/runtime:db_runtime.tests",
+        "//db/schema:db_schema",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//db/runtime:db_runtime.tests": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//db/schema:db_schema": {
+      "kind": "_library",
+      "requires": [
+        "//db/schema:db_schema.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//db/schema:db_schema.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//jobs/worker:cascabel_jobs_worker": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//jobs/worker:cascabel_jobs_worker.tests",
+        "//jobs:cascabel_jobs",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//jobs/worker:cascabel_jobs_worker.tests": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//jobs:cascabel_jobs",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//jobs:cascabel_jobs": {
+      "kind": "_library",
+      "requires": [
+        "//jobs:cascabel_jobs.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//jobs:cascabel_jobs.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//json:cascabel_json": {
+      "kind": "_library",
+      "requires": [
+        "//json:cascabel_json.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//json:cascabel_json.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//link/commands/jobs:cascabel_delivery_jobs": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//jobs/worker:cascabel_jobs_worker",
+        "//link/commands/jobs:cascabel_delivery_jobs.tests",
+        "//link/commands:cascabel_delivery",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//link/commands/jobs:cascabel_delivery_jobs.tests": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//jobs/worker:cascabel_jobs_worker",
+        "//link/commands:cascabel_delivery",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//link/commands:cascabel_delivery": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//link/commands:cascabel_delivery.tests",
+        "//scope/command:cascabel_command",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//link/commands:cascabel_delivery.tests": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//scope/command:cascabel_command",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//observe:cascabel_observe": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//observe:cascabel_observe.tests": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz",
+        "//json:cascabel_json",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//scope/command:cascabel_command": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//scope/command:cascabel_command.tests",
+        "//scope/rule:cascabel_scope_rule",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//scope/command:cascabel_command.tests": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//scope/rule:cascabel_scope_rule",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//scope/rule:cascabel_scope_rule": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "//scope/rule:cascabel_scope_rule.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//scope/rule:cascabel_scope_rule.tests": {
+      "kind": "_library",
+      "requires": [
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "@@rattle+//library/access:access": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/access:access.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/alloc:alloc.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/global:global"
+      ]
+    },
+    "@@rattle+//library/core:core": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core.tests"
+      ]
+    },
+    "@@rattle+//library/core:core.tests": {
+      "kind": "_library",
+      "requires": []
+    },
+    "@@rattle+//library/global:global": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/global:global.tests"
+      ]
+    },
+    "@@rattle+//library/global:global.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core"
+      ]
+    },
+    "@@rattle+//library/heap:heap": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/core:core",
+        "@rattle//library/heap:heap.tests",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/heap:heap.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/os:os": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/os:os.tests"
+      ]
+    },
+    "@@rattle+//library/os:os.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core"
+      ]
+    },
+    "@@rattle+//library/std:std": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/alloc:alloc",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global",
+        "@rattle//library/heap:heap",
+        "@rattle//library/os:os",
+        "@rattle//library/std:std.tests"
+      ]
+    },
+    "@@rattle+//library/std:std.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/alloc:alloc",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global",
+        "@rattle//library/heap:heap",
+        "@rattle//library/os:os"
+      ]
+    }
+  },
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "target": "//link/commands/jobs:cascabel_delivery_jobs"
+}

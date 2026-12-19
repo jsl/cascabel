@@ -1,0 +1,494 @@
+//! DDL and schema-bookkeeping statements (DESIGN.md 5.2, "DDL" and "Meta"). Plain Rattle, no IO.
+//!
+//! Each statement is one line, single spaces, no trailing semicolon. The only literals are schema
+//! integers (written by `render::push_i64`), enum names and `is_safe_text` defaults, the latter
+//! two in single quotes; `ddl_check` re-checks that every such text is quote-free, so the DDL text
+//! never depends on the schema having been well-formed. Proved safe and total (PROOF-STATUS.md).
+
+use db_schema::{
+    entity_check_name, field_check_name, is_identifier, is_safe_text, ref_index_name, unique_index_name, Check,
+    EntityDef, FieldDef, FieldType, OnDelete, Operand, Schema, Value,
+};
+use crate::ast::{Rendered, Statement, MAX_FILTER_DEPTH};
+use crate::error::DbError;
+use crate::render::{cmp_op_text, data_entity, push_i64, push_ident, push_u64, usize_to_u64};
+
+pub const META_TABLE: &str = "_cascabel_meta";
+pub const META_INIT_SQL: &str =
+    "CREATE TABLE IF NOT EXISTS \"_cascabel_meta\" (\"id\" INTEGER PRIMARY KEY CHECK (\"id\" = 1), \"body\" TEXT NOT NULL) STRICT";
+pub const META_GET_SQL: &str = "SELECT \"body\" FROM \"_cascabel_meta\" WHERE \"id\" = 1";
+pub const META_PUT_SQL: &str =
+    "INSERT INTO \"_cascabel_meta\" (\"id\", \"body\") VALUES (1, ?1) ON CONFLICT (\"id\") DO UPDATE SET \"body\" = excluded.\"body\"";
+
+#[total]
+fn misuse(text: &str) -> DbError {
+    DbError::Misuse(String::from(text))
+}
+
+/// `statement_check` for DDL and meta statements.
+#[total]
+pub fn ddl_check(schema: &Schema, statement: &Statement) -> Result<(), DbError>
+    ensures ok { result ≡ Ok tt ↔ specs.ddl_ok schema.now.entities statement.now ≡ true }
+{
+    match statement {
+        Statement::CreateTable { entity } => {
+            let def = data_entity(schema, *entity)?;
+            for field in def.fields.iter() {
+                check_column(field)?;
+            }
+            for named in def.checks.iter() {
+                if !is_identifier(&named.name) {
+                    return Err(misuse("check name is not an identifier"));
+                }
+                check_check(def, &named.check, 0)?;
+            }
+            Ok(())
+        }
+        Statement::CreateUnique { entity, unique } => {
+            let def = data_entity(schema, *entity)?;
+            let u = match def.uniques.get(*unique) {
+                Some(u) => u,
+                None => return Err(misuse("unique index out of range")),
+            };
+            if !is_identifier(&u.name) {
+                return Err(misuse("unique name is not an identifier"));
+            }
+            if u.fields.is_empty() {
+                return Err(misuse("unique without fields"));
+            }
+            for f in u.fields.iter() {
+                if def.fields.get(*f).is_none() {
+                    return Err(misuse("unique field out of range"));
+                }
+            }
+            Ok(())
+        }
+        Statement::CreateRefIndex { entity, field } => {
+            let def = data_entity(schema, *entity)?;
+            match def.fields.get(*field) {
+                Some(f) => match &f.ty {
+                    FieldType::Ref { .. } => Ok(()),
+                    _ => Err(misuse("CreateRefIndex on a field that is not a Ref")),
+                },
+                None => Err(misuse("field index out of range")),
+            }
+        }
+        Statement::AddColumn { entity, field } => {
+            let def = data_entity(schema, *entity)?;
+            let f = match def.fields.get(*field) {
+                Some(f) => f,
+                None => return Err(misuse("field index out of range")),
+            };
+            check_column(f)?;
+            if !f.nullable && f.default.is_none() {
+                return Err(misuse("AddColumn of a NOT NULL field without a default"));
+            }
+            match &f.ty {
+                FieldType::Ref { .. } => {
+                    if !f.nullable {
+                        return Err(misuse("AddColumn of a non-nullable Ref field"));
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        Statement::DropTable { name } => {
+            if is_identifier(name) { Ok(()) } else { Err(misuse("DropTable name is not an identifier")) }
+        }
+        Statement::DropIndex { name } => {
+            if is_identifier(name) { Ok(()) } else { Err(misuse("DropIndex name is not an identifier")) }
+        }
+        Statement::MetaInit => Ok(()),
+        Statement::MetaGet => Ok(()),
+        Statement::MetaPut { body: _ } => Ok(()),
+        _ => Err(misuse("not a DDL or meta statement")),
+    }
+}
+
+/// Every text that a column definition writes: the Ref target, enum names, the default.
+#[total]
+fn check_column(field: &FieldDef) -> Result<(), DbError>
+    ensures ok { result ≡ Ok tt ↔ specs.column_ok field.now ≡ true }
+{
+    match &field.ty {
+        FieldType::Ref { entity, on_delete: _ } => {
+            if !is_identifier(entity) {
+                return Err(misuse("Ref target is not an identifier"));
+            }
+        }
+        FieldType::Enum { names } => {
+            if names.is_empty() {
+                return Err(misuse("Enum without names"));
+            }
+            for n in names.iter() {
+                if !is_identifier(n) {
+                    return Err(misuse("enum name is not an identifier"));
+                }
+            }
+        }
+        _ => {}
+    }
+    match &field.default {
+        None => Ok(()),
+        Some(Value::Int(_)) => Ok(()),
+        Some(Value::Text(t)) => {
+            if is_safe_text(t) { Ok(()) } else { Err(misuse("text default is not safe text")) }
+        }
+        Some(_) => Err(misuse("default must be Int or safe Text")),
+    }
+}
+
+#[total]
+fn check_operand(def: &EntityDef, operand: &Operand) -> Result<(), DbError>
+    ensures ok { result ≡ Ok tt ↔ specs.operand_ok def.now operand.now ≡ true }
+{
+    match operand {
+        Operand::Int(_) => Ok(()),
+        Operand::Field(i) => {
+            if def.fields.get(*i).is_some() { Ok(()) } else { Err(misuse("check field out of range")) }
+        }
+        Operand::Len(i) => {
+            if def.fields.get(*i).is_some() { Ok(()) } else { Err(misuse("check field out of range")) }
+        }
+    }
+}
+
+#[total]
+fn check_check(def: &EntityDef, check: &Check, depth: usize) -> Result<(), DbError>
+    ensures ok { result ≡ Ok tt ↔ specs.check_ok def.now check.now depth ≡ true }
+{
+    if depth > MAX_FILTER_DEPTH {
+        return Err(misuse("check nested too deep"));
+    }
+    let next = match depth.checked_add(1) {
+        Some(n) => n,
+        None => return Err(misuse("check nested too deep")),
+    };
+    match check {
+        Check::Cmp { left, op: _, right } => {
+            check_operand(def, left)?;
+            check_operand(def, right)
+        }
+        Check::IsNull(i) => {
+            if def.fields.get(*i).is_some() { Ok(()) } else { Err(misuse("check field out of range")) }
+        }
+        Check::And(parts) => {
+            for p in parts.iter() {
+                check_check(def, p, next)?;
+            }
+            Ok(())
+        }
+        Check::Or(parts) => {
+            for p in parts.iter() {
+                check_check(def, p, next)?;
+            }
+            Ok(())
+        }
+        Check::Not(inner) => check_check(def, inner, next),
+    }
+}
+
+// ---- emitting -----------------------------------------------------------------------------------
+
+/// The emitter for DDL and meta statements; only called after `ddl_check` succeeded.
+#[total]
+pub fn ddl_emit(schema: &Schema, statement: &Statement, out: &mut Rendered) {
+    match statement {
+        Statement::CreateTable { entity } => {
+            if let Some(def) = schema.entity(*entity) {
+                emit_create_table(def, &mut out.sql);
+            }
+        }
+        Statement::CreateUnique { entity, unique } => {
+            if let Some(def) = schema.entity(*entity) {
+                if let Some(u) = def.uniques.get(*unique) {
+                    out.sql.push_str("CREATE UNIQUE INDEX ");
+                    push_ident(&mut out.sql, &unique_index_name(def, *unique));
+                    out.sql.push_str(" ON ");
+                    push_ident(&mut out.sql, &def.name);
+                    out.sql.push_str(" (");
+                    let mut first = true;
+                    for f in u.fields.iter() {
+                        if !first {
+                            out.sql.push_str(", ");
+                        }
+                        first = false;
+                        if let Some(field) = def.fields.get(*f) {
+                            push_ident(&mut out.sql, &field.name);
+                        }
+                    }
+                    out.sql.push(')');
+                }
+            }
+        }
+        Statement::CreateRefIndex { entity, field } => {
+            if let Some(def) = schema.entity(*entity) {
+                if let Some(f) = def.fields.get(*field) {
+                    out.sql.push_str("CREATE INDEX ");
+                    push_ident(&mut out.sql, &ref_index_name(def, *field));
+                    out.sql.push_str(" ON ");
+                    push_ident(&mut out.sql, &def.name);
+                    out.sql.push_str(" (");
+                    push_ident(&mut out.sql, &f.name);
+                    out.sql.push(')');
+                }
+            }
+        }
+        Statement::AddColumn { entity, field } => {
+            if let Some(def) = schema.entity(*entity) {
+                if let Some(f) = def.fields.get(*field) {
+                    out.sql.push_str("ALTER TABLE ");
+                    push_ident(&mut out.sql, &def.name);
+                    out.sql.push_str(" ADD COLUMN ");
+                    push_column(&mut out.sql, f);
+                    if has_field_check(&f.ty) {
+                        out.sql.push_str(" CHECK (");
+                        push_field_check_body(&mut out.sql, f);
+                        out.sql.push(')');
+                    }
+                }
+            }
+        }
+        Statement::DropTable { name } => {
+            out.sql.push_str("DROP TABLE ");
+            push_ident(&mut out.sql, name);
+        }
+        Statement::DropIndex { name } => {
+            out.sql.push_str("DROP INDEX ");
+            push_ident(&mut out.sql, name);
+        }
+        Statement::MetaInit => out.sql.push_str(META_INIT_SQL),
+        Statement::MetaGet => out.sql.push_str(META_GET_SQL),
+        Statement::MetaPut { body } => {
+            out.sql.push_str(META_PUT_SQL);
+            out.params.push(Value::Text(body.clone()));
+        }
+        _ => {}
+    }
+}
+
+#[total]
+fn emit_create_table(def: &EntityDef, out: &mut String) {
+    emit_create_table_named(def, &def.name, out);
+}
+
+/// `CREATE TABLE` for `def`, under the table name `table` (the migration planner rebuilds a table
+/// under a temporary name, evolve.rt). Constraint names stay those of `def`.
+#[total]
+pub fn emit_create_table_named(def: &EntityDef, table: &str, out: &mut String) {
+    out.push_str("CREATE TABLE ");
+    push_ident(out, table);
+    out.push_str(" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT");
+    for field in def.fields.iter() {
+        out.push_str(", ");
+        push_column(out, field);
+    }
+    let mut index: usize = 0;
+    for field in def.fields.iter() {
+        if has_field_check(&field.ty) {
+            out.push_str(", CONSTRAINT ");
+            push_ident(out, &field_check_name(def, index));
+            out.push_str(" CHECK (");
+            push_field_check_body(out, field);
+            out.push(')');
+        }
+        index = index.saturating_add(1);
+    }
+    let mut index: usize = 0;
+    for named in def.checks.iter() {
+        out.push_str(", CONSTRAINT ");
+        push_ident(out, &entity_check_name(def, index));
+        out.push_str(" CHECK (");
+        push_check(out, def, &named.check);
+        out.push(')');
+        index = index.saturating_add(1);
+    }
+    out.push_str(") STRICT");
+}
+
+#[total]
+fn type_name(ty: &FieldType) -> &'static str {
+    match ty {
+        FieldType::Int { .. } => "INTEGER",
+        FieldType::Bool => "INTEGER",
+        FieldType::Real => "REAL",
+        FieldType::Text { .. } => "TEXT",
+        FieldType::Blob { .. } => "BLOB",
+        FieldType::Enum { .. } => "TEXT",
+        FieldType::Ref { .. } => "INTEGER",
+    }
+}
+
+/// `"name" TYPE [NOT NULL] [DEFAULT lit] [REFERENCES "t" ("id") ON DELETE ..]`
+#[total]
+pub fn push_column(out: &mut String, field: &FieldDef) {
+    push_ident(out, &field.name);
+    out.push(' ');
+    out.push_str(type_name(&field.ty));
+    if !field.nullable {
+        out.push_str(" NOT NULL");
+    }
+    match &field.default {
+        Some(Value::Int(v)) => {
+            out.push_str(" DEFAULT ");
+            push_i64(out, *v);
+        }
+        Some(Value::Text(t)) => {
+            out.push_str(" DEFAULT ");
+            push_quoted(out, t);
+        }
+        _ => {}
+    }
+    match &field.ty {
+        FieldType::Ref { entity, on_delete } => {
+            out.push_str(" REFERENCES ");
+            push_ident(out, entity);
+            out.push_str(" (\"id\") ON DELETE ");
+            out.push_str(match on_delete {
+                OnDelete::Restrict => "RESTRICT",
+                OnDelete::Cascade => "CASCADE",
+                OnDelete::SetNull => "SET NULL",
+            });
+        }
+        _ => {}
+    }
+}
+
+/// `'text'`. Callers pass only quote-free text (identifiers and `is_safe_text`).
+#[total]
+pub fn push_quoted(out: &mut String, text: &str) {
+    out.push('\'');
+    out.push_str(text);
+    out.push('\'');
+}
+
+#[total]
+pub fn has_field_check(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Real => false,
+        _ => true,
+    }
+}
+
+/// The CHECK body of DESIGN.md table 4.3.
+#[total]
+pub fn push_field_check_body(out: &mut String, field: &FieldDef) {
+    match &field.ty {
+        FieldType::Int { min, max } => {
+            push_ident(out, &field.name);
+            out.push_str(" BETWEEN ");
+            push_i64(out, *min);
+            out.push_str(" AND ");
+            push_i64(out, *max);
+        }
+        FieldType::Bool => {
+            push_ident(out, &field.name);
+            out.push_str(" IN (0, 1)");
+        }
+        FieldType::Real => {}
+        FieldType::Text { min_len, max_len } => {
+            push_byte_length(out, &field.name);
+            out.push_str(" BETWEEN ");
+            push_u64(out, usize_to_u64(*min_len));
+            out.push_str(" AND ");
+            push_u64(out, usize_to_u64(*max_len));
+        }
+        FieldType::Blob { max_len } => {
+            out.push_str("length(");
+            push_ident(out, &field.name);
+            out.push_str(") <= ");
+            push_u64(out, usize_to_u64(*max_len));
+        }
+        FieldType::Enum { names } => {
+            push_ident(out, &field.name);
+            out.push_str(" IN (");
+            let mut first = true;
+            for n in names.iter() {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                push_quoted(out, n);
+            }
+            out.push(')');
+        }
+        FieldType::Ref { .. } => {
+            push_ident(out, &field.name);
+            out.push_str(" >= 1");
+        }
+    }
+}
+
+/// `length(CAST("f" AS BLOB))`: the byte length of text (and of a blob).
+#[total]
+fn push_byte_length(out: &mut String, name: &str) {
+    out.push_str("length(CAST(");
+    push_ident(out, name);
+    out.push_str(" AS BLOB))");
+}
+
+#[total]
+fn push_operand(out: &mut String, def: &EntityDef, operand: &Operand) {
+    match operand {
+        Operand::Int(v) => push_i64(out, *v),
+        Operand::Field(i) => {
+            if let Some(f) = def.fields.get(*i) {
+                push_ident(out, &f.name);
+            }
+        }
+        Operand::Len(i) => {
+            if let Some(f) = def.fields.get(*i) {
+                push_byte_length(out, &f.name);
+            }
+        }
+    }
+}
+
+/// An entity check, in the parenthesised shapes of filters, with integer literals.
+#[total]
+pub fn push_check(out: &mut String, def: &EntityDef, check: &Check) {
+    match check {
+        Check::Cmp { left, op, right } => {
+            out.push('(');
+            push_operand(out, def, left);
+            out.push(' ');
+            out.push_str(cmp_op_text(*op));
+            out.push(' ');
+            push_operand(out, def, right);
+            out.push(')');
+        }
+        Check::IsNull(i) => {
+            out.push('(');
+            if let Some(f) = def.fields.get(*i) {
+                push_ident(out, &f.name);
+            }
+            out.push_str(" IS NULL)");
+        }
+        Check::And(parts) => push_check_junction(out, def, parts, " AND ", '1'),
+        Check::Or(parts) => push_check_junction(out, def, parts, " OR ", '0'),
+        Check::Not(inner) => {
+            out.push_str("(NOT ");
+            push_check(out, def, inner);
+            out.push(')');
+        }
+    }
+}
+
+#[total]
+fn push_check_junction(out: &mut String, def: &EntityDef, parts: &[Check], joiner: &str, empty: char) {
+    if parts.is_empty() {
+        out.push(empty);
+        return;
+    }
+    out.push('(');
+    let mut first = true;
+    for p in parts.iter() {
+        if !first {
+            out.push_str(joiner);
+        }
+        first = false;
+        push_check(out, def, p);
+    }
+    out.push(')');
+}

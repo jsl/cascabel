@@ -1,0 +1,20 @@
+-- Proofs for crate `cascabel_money`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //money:cascabel_money.dev` and `bazel build //money:cascabel_money`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths, drop_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cascabel_money.specs use format-reads-back, dv-grows
+from Rattle.cascabel_money.crate.proofs.Lemmas use sum-append, sum_minor-append, round-shift-up, round-shift-down, le-mul-pow
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, sum-append, sum_minor-append,
+     round-shift-up, round-shift-down, drop_next, drop_of_length-le, le-mul-pow, format-reads-back, dv-grows)

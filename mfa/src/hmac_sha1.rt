@@ -1,0 +1,68 @@
+// HMAC-SHA-1 (RFC 2104) over cascabel_ws's proved functional SHA-1: the one module of this
+// crate that holds a hash construction. It is here only because cascabel_crypto has no SHA-1
+// and no HMAC-SHA-1; it is a candidate to move to cascabel_crypto (with ws's `sha1`), after
+// which `cascabel_mfa` would re-export it from there.
+//
+// What it carries, all against specs/Lib.antt:
+// - `hmac_sha1(key, message)`: `result ≡ specs.hmac_sha1 key message`, where
+//   `specs.hmac_sha1 k m = sha1 (pad_from 64 0 (key_block k) 92 ++ sha1 (pad_from 64 0 (key_block k) 54 ++ m))`
+//   (RFC 2104 with B = 64, ipad = 0x36 = 54, opad = 0x5c = 92) and `specs.key_block k` is `k`,
+//   or `sha1 k` when `k` is longer than 64 bytes;
+// - the private helpers `byte_at` (`≡ specs.at0`), `block_key` (`≡ specs.key_block`) and
+//   `padded` (`≡ specs.pad_from 64 0 key pad`).
+// The specs it needs if it moves: `at0`, `key_block`, `pad_from`, `hmac_sha1` (and ws's
+// `sha1`); the lemmas `at0-some`, `at0-past`, `pad-step` (proofs/Lemmas.antt).
+
+use cascabel_ws::{push_all, sha1};
+
+/// The byte at `i`, or 0 past the end.
+#[total]
+fn byte_at(bytes: &[u8], i: usize) -> u8
+    ensures { result ≡ specs.at0 bytes.now i }
+{
+    if i < bytes.len() {
+        return bytes[i];
+    }
+    0
+}
+
+/// The HMAC key block before padding: the key, or its SHA-1 when longer than 64 bytes.
+#[total]
+fn block_key(key: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.key_block key.now }
+{
+    if key.len() > 64 {
+        return sha1(key);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, key);
+    out
+}
+
+/// The 64-byte block `key ⊕ pad`, the key zero-padded.
+#[total]
+fn padded(key: &[u8], pad: u8) -> Vec<u8>
+    ensures { result ≡ specs.pad_from 64 0 key.now pad }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 64 {
+        out.push(byte_at(key, i) ^ pad);
+        i += 1;
+    }
+    out
+}
+
+/// HMAC-SHA-1 of `message` under `key` (RFC 2104): 20 bytes.
+#[total]
+pub fn hmac_sha1(key: &[u8], message: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.hmac_sha1 key.now message.now }
+{
+    let k = block_key(key);
+    let mut inner = padded(k.as_slice(), 54);
+    push_all(&mut inner, message);
+    let digest = sha1(inner.as_slice());
+    let mut outer = padded(k.as_slice(), 92);
+    push_all(&mut outer, digest.as_slice());
+    sha1(outer.as_slice())
+}

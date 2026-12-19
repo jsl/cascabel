@@ -1,0 +1,16 @@
+-- Proofs for crate `cascabel_flash`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //flash:cascabel_flash` (tools/agent/check flash runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_flash.crate.proofs.Lemmas use below-append, hex-append, hex-length, take-length-append, drop-length-append
+
+pub mod Lemmas
+pub mod Answers
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, below-append,
+    hex-append, hex-length, take-length-append, drop-length-append)

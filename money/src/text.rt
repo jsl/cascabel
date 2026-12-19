@@ -1,0 +1,158 @@
+//! Decimal text: the canonical format and the parser, `-?[0-9]+(\.[0-9]+)?`.
+
+use crate::{make, pow10, Decimal, Error};
+
+// ---------------------------------------------------------------------------
+// Text: `-?[0-9]+(\.[0-9]+)?`, no exponent, no `+`, no spaces, no separators
+// ---------------------------------------------------------------------------
+
+/// Appends the `k` lowest decimal digits of `n`, most significant first, zero-padded.
+#[total]
+fn push_fixed(out: &mut Vec<u8>, n: u128, k: u8)
+    requires { k ≤ 36 }
+    ensures { out.new ≡ out.old ++ specs.fixed k n }
+{
+    let mut i = k;
+    while i > 0 {
+        i -= 1;
+        out.push(48 + ((n / pow10(i)) % 10) as u8);
+    }
+}
+
+/// Appends `n` (below 10^18) in decimal with no leading zeros, or `0`.
+#[total]
+fn push_whole(out: &mut Vec<u8>, n: u128)
+    requires { n ≤ 999999999999999999 }
+    ensures { out.new ≡ out.old ++ specs.whole n }
+{
+    if n == 0 {
+        out.push(48);
+        return;
+    }
+    let mut started = false;
+    let mut i: u8 = 18;
+    while i > 0 {
+        i -= 1;
+        let digit = ((n / pow10(i)) % 10) as u8;
+        if started || digit != 0 {
+            out.push(48 + digit);
+            started = true;
+        }
+    }
+}
+
+/// The canonical text of (−1)^neg · mag / 10^scale.
+#[total]
+fn format_text(neg: bool, mag: u128, scale: u8) -> Vec<u8>
+    requires { mag ≤ 999999999999999999 }
+    requires { scale ≤ 18 }
+    ensures { result ≡ specs.format neg mag scale }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if neg {
+        out.push(45);
+    }
+    let p = pow10(scale);
+    push_whole(&mut out, mag / p);
+    if scale > 0 {
+        out.push(46);
+        push_fixed(&mut out, mag % p, scale);
+    }
+    out
+}
+
+/// The grammar, without the value: `-?[0-9]+(\.[0-9]+)?`.
+#[total]
+fn well_formed(text: &[u8]) -> bool
+    ensures { result ≡ specs.well_formed text.now }
+{
+    let mut i: usize = 0;
+    if text.len() > 0 && text[0] == 45 {
+        i = 1;
+    }
+    let mut int_digits: usize = 0;
+    let mut frac_digits: usize = 0;
+    let mut dot = false;
+    while i < text.len() {
+        let c = text[i];
+        if c == 46 {
+            if dot || int_digits == 0 {
+                return false;
+            }
+            dot = true;
+        } else if c >= 48 && c <= 57 {
+            if dot { frac_digits += 1; } else { int_digits += 1; }
+        } else {
+            return false;
+        }
+        i += 1;
+    }
+    int_digits > 0 && (!dot || frac_digits > 0)
+}
+
+impl Decimal {
+    /// The canonical text: `-` for a negative value, the whole part with no leading zeros,
+    /// and, for a scale above 0, `.` and exactly `scale` digits. `parse` reads it back.
+    #[total]
+    pub fn format(self) -> Vec<u8>
+        ensures { result ≡ specs.format self.neg self.mag self.scale }
+        ensures reads_back {
+            (specs.well_formed result ≡ true) × (specs.digits_value 0 result ≡ self.mag)
+              × (specs.after_point result ≡ self.scale) × (specs.minus result ≡ self.neg) }
+    {
+        format_text(self.neg, self.mag, self.scale)
+    }
+
+    /// Reads `-?[0-9]+(\.[0-9]+)?`. The scale is the number of digits after the point, so
+    /// "1.50" has scale 2. Leading zeros are allowed; `-0` is zero.
+    #[total]
+    pub fn parse(text: &[u8]) -> Result<Decimal, Error>
+        ensures syntax { result ≡ Err types.Error.Syntax ↔ specs.well_formed text.now ≡ false }
+        ensures value {
+            (d : types.Decimal) → result ≡ Ok d →
+            (d.mag ≡ specs.digits_value 0 text.now) × (d.scale ≡ specs.after_point text.now)
+              × (d.neg ≡ (specs.minus text.now && ltb 0 d.mag)) }
+        ensures limits {
+            (e : types.Error) → result ≡ Err e →
+              ((e ≡ types.Error.Syntax) × (specs.well_formed text.now ≡ false))
+              ⊎ ((e ≡ types.Error.Overflow) × (999999999999999999 < specs.digits_value 0 text.now))
+              ⊎ ((e ≡ types.Error.ScaleTooLarge) × (18 < specs.after_point text.now)) }
+    {
+        if !well_formed(text) {
+            return Err(Error::Syntax);
+        }
+        let neg = text.len() > 0 && text[0] == 45;
+        let mut mag: u128 = 0;
+        let mut scale: usize = 0;
+        let mut dot = false;
+        for &c in text {
+            if c == 46 {
+                dot = true;
+            } else if c >= 48 && c <= 57 {
+                if mag >= 100000000000000000 {
+                    return Err(Error::Overflow);
+                }
+                mag = mag * 10 + (c - 48) as u128;
+                if dot {
+                    scale += 1;
+                    if scale > 18 {
+                        return Err(Error::ScaleTooLarge);
+                    }
+                }
+            }
+        }
+        make(neg, mag, scale as u8)
+    }
+}
+
+/// Parsing the canonical text gives back the same decimal: always `true`. The verified build
+/// checks the `ensures`; the self-check runs it as well.
+#[total]
+pub fn canonical_round_trip(d: Decimal) -> bool
+    ensures { result ≡ true }
+{
+    match Decimal::parse(d.format().as_slice()) {
+        Ok(e) => e.neg == d.neg && e.mag == d.mag && e.scale == d.scale,
+        Err(_) => false,
+    }
+}

@@ -1,0 +1,21 @@
+-- Proofs for crate `cascabel_observe`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //observe:cascabel_observe.dev` and `bazel build //observe:cascabel_observe`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_observe.crate.proofs.Lemmas use
+    printable-append, string-printable, sum-append, all_id-append, elem-le-sum, set-bump, sum-bump, length-bump,
+    bucket-step, bucket-end, increasing-step, increasing-end, down-step-ok, down-step-missing, down-end,
+    down-step-false, masks-take-step
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, printable-append, string-printable,
+     sum-append, all_id-append, elem-le-sum, set-bump, sum-bump, length-bump, bucket-step, bucket-end,
+     increasing-step, increasing-end, down-step-ok, down-step-missing, down-end, down-step-false, masks-take-step)

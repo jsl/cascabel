@@ -1,0 +1,310 @@
+// Graceful shutdown & health/readiness state machine.
+//
+// `Lifecycle` enforces monotone readiness and shutdown transitions:
+// - `Starting` -> `Ready` -> `Draining` -> `Stopped`
+// - Once `Draining` or `Stopped`, `mark_ready` NEVER returns to `Ready`.
+// - `admit()` succeeds ONLY when `Ready` and `in_flight < max_in_flight`, returning a linear
+//   (non-Drop, non-Copy) `InFlightToken` that must be returned via `finish(token)`.
+// - `Stopped` guarantees `in_flight == 0` via ghost invariant.
+// - `livez_status()` is 200 unless `Stopped` (503).
+// - `readyz_status(deps_healthy)` is 200 iff `Ready && deps_healthy`, else 503.
+
+use crate::error::DeployError;
+
+/// Maximum concurrent in-flight cap allowed by `Lifecycle::new`.
+pub const MAX_IN_FLIGHT_CAP: u64 = 1048576;
+
+/// Lifecycle phase of a server instance.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleState {
+    Starting,
+    Ready,
+    Draining,
+    Stopped,
+}
+
+impl LifecycleState {
+    /// Stable lowercase phase name for JSON/status reporting.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            LifecycleState::Starting => "starting",
+            LifecycleState::Ready => "ready",
+            LifecycleState::Draining => "draining",
+            LifecycleState::Stopped => "stopped",
+        }
+    }
+}
+
+/// Linear token proving one in-flight request was admitted while `Ready`.
+///
+/// Has no `Drop`, `Clone`, or `Copy` implementation: callers cannot silently drop it or
+/// double-finish it without passing it back to `Lifecycle::finish`.
+pub struct InFlightToken {
+    id: u64,
+}
+
+impl InFlightToken {
+    /// Opaque monotonic sequence identifier assigned when admitted.
+    #[total]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+/// Bounded request lifecycle & graceful drain state machine.
+#[derive(Drop)]
+pub struct Lifecycle {
+    state: LifecycleState,
+    deadline_ms: u64,
+    in_flight: u64,
+    max_in_flight: u64,
+    next_token_id: u64,
+    ghost ok: {
+        (1 ≤ max_in_flight)
+          × (max_in_flight ≤ 1048576)
+          × (in_flight ≤ max_in_flight)
+          × ((state ≡ types.lifecycle-LifecycleState.Stopped) → (in_flight ≡ 0))
+          × ((state ≡ types.lifecycle-LifecycleState.Starting) → (in_flight ≡ 0))
+    },
+}
+
+impl Lifecycle {
+    /// Creates a `Lifecycle` in `Starting` with capacity `max_in_flight` (1..=MAX_IN_FLIGHT_CAP).
+    #[total]
+    pub fn new(max_in_flight: u64) -> Result<Lifecycle, DeployError>
+        ensures ok {
+            (lc : types.lifecycle-Lifecycle) → result ≡ Ok lc →
+                (lc.state ≡ types.lifecycle-LifecycleState.Starting)
+                  × (lc.in_flight ≡ 0)
+                  × (lc.max_in_flight ≡ max_in_flight)
+                  × (lc.deadline_ms ≡ 0)
+        }
+        ensures err { (max_in_flight ≡ 0) → result ≡ Err types.error-DeployError.ZeroCapacity }
+    {
+        if max_in_flight == 0 || max_in_flight > MAX_IN_FLIGHT_CAP {
+            return Err(DeployError::ZeroCapacity);
+        }
+        Ok(Lifecycle {
+            state: LifecycleState::Starting,
+            deadline_ms: 0,
+            in_flight: 0,
+            max_in_flight,
+            next_token_id: 1,
+        })
+    }
+
+    #[total]
+    pub fn state(&self) -> LifecycleState
+        ensures { result ≡ self.now.state }
+    {
+        self.state
+    }
+
+    #[total]
+    pub fn in_flight(&self) -> u64
+        ensures { result ≡ self.now.in_flight }
+    {
+        self.in_flight
+    }
+
+    #[total]
+    pub fn max_in_flight(&self) -> u64
+        ensures { result ≡ self.now.max_in_flight }
+    {
+        self.max_in_flight
+    }
+
+    #[total]
+    pub fn deadline_ms(&self) -> u64
+        ensures { result ≡ self.now.deadline_ms }
+    {
+        self.deadline_ms
+    }
+
+    /// Transitions `Starting -> Ready`. Once `Draining` or `Stopped`, NEVER returns to `Ready`.
+    #[total]
+    pub fn mark_ready(&mut self) -> bool
+        ensures starting_ready {
+            (self.old.state ≡ types.lifecycle-LifecycleState.Starting) →
+                (self.new.state ≡ types.lifecycle-LifecycleState.Ready)
+        }
+        ensures draining_stays {
+            (self.old.state ≡ types.lifecycle-LifecycleState.Draining) →
+                (self.new.state ≡ types.lifecycle-LifecycleState.Draining)
+        }
+        ensures stopped_stays {
+            (self.old.state ≡ types.lifecycle-LifecycleState.Stopped) →
+                (self.new.state ≡ types.lifecycle-LifecycleState.Stopped)
+        }
+        ensures ready_stays {
+            (self.old.state ≡ types.lifecycle-LifecycleState.Ready) →
+                (self.new.state ≡ types.lifecycle-LifecycleState.Ready)
+        }
+        ensures result_ready { (result ≡ true) ↔ (self.new.state ≡ types.lifecycle-LifecycleState.Ready) }
+        ensures keep_flight { self.new.in_flight ≡ self.old.in_flight }
+        ensures keep_max { self.new.max_in_flight ≡ self.old.max_in_flight }
+        ensures keep_deadline { self.new.deadline_ms ≡ self.old.deadline_ms }
+    {
+        match self.state {
+            LifecycleState::Starting => {
+                self.state = LifecycleState::Ready;
+                true
+            }
+            LifecycleState::Ready => true,
+            LifecycleState::Draining | LifecycleState::Stopped => false,
+        }
+    }
+
+    /// Transitions to `Draining` with saturated `deadline_ms = now_ms + grace_ms` (unless already
+    /// `Draining` or `Stopped`, which preserve their phase and deadline) and refuses all future `admit()`.
+    #[total]
+    pub fn begin_drain(&mut self, now_ms: u64, grace_ms: u64)
+        ensures never_ready { self.new.state ≢ types.lifecycle-LifecycleState.Ready }
+        ensures stopped_stays {
+            (self.old.state ≡ types.lifecycle-LifecycleState.Stopped) →
+                (self.new.state ≡ types.lifecycle-LifecycleState.Stopped)
+        }
+        ensures draining_or_stopped {
+            (self.new.state ≡ types.lifecycle-LifecycleState.Draining)
+              ⊎ (self.new.state ≡ types.lifecycle-LifecycleState.Stopped)
+        }
+        ensures enters_drain {
+            ((self.old.state ≡ types.lifecycle-LifecycleState.Starting)
+              ⊎ (self.old.state ≡ types.lifecycle-LifecycleState.Ready)) →
+                (self.new.state ≡ types.lifecycle-LifecycleState.Draining)
+                  × (self.new.deadline_ms ≡ specs.sat_add64 now_ms grace_ms)
+        }
+        ensures draining_keeps_deadline {
+            (self.old.state ≡ types.lifecycle-LifecycleState.Draining) →
+                (self.new.state ≡ types.lifecycle-LifecycleState.Draining)
+                  × (self.new.deadline_ms ≡ self.old.deadline_ms)
+        }
+        ensures keep_flight { self.new.in_flight ≡ self.old.in_flight }
+        ensures keep_max { self.new.max_in_flight ≡ self.old.max_in_flight }
+    {
+        match self.state {
+            LifecycleState::Starting | LifecycleState::Ready => {
+                self.state = LifecycleState::Draining;
+                self.deadline_ms = now_ms.saturating_add(grace_ms);
+            }
+            LifecycleState::Draining | LifecycleState::Stopped => {}
+        }
+    }
+
+    /// Admits one in-flight request ONLY when `Ready` and `in_flight < max_in_flight`.
+    #[total]
+    pub fn admit(&mut self) -> Option<InFlightToken>
+        ensures some_ready {
+            (t : types.lifecycle-InFlightToken) → (result ≡ Some t) →
+                (self.old.state ≡ types.lifecycle-LifecycleState.Ready)
+                  × (self.old.in_flight < self.old.max_in_flight)
+                  × (self.new.in_flight ≡ self.old.in_flight + 1)
+        }
+        ensures none_iff {
+            (result ≡ None) ↔
+                ((self.old.state ≢ types.lifecycle-LifecycleState.Ready)
+                  ⊎ (self.old.in_flight ≡ self.old.max_in_flight))
+        }
+        ensures none_unchanged { (result ≡ None) → (self.new.in_flight ≡ self.old.in_flight) }
+        ensures keep_state { self.new.state ≡ self.old.state }
+        ensures keep_max { self.new.max_in_flight ≡ self.old.max_in_flight }
+        ensures keep_deadline { self.new.deadline_ms ≡ self.old.deadline_ms }
+    {
+        match self.state {
+            LifecycleState::Ready => {
+                if self.in_flight < self.max_in_flight {
+                    self.in_flight += 1;
+                    let id = self.next_token_id;
+                    self.next_token_id = self.next_token_id.wrapping_add(1);
+                    Some(InFlightToken { id })
+                } else {
+                    None
+                }
+            }
+            LifecycleState::Starting | LifecycleState::Draining | LifecycleState::Stopped => None,
+        }
+    }
+
+    /// Releases one in-flight token, decrementing `in_flight` safely without underflow.
+    #[total]
+    pub fn finish(&mut self, token: InFlightToken)
+        ensures dec { self.new.in_flight ≡ cond (ltb 0 self.old.in_flight) (self.old.in_flight - 1) 0 }
+        ensures keep_state { self.new.state ≡ self.old.state }
+        ensures keep_max { self.new.max_in_flight ≡ self.old.max_in_flight }
+        ensures keep_deadline { self.new.deadline_ms ≡ self.old.deadline_ms }
+    {
+        let InFlightToken { id: _ } = token;
+        if self.in_flight > 0 {
+            self.in_flight -= 1;
+        }
+    }
+
+    /// Transitions to `Stopped` once `in_flight == 0` (refuses while requests remain in flight).
+    #[total]
+    pub fn mark_stopped(&mut self) -> bool
+        ensures ok {
+            (result ≡ true) ↔ (self.old.in_flight ≡ 0)
+        }
+        ensures stopped_iff {
+            (self.new.state ≡ types.lifecycle-LifecycleState.Stopped) ↔ (self.old.in_flight ≡ 0)
+        }
+        ensures keep_flight { self.new.in_flight ≡ self.old.in_flight }
+        ensures keep_max { self.new.max_in_flight ≡ self.old.max_in_flight }
+        ensures keep_deadline { self.new.deadline_ms ≡ self.old.deadline_ms }
+    {
+        if self.in_flight == 0 {
+            self.state = LifecycleState::Stopped;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// True iff `Stopped` OR (`Draining` AND (`in_flight == 0` OR `now_ms >= deadline_ms`)).
+    #[total]
+    pub fn can_exit(&self, now_ms: u64) -> bool
+        ensures {
+            (result ≡ true) ↔
+                ((self.now.state ≡ types.lifecycle-LifecycleState.Stopped)
+                  ⊎ ((self.now.state ≡ types.lifecycle-LifecycleState.Draining)
+                      × ((self.now.in_flight ≡ 0) ⊎ (self.now.deadline_ms ≤ now_ms))))
+        }
+    {
+        match self.state {
+            LifecycleState::Stopped => true,
+            LifecycleState::Draining => self.in_flight == 0 || now_ms >= self.deadline_ms,
+            LifecycleState::Starting | LifecycleState::Ready => false,
+        }
+    }
+
+    /// Liveness status: 200 unless `Stopped` (503).
+    #[total]
+    pub fn livez_status(&self) -> u16
+        ensures ok { (result ≡ 200) ↔ (self.now.state ≢ types.lifecycle-LifecycleState.Stopped) }
+        ensures down { (result ≡ 503) ↔ (self.now.state ≡ types.lifecycle-LifecycleState.Stopped) }
+    {
+        match self.state {
+            LifecycleState::Stopped => 503,
+            LifecycleState::Starting | LifecycleState::Ready | LifecycleState::Draining => 200,
+        }
+    }
+
+    /// Readiness status: 200 iff `Ready && deps_healthy`, else 503.
+    #[total]
+    pub fn readyz_status(&self, deps_healthy: bool) -> u16
+        ensures ok {
+            (result ≡ 200) ↔ ((self.now.state ≡ types.lifecycle-LifecycleState.Ready) × (deps_healthy ≡ true))
+        }
+        ensures down {
+            (result ≡ 503) ↔ ¬ ((self.now.state ≡ types.lifecycle-LifecycleState.Ready) × (deps_healthy ≡ true))
+        }
+    {
+        match self.state {
+            LifecycleState::Ready => {
+                if deps_healthy { 200 } else { 503 }
+            }
+            LifecycleState::Starting | LifecycleState::Draining | LifecycleState::Stopped => 503,
+        }
+    }
+}

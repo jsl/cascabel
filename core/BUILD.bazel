@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The pure core: plain Rattle with contracts. A build proves it, and it is
+# fully proved: see PROOF-STATUS.md.
+rattle_library(
+    name = "cascabel_core",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

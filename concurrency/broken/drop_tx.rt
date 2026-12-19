@@ -1,0 +1,16 @@
+// DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
+// Bug: forgetting to commit or abort a transaction on an early return drops `TxToken`.
+
+#![targets("x86_64-linux")]
+
+use cascabel_concurrency::{begin_tx, commit_tx, TxOutcome};
+
+pub fn run_write(tx_id: u64, valid: bool) -> Option<TxOutcome> {
+    let tx = begin_tx(tx_id);
+    if !valid {
+        return None;
+    }
+    Some(commit_tx(tx))
+}
+
+fn main() {}

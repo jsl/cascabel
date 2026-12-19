@@ -1,0 +1,153 @@
+// Numbers as a PDF file writes them (ISO 32000-1 §7.3.3): plain decimal digits, an optional
+// `.` and up to three fraction digits, never an exponent, never a sign (the writer has no
+// negative coordinate). The `push_*` writers carry `requires` clauses that only a verified
+// build checks, so they are private to the crate; apps (and the self-check) use the checked
+// `whole`, `milli` and `xref_entry`, which refuse an out-of-range value at run time. Lengths are kept in thousandths of a point, so every coordinate the
+// writer prints is exact, and the same value always prints the same bytes.
+
+/// The largest value `push_whole` prints (below 10^18).
+pub const MAX_WHOLE: u64 = 999999999999999999;
+
+/// 10^k, for k up to 18.
+#[total]
+pub(crate) fn pow10(k: u32) -> u64
+    requires { k ≤ 18 }
+    ensures { result ≡ 10 ^ k }
+    ensures positive { 0 < result }
+{
+    match k {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        3 => 1000,
+        4 => 10000,
+        5 => 100000,
+        6 => 1000000,
+        7 => 10000000,
+        8 => 100000000,
+        9 => 1000000000,
+        10 => 10000000000,
+        11 => 100000000000,
+        12 => 1000000000000,
+        13 => 10000000000000,
+        14 => 100000000000000,
+        15 => 1000000000000000,
+        16 => 10000000000000000,
+        17 => 100000000000000000,
+        _ => 1000000000000000000,
+    }
+}
+
+/// Appends the `k` lowest decimal digits of `n`, most significant first, zero-padded.
+#[total]
+pub(crate) fn push_fixed(out: &mut Vec<u8>, n: u64, k: u32)
+    requires { k ≤ 18 }
+    ensures { out.new ≡ out.old ++ specs.fixed k n }
+{
+    let mut i = k;
+    while i > 0 {
+        i -= 1;
+        out.push(48 + ((n / pow10(i)) % 10) as u8);
+    }
+}
+
+/// Appends `n` in decimal with no leading zeros, or `0`.
+#[total]
+pub(crate) fn push_whole(out: &mut Vec<u8>, n: u64)
+    requires { n ≤ types.num-MAX_WHOLE }
+    ensures { out.new ≡ out.old ++ specs.whole n }
+{
+    if n == 0 {
+        out.push(48);
+        return;
+    }
+    let mut started = false;
+    let mut i: u32 = 18;
+    while i > 0 {
+        i -= 1;
+        let digit = ((n / pow10(i)) % 10) as u8;
+        if started || digit != 0 {
+            out.push(48 + digit);
+            started = true;
+        }
+    }
+}
+
+/// Appends `v` thousandths as a PDF number: the whole part, then `.` and one to three digits
+/// with trailing zeros dropped (`612000` is `612`, `595276` is `595.276`, `1500` is `1.5`).
+#[total]
+pub(crate) fn push_milli(out: &mut Vec<u8>, v: u64)
+    requires { v ≤ types.num-MAX_WHOLE }
+    ensures { out.new ≡ out.old ++ specs.milli v }
+    ensures token { specs.numeric (specs.milli v) ≡ true }
+{
+    push_whole(out, v / 1000);
+    let f = v % 1000;
+    if f == 0 {
+        return;
+    }
+    out.push(46);
+    if f % 100 == 0 {
+        push_fixed(out, f / 100, 1);
+    } else if f % 10 == 0 {
+        push_fixed(out, f / 10, 2);
+    } else {
+        push_fixed(out, f, 3);
+    }
+}
+
+/// Appends one cross-reference entry (ISO 32000-1 §7.5.4): the ten-digit byte offset,
+/// generation 00000, `n`, and a two-byte end of line, 20 bytes in all.
+#[total]
+pub(crate) fn push_xref_entry(out: &mut Vec<u8>, offset: u64)
+    requires { offset < 10 ^ 10 }
+    ensures { out.new ≡ out.old ++ specs.xref_entry offset }
+    ensures size { length out.new ≡ length out.old + 20 }
+{
+    push_fixed(out, offset, 10);
+    out.push(32);
+    out.push(48);
+    out.push(48);
+    out.push(48);
+    out.push(48);
+    out.push(48);
+    out.push(32);
+    out.push(110);
+    out.push(13);
+    out.push(10);
+}
+
+/// `n` as `push_whole` writes it, or `None` above `MAX_WHOLE` (checked at run time, so an
+/// unproved caller cannot get a truncated number).
+#[total]
+pub fn whole(n: u64) -> Option<Vec<u8>> {
+    if n > MAX_WHOLE {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_whole(&mut out, n);
+    Some(out)
+}
+
+/// `v` thousandths as `push_milli` writes them, or `None` above `MAX_WHOLE`.
+#[total]
+pub fn milli(v: u64) -> Option<Vec<u8>> {
+    if v > MAX_WHOLE {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_milli(&mut out, v);
+    Some(out)
+}
+
+/// The cross-reference entry `push_xref_entry` writes for `offset`, or `None` when the offset
+/// does not fit in ten digits.
+#[total]
+pub fn xref_entry(offset: u64) -> Option<Vec<u8>> {
+    if offset > 9999999999 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_xref_entry(&mut out, offset);
+    Some(out)
+}

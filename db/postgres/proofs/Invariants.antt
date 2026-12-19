@@ -1,0 +1,240 @@
+-- Loop invariants, measures and sizes of db_postgres_wire. Names are the ones that
+-- `bazel build //db/postgres:db_postgres_wire` printed.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.db_postgres_wire.crate.given as given
+from Rattle.db_schema.specs use check_size, sizes
+from RattleGenerated.Prelude use ◌≤◌, ◌*◌, ◌+◌, ◌-◌, ⊤, ◌≡◌, ◌++◌
+from native.List use length
+
+-- ---- Sizes ----------------------------------------------------------------------------------
+-- As db_query's ddl push_check: a check call has twice the nodes of its argument, a junction
+-- call twice the nodes of its parts plus one, so every call of the mutual recursion is smaller.
+
+abbrev pub pgddl-push_check-size {𝓁} : given.pgddl-push_check-size-type {𝓁}
+pgddl-push_check-size out def check = 2 * check_size check.now
+
+abbrev pub pgddl-push_check_junction-size {𝓁} : given.pgddl-push_check_junction-size-type {𝓁}
+pgddl-push_check_junction-size out def parts joiner empty = 2 * sizes parts.now + 1
+
+-- ---- Loops ----------------------------------------------------------------------------------
+
+abbrev pub pgddl-push_check_junction {𝓁} : given.pgddl-push_check_junction-given {𝓁, _}
+pgddl-push_check_junction = record {
+  loop-p = λ now. sizes now.p-iterator ≤ sizes now.parts.now;
+}
+
+-- Byte scans: `while i < len` loops end because `len - i` falls; the invariant carries the
+-- bound that the loop body's other index needs.
+
+abbrev pub frame-read_cstr {𝓁} : given.frame-read_cstr-given {𝓁, _}
+frame-read_cstr = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub frame-tail {𝓁} : given.frame-tail-given {𝓁, _}
+frame-tail = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.body - now.i;
+}
+
+abbrev pub frame-starts_with {𝓁} : given.frame-starts_with-given {𝓁, _}
+frame-starts_with = record {
+  loop-i = λ now. length now.prefix.now ≤ length now.bytes.now;
+  loop-i-measure = λ now. length now.prefix - now.i;
+}
+
+abbrev pub pgddl-starts_with {𝓁} : given.pgddl-starts_with-given {𝓁, _}
+pgddl-starts_with = record {
+  loop-i = λ now. length now.prefix.now ≤ length now.bytes.now;
+  loop-i-measure = λ now. length now.prefix - now.i;
+}
+
+abbrev pub scram-starts_with {𝓁} : given.scram-starts_with-given {𝓁, _}
+scram-starts_with = record {
+  loop-i = λ now. length now.prefix.now ≤ length now.bytes.now;
+  loop-i-measure = λ now. length now.prefix - now.i;
+}
+
+abbrev pub scram-xor {𝓁} : given.scram-xor-given {𝓁, _}
+scram-xor = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub sql-same {𝓁} : given.sql-same-given {𝓁, _}
+sql-same = record {
+  loop-i = λ now. now.from + length now.word.now ≤ length now.bytes.now;
+  loop-i-measure = λ now. length now.word - now.i;
+}
+
+abbrev pub sql-placeholder {𝓁} : given.sql-placeholder-given {𝓁, _}
+sql-placeholder = record {
+  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-end-measure = λ now. length now.bytes - now.end;
+}
+
+abbrev pub frame-tag_changed {𝓁} : given.frame-tag_changed-given {𝓁, _}
+frame-tag_changed = record {
+  loop-start = λ now. now.start ≤ length now.tag;
+  loop-start-measure = λ now. now.start;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.tag - now.i;
+}
+
+-- Walks over a schema's entities or an entity's fields, checks and uniques.
+
+abbrev pub errmap-unique_name {𝓁} : given.errmap-unique_name-given {𝓁, _}
+errmap-unique_name = record {
+  loop-u = λ now. ⊤;
+  loop-u-measure = λ now. length now.def.uniques - now.u;
+}
+
+abbrev pub errmap-check_owner {𝓁} : given.errmap-check_owner-given {𝓁, _}
+errmap-check_owner = record {
+  loop-e = λ now. ⊤;
+  loop-e-measure = λ now. length now.schema.entities - now.e;
+  loop-f = λ now. ⊤;
+  loop-f-measure = λ now. length now.def.fields - now.f;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.def.checks - now.k;
+}
+
+abbrev pub pgddl-entity_names_ok {𝓁} : given.pgddl-entity_names_ok-given {𝓁, _}
+pgddl-entity_names_ok = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.def.fields - now.i;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.def.checks - now.k;
+  loop-u = λ now. ⊤;
+  loop-u-measure = λ now. length now.def.uniques - now.u;
+}
+
+abbrev pub frame-decode_row_description {𝓁} : given.frame-decode_row_description-given {𝓁, _}
+frame-decode_row_description = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub frame-push_all {𝓁} : given.frame-push_all-given {𝓁, _}
+frame-push_all = record {
+  loop-b = λ now. now.out-initial.old ++ now.bytes.now ≡ now.out.old ++ now.b-iterator;
+}
+
+-- Decoders that walk a body: each step moves the offset forward (the code states it).
+
+abbrev pub frame-decode_auth {𝓁} : given.frame-decode_auth-given {𝓁, _}
+frame-decode_auth = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. length now.body - now.at;
+}
+
+abbrev pub frame-decode_error {𝓁} : given.frame-decode_error-given {𝓁, _}
+frame-decode_error = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. length now.body - now.at;
+}
+
+abbrev pub frame-decode_data_row {𝓁} : given.frame-decode_data_row-given {𝓁, _}
+frame-decode_data_row = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub scram-attributes {𝓁} : given.scram-attributes-given {𝓁, _}
+scram-attributes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.message - now.i;
+  loop-j = λ now. now.i + 2 ≤ now.j;
+  loop-j-measure = λ now. length now.message - now.j;
+}
+
+abbrev pub sql-copy_quoted {𝓁} : given.sql-copy_quoted-given {𝓁, _}
+sql-copy_quoted = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub sql-translate {𝓁} : given.sql-translate-given {𝓁, _}
+sql-translate = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.bytes - now.i;
+  loop-end = λ now. (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-end-measure = λ now. length now.bytes - now.end;
+  loop-end-then-is_word_start = λ now. (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-end-then-is_word_start-measure = λ now. length now.bytes - now.end;
+  loop-k = λ now. (now.end ≤ now.k) × (now.k ≤ length now.bytes.now);
+  loop-k-measure = λ now. length now.bytes - now.k;
+}
+
+-- Walks over schemas and entities in the evolve executor and the DDL renderer.
+
+abbrev pub pgevolve-backup_texts {𝓁} : given.pgevolve-backup_texts-given {𝓁, _}
+pgevolve-backup_texts = record {
+  loop-t = λ now. ⊤;
+}
+
+-- Two walks over the stored entities (tables, then their identity sequences); the second
+-- loop's counter shadows the first, hence `loop-e-2`.
+abbrev pub pgevolve-backup_tables {𝓁} : given.pgevolve-backup_tables-given {𝓁, _}
+pgevolve-backup_tables = record {
+  loop-e = λ now. ⊤;
+  loop-e-measure = λ now. length now.stored.entities - now.e;
+  loop-e-2 = λ now. ⊤;
+  loop-e-2-measure = λ now. length now.stored.entities - now.e;
+}
+
+-- The drift verdict walks the stored entities (each one's fields, then the wanted columns);
+-- the backup verification walks the one count row.
+abbrev pub pgevolve-drift_verdict {𝓁} : given.pgevolve-drift_verdict-given {𝓁, _}
+pgevolve-drift_verdict = record {
+  loop-e = λ now. ⊤;
+  loop-e-measure = λ now. length now.stored.entities - now.e;
+  loop-f = λ now. ⊤;
+  loop-w = λ now. ⊤;
+}
+
+abbrev pub pgevolve-verify_backup {𝓁} : given.pgevolve-verify_backup-given {𝓁, _}
+pgevolve-verify_backup = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.counts - now.i;
+}
+
+abbrev pub pgevolve-backup_mismatch {𝓁} : given.pgevolve-backup_mismatch-given {𝓁, _}
+pgevolve-backup_mismatch = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.tables - now.i;
+}
+
+abbrev pub pgevolve-inline_self_fks {𝓁} : given.pgevolve-inline_self_fks-given {𝓁, _}
+pgevolve-inline_self_fks = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.def.fields - now.i;
+}
+
+abbrev pub pgddl-ddl_texts {𝓁} : given.pgddl-ddl_texts-given {𝓁, _}
+pgddl-ddl_texts = record {
+  loop-e = λ now. ⊤;
+  loop-e-measure = λ now. length now.schema.entities - now.e;
+  loop-f = λ now. ⊤;
+  loop-f-measure = λ now. length now.other.fields - now.f;
+  loop-f-in-Some = λ now. ⊤;
+}
+
+abbrev pub pgevolve-pg_plan_sql {𝓁} : given.pgevolve-pg_plan_sql-given {𝓁, _}
+pgevolve-pg_plan_sql = record {
+  loop-e = λ now. ⊤;
+  loop-e-measure = λ now. length now.stored.entities - now.e;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.def.fields - now.i;
+  loop-op = λ now. ⊤;
+  loop-t = λ now. ⊤;
+  loop-d = λ now. ⊤;
+  loop-d-measure = λ now. length now.target.entities - now.d;
+  loop-i-in-Some = λ now. ⊤;
+  loop-i-in-Some-measure = λ now. length now.def.fields - now.i;
+  loop-p = λ now. ⊤;
+}

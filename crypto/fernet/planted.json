@@ -1,0 +1,134 @@
+[
+  {
+    "name": "xtime drops the reduction by x^8 + x^4 + x^3 + x + 1",
+    "file": "src/aes.rt",
+    "old": "    ((b % 128) * 2) ^ ((b / 128) * 27)",
+    "new": "    (b % 128) * 2"
+  },
+  {
+    "name": "S-box entry 1 is 125 for 124",
+    "file": "src/aes.rt",
+    "old": "    99, 124, 119, 123,",
+    "new": "    99, 125, 119, 123,"
+  },
+  {
+    "name": "ShiftRows leaves row 1 in place",
+    "file": "src/aes.rt",
+    "old": "        SBOX[s[0] as usize], SBOX[s[5] as usize],",
+    "new": "        SBOX[s[0] as usize], SBOX[s[1] as usize],"
+  },
+  {
+    "name": "key schedule round constant 9 is 29 for 27",
+    "file": "src/aes.rt",
+    "old": "const RCON: [u8; 10] = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54];",
+    "new": "const RCON: [u8; 10] = [1, 2, 4, 8, 16, 32, 64, 128, 29, 54];"
+  },
+  {
+    "name": "decryption skips InvMixColumns",
+    "file": "src/aes.rt",
+    "old": "        s = inv_mix_columns(s);\n",
+    "new": ""
+  },
+  {
+    "name": "CBC encryption does not chain",
+    "file": "src/cbc.rt",
+    "old": "        push_block(&mut out, c);\n        prev = c;",
+    "new": "        push_block(&mut out, c);"
+  },
+  {
+    "name": "PKCS #7 accepts pad byte 0",
+    "file": "src/cbc.rt",
+    "old": "    if n == 0 || n > BLOCK {",
+    "new": "    if n > BLOCK {"
+  },
+  {
+    "name": "PKCS #7 checks only the last byte",
+    "file": "src/cbc.rt",
+    "old": "let inside = if j <= n { 1 } else { 0 };",
+    "new": "let inside = if j <= 1 { 1 } else { 0 };"
+  },
+  {
+    "name": "padded base64url writes no padding",
+    "file": "src/b64.rt",
+    "old": "        out.push(61);\n",
+    "new": ""
+  },
+  {
+    "name": "decrypt skips the MAC",
+    "file": "src/token.rt",
+    "old": "        if !self.signing.verify(signed, tag) {",
+    "new": "        if false && !self.signing.verify(signed, tag) {"
+  },
+  {
+    "name": "decrypt checks the age before the MAC",
+    "file": "src/token.rt",
+    "old": "        let (signed, tag) = data.split_at(data.len() - 32);\n        if !self.signing.verify(signed, tag) {\n            return Err(FernetError::Forged);\n        }\n        let issued = load_be64(data, 1);\n        freshness.admit(issued)?;",
+    "new": "        let issued = load_be64(data, 1);\n        freshness.admit(issued)?;\n        let (signed, tag) = data.split_at(data.len() - 32);\n        if !self.signing.verify(signed, tag) {\n            return Err(FernetError::Forged);\n        }"
+  },
+  {
+    "name": "the age check allows one second more than the TTL",
+    "file": "src/token.rt",
+    "old": "self.now - issued > self.ttl {",
+    "new": "self.now - issued > self.ttl + 1 {"
+  },
+  {
+    "name": "no clock-skew check",
+    "file": "src/token.rt",
+    "old": "        if issued > self.now && issued - self.now > MAX_CLOCK_SKEW {\n            return Err(FernetError::NotYetValid);\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "no version check",
+    "file": "src/token.rt",
+    "old": "    if data[0] != VERSION {\n        return Err(FernetError::UnknownVersion);\n    }\n",
+    "new": ""
+  },
+  {
+    "name": "no whole-block length check",
+    "file": "src/token.rt",
+    "old": "    if data.len() < MIN_TOKEN || (data.len() - OVERHEAD) % 16 != 0 {",
+    "new": "    if data.len() < MIN_TOKEN {"
+  },
+  {
+    "name": "signing and encryption halves of the key swapped",
+    "file": "src/token.rt",
+    "old": "let (sign, enc) = raw.split_at(16);",
+    "new": "let (enc, sign) = raw.split_at(16);"
+  },
+  {
+    "name": "rotation tries only the newest key",
+    "file": "src/token.rt",
+    "old": "                Err(FernetError::Forged) => {}",
+    "new": "                Err(FernetError::Forged) => return Err(FernetError::Forged),"
+  },
+  {
+    "name": "rotate stamps the token with time 0",
+    "file": "src/token.rt",
+    "old": "UnixTime { seconds: issued }))",
+    "new": "UnixTime { seconds: 0 }))"
+  },
+  {
+    "name": "the public message says a token expired",
+    "file": "src/token.rt",
+    "old": "            FernetError::Expired => \"the token is not valid\",",
+    "new": "            FernetError::Expired => \"the token has expired\","
+  },
+  {
+    "name": "a key list accepts an empty entry",
+    "file": "src/declare.rt",
+    "old": "            if i == start {\n                return Err(FernetError::NoKeys);\n            }\n",
+    "new": "            if i == start {\n                start = i + 1;\n                i += 1;\n                continue;\n            }\n"
+  },
+  {
+    "name": "check lets two Fernet declarations share a setting",
+    "file": "src/declare.rt",
+    "old": "            if same_text(f.name, fernet[j].name) || same_text(f.setting, fernet[j].setting) {",
+    "new": "            if same_text(f.name, fernet[j].name) {"
+  },
+  {
+    "name": "check accepts an empty setting",
+    "file": "src/declare.rt",
+    "old": "        if f.name.len() == 0 || f.setting.len() == 0 {",
+    "new": "        if f.name.len() == 0 {"
+  }
+]

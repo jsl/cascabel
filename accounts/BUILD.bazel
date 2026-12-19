@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_accounts: the pure half of the account flows, plain Rattle with contracts (crate root
+# src/lib.rt, specs in specs/, proofs in proofs/). A build proves it; what is proved is in
+# PROOF-STATUS.md and status.json. tests/, broken/, examples/ and shell/ are not in this crate
+# (shell/ is the Rust-dialect crate cascabel_accounts_shell, a separate target).
+rattle_library(
+    name = "cascabel_accounts",
+    deps = [
+        "//crypto:cascabel_crypto",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

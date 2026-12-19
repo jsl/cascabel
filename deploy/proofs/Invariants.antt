@@ -1,0 +1,103 @@
+-- Loop invariants and measures for crate `cascabel_deploy`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_or, cond, drop, eqb, false, leb, length, ltb, min, not,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_deploy.crate.given use
+    backup-is_sorted_asc-given, backup-select_expired_backups-given, proxy-compute_mask-given,
+    proxy-copy_bytes-given, proxy-first_untrusted_rtl-given, proxy-impl-Ipv4-format_bytes-given,
+    proxy-impl-TrustedProxies-from_cidrs-given, proxy-impl-TrustedProxies-is_trusted-given,
+    proxy-parse_ipv4-given, proxy-parse_xff_rtl-given, proxy-trim_ows-given,
+    proxy-valid_forwarded_host-given
+from Rattle.cascabel_deploy.specs use
+    all_host_bytes, all_ipv4_chars, cidr_mask, cidr_mask_from, first_untrusted, iota_range, is_trusted, sorted_asc
+
+abbrev pub proxy-parse_ipv4 {𝓁} : proxy-parse_ipv4-given {𝓁, _}
+proxy-parse_ipv4 = record {
+  loop-i = λ now. (7 ≤ length now.bytes.now) × (length now.bytes.now ≤ 15)
+    × (now.i ≤ length now.bytes.now) × (now.idx ≤ 3) × (now.digits ≤ 3) × (now.val ≤ 255)
+    × (all_ipv4_chars now.bytes.now ≡ all_ipv4_chars (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub proxy-valid_forwarded_host {𝓁} : proxy-valid_forwarded_host-given {𝓁, _}
+proxy-valid_forwarded_host = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (all_host_bytes now.bytes.now ≡ all_host_bytes (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub proxy-compute_mask {𝓁} : proxy-compute_mask-given {𝓁, _}
+proxy-compute_mask = record {
+  loop-i = λ now. (now.i ≤ now.prefix_len)
+    × (cidr_mask_from (now.prefix_len - now.i) now.prefix_len now.mask now.bit ≡ cidr_mask now.prefix_len);
+  loop-i-measure = λ now. now.prefix_len - now.i;
+}
+
+abbrev pub proxy-trim_ows {𝓁} : proxy-trim_ows-given {𝓁, _}
+proxy-trim_ows = record {
+  loop-s = λ now. (now.s ≤ now.e) × (now.e ≤ length now.bytes.now);
+  loop-s-measure = λ now. now.e - now.s;
+  loop-e = λ now. (now.s ≤ now.e) × (now.e ≤ length now.bytes.now);
+  loop-e-measure = λ now. now.e - now.s;
+}
+
+abbrev pub proxy-impl-Ipv4-format_bytes {𝓁} : proxy-impl-Ipv4-format_bytes-given {𝓁, _}
+proxy-impl-Ipv4-format_bytes = record {
+  loop-idx = λ now. now.idx ≤ 4;
+  loop-idx-measure = λ now. 4 - now.idx;
+}
+
+abbrev pub proxy-copy_bytes {𝓁} : proxy-copy_bytes-given {𝓁, _}
+proxy-copy_bytes = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now) × (now.out ++ drop now.i now.bytes.now ≡ now.bytes.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub proxy-parse_xff_rtl {𝓁} : proxy-parse_xff_rtl-given {𝓁, _}
+proxy-parse_xff_rtl = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.bytes.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+  loop-rem = λ now. now.rem ≤ length now.spans;
+  loop-rem-measure = λ now. now.rem;
+}
+
+abbrev pub proxy-impl-TrustedProxies-is_trusted {𝓁} : proxy-impl-TrustedProxies-is_trusted-given {𝓁, _}
+proxy-impl-TrustedProxies-is_trusted = record {
+  loop-i = λ now. (now.i ≤ length now.self.now.blocks)
+    × (is_trusted now.self.now.blocks now.ip ≡ is_trusted (drop now.i now.self.now.blocks) now.ip);
+  loop-i-measure = λ now. length now.self.blocks - now.i;
+}
+
+abbrev pub proxy-first_untrusted_rtl {𝓁} : proxy-first_untrusted_rtl-given {𝓁, _}
+proxy-first_untrusted_rtl = record {
+  loop-i = λ now. (now.i ≤ length now.ips_rtl.now)
+    × (first_untrusted now.proxies.now.blocks now.peer_ip now.ips_rtl.now
+         ≡ first_untrusted now.proxies.now.blocks now.peer_ip (drop now.i now.ips_rtl.now));
+  loop-i-measure = λ now. length now.ips_rtl - now.i;
+}
+
+abbrev pub proxy-impl-TrustedProxies-from_cidrs {𝓁} : proxy-impl-TrustedProxies-from_cidrs-given {𝓁, _}
+proxy-impl-TrustedProxies-from_cidrs = record {
+  loop-i = λ now. (now.i ≤ length now.cidrs.now) × (now.blocks ++ drop now.i now.cidrs.now ≡ now.cidrs.now);
+  loop-i-measure = λ now. length now.cidrs - now.i;
+}
+
+abbrev pub backup-is_sorted_asc {𝓁} : backup-is_sorted_asc-given {𝓁, _}
+backup-is_sorted_asc = record {
+  loop-i = λ now. (now.i + 1 ≤ length now.timestamps.now)
+    × (sorted_asc now.timestamps.now ≡ sorted_asc (drop now.i now.timestamps.now));
+  loop-i-measure = λ now. length now.timestamps - now.i;
+}
+
+abbrev pub backup-select_expired_backups {𝓁} : backup-select_expired_backups-given {𝓁, _}
+backup-select_expired_backups = record {
+  loop-i = λ now. (now.i ≤ now.prune_count)
+    × (now.prune_count ≡ length now.sorted_timestamps.now - now.policy.now.keep_count)
+    × (now.expired ≡ iota_range 0 now.i);
+  loop-i-measure = λ now. now.prune_count - now.i;
+}

@@ -1,0 +1,30 @@
+-- Loop invariants and measures for crate `cascabel_webhook`. What a build checked of them is
+-- in ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_webhook.crate.given use push_all-given, decimal-given, impl-ReplayGuard-admit-given
+
+abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
+push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub decimal {𝓁} : decimal-given {𝓁, _}
+decimal = record {
+  loop-div = λ now. ⊤;
+  loop-div-measure = λ now. now.div;
+}
+
+abbrev pub impl-ReplayGuard-admit {𝓁} : impl-ReplayGuard-admit-given {𝓁, _}
+impl-ReplayGuard-admit = record {
+  loop-i = λ now. (now.i ≤ length now.prior.now) × (length now.kept ≤ now.self.old.capacity)
+    × (now.self.old.capacity ≡ now.args.self.old.capacity);
+  loop-i-measure = λ now. length now.prior - now.i;
+}

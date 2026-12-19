@@ -1,0 +1,32 @@
+-- Proof root of client_expr (proof lane, 2026-12-18).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Traits.Clone use exact_clones, exact_copies
+from native.List use lengths
+from std.List use append-nil, append_assoc
+from Rattle.client_expr.specs.Facts use
+    embed_values-length, embed_values-append, embed_values-at, field_tys-length, field_tys-at, embed_nodes-length,
+    clamp_all-append, embed_nodes-drop, embed_nodes-drop-end, embed_values-set, read_all-step, read_all-end,
+    set_pairs-step, embed_valss-append, frame_blocks-append, frame_blocks-le, frame_blocks-set-each, frame_blocks-last, rev_onto-snoc, take-last, set_pairs-end-count,
+    msg_shape_at-at, msg_shape_at-past, shape_at-at, shape_at-past, proc_arity-at, field_ty_at-at, field_ty_at-past, call_arg_vals-step, call_arg_vals-end, embed_tys-length, embed_tys-append, ty_at-embed_tys, ty_at-field_tys, ty_at-field_tys-past, set_pairs-end-list, clamp_in_range, clamp_identity,
+    bytes_eq-refl, bytes_eq-length, bytes_eq-at, rm_from-zero, rm_from-neg, digits_fuel-lt, digits_fuel-ge,
+    rm_from-skip, rm_from-keep-neg, rm_from-keep-ne, take_drop-step, take_drop-end-count, take_drop-end-list, set_at-past
+from std.List use reverse-cons, reverse-append
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from native.List use drop_of_length-le, take-length
+
+from Rattle.client_expr.specs.Facts use is_int_text-alt, to_int_text-alt, pow10-mono, int_text-bound, digits_value-step, ordered-from-refs, rev_onto-snoc, take-last, all_below-snoc, all_below-suc, all_below-take, all_below-get, int_text-digits, sign_len-at0, sign_len-nil
+
+pub mod Twins
+pub mod Answers
+
+pub ruleset default_tactic = (with_elements, exact_clones, exact_copies, append-nil, append_assoc, lengths,
+    embed_values-length, embed_values-append, embed_values-at, field_tys-length, field_tys-at, embed_nodes-length,
+    clamp_all-append, embed_nodes-drop, embed_nodes-drop-end, embed_values-set, clamp_in_range, clamp_identity,
+    bytes_eq-refl, bytes_eq-length, bytes_eq-at, rm_from-zero, rm_from-neg, digits_fuel-lt, digits_fuel-ge, rm_from-skip, rm_from-keep-neg, rm_from-keep-ne, reverse-cons, reverse-append, drop_next, take_next,
+    drop_of_length-le, take-length, read_all-step, read_all-end, take_drop-step, take_drop-end-count, take_drop-end-list,
+    set_at-past, embed_valss-append, frame_blocks-append, frame_blocks-le, frame_blocks-set-each, frame_blocks-last, rev_onto-snoc, take-last, all_below-snoc, all_below-suc, all_below-take, all_below-get, int_text-bound, digits_value-step, int_text-digits, sign_len-at0, sign_len-nil,
+    msg_shape_at-at, msg_shape_at-past, shape_at-at, shape_at-past, proc_arity-at, field_ty_at-at, field_ty_at-past, call_arg_vals-step, call_arg_vals-end, embed_tys-length, embed_tys-append, ty_at-embed_tys, ty_at-field_tys, ty_at-field_tys-past)

@@ -1,0 +1,151 @@
+-- The theorem (WASM-DESIGN.md §4.5): the contract of `client_wasm::compile`.
+--
+-- STATUS: a complete statement with no hole (lane/wasm-p8-p9); NOT PROVED. `compile`'s
+-- `ensures` names `Correct`, so the crate's theorem step has it as an open goal. What is proved
+-- towards it is listed in ../PROOF-STATUS.md.
+--
+-- What the statement covers, per command family, and what it does not (yet):
+--   * the module decodes from the bytes and is valid (`decodes`, `valid_`; P2, P9a);
+--   * instantiation gives the §2.3 header and an unmounted store;
+--   * `mount`: a malformed model blob returns NONE; a well-formed one either (when the
+--     prover's resource predicate `FitsMount` holds) returns the count of a stream that IS the
+--     canonical build of the island (`build_with`, with the real handler metadata `on_at`)
+--     followed by commands that touch no DOM and start exactly the active timers, with the model
+--     held in memory; or traps / returns NONE leaving the module unmounted;
+--   * `step`: when `Fits` holds, the stream's DOM commands carry a DOM that shows the old model
+--     to one that shows the new model, the timers move from `active` of the old model to that
+--     of the new, and memory holds the new model; when it does not hold, the call TRAPS and memory
+--     still holds the OLD model (the atomic commit, P6): never a partial stream that returns.
+--   NOT in the statement yet (each needs a twin that client_expr's specs do not have:
+--   `SChecked.arm_effects` is `[]` in `embed_checked`, and there is no `active_listens`):
+--   effects (REFRESH / CALL / RELOAD agree with the fired effects) and listens (LISTEN /
+--   UNLISTEN agree with the active channels). `Fits` / `FitsMount` are computable checks chosen by the
+--   prover; P9b is the open lemma that they hold below explicit size bounds.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, length, ◌≡◌, ◌∷◌, ◌++◌, ◌≤◌
+from std.Logic use Empty, ◌⊎◌
+from std.Option use some
+from Rattle.wasm_spec.specs.Syntax use Module
+from Rattle.wasm_spec.specs.Binary use Decodes
+from Rattle.wasm_spec.specs.Valid use valid, nth
+from Rattle.wasm_spec.specs.Exec use Store, Val, v32, Outcome, returns, traps, instantiate, read_bytes
+from Rattle.wasm_spec.specs.Logic use Runs
+from Rattle.client_expr.types use Checked
+from Rattle.client_expr.specs use SChecked, SValue, SStep, step, active, embed_checked, is_some
+from Rattle.client_wasm.specs.Blob use decode_model, decode_message, SMessage, le
+from Rattle.client_wasm.specs.Stream use Cmd, read_stream
+from Rattle.client_wasm.specs.Dom use Dom, empty, apply_all, dom_cmds, timers, html, handles, tbl_get
+from Rattle.client_wasm.specs.View use build_with
+from Rattle.client_wasm.specs.Layout use Limits, Layout, l_ok, layout
+from Rattle.client_wasm.specs.Embed use on_at, c_tys, c_payloads
+from Rattle.client_wasm.specs.Lemmas.Commit use HoldsModel, StaticPreserved
+
+abbrev pub none32 : ℕ
+none32 = 4294967295
+
+abbrev pub Not : Type 0 → Type 0
+Not A = A → Empty
+
+-- §2.3: "CSB1" (0x31425343), ABI 1, in_ptr, in_cap, out_ptr, out_cap at address 0.
+abbrev pub Header : Limits → Layout → Store → Type 0
+Header lim lay s = read_bytes 0 24 (Store.mem s) ≡ some (le 4 826430275 ++ le 4 1 ++ le 4 (Layout.in_ptr lay)
+    ++ le 4 (Limits.in_cap lim) ++ le 4 (Layout.out_ptr lay) ++ le 4 (Limits.out_cap lim))
+
+-- Global 3 (`mounted`) is 0.
+abbrev pub Unmounted : Store → Type 0
+Unmounted s = nth 3 (Store.globals s) ≡ some (v32 0)
+
+-- The shim wrote `b` at `in_ptr`, and it fits `in_cap`.
+abbrev pub Input : Limits → Layout → Store → List ℕ → Type 0
+Input lim lay s b = (length b ≤ Limits.in_cap lim) × (read_bytes (Layout.in_ptr lay) (length b) (Store.mem s) ≡ some b)
+
+-- The `length cmds` entries at `out_ptr` read back as `cmds`.
+abbrev pub Stream : Layout → Store → List Cmd → Type 0
+Stream lay s cmds = read_stream (Store.mem s) (Layout.out_ptr lay) (length cmds) ≡ Some cmds
+
+-- The canonical DOM of island `c` at model `m`, with its real handler metadata.
+abbrev pub dom_with : Checked → List SValue → Dom
+dom_with c m = apply_all (build_with (on_at c) (embed_checked c) m) empty
+
+-- View.antt's `Shows`, against `dom_with` (`Shows` itself compares against erased metadata).
+pub record ShowsW (c : Checked) (m : List SValue) (d : Dom) : Type 0 where
+  pub has_root : is_some (Dom.root d) ≡ true
+  pub html_eq : html d ≡ html (dom_with c m)
+  pub handles_eq : handles d ≡ handles (dom_with c m)
+  pub refs_eq : (r : ℕ) → is_some (tbl_get (Dom.insts d) r) ≡ is_some (tbl_get (Dom.insts (dom_with c m)) r)
+
+abbrev pub ReturnedWith : Outcome → ℕ → (Store → Type 0) → Type 0
+ReturnedWith (returns s (v32 n ∷ [])) k P = (n ≡ k) × P s
+ReturnedWith _ k P = Empty
+
+abbrev pub TrappedWith : Outcome → (Store → Type 0) → Type 0
+TrappedWith (traps s) P = P s
+TrappedWith _ P = Empty
+
+abbrev pub falses : ℕ → List Bool
+falses zero = []
+falses (suc n) = false ∷ falses n
+
+-- What `mount` must give once the blob decoded to `m`.
+abbrev pub MountedPost : Checked → Layout → (List SValue → Store → Type 0) → (List SValue → Bool)
+    → List SValue → Outcome → Type 0
+MountedPost c lay Holds FitsMount m o =
+    (FitsMount m ≡ true → (cmds : List Cmd) × (rest : List Cmd)
+        × ReturnedWith o (length cmds) (λ s'. Holds m s' × Stream lay s' cmds)
+        × (cmds ≡ build_with (on_at c) (embed_checked c) m ++ rest)
+        × (dom_cmds rest ≡ [])
+        × (timers rest (falses (length (active (embed_checked c) m))) ≡ active (embed_checked c) m))
+    × (Not (FitsMount m ≡ true) → (TrappedWith o Unmounted ⊎ ReturnedWith o none32 Unmounted))
+
+abbrev pub MountPostOf : Checked → Layout → (List SValue → Store → Type 0) → (List SValue → Bool)
+    → Option (List SValue) → Outcome → Type 0
+MountPostOf c lay Holds FitsMount None o = ReturnedWith o none32 Unmounted
+MountPostOf c lay Holds FitsMount (Some m) o = MountedPost c lay Holds FitsMount m o
+
+-- What `step` must give for message `msg` from model `m`, shown as `D`.
+abbrev pub StepPost : Checked → Layout → (List SValue → Store → Type 0) → (List SValue → SMessage → Bool)
+    → List SValue → SMessage → Dom → Outcome → Type 0
+StepPost c lay Holds Fits m msg D o =
+    (Fits m msg ≡ true → (cmds : List Cmd)
+        × ReturnedWith o (length cmds)
+            (λ s'. Holds (SStep.model (step (embed_checked c) m (SMessage.tag msg) (SMessage.arg msg) (SMessage.now msg))) s'
+                   × Stream lay s' cmds)
+        × ShowsW c (SStep.model (step (embed_checked c) m (SMessage.tag msg) (SMessage.arg msg) (SMessage.now msg)))
+            (apply_all (dom_cmds cmds) D)
+        × (timers cmds (active (embed_checked c) m)
+            ≡ active (embed_checked c) (SStep.model (step (embed_checked c) m (SMessage.tag msg) (SMessage.arg msg) (SMessage.now msg)))))
+    × (Not (Fits m msg ≡ true) → TrappedWith o (λ s'. Holds m s'))
+
+-- The export names `mount` and `step`.
+abbrev pub n_mount : List ℕ
+n_mount = 109 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ []
+
+abbrev pub n_step : List ℕ
+n_step = 115 ∷ 116 ∷ 101 ∷ 112 ∷ []
+
+pub record Correct (c : Checked) (lim : Limits) (bytes : List ℕ) : Type 0 where
+  pub «module» : Module
+  pub decodes : Decodes bytes «module»
+  pub valid_ : valid «module» ≡ true
+  -- The compiler's layout choice, and what static data must stay intact.
+  pub lay : Layout
+  pub static_end : ℕ
+  pub layout_ok : layout (length (c_tys c)) static_end lim ≡ l_ok lay
+  pub StaticOk : List ℕ → Bool
+  pub static_preserved : StaticPreserved (λ mem. StaticOk mem ≡ true) static_end
+  -- Resource checks (computable): when one fails, the call refuses (trap / NONE) without effect.
+  pub FitsMount : List SValue → Bool
+  pub Fits : List SValue → SMessage → Bool
+  pub start : (s : Store) × (instantiate «module» ≡ some s) × Header lim lay s × Unmounted s × (StaticOk (Store.mem s) ≡ true)
+  pub mounts : (s : Store) (blob : List ℕ) → Unmounted s → StaticOk (Store.mem s) ≡ true → Input lim lay s blob →
+      Runs «module» s n_mount (v32 (length blob) ∷ [])
+        (MountPostOf c lay (HoldsModel static_end lim lay (λ mem. StaticOk mem ≡ true) (embed_checked c)) FitsMount (decode_model (c_tys c) blob))
+  pub steps : (s : Store) (m : List SValue) (inb : List ℕ) (D : Dom) →
+      HoldsModel static_end lim lay (λ mem. StaticOk mem ≡ true) (embed_checked c) m s → Input lim lay s inb → ShowsW c m D →
+      Runs «module» s n_step (v32 (length inb) ∷ [])
+        (StepPost c lay (HoldsModel static_end lim lay (λ mem. StaticOk mem ≡ true) (embed_checked c)) Fits m (decode_message (c_payloads c) inb) D)
+
+-- `Wasm`'s ghost field: these bytes are a correct module for SOME checked island and limits.
+abbrev pub Compiled : List ℕ → Type 0
+Compiled bytes = (c : Checked) × (lim : Limits) × Correct c lim bytes

@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Tenant-scoped persistence (src/lib.rs, src/scoped.rs, Rust dialect) over db_runtime and the
+# proved rule //scope/rule. No contracts of its
+# own; the dialect is proved safe without handwritten proofs. If a construct here gets no
+# proof, add `proved = False`.
+rattle_library(
+    name = "cascabel_scope",
+    deps = [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//scope/rule:cascabel_scope_rule",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

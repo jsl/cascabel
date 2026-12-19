@@ -1,0 +1,27 @@
+// Typed errors for pure static asset validation, fingerprinting, and manifest construction.
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum AssetError {
+    InvalidPrefix,
+    InvalidPath,
+    PathTooLong,
+    InvalidDigest,
+    InvalidEtag,
+    ManifestFull,
+    DuplicatePath,
+}
+
+impl AssetError {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            AssetError::InvalidPrefix => "invalid-prefix",
+            AssetError::InvalidPath => "invalid-path",
+            AssetError::PathTooLong => "path-too-long",
+            AssetError::InvalidDigest => "invalid-digest",
+            AssetError::InvalidEtag => "invalid-etag",
+            AssetError::ManifestFull => "manifest-full",
+            AssetError::DuplicatePath => "duplicate-path",
+        }
+    }
+}

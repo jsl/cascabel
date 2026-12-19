@@ -1,0 +1,297 @@
+{
+"island": "stopwatch",
+"steps": [
+{
+"msg": null,
+"model": {
+"running": false,
+"started_at": 0,
+"banked": 0,
+"now": 0,
+"skew": 0,
+"laps": 0
+},
+"effects": [],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:00</span><button>Start</button><button hidden>Stop</button><button>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"0\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">0</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+false
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 0,
+"arg": null,
+"now": 5000
+},
+"model": {
+"running": false,
+"started_at": 0,
+"banked": 0,
+"now": 0,
+"skew": 5000,
+"laps": 0
+},
+"effects": [],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:00</span><button>Start</button><button hidden>Stop</button><button>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"0\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">0</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+false
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 2,
+"arg": null,
+"now": 6000
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 1000,
+"skew": 5000,
+"laps": 0
+},
+"effects": [],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:00</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"0\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">0</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 1,
+"arg": null,
+"now": 7500
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 2500,
+"skew": 5000,
+"laps": 0
+},
+"effects": [],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:01</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"1500\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">0</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 5,
+"arg": null,
+"now": 9000
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 2500,
+"skew": 5000,
+"laps": 0
+},
+"effects": [
+[
+"call",
+0,
+{
+"elapsed_ms": 1500
+},
+6,
+7
+]
+],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:01</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"1500\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">0</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 6,
+"arg": {
+"count": 1
+},
+"now": 9100
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 2500,
+"skew": 5000,
+"laps": 1
+},
+"effects": [],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:01</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"1500\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">1</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 7,
+"arg": {
+"e": 5,
+"i": []
+},
+"now": 9200
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 2500,
+"skew": 5000,
+"laps": 1
+},
+"effects": [],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:01</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"1500\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">1</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 8,
+"arg": {
+"count": 3
+},
+"now": 9300
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 2500,
+"skew": 5000,
+"laps": 3
+},
+"effects": [
+[
+"reload",
+"lap_list",
+"/laps",
+-1,
+-1
+]
+],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:01</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"1500\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">3</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 9,
+"arg": null,
+"now": 9400
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 2500,
+"skew": 5000,
+"laps": 3
+},
+"effects": [
+[
+"reload",
+"lap_list",
+"/laps",
+-1,
+-1
+]
+],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:01</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"1500\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">3</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 6,
+"arg": {
+"count": -1
+},
+"now": 9500
+},
+"model": {
+"running": true,
+"started_at": 1000,
+"banked": 0,
+"now": 2500,
+"skew": 5000,
+"laps": -1
+},
+"effects": [],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:01</span><button hidden>Start</button><button>Stop</button><button disabled>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"1500\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">-1</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+true
+],
+"listens": [
+true
+]
+},
+{
+"msg": {
+"tag": 3,
+"arg": null,
+"now": 10000
+},
+"model": {
+"running": false,
+"started_at": 1000,
+"banked": 4000,
+"now": 5000,
+"skew": 5000,
+"laps": -1
+},
+"effects": [
+[
+"refresh",
+"save",
+"entries",
+-1,
+-1
+]
+],
+"html": "<div class=\"stopwatch\"><span class=\"elapsed\" role=\"timer\">00:00:04</span><button>Start</button><button hidden>Stop</button><button>Reset</button><form id=\"save\" method=\"post\" action=\"/timer/stop\"><input type=\"hidden\" name=\"elapsed_ms\" value=\"4000\"></form><ul id=\"entries\" class=\"entries\"></ul><button>Lap</button><span class=\"laps\">-1</span><ol id=\"lap_list\"></ol></div>",
+"subs": [
+false
+],
+"listens": [
+true
+]
+}
+]
+}

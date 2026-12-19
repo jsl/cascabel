@@ -1,0 +1,146 @@
+//! Text search without caller text in SQL.
+//!
+//! `prefix_upper` turns "starts with p" into the half-open range `[p, prefix_upper(p))`, two
+//! bound comparisons that every backend evaluates the same way (byte order, which for UTF-8
+//! is code-point order). `like_escape` is the escaping a `LIKE ... ESCAPE '\'` pattern needs;
+//! `db_query` has no LIKE filter yet (see ../PROOF-STATUS.md, "Seams"), so it is ready for that
+//! and proved, but no statement uses it today.
+
+/// The code point after `c`, skipping the surrogate gap; `None` after U+10FFFF.
+#[total]
+fn next_scalar(c: u32) -> Option<u32>
+    ensures { (n : ℕ) → result ≡ Some n → n ≤ 1114111 }
+{
+    if c >= 0x10FFFF {
+        None
+    } else if c == 0xD7FF {
+        Some(0xE000)
+    } else {
+        Some(c + 1)
+    }
+}
+
+/// Whether `b` continues a UTF-8 character (10xxxxxx).
+#[total]
+fn is_continuation(b: u8) -> bool {
+    b >= 128 && b < 192
+}
+
+/// Whether the byte at `i` continues a character.
+#[total]
+fn continues(bytes: &[u8], i: usize) -> bool {
+    match bytes.get(i) {
+        Some(b) => is_continuation(*b),
+        None => false,
+    }
+}
+
+/// Where the character that ends at `end` starts: up to three continuation bytes back.
+#[total]
+fn char_start(bytes: &[u8], end: usize) -> usize
+    requires { 0 < end }
+    ensures { result < end }
+{
+    let mut s: usize = end - 1;
+    if s > 0 && continues(bytes, s) {
+        s -= 1;
+        if s > 0 && continues(bytes, s) {
+            s -= 1;
+            if s > 0 && continues(bytes, s) {
+                s -= 1;
+            }
+        }
+    }
+    s
+}
+
+/// The code point of the UTF-8 character `c` (one to four bytes); `None` for anything else.
+#[total]
+fn decode(c: &[u8]) -> Option<u32> {
+    match c {
+        [a] => Some(u32::from(*a)),
+        [a, b] => Some(u32::from(*a % 32) * 64 + u32::from(*b % 64)),
+        [a, b, d] => Some(u32::from(*a % 16) * 4096 + u32::from(*b % 64) * 64 + u32::from(*d % 64)),
+        [a, b, d, e] => Some(
+            u32::from(*a % 8) * 262144 + u32::from(*b % 64) * 4096 + u32::from(*d % 64) * 64 + u32::from(*e % 64),
+        ),
+        _ => None,
+    }
+}
+
+/// Appends the UTF-8 bytes of code point `n` (at most U+10FFFF).
+#[total]
+fn push_utf8(out: &mut Vec<u8>, n: u32)
+    requires { n ≤ 1114111 }
+{
+    if n < 128 {
+        out.push(n as u8);
+    } else if n < 2048 {
+        out.push((192 + n / 64) as u8);
+        out.push((128 + n % 64) as u8);
+    } else if n < 65536 {
+        out.push((224 + n / 4096) as u8);
+        out.push((128 + n / 64 % 64) as u8);
+        out.push((128 + n % 64) as u8);
+    } else {
+        out.push((240 + n / 262144) as u8);
+        out.push((128 + n / 4096 % 64) as u8);
+        out.push((128 + n / 64 % 64) as u8);
+        out.push((128 + n % 64) as u8);
+    }
+}
+
+/// The least string above every string that starts with `prefix`: drop trailing U+10FFFF
+/// characters, then replace the last character by the next code point. `None` when there is
+/// no such string (empty prefix, or only U+10FFFF characters): the range is then unbounded above.
+#[total]
+pub fn prefix_upper(prefix: &str) -> Option<String> {
+    let bytes = prefix.as_bytes();
+    let mut end: usize = bytes.len();
+    while end > 0 {
+        let start = char_start(bytes, end);
+        let c = match bytes.get(start..end) {
+            Some(c) => c,
+            None => return None,
+        };
+        let code = match decode(c) {
+            Some(code) => code,
+            None => return None,
+        };
+        match next_scalar(code) {
+            Some(n) => {
+                if n > 1114111 {
+                    return None;
+                }
+                let mut out: Vec<u8> = match bytes.get(..start) {
+                    Some(head) => head.to_vec(),
+                    None => return None,
+                };
+                push_utf8(&mut out, n);
+                return match String::from_utf8(out) {
+                    Ok(s) => Some(s),
+                    Err(_) => None,
+                };
+            }
+            None => {}
+        }
+        end = start;
+    }
+    None
+}
+
+/// `\`, `%` and `_` each get a `\` in front; every other byte is copied. With `ESCAPE '\'`
+/// the pattern then matches exactly the bytes of `term`, never a wildcard.
+#[total]
+pub fn like_escape(term: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.like_escape term.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in term {
+        if b == 92 || b == 37 || b == 95 {
+            out.push(92);
+        }
+        out.push(b);
+    }
+    out
+}

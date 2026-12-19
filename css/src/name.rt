@@ -1,0 +1,181 @@
+// Names: namespaces `[a-z][a-z0-9]*` (1..24 bytes) and class names `[a-z][a-z0-9-]*`
+// (1..48 bytes), the emitted class name `ns_name`, and byte-string comparison and
+// membership. A namespace has no `_`, so naming is injective (`specs.class_name-injective`):
+// the class `ns_name` in the `.css` file names exactly one (namespace, name) pair, and two
+// namespaces never share a class.
+
+use crate::{CssError, Name, Namespace, MAX_NAME_BYTES, MAX_NAMESPACE_BYTES};
+
+/// Appends `bytes` to `out`.
+#[total]
+pub(crate) fn push_slice(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+#[total]
+pub(crate) fn is_lower(b: u8) -> bool
+    ensures { result ≡ specs.is_lower b }
+{
+    b >= 97 && b <= 122
+}
+
+#[total]
+fn is_ns_byte(b: u8) -> bool
+    ensures { result ≡ specs.ns_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+}
+
+#[total]
+fn is_name_byte(b: u8) -> bool
+    ensures { result ≡ specs.name_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+}
+
+#[total]
+fn all_ns_bytes(t: &[u8]) -> bool
+    ensures { result ≡ specs.ns_bytes t.now }
+{
+    for &b in t {
+        if !is_ns_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn all_name_bytes(t: &[u8]) -> bool
+    ensures { result ≡ specs.name_bytes t.now }
+{
+    for &b in t {
+        if !is_name_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+pub(crate) fn starts_lower(t: &[u8]) -> bool
+    ensures { result ≡ specs.starts_lower t.now }
+{
+    for &b in t {
+        return is_lower(b);
+    }
+    false
+}
+
+/// Whether `t` is a valid namespace.
+#[total]
+pub fn is_namespace(t: &[u8]) -> bool
+    ensures { result ≡ specs.ns_ok t.now }
+{
+    starts_lower(t) && t.len() <= MAX_NAMESPACE_BYTES && all_ns_bytes(t)
+}
+
+/// Whether `t` is a valid class name.
+#[total]
+pub fn is_name(t: &[u8]) -> bool
+    ensures { result ≡ specs.name_ok t.now }
+{
+    starts_lower(t) && t.len() <= MAX_NAME_BYTES && all_name_bytes(t)
+}
+
+impl Namespace {
+    /// `Ok` exactly for a valid namespace, holding its bytes.
+    #[total]
+    pub fn parse(t: &[u8]) -> Result<Namespace, CssError>
+        ensures ok { (n : types.Namespace) → result ≡ Ok n → n.bytes ≡ t.now }
+        ensures refused { specs.ns_ok t.now ≡ false → result ≡ Err types.CssError.InvalidName }
+        ensures accepted { (e : _) → result ≡ Err e → specs.ns_ok t.now ≡ false }
+    {
+        if !is_namespace(t) {
+            return Err(CssError::InvalidName);
+        }
+        let mut bytes = Vec::new();
+        push_slice(&mut bytes, t);
+        Ok(Namespace { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+        ensures valid { specs.ns_ok result.now ≡ true }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+impl Name {
+    /// `Ok` exactly for a valid class name, holding its bytes.
+    #[total]
+    pub fn parse(t: &[u8]) -> Result<Name, CssError>
+        ensures ok { (n : types.Name) → result ≡ Ok n → n.bytes ≡ t.now }
+        ensures refused { specs.name_ok t.now ≡ false → result ≡ Err types.CssError.InvalidName }
+        ensures accepted { (e : _) → result ≡ Err e → specs.name_ok t.now ≡ false }
+    {
+        if !is_name(t) {
+            return Err(CssError::InvalidName);
+        }
+        let mut bytes = Vec::new();
+        push_slice(&mut bytes, t);
+        Ok(Name { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+        ensures valid { specs.name_ok result.now ≡ true }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+/// The emitted class name of `name` in `ns`: `ns_name`.
+#[total]
+pub fn class_name(ns: &Namespace, name: &Name) -> Vec<u8>
+    ensures { result ≡ specs.class_name ns.now.bytes name.now.bytes }
+{
+    let mut out = Vec::new();
+    push_slice(&mut out, ns.bytes.as_slice());
+    out.push(95);
+    push_slice(&mut out, name.bytes.as_slice());
+    out
+}
+
+/// Byte-string equality.
+#[total]
+pub fn bytes_equal(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.eq_bytes a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `t` is one of `names`.
+#[total]
+pub fn contains_name(names: &[Vec<u8>], t: &[u8]) -> bool
+    ensures { result ≡ specs.mem_bytes t.now names.now }
+{
+    for n in names {
+        if bytes_equal(t, n.as_slice()) {
+            return true;
+        }
+    }
+    false
+}

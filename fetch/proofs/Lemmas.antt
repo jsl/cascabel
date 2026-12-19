@@ -1,0 +1,18 @@
+-- Lemmas about the specs that the code's proofs need: the byte-class predicates over a
+-- concatenation.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_fetch.specs use all_target, all_prefix, all_host, all_token
+
+pub all_target-append : (xs ys : List ℕ) → all_target (xs ++ ys) ≡ (all_target xs && all_target ys)
+all_target-append [] ys = refl
+all_target-append (x ∷ rest) ys = let r = all_target-append rest ys in grind (r)
+
+-- A declared prefix is a valid start of a target.
+pub prefix-target : (xs : List ℕ) → all_prefix xs ≡ true → all_target xs ≡ true
+prefix-target [] h = refl
+prefix-target (x ∷ rest) h = let r = prefix-target rest (grind (h)) in grind (h, r)

@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Outbound email's pure half: plain Rattle with contracts (crate root src/lib.rt, specs in
+# specs/, proofs in proofs/). A build proves it; what is proved is in PROOF-STATUS.md.
+# mailer/ is the Rust-dialect shell (its own package); tests/, examples/ and broken/ are
+# built by check-with-rattle.sh and are not part of the crate.
+rattle_library(
+    name = "cascabel_mail",
+    deps = [
+        "//core:cascabel_core",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

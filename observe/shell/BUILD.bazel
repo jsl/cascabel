@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Observability's IO half, in the Rust dialect: sinks, the clock, request ids from
+# getrandom, the metrics registry and `describe`. Tested, not proved.
+rattle_library(
+    name = "cascabel_observe_shell",
+    deps = [
+        "//authz:cascabel_authz",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+    # new_request_id's fallback counter is a `static AtomicU64`.
+    const_eval = True,
+)

@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "production_store",
+    deps = [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//jobs/worker:cascabel_jobs_worker",
+        "//link/commands:cascabel_delivery",
+        "//link/commands/jobs:cascabel_delivery_jobs",
+        "//link/scoped_jobs:cascabel_scoped_jobs",
+        "//scope/command:cascabel_command",
+        "@rattle//library/std",
+    ],
+)

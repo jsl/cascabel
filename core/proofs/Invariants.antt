@@ -1,0 +1,249 @@
+-- Loop invariants and measures for the core crate.
+--
+-- Checked: the proved build of the crate accepts every one (../PROOF-STATUS.md).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?
+from Rattle.cascabel_core.crate.given use
+    push_all-given, push_text_escaped-given, push_attribute_escaped-given, is_valid_name-given,
+    bytes_equal-given, span_equals_ignore_case-given, span_equals-given, percent_decode-given,
+    percent_encode-given, split_urlencoded-given, push_json_string-given, find_head_end-given,
+    parse_decimal-given, is_token_span-given, split_lines-given, parse_request_line-given,
+    parse_header_line-given, parse_head-given, split_path-given, match_path-given,
+    is_pattern_prefix-given, is_href-given, is_header_value-given, parse_u64-given, is_clean_segment-given,
+    is_literal_segment-given, is_clean_path-given, path_part-given, is_data_name-given,
+    impl-PathBuilder-from_static-given
+from Rattle.cascabel_core.specs use
+    escape_text, escape_attribute, all_name_bytes, all_href_bytes, header_value_ok, decode, encode,
+    json_escape, decimal, all_digits, spans_in_bounds, pairs_in_bounds, free_of, all_unreserved, clean_segment,
+    all_clean, path_segments, all_data_name_bytes, u64_ok, slices, cut, segments_from,
+    find_head_end_from, split_lines_from,
+    split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices
+from Rattle.cascabel_core.specs use path_part as specs-path_part, find_head_end as specs-find_head_end,
+    split_lines as specs-split_lines
+
+abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
+push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub push_text_escaped {𝓁} : push_text_escaped-given {𝓁, _}
+push_text_escaped = record {
+  loop-b = λ now. now.out.old ++ escape_text now.b-iterator ≡ now.args.out.old ++ escape_text now.text.now;
+}
+
+abbrev pub push_attribute_escaped {𝓁} : push_attribute_escaped-given {𝓁, _}
+push_attribute_escaped = record {
+  loop-b = λ now.
+    now.out.old ++ escape_attribute now.b-iterator ≡ now.args.out.old ++ escape_attribute now.value.now;
+}
+
+abbrev pub is_valid_name {𝓁} : is_valid_name-given {𝓁, _}
+is_valid_name = record {
+  loop-b = λ now. (now.ok && all_name_bytes now.b-iterator) ≡ all_name_bytes now.name.now;
+}
+
+abbrev pub bytes_equal {𝓁} : bytes_equal-given {𝓁, _}
+bytes_equal = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now)
+    × ((j : ℕ) → j < now.i → get_elem? now.a.now j ≡ get_elem? now.b.now j);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub span_equals_ignore_case {𝓁} : span_equals_ignore_case-given {𝓁, _}
+span_equals_ignore_case = record {
+  loop-i = λ now. (now.span.start ≤ now.span.end) × (now.span.end ≤ length now.bytes.now)
+    × (now.span.end - now.span.start ≡ length now.literal.now) × (now.i ≤ length now.literal.now);
+  loop-i-measure = λ now. length now.literal - now.i;
+}
+
+abbrev pub span_equals {𝓁} : span_equals-given {𝓁, _}
+span_equals = record {
+  loop-i = λ now. (now.span.start ≤ now.span.end) × (now.span.end ≤ length now.bytes.now)
+    × (now.span.end - now.span.start ≡ length now.literal.now) × (now.i ≤ length now.literal.now);
+  loop-i-measure = λ now. length now.literal - now.i;
+}
+
+abbrev pub percent_decode {𝓁} : percent_decode-given {𝓁, _}
+percent_decode = record {
+  loop-i = λ now. (now.i ≤ length now.input.now)
+    × (now.out ++ decode now.plus_as_space (drop now.i now.input.now) ≡ decode now.plus_as_space now.input.now);
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub percent_encode {𝓁} : percent_encode-given {𝓁, _}
+percent_encode = record {
+  loop-b = λ now. now.out ++ encode now.b-iterator ≡ encode now.input.now;
+}
+
+abbrev pub split_urlencoded {𝓁} : split_urlencoded-given {𝓁, _}
+split_urlencoded = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.input.now + 1)
+    × pairs_in_bounds (length now.input.now) now.pairs × (length now.pairs ≤ 256)
+    × (cond (leb now.i (length now.input.now))
+         (pair_slices now.input.now now.pairs ++ split_urlencoded_from (cut now.input.now now.start now.i) (drop now.i now.input.now))
+         (pair_slices now.input.now now.pairs)
+       ≡ split_urlencoded_list now.input.now);
+  loop-i-measure = λ now. length now.input + 1 - now.i;
+  loop-eq = λ now. (now.start ≤ now.eq) × (now.eq ≤ now.i) × (now.i ≤ length now.input.now)
+    × pairs_in_bounds (length now.input.now) now.pairs × (length now.pairs < 256)
+    × (split_pair_at_eq (cut now.input.now now.start now.eq) (cut now.input.now now.eq now.i)
+       ≡ split_pair_at_eq [] (cut now.input.now now.start now.i));
+  loop-eq-measure = λ now. now.i - now.eq;
+}
+
+abbrev pub push_json_string {𝓁} : push_json_string-given {𝓁, _}
+push_json_string = record {
+  loop-b = λ now.
+    now.out.old ++ json_escape now.b-iterator ≡ now.args.out.old ++ (34 ∷ json_escape now.text.now);
+}
+
+abbrev pub find_head_end {𝓁} : find_head_end-given {𝓁, _}
+find_head_end = record {
+  loop-i = λ now. (now.i ≤ length now.buffer.now)
+    × (find_head_end_from now.i (drop now.i now.buffer.now) ≡ specs-find_head_end now.buffer.now);
+  loop-i-measure = λ now. length now.buffer - now.i;
+}
+
+-- `value` holds the digits read so far, which are at most 15.
+abbrev pub parse_decimal {𝓁} : parse_decimal-given {𝓁, _}
+parse_decimal = record {
+  loop-b = λ now. (decimal now.value now.b-iterator ≡ decimal 0 now.text.now)
+    × (now.value < 10 ^ (length now.text.now - length now.b-iterator))
+    × (length now.b-iterator ≤ length now.text.now)
+    × (1 ≤ length now.text.now) × (length now.text.now ≤ 15)
+    × (all_digits now.text.now ≡ all_digits now.b-iterator);
+}
+
+abbrev pub is_token_span {𝓁} : is_token_span-given {𝓁, _}
+is_token_span = record {
+  loop-i = λ now. (now.span.end ≤ length now.bytes.now) × (now.span.start ≤ now.i);
+  loop-i-measure = λ now. now.span.end - now.i;
+}
+
+abbrev pub split_lines {𝓁} : split_lines-given {𝓁, _}
+split_lines = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.bytes.now)
+    × spans_in_bounds (length now.bytes.now) now.lines
+    × (slices now.bytes.now now.lines ++ split_lines_from (cut now.bytes.now now.start now.i) (drop now.i now.bytes.now)
+         ≡ specs-split_lines now.bytes.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub parse_request_line {𝓁} : parse_request_line-given {𝓁, _}
+parse_request_line = record {
+  loop-i = λ now. (now.line.start ≤ now.i) × (now.line.end ≤ length now.bytes.now)
+    × (now.line.start ≤ now.first) × (now.first ≤ now.line.end)
+    × (now.first ≤ now.second) × (now.second ≤ now.line.end) × (now.spaces ≤ 3)
+    × (now.i ≤ now.line.end) × (0 < now.spaces → now.first < now.i)
+    × (now.spaces < 2 → now.second ≡ now.line.end);
+  loop-i-measure = λ now. now.line.end - now.i;
+  loop-j = λ now. (now.target.end ≤ length now.bytes.now) × (now.target.start ≤ now.j);
+  loop-j-measure = λ now. now.target.end - now.j;
+}
+
+abbrev pub parse_header_line {𝓁} : parse_header_line-given {𝓁, _}
+parse_header_line = record {
+  loop-colon = λ now. (now.line.start ≤ now.colon) × (now.colon ≤ now.line.end)
+    × (now.line.end ≤ length now.bytes.now);
+  loop-colon-measure = λ now. now.line.end - now.colon;
+  loop-start = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now) × (now.name.end < now.start);
+  loop-start-measure = λ now. now.end - now.start;
+  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now) × (now.name.end < now.start);
+  loop-end-measure = λ now. now.end;
+  loop-k = λ now. (now.start ≤ now.k) × (now.end ≤ length now.bytes.now);
+  loop-k-measure = λ now. now.end - now.k;
+}
+
+abbrev pub parse_head {𝓁} : parse_head-given {𝓁, _}
+parse_head = record {
+  loop-n = λ now. spans_in_bounds (length now.head.now) now.lines
+    × pairs_in_bounds (length now.head.now) now.headers × (length now.headers ≤ 100);
+  loop-n-measure = λ now. length now.lines - now.n;
+}
+
+abbrev pub split_path {𝓁} : split_path-given {𝓁, _}
+split_path = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.path.now)
+    × spans_in_bounds (length now.path.now) now.segments
+    × (1 ≤ now.start)
+    × (slices now.path.now now.segments ++ segments_from (cut now.path.now now.start now.i) (drop now.i now.path.now)
+         ≡ segments_from [] (drop 1 now.path.now));
+  loop-i-measure = λ now. length now.path - now.i;
+}
+
+abbrev pub match_path {𝓁} : match_path-given {𝓁, _}
+match_path = record {
+  loop-p = λ now. spans_in_bounds (length now.path.now) now.segments
+    × spans_in_bounds (length now.path.now) now.captures;
+  loop-p-measure = λ now. length now.pattern - now.p;
+}
+
+abbrev pub is_pattern_prefix {𝓁} : is_pattern_prefix-given {𝓁, _}
+is_pattern_prefix = record {
+  loop-i = λ now. length now.prefix.now ≤ length now.pattern.now;
+  loop-i-measure = λ now. length now.prefix - now.i;
+}
+
+abbrev pub is_href {𝓁} : is_href-given {𝓁, _}
+is_href = record {
+  loop-b = λ now. (now.ok && all_href_bytes now.b-iterator) ≡ all_href_bytes now.bytes.now;
+}
+
+abbrev pub is_header_value {𝓁} : is_header_value-given {𝓁, _}
+is_header_value = record {
+  loop-b = λ now. (now.ok && header_value_ok now.b-iterator) ≡ header_value_ok now.bytes.now;
+}
+
+-- `value` is the number read so far, which is at most u64::MAX.
+abbrev pub parse_u64 {𝓁} : parse_u64-given {𝓁, _}
+parse_u64 = record {
+  loop-b = λ now. (decimal now.value now.b-iterator ≡ decimal 0 now.text.now)
+    × (now.value < 18446744073709551616)
+    × (1 ≤ length now.text.now) × (length now.text.now ≤ 20)
+    × (all_digits now.text.now ≡ all_digits now.b-iterator);
+}
+
+abbrev pub is_clean_segment {𝓁} : is_clean_segment-given {𝓁, _}
+is_clean_segment = record {
+  loop-b = λ now. (now.ok && free_of 47 now.b-iterator && free_of 92 now.b-iterator)
+    ≡ (free_of 47 now.decoded.now && free_of 92 now.decoded.now);
+}
+
+abbrev pub is_literal_segment {𝓁} : is_literal_segment-given {𝓁, _}
+is_literal_segment = record {
+  loop-b = λ now. (now.ok && all_unreserved now.b-iterator) ≡ all_unreserved now.bytes.now;
+}
+
+-- Every segment before `n` is clean once decoded.
+abbrev pub is_clean_path {𝓁} : is_clean_path-given {𝓁, _}
+is_clean_path = record {
+  loop-n = λ now. spans_in_bounds (length now.path.now) now.segments × (now.n ≤ length now.segments)
+    × (all_clean (slices now.path.now now.segments) ≡ all_clean (drop now.n (slices now.path.now now.segments)));
+  loop-n-measure = λ now. length now.segments - now.n;
+}
+
+abbrev pub path_part {𝓁} : path_part-given {𝓁, _}
+path_part = record {
+  loop-end = λ now. (now.end ≤ length now.bytes.now)
+    × (take now.end now.bytes.now ++ specs-path_part (drop now.end now.bytes.now) ≡ specs-path_part now.bytes.now);
+  loop-end-measure = λ now. length now.bytes - now.end;
+}
+
+abbrev pub is_data_name {𝓁} : is_data_name-given {𝓁, _}
+is_data_name = record {
+  loop-b = λ now. (now.ok && all_data_name_bytes now.b-iterator) ≡ all_data_name_bytes now.name.now;
+}
+
+abbrev pub impl-PathBuilder-from_static {𝓁} : impl-PathBuilder-from_static-given {𝓁, _}
+impl-PathBuilder-from_static = record {
+  loop-b = λ now. (free_of 63 now.path.now && free_of 35 now.path.now)
+    ≡ (free_of 63 now.b-iterator && free_of 35 now.b-iterator);
+}

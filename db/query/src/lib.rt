@@ -1,0 +1,31 @@
+//! db_query: statements, SQL rendering, DDL, migrations, the backend interface and generic store
+//! operations for cascabel-db (DESIGN.md section 5).
+//!
+//! - `error`, `ast`, `render`, `ddl`, `migrate`: plain Rattle, no IO. In the theorem of
+//!   `bazel build //query:db_query`: safe and total; the contracts are proved (PROOF-STATUS.md).
+//! - `backend`, `store`, `selfcheck`: the Rust dialect (`.rs`).
+//!
+//! No interface in this crate accepts SQL text. Every value of a data statement becomes a bound
+//! parameter; the only literals in SQL are schema integers, enum names and safe-text defaults.
+
+#![targets("x86_64-linux")]
+
+pub mod ast;
+pub mod backend;
+pub mod ddl;
+pub mod error;
+pub mod evolve;
+pub mod migrate;
+pub mod render;
+pub mod selfcheck;
+pub mod store;
+
+pub use ast::{by_id, by_ref, by_unique, is_query, Col, Dir, Filter, Rendered, Select, Statement};
+pub use ast::{MAX_FILTER_DEPTH, MAX_IN_VALUES, MAX_PARAMS};
+pub use backend::{Backend, Connection, OpenMode, Outcome, TxMode};
+pub use evolve::{plan_json, plan_table, Ack, Evolution, Op, Plan, PlanStep, Probe, ProbeKind, Rebuild, Rename, Source};
+pub use error::{describe, is_retryable, ConstraintKind, DbError};
+pub use migrate::{diff, is_destructive, policy_check, step_describe, step_statement, MigratePolicy, Step};
+pub use migrate::{check_eq, entity_eq, field_eq, field_type_eq};
+pub use render::{render, statement_check};
+pub use store::StoreRule;

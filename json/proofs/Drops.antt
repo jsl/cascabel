@@ -1,0 +1,60 @@
+-- Totality of the derived recursive `Drop` of `Json` and `Member`: each element of an
+-- array's or object's vector is smaller (by `nodes`) than the whole value.
+from RattleGenerated.Prelude use ThisTarget
+mod Drops ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], ℕ, ⊤, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, items_of, members_of
+from Rattle.cascabel_json.specs.Sizes use nodes, items_nodes, members_nodes
+from Rattle.cascabel_json.crate.needs use Json-impl-Drop-drop-needs, Member-impl-Drop-drop-needs
+
+abbrev or_null : Option JValue → JValue
+or_null (Some v) = v
+or_null None = jnull
+
+pub nodes-positive : (v : JValue) → 1 ≤ nodes v
+nodes-positive jnull = omega
+nodes-positive (jbool _) = omega
+nodes-positive (jnum _) = omega
+nodes-positive (jstr _) = omega
+nodes-positive (jarr _) = omega
+nodes-positive (jobj _) = omega
+
+pub within_items : (all : List JValue) (index : ℕ) (child : JValue)
+    → get_elem? all index ≡ Some child → nodes child ≤ items_nodes (items_of all)
+within_items [] _ _ e = absurd (cc only e)
+within_items (it ∷ rest) zero child e =
+    subst (λ c. nodes c ≤ items_nodes (items_of (it ∷ rest))) (ap or_null e) omega
+within_items (it ∷ rest) (suc index) child e =
+    let later = within_items rest index child e in omega only later
+
+abbrev or_member : Option (List ℕ × JValue) → List ℕ × JValue
+or_member (Some m) = m
+or_member None = ([], jnull)
+
+pub within_members : (all : List (List ℕ × JValue)) (index : ℕ) (child : List ℕ × JValue)
+    → get_elem? all index ≡ Some child → 1 + nodes child.1 ≤ members_nodes (members_of all)
+within_members [] _ _ e = absurd (cc only e)
+within_members (it ∷ rest) zero child e =
+    subst (λ c. 1 + nodes c.1 ≤ members_nodes (members_of (it ∷ rest))) (ap or_member e) omega
+within_members (it ∷ rest) (suc index) child e =
+    let later = within_members rest index child e in omega only later
+
+pub Json-impl-Drop-drop {𝓁} : Json-impl-Drop-drop-needs {𝓁}
+Json-impl-Drop-drop = record {
+  drop-value-field-0-ends = λ known _ limit within.
+      (λ index x found.
+         let whole : nodes (jarr (items_of known.in-Array.field-0)) ≤ limit = subst (λ s. nodes s ≤ limit) known.in-Array.is within in
+         (record {}, omega only (whole, within_items known.in-Array.field-0 index x found)),
+       (λ _ _ _. record {}, (λ _ _ _ _. record {}, (λ _ _ _. record {}, (λ _ _ _ _ _. record {}, record {})))), λ _. record {});
+  drop-value-field-0-ends-2 = λ known _ limit within.
+      (λ index x found.
+         let whole : nodes (jobj (members_of known.in-Object.field-0)) ≤ limit = subst (λ s. nodes s ≤ limit) known.in-Object.is within in
+         (record {}, omega only (whole, within_members known.in-Object.field-0 index x found)),
+       (λ _ _ _. record {}, (λ _ _ _ _. record {}, (λ _ _ _. record {}, (λ _ _ _ _ _. record {}, record {})))), λ _. record {});
+}

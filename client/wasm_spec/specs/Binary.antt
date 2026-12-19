@@ -1,0 +1,501 @@
+-- The binary format of the subset (WASM-DESIGN.md §3.3), after the W3C WebAssembly Core
+-- Specification 1.0, §5 "Binary Format". This is the TRUSTED READING of a `.wasm` file: what
+-- the compiler's encoder is to be proved against (`Decodes`), as exprc's assembler is proved
+-- against the x86 model's decoder.
+--
+-- `decode` accepts exactly the modules of the subset, in every byte form the spec accepts for
+-- them (LEB128 of any permitted length, empty sections present or omitted), and gives `none` for
+-- everything else: bytes above 255, a bad header, an import (2), table (4), start (8), element
+-- (9), custom (0) or data-count (12) section, sections out of order or repeated, a non-empty block
+-- type, a memory whose `min ≠ max` or that has no maximum, no memory section, an immutable or
+-- non-i32 global, a global export, an alignment other than 0, an opcode outside §3.2, a name
+-- that is not UTF-8, more than one result, more than 50000 locals in a function (the JS API's
+-- implementation limit), a size that does not match its content, trailing bytes.
+--
+-- Every reader takes the bytes and gives `some (value , rest)` or `none`. Recursion is
+-- structural: on a count, on the bytes, or on fuel that the caller sets to the length of the
+-- bytes (each step reads at least one byte, so the fuel never runs out first).
+--
+-- Each reader names the spec's grammar rule it transcribes, as `[§5.x.y name]`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from Rattle.wasm_spec.specs.Syntax use
+    ValType, i32, i64, Rel32, Bin32, Rel64, Bin64, Instr, Instrs, inil, icons, instrs_list,
+    unreachable, block, loop, if_, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u,
+    FuncType, Func, ExportDesc, func, memory, Module
+
+-- ---------------------------------------------------------------------------
+-- Readers
+-- ---------------------------------------------------------------------------
+
+abbrev pub Read : Type 0 → Type 0
+Read A = Option (A × List ℕ)
+
+abbrev pub bind : {A B : Type 0} → Read A → (A → List ℕ → Read B) → Read B
+bind none k = none
+bind (some p) k = k p.0 p.1
+
+abbrev pub obind : {A B : Type 0} → Option A → (A → Option B) → Option B
+obind none k = none
+obind (some a) k = k a
+
+abbrev pub guard : {A : Type 0} → Bool → Option A → Option A
+guard b x = cond b x none
+
+-- [§5.1.1 byte]
+abbrev pub byte : List ℕ → Read ℕ
+byte [] = none
+byte (b ∷ rest) = some (b , rest)
+
+abbrev pub expect : ℕ → List ℕ → Read ℕ
+expect want [] = none
+expect want (b ∷ rest) = cond (eqb b want) (some (b , rest)) none
+
+-- `split n bytes`: the first n bytes and the rest; none if there are fewer than n.
+abbrev pub split : ℕ → List ℕ → Option (List ℕ × List ℕ)
+split zero bs = some ([] , bs)
+split (suc n) [] = none
+split (suc n) (b ∷ rest) = obind (split n rest) (λ p. some (b ∷ p.0 , p.1))
+
+-- Every element is a byte.
+abbrev pub all_bytes : List ℕ → Bool
+all_bytes [] = true
+all_bytes (b ∷ rest) = ltb b 256 && all_bytes rest
+
+-- [§5.2.2 uN]: `uleb k n` reads an unsigned LEB128 number of n bits in at most k bytes.
+--   uN ::= n:byte          ⇒ n                    (if n < 2^7 ∧ n < 2^N)
+--        | n:byte m:u(N−7) ⇒ 2^7·m + (n − 2^7)    (if n ≥ 2^7 ∧ N > 7)
+-- k only bounds the recursion: u32 passes 5, which N > 7 already implies.
+abbrev pub uleb : ℕ → ℕ → List ℕ → Read ℕ
+uleb zero n bs = none
+uleb (suc k) n [] = none
+uleb (suc k) n (b ∷ rest) =
+    cond (ltb b 128) (cond (ltb b (2 ^ n)) (some (b , rest)) none)
+      (cond (ltb 7 n) (bind (uleb k (n - 7) rest) (λ m rest'. some (128 * m + (b - 128) , rest'))) none)
+
+-- [§5.2.2 sN], as the unsigned representative modulo 2^w:
+--   sN ::= n:byte          ⇒ n                    (if n < 2^6 ∧ n < 2^(N−1))
+--        | n:byte          ⇒ n − 2^7              (if 2^6 ≤ n < 2^7 ∧ n ≥ 2^7 − 2^(N−1))
+--        | n:byte m:s(N−7) ⇒ 2^7·m + (n − 2^7)    (if n ≥ 2^7 ∧ N > 7)
+abbrev pub sleb : ℕ → ℕ → ℕ → List ℕ → Read ℕ
+sleb w zero n bs = none
+sleb w (suc k) n [] = none
+sleb w (suc k) n (b ∷ rest) =
+    cond (ltb b 64) (cond (ltb b (2 ^ (n - 1))) (some (b , rest)) none)
+      (cond (ltb b 128)
+        (cond (leb (128 - 2 ^ (n - 1)) b) (some ((2 ^ w + b - 128) % 2 ^ w , rest)) none)
+        (cond (ltb 7 n)
+          (bind (sleb w k (n - 7) rest) (λ m rest'. some ((128 * m + (b - 128)) % 2 ^ w , rest')))
+          none))
+
+abbrev pub u32 : List ℕ → Read ℕ
+u32 bs = uleb 5 32 bs
+
+-- [§5.2.3 i32], [§5.4.6 i32.const]: a signed LEB128 of 32 bits, as a number below 2^32.
+abbrev pub s32 : List ℕ → Read ℕ
+s32 bs = sleb 32 5 32 bs
+
+-- [§5.2.3 i64]: a signed LEB128 of 64 bits, as a number below 2^64.
+abbrev pub s64 : List ℕ → Read ℕ
+s64 bs = sleb 64 10 64 bs
+
+-- `count n p`: n items of p.
+abbrev pub count : {A : Type 0} → ℕ → (List ℕ → Read A) → List ℕ → Read (List A)
+count zero p bs = some ([] , bs)
+count (suc n) p bs = bind (p bs) (λ a r1. bind (count n p r1) (λ xs r2. some (a ∷ xs , r2)))
+
+-- [§5.1.3 vec(B)] ::= n:u32 (x:B)^n
+abbrev pub vec : {A : Type 0} → (List ℕ → Read A) → List ℕ → Read (List A)
+vec p bs = bind (u32 bs) (λ n rest. count n p rest)
+
+-- A reader that must consume all of its bytes.
+abbrev pub whole : {A : Type 0} → (List ℕ → Read A) → List ℕ → Option A
+whole p bs = obind (p bs) (λ r. elim r.1 [ [] ↦ some r.0 | _ ∷ _ ↦ none ])
+
+-- ---------------------------------------------------------------------------
+-- Names (§5.2.4): UTF-8, as Unicode §3.9 Table 3-7 restricts it (no overlong forms, no
+-- surrogates, nothing above U+10FFFF)
+-- ---------------------------------------------------------------------------
+
+abbrev pub within : ℕ → ℕ → ℕ → Bool
+within lo hi c = leb lo c && leb c hi
+
+abbrev pub nth_or : ℕ → List ℕ → ℕ
+nth_or n [] = 256
+nth_or zero (b ∷ rest) = b
+nth_or (suc n) (b ∷ rest) = nth_or n rest
+
+abbrev pub cont : ℕ → List ℕ → Bool
+cont i rest = within 0x80 0xBF (nth_or i rest)
+
+-- How many continuation bytes follow lead byte b (when the sequence is well formed).
+abbrev pub utf8_extra : ℕ → ℕ
+utf8_extra b = cond (ltb b 0x80) 0 (cond (ltb b 0xE0) 1 (cond (ltb b 0xF0) 2 3))
+
+abbrev pub utf8_seq_ok : ℕ → List ℕ → Bool
+utf8_seq_ok b rest =
+    ltb b 0x80
+    || (within 0xC2 0xDF b && cont 0 rest)
+    || (eqb b 0xE0 && within 0xA0 0xBF (nth_or 0 rest) && cont 1 rest)
+    || ((within 0xE1 0xEC b || within 0xEE 0xEF b) && cont 0 rest && cont 1 rest)
+    || (eqb b 0xED && within 0x80 0x9F (nth_or 0 rest) && cont 1 rest)
+    || (eqb b 0xF0 && within 0x90 0xBF (nth_or 0 rest) && cont 1 rest && cont 2 rest)
+    || (within 0xF1 0xF3 b && cont 0 rest && cont 1 rest && cont 2 rest)
+    || (eqb b 0xF4 && within 0x80 0x8F (nth_or 0 rest) && cont 1 rest && cont 2 rest)
+
+abbrev pub drop_n : ℕ → List ℕ → List ℕ
+drop_n zero bs = bs
+drop_n (suc n) [] = []
+drop_n (suc n) (b ∷ rest) = drop_n n rest
+
+abbrev pub length_n : List ℕ → ℕ
+length_n [] = 0
+length_n (b ∷ rest) = suc (length_n rest)
+
+-- fuel: at least the length (each step drops at least one byte)
+abbrev pub utf8_go : ℕ → List ℕ → Bool
+utf8_go zero bs = false
+utf8_go (suc f) [] = true
+utf8_go (suc f) (b ∷ rest) = utf8_seq_ok b rest && utf8_go f (drop_n (utf8_extra b) rest)
+
+abbrev pub utf8 : List ℕ → Bool
+utf8 bs = utf8_go (suc (length_n bs)) bs
+
+-- [§5.2.4 name] ::= b*:vec(byte) ⇒ name (if utf8(name) = b*)
+abbrev pub name : List ℕ → Read (List ℕ)
+name bs = bind (vec byte bs) (λ n rest. cond (utf8 n) (some (n , rest)) none)
+
+-- ---------------------------------------------------------------------------
+-- Types (§5.3)
+-- ---------------------------------------------------------------------------
+
+-- [§5.3.1 valtype] ::= 0x7F ⇒ i32 | 0x7E ⇒ i64        (0x7D f32, 0x7C f64: not in the subset)
+abbrev pub valtype : List ℕ → Read ValType
+valtype [] = none
+valtype (b ∷ rest) = cond (eqb b 0x7F) (some (i32 , rest)) (cond (eqb b 0x7E) (some (i64 , rest)) none)
+
+abbrev pub at_most_one : {A : Type 0} → List A → Bool
+at_most_one [] = true
+at_most_one (a ∷ []) = true
+at_most_one (a ∷ b ∷ rest) = false
+
+-- [§5.3.5 functype] ::= 0x60 t1*:vec(valtype) t2*:vec(valtype); the subset allows |t2*| ≤ 1
+abbrev pub functype : List ℕ → Read FuncType
+functype bs =
+    bind (expect 0x60 bs) (λ _ r1.
+    bind (vec valtype r1) (λ ps r2.
+    bind (vec valtype r2) (λ rs r3.
+    cond (at_most_one rs) (some (record { params = ps; results = rs } , r3)) none)))
+
+-- [§5.3.6 limits] ::= 0x00 n:u32 | 0x01 n:u32 m:u32. The subset: only 0x01, with n = m.
+-- [§5.3.7 memtype]: gives the number of pages.
+abbrev pub memtype : List ℕ → Read ℕ
+memtype bs =
+    bind (expect 0x01 bs) (λ _ r1.
+    bind (u32 r1) (λ lo r2.
+    bind (u32 r2) (λ hi r3.
+    cond (eqb lo hi) (some (lo , r3)) none)))
+
+-- ---------------------------------------------------------------------------
+-- Instructions (§5.4)
+-- ---------------------------------------------------------------------------
+
+-- The instructions without immediates (§5.4.1–§5.4.6), by opcode.
+abbrev pub plain : ℕ → Option Instr
+plain op =
+    cond (eqb op 0x00) (some unreachable)                       -- [§5.4.1 unreachable]
+    (cond (eqb op 0x0F) (some return_)                          -- [§5.4.1 return]
+    (cond (eqb op 0x1A) (some drop)                             -- [§5.4.2 drop]
+    (cond (eqb op 0x1B) (some select)                           -- [§5.4.2 select]
+    (cond (eqb op 0x45) (some i32_eqz)                          -- [§5.4.6 i32.eqz]
+    (cond (eqb op 0x46) (some (i32_rel Rel32.eq))
+    (cond (eqb op 0x47) (some (i32_rel Rel32.ne))
+    (cond (eqb op 0x49) (some (i32_rel Rel32.lt_u))
+    (cond (eqb op 0x4B) (some (i32_rel Rel32.gt_u))
+    (cond (eqb op 0x4D) (some (i32_rel Rel32.le_u))
+    (cond (eqb op 0x4F) (some (i32_rel Rel32.ge_u))
+    (cond (eqb op 0x50) (some i64_eqz)                          -- [§5.4.6 i64.eqz]
+    (cond (eqb op 0x51) (some (i64_rel Rel64.eq))
+    (cond (eqb op 0x52) (some (i64_rel Rel64.ne))
+    (cond (eqb op 0x53) (some (i64_rel Rel64.lt_s))
+    (cond (eqb op 0x55) (some (i64_rel Rel64.gt_s))
+    (cond (eqb op 0x57) (some (i64_rel Rel64.le_s))
+    (cond (eqb op 0x59) (some (i64_rel Rel64.ge_s))
+    (cond (eqb op 0x6A) (some (i32_bin Bin32.add))              -- [§5.4.6 i32.add …]
+    (cond (eqb op 0x6B) (some (i32_bin Bin32.sub))
+    (cond (eqb op 0x6C) (some (i32_bin Bin32.mul))
+    (cond (eqb op 0x71) (some (i32_bin Bin32.and))
+    (cond (eqb op 0x72) (some (i32_bin Bin32.or))
+    (cond (eqb op 0x7C) (some (i64_bin Bin64.add))              -- [§5.4.6 i64.add …]
+    (cond (eqb op 0x7D) (some (i64_bin Bin64.sub))
+    (cond (eqb op 0x7E) (some (i64_bin Bin64.mul))
+    (cond (eqb op 0x7F) (some (i64_bin Bin64.div_s))
+    (cond (eqb op 0x81) (some (i64_bin Bin64.rem_s))
+    (cond (eqb op 0xA7) (some i32_wrap_i64)                     -- [§5.4.6 i32.wrap_i64]
+    (cond (eqb op 0xAD) (some i64_extend_i32_u)                 -- [§5.4.6 i64.extend_i32_u]
+    none)))))))))))))))))))))))))))))
+
+-- The instructions with one u32 immediate (§5.4.1, §5.4.3).
+abbrev pub indexed : ℕ → Option (ℕ → Instr)
+indexed op =
+    cond (eqb op 0x0C) (some br)                                -- [§5.4.1 br l]
+    (cond (eqb op 0x0D) (some br_if)                            -- [§5.4.1 br_if l]
+    (cond (eqb op 0x10) (some call)                             -- [§5.4.1 call x]
+    (cond (eqb op 0x20) (some local_get)                        -- [§5.4.3 local.get x]
+    (cond (eqb op 0x21) (some local_set)
+    (cond (eqb op 0x22) (some local_tee)
+    (cond (eqb op 0x23) (some global_get)                       -- [§5.4.3 global.get x]
+    (cond (eqb op 0x24) (some global_set)
+    none)))))))
+
+-- The memory instructions (§5.4.4), all followed by memarg.
+abbrev pub memop : ℕ → Option (ℕ → Instr)
+memop op =
+    cond (eqb op 0x28) (some i32_load)                          -- [§5.4.4 i32.load memarg]
+    (cond (eqb op 0x29) (some i64_load)
+    (cond (eqb op 0x2D) (some i32_load8_u)
+    (cond (eqb op 0x36) (some i32_store)
+    (cond (eqb op 0x37) (some i64_store)
+    (cond (eqb op 0x3A) (some i32_store8)
+    none)))))
+
+-- [§5.4.4 memarg] ::= a:u32 o:u32 ⇒ {align a, offset o}. The subset: a = 0. Gives o.
+abbrev pub memarg : List ℕ → Read ℕ
+memarg bs = bind (u32 bs) (λ a r1. cond (eqb a 0) (u32 r1) none)
+
+-- How an instruction sequence ended: `end` (0x0B) or `else` (0x05).
+pub data Stop : Type 0 where
+  at_end : Stop
+  at_else : Stop
+
+abbrev pub is_end : Stop → Bool
+is_end at_end = true
+is_end at_else = false
+
+abbrev pub with_index : (ℕ → Instr) → List ℕ → Read Instr
+with_index k bs = bind (u32 bs) (λ x rest. some (k x , rest))
+
+abbrev pub with_memarg : (ℕ → Instr) → List ℕ → Read Instr
+with_memarg k bs = bind (memarg bs) (λ o rest. some (k o , rest))
+
+abbrev pub with_plain : Instr → List ℕ → Read Instr
+with_plain i bs = some (i , bs)
+
+-- `instr f op bytes`: the instruction whose opcode op has been read. `instrs f bytes`: a
+-- sequence, up to and including its `end` or `else`. f is fuel (the caller passes the length).
+--   [§5.4.1] block bt in* 0x0B, loop bt in* 0x0B, if bt in1* (0x05 in2*)? 0x0B; [§5.3 blocktype]
+--   0x40 is the empty block type, the only one in the subset.
+abbrev mutual
+  pub instr : ℕ → ℕ → List ℕ → Read Instr
+  instr zero op bs = none
+  instr (suc f) op bs =
+      cond (eqb op 0x02)                                        -- [§5.4.1 block]
+        (bind (expect 0x40 bs) (λ _ r1. bind (instrs f r1) (λ s r2.
+            cond (is_end s.1) (some (block s.0 , r2)) none)))
+      (cond (eqb op 0x03)                                       -- [§5.4.1 loop]
+        (bind (expect 0x40 bs) (λ _ r1. bind (instrs f r1) (λ s r2.
+            cond (is_end s.1) (some (loop s.0 , r2)) none)))
+      (cond (eqb op 0x04)                                       -- [§5.4.1 if … else … end]
+        (bind (expect 0x40 bs) (λ _ r1. bind (instrs f r1) (λ s r2.
+            cond (is_end s.1) (some (if_ s.0 inil , r2))
+              (bind (instrs f r2) (λ e r3.
+                  cond (is_end e.1) (some (if_ s.0 e.0 , r3)) none)))))
+      (cond (eqb op 0x41) (bind (s32 bs) (λ n rest. some (i32_const n , rest)))   -- [§5.4.6 i32.const]
+      (cond (eqb op 0x42) (bind (s64 bs) (λ n rest. some (i64_const n , rest)))   -- [§5.4.6 i64.const]
+      (elim (plain op) [
+        some i ↦ with_plain i bs
+      | none ↦ elim (indexed op) [
+          some k ↦ with_index k bs
+        | none ↦ elim (memop op) [
+            some k ↦ with_memarg k bs
+          | none ↦ none ] ] ])))))
+
+  pub instrs : ℕ → List ℕ → Read (Instrs × Stop)
+  instrs zero bs = none
+  instrs (suc f) [] = none
+  instrs (suc f) (op ∷ rest) =
+      cond (eqb op 0x0B) (some ((inil , at_end) , rest))
+        (cond (eqb op 0x05) (some ((inil , at_else) , rest))
+          (bind (instr f op rest) (λ i r1. bind (instrs f r1) (λ s r2.
+              some ((icons i s.0 , s.1) , r2)))))
+
+-- [§5.4.6 expr] ::= in*:instr* 0x0B, as a function body.
+abbrev pub expr : List ℕ → Read (List Instr)
+expr bs = bind (instrs (suc (length_n bs)) bs) (λ s rest.
+    cond (is_end s.1) (some (instrs_list s.0 , rest)) none)
+
+-- ---------------------------------------------------------------------------
+-- Sections (§5.5)
+-- ---------------------------------------------------------------------------
+
+-- [§5.5.4 typesec] ::= ft*:section_1(vec(functype))
+abbrev pub typesec : List ℕ → Read (List FuncType)
+typesec bs = vec functype bs
+
+-- [§5.5.6 funcsec] ::= x*:section_3(vec(typeidx))
+abbrev pub funcsec : List ℕ → Read (List ℕ)
+funcsec bs = vec u32 bs
+
+-- [§5.5.8 memsec] ::= mem*:section_5(vec(mem)); the subset: exactly one memory.
+abbrev pub memsec : List ℕ → Read ℕ
+memsec bs = bind (u32 bs) (λ n rest. cond (eqb n 1) (memtype rest) none)
+
+-- [§5.5.9 globalsec] ::= glob*:section_6(vec(global)), global ::= gt:globaltype e:expr.
+-- The subset: gt = 0x7F 0x01 (mut i32), e = i32.const n end. Gives n.
+abbrev pub global : List ℕ → Read ℕ
+global bs =
+    bind (expect 0x7F bs) (λ _ r1.
+    bind (expect 0x01 r1) (λ _ r2.
+    bind (expect 0x41 r2) (λ _ r3.
+    bind (s32 r3) (λ n r4.
+    bind (expect 0x0B r4) (λ _ r5. some (n , r5))))))
+
+abbrev pub globalsec : List ℕ → Read (List ℕ)
+globalsec bs = vec global bs
+
+-- [§5.5.10 exportdesc] ::= 0x00 x:funcidx | 0x02 x:memidx (x = 0, the only memory)
+-- (0x01 table and 0x03 global: not in the subset)
+abbrev pub exportdesc : List ℕ → Read ExportDesc
+exportdesc [] = none
+exportdesc (b ∷ rest) =
+    cond (eqb b 0x00) (bind (u32 rest) (λ x r. some (func x , r)))
+      (cond (eqb b 0x02) (bind (u32 rest) (λ x r. cond (eqb x 0) (some (memory , r)) none)) none)
+
+-- [§5.5.10 export] ::= nm:name d:exportdesc
+abbrev pub export : List ℕ → Read (List ℕ × ExportDesc)
+export bs = bind (name bs) (λ n r1. bind (exportdesc r1) (λ d r2. some ((n , d) , r2)))
+
+abbrev pub exportsec : List ℕ → Read (List (List ℕ × ExportDesc))
+exportsec bs = vec export bs
+
+-- [§5.5.13 locals] ::= n:u32 t:valtype
+abbrev pub local_group : List ℕ → Read (ℕ × ValType)
+local_group bs = bind (u32 bs) (λ n r1. bind (valtype r1) (λ t r2. some ((n , t) , r2)))
+
+abbrev pub local_count : List (ℕ × ValType) → ℕ
+local_count [] = 0
+local_count (g ∷ rest) = g.0 + local_count rest
+
+abbrev pub repeat : ℕ → ValType → List ValType → List ValType
+repeat zero t tail = tail
+repeat (suc n) t tail = t ∷ repeat n t tail
+
+abbrev pub expand : List (ℕ × ValType) → List ValType
+expand [] = []
+expand (g ∷ rest) = repeat g.0 g.1 (expand rest)
+
+-- [§5.5.13 func] ::= (t*)*:vec(locals) e:expr  (if |concat((t*)*)| < 2^32; here ≤ 50000, the
+-- limit of the JS API's §"Limits", which every Web engine enforces at compile time)
+abbrev pub code_func : List ℕ → Read (List ValType × List Instr)
+code_func bs =
+    bind (vec local_group bs) (λ gs r1.
+    cond (leb (local_count gs) 50000)
+      (bind (expr r1) (λ body r2. some ((expand gs , body) , r2)))
+      none)
+
+-- [§5.5.13 code] ::= size:u32 code:func (if size = ||func||)
+abbrev pub code : List ℕ → Read (List ValType × List Instr)
+code bs =
+    bind (u32 bs) (λ size r1.
+    obind (split size r1) (λ p.
+    obind (whole code_func p.0) (λ c. some (c , p.1))))
+
+abbrev pub codesec : List ℕ → Read (List (List ValType × List Instr))
+codesec bs = vec code bs
+
+-- [§5.5.14 data] ::= x:memidx e:expr b*:vec(byte); the subset: x = 0, e = i32.const n end.
+abbrev pub data_seg : List ℕ → Read (ℕ × List ℕ)
+data_seg bs =
+    bind (u32 bs) (λ x r1.
+    cond (eqb x 0)
+      (bind (expect 0x41 r1) (λ _ r2.
+       bind (s32 r2) (λ off r3.
+       bind (expect 0x0B r3) (λ _ r4.
+       bind (vec byte r4) (λ b r5. some ((off , b) , r5))))))
+      none)
+
+abbrev pub datasec : List ℕ → Read (List (ℕ × List ℕ))
+datasec bs = vec data_seg bs
+
+-- ---------------------------------------------------------------------------
+-- The module (§5.5.2 sections, §5.5.15 module)
+-- ---------------------------------------------------------------------------
+
+-- [§5.5.2 section_N(B)] ::= N:byte size:u32 cont:B (if size = ||B||). First split the bytes
+-- into (id, content) pairs; fuel is the length.
+abbrev pub sections : ℕ → List ℕ → Option (List (ℕ × List ℕ))
+sections zero bs = none
+sections (suc f) [] = some []
+sections (suc f) (id ∷ rest) =
+    obind (u32 rest) (λ s.
+    obind (split s.0 s.1) (λ p.
+    obind (sections f p.1) (λ more. some ((id , p.0) ∷ more))))
+
+-- The section ids of the subset, in the order §5.5.15 requires: type 1, function 3, memory 5,
+-- global 6, export 7, code 10, data 11. Custom (0), import (2), table (4), start (8),
+-- element (9) and data count (12) are refused, as is any unknown id.
+abbrev pub known_id : ℕ → Bool
+known_id id = eqb id 1 || eqb id 3 || eqb id 5 || eqb id 6 || eqb id 7 || eqb id 10 || eqb id 11
+
+-- Each id is known and greater than the one before (so none repeats).
+abbrev pub in_order : ℕ → List (ℕ × List ℕ) → Bool
+in_order prev [] = true
+in_order prev (s ∷ rest) = known_id s.0 && ltb prev s.0 && in_order s.0 rest
+
+abbrev pub find_section : ℕ → List (ℕ × List ℕ) → Option (List ℕ)
+find_section id [] = none
+find_section id (s ∷ rest) = cond (eqb id s.0) (some s.1) (find_section id rest)
+
+-- An optional section of a vector: absent is the empty vector.
+abbrev pub optional : {A : Type 0} → ℕ → (List ℕ → Read (List A)) → List (ℕ × List ℕ) → Option (List A)
+optional id p ss = elim (find_section id ss) [ none ↦ some [] | some c ↦ whole p c ]
+
+-- The function section's type indices beside the code section's entries (§5.5.15: n = m).
+abbrev pub zip_funcs : List ℕ → List (List ValType × List Instr) → Option (List Func)
+zip_funcs [] [] = some []
+zip_funcs [] (c ∷ cs) = none
+zip_funcs (t ∷ ts) [] = none
+zip_funcs (t ∷ ts) (c ∷ cs) =
+    obind (zip_funcs ts cs) (λ fs. some (record { type = t; locals = c.0; body = c.1 } ∷ fs))
+
+abbrev pub magic : List ℕ
+magic = 0x00 ∷ 0x61 ∷ 0x73 ∷ 0x6D ∷ 0x01 ∷ 0x00 ∷ 0x00 ∷ 0x00 ∷ []
+
+abbrev pub prefix : List ℕ → List ℕ → Option (List ℕ)
+prefix [] bs = some bs
+prefix (p ∷ ps) [] = none
+prefix (p ∷ ps) (b ∷ bs) = cond (eqb p b) (prefix ps bs) none
+
+abbrev pub module_of : List (ℕ × List ℕ) → Option Module
+module_of ss =
+    obind (optional 1 typesec ss) (λ types.
+    obind (optional 3 funcsec ss) (λ fidx.
+    obind (find_section 5 ss) (λ memc.
+    obind (whole memsec memc) (λ pages.
+    obind (optional 6 globalsec ss) (λ globals.
+    obind (optional 7 exportsec ss) (λ exports.
+    obind (optional 10 codesec ss) (λ codes.
+    obind (optional 11 datasec ss) (λ datas.
+    obind (zip_funcs fidx codes) (λ funcs.
+    some (record { types = types; funcs = funcs; pages = pages; globals = globals;
+                   exports = exports; datas = datas }))))))))))
+
+-- [§5.5.15 module] ::= magic version typesec … datasec, restricted as described at the head.
+abbrev pub decode : List ℕ → Option Module
+decode bytes =
+    guard (all_bytes bytes)
+      (obind (prefix magic bytes) (λ body.
+       obind (sections (suc (length_n body)) body) (λ ss.
+       guard (in_order 0 ss) (module_of ss))))
+
+-- `Decodes bytes m`: the file is the module m.
+abbrev pub Decodes : List ℕ → Module → Type 0
+Decodes bytes m = decode bytes ≡ some m

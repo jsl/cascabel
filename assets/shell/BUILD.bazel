@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Static asset HTTP shell (src/lib.rs, Rust dialect): `AssetBundle` startup loader,
+# SHA-256 fingerprinting, `.gz` sidecar detection, `Href` lookup, and `Request -> Response`
+# serving (`304`, `200`, `206`, `416`, `HEAD`, `gzip`). Proved safe by Rattle's Rust
+# dialect (0 axioms, 0 unproved modules) and functionally tested in tests/shell_check.rs.
+rattle_library(
+    name = "cascabel_assets_shell",
+    deps = [
+        "//assets:cascabel_assets",
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

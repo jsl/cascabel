@@ -1,0 +1,550 @@
+//! The sheet declaration, typed cells and rows.
+//!
+//! An app declares a sheet once (`sheet(name).text(..).decimal(..)...finish()`): its name and
+//! each column's header, kind and width. `finish` checks all of it and lists every problem.
+//! Rows are then added to a `Sheet` made from the declaration; a row must have one cell per
+//! column, each of the column's kind or empty. Cells are made only by the checked
+//! constructors of `Cell`, so a cell in hand already holds text XML can carry, an integer or
+//! decimal a spreadsheet keeps exactly, or a date it can number.
+
+use cascabel_civil::Date;
+use cascabel_money::Decimal;
+
+use crate::cellref::MAX_COLUMNS;
+use crate::xml::{holds_escape_like, is_formula_start, protect, push_u64, utf16_len, valid_text};
+use crate::Error;
+
+/// Most decimal places a decimal column may declare.
+pub const MAX_PLACES: u8 = 15;
+/// Largest integer magnitude a cell holds: 15 digits, which every spreadsheet reader keeps
+/// exactly (an IEEE double holds every 15-digit decimal).
+pub const MAX_INTEGER: i64 = 999999999999999;
+/// Most UTF-16 units of text a cell holds.
+pub const MAX_TEXT_UNITS: usize = 32767;
+/// Most data rows a sheet holds (the header is row 1, the last row is 1048576).
+pub const MAX_DATA_ROWS: u32 = 1048575;
+/// Largest decimal magnitude a cell holds (15 significant digits).
+const MAX_DECIMAL_MAGNITUDE: u128 = 999999999999999;
+/// The day number (from 0001-01-01) of 1900-03-01, the first date whose spreadsheet serial
+/// number is a plain day count.
+const FIRST_DAY: u32 = 693654;
+/// The day number of 1899-12-30, serial number 0.
+const EPOCH_DAY: u32 = 693593;
+/// Most UTF-16 units of a sheet name.
+const MAX_NAME_UNITS: usize = 31;
+
+/// What a column holds.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum CellKind {
+    /// Text, written as an inline string.
+    Text,
+    /// A whole number of at most 15 digits.
+    Integer,
+    /// An exact decimal, written as decimal text with the column's number format.
+    Decimal,
+    /// A calendar date from 1900-03-01, written as a serial number with a date style.
+    Date,
+    /// `TRUE` or `FALSE`.
+    Boolean,
+}
+
+impl CellKind {
+    /// Whether two kinds are the same kind.
+    #[total]
+    pub fn same(self, other: CellKind) -> bool {
+        self.index() == other.index()
+    }
+
+    /// The kind's position in the declaration order of the variants.
+    #[total]
+    fn index(self) -> u8 {
+        match self {
+            CellKind::Text => 0,
+            CellKind::Integer => 1,
+            CellKind::Decimal => 2,
+            CellKind::Date => 3,
+            CellKind::Boolean => 4,
+        }
+    }
+
+    /// The kind's name, for reviews and messages.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            CellKind::Text => "text",
+            CellKind::Integer => "integer",
+            CellKind::Decimal => "decimal",
+            CellKind::Date => "date",
+            CellKind::Boolean => "boolean",
+        }
+    }
+}
+
+/// One declared column: header text, kind, decimal places (decimal columns) and width in
+/// characters.
+#[derive(Drop, Clone)]
+pub struct Column {
+    header: Vec<u8>,
+    kind: CellKind,
+    places: u8,
+    width: u8,
+}
+
+impl Column {
+    #[total]
+    pub fn header(&self) -> &[u8] {
+        &self.header
+    }
+
+    #[total]
+    pub fn kind(&self) -> CellKind {
+        self.kind
+    }
+
+    /// The decimal places shown (0 for a column that is not decimal).
+    #[total]
+    pub fn places(&self) -> u8 {
+        self.places
+    }
+
+    /// The width in characters, 1..=255.
+    #[total]
+    pub fn width(&self) -> u8 {
+        self.width
+    }
+}
+
+/// What `finish` found wrong with a declaration.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum DeclCode {
+    /// The sheet name is empty, longer than 31 units, holds a control character or one of
+    /// `: \ / ? * [ ]`, starts or ends with `'`, or is the reserved name `History`.
+    BadSheetName,
+    /// No column was declared.
+    NoColumns,
+    /// More than 16384 columns.
+    TooManyColumns,
+    /// A header is empty, too long or holds a character XML cannot carry.
+    BadHeader,
+    /// A width outside 1..=255.
+    BadWidth,
+    /// A decimal column declares more than 15 places.
+    BadPlaces,
+}
+
+impl DeclCode {
+    /// The stable code, for reports and tooling.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            DeclCode::BadSheetName => "xlsx.decl.bad_sheet_name",
+            DeclCode::NoColumns => "xlsx.decl.no_columns",
+            DeclCode::TooManyColumns => "xlsx.decl.too_many_columns",
+            DeclCode::BadHeader => "xlsx.decl.bad_header",
+            DeclCode::BadWidth => "xlsx.decl.bad_width",
+            DeclCode::BadPlaces => "xlsx.decl.bad_places",
+        }
+    }
+}
+
+/// One problem of a declaration, and the column it is about (from 0), if any.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct DeclIssue {
+    pub code: DeclCode,
+    pub column: Option<usize>,
+}
+
+/// The declaration being written. Nothing is checked until `finish`.
+#[derive(Drop, Clone)]
+pub struct SheetBuilder {
+    name: Vec<u8>,
+    columns: Vec<Column>,
+}
+
+/// Starts the declaration of sheet `name`.
+#[total]
+pub fn sheet(name: &str) -> SheetBuilder {
+    let mut bytes: Vec<u8> = Vec::new();
+    bytes.extend_from_slice(name.as_bytes());
+    SheetBuilder { name: bytes, columns: Vec::new() }
+}
+
+impl SheetBuilder {
+    #[total]
+    fn column(mut self, header: &str, kind: CellKind, places: u8, width: u8) -> SheetBuilder {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(header.as_bytes());
+        self.columns.push(Column { header: bytes, kind, places, width });
+        self
+    }
+
+    /// A text column.
+    #[total]
+    pub fn text(self, header: &str, width: u8) -> SheetBuilder {
+        self.column(header, CellKind::Text, 0, width)
+    }
+
+    /// An integer column.
+    #[total]
+    pub fn integer(self, header: &str, width: u8) -> SheetBuilder {
+        self.column(header, CellKind::Integer, 0, width)
+    }
+
+    /// An exact-decimal column showing `places` decimal places (0..=15).
+    #[total]
+    pub fn decimal(self, header: &str, places: u8, width: u8) -> SheetBuilder {
+        self.column(header, CellKind::Decimal, places, width)
+    }
+
+    /// A date column, shown as `yyyy-mm-dd`.
+    #[total]
+    pub fn date(self, header: &str, width: u8) -> SheetBuilder {
+        self.column(header, CellKind::Date, 0, width)
+    }
+
+    /// A boolean column.
+    #[total]
+    pub fn boolean(self, header: &str, width: u8) -> SheetBuilder {
+        self.column(header, CellKind::Boolean, 0, width)
+    }
+
+    /// Checks the declaration. Every problem is reported, not just the first.
+    #[total]
+    pub fn finish(self) -> Result<SheetDecl, Vec<DeclIssue>> {
+        let mut issues: Vec<DeclIssue> = Vec::new();
+        if !valid_sheet_name(&self.name) {
+            issues.push(DeclIssue { code: DeclCode::BadSheetName, column: None });
+        }
+        if self.columns.is_empty() {
+            issues.push(DeclIssue { code: DeclCode::NoColumns, column: None });
+        }
+        if self.columns.len() > MAX_COLUMNS as usize {
+            issues.push(DeclIssue { code: DeclCode::TooManyColumns, column: None });
+        }
+        column_issues(&self.columns, &mut issues);
+        if !issues.is_empty() {
+            return Err(issues);
+        }
+        let SheetBuilder { name, columns } = self;
+        Ok(SheetDecl { name, columns })
+    }
+}
+
+/// Appends the issues of each column, in column order.
+#[total]
+fn column_issues(columns: &[Column], issues: &mut Vec<DeclIssue>) {
+    let mut i: usize = 0;
+    while i < columns.len() {
+        let c = &columns[i];
+        if c.header.is_empty() || !valid_text(&c.header) || utf16_len(&c.header) > MAX_TEXT_UNITS {
+            issues.push(DeclIssue { code: DeclCode::BadHeader, column: Some(i) });
+        }
+        if c.width == 0 {
+            issues.push(DeclIssue { code: DeclCode::BadWidth, column: Some(i) });
+        }
+        if c.places > MAX_PLACES {
+            issues.push(DeclIssue { code: DeclCode::BadPlaces, column: Some(i) });
+        }
+        i += 1;
+    }
+}
+
+/// Whether `name` is a sheet name every spreadsheet application accepts and shows as
+/// written: 1..=31 UTF-16 units, no control character, none of `* / : ? [ \ ]`, no `'` at
+/// either end, not `History` (any ASCII case), and no `_xHHHH_` (which some readers
+/// unescape in a sheet name and others do not, so it is refused rather than guessed at).
+#[total]
+pub fn valid_sheet_name(name: &[u8]) -> bool {
+    if name.is_empty() || utf16_len(name) > MAX_NAME_UNITS || !valid_text(name) || holds_escape_like(name) {
+        return false;
+    }
+    if name[0] == 39 || name[name.len() - 1] == 39 {
+        return false;
+    }
+    for &b in name {
+        // control characters, `*` `/` `:` `?` `[` `\` `]`
+        if b < 32 || b == 42 || b == 47 || b == 58 || b == 63 || b == 91 || b == 92 || b == 93 {
+            return false;
+        }
+    }
+    !ascii_equal_folded(name, b"history")
+}
+
+/// Whether `a` equals `b` (lower-case ASCII) ignoring ASCII case.
+#[total]
+pub(crate) fn ascii_equal_folded(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if fold(a[i]) != fold(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `name` with every capital letter that has a simple one-to-one lower case in ASCII,
+/// Latin-1, Latin Extended-A, Greek or Cyrillic (U+0000..U+04BF) in lower case; every other
+/// byte as is. Two sheet names are the same name when their folds are equal. Letters of
+/// other scripts are compared exactly (see PROOF-STATUS.md).
+#[total]
+pub(crate) fn fold_name(name: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < name.len() {
+        let b = name[i];
+        if b >= 0xC0 && b < 0xE0 && name.len() - i >= 2 && name[i + 1] >= 0x80 && name[i + 1] < 0xC0 {
+            let cp: u32 = (b as u32 - 0xC0) * 64 + (name[i + 1] as u32 - 0x80);
+            let f = fold_code_point(cp);
+            out.push((0xC0 + f / 64) as u8);
+            out.push((0x80 + f % 64) as u8);
+            i += 2;
+        } else {
+            out.push(fold(b));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The simple lower case of a two-byte code point (U+0000..U+07FF), or the code point.
+#[total]
+fn fold_code_point(cp: u32) -> u32
+    requires { cp < 2048 }
+    ensures { result < 2048 }
+{
+    if cp >= 0xC0 && cp <= 0xDE && cp != 0xD7 {
+        cp + 32
+    } else if (cp >= 0x100 && cp <= 0x12F) || (cp >= 0x132 && cp <= 0x137) || (cp >= 0x14A && cp <= 0x177) {
+        if cp % 2 == 0 { cp + 1 } else { cp }
+    } else if (cp >= 0x139 && cp <= 0x148) || (cp >= 0x179 && cp <= 0x17E) {
+        if cp % 2 == 1 { cp + 1 } else { cp }
+    } else if cp == 0x178 {
+        0xFF
+    } else if cp == 0x386 {
+        0x3AC
+    } else if cp >= 0x388 && cp <= 0x38A {
+        cp + 37
+    } else if cp == 0x38C {
+        0x3CC
+    } else if cp == 0x38E || cp == 0x38F {
+        cp + 63
+    } else if cp >= 0x391 && cp <= 0x3A9 && cp != 0x3A2 {
+        cp + 32
+    } else if cp >= 0x400 && cp <= 0x40F {
+        cp + 80
+    } else if cp >= 0x410 && cp <= 0x42F {
+        cp + 32
+    } else if (cp >= 0x460 && cp <= 0x481) || (cp >= 0x48A && cp <= 0x4BF) {
+        if cp % 2 == 0 { cp + 1 } else { cp }
+    } else {
+        cp
+    }
+}
+
+/// `b` in lower case when it is an ASCII capital.
+#[total]
+fn fold(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+/// A checked sheet declaration: a valid name and 1..=16384 well-formed columns. Private
+/// fields; the only constructor is `SheetBuilder::finish`.
+#[derive(Drop, Clone)]
+pub struct SheetDecl {
+    name: Vec<u8>,
+    columns: Vec<Column>,
+}
+
+impl SheetDecl {
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        &self.name
+    }
+
+    #[total]
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    /// An empty sheet of this declaration, to add rows to.
+    #[total]
+    pub fn data(&self) -> Sheet {
+        Sheet { decl: self.clone(), rows: Vec::new() }
+    }
+}
+
+/// One cell: empty, or a value of one kind. Private fields; made only by the checked
+/// constructors below. `value` is what goes between the tags before XML escaping: the text
+/// (with `_xHHHH_` protected), or the number in decimal.
+#[derive(Drop, Clone)]
+pub struct Cell {
+    kind: Option<CellKind>,
+    value: Vec<u8>,
+    places: u8,
+    formula_like: bool,
+}
+
+impl Cell {
+    /// An empty cell, allowed in any column.
+    #[total]
+    pub fn empty() -> Cell {
+        Cell { kind: None, value: Vec::new(), places: 0, formula_like: false }
+    }
+
+    /// A text cell. Any text is carried exactly: a character XML 1.0 cannot hold (a control
+    /// character other than TAB, LF and CR, U+FFFE, U+FFFF) is written as its ST_Xstring
+    /// escape `_xHHHH_`, which a spreadsheet reader turns back into the character (see
+    /// `xml::protect`). Refused only when longer than 32767 UTF-16 units (`TextTooLong`).
+    #[total]
+    pub fn text(text: &str) -> Result<Cell, Error> {
+        let bytes = text.as_bytes();
+        if utf16_len(bytes) > MAX_TEXT_UNITS {
+            return Err(Error::TextTooLong);
+        }
+        let formula_like = match bytes.first() {
+            Some(b) => is_formula_start(*b),
+            None => false,
+        };
+        Ok(Cell { kind: Some(CellKind::Text), value: protect(bytes), places: 0, formula_like })
+    }
+
+    /// An integer cell; `IntegerTooLarge` beyond ±999 999 999 999 999.
+    #[total]
+    pub fn integer(n: i64) -> Result<Cell, Error> {
+        if n > MAX_INTEGER || n < 0 - MAX_INTEGER {
+            return Err(Error::IntegerTooLarge);
+        }
+        let mut value: Vec<u8> = Vec::new();
+        let magnitude: u64 = if n < 0 {
+            value.push(45);
+            (0 - n) as u64
+        } else {
+            n as u64
+        };
+        push_u64(&mut value, magnitude);
+        Ok(Cell { kind: Some(CellKind::Integer), value, places: 0, formula_like: false })
+    }
+
+    /// An exact-decimal cell, written as the decimal's canonical text (`-?d+(.d+)?`);
+    /// `DecimalTooLarge` past 15 significant digits.
+    #[total]
+    pub fn decimal(d: Decimal) -> Result<Cell, Error> {
+        if d.magnitude() > MAX_DECIMAL_MAGNITUDE {
+            return Err(Error::DecimalTooLarge);
+        }
+        Ok(Cell { kind: Some(CellKind::Decimal), value: d.format(), places: d.scale(), formula_like: false })
+    }
+
+    /// A date cell, written as its serial number (days since 1899-12-30); `DateTooEarly`
+    /// before 1900-03-01.
+    #[total]
+    pub fn date(d: Date) -> Result<Cell, Error> {
+        let day = d.day_number();
+        if day < FIRST_DAY {
+            return Err(Error::DateTooEarly);
+        }
+        let mut value: Vec<u8> = Vec::new();
+        push_u64(&mut value, (day - EPOCH_DAY) as u64);
+        Ok(Cell { kind: Some(CellKind::Date), value, places: 0, formula_like: false })
+    }
+
+    /// A boolean cell.
+    #[total]
+    pub fn boolean(b: bool) -> Cell {
+        let mut value: Vec<u8> = Vec::new();
+        value.push(if b { 49 } else { 48 });
+        Cell { kind: Some(CellKind::Boolean), value, places: 0, formula_like: false }
+    }
+
+    /// The kind, or `None` for an empty cell.
+    #[total]
+    pub fn kind(&self) -> Option<CellKind> {
+        self.kind
+    }
+
+    /// The value before XML escaping (empty for an empty cell).
+    #[total]
+    pub fn value(&self) -> &[u8] {
+        &self.value
+    }
+
+    /// A decimal's scale (0 for other kinds).
+    #[total]
+    pub fn places(&self) -> u8 {
+        self.places
+    }
+
+    /// Whether the text starts with `=`, `+`, `-` or `@` (written with a quote-prefix style).
+    #[total]
+    pub fn formula_like(&self) -> bool {
+        self.formula_like
+    }
+}
+
+/// A declared sheet and its rows. Private fields: rows go in only through `push_row`, which
+/// checks each against the declaration.
+#[derive(Drop, Clone)]
+pub struct Sheet {
+    decl: SheetDecl,
+    rows: Vec<Vec<Cell>>,
+}
+
+impl Sheet {
+    #[total]
+    pub fn decl(&self) -> &SheetDecl {
+        &self.decl
+    }
+
+    #[total]
+    pub fn rows(&self) -> &[Vec<Cell>] {
+        &self.rows
+    }
+
+    /// Adds a row. Refused, with the sheet unchanged, when it does not have one cell per
+    /// column (`RowLength`), a cell is neither empty nor of its column's kind (`CellKind`), a
+    /// decimal has more places than its column shows (`DecimalPlaces`), or the sheet is full
+    /// (`TooManyRows`).
+    #[total]
+    pub fn push_row(&mut self, cells: Vec<Cell>) -> Result<(), Error> {
+        if self.rows.len() >= 1048575 {
+            return Err(Error::TooManyRows);
+        }
+        row_fits(&self.decl.columns, &cells)?;
+        self.rows.push(cells);
+        Ok(())
+    }
+}
+
+/// `Ok` when `cells` has one cell per column, each empty or of its column's kind, a decimal
+/// with no more places than its column shows; else the first problem.
+#[total]
+fn row_fits(columns: &[Column], cells: &[Cell]) -> Result<(), Error> {
+    if cells.len() != columns.len() {
+        return Err(Error::RowLength);
+    }
+    let mut i: usize = 0;
+    while i < cells.len() {
+        let column = &columns[i];
+        match cells[i].kind {
+            None => {}
+            Some(k) => {
+                if !k.same(column.kind) {
+                    return Err(Error::CellKind);
+                }
+                if cells[i].places > column.places {
+                    return Err(Error::DecimalPlaces);
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}

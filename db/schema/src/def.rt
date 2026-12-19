@@ -1,0 +1,1052 @@
+//! Fields, entities and schemas (DESIGN 4.2): well-formedness, generated names, and the
+//! canonical text encoding that `db_query` stores and compares when migrating.
+//!
+//! Plain Rattle; contracts DRAFTED, NOT CHECKED (README "Status").
+
+use std::sync::Arc;
+
+use crate::check::{check_depth, check_eq, field_conforms, Check, CmpOp, Operand};
+use crate::value::{parse_hex, parse_int, parse_usize, push_hex, push_int, usize_text, value_eq, ColumnType, Value};
+
+pub const MAX_NAME_BYTES: usize = 48;
+pub const MAX_FIELDS: usize = 64;
+pub const MAX_ENTITIES: usize = 256;
+/// i64::MIN is excluded: SQL cannot spell it.
+pub const MIN_INT: i64 = -9223372036854775807;
+/// Most names an `Enum` may have, and most fields a unique may have.
+pub const MAX_ENUM_NAMES: usize = 64;
+pub const MAX_UNIQUE_FIELDS: usize = 8;
+pub const MAX_CHECK_DEPTH: usize = 8;
+/// Most uniques and most checks one entity may have (bounds the quadratic name scans, also on
+/// stored text that `decode` reads).
+pub const MAX_UNIQUES: usize = 64;
+pub const MAX_CHECKS: usize = 64;
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum OnDelete {
+    Restrict,
+    Cascade,
+    SetNull,
+}
+
+#[derive(Drop, Clone, PartialEq, Eq)]
+#[total]
+pub enum FieldType {
+    Int { min: i64, max: i64 },
+    Bool,
+    Real,
+    Text { min_len: usize, max_len: usize },
+    Blob { max_len: usize },
+    Enum { names: Vec<String> },
+    Ref { entity: String, on_delete: OnDelete },
+}
+
+#[derive(Drop, Clone)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: FieldType,
+    pub nullable: bool,
+    pub default: Option<Value>,
+}
+
+#[derive(Drop, Clone, PartialEq, Eq)]
+#[total]
+pub struct UniqueDef {
+    pub name: String,
+    pub fields: Vec<usize>,
+}
+
+/// No `PartialEq` (see `Check`): `named_checks_eq` compares them.
+#[derive(Drop, Clone)]
+#[total]
+pub struct NamedCheck {
+    pub name: String,
+    pub check: Check,
+}
+
+#[derive(Drop, Clone)]
+pub struct EntityDef {
+    pub name: String,
+    pub fields: Vec<FieldDef>,
+    pub uniques: Vec<UniqueDef>,
+    pub checks: Vec<NamedCheck>,
+}
+
+#[derive(Drop, Clone)]
+pub struct SchemaIssue {
+    pub entity: String,
+    pub item: String,
+    pub message: String,
+}
+
+/// Well-formed by construction: the only constructors are `new`, `empty` and `decode`.
+#[derive(Drop, Clone)]
+pub struct Schema {
+    entities: Vec<Arc<EntityDef>>,
+    ghost wf: { specs.schema_wf entities },
+}
+
+// ---- Names --------------------------------------------------------------------------------
+
+/// `[a-z][a-z0-9_]*`, 1..=MAX_NAME_BYTES bytes.
+#[total]
+pub fn is_identifier(name: &str) -> bool
+    ensures { result ≡ specs.is_identifier name.now }
+{
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
+        return false;
+    }
+    let mut first = true;
+    for b in bytes {
+        let lower = *b >= b'a' && *b <= b'z';
+        let ok = if first { lower } else { lower || (*b >= b'0' && *b <= b'9') || *b == b'_' };
+        if !ok {
+            return false;
+        }
+        first = false;
+    }
+    true
+}
+
+/// Only `[A-Za-z0-9 _.-]`; may be empty. Such text can be a SQL string literal as is.
+#[total]
+pub fn is_safe_text(text: &str) -> bool
+    ensures { result ≡ specs.is_safe_text text.now }
+{
+    for b in text.as_bytes() {
+        let ok = (*b >= b'a' && *b <= b'z')
+            || (*b >= b'A' && *b <= b'Z')
+            || (*b >= b'0' && *b <= b'9')
+            || *b == b' '
+            || *b == b'_'
+            || *b == b'.'
+            || *b == b'-';
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn joined(prefix: &str, entity: &str, item: &str) -> String
+{
+    let mut out = String::new();
+    out.push_str(prefix);
+    out.push_str(entity);
+    out.push('_');
+    out.push_str(item);
+    out
+}
+
+/// "cf_<entity>_<field>"; "" for an index out of range.
+#[total]
+pub fn field_check_name(def: &EntityDef, field: usize) -> String
+{
+    match def.fields.get(field) {
+        Some(f) => joined("cf_", &def.name, &f.name),
+        None => String::new(),
+    }
+}
+
+/// "ck_<entity>_<check name>"; "" for an index out of range.
+#[total]
+pub fn entity_check_name(def: &EntityDef, check: usize) -> String
+{
+    match def.checks.get(check) {
+        Some(c) => joined("ck_", &def.name, &c.name),
+        None => String::new(),
+    }
+}
+
+/// "uq_<entity>_<unique name>"; "" for an index out of range.
+#[total]
+pub fn unique_index_name(def: &EntityDef, unique: usize) -> String
+{
+    match def.uniques.get(unique) {
+        Some(u) => joined("uq_", &def.name, &u.name),
+        None => String::new(),
+    }
+}
+
+/// "ix_<entity>_<field>"; "" for an index out of range.
+#[total]
+pub fn ref_index_name(def: &EntityDef, field: usize) -> String
+{
+    match def.fields.get(field) {
+        Some(f) => joined("ix_", &def.name, &f.name),
+        None => String::new(),
+    }
+}
+
+#[total]
+pub fn column_type(ty: &FieldType) -> ColumnType
+{
+    match ty {
+        FieldType::Int { .. } | FieldType::Bool | FieldType::Ref { .. } => ColumnType::Integer,
+        FieldType::Real => ColumnType::Real,
+        FieldType::Text { .. } | FieldType::Enum { .. } => ColumnType::Text,
+        FieldType::Blob { .. } => ColumnType::Blob,
+    }
+}
+
+#[total]
+pub fn field_index(def: &EntityDef, name: &str) -> Option<usize>
+{
+    for (i, f) in def.fields.iter().enumerate() {
+        if f.name.as_bytes() == name.as_bytes() {
+            return Some(i);
+        }
+    }
+    None
+}
+
+// ---- Structural equality (Value holds an f64, so these are functions, not derives) --------
+
+#[total]
+pub fn field_def_eq(a: &FieldDef, b: &FieldDef) -> bool
+    ensures { result ≡ true → (specs.ty_of a.now.ty ≡ specs.ty_of b.now.ty) × (a.now.nullable ≡ b.now.nullable) }
+{
+    let defaults = match (&a.default, &b.default) {
+        (None, None) => true,
+        (Some(x), Some(y)) => value_eq(x, y),
+        _ => false,
+    };
+    a.name == b.name && a.ty == b.ty && a.nullable == b.nullable && defaults
+}
+
+#[total]
+pub fn entity_def_eq(a: &EntityDef, b: &EntityDef) -> bool
+    ensures { result ≡ true → specs.fields_of a.now ≡ specs.fields_of b.now }
+{
+    if a.name != b.name || a.fields.len() != b.fields.len() || a.uniques != b.uniques || !named_checks_eq(&a.checks, &b.checks) {
+        return false;
+    }
+    for (x, y) in a.fields.iter().zip(b.fields.iter()) {
+        if !field_def_eq(x, y) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Same names and structurally equal checks, in order.
+#[total]
+pub fn named_checks_eq(a: &[NamedCheck], b: &[NamedCheck]) -> bool
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if x.name != y.name || !check_eq(&x.check, &y.check) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+pub fn schema_eq(a: &Schema, b: &Schema) -> bool
+{
+    if a.entities.len() != b.entities.len() {
+        return false;
+    }
+    for (x, y) in a.entities.iter().zip(b.entities.iter()) {
+        if !entity_def_eq(x, y) {
+            return false;
+        }
+    }
+    true
+}
+
+// ---- Well-formedness ----------------------------------------------------------------------
+
+#[total]
+fn issue(out: &mut Vec<SchemaIssue>, entity: &str, item: &str, message: &str)
+    ensures { length out.new ≡ length out.old + 1 }
+{
+    out.push(SchemaIssue { entity: String::from(entity), item: String::from(item), message: String::from(message) });
+}
+
+#[total]
+fn has_duplicate(names: &[&str]) -> bool
+{
+    for (i, a) in names.iter().enumerate() {
+        for b in names.iter().skip(i.saturating_add(1)) {
+            if a.as_bytes() == b.as_bytes() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[total]
+fn starts_with(text: &str, prefix: &str) -> bool
+{
+    text.as_bytes().starts_with(prefix.as_bytes())
+}
+
+#[total]
+fn check_operand_issue(def: &EntityDef, operand: &Operand) -> Option<&'static str>
+{
+    match operand {
+        Operand::Int(k) => {
+            if *k < MIN_INT { Some("check literal below MIN_INT") } else { None }
+        }
+        Operand::Field(i) => match def.fields.get(*i) {
+            Some(f) => match f.ty {
+                FieldType::Int { .. } | FieldType::Bool | FieldType::Ref { .. } => None,
+                _ => Some("Field operand must name an Int, Bool or Ref field"),
+            },
+            None => Some("check names a field out of range"),
+        },
+        Operand::Len(i) => match def.fields.get(*i) {
+            Some(f) => match f.ty {
+                FieldType::Text { .. } | FieldType::Blob { .. } => None,
+                _ => Some("Len operand must name a Text or Blob field"),
+            },
+            None => Some("check names a field out of range"),
+        },
+    }
+}
+
+/// The first typing problem of a check, ignoring depth.
+#[total]
+fn check_type_issue(def: &EntityDef, check: &Check) -> Option<&'static str>
+{
+    match check {
+        Check::Cmp { left, right, .. } => match check_operand_issue(def, left) {
+            Some(m) => Some(m),
+            None => check_operand_issue(def, right),
+        },
+        Check::IsNull(i) => {
+            if *i < def.fields.len() { None } else { Some("check names a field out of range") }
+        }
+        Check::And(parts) | Check::Or(parts) => {
+            for part in parts {
+                if let Some(m) = check_type_issue(def, part) {
+                    return Some(m);
+                }
+            }
+            None
+        }
+        Check::Not(inner) => check_type_issue(def, inner),
+    }
+}
+
+#[total]
+fn field_issues(names: &[&str], entity: &EntityDef, field: &FieldDef, out: &mut Vec<SchemaIssue>)
+    ensures grows { length out.old ≤ length out.new }
+    ensures named { length out.new ≡ length out.old → specs.is_identifier field.now.name ≡ true }
+{
+    let e = entity.name.as_str();
+    let f = field.name.as_str();
+    if !is_identifier(f) {
+        issue(out, e, f, "field name is not an identifier");
+    }
+    if f == "id" {
+        issue(out, e, f, "a field may not be named id (the surrogate key)");
+    }
+    match &field.ty {
+        FieldType::Int { min, max } => {
+            if *min < MIN_INT {
+                issue(out, e, f, "Int min is below MIN_INT");
+            }
+            if *min > *max {
+                issue(out, e, f, "Int min is above max");
+            }
+        }
+        FieldType::Text { min_len, max_len } => {
+            if *min_len > *max_len {
+                issue(out, e, f, "Text min_len is above max_len");
+            }
+        }
+        FieldType::Enum { names: options } => {
+            if options.is_empty() || options.len() > MAX_ENUM_NAMES {
+                issue(out, e, f, "Enum needs 1..=64 names");
+            }
+            let mut refs: Vec<&str> = Vec::new();
+            for o in options {
+                if !is_identifier(o) {
+                    issue(out, e, f, "Enum name is not an identifier");
+                }
+                refs.push(o.as_str());
+            }
+            if has_duplicate(&refs) {
+                issue(out, e, f, "Enum names repeat");
+            }
+        }
+        FieldType::Ref { entity: target, on_delete } => {
+            let mut found = false;
+            for n in names {
+                if n.as_bytes() == target.as_bytes() {
+                    found = true;
+                }
+            }
+            if !found {
+                issue(out, e, f, "Ref names no entity of this schema");
+            }
+            if *on_delete == OnDelete::SetNull && !field.nullable {
+                issue(out, e, f, "SetNull requires a nullable field");
+            }
+        }
+        FieldType::Bool | FieldType::Real | FieldType::Blob { .. } => {}
+    }
+    if let Some(d) = &field.default {
+        match d {
+            Value::Null | Value::Real(_) | Value::Blob(_) => issue(out, e, f, "a default may not be Null, Real or Blob"),
+            Value::Int(_) => {
+                if !field_conforms(field, d) {
+                    issue(out, e, f, "default does not conform to the field");
+                }
+            }
+            Value::Text(s) => {
+                if !field_conforms(field, d) {
+                    issue(out, e, f, "default does not conform to the field");
+                }
+                if !is_safe_text(s) {
+                    issue(out, e, f, "Text default is not safe text");
+                }
+            }
+        }
+    }
+}
+
+#[total]
+fn entity_issues(names: &[&str], entity: &EntityDef, out: &mut Vec<SchemaIssue>)
+    ensures grows { length out.old ≤ length out.new }
+    ensures wf { length out.new ≡ length out.old → specs.entities_wf (entity.now ∷ []) ≡ true }
+{
+    let e = entity.name.as_str();
+    if !is_identifier(e) {
+        issue(out, e, "", "entity name is not an identifier");
+    }
+    if starts_with(e, "sqlite_") || starts_with(e, "_cascabel") {
+        issue(out, e, "", "entity name uses a reserved prefix");
+    }
+    if entity.fields.is_empty() || entity.fields.len() > MAX_FIELDS {
+        issue(out, e, "", "an entity needs 1..=64 fields");
+    }
+    let mut field_names: Vec<&str> = Vec::new();
+    for field in &entity.fields {
+        field_issues(names, entity, field, out);
+        field_names.push(field.name.as_str());
+    }
+    if has_duplicate(&field_names) {
+        issue(out, e, "", "field names repeat");
+    }
+    if entity.uniques.len() > MAX_UNIQUES {
+        issue(out, e, "", "more than 64 uniques");
+    }
+    if entity.checks.len() > MAX_CHECKS {
+        issue(out, e, "", "more than 64 checks");
+    }
+    let mut unique_names: Vec<&str> = Vec::new();
+    for u in &entity.uniques {
+        let n = u.name.as_str();
+        unique_names.push(n);
+        if !is_identifier(n) {
+            issue(out, e, n, "unique name is not an identifier");
+        }
+        if u.fields.is_empty() || u.fields.len() > MAX_UNIQUE_FIELDS {
+            issue(out, e, n, "a unique needs 1..=8 fields");
+        }
+        for (i, fi) in u.fields.iter().enumerate() {
+            for fj in u.fields.iter().skip(i.saturating_add(1)) {
+                if *fi == *fj {
+                    issue(out, e, n, "a unique names a field twice");
+                }
+            }
+            match entity.fields.get(*fi) {
+                None => issue(out, e, n, "a unique names a field out of range"),
+                Some(field) => {
+                    if field.nullable {
+                        issue(out, e, n, "a unique field may not be nullable");
+                    }
+                    match field.ty {
+                        FieldType::Real | FieldType::Blob { .. } => issue(out, e, n, "a unique field may not be Real or Blob"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if has_duplicate(&unique_names) {
+        issue(out, e, "", "unique names repeat");
+    }
+    let mut check_names: Vec<&str> = Vec::new();
+    for c in &entity.checks {
+        let n = c.name.as_str();
+        check_names.push(n);
+        if !is_identifier(n) {
+            issue(out, e, n, "check name is not an identifier");
+        }
+        if check_depth(&c.check) > MAX_CHECK_DEPTH {
+            issue(out, e, n, "check nests deeper than 8");
+        }
+        if let Some(m) = check_type_issue(entity, &c.check) {
+            issue(out, e, n, m);
+        }
+    }
+    if has_duplicate(&check_names) {
+        issue(out, e, "", "check names repeat");
+    }
+}
+
+/// Every violation of DESIGN 4.2, plus one rule it implies: SQLite keeps tables and indexes in
+/// one namespace, so the generated index names (`uq_..`, `ix_..`) must differ from each other
+/// and from every entity name (`a_b`.`c` and `a`.`b_c` would both give `uq_a_b_c`).
+#[total]
+fn schema_issues(entities: &[EntityDef]) -> Vec<SchemaIssue>
+    ensures { length result ≡ 0 → specs.schema_wf entities.now }
+{
+    let mut out: Vec<SchemaIssue> = Vec::new();
+    if entities.len() > MAX_ENTITIES {
+        issue(&mut out, "", "", "more than 256 entities");
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for entity in entities {
+        names.push(entity.name.as_str());
+    }
+    if has_duplicate(&names) {
+        issue(&mut out, "", "", "entity names repeat");
+    }
+    for entity in entities {
+        entity_issues(&names, entity, &mut out);
+    }
+    let mut objects: Vec<String> = Vec::new();
+    for entity in entities {
+        objects.push(entity.name.clone());
+    }
+    for entity in entities {
+        for (i, _) in entity.uniques.iter().enumerate() {
+            objects.push(unique_index_name(entity, i));
+        }
+        for (i, field) in entity.fields.iter().enumerate() {
+            if let FieldType::Ref { .. } = field.ty {
+                objects.push(ref_index_name(entity, i));
+            }
+        }
+    }
+    let refs: Vec<&str> = objects.iter().map(|s| s.as_str()).collect();
+    if has_duplicate(&refs) {
+        issue(&mut out, "", "", "generated index names collide with each other or with an entity name");
+    }
+    out
+}
+
+impl Schema {
+    /// Reports every violation, or the schema.
+    #[total]
+    pub fn new(entities: Vec<EntityDef>) -> Result<Schema, Vec<SchemaIssue>>
+        ensures { (s : _) → result ≡ Ok s → specs.schema_wf s.entities }
+    {
+        let issues = schema_issues(&entities);
+        if !issues.is_empty() {
+            return Err(issues);
+        }
+        let mut shared: Vec<Arc<EntityDef>> = Vec::new();
+        for entity in entities {
+            shared.push(Arc::new(entity));
+        }
+        Ok(Schema { entities: shared })
+    }
+
+    #[total]
+    pub fn empty() -> Schema
+        ensures { length result.entities ≡ 0 }
+    {
+        Schema { entities: Vec::new() }
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.entities }
+    {
+        self.entities.len()
+    }
+
+    #[total]
+    pub fn entity(&self, index: usize) -> Option<&Arc<EntityDef>>
+        ensures found { (d : _) → result ≡ Some d → specs.entity_at self.now.entities index ≡ Some d.now }
+        ensures missing { result ≡ None → specs.entity_at self.now.entities index ≡ None }
+    {
+        self.entities.get(index)
+    }
+
+    #[total]
+    pub fn find(&self, name: &str) -> Option<usize>
+    {
+        for (i, e) in self.entities.iter().enumerate() {
+            if e.name.as_bytes() == name.as_bytes() {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Some for Ref fields: the index of the referenced entity.
+    #[total]
+    pub fn ref_target(&self, entity: usize, field: usize) -> Option<usize>
+    {
+        let def = self.entities.get(entity)?;
+        match &def.fields.get(field)?.ty {
+            FieldType::Ref { entity: target, .. } => self.find(target),
+            _ => None,
+        }
+    }
+
+    /// Canonical text: equal schemas give equal text, and `decode(encode(s))` equals `s`.
+    #[total]
+    pub fn encode(&self) -> String
+        ensures { specs.encodes result self.now.entities }
+    {
+        let mut out = String::new();
+        out.push_str(HEADER);
+        out.push('\n');
+        for entity in &self.entities {
+            encode_entity(&mut out, entity);
+        }
+        out
+    }
+
+    /// Parses `encode`'s text and re-establishes well-formedness. Text that is not exactly what
+    /// `encode` would print for the result (extra spaces, leading zeros, ...) is refused.
+    #[total]
+    pub fn decode(text: &str) -> Result<Schema, Vec<SchemaIssue>>
+        ensures { (s : _) → result ≡ Ok s → specs.schema_wf s.entities }
+        ensures canonical { (s : _) → result ≡ Ok s → specs.encodes text.now s.entities }
+    {
+        let entities = match decode_entities(text) {
+            Ok(e) => e,
+            Err(message) => {
+                let mut out: Vec<SchemaIssue> = Vec::new();
+                issue(&mut out, "", "", &message);
+                return Err(out);
+            }
+        };
+        let schema = Schema::new(entities)?;
+        if schema.encode().as_bytes() != text.as_bytes() {
+            let mut out: Vec<SchemaIssue> = Vec::new();
+            issue(&mut out, "", "", "decode: text is not in canonical form");
+            return Err(out);
+        }
+        Ok(schema)
+    }
+}
+
+// ---- Canonical encoding -------------------------------------------------------------------
+//
+//   cascabel-schema 1
+//   entity <name>
+//   field <name> <type> <null|notnull> <default>
+//   unique <name> <k> <field index> ...
+//   check <name> <check in prefix form>
+//   end
+//
+// type:    int <min> <max> | bool | real | text <min> <max> | blob <max>
+//          | enum <k> <name> ... | ref <entity> <restrict|cascade|setnull>
+// default: - | i<decimal> | t<lowercase hex of the text>
+// check:   cmp <operand> <op> <operand> | isnull <i> | and <k> <check>... | or <k> <check>...
+//          | not <check>;   operand: f<i> | l<i> | i<decimal>;  op: eq ne lt le gt ge
+// Every token is separated by one space; every line ends with '\n'.
+
+const HEADER: &str = "cascabel-schema 1";
+
+#[total]
+fn encode_entity(out: &mut String, entity: &EntityDef)
+    ensures { out.new ≡ out.old ++ specs.entity_text entity.now }
+{
+    out.push_str("entity ");
+    out.push_str(&entity.name);
+    out.push('\n');
+    for field in &entity.fields {
+        out.push_str("field ");
+        out.push_str(&field.name);
+        out.push(' ');
+        encode_type(out, &field.ty);
+        out.push_str(if field.nullable { " null " } else { " notnull " });
+        match &field.default {
+            None => out.push('-'),
+            Some(Value::Int(v)) => {
+                out.push('i');
+                push_int(out, *v);
+            }
+            Some(Value::Text(s)) => {
+                out.push('t');
+                push_hex(out, s.as_bytes());
+            }
+            // Refused by well-formedness; written so that decode refuses it too.
+            Some(_) => out.push('?'),
+        }
+        out.push('\n');
+    }
+    for u in &entity.uniques {
+        out.push_str("unique ");
+        out.push_str(&u.name);
+        out.push(' ');
+        out.push_str(&usize_text(u.fields.len()));
+        for f in &u.fields {
+            out.push(' ');
+            out.push_str(&usize_text(*f));
+        }
+        out.push('\n');
+    }
+    for c in &entity.checks {
+        out.push_str("check ");
+        out.push_str(&c.name);
+        encode_check(out, &c.check);
+        out.push('\n');
+    }
+    out.push_str("end\n");
+}
+
+#[total]
+fn encode_type(out: &mut String, ty: &FieldType)
+    ensures { out.new ≡ out.old ++ specs.type_text ty.now }
+{
+    match ty {
+        FieldType::Int { min, max } => {
+            out.push_str("int ");
+            push_int(out, *min);
+            out.push(' ');
+            push_int(out, *max);
+        }
+        FieldType::Bool => out.push_str("bool"),
+        FieldType::Real => out.push_str("real"),
+        FieldType::Text { min_len, max_len } => {
+            out.push_str("text ");
+            out.push_str(&usize_text(*min_len));
+            out.push(' ');
+            out.push_str(&usize_text(*max_len));
+        }
+        FieldType::Blob { max_len } => {
+            out.push_str("blob ");
+            out.push_str(&usize_text(*max_len));
+        }
+        FieldType::Enum { names } => {
+            out.push_str("enum ");
+            out.push_str(&usize_text(names.len()));
+            for n in names {
+                out.push(' ');
+                out.push_str(n);
+            }
+        }
+        FieldType::Ref { entity, on_delete } => {
+            out.push_str("ref ");
+            out.push_str(entity);
+            out.push_str(match on_delete {
+                OnDelete::Restrict => " restrict",
+                OnDelete::Cascade => " cascade",
+                OnDelete::SetNull => " setnull",
+            });
+        }
+    }
+}
+
+#[total]
+fn op_token(op: CmpOp) -> &'static str
+    ensures { result.now ≡ specs.op_text op }
+{
+    match op {
+        CmpOp::Eq => "eq",
+        CmpOp::Ne => "ne",
+        CmpOp::Lt => "lt",
+        CmpOp::Le => "le",
+        CmpOp::Gt => "gt",
+        CmpOp::Ge => "ge",
+    }
+}
+
+#[total]
+fn encode_operand(out: &mut String, operand: &Operand)
+    ensures { out.new ≡ out.old ++ specs.operand_text operand.now }
+{
+    out.push(' ');
+    match operand {
+        Operand::Field(i) => {
+            out.push('f');
+            out.push_str(&usize_text(*i));
+        }
+        Operand::Len(i) => {
+            out.push('l');
+            out.push_str(&usize_text(*i));
+        }
+        Operand::Int(k) => {
+            out.push('i');
+            push_int(out, *k);
+        }
+    }
+}
+
+/// Appends ` <token> ...` for the check (a leading space before every token).
+#[total]
+fn encode_check(out: &mut String, check: &Check)
+    ensures { out.new ≡ out.old ++ specs.check_text check.now }
+{
+    match check {
+        Check::Cmp { left, op, right } => {
+            out.push_str(" cmp");
+            encode_operand(out, left);
+            out.push(' ');
+            out.push_str(op_token(*op));
+            encode_operand(out, right);
+        }
+        Check::IsNull(i) => {
+            out.push_str(" isnull ");
+            out.push_str(&usize_text(*i));
+        }
+        Check::And(parts) | Check::Or(parts) => {
+            out.push_str(if matches!(check, Check::And(_)) { " and " } else { " or " });
+            out.push_str(&usize_text(parts.len()));
+            for part in parts {
+                encode_check(out, part);
+            }
+        }
+        Check::Not(inner) => {
+            out.push_str(" not");
+            encode_check(out, inner);
+        }
+    }
+}
+
+// ---- Decoding -----------------------------------------------------------------------------
+
+#[total]
+fn fail<T>(line: usize, message: &str) -> Result<T, String>
+{
+    let mut out = String::from("decode: line ");
+    out.push_str(&usize_text(line));
+    out.push_str(": ");
+    out.push_str(message);
+    Err(out)
+}
+
+#[total]
+fn decode_entities(text: &str) -> Result<Vec<EntityDef>, String>
+{
+    let mut lines = text.split('\n');
+    let mut number: usize = 1;
+    if lines.next() != Some(HEADER) {
+        return fail(number, "missing header");
+    }
+    let mut entities: Vec<EntityDef> = Vec::new();
+    let mut current: Option<EntityDef> = None;
+    let mut ended = false;
+    for line in lines {
+        number = number.saturating_add(1);
+        if ended {
+            return fail(number, "text after the final newline");
+        }
+        if line.is_empty() {
+            // Only the empty piece after the last '\n' may be empty.
+            ended = true;
+            continue;
+        }
+        if entities.len() > MAX_ENTITIES {
+            return fail(number, "too many entities");
+        }
+        let tokens: Vec<&str> = line.split(' ').collect();
+        let head = tokens.first().copied().unwrap_or("");
+        let rest = tokens.get(1..).unwrap_or(&[]);
+        match (head, current.as_mut()) {
+            ("entity", None) => {
+                if rest.len() != 1 {
+                    return fail(number, "entity takes one name");
+                }
+                current = Some(EntityDef { name: String::from(rest.first().copied().unwrap_or("")), fields: Vec::new(), uniques: Vec::new(), checks: Vec::new() });
+            }
+            ("field", Some(entity)) => {
+                if entity.fields.len() > MAX_FIELDS {
+                    return fail(number, "too many fields");
+                }
+                match decode_field(rest) {
+                    Some(f) => entity.fields.push(f),
+                    None => return fail(number, "bad field"),
+                }
+            }
+            ("unique", Some(entity)) if entity.uniques.len() > MAX_UNIQUES => return fail(number, "too many uniques"),
+            ("check", Some(entity)) if entity.checks.len() > MAX_CHECKS => return fail(number, "too many checks"),
+            ("unique", Some(entity)) => match decode_unique(rest) {
+                Some(u) => entity.uniques.push(u),
+                None => return fail(number, "bad unique"),
+            },
+            ("check", Some(entity)) => {
+                let name = match rest.first() {
+                    Some(n) => String::from(*n),
+                    None => return fail(number, "check needs a name"),
+                };
+                let body = rest.get(1..).unwrap_or(&[]);
+                let mut pos: usize = 0;
+                let check = match decode_check(body, &mut pos, 1) {
+                    Some(c) => c,
+                    None => return fail(number, "bad check"),
+                };
+                if pos != body.len() {
+                    return fail(number, "trailing tokens after a check");
+                }
+                entity.checks.push(NamedCheck { name, check });
+            }
+            ("end", Some(_)) => {
+                if !rest.is_empty() {
+                    return fail(number, "end takes nothing");
+                }
+                if let Some(e) = current.take() {
+                    entities.push(e);
+                }
+            }
+            _ => return fail(number, "unexpected line"),
+        }
+    }
+    if !ended {
+        return fail(number, "missing final newline");
+    }
+    if current.is_some() {
+        return fail(number, "missing end");
+    }
+    Ok(entities)
+}
+
+#[total]
+fn decode_field(tokens: &[&str]) -> Option<FieldDef>
+{
+    let name = String::from(*tokens.first()?);
+    let kind = *tokens.get(1)?;
+    let (ty, used) = match kind {
+        "int" => {
+            let min = parse_int(tokens.get(2)?.as_bytes()).ok()?;
+            let max = parse_int(tokens.get(3)?.as_bytes()).ok()?;
+            (FieldType::Int { min, max }, 4)
+        }
+        "bool" => (FieldType::Bool, 2),
+        "real" => (FieldType::Real, 2),
+        "text" => {
+            let min_len = parse_usize(tokens.get(2)?.as_bytes())?;
+            let max_len = parse_usize(tokens.get(3)?.as_bytes())?;
+            (FieldType::Text { min_len, max_len }, 4)
+        }
+        "blob" => (FieldType::Blob { max_len: parse_usize(tokens.get(2)?.as_bytes())? }, 3),
+        "enum" => {
+            let k = parse_usize(tokens.get(2)?.as_bytes())?;
+            if k > MAX_ENUM_NAMES {
+                return None;
+            }
+            let mut names: Vec<String> = Vec::new();
+            let mut at: usize = 3;
+            for _ in 0..k {
+                names.push(String::from(*tokens.get(at)?));
+                at = at.checked_add(1)?;
+            }
+            (FieldType::Enum { names }, at)
+        }
+        "ref" => {
+            let entity = String::from(*tokens.get(2)?);
+            let on_delete = match *tokens.get(3)? {
+                "restrict" => OnDelete::Restrict,
+                "cascade" => OnDelete::Cascade,
+                "setnull" => OnDelete::SetNull,
+                _ => return None,
+            };
+            (FieldType::Ref { entity, on_delete }, 4)
+        }
+        _ => return None,
+    };
+    let nullable = match *tokens.get(used)? {
+        "null" => true,
+        "notnull" => false,
+        _ => return None,
+    };
+    let default_at = used.checked_add(1)?;
+    let token = tokens.get(default_at)?.as_bytes();
+    let default = match token.split_first()? {
+        (b'-', []) => None,
+        (b'i', digits) => Some(Value::Int(parse_int(digits).ok()?)),
+        (b't', hex) => Some(Value::Text(String::from_utf8(parse_hex(hex)?).ok()?)),
+        _ => return None,
+    };
+    if tokens.len() != default_at.checked_add(1)? {
+        return None;
+    }
+    Some(FieldDef { name, ty, nullable, default })
+}
+
+#[total]
+fn decode_unique(tokens: &[&str]) -> Option<UniqueDef>
+{
+    let name = String::from(*tokens.first()?);
+    let k = parse_usize(tokens.get(1)?.as_bytes())?;
+    if k > MAX_UNIQUE_FIELDS || tokens.len() != k.checked_add(2)? {
+        return None;
+    }
+    let mut fields: Vec<usize> = Vec::new();
+    for t in tokens.get(2..)? {
+        fields.push(parse_usize(t.as_bytes())?);
+    }
+    Some(UniqueDef { name, fields })
+}
+
+#[total]
+fn decode_operand(token: &str) -> Option<Operand>
+{
+    match token.as_bytes().split_first()? {
+        (b'f', digits) => Some(Operand::Field(parse_usize(digits)?)),
+        (b'l', digits) => Some(Operand::Len(parse_usize(digits)?)),
+        (b'i', digits) => Some(Operand::Int(parse_int(digits).ok()?)),
+        _ => None,
+    }
+}
+
+#[total]
+fn next_token<'a>(tokens: &[&'a str], pos: &mut usize) -> Option<&'a str>
+{
+    let t = *tokens.get(*pos)?;
+    *pos = pos.checked_add(1)?;
+    Some(t)
+}
+
+/// Prefix-form check at `tokens[*pos..]`. `depth` bounds the recursion (the measure).
+#[total]
+fn decode_check(tokens: &[&str], pos: &mut usize, depth: usize) -> Option<Check>
+{
+    if depth > MAX_CHECK_DEPTH {
+        return None;
+    }
+    let deeper = depth.checked_add(1)?;
+    match next_token(tokens, pos)? {
+        "cmp" => {
+            let left = decode_operand(next_token(tokens, pos)?)?;
+            let op = match next_token(tokens, pos)? {
+                "eq" => CmpOp::Eq,
+                "ne" => CmpOp::Ne,
+                "lt" => CmpOp::Lt,
+                "le" => CmpOp::Le,
+                "gt" => CmpOp::Gt,
+                "ge" => CmpOp::Ge,
+                _ => return None,
+            };
+            let right = decode_operand(next_token(tokens, pos)?)?;
+            Some(Check::Cmp { left, op, right })
+        }
+        "isnull" => Some(Check::IsNull(parse_usize(next_token(tokens, pos)?.as_bytes())?)),
+        "not" => Some(Check::Not(Box::new(decode_check(tokens, pos, deeper)?))),
+        head => {
+            let is_and = match head {
+                "and" => true,
+                "or" => false,
+                _ => return None,
+            };
+            let k = parse_usize(next_token(tokens, pos)?.as_bytes())?;
+            if k > tokens.len() {
+                return None;
+            }
+            let mut parts: Vec<Check> = Vec::new();
+            for _ in 0..k {
+                parts.push(decode_check(tokens, pos, deeper)?);
+            }
+            Some(if is_and { Check::And(parts) } else { Check::Or(parts) })
+        }
+    }
+}

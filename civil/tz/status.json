@@ -1,0 +1,43 @@
+{
+  "crate": "cascabel_civil_tz",
+  "proved": [
+    "zone::Period",
+    "zone::RuleDay",
+    "zone::Disambiguation::name",
+    "zone::Period::offset",
+    "zone::Period::is_dst",
+    "zone::Period::abbreviation",
+    "zone::table_period",
+    "zone::rule_day",
+    "zone::rule_second",
+    "zone::rule_period",
+    "zone::Zone::name",
+    "zone::Zone::rule_text",
+    "zone::Zone::transition_count",
+    "zone::Zone::period_at_second",
+    "zone::Zone::period_at",
+    "zone::Zone::offset_at",
+    "zone::Zone::to_local",
+    "zone::Zone::reads_as",
+    "zone::Zone::from_local",
+    "zone::Zone::resolve",
+    "zone::LocalResult::resolve",
+    "data::zone_named"
+  ],
+  "open": [],
+  "tested": {
+    "selfcheck_binaries": 0,
+    "selfcheck_checks": 0,
+    "selfcheck_failed": 0,
+    "must_not_compile_refused": 0,
+    "must_not_compile_total": 0,
+    "planted_refused": 3,
+    "planted_total": 3
+  },
+  "axioms": [],
+  "unproved_modules": [],
+  "verdict": "proved",
+  "commit": "7a2cacf",
+  "generated_by": "tools/agent/check --write-status",
+  "generated": "2026-12-19T00:50:00Z"
+}

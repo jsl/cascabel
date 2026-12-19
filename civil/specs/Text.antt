@@ -1,0 +1,60 @@
+-- The canonical text of dates and times: what `format_*` write and what `parse_*` must read
+-- back. Bytes are natural numbers (48 is '0', 45 '-', 58 ':', 46 '.', 84 'T', 90 'Z', 43 '+').
+-- Imports only AnTT's own libraries (checked on its own by scripts/check-specs.sh).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- The ASCII digit of n's last decimal place.
+abbrev pub digit : ℕ → ℕ
+digit n = 48 + n % 10
+
+abbrev pub two : ℕ → List ℕ
+two n = digit (n / 10) ∷ digit n ∷ []
+
+abbrev pub four : ℕ → List ℕ
+four n = digit (n / 1000) ∷ digit (n / 100) ∷ digit (n / 10) ∷ digit n ∷ []
+
+abbrev pub nine : ℕ → List ℕ
+nine n =
+  digit (n / 100000000) ∷ digit (n / 10000000) ∷ digit (n / 1000000) ∷ digit (n / 100000) ∷
+  digit (n / 10000) ∷ digit (n / 1000) ∷ digit (n / 100) ∷ digit (n / 10) ∷ digit n ∷ []
+
+-- YYYY-MM-DD
+abbrev pub date_text : ℕ → ℕ → ℕ → List ℕ
+date_text y m d =
+  digit (y / 1000) ∷ digit (y / 100) ∷ digit (y / 10) ∷ digit y ∷ 45 ∷
+  digit (m / 10) ∷ digit m ∷ 45 ∷ digit (d / 10) ∷ digit d ∷ []
+
+-- HH:MM:SS of a second of the day.
+abbrev pub hms_text : ℕ → List ℕ
+hms_text s =
+  digit (s / 36000) ∷ digit (s / 3600) ∷ 58 ∷ digit (s % 3600 / 600) ∷ digit (s % 3600 / 60) ∷ 58 ∷
+  digit (s % 60 / 10) ∷ digit (s % 60) ∷ []
+
+-- No fraction for a whole second; otherwise a point and all nine digits.
+abbrev pub frac_text : ℕ → List ℕ
+frac_text n = cond (eqb n 0) [] (46 ∷ nine n)
+
+-- A time of day given in nanoseconds since midnight.
+abbrev pub time_text : ℕ → List ℕ
+time_text t = hms_text (t / 1000000000) ++ frac_text (t % 1000000000)
+
+-- A wall-clock reading in nanoseconds since 0001-01-01T00:00:00, for the date y-m-d it falls on:
+-- YYYY-MM-DDTHH:MM:SS[.fffffffff]
+abbrev pub datetime_text : ℕ → ℕ → ℕ → ℕ → List ℕ
+datetime_text y m d t = date_text y m d ++ (84 ∷ time_text t)
+
+-- HH:MM of a number of seconds (the seconds themselves are not written).
+abbrev pub hm_text : ℕ → List ℕ
+hm_text s = digit (s / 36000) ∷ digit (s / 3600) ∷ 58 ∷ digit (s % 3600 / 600) ∷ digit (s % 3600 / 60) ∷ []
+
+-- An offset's model o is seconds east plus 86400. UTC is written Z; others +HH:MM or -HH:MM.
+abbrev pub zone_text : ℕ → List ℕ
+zone_text o = cond (eqb o 86400) (90 ∷ []) (cond (leb 86400 o) (43 ∷ hm_text (o - 86400)) (45 ∷ hm_text (86400 - o)))
+
+-- RFC 3339: a wall-clock reading (date y-m-d, t nanoseconds into the day) and its offset.
+abbrev pub stamp_text : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+stamp_text y m d t o = datetime_text y m d t ++ zone_text o

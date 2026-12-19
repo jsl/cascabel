@@ -1,0 +1,13 @@
+# Entries for the root build.sh (CRATES table: name root direct-deps; binary_line: name root deps).
+# cascabel_lists now also depends on cascabel_money and cascabel_civil (declared formats reuse
+# their proved text codecs); both come earlier in the root CRATES table.
+# Crates:
+cascabel_lists $here/lists/src/lib.rt core std cascabel_authz db_schema db_query cascabel_money cascabel_civil
+cascabel_lists_web $here/lists/web/src/lib.rs core std cascabel_core cascabel_json cascabel cascabel_authz db_schema db_query cascabel_lists
+# Binaries:
+lists_check $here/lists/tests/self_check.rs core std cascabel_core cascabel_json cascabel_authz db_schema db_query db_sqlite cascabel_lists cascabel_lists_web
+lists_columns_check $here/lists/tests/columns_check.rs core std cascabel_core cascabel_json cascabel_authz db_schema db_query db_sqlite cascabel_lists cascabel_lists_web cascabel_money cascabel_civil
+lists_example $here/lists/examples/notes.rs core std cascabel_core cascabel cascabel_authz db_schema db_query db_sqlite cascabel_lists cascabel_lists_web
+lists_report $here/lists/examples/report.rs core std cascabel_core cascabel cascabel_authz db_schema db_query db_sqlite cascabel_lists cascabel_lists_web
+#! selfcheck lists_example --self-check
+#! selfcheck lists_report --self-check

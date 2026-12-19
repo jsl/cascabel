@@ -1,0 +1,25 @@
+//! cascabel_forms: a cascabel-db `EntityDef` → a form island with compiled client checks, a
+//! procedure signature and codec, and server glue that re-validates through `Changeset`
+//! (DESIGN-SERVER-CALLS.md §8).
+//!
+//! - `plan`, `check`, `island`: plain Rattle (the part the §8.3 theorem is about). Unproved
+//!   plain Rattle has no run-time bounds or overflow checks; these modules use `.get` and
+//!   `checked_*`/`saturating_*` throughout and parse no hostile input.
+//! - `glue`: the Rust dialect (run-time checked); it touches request data only after the
+//!   framework validated it against the procedure's shape.
+//!
+//! Every `requires`/`ensures`, ghost invariant and `#[total]` here is DRAFTED, NOT CHECKED.
+
+#![targets("x86_64-linux")]
+
+pub mod check;
+pub mod glue;
+pub mod island;
+pub mod plan;
+
+pub use check::{client_accepts, client_check_fails, client_issue, compile, is_int_text, to_int_text, utf8_len, Compiled, FieldNodes, FieldRef};
+pub use island::{empty_model, island, model_from_texts};
+pub use plan::{
+    args_shape, code_name, message, plan, proc_name, proc_sig, result_shape, FormError, FormMode, FormOptions, FormPlan,
+    PlanField, Widget, MAX_CLIENT_INT, MAX_FIELD_NAME, NUMBER_TEXT_BYTES,
+};

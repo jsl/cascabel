@@ -1,0 +1,98 @@
+// Error types for `cascabel_api`.
+//
+// `TokenError` holds no token or secret bytes by construction, so error messages
+// and codes can never leak a Bearer secret.
+
+/// Errors returned when constructing a `CorsPolicy` or validating an `ApiDecl`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum ApiError {
+    WildcardWithCredentials,
+    InvalidOrigin,
+    TooManyOrigins,
+    InvalidCorsMethod,
+    TooManyMethods,
+    InvalidCorsHeader,
+    TooManyHeaders,
+    EmptyTitle,
+    EmptyVersion,
+    InvalidText,
+    InvalidPath,
+    DuplicateEndpoint,
+    TooManyEndpoints,
+    DuplicateField,
+    TooManyFields,
+}
+
+impl ApiError {
+    /// Stable ASCII error code.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            ApiError::WildcardWithCredentials => "wildcard_with_credentials",
+            ApiError::InvalidOrigin => "invalid_origin",
+            ApiError::TooManyOrigins => "too_many_origins",
+            ApiError::InvalidCorsMethod => "invalid_cors_method",
+            ApiError::TooManyMethods => "too_many_methods",
+            ApiError::InvalidCorsHeader => "invalid_cors_header",
+            ApiError::TooManyHeaders => "too_many_headers",
+            ApiError::EmptyTitle => "empty_title",
+            ApiError::EmptyVersion => "empty_version",
+            ApiError::InvalidText => "invalid_text",
+            ApiError::InvalidPath => "invalid_path",
+            ApiError::DuplicateEndpoint => "duplicate_endpoint",
+            ApiError::TooManyEndpoints => "too_many_endpoints",
+            ApiError::DuplicateField => "duplicate_field",
+            ApiError::TooManyFields => "too_many_fields",
+        }
+    }
+}
+
+/// Errors returned when parsing or verifying a Bearer API token.
+///
+/// Carries no secret bytes; safe to log or return as an error code.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum TokenError {
+    MissingHeader,
+    NotBearer,
+    MalformedToken,
+    InvalidRecord,
+    PrefixMismatch,
+    InvalidSecret,
+    Revoked,
+    Expired,
+    InsufficientScope,
+}
+
+impl TokenError {
+    /// Stable ASCII error code.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            TokenError::MissingHeader => "missing_token",
+            TokenError::NotBearer => "not_bearer",
+            TokenError::MalformedToken => "malformed_token",
+            TokenError::InvalidRecord => "invalid_token_record",
+            TokenError::PrefixMismatch => "invalid_token",
+            TokenError::InvalidSecret => "invalid_token",
+            TokenError::Revoked => "token_revoked",
+            TokenError::Expired => "token_expired",
+            TokenError::InsufficientScope => "insufficient_scope",
+        }
+    }
+
+    /// Safe, static human-readable message (never contains token input).
+    #[total]
+    pub fn message(self) -> &'static str {
+        match self {
+            TokenError::MissingHeader => "missing Authorization header",
+            TokenError::NotBearer => "Authorization header must use Bearer scheme",
+            TokenError::MalformedToken => "malformed Bearer token",
+            TokenError::InvalidRecord => "invalid stored token record",
+            TokenError::PrefixMismatch => "invalid or unknown Bearer token",
+            TokenError::InvalidSecret => "invalid or unknown Bearer token",
+            TokenError::Revoked => "Bearer token has been revoked",
+            TokenError::Expired => "Bearer token has expired",
+            TokenError::InsufficientScope => "insufficient token scope",
+        }
+    }
+}

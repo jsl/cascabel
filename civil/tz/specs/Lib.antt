@@ -1,0 +1,10 @@
+-- Specs for crate `cascabel_civil_tz`. Contracts in src/ name these as `specs.NAME`.
+
+from RattleGenerated.Prelude use List, [], ◌∷◌, ℕ, cond, leb
+from Rattle.cascabel_civil_tz.types use zone-Period, zone-Transition
+pub from Rattle.cascabel_civil.specs.Calendar use days_of, days_in_month
+
+-- The period of a transition table at second t: scan while transitions are at or before t.
+abbrev pub table_period : zone-Period → List zone-Transition → ℕ → zone-Period
+table_period p [] t = p
+table_period p (tr ∷ rest) t = cond (leb tr.at t) (table_period tr.period rest t) p

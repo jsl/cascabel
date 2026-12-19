@@ -1,0 +1,109 @@
+-- Lemmas on the model, by induction on the bytes and on the name lists.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌, ◌∷◌, length, refl
+from Rattle.cascabel_css.specs use
+    eq_bytes, mem_bytes, class_list_ok, class_name, ns_ok, name_ok, ns_bytes, name_bytes,
+    all_ident, starts_lower, found_ok, all_found, ident_byte, words_from, words_ok, is_empty
+
+pub eq_bytes-refl : (a : List ℕ) → eq_bytes a a ≡ true
+eq_bytes-refl [] = refl
+eq_bytes-refl (x ∷ xs) = grind (eq_bytes-refl xs)
+
+pub eq_bytes-sound : (a b : List ℕ) → eq_bytes a b ≡ true → a ≡ b
+eq_bytes-sound [] [] h = refl
+eq_bytes-sound [] (y ∷ ys) h = grind
+eq_bytes-sound (x ∷ xs) [] h = grind
+eq_bytes-sound (x ∷ xs) (y ∷ ys) h =
+    let t : eq_bytes xs ys ≡ true = grind only (h) in
+    grind (eq_bytes-sound xs ys t)
+
+pub mem_bytes-snoc-self : (t : List ℕ) (xs : List (List ℕ)) → mem_bytes t (xs ++ (t ∷ [])) ≡ true
+mem_bytes-snoc-self t [] = grind (eq_bytes-refl t)
+mem_bytes-snoc-self t (x ∷ xs) = grind (mem_bytes-snoc-self t xs)
+
+pub class_list-append : (xs ys : List ℕ) → class_list_ok (xs ++ ys) ≡ (class_list_ok xs && class_list_ok ys)
+class_list-append [] ys = refl
+class_list-append (x ∷ xs) ys = grind (class_list-append xs ys)
+
+pub ns_bytes-class_list : (xs : List ℕ) → ns_bytes xs ≡ true → class_list_ok xs ≡ true
+ns_bytes-class_list [] h = refl
+ns_bytes-class_list (x ∷ xs) h =
+    let t : ns_bytes xs ≡ true = grind only (h) in
+    grind (ns_bytes-class_list xs t)
+
+pub name_bytes-class_list : (xs : List ℕ) → name_bytes xs ≡ true → class_list_ok xs ≡ true
+name_bytes-class_list [] h = refl
+name_bytes-class_list (x ∷ xs) h =
+    let t : name_bytes xs ≡ true = grind only (h) in
+    grind (name_bytes-class_list xs t)
+
+pub class_list-class_name : (ns n : List ℕ) → ns_ok ns ≡ true → name_ok n ≡ true → class_list_ok (class_name ns n) ≡ true
+class_list-class_name ns n h1 h2 =
+    let a : ns_bytes ns ≡ true = grind only (h1) in
+    let b : name_bytes n ≡ true = grind only (h2) in
+    grind (class_list-append ns (95 ∷ n), ns_bytes-class_list ns a, name_bytes-class_list n b)
+
+pub eq_bytes-length : (a b : List ℕ) → eq_bytes a b ≡ true → length a ≡ length b
+eq_bytes-length a b h = grind (eq_bytes-sound a b h)
+
+pub all_found-snoc : (xs : List (List ℕ)) (t : List ℕ) → all_found (xs ++ (t ∷ [])) ≡ (all_found xs && found_ok t)
+all_found-snoc [] t = grind
+all_found-snoc (x ∷ xs) t = grind (all_found-snoc xs t)
+
+-- A non-empty run of identifier bytes is a class list of one name.
+pub ident-words : (p x : ℕ) (xs : List ℕ) → ident_byte x ≡ true → all_ident xs ≡ true
+    → words_from p (x ∷ xs) ≡ true
+ident-words p x [] hx hs = grind
+ident-words p x (y ∷ ys) hx hs =
+    let hy : ident_byte y ≡ true = grind only (hs) in
+    let ht : all_ident ys ≡ true = grind only (hs) in
+    grind (ident-words x y ys hy ht)
+
+-- Two class lists joined by one space are a class list.
+pub words-join-from : (p x : ℕ) (xs : List ℕ) (y : ℕ) (ys : List ℕ) → words_from p (x ∷ xs) ≡ true
+    → words_from 32 (y ∷ ys) ≡ true → words_from p ((x ∷ xs) ++ (32 ∷ (y ∷ ys))) ≡ true
+words-join-from p x [] y ys h1 h2 = grind
+words-join-from p x (z ∷ zs) y ys h1 h2 =
+    let t : words_from x (z ∷ zs) ≡ true = grind only (h1) in
+    grind (words-join-from x z zs y ys t h2)
+
+pub words-join : (a b : List ℕ) → words_ok a ≡ true → words_ok b ≡ true → is_empty a ≡ false
+    → is_empty b ≡ false → words_ok (a ++ (32 ∷ b)) ≡ true
+words-join [] b h1 h2 e1 e2 = grind
+words-join (x ∷ xs) [] h1 h2 e1 e2 = grind
+words-join (x ∷ xs) (y ∷ ys) h1 h2 e1 e2 =
+    let j : words_from 32 ((x ∷ xs) ++ (32 ∷ (y ∷ ys))) ≡ true = words-join-from 32 x xs y ys h1 h2 in
+    grind (j)
+
+pub ns_bytes-all_ident : (xs : List ℕ) → ns_bytes xs ≡ true → all_ident xs ≡ true
+ns_bytes-all_ident [] h = refl
+ns_bytes-all_ident (x ∷ xs) h =
+    let t : ns_bytes xs ≡ true = grind only (h) in
+    grind (ns_bytes-all_ident xs t)
+
+pub name_bytes-all_ident : (xs : List ℕ) → name_bytes xs ≡ true → all_ident xs ≡ true
+name_bytes-all_ident [] h = refl
+name_bytes-all_ident (x ∷ xs) h =
+    let t : name_bytes xs ≡ true = grind only (h) in
+    grind (name_bytes-all_ident xs t)
+
+pub all_ident-append : (xs ys : List ℕ) → all_ident (xs ++ ys) ≡ (all_ident xs && all_ident ys)
+all_ident-append [] ys = refl
+all_ident-append (x ∷ xs) ys = grind (all_ident-append xs ys)
+
+-- A class name in the file is a class list of exactly one name, and is not empty.
+pub words-class_name : (ns n : List ℕ) → ns_ok ns ≡ true → name_ok n ≡ true
+    → (words_ok (class_name ns n) ≡ true) × (is_empty (class_name ns n) ≡ false)
+words-class_name [] n h1 h2 = grind
+words-class_name (x ∷ xs) n h1 h2 =
+    let a : ns_bytes (x ∷ xs) ≡ true = grind only (h1) in
+    let b : name_bytes n ≡ true = grind only (h2) in
+    let ia : all_ident (x ∷ xs) ≡ true = ns_bytes-all_ident (x ∷ xs) a in
+    let ib : all_ident n ≡ true = name_bytes-all_ident n b in
+    let hx : ident_byte x ≡ true = grind only (ia) in
+    let rest : all_ident (xs ++ (95 ∷ n)) ≡ true = grind (all_ident-append xs (95 ∷ n), ia, ib) in
+    let w : words_from 32 (x ∷ (xs ++ (95 ∷ n))) ≡ true = ident-words 32 x (xs ++ (95 ∷ n)) hx rest in
+    grind (w)

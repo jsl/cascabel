@@ -1,0 +1,92 @@
+// The provisioning URI an authenticator app scans: `otpauth://totp/ISSUER:ACCOUNT?secret=…`
+// (the Key Uri Format), with base32 (RFC 4648 §6) for the secret and percent-encoding
+// (RFC 3986 §2.1) for the issuer and the account name, so neither can end its field or add a
+// parameter (`percent_encode`'s `safe`). Base32 itself is in `base32.rt`.
+
+use cascabel_ws::push_all;
+
+use crate::base32::base32;
+use crate::otp::decimal;
+use crate::{Algorithm, Secret, Totp};
+
+/// Whether `b` is one of RFC 3986's unreserved characters.
+#[total]
+fn unreserved(b: u8) -> bool
+    ensures { result ≡ specs.unreserved b }
+{
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+/// An upper-case hex digit for a value below 16.
+#[total]
+fn hex_up(v: u8) -> u8
+    requires { v < 16 }
+    ensures { result ≡ specs.hex_up v }
+{
+    if v < 10 {
+        return 48 + v;
+    }
+    55 + v
+}
+
+/// Percent-encodes every byte that is not unreserved (`%XX`, upper-case hex).
+#[total]
+pub fn percent_encode(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.pct bytes.now }
+    ensures safe { specs.uri_safe result ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        if unreserved(b) {
+            out.push(b);
+        } else {
+            out.push(37);
+            out.push(hex_up(b / 16 % 16));
+            out.push(hex_up(b % 16));
+        }
+    }
+    out
+}
+
+#[total]
+fn alg_name(algorithm: Algorithm) -> Vec<u8>
+    ensures { result ≡ specs.alg_name algorithm }
+{
+    let mut out: Vec<u8> = Vec::new();
+    match algorithm {
+        Algorithm::Sha1 => push_all(&mut out, b"SHA1"),
+        Algorithm::Sha256 => push_all(&mut out, b"SHA256"),
+        Algorithm::Sha512 => push_all(&mut out, b"SHA512"),
+    }
+    out
+}
+
+/// The provisioning URI for `secret` under `totp`, labelled `issuer:account`. `None` when the
+/// secret is not whole 5-byte groups (secrets this library generates always are).
+#[total]
+pub fn provisioning_uri(totp: &Totp, secret: &Secret, issuer: &[u8], account: &[u8]) -> Option<Vec<u8>>
+    ensures some { result ≢ None ↔ length secret.now.bytes % 5 ≡ 0 }
+    ensures exact { (u : List ℕ) → result ≡ Some u → u ≡ specs.otpauth totp.now secret.now.bytes issuer.now account.now }
+{
+    if secret.bytes.len() % 5 != 0 {
+        return None;
+    }
+    let issuer_text = percent_encode(issuer);
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"otpauth://totp/");
+    push_all(&mut out, issuer_text.as_slice());
+    push_all(&mut out, b":");
+    push_all(&mut out, percent_encode(account).as_slice());
+    push_all(&mut out, b"?secret=");
+    push_all(&mut out, base32(secret.bytes.as_slice()).as_slice());
+    push_all(&mut out, b"&issuer=");
+    push_all(&mut out, issuer_text.as_slice());
+    push_all(&mut out, b"&algorithm=");
+    push_all(&mut out, alg_name(totp.algorithm).as_slice());
+    push_all(&mut out, b"&digits=");
+    push_all(&mut out, decimal(totp.digits as u64, 1).as_slice());
+    push_all(&mut out, b"&period=");
+    let width: u32 = if totp.period < 100 { 2 } else { 3 };
+    push_all(&mut out, decimal(totp.period, width).as_slice());
+    Some(out)
+}

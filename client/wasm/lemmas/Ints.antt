@@ -1,0 +1,822 @@
+-- P3 (WASM-DESIGN.md §11): the integer code client_wasm emits computes client_expr's integer
+-- operators, under wasm_spec's execution semantics. Pure AnTT, no Rattle; every declaration is
+-- checked with no hole and no axiom (check-proofs.sh). Against `Rattle.wasm_spec.specs.Exec`,
+-- which is hand-transcribed from Wasm 1.0 §4 and TRUSTED (not checked against SpecTec/WasmCert).
+--
+--   clamp_run, clamp_call     h_clamp (lib_wasm.rt), run as a called function, leaves rep (clamp z)
+--   clamp_rep                 its two compare-and-selects are `clamp` of client/expr/specs on any i64
+--   add_rep, sub_rep          i64.add / i64.sub of two in-range ints is exact (no wrap)
+--   add_run, sub_run          [i64.add; call h_clamp] / [i64.sub; call h_clamp] leave rep (op_add a b)
+--                             / rep (op_sub a b), with no trap, in 15 instructions
+--   mul_run                   h_mul (lib_wasm.rt), division-guarded saturation, matches op_mul
+--   div_run, rem_run          h_divrem (lib_wasm.rt), b=0 -> 0 and truncated i64.div_s / i64.rem_s
+--   neg_run, neg_slot_run     negation matches op_neg
+--   min_run, max_run          min/max matches op_min / op_max (both stack and slot sequences)
+--   eq_run .. ge_run          all 6 comparisons match client/expr/specs boolean relations
+--   slot_run                  loading an operand from the frame (`local.get 0; i64.load (8*j)`)
+--
+-- `rep z` is the i64 (unsigned representative) of an integer of magnitude below 2^63.
+-- Truncated division: RattleIntegers' `/ℤ` and `%ℤ` divide magnitudes and take the sign of the
+-- quotient / the dividend (Integer.antt lines 64-72), which is `i64.div_s` / `i64.rem_s`
+-- (Exec.antt `idiv_s`, `irem_s`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌, bit_or
+from native.Bool use eqb, ltb
+from native.Nat use mul-sub, mul_comm, div-add-mod, mod-lt, mod-eq_of_lt, add-mul-mod_self_left, div-le_self
+from std.Bool use Bool, cond, false, true, not, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+from Rattle.wasm_spec.specs.Syntax use
+    Instr, Rel32, Bin32, Rel64, Bin64, if_, return_, i64_const, local_get, local_set, i64_load,
+    i64_eqz, i32_rel, i32_bin, i64_rel, i64_bin, i64_extend_i32_u, select, call,
+    Module, Func, FuncType, i64, inil, list_instrs
+from Rattle.wasm_spec.specs.Exec use
+    Val, v32, v64, Store, done, exec, machine, w64, flip64, neg64, is_neg64, mag64, xor,
+    rel64, idiv_s, irem_s, bool32, half64, le_bytes, le_value, read_bytes
+from Rattle.wasm_spec.specs.Valid use nth
+from RattleIntegers.Integer use
+    ℤ, pos, negsuc, neg_ℤ, eqb_ℤ, leb_ℤ, magnitude, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌%ℤ◌
+from Rattle.client_expr.specs use
+    clamp, in_range, ltb_ℤ, op_add, op_sub, op_mul, op_div, op_rem, op_neg, op_min, op_max
+
+abbrev pub MAX : ℕ
+MAX = 9007199254740991
+
+-- h_clamp of client/wasm/src/lib_wasm.rt, instruction for instruction.
+abbrev pub clamp_body : List Instr
+clamp_body =
+    i64_const MAX ∷ local_get 0 ∷ local_get 0 ∷ i64_const MAX ∷ i64_rel Rel64.gt_s ∷ select ∷ local_set 0 ∷
+    i64_const (w64 - MAX) ∷ local_get 0 ∷ local_get 0 ∷ i64_const (w64 - MAX) ∷ i64_rel Rel64.lt_s ∷ select ∷ []
+
+abbrev pub sel : Bool → ℕ → ℕ → ℕ
+sel b x y = cond b x y
+
+-- flip64 MAX and flip64 (2^64 − MAX), as the run computes them.
+clamp_run : (m : Module) (a : ℕ) (s : Store) (b1 b2 : Bool)
+    → ltb 9232379236109516799 (flip64 a) ≡ b1
+    → ltb (flip64 a) 9214364837600034817 ≡ b2
+    → exec 13 m clamp_body (machine [] (v64 a ∷ []) s)
+        ≡ done (machine (v64 (cond b1 MAX (cond b2 (w64 - MAX) a)) ∷ []) (v64 (cond b1 MAX a) ∷ []) s)
+clamp_run m a s true b2 h1 h2 = rw h1 refl
+clamp_run m a s false true h1 h2 = rw (h1, h2) refl
+clamp_run m a s false false h1 h2 = rw (h1, h2) refl
+
+-- ---------------------------------------------------------------------------
+-- Island integers as i64 values
+-- ---------------------------------------------------------------------------
+
+-- The i64 (its unsigned representative) that stands for an integer of magnitude below 2^63.
+abbrev pub rep : ℤ → ℕ
+rep (pos n) = n
+rep (negsuc n) = w64 - suc n
+
+-- Fits in an i64 (−2^63 ≤ z < 2^63).
+abbrev pub Fits : ℤ → Type 0
+Fits (pos n) = n < half64
+Fits (negsuc n) = suc n ≤ half64
+
+-- The two selects of h_clamp compute `clamp` (client/expr/specs/Lib.antt) on any i64.
+pub clamp_rep : (z : ℤ) → Fits z
+    → cond (ltb 9232379236109516799 (flip64 (rep z))) MAX
+        (cond (ltb (flip64 (rep z)) 9214364837600034817) (w64 - MAX) (rep z))
+      ≡ rep (clamp z)
+clamp_rep (pos n) h = grind
+clamp_rep (negsuc n) h = grind
+
+-- ---------------------------------------------------------------------------
+-- h_clamp as a called function
+-- ---------------------------------------------------------------------------
+
+-- (i64) -> i64, and h_clamp itself (Code::new(1): one parameter, no other local).
+abbrev pub clamp_type : FuncType
+clamp_type = record { params = i64 ∷ []; results = i64 ∷ [] }
+
+abbrev pub clamp_func : ℕ → Func
+clamp_func t = record { type = t; locals = []; body = clamp_body }
+
+-- Where the compiled module keeps h_clamp: function f, of type t.
+pub record HasClamp (m : Module) (f : ℕ) : Type 0 where
+  pub type : ℕ
+  pub func : nth f m.funcs ≡ some (clamp_func type)
+  pub sig : nth type m.types ≡ some clamp_type
+
+clamp_call_cases : (m : Module) (f : ℕ) (hc : HasClamp m f) (x : ℕ) (st lo : List Val) (s : Store) (b1 b2 : Bool)
+    → ltb x w64 ≡ true
+    → ltb 9232379236109516799 (flip64 x) ≡ b1
+    → ltb (flip64 x) 9214364837600034817 ≡ b2
+    → exec 14 m (call f ∷ []) (machine (v64 x ∷ st) lo s)
+        ≡ done (machine (v64 (cond b1 MAX (cond b2 (w64 - MAX) x)) ∷ st) lo s)
+clamp_call_cases m f hc x st lo s true b2 hx h1 h2 = rw (hc.func, hc.sig, hx, h1) refl
+clamp_call_cases m f hc x st lo s false true hx h1 h2 = rw (hc.func, hc.sig, hx, h1, h2) refl
+clamp_call_cases m f hc x st lo s false false hx h1 h2 = rw (hc.func, hc.sig, hx, h1, h2) refl
+
+rep_lt : (z : ℤ) → Fits z → ltb (rep z) w64 ≡ true
+rep_lt (pos n) h = grind
+rep_lt (negsuc n) h = grind
+
+-- Calling h_clamp on the i64 of z leaves the i64 of `clamp z`.
+pub clamp_call : (m : Module) (f : ℕ) (hc : HasClamp m f) (z : ℤ) (h : Fits z) (st lo : List Val) (s : Store)
+    → exec 14 m (call f ∷ []) (machine (v64 (rep z) ∷ st) lo s) ≡ done (machine (v64 (rep (clamp z)) ∷ st) lo s)
+clamp_call m f hc z h st lo s =
+    rw (← clamp_rep z h) (clamp_call_cases m f hc (rep z) st lo s _ _ (rep_lt z h) refl refl)
+
+-- ---------------------------------------------------------------------------
+-- Add and Sub (WASM-DESIGN.md §3.1): i64.add / i64.sub, then call h_clamp
+-- ---------------------------------------------------------------------------
+
+pub clamp_id : (a : ℤ) → in_range a ≡ true → clamp a ≡ a
+clamp_id (pos n) h = grind
+clamp_id (negsuc n) h = grind
+
+pub add_rep : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true
+    → ((rep a + rep b) % w64 ≡ rep (a +ℤ b)) × Fits (a +ℤ b)
+add_rep (pos m) (pos n) ha hb = grind
+add_rep (pos m) (negsuc n) ha hb = grind
+add_rep (negsuc m) (pos n) ha hb = grind
+add_rep (negsuc m) (negsuc n) ha hb = grind
+
+pub sub_rep : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true
+    → ((rep a + w64 - rep b) % w64 ≡ rep (a -ℤ b)) × Fits (a -ℤ b)
+sub_rep (pos m) (pos zero) ha hb = grind
+sub_rep (pos m) (pos (suc n)) ha hb = grind
+sub_rep (pos m) (negsuc n) ha hb = grind
+sub_rep (negsuc m) (pos zero) ha hb = grind
+sub_rep (negsuc m) (pos (suc n)) ha hb = grind
+sub_rep (negsuc m) (negsuc n) ha hb = grind
+
+op_add_in : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → op_add a b ≡ clamp (a +ℤ b)
+op_add_in a b ha hb = rw (clamp_id a ha, clamp_id b hb) refl
+
+op_sub_in : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → op_sub a b ≡ clamp (a -ℤ b)
+op_sub_in a b ha hb = rw (clamp_id a ha, clamp_id b hb) refl
+
+-- The code nodes.rt emits for `Add` once both operands are on the stack.
+pub add_run : (m : Module) (f : ℕ) (hc : HasClamp m f) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 15 m (i64_bin Bin64.add ∷ call f ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_add a b)) ∷ st) lo s)
+add_run m f hc a b st lo s ha hb =
+    rw (op_add_in a b ha hb, (add_rep a b ha hb).0) (clamp_call m f hc (a +ℤ b) (add_rep a b ha hb).1 st lo s)
+
+pub sub_run : (m : Module) (f : ℕ) (hc : HasClamp m f) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 15 m (i64_bin Bin64.sub ∷ call f ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_sub a b)) ∷ st) lo s)
+sub_run m f hc a b st lo s ha hb =
+    rw (op_sub_in a b ha hb, (sub_rep a b ha hb).0) (clamp_call m f hc (a -ℤ b) (sub_rep a b ha hb).1 st lo s)
+
+-- ---------------------------------------------------------------------------
+-- Common helpers for range, sign, comparisons, and memory slots
+-- ---------------------------------------------------------------------------
+
+pub in_range_fits : (z : ℤ) → in_range z ≡ true → Fits z
+in_range_fits (pos n) h = grind
+in_range_fits (negsuc n) h = grind
+
+-- ---------------------------------------------------------------------------
+-- Comparisons (`eq`, `ne`, `lt`, `le`, `gt`, `ge`) and Min / Max
+-- ---------------------------------------------------------------------------
+
+pub rel64_eq_rep : (a b : ℤ) → Fits a → Fits b → rel64 Rel64.eq (rep a) (rep b) ≡ eqb_ℤ a b
+rel64_eq_rep (pos m) (pos n) ha hb = grind
+rel64_eq_rep (pos m) (negsuc n) ha hb = grind
+rel64_eq_rep (negsuc m) (pos n) ha hb = grind
+rel64_eq_rep (negsuc m) (negsuc n) ha hb = grind
+
+pub rel64_le_rep : (a b : ℤ) → Fits a → Fits b → rel64 Rel64.le_s (rep a) (rep b) ≡ leb_ℤ a b
+rel64_le_rep (pos m) (pos n) ha hb = grind
+rel64_le_rep (pos m) (negsuc n) ha hb = grind
+rel64_le_rep (negsuc m) (pos n) ha hb = grind
+rel64_le_rep (negsuc m) (negsuc n) ha hb = grind
+
+pub rel64_ge_rep : (a b : ℤ) → Fits a → Fits b → rel64 Rel64.ge_s (rep a) (rep b) ≡ leb_ℤ b a
+rel64_ge_rep a b ha hb = rel64_le_rep b a hb ha
+
+pub rel64_lt_rep : (a b : ℤ) → Fits a → Fits b → rel64 Rel64.lt_s (rep a) (rep b) ≡ ltb_ℤ a b
+rel64_lt_rep (pos m) (pos n) ha hb = grind
+rel64_lt_rep (pos m) (negsuc n) ha hb = grind
+rel64_lt_rep (negsuc m) (pos n) ha hb = grind
+rel64_lt_rep (negsuc m) (negsuc n) ha hb = grind
+
+pub rel64_gt_rep : (a b : ℤ) → Fits a → Fits b → rel64 Rel64.gt_s (rep a) (rep b) ≡ ltb_ℤ b a
+rel64_gt_rep a b ha hb = rel64_lt_rep b a hb ha
+
+pub eq_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (eqb_ℤ (clamp a) (clamp b))) ∷ st) lo s)
+eq_run m a b st lo s ha hb =
+    rw (clamp_id a ha, clamp_id b hb, rel64_eq_rep a b (in_range_fits a ha) (in_range_fits b hb)) refl
+
+pub ne_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (not (eqb_ℤ (clamp a) (clamp b)))) ∷ st) lo s)
+ne_run m a b st lo s ha hb =
+    rw (clamp_id a ha, clamp_id b hb, rel64_eq_rep a b (in_range_fits a ha) (in_range_fits b hb)) refl
+
+pub lt_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.lt_s ∷ i64_extend_i32_u ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (ltb_ℤ (clamp a) (clamp b))) ∷ st) lo s)
+lt_run m a b st lo s ha hb =
+    rw (clamp_id a ha, clamp_id b hb, rel64_lt_rep a b (in_range_fits a ha) (in_range_fits b hb)) refl
+
+pub le_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.le_s ∷ i64_extend_i32_u ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (leb_ℤ (clamp a) (clamp b))) ∷ st) lo s)
+le_run m a b st lo s ha hb =
+    rw (clamp_id a ha, clamp_id b hb, rel64_le_rep a b (in_range_fits a ha) (in_range_fits b hb)) refl
+
+pub gt_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.gt_s ∷ i64_extend_i32_u ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (ltb_ℤ (clamp b) (clamp a))) ∷ st) lo s)
+gt_run m a b st lo s ha hb =
+    rw (clamp_id a ha, clamp_id b hb, rel64_gt_rep a b (in_range_fits a ha) (in_range_fits b hb)) refl
+
+pub ge_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.ge_s ∷ i64_extend_i32_u ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (leb_ℤ (clamp b) (clamp a))) ∷ st) lo s)
+ge_run m a b st lo s ha hb =
+    rw (clamp_id a ha, clamp_id b hb, rel64_ge_rep a b (in_range_fits a ha) (in_range_fits b hb)) refl
+
+-- Stack form of Min / Max (`i64.lt_s; select` / `i64.gt_s; select` after pushing `a, b, a, b`).
+min_sel_cases : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store) (lt : Bool)
+    → rel64 Rel64.lt_s (rep a) (rep b) ≡ lt
+    → exec 2 m (i64_rel Rel64.lt_s ∷ select ∷ [])
+        (machine (v64 (rep b) ∷ v64 (rep a) ∷ v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (cond lt (rep a) (rep b)) ∷ st) lo s)
+min_sel_cases m a b st lo s true h = rw h refl
+min_sel_cases m a b st lo s false h = rw h refl
+
+max_sel_cases : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store) (gt : Bool)
+    → rel64 Rel64.gt_s (rep a) (rep b) ≡ gt
+    → exec 2 m (i64_rel Rel64.gt_s ∷ select ∷ [])
+        (machine (v64 (rep b) ∷ v64 (rep a) ∷ v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (cond gt (rep a) (rep b)) ∷ st) lo s)
+max_sel_cases m a b st lo s true h = rw h refl
+max_sel_cases m a b st lo s false h = rw h refl
+
+cond_lt_le_min : (a b : ℤ) → Fits a → Fits b → cond (ltb_ℤ a b) (rep a) (rep b) ≡ rep (cond (leb_ℤ a b) a b)
+cond_lt_le_min (pos m) (pos n) ha hb = grind
+cond_lt_le_min (pos m) (negsuc n) ha hb = grind
+cond_lt_le_min (negsuc m) (pos n) ha hb = grind
+cond_lt_le_min (negsuc m) (negsuc n) ha hb = grind
+
+cond_gt_le_max : (a b : ℤ) → Fits a → Fits b → cond (ltb_ℤ b a) (rep a) (rep b) ≡ rep (cond (leb_ℤ a b) b a)
+cond_gt_le_max (pos m) (pos n) ha hb = grind
+cond_gt_le_max (pos m) (negsuc n) ha hb = grind
+cond_gt_le_max (negsuc m) (pos n) ha hb = grind
+cond_gt_le_max (negsuc m) (negsuc n) ha hb = grind
+
+pub min_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.lt_s ∷ select ∷ [])
+        (machine (v64 (rep b) ∷ v64 (rep a) ∷ v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_min a b)) ∷ st) lo s)
+min_run m a b st lo s ha hb =
+    let fa = in_range_fits a ha in
+    let fb = in_range_fits b hb in
+    let r = min_sel_cases m a b st lo s (ltb_ℤ a b) (rel64_lt_rep a b fa fb) in
+    rw (clamp_id a ha, clamp_id b hb, ← cond_lt_le_min a b fa fb) r
+
+pub max_run : (m : Module) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 2 m (i64_rel Rel64.gt_s ∷ select ∷ [])
+        (machine (v64 (rep b) ∷ v64 (rep a) ∷ v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_max a b)) ∷ st) lo s)
+max_run m a b st lo s ha hb =
+    let fa = in_range_fits a ha in
+    let fb = in_range_fits b hb in
+    let r = max_sel_cases m a b st lo s (ltb_ℤ b a) (rel64_gt_rep a b fa fb) in
+    rw (clamp_id a ha, clamp_id b hb, ← cond_gt_le_max a b fa fb) r
+
+-- ---------------------------------------------------------------------------
+-- Negation (`UnOp::Neg`: i64.const 0; slot a; i64.sub)
+-- ---------------------------------------------------------------------------
+
+pub neg_rep : (a : ℤ) → in_range a ≡ true → ((0 + w64 - rep a) % w64 ≡ rep (neg_ℤ a))
+neg_rep (pos zero) ha = refl
+neg_rep (pos (suc n)) ha = grind
+neg_rep (negsuc n) ha = grind
+
+pub neg_run : (m : Module) (a : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true
+    → exec 1 m (i64_bin Bin64.sub ∷ []) (machine (v64 (rep a) ∷ v64 0 ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_neg a)) ∷ st) lo s)
+neg_run m a st lo s ha = rw (clamp_id a ha, neg_rep a ha) refl
+
+-- ---------------------------------------------------------------------------
+-- Slot loading (`nodes.rt::slot`: local.get 0; i64.load (8 * j))
+-- ---------------------------------------------------------------------------
+
+le_value_le_bytes : (k x : ℕ) → x < 256 ^ k → le_value (le_bytes k x) ≡ x
+le_value_le_bytes zero x hx = omega
+le_value_le_bytes (suc k) x hx =
+    let ih = le_value_le_bytes k (x / 256) (grind) in
+    grind (ih, div-add-mod x 256)
+
+pub record HasSlot (lo : List Val) (s : Store) (frame j x : ℕ) : Type 0 where
+  pub frame_local : nth 0 lo ≡ some (v32 frame)
+  pub mem_bytes : read_bytes (frame + 8 * j) 8 s.mem ≡ some (le_bytes 8 x)
+
+abbrev pub slot_body : ℕ → List Instr
+slot_body j = local_get 0 ∷ i64_load (8 * j) ∷ []
+
+pub slot_run : (m : Module) (frame j : ℕ) (a : ℤ) (st lo : List Val) (s : Store)
+    → Fits a → HasSlot lo s frame j (rep a)
+    → exec 2 m (slot_body j) (machine st lo s) ≡ done (machine (v64 (rep a) ∷ st) lo s)
+slot_run m frame j a st lo s fa hs =
+    rw (hs.frame_local, hs.mem_bytes, le_value_le_bytes 8 (rep a) (grind (rep_lt a fa))) refl
+
+abbrev pub neg_slot_body : ℕ → List Instr
+neg_slot_body ja = i64_const 0 ∷ local_get 0 ∷ i64_load (8 * ja) ∷ i64_bin Bin64.sub ∷ []
+
+pub neg_slot_run : (m : Module) (frame ja : ℕ) (a : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → HasSlot lo s frame ja (rep a)
+    → exec 4 m (neg_slot_body ja) (machine st lo s)
+        ≡ done (machine (v64 (rep (op_neg a)) ∷ st) lo s)
+neg_slot_run m frame ja a st lo s ha hsa =
+    rw hsa.frame_local (rw (hsa.mem_bytes, le_value_le_bytes 8 (rep a) (grind (rep_lt a (in_range_fits a ha))),
+        clamp_id a ha, neg_rep a ha) refl)
+
+abbrev pub min_slot_body : ℕ → ℕ → List Instr
+min_slot_body ja jb =
+    slot_body ja ++ slot_body jb ++ slot_body ja ++ slot_body jb ++ (i64_rel Rel64.lt_s ∷ select ∷ [])
+
+abbrev pub max_slot_body : ℕ → ℕ → List Instr
+max_slot_body ja jb =
+    slot_body ja ++ slot_body jb ++ slot_body ja ++ slot_body jb ++ (i64_rel Rel64.gt_s ∷ select ∷ [])
+
+min_slot_cases : (m : Module) (frame ja jb : ℕ) (a b : ℤ) (st lo : List Val) (s : Store) (lt : Bool)
+    → Fits a → Fits b
+    → HasSlot lo s frame ja (rep a) → HasSlot lo s frame jb (rep b)
+    → rel64 Rel64.lt_s (rep a) (rep b) ≡ lt
+    → exec 10 m (min_slot_body ja jb) (machine st lo s)
+        ≡ done (machine (v64 (cond lt (rep a) (rep b)) ∷ st) lo s)
+min_slot_cases m frame ja jb a b st lo s true fa fb hsa hsb h =
+    let la = le_value_le_bytes 8 (rep a) (grind (rep_lt a fa)) in
+    let lb = le_value_le_bytes 8 (rep b) (grind (rep_lt b fb)) in
+    rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb)
+      (rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb, h) refl)))))))
+min_slot_cases m frame ja jb a b st lo s false fa fb hsa hsb h =
+    let la = le_value_le_bytes 8 (rep a) (grind (rep_lt a fa)) in
+    let lb = le_value_le_bytes 8 (rep b) (grind (rep_lt b fb)) in
+    rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb)
+      (rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb, h) refl)))))))
+
+max_slot_cases : (m : Module) (frame ja jb : ℕ) (a b : ℤ) (st lo : List Val) (s : Store) (gt : Bool)
+    → Fits a → Fits b
+    → HasSlot lo s frame ja (rep a) → HasSlot lo s frame jb (rep b)
+    → rel64 Rel64.gt_s (rep a) (rep b) ≡ gt
+    → exec 10 m (max_slot_body ja jb) (machine st lo s)
+        ≡ done (machine (v64 (cond gt (rep a) (rep b)) ∷ st) lo s)
+max_slot_cases m frame ja jb a b st lo s true fa fb hsa hsb h =
+    let la = le_value_le_bytes 8 (rep a) (grind (rep_lt a fa)) in
+    let lb = le_value_le_bytes 8 (rep b) (grind (rep_lt b fb)) in
+    rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb)
+      (rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb, h) refl)))))))
+max_slot_cases m frame ja jb a b st lo s false fa fb hsa hsb h =
+    let la = le_value_le_bytes 8 (rep a) (grind (rep_lt a fa)) in
+    let lb = le_value_le_bytes 8 (rep b) (grind (rep_lt b fb)) in
+    rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb)
+      (rw hsa.frame_local (rw (hsa.mem_bytes, la) (rw hsb.frame_local (rw (hsb.mem_bytes, lb, h) refl)))))))
+
+pub min_slot_run : (m : Module) (frame ja jb : ℕ) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → HasSlot lo s frame ja (rep a) → HasSlot lo s frame jb (rep b)
+    → exec 10 m (min_slot_body ja jb) (machine st lo s)
+        ≡ done (machine (v64 (rep (op_min a b)) ∷ st) lo s)
+min_slot_run m frame ja jb a b st lo s ha hb hsa hsb =
+    let fa = in_range_fits a ha in
+    let fb = in_range_fits b hb in
+    rw (clamp_id a ha, clamp_id b hb, ← cond_lt_le_min a b fa fb)
+      (min_slot_cases m frame ja jb a b st lo s (ltb_ℤ a b) fa fb hsa hsb (rel64_lt_rep a b fa fb))
+
+pub max_slot_run : (m : Module) (frame ja jb : ℕ) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → HasSlot lo s frame ja (rep a) → HasSlot lo s frame jb (rep b)
+    → exec 10 m (max_slot_body ja jb) (machine st lo s)
+        ≡ done (machine (v64 (rep (op_max a b)) ∷ st) lo s)
+max_slot_run m frame ja jb a b st lo s ha hb hsa hsb =
+    let fa = in_range_fits a ha in
+    let fb = in_range_fits b hb in
+    rw (clamp_id a ha, clamp_id b hb, ← cond_gt_le_max a b fa fb)
+      (max_slot_cases m frame ja jb a b st lo s (ltb_ℤ b a) fa fb hsa hsb (rel64_gt_rep a b fa fb))
+
+-- ---------------------------------------------------------------------------
+-- Div and Rem (`h_divrem` of lib_wasm.rt: 0 when divisor is 0, else truncated)
+-- ---------------------------------------------------------------------------
+
+abbrev pub divrem_type : FuncType
+divrem_type = record { params = i64 ∷ i64 ∷ []; results = i64 ∷ [] }
+
+abbrev pub divrem_body : Bin64 → List Instr
+divrem_body op =
+    local_get 1 ∷ i64_eqz ∷ if_ (list_instrs (i64_const 0 ∷ return_ ∷ [])) inil ∷
+    local_get 0 ∷ local_get 1 ∷ i64_bin op ∷ []
+
+abbrev pub div_func : ℕ → Func
+div_func t = record { type = t; locals = []; body = divrem_body Bin64.div_s }
+
+abbrev pub rem_func : ℕ → Func
+rem_func t = record { type = t; locals = []; body = divrem_body Bin64.rem_s }
+
+pub record HasDiv (m : Module) (f : ℕ) : Type 0 where
+  pub type : ℕ
+  pub func : nth f m.funcs ≡ some (div_func type)
+  pub sig : nth type m.types ≡ some divrem_type
+
+pub record HasRem (m : Module) (f : ℕ) : Type 0 where
+  pub type : ℕ
+  pub func : nth f m.funcs ≡ some (rem_func type)
+  pub sig : nth type m.types ≡ some divrem_type
+
+div_val_nz : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → (b ≡ pos 0 → ⊥)
+    → (cond (eqb (rep a) half64 && eqb (rep b) (w64 - 1)) none
+        (some (cond (xor (is_neg64 (rep a)) (is_neg64 (rep b))) (neg64 (mag64 (rep a) / mag64 (rep b))) (mag64 (rep a) / mag64 (rep b)))))
+      ≡ some (rep (a /ℤ b))
+div_val_nz (pos m) (pos zero) ha hb hnz = absurd (hnz refl)
+div_val_nz (pos m) (pos (suc n)) ha hb hnz = grind
+div_val_nz (pos m) (negsuc n) ha hb hnz = grind
+div_val_nz (negsuc m) (pos zero) ha hb hnz = absurd (hnz refl)
+div_val_nz (negsuc m) (pos (suc n)) ha hb hnz = grind
+div_val_nz (negsuc m) (negsuc n) ha hb hnz = grind
+
+rem_val_nz : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → (b ≡ pos 0 → ⊥)
+    → cond (is_neg64 (rep a)) (neg64 (mag64 (rep a) % mag64 (rep b))) (mag64 (rep a) % mag64 (rep b))
+      ≡ rep (a %ℤ b)
+rem_val_nz (pos m) (pos zero) ha hb hnz = absurd (hnz refl)
+rem_val_nz (pos m) (pos (suc n)) ha hb hnz = grind
+rem_val_nz (pos m) (negsuc n) ha hb hnz = grind
+rem_val_nz (negsuc m) (pos zero) ha hb hnz = absurd (hnz refl)
+rem_val_nz (negsuc m) (pos (suc n)) ha hb hnz = grind
+rem_val_nz (negsuc m) (negsuc n) ha hb hnz = grind
+
+eqb_suc_zero : (n : ℕ) → Prim.Native.Nat.compare (suc n) 0 ≡ Prim.Native.Nat.gt
+eqb_suc_zero n = grind
+
+eqb_negsuc_zero : (n : ℕ) → in_range (negsuc n) ≡ true → Prim.Native.Nat.compare (w64 - suc n) 0 ≡ Prim.Native.Nat.gt
+eqb_negsuc_zero n h = grind
+
+eqb_z_pos_suc : (n : ℕ) → eqb_ℤ (pos (suc n)) (pos 0) ≡ false
+eqb_z_pos_suc n = grind
+
+eqb_z_negsuc : (n : ℕ) → eqb_ℤ (negsuc n) (pos 0) ≡ false
+eqb_z_negsuc n = grind
+
+div_run_pos : (m : Module) (f : ℕ) (hd : HasDiv m f) (a : ℤ) (n : ℕ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range (pos n) ≡ true
+    → exec 8 m (call f ∷ []) (machine (v64 (rep (pos n)) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_div a (pos n))) ∷ st) lo s)
+div_run_pos m f hd a zero st lo s ha hb =
+    rw (hd.func, hd.sig, rep_lt a (in_range_fits a ha)) refl
+div_run_pos m f hd a (suc n) st lo s ha hb =
+    let ez = eqb_suc_zero n in
+    let dr = div_val_nz a (pos (suc n)) ha hb (λ e. grind) in
+    rw (hd.func, hd.sig, clamp_id a ha, clamp_id (pos (suc n)) hb, eqb_z_pos_suc n,
+        rep_lt a (in_range_fits a ha), rep_lt (pos (suc n)) (in_range_fits (pos (suc n)) hb))
+      (rw (ez, ez) (rw dr refl))
+
+div_run_neg : (m : Module) (f : ℕ) (hd : HasDiv m f) (a : ℤ) (n : ℕ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range (negsuc n) ≡ true
+    → exec 8 m (call f ∷ []) (machine (v64 (rep (negsuc n)) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_div a (negsuc n))) ∷ st) lo s)
+div_run_neg m f hd a n st lo s ha hb =
+    let ez = eqb_negsuc_zero n hb in
+    let dr = div_val_nz a (negsuc n) ha hb (λ e. grind) in
+    rw (hd.func, hd.sig, clamp_id a ha, clamp_id (negsuc n) hb, eqb_z_negsuc n,
+        rep_lt a (in_range_fits a ha), rep_lt (negsuc n) (in_range_fits (negsuc n) hb))
+      (rw (ez, ez) (rw dr refl))
+
+pub div_run : (m : Module) (f : ℕ) (hd : HasDiv m f) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 8 m (call f ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_div a b)) ∷ st) lo s)
+div_run m f hd a (pos n) st lo s ha hb = div_run_pos m f hd a n st lo s ha hb
+div_run m f hd a (negsuc n) st lo s ha hb = div_run_neg m f hd a n st lo s ha hb
+
+rem_run_pos : (m : Module) (f : ℕ) (hr : HasRem m f) (a : ℤ) (n : ℕ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range (pos n) ≡ true
+    → exec 8 m (call f ∷ []) (machine (v64 (rep (pos n)) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_rem a (pos n))) ∷ st) lo s)
+rem_run_pos m f hr a zero st lo s ha hb =
+    rw (hr.func, hr.sig, rep_lt a (in_range_fits a ha)) refl
+rem_run_pos m f hr a (suc n) st lo s ha hb =
+    let ez = eqb_suc_zero n in
+    let rr = rem_val_nz a (pos (suc n)) ha hb (λ e. grind) in
+    rw (hr.func, hr.sig, clamp_id a ha, clamp_id (pos (suc n)) hb, eqb_z_pos_suc n,
+        rep_lt a (in_range_fits a ha), rep_lt (pos (suc n)) (in_range_fits (pos (suc n)) hb))
+      (rw (ez, ez) (rw rr refl))
+
+rem_run_neg : (m : Module) (f : ℕ) (hr : HasRem m f) (a : ℤ) (n : ℕ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range (negsuc n) ≡ true
+    → exec 8 m (call f ∷ []) (machine (v64 (rep (negsuc n)) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_rem a (negsuc n))) ∷ st) lo s)
+rem_run_neg m f hr a n st lo s ha hb =
+    let ez = eqb_negsuc_zero n hb in
+    let rr = rem_val_nz a (negsuc n) ha hb (λ e. grind) in
+    rw (hr.func, hr.sig, clamp_id a ha, clamp_id (negsuc n) hb, eqb_z_negsuc n,
+        rep_lt a (in_range_fits a ha), rep_lt (negsuc n) (in_range_fits (negsuc n) hb))
+      (rw (ez, ez) (rw rr refl))
+
+pub rem_run : (m : Module) (f : ℕ) (hr : HasRem m f) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 8 m (call f ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_rem a b)) ∷ st) lo s)
+rem_run m f hr a (pos n) st lo s ha hb = rem_run_pos m f hr a n st lo s ha hb
+rem_run m f hr a (negsuc n) st lo s ha hb = rem_run_neg m f hr a n st lo s ha hb
+
+-- ---------------------------------------------------------------------------
+-- Saturating multiplication (`h_mul` of lib_wasm.rt)
+-- ---------------------------------------------------------------------------
+
+abbrev pub mul_type : FuncType
+mul_type = record { params = i64 ∷ i64 ∷ []; results = i64 ∷ [] }
+
+abbrev pub abs_of_code : ℕ → List Instr
+abs_of_code x = i64_const 0 ∷ local_get x ∷ i64_bin Bin64.sub ∷ local_get x ∷ local_get x ∷ i64_const 0 ∷ i64_rel Rel64.lt_s ∷ select ∷ []
+
+abbrev pub mul_body : List Instr
+mul_body =
+    local_get 0 ∷ i64_eqz ∷ local_get 1 ∷ i64_eqz ∷ i32_bin Bin32.or ∷
+    if_ (list_instrs (i64_const 0 ∷ return_ ∷ [])) inil ∷
+    abs_of_code 0 ++ (local_set 2 ∷ []) ++
+    abs_of_code 1 ++ (local_set 3 ∷ []) ++
+    (local_get 2 ∷ i64_const MAX ∷ local_get 3 ∷ i64_bin Bin64.div_s ∷ i64_rel Rel64.gt_s ∷
+     if_ (list_instrs (
+       local_get 0 ∷ i64_const 0 ∷ i64_rel Rel64.lt_s ∷
+       local_get 1 ∷ i64_const 0 ∷ i64_rel Rel64.lt_s ∷
+       i32_rel Rel32.ne ∷
+       if_ (list_instrs (i64_const (w64 - MAX) ∷ return_ ∷ [])) inil ∷
+       i64_const MAX ∷ return_ ∷ [])) inil ∷
+     local_get 0 ∷ local_get 1 ∷ i64_bin Bin64.mul ∷ [])
+
+abbrev pub mul_func : ℕ → Func
+mul_func t = record { type = t; locals = i64 ∷ i64 ∷ []; body = mul_body }
+
+pub record HasMul (m : Module) (f : ℕ) : Type 0 where
+  pub type : ℕ
+  pub func : nth f m.funcs ≡ some (mul_func type)
+  pub sig : nth type m.types ≡ some mul_type
+
+-- Modular multiplication identities in 2^64 (for |a| * |b| ≤ MAX < 2^63).
+mul_sub_w64 : (x y : ℕ) → 1 ≤ x → 1 ≤ y → x * y ≤ MAX → (x * (w64 - y)) % w64 ≡ w64 - (x * y)
+mul_sub_w64 x y hx hy hxy =
+    let h1 : y ≤ w64 = grind in
+    let hxy_1 : 1 ≤ x * y = grind in
+    let hxy_w : x * y ≤ w64 = omega in
+    let d : x * (w64 - y) + x * y ≡ x * w64 = rw (mul-sub x w64 y) (grind) in
+    let m1 : x * w64 ≡ w64 + w64 * (x - 1) = rw (mul_comm x w64) (grind) in
+    let e : x * (w64 - y) ≡ (w64 - x * y) + w64 * (x - 1) = grind (d, m1, hxy_w) in
+    rw (e, add-mul-mod_self_left (w64 - x * y) w64 (x - 1), mod-eq_of_lt {n = w64 - x * y} {m = w64} omega) refl
+
+mul_neg_neg_w64 : (x y : ℕ) → 1 ≤ x → 1 ≤ y → x ≤ MAX → y ≤ MAX → x * y ≤ MAX →
+    ((w64 - x) * (w64 - y)) % w64 ≡ x * y
+mul_neg_neg_w64 x y hx hy hxM hyM hxy =
+    let e1 : (w64 - x) * (w64 - y) ≡ x * y + w64 * (w64 - x - y) =
+        let s1 = mul-sub (w64 - x) w64 y in
+        let s2 = mul_comm (w64 - x) w64 ∙ mul-sub w64 w64 x in
+        let s3 = mul_comm (w64 - x) y ∙ mul-sub y w64 x in
+        grind (s1, s2, s3) in
+    rw (e1, add-mul-mod_self_left (x * y) w64 (w64 - x - y), mod-eq_of_lt {n = x * y} {m = w64} omega) refl
+
+-- Division guard equivalence: (MAX / ab < aa) vs (aa * ab ≤ MAX).
+div_guard_gt : (aa ab : ℕ) → 1 ≤ ab → ltb (MAX / ab) aa ≡ true → MAX < aa * ab
+div_guard_gt aa ab hab hlt =
+    let dm = div-add-mod MAX ab in
+    let ml = mod-lt MAX hab in
+    grind (dm, ml)
+
+div_guard_le : (aa ab : ℕ) → 1 ≤ ab → ltb (MAX / ab) aa ≡ false → aa * ab ≤ MAX
+div_guard_le aa ab hab hle =
+    let dm = div-add-mod MAX ab in
+    grind (dm)
+
+mul_lt_half : (n : ℕ) → in_range (pos (suc n)) ≡ true → ltb (flip64 (suc n)) half64 ≡ false
+mul_lt_half n h = grind
+
+mul_lt_half_neg : (n : ℕ) → in_range (negsuc n) ≡ true → ltb (flip64 (w64 - suc n)) half64 ≡ true
+mul_lt_half_neg n h = grind
+
+flip64_lt : (x y : ℕ) → x ≤ MAX → y ≤ MAX → ltb (flip64 x) (flip64 y) ≡ ltb x y
+flip64_lt x y hx hy = grind
+
+idiv_max_pos : (k : ℕ) → 1 ≤ k → k ≤ MAX → idiv_s MAX k ≡ some (MAX / k)
+idiv_max_pos k h1 hk = grind
+
+bit_or_one_l : (x : ℕ) → x ≤ 1 → bit_or 1 x ≡ 1
+bit_or_one_l zero _ = refl
+bit_or_one_l (suc zero) _ = refl
+bit_or_one_l (suc (suc _)) h = absurd omega
+
+bit_or_one_r : (x : ℕ) → x ≤ 1 → bit_or x 1 ≡ 1
+bit_or_one_r zero _ = refl
+bit_or_one_r (suc zero) _ = refl
+bit_or_one_r (suc (suc _)) h = absurd omega
+
+abs_neg_id : (n : ℕ) → in_range (negsuc n) ≡ true → (0 + w64 - (w64 - suc n)) % w64 ≡ suc n
+abs_neg_id n h = grind
+
+mul_nz_pp : (m : Module) (f : ℕ) (hm : HasMul m f) (am bm : ℕ) (st lo : List Val) (s : Store) (ov : Bool)
+    → in_range (pos (suc am)) ≡ true → in_range (pos (suc bm)) ≡ true
+    → ltb (MAX / suc bm) (suc am) ≡ ov
+    → exec 45 m (call f ∷ []) (machine (v64 (rep (pos (suc bm))) ∷ v64 (rep (pos (suc am))) ∷ st) lo s)
+        ≡ done (machine (v64 (cond ov MAX ((suc am * suc bm) % w64)) ∷ st) lo s)
+mul_nz_pp m f hm am bm st lo s true ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbm : suc bm ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (pos (suc am)) (in_range_fits (pos (suc am)) ha),
+        rep_lt (pos (suc bm)) (in_range_fits (pos (suc bm)) hb))
+      (rw (eqb_suc_zero am, eqb_suc_zero bm)
+        (rw (mul_lt_half am ha, mul_lt_half bm hb)
+          (rw (idiv_max_pos (suc bm) omega hbm, flip64_lt (MAX / suc bm) (suc am) (div-le_self MAX (suc bm)) ham)
+            (rw hov (rw (mul_lt_half am ha, mul_lt_half bm hb) refl)))))
+mul_nz_pp m f hm am bm st lo s false ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbm : suc bm ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (pos (suc am)) (in_range_fits (pos (suc am)) ha),
+        rep_lt (pos (suc bm)) (in_range_fits (pos (suc bm)) hb))
+      (rw (eqb_suc_zero am, eqb_suc_zero bm)
+        (rw (mul_lt_half am ha, mul_lt_half bm hb)
+          (rw (idiv_max_pos (suc bm) omega hbm, flip64_lt (MAX / suc bm) (suc am) (div-le_self MAX (suc bm)) ham)
+            (rw hov refl))))
+
+mul_nz_pn : (m : Module) (f : ℕ) (hm : HasMul m f) (am bn : ℕ) (st lo : List Val) (s : Store) (ov : Bool)
+    → in_range (pos (suc am)) ≡ true → in_range (negsuc bn) ≡ true
+    → ltb (MAX / suc bn) (suc am) ≡ ov
+    → exec 45 m (call f ∷ []) (machine (v64 (rep (negsuc bn)) ∷ v64 (rep (pos (suc am))) ∷ st) lo s)
+        ≡ done (machine (v64 (cond ov (w64 - MAX) ((suc am * (w64 - suc bn)) % w64)) ∷ st) lo s)
+mul_nz_pn m f hm am bn st lo s true ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbn : suc bn ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (pos (suc am)) (in_range_fits (pos (suc am)) ha),
+        rep_lt (negsuc bn) (in_range_fits (negsuc bn) hb))
+      (rw (eqb_suc_zero am, eqb_negsuc_zero bn hb)
+        (rw (mul_lt_half am ha, mul_lt_half_neg bn hb, abs_neg_id bn hb)
+          (rw (idiv_max_pos (suc bn) omega hbn, flip64_lt (MAX / suc bn) (suc am) (div-le_self MAX (suc bn)) ham)
+            (rw hov (rw (mul_lt_half am ha, mul_lt_half_neg bn hb) refl)))))
+mul_nz_pn m f hm am bn st lo s false ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbn : suc bn ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (pos (suc am)) (in_range_fits (pos (suc am)) ha),
+        rep_lt (negsuc bn) (in_range_fits (negsuc bn) hb))
+      (rw (eqb_suc_zero am, eqb_negsuc_zero bn hb)
+        (rw (mul_lt_half am ha, mul_lt_half_neg bn hb, abs_neg_id bn hb)
+          (rw (idiv_max_pos (suc bn) omega hbn, flip64_lt (MAX / suc bn) (suc am) (div-le_self MAX (suc bn)) ham)
+            (rw hov refl))))
+
+mul_nz_np : (m : Module) (f : ℕ) (hm : HasMul m f) (am bm : ℕ) (st lo : List Val) (s : Store) (ov : Bool)
+    → in_range (negsuc am) ≡ true → in_range (pos (suc bm)) ≡ true
+    → ltb (MAX / suc bm) (suc am) ≡ ov
+    → exec 45 m (call f ∷ []) (machine (v64 (rep (pos (suc bm))) ∷ v64 (rep (negsuc am)) ∷ st) lo s)
+        ≡ done (machine (v64 (cond ov (w64 - MAX) (((w64 - suc am) * suc bm) % w64)) ∷ st) lo s)
+mul_nz_np m f hm am bm st lo s true ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbm : suc bm ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (negsuc am) (in_range_fits (negsuc am) ha),
+        rep_lt (pos (suc bm)) (in_range_fits (pos (suc bm)) hb))
+      (rw (eqb_negsuc_zero am ha, eqb_suc_zero bm)
+        (rw (mul_lt_half_neg am ha, mul_lt_half bm hb, abs_neg_id am ha)
+          (rw (idiv_max_pos (suc bm) omega hbm, flip64_lt (MAX / suc bm) (suc am) (div-le_self MAX (suc bm)) ham)
+            (rw hov (rw (mul_lt_half_neg am ha, mul_lt_half bm hb) refl)))))
+mul_nz_np m f hm am bm st lo s false ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbm : suc bm ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (negsuc am) (in_range_fits (negsuc am) ha),
+        rep_lt (pos (suc bm)) (in_range_fits (pos (suc bm)) hb))
+      (rw (eqb_negsuc_zero am ha, eqb_suc_zero bm)
+        (rw (mul_lt_half_neg am ha, mul_lt_half bm hb, abs_neg_id am ha)
+          (rw (idiv_max_pos (suc bm) omega hbm, flip64_lt (MAX / suc bm) (suc am) (div-le_self MAX (suc bm)) ham)
+            (rw hov refl))))
+
+mul_nz_nn : (m : Module) (f : ℕ) (hm : HasMul m f) (am bn : ℕ) (st lo : List Val) (s : Store) (ov : Bool)
+    → in_range (negsuc am) ≡ true → in_range (negsuc bn) ≡ true
+    → ltb (MAX / suc bn) (suc am) ≡ ov
+    → exec 45 m (call f ∷ []) (machine (v64 (rep (negsuc bn)) ∷ v64 (rep (negsuc am)) ∷ st) lo s)
+        ≡ done (machine (v64 (cond ov MAX (((w64 - suc am) * (w64 - suc bn)) % w64)) ∷ st) lo s)
+mul_nz_nn m f hm am bn st lo s true ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbn : suc bn ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (negsuc am) (in_range_fits (negsuc am) ha),
+        rep_lt (negsuc bn) (in_range_fits (negsuc bn) hb))
+      (rw (eqb_negsuc_zero am ha, eqb_negsuc_zero bn hb)
+        (rw (mul_lt_half_neg am ha, mul_lt_half_neg bn hb, abs_neg_id am ha, abs_neg_id bn hb)
+          (rw (idiv_max_pos (suc bn) omega hbn, flip64_lt (MAX / suc bn) (suc am) (div-le_self MAX (suc bn)) ham)
+            (rw hov (rw (mul_lt_half_neg am ha, mul_lt_half_neg bn hb) refl)))))
+mul_nz_nn m f hm am bn st lo s false ha hb hov =
+    let ham : suc am ≤ MAX = grind in
+    let hbn : suc bn ≤ MAX = grind in
+    rw (hm.func, hm.sig, rep_lt (negsuc am) (in_range_fits (negsuc am) ha),
+        rep_lt (negsuc bn) (in_range_fits (negsuc bn) hb))
+      (rw (eqb_negsuc_zero am ha, eqb_negsuc_zero bn hb)
+        (rw (mul_lt_half_neg am ha, mul_lt_half_neg bn hb, abs_neg_id am ha, abs_neg_id bn hb)
+          (rw (idiv_max_pos (suc bn) omega hbn, flip64_lt (MAX / suc bn) (suc am) (div-le_self MAX (suc bn)) ham)
+            (rw hov refl))))
+
+mul_nz_cases : (m : Module) (f : ℕ) (hm : HasMul m f) (a b : ℤ) (st lo : List Val) (s : Store)
+    (na nb ov : Bool)
+    → in_range a ≡ true → in_range b ≡ true → 1 ≤ magnitude a → 1 ≤ magnitude b
+    → ltb (flip64 (rep a)) half64 ≡ na → ltb (flip64 (rep b)) half64 ≡ nb
+    → ltb (MAX / magnitude b) (magnitude a) ≡ ov
+    → exec 45 m (call f ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (cond ov (cond (xor na nb) (w64 - MAX) MAX) ((rep a * rep b) % w64)) ∷ st) lo s)
+mul_nz_cases m f hm (pos zero) b st lo s na nb ov ha hb hma hmb hfa hfb hov = absurd omega
+mul_nz_cases m f hm a (pos zero) st lo s na nb ov ha hb hma hmb hfa hfb hov = absurd omega
+mul_nz_cases m f hm (pos (suc am)) (pos (suc bm)) st lo s false false ov ha hb hma hmb hfa hfb hov =
+    mul_nz_pp m f hm am bm st lo s ov ha hb hov
+mul_nz_cases m f hm (pos (suc am)) (negsuc bn) st lo s false true ov ha hb hma hmb hfa hfb hov =
+    mul_nz_pn m f hm am bn st lo s ov ha hb hov
+mul_nz_cases m f hm (negsuc am) (pos (suc bm)) st lo s true false ov ha hb hma hmb hfa hfb hov =
+    mul_nz_np m f hm am bm st lo s ov ha hb hov
+mul_nz_cases m f hm (negsuc am) (negsuc bn) st lo s true true ov ha hb hma hmb hfa hfb hov =
+    mul_nz_nn m f hm am bn st lo s ov ha hb hov
+mul_nz_cases m f hm (pos (suc am)) b st lo s true nb ov ha hb hma hmb hfa hfb hov = absurd grind
+mul_nz_cases m f hm (negsuc am) b st lo s false nb ov ha hb hma hmb hfa hfb hov = absurd grind
+mul_nz_cases m f hm a (pos (suc bm)) st lo s na true ov ha hb hma hmb hfa hfb hov = absurd grind
+mul_nz_cases m f hm a (negsuc bn) st lo s na false ov ha hb hma hmb hfa hfb hov = absurd grind
+
+mul_nz_val : (a b : ℤ) (ov : Bool) → in_range a ≡ true → in_range b ≡ true
+    → 1 ≤ magnitude a → 1 ≤ magnitude b
+    → ltb (MAX / magnitude b) (magnitude a) ≡ ov
+    → cond ov (cond (xor (ltb (flip64 (rep a)) half64) (ltb (flip64 (rep b)) half64)) (w64 - MAX) MAX) ((rep a * rep b) % w64)
+      ≡ rep (op_mul a b)
+mul_nz_val (pos zero) b ov ha hb hma hmb hov = absurd omega
+mul_nz_val a (pos zero) ov ha hb hma hmb hov = absurd omega
+mul_nz_val (pos (suc am)) (pos (suc bm)) true ha hb hma hmb hov =
+    let hgt = div_guard_gt (suc am) (suc bm) omega hov in grind
+mul_nz_val (pos (suc am)) (pos (suc bm)) false ha hb hma hmb hov =
+    let hle = div_guard_le (suc am) (suc bm) omega hov in
+    rw (clamp_id (pos (suc am)) ha, clamp_id (pos (suc bm)) hb) (grind (mod-eq_of_lt {n = suc am * suc bm} {m = w64} omega))
+mul_nz_val (pos (suc am)) (negsuc bn) true ha hb hma hmb hov =
+    let hgt = div_guard_gt (suc am) (suc bn) omega hov in
+    rw (clamp_id (pos (suc am)) ha, clamp_id (negsuc bn) hb) (grind)
+mul_nz_val (pos (suc am)) (negsuc bn) false ha hb hma hmb hov =
+    let hle = div_guard_le (suc am) (suc bn) omega hov in
+    rw (clamp_id (pos (suc am)) ha, clamp_id (negsuc bn) hb, mul_sub_w64 (suc am) (suc bn) omega omega hle) (grind)
+mul_nz_val (negsuc am) (pos (suc bm)) true ha hb hma hmb hov =
+    let hgt = div_guard_gt (suc am) (suc bm) omega hov in
+    rw (clamp_id (negsuc am) ha, clamp_id (pos (suc bm)) hb) (grind)
+mul_nz_val (negsuc am) (pos (suc bm)) false ha hb hma hmb hov =
+    let hle = div_guard_le (suc am) (suc bm) omega hov in
+    rw (clamp_id (negsuc am) ha, clamp_id (pos (suc bm)) hb, mul_comm (w64 - suc am) (suc bm),
+        mul_sub_w64 (suc bm) (suc am) omega omega (rw (mul_comm (suc bm) (suc am)) hle), mul_comm (suc bm) (suc am)) (grind)
+mul_nz_val (negsuc am) (negsuc bn) true ha hb hma hmb hov =
+    let hgt = div_guard_gt (suc am) (suc bn) omega hov in
+    rw (clamp_id (negsuc am) ha, clamp_id (negsuc bn) hb) (grind)
+mul_nz_val (negsuc am) (negsuc bn) false ha hb hma hmb hov =
+    let hle = div_guard_le (suc am) (suc bn) omega hov in
+    rw (clamp_id (negsuc am) ha, clamp_id (negsuc bn) hb, mul_neg_neg_w64 (suc am) (suc bn) omega omega omega omega hle) (grind)
+
+clamp_mul_zero_l : (b : ℤ) → in_range b ≡ true → op_mul (pos 0) b ≡ pos 0
+clamp_mul_zero_l (pos n) hb = rw (clamp_id (pos n) hb) grind
+clamp_mul_zero_l (negsuc n) hb = rw (clamp_id (negsuc n) hb) grind
+
+clamp_mul_zero_r : (a : ℤ) → in_range a ≡ true → op_mul a (pos 0) ≡ pos 0
+clamp_mul_zero_r (pos n) ha = rw (clamp_id (pos n) ha) grind
+clamp_mul_zero_r (negsuc n) ha = rw (clamp_id (negsuc n) ha) grind
+
+mul_zero_l : (m : Module) (f : ℕ) (hm : HasMul m f) (b : ℤ) (st lo : List Val) (s : Store)
+    → in_range b ≡ true
+    → exec 45 m (call f ∷ []) (machine (v64 (rep b) ∷ v64 0 ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_mul (pos 0) b)) ∷ st) lo s)
+mul_zero_l m f hm b st lo s hb =
+    rw (hm.func, hm.sig, rep_lt b (in_range_fits b hb), clamp_mul_zero_l b hb)
+      (rw (bit_or_one_l (bool32 (eqb (rep b) 0)) (grind)) refl)
+
+mul_zero_r : (m : Module) (f : ℕ) (hm : HasMul m f) (a : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true
+    → exec 45 m (call f ∷ []) (machine (v64 0 ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_mul a (pos 0))) ∷ st) lo s)
+mul_zero_r m f hm (pos zero) st lo s ha = rw (hm.func, hm.sig) refl
+mul_zero_r m f hm (pos (suc am)) st lo s ha =
+    rw (hm.func, hm.sig, rep_lt (pos (suc am)) (in_range_fits (pos (suc am)) ha), clamp_mul_zero_r (pos (suc am)) ha)
+      (rw (eqb_suc_zero am) refl)
+mul_zero_r m f hm (negsuc am) st lo s ha =
+    rw (hm.func, hm.sig, rep_lt (negsuc am) (in_range_fits (negsuc am) ha), clamp_mul_zero_r (negsuc am) ha)
+      (rw (eqb_negsuc_zero am ha) refl)
+
+pub mul_run : (m : Module) (f : ℕ) (hm : HasMul m f) (a b : ℤ) (st lo : List Val) (s : Store)
+    → in_range a ≡ true → in_range b ≡ true
+    → exec 45 m (call f ∷ []) (machine (v64 (rep b) ∷ v64 (rep a) ∷ st) lo s)
+        ≡ done (machine (v64 (rep (op_mul a b)) ∷ st) lo s)
+mul_run m f hm (pos zero) b st lo s ha hb = mul_zero_l m f hm b st lo s hb
+mul_run m f hm (pos (suc am)) (pos zero) st lo s ha hb = mul_zero_r m f hm (pos (suc am)) st lo s ha
+mul_run m f hm (negsuc am) (pos zero) st lo s ha hb = mul_zero_r m f hm (negsuc am) st lo s ha
+mul_run m f hm (pos (suc am)) (pos (suc bm)) st lo s ha hb =
+    rw (← mul_nz_val (pos (suc am)) (pos (suc bm)) _ ha hb omega omega refl)
+      (mul_nz_cases m f hm (pos (suc am)) (pos (suc bm)) st lo s _ _ _ ha hb omega omega refl refl refl)
+mul_run m f hm (pos (suc am)) (negsuc bn) st lo s ha hb =
+    rw (← mul_nz_val (pos (suc am)) (negsuc bn) _ ha hb omega omega refl)
+      (mul_nz_cases m f hm (pos (suc am)) (negsuc bn) st lo s _ _ _ ha hb omega omega refl refl refl)
+mul_run m f hm (negsuc am) (pos (suc bm)) st lo s ha hb =
+    rw (← mul_nz_val (negsuc am) (pos (suc bm)) _ ha hb omega omega refl)
+      (mul_nz_cases m f hm (negsuc am) (pos (suc bm)) st lo s _ _ _ ha hb omega omega refl refl refl)
+mul_run m f hm (negsuc am) (negsuc bn) st lo s ha hb =
+    rw (← mul_nz_val (negsuc am) (negsuc bn) _ ha hb omega omega refl)
+      (mul_nz_cases m f hm (negsuc am) (negsuc bn) st lo s _ _ _ ha hb omega omega refl refl refl)
+

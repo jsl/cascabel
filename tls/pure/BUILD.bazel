@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The pure half of the TLS building block: plain Rattle with contracts, no foreign code, so a
+# build proves it like any other crate. What is proved is in PROOF-STATUS.md.
+rattle_library(
+    name = "cascabel_tls_pure",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

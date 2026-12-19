@@ -1,0 +1,491 @@
+// cascabel_mfa: the pure half of TOTP two-factor sign-in. Plain Rattle with contracts, proved
+// by `bazel build //mfa:cascabel_mfa`; what is proved is in ../PROOF-STATUS.md.
+//
+// What lives here is the model the shell (`mfa/shell`, Rust dialect) stores and obeys:
+//
+// - `hmac_sha1`: HMAC-SHA-1 (RFC 2104) over ws's proved SHA-1, proved equal to
+//   `specs.hmac_sha1`. A candidate to move to cascabel_crypto, which has no SHA-1.
+// - `otp`: dynamic truncation, HOTP and TOTP, proved equal to RFC 4226 and 6238 for SHA-1
+//   (`specs.hotp_text`, `specs.totp_text`).
+// - `base32`: RFC 4648 §6 base32 of whole 5-byte groups, proved equal to `specs.base32`. A
+//   candidate to move to cascabel_crypto's codec, which has no base32.
+// - `Totp`: the declared parameters (algorithm, 6 to 8 digits, a step of 10 to 300 seconds,
+//   a skew of 0 to 2 steps each side).
+// - `Factor`: one user's second-factor state as stored on its row: whether a factor is
+//   active and its generation, whether a new secret is pending confirmation, the replay
+//   state (the step of the last accepted code), and the serial of the newest sign-in
+//   challenge. Its methods (`factor`) are the enrolment state machine and the verifier.
+// - Evidence: `Possession` (a correct code for the pending secret: the only way to activate),
+//   `SecondFactor` (a correct code or recovery code for the active factor), and
+//   `Authenticated` (password evidence from `cascabel_accounts` plus, when the account has a
+//   factor or the declaration requires one, a `SecondFactor`). Their fields are private and
+//   only this crate's proved functions make them. These are facts about this library's own
+//   flows: the server does not yet require `Authenticated` to start a session (an app that
+//   calls `Cx::start_session_verified` with a bare `Verified` skips them; docs/mfa.md).
+// - `Recovery`: which of the ten recovery codes of the current set are spent (`recovery`).
+// - `uri`: the `otpauth://` provisioning URI with percent-encoded issuer and account name.
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+use cascabel_accounts::Verified;
+
+pub mod hmac_sha1;
+pub mod base32;
+pub mod otp;
+pub mod factor;
+pub mod recovery;
+pub mod uri;
+
+pub use base32::base32;
+pub use hmac_sha1::hmac_sha1;
+pub use otp::{decimal, hotp, mac, totp, truncate};
+pub use recovery::find_slot;
+pub use uri::{percent_encode, provisioning_uri};
+
+/// The latest moment the model accepts, in Unix seconds (9999-12-31T23:59:59Z).
+pub const MAX_TIME: u64 = 253402300799;
+/// The largest generation or serial; a counter at this value refuses to move (never reached).
+pub const MAX_COUNTER: u64 = 4611686018427387903;
+/// Digits of a code: RFC 4226 allows 6 to 8 (authenticator apps show 6).
+pub const MIN_DIGITS: u32 = 6;
+pub const MAX_DIGITS: u32 = 8;
+/// The time step, in seconds (RFC 6238 recommends 30).
+pub const MIN_PERIOD: u64 = 10;
+pub const MAX_PERIOD: u64 = 300;
+/// The most steps a code may be early or late (RFC 6238 §6 recommends at most one).
+pub const MAX_SKEW: u64 = 2;
+/// Bytes of a secret: at least 128 bits (RFC 4226 §4 R6), at most one SHA-512 block's worth.
+pub const MIN_SECRET: usize = 16;
+pub const MAX_SECRET: usize = 64;
+/// How many recovery codes a set holds.
+pub const RECOVERY_CODES: usize = 10;
+/// Bytes of a stored recovery-code hash (SHA-256).
+pub const RECOVERY_HASH: usize = 32;
+/// How long a sign-in challenge (password right, code pending) may live, in seconds.
+pub const MIN_CHALLENGE: u64 = 30;
+pub const MAX_CHALLENGE: u64 = 900;
+/// How old a second factor may be to count as fresh (step-up), in seconds.
+pub const MIN_FRESH: u64 = 30;
+pub const MAX_FRESH: u64 = 3600;
+
+/// A declared value that was refused, each with a stable code.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Error {
+    /// Digits outside `MIN_DIGITS..=MAX_DIGITS`.
+    Digits,
+    /// A step outside `MIN_PERIOD..=MAX_PERIOD` seconds.
+    Period,
+    /// A skew above `MAX_SKEW` steps.
+    Skew,
+    /// A secret shorter than `MIN_SECRET` or longer than `MAX_SECRET` bytes.
+    SecretLength,
+    /// A challenge lifetime outside `MIN_CHALLENGE..=MAX_CHALLENGE`.
+    ChallengeLifetime,
+    /// A freshness window outside `MIN_FRESH..=MAX_FRESH`.
+    FreshnessWindow,
+}
+
+impl Error {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::Digits => "mfa.digits",
+            Error::Period => "mfa.period",
+            Error::Skew => "mfa.skew",
+            Error::SecretLength => "mfa.secret_length",
+            Error::ChallengeLifetime => "mfa.challenge_life",
+            Error::FreshnessWindow => "mfa.freshness",
+        }
+    }
+}
+
+/// The HMAC behind a code. `Sha1` is what authenticator apps use (RFC 6238's default).
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Algorithm {
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+impl Algorithm {
+    /// The name in an `otpauth://` URI.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Algorithm::Sha1 => "SHA1",
+            Algorithm::Sha256 => "SHA256",
+            Algorithm::Sha512 => "SHA512",
+        }
+    }
+}
+
+/// The declared TOTP parameters. Only `Totp::new` makes one, and it checks every bound.
+#[derive(Drop, Clone, Copy)]
+pub struct Totp {
+    algorithm: Algorithm,
+    digits: u32,
+    period: u64,
+    skew: u64,
+    ghost bounded: {
+        (types.MIN_DIGITS ≤ digits) × (digits ≤ types.MAX_DIGITS) × (types.MIN_PERIOD ≤ period)
+          × (period ≤ types.MAX_PERIOD) × (skew ≤ types.MAX_SKEW)
+    },
+}
+
+impl Totp {
+    #[total]
+    pub fn new(algorithm: Algorithm, digits: u32, period: u64, skew: u64) -> Result<Totp, Error>
+        ensures digits { result ≡ Err types.Error.Digits ↔ (digits < types.MIN_DIGITS) ⊎ (types.MAX_DIGITS < digits) }
+        ensures kept { (t : types.Totp) → result ≡ Ok t → (t.algorithm ≡ algorithm) × (t.digits ≡ digits) × (t.period ≡ period) × (t.skew ≡ skew) }
+    {
+        if digits < MIN_DIGITS || digits > MAX_DIGITS {
+            return Err(Error::Digits);
+        }
+        if period < MIN_PERIOD || period > MAX_PERIOD {
+            return Err(Error::Period);
+        }
+        if skew > MAX_SKEW {
+            return Err(Error::Skew);
+        }
+        Ok(Totp { algorithm, digits, period, skew })
+    }
+
+    /// RFC 6238's default for authenticator apps: SHA-1, 6 digits, 30 s, one step of skew.
+    #[total]
+    pub fn standard() -> Totp
+        ensures { (result.algorithm ≡ types.Algorithm.Sha1) × (result.digits ≡ 6) × (result.period ≡ 30) × (result.skew ≡ 1) }
+    {
+        Totp { algorithm: Algorithm::Sha1, digits: 6, period: 30, skew: 1 }
+    }
+
+    #[total]
+    pub fn algorithm(&self) -> Algorithm
+        ensures { result ≡ self.now.algorithm }
+    {
+        self.algorithm
+    }
+
+    #[total]
+    pub fn digits(&self) -> u32
+        ensures { result ≡ self.now.digits }
+    {
+        self.digits
+    }
+
+    #[total]
+    pub fn period(&self) -> u64
+        ensures { result ≡ self.now.period }
+    {
+        self.period
+    }
+
+    #[total]
+    pub fn skew(&self) -> u64
+        ensures { result ≡ self.now.skew }
+    {
+        self.skew
+    }
+
+    /// The time-step counter at `now`.
+    #[total]
+    pub fn step_at(&self, now: Moment) -> u64
+        ensures { result ≡ specs.time_step self.now.period now.seconds }
+    {
+        now.seconds / self.period
+    }
+}
+
+/// A moment in Unix seconds, `0..=MAX_TIME`: the clock reading a flow runs at.
+#[derive(Drop, Clone, Copy)]
+pub struct Moment {
+    seconds: u64,
+    ghost bounded: { seconds ≤ types.MAX_TIME },
+}
+
+impl Moment {
+    /// `None` past `MAX_TIME` (a clock that far off is refused, not wrapped).
+    #[total]
+    pub fn at(seconds: u64) -> Option<Moment>
+        ensures some { result ≢ None ↔ seconds ≤ types.MAX_TIME }
+        ensures kept { (m : types.Moment) → result ≡ Some m → m.seconds ≡ seconds }
+    {
+        if seconds > MAX_TIME {
+            return None;
+        }
+        Some(Moment { seconds })
+    }
+
+    #[total]
+    pub fn seconds(&self) -> u64
+        ensures { result ≡ self.now.seconds }
+    {
+        self.seconds
+    }
+}
+
+/// A shared TOTP secret, `MIN_SECRET..=MAX_SECRET` bytes. It has no `Clone`, `Copy`, `Debug`
+/// or `Display` (plain Rattle has none to derive), so it cannot be duplicated or formatted.
+/// The shell seals it before it is stored and shows it once, in the provisioning URI.
+#[derive(Drop)]
+pub struct Secret {
+    bytes: Vec<u8>,
+    ghost bounded: { (types.MIN_SECRET ≤ length bytes) × (length bytes ≤ types.MAX_SECRET) },
+}
+
+impl Secret {
+    /// A secret from its bytes (fresh random bytes, or bytes opened from storage).
+    #[total]
+    pub fn from_bytes(bytes: &[u8]) -> Result<Secret, Error>
+        ensures length { result ≡ Err types.Error.SecretLength ↔ (length bytes.now < types.MIN_SECRET) ⊎ (types.MAX_SECRET < length bytes.now) }
+        ensures kept { (s : types.Secret) → result ≡ Ok s → s.bytes ≡ bytes.now }
+    {
+        if bytes.len() < MIN_SECRET || bytes.len() > MAX_SECRET {
+            return Err(Error::SecretLength);
+        }
+        let mut out: Vec<u8> = Vec::new();
+        cascabel_ws::push_all(&mut out, bytes);
+        Ok(Secret { bytes: out })
+    }
+
+    /// The bytes, for sealing before storage and for the provisioning URI only.
+    #[total]
+    pub fn expose(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.bytes }
+    {
+        self.bytes.len()
+    }
+}
+
+/// How long a sign-in challenge lives: `MIN_CHALLENGE..=MAX_CHALLENGE` seconds.
+#[derive(Drop, Clone, Copy)]
+pub struct ChallengeLife {
+    seconds: u64,
+    ghost bounded: { (types.MIN_CHALLENGE ≤ seconds) × (seconds ≤ types.MAX_CHALLENGE) },
+}
+
+impl ChallengeLife {
+    #[total]
+    pub fn new(seconds: u64) -> Result<ChallengeLife, Error>
+        ensures refused { result ≡ Err types.Error.ChallengeLifetime ↔ (seconds < types.MIN_CHALLENGE) ⊎ (types.MAX_CHALLENGE < seconds) }
+        ensures kept { (l : types.ChallengeLife) → result ≡ Ok l → l.seconds ≡ seconds }
+    {
+        if seconds < MIN_CHALLENGE || seconds > MAX_CHALLENGE {
+            return Err(Error::ChallengeLifetime);
+        }
+        Ok(ChallengeLife { seconds })
+    }
+
+    #[total]
+    pub fn seconds(&self) -> u64
+        ensures { result ≡ self.now.seconds }
+    {
+        self.seconds
+    }
+}
+
+/// How old a second factor may be and still count as fresh: `MIN_FRESH..=MAX_FRESH` seconds.
+#[derive(Drop, Clone, Copy)]
+pub struct Freshness {
+    seconds: u64,
+    ghost bounded: { (types.MIN_FRESH ≤ seconds) × (seconds ≤ types.MAX_FRESH) },
+}
+
+impl Freshness {
+    #[total]
+    pub fn new(seconds: u64) -> Result<Freshness, Error>
+        ensures refused { result ≡ Err types.Error.FreshnessWindow ↔ (seconds < types.MIN_FRESH) ⊎ (types.MAX_FRESH < seconds) }
+        ensures kept { (f : types.Freshness) → result ≡ Ok f → f.seconds ≡ seconds }
+    {
+        if seconds < MIN_FRESH || seconds > MAX_FRESH {
+            return Err(Error::FreshnessWindow);
+        }
+        Ok(Freshness { seconds })
+    }
+
+    #[total]
+    pub fn seconds(&self) -> u64
+        ensures { result ≡ self.now.seconds }
+    {
+        self.seconds
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State and evidence (methods in `factor` and `recovery`)
+// ---------------------------------------------------------------------------
+
+/// One user's second-factor state, as stored on its row.
+///
+/// - `active`, `generation`: a confirmed factor exists, and which secret it is.
+/// - `pending`, `serial`: a new secret was shown and awaits a correct code; secrets are
+///   numbered `1, 2, …` and the pending one is number `serial`.
+/// - `used`, `last`: a code of the active factor was accepted, for time step `last`. A code
+///   is accepted only for a step after `last`, so it never works twice.
+/// - `challenge`: the serial of the newest sign-in challenge; an older one is refused.
+#[derive(Drop, Clone, Copy)]
+pub struct Factor {
+    user: u64,
+    active: bool,
+    generation: u64,
+    pending: bool,
+    serial: u64,
+    used: bool,
+    last: u64,
+    challenge: u64,
+    ghost bounded: {
+        (generation ≤ serial) × (serial ≤ types.MAX_COUNTER) × (last ≤ types.MAX_TIME) × (challenge ≤ types.MAX_COUNTER)
+    },
+}
+
+/// How a second factor was shown.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Method {
+    /// A code from the authenticator, for the active factor.
+    Code,
+    /// The confirming code of a new factor (enrolment just proved possession).
+    Enrolment,
+    /// One of the recovery codes.
+    RecoveryCode,
+}
+
+impl Method {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Method::Code => "code",
+            Method::Enrolment => "enrolment",
+            Method::RecoveryCode => "recovery_code",
+        }
+    }
+}
+
+/// Evidence that the holder of the pending secret typed a correct code: the only way a
+/// factor becomes active (`Factor::confirm`). Made only by `Factor::verify_pending`.
+#[derive(Drop)]
+pub struct Possession {
+    user: u64,
+    generation: u64,
+    step: u64,
+    at: u64,
+    ghost bounded: { (step ≤ types.MAX_TIME) × (at ≤ types.MAX_TIME) },
+}
+
+/// Evidence that a user showed their second factor at `at`: made only by `Factor::verify`
+/// (a code), `Factor::confirm` (the confirming code of a new factor) and `Recovery::redeem`
+/// (a recovery code). It is linear (no `Clone`, no `Copy`): `Factor::complete` and
+/// `Factor::disable` consume it, so one showing is used once.
+#[derive(Drop)]
+pub struct SecondFactor {
+    user: u64,
+    generation: u64,
+    at: u64,
+    method: Method,
+    ghost bounded: { at ≤ types.MAX_TIME },
+}
+
+/// A sign-in that passed the password and waits for the second factor, as the signed,
+/// single-purpose token the shell gives the browser carries it. It grants nothing by
+/// itself; `Factor::complete` turns it, with a `SecondFactor`, into `Authenticated`.
+#[derive(Drop, Clone, Copy)]
+pub struct Challenge {
+    user: u64,
+    epoch: u64,
+    serial: u64,
+    issued_at: u64,
+    expires_at: u64,
+    ghost bounded: { (issued_at ≤ types.MAX_TIME) × (expires_at ≤ types.MAX_TIME + types.MAX_CHALLENGE) × (serial ≤ types.MAX_COUNTER) },
+}
+
+/// What this library's sign-in flow ends with, and what `cascabel_mfa_web::start_session`
+/// takes: the password evidence, and a second factor when the account has one or the
+/// declaration requires one. Made only by `Factor::password_only` (no factor, none required)
+/// and `Factor::complete` (both shown). The server does not require it yet:
+/// `Cx::start_session_verified` still accepts a bare `Verified` (docs/mfa.md).
+#[derive(Drop)]
+pub struct Authenticated {
+    verified: Verified,
+    second_factor: bool,
+    at: u64,
+}
+
+/// One user's recovery codes: which set (`generation`; a new set retires every older code)
+/// and which of its `RECOVERY_CODES` codes are spent. Only the codes' hashes are stored.
+#[derive(Drop, Clone, Copy)]
+pub struct Recovery {
+    user: u64,
+    generation: u64,
+    spent: [bool; 10],
+    ghost bounded: { generation ≤ types.MAX_COUNTER },
+}
+
+/// Why a step of the state machine was refused. The shell turns every one of these into the
+/// same answer to the browser (see `Reply` in the shell): an outsider learns nothing from it.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Refusal {
+    /// The code (or recovery code) was wrong, already used, or outside the window.
+    Rejected,
+    /// No active factor (to verify, to disable, or to complete a sign-in with).
+    NotActive,
+    /// No pending secret, or the evidence is for another secret than the pending one.
+    NotPending,
+    /// The evidence is for another user or another generation of the factor.
+    Mismatch,
+    /// A factor is active: replacing it needs a fresh second factor.
+    NeedsSecondFactor,
+    /// The second factor is older than the declared freshness, or from the future.
+    NotFresh,
+    /// The challenge is not the user's newest one (used, or superseded).
+    ChallengeSpent,
+    /// The challenge's time has passed.
+    ChallengeExpired,
+    /// A counter is at `MAX_COUNTER` (never reached in practice). Nothing changes.
+    Exhausted,
+}
+
+impl Refusal {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Refusal::Rejected => "mfa.rejected",
+            Refusal::NotActive => "mfa.not_active",
+            Refusal::NotPending => "mfa.not_pending",
+            Refusal::Mismatch => "mfa.mismatch",
+            Refusal::NeedsSecondFactor => "mfa.needs_second_factor",
+            Refusal::NotFresh => "mfa.not_fresh",
+            Refusal::ChallengeSpent => "mfa.challenge_spent",
+            Refusal::ChallengeExpired => "mfa.challenge_expired",
+            Refusal::Exhausted => "mfa.exhausted",
+        }
+    }
+}
+
+/// The result of checking a code: the factor to store, and the evidence when it was accepted
+/// (with the time step it was accepted for).
+#[derive(Drop)]
+pub struct Checked {
+    factor: Factor,
+    evidence: Option<SecondFactor>,
+    step: u64,
+}
+
+/// A completed sign-in: the factor to store (its challenge serial moved on) and the evidence a
+/// session starts from.
+#[derive(Drop)]
+pub struct Admitted {
+    factor: Factor,
+    authenticated: Authenticated,
+}
+
+/// The result of redeeming a recovery code: the set to store, and the evidence when accepted.
+#[derive(Drop)]
+pub struct Redeemed {
+    recovery: Recovery,
+    evidence: Option<SecondFactor>,
+}

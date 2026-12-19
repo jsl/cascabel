@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The review side of cascabel_crypto (Rust dialect): the declaration as JSON through
+# cascabel_json's encoder. Not proved (a Rust-dialect crate carries no contracts).
+rattle_library(
+    name = "cascabel_crypto_shell",
+    deps = [
+        "//crypto:cascabel_crypto",
+        "//json:cascabel_json",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

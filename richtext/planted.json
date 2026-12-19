@@ -1,0 +1,116 @@
+[
+ {
+  "name": "a link is rendered without re-checking href_ok (a javascript: or off-site target would pass)",
+  "file": "src/render.rt",
+  "old": "    if !is_href(href.as_bytes()) {\n        return child;\n    }\n",
+  "new": ""
+ },
+ {
+  "name": "links are rendered when the policy turns them off",
+  "file": "src/render.rt",
+  "old": "    if !policy.links() {\n        return child;\n    }\n",
+  "new": ""
+ },
+ {
+  "name": "text events pass through as raw HTML",
+  "file": "src/render.rt",
+  "old": "            return Html::text(text.as_slice());",
+  "new": "            let mut raw = Vec::new();\n            cascabel_core::push_all(&mut raw, text.as_slice());\n            return Html::dangerous_raw_html(raw);"
+ },
+ {
+  "name": "code text passes through unescaped in a code span",
+  "file": "src/render.rt",
+  "old": "    Html::element(Tag::Code, Attrs::new(), Html::text(text))\n}\n\n/// The `code` element",
+  "new": "    let mut raw = Vec::new();\n    push_all(&mut raw, text);\n    Html::element(Tag::Code, Attrs::new(), Html::dangerous_raw_html(raw))\n}\n\n/// The `code` element"
+ },
+ {
+  "name": "the heading floor is dropped for h2",
+  "file": "src/render.rt",
+  "old": "    if level <= 2 && floor <= 2 {",
+  "new": "    if level <= 2 {"
+ },
+ {
+  "name": "a top-level heading renders as h1",
+  "file": "src/render.rt",
+  "old": "        return Html::element(Tag::H2, Attrs::new(), child);",
+  "new": "        return Html::element(Tag::H1, Attrs::new(), child);"
+ },
+ {
+  "name": "headings render when the policy turns them off",
+  "file": "src/render.rt",
+  "old": "    if !policy.headings() {\n        return Html::element(Tag::P, Attrs::new(), child);\n    }\n",
+  "new": ""
+ },
+ {
+  "name": "a block quote gets an attribute outside the allow-list",
+  "file": "src/render.rt",
+  "old": "Attrs::new().set(AttrName::Class, b\"blockquote\")",
+  "new": "Attrs::new().set(AttrName::Class, b\"blockquote\").set(AttrName::Id, b\"q\")"
+ },
+ {
+  "name": "a link loses ugc from its rel",
+  "file": "src/render.rt",
+  "old": ".set(AttrName::Rel, b\"nofollow noopener ugc\")",
+  "new": ".set(AttrName::Rel, b\"nofollow noopener\")"
+ },
+ {
+  "name": "a code block's language goes into its class unvalidated",
+  "file": "src/render.rt",
+  "old": "    if !is_lang(lang) {\n        return Html::element(Tag::Code, Attrs::new(), Html::text(text));\n    }\n",
+  "new": ""
+ },
+ {
+  "name": "lists render when the policy turns them off",
+  "file": "src/render.rt",
+  "old": "        Kind::BulletList => {\n            if policy.lists() {",
+  "new": "        Kind::BulletList => {\n            if true {"
+ },
+ {
+  "name": "the node cap is not enforced when the document is finished",
+  "file": "src/sink.rt",
+  "old": "        events.truncate(cap);\n",
+  "new": ""
+ },
+ {
+  "name": "an open element nests one level past the policy's max depth",
+  "file": "src/render.rt",
+  "old": "            Event::Open(kind) => {\n                if depth < policy.max_depth() {",
+  "new": "            Event::Open(kind) => {\n                if depth <= policy.max_depth() {"
+ },
+ {
+  "name": "the plain fast path drops the paragraph's text",
+  "file": "src/render.rt",
+  "old": "    Html::element(Tag::P, Attrs::new(), Html::text(text))\n}\n\n/// The markup of a parsed document.",
+  "new": "    Html::element(Tag::P, Attrs::new(), Html::text(b\"\"))\n}\n\n/// The markup of a parsed document."
+ },
+ {
+  "name": "a heading floor of 1 is accepted",
+  "file": "src/lib.rt",
+  "old": "if floor < 2 || floor > 4 {",
+  "new": "if floor < 1 || floor > 4 {"
+ },
+ {
+  "name": "plain_text keeps control bytes",
+  "file": "src/plain.rt",
+  "old": "    } else if b < 32 || b == 127 {",
+  "new": "    } else if b < 31 || b == 127 {"
+ },
+ {
+  "name": "plain_line can return one byte more than max_len",
+  "file": "src/plain.rt",
+  "old": "    let mut cut = if out.len() < max_len { out.len() } else { max_len };",
+  "new": "    let mut cut = if out.len() < max_len + 1 { out.len() } else { max_len + 1 };"
+ },
+ {
+  "name": "an input over max_input is parsed anyway",
+  "file": "src/render.rt",
+  "old": "    if input.len() > policy.max_input() {\n        return Err(Error::TooLarge);\n    }\n    if is_plain(input)",
+  "new": "    if is_plain(input)"
+ },
+ {
+  "name": "the plain fast path keeps a line's trailing spaces (content_len counts them)",
+  "file": "src/render.rt",
+  "old": "        if b != 32 {\n            cut = n;\n        }\n",
+  "new": "        cut = n;\n"
+ }
+]

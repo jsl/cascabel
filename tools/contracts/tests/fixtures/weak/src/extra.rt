@@ -1,0 +1,8 @@
+// An unproved module of the fixture.
+
+#[total]
+pub fn helper(n: u8) -> u8
+    ensures { result ≡ n }
+{
+    n
+}

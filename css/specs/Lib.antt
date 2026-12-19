@@ -1,0 +1,15 @@
+-- Specs for crate `cascabel_css`. Contracts in src/*.rt name these as `specs.NAME`.
+--
+--   Model.antt   identifier bytes, namespaces, class names, class lists, found names,
+--                byte-string membership
+--   Naming.antt  class naming is injective on valid namespaces
+--   Policy.antt  the resource policy: accepted targets, off-origin targets, ASCII lower-casing
+--
+-- These files import only AnTT's own libraries and each other, never the crate's types.
+
+pub mod Model
+pub mod Naming
+pub mod Policy
+pub from Model use *
+pub from Naming use *
+pub from Policy use *

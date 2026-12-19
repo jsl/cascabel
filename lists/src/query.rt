@@ -1,0 +1,667 @@
+//! The typed query string of a list, and its codec.
+//!
+//! Keys: `FIELD=v` (repeated: any of the values), `FIELD.min=n`, `FIELD.max=n` (Int fields),
+//! `FIELD.prefix=t` (Text fields), `q=term` (search), `sort=FIELD` or `sort=-FIELD` (or `id`),
+//! `size=n`, `after=CURSOR` (keyset) or `page=n` (offset). An empty value means the parameter
+//! is absent, so an HTML form's empty "any" option works. Anything else is refused with a
+//! typed issue; every issue is reported, not just the first.
+//!
+//! `parse` and `print` are inverses on what `parse` produces: for every `q` that `parse`
+//! returns, `parse(decl, print(decl, q))` is `Ok` of the same query. A `ListQuery` has private
+//! fields, so every one in existence is canonical: conditions in field order, at most one of
+//! each kind per field, no empty values.
+
+use db_schema::{int_text, parse_int, value_eq, Value};
+
+use crate::decl::{Column, Kind, ListDecl, SortKey, MAX_IN, MAX_PAGE_NUMBER, MAX_TERM};
+use crate::error::{QueryCode, QueryIssue};
+
+/// Longest `after` cursor, in hex characters.
+pub const MAX_CURSOR_TEXT: usize = 1024;
+
+/// One filter condition on one field. Made only by `parse`.
+#[derive(Drop, Clone)]
+pub enum Cond {
+    /// `field = value`.
+    Eq { field: usize, value: Value },
+    /// `field` is one of 2..=MAX_IN values.
+    In { field: usize, values: Vec<Value> },
+    /// `min <= field <= max`; at least one bound.
+    Range { field: usize, min: Option<i64>, max: Option<i64> },
+    /// `field` starts with `text` (1..=MAX_TERM bytes).
+    Prefix { field: usize, text: String },
+}
+
+/// Which page.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub enum Page {
+    First,
+    /// Keyset: the rows after the sealed cursor's position.
+    After(String),
+    /// Offset: page n (1-based) of `size` rows.
+    Number(u64),
+}
+
+/// A parsed query. Private fields: made by `parse`, `empty` and the `with_*` methods only;
+/// the invariant bounds its page size (`parse` also keeps it within the declaration's).
+#[derive(Drop, Clone)]
+pub struct ListQuery {
+    list: String,
+    conds: Vec<Cond>,
+    search: Option<String>,
+    sort: SortKey,
+    desc: bool,
+    size: u32,
+    page: Page,
+    ghost sized: { (1 ≤ size) × (size ≤ 500) },
+}
+
+impl ListQuery {
+    /// The name of the list this query was parsed for.
+    #[total]
+    pub fn list(&self) -> &str {
+        &self.list
+    }
+    #[total]
+    pub fn conds(&self) -> &[Cond] {
+        &self.conds
+    }
+    #[total]
+    pub fn search(&self) -> Option<&str> {
+        match &self.search {
+            Some(s) => Some(s.as_str()),
+            None => None,
+        }
+    }
+    #[total]
+    pub fn sort(&self) -> SortKey
+        ensures { result ≡ self.now.sort }
+    {
+        self.sort
+    }
+    #[total]
+    pub fn desc(&self) -> bool
+        ensures { result ≡ self.now.desc }
+    {
+        self.desc
+    }
+    #[total]
+    pub fn size(&self) -> u32
+        ensures { result ≡ self.now.size }
+        ensures bounded { (1 ≤ result) × (result ≤ 500) }
+    {
+        self.size
+    }
+    #[total]
+    pub fn page(&self) -> &Page {
+        &self.page
+    }
+
+    /// The same filters ordered by `key` (refused unless sortable), from the first page.
+    #[total]
+    pub fn with_sort(&self, decl: &ListDecl, key: SortKey, desc: bool) -> Option<ListQuery> {
+        if !decl.sortable(key) {
+            return None;
+        }
+        let mut q = self.clone();
+        q.sort = key;
+        q.desc = desc;
+        q.page = Page::First;
+        Some(q)
+    }
+
+    /// The same query from its first page.
+    #[total]
+    pub fn first(&self) -> ListQuery {
+        let mut q = self.clone();
+        q.page = Page::First;
+        q
+    }
+
+    /// The same query at offset page `n` (refused outside 1..=MAX_PAGE_NUMBER).
+    #[total]
+    pub fn with_page_number(&self, n: u64) -> Option<ListQuery> {
+        if n < 1 || n > MAX_PAGE_NUMBER {
+            return None;
+        }
+        let mut q = self.clone();
+        q.page = Page::Number(n);
+        Some(q)
+    }
+
+    /// Used by `plan::next_query` only: the cursor is a sealed token.
+    #[total]
+    pub fn with_cursor(&self, token: String) -> ListQuery {
+        let mut q = self.clone();
+        q.page = Page::After(token);
+        q
+    }
+}
+
+/// The query of a list with no parameters: no filter, default order and size, first page.
+#[total]
+pub fn empty(decl: &ListDecl) -> ListQuery
+    ensures { result.size ≡ decl.now.default_size }
+{
+    ListQuery {
+        list: String::from(decl.name()),
+        conds: Vec::new(),
+        search: None,
+        sort: decl.default_sort(),
+        desc: decl.default_desc(),
+        size: decl.default_size(),
+        page: Page::First,
+    }
+}
+
+/// Per field, what the query string said about it.
+#[derive(Drop, Clone)]
+struct Slot {
+    eq: Vec<Value>,
+    min: Option<i64>,
+    max: Option<i64>,
+    prefix: Option<String>,
+}
+
+#[total]
+fn issue(issues: &mut Vec<QueryIssue>, code: QueryCode, key: &str) {
+    let mut short = String::new();
+    let mut n: usize = 0;
+    for c in key.chars() {
+        if n >= 64 {
+            break;
+        }
+        short.push(c);
+        n = n.saturating_add(1);
+    }
+    issues.push(QueryIssue { code, key: short });
+}
+
+/// The column named `name` with `filter` declared.
+#[total]
+fn filter_column<'a>(decl: &'a ListDecl, name: &[u8]) -> Option<&'a Column> {
+    for c in decl.columns().iter() {
+        if c.filter && c.name.as_bytes() == name {
+            return Some(c);
+        }
+    }
+    None
+}
+
+#[total]
+fn has_search(decl: &ListDecl) -> bool {
+    for c in decl.columns().iter() {
+        if c.search {
+            return true;
+        }
+    }
+    false
+}
+
+/// `-?NAME`: a sortable column, or `id`.
+#[total]
+fn sort_value(decl: &ListDecl, text: &str) -> Option<(SortKey, bool)> {
+    let bytes = text.as_bytes();
+    let (desc, name) = match bytes.split_first() {
+        Some((first, rest)) => {
+            if *first == 45 {
+                (true, rest)
+            } else {
+                (false, bytes)
+            }
+        }
+        None => return None,
+    };
+    if name == b"id" {
+        return Some((SortKey::Id, desc));
+    }
+    for c in decl.columns().iter() {
+        if c.sort && c.name.as_bytes() == name {
+            return Some((SortKey::Field(c.field), desc));
+        }
+    }
+    None
+}
+
+/// A filter value of this column's kind, or the issue.
+#[total]
+fn field_value(kind: &Kind, text: &str) -> Result<Value, QueryCode> {
+    match kind {
+        Kind::Int { min, max } => match parse_int(text.as_bytes()) {
+            Ok(v) => {
+                if v < *min || v > *max {
+                    Err(QueryCode::OutOfRange)
+                } else {
+                    Ok(Value::Int(v))
+                }
+            }
+            Err(_) => Err(QueryCode::Malformed),
+        },
+        Kind::Ref => match parse_int(text.as_bytes()) {
+            Ok(v) => {
+                if v < 1 {
+                    Err(QueryCode::OutOfRange)
+                } else {
+                    Ok(Value::Int(v))
+                }
+            }
+            Err(_) => Err(QueryCode::Malformed),
+        },
+        Kind::Bool => {
+            if text == "true" {
+                Ok(Value::Int(1))
+            } else if text == "false" {
+                Ok(Value::Int(0))
+            } else {
+                Err(QueryCode::Malformed)
+            }
+        }
+        Kind::Text { max_len } => {
+            if text.len() > *max_len {
+                Err(QueryCode::TooLong)
+            } else {
+                Ok(Value::Text(String::from(text)))
+            }
+        }
+        Kind::Enum { names } => {
+            for n in names.iter() {
+                if n.as_str() == text {
+                    return Ok(Value::Text(String::from(text)));
+                }
+            }
+            Err(QueryCode::NotAllowed)
+        }
+        Kind::Real => Err(QueryCode::UnknownParam),
+        Kind::Blob => Err(QueryCode::UnknownParam),
+    }
+}
+
+/// The text `field_value` reads back as `value`.
+#[total]
+fn value_text(kind: &Kind, value: &Value) -> String {
+    match value {
+        Value::Int(v) => match kind {
+            Kind::Bool => String::from(if *v == 0 { "false" } else { "true" }),
+            _ => int_text(*v),
+        },
+        Value::Text(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `n` in 1..=bound, or the issue.
+#[total]
+fn bounded(text: &str, bound: u64) -> Result<u64, QueryCode>
+    ensures { (n : ℕ) → result ≡ Ok n → (1 ≤ n) × (n ≤ bound) }
+{
+    match parse_int(text.as_bytes()) {
+        Ok(v) => {
+            if v < 1 {
+                return Err(QueryCode::OutOfRange);
+            }
+            match u64::try_from(v) {
+                Ok(n) => {
+                    if n > bound {
+                        Err(QueryCode::OutOfRange)
+                    } else {
+                        Ok(n)
+                    }
+                }
+                Err(_) => Err(QueryCode::OutOfRange),
+            }
+        }
+        Err(_) => Err(QueryCode::Malformed),
+    }
+}
+
+#[total]
+fn is_cursor_text(text: &str) -> bool {
+    if text.len() > MAX_CURSOR_TEXT {
+        return false;
+    }
+    for &b in text.as_bytes() {
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Splits `NAME.SUFFIX` at the first `.`; no `.` gives the whole key and no suffix.
+#[total]
+fn split_key(key: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let mut i: usize = 0;
+    for &b in key {
+        if b == 46 {
+            return match (key.get(..i), key.get(i.saturating_add(1)..)) {
+                (Some(name), Some(suffix)) => (name, Some(suffix)),
+                _ => (key, None),
+            };
+        }
+        i = i.saturating_add(1);
+    }
+    (key, None)
+}
+
+/// The typed query of `decl` from decoded `(key, value)` pairs, or every issue found. Its page
+/// size is the declaration's default or a requested one within the declaration's maximum.
+#[total]
+pub fn parse(decl: &ListDecl, pairs: &[(String, String)]) -> Result<ListQuery, Vec<QueryIssue>>
+    ensures sized { (q : types.query-ListQuery) → result ≡ Ok q → (1 ≤ q.size) × (q.size ≤ decl.now.max_size) }
+{
+    let mut issues: Vec<QueryIssue> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::new();
+    for _ in decl.columns().iter() {
+        slots.push(Slot { eq: Vec::new(), min: None, max: None, prefix: None });
+    }
+    let mut search: Option<String> = None;
+    let mut sort: Option<(SortKey, bool)> = None;
+    let mut size: Option<u32> = None;
+    let mut after: Option<String> = None;
+    let mut page: Option<u64> = None;
+    let mut seen_sort = false;
+    let mut seen_size = false;
+    for pair in pairs.iter() {
+        let key = pair.0.as_str();
+        let value = pair.1.as_str();
+        let k = key.as_bytes();
+        if k == b"q" {
+            if !has_search(decl) {
+                issue(&mut issues, QueryCode::UnknownParam, key);
+            } else if !value.is_empty() {
+                if search.is_some() {
+                    issue(&mut issues, QueryCode::DuplicateParam, key);
+                } else if value.len() > MAX_TERM {
+                    issue(&mut issues, QueryCode::TooLong, key);
+                } else {
+                    search = Some(String::from(value));
+                }
+            }
+        } else if k == b"sort" {
+            if !value.is_empty() {
+                if seen_sort {
+                    issue(&mut issues, QueryCode::DuplicateParam, key);
+                } else {
+                    match sort_value(decl, value) {
+                        Some(s) => sort = Some(s),
+                        None => issue(&mut issues, QueryCode::Malformed, key),
+                    }
+                }
+                seen_sort = true;
+            }
+        } else if k == b"size" {
+            if !value.is_empty() {
+                if seen_size {
+                    issue(&mut issues, QueryCode::DuplicateParam, key);
+                } else {
+                    match bounded(value, u64::from(decl.max_size())) {
+                        Ok(n) => match u32::try_from(n) {
+                            Ok(m) => size = Some(m),
+                            Err(_) => issue(&mut issues, QueryCode::OutOfRange, key),
+                        },
+                        Err(code) => issue(&mut issues, code, key),
+                    }
+                }
+                seen_size = true;
+            }
+        } else if k == b"after" {
+            if !value.is_empty() {
+                if after.is_some() {
+                    issue(&mut issues, QueryCode::DuplicateParam, key);
+                } else if !is_cursor_text(value) {
+                    issue(&mut issues, QueryCode::Malformed, key);
+                } else {
+                    after = Some(String::from(value));
+                }
+            }
+        } else if k == b"page" {
+            if !value.is_empty() {
+                if page.is_some() {
+                    issue(&mut issues, QueryCode::DuplicateParam, key);
+                } else {
+                    match bounded(value, MAX_PAGE_NUMBER) {
+                        Ok(n) => page = Some(n),
+                        Err(code) => issue(&mut issues, code, key),
+                    }
+                }
+            }
+        } else {
+            let (name, suffix) = split_key(k);
+            let column = match filter_column(decl, name) {
+                Some(c) => c,
+                None => {
+                    issue(&mut issues, QueryCode::UnknownParam, key);
+                    continue;
+                }
+            };
+            let slot = match slots.get_mut(column.field) {
+                Some(s) => s,
+                None => {
+                    issue(&mut issues, QueryCode::UnknownParam, key);
+                    continue;
+                }
+            };
+            let is_int = match column.kind {
+                Kind::Int { .. } => true,
+                _ => false,
+            };
+            let is_text = match column.kind {
+                Kind::Text { .. } => true,
+                _ => false,
+            };
+            let suffix: &[u8] = match suffix {
+                None => {
+                    if !value.is_empty() {
+                        if slot.eq.len() >= MAX_IN {
+                            issue(&mut issues, QueryCode::TooManyValues, key);
+                        } else {
+                            match field_value(&column.kind, value) {
+                                Ok(v) => slot.eq.push(v),
+                                Err(code) => issue(&mut issues, code, key),
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Some(s) => s,
+            };
+            if is_int && (suffix == b"min" || suffix == b"max") {
+                if !value.is_empty() {
+                    let lower = suffix == b"min";
+                    let taken = if lower { slot.min.is_some() } else { slot.max.is_some() };
+                    if taken {
+                        issue(&mut issues, QueryCode::DuplicateParam, key);
+                    } else {
+                        match field_value(&column.kind, value) {
+                            Ok(Value::Int(v)) => {
+                                if lower {
+                                    slot.min = Some(v);
+                                } else {
+                                    slot.max = Some(v);
+                                }
+                            }
+                            Ok(_) => issue(&mut issues, QueryCode::Malformed, key),
+                            Err(code) => issue(&mut issues, code, key),
+                        }
+                    }
+                }
+            } else if is_text && suffix == b"prefix" {
+                if !value.is_empty() {
+                    if slot.prefix.is_some() {
+                        issue(&mut issues, QueryCode::DuplicateParam, key);
+                    } else if value.len() > MAX_TERM {
+                        issue(&mut issues, QueryCode::TooLong, key);
+                    } else {
+                        slot.prefix = Some(String::from(value));
+                    }
+                }
+            } else {
+                issue(&mut issues, QueryCode::UnknownParam, key);
+            }
+        }
+    }
+    if after.is_some() && page.is_some() {
+        issue(&mut issues, QueryCode::PageConflict, "page");
+    }
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    let mut conds: Vec<Cond> = Vec::new();
+    let mut field: usize = 0;
+    for slot in slots.into_iter() {
+        let Slot { eq, min, max, prefix } = slot;
+        if eq.len() == 1 {
+            match eq.into_iter().next() {
+                Some(value) => conds.push(Cond::Eq { field, value }),
+                None => {}
+            }
+        } else if eq.len() > 1 {
+            conds.push(Cond::In { field, values: eq });
+        }
+        if min.is_some() || max.is_some() {
+            conds.push(Cond::Range { field, min, max });
+        }
+        match prefix {
+            Some(text) => conds.push(Cond::Prefix { field, text }),
+            None => {}
+        }
+        field = field.saturating_add(1);
+    }
+    let (sort_key, desc) = match sort {
+        Some(s) => s,
+        None => (decl.default_sort(), decl.default_desc()),
+    };
+    let page = match (after, page) {
+        (Some(token), _) => Page::After(token),
+        (None, Some(n)) => Page::Number(n),
+        (None, None) => Page::First,
+    };
+    Ok(ListQuery {
+        list: String::from(decl.name()),
+        conds,
+        search,
+        sort: sort_key,
+        desc,
+        size: match size {
+            Some(n) => n,
+            None => decl.default_size(),
+        },
+        page,
+    })
+}
+
+#[total]
+fn push_pair(out: &mut Vec<(String, String)>, key: String, value: String) {
+    out.push((key, value));
+}
+
+#[total]
+fn suffixed(name: &str, suffix: &str) -> String {
+    let mut k = String::from(name);
+    k.push('.');
+    k.push_str(suffix);
+    k
+}
+
+/// The `(key, value)` pairs that `parse` reads back as `q`. Defaults are left out.
+#[total]
+pub fn print(decl: &ListDecl, q: &ListQuery) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for cond in q.conds.iter() {
+        match cond {
+            Cond::Eq { field, value } => match decl.column(*field) {
+                Some(c) => push_pair(&mut out, c.name.clone(), value_text(&c.kind, value)),
+                None => {}
+            },
+            Cond::In { field, values } => match decl.column(*field) {
+                Some(c) => {
+                    for v in values.iter() {
+                        push_pair(&mut out, c.name.clone(), value_text(&c.kind, v));
+                    }
+                }
+                None => {}
+            },
+            Cond::Range { field, min, max } => match decl.column(*field) {
+                Some(c) => {
+                    match min {
+                        Some(v) => push_pair(&mut out, suffixed(&c.name, "min"), int_text(*v)),
+                        None => {}
+                    }
+                    match max {
+                        Some(v) => push_pair(&mut out, suffixed(&c.name, "max"), int_text(*v)),
+                        None => {}
+                    }
+                }
+                None => {}
+            },
+            Cond::Prefix { field, text } => match decl.column(*field) {
+                Some(c) => push_pair(&mut out, suffixed(&c.name, "prefix"), text.clone()),
+                None => {}
+            },
+        }
+    }
+    match &q.search {
+        Some(s) => push_pair(&mut out, String::from("q"), s.clone()),
+        None => {}
+    }
+    if q.sort != decl.default_sort() || q.desc != decl.default_desc() {
+        let mut v = String::new();
+        if q.desc {
+            v.push('-');
+        }
+        match q.sort {
+            SortKey::Id => v.push_str("id"),
+            SortKey::Field(f) => match decl.column(f) {
+                Some(c) => v.push_str(&c.name),
+                None => v.push_str("id"),
+            },
+        }
+        push_pair(&mut out, String::from("sort"), v);
+    }
+    if q.size != decl.default_size() {
+        push_pair(&mut out, String::from("size"), int_text(i64::from(q.size)));
+    }
+    match &q.page {
+        Page::First => {}
+        Page::After(t) => push_pair(&mut out, String::from("after"), t.clone()),
+        Page::Number(n) => match i64::try_from(*n) {
+            Ok(v) => push_pair(&mut out, String::from("page"), int_text(v)),
+            Err(_) => {}
+        },
+    }
+    out
+}
+
+/// Structural equality of queries (values compared by `value_eq`).
+#[total]
+pub fn query_eq(a: &ListQuery, b: &ListQuery) -> bool {
+    let same_page = match (&a.page, &b.page) {
+        (Page::First, Page::First) => true,
+        (Page::After(x), Page::After(y)) => x == y,
+        (Page::Number(x), Page::Number(y)) => *x == *y,
+        _ => false,
+    };
+    if a.list != b.list || a.sort != b.sort || a.desc != b.desc || a.size != b.size || !same_page {
+        return false;
+    }
+    if a.search != b.search || a.conds.len() != b.conds.len() {
+        return false;
+    }
+    for (x, y) in a.conds.iter().zip(b.conds.iter()) {
+        let same = match (x, y) {
+            (Cond::Eq { field: f, value: v }, Cond::Eq { field: g, value: w }) => *f == *g && value_eq(v, w),
+            (Cond::In { field: f, values: v }, Cond::In { field: g, values: w }) => {
+                *f == *g && db_schema::values_eq(v, w)
+            }
+            (Cond::Range { field: f, min: a1, max: b1 }, Cond::Range { field: g, min: a2, max: b2 }) => {
+                *f == *g && *a1 == *a2 && *b1 == *b2
+            }
+            (Cond::Prefix { field: f, text: s }, Cond::Prefix { field: g, text: t }) => *f == *g && s == t,
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+    }
+    true
+}

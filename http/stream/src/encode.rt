@@ -1,0 +1,186 @@
+//! The chunk encoder (RFC 9112 §7.1), for responses streamed without a `Content-Length`.
+//! Each slice becomes one chunk whose size is written as exactly 8 hex digits (leading zeros
+//! are allowed by `chunk-size = 1*HEXDIG`), so a slice may be up to 2^32 - 1 bytes. An empty
+//! slice writes nothing (an empty chunk would end the body). `push_last` ends the body; with
+//! trailers, `push_last_head`, `push_trailer`..., `push_end`.
+//!
+//! Proved (specs/Theorems.antt `round_trip`): the decoder, given what these functions wrote
+//! for any list of slices followed by `push_last`, ends `Done` and emits exactly the slices'
+//! concatenation, as long as each slice is within the decoder's `max_chunk` and the whole
+//! within its `max_total`.
+
+use cascabel_core::{hex_digit, is_token_byte, lower, push_all};
+
+use crate::decode::{is_forbidden_trailer, is_text_byte};
+
+/// The digits of every chunk size the encoder writes.
+pub const FRAME_DIGITS: u64 = 8;
+/// The largest slice one chunk can carry.
+pub const MAX_FRAME: u64 = 4294967295;
+
+/// `n` as exactly 8 upper-case hex digits.
+#[total]
+pub fn push_hex8(out: &mut Vec<u8>, n: u64)
+    requires { n < 4294967296 }
+    ensures { out.new ≡ out.old ++ specs.hex8 n }
+{
+    out.push(hex_digit((n / 268435456 % 16) as u8));
+    out.push(hex_digit((n / 16777216 % 16) as u8));
+    out.push(hex_digit((n / 1048576 % 16) as u8));
+    out.push(hex_digit((n / 65536 % 16) as u8));
+    out.push(hex_digit((n / 4096 % 16) as u8));
+    out.push(hex_digit((n / 256 % 16) as u8));
+    out.push(hex_digit((n / 16 % 16) as u8));
+    out.push(hex_digit((n % 16) as u8));
+}
+
+/// Appends `data` as one chunk (nothing for an empty slice). `false`, with nothing written,
+/// for a slice of 2^32 bytes or more: split it first.
+#[total]
+pub fn push_chunk(out: &mut Vec<u8>, data: &[u8]) -> bool
+    ensures accepted { result ≡ true ↔ length data.now < 4294967296 }
+    ensures written { result ≡ true → out.new ≡ out.old ++ specs.chunk_bytes data.now }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+{
+    let n = data.len();
+    if n as u64 > MAX_FRAME {
+        return false;
+    }
+    if n == 0 {
+        return true;
+    }
+    push_hex8(out, n as u64);
+    out.push(13);
+    out.push(10);
+    push_all(out, data);
+    out.push(13);
+    out.push(10);
+    true
+}
+
+/// Appends the head of a chunk of `n` bytes (its size line), for a writer that sends the
+/// data itself without copying it; the data and `push_end`'s CR LF must follow. `false`, with
+/// nothing written, unless `0 < n < 2^32`. Head, data and CR LF are exactly `specs.frame`.
+#[total]
+pub fn push_chunk_head(out: &mut Vec<u8>, n: u64) -> bool
+    ensures accepted { result ≡ true ↔ (0 < n) × (n < 4294967296) }
+    ensures written { result ≡ true → out.new ≡ out.old ++ (specs.hex8 n ++ specs.crlf) }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+{
+    if n == 0 || n > MAX_FRAME {
+        return false;
+    }
+    push_hex8(out, n);
+    out.push(13);
+    out.push(10);
+    true
+}
+
+/// Appends the last chunk and an empty trailer section: the body ends.
+#[total]
+pub fn push_last(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.last_chunk }
+{
+    out.push(48);
+    out.push(13);
+    out.push(10);
+    out.push(13);
+    out.push(10);
+}
+
+/// Appends the last chunk's line only; trailer fields and `push_end` follow.
+#[total]
+pub fn push_last_head(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.last_head }
+{
+    out.push(48);
+    out.push(13);
+    out.push(10);
+}
+
+/// Appends the empty line that ends the trailer section.
+#[total]
+pub fn push_end(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.crlf }
+{
+    out.push(13);
+    out.push(10);
+}
+
+/// Whether every byte is a token byte.
+#[total]
+pub fn all_token(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_token bytes.now }
+{
+    for &b in bytes {
+        if !is_token_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether every byte may appear in a field value (tab, space, visible ASCII, obs-text).
+#[total]
+pub fn all_text(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_text bytes.now }
+{
+    for &b in bytes {
+        if !is_text_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Every byte lower-cased.
+#[total]
+pub fn lower_all(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.lower_all bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        out.push(lower(b));
+    }
+    out
+}
+
+/// Appends the trailer field `name: value` CR LF. `false`, with nothing written, unless the
+/// name is a non-empty token that is not a forbidden trailer field and the value is text.
+#[total]
+pub fn push_trailer(out: &mut Vec<u8>, name: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ specs.trailer_ok name.now value.now }
+    ensures written { result ≡ true → out.new ≡ out.old ++ specs.trailer_line name.now value.now }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+{
+    if name.len() == 0 || !all_token(name) {
+        return false;
+    }
+    let lowered = lower_all(name);
+    if is_forbidden_trailer(lowered.as_slice()) || !all_text(value) {
+        return false;
+    }
+    push_all(out, name);
+    out.push(58);
+    out.push(32);
+    push_all(out, value);
+    out.push(13);
+    out.push(10);
+    true
+}
+
+/// A whole body as chunks: one chunk per non-empty slice, then the last chunk. `None` if a
+/// slice has 2^32 bytes or more.
+#[total]
+pub fn encode_body(slices: &[Vec<u8>]) -> Option<Vec<u8>>
+    ensures { (r : List ℕ) → result ≡ Some r → r ≡ specs.frames slices.now ++ specs.last_chunk }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for s in slices {
+        if !push_chunk(&mut out, s.as_slice()) {
+            return None;
+        }
+    }
+    push_last(&mut out);
+    Some(out)
+}

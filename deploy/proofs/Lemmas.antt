@@ -1,0 +1,106 @@
+-- Lemmas for crate `cascabel_deploy`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, min, not, refl,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at, has_some
+from native.List use get_elem?, drop_of_length-le
+from Rattle.cascabel_deploy.types use proxy-Cidr, proxy-Ipv4
+from Rattle.cascabel_deploy.specs use
+    all_host_bytes, all_ipv4_chars, cidr_matches, contains_nat, eq_bytes, first_untrusted,
+    host_byte_ok, iota_range, ipv4_char, is_trusted, sorted_asc
+
+-- ---------------------------------------------------------------------------
+-- Generic drop / byte list lemmas
+-- ---------------------------------------------------------------------------
+
+pub drop-step : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ Some x
+    → drop i xs ≡ x ∷ drop (i + 1) xs
+drop-step xs i x found = let d = drop_at xs i found in grind (d)
+
+pub eq_bytes-refl : (xs : List ℕ) → eq_bytes xs xs ≡ true
+eq_bytes-refl [] = refl
+eq_bytes-refl (x ∷ rest) = let r = eq_bytes-refl rest in grind (r)
+
+pub all_ipv4_chars-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_ipv4_chars (drop i xs) ≡ (ipv4_char b && all_ipv4_chars (drop (i + 1) xs))
+all_ipv4_chars-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_ipv4_chars-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_ipv4_chars (drop i xs) ≡ true
+all_ipv4_chars-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub all_host_bytes-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_host_bytes (drop i xs) ≡ (host_byte_ok b && all_host_bytes (drop (i + 1) xs))
+all_host_bytes-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_host_bytes-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_host_bytes (drop i xs) ≡ true
+all_host_bytes-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub is_trusted-step : (bs : List proxy-Cidr) (i : ℕ) (c : proxy-Cidr) (ip : proxy-Ipv4)
+    → get_elem? bs i ≡ Some c
+    → is_trusted (drop i bs) ip ≡ (cidr_matches c ip || is_trusted (drop (i + 1) bs) ip)
+is_trusted-step bs i c ip found = let d = drop_at bs i found in grind (d)
+
+pub is_trusted-end : (bs : List proxy-Cidr) (i : ℕ) (ip : proxy-Ipv4)
+    → length bs ≤ i → is_trusted (drop i bs) ip ≡ false
+is_trusted-end bs i ip end = let z = drop_of_length-le bs {i = i} end in grind (z)
+
+pub first_untrusted-step : (bs : List proxy-Cidr) (peer : proxy-Ipv4) (ips : List proxy-Ipv4) (i : ℕ) (ip : proxy-Ipv4)
+    → get_elem? ips i ≡ Some ip
+    → first_untrusted bs peer (drop i ips) ≡ cond (is_trusted bs ip) (first_untrusted bs peer (drop (i + 1) ips)) ip
+first_untrusted-step bs peer ips i ip found = let d = drop_at ips i found in grind (d)
+
+pub first_untrusted-end : (bs : List proxy-Cidr) (peer : proxy-Ipv4) (ips : List proxy-Ipv4) (i : ℕ)
+    → length ips ≤ i → first_untrusted bs peer (drop i ips) ≡ peer
+first_untrusted-end bs peer ips i end = let z = drop_of_length-le ips {i = i} end in grind (z)
+
+-- ---------------------------------------------------------------------------
+-- Backup sorting & retention lemmas
+-- ---------------------------------------------------------------------------
+
+pub sorted_asc-step : (xs : List ℕ) (i a b : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → sorted_asc (drop i xs) ≡ (leb a b && sorted_asc (drop (i + 1) xs))
+sorted_asc-step xs i a b ea eb =
+    let d0 = drop_at xs i ea in
+    let d1 = drop_at xs (i + 1) eb in
+    grind (d0, d1)
+
+pub sorted_asc-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i + 1 → sorted_asc (drop i xs) ≡ true
+sorted_asc-end [] i end = grind
+sorted_asc-end (x ∷ []) zero end = refl
+sorted_asc-end (x ∷ y ∷ rest) zero end = absurd (omega only end)
+sorted_asc-end (x ∷ rest) (suc i) end = sorted_asc-end rest i (omega only end)
+
+pub iota_range-snoc : (start n : ℕ) → iota_range start n ++ ((start + n) ∷ []) ≡ iota_range start (n + 1)
+iota_range-snoc start zero = grind
+iota_range-snoc start (suc n) = let r = iota_range-snoc (suc start) n in grind (r)
+
+pub length-iota : (start n : ℕ) → length (iota_range start n) ≡ n
+length-iota start zero = refl
+length-iota start (suc n) = let r = length-iota (suc start) n in grind (r)
+
+or-elim : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+or-elim true b h = inl refl
+or-elim false b h = inr h
+
+pub contains-iota : (start n k : ℕ) → contains_nat (iota_range start n) k ≡ true → (start ≤ k) × (k < start + n)
+contains-iota start zero k h = absurd (grind only h)
+contains-iota start (suc n) k h =
+    elim (or-elim (eqb start k) (contains_nat (iota_range (suc start) n) k) h)
+      [ inl eq ↦ grind (eq)
+      | inr rest_h ↦ let r = contains-iota (suc start) n k rest_h in grind (r) ]
+
+iota-not-past-aux : (b : Bool) (len keep : ℕ) → 1 ≤ keep → keep < len → contains_nat (iota_range 0 (len - keep)) (len - 1) ≡ b → b ≡ false
+iota-not-past-aux false len keep k1 kl eq = refl
+iota-not-past-aux true len keep k1 kl eq =
+    let r = contains-iota 0 (len - keep) (len - 1) eq in
+    absurd (omega only (r, k1, kl))
+
+pub iota-not-past : (len keep : ℕ) → 1 ≤ keep → keep < len → contains_nat (iota_range 0 (len - keep)) (len - 1) ≡ false
+iota-not-past len keep k1 kl =
+    iota-not-past-aux (contains_nat (iota_range 0 (len - keep)) (len - 1)) len keep k1 kl refl

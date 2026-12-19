@@ -1,0 +1,117 @@
+-- Lemmas about the specs that the code of src/*.rt needs: sums of lists, monotone
+-- division, and that scaling numerator and denominator alike leaves a rounding unchanged.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length,
+    ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌,
+    ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Nat use
+    div-add-mod, add-mul-mod_self_left, mod-lt, mod-eq_of_lt, mul-lt-mul_of_pos_right, mul-le-mul_right,
+    mul-le-mul_left, mul-div-mul_right, div-mul-le_self, le-div_iff_mul-le, mul-sub, mul_comm, mul_assoc,
+    pow-add, mul-pos
+from Rattle.cascabel_money.types use Money, Rounding, HalfEven, HalfUp, Down, Up
+from Rattle.cascabel_money.specs use sum, sum_minor, round
+
+pub sum-append : (xs ys : List ℕ) → sum (xs ++ ys) ≡ sum xs + sum ys
+sum-append [] ys = grind
+sum-append (x ∷ rest) ys = let r = sum-append rest ys in grind (r)
+
+pub sum_minor-append : {C : Type 0} (xs ys : List (Money C)) → sum_minor (xs ++ ys) ≡ sum_minor xs + sum_minor ys
+sum_minor-append [] ys = grind
+sum_minor-append (x ∷ rest) ys = let r = sum_minor-append rest ys in grind (r)
+
+-- ---- Division is monotone in the numerator
+
+pub div-mono : (a b w : ℕ) → 0 < w → a ≤ b → a / w ≤ b / w
+div-mono a b w hw hab =
+    let m = div-mul-le_self a w in
+    let iff = le-div_iff_mul-le {k = w} {x = a / w} {y = b} hw in
+    iff.1 (omega (m, hab))
+
+pub share-mono : (t c c2 w : ℕ) → 0 < w → c ≤ c2 → t * c / w ≤ t * c2 / w
+share-mono t c c2 w hw h = div-mono (t * c) (t * c2) w hw (mul-le-mul_left t h)
+
+-- ---- Comparisons and remainders survive scaling by k > 0
+
+pub scale-le : (a b k : ℕ) → 0 < k → leb (a * k) (b * k) ≡ leb a b
+scale-le a b k hk =
+    let cases : (a ≤ b) ⊎ (b < a) = omega in
+    elim cases [
+      inl h ↦ grind (h, mul-le-mul_right k h)
+    | inr h ↦ grind (h, mul-lt-mul_of_pos_right h hk) ]
+
+pub scale-lt : (a b k : ℕ) → 0 < k → ltb (a * k) (b * k) ≡ ltb a b
+scale-lt a b k hk =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      inl h ↦ grind (h, mul-lt-mul_of_pos_right h hk)
+    | inr h ↦ grind (h, mul-le-mul_right k h) ]
+
+pub scale-eq : (a b k : ℕ) → 0 < k → eqb (a * k) (b * k) ≡ eqb a b
+scale-eq a b k hk =
+    let cases : (a < b) ⊎ (a ≡ b) ⊎ (b < a) = omega in
+    elim cases [
+      inl h ↦ grind (h, mul-lt-mul_of_pos_right h hk)
+    | inr more ↦ elim more [
+        inl h ↦ grind (h)
+      | inr h ↦ grind (h, mul-lt-mul_of_pos_right h hk) ] ]
+
+pub sub-scale : (d r k : ℕ) → (d - r) * k ≡ d * k - r * k
+sub-scale d r k =
+    let s = mul-sub k d r in
+    grind (s, mul_comm k (d - r), mul_comm k d, mul_comm k r)
+
+pub mod-scale : (n d k : ℕ) → 0 < d → 0 < k → n * k % (d * k) ≡ n % d * k
+mod-scale n d k hd hk =
+    let split = div-add-mod n d in
+    let e1 : n * k ≡ n % d * k + d * k * (n / d) =
+        grind (split, sub-scale n n k, mul_comm k (n / d), mul_assoc d (n / d) k, mul_assoc d k (n / d)) in
+    let e2 = add-mul-mod_self_left (n % d * k) (d * k) (n / d) in
+    let lt = mul-lt-mul_of_pos_right (mod-lt n hd) hk in
+    let e3 = mod-eq_of_lt lt in
+    grind (e1, e2, e3)
+
+pub div-scale : (n d k : ℕ) → 0 < k → n * k / (d * k) ≡ n / d
+div-scale n d k hk = mul-div-mul_right {m = k} n d hk
+
+-- ---- Rounding n / d equals rounding (n·k) / (d·k)
+
+pub round-scale : (mode : Rounding) (n d k : ℕ) → 0 < d → 0 < k → round mode (n * k) (d * k) ≡ round mode n d
+round-scale mode n d k hd hk =
+    let q = div-scale n d k hk in
+    let r = mod-scale n d k hd hk in
+    let rl = mod-lt n hd in
+    let s = sub-scale d (n % d) k in
+    let pz = scale-lt 0 (n % d) k hk in
+    let le = scale-le (d - n % d) (n % d) k hk in
+    let lt = scale-lt (d - n % d) (n % d) k hk in
+    let eq = scale-eq (n % d) (d - n % d) k hk in
+    elim mode [
+      HalfEven ↦ grind (q, r, s, lt, eq)
+    | HalfUp ↦ grind (q, r, s, le)
+    | Down ↦ grind (q)
+    | Up ↦ grind (q, r, pz) ]
+
+-- The two shapes `Decimal::div` needs: moving a power of ten between the two sides.
+pub round-shift-up : (mode : Rounding) (n d up s : ℕ) → 0 < d → s ≤ up
+    → round mode (n * 10 ^ up) (d * 10 ^ s) ≡ round mode (n * 10 ^ (up - s)) d
+round-shift-up mode n d up s hd h =
+    let p = pow-add 10 (up - s) s in
+    let k : 0 < 10 ^ s = grind in
+    let e : n * 10 ^ up ≡ n * 10 ^ (up - s) * 10 ^ s = grind (p, mul_assoc n (10 ^ (up - s)) (10 ^ s)) in
+    let rs = round-scale mode (n * 10 ^ (up - s)) d (10 ^ s) hd k in
+    grind (e, rs)
+
+pub round-shift-down : (mode : Rounding) (n d up s : ℕ) → 0 < d → up ≤ s
+    → round mode (n * 10 ^ up) (d * 10 ^ s) ≡ round mode n (d * 10 ^ (s - up))
+round-shift-down mode n d up s hd h =
+    let p = pow-add 10 (s - up) up in
+    let k : 0 < 10 ^ up = grind in
+    let k2 : 0 < 10 ^ (s - up) = grind in
+    let e : d * 10 ^ s ≡ d * 10 ^ (s - up) * 10 ^ up = grind (p, mul_assoc d (10 ^ (s - up)) (10 ^ up)) in
+    let rs = round-scale mode n (d * 10 ^ (s - up)) (10 ^ up) (mul-pos hd k2) k in
+    grind (e, rs)
+
+pub le-mul-pow : (p k : ℕ) → p ≤ p * 10 ^ k
+le-mul-pow p k = let one : 1 ≤ 10 ^ k = grind in grind (mul-le-mul_left p one)

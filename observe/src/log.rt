@@ -1,0 +1,53 @@
+// The smallest logging interface, for crates that log but should not depend on all of
+// cascabel_observe (jobs, mail, fetch). Copy this file as it is; cascabel_observe's
+// `Logger` implements `Log`.
+//
+// Only names and codes known when the program is compiled (`&'static str`: Rattle's std
+// cannot make one at run time) and numbers pass through it. A caller therefore cannot
+// write a header, an address, a token or any other text that arrived at run time: there
+// is no variant for it. Personal or secret values need a declared `Event` instead.
+
+/// How serious an entry is.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    /// `debug`, `info`, `warn` or `error`.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Debug => "debug",
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
+}
+
+/// A field's value: a number, a flag, or a code written in the program's source.
+#[derive(Drop, Clone, Copy)]
+pub enum LogValue {
+    Int(i64),
+    Uint(u64),
+    Flag(bool),
+    Code(&'static str),
+}
+
+/// Somewhere to send entries. Implementations decide when they reach a file; logging
+/// never fails and never blocks on a full buffer (the entry is dropped and counted).
+pub trait Log {
+    fn log(&self, level: Level, event: &'static str, fields: &[(&'static str, LogValue)]);
+}
+
+/// Discards everything: for tests and for crates used without a logger.
+#[derive(Drop, Clone, Copy)]
+pub struct Discard;
+
+impl Log for Discard {
+    fn log(&self, _level: Level, _event: &'static str, _fields: &[(&'static str, LogValue)]) {}
+}

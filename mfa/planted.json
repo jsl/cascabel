@@ -1,0 +1,86 @@
+[
+ {
+  "name": "verify accepts the last accepted step again (replay)",
+  "file": "src/factor.rt",
+  "old": "        if !used || last < s {",
+  "new": "        if !used || last <= s {"
+ },
+ {
+  "name": "window off by one above (accepts c + skew + 1)",
+  "file": "src/factor.rt",
+  "old": "    let hi = c + totp.skew;",
+  "new": "    let hi = c + totp.skew + 1;"
+ },
+ {
+  "name": "window off by one below (accepts c - skew - 1)",
+  "file": "src/factor.rt",
+  "old": "    let lo = if c > totp.skew { c - totp.skew } else { 0 };",
+  "new": "    let lo = if c > totp.skew { c - totp.skew - 1 } else { 0 };"
+ },
+ {
+  "name": "dynamic truncation takes the offset modulo 15",
+  "file": "src/otp.rt",
+  "old": "    let off = (byte_at(tag, last) % 16) as usize;",
+  "new": "    let off = (byte_at(tag, last) % 15) as usize;"
+ },
+ {
+  "name": "a spent recovery code is accepted again",
+  "file": "src/recovery.rt",
+  "old": "        if self.spent[slot] {",
+  "new": "        if false {"
+ },
+ {
+  "name": "begin activates the factor without a confirming code",
+  "file": "src/factor.rt",
+  "old": "            active: self.active,\n            generation: self.generation,\n            pending: true,",
+  "new": "            active: true,\n            generation: self.generation,\n            pending: true,"
+ },
+ {
+  "name": "confirm activates without a pending enrolment",
+  "file": "src/factor.rt",
+  "old": "        if !self.pending || proof.generation != self.serial {",
+  "new": "        if proof.generation != self.serial {"
+ },
+ {
+  "name": "verify forgets the last accepted step (state moves backwards)",
+  "file": "src/factor.rt",
+  "old": "        match search(totp, secret, now, presented, self.used, self.last) {",
+  "new": "        match search(totp, secret, now, presented, false, 0) {"
+ },
+ {
+  "name": "a sign-in challenge stays usable after completing",
+  "file": "src/factor.rt",
+  "old": "            challenge: self.challenge + 1,\n        };\n        Ok(Admitted",
+  "new": "            challenge: self.challenge,\n        };\n        Ok(Admitted"
+ },
+ {
+  "name": "complete accepts an expired challenge",
+  "file": "src/factor.rt",
+  "old": "        if now.seconds >= challenge.expires_at {",
+  "new": "        if now.seconds > challenge.expires_at {"
+ },
+ {
+  "name": "password_only gives Authenticated to a user with an active factor",
+  "file": "src/factor.rt",
+  "old": "        if self.active || required || verified.user() != self.user {",
+  "new": "        if required || verified.user() != self.user {"
+ },
+ {
+  "name": "disable accepts a stale second factor",
+  "file": "src/factor.rt",
+  "old": "        if proof.at > now.seconds || now.seconds > proof.at + fresh.seconds {\n            return Err(Refusal::NotFresh);\n        }\n        Ok(Factor {",
+  "new": "        if proof.at > now.seconds {\n            return Err(Refusal::NotFresh);\n        }\n        Ok(Factor {"
+ },
+ {
+  "name": "redeeming one recovery code spends another",
+  "file": "src/recovery.rt",
+  "old": "        spent[slot] = true;",
+  "new": "        spent[(slot + 1) % 10] = true;"
+ },
+ {
+  "name": "percent-encoding lets '&' through (parameter injection)",
+  "file": "src/uri.rt",
+  "old": "|| b == 95 || b == 126\n}",
+  "new": "|| b == 95 || b == 126 || b == 38\n}"
+ }
+]

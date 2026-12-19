@@ -1,0 +1,138 @@
+INFO: Invocation ID: ce599893-4312-4ac3-bee7-699a9f3d5b56
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //ws:cascabel_ws.dev (0 packages loaded, 0 targets configured)
+Analyzing: target //ws:cascabel_ws.dev (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //ws:cascabel_ws.dev (0 packages loaded, 1 target configured).
+INFO: Found 1 target...
+Target //ws:cascabel_ws.dev up-to-date:
+  /workspace/scratch/proofs/shared/bazel-root/5b8b3c3da7ee3f17f88467798e1e412a/execroot/_main/bazel-out/k8-fastbuild/bin/ws/cascabel_ws.dev
+INFO: Elapsed time: 0.174s, Critical Path: 0.05s
+INFO: 6 processes: 6 internal.
+INFO: Build completed successfully, 6 total actions
+INFO: Running command line: /workspace/scratch/proofs/shared/bazel-root/5b8b3c3da7ee3f17f88467798e1e412a/execroot/_main/bazel-out/k8-fastbuild/bin/ws/cascabel_ws.dev <args omitted>
+error: `unmask` has goals that its tactic doesn't prove
+   --> ws/src/lib.rt:466:1
+    |
+466 | pub fn unmask(payload: &[u8], mask: Mask, offset: usize) -> Vec<u8>
+    | ^
+    given loop-b : unmask-loop-b → Type κ
+      -- unmask-loop-b is { this-call : ThisCall; args : { payload : slice-RefSlice-Value ℕ; mask : Mask-Value; offset : ℕ; }; payload : slice-RefSlice-Value ℕ; mask : Mask-Value; offset : ℕ; out : vec-Vec-Value ℕ alloc-Global-Value; out-initial : vec-Vec-Value ℕ alloc-Global-Value; i : ℕ; i-initial : ℕ; b-iterator : slice-iter-Iter-Value ℕ; b-iterator-initial : slice-iter-Iter-Value ℕ; target : Target; }
+      this-call : ThisCall
+      args : { payload : slice-RefSlice-Value ℕ; mask : Mask-Value; offset : ℕ; }
+      target : Target
+      target-width : address_space target ≡ 2 ^ usize_bits
+      wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
+      ranges : { payload-length : (2 * (length args.payload.now)) < (address_space target); payload-items : EachItem ℕ (λ item. item < (2 ^ 8)) args.payload.now; mask-b0 : args.mask.b0 < (2 ^ 8); mask-b1 : args.mask.b1 < (2 ^ 8); mask-b2 : args.mask.b2 < (2 ^ 8); mask-b3 : args.mask.b3 < (2 ^ 8); offset : args.offset < (address_space target); }
+      new-out : { result : vec-Vec-Value ℕ alloc-Global-Value; ensures : { value : ⟦result ≡ []⟧ where result = new-out.result; }; range-facts : vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 8)) (λ item. NoFact) new-out.result; }
+      i : { result : ℕ; is : i.result ≡ args.offset % 4; range : i.result < (address_space target); }
+      into_iter : { result : slice-iter-Iter-Value ℕ; ensures : { value : ⟦into_iter_gives self result⟧ where self = args.payload, result = into_iter.result; }; }
+      loop-b : { out : vec-Vec-Value ℕ alloc-Global-Value; i : ℕ; b-iterator : slice-iter-Iter-Value ℕ; is-finite : ((slice-iter-impl-Iterator-for-Iter-a-T-members ℕ).remaining.at_most loop-b.b-iterator) < endless; invariant : unmask.loop-b { this-call = this-call; args = args; payload = args.payload; mask = args.mask; offset = args.offset; out = loop-b.out; i = loop-b.i; b-iterator = loop-b.b-iterator; out-initial = new-out.result; i-initial = i.result; b-iterator-initial = into_iter.result; target = target; }; }
+      ranges-loop-b : { out-facts : vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 8)) (λ item. NoFact) loop-b.out; i : loop-b.i < (address_space target); }
+      borrow-next : { new : slice-iter-Iter-Value ℕ; }
+      next : { result : option-Option-Value (RefValue ℕ); ensures : { value : ⟦next_gives self.old result self.new⟧ where self = { old = loop-b.b-iterator; new = borrow-next.new; }, result = next.result; }; range-variants : { Some : (this-field-0 : RefValue ℕ) → (next.result ≡ option-Option-make-Some (RefValue ℕ) this-field-0) → this-field-0.now < (2 ^ 8); }; }
+      in-Some : { field-0 : RefValue ℕ; is : next.result ≡ option-Option-make-Some (RefValue ℕ) in-Some.field-0; }
+      ranges-b : { b : in-Some.field-0.now < (2 ^ 8); }
+      key_byte : { result : ℕ; ensures : { value : ⟦result ≡ specs.key_at mask i⟧ where mask = args.mask, i = loop-b.i, result = key_byte.result; }; range : key_byte.result < (2 ^ 8); }
+      borrow-push : { new : vec-Vec-Value ℕ alloc-Global-Value; }
+      push : { result : ⊤; ensures : { value : ⟦self.new ≡ self.old ++ [ value ]⟧ where self = { old = loop-b.out; new = borrow-push.new; }, value = bit_xor in-Some.field-0.now key_byte.result; }; }
+      ranges-returned-out : { out-facts; }
+      i-2 : { result : ℕ; is : i-2.result ≡ loop-b.i + 1; range : i-2.result < (address_space target); }
+    goal loop-b-preserved, line 472 : unmask.loop-b { this-call = this-call; args = args; payload = args.payload; mask = args.mask; offset = args.offset; out = borrow-push.new; i = i-2.result; b-iterator = borrow-next.new; out-initial = new-out.result; i-initial = i.result; b-iterator-initial = into_iter.result; target = target; }
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_ws.crate.needs use unmask-loop-b-preserved-goal
+      pub unmask-loop-b-preserved {𝓁} : unmask-loop-b-preserved-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      unmask-loop-b-preserved known = grind_qf
+
+error: `close_code_ok` has goals that its tactic doesn't prove
+   --> ws/src/lib.rt:486:1
+    |
+486 | pub fn close_code_ok(code: u16) -> bool
+    | ^
+      this-call : ThisCall
+      args : { code : ℕ; }
+      ranges : { code : args.code < (2 ^ 16); }
+      after-if-code-ge1000 : { value : Bool; branch :
+      | inl way
+        after-if-code-ge1000-2 : { branch :
+        | inl way
+          after-if-code-ge1000-3 : { branch :
+          | inl way
+            if-code-ge1000 : { is : 1000 ≤ args.code; }
+            if-code-le1005 : { is : args.code ≤ 1005; }
+          | inr way
+            not-then-code-ge1000 : { branch :
+            | inl way
+              if-code-ge1000 : { is : args.code < 1000; }
+            | inr way
+              if-code-ge1000 : { is : 1000 ≤ args.code; }
+              if-code-le1005 : { is : 1005 < args.code; }
+            }
+            if-code-ge1007 : { is : 1007 ≤ args.code; }
+            if-code-le1011 : { is : args.code ≤ 1011; }
+          }
+        | inr way
+          not-then-code-ge1000 : { branch :
+          | inl way
+            if-code-ge1000 : { is : args.code < 1000; }
+          | inr way
+            if-code-ge1000 : { is : 1000 ≤ args.code; }
+            if-code-le1005 : { is : 1005 < args.code; }
+          }
+          not-then-code-ge1007 : { branch :
+          | inl way
+            if-code-ge1007 : { is : args.code < 1007; }
+          | inr way
+            if-code-ge1007 : { is : 1007 ≤ args.code; }
+            if-code-le1011 : { is : 1011 < args.code; }
+          }
+          if-code-ge3000 : { is : 3000 ≤ args.code; }
+          if-code-le4999 : { is : args.code ≤ 4999; }
+        }
+        value-is : after-if-code-ge1000.value ≡ true
+      | inr way
+        not-then-code-ge1000 : { branch :
+        | inl way
+          if-code-ge1000 : { is : args.code < 1000; }
+        | inr way
+          if-code-ge1000 : { is : 1000 ≤ args.code; }
+          if-code-le1005 : { is : 1005 < args.code; }
+        }
+        not-then-code-ge1007 : { branch :
+        | inl way
+          if-code-ge1007 : { is : args.code < 1007; }
+        | inr way
+          if-code-ge1007 : { is : 1007 ≤ args.code; }
+          if-code-le1011 : { is : 1011 < args.code; }
+        }
+        not-then-code-ge3000 : { branch :
+        | inl way
+          if-code-ge3000 : { is : args.code < 3000; }
+        | inr way
+          if-code-ge3000 : { is : 3000 ≤ args.code; }
+          if-code-le4999 : { is : 4999 < args.code; }
+        }
+        value-is : after-if-code-ge1000.value ≡ false
+      }
+    goal returns, line 489 : ⟦result ≡ specs.close_code_ok code⟧ where code = args.code, result = after-if-code-ge1000.value
+      -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+      -- The hypotheses hold, and the goal fails, where it asks for `Rattle.cascabel_ws.contracts.close_code_ok-ensures-as-written {𝓁} record {} known.this-call known.args.code known.after-if-code-ge1000.value`
+      -- at `Rattle.cascabel_ws.specs.close_code_ok known.args.code` = `std.Bool.false`, `known.after-if-code-ge1000.value` = `std.Bool.true`, `known.args.code` = `1004`, `native.Bool.leb 1000 known.args.code` = `std.Bool.true`, `Prim.Native.Nat.compare known.args.code 1003` = `Prim.Native.Nat.gt`, `native.Bool.leb known.args.code 1003` = `std.Bool.false`,
+      -- `Rattle.cascabel_ws.specs.in_range 1000 1003 known.args.code` = `std.Bool.false`, `Prim.Native.Nat.compare 1007 known.args.code` = `Prim.Native.Nat.gt`, `native.Bool.leb 1007 known.args.code` = `std.Bool.false`, `Prim.Native.Nat.compare known.args.code 1011` = `Prim.Native.Nat.lt`, `native.Bool.leb known.args.code 1011` = `std.Bool.true`,
+      -- `Rattle.cascabel_ws.specs.in_range 1007 1011 known.args.code` = `std.Bool.false`, and 6 more terms
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_ws.crate.needs use close_code_ok-returns-goal
+      pub close_code_ok-returns {𝓁} : close_code_ok-returns-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      close_code_ok-returns known = grind_qf
+
+found 2 errors

@@ -1,0 +1,184 @@
+-- The canonical text reads back: for a magnitude below 10^18, `format neg mag scale` is
+-- well formed, its digits are `mag`, it has `scale` digits after the point, and it starts
+-- with `-` exactly when `neg`. With the contracts of `Decimal::format` and
+-- `Decimal::parse`, this gives parse(format(d)) = d (`canonical_round_trip` in src/text.rt
+-- states it in code, and the verified build checks it).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ, ◌%◌, ◌&&◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Nat use
+    div-add-mod, div-add-mod', add-mul-mod_self_left, mod-lt, mod-eq_of_lt, pow-suc, mul_comm, mul_assoc,
+    mul-add, add-mul, mul-le-mul_right, div-le_self
+from std.Path use ap, sym, ◌∙◌
+from std.List use append-nil
+from Rattle.cascabel_money.specs.Text use
+    fixed, strip, whole, format, is_digit, wf_body, well_formed, digits_value, after_from, after_point, minus,
+    all_digits
+
+-- ---- Reading digits
+
+pub dv-append : (acc : ℕ) (xs ys : List ℕ) → digits_value acc (xs ++ ys) ≡ digits_value (digits_value acc xs) ys
+dv-append acc [] ys = grind
+dv-append acc (c ∷ rest) ys =
+    let r1 = dv-append (acc * 10 + (c - 48)) rest ys in
+    let r2 = dv-append acc rest ys in
+    grind (r1, r2)
+
+pub dv-grows : (acc : ℕ) (xs : List ℕ) → acc ≤ digits_value acc xs
+dv-grows acc [] = grind
+dv-grows acc (c ∷ rest) =
+    let r1 = dv-grows (acc * 10 + (c - 48)) rest in
+    let r2 = dv-grows acc rest in
+    grind (r1, r2)
+
+-- The digit of 10^k in n, and the rest below it.
+pub mod-split : (n k : ℕ) → n % 10 ^ suc k ≡ n / 10 ^ k % 10 * 10 ^ k + n % 10 ^ k
+mod-split n k =
+    let p = 10 ^ k in
+    let hp : 0 < p = grind in
+    let q = n / p in
+    let e1 = div-add-mod n p in
+    let e2 = div-add-mod q 10 in
+    let e3 : n ≡ q % 10 * p + n % p + p * 10 * (q / 10) =
+        grind (e1, e2, mul-add p (10 * (q / 10)) (q % 10), mul_assoc p 10 (q / 10), mul_comm p (q % 10)) in
+    let hy : q % 10 ≤ 9 = let l = mod-lt q {m = 10} (grind) in omega (l) in
+    let lt : q % 10 * p + n % p < p * 10 =
+        let a = mul-le-mul_right p hy in
+        let b = mod-lt n hp in
+        omega (a, b) in
+    let e4 = add-mul-mod_self_left (q % 10 * p + n % p) (p * 10) (q / 10) in
+    let e5 = mod-eq_of_lt lt in
+    let ps : 10 ^ suc k ≡ p * 10 = pow-suc 10 k in
+    let e6 : n % (p * 10) ≡ (q % 10 * p + n % p + p * 10 * (q / 10)) % (p * 10) = ap (λ m. m % (p * 10)) e3 in
+    grind (ps, e6, e4, e5)
+
+pub dv-fixed : (k acc n : ℕ) → digits_value acc (fixed k n) ≡ acc * 10 ^ k + n % 10 ^ k
+dv-fixed zero acc n = grind
+dv-fixed (suc k) acc n =
+    let d = n / 10 ^ k % 10 in
+    let hd : d < 10 = mod-lt (n / 10 ^ k) {m = 10} (grind) in
+    let r = dv-fixed k (acc * 10 + d) n in
+    let s = mod-split n k in
+    let ps = pow-suc 10 k in
+    grind (hd, r, s, ps, add-mul (acc * 10) d (10 ^ k), mul_assoc acc 10 (10 ^ k), mul_comm 10 (10 ^ k),
+      mul_assoc acc (10 ^ k) 10)
+
+pub dv0-strip : (xs : List ℕ) → digits_value 0 (strip xs) ≡ digits_value 0 xs
+dv0-strip [] = grind
+dv0-strip (x ∷ xs) = let r = dv0-strip xs in grind (r)
+
+-- With k left open, so that no tactic unfolds `fixed 18`.
+pub dv-strip-fixed : (k n : ℕ) → n < 10 ^ k → digits_value 0 (strip (fixed k n)) ≡ n
+dv-strip-fixed k n h =
+    let s = dv0-strip (fixed k n) in
+    let f = dv-fixed k 0 n in
+    let m = mod-eq_of_lt h in
+    grind only (s, f, m)
+
+pub dv-whole : (n : ℕ) → n < 10 ^ 18 → digits_value 0 (whole n) ≡ n
+dv-whole n h =
+    let cases : (n ≡ 0) ⊎ (0 < n) = omega in
+    elim cases [
+      inl z ↦ grind (z)
+    | inr p ↦
+        let w : whole n ≡ strip (fixed 18 n) = grind only (p) in
+        let d = dv-strip-fixed 18 n h in
+        grind only (w, d) ]
+
+-- ---- The shape of the text
+
+pub digits-fixed : (k n : ℕ) → all_digits (fixed k n) ≡ true
+digits-fixed zero n = grind
+digits-fixed (suc k) n =
+    let r = digits-fixed k n in
+    let m : n / 10 ^ k % 10 < 10 = mod-lt (n / 10 ^ k) {m = 10} (grind) in
+    grind (r, m)
+
+pub digits-strip : (xs : List ℕ) → all_digits xs ≡ true → all_digits (strip xs) ≡ true
+digits-strip [] h = grind
+digits-strip (x ∷ xs) h = let r = digits-strip xs (grind (h)) in grind (h, r)
+
+pub length-fixed : (k n : ℕ) → length (fixed k n) ≡ k
+length-fixed zero n = grind
+length-fixed (suc k) n = let r = length-fixed k n in grind (r)
+
+-- A text whose digits read as a positive number is not empty.
+nonempty : (xs : List ℕ) (n : ℕ) → digits_value 0 xs ≡ n → 0 < n → 0 < length xs
+nonempty [] n e p = grind (e, p)
+nonempty (x ∷ xs) n e p = grind
+
+pub whole-shape : (n : ℕ) → n < 10 ^ 18 → (all_digits (whole n) ≡ true) × (0 < length (whole n))
+whole-shape n h =
+    let cases : (n ≡ 0) ⊎ (0 < n) = omega in
+    elim cases [
+      inl z ↦ (grind (z), grind (z))
+    | inr p ↦
+        let d = digits-strip (fixed 18 n) (digits-fixed 18 n) in
+        let v = dv-whole n h in
+        (grind (d, p), grind (nonempty (whole n) n v p)) ]
+
+pub af-digits : (dot : Bool) (xs ys : List ℕ) → all_digits xs ≡ true
+    → after_from dot (xs ++ ys) ≡ cond dot (length xs) 0 + after_from dot ys
+af-digits dot [] ys h = grind
+af-digits dot (x ∷ xs) ys h = let r = af-digits dot xs ys (grind (h)) in grind (h, r)
+
+pub wf-digits : (i f : ℕ) (dot : Bool) (xs ys : List ℕ) → all_digits xs ≡ true
+    → wf_body i dot f (xs ++ ys) ≡ wf_body (cond dot i (i + length xs)) dot (cond dot (f + length xs) f) ys
+wf-digits i f dot [] ys h = grind
+wf-digits i f dot (x ∷ xs) ys h =
+    let r1 = wf-digits i (f + 1) dot xs ys (grind (h)) in
+    let r2 = wf-digits (i + 1) f dot xs ys (grind (h)) in
+    grind (h, r1, r2)
+
+-- A text that starts with a digit: not `-`, and the grammar starts reading it at once.
+starts-digit : (xs ys : List ℕ) → all_digits xs ≡ true → 0 < length xs
+    → (well_formed (xs ++ ys) ≡ wf_body 0 false 0 (xs ++ ys)) × (minus (xs ++ ys) ≡ false)
+starts-digit [] ys h l = absurd (grind (l))
+starts-digit (x ∷ xs) ys h l = (grind (h), grind (h))
+
+-- ---- The theorem
+
+pub format-reads-back : (neg : Bool) (mag scale : ℕ) → mag < 10 ^ 18
+    → (well_formed (format neg mag scale) ≡ true) × (digits_value 0 (format neg mag scale) ≡ mag)
+      × (after_point (format neg mag scale) ≡ scale) × (minus (format neg mag scale) ≡ neg)
+format-reads-back neg mag zero h =
+    let i = mag / 10 ^ 0 in
+    let one : i ≡ mag = grind in
+    let hi : i < 10 ^ 18 = grind (one, h) in
+    let W = whole i in
+    let sh = whole-shape i hi in
+    let dv = dv-whole i hi in
+    let app = dv-append 0 W [] in
+    let wf = wf-digits 0 0 false W [] sh.0 in
+    let af = af-digits false W [] sh.0 in
+    let st = starts-digit W [] sh.0 sh.1 in
+    elim neg [
+      true ↦ (grind (wf, sh.1), grind (app, dv, one), grind (af), grind)
+    | false ↦ (grind (st.0, wf, sh.1), grind (app, dv, one), grind (af), grind (st.1)) ]
+format-reads-back neg mag (suc s) h =
+    let p = 10 ^ suc s in
+    let i = mag / p in
+    let f = mag % p in
+    let hi : i < 10 ^ 18 = let l = div-le_self mag p in omega (l, h) in
+    let W = whole i in
+    let F = fixed (suc s) f in
+    let T = 46 ∷ F in
+    let sh = whole-shape i hi in
+    let dv = dv-whole i hi in
+    let app = dv-append 0 W T in
+    let dvf = dv-fixed (suc s) i f in
+    let ff : f % p ≡ f = mod-eq_of_lt (mod-lt mag {m = p} (grind)) in
+    let split = div-add-mod' mag p in
+    let wf = wf-digits 0 0 false W T sh.0 in
+    let wf2 = wf-digits (length W) 0 true F [] (digits-fixed (suc s) f) in
+    let lf = length-fixed (suc s) f in
+    let af = af-digits false W T sh.0 in
+    let af2 = af-digits true F [] (digits-fixed (suc s) f) in
+    let st = starts-digit W T sh.0 sh.1 in
+    let e : F ++ [] ≡ F = append-nil F in
+    elim neg [
+      true ↦ (grind (wf, wf2, sh.1, lf, e), grind (app, dv, dvf, ff, split), grind (af, af2, lf, e), grind)
+    | false ↦
+        (grind (st.0, wf, wf2, sh.1, lf, e), grind (app, dv, dvf, ff, split), grind (af, af2, lf, e), grind (st.1)) ]

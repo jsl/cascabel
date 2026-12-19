@@ -1,0 +1,194 @@
+// ChaCha20 (RFC 8439 §2.1–2.4) and HChaCha20 (draft-irtf-cfrg-xchacha-03 §2.2).
+//
+// Add, rotate and xor on 32-bit words only: no table, no branch and no index depends on the
+// key or the data, so the code is constant time by construction (argued from the source;
+// no contract states it). `block` and `hchacha` are proved equal to specs/Lib.antt's
+// transcription of RFC 8439 §2.1–2.3 and of the HChaCha20 draft (quarter round, double
+// round, twenty rounds, initial state, serialisation). These functions are crate-private: apps reach them only through
+// the AEAD keys in `keys`, which choose the nonce.
+
+/// The little-endian word at `i`.
+#[total]
+pub(crate) fn load_le32(bytes: &[u8], i: usize) -> u32
+    requires { i + 4 ≤ length bytes.now }
+    ensures { result ≡ specs.word_at bytes.now i }
+{
+    (bytes[i] as u32) + (bytes[i + 1] as u32) * 256 + (bytes[i + 2] as u32) * 65536 + (bytes[i + 3] as u32) * 16777216
+}
+
+/// The quarter round (RFC 8439 §2.1) on four words.
+#[total]
+fn quarter(a: u32, b: u32, c: u32, d: u32) -> [u32; 4]
+    ensures { result ≡ specs.quarter a b c d }
+{
+    let a1 = a.wrapping_add(b);
+    let d1 = (d ^ a1).rotate_left(16);
+    let c1 = c.wrapping_add(d1);
+    let b1 = (b ^ c1).rotate_left(12);
+    let a2 = a1.wrapping_add(b1);
+    let d2 = (d1 ^ a2).rotate_left(8);
+    let c2 = c1.wrapping_add(d2);
+    let b2 = (b1 ^ c2).rotate_left(7);
+    [a2, b2, c2, d2]
+}
+
+/// A double round (RFC 8439 §2.3): the four columns, then the four diagonals.
+#[total]
+fn double_round(s: [u32; 16]) -> [u32; 16]
+    ensures { result ≡ specs.double_round s }
+{
+    let c0 = quarter(s[0], s[4], s[8], s[12]);
+    let c1 = quarter(s[1], s[5], s[9], s[13]);
+    let c2 = quarter(s[2], s[6], s[10], s[14]);
+    let c3 = quarter(s[3], s[7], s[11], s[15]);
+    let d0 = quarter(c0[0], c1[1], c2[2], c3[3]);
+    let d1 = quarter(c1[0], c2[1], c3[2], c0[3]);
+    let d2 = quarter(c2[0], c3[1], c0[2], c1[3]);
+    let d3 = quarter(c3[0], c0[1], c1[2], c2[3]);
+    [
+        d0[0], d1[0], d2[0], d3[0], d3[1], d0[1], d1[1], d2[1],
+        d2[2], d3[2], d0[2], d1[2], d1[3], d2[3], d3[3], d0[3],
+    ]
+}
+
+/// Twenty rounds: ten double rounds.
+#[total]
+fn rounds(s: [u32; 16]) -> [u32; 16]
+    ensures { result ≡ specs.rounds 10 s }
+{
+    let mut x = s;
+    let mut i: usize = 0;
+    while i < 10 {
+        x = double_round(x);
+        i += 1;
+    }
+    x
+}
+
+/// The initial state: "expand 32-byte k", key, counter, nonce (RFC 8439 §2.3).
+#[total]
+fn initial(key: &[u8], counter: u32, nonce: &[u8]) -> [u32; 16]
+    requires { length key.now ≡ 32 }
+    requires { length nonce.now ≡ 12 }
+    ensures { result ≡ specs.initial key.now counter nonce.now }
+{
+    [
+        1634760805, 857760878, 2036477234, 1797285236,
+        load_le32(key, 0), load_le32(key, 4), load_le32(key, 8), load_le32(key, 12),
+        load_le32(key, 16), load_le32(key, 20), load_le32(key, 24), load_le32(key, 28),
+        counter, load_le32(nonce, 0), load_le32(nonce, 4), load_le32(nonce, 8),
+    ]
+}
+
+/// The 64-byte block for `counter`: `specs.block`, RFC 8439 §2.3's block function.
+#[total]
+pub(crate) fn block(key: &[u8], counter: u32, nonce: &[u8]) -> Vec<u8>
+    requires { length key.now ≡ 32 }
+    requires { length nonce.now ≡ 12 }
+    ensures { result ≡ specs.block key.now counter nonce.now }
+    ensures size { length result ≡ 64 }
+{
+    let start = initial(key, counter, nonce);
+    let x = rounds(start);
+    let mut out: Vec<u8> = Vec::new();
+    push_le32(&mut out, x[0].wrapping_add(start[0]));
+    push_le32(&mut out, x[1].wrapping_add(start[1]));
+    push_le32(&mut out, x[2].wrapping_add(start[2]));
+    push_le32(&mut out, x[3].wrapping_add(start[3]));
+    push_le32(&mut out, x[4].wrapping_add(start[4]));
+    push_le32(&mut out, x[5].wrapping_add(start[5]));
+    push_le32(&mut out, x[6].wrapping_add(start[6]));
+    push_le32(&mut out, x[7].wrapping_add(start[7]));
+    push_le32(&mut out, x[8].wrapping_add(start[8]));
+    push_le32(&mut out, x[9].wrapping_add(start[9]));
+    push_le32(&mut out, x[10].wrapping_add(start[10]));
+    push_le32(&mut out, x[11].wrapping_add(start[11]));
+    push_le32(&mut out, x[12].wrapping_add(start[12]));
+    push_le32(&mut out, x[13].wrapping_add(start[13]));
+    push_le32(&mut out, x[14].wrapping_add(start[14]));
+    push_le32(&mut out, x[15].wrapping_add(start[15]));
+    out
+}
+
+/// The blocks a message of `n` bytes needs.
+#[total]
+pub(crate) fn blocks_for(n: usize) -> usize
+    ensures { result ≡ (n + 63) / 64 }
+{
+    n / 64 + if n % 64 == 0 { 0 } else { 1 }
+}
+
+/// Appends `data` from `start` on, xored with `ks`, as far as the shorter of the two goes.
+#[total]
+fn xor_chunk(out: &mut Vec<u8>, data: &[u8], start: usize, ks: &[u8])
+    requires { start ≤ length data.now }
+    ensures { out.new ≡ out.old ++ specs.xor_bytes (drop start data.now) ks.now }
+{
+    let mut j: usize = 0;
+    while j < ks.len() && start + j < data.len() {
+        out.push(data[start + j] ^ ks[j]);
+        j += 1;
+    }
+}
+
+/// `data` xored with the key stream from block `counter` on (RFC 8439 §2.4): exactly
+/// `specs.xor_bytes data (specs.keystream key counter nonce blocks)`. The caller keeps the block
+/// counter within 32 bits: `counter + blocks ≤ 2^32`.
+#[total]
+pub(crate) fn xor(key: &[u8], counter: u32, nonce: &[u8], data: &[u8]) -> Vec<u8>
+    requires { length key.now ≡ 32 }
+    requires { length nonce.now ≡ 12 }
+    requires { counter + (length data.now + 63) / 64 ≤ 4294967296 }
+    ensures { result ≡ specs.xor_bytes data.now (specs.keystream key.now counter nonce.now ((length data.now + 63) / 64)) }
+    ensures size { length result ≡ length data.now }
+{
+    let n = data.len();
+    let blocks = blocks_for(n);
+    let mut out: Vec<u8> = Vec::new();
+    let mut b: usize = 0;
+    while b < blocks {
+        let ks = block(key, counter + (b as u32), nonce);
+        xor_chunk(&mut out, data, 64 * b, ks.as_slice());
+        b += 1;
+    }
+    out
+}
+
+/// HChaCha20: a 32-byte subkey from a key and a 16-byte nonce (the first 16 bytes of an
+/// XChaCha20 nonce): the rounds without the final addition; words 0–3 and 12–15.
+#[total]
+pub(crate) fn hchacha(key: &[u8], nonce: &[u8]) -> Vec<u8>
+    requires { length key.now ≡ 32 }
+    requires { length nonce.now ≡ 16 }
+    ensures { result ≡ specs.hchacha key.now nonce.now }
+    ensures size { length result ≡ 32 }
+{
+    let s: [u32; 16] = [
+        1634760805, 857760878, 2036477234, 1797285236,
+        load_le32(key, 0), load_le32(key, 4), load_le32(key, 8), load_le32(key, 12),
+        load_le32(key, 16), load_le32(key, 20), load_le32(key, 24), load_le32(key, 28),
+        load_le32(nonce, 0), load_le32(nonce, 4), load_le32(nonce, 8), load_le32(nonce, 12),
+    ];
+    let x = rounds(s);
+    let mut out: Vec<u8> = Vec::new();
+    push_le32(&mut out, x[0]);
+    push_le32(&mut out, x[1]);
+    push_le32(&mut out, x[2]);
+    push_le32(&mut out, x[3]);
+    push_le32(&mut out, x[12]);
+    push_le32(&mut out, x[13]);
+    push_le32(&mut out, x[14]);
+    push_le32(&mut out, x[15]);
+    out
+}
+
+/// Appends `w` as four little-endian bytes.
+#[total]
+pub(crate) fn push_le32(out: &mut Vec<u8>, w: u32)
+    ensures { out.new ≡ out.old ++ specs.le4 w }
+{
+    out.push((w % 256) as u8);
+    out.push(((w / 256) % 256) as u8);
+    out.push(((w / 65536) % 256) as u8);
+    out.push((w / 16777216) as u8);
+}

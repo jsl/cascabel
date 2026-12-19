@@ -1,0 +1,193 @@
+//! Currencies: `CurrencyInfo`, the ISO 4217 table and the `Currency` marker types.
+
+use crate::Error;
+
+// ---------------------------------------------------------------------------
+// Currencies (an ISO 4217 subset, minor-unit exponents as published)
+// ---------------------------------------------------------------------------
+
+/// A currency: its ISO 4217 letters and number and its minor-unit exponent (cents: 2). Only
+/// the table below makes one, so an exponent is always the published one.
+#[derive(Clone, Copy, Drop)]
+pub struct CurrencyInfo {
+    code: [u8; 3],
+    number: u16,
+    exponent: u8,
+    ghost ok: { exponent ≤ 4 },
+}
+
+impl CurrencyInfo {
+    #[total]
+    pub fn code(self) -> [u8; 3]
+        ensures { result ≡ self.code }
+    {
+        self.code
+    }
+
+    #[total]
+    pub fn number(self) -> u16
+        ensures { result ≡ self.number }
+    {
+        self.number
+    }
+
+    #[total]
+    pub fn exponent(self) -> u8
+        ensures { result ≡ self.exponent }
+        ensures small { result ≤ 4 }
+    {
+        self.exponent
+    }
+
+    #[total]
+    pub fn same(self, other: CurrencyInfo) -> bool
+        ensures { result ≡ eqb self.number other.number }
+    {
+        self.number == other.number
+    }
+}
+
+/// The number of currencies in the table.
+pub const CURRENCY_COUNT: usize = 43;
+
+/// Entry `i` of the table (ISO 4217 list one, as of 2024), or `None` past the end.
+#[total]
+pub fn currency_at(i: usize) -> Option<CurrencyInfo> {
+    let (code, number, exponent): ([u8; 3], u16, u8) = match i {
+        0 => (*b"USD", 840, 2),
+        1 => (*b"EUR", 978, 2),
+        2 => (*b"GBP", 826, 2),
+        3 => (*b"JPY", 392, 0),
+        4 => (*b"CHF", 756, 2),
+        5 => (*b"CAD", 124, 2),
+        6 => (*b"AUD", 36, 2),
+        7 => (*b"NZD", 554, 2),
+        8 => (*b"CNY", 156, 2),
+        9 => (*b"HKD", 344, 2),
+        10 => (*b"SGD", 702, 2),
+        11 => (*b"INR", 356, 2),
+        12 => (*b"KRW", 410, 0),
+        13 => (*b"BRL", 986, 2),
+        14 => (*b"MXN", 484, 2),
+        15 => (*b"ARS", 32, 2),
+        16 => (*b"CLP", 152, 0),
+        17 => (*b"COP", 170, 2),
+        18 => (*b"PEN", 604, 2),
+        19 => (*b"SEK", 752, 2),
+        20 => (*b"NOK", 578, 2),
+        21 => (*b"DKK", 208, 2),
+        22 => (*b"PLN", 985, 2),
+        23 => (*b"CZK", 203, 2),
+        24 => (*b"HUF", 348, 2),
+        25 => (*b"ISK", 352, 0),
+        26 => (*b"TRY", 949, 2),
+        27 => (*b"ZAR", 710, 2),
+        28 => (*b"ILS", 376, 2),
+        29 => (*b"AED", 784, 2),
+        30 => (*b"SAR", 682, 2),
+        31 => (*b"KWD", 414, 3),
+        32 => (*b"BHD", 48, 3),
+        33 => (*b"OMR", 512, 3),
+        34 => (*b"JOD", 400, 3),
+        35 => (*b"TND", 788, 3),
+        36 => (*b"VND", 704, 0),
+        37 => (*b"IDR", 360, 2),
+        38 => (*b"THB", 764, 2),
+        39 => (*b"CLF", 990, 4),
+        40 => (*b"UYU", 858, 2),
+        41 => (*b"XAF", 950, 0),
+        42 => (*b"XOF", 952, 0),
+        _ => return None,
+    };
+    Some(CurrencyInfo { code, number, exponent })
+}
+
+/// The table entry for a three-letter code, or `UnknownCurrency`.
+#[total]
+pub fn currency(code: &[u8]) -> Result<CurrencyInfo, Error> {
+    if code.len() != 3 {
+        return Err(Error::UnknownCurrency);
+    }
+    let mut i: usize = 0;
+    while i < CURRENCY_COUNT {
+        match currency_at(i) {
+            Some(c) => {
+                if c.code[0] == code[0] && c.code[1] == code[1] && c.code[2] == code[2] {
+                    return Ok(c);
+                }
+            }
+            None => return Err(Error::UnknownCurrency),
+        }
+        i += 1;
+    }
+    Err(Error::UnknownCurrency)
+}
+
+mod sealed {
+    /// Only this crate's markers implement it, so no other crate can add a `Currency`.
+    pub trait Sealed {}
+}
+
+/// A currency as a type. `Money<USD>` and `Money<EUR>` are different types, so they cannot
+/// be added, compared or stored in each other's fields. The markers below are the only
+/// currencies with a type (the trait is sealed); `info` reads the table.
+pub trait Currency: Copy + sealed::Sealed {
+    fn info() -> CurrencyInfo;
+}
+
+/// The table entry for the code, read once per call; a marker names only codes that are in
+/// the table (checked by the self-check), so the fallback is never taken.
+#[total]
+fn table(i: usize) -> CurrencyInfo {
+    match currency_at(i) {
+        Some(c) => c,
+        None => CurrencyInfo { code: *b"XXX", number: 999, exponent: 0 },
+    }
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct USD;
+#[derive(Clone, Copy, Drop)]
+pub struct EUR;
+#[derive(Clone, Copy, Drop)]
+pub struct GBP;
+#[derive(Clone, Copy, Drop)]
+pub struct JPY;
+#[derive(Clone, Copy, Drop)]
+pub struct CHF;
+#[derive(Clone, Copy, Drop)]
+pub struct CAD;
+#[derive(Clone, Copy, Drop)]
+pub struct AUD;
+#[derive(Clone, Copy, Drop)]
+pub struct MXN;
+#[derive(Clone, Copy, Drop)]
+pub struct BRL;
+#[derive(Clone, Copy, Drop)]
+pub struct KWD;
+#[derive(Clone, Copy, Drop)]
+pub struct CLF;
+
+impl sealed::Sealed for USD {}
+impl sealed::Sealed for EUR {}
+impl sealed::Sealed for GBP {}
+impl sealed::Sealed for JPY {}
+impl sealed::Sealed for CHF {}
+impl sealed::Sealed for CAD {}
+impl sealed::Sealed for AUD {}
+impl sealed::Sealed for MXN {}
+impl sealed::Sealed for BRL {}
+impl sealed::Sealed for KWD {}
+impl sealed::Sealed for CLF {}
+
+impl Currency for USD { #[total] fn info() -> CurrencyInfo { table(0) } }
+impl Currency for EUR { #[total] fn info() -> CurrencyInfo { table(1) } }
+impl Currency for GBP { #[total] fn info() -> CurrencyInfo { table(2) } }
+impl Currency for JPY { #[total] fn info() -> CurrencyInfo { table(3) } }
+impl Currency for CHF { #[total] fn info() -> CurrencyInfo { table(4) } }
+impl Currency for CAD { #[total] fn info() -> CurrencyInfo { table(5) } }
+impl Currency for AUD { #[total] fn info() -> CurrencyInfo { table(6) } }
+impl Currency for MXN { #[total] fn info() -> CurrencyInfo { table(14) } }
+impl Currency for BRL { #[total] fn info() -> CurrencyInfo { table(13) } }
+impl Currency for KWD { #[total] fn info() -> CurrencyInfo { table(31) } }
+impl Currency for CLF { #[total] fn info() -> CurrencyInfo { table(39) } }

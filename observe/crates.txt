@@ -1,0 +1,7 @@
+# Entries for the root build.sh (this lane does not edit it). Format: name path direct-deps...
+# Crates (the CRATES table; after cascabel_authz and cascabel_json):
+cascabel_observe observe/src/lib.rt core std cascabel_json cascabel_authz
+cascabel_observe_shell observe/shell/src/lib.rs core std cascabel_json cascabel_authz cascabel_observe
+# Binaries (binary_line; add both to ALL_BINARIES; check-with-rattle.sh runs observe/check-with-rattle.sh or these two):
+observe_check observe/tests/self_check.rs core std cascabel_json cascabel_authz cascabel_observe cascabel_observe_shell
+observe_example observe/examples/minimal.rs core std cascabel_json cascabel_authz cascabel_observe cascabel_observe_shell

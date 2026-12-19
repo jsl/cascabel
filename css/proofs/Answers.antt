@@ -1,0 +1,15 @@
+-- Answers to single goals the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌, ◌∷◌, length, refl
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.cascabel_css.crate.needs use name-bytes_equal-loop-i-preserved-goal
+
+pub name-bytes_equal-loop-i-preserved {𝓁} : name-bytes_equal-loop-i-preserved-goal {𝓁}
+name-bytes_equal-loop-i-preserved known =
+    grind (known.loop-i.invariant, take_next known.args.a.now known.loop-i.i known.element-a.is, take_next known.args.b.now known.loop-i.i known.element-b.is)

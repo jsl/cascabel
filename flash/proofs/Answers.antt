@@ -1,0 +1,126 @@
+-- Answers to the goals the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ⊤, refl,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use take-append-drop, length-append, length-take
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_crypto.specs use each-bytes, hex-injective, hex_decode_spec
+from Rattle.cascabel_flash.specs use below, hex, encode, cookie_prefix, cookie_tail, max_age_300, clear_text, header_value_ok
+from Rattle.cascabel_flash.crate.proofs.Lemmas use
+    hex-append, hex-length, take-length-append, drop-length-append, encode-all_bytes,
+    header_value_ok-append, hex_ok-header_value_ok
+from Rattle.cascabel_flash.crate.needs use
+    cookie-open-returns-clause-exact-goal, cookie-open-returns-clause-round_trip-goal,
+    cookie-seal_decode_round_trip-returns-clause-exact-goal,
+    cookie-set_cookie-of-requires-goal,
+    cookie-set_cookie-returns-clause-attributes-goal, cookie-set_cookie-returns-clause-non_clear-goal
+
+pub cookie-open-returns-clause-exact {𝓁} : cookie-open-returns-clause-exact-goal {𝓁}
+cookie-open-returns-clause-exact known f same =
+  let raw = known.in-Some.field-0 in
+  let canon = known.hex_decode.ensures.canonical raw known.in-Some.is in
+  let m = known.len-3.result - 32 in
+  let ex = known.decode_payload.ensures.exact f (grind (known.in-Some-decode_payload.is, same)) in
+  let parts = take-append-drop m raw in
+  let ha = hex-append (take m raw) (drop m raw) in
+  let hl = hex-length (take m raw) in
+  let tl = take-length-append (hex (take m raw)) (hex (drop m raw)) in
+  grind (canon, ex, parts, ha, hl, tl, known.split_at-payload.ensures.front, known.as_slice.ensures.value)
+
+pub cookie-set_cookie-of-requires {𝓁} : cookie-set_cookie-of-requires-goal {𝓁}
+cookie-set_cookie-of-requires known =
+  let v = known.in-Some.field-0 in
+  let whole : known.borrow-push_all-4.new ≡ (cookie_prefix ++ (v ++ max_age_300)) ++ cookie_tail =
+    grind (known.push_all.ensures.value, known.push_all-2.ensures.value, known.push_all-3.ensures.value,
+      known.push_all-4.ensures.value, known.new-bytes.ensures.value, known.as_slice.ensures.value) in
+  let hv = hex_ok-header_value_ok v (known.seal.ensures.canonical v known.in-Some.is) in
+  let hp : header_value_ok cookie_prefix ≡ true = refl in
+  let hm : header_value_ok max_age_300 ≡ true = refl in
+  let ht : header_value_ok cookie_tail ≡ true = refl in
+  let h1 = header_value_ok-append v max_age_300 hv hm in
+  let h2 = header_value_ok-append cookie_prefix (v ++ max_age_300) hp h1 in
+  let h3 = header_value_ok-append (cookie_prefix ++ (v ++ max_age_300)) cookie_tail h2 ht in
+  let la1 = length-append (cookie_prefix ++ (v ++ max_age_300)) cookie_tail in
+  let la2 = length-append cookie_prefix (v ++ max_age_300) in
+  let la3 = length-append v max_age_300 in
+  let lt : length cookie_tail ≡ 40 = refl in
+  let lp : length cookie_prefix ≡ 13 = refl in
+  let lm : length max_age_300 ≡ 13 = refl in
+  let sz = known.seal.ensures.size v known.in-Some.is in
+  (grind (whole, h3), grind (whole, la1, la2, la3, lt, lp, lm, sz))
+
+pub cookie-set_cookie-returns-clause-attributes {𝓁} : cookie-set_cookie-returns-clause-attributes-goal {𝓁}
+cookie-set_cookie-returns-clause-attributes known =
+  let v = known.in-Some.field-0 in
+  let whole : known.borrow-push_all-4.new ≡ (cookie_prefix ++ (v ++ max_age_300)) ++ cookie_tail =
+    grind (known.push_all.ensures.value, known.push_all-2.ensures.value, known.push_all-3.ensures.value,
+      known.push_all-4.ensures.value, known.new-bytes.ensures.value, known.as_slice.ensures.value) in
+  let front = take-length-append cookie_prefix ((v ++ max_age_300) ++ cookie_tail) in
+  let back = drop-length-append (cookie_prefix ++ (v ++ max_age_300)) cookie_tail in
+  let rb : known.of.result.bytes ≡ (cookie_prefix ++ (v ++ max_age_300)) ++ cookie_tail =
+    grind (whole, known.of.ensures.value) in
+  let assoc = append_assoc cookie_prefix (v ++ max_age_300) cookie_tail in
+  let la = length-append (cookie_prefix ++ (v ++ max_age_300)) cookie_tail in
+  let lt : length cookie_tail ≡ 40 = refl in
+  let lp : length cookie_prefix ≡ 13 = refl in
+  let t : take 13 known.of.result.bytes ≡ cookie_prefix = grind (rb, assoc, front, lp) in
+  let x = (cookie_prefix ++ (v ++ max_age_300)) ++ cookie_tail in
+  let n : length x - 40 ≡ length (cookie_prefix ++ (v ++ max_age_300)) = grind (la, lt) in
+  let d0 : drop (length x - 40) x ≡ cookie_tail = ap (λ k. drop k x) n ∙ back in
+  let d : drop (length known.of.result.bytes - 40) known.of.result.bytes ≡ cookie_tail =
+    subst (λ b. drop (length b - 40) b ≡ cookie_tail) (sym rb) d0 in
+  (t, d)
+
+pub cookie-set_cookie-returns-clause-non_clear {𝓁} : cookie-set_cookie-returns-clause-non_clear-goal {𝓁}
+cookie-set_cookie-returns-clause-non_clear known =
+  let v = known.in-Some.field-0 in
+  let whole : known.borrow-push_all-4.new ≡ (cookie_prefix ++ (v ++ max_age_300)) ++ cookie_tail =
+    grind (known.push_all.ensures.value, known.push_all-2.ensures.value, known.push_all-3.ensures.value,
+      known.push_all-4.ensures.value, known.new-bytes.ensures.value, known.as_slice.ensures.value) in
+  let rb : known.of.result.bytes ≡ (cookie_prefix ++ (v ++ max_age_300)) ++ cookie_tail =
+    grind (whole, known.of.ensures.value) in
+  let la1 = length-append (cookie_prefix ++ (v ++ max_age_300)) cookie_tail in
+  let la2 = length-append cookie_prefix (v ++ max_age_300) in
+  let la3 = length-append v max_age_300 in
+  let lc : length clear_text ≡ 64 = refl in
+  let lt : length cookie_tail ≡ 40 = refl in
+  let lp : length cookie_prefix ≡ 13 = refl in
+  let lm : length max_age_300 ≡ 13 = refl in
+  grind (rb, la1, la2, la3, lc, lt, lp, lm, known.of.ensures.value)
+
+pub cookie-open-returns-clause-round_trip {𝓁} : cookie-open-returns-clause-round_trip-goal {𝓁}
+cookie-open-returns-clause-round_trip known f g he hf hlen hpre same =
+  let raw = known.in-Some.field-0 in
+  let canon = known.hex_decode.ensures.canonical raw known.in-Some.is in
+  let m = known.len-3.result - 32 in
+  let hlr = hex-length raw in
+  let parts = take-append-drop m raw in
+  let ha = hex-append (take m raw) (drop m raw) in
+  let hl = hex-length (take m raw) in
+  let tl = take-length-append (hex (take m raw)) (hex (drop m raw)) in
+  let ltake = length-take m raw in
+  let payload = known.split_at-payload.result.0.now in
+  let hp_eq : hex payload ≡ hex (encode f.expires f.keys) =
+    grind (canon, hlr, parts, ha, hl, tl, ltake, hlen, hpre,
+      known.len-3.ensures.value, known.as_slice.ensures.value, known.split_at-payload.ensures.front) in
+  let ab_p = each-bytes payload (λ i b e. grind (e, known.split_at-payload.range-field-0-items)) in
+  let ab_f = encode-all_bytes f.expires f.keys he hf in
+  let p_eq = hex-injective payload (encode f.expires f.keys) ab_p ab_f hp_eq in
+  known.decode_payload.ensures.round_trip f g p_eq (grind (known.in-Some-decode_payload.is, same))
+
+pub cookie-seal_decode_round_trip-returns-clause-exact {𝓁} : cookie-seal_decode_round_trip-returns-clause-exact-goal {𝓁}
+cookie-seal_decode_round_trip-returns-clause-exact known g same =
+  let v = known.in-Some.field-0 in
+  let r = known.in-Some-hex_decode.field-0 in
+  let hdec : hex_decode_spec v ≡ Some r =
+    grind (known.as_slice.ensures.value, known.hex_decode.ensures.exact, known.in-Some-hex_decode.is) in
+  let rp = known.seal.ensures.round_trip_payload v r known.in-Some.is hdec in
+  let p_eq : known.split_at-payload.result.0.now ≡ encode known.args.flash.now.expires known.args.flash.now.keys =
+    grind (rp, known.len-2.ensures.value, known.as_slice-2.ensures.value, known.split_at-payload.ensures.front) in
+  known.decode_payload.ensures.round_trip known.args.flash.now g p_eq same

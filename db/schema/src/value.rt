@@ -1,0 +1,259 @@
+//! Values: SQLite's five storage classes, plus the small text helpers (decimal integers and
+//! lowercase hex) that the schema encoding, the form codec and the JSON codec share.
+//!
+//! Plain Rattle. No float arithmetic: a `Real` is carried, compared by `to_bits`, and tested for
+//! NaN with `x != x` only. Contracts are DRAFTED, NOT CHECKED (README "Status").
+
+/// SQLite's five storage classes. Bool is Int 0/1, Enum is Text, Ref is Int.
+#[derive(Drop, Clone)]
+pub enum Value {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum ColumnType {
+    Integer,
+    Real,
+    Text,
+    Blob,
+}
+
+/// Real compares by `to_bits`; Null == Null.
+#[total]
+pub fn value_eq(a: &Value, b: &Value) -> bool
+    ensures { result ≡ specs.val_eq (specs.val_of a.now) (specs.val_of b.now) }
+{
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Int(x), Value::Int(y)) => *x == *y,
+        (Value::Real(x), Value::Real(y)) => x.to_bits() == y.to_bits(),
+        (Value::Text(x), Value::Text(y)) => x.as_bytes() == y.as_bytes(),
+        (Value::Blob(x), Value::Blob(y)) => x.as_slice() == y.as_slice(),
+        _ => false,
+    }
+}
+
+#[total]
+pub fn values_eq(a: &[Value], b: &[Value]) -> bool
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if !value_eq(x, y) {
+            return false;
+        }
+    }
+    true
+}
+
+/// None for Null.
+#[total]
+pub fn value_type(v: &Value) -> Option<ColumnType>
+{
+    match v {
+        Value::Null => None,
+        Value::Int(_) => Some(ColumnType::Integer),
+        Value::Real(_) => Some(ColumnType::Real),
+        Value::Text(_) => Some(ColumnType::Text),
+        Value::Blob(_) => Some(ColumnType::Blob),
+    }
+}
+
+// ---- Decimal integers ---------------------------------------------------------------------
+
+const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// The byte of hex digit `d` (0..=15), or `?` (never reached by the callers below).
+#[total]
+fn digit_byte(d: u64) -> u8
+    ensures { d < 16 → result ≡ specs.digit_byte d }
+{
+    match usize::try_from(d) {
+        Ok(i) => match DIGITS.get(i) {
+            Some(b) => *b,
+            None => b'?',
+        },
+        Err(_) => b'?',
+    }
+}
+
+/// Appends the decimal digits of `magnitude`: no leading zeros, 0 is "0".
+#[total]
+fn push_magnitude(out: &mut String, magnitude: u64)
+    ensures { out.new ≡ out.old ++ specs.dec_nat magnitude }
+{
+    let mut magnitude: u64 = magnitude;
+    let mut reversed: Vec<u8> = Vec::new();
+    loop {
+        reversed.push(digit_byte(magnitude % 10));
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    for b in reversed.iter().rev() {
+        out.push(char::from(*b));
+    }
+}
+
+/// Appends the canonical decimal form of `v`: `-` only for negatives, no leading zeros.
+#[total]
+pub fn push_int(out: &mut String, v: i64)
+    ensures { out.new ≡ out.old ++ specs.dec_int v }
+{
+    if v < 0 {
+        out.push('-');
+    }
+    push_magnitude(out, v.unsigned_abs());
+}
+
+#[total]
+pub fn int_text(v: i64) -> String
+    ensures { result ≡ specs.dec_int v }
+{
+    let mut out = String::new();
+    push_int(&mut out, v);
+    out
+}
+
+/// Why a decimal integer did not parse.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum IntError {
+    /// Not `-?[0-9]+`.
+    Malformed,
+    /// Well-formed but above `i64::MAX`.
+    TooLarge,
+    /// Well-formed but below `i64::MIN`.
+    TooSmall,
+}
+
+/// `-?[0-9]+` to an `i64`, anywhere in `i64`'s range. Leading zeros are accepted.
+#[total]
+pub fn parse_int(text: &[u8]) -> Result<i64, IntError>
+    ensures reads { (z : _) → specs.reads_int text.now z → result ≡ Ok z }
+    ensures sound { (z : _) → result ≡ Ok z → specs.reads_int text.now z }
+{
+    let (negative, digits) = match text.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, text),
+    };
+    if digits.is_empty() {
+        return Err(IntError::Malformed);
+    }
+    let mut magnitude: u64 = 0;
+    let mut overflow = false;
+    for b in digits {
+        let d = match b.checked_sub(b'0') {
+            Some(d) if d <= 9 => u64::from(d),
+            _ => return Err(IntError::Malformed),
+        };
+        if !overflow {
+            match magnitude.checked_mul(10) {
+                Some(m) => match m.checked_add(d) {
+                    Some(m) => magnitude = m,
+                    None => overflow = true,
+                },
+                None => overflow = true,
+            }
+        }
+    }
+    if overflow {
+        return Err(if negative { IntError::TooSmall } else { IntError::TooLarge });
+    }
+    if negative {
+        if magnitude == 9223372036854775808 {
+            return Ok(i64::MIN);
+        }
+        match i64::try_from(magnitude) {
+            Ok(m) => Ok(0i64.saturating_sub(m)),
+            Err(_) => Err(IntError::TooSmall),
+        }
+    } else {
+        match i64::try_from(magnitude) {
+            Ok(m) => Ok(m),
+            Err(_) => Err(IntError::TooLarge),
+        }
+    }
+}
+
+/// `[0-9]+` to a `usize` (no sign).
+#[total]
+pub fn parse_usize(text: &[u8]) -> Option<usize>
+{
+    if text.first() == Some(&b'-') {
+        return None;
+    }
+    match parse_int(text) {
+        Ok(v) => usize::try_from(v).ok(),
+        Err(_) => None,
+    }
+}
+
+#[total]
+pub fn usize_text(v: usize) -> String
+    ensures { result ≡ specs.dec_nat v }
+{
+    let mut out = String::new();
+    push_magnitude(&mut out, v as u64);
+    out
+}
+
+// ---- Lowercase hex ------------------------------------------------------------------------
+
+/// Appends two lowercase hex digits per byte.
+#[total]
+pub fn push_hex(out: &mut String, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ specs.hex_bytes bytes.now }
+{
+    for b in bytes {
+        out.push(char::from(digit_byte(u64::from(*b / 16))));
+        out.push(char::from(digit_byte(u64::from(*b % 16))));
+    }
+}
+
+#[total]
+pub fn hex_text(bytes: &[u8]) -> String
+    ensures { result ≡ specs.hex_bytes bytes.now }
+{
+    let mut out = String::new();
+    push_hex(&mut out, bytes);
+    out
+}
+
+#[total]
+fn hex_value(b: u8) -> Option<u8>
+    ensures { result ≡ specs.hexval b }
+{
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Some(b - b'a' + 10)
+    } else {
+        None
+    }
+}
+
+/// Lowercase hex (an even number of `[0-9a-f]`) to bytes. Uppercase is refused, so the text
+/// form of a byte string is unique.
+#[total]
+pub fn parse_hex(text: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.unhex text.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest: &[u8] = text;
+    while let Some((a, after_a)) = rest.split_first() {
+        let (c, after_c) = after_a.split_first()?;
+        let hi = hex_value(*a)?;
+        let lo = hex_value(*c)?;
+        out.push(hi * 16 + lo);
+        rest = after_c;
+    }
+    Some(out)
+}

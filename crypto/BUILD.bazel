@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Symmetric cryptography: plain Rattle with contracts (crate root src/lib.rt, modules beside
+# it, specs in specs/, proofs in proofs/), plus two Rust-dialect modules (src/random.rs, the
+# OS random source and settings; src/vectors.rs, the published vectors). A build proves the
+# plain modules; what is proved is in PROOF-STATUS.md. tests/ is the self-check binary,
+# examples/ the USAGE.md example, shell/ the JSON describe crate; none is part of this crate.
+rattle_library(
+    name = "cascabel_crypto",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

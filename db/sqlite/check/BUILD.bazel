@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("//db/sqlite:axioms.bzl", "SQLITE_AXIOMS")
+
+# db_sqlite's behavioural suite (src/main.rs runs selfcheck::self_check_counted: conformance
+# on MemBackend and SQLite, the differential cases, the stress test on each, and the migration
+# and recovery checks of migration_tests.rs) as a proved program with a CONDITIONAL verdict on
+# the same axioms as ../verdict (../axioms.bzl). `bazel run //db/sqlite/check` prints
+# `self-check: all passed (N checks)`. Database files go under $CASCABEL_DB_SCRATCH.
+#
+# Needs ../vendor/sqlite3.c: run ../scripts/fetch-sqlite.sh first.
+rattle_binary(
+    name = "check",
+    axioms = SQLITE_AXIOMS,
+    cc_deps = ["//db/sqlite:sqlite3_c"],
+    # SQLite's parser and VDBE run on the caller's stack; 1 MiB, as scripts/build-ffi.sh gives.
+    foreign_stack = 1048576,
+    deps = [
+        "//db/sqlite:db_sqlite",
+        "@rattle//library/std",
+    ],
+)

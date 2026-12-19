@@ -1,0 +1,252 @@
+// Byte-level encodings that SMTP and MIME need: base64 (RFC 4648 §4) with MIME's
+// 76-character lines (RFC 2045 §6.8), and SMTP's dot-stuffing (RFC 5321 §4.5.2).
+//
+// Every function is `#[total]` with an `ensures` against `specs/Lib.antt`; the proofs are
+// in ../proofs and what was checked is in ../PROOF-STATUS.md.
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Base64 (RFC 4648 §4, with padding)
+// ---------------------------------------------------------------------------
+
+/// The alphabet's character for a six-bit value.
+#[total]
+pub(crate) fn base64_char(v: u8) -> u8
+    requires { v < 64 }
+    ensures { result ≡ specs.b64_char v }
+    ensures alphabet { specs.is_b64_char result ≡ true }
+{
+    if v < 26 {
+        65 + v
+    } else if v < 52 {
+        71 + v
+    } else if v < 62 {
+        v - 4
+    } else if v == 62 {
+        43
+    } else {
+        47
+    }
+}
+
+/// `input` in base64, padded with `=`, on one line.
+#[total]
+pub fn base64_encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.base64 input.now }
+    ensures size { length result ≡ 4 * ((length input.now + 2) / 3) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let n = input.len();
+    let mut i: usize = 0;
+    while i + 3 <= n {
+        let a = input[i];
+        let b = input[i + 1];
+        let c = input[i + 2];
+        out.push(base64_char(a / 4));
+        out.push(base64_char((a % 4) * 16 + b / 16));
+        out.push(base64_char((b % 16) * 4 + c / 64));
+        out.push(base64_char(c % 64));
+        i += 3;
+    }
+    if i + 2 == n {
+        let a = input[i];
+        let b = input[i + 1];
+        out.push(base64_char(a / 4));
+        out.push(base64_char((a % 4) * 16 + b / 16));
+        out.push(base64_char((b % 16) * 4));
+        out.push(61);
+    } else if i + 1 == n {
+        let a = input[i];
+        out.push(base64_char(a / 4));
+        out.push(base64_char((a % 4) * 16));
+        out.push(61);
+        out.push(61);
+    }
+    out
+}
+
+/// The six-bit value of a base64 alphabet byte, or 64 for any other byte.
+#[total]
+pub fn base64_value(c: u8) -> u8
+    ensures { result ≡ specs.b64_value c }
+{
+    if c >= 65 && c <= 90 {
+        c - 65
+    } else if c >= 97 && c <= 122 {
+        c - 71
+    } else if c >= 48 && c <= 57 {
+        c + 4
+    } else if c == 43 {
+        62
+    } else if c == 47 {
+        63
+    } else {
+        64
+    }
+}
+
+/// Decodes base64 written as MIME writes it: groups of four alphabet bytes, `=` padding only
+/// in the last group, and CRLF line breaks anywhere between groups. `None` for anything else.
+/// Re-encoding the result gives the input with its line breaks removed (tested).
+#[total]
+pub fn base64_decode(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let n = text.len();
+    let mut i: usize = 0;
+    let mut ended = false;
+    while i < n {
+        let c = text[i];
+        if c == 13 {
+            if i + 1 >= n || text[i + 1] != 10 {
+                return None;
+            }
+            i += 2;
+        } else {
+            if ended || n - i < 4 {
+                return None;
+            }
+            let a = base64_value(text[i]);
+            let b = base64_value(text[i + 1]);
+            let c2 = text[i + 2];
+            let d2 = text[i + 3];
+            if a >= 64 || b >= 64 {
+                return None;
+            }
+            out.push(a * 4 + b / 16);
+            if c2 == 61 {
+                if d2 != 61 || b % 16 != 0 {
+                    return None;
+                }
+                ended = true;
+            } else {
+                let c = base64_value(c2);
+                if c >= 64 {
+                    return None;
+                }
+                out.push((b % 16) * 16 + c / 4);
+                if d2 == 61 {
+                    if c % 4 != 0 {
+                        return None;
+                    }
+                    ended = true;
+                } else {
+                    let d = base64_value(d2);
+                    if d >= 64 {
+                        return None;
+                    }
+                    out.push((c % 4) * 64 + d);
+                }
+            }
+            i += 4;
+        }
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// MIME line wrapping (RFC 2045 §6.8: encoded lines of at most 76 characters)
+// ---------------------------------------------------------------------------
+
+/// The longest encoded line MIME allows.
+pub const LINE: usize = 76;
+
+/// `encoded` with CRLF after every 76 bytes and at the end.
+#[total]
+pub fn wrap76(encoded: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.wrap 0 encoded.now }
+    ensures lines { specs.no_breaks encoded.now ≡ true → specs.lines_ok 0 result ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut col: usize = 0;
+    for &b in encoded {
+        if col == LINE {
+            out.push(13);
+            out.push(10);
+            col = 0;
+        }
+        out.push(b);
+        col += 1;
+    }
+    out.push(13);
+    out.push(10);
+    out
+}
+
+/// A MIME body part's base64: encoded and wrapped at 76 characters.
+#[total]
+pub fn base64_lines(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.wrap 0 (specs.base64 input.now) }
+    ensures lines { specs.lines_ok 0 result ≡ true }
+{
+    let encoded = base64_encode(input);
+    wrap76(encoded.as_slice())
+}
+
+// ---------------------------------------------------------------------------
+// Dot-stuffing (RFC 5321 §4.5.2)
+// ---------------------------------------------------------------------------
+
+/// Doubles a `.` that starts a line, so no line of the result is the lone `.` that ends DATA.
+/// A line starts at the beginning and after each LF.
+#[total]
+pub fn dot_stuff(body: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.stuff true body.now }
+    ensures safe { specs.no_lone_dot true result ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut start = true;
+    for &b in body {
+        if start && b == 46 {
+            out.push(46);
+        }
+        out.push(b);
+        start = b == 10;
+    }
+    out
+}
+
+/// What a server does on receipt: drops the first `.` of a line that starts with one.
+#[total]
+pub fn dot_unstuff(data: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.unstuff true data.now }
+    ensures inverse { (body : List ℕ) → data.now ≡ specs.stuff true body → result ≡ body }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut start = true;
+    for &b in data {
+        if start && b == 46 {
+            start = false;
+        } else {
+            out.push(b);
+            start = b == 10;
+        }
+    }
+    out
+}
+
+/// The bytes sent after `354`: the message dot-stuffed, a CRLF if it does not end with one,
+/// and the terminating `.` CRLF.
+#[total]
+pub fn data_block(message: &[u8]) -> Vec<u8>
+    ensures prefix { take (length (specs.stuff true message.now)) result ≡ specs.stuff true message.now }
+{
+    let mut out = dot_stuff(message);
+    let n = out.len();
+    if n < 2 || out[n - 2] != 13 || out[n - 1] != 10 {
+        out.push(13);
+        out.push(10);
+    }
+    out.push(46);
+    out.push(13);
+    out.push(10);
+    out
+}

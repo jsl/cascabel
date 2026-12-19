@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The stopwatch example (Rust dialect). Compiles and runs with `rattle build --unproved`
+# (../../build.sh); not yet built under Bazel. It embeds the browser-test replay script,
+# src/replay.js, with include_str! (Rattle wants included files inside the root's folder;
+# client/runtime/test/browser/replay.js is a symlink to it), and its
+# `const ELAPSED: Field = Field::new(..)` runs another crate's `const fn`.
+rattle_binary(
+    name = "stopwatch",
+    srcs = glob(["src/**"]),
+    const_eval = True,
+    deps = [
+        "//client/expr:client_expr",
+        "//client/js:client_js",
+        "//client/runtime:client_runtime",
+        "//core:cascabel_core",
+        "//json:cascabel_json",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+)

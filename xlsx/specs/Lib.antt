@@ -1,0 +1,86 @@
+-- Specs for crate `cascabel_xlsx`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the verified build checks
+-- against these is in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+-- ---------------------------------------------------------------------------
+-- Formula starts: `=`, `+`, `-`, `@`.
+-- ---------------------------------------------------------------------------
+
+abbrev pub formula_start : ℕ → Bool
+formula_start b = eqb b 61 || eqb b 43 || eqb b 45 || eqb b 64
+
+-- ---------------------------------------------------------------------------
+-- XML escaping: `&` `<` `>` `"` `'` as entities, TAB LF CR as character references.
+-- ---------------------------------------------------------------------------
+
+abbrev pub escape_byte : ℕ → List ℕ
+escape_byte b =
+    cond (eqb b 38) (38 ∷ 97 ∷ 109 ∷ 112 ∷ 59 ∷ [])
+    (cond (eqb b 60) (38 ∷ 108 ∷ 116 ∷ 59 ∷ [])
+    (cond (eqb b 62) (38 ∷ 103 ∷ 116 ∷ 59 ∷ [])
+    (cond (eqb b 34) (38 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 59 ∷ [])
+    (cond (eqb b 39) (38 ∷ 97 ∷ 112 ∷ 111 ∷ 115 ∷ 59 ∷ [])
+    (cond (eqb b 9) (38 ∷ 35 ∷ 57 ∷ 59 ∷ [])
+    (cond (eqb b 10) (38 ∷ 35 ∷ 49 ∷ 48 ∷ 59 ∷ [])
+    (cond (eqb b 13) (38 ∷ 35 ∷ 49 ∷ 51 ∷ 59 ∷ [])
+    (b ∷ []))))))))
+
+abbrev pub escape : List ℕ → List ℕ
+escape [] = []
+escape (b ∷ rest) = escape_byte b ++ escape rest
+
+-- A byte that would end a text node or an attribute value, or that a parser normalises.
+abbrev pub markup_byte : ℕ → Bool
+markup_byte b = eqb b 60 || eqb b 62 || eqb b 34 || eqb b 39 || eqb b 9 || eqb b 10 || eqb b 13
+
+-- No such byte anywhere: the bytes can sit in element text or in an attribute value, and
+-- a parser gives back exactly what was escaped.
+abbrev pub markup_free : List ℕ → Bool
+markup_free [] = true
+markup_free (b ∷ rest) = not (markup_byte b) && markup_free rest
+
+-- ---------------------------------------------------------------------------
+-- Little-endian ZIP fields.
+-- ---------------------------------------------------------------------------
+
+abbrev pub le16 : ℕ → List ℕ
+le16 n = (n % 256) ∷ (n / 256) ∷ []
+
+abbrev pub le32 : ℕ → List ℕ
+le32 n = (n % 256) ∷ ((n / 256) % 256) ∷ ((n / 65536) % 256) ∷ (n / 16777216) ∷ []
+
+-- ---------------------------------------------------------------------------
+-- Decimal digits (the same definitions as cascabel_money's specs/Text.antt).
+-- ---------------------------------------------------------------------------
+
+-- The k lowest decimal digits of n, most significant first, zero-padded.
+abbrev pub fixed : ℕ → ℕ → List ℕ
+fixed zero n = []
+fixed (suc k) n = (48 + n / 10 ^ k % 10) ∷ fixed k n
+
+abbrev pub strip : List ℕ → List ℕ
+strip [] = []
+strip (x ∷ xs) = cond (eqb x 48) (strip xs) (x ∷ xs)
+
+-- n in decimal with no leading zeros, "0" for zero (n < 10^18).
+abbrev pub whole : ℕ → List ℕ
+whole n = cond (eqb n 0) (48 ∷ []) (strip (fixed 18 n))
+
+-- ---------------------------------------------------------------------------
+-- A1 column letters: bijective base 26, A..Z, AA..ZZ, AAA..XFD.
+-- ---------------------------------------------------------------------------
+
+abbrev pub column_letters : ℕ → List ℕ
+column_letters i =
+    cond (ltb i 26) ((65 + i) ∷ [])
+    (cond (ltb i 702) ((65 + (i / 26 - 1)) ∷ (65 + i % 26) ∷ [])
+    ((65 + (i - 702) / 676) ∷ (65 + (i - 702) / 26 % 26) ∷ (65 + (i - 702) % 26) ∷ []))
+
+abbrev pub all_letters : List ℕ → Bool
+all_letters [] = true
+all_letters (b ∷ rest) = leb 65 b && leb b 90 && all_letters rest

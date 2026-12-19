@@ -1,0 +1,21 @@
+-- Facts about decimal numbers, for parse_decimal and parse_u64.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.Nat use pow-le-pow_right
+from Rattle.cascabel_core.specs use decimal
+
+-- At most 14 digits read so far: there is room for one more.
+pub ten-pow-le : (e : ℕ) → e ≤ 14 → 10 ^ e ≤ 100000000000000
+ten-pow-le e le = let h : 10 ^ e ≤ 10 ^ 14 = pow-le-pow_right {n = 10} omega {i = e} {j = 14} le in omega h
+
+-- Reading more digits never makes the number smaller.
+pub decimal-ge : (acc : ℕ) (xs : List ℕ) → acc ≤ decimal acc xs
+decimal-ge acc [] = omega
+decimal-ge acc (b ∷ rest) = omega (decimal-ge (acc * 10 + (b - 48)) rest)
+
+pub ten-pow-lt : (v e : ℕ) → v < 10 ^ e → e ≤ 14 → v < 100000000000000
+ten-pow-lt v e lt le = omega (ten-pow-le e le)

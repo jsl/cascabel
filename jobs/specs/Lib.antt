@@ -1,0 +1,48 @@
+-- Specs for crate `cascabel_jobs`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Times and delays are natural numbers of milliseconds. What the proved build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, min, not, refl, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_jobs.types use Job
+
+-- The latest representable time, 2^62 - 1 ms.
+abbrev pub max_time : ℕ
+max_time = 4611686018427387903
+
+-- `at + delay`, clamped to the latest representable time.
+abbrev pub later : ℕ → ℕ → ℕ
+later at delay = cond (leb max_time at || leb (max_time - at) delay) max_time (at + delay)
+
+-- Exponential growth from `d`, `k` doublings, never past `cap` (a doubling that would pass
+-- half the cap lands on the cap).
+abbrev pub grow : ℕ → ℕ → ℕ → ℕ
+grow d cap zero = d
+grow d cap (suc k) = cond (ltb d cap) (grow (cond (ltb (cap / 2) d) cap (2 * d)) cap k) d
+
+-- The delay after attempt `n` (from 1) of a backoff of kind 0 fixed, 1 linear (base * n,
+-- at most cap) or 2 exponential (base * 2^(n-1), at most cap).
+abbrev pub delay : ℕ → ℕ → ℕ → ℕ → ℕ
+delay kind base cap n =
+    cond (eqb kind 0) base
+      (cond (eqb kind 1) (cond (leb n 1) base (cond (ltb (cap / base) n) cap (base * n)))
+        (grow base cap (n - 1)))
+
+-- How many jobs of a list are in state `s` (0 ready, 1 claimed, 2 done, 3 dead).
+abbrev pub count : ℕ → List Job → ℕ
+count s [] = 0
+count s (j ∷ rest) = cond (eqb j.state s) 1 0 + count s rest
+
+-- A byte of an idempotency key: `A-Z a-z 0-9 - _`.
+abbrev pub key_byte : ℕ → Bool
+key_byte b = (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || (leb 48 b && leb b 57) || eqb b 45 || eqb b 95
+
+abbrev pub all_key : List ℕ → Bool
+all_key [] = true
+all_key (b ∷ rest) = key_byte b && all_key rest
+
+-- An idempotency key: 8 to 64 key bytes.
+abbrev pub key_ok : List ℕ → Bool
+key_ok k = leb 8 (length k) && leb (length k) 64 && all_key k

@@ -1,0 +1,131 @@
+// The pure half of the outbox: idempotency keys and what happens to a parcel.
+//
+// A parcel is something to deliver to the outside world (an email, an HTTP call) that the app
+// writes in its own transaction, beside its own rows; a job of an outbox kind then delivers
+// it, with the kind's retries and backoff. The shell (`jobs/worker/src/outbox.rs`) stores the
+// parcel's bytes and asks these functions what to do: send it or not, and whether its job's
+// decision delivered it. Delivered is final: a parcel delivered once is never handed to a
+// sender again, whatever happens to its job afterwards.
+
+use crate::Settled;
+
+/// The shortest idempotency key.
+pub const MIN_KEY_BYTES: usize = 8;
+/// The longest idempotency key.
+pub const MAX_KEY_BYTES: usize = 64;
+/// The largest parcel body: 1 MiB.
+pub const MAX_PARCEL_BYTES: usize = 1048576;
+
+/// A byte of an idempotency key: `A-Z a-z 0-9 - _`. None of them is a space, a control byte,
+/// a quote or a separator, so a key is a valid HTTP header value and SMTP-safe as it is.
+#[total]
+pub fn key_byte(b: u8) -> bool
+    ensures { result ≡ specs.key_byte b }
+{
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+}
+
+/// Whether `key` is 8 to 64 key bytes.
+#[total]
+pub fn valid_key(key: &[u8]) -> bool
+    ensures { result ≡ specs.key_ok key.now }
+{
+    if key.len() < MIN_KEY_BYTES || key.len() > MAX_KEY_BYTES {
+        return false;
+    }
+    for &b in key {
+        if !key_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// What a worker does with the parcel of a job it claimed.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Dispatch {
+    /// Hand it to the kind's sender.
+    Send,
+    /// It was delivered before (by an earlier attempt whose decision was stored): settle the
+    /// job complete without sending anything.
+    Skip,
+}
+
+/// A parcel's delivery state. `delivered_at` is 0 until it is delivered.
+#[derive(Drop, Clone, Copy)]
+pub struct Parcel {
+    delivered: bool,
+    delivered_at: u64,
+    ghost ok: { delivered ≡ false → delivered_at ≡ 0 },
+}
+
+impl Parcel {
+    /// A parcel just posted.
+    #[total]
+    pub fn pending() -> Parcel
+        ensures { (result.delivered ≡ false) × (result.delivered_at ≡ 0) }
+    {
+        Parcel { delivered: false, delivered_at: 0 }
+    }
+
+    /// A parcel as stored. A row that says "not delivered" but carries a delivery time is
+    /// refused (`None`), as is a delivered one without a time.
+    #[total]
+    pub fn restore(delivered: bool, delivered_at: u64) -> Option<Parcel>
+        ensures same { (p : types.outbox-Parcel) → result ≡ Some p → (p.delivered ≡ delivered) × (p.delivered_at ≡ delivered_at) }
+        ensures accepts { result ≢ None ↔ ((delivered ≡ true) × (0 < delivered_at)) ⊎ ((delivered ≡ false) × (delivered_at ≡ 0)) }
+    {
+        if delivered {
+            if delivered_at == 0 {
+                return None;
+            }
+            return Some(Parcel { delivered: true, delivered_at });
+        }
+        if delivered_at != 0 {
+            return None;
+        }
+        Some(Parcel { delivered: false, delivered_at: 0 })
+    }
+
+    #[total]
+    pub fn delivered(&self) -> bool
+        ensures { result ≡ self.now.delivered }
+    {
+        self.delivered
+    }
+
+    #[total]
+    pub fn delivered_at(&self) -> u64
+        ensures { result ≡ self.now.delivered_at }
+    {
+        self.delivered_at
+    }
+
+    /// Send exactly when it has not been delivered.
+    #[total]
+    pub fn dispatch(&self) -> Dispatch
+        ensures send { result ≡ types.outbox-Dispatch.Send ↔ self.now.delivered ≡ false }
+        ensures skip { result ≡ types.outbox-Dispatch.Skip ↔ self.now.delivered ≡ true }
+    {
+        if self.delivered {
+            Dispatch::Skip
+        } else {
+            Dispatch::Send
+        }
+    }
+
+    /// The parcel after its job's decision at `now` (ms, positive) was stored: delivered when
+    /// the decision completes the job, unchanged otherwise. A delivered parcel never changes.
+    #[total]
+    pub fn settle(&self, decision: &Settled, now: u64) -> Parcel
+        ensures stays { self.now.delivered ≡ true → result ≡ self.now }
+        ensures delivers { self.now.delivered ≡ false → decision.now.outcome ≡ 0 → 0 < now → (result.delivered ≡ true) × (result.delivered_at ≡ now) }
+        ensures waits { decision.now.outcome ≢ 0 → result ≡ self.now }
+        ensures only { result.delivered ≡ true → (self.now.delivered ≡ true) ⊎ (decision.now.outcome ≡ 0) }
+    {
+        if self.delivered || decision.outcome() != 0 || now == 0 {
+            return *self;
+        }
+        Parcel { delivered: true, delivered_at: now }
+    }
+}

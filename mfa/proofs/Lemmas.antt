@@ -1,0 +1,91 @@
+-- Lemmas about the specs that the code of src/*.rt needs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, set
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.List use append_assoc
+from Rattle.cascabel_mfa.specs use
+    at0, pad_from, dec_from, spent_at, base32, b32_char, is_b32_char, all_b32, pct, pct_byte, uri_safe, unreserved, hex_up
+
+-- `at0` agrees with indexing inside the list, and is 0 past its end.
+pub at0-some : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ Some v → at0 xs i ≡ v
+at0-some [] i v h = absurd grind
+at0-some (x ∷ xs) zero v h = grind
+at0-some (x ∷ xs) (suc i) v h = at0-some xs i v h
+
+pub at0-past : (xs : List ℕ) (i : ℕ) → length xs ≤ i → at0 xs i ≡ 0
+at0-past [] i h = refl
+at0-past (x ∷ xs) zero h = absurd omega
+at0-past (x ∷ xs) (suc i) h = at0-past xs i (omega)
+
+-- One turn of `padded`'s loop.
+pub pad-step : (n i : ℕ) (k : List ℕ) (p : ℕ) → i < n
+    → pad_from (n - i) i k p ≡ bit_xor (at0 k i) p ∷ pad_from (n - (i + 1)) (i + 1) k p
+pad-step n i k p h =
+    let e : n - i ≡ suc (n - (i + 1)) = omega in
+    grind (e)
+
+-- One turn of `decimal`'s loop.
+pub dec-step : (k v : ℕ) → 1 ≤ k → dec_from k v ≡ (48 + v / 10 ^ (k - 1) % 10) ∷ dec_from (k - 1) v
+dec-step zero v h = absurd omega
+dec-step (suc j) v h = grind
+
+pub dec-length : (k v : ℕ) → length (dec_from k v) ≡ k
+dec-length zero v = refl
+dec-length (suc k) v = let ih = dec-length k v in omega
+
+-- Recovery: spending one slot leaves every other slot as it was.
+pub spent_at-set-other : (xs : List Bool) (i j : ℕ) (v : Bool) → (j ≡ i → ⊥) → spent_at (set xs i v) j ≡ spent_at xs j
+spent_at-set-other [] i j v h = refl
+spent_at-set-other (x ∷ xs) zero zero v h = grind (h refl)
+spent_at-set-other (x ∷ xs) zero (suc j) v h = refl
+spent_at-set-other (x ∷ xs) (suc i) zero v h = refl
+spent_at-set-other (x ∷ xs) (suc i) (suc j) v h = spent_at-set-other xs i j v (λ e. h (grind (e)))
+
+-- Base32: five bytes read from an index on, and the alphabet.
+pub base32-drop5 : (xs : List ℕ) (i a b c d e : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → get_elem? xs (i + 2) ≡ Some c → get_elem? xs (i + 3) ≡ Some d → get_elem? xs (i + 4) ≡ Some e
+    → base32 (drop i xs) ≡ b32_char (a / 8) ∷ b32_char (a % 8 * 4 + b / 64) ∷ b32_char (b / 2 % 32)
+        ∷ b32_char (b % 2 * 16 + c / 16) ∷ b32_char (c % 16 * 2 + d / 128) ∷ b32_char (d / 4 % 32)
+        ∷ b32_char (d % 4 * 8 + e / 32) ∷ b32_char (e % 32) ∷ base32 (drop (i + 5) xs)
+base32-drop5 xs i a b c d e e0 e1 e2 e3 e4 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let d3 = drop_next xs (i + 3) e3 in
+    let d4 = drop_next xs (i + 4) e4 in
+    let s : drop i xs ≡ a ∷ b ∷ c ∷ d ∷ e ∷ drop (i + 5) xs = grind (d0, d1, d2, d3, d4) in
+    grind (s)
+
+pub b32_char-safe : (v : ℕ) → is_b32_char (b32_char v) ≡ true
+b32_char-safe v = grind
+
+pub base32-safe : (xs : List ℕ) → all_b32 (base32 xs) ≡ true
+base32-safe [] = refl
+base32-safe (a ∷ []) = refl
+base32-safe (a ∷ b ∷ []) = refl
+base32-safe (a ∷ b ∷ c ∷ []) = refl
+base32-safe (a ∷ b ∷ c ∷ d ∷ []) = refl
+base32-safe (a ∷ b ∷ c ∷ d ∷ e ∷ rest) =
+    grind (b32_char-safe (a / 8), b32_char-safe (a % 8 * 4 + b / 64), b32_char-safe (b / 2 % 32),
+           b32_char-safe (b % 2 * 16 + c / 16), b32_char-safe (c % 16 * 2 + d / 128), b32_char-safe (d / 4 % 32),
+           b32_char-safe (d % 4 * 8 + e / 32), b32_char-safe (e % 32), base32-safe rest)
+
+-- Percent-encoding: every encoded byte is safe in a URI component.
+pub uri_safe-append : (xs ys : List ℕ) → uri_safe (xs ++ ys) ≡ (uri_safe xs && uri_safe ys)
+uri_safe-append [] ys = refl
+uri_safe-append (x ∷ xs) ys = grind (uri_safe-append xs ys)
+
+pub hex_up-safe : (v : ℕ) → v < 16 → unreserved (hex_up v) ≡ true
+hex_up-safe v h = grind
+
+pub pct_byte-safe : (b : ℕ) → uri_safe (pct_byte b) ≡ true
+pct_byte-safe b = grind (hex_up-safe (b / 16 % 16) (omega), hex_up-safe (b % 16) (omega))
+
+pub pct-safe : (xs : List ℕ) → uri_safe (pct xs) ≡ true
+pct-safe [] = refl
+pct-safe (b ∷ rest) = grind (uri_safe-append (pct_byte b) (pct rest), pct_byte-safe b, pct-safe rest)

@@ -1,0 +1,625 @@
+//! The client check (DESIGN-SERVER-CALLS.md §8.2), twice:
+//!
+//! 1. as reference functions over the fields' texts (`client_issue`, `client_check_fails`,
+//!    `client_accepts`), which the differential test compares with `Changeset`;
+//! 2. compiled into island nodes (`compile`): per field an issue node and a message node, per
+//!    closed entity check a Kleene pair `(t, f)`, and the `valid` node that guards the call.
+//!
+//! Both walk a `Check` the same way: `flatten` turns it into postorder with an explicit stack
+//! bounded by MAX_CHECK_DEPTH (no recursion), and an evaluator runs that postorder with a stack
+//! of pairs. The pair of a check is never collapsed to one boolean before the end: a closed
+//! check holds iff `¬f` (SQL CHECK: unknown passes).
+//!
+//! Plain Rattle: `.get`, `checked_*`/`saturating_*`, no `[i]`, no `+`, no `as`.
+//! Contracts DRAFTED, NOT CHECKED.
+
+use db_schema::{Check, CmpOp, IssueCode, Operand, MAX_CHECK_DEPTH};
+use client_expr::{Builder, EBool, EInt, EStr, FBool, FStr, MAX_NODES};
+
+use crate::plan::{bytes_eq, message, plan_index, FormPlan, PlanField, Widget, MAX_CLIENT_INT};
+
+// ---------------------------------------------------------------------------------------------
+// The three operators, as the server evaluator defines them (§3.4)
+// ---------------------------------------------------------------------------------------------
+
+/// The number of bytes of `text`, clamped to MAX_INT (`Utf8Len`).
+#[total]
+pub fn utf8_len(text: &[u8]) -> i64 {
+    match i64::try_from(text.len()) {
+        Ok(n) => if n > client_expr::MAX_INT { client_expr::MAX_INT } else { n },
+        Err(_) => client_expr::MAX_INT,
+    }
+}
+
+/// `-?[0-9]{1,15}` exactly (`IsInt`).
+#[total]
+pub fn is_int_text(text: &[u8]) -> bool {
+    let digits = match text.split_first() {
+        Some((&45, rest)) => rest,
+        _ => text,
+    };
+    if digits.len() == 0 || digits.len() > client_expr::MAX_INT_DIGITS {
+        return false;
+    }
+    for &b in digits {
+        if b < 48 || b > 57 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Its decimal value if `is_int_text`, else 0 (`ToInt`). At most 15 digits: no overflow.
+#[total]
+pub fn to_int_text(text: &[u8]) -> i64 {
+    if !is_int_text(text) {
+        return 0;
+    }
+    let (negative, digits) = match text.split_first() {
+        Some((&45, rest)) => (true, rest),
+        _ => (false, text),
+    };
+    let mut v: i64 = 0;
+    for &b in digits {
+        let d = i64::from(b.saturating_sub(48));
+        v = v.saturating_mul(10).saturating_add(d);
+    }
+    if negative { 0i64.saturating_sub(v) } else { v }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Postorder of a check
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Drop, Clone)]
+pub(crate) enum Flat {
+    Cmp(Operand, CmpOp, Operand),
+    IsNull(usize),
+    /// Combines the last `n` pairs.
+    And(usize),
+    Or(usize),
+    Not,
+}
+
+/// The check in postorder (children before their parent, left to right), or None if it nests
+/// deeper than MAX_CHECK_DEPTH or has more than MAX_NODES parts. Explicit stack, no recursion.
+#[total]
+pub(crate) fn flatten(check: &Check) -> Option<Vec<Flat>> {
+    // Two-stack postorder: pop a node, emit it, push its children in order; the reversed
+    // emission order is a postorder whose children run right to left, so each parent is
+    // emitted after a reversal of its children -- harmless for And/Or (commutative pairs).
+    let mut stack: Vec<(&Check, usize)> = Vec::new();
+    stack.push((check, 1));
+    let mut rev: Vec<Flat> = Vec::new();
+    while let Some((c, depth)) = stack.pop() {
+        if depth > MAX_CHECK_DEPTH || rev.len() >= MAX_NODES {
+            return None;
+        }
+        let deeper = depth.saturating_add(1);
+        match c {
+            Check::Cmp { left, op, right } => rev.push(Flat::Cmp(left.clone(), *op, right.clone())),
+            Check::IsNull(i) => rev.push(Flat::IsNull(*i)),
+            Check::And(parts) => {
+                rev.push(Flat::And(parts.len()));
+                for p in parts.iter() {
+                    stack.push((p, deeper));
+                }
+            }
+            Check::Or(parts) => {
+                rev.push(Flat::Or(parts.len()));
+                for p in parts.iter() {
+                    stack.push((p, deeper));
+                }
+            }
+            Check::Not(inner) => {
+                rev.push(Flat::Not);
+                stack.push((inner, deeper));
+            }
+        }
+    }
+    let mut out: Vec<Flat> = Vec::new();
+    while let Some(f) = rev.pop() {
+        out.push(f);
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reference implementation (§8.2 table)
+// ---------------------------------------------------------------------------------------------
+
+#[total]
+fn text_at(texts: &[Vec<u8>], k: usize) -> &[u8] {
+    match texts.get(k) {
+        Some(t) => t.as_slice(),
+        None => &[],
+    }
+}
+
+/// The server will read Null: a nullable field with empty text.
+#[total]
+fn is_null(f: &PlanField, text: &[u8]) -> bool {
+    f.nullable && text.len() == 0
+}
+
+/// The first row of the §8.2 table that matches, as an `IssueCode`; None: the field is fine.
+///
+/// DRAFTED CONTRACT, NOT CHECKED:
+///   ensures { k < len plan.fields → (result ≡ None ↔ specs.field_fine (pfield_at plan.now k) text.now) }
+/// A checkbox text other than "true"/"false" (never produced by the island) is WrongType, so
+/// the reference is never looser than `parse_field` even on inputs the island cannot make.
+#[total]
+pub fn client_issue(plan: &FormPlan, k: usize, text: &[u8]) -> Option<IssueCode> {
+    let f = match plan.fields().get(k) {
+        Some(f) => f,
+        None => return Some(IssueCode::UnknownField),
+    };
+    if is_null(f, text) {
+        return None;
+    }
+    match f.widget {
+        Widget::Number => {
+            if text.len() == 0 {
+                Some(IssueCode::Required)
+            } else if !is_int_text(text) {
+                Some(IssueCode::WrongType)
+            } else if to_int_text(text) < f.min {
+                Some(IssueCode::TooSmall)
+            } else if to_int_text(text) > f.max {
+                Some(IssueCode::TooLarge)
+            } else {
+                None
+            }
+        }
+        Widget::Text => {
+            let n = utf8_len(text);
+            if n < f.min {
+                Some(IssueCode::TooShort)
+            } else if n > f.max {
+                Some(IssueCode::TooLong)
+            } else {
+                None
+            }
+        }
+        Widget::Radio => {
+            for o in f.options.iter() {
+                if bytes_eq(o.as_slice(), text) {
+                    return None;
+                }
+            }
+            Some(IssueCode::NotInEnum)
+        }
+        Widget::Checkbox => {
+            if bytes_eq(text, b"true") || bytes_eq(text, b"false") { None } else { Some(IssueCode::WrongType) }
+        }
+    }
+}
+
+/// (known, value) of an operand, mirroring db_schema's `operand_eval` on what `parse_field`
+/// would produce: `Field` is known for an Int/Ref text that `IsInt` accepts and for a checkbox;
+/// a Text/Enum value is never known through `Field`; `Len` is known for non-null Text/Enum.
+#[total]
+fn operand_ref(plan: &FormPlan, op: &Operand, texts: &[Vec<u8>]) -> (bool, i64) {
+    match op {
+        Operand::Int(k) => (true, *k),
+        Operand::Field(i) => {
+            let k = match plan_index(plan.fields(), *i) { Some(k) => k, None => return (false, 0) };
+            let f = match plan.fields().get(k) { Some(f) => f, None => return (false, 0) };
+            let text = text_at(texts, k);
+            match f.widget {
+                Widget::Number => {
+                    if is_null(f, text) || !is_int_text(text) { (false, 0) } else { (true, to_int_text(text)) }
+                }
+                Widget::Checkbox => {
+                    if bytes_eq(text, b"true") { (true, 1) } else if bytes_eq(text, b"false") { (true, 0) } else { (false, 0) }
+                }
+                Widget::Text | Widget::Radio => (false, 0),
+            }
+        }
+        Operand::Len(i) => {
+            let k = match plan_index(plan.fields(), *i) { Some(k) => k, None => return (false, 0) };
+            let f = match plan.fields().get(k) { Some(f) => f, None => return (false, 0) };
+            let text = text_at(texts, k);
+            match f.widget {
+                Widget::Text | Widget::Radio => if is_null(f, text) { (false, 0) } else { (true, utf8_len(text)) },
+                Widget::Number | Widget::Checkbox => (false, 0),
+            }
+        }
+    }
+}
+
+/// The Kleene pair of a flattened check under the reference semantics.
+#[total]
+fn eval_pair(plan: &FormPlan, flat: &[Flat], texts: &[Vec<u8>]) -> (bool, bool) {
+    let mut stack: Vec<(bool, bool)> = Vec::new();
+    for item in flat {
+        match item {
+            Flat::Cmp(l, op, r) => {
+                let (kl, vl) = operand_ref(plan, l, texts);
+                let (kr, vr) = operand_ref(plan, r, texts);
+                let holds = db_schema::cmp_holds(*op, vl, vr);
+                stack.push((kl && kr && holds, kl && kr && !holds));
+            }
+            Flat::IsNull(i) => {
+                let null = match plan_index(plan.fields(), *i) {
+                    Some(k) => match plan.fields().get(k) {
+                        Some(f) => is_null(f, text_at(texts, k)),
+                        None => false,
+                    },
+                    None => false,
+                };
+                stack.push((null, !null));
+            }
+            Flat::And(n) => {
+                let mut t = true;
+                let mut f = false;
+                let mut j: usize = 0;
+                while j < *n {
+                    match stack.pop() {
+                        Some((a, b)) => {
+                            t = t && a;
+                            f = f || b;
+                        }
+                        None => {}
+                    }
+                    j = j.saturating_add(1);
+                }
+                stack.push((t, f));
+            }
+            Flat::Or(n) => {
+                let mut t = false;
+                let mut f = true;
+                let mut j: usize = 0;
+                while j < *n {
+                    match stack.pop() {
+                        Some((a, b)) => {
+                            t = t || a;
+                            f = f && b;
+                        }
+                        None => {}
+                    }
+                    j = j.saturating_add(1);
+                }
+                stack.push((t, f));
+            }
+            Flat::Not => {
+                match stack.pop() {
+                    Some((a, b)) => stack.push((b, a)),
+                    None => stack.push((false, false)),
+                }
+            }
+        }
+    }
+    match stack.pop() {
+        Some(p) => p,
+        None => (false, false),
+    }
+}
+
+/// `f` of closed entity check `check` ("definitely false"). False for a check that is not
+/// closed: the client says nothing about it.
+#[total]
+pub fn client_check_fails(plan: &FormPlan, check: usize, texts: &[Vec<u8>]) -> bool {
+    let mut closed = false;
+    for &c in plan.closed_checks() {
+        if c == check {
+            closed = true;
+        }
+    }
+    if !closed {
+        return false;
+    }
+    let ch = match plan.checks().get(check) { Some(c) => c, None => return false };
+    match flatten(ch) {
+        Some(flat) => {
+            let (_, f) = eval_pair(plan, flat.as_slice(), texts);
+            f
+        }
+        None => false,
+    }
+}
+
+/// No field issue and no failing closed check. `texts[k]` is the text of plan field `k`.
+///
+/// DRAFTED CONTRACT, NOT CHECKED (no Rattle-side bridge to forms/specs exists yet):
+///   ensures { result ≡ specs.client_accepts (pfields plan.now) (closed plan.now) (bytes texts.now) }
+///   ensures sound { result ≡ true → specs.fields_server_ok … ∧ specs.closed_hold … }   -- proofs/Sound.antt client_sound
+#[total]
+pub fn client_accepts(plan: &FormPlan, texts: &[Vec<u8>]) -> bool {
+    if texts.len() != plan.fields().len() {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < texts.len() {
+        if client_issue(plan, k, text_at(texts, k)).is_some() {
+            return false;
+        }
+        k = k.saturating_add(1);
+    }
+    for &c in plan.closed_checks() {
+        if client_check_fails(plan, c, texts) {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// The compiled check: island nodes
+// ---------------------------------------------------------------------------------------------
+
+/// The model field a plan field edits: a `Str` for every widget but the checkbox.
+#[derive(Clone, Copy)]
+pub enum FieldRef { Text(FStr), Flag(FBool) }
+
+/// The nodes of one plan field, built once and shared by `valid`, the issue texts and checks.
+#[derive(Clone, Copy)]
+pub struct FieldNodes {
+    /// The server will read Null.
+    pub null: EBool,
+    /// `Field` operand: known, value.
+    pub known: EBool,
+    pub value: EInt,
+    /// `Len` operand: known, value.
+    pub len_known: EBool,
+    pub len: EInt,
+    /// The field has a client issue, and its message ("" when none).
+    pub issue: EBool,
+    pub message: EStr,
+}
+
+#[derive(Drop)]
+pub struct Compiled {
+    pub fields: Vec<FieldNodes>,
+    /// One `(t, f)` per closed check, in `closed_checks()` order.
+    pub pairs: Vec<(EBool, EBool)>,
+    /// Some closed check is definitely false.
+    pub any_check_fails: EBool,
+    /// `client_accepts`.
+    pub valid: EBool,
+}
+
+#[total]
+fn any(b: &mut Builder, xs: &[EBool]) -> EBool {
+    let mut acc = b.bool(false);
+    let mut first = true;
+    for &x in xs {
+        acc = if first { x } else { b.or(acc, x) };
+        first = false;
+    }
+    acc
+}
+
+#[total]
+fn all(b: &mut Builder, xs: &[EBool]) -> EBool {
+    let mut acc = b.bool(true);
+    let mut first = true;
+    for &x in xs {
+        acc = if first { x } else { b.and(acc, x) };
+        first = false;
+    }
+    acc
+}
+
+/// The nodes of one field (the §8.2 row, as expressions).
+#[total]
+fn field_nodes(b: &mut Builder, f: &PlanField, r: FieldRef) -> FieldNodes {
+    let no = b.bool(false);
+    let zero = b.int(0);
+    let empty_msg = b.str(b"");
+    match r {
+        FieldRef::Flag(fb) => {
+            let v = b.get_bool(fb);
+            let one = b.int(1);
+            let value = b.if_int(v, one, zero);
+            let yes = b.bool(true);
+            FieldNodes { null: no, known: yes, value, len_known: no, len: zero, issue: no, message: empty_msg }
+        }
+        FieldRef::Text(fs) => {
+            let s = b.get_str(fs);
+            let empty = b.is_empty(s);
+            let null = if f.nullable { empty } else { no };
+            let not_null = b.not(null);
+            match f.widget {
+                Widget::Number => {
+                    let isint = b.is_int(s);
+                    let v = b.to_int(s);
+                    let lo = b.int(f.min);
+                    let hi = b.int(f.max);
+                    let small = b.lt(v, lo);
+                    let large = b.gt(v, hi);
+                    let notint = b.not(isint);
+                    let bad = b.or(notint, small);
+                    let bad = b.or(bad, large);
+                    let issue = b.and(not_null, bad);
+                    let known = b.and(not_null, isint);
+                    let m_req = b.str(message(IssueCode::Required));
+                    let m_type = b.str(message(IssueCode::WrongType));
+                    let m_small = b.str(message(IssueCode::TooSmall));
+                    let m_large = b.str(message(IssueCode::TooLarge));
+                    let m = b.if_str(large, m_large, empty_msg);
+                    let m = b.if_str(small, m_small, m);
+                    let m = b.if_str(notint, m_type, m);
+                    let m = b.if_str(empty, m_req, m);
+                    let message = b.if_str(issue, m, empty_msg);
+                    FieldNodes { null, known, value: v, len_known: no, len: zero, issue, message }
+                }
+                Widget::Text | Widget::Radio => {
+                    let len = b.utf8_len(s);
+                    let bad = match f.widget {
+                        Widget::Text => {
+                            let lo = b.int(f.min);
+                            let hi = b.int(f.max);
+                            let short = b.lt(len, lo);
+                            let long = b.gt(len, hi);
+                            b.or(short, long)
+                        }
+                        _ => {
+                            let mut hits: Vec<EBool> = Vec::new();
+                            for o in f.options.iter() {
+                                let lit = b.str(o.as_slice());
+                                hits.push(b.eq_str(s, lit));
+                            }
+                            let member = any(b, hits.as_slice());
+                            b.not(member)
+                        }
+                    };
+                    let issue = b.and(not_null, bad);
+                    let m = match f.widget {
+                        Widget::Text => {
+                            let lo = b.int(f.min);
+                            let short = b.lt(len, lo);
+                            let m_short = b.str(message(IssueCode::TooShort));
+                            let m_long = b.str(message(IssueCode::TooLong));
+                            b.if_str(short, m_short, m_long)
+                        }
+                        _ => b.str(message(IssueCode::NotInEnum)),
+                    };
+                    let message = b.if_str(issue, m, empty_msg);
+                    FieldNodes { null, known: no, value: zero, len_known: not_null, len, issue, message }
+                }
+                Widget::Checkbox => {
+                    // A checkbox always has a Flag model field; unreachable with a Text one.
+                    FieldNodes { null: no, known: no, value: zero, len_known: no, len: zero, issue: no, message: empty_msg }
+                }
+            }
+        }
+    }
+}
+
+/// (known, value) of an operand, as nodes.
+#[total]
+fn operand_nodes(b: &mut Builder, plan: &FormPlan, fields: &[FieldNodes], op: &Operand) -> (EBool, EInt) {
+    match op {
+        Operand::Int(k) => {
+            let yes = b.bool(true);
+            let v = b.int(if *k > MAX_CLIENT_INT { MAX_CLIENT_INT } else if *k < 0 - MAX_CLIENT_INT { 0 - MAX_CLIENT_INT } else { *k });
+            (yes, v)
+        }
+        Operand::Field(i) | Operand::Len(i) => {
+            let is_len = match op { Operand::Len(_) => true, _ => false };
+            let nodes = match plan_index(plan.fields(), *i) {
+                Some(k) => fields.get(k),
+                None => None,
+            };
+            match nodes {
+                Some(n) => if is_len { (n.len_known, n.len) } else { (n.known, n.value) },
+                None => {
+                    let no = b.bool(false);
+                    let zero = b.int(0);
+                    (no, zero)
+                }
+            }
+        }
+    }
+}
+
+#[total]
+fn cmp_node(b: &mut Builder, op: CmpOp, l: EInt, r: EInt) -> EBool {
+    match op {
+        CmpOp::Eq => b.eq_int(l, r),
+        CmpOp::Ne => b.ne_int(l, r),
+        CmpOp::Lt => b.lt(l, r),
+        CmpOp::Le => b.le(l, r),
+        CmpOp::Gt => b.gt(l, r),
+        CmpOp::Ge => b.ge(l, r),
+    }
+}
+
+/// The `(t, f)` pair of a flattened check, as nodes (the same postorder as `eval_pair`).
+#[total]
+fn compile_pair(b: &mut Builder, plan: &FormPlan, fields: &[FieldNodes], flat: &[Flat]) -> (EBool, EBool) {
+    let mut stack: Vec<(EBool, EBool)> = Vec::new();
+    for item in flat {
+        match item {
+            Flat::Cmp(l, op, r) => {
+                let (kl, vl) = operand_nodes(b, plan, fields, l);
+                let (kr, vr) = operand_nodes(b, plan, fields, r);
+                let known = b.and(kl, kr);
+                let holds = cmp_node(b, *op, vl, vr);
+                let fails = b.not(holds);
+                let t = b.and(known, holds);
+                let f = b.and(known, fails);
+                stack.push((t, f));
+            }
+            Flat::IsNull(i) => {
+                let null = match plan_index(plan.fields(), *i) {
+                    Some(k) => match fields.get(k) { Some(n) => n.null, None => b.bool(false) },
+                    None => b.bool(false),
+                };
+                let not_null = b.not(null);
+                stack.push((null, not_null));
+            }
+            Flat::And(n) | Flat::Or(n) => {
+                let is_and = match item { Flat::And(_) => true, _ => false };
+                let mut ts: Vec<EBool> = Vec::new();
+                let mut fs: Vec<EBool> = Vec::new();
+                let mut j: usize = 0;
+                while j < *n {
+                    match stack.pop() {
+                        Some((t, f)) => {
+                            ts.push(t);
+                            fs.push(f);
+                        }
+                        None => {}
+                    }
+                    j = j.saturating_add(1);
+                }
+                let pair = if is_and {
+                    (all(b, ts.as_slice()), any(b, fs.as_slice()))
+                } else {
+                    (any(b, ts.as_slice()), all(b, fs.as_slice()))
+                };
+                stack.push(pair);
+            }
+            Flat::Not => {
+                let p = match stack.pop() {
+                    Some((t, f)) => (f, t),
+                    None => (b.bool(false), b.bool(false)),
+                };
+                stack.push(p);
+            }
+        }
+    }
+    match stack.pop() {
+        Some(p) => p,
+        None => (b.bool(false), b.bool(false)),
+    }
+}
+
+/// Compiles the whole client check into `b`. `refs[k]` is the model field of plan field `k`.
+#[total]
+pub fn compile(b: &mut Builder, plan: &FormPlan, refs: &[FieldRef]) -> Compiled {
+    let mut fields: Vec<FieldNodes> = Vec::new();
+    let mut k: usize = 0;
+    while k < plan.fields().len() {
+        match (plan.fields().get(k), refs.get(k)) {
+            (Some(f), Some(r)) => fields.push(field_nodes(b, f, *r)),
+            _ => {}
+        }
+        k = k.saturating_add(1);
+    }
+    let mut pairs: Vec<(EBool, EBool)> = Vec::new();
+    let mut fails: Vec<EBool> = Vec::new();
+    for &c in plan.closed_checks() {
+        let pair = match plan.checks().get(c) {
+            Some(ch) => match flatten(ch) {
+                Some(flat) => compile_pair(b, plan, fields.as_slice(), flat.as_slice()),
+                None => (b.bool(false), b.bool(false)),
+            },
+            None => (b.bool(false), b.bool(false)),
+        };
+        pairs.push(pair);
+        let (_, f) = pair;
+        fails.push(f);
+    }
+    let any_check_fails = any(b, fails.as_slice());
+    let mut bad: Vec<EBool> = Vec::new();
+    for n in fields.iter() {
+        bad.push(n.issue);
+    }
+    bad.push(any_check_fails);
+    let some_bad = any(b, bad.as_slice());
+    let valid = b.not(some_bad);
+    Compiled { fields, pairs, any_check_fails, valid }
+}

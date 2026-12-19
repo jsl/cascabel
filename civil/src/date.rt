@@ -1,0 +1,383 @@
+//! Dates: valid by construction. A `Date` is its day number, 0 for 0001-01-01 up to 3652058 for
+//! 9999-12-31, and contracts see it as that number. Calendar fields come from Howard Hinnant's
+//! `days_from_civil` / `civil_from_days` arithmetic, proved equal to counting days
+//! (`specs.days_of`) with the lemmas of specs/CivilFacts.antt.
+
+use crate::error::CivilError;
+use std::marker::Model;
+
+/// The first and last supported years.
+pub const MIN_YEAR: u32 = 1;
+pub const MAX_YEAR: u32 = 9999;
+/// The day number of 9999-12-31. Day 0 is 0001-01-01, a Monday.
+pub const MAX_DAY: u32 = 3652058;
+
+/// A calendar date between 0001-01-01 and 9999-12-31. The only constructors check, so every
+/// `Date` is a real date.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Date {
+    days: u32,
+    ghost in_range: { days ≤ 3652058 },
+}
+
+impl Model for Date {
+    ghost Value = { ℕ };
+    ghost Date = { λ days. days };
+}
+
+/// A date's fields: `year` 1..=9999, `month` 1..=12, `day` 1..=the month's length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Ymd {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+}
+
+/// An ISO 8601 week date: the week-numbering `year`, `week` 1..=53 and `weekday` 1 (Monday)
+/// ..=7 (Sunday).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct IsoWeek {
+    pub year: u32,
+    pub week: u32,
+    pub weekday: u32,
+}
+
+/// The day of the week, in ISO order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl Weekday {
+    /// The English name, as in RFC 5322 dates and logs.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Weekday::Monday => "Monday",
+            Weekday::Tuesday => "Tuesday",
+            Weekday::Wednesday => "Wednesday",
+            Weekday::Thursday => "Thursday",
+            Weekday::Friday => "Friday",
+            Weekday::Saturday => "Saturday",
+            Weekday::Sunday => "Sunday",
+        }
+    }
+}
+
+#[total]
+pub fn is_leap_year(year: u32) -> bool
+    ensures { result ≡ specs.is_leap year }
+{
+    if year % 400 == 0 {
+        true
+    } else if year % 100 == 0 {
+        false
+    } else {
+        year % 4 == 0
+    }
+}
+
+/// The length of a month; 0 for a month outside 1..=12.
+#[total]
+pub fn days_in_month(year: u32, month: u32) -> u32
+    ensures { result ≡ specs.days_in_month year month }
+{
+    if month == 2 {
+        if is_leap_year(year) { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else if month >= 1 && month <= 12 {
+        31
+    } else {
+        0
+    }
+}
+
+/// Hinnant's `days_from_civil`, for a real date in years 1..=10000 (10000 only so that the ISO
+/// week of 9999-12-31 can name the first week of 10000).
+#[total]
+fn day_number(year: u32, month: u32, day: u32) -> u32
+    requires { 1 ≤ year × year ≤ 10000 × specs.is_real_date year month day }
+    ensures { result ≡ specs.days_of year month day }
+{
+    // Years start on March 1 here, so a leap day is the last day of its year.
+    let y: u64 = if month <= 2 { year as u64 - 1 } else { year as u64 };
+    let era: u64 = y / 400;
+    let year_of_era: u64 = y - era * 400;
+    let m: u64 = month as u64;
+    let shifted_month: u64 = if m > 2 { m - 3 } else { m + 9 };
+    let day_of_year: u64 = (153 * shifted_month + 2) / 5 + day as u64 - 1;
+    let day_of_era: u64 = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    // 306 is the day number of 0001-01-01 counted from 0000-03-01.
+    let days: u64 = era * 146097 + day_of_era - 306;
+    days as u32
+}
+
+/// Hinnant's `civil_from_days`.
+#[total]
+fn civil_from_days(days: u32) -> Ymd
+    requires { days ≤ 3652058 }
+    ensures valid { specs.is_valid_date result.year result.month result.day }
+    ensures inverse { specs.days_of result.year result.month result.day ≡ days }
+{
+    let z: u64 = days as u64 + 306;
+    let era: u64 = z / 146097;
+    let day_of_era: u64 = z - era * 146097;
+    let year_of_era: u64 =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+    let day_of_year: u64 = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month: u64 = (5 * day_of_year + 2) / 153;
+    let day: u64 = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month: u64 = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
+    let march_year: u64 = year_of_era + era * 400;
+    let year: u64 = if month <= 2 { march_year + 1 } else { march_year };
+    Ymd { year: year as u32, month: month as u32, day: day as u32 }
+}
+
+/// The Monday that starts week 1 of ISO year `year` (the week holding January 4).
+#[total]
+fn week_one(year: u32) -> u32
+    requires { 1 ≤ year × year ≤ 10000 }
+    ensures { result ≡ specs.week_one year }
+{
+    let jan4 = day_number(year, 1, 4);
+    jan4 - jan4 % 7
+}
+
+impl Date {
+    /// The date `year`-`month`-`day`, or which field is out of range.
+    #[total]
+    pub fn new(year: u32, month: u32, day: u32) -> Result<Date, CivilError>
+        ensures ok {
+            (r : ℕ) → result ≡ Ok r → specs.is_valid_date year month day × r ≡ specs.days_of year month day
+        }
+        ensures valid { specs.is_valid_date year month day → result ≡ Ok (specs.days_of year month day) }
+        ensures year { (year < 1 ⊎ 9999 < year) → result ≡ Err types.error-CivilError.YearOutOfRange }
+        ensures month {
+            1 ≤ year × year ≤ 9999 × (month < 1 ⊎ 12 < month) → result ≡ Err types.error-CivilError.MonthOutOfRange
+        }
+        ensures day {
+            1 ≤ year × year ≤ 9999 × 1 ≤ month × month ≤ 12 × (day < 1 ⊎ specs.days_in_month year month < day) →
+                result ≡ Err types.error-CivilError.DayOutOfRange
+        }
+    {
+        if year < MIN_YEAR || year > MAX_YEAR {
+            return Err(CivilError::YearOutOfRange);
+        }
+        if month < 1 || month > 12 {
+            return Err(CivilError::MonthOutOfRange);
+        }
+        if day < 1 || day > days_in_month(year, month) {
+            return Err(CivilError::DayOutOfRange);
+        }
+        Ok(Date { days: day_number(year, month, day) })
+    }
+
+    /// The date with this day number (0 is 0001-01-01), or `None` past 9999-12-31.
+    #[total]
+    pub fn from_day_number(days: u32) -> Option<Date>
+        ensures some { days ≤ 3652058 → result ≡ Some days }
+        ensures none { 3652058 < days → result ≡ None }
+    {
+        if days > MAX_DAY {
+            return None;
+        }
+        Some(Date { days })
+    }
+
+    /// 0001-01-01.
+    #[total]
+    pub fn min() -> Date
+        ensures { result ≡ 0 }
+    {
+        Date { days: 0 }
+    }
+
+    /// 9999-12-31.
+    #[total]
+    pub fn max() -> Date
+        ensures { result ≡ 3652058 }
+    {
+        Date { days: MAX_DAY }
+    }
+
+    /// Days since 0001-01-01.
+    #[total]
+    pub fn day_number(self) -> u32
+        ensures { result ≡ self × result ≤ 3652058 }
+    {
+        self.days
+    }
+
+    /// The calendar fields.
+    #[total]
+    pub fn ymd(self) -> Ymd
+        ensures valid { specs.is_valid_date result.year result.month result.day }
+        ensures same { specs.days_of result.year result.month result.day ≡ self }
+    {
+        civil_from_days(self.days)
+    }
+
+    #[total]
+    pub fn year(self) -> u32
+        ensures { 1 ≤ result × result ≤ 9999 }
+    {
+        self.ymd().year
+    }
+
+    #[total]
+    pub fn month(self) -> u32
+        ensures { 1 ≤ result × result ≤ 12 }
+    {
+        self.ymd().month
+    }
+
+    #[total]
+    pub fn day(self) -> u32
+        ensures { 1 ≤ result × result ≤ 31 }
+    {
+        self.ymd().day
+    }
+
+    /// 0 for Monday up to 6 for Sunday.
+    #[total]
+    pub fn weekday_index(self) -> u32
+        ensures { result ≡ specs.weekday self }
+    {
+        self.days % 7
+    }
+
+    #[total]
+    pub fn weekday(self) -> Weekday {
+        match self.days % 7 {
+            0 => Weekday::Monday,
+            1 => Weekday::Tuesday,
+            2 => Weekday::Wednesday,
+            3 => Weekday::Thursday,
+            4 => Weekday::Friday,
+            5 => Weekday::Saturday,
+            _ => Weekday::Sunday,
+        }
+    }
+
+    /// The date `n` days later, or `None` past 9999-12-31.
+    #[total]
+    pub fn add_days(self, n: u32) -> Option<Date>
+        ensures some { self + n ≤ 3652058 → result ≡ Some (self + n) }
+        ensures none { 3652058 < self + n → result ≡ None }
+    {
+        if n > MAX_DAY - self.days {
+            return None;
+        }
+        Some(Date { days: self.days + n })
+    }
+
+    /// The date `n` days earlier, or `None` before 0001-01-01.
+    #[total]
+    pub fn sub_days(self, n: u32) -> Option<Date>
+        ensures some { n ≤ self → result ≡ Some (self - n) }
+        ensures none { self < n → result ≡ None }
+    {
+        if n > self.days {
+            return None;
+        }
+        Some(Date { days: self.days - n })
+    }
+
+    /// The days from `earlier` to `self`, or `None` if `earlier` is later than `self`.
+    #[total]
+    pub fn days_since(self, earlier: Date) -> Option<u32>
+        ensures some { earlier ≤ self → result ≡ Some (self - earlier) }
+        ensures none { self < earlier → result ≡ None }
+    {
+        if earlier.days > self.days {
+            return None;
+        }
+        Some(self.days - earlier.days)
+    }
+
+    #[total]
+    pub fn is_before(self, other: Date) -> bool
+        ensures { result ≡ ltb self other }
+    {
+        self.days < other.days
+    }
+
+    /// The date `n` months later, with the day clamped to the last day of the target month
+    /// (January 31 plus one month is February 28 or 29), or `None` past 9999-12-31.
+    #[total]
+    pub fn add_months(self, n: u32) -> Option<Date>
+        ensures {
+            (y m d : ℕ) → specs.is_valid_date y m d → specs.days_of y m d ≡ self →
+                (specs.month_index y m + n < 120000 → result ≡ Some (specs.months_later (specs.month_index y m + n) d))
+                × (120000 ≤ specs.month_index y m + n → result ≡ None)
+        }
+    {
+        let f = civil_from_days(self.days);
+        let index: u64 = f.year as u64 * 12 + (f.month as u64 - 1);
+        if n as u64 >= 120000 - index {
+            return None;
+        }
+        Some(Date::at_month_index(index + n as u64, f.day))
+    }
+
+    /// The date `n` months earlier, clamped as in `add_months`, or `None` before 0001-01-01.
+    #[total]
+    pub fn sub_months(self, n: u32) -> Option<Date>
+        ensures {
+            (y m d : ℕ) → specs.is_valid_date y m d → specs.days_of y m d ≡ self →
+                (n + 12 ≤ specs.month_index y m → result ≡ Some (specs.months_later (specs.month_index y m - n) d))
+                × (specs.month_index y m < n + 12 → result ≡ None)
+        }
+    {
+        let f = civil_from_days(self.days);
+        let index: u64 = f.year as u64 * 12 + (f.month as u64 - 1);
+        if (n as u64) + 12 > index {
+            return None;
+        }
+        Some(Date::at_month_index(index - n as u64, f.day))
+    }
+
+    /// Day `day` (clamped) of the month `index` (`year * 12 + month - 1`).
+    #[total]
+    fn at_month_index(index: u64, day: u32) -> Date
+        requires { 12 ≤ index × index < 120000 × 1 ≤ day }
+        ensures { result ≡ specs.months_later index day }
+    {
+        let year = (index / 12) as u32;
+        let month = (index % 12) as u32 + 1;
+        let last = days_in_month(year, month);
+        let d = if day > last { last } else { day };
+        Date { days: day_number(year, month, d) }
+    }
+
+    /// The ISO 8601 week date.
+    #[total]
+    pub fn iso_week(self) -> IsoWeek
+        ensures within { specs.week_one result.year ≤ self × self < specs.week_one (result.year + 1) }
+        ensures week { result.week ≡ (self - specs.week_one result.year) / 7 + 1 }
+        ensures weekday { result.weekday ≡ specs.weekday self + 1 }
+        ensures range { 1 ≤ result.year × result.year ≤ 9999 × 1 ≤ result.week × result.week ≤ 53 }
+    {
+        let year = civil_from_days(self.days).year;
+        let mut iso_year = year;
+        let mut start = week_one(year);
+        if self.days < start {
+            iso_year = year - 1;
+            start = week_one(year - 1);
+        } else {
+            let next = week_one(year + 1);
+            if self.days >= next {
+                iso_year = year + 1;
+                start = next;
+            }
+        }
+        IsoWeek { year: iso_year, week: (self.days - start) / 7 + 1, weekday: self.days % 7 + 1 }
+    }
+}

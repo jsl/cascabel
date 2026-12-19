@@ -1,0 +1,37 @@
+-- Facts for the safe-by-construction values: what a push keeps of `IsAttrs`,
+-- and why every `Href` is a valid header value.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_core.specs use
+    IsAttrs, attribute, valid_name, href_ok, all_href_bytes, is_href_byte, header_value_ok, header_byte_ok
+
+-- `push_attribute` appends a valued attribute when the name is valid, else nothing.
+pub attrs-after-attribute : (old new name value : List ℕ) (r : Bool) → IsAttrs old
+    → r ≡ valid_name name → new ≡ cond r (old ++ attribute name value) old → IsAttrs new
+attrs-after-attribute old new name value true inv e1 e2 =
+    subst IsAttrs (sym e2) (IsAttrs.valued name value old (sym e1) inv)
+attrs-after-attribute old new name value false inv e1 e2 = subst IsAttrs (sym e2) inv
+
+-- `push_flag` appends ` name` when the name is valid, else nothing.
+pub attrs-after-flag : (old new name : List ℕ) (r : Bool) → IsAttrs old
+    → r ≡ valid_name name → new ≡ cond r (old ++ (32 ∷ name)) old → IsAttrs new
+attrs-after-flag old new name true inv e1 e2 = subst IsAttrs (sym e2) (IsAttrs.flag name old (sym e1) inv)
+attrs-after-flag old new name false inv e1 e2 = subst IsAttrs (sym e2) inv
+
+-- Every byte an `Href` may hold is a header byte: no control byte, no DEL.
+pub href-bytes-header : (xs : List ℕ) → all_href_bytes xs ≡ true → header_value_ok xs ≡ true
+href-bytes-header [] ok = refl
+href-bytes-header (b ∷ rest) ok =
+    let here : is_href_byte b ≡ true = grind (ok) in
+    let byte : header_byte_ok b ≡ true = grind (here) in
+    grind (byte, href-bytes-header rest (grind (ok)))
+
+pub href-header : (xs : List ℕ) → href_ok xs ≡ true → header_value_ok xs ≡ true
+href-header [] ok = refl
+href-header (b ∷ []) ok = grind (ok)
+href-header (b ∷ c ∷ rest) ok = href-bytes-header (b ∷ c ∷ rest) (grind (ok))

@@ -1,0 +1,73 @@
+-- How `split_path` and `is_clean_path` follow `path_segments` and `clean_path`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, at_bound
+from native.List use get_elem?, length-take, drop_of_length-le, drop-append_of_le, take_of_length-le
+from std.List use append_assoc, append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_core.types use Span
+from Rattle.cascabel_core.specs use
+    cut, slices, segments_from, path_segments, starts_slash, all_clean, clean_path
+
+pub cut-empty : (xs : List ℕ) (a : ℕ) → cut xs a a ≡ []
+cut-empty xs a = drop_of_length-le (take a xs) {i = a} (grind (length-take a xs))
+
+pub cut-snoc : (xs : List ℕ) (a i b : ℕ) → get_elem? xs i ≡ Some b → a ≤ i → cut xs a (i + 1) ≡ cut xs a i ++ (b ∷ [])
+cut-snoc xs a i b e le =
+    let t = take_next xs i e in
+    let bound : i < length xs = at_bound xs i e in
+    let lt : a ≤ length (take i xs) = grind (length-take i xs, bound, le) in
+    grind (t, drop-append_of_le a (take i xs) (b ∷ []) lt)
+
+-- A `/` at `i` closes the segment that started at `a`.
+pub segments-slash : (xs : List ℕ) (a i : ℕ) → get_elem? xs i ≡ Some 47
+    → segments_from (cut xs a i) (drop i xs) ≡ cut xs a i ∷ segments_from (cut xs (i + 1) (i + 1)) (drop (i + 1) xs)
+segments-slash xs a i e =
+    let d = drop_next xs i e in
+    grind (d, cut-empty xs (i + 1))
+
+-- Any other byte grows it.
+pub segments-other : (xs : List ℕ) (a i b : ℕ) → get_elem? xs i ≡ Some b → b ≢ 47 → a ≤ i
+    → segments_from (cut xs a i) (drop i xs) ≡ segments_from (cut xs a (i + 1)) (drop (i + 1) xs)
+segments-other xs a i b e ne le =
+    let d = drop_next xs i e in
+    grind (d, ne, cut-snoc xs a i b e le)
+
+pub slices-snoc : (xs : List ℕ) (ss : List Span) (s : Span) → slices xs (ss ++ (s ∷ [])) ≡ slices xs ss ++ (cut xs s.start s.end ∷ [])
+slices-snoc xs [] s = refl
+slices-snoc xs (t ∷ rest) s = grind (slices-snoc xs rest s)
+
+pub path_segments-drop : (xs : List ℕ) → 2 ≤ length xs → path_segments xs ≡ segments_from [] (drop 1 xs)
+path_segments-drop [] le = absurd (omega)
+path_segments-drop (b ∷ []) le = absurd (omega)
+path_segments-drop (b ∷ c ∷ rest) le = refl
+
+pub clean_path-slash : (xs : List ℕ) → get_elem? xs 0 ≡ Some 47 → clean_path xs ≡ all_clean (path_segments xs)
+clean_path-slash [] e = absurd (cc (e))
+clean_path-slash (b ∷ rest) e = grind (e)
+
+pub starts_slash-at : (xs : List ℕ) → starts_slash xs ≡ true → get_elem? xs 0 ≡ Some 47
+starts_slash-at [] e = absurd (cc (e))
+starts_slash-at (b ∷ rest) e = grind (e)
+
+pub at-slices : (xs : List ℕ) (ss : List Span) (n : ℕ) (s : Span) → get_elem? ss n ≡ Some s
+    → get_elem? (slices xs ss) n ≡ Some (cut xs s.start s.end)
+at-slices xs [] n s e = absurd (cc (e))
+at-slices xs (t ∷ rest) zero s e = grind (e)
+at-slices xs (t ∷ rest) (suc n) s e = at-slices xs rest n s e
+
+pub drop-slices : (xs : List ℕ) (ss : List Span) (n : ℕ) (s : Span) → get_elem? ss n ≡ Some s
+    → drop n (slices xs ss) ≡ cut xs s.start s.end ∷ drop (n + 1) (slices xs ss)
+drop-slices xs ss n s e = drop_next (slices xs ss) n (at-slices xs ss n s e)
+
+pub at-starts_slash : (xs : List ℕ) → get_elem? xs 0 ≡ Some 47 → starts_slash xs ≡ true
+at-starts_slash [] e = absurd (cc (e))
+at-starts_slash (b ∷ rest) e = grind (e)
+
+pub length-slices : (xs : List ℕ) (ss : List Span) → length (slices xs ss) ≡ length ss
+length-slices xs [] = refl
+length-slices xs (s ∷ rest) = grind (length-slices xs rest)

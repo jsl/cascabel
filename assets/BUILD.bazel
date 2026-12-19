@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Fingerprinted static assets, content negotiation, ETag/Cache-Control, and HTTP Range
+# primitives, pure half: plain Rattle with contracts (crate root src/lib.rt, specs in
+# specs/, proofs in proofs/). A verified build proves it; what is proved is in
+# PROOF-STATUS.md. shell/ (Rust dialect: AssetBundle directory loader + Request/Response
+# serving), tests/, examples/, and broken/ are not part of this crate.
+rattle_library(
+    name = "cascabel_assets",
+    deps = [
+        "//crypto:cascabel_crypto",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

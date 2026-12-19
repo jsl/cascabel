@@ -1,0 +1,14 @@
+-- Specs for crate `cascabel_http_stream`. Contracts in src/ name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What a verified build checks
+-- against these is listed in ../PROOF-STATUS.md.
+--
+-- Machine.antt: the chunked decoder as a byte-at-a-time machine and the chunk encoder.
+-- Theorems.antt: what is proved about them (split independence, the body limit, progress,
+--                the encode/decode round trip). Dependent crates may cite these.
+
+pub mod Machine
+pub mod Theorems
+pub mod RoundTrip
+pub mod Framing
+pub from Framing use *
+pub from Machine use *

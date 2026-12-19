@@ -1,0 +1,15 @@
+client: owned by account
+rate: global
+invoice: owned by account
+job_log: system
+cascabel_job: system
+cascabel_job_unique: system
+cascabel_job_tick: system
+direct: ana renames bo's client: refused (NotFound)
+ref: ana invoices her client at the global rate: written
+ref: ana invoices bo's client: refused (NotFound)
+job: request enqueues two jobs with its own invoice: written
+job 1: done
+job 2: dead (failed, nothing of it written)
+job: billed 1, refused 1; job_log rows 1; invoices 3
+bo sees 0 invoice(s)

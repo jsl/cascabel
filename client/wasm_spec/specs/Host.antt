@@ -1,0 +1,53 @@
+-- The host model (WASM-DESIGN.md §4.3), in the Iris-Wasm spirit: each import would have a
+-- specification, and a module is proved against any host that meets them. An island module
+-- has NO imports (Binary.antt cannot even decode one), so nothing is assumed of host
+-- functions; what is assumed of the embedder (the shim) is only `Respects` with `writable`
+-- = the IN region, and that it applies the command stream as specified elsewhere.
+--
+-- `Import` is for a later Rattle-to-Wasm backend (WASM-DESIGN.md §12) and is unused now.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from Rattle.wasm_spec.specs.Syntax use FuncType, Module
+from Rattle.wasm_spec.specs.Binary use obind
+from Rattle.wasm_spec.specs.Exec use Val, Store, Outcome, invoke, store_write, final_store
+
+-- What a host function may do, as a relation between (arguments, store before) and
+-- (results, store after).
+abbrev pub HostContract : Type 1
+HostContract = List Val → Store → List Val → Store → Type 0
+
+pub record Import : Type 1 where
+  pub «module» : List ℕ
+  pub name : List ℕ
+  pub type : FuncType
+  pub Contract : HostContract
+
+-- What an embedder may do to an instance between calls.
+pub data HostMove : Type 0 where
+  write : (at : ℕ) → (bytes : List ℕ) → HostMove
+  call : (export : List ℕ) → (args : List Val) → HostMove
+
+-- Every byte of a write lies inside `writable`.
+abbrev pub all_in : (ℕ → Bool) → ℕ → List ℕ → Bool
+all_in w at [] = true
+all_in w at (b ∷ bs) = w at && all_in w (at + 1) bs
+
+-- Every write lies inside `writable`; calls are not nested (a list of moves cannot nest them:
+-- each call returns before the next move).
+abbrev pub Respects : (ℕ → Bool) → List HostMove → Type 0
+Respects w [] = Unit
+Respects w (write at bs ∷ ms) = (all_in w at bs ≡ true) × Respects w ms
+Respects w (call e args ∷ ms) = Respects w ms
+
+-- Playing a list of moves on an instance's store, with fuel per call: the outcome of each
+-- call, or none once a write is out of range or a call does not end with a store.
+abbrev pub play : ℕ → Module → Store → List HostMove → Option (List Outcome)
+play fuel m s [] = some []
+play fuel m s (write at bs ∷ ms) = obind (store_write at bs s) (λ s'. play fuel m s' ms)
+play fuel m s (call e args ∷ ms) =
+    let o = invoke fuel m s e args in
+    obind (final_store o) (λ s'. obind (play fuel m s' ms) (λ os. some (o ∷ os)))

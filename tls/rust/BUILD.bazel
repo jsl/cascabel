@@ -1,0 +1,16 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml", "Cargo.lock"])
+
+# The foreign half of cascabel_tls (src/lib.rs). Its dependencies come from crate_universe
+# (MODULE.bazel, `tls_crates`), pinned by Cargo.lock.
+rust_library(
+    name = "cascabel_tls_rs",
+    srcs = ["src/lib.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@tls_crates//:rustls",
+        "@tls_crates//:rustls-pki-types",
+    ],
+)

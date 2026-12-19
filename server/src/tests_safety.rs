@@ -1,0 +1,634 @@
+//! Self-checks for request safety (`server_check --self-check`): typed error pages and the
+//! internal detail kept out of responses, flash messages through the router, sessions revoked
+//! by account epoch, the client address and trusted proxies, and automatic CSRF protection.
+//! No socket; each check names what it shows.
+
+use std::sync::RwLock;
+
+use cascabel_authz::{Allowed, Hmac};
+use cascabel_flash::{Catalogue, Entry, ErrorKind, FlashKey, Level, MessageKey};
+
+use crate::access::{Access, Guard, PolicyDecl, SessionConfig, Who};
+use crate::cx::Cx;
+use crate::error::Error;
+use crate::http::{Method, Request, Response};
+use crate::pure::{HeaderName, Html};
+use crate::push::Outbox;
+use crate::router::Router;
+use crate::view::{href, post_form, submit, text};
+
+struct Checks {
+    failures: Vec<String>,
+    run: u32,
+}
+
+impl Checks {
+    fn ok(&mut self, name: &str, ok: bool) {
+        self.run += 1;
+        if !ok {
+            self.failures.push(name.to_string());
+        }
+    }
+}
+
+fn s(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+pub struct App {
+    pub count: u64,
+}
+
+pub const SECRET_DETAIL: &str = "state lock poisoned: password=hunter2 at /var/lib/app.db";
+
+fn boom(_cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Err(Error::internal(SECRET_DETAIL))
+}
+
+fn boom_page(_cx: &Cx, _s: &App) -> Result<Html, Error> {
+    Err(Error::new(502, SECRET_DETAIL))
+}
+
+fn busy(_cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Err(Error::unavailable(SECRET_DETAIL))
+}
+
+fn bad(_cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Err(Error::bad_request("title is empty"))
+}
+
+fn ok_page(_cx: &Cx, _s: &App) -> Result<Html, Error> {
+    Ok(text("ok"))
+}
+
+fn flash_key() -> FlashKey {
+    match cascabel_crypto::HmacKey::new(b"flash key for the request-safety self-check, 32+ bytes") {
+        Ok(k) => FlashKey::new(k),
+        Err(_) => panic!("flash key"),
+    }
+}
+
+fn catalogue() -> Catalogue {
+    match Catalogue::new(&[Entry::new("saved", Level::Success, "Saved."), Entry::new("welcome", Level::Info, "Welcome back.")]) {
+        Ok(c) => c,
+        Err(_) => panic!("catalogue"),
+    }
+}
+
+fn saved() -> MessageKey {
+    match catalogue().key("saved") {
+        Ok(k) => k,
+        Err(_) => panic!("saved"),
+    }
+}
+
+fn welcome() -> MessageKey {
+    match catalogue().key("welcome") {
+        Ok(k) => k,
+        Err(_) => panic!("welcome"),
+    }
+}
+
+/// The `Set-Cookie` value of the flash cookie, as `name=value` (what a browser sends back).
+fn flash_pair(response: &Response) -> Option<String> {
+    response.flash_cookie().map(|c| s(c.as_bytes()).split(';').next().unwrap_or("").to_string())
+}
+
+fn session_pair(response: &Response) -> String {
+    response.set_cookie().and_then(|v| v.split(';').next().map(|x| x.to_string())).unwrap_or_default()
+}
+
+pub fn self_check() -> Vec<String> {
+    let mut c = Checks { failures: Vec::new(), run: 0 };
+    error_pages(&mut c);
+    flash_messages(&mut c);
+    sessions_and_clients(&mut c);
+    second_factor_gate(&mut c);
+    csrf(&mut c);
+    let mut out = c.failures;
+    out.push(format!("#count {}", c.run));
+    out
+}
+
+// ---------------------------------------------------------------- 1. typed error pages
+
+fn error_pages(c: &mut Checks) {
+    let state = RwLock::new(App { count: 0 });
+    let router = Router::<App>::public()
+        .public_get("/boom", boom)
+        .public_page("/boom-page", boom_page)
+        .public_get("/busy", busy)
+        .public_get("/bad", bad)
+        .public_page("/", ok_page)
+        .build()
+        .expect("error router");
+    let get = |target: &str| router.handle(Request::new(Method::Get, target), &state);
+
+    let r = get("/boom");
+    let body = s(&r.body);
+    c.ok("internal error: status 500", r.status == 500);
+    c.ok("internal error: the declared Internal page", body.contains("Something went wrong") && body.starts_with("<!DOCTYPE html>"));
+    c.ok("internal error: no detail in the body", !body.contains("poisoned") && !body.contains("hunter2") && !body.contains("app.db"));
+    c.ok("internal error: page headers (CSP, no-store)", r.header_value(HeaderName::ContentSecurityPolicy).is_some() && r.header_value(HeaderName::CacheControl).as_deref() == Some("no-store"));
+
+    let r = router.handle(Request::new(Method::Get, "/boom").with_header("Accept", "application/json"), &state);
+    let body = s(&r.body);
+    c.ok("internal error, JSON: {\"error\":{\"status\":500,\"code\":\"internal\"…}}", r.status == 500 && body.starts_with("{\"error\":{\"status\":500,\"code\":\"internal\""));
+    c.ok("internal error, JSON: no detail", !body.contains("poisoned") && !body.contains("hunter2"));
+    c.ok("internal error, JSON: application/json", r.header_value(HeaderName::ContentType).as_deref() == Some("application/json"));
+
+    let r = get("/boom-page");
+    c.ok("502 from a page: status kept, Internal page, no detail", r.status == 502 && s(&r.body).contains("Something went wrong") && !s(&r.body).contains("hunter2"));
+    let r = get("/busy");
+    c.ok("503: the Unavailable page, no detail", r.status == 503 && s(&r.body).contains("Temporarily unavailable") && !s(&r.body).contains("hunter2"));
+    let r = get("/bad");
+    c.ok("400: the client text, as written for the client", r.status == 400 && s(&r.body) == "title is empty");
+    let r = get("/nowhere");
+    c.ok("404: the NotFound page with the HTML CSP", r.status == 404 && s(&r.body).contains("Page not found") && r.header_value(HeaderName::ContentSecurityPolicy).is_some());
+    let r = router.handle(Request::new(Method::Post, "/boom").with_header("Host", "localhost"), &state);
+    c.ok("405: the MethodNotAllowed page and Allow", r.status == 405 && s(&r.body).contains("Method not allowed") && r.header_value(HeaderName::Allow).as_deref() == Some("GET, HEAD"));
+
+    // The detail reaches the log only, cleaned: no CR/LF, cut, and the line has no query.
+    let e = Error::internal("line one\r\nforged: line two");
+    let line = e.log_line("GET /boom");
+    c.ok("log line: the detail, with CR/LF replaced", line == "error 500 GET /boom: line one??forged: line two");
+    let long = "x".repeat(1000);
+    c.ok("log line: the detail is cut", Error::internal(&long).log_line("GET /").len() < 360);
+    let mut q = Request::new(Method::Get, "/boom?token=abc123");
+    q.headers.push(("Cookie".to_string(), "s=1".to_string()));
+    c.ok("log line: the request part has no query string", !crate::server::format_request_log(&q).contains("abc123"));
+    c.ok("Error Debug: no internal detail", !format!("{:?}", Error::internal(SECRET_DETAIL)).contains("hunter2"));
+    c.ok("Error::client_text of an internal error is empty", Error::internal(SECRET_DETAIL).client_text().is_empty() && Error::internal("x").is_internal());
+    c.ok("Error::new(400, ..) keeps its client text", Error::new(400, "bad id").client_text() == "bad id" && !Error::new(400, "x").is_internal());
+
+    // Response::from_error (requests that did not parse) uses the default pages too.
+    let r = Response::from_error(&Error::new(500, SECRET_DETAIL));
+    c.ok("Response::from_error: Internal page, no detail", r.status == 500 && !s(&r.body).contains("hunter2"));
+
+    // An app overrides a page on the builder.
+    let custom = Router::<App>::public()
+        .error_page(ErrorKind::NotFound, text("<custom 404>"))
+        .public_page("/", ok_page)
+        .build()
+        .expect("custom pages");
+    let r = custom.handle(Request::new(Method::Get, "/missing"), &state);
+    c.ok("error_page(NotFound, ..): the app's page, status 404", r.status == 404 && s(&r.body) == "&lt;custom 404&gt;");
+}
+
+// ---------------------------------------------------------------- 1b. flash messages
+
+fn policy() -> PolicyDecl {
+    PolicyDecl::new().roles(&["member"]).resource("note", &["view", "create"]).allow("note", "view", Who::Member).allow("note", "create", Who::Member)
+}
+
+pub fn test_access() -> Access {
+    Access::new(policy(), SessionConfig::new(Hmac::new(b"session key for request-safety self-check!"), 3600)).expect("access")
+}
+
+fn sign_in(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    cx.flash_next(welcome())?;
+    let cookie = cx.start_session(7, 1, "member")?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn notes(cx: &Cx, _s: &App, _a: &Allowed) -> Result<Html, Error> {
+    let mut page = cx.flash_html();
+    page.push(post_form(&href("/notes"), vec![submit("Add")]));
+    Ok(page)
+}
+
+fn quiet(_cx: &Cx, _s: &App, _a: &Allowed) -> Result<Response, Error> {
+    Ok(Response::plain_text("no flash read here"))
+}
+
+fn add_note(cx: &Cx, s: &mut App, _a: &Allowed, _o: &mut Outbox) -> Result<Response, Error> {
+    s.count += 1;
+    cx.flash_next(saved())?;
+    Ok(Response::see_other(&href("/")))
+}
+
+fn no_catalogue(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    cx.flash_next(saved())?;
+    Ok(Response::plain_text("unreachable"))
+}
+
+/// The flash router: sign-in sets "Welcome back." bound to the NEW session; POST /notes sets
+/// "Saved."; GET / reads and renders; GET /quiet reads nothing.
+pub fn flash_router() -> Router<App> {
+    Router::<App>::secure(test_access())
+        .flash_messages(catalogue(), flash_key())
+        .public_post_read("/login", sign_in)
+        .page_for("/", Guard::new("note", "view"), notes)
+        .get_for("/quiet", Guard::new("note", "view"), quiet)
+        .post_for("/notes", Guard::new("note", "create"), add_note)
+        .build()
+        .expect("flash router")
+}
+
+fn flash_messages(c: &mut Checks) {
+    let state = RwLock::new(App { count: 0 });
+    let router = flash_router();
+    let login = router.handle(Request::new(Method::Post, "/login").with_header("Host", "localhost"), &state);
+    let session = session_pair(&login);
+    let welcome_cookie = flash_pair(&login);
+    c.ok("sign-in: 303 with a session and a flash cookie", login.status == 303 && !session.is_empty() && welcome_cookie.is_some());
+    c.ok("flash cookie: __Host-flash, fixed attributes", login.flash_cookie().map(|f| s(f.as_bytes()).starts_with("__Host-flash=") && s(f.as_bytes()).ends_with("Secure; HttpOnly; SameSite=Lax")).unwrap_or(false));
+    c.ok("flash response: Cache-Control no-store", login.header_value(HeaderName::CacheControl).as_deref() == Some("no-store"));
+    let welcome_cookie = welcome_cookie.unwrap_or_default();
+    let both = format!("{}; {}", session, welcome_cookie);
+
+    // The flash set at sign-in is bound to the new session: it shows with that session.
+    let page = router.handle(Request::new(Method::Get, "/").with_header("Cookie", &both), &state);
+    c.ok("next page shows the flash once (bound to the session started with it)", s(&page.body).contains("Welcome back.") && s(&page.body).contains("role=\"status\""));
+    c.ok("next page clears the flash cookie", page.flash_cookie().map(|f| s(f.as_bytes()).starts_with("__Host-flash=;")).unwrap_or(false));
+
+    // The same cookie without the session (another browser, anonymous) opens to nothing.
+    let anon = Router::<App>::secure(test_access()).flash_messages(catalogue(), flash_key()).public_page("/", |cx, _| Ok(cx.flash_html())).build().expect("anon router");
+    let r = anon.handle(Request::new(Method::Get, "/").with_header("Cookie", &welcome_cookie), &state);
+    c.ok("a session's flash cookie shows nothing without that session", !s(&r.body).contains("Welcome back."));
+
+    // A handler that does not read the flash does not clear it (a script or asset GET).
+    let r = router.handle(Request::new(Method::Get, "/quiet").with_header("Cookie", &both), &state);
+    c.ok("a handler that reads no flash leaves the cookie alone", r.status == 200 && r.flash_cookie().is_none());
+
+    // A write sets the next flash; the page after shows it.
+    let token = router.access().and_then(|a| a.identify(&Request::new(Method::Get, "/").with_header("Cookie", &session), crate::access::now_seconds()).map(|i| a.csrf_token(&i))).unwrap_or_default();
+    let post = router.handle(
+        Request::new(Method::Post, "/notes")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("X-Cascabel-Csrf", &token),
+        &state,
+    );
+    let saved_cookie = flash_pair(&post).unwrap_or_default();
+    c.ok("POST: 303 with a flash cookie", post.status == 303 && saved_cookie.starts_with("__Host-flash="));
+    let page = router.handle(Request::new(Method::Get, "/").with_header("Cookie", &format!("{}; {}", session, saved_cookie)), &state);
+    c.ok("the page after the write shows Saved.", s(&page.body).contains("Saved."));
+    let tampered = format!("{}; {}0", session, saved_cookie);
+    let page = router.handle(Request::new(Method::Get, "/").with_header("Cookie", &tampered), &state);
+    c.ok("a changed flash cookie shows nothing", !s(&page.body).contains("Saved."));
+
+    // flash_next on a router without a catalogue: a 500 page, the detail logged only.
+    let bare = Router::<App>::public().public_get("/x", no_catalogue).build().expect("bare");
+    let r = bare.handle(Request::new(Method::Get, "/x"), &state);
+    c.ok("flash_next without flash_messages: 500 Internal page", r.status == 500 && !s(&r.body).contains("flash_messages"));
+}
+
+// ---------------------------------------------------------------- 2. sessions, client IP
+
+/// The app state of the session checks: the account epoch a real app keeps in its database.
+pub struct Epochs {
+    pub epoch: RwLock<u64>,
+}
+
+fn epoch_current(state: &Epochs, principal: u64, epoch: u64) -> bool {
+    principal == 7 && state.epoch.read().map(|e| *e == epoch).unwrap_or(false)
+}
+
+fn verified(epoch: u64) -> cascabel_accounts::Verified {
+    match cascabel_accounts::Account::restore(7, true, epoch, 0, 0).and_then(|a| a.sign_in(cascabel_accounts::SignInPolicy::VerifiedOnly)) {
+        Some(v) => v,
+        None => panic!("verified"),
+    }
+}
+
+fn sign_in_verified(cx: &Cx, s: &Epochs) -> Result<Response, Error> {
+    let epoch = s.epoch.read().map(|e| *e).unwrap_or(0);
+    let cookie = cx.start_session_verified(&verified(epoch), 1, "member")?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn sign_in_plain(cx: &Cx, _s: &Epochs) -> Result<Response, Error> {
+    let cookie = cx.start_session(7, 1, "member")?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn whoami(cx: &Cx, _s: &Epochs, _a: &Allowed) -> Result<Response, Error> {
+    Ok(Response::plain_text(&format!("principal {}", cx.subject().map(|x| x.principal()).unwrap_or(0))))
+}
+
+fn ip_of(cx: &Cx, _s: &Epochs) -> Result<Response, Error> {
+    Ok(Response::plain_text(&cx.client_ip().map(|i| i.to_string()).unwrap_or_default()))
+}
+
+fn epoch_router(access: Access, checked: bool) -> Router<Epochs> {
+    let b = Router::<Epochs>::secure(access)
+        .public_post_read("/login", sign_in_verified)
+        .public_post_read("/login-plain", sign_in_plain)
+        .get_for("/me", Guard::new("note", "view"), whoami);
+    let b = if checked { b.session_check(epoch_current) } else { b };
+    b.build().expect("epoch router")
+}
+
+/// State of the gated router: the stored epoch and the router's gate key (an app gives the
+/// key to its second-factor adapter; here a handler attests directly to drive the server).
+pub struct GatedApp {
+    pub epoch: RwLock<u64>,
+    pub key: Option<crate::gate::GateKey>,
+    /// A key handed out by another router's builder.
+    pub foreign: Option<crate::gate::GateKey>,
+}
+
+fn gated_current(state: &GatedApp, principal: u64, epoch: u64) -> bool {
+    principal == 7 && state.epoch.read().map(|e| *e == epoch).unwrap_or(false)
+}
+
+fn gated_epoch(s: &GatedApp) -> u64 {
+    s.epoch.read().map(|e| *e).unwrap_or(0)
+}
+
+fn gated_password(cx: &Cx, s: &GatedApp) -> Result<Response, Error> {
+    let cookie = cx.start_session_verified(&verified(gated_epoch(s)), 1, "member")?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn gated_plain(cx: &Cx, _s: &GatedApp) -> Result<Response, Error> {
+    let cookie = cx.start_session(7, 1, "member")?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn gated_attested(cx: &Cx, s: &GatedApp) -> Result<Response, Error> {
+    let key = match &s.key {
+        Some(k) => k,
+        None => return Err(Error::internal("no key")),
+    };
+    let cookie = cx.start_session_gated(key.attest(&verified(gated_epoch(s))), 1, "member")?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn gated_foreign(cx: &Cx, s: &GatedApp) -> Result<Response, Error> {
+    let key = match &s.foreign {
+        Some(k) => k,
+        None => return Err(Error::internal("no key")),
+    };
+    let cookie = cx.start_session_gated(key.attest(&verified(gated_epoch(s))), 1, "member")?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn gated_whoami(cx: &Cx, _s: &GatedApp, _a: &Allowed) -> Result<Response, Error> {
+    Ok(Response::plain_text(&format!("principal {}", cx.subject().map(|x| x.principal()).unwrap_or(0))))
+}
+
+fn gated_builder(access: Access) -> crate::secure::SecureBuilder<GatedApp> {
+    Router::<GatedApp>::secure(access)
+        .public_post_read("/login", gated_password)
+        .public_post_read("/login-plain", gated_plain)
+        .public_post_read("/login-gated", gated_attested)
+        .public_post_read("/login-foreign", gated_foreign)
+        .get_for("/me", Guard::new("note", "view"), gated_whoami)
+}
+
+/// The second-factor gate (`SecureBuilder::second_factor_gate`, `Cx::mint`): on a gated router
+/// the password evidence and the plain start mint nothing (no cookie, no live session), the
+/// gate's attestation does, a key of another router does not; without a gate the attestation
+/// is refused; `build()` refuses a gate without a session check, and a second gate.
+fn second_factor_gate(c: &mut Checks) {
+    let (b, key) = gated_builder(test_access()).session_check(gated_current).second_factor_gate();
+    let router = b.build().expect("gated router");
+    let (other, foreign) = gated_builder(test_access()).session_check(gated_current).second_factor_gate();
+    let _other = other.build().expect("other gated router");
+    let state = RwLock::new(GatedApp { epoch: RwLock::new(3), key: Some(key), foreign: Some(foreign) });
+    let live = |r: &Router<GatedApp>| r.access().map(|a| a.live_sessions()).unwrap_or(usize::MAX);
+    let post = |r: &Router<GatedApp>, path: &str| r.handle(Request::new(Method::Post, path).with_header("Host", "localhost"), &state);
+    let me = |r: &Router<GatedApp>, cookie: &str| r.handle(Request::new(Method::Get, "/me").with_header("Cookie", cookie), &state);
+
+    let before = live(&router);
+    let r = post(&router, "/login");
+    c.ok("gate: start_session_verified on a gated router is 500 with no Set-Cookie", r.status == 500 && r.set_cookie().is_none());
+    c.ok("gate: ...and registers no session", live(&router) == before && before == 0);
+    let r = post(&router, "/login-plain");
+    c.ok("gate: start_session on a gated router is 500 with no Set-Cookie, no session", r.status == 500 && r.set_cookie().is_none() && live(&router) == 0);
+    let r = post(&router, "/login-foreign");
+    c.ok("gate: a GatePassed made with another router's key is 500, no Set-Cookie, no session", r.status == 500 && r.set_cookie().is_none() && live(&router) == 0);
+    let r = post(&router, "/login-gated");
+    let cookie = session_pair(&r);
+    c.ok("gate: the gate's attestation starts a session (303, cookie, one live session)", r.status == 303 && !cookie.is_empty() && live(&router) == 1);
+    c.ok("gate: the router serves that session", s(&me(&router, &cookie).body) == "principal 7");
+    if let Ok(state) = state.read() {
+        if let Ok(mut e) = state.epoch.write() {
+            *e = 4;
+        }
+    }
+    c.ok("gate: a gated session carries the epoch (a reset ends it through the session check)", !s(&me(&router, &cookie).body).contains("principal 7"));
+
+    // Without a gate: the attestation is refused; the password evidence works as before.
+    let ungated = gated_builder(test_access()).session_check(gated_current).build().expect("ungated router");
+    let r = post(&ungated, "/login-gated");
+    c.ok("no gate: start_session_gated is 500, no Set-Cookie, no session", r.status == 500 && r.set_cookie().is_none() && live(&ungated) == 0);
+    let r = post(&ungated, "/login");
+    c.ok("no gate: start_session_verified starts a session as before", r.status == 303 && !session_pair(&r).is_empty() && live(&ungated) == 1);
+
+    // The builder's checks.
+    let (b, _k) = gated_builder(test_access()).second_factor_gate();
+    let issues = b.build().err().unwrap_or_default();
+    c.ok("gate: build() refuses a gate without a session check", issues.iter().any(|i| i == "second_factor_gate needs session_check"));
+    let (b, _k1) = gated_builder(test_access()).session_check(gated_current).second_factor_gate();
+    let (b, _k2) = b.second_factor_gate();
+    let issues = b.build().err().unwrap_or_default();
+    c.ok("gate: build() refuses a second gate declaration", issues.iter().any(|i| i == "second_factor_gate declared twice"));
+}
+
+fn sessions_and_clients(c: &mut Checks) {
+    use crate::access::{epoch_nonce, nonce_epoch};
+    c.ok("epoch nonce: 8 random bytes then the epoch, read back", nonce_epoch(&epoch_nonce(&[9u8; 8], 0x0102_0304_0506_0708)) == 0x0102_0304_0506_0708 && epoch_nonce(&[0u8; 8], 5).len() == 16);
+    c.ok("epoch nonce: u64::MAX and 0 round-trip", nonce_epoch(&epoch_nonce(&[1u8; 8], u64::MAX)) == u64::MAX && nonce_epoch(&epoch_nonce(&[1u8; 8], 0)) == 0);
+
+    let state = RwLock::new(Epochs { epoch: RwLock::new(3) });
+    let router = epoch_router(test_access(), true);
+    let login = |r: &Router<Epochs>, path: &str| r.handle(Request::new(Method::Post, path).with_header("Host", "localhost"), &state);
+    let me = |r: &Router<Epochs>, cookie: &str| r.handle(Request::new(Method::Get, "/me").with_header("Cookie", cookie), &state);
+
+    let first = session_pair(&login(&router, "/login"));
+    let second = session_pair(&login(&router, "/login"));
+    c.ok("start_session_verified: two sessions of one user", !first.is_empty() && !second.is_empty() && first != second);
+    c.ok("both sessions are current", s(&me(&router, &first).body) == "principal 7" && s(&me(&router, &second).body) == "principal 7");
+    let plain = login(&router, "/login-plain");
+    c.ok("with a session check, plain start_session is refused (500, logged)", plain.status == 500 && plain.set_cookie().is_none());
+
+    // A reset moves the stored epoch: both sessions are refused on their next request.
+    if let Ok(state) = state.read() {
+        if let Ok(mut e) = state.epoch.write() {
+            *e = 4;
+        }
+    }
+    let r1 = me(&router, &first);
+    let r2 = me(&router, &second);
+    c.ok("after the epoch moves, the first session is refused", r1.status == 403 || r1.status == 401 || r1.status == 303);
+    c.ok("after the epoch moves, the second session is refused", r2.status == 403 || r2.status == 401 || r2.status == 303);
+    c.ok("a refused session stays refused (no principal)", !s(&me(&router, &first).body).contains("principal 7"));
+
+    // Another worker (its own live registry, the same key) that never saw the reset: the
+    // session it started before is refused by the check alone.
+    let worker = epoch_router(test_access(), true);
+    if let Ok(state) = state.read() {
+        if let Ok(mut e) = state.epoch.write() {
+            *e = 10;
+        }
+    }
+    let on_worker = session_pair(&login(&worker, "/login"));
+    c.ok("worker B: a session at epoch 10 is current", s(&me(&worker, &on_worker).body) == "principal 7");
+    if let Ok(state) = state.read() {
+        if let Ok(mut e) = state.epoch.write() {
+            *e = 11;
+        }
+    }
+    c.ok("worker B: the reset happened elsewhere; its session is refused", !s(&me(&worker, &on_worker).body).contains("principal 7"));
+    // Control: the same sequence without a session check keeps the session (what the check adds).
+    let unchecked = epoch_router(test_access(), false);
+    let kept = session_pair(&login(&unchecked, "/login"));
+    if let Ok(state) = state.read() {
+        if let Ok(mut e) = state.epoch.write() {
+            *e = 12;
+        }
+    }
+    c.ok("control: without session_check the old session would still be served", s(&me(&unchecked, &kept).body) == "principal 7");
+
+    // revoke_principal ends this process's sessions of one user older than an epoch.
+    let access = std::sync::Arc::new(test_access());
+    let a = access.start(None, 7, 1, 0, crate::access::now_seconds(), Some(1));
+    let b = access.start(None, 8, 1, 0, crate::access::now_seconds(), Some(1));
+    let n = access.revoke_principal(7, Some(2));
+    let alive = |cookie: &crate::access::SessionCookie| {
+        let pair = s(cookie.value().as_bytes()).split(';').next().unwrap_or("").to_string();
+        access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &pair), crate::access::now_seconds()).is_some()
+    };
+    c.ok("revoke_principal(7): user 7's session ended, user 8's kept", n == 1 && !alive(&a) && alive(&b));
+
+    // The client address: the TCP peer, unless the peer is a declared proxy.
+    use std::net::IpAddr;
+    let peer: IpAddr = "10.0.0.2".parse().expect("ip");
+    let client: IpAddr = "203.0.113.9".parse().expect("ip");
+    let plain_router = Router::<Epochs>::public().public_get("/ip", ip_of).build().expect("ip router");
+    let r = plain_router.handle(Request::new(Method::Get, "/ip").with_peer(peer).with_header("X-Forwarded-For", "198.51.100.1"), &state);
+    c.ok("no trusted proxy: X-Forwarded-For is ignored, the peer is the client", s(&r.body) == "10.0.0.2");
+    let proxied = Router::<Epochs>::public().trusted_proxies(&["10.0.0.2", "10.0.0.3"]).public_get("/ip", ip_of).build().expect("proxied");
+    let r = proxied.handle(Request::new(Method::Get, "/ip").with_peer(peer).with_header("X-Forwarded-For", "198.51.100.1, 203.0.113.9, 10.0.0.3"), &state);
+    c.ok("trusted proxies: the rightmost hop they did not add (a client-set left part is ignored)", s(&r.body) == "203.0.113.9");
+    let r = proxied.handle(Request::new(Method::Get, "/ip").with_peer(client).with_header("X-Forwarded-For", "198.51.100.1"), &state);
+    c.ok("a peer that is not a declared proxy: its header is ignored", s(&r.body) == "203.0.113.9");
+    let r = proxied.handle(Request::new(Method::Get, "/ip").with_peer(peer).with_header("X-Forwarded-For", "nonsense"), &state);
+    c.ok("a hop that is not an address: the proxy itself", s(&r.body) == "10.0.0.2");
+    let r = proxied.handle(Request::new(Method::Get, "/ip").with_peer(peer).with_header("X-Forwarded-For", "[2001:db8::1]:443"), &state);
+    c.ok("an IPv6 hop with a port", s(&r.body) == "2001:db8::1");
+    c.ok("ip_halves: IPv4 as ::ffff:a.b.c.d", crate::http::ip_halves(Some(client)) == (0, 0x0000_ffff_cb00_7109));
+    c.ok("trusted_proxies with a non-address stops build()", Router::<Epochs>::public().trusted_proxies(&["proxy.local"]).public_get("/ip", ip_of).build().is_err());
+
+    // json_text: a library's JSON reply, with Retry-After on a refusal.
+    match Response::json_text(429, "{\"ok\":false,\"error\":\"slow_down\"}", Some(60)) {
+        Ok(r) => c.ok("json_text: 429, application/json, Retry-After: 60, no-store", r.status == 429 && r.header_value(HeaderName::ContentType).as_deref() == Some("application/json") && r.header_named("Retry-After").as_deref() == Some("60") && r.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")),
+        Err(_) => c.ok("json_text: 429", false),
+    }
+    c.ok("json_text: a body that is not JSON is refused", Response::json_text(200, "<b>hi</b>", None).is_err());
+}
+
+// ---------------------------------------------------------------- 3. CSRF
+
+fn csrf_page(_cx: &Cx, _s: &App, _a: &Allowed) -> Result<Html, Error> {
+    Ok(crate::view::document(
+        "notes",
+        vec![],
+        vec![
+            post_form(&href("/notes"), vec![submit("Add")]),
+            crate::view::get_form(&href("/search"), vec![submit("Search")]),
+            text("<form method=\"post\"> in text is escaped"),
+        ],
+    ))
+}
+
+fn echo_body(cx: &Cx, _s: &mut App, _a: &Allowed, _o: &mut Outbox) -> Result<Response, Error> {
+    Ok(Response::plain_text(&s(&cx.request().body)))
+}
+
+fn echo_public(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Ok(Response::plain_text(&s(&cx.request().body)))
+}
+
+fn csrf_router() -> crate::secure::SecureBuilder<App> {
+    Router::<App>::secure(test_access())
+        .public_post_read("/login", sign_in_page)
+        .page_for("/", Guard::new("note", "view"), csrf_page)
+        .post_for("/notes", Guard::new("note", "create"), echo_body)
+        .post_for("/hook", Guard::new("note", "create"), echo_body)
+        .public_post_read("/public", echo_public)
+}
+
+/// Signs in and renders a form in the same response (the token of the NEW session).
+fn sign_in_page(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    let cookie = cx.start_session(7, 1, "member")?;
+    Ok(Response::html(post_form(&href("/notes"), vec![submit("Add")])).with_session(cookie))
+}
+
+fn csrf(c: &mut Checks) {
+    let state = RwLock::new(App { count: 0 });
+    let router = csrf_router().build().expect("csrf router");
+    let login = router.handle(Request::new(Method::Post, "/login").with_header("Host", "localhost"), &state);
+    let session = session_pair(&login);
+    let token = router
+        .access()
+        .and_then(|a| a.identify(&Request::new(Method::Get, "/").with_header("Cookie", &session), crate::access::now_seconds()).map(|i| a.csrf_token(&i)))
+        .unwrap_or_default();
+    c.ok("a sign-in response's form carries the new session's token", s(&login.body).contains(&format!("<input type=\"hidden\" name=\"_csrf\" value=\"{}\">", token)) && token.len() == 64);
+
+    let page = router.handle(Request::new(Method::Get, "/").with_header("Cookie", &session), &state);
+    let html = s(&page.body);
+    let field = format!("<input type=\"hidden\" name=\"_csrf\" value=\"{}\">", token);
+    c.ok("session page: the POST form gets the hidden field as its first child", html.contains(&format!("action=\"/notes\">{}", field)) || html.contains(&format!("method=\"post\">{}", field)));
+    c.ok("session page: exactly one field (the GET form gets none, escaped text is not a form)", html.matches("name=\"_csrf\"").count() == 1);
+    c.ok("session page: <meta name=\"cascabel-csrf\"> in <head>", html.contains(&format!("<head><meta name=\"cascabel-csrf\" content=\"{}\">", token)));
+    let anon = Router::<App>::secure(test_access()).public_page("/", |_, _| Ok(post_form(&href("/x"), vec![submit("Go")]))).build().expect("anon");
+    let r = anon.handle(Request::new(Method::Get, "/"), &state);
+    c.ok("an anonymous page gets no token", !s(&r.body).contains("_csrf"));
+
+    let post = |body: &str, content_type: &str, header: Option<&str>, path: &str, cookie: &str| {
+        let mut r = Request::new(Method::Post, path).with_header("Host", "localhost").with_header("Content-Type", content_type).with_body(body.as_bytes());
+        if !cookie.is_empty() {
+            r = r.with_header("Cookie", cookie);
+        }
+        if let Some(h) = header {
+            r = r.with_header("X-Cascabel-Csrf", h);
+        }
+        router.handle(r, &state)
+    };
+    let form = "application/x-www-form-urlencoded";
+    let r = post("title=hi", form, None, "/notes", &session);
+    c.ok("a session POST without the token: 403", r.status == 403);
+    let r = post(&format!("title=hi&_csrf={}", "0".repeat(64)), form, None, "/notes", &session);
+    c.ok("a session POST with a wrong token: 403", r.status == 403);
+    let r = post(&format!("title=hi&_csrf={}&b=2", token), form, None, "/notes", &session);
+    c.ok("the form field: accepted, and the handler's body has no _csrf", r.status == 200 && s(&r.body) == "title=hi&b=2");
+    let r = post(&format!("%5Fcsrf={}&title=hi&_csrf=x", token), form, None, "/notes", &session);
+    c.ok("an encoded %5Fcsrf key is the field too, and every copy is stripped", r.status == 200 && s(&r.body) == "title=hi");
+    let r = post("title=hi", form, Some(&token), "/notes", &session);
+    c.ok("the X-Cascabel-Csrf header: accepted", r.status == 200 && s(&r.body) == "title=hi");
+    let r = post(&format!("_csrf={}&x=1", token), form, None, "/public", "");
+    c.ok("anonymous POST: no token needed, but the field is stripped all the same", r.status == 200 && s(&r.body) == "x=1");
+
+    let boundary = "XyZ";
+    let multipart = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{t}\r\n--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary,
+        t = token
+    );
+    let r = post(&multipart, &format!("multipart/form-data; boundary={}", boundary), None, "/notes", &session);
+    let body = s(&r.body);
+    c.ok("multipart: the _csrf part is accepted", r.status == 200);
+    c.ok("multipart: the handler's body has no _csrf part, the file part intact", !body.contains("_csrf") && !body.contains(&token) && body.contains("filename=\"a.txt\"") && body.contains("hello") && body.starts_with("--XyZ\r\n") && body.ends_with("--XyZ--\r\n"));
+
+    // The opt-out is per route, loud, and shown in the registration table.
+    let b = csrf_router().dangerously_skip_csrf("/hook");
+    let table = crate::secure::registration_table(b.table());
+    c.ok("dangerously_skip_csrf is in the registration table", table.contains("`/hook` | note.create (dangerously_skip_csrf)") || table.contains("/hook` | ") && table.contains("(dangerously_skip_csrf)"));
+    let hooked = b.build().expect("hook router");
+    let login = hooked.handle(Request::new(Method::Post, "/login").with_header("Host", "localhost"), &state);
+    let sess = session_pair(&login);
+    let r = hooked.handle(Request::new(Method::Post, "/hook").with_header("Host", "localhost").with_header("Cookie", &sess).with_header("Content-Type", form).with_body(b"x=1"), &state);
+    c.ok("dangerously_skip_csrf: that route takes a session POST without a token", r.status == 200);
+    let r = hooked.handle(Request::new(Method::Post, "/notes").with_header("Host", "localhost").with_header("Cookie", &sess).with_header("Content-Type", form).with_body(b"x=1"), &state);
+    c.ok("dangerously_skip_csrf: other routes still need it", r.status == 403);
+    c.ok("dangerously_skip_csrf on a path with no write route stops build()", csrf_router().dangerously_skip_csrf("/nowhere").build().is_err());
+
+    // The insertion on its own.
+    let out = s(&crate::csrf::insert_token(b"<html><head><title>t</title></head><body><form method=\"post\" action=\"/a\"><button>x</button></form><form action=\"/s\"></form></body></html>", "T"));
+    c.ok("insert_token: meta after <head>, field in the POST form only", out == "<html><head><meta name=\"cascabel-csrf\" content=\"T\"><title>t</title></head><body><form method=\"post\" action=\"/a\"><input type=\"hidden\" name=\"_csrf\" value=\"T\"><button>x</button></form><form action=\"/s\"></form></body></html>");
+    c.ok("strip_body: another content type is left alone", crate::csrf::strip_body("application/json", b"{\"_csrf\":1}".to_vec()) == b"{\"_csrf\":1}".to_vec());
+}

@@ -1,0 +1,132 @@
+-- The round trip: what the encoder writes for any list of slices, then the last chunk, the
+-- decoder reads back as exactly the slices' concatenation, ending done. Checked by every
+-- verified build of the crate.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, refl,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, ◌∙◌
+from Rattle.cascabel_http_stream.types use Limits
+from Rattle.cascabel_http_stream.specs.Machine use
+    St, next, emit, run, emitted, start, ready, done, hex8, crlf, frame, chunk_bytes, frames, last_chunk,
+    concat, all_fit, is_hex, hex_value, hex_digit
+from Rattle.cascabel_http_stream.specs.Theorems use run-append, emitted-append
+
+-- The states a frame passes through (no trailer field seen, no error).
+abbrev pub sz : Limits → ℕ → ℕ → ℕ → St
+sz l t v j = record { lim = l; phase = 1; n = v; line = j; total = t; count = 0; error = 0; name = [] }
+
+abbrev pub dat : Limits → ℕ → ℕ → St
+dat l t v = record { lim = l; phase = 5; n = v; line = 0; total = t; count = 0; error = 0; name = [] }
+
+abbrev pub dend : Limits → ℕ → St
+dend l t = record { lim = l; phase = 6; n = 0; line = 0; total = t; count = 0; error = 0; name = [] }
+
+pub len-append : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+len-append [] ys = grind
+len-append (x ∷ xs) ys = let ih = len-append xs ys in grind (ih)
+
+pub hex-digit-ok : (k : ℕ) → k < 16 → (is_hex (hex_digit k) ≡ true) × (hex_value (hex_digit k) ≡ k)
+hex-digit-ok k below = (grind (below), grind (below))
+
+pub first-digit : (l : Limits) (t k : ℕ) → k < 16 → k ≤ l.max_chunk → next (ready l t) (hex_digit k) ≡ sz l t k 1
+first-digit l t k below fits = let h = hex-digit-ok k below in grind (h.0, h.1, fits)
+
+pub more-digit : (l : Limits) (t v j k w : ℕ) → k < 16 → j < 16 → v < 4294967296 → v * 16 + k ≡ w
+    → w ≤ l.max_chunk → next (sz l t v j) (hex_digit k) ≡ sz l t w (j + 1)
+more-digit l t v j k w below short small sum fits =
+    let h = hex-digit-ok k below in grind (h.0, h.1, short, small, sum, fits)
+
+-- The 8 size digits: from `ready`, the decoder has read the size and emitted nothing.
+pub hex8-run : (l : Limits) (t n : ℕ) → n < 4294967296 → n ≤ l.max_chunk
+    → (run (ready l t) (hex8 n) ≡ sz l t n 8) × (emitted (ready l t) (hex8 n) ≡ [])
+hex8-run l t n small fits =
+    let s0 = first-digit l t (n / 268435456 % 16) (omega) (omega (small, fits)) in
+    let s1 = more-digit l t (n / 268435456 % 16) 1 (n / 16777216 % 16) (n / 16777216) (omega) (omega)
+        (omega small) (omega small) (omega (small, fits)) in
+    let s2 = more-digit l t (n / 16777216) 2 (n / 1048576 % 16) (n / 1048576) (omega) (omega)
+        (omega small) (omega small) (omega (small, fits)) in
+    let s3 = more-digit l t (n / 1048576) 3 (n / 65536 % 16) (n / 65536) (omega) (omega)
+        (omega small) (omega small) (omega (small, fits)) in
+    let s4 = more-digit l t (n / 65536) 4 (n / 4096 % 16) (n / 4096) (omega) (omega)
+        (omega small) (omega small) (omega (small, fits)) in
+    let s5 = more-digit l t (n / 4096) 5 (n / 256 % 16) (n / 256) (omega) (omega)
+        (omega small) (omega small) (omega (small, fits)) in
+    let s6 = more-digit l t (n / 256) 6 (n / 16 % 16) (n / 16) (omega) (omega)
+        (omega small) (omega small) (omega (small, fits)) in
+    let s7 = more-digit l t (n / 16) 7 (n % 16) n (omega) (omega)
+        (omega small) (omega small) fits in
+    (grind (s0, s1, s2, s3, s4, s5, s6, s7), grind (s0, s1, s2, s3, s4, s5, s6, s7))
+
+-- CR LF after the size: the data begins, if it fits in what is left of `max_total`.
+pub size-crlf : (l : Limits) (t n : ℕ) → 0 < n → t + n ≤ l.max_total
+    → (run (sz l t n 8) crlf ≡ dat l t n) × (emitted (sz l t n 8) crlf ≡ [])
+size-crlf l t n pos within = (grind (pos, within), grind (pos, within))
+
+-- The data: every byte emitted, then CR LF is due.
+pub data-run : (c : List ℕ) (l : Limits) (t : ℕ) → 0 < length c → t + length c ≤ l.max_total
+    → (run (dat l t (length c)) c ≡ dend l (t + length c)) × (emitted (dat l t (length c)) c ≡ c)
+data-run [] l t pos within = absurd (grind (pos))
+data-run (x ∷ []) l t pos within = (grind (within), grind (within))
+data-run (x ∷ y ∷ rest) l t pos within =
+    let ih = data-run (y ∷ rest) l (t + 1) (grind) (grind (within)) in
+    let s : next (dat l t (length (x ∷ y ∷ rest))) x ≡ dat l (t + 1) (length (y ∷ rest)) = grind (within) in
+    let e : emit (dat l t (length (x ∷ y ∷ rest))) x ≡ x ∷ [] = grind (within) in
+    (grind (ih.0, s), grind (ih.1, s, e))
+
+pub data-end : (l : Limits) (t : ℕ) → (run (dend l t) crlf ≡ ready l t) × (emitted (dend l t) crlf ≡ [])
+data-end l t = (grind, grind)
+
+-- One frame: from `ready`, back to `ready` with the chunk emitted.
+pub frame-run : (l : Limits) (t : ℕ) (c : List ℕ) → 0 < length c → length c < 4294967296
+    → length c ≤ l.max_chunk → t + length c ≤ l.max_total
+    → (run (ready l t) (frame c) ≡ ready l (t + length c)) × (emitted (ready l t) (frame c) ≡ c)
+frame-run l t c pos small fits within =
+    let n = length c in
+    let h = hex8-run l t n small fits in
+    let z = size-crlf l t n pos within in
+    let d = data-run c l t pos within in
+    let e = data-end l (t + n) in
+    let r1 = run-append (ready l t) (hex8 n) (crlf ++ (c ++ crlf)) in
+    let r2 = run-append (sz l t n 8) crlf (c ++ crlf) in
+    let r3 = run-append (dat l t n) c crlf in
+    let m1 = emitted-append (ready l t) (hex8 n) (crlf ++ (c ++ crlf)) in
+    let m2 = emitted-append (sz l t n 8) crlf (c ++ crlf) in
+    let m3 = emitted-append (dat l t n) c crlf in
+    (grind (h.0, z.0, d.0, e.0, r1, r2, r3),
+     grind (h.0, h.1, z.0, z.1, d.0, d.1, e.0, e.1, m1, m2, m3, append-nil c))
+
+-- Any list of slices (empty ones write nothing).
+pub frames-run : (l : Limits) (cs : List (List ℕ)) (t : ℕ) → all_fit l.max_chunk cs ≡ true
+    → t + length (concat cs) ≤ l.max_total
+    → (run (ready l t) (frames cs) ≡ ready l (t + length (concat cs))) × (emitted (ready l t) (frames cs) ≡ concat cs)
+frames-run l [] t fit within = (grind, refl)
+frames-run l ([] ∷ rest) t fit within =
+    let ih = frames-run l rest t (grind (fit)) (grind (within)) in
+    (grind (ih.0), grind (ih.1))
+frames-run l ((x ∷ xs) ∷ rest) t fit within =
+    let c = x ∷ xs in
+    let la = len-append c (concat rest) in
+    let f = frame-run l t c (grind) (grind (fit)) (grind (fit)) (grind (within, la)) in
+    let ih = frames-run l rest (t + length c) (grind (fit)) (grind (within, la)) in
+    let r = run-append (ready l t) (frame c) (frames rest) in
+    let m = emitted-append (ready l t) (frame c) (frames rest) in
+    (grind (f.0, ih.0, r, la), grind (f.0, f.1, ih.1, m))
+
+-- The last chunk with no trailer field: done.
+pub last-run : (l : Limits) (t : ℕ) → (run (ready l t) last_chunk ≡ done l t) × (emitted (ready l t) last_chunk ≡ [])
+last-run l t = (grind, grind)
+
+-- The theorem.
+pub round_trip : (l : Limits) (cs : List (List ℕ)) → all_fit l.max_chunk cs ≡ true
+    → length (concat cs) ≤ l.max_total
+    → (run (start l) (frames cs ++ last_chunk) ≡ done l (length (concat cs)))
+      × (emitted (start l) (frames cs ++ last_chunk) ≡ concat cs)
+round_trip l cs fit within =
+    let f = frames-run l cs 0 fit (grind (within)) in
+    let e = last-run l (0 + length (concat cs)) in
+    let r = run-append (ready l 0) (frames cs) last_chunk in
+    let m = emitted-append (ready l 0) (frames cs) last_chunk in
+    (grind (f.0, e.0, r), grind (f.0, f.1, e.1, m, append-nil (concat cs)))

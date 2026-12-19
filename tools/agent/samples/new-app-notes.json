@@ -1,0 +1,396 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "apps/notes",
+  "root": "/workspace/scratch/lanes/lib-agentkit/mod",
+  "commit": null,
+  "started": "2026-12-18T22:30:12Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 1.42,
+      "summary": "15 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_core",
+        "cascabel_json",
+        "cascabel_ws",
+        "cascabel_authz",
+        "cascabel_config",
+        "client_expr",
+        "cascabel",
+        "client_js",
+        "client_runtime",
+        "db_schema",
+        "db_query",
+        "db_sqlite",
+        "db_runtime",
+        "cascabel_forms",
+        "cascabel_scope"
+      ],
+      "own_crates": [],
+      "binaries": [
+        "notes"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.17
+        },
+        {
+          "what": "interface cascabel_core",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_core",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "object cascabel_core",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_json",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_json",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "object cascabel_json",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "interface cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_config",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_config",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "object cascabel_config",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "interface client_expr",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "bodies client_expr",
+          "exit": 0,
+          "seconds": 0.04
+        },
+        {
+          "what": "object client_expr",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "interface cascabel",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "bodies cascabel",
+          "exit": 0,
+          "seconds": 0.09
+        },
+        {
+          "what": "object cascabel",
+          "exit": 0,
+          "seconds": 0.07
+        },
+        {
+          "what": "interface client_js",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies client_js",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object client_js",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface client_runtime",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies client_runtime",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object client_runtime",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface db_schema",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies db_schema",
+          "exit": 0,
+          "seconds": 0.04
+        },
+        {
+          "what": "object db_schema",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "interface db_query",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies db_query",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "object db_query",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "interface db_sqlite",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies db_sqlite",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "object db_sqlite",
+          "exit": 0,
+          "seconds": 0.06
+        },
+        {
+          "what": "interface db_runtime",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies db_runtime",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "object db_runtime",
+          "exit": 0,
+          "seconds": 0.06
+        },
+        {
+          "what": "interface cascabel_forms",
+          "exit": 0,
+          "seconds": 0.04
+        },
+        {
+          "what": "bodies cascabel_forms",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "object cascabel_forms",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "interface cascabel_scope",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "bodies cascabel_scope",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "object cascabel_scope",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "link notes",
+          "exit": 0,
+          "seconds": 0.08
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 1.16,
+      "summary": "1 self-check binaries, 15 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "notes",
+          "args": [
+            "--self-check"
+          ],
+          "exit": 0,
+          "seconds": 1.16,
+          "passed": true,
+          "checks": 15,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "notes self-check: 15 checks, 0 failed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/selfcheck-notes.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "no must-not-compile demo with `// expect:`",
+      "diagnostics": [],
+      "results": []
+    },
+    {
+      "name": "verify",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "no BUILD.bazel with a rattle rule in this folder: nothing is proved",
+      "diagnostics": []
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.01,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "apps/notes",
+          "surface": {
+            "public_functions": 0,
+            "with_ensures": 0,
+            "with_requires": 0,
+            "total": 0,
+            "ghost_invariants": 0,
+            "dialects": [
+              "rs"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "build-trust",
+              "file": null,
+              "line": 0,
+              "item": "/workspace/scratch/lanes/lib-agentkit/mod/apps/notes",
+              "message": "no BUILD.bazel: nothing is proved"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "apps/notes/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": false,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "notes",
+      "dir": "apps/notes",
+      "verdict": "no_build_file",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [],
+      "open": [],
+      "contracted": []
+    }
+  ],
+  "diagnostics": [],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 1
+  },
+  "next_actions": [],
+  "gate": {
+    "passed": true,
+    "failed_steps": [],
+    "proved_only_if_verify_ran": true,
+    "meaning": "every step that ran passed"
+  },
+  "seconds": 2.6
+}

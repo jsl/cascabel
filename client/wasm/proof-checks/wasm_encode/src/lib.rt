@@ -1,0 +1,177 @@
+//! `leb_u32`, `leb_s64`, `leb_s32`, `mem`, and `encode_instr` of client/wasm/src/encode.rt
+//! (with enums from client/wasm/src/ast.rt; function bodies copied unchanged), with contracts
+//! for appending spec bytes and LEB128/instruction round-trip decoding.
+
+#![targets("x86_64-linux")]
+
+#[derive(Clone, Copy)]
+pub enum ValType { I32, I64 }
+
+#[derive(Clone, Copy)]
+pub enum Rel32 { Eq, Ne, LtU, GtU, LeU, GeU }
+
+#[derive(Clone, Copy)]
+pub enum Bin32 { Add, Sub, Mul, And, Or }
+
+#[derive(Clone, Copy)]
+pub enum Rel64 { Eq, Ne, LtS, GtS, LeS, GeS }
+
+#[derive(Clone, Copy)]
+pub enum Bin64 { Add, Sub, Mul, DivS, RemS }
+
+#[derive(Clone, Copy)]
+pub enum Instr {
+    Unreachable,
+    Block,
+    Loop,
+    If,
+    Else,
+    End,
+    Br(u32),
+    BrIf(u32),
+    Return,
+    Call(u32),
+    Drop,
+    Select,
+    LocalGet(u32),
+    LocalSet(u32),
+    LocalTee(u32),
+    GlobalGet(u32),
+    GlobalSet(u32),
+    I32Load(u32),
+    I64Load(u32),
+    I32Load8U(u32),
+    I32Store(u32),
+    I64Store(u32),
+    I32Store8(u32),
+    I32Const(u32),
+    I64Const(u64),
+    I32Eqz,
+    I32Rel(Rel32),
+    I32Bin(Bin32),
+    I64Eqz,
+    I64Rel(Rel64),
+    I64Bin(Bin64),
+    I32WrapI64,
+    I64ExtendI32U,
+}
+
+#[total]
+pub fn leb_u32(out: &mut Vec<u8>, v: u32)
+    ensures appends { out.new ≡ out.old ++ specs.leb_u v }
+    ensures decodes { specs.U32Decodes v }
+{
+    let mut x = v;
+    let mut more = true;
+    while more {
+        let b = (x & 127) as u8;
+        x = x >> 7;
+        if x == 0 {
+            out.push(b);
+            more = false;
+        } else {
+            out.push(b | 128);
+        }
+    }
+}
+
+#[total]
+pub fn leb_s64(out: &mut Vec<u8>, v: i64)
+    ensures appends { out.new ≡ out.old ++ specs.leb_s_z v }
+    ensures decodes { specs.S64Decodes v }
+{
+    let mut x = v;
+    let mut more = true;
+    let mut guard = 0;
+    while more && guard < 10 {
+        let b = (x & 127) as u8;
+        x = x >> 7;
+        let sign = (b & 64) != 0;
+        if (x == 0 && !sign) || (x == -1 && sign) {
+            out.push(b);
+            more = false;
+        } else {
+            out.push(b | 128);
+        }
+        guard += 1;
+    }
+}
+
+#[total]
+pub fn leb_s32(out: &mut Vec<u8>, v: u32)
+    ensures appends { out.new ≡ out.old ++ specs.leb_s 32 v }
+    ensures decodes { specs.S32Decodes v }
+{
+    let x: i64 = if v >= 0x8000_0000 { (v as i64) - 4294967296 } else { v as i64 };
+    leb_s64(out, x);
+}
+
+#[total]
+fn mem(out: &mut Vec<u8>, op: u8, offset: u32)
+    ensures appends { out.new ≡ out.old ++ specs.enc_mem op offset }
+{
+    out.push(op);
+    out.push(0);
+    leb_u32(out, offset);
+}
+
+#[total]
+pub fn encode_instr(out: &mut Vec<u8>, i: Instr)
+    ensures appends { out.new ≡ out.old ++ specs.enc_instr i }
+    ensures decodes { specs.InstrDecodes i }
+{
+    match i {
+        Instr::Unreachable => out.push(0x00),
+        Instr::Block => { out.push(0x02); out.push(0x40); }
+        Instr::Loop => { out.push(0x03); out.push(0x40); }
+        Instr::If => { out.push(0x04); out.push(0x40); }
+        Instr::Else => out.push(0x05),
+        Instr::End => out.push(0x0B),
+        Instr::Br(l) => { out.push(0x0C); leb_u32(out, l); }
+        Instr::BrIf(l) => { out.push(0x0D); leb_u32(out, l); }
+        Instr::Return => out.push(0x0F),
+        Instr::Call(f) => { out.push(0x10); leb_u32(out, f); }
+        Instr::Drop => out.push(0x1A),
+        Instr::Select => out.push(0x1B),
+        Instr::LocalGet(x) => { out.push(0x20); leb_u32(out, x); }
+        Instr::LocalSet(x) => { out.push(0x21); leb_u32(out, x); }
+        Instr::LocalTee(x) => { out.push(0x22); leb_u32(out, x); }
+        Instr::GlobalGet(x) => { out.push(0x23); leb_u32(out, x); }
+        Instr::GlobalSet(x) => { out.push(0x24); leb_u32(out, x); }
+        Instr::I32Load(o) => mem(out, 0x28, o),
+        Instr::I64Load(o) => mem(out, 0x29, o),
+        Instr::I32Load8U(o) => mem(out, 0x2D, o),
+        Instr::I32Store(o) => mem(out, 0x36, o),
+        Instr::I64Store(o) => mem(out, 0x37, o),
+        Instr::I32Store8(o) => mem(out, 0x3A, o),
+        Instr::I32Const(v) => { out.push(0x41); leb_s32(out, v); }
+        Instr::I64Const(v) => {
+            out.push(0x42);
+            let half: i64 = 0x4000_0000_0000_0000;
+            let x: i64 = if v >= 0x8000_0000_0000_0000 {
+                (((v & 0x7FFF_FFFF_FFFF_FFFF) as i64) - half) - half
+            } else {
+                v as i64
+            };
+            leb_s64(out, x);
+        }
+        Instr::I32Eqz => out.push(0x45),
+        Instr::I32Rel(r) => out.push(match r {
+            Rel32::Eq => 0x46, Rel32::Ne => 0x47, Rel32::LtU => 0x49,
+            Rel32::GtU => 0x4B, Rel32::LeU => 0x4D, Rel32::GeU => 0x4F,
+        }),
+        Instr::I32Bin(b) => out.push(match b {
+            Bin32::Add => 0x6A, Bin32::Sub => 0x6B, Bin32::Mul => 0x6C, Bin32::And => 0x71, Bin32::Or => 0x72,
+        }),
+        Instr::I64Eqz => out.push(0x50),
+        Instr::I64Rel(r) => out.push(match r {
+            Rel64::Eq => 0x51, Rel64::Ne => 0x52, Rel64::LtS => 0x53,
+            Rel64::GtS => 0x55, Rel64::LeS => 0x57, Rel64::GeS => 0x59,
+        }),
+        Instr::I64Bin(b) => out.push(match b {
+            Bin64::Add => 0x7C, Bin64::Sub => 0x7D, Bin64::Mul => 0x7E, Bin64::DivS => 0x7F, Bin64::RemS => 0x81,
+        }),
+        Instr::I32WrapI64 => out.push(0xA7),
+        Instr::I64ExtendI32U => out.push(0xAD),
+    }
+}

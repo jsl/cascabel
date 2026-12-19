@@ -1,0 +1,422 @@
+//! Upload declarations and the checks of a body against them: `accept`, `receive`. `Accepted`
+//! is at the crate root.
+
+use crate::*;
+
+// ---------------------------------------------------------------------------
+// Declarations: what an app accepts
+// ---------------------------------------------------------------------------
+
+/// One upload field of a form: its name, the largest file it takes, the kinds it takes
+/// (by sniffing), and who may download what is stored. A plain value; `Uploads::new`
+/// checks it.
+#[derive(Clone, Copy)]
+pub struct UploadDecl {
+    field: &'static [u8],
+    max_bytes: u64,
+    kinds: KindSet,
+    visibility: Visibility,
+}
+
+impl UploadDecl {
+    /// A field whose files only the uploader's account can read (the default).
+    #[total]
+    pub fn private(field: &'static [u8], kinds: &[Kind], max_bytes: u64) -> UploadDecl {
+        UploadDecl { field, max_bytes, kinds: KindSet::of(kinds), visibility: Visibility::TenantPrivate }
+    }
+
+    /// A field whose files anyone with the link can read. Say so on purpose.
+    #[total]
+    pub fn public(field: &'static [u8], kinds: &[Kind], max_bytes: u64) -> UploadDecl {
+        UploadDecl { field, max_bytes, kinds: KindSet::of(kinds), visibility: Visibility::Public }
+    }
+
+    #[total]
+    pub fn field(&self) -> &'static [u8] {
+        self.field
+    }
+
+    #[total]
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    #[total]
+    pub fn kinds(&self) -> KindSet {
+        self.kinds
+    }
+
+    #[total]
+    pub fn visibility(&self) -> Visibility {
+        self.visibility
+    }
+}
+
+/// Why a set of declarations was refused at start-up.
+#[derive(Clone, Copy)]
+pub enum DeclError {
+    /// A field name is not 1 to 64 bytes of `[A-Za-z0-9_.-]`.
+    FieldName,
+    /// Two declarations name the same field.
+    DuplicateDecl,
+    /// A declaration accepts no kind.
+    NoKinds,
+    /// A declaration's size is 0 or over `MAX_FILE_BYTES`.
+    FileSize,
+    /// More than `MAX_UPLOAD_FIELDS` declarations, or none.
+    FieldCount,
+    /// The text-field allowance is over `MAX_TEXT_FIELDS` or `MAX_TEXT_BYTES`.
+    TextAllowance,
+    /// Everything together could exceed `MAX_BODY_BYTES`.
+    BodySize,
+}
+
+impl DeclError {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            DeclError::FieldName => "files.decl.field_name",
+            DeclError::DuplicateDecl => "files.decl.duplicate_field",
+            DeclError::NoKinds => "files.decl.no_kinds",
+            DeclError::FileSize => "files.decl.file_size",
+            DeclError::FieldCount => "files.decl.field_count",
+            DeclError::TextAllowance => "files.decl.text_allowance",
+            DeclError::BodySize => "files.decl.body_size",
+        }
+    }
+}
+
+/// The checked upload declarations of one form, and the room it has for plain fields.
+#[derive(Drop)]
+pub struct Uploads {
+    decls: Vec<UploadDecl>,
+    text_fields: usize,
+    text_bytes: usize,
+    ghost sized: {
+        (length decls ≤ 32) × (text_fields ≤ 64) × (text_bytes ≤ 65536)
+    },
+}
+
+impl Uploads {
+    /// Checks `decls` (no room for plain fields; see `with_text_fields`).
+    #[total]
+    pub fn new(decls: &[UploadDecl]) -> Result<Uploads, DeclError> {
+        Uploads::with_text_fields(decls, 0, 0)
+    }
+
+    /// Checks `decls` and allows up to `count` plain fields of up to `max_bytes` each.
+    #[total]
+    pub fn with_text_fields(decls: &[UploadDecl], count: usize, max_bytes: usize) -> Result<Uploads, DeclError> {
+        let n = decls.len();
+        if n == 0 || n > MAX_UPLOAD_FIELDS {
+            return Err(DeclError::FieldCount);
+        }
+        if count > MAX_TEXT_FIELDS || max_bytes > MAX_TEXT_BYTES {
+            return Err(DeclError::TextAllowance);
+        }
+        let mut kept: Vec<UploadDecl> = Vec::new();
+        let mut total: u64 = 0;
+        let mut i: usize = 0;
+        while i < n {
+            let d = decls[i];
+            if !is_field_name(d.field) {
+                return Err(DeclError::FieldName);
+            }
+            if d.kinds.is_empty() {
+                return Err(DeclError::NoKinds);
+            }
+            if d.max_bytes == 0 || d.max_bytes > MAX_FILE_BYTES {
+                return Err(DeclError::FileSize);
+            }
+            let mut j: usize = 0;
+            while j < i {
+                if same(decls[j].field, d.field) {
+                    return Err(DeclError::DuplicateDecl);
+                }
+                j += 1;
+            }
+            total = sat_add(total, sat_add(d.max_bytes, PART_OVERHEAD));
+            kept.push(d);
+            i += 1;
+        }
+        total = sat_add(total, sat_add(sat_mul(count as u64, sat_add(max_bytes as u64, PART_OVERHEAD)), PART_OVERHEAD));
+        if total > MAX_BODY_BYTES {
+            return Err(DeclError::BodySize);
+        }
+        Ok(Uploads { decls: kept, text_fields: count, text_bytes: max_bytes })
+    }
+
+    /// The declarations, in order.
+    #[total]
+    pub fn decls(&self) -> &[UploadDecl] {
+        self.decls.as_slice()
+    }
+
+    #[total]
+    pub fn text_fields(&self) -> usize {
+        self.text_fields
+    }
+
+    #[total]
+    pub fn text_bytes(&self) -> usize {
+        self.text_bytes
+    }
+
+    /// The parser limits these declarations imply: one part per upload field and per
+    /// plain field, `PART_OVERHEAD` bytes of headers per part, and a body no larger than
+    /// every field at its largest. The server reads no more than `max_total` bytes.
+    #[total]
+    pub fn limits(&self) -> Limits {
+        let mut total: u64 = PART_OVERHEAD;
+        for d in self.decls.iter() {
+            total = sat_add(total, sat_add(d.max_bytes, PART_OVERHEAD));
+        }
+        total = sat_add(total, sat_mul(self.text_fields as u64, sat_add(self.text_bytes as u64, PART_OVERHEAD)));
+        Limits {
+            max_parts: self.decls.len() + self.text_fields,
+            max_header_bytes: PART_OVERHEAD as usize,
+            max_total: total as usize,
+        }
+    }
+
+    /// The declaration of `field`, if any.
+    #[total]
+    pub fn decl(&self, field: &[u8]) -> Option<UploadDecl> {
+        for d in self.decls.iter() {
+            if same(d.field, field) {
+                return Some(*d);
+            }
+        }
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Checking a body against the declarations
+// ---------------------------------------------------------------------------
+
+/// Why an upload was refused. `code()` is stable and machine-readable.
+#[derive(Clone, Copy)]
+pub enum UploadError {
+    /// The body itself was refused.
+    Multipart(Refusal),
+    /// A file arrived for a field that is not declared.
+    UnknownField,
+    /// Two files, or two values, for one field.
+    DuplicateField,
+    /// A declared upload field carried plain text instead of a file.
+    NotAFile,
+    /// A file with no bytes.
+    EmptyFile,
+    /// A file over its field's `max_bytes`.
+    FileTooLarge,
+    /// A file whose bytes match no kind.
+    UnrecognisedKind,
+    /// A file of a kind its field does not accept.
+    KindNotAllowed,
+    /// More plain fields than declared.
+    TooManyFields,
+    /// A plain field longer than declared.
+    FieldTooLong,
+    /// A plain field that is not UTF-8 text.
+    FieldNotText,
+}
+
+impl UploadError {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            UploadError::Multipart(r) => r.code(),
+            UploadError::UnknownField => "files.upload.unknown_field",
+            UploadError::DuplicateField => "files.upload.duplicate_field",
+            UploadError::NotAFile => "files.upload.not_a_file",
+            UploadError::EmptyFile => "files.upload.empty_file",
+            UploadError::FileTooLarge => "files.upload.too_large",
+            UploadError::UnrecognisedKind => "files.upload.unrecognised_kind",
+            UploadError::KindNotAllowed => "files.upload.kind_not_allowed",
+            UploadError::TooManyFields => "files.upload.too_many_fields",
+            UploadError::FieldTooLong => "files.upload.field_too_long",
+            UploadError::FieldNotText => "files.upload.field_not_text",
+        }
+    }
+}
+
+impl Accepted {
+    #[total]
+    pub fn field(&self) -> &'static [u8] {
+        self.field
+    }
+
+    /// The display name (sanitised).
+    #[total]
+    pub fn filename(&self) -> &[u8] {
+        self.filename.as_slice()
+    }
+
+    #[total]
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    #[total]
+    pub fn visibility(&self) -> Visibility {
+        self.visibility
+    }
+
+    #[total]
+    pub fn content(&self) -> &[u8] {
+        self.content.as_slice()
+    }
+
+    #[total]
+    pub fn len(&self) -> usize {
+        self.content.len()
+    }
+}
+
+/// A plain field: its name and UTF-8 value.
+#[derive(Drop)]
+pub struct TextField {
+    name: Vec<u8>,
+    value: Vec<u8>,
+}
+
+impl TextField {
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn value(&self) -> &[u8] {
+        self.value.as_slice()
+    }
+}
+
+/// What a body held: the accepted files, and the plain fields.
+#[derive(Drop)]
+pub struct Received {
+    files: Vec<Accepted>,
+    fields: Vec<TextField>,
+}
+
+impl Received {
+    #[total]
+    pub fn files(&self) -> &[Accepted] {
+        self.files.as_slice()
+    }
+
+    #[total]
+    pub fn fields(&self) -> &[TextField] {
+        self.fields.as_slice()
+    }
+
+    /// Takes the accepted files out.
+    #[total]
+    pub fn into_files(self) -> Vec<Accepted> {
+        let Received { files, fields: _ } = self;
+        files
+    }
+}
+
+/// One file part checked against its declaration.
+#[total]
+pub fn accept(d: &UploadDecl, part: &Part, buf: &[u8]) -> Result<Accepted, UploadError>
+    ensures kind_ok {
+        (a : types.Accepted) → result ≡ Ok a
+        → (specs.sniff a.content ≡ Some a.kind) × (specs.allows d.now.kinds a.kind ≡ true)
+    }
+    ensures size_ok { (a : types.Accepted) → result ≡ Ok a → length a.content ≤ d.now.max_bytes }
+{
+    let data = copy_range(buf, part.start, part.end);
+    let n = data.len();
+    if n == 0 {
+        return Err(UploadError::EmptyFile);
+    }
+    if (n as u64) > d.max_bytes {
+        return Err(UploadError::FileTooLarge);
+    }
+    let kind = match sniff(data.as_slice()) {
+        Some(k) => k,
+        None => return Err(UploadError::UnrecognisedKind),
+    };
+    if !d.kinds.allows(kind) {
+        return Err(UploadError::KindNotAllowed);
+    }
+    let mut filename: Vec<u8> = Vec::new();
+    push_all(&mut filename, part.filename.as_slice());
+    Ok(Accepted {
+        field: d.field,
+        filename,
+        kind,
+        visibility: d.visibility,
+        content: data,
+        max_bytes: d.max_bytes,
+        kinds: d.kinds,
+    })
+}
+
+/// Reads a whole request body against the declarations: the boundary from
+/// `content_type`, the parts within `uploads.limits()`, every file part checked by
+/// `accept` against its field's declaration, every plain part within the declared room.
+/// A declared field that came with no file (a browser sends an empty part when none was
+/// chosen) is simply absent.
+#[total]
+pub fn receive(uploads: &Uploads, content_type: &[u8], body: &[u8]) -> Result<Received, UploadError> {
+    let b = match boundary_of(content_type) {
+        Some(b) => b,
+        None => return Err(UploadError::Multipart(Refusal::BadContentType)),
+    };
+    let limits = uploads.limits();
+    let parts = match parse(body, &b, &limits) {
+        Ok(p) => p,
+        Err(r) => return Err(UploadError::Multipart(r)),
+    };
+    let mut files: Vec<Accepted> = Vec::new();
+    let mut fields: Vec<TextField> = Vec::new();
+    for part in parts.iter() {
+        match uploads.decl(part.name.as_slice()) {
+            Some(d) => {
+                for f in files.iter() {
+                    if same(f.field, d.field) {
+                        return Err(UploadError::DuplicateField);
+                    }
+                }
+                if !part.is_file {
+                    if part.end > part.start {
+                        return Err(UploadError::NotAFile);
+                    }
+                } else {
+                    match accept(&d, part, body) {
+                        Ok(a) => files.push(a),
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            None => {
+                if part.is_file {
+                    return Err(UploadError::UnknownField);
+                }
+                if fields.len() >= uploads.text_fields {
+                    return Err(UploadError::TooManyFields);
+                }
+                for f in fields.iter() {
+                    if same(f.name.as_slice(), part.name.as_slice()) {
+                        return Err(UploadError::DuplicateField);
+                    }
+                }
+                let value = copy_range(body, part.start, part.end);
+                if value.len() > uploads.text_bytes {
+                    return Err(UploadError::FieldTooLong);
+                }
+                if !is_utf8(value.as_slice()) {
+                    return Err(UploadError::FieldNotText);
+                }
+                let mut name: Vec<u8> = Vec::new();
+                push_all(&mut name, part.name.as_slice());
+                fields.push(TextField { name, value });
+            }
+        }
+    }
+    Ok(Received { files, fields })
+}

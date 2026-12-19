@@ -1,0 +1,14 @@
+-- Loop invariants for crate `cascabel_civil_tz`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌≡◌
+from Rattle.cascabel_civil_tz.crate.given use zone-table_period-given
+from Rattle.cascabel_civil_tz.specs use table_period
+
+-- What is left to scan, from the current period, gives the same answer as the whole table.
+abbrev pub zone-table_period {𝓁} : zone-table_period-given {𝓁, _}
+zone-table_period = record {
+  loop-tr = λ now. table_period now.current now.tr-iterator now.t ≡ table_period now.args.initial now.args.transitions.now now.args.t;
+}

@@ -1,0 +1,18 @@
+# Entries the root build.sh needs for the test kit (name path deps...), in dependency order.
+# crate: add to CRATES after cascabel_scope (db_schema and cascabel must come first)
+cascabel_testkit testkit/src/lib.rt core std db_schema
+cascabel_testkit_shell testkit/shell/src/lib.rs core std cascabel_core cascabel_json cascabel_authz client_expr cascabel db_schema cascabel_testkit
+# binary: add to binary_line and ALL_BINARIES, and run in check-with-rattle.sh as shown
+testkit_check testkit/tests/self_check.rs core std cascabel_core cascabel_json cascabel_authz client_expr cascabel db_schema cascabel_testkit cascabel_testkit_shell
+testkit_minimal testkit/examples/minimal.rs core std cascabel_core cascabel_json cascabel_authz client_expr cascabel db_schema cascabel_testkit cascabel_testkit_shell
+# board_kit needs the board's declarations importable: the proposed integration change makes
+# examples/board/src/app.rs a library crate `board_app` (its items pub; main.rs keeps only
+# main), and board_kit.rs then says `use board_app as board;` instead of `mod board;`. Until
+# then testkit/check-with-rattle.sh builds it from a copy of main.rs with `pub` added. After:
+# board_app examples/board/src/app.rs core std cascabel_core cascabel_authz client_expr cascabel client_runtime db_schema db_query db_sqlite db_runtime cascabel_forms cascabel_config cascabel_scope
+# board_kit testkit/examples/board_kit.rs board_app core std cascabel_core cascabel_authz client_expr cascabel client_runtime db_schema db_query db_sqlite db_runtime cascabel_forms cascabel_config cascabel_scope cascabel_testkit cascabel_testkit_shell
+# run lines for the root check-with-rattle.sh:
+#   "$out/testkit_check"
+#   "$out/testkit_minimal" > /dev/null
+#   "$out/board_kit"
+# or simply: testkit/check-with-rattle.sh (it calls build.sh itself)

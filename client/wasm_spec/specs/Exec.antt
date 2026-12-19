@@ -1,0 +1,522 @@
+-- Execution of the subset (WASM-DESIGN.md §4.2), after the W3C WebAssembly Core Specification
+-- 1.0, §4 "Execution": numerics (§4.3), instructions (§4.4), instantiation and invocation (§4.5).
+--
+-- `exec` is a DEFINITIONAL INTERPRETER: it computes, so it runs by `refl` on real modules
+-- (proofs/Examples.antt) and has an executable twin, src/lib.rs, that is run against V8
+-- (test/node_diff.js). It is an abstract machine over the spec's configurations: the
+-- instructions still to run in the current block, the current block's operand stack, the
+-- current function's locals, the store, and a stack of `Frame`s that stand for the spec's
+-- administrative instructions `label_n{…}` and `frame_n{F}` (§4.2.13 – §4.2.14):
+--   * a block or loop pushes a label frame that keeps what follows its `end` and the operand
+--     stack below it, and its body starts on an empty stack (its block type is empty);
+--   * `br l` pops l label frames and continues at the target ([§4.4.5 br]); `return` pops to
+--     the function's frame ([§4.4.5 return]); a call pushes a frame ([§4.4.7 invoke]).
+-- One unit of fuel is spent per instruction executed and nothing else: ending a block,
+-- leaving a function and the like are free. With no fuel left before an instruction, the
+-- result is `timeout`.
+--
+-- `stuck` is what the official semantics leaves undefined (a run-time type error, an index
+-- out of range): it is distinct from `trap`, so a theorem never depends silently on validity.
+-- A trap keeps the store as it was at the trap: stores made before it persist (checked against
+-- V8 by test/node_diff.js; the reason for the commit protocol of WASM-DESIGN.md §2.4).
+--
+-- Each clause of `exec1` names its reduction rule, as `[§4.x.y rule]`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_and, bit_or
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from Rattle.wasm_spec.specs.Syntax use
+    ValType, i32, i64, Rel32, Bin32, Rel64, Bin64, Instr, Instrs, instrs_list,
+    unreachable, block, loop, if_, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u,
+    FuncType, Func, ExportDesc, func, memory, Module
+from Rattle.wasm_spec.specs.Binary use obind
+from Rattle.wasm_spec.specs.Valid use nth, len, reverse_onto, bytes_eqb
+
+-- ---------------------------------------------------------------------------
+-- Runtime structure (§4.2)
+-- ---------------------------------------------------------------------------
+
+-- [§4.2.1 val]: i32.const c | i64.const c, by their unsigned representatives.
+pub data Val : Type 0 where
+  v32 : ℕ → Val
+  v64 : ℕ → Val
+
+-- [§4.2.3 store], restricted: the one memory's bytes (pages × 65536 of them) and the
+-- globals' values. Functions are the module's own; there are no tables.
+pub record Store : Type 0 where
+  pub mem : List ℕ
+  pub globals : List Val
+
+-- What one sequence of instructions runs on: the operand stack (top first), the current
+-- frame's locals ([§4.2.13 frame]), the store.
+pub record Machine : Type 0 where
+  pub stack : List Val
+  pub locals : List Val
+  pub store : Store
+
+-- How a sequence of instructions ended:
+--   done        it ran to its end
+--   branch n    a `br` (or `br_if`) left it to the n-th enclosing label outside it
+--   returned    a `return` left it, outside any function frame
+--   trap        a trap, with the store at that moment
+--   stuck       no reduction rule applies (cannot happen in a valid module)
+--   timeout     the fuel ran out before an instruction
+pub data Res : Type 0 where
+  done : Machine → Res
+  branch : ℕ → Machine → Res
+  returned : Machine → Res
+  trap : Store → Res
+  stuck : Res
+  timeout : Res
+
+abbrev pub machine : List Val → List Val → Store → Machine
+machine st lo s = record { stack = st; locals = lo; store = s }
+
+-- ---------------------------------------------------------------------------
+-- Numerics (§4.3), on ℕ modulo 2^32 and 2^64
+-- ---------------------------------------------------------------------------
+
+abbrev pub w32 : ℕ
+w32 = 4294967296
+
+abbrev pub w64 : ℕ
+w64 = 18446744073709551616
+
+abbrev pub half64 : ℕ
+half64 = 9223372036854775808
+
+-- [§4.3.1 bool]
+abbrev pub bool32 : Bool → ℕ
+bool32 b = cond b 1 0
+
+-- [§4.3.2 ieq, ine, ilt_u, igt_u, ile_u, ige_u] at N = 32
+abbrev pub rel32 : Rel32 → ℕ → ℕ → Bool
+rel32 Rel32.eq a b = eqb a b
+rel32 Rel32.ne a b = not (eqb a b)
+rel32 Rel32.lt_u a b = ltb a b
+rel32 Rel32.gt_u a b = ltb b a
+rel32 Rel32.le_u a b = leb a b
+rel32 Rel32.ge_u a b = leb b a
+
+-- [§4.3.2 iadd, isub, imul, iand, ior] at N = 32
+abbrev pub bin32 : Bin32 → ℕ → ℕ → ℕ
+bin32 Bin32.add a b = (a + b) % w32
+bin32 Bin32.sub a b = (a + w32 - b) % w32
+bin32 Bin32.mul a b = (a * b) % w32
+bin32 Bin32.and a b = bit_and a b
+bin32 Bin32.or a b = bit_or a b
+
+-- [§4.3.1 signed_N]: a ≥ 2^63 stands for a − 2^64. Adding 2^63 modulo 2^64 maps the signed
+-- order onto the unsigned one.
+abbrev pub flip64 : ℕ → ℕ
+flip64 a = (a + half64) % w64
+
+abbrev pub neg64 : ℕ → ℕ
+neg64 a = (w64 - a) % w64
+
+abbrev pub is_neg64 : ℕ → Bool
+is_neg64 a = leb half64 a
+
+abbrev pub mag64 : ℕ → ℕ
+mag64 a = cond (is_neg64 a) (w64 - a) a
+
+abbrev pub xor : Bool → Bool → Bool
+xor a b = cond a (not b) b
+
+-- [§4.3.2 ieq, ine, ilt_s, igt_s, ile_s, ige_s] at N = 64
+abbrev pub rel64 : Rel64 → ℕ → ℕ → Bool
+rel64 Rel64.eq a b = eqb a b
+rel64 Rel64.ne a b = not (eqb a b)
+rel64 Rel64.lt_s a b = ltb (flip64 a) (flip64 b)
+rel64 Rel64.gt_s a b = ltb (flip64 b) (flip64 a)
+rel64 Rel64.le_s a b = leb (flip64 a) (flip64 b)
+rel64 Rel64.ge_s a b = leb (flip64 b) (flip64 a)
+
+-- [§4.3.2 idiv_s]: undefined (a trap) if b = 0 or the quotient is 2^63; else truncated.
+abbrev pub idiv_s : ℕ → ℕ → Option ℕ
+idiv_s a b =
+    cond (eqb b 0) none
+      (cond (eqb a half64 && eqb b (w64 - 1)) none
+        (some (cond (xor (is_neg64 a) (is_neg64 b)) (neg64 (mag64 a / mag64 b)) (mag64 a / mag64 b))))
+
+-- [§4.3.2 irem_s]: undefined (a trap) if b = 0; else the sign of the dividend.
+abbrev pub irem_s : ℕ → ℕ → Option ℕ
+irem_s a b = cond (eqb b 0) none (some (cond (is_neg64 a) (neg64 (mag64 a % mag64 b)) (mag64 a % mag64 b)))
+
+-- [§4.3.2 iadd, isub, imul, idiv_s, irem_s] at N = 64; none is a trap.
+abbrev pub bin64 : Bin64 → ℕ → ℕ → Option ℕ
+bin64 Bin64.add a b = some ((a + b) % w64)
+bin64 Bin64.sub a b = some ((a + w64 - b) % w64)
+bin64 Bin64.mul a b = some ((a * b) % w64)
+bin64 Bin64.div_s a b = idiv_s a b
+bin64 Bin64.rem_s a b = irem_s a b
+
+-- ---------------------------------------------------------------------------
+-- Memory (§4.4.4): little-endian; out of range is none (a trap)
+-- ---------------------------------------------------------------------------
+
+abbrev pub take_exact : {A : Type 0} → ℕ → List A → Option (List A)
+take_exact zero xs = some []
+take_exact (suc n) [] = none
+take_exact (suc n) (x ∷ rest) = obind (take_exact n rest) (λ r. some (x ∷ r))
+
+abbrev pub drop_exact : {A : Type 0} → ℕ → List A → Option (List A)
+drop_exact zero xs = some xs
+drop_exact (suc n) [] = none
+drop_exact (suc n) (x ∷ rest) = drop_exact n rest
+
+-- `read_bytes at n mem`: mem[at .. at + n), if at + n ≤ |mem|.
+abbrev pub read_bytes : ℕ → ℕ → List ℕ → Option (List ℕ)
+read_bytes at n mem = obind (drop_exact at mem) (λ rest. take_exact n rest)
+
+abbrev pub overwrite : List ℕ → List ℕ → Option (List ℕ)
+overwrite [] mem = some mem
+overwrite (b ∷ bs) [] = none
+overwrite (b ∷ bs) (x ∷ rest) = obind (overwrite bs rest) (λ r. some (b ∷ r))
+
+-- `write_bytes at bs mem`: mem with mem[at .. at + |bs|) := bs, if at + |bs| ≤ |mem|.
+abbrev pub write_bytes : ℕ → List ℕ → List ℕ → Option (List ℕ)
+write_bytes zero bs mem = overwrite bs mem
+write_bytes (suc at) bs [] = none
+write_bytes (suc at) bs (x ∷ rest) = obind (write_bytes at bs rest) (λ r. some (x ∷ r))
+
+-- [§4.3.1 bytes_iN] little-endian
+abbrev pub le_value : List ℕ → ℕ
+le_value [] = 0
+le_value (b ∷ rest) = b + 256 * le_value rest
+
+abbrev pub le_bytes : ℕ → ℕ → List ℕ
+le_bytes zero v = []
+le_bytes (suc n) v = v % 256 ∷ le_bytes n (v / 256)
+
+-- ---------------------------------------------------------------------------
+-- Configurations
+-- ---------------------------------------------------------------------------
+
+-- The spec's administrative instructions, as frames of a continuation (innermost first):
+--   lbl_block k below          label_0{k}       around a block's or an if's body
+--   lbl_loop body k below      label_0{loop …}  around a loop's body
+--   activation n locals k below   frame_n{F}    around a called function's body
+-- `k` is what follows the construct in the enclosing sequence; `below` is the enclosing
+-- operand stack; `locals` are the caller's.
+pub data Frame : Type 0 where
+  lbl_block : List Instr → List Val → Frame
+  lbl_loop : Instrs → List Instr → List Val → Frame
+  activation : ℕ → List Val → List Instr → List Val → Frame
+
+pub record Config : Type 0 where
+  pub code : List Instr
+  pub stack : List Val
+  pub locals : List Val
+  pub store : Store
+  pub frames : List Frame
+
+abbrev pub cfg : List Instr → List Val → List Val → Store → List Frame → Config
+cfg is st lo s fs = record { code = is; stack = st; locals = lo; store = s; frames = fs }
+
+-- One step: a new configuration, or the end.
+pub data Step : Type 0 where
+  go : Config → Step
+  fin : Res → Step
+
+-- The current sequence is used up: leave frames until there is an instruction to run.
+--   [§4.4.6 label end]  label_n{instr*} val* end ↪ val*
+--   [§4.4.7 frame end]  frame_n{F} val^n end ↪ val^n
+abbrev pub settle : List Frame → List Val → List Val → Store → Step
+settle [] st lo s = fin (done (machine st lo s))
+settle (lbl_block [] below ∷ fs) st lo s = settle fs (st ++ below) lo s
+settle (lbl_block (i ∷ is) below ∷ fs) st lo s = go (cfg (i ∷ is) (st ++ below) lo s fs)
+settle (lbl_loop b [] below ∷ fs) st lo s = settle fs (st ++ below) lo s
+settle (lbl_loop b (i ∷ is) below ∷ fs) st lo s = go (cfg (i ∷ is) (st ++ below) lo s fs)
+settle (activation n lo' [] below ∷ fs) st lo s =
+    cond (eqb (len st) n) (settle fs (st ++ below) lo' s) (fin stuck)
+settle (activation n lo' (i ∷ is) below ∷ fs) st lo s =
+    cond (eqb (len st) n) (go (cfg (i ∷ is) (st ++ below) lo' s fs)) (fin stuck)
+
+-- Continue with k on stack st, or settle if k is empty.
+abbrev pub after : List Instr → List Val → List Val → Store → List Frame → Step
+after [] st lo s fs = settle fs st lo s
+after (i ∷ is) st lo s fs = go (cfg (i ∷ is) st lo s fs)
+
+-- Leave a function frame with its top n values: [§4.4.5 return]
+--   frame_n{F} B^k[val^n return] end ↪ val^n
+abbrev pub leave : ℕ → List Val → List Instr → List Val → List Frame → List Val → Store → Step
+leave n lo' k below fs st s = elim (take_exact n st) [
+    none ↦ fin stuck
+  | some vs ↦ after k (vs ++ below) lo' s fs ]
+
+-- [§4.4.5 br l]: label_0{instr*} B^l[br l] end ↪ instr* (a block's label: what follows it;
+-- a loop's label: the loop again). Past every frame, the sequence ends by `branch`. The
+-- function's own label is its frame: a `br` to it returns.
+abbrev pub do_br : ℕ → List Frame → List Val → List Val → Store → Step
+do_br l [] st lo s = fin (branch l (machine st lo s))
+do_br zero (lbl_block k below ∷ fs) st lo s = after k below lo s fs
+do_br zero (lbl_loop b k below ∷ fs) st lo s = go (cfg (instrs_list b) [] lo s (lbl_loop b k below ∷ fs))
+do_br zero (activation n lo' k below ∷ fs) st lo s = leave n lo' k below fs st s
+do_br (suc l) (lbl_block k below ∷ fs) st lo s = do_br l fs st lo s
+do_br (suc l) (lbl_loop b k below ∷ fs) st lo s = do_br l fs st lo s
+do_br (suc l) (activation n lo' k below ∷ fs) st lo s = fin stuck
+
+-- [§4.4.5 return]: to the nearest function frame; with none, the sequence ends by `returned`.
+abbrev pub do_return : List Frame → List Val → List Val → Store → Step
+do_return [] st lo s = fin (returned (machine st lo s))
+do_return (lbl_block k below ∷ fs) st lo s = do_return fs st lo s
+do_return (lbl_loop b k below ∷ fs) st lo s = do_return fs st lo s
+do_return (activation n lo' k below ∷ fs) st lo s = leave n lo' k below fs st s
+
+abbrev pub default : ValType → Val
+default i32 = v32 0
+default i64 = v64 0
+
+abbrev pub defaults : List ValType → List Val
+defaults [] = []
+defaults (t ∷ ts) = default t ∷ defaults ts
+
+-- A value of type t ([§4.2.1], the constants' ranges).
+abbrev pub has_type : ValType → Val → Bool
+has_type i32 (v32 n) = ltb n w32
+has_type i64 (v64 n) = ltb n w64
+has_type i32 (v64 n) = false
+has_type i64 (v32 n) = false
+
+abbrev pub types_match : List ValType → List Val → Bool
+types_match [] [] = true
+types_match [] (v ∷ vs) = false
+types_match (t ∷ ts) [] = false
+types_match (t ∷ ts) (v ∷ vs) = has_type t v && types_match ts vs
+
+abbrev pub ostep : Option Step → Step
+ostep none = fin stuck
+ostep (some s) = s
+
+-- [§4.4.7 call x], [§4.4.7 invoke a]: pop the arguments, start the body on an empty stack
+-- under a frame of arity |t2*| with locals = arguments ++ the declared locals at zero.
+abbrev pub do_call : Module → ℕ → Config → Step
+do_call m x c = ostep (
+    obind (nth x m.funcs) (λ f.
+    obind (nth f.type m.types) (λ ft.
+    obind (take_exact (len ft.params) c.stack) (λ top.
+    obind (drop_exact (len ft.params) c.stack) (λ below.
+    let args = reverse_onto top [] in
+    cond (types_match ft.params args)
+      (some (go (cfg f.body [] (args ++ defaults f.locals) c.store
+                     (activation (len ft.results) c.locals c.code below ∷ c.frames))))
+      none)))))
+
+abbrev pub set_nth : {A : Type 0} → ℕ → A → List A → Option (List A)
+set_nth n a [] = none
+set_nth zero a (x ∷ rest) = some (a ∷ rest)
+set_nth (suc n) a (x ∷ rest) = obind (set_nth n a rest) (λ r. some (x ∷ r))
+
+abbrev pub pop1 : List Val → Option (Val × List Val)
+pop1 [] = none
+pop1 (v ∷ rest) = some (v , rest)
+
+abbrev pub pop_i32 : List Val → Option (ℕ × List Val)
+pop_i32 [] = none
+pop_i32 (v32 n ∷ rest) = some (n , rest)
+pop_i32 (v64 n ∷ rest) = none
+
+abbrev pub pop_i64 : List Val → Option (ℕ × List Val)
+pop_i64 [] = none
+pop_i64 (v64 n ∷ rest) = some (n , rest)
+pop_i64 (v32 n ∷ rest) = none
+
+abbrev pub with_stack : Config → List Val → Config
+with_stack c st = cfg c.code st c.locals c.store c.frames
+
+abbrev pub push_go : Config → Val → List Val → Step
+push_go c v st = go (with_stack c (v ∷ st))
+
+abbrev pub set_mem : Store → List ℕ → Store
+set_mem s mem = record { mem = mem; globals = s.globals }
+
+-- [§4.4.4 t.load memarg], [§4.4.4 t.loadN_u memarg]: ea = i + offset; trap if ea + n > |mem|.
+abbrev pub load : Config → ℕ → ℕ → (ℕ → Val) → Step
+load c off n mk = ostep (obind (pop_i32 c.stack) (λ p.
+    some (elim (read_bytes (p.0 + off) n c.store.mem) [
+        none ↦ fin (trap c.store)
+      | some bs ↦ push_go c (mk (le_value bs)) p.1 ])))
+
+-- [§4.4.4 t.store memarg], [§4.4.4 t.storeN memarg]: trap (before writing) if out of range.
+abbrev pub store : Config → ℕ → ℕ → (List Val → Option (ℕ × List Val)) → Step
+store c off n pop_v = ostep (obind (pop_v c.stack) (λ v. obind (pop_i32 v.1) (λ a.
+    some (elim (write_bytes (a.0 + off) (le_bytes n v.0) c.store.mem) [
+        none ↦ fin (trap c.store)
+      | some mem ↦ go (cfg c.code a.1 c.locals (set_mem c.store mem) c.frames) ]))))
+
+abbrev pub unop32 : Config → (ℕ → Val) → Step
+unop32 c f = ostep (obind (pop_i32 c.stack) (λ p. some (push_go c (f p.0) p.1)))
+
+abbrev pub unop64 : Config → (ℕ → Val) → Step
+unop64 c f = ostep (obind (pop_i64 c.stack) (λ p. some (push_go c (f p.0) p.1)))
+
+abbrev pub binop32 : Config → (ℕ → ℕ → Val) → Step
+binop32 c f = ostep (obind (pop_i32 c.stack) (λ b. obind (pop_i32 b.1) (λ a. some (push_go c (f a.0 b.0) a.1))))
+
+abbrev pub binop64 : Config → (ℕ → ℕ → Option Val) → Step
+binop64 c f = ostep (obind (pop_i64 c.stack) (λ b. obind (pop_i64 b.1) (λ a.
+    some (elim (f a.0 b.0) [ none ↦ fin (trap c.store) | some v ↦ push_go c v a.1 ]))))
+
+abbrev pub opt_v64 : Option ℕ → Option Val
+opt_v64 none = none
+opt_v64 (some n) = some (v64 n)
+
+-- One instruction, the first of a sequence; `c.code` is what follows it.
+abbrev pub exec1 : Module → Instr → Config → Step
+exec1 m unreachable c = fin (trap c.store)                                          -- [§4.4.5 unreachable]
+exec1 m (block b) c =                                                               -- [§4.4.5 block]
+    go (cfg (instrs_list b) [] c.locals c.store (lbl_block c.code c.stack ∷ c.frames))
+exec1 m (loop b) c =                                                                -- [§4.4.5 loop]
+    go (cfg (instrs_list b) [] c.locals c.store (lbl_loop b c.code c.stack ∷ c.frames))
+exec1 m (if_ a b) c = ostep (obind (pop_i32 c.stack) (λ p.                          -- [§4.4.5 if]
+    some (go (cfg (instrs_list (cond (eqb p.0 0) b a)) [] c.locals c.store (lbl_block c.code p.1 ∷ c.frames)))))
+exec1 m (br l) c = do_br l c.frames c.stack c.locals c.store                        -- [§4.4.5 br]
+exec1 m (br_if l) c = ostep (obind (pop_i32 c.stack) (λ p.                          -- [§4.4.5 br_if]
+    some (cond (eqb p.0 0) (go (with_stack c p.1)) (do_br l c.frames p.1 c.locals c.store))))
+exec1 m return_ c = do_return c.frames c.stack c.locals c.store                     -- [§4.4.5 return]
+exec1 m (call x) c = do_call m x c                                                  -- [§4.4.5 call]
+exec1 m drop c = ostep (obind (pop1 c.stack) (λ p. some (go (with_stack c p.1))))   -- [§4.4.2 drop]
+exec1 m select c = ostep (obind (pop_i32 c.stack) (λ k.                             -- [§4.4.2 select]
+    obind (pop1 k.1) (λ v2. obind (pop1 v2.1) (λ v1.
+    some (push_go c (cond (eqb k.0 0) v2.0 v1.0) v1.1)))))
+exec1 m (local_get x) c = ostep (obind (nth x c.locals) (λ v.                       -- [§4.4.3 local.get]
+    some (push_go c v c.stack)))
+exec1 m (local_set x) c = ostep (obind (pop1 c.stack) (λ p.                         -- [§4.4.3 local.set]
+    obind (set_nth x p.0 c.locals) (λ lo. some (go (cfg c.code p.1 lo c.store c.frames)))))
+exec1 m (local_tee x) c = ostep (obind (pop1 c.stack) (λ p.                         -- [§4.4.3 local.tee]
+    obind (set_nth x p.0 c.locals) (λ lo. some (go (cfg c.code (p.0 ∷ p.1) lo c.store c.frames)))))
+exec1 m (global_get x) c = ostep (obind (nth x c.store.globals) (λ v.               -- [§4.4.3 global.get]
+    some (push_go c v c.stack)))
+exec1 m (global_set x) c = ostep (obind (pop1 c.stack) (λ p.                        -- [§4.4.3 global.set]
+    obind (set_nth x p.0 c.store.globals) (λ gs.
+    some (go (cfg c.code p.1 c.locals (record { mem = c.store.mem; globals = gs }) c.frames)))))
+exec1 m (i32_load o) c = load c o 4 v32                                             -- [§4.4.4 t.load]
+exec1 m (i64_load o) c = load c o 8 v64
+exec1 m (i32_load8_u o) c = load c o 1 v32                                          -- [§4.4.4 t.loadN_u]
+exec1 m (i32_store o) c = store c o 4 pop_i32                                       -- [§4.4.4 t.store]
+exec1 m (i64_store o) c = store c o 8 pop_i64
+exec1 m (i32_store8 o) c = store c o 1 pop_i32                                      -- [§4.4.4 t.storeN]
+exec1 m (i32_const n) c = push_go c (v32 n) c.stack                                 -- [§4.4.1 t.const]
+exec1 m (i64_const n) c = push_go c (v64 n) c.stack
+exec1 m i32_eqz c = unop32 c (λ a. v32 (bool32 (eqb a 0)))                          -- [§4.4.1 t.testop]
+exec1 m (i32_rel r) c = binop32 c (λ a b. v32 (bool32 (rel32 r a b)))               -- [§4.4.1 t.relop]
+exec1 m (i32_bin o) c = binop32 c (λ a b. v32 (bin32 o a b))                        -- [§4.4.1 t.binop]
+exec1 m i64_eqz c = unop64 c (λ a. v32 (bool32 (eqb a 0)))
+exec1 m (i64_rel r) c = binop64 c (λ a b. some (v32 (bool32 (rel64 r a b))))
+exec1 m (i64_bin o) c = binop64 c (λ a b. opt_v64 (bin64 o a b))                    -- (none: trap)
+exec1 m i32_wrap_i64 c = unop64 c (λ a. v32 (a % w32))                              -- [§4.4.1 t2.cvtop_t1]
+exec1 m i64_extend_i32_u c = unop32 c (λ a. v64 a)
+
+-- An instruction to run next, or the end.
+abbrev pub ready : Config → Step
+ready c = elim c.code [ [] ↦ settle c.frames c.stack c.locals c.store | i ∷ is ↦ go c ]
+
+abbrev pub with_code : Config → List Instr → Config
+with_code c is = cfg is c.stack c.locals c.store c.frames
+
+-- One instruction of a ready configuration.
+abbrev pub step : Module → Config → Step
+step m c = elim c.code [ [] ↦ fin stuck | i ∷ is ↦ exec1 m i (with_code c is) ]
+
+-- The machine, one unit of fuel per instruction.
+abbrev pub run : ℕ → Module → Config → Res
+run zero m c = elim (ready c) [ fin r ↦ r | go c' ↦ timeout ]
+run (suc f) m c = elim (ready c) [ fin r ↦ r | go c' ↦ elim (step m c') [ fin r ↦ r | go c'' ↦ run f m c'' ] ]
+
+-- Run a sequence of instructions on a machine, outside any frame.
+abbrev pub exec : ℕ → Module → List Instr → Machine → Res
+exec fuel m is mach = run fuel m (cfg is mach.stack mach.locals mach.store [])
+
+-- ---------------------------------------------------------------------------
+-- Instantiation and invocation (§4.5)
+-- ---------------------------------------------------------------------------
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+abbrev pub page_size : ℕ
+page_size = 65536
+
+abbrev pub apply_datas : List (ℕ × List ℕ) → List ℕ → Option (List ℕ)
+apply_datas [] mem = some mem
+apply_datas (d ∷ rest) mem = obind (write_bytes d.0 d.1 mem) (λ mem'. apply_datas rest mem')
+
+abbrev pub globals_of : List ℕ → List Val
+globals_of [] = []
+globals_of (g ∷ rest) = v32 g ∷ globals_of rest
+
+-- [§4.5.4 instantiation], restricted: memory of pages × 64 KiB zeros, the data segments
+-- written in order, the globals at their initial values. None if a segment does not fit
+-- (spec §4.5.4 step 9: checked before anything is written; the result is the same).
+abbrev pub instantiate : Module → Option Store
+instantiate m =
+    obind (apply_datas m.datas (zeros (m.pages * page_size))) (λ mem.
+    some (record { mem = mem; globals = globals_of m.globals }))
+
+-- What a call of an export does:
+--   returns s vs   it returned vs (in order), leaving store s
+--   traps s        it trapped, leaving store s (stores made before the trap persist)
+--   diverges       the fuel ran out
+--   wrong          no such function export, arguments of the wrong number or types, or stuck
+pub data Outcome : Type 0 where
+  returns : Store → List Val → Outcome
+  traps : Store → Outcome
+  diverges : Outcome
+  wrong : Outcome
+
+abbrev pub outcome : Res → Outcome
+outcome (done mach) = returns mach.store (reverse_onto mach.stack [])
+outcome (branch n mach) = wrong
+outcome (returned mach) = wrong
+outcome (trap s) = traps s
+outcome stuck = wrong
+outcome timeout = diverges
+
+abbrev pub find_export : List ℕ → List (List ℕ × ExportDesc) → Option ExportDesc
+find_export n [] = none
+find_export n (e ∷ rest) = cond (bytes_eqb n e.0) (some e.1) (find_export n rest)
+
+-- [§4.5.5 invocation]: call function x with args under a frame of the function's arity.
+abbrev pub call_func : ℕ → Module → Store → ℕ → List Val → Outcome
+call_func fuel m s x args = elim (nth x m.funcs) [
+    none ↦ wrong
+  | some f ↦ elim (nth f.type m.types) [
+      none ↦ wrong
+    | some ft ↦ cond (types_match ft.params args)
+        (outcome (run fuel m (cfg f.body [] (args ++ defaults f.locals) s
+                                  (activation (len ft.results) [] [] [] ∷ []))))
+        wrong ] ]
+
+abbrev pub invoke : ℕ → Module → Store → List ℕ → List Val → Outcome
+invoke fuel m s name args = elim (find_export name m.exports) [
+    none ↦ wrong
+  | some d ↦ elim d [ func x ↦ call_func fuel m s x args | memory ↦ wrong ] ]
+
+-- ---------------------------------------------------------------------------
+-- What an embedder reads and writes between calls (the JS API's `memory.buffer`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub store_write : ℕ → List ℕ → Store → Option Store
+store_write at bs s = obind (write_bytes at bs s.mem) (λ mem. some (set_mem s mem))
+
+abbrev pub store_read : ℕ → ℕ → Store → Option (List ℕ)
+store_read at n s = read_bytes at n s.mem
+
+abbrev pub returned_vals : Outcome → Option (List Val)
+returned_vals (returns s vs) = some vs
+returned_vals (traps s) = none
+returned_vals diverges = none
+returned_vals wrong = none
+
+abbrev pub final_store : Outcome → Option Store
+final_store (returns s vs) = some s
+final_store (traps s) = some s
+final_store diverges = none
+final_store wrong = none

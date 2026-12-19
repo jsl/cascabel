@@ -1,0 +1,831 @@
+-- The vocabulary of db_schema's contracts. Contracts call these `specs.NAME`.
+--
+-- It imports the crate's generated types (the bridge below needs them), so it is now checked by
+-- the Rattle build, not on its own with `antt check`.
+--
+-- Modelling choices (see README "Specs"):
+-- * An i64 is modelled by its BIASED form `v + 2^63`, a natural number, so that order and
+--   equality are ℕ's and `omega` applies. MIN_INT (-2^63 + 1) is 1; i64::MIN is 0.
+-- * A Real is modelled by its bits (`to_bits`) and whether it is NaN: db_schema does no float
+--   arithmetic, and compares Reals by bits (so two Reals are equal iff their bits are).
+-- * Text and Blob are byte lists. All lengths are byte lengths.
+-- * The n-ary `And`/`Or` of the code are folded into binary `cand`/`cor` with `ctrue`/`cfalse`
+--   for the empty cases: `And [a, b] = cand a (cand b ctrue)`.
+-- * A field lookup out of range is Null, as in `check_eval` (an unknown operand).
+-- The bridge functions the contracts name (`val_of`, `check_of`, `ty_of`, `fields_of`, ...) map
+-- Rattle values to these. They are at the end of this file (they were drafted in a separate
+-- specs/Bridge.antt, which Rattle can't load as a submodule that the parent re-exports).
+-- The three placeholders of the draft are now real specs: `encodes` (S7, the canonical schema
+-- text), `parses_back` (S5, what a form text reads as) and `row_json` (the printing half of S6).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌
+from RattleGenerated.Prelude use ◌/◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+from Rattle.db_schema.types use
+    value-Value, def-FieldType, def-EntityDef, def-FieldDef, def-NamedCheck, check-Check, check-Check-list,
+    def-OnDelete, def-UniqueDef,
+    check-Operand, check-CmpOp, check-Check-list-nil, check-Check-list-cons
+from RattleGenerated.Prelude use ℤ, Option, None, Some, ⊤
+from RattleIntegers.Integer use pos, negsuc
+from RattleIeee.Float use Float, is_nan
+from Rattle.core.specs.Numbers.F64 use to_bits as f64_bits
+from native.List use get_elem?, length
+from Rattle.core.specs.Numbers.Decimal use of_integer, of_natural, IsNumeral, IsSigned
+from RattleIntegers.Integer use ◌+ℤ◌
+from std.Logic use ◌⊎◌
+
+-- ---- Values -------------------------------------------------------------------------------
+
+abbrev pub bias : ℕ
+bias = 9223372036854775808
+
+pub data Val : Type 0 where
+  vnull : Val
+  vint : ℕ → Val
+  vreal : ℕ → Bool → Val
+  vtext : List ℕ → Val
+  vblob : List ℕ → Val
+
+abbrev pub bytes_eq : List ℕ → List ℕ → Bool
+bytes_eq [] [] = true
+bytes_eq [] (y ∷ ys) = false
+bytes_eq (x ∷ xs) [] = false
+bytes_eq (x ∷ xs) (y ∷ ys) = eqb x y && bytes_eq xs ys
+
+abbrev pub mem_bytes : List ℕ → List (List ℕ) → Bool
+mem_bytes s [] = false
+mem_bytes s (n ∷ ns) = bytes_eq s n || mem_bytes s ns
+
+-- `value_eq`: Reals are equal when their bits are (as `to_bits` in the code).
+abbrev pub val_eq : Val → Val → Bool
+val_eq vnull vnull = true
+val_eq vnull (vint b) = false
+val_eq vnull (vreal bbits b) = false
+val_eq vnull (vtext b) = false
+val_eq vnull (vblob b) = false
+val_eq (vint a) vnull = false
+val_eq (vint a) (vint b) = eqb a b
+val_eq (vint a) (vreal bbits b) = false
+val_eq (vint a) (vtext b) = false
+val_eq (vint a) (vblob b) = false
+val_eq (vreal abits a) vnull = false
+val_eq (vreal abits a) (vint b) = false
+val_eq (vreal a an) (vreal b bn) = eqb a b
+val_eq (vreal abits a) (vtext b) = false
+val_eq (vreal abits a) (vblob b) = false
+val_eq (vtext a) vnull = false
+val_eq (vtext a) (vint b) = false
+val_eq (vtext a) (vreal bbits b) = false
+val_eq (vtext a) (vtext b) = bytes_eq a b
+val_eq (vtext a) (vblob b) = false
+val_eq (vblob a) vnull = false
+val_eq (vblob a) (vint b) = false
+val_eq (vblob a) (vreal bbits b) = false
+val_eq (vblob a) (vtext b) = false
+val_eq (vblob a) (vblob b) = bytes_eq a b
+
+abbrev pub is_int : Val → Bool
+is_int vnull = false
+is_int (vint v) = true
+is_int (vreal xbits x) = false
+is_int (vtext s) = false
+is_int (vblob s) = false
+
+abbrev pub is_text : Val → Bool
+is_text vnull = false
+is_text (vint v) = false
+is_text (vreal xbits x) = false
+is_text (vtext s) = true
+is_text (vblob s) = false
+
+abbrev pub is_blob : Val → Bool
+is_blob vnull = false
+is_blob (vint v) = false
+is_blob (vreal xbits x) = false
+is_blob (vtext s) = false
+is_blob (vblob s) = true
+
+abbrev pub is_real : Val → Bool
+is_real vnull = false
+is_real (vint v) = false
+is_real (vreal xbits x) = true
+is_real (vtext s) = false
+is_real (vblob s) = false
+
+-- ---- Field types and table 4.3 ------------------------------------------------------------
+
+-- tint and the bounds are biased; ttext and tblob bounds are byte lengths.
+pub data Ty : Type 0 where
+  tint : ℕ → ℕ → Ty
+  tbool : Ty
+  treal : Ty
+  ttext : ℕ → ℕ → Ty
+  tblob : ℕ → Ty
+  tenum : List (List ℕ) → Ty
+  tref : Ty
+
+-- A non-null value conforms (table 4.3, first column).
+abbrev pub int_ok : Ty → ℕ → Bool
+int_ok (tint lo hi) v = leb lo v && leb v hi
+int_ok tbool v = eqb v bias || eqb v (bias + 1)
+int_ok treal v = false
+int_ok (ttext a b) v = false
+int_ok (tblob m) v = false
+int_ok (tenum ns) v = false
+int_ok tref v = leb (bias + 1) v
+
+abbrev pub text_ok : Ty → List ℕ → Bool
+text_ok (tint lo hi) s = false
+text_ok tbool s = false
+text_ok treal s = false
+text_ok (ttext a b) s = leb a (length s) && leb (length s) b
+text_ok (tblob m) s = false
+text_ok (tenum ns) s = mem_bytes s ns
+text_ok tref s = false
+
+abbrev pub blob_ok : Ty → List ℕ → Bool
+blob_ok (tint lo hi) s = false
+blob_ok tbool s = false
+blob_ok treal s = false
+blob_ok (ttext a b) s = false
+blob_ok (tblob m) s = leb (length s) m
+blob_ok (tenum ns) s = false
+blob_ok tref s = false
+
+abbrev pub real_ok : Ty → Bool → Bool
+real_ok (tint lo hi) nan = false
+real_ok tbool nan = false
+real_ok treal nan = not nan
+real_ok (ttext a b) nan = false
+real_ok (tblob m) nan = false
+real_ok (tenum ns) nan = false
+real_ok tref nan = false
+
+-- `field_conforms`: Null conforms exactly when the field is nullable.
+abbrev pub field_ok : Ty → Bool → Val → Bool
+field_ok t nullable vnull = nullable
+field_ok t nullable (vint v) = int_ok t v
+field_ok t nullable (vreal bits x) = real_ok t x
+field_ok t nullable (vtext s) = text_ok t s
+field_ok t nullable (vblob s) = blob_ok t s
+
+-- ---- Three-valued checks (DESIGN 4.3) -----------------------------------------------------
+
+pub data Tri : Type 0 where
+  tt3 : Tri
+  ff3 : Tri
+  uu3 : Tri
+
+-- A CHECK holds unless it is false.
+abbrev pub tri_holds : Tri → Bool
+tri_holds tt3 = true
+tri_holds ff3 = false
+tri_holds uu3 = true
+
+abbrev pub tri_and : Tri → Tri → Tri
+tri_and ff3 y = ff3
+tri_and tt3 ff3 = ff3
+tri_and uu3 ff3 = ff3
+tri_and tt3 tt3 = tt3
+tri_and tt3 uu3 = uu3
+tri_and uu3 tt3 = uu3
+tri_and uu3 uu3 = uu3
+
+abbrev pub tri_or : Tri → Tri → Tri
+tri_or tt3 y = tt3
+tri_or ff3 tt3 = tt3
+tri_or uu3 tt3 = tt3
+tri_or ff3 ff3 = ff3
+tri_or ff3 uu3 = uu3
+tri_or uu3 ff3 = uu3
+tri_or uu3 uu3 = uu3
+
+abbrev pub tri_not : Tri → Tri
+tri_not tt3 = ff3
+tri_not ff3 = tt3
+tri_not uu3 = uu3
+
+abbrev pub tri_of_bool : Bool → Tri
+tri_of_bool true = tt3
+tri_of_bool false = ff3
+
+pub data MaybeN : Type 0 where
+  nothing : MaybeN
+  just : ℕ → MaybeN
+
+pub data Opnd : Type 0 where
+  ofield : ℕ → Opnd
+  olen : ℕ → Opnd
+  oint : ℕ → Opnd
+
+pub data Op : Type 0 where
+  op_eq : Op
+  op_ne : Op
+  op_lt : Op
+  op_le : Op
+  op_gt : Op
+  op_ge : Op
+
+pub data Chk : Type 0 where
+  ccmp : Opnd → Op → Opnd → Chk
+  cisnull : ℕ → Chk
+  cand : Chk → Chk → Chk
+  cor : Chk → Chk → Chk
+  cnot : Chk → Chk
+  ctrue : Chk
+  cfalse : Chk
+
+-- The value at a position; Null past the end.
+abbrev pub at : List Val → ℕ → Val
+at [] i = vnull
+at (v ∷ vs) zero = v
+at (v ∷ vs) (suc i) = at vs i
+
+abbrev pub field_num : Val → MaybeN
+field_num vnull = nothing
+field_num (vint v) = just v
+field_num (vreal xbits x) = nothing
+field_num (vtext s) = nothing
+field_num (vblob s) = nothing
+
+-- A byte length, biased so that it compares with biased literals.
+abbrev pub len_num : Val → MaybeN
+len_num vnull = nothing
+len_num (vint v) = nothing
+len_num (vreal xbits x) = nothing
+len_num (vtext s) = just (length s + bias)
+len_num (vblob s) = just (length s + bias)
+
+abbrev pub opnd_sem : Opnd → List Val → MaybeN
+opnd_sem (ofield i) vs = field_num (at vs i)
+opnd_sem (olen i) vs = len_num (at vs i)
+opnd_sem (oint k) vs = just k
+
+abbrev pub op_sem : Op → ℕ → ℕ → Bool
+op_sem op_eq a b = eqb a b
+op_sem op_ne a b = not (eqb a b)
+op_sem op_lt a b = ltb a b
+op_sem op_le a b = leb a b
+op_sem op_gt a b = ltb b a
+op_sem op_ge a b = leb b a
+
+abbrev pub cmp_sem : MaybeN → Op → MaybeN → Tri
+cmp_sem nothing op r = uu3
+cmp_sem (just a) op nothing = uu3
+cmp_sem (just a) op (just b) = tri_of_bool (op_sem op a b)
+
+abbrev pub is_null : Val → Bool
+is_null vnull = true
+is_null (vint v) = false
+is_null (vreal xbits x) = false
+is_null (vtext s) = false
+is_null (vblob s) = false
+
+-- `check_sem`: the meaning of a Check in SQL's three-valued logic (S4 relates `check_eval`).
+abbrev pub check_sem : Chk → List Val → Tri
+check_sem (ccmp l op r) vs = cmp_sem (opnd_sem l vs) op (opnd_sem r vs)
+check_sem (cisnull i) vs = tri_of_bool (is_null (at vs i))
+check_sem (cand a b) vs = tri_and (check_sem a vs) (check_sem b vs)
+check_sem (cor a b) vs = tri_or (check_sem a vs) (check_sem b vs)
+check_sem (cnot a) vs = tri_not (check_sem a vs)
+check_sem ctrue vs = tt3
+check_sem cfalse vs = ff3
+
+-- ---- Field CHECK bodies (table 4.3, last column) ------------------------------------------
+
+-- The CHECK body of a field at column i, as a Chk. `Real` has none (ctrue). `Enum`'s IN list
+-- compares text, which Chk cannot say: its body is modelled by `enum_body` below.
+abbrev pub body : Ty → ℕ → Chk
+body (tint lo hi) i = cand (ccmp (ofield i) op_ge (oint lo)) (ccmp (ofield i) op_le (oint hi))
+body tbool i = cor (ccmp (ofield i) op_eq (oint bias)) (ccmp (ofield i) op_eq (oint (bias + 1)))
+body treal i = ctrue
+body (ttext a b) i = cand (ccmp (olen i) op_ge (oint (a + bias))) (ccmp (olen i) op_le (oint (b + bias)))
+body (tblob m) i = ccmp (olen i) op_le (oint (m + bias))
+body (tenum ns) i = ctrue
+body tref i = ccmp (ofield i) op_ge (oint (bias + 1))
+
+-- `c IN ('n1', ...)`: unknown on Null, else whether the text is one of the names.
+abbrev pub enum_body : List (List ℕ) → Val → Tri
+enum_body ns vnull = uu3
+enum_body ns (vint v) = ff3
+enum_body ns (vreal xbits x) = ff3
+enum_body ns (vtext s) = tri_of_bool (mem_bytes s ns)
+enum_body ns (vblob s) = ff3
+
+-- ---- Entities -----------------------------------------------------------------------------
+
+pub data FSpec : Type 0 where
+  fspec : Ty → Bool → FSpec
+
+abbrev pub fields_ok : List FSpec → List Val → Bool
+fields_ok [] [] = true
+fields_ok [] (v ∷ vs) = false
+fields_ok (f ∷ fs) [] = false
+fields_ok ((fspec t n) ∷ fs) (v ∷ vs) = field_ok t n v && fields_ok fs vs
+
+abbrev pub checks_hold : List Chk → List Val → Bool
+checks_hold [] vs = true
+checks_hold (c ∷ cs) vs = tri_holds (check_sem c vs) && checks_hold cs vs
+
+-- `conforms`: lengths agree, every field conforms, every entity check holds.
+abbrev pub conforms_b : List FSpec → List Chk → List Val → Bool
+conforms_b fs cs vs = fields_ok fs vs && checks_hold cs vs
+
+-- ---- Names --------------------------------------------------------------------------------
+
+abbrev pub is_lower : ℕ → Bool
+is_lower b = leb 97 b && leb b 122
+
+abbrev pub is_upper : ℕ → Bool
+is_upper b = leb 65 b && leb b 90
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub ident_rest : List ℕ → Bool
+ident_rest [] = true
+ident_rest (b ∷ r) = (is_lower b || is_digit b || eqb b 95) && ident_rest r
+
+-- `[a-z][a-z0-9_]*`, 1..=48 bytes.
+abbrev pub is_identifier : List ℕ → Bool
+is_identifier [] = false
+is_identifier (b ∷ r) = is_lower b && ident_rest r && leb (length r) 47
+
+-- Only `[A-Za-z0-9 _.-]`.
+abbrev pub safe_byte : ℕ → Bool
+safe_byte b = is_lower b || is_upper b || is_digit b || eqb b 32 || eqb b 95 || eqb b 46 || eqb b 45
+
+abbrev pub is_safe_text : List ℕ → Bool
+is_safe_text [] = true
+is_safe_text (b ∷ r) = safe_byte b && is_safe_text r
+
+abbrev pub lacks : ℕ → List ℕ → Bool
+lacks c [] = true
+lacks c (b ∷ r) = not (eqb b c) && lacks c r
+
+-- ---- Storage classes (S8) -----------------------------------------------------------------
+
+-- The storage class a field's non-null values have (table 4.3, "Column").
+abbrev pub has_class : Ty → Val → Bool
+has_class (tint lo hi) v = is_int v
+has_class tbool v = is_int v
+has_class treal v = is_real v
+has_class (ttext a b) v = is_text v
+has_class (tblob m) v = is_blob v
+has_class (tenum ns) v = is_text v
+has_class tref v = is_int v
+
+-- ---- Field CHECK bodies, column by column (S3) --------------------------------------------
+
+-- Every field's CHECK body holds on its own column. `body t 0` on the one-value list is the
+-- body at column i on the whole row (SpecFacts.body_at).
+abbrev pub bodies_hold : List FSpec → List Val → Bool
+bodies_hold [] vs = true
+bodies_hold (f ∷ fs) [] = true
+bodies_hold ((fspec t n) ∷ fs) (v ∷ vs) = tri_holds (check_sem (body t 0) (v ∷ [])) && bodies_hold fs vs
+
+-- ---- Decimal and hex text (S5, S7, S6) ----------------------------------------------------
+
+-- The byte of a hex digit 0..=15 (lowercase), as `digit_byte` in value.rt.
+abbrev pub digit_byte : ℕ → ℕ
+digit_byte d = cond (ltb d 10) (48 + d) (87 + d)
+
+-- The canonical decimal text of an i64 (`-` only for negatives, no leading zeros) is the
+-- standard library's `of_integer`.
+abbrev pub dec_int : ℤ → List ℕ
+dec_int z = of_integer z
+
+abbrev pub dec_nat : ℕ → List ℕ
+dec_nat n = of_natural n
+
+-- What `parse_int` reads (S5): `-?[0-9]+` whose value fits an i64. Leading zeros are
+-- allowed and `+` is not. The parts are the standard library's decimal reading specs.
+abbrev pub reads_int : List ℕ → ℤ → Type 0
+reads_int text z = (n : ℕ) × ((IsNumeral text n × (n ≤ 9223372036854775807) × (z ≡ pos n))
+  ⊎ (IsSigned 45 text n × (n ≤ 9223372036854775808) × (z +ℤ pos n ≡ pos 0)))
+
+-- A lowercase hex digit's value.
+abbrev pub hexval : ℕ → Option ℕ
+hexval b = cond (leb 48 b && leb b 57) (Some (b - 48)) (cond (leb 97 b && leb b 102) (Some (b - 87)) None)
+
+abbrev pub join_hex : Option ℕ → Option ℕ → Option (List ℕ) → Option (List ℕ)
+join_hex (Some h) (Some l) (Some r) = Some ((h * 16 + l) ∷ r)
+join_hex x y z = None
+
+-- What `parse_hex` reads: pairs of lowercase hex digits, high digit first.
+abbrev pub unhex : List ℕ → Option (List ℕ)
+unhex [] = Some []
+unhex (a ∷ []) = None
+unhex (a ∷ c ∷ r) = join_hex (hexval a) (hexval c) (unhex r)
+
+abbrev pub prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+prepend xs None = None
+prepend xs (Some ys) = Some (xs ++ ys)
+
+-- Every element is a byte (below 256).
+abbrev pub bytes_ok : List ℕ → Bool
+bytes_ok [] = true
+bytes_ok (b ∷ bs) = ltb b 256 && bytes_ok bs
+
+-- Every byte below 128 (so `char::from(b)` pushes exactly `b`).
+abbrev pub ascii : List ℕ → Bool
+ascii [] = true
+ascii (b ∷ bs) = ltb b 128 && ascii bs
+
+-- Two lowercase hex digits per byte.
+abbrev pub hex_bytes : List ℕ → List ℕ
+hex_bytes [] = []
+hex_bytes (b ∷ bs) = digit_byte (b / 16) ∷ digit_byte (b % 16) ∷ hex_bytes bs
+
+-- ---- The canonical schema text (S7) ------------------------------------------------------
+--
+-- `Schema::encode` prints exactly `schema_text`; `Schema::decode` returns a schema only for the
+-- text that is `schema_text` of that schema. Byte lists are the ASCII of the literals in def.rt.
+
+abbrev pub sp : List ℕ
+sp = 32 ∷ []
+
+abbrev pub nl : List ℕ
+nl = 10 ∷ []
+
+abbrev pub on_delete_text : def-OnDelete → List ℕ
+on_delete_text def-OnDelete.Restrict = (32 ∷ 114 ∷ 101 ∷ 115 ∷ 116 ∷ 114 ∷ 105 ∷ 99 ∷ 116 ∷ [])
+on_delete_text def-OnDelete.Cascade = (32 ∷ 99 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 100 ∷ 101 ∷ [])
+on_delete_text def-OnDelete.SetNull = (32 ∷ 115 ∷ 101 ∷ 116 ∷ 110 ∷ 117 ∷ 108 ∷ 108 ∷ [])
+
+-- ` <name>` per Enum name.
+abbrev pub names_text : List (List ℕ) → List ℕ
+names_text [] = []
+names_text (n ∷ ns) = sp ++ n ++ names_text ns
+
+abbrev pub type_text : def-FieldType → List ℕ
+type_text (def-FieldType.Int min max) = (105 ∷ 110 ∷ 116 ∷ 32 ∷ []) ++ dec_int min ++ sp ++ dec_int max
+type_text def-FieldType.Bool = (98 ∷ 111 ∷ 111 ∷ 108 ∷ [])
+type_text def-FieldType.Real = (114 ∷ 101 ∷ 97 ∷ 108 ∷ [])
+type_text (def-FieldType.Text a b) = (116 ∷ 101 ∷ 120 ∷ 116 ∷ 32 ∷ []) ++ dec_nat a ++ sp ++ dec_nat b
+type_text (def-FieldType.Blob m) = (98 ∷ 108 ∷ 111 ∷ 98 ∷ 32 ∷ []) ++ dec_nat m
+type_text (def-FieldType.Enum names) = (101 ∷ 110 ∷ 117 ∷ 109 ∷ 32 ∷ []) ++ dec_nat (length names) ++ names_text names
+type_text (def-FieldType.Ref e d) = (114 ∷ 101 ∷ 102 ∷ 32 ∷ []) ++ e ++ on_delete_text d
+
+-- `-`, `i<decimal>`, `t<hex of the text>`; any other default (refused by well-formedness) is `?`.
+abbrev pub default_text : Option value-Value → List ℕ
+default_text None = 45 ∷ []
+default_text (Some value-Value.Null) = 63 ∷ []
+default_text (Some (value-Value.Int v)) = 105 ∷ dec_int v
+default_text (Some (value-Value.Real x)) = 63 ∷ []
+default_text (Some (value-Value.Text s)) = 116 ∷ hex_bytes s
+default_text (Some (value-Value.Blob s)) = 63 ∷ []
+
+abbrev pub null_text : Bool → List ℕ
+null_text true = (32 ∷ 110 ∷ 117 ∷ 108 ∷ 108 ∷ 32 ∷ [])
+null_text false = (32 ∷ 110 ∷ 111 ∷ 116 ∷ 110 ∷ 117 ∷ 108 ∷ 108 ∷ 32 ∷ [])
+
+abbrev pub field_line : def-FieldDef → List ℕ
+field_line f = (102 ∷ 105 ∷ 101 ∷ 108 ∷ 100 ∷ 32 ∷ []) ++ f.name ++ sp ++ type_text f.ty ++ null_text f.nullable ++ default_text f.default ++ nl
+
+abbrev pub field_lines : List def-FieldDef → List ℕ
+field_lines [] = []
+field_lines (f ∷ fs) = field_line f ++ field_lines fs
+
+-- ` <index>` per field of a unique.
+abbrev pub indexes_text : List ℕ → List ℕ
+indexes_text [] = []
+indexes_text (i ∷ is) = sp ++ dec_nat i ++ indexes_text is
+
+abbrev pub unique_line : def-UniqueDef → List ℕ
+unique_line u = (117 ∷ 110 ∷ 105 ∷ 113 ∷ 117 ∷ 101 ∷ 32 ∷ []) ++ u.name ++ sp ++ dec_nat (length u.fields) ++ indexes_text u.fields ++ nl
+
+abbrev pub unique_lines : List def-UniqueDef → List ℕ
+unique_lines [] = []
+unique_lines (u ∷ us) = unique_line u ++ unique_lines us
+
+abbrev pub op_text : check-CmpOp → List ℕ
+op_text check-CmpOp.Eq = (101 ∷ 113 ∷ [])
+op_text check-CmpOp.Ne = (110 ∷ 101 ∷ [])
+op_text check-CmpOp.Lt = (108 ∷ 116 ∷ [])
+op_text check-CmpOp.Le = (108 ∷ 101 ∷ [])
+op_text check-CmpOp.Gt = (103 ∷ 116 ∷ [])
+op_text check-CmpOp.Ge = (103 ∷ 101 ∷ [])
+
+abbrev pub operand_text : check-Operand → List ℕ
+operand_text (check-Operand.Field i) = 32 ∷ 102 ∷ dec_nat i
+operand_text (check-Operand.Len i) = 32 ∷ 108 ∷ dec_nat i
+operand_text (check-Operand.Int k) = 32 ∷ 105 ∷ dec_int k
+
+abbrev pub checks_count : check-Check-list → ℕ
+checks_count check-Check-list-nil = 0
+checks_count (check-Check-list-cons c cs) = suc (checks_count cs)
+
+-- A check in prefix form, a space before every token.
+abbrev mutual
+  pub check_text : check-Check → List ℕ
+  check_text (check-Check.Cmp l op r) = (32 ∷ 99 ∷ 109 ∷ 112 ∷ []) ++ operand_text l ++ sp ++ op_text op ++ operand_text r
+  check_text (check-Check.IsNull i) = (32 ∷ 105 ∷ 115 ∷ 110 ∷ 117 ∷ 108 ∷ 108 ∷ 32 ∷ []) ++ dec_nat i
+  check_text (check-Check.And parts) = (32 ∷ 97 ∷ 110 ∷ 100 ∷ 32 ∷ []) ++ dec_nat (checks_count parts) ++ checks_text parts
+  check_text (check-Check.Or parts) = (32 ∷ 111 ∷ 114 ∷ 32 ∷ []) ++ dec_nat (checks_count parts) ++ checks_text parts
+  check_text (check-Check.Not inner) = (32 ∷ 110 ∷ 111 ∷ 116 ∷ []) ++ check_text inner
+
+  pub checks_text : check-Check-list → List ℕ
+  checks_text check-Check-list-nil = []
+  checks_text (check-Check-list-cons c cs) = check_text c ++ checks_text cs
+
+-- The same over the list that a `Vec<Check>` is in code.
+abbrev pub checks_list_text : List check-Check → List ℕ
+checks_list_text [] = []
+checks_list_text (c ∷ cs) = check_text c ++ checks_list_text cs
+
+abbrev pub check_line : def-NamedCheck → List ℕ
+check_line c = (99 ∷ 104 ∷ 101 ∷ 99 ∷ 107 ∷ 32 ∷ []) ++ c.name ++ check_text c.check ++ nl
+
+abbrev pub check_lines : List def-NamedCheck → List ℕ
+check_lines [] = []
+check_lines (c ∷ cs) = check_line c ++ check_lines cs
+
+abbrev pub entity_text : def-EntityDef → List ℕ
+entity_text e = (101 ∷ 110 ∷ 116 ∷ 105 ∷ 116 ∷ 121 ∷ 32 ∷ []) ++ e.name ++ nl ++ field_lines e.fields ++ unique_lines e.uniques ++ check_lines e.checks ++ (101 ∷ 110 ∷ 100 ∷ 10 ∷ [])
+
+abbrev pub entities_text : List def-EntityDef → List ℕ
+entities_text [] = []
+entities_text (e ∷ es) = entity_text e ++ entities_text es
+
+abbrev pub header_text : List ℕ
+header_text = (99 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 115 ∷ 99 ∷ 104 ∷ 101 ∷ 109 ∷ 97 ∷ 32 ∷ 49 ∷ [])
+
+abbrev pub schema_text : List def-EntityDef → List ℕ
+schema_text es = header_text ++ nl ++ entities_text es
+
+-- ---- The bridge: Rattle values (generated `types`) to the model above ----------------------
+
+-- An i64 to its biased form. For an i64, `negsuc n` has n < 2^63, so nothing is cut off.
+abbrev pub biased : ℤ → ℕ
+biased (pos n) = n + bias
+biased (negsuc n) = bias - suc n
+
+abbrev pub val_of : value-Value → Val
+val_of value-Value.Null = vnull
+val_of (value-Value.Int v) = vint (biased v)
+val_of (value-Value.Real x) = vreal (f64_bits x) (is_nan x)
+val_of (value-Value.Text s) = vtext s
+val_of (value-Value.Blob b) = vblob b
+
+abbrev pub vals_of : List value-Value → List Val
+vals_of [] = []
+vals_of (v ∷ vs) = val_of v ∷ vals_of vs
+
+abbrev pub ty_of : def-FieldType → Ty
+ty_of (def-FieldType.Int min max) = tint (biased min) (biased max)
+ty_of def-FieldType.Bool = tbool
+ty_of def-FieldType.Real = treal
+ty_of (def-FieldType.Text a b) = ttext a b
+ty_of (def-FieldType.Blob m) = tblob m
+ty_of (def-FieldType.Enum names) = tenum names
+ty_of (def-FieldType.Ref e d) = tref
+
+abbrev pub opt_biased : Option ℤ → MaybeN
+opt_biased None = nothing
+opt_biased (Some z) = just (biased z)
+
+abbrev pub opnd_of : check-Operand → Opnd
+opnd_of (check-Operand.Field i) = ofield i
+opnd_of (check-Operand.Len i) = olen i
+opnd_of (check-Operand.Int k) = oint (biased k)
+
+abbrev pub op_of : check-CmpOp → Op
+op_of check-CmpOp.Eq = op_eq
+op_of check-CmpOp.Ne = op_ne
+op_of check-CmpOp.Lt = op_lt
+op_of check-CmpOp.Le = op_le
+op_of check-CmpOp.Gt = op_gt
+op_of check-CmpOp.Ge = op_ge
+
+-- And [a, b] is cand a (cand b ctrue); Or [a, b] is cor a (cor b cfalse).
+abbrev mutual
+  pub check_of : check-Check → Chk
+  check_of (check-Check.Cmp l op r) = ccmp (opnd_of l) (op_of op) (opnd_of r)
+  check_of (check-Check.IsNull i) = cisnull i
+  check_of (check-Check.And parts) = and_of parts
+  check_of (check-Check.Or parts) = or_of parts
+  check_of (check-Check.Not inner) = cnot (check_of inner)
+
+  pub and_of : check-Check-list → Chk
+  and_of check-Check-list-nil = ctrue
+  and_of (check-Check-list-cons c cs) = cand (check_of c) (and_of cs)
+
+  pub or_of : check-Check-list → Chk
+  or_of check-Check-list-nil = cfalse
+  or_of (check-Check-list-cons c cs) = cor (check_of c) (or_of cs)
+
+-- Nodes of a check, for the sizes of total recursion over it.
+abbrev mutual
+  pub check_size : check-Check → ℕ
+  check_size (check-Check.Cmp l op r) = 1
+  check_size (check-Check.IsNull i) = 1
+  check_size (check-Check.And parts) = suc (checks_size parts)
+  check_size (check-Check.Or parts) = suc (checks_size parts)
+  check_size (check-Check.Not inner) = suc (check_size inner)
+
+  pub checks_size : check-Check-list → ℕ
+  checks_size check-Check-list-nil = 0
+  checks_size (check-Check-list-cons c cs) = check_size c + checks_size cs
+
+-- The same folds over the list that a `Vec<Check>` is in code (`check-Check-list-view`).
+abbrev pub and_list : List check-Check → Chk
+and_list [] = ctrue
+and_list (c ∷ cs) = cand (check_of c) (and_list cs)
+
+abbrev pub or_list : List check-Check → Chk
+or_list [] = cfalse
+or_list (c ∷ cs) = cor (check_of c) (or_list cs)
+
+abbrev pub sizes : List check-Check → ℕ
+sizes [] = 0
+sizes (c ∷ cs) = check_size c + sizes cs
+
+abbrev pub tri_of : Option Bool → Tri
+tri_of None = uu3
+tri_of (Some true) = tt3
+tri_of (Some false) = ff3
+
+abbrev pub fspecs_of : List def-FieldDef → List FSpec
+fspecs_of [] = []
+fspecs_of (f ∷ fs) = fspec (ty_of f.ty) f.nullable ∷ fspecs_of fs
+
+abbrev pub fields_of : def-EntityDef → List FSpec
+fields_of d = fspecs_of d.fields
+
+abbrev pub chks_of : List def-NamedCheck → List Chk
+chks_of [] = []
+chks_of (c ∷ cs) = check_of c.check ∷ chks_of cs
+
+abbrev pub checks_of : def-EntityDef → List Chk
+checks_of d = chks_of d.checks
+
+-- The ghost invariant of Row and ValidRow.
+abbrev pub conforms : def-EntityDef → List value-Value → Type 0
+conforms d vs = conforms_b (fields_of d) (checks_of d) (vals_of vs) ≡ true
+
+-- ---- Typed accessors' preconditions -------------------------------------------------------
+
+pub data Kind : Type 0 where
+  KInt : Kind
+  KBool : Kind
+  KReal : Kind
+  KText : Kind
+  KBlob : Kind
+
+-- Which typed accessor reads a field of this type: Int and Ref by `int`, Text and Enum by `text`.
+abbrev pub kind_ok : def-FieldType → Kind → Bool
+kind_ok (def-FieldType.Int a b) KInt = true
+kind_ok (def-FieldType.Ref e d) KInt = true
+kind_ok def-FieldType.Bool KBool = true
+kind_ok def-FieldType.Real KReal = true
+kind_ok (def-FieldType.Text a b) KText = true
+kind_ok (def-FieldType.Enum ns) KText = true
+kind_ok (def-FieldType.Blob m) KBlob = true
+kind_ok t k = false
+
+-- The same, read off the model's field type.
+abbrev pub kind_of_ty : Ty → Kind → Bool
+kind_of_ty (tint a b) KInt = true
+kind_of_ty tref KInt = true
+kind_of_ty tbool KBool = true
+kind_of_ty treal KReal = true
+kind_of_ty (ttext a b) KText = true
+kind_of_ty (tenum ns) KText = true
+kind_of_ty (tblob m) KBlob = true
+kind_of_ty t k = false
+
+-- Field `i` exists, is read by the accessor of kind `k`, and has nullability `n`.
+abbrev pub field_has : def-EntityDef → ℕ → Kind → Bool → Type 0
+field_has d i k n = (f : def-FieldDef) × (get_elem? d.fields i ≡ Some f) × (kind_ok f.ty k ≡ true) × (f.nullable ≡ n)
+
+-- ---- Schema well-formedness (the ghost invariant of Schema) -------------------------------
+
+abbrev pub fields_named : List def-FieldDef → Bool
+fields_named [] = true
+fields_named (f ∷ fs) = is_identifier f.name && fields_named fs
+
+-- The part of DESIGN 4.2 that the invariant states: at most 256 entities, every entity and
+-- field name an identifier, at most 64 fields per entity.
+abbrev pub entities_wf : List def-EntityDef → Bool
+entities_wf [] = true
+entities_wf (e ∷ es) = is_identifier e.name && leb (length e.fields) 64 && fields_named e.fields && entities_wf es
+
+abbrev pub schema_wf : List def-EntityDef → Type 0
+schema_wf es = (leb (length es) 256 && entities_wf es) ≡ true
+
+-- ---- The example's note entity --------------------------------------------------------------
+
+abbrev pub example_note_fields : List FSpec
+example_note_fields =
+  fspec (ttext 1 120) false ∷ fspec (ttext 0 10000) false ∷ fspec (tint (1 + bias) (5 + bias)) false ∷
+  fspec tbool false ∷ fspec (tenum ((100 ∷ 114 ∷ 97 ∷ 102 ∷ 116 ∷ []) ∷ (112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 115 ∷ 104 ∷ 101 ∷ 100 ∷ []) ∷ (97 ∷ 114 ∷ 99 ∷ 104 ∷ 105 ∷ 118 ∷ 101 ∷ 100 ∷ []) ∷ [])) false ∷
+  fspec (tint bias (100000 + bias)) false ∷ fspec (tint bias (100000 + bias)) true ∷ fspec (tblob 64) true ∷ []
+
+-- `entities()` puts the note entity second (index NOTE = 1).
+abbrev pub note_second : List def-EntityDef → Type 0
+note_second es = (e : def-EntityDef) → get_elem? es 1 ≡ Some e → fields_of e ≡ example_note_fields
+
+-- ---- S5, S6, S7 ----------------------------------------------------------------------------
+
+abbrev pub not_real : def-FieldType → Type 0
+not_real def-FieldType.Real = ⊥
+not_real t = ⊤
+
+abbrev pub is_empty_bytes : value-Value → Bool
+is_empty_bytes (value-Value.Text []) = true
+is_empty_bytes (value-Value.Blob []) = true
+is_empty_bytes v = false
+
+abbrev pub not_empty_nullable_text : def-FieldDef → value-Value → Type 0
+not_empty_nullable_text f v = (f.nullable && is_empty_bytes v) ≡ false
+
+abbrev pub no_real_fields : List def-FieldDef → Type 0
+no_real_fields [] = ⊤
+no_real_fields (f ∷ fs) = not_real f.ty × no_real_fields fs
+
+abbrev pub no_real : def-EntityDef → Type 0
+no_real d = no_real_fields d.fields
+
+-- ---- S5: the form codec -----------------------------------------------------------------
+
+-- The checkbox words: "true", "on", "1" are 1; "false", "off", "0" are 0.
+abbrev pub bool_word : List ℕ → Option ℤ
+bool_word t = cond (bytes_eq t (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) || bytes_eq t (111 ∷ 110 ∷ []) || bytes_eq t (49 ∷ [])) (Some (pos 1))
+  (cond (bytes_eq t (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []) || bytes_eq t (111 ∷ 102 ∷ 102 ∷ []) || bytes_eq t (48 ∷ [])) (Some (pos 0)) None)
+
+-- The value a non-empty (or non-nullable) form text stands for, by field type.
+abbrev pub reads_typed : def-FieldType → List ℕ → value-Value → Type 0
+reads_typed (def-FieldType.Int a b) text v = (z : ℤ) × reads_int text z × (v ≡ value-Value.Int z)
+reads_typed def-FieldType.Bool text v = (z : ℤ) × (bool_word text ≡ Some z) × (v ≡ value-Value.Int z)
+reads_typed def-FieldType.Real text v = ⊥
+reads_typed (def-FieldType.Text a b) text v = v ≡ value-Value.Text text
+reads_typed (def-FieldType.Blob m) text v = (bs : List ℕ) × (unhex text ≡ Some bs) × (v ≡ value-Value.Blob bs)
+reads_typed (def-FieldType.Enum ns) text v = v ≡ value-Value.Text text
+reads_typed (def-FieldType.Ref e d) text v = (z : ℤ) × reads_int text z × (v ≡ value-Value.Int z)
+
+-- "" in a nullable field is Null; any other text is read by type.
+abbrev pub reads_field : Bool → List ℕ → def-FieldType → value-Value → Type 0
+reads_field true [] t v = v ≡ value-Value.Null
+reads_field true (c ∷ cs) t v = reads_typed t (c ∷ cs) v
+reads_field false text t v = reads_typed t text v
+
+-- S5: `text` is a form text of `v` for field `f`. `parse_field` returns `Ok v` for every such
+-- text (its `ensures reads`), and `show_field` prints one (its `ensures`).
+abbrev pub parses_back : def-FieldDef → List ℕ → value-Value → Type 0
+parses_back f text v = reads_field f.nullable text f.ty v
+
+-- ---- S6 (printing half): the JSON text of a row ----------------------------------------------
+--
+-- `row_to_json` appends exactly `row_json`. That the decoder reads this text back to the row's
+-- values (the decoding half of S6) is NOT stated as a contract: it needs a functional spec of
+-- the JSON decoder, which is not written (PROOF-STATUS.md).
+
+-- One byte of a JSON string literal: `"` and `\` escaped, control bytes as `\u00xx`.
+abbrev pub json_escape : ℕ → List ℕ
+json_escape c = cond (eqb c 34) (92 ∷ 34 ∷ []) (cond (eqb c 92) (92 ∷ 92 ∷ [])
+  (cond (ltb c 32) (92 ∷ 117 ∷ 48 ∷ 48 ∷ hex_bytes (c ∷ [])) (c ∷ [])))
+
+abbrev pub json_body : List ℕ → List ℕ
+json_body [] = []
+json_body (c ∷ cs) = json_escape c ++ json_body cs
+
+abbrev pub json_string : List ℕ → List ℕ
+json_string s = 34 ∷ json_body s ++ (34 ∷ [])
+
+abbrev pub is_zero_int : ℤ → Bool
+is_zero_int (pos zero) = true
+is_zero_int z = false
+
+abbrev pub json_int : def-FieldType → ℤ → List ℕ
+json_int def-FieldType.Bool z = cond (is_zero_int z) (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []) (116 ∷ 114 ∷ 117 ∷ 101 ∷ [])
+json_int t z = dec_int z
+
+-- Null and Real print as `null` (JSON has no NaN; a Real field is Unsupported on the way in).
+abbrev pub json_value : def-FieldType → value-Value → List ℕ
+json_value t value-Value.Null = (110 ∷ 117 ∷ 108 ∷ 108 ∷ [])
+json_value t (value-Value.Int z) = json_int t z
+json_value t (value-Value.Real x) = (110 ∷ 117 ∷ 108 ∷ 108 ∷ [])
+json_value t (value-Value.Text s) = json_string s
+json_value t (value-Value.Blob bs) = json_string (hex_bytes bs)
+
+-- `,"name":value` per (field, value) pair, as far as both lists go.
+abbrev pub json_members : List def-FieldDef → List value-Value → List ℕ
+json_members [] vs = []
+json_members (f ∷ fs) [] = []
+json_members (f ∷ fs) (v ∷ vs) = 44 ∷ json_string f.name ++ (58 ∷ json_value f.ty v) ++ json_members fs vs
+
+abbrev pub row_json : ℤ → def-EntityDef → List value-Value → List ℕ
+row_json id d vs = (123 ∷ 34 ∷ 105 ∷ 100 ∷ 34 ∷ 58 ∷ []) ++ dec_int id ++ json_members d.fields vs ++ (125 ∷ [])
+
+-- S7: `text` is the canonical text of the schema whose entities are `es`.
+abbrev pub encodes : List ℕ → List def-EntityDef → Type 0
+encodes text es = text ≡ schema_text es
+
+-- The entity at an index, as `Schema::entity` returns it.
+abbrev pub entity_at : List def-EntityDef → ℕ → Option def-EntityDef
+entity_at es i = get_elem? es i

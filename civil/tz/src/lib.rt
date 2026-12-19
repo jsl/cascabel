@@ -1,0 +1,15 @@
+//! cascabel_civil_tz: time zones for cascabel_civil, as plain Rattle with contracts.
+//!
+//! A zone is a compact rule table generated from IANA tzdata (src/data.rt, by
+//! scripts/gen_zones.py): the transitions that the zone's final POSIX rule does not reproduce,
+//! then that rule. Looking up the offset of an instant is total. Going from a wall-clock reading
+//! to an instant returns a `LocalResult` that is `Single`, `Ambiguous` (clocks went back) or
+//! `Gap` (clocks went forward), so a caller must say what to do in the two DST cases.
+
+#![targets("x86_64-linux")]
+
+pub mod zone;
+pub mod data;
+
+pub use zone::{Disambiguation, LocalResult, Period, Zone};
+pub use data::{zone_named, TZDATA_VERSION, ZONE_NAMES};

@@ -1,0 +1,297 @@
+// Event declarations and the values a log call passes.
+//
+// An event is declared once: its name, its level, and each field's name and kind. A kind
+// is public (a number, a flag, a code from the source), personal or secret. A personal or
+// secret field carries a redaction, chosen in the declaration and shown by `describe`; it
+// is the only way such a value reaches a line. The value itself is a `Hidden`, which has no
+// accessor, no formatter and no `Clone`: outside this crate nothing can read its bytes, and
+// inside it only `line::redacted` does.
+
+use crate::error::ObserveError;
+use crate::log::Level;
+
+pub const MAX_NAME: usize = 48;
+pub const MAX_FIELDS: usize = 32;
+pub const MAX_PREFIX: u8 = 4;
+
+/// How a personal or secret value is shown.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Redaction {
+    /// The text `[redacted]`.
+    Omit,
+    /// Its length in bytes, as a number in a string.
+    Length,
+    /// 12 lowercase hex digits of HMAC-SHA-256 under the logger's key: the same value gives
+    /// the same fingerprint, so entries can be correlated without the value.
+    Fingerprint,
+    /// The first 1 to 4 bytes, with anything but a letter or digit shown as `*`, then `…`
+    /// as `...`. Personal fields only.
+    Prefix(u8),
+}
+
+impl Redaction {
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Redaction::Omit => "omit",
+            Redaction::Length => "length",
+            Redaction::Fingerprint => "fingerprint",
+            Redaction::Prefix(_) => "prefix",
+        }
+    }
+}
+
+/// A field's kind.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Int,
+    Uint,
+    Flag,
+    /// A `&'static str` from the program's source, such as an error code.
+    Code,
+    Personal(Redaction),
+    Secret(Redaction),
+}
+
+impl Kind {
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Int => "int",
+            Kind::Uint => "uint",
+            Kind::Flag => "flag",
+            Kind::Code => "code",
+            Kind::Personal(_) => "personal",
+            Kind::Secret(_) => "secret",
+        }
+    }
+
+    /// `public`, `personal` or `secret`.
+    #[total]
+    pub fn sensitivity(self) -> &'static str {
+        match self {
+            Kind::Personal(_) => "personal",
+            Kind::Secret(_) => "secret",
+            _ => "public",
+        }
+    }
+}
+
+/// One declared field.
+#[derive(Drop, Clone, Copy)]
+pub struct Field {
+    name: &'static str,
+    kind: Kind,
+}
+
+impl Field {
+    #[total]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    #[total]
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+}
+
+/// A signed integer field.
+pub fn int(name: &'static str) -> Field {
+    Field { name, kind: Kind::Int }
+}
+
+/// An unsigned integer field (ids, counts, durations).
+pub fn uint(name: &'static str) -> Field {
+    Field { name, kind: Kind::Uint }
+}
+
+/// A true/false field.
+pub fn flag(name: &'static str) -> Field {
+    Field { name, kind: Kind::Flag }
+}
+
+/// A field whose value is a code written in the source (`Arg::Code("smtp_timeout")`).
+pub fn code(name: &'static str) -> Field {
+    Field { name, kind: Kind::Code }
+}
+
+/// A field holding personal data (an email, a name, an address), shown only as `how`.
+pub fn personal(name: &'static str, how: Redaction) -> Field {
+    Field { name, kind: Kind::Personal(how) }
+}
+
+/// A field holding a secret (a token, a key), shown only as `how`: `Omit` or `Fingerprint`.
+pub fn secret(name: &'static str, how: Redaction) -> Field {
+    Field { name, kind: Kind::Secret(how) }
+}
+
+/// A declared event. Built only by `Event::declare`, which checks every name and redaction.
+#[derive(Drop, Clone)]
+pub struct Event {
+    name: &'static str,
+    level: Level,
+    fields: Vec<Field>,
+}
+
+impl Event {
+    /// Declares an event. Refused: a bad or repeated name, more than 32 fields, a prefix or
+    /// length redaction on a secret, a prefix outside 1 to 4 bytes.
+    pub fn declare(name: &'static str, level: Level, fields: &[Field]) -> Result<Event, ObserveError> {
+        if !name_ok(name.as_bytes()) {
+            return Err(ObserveError::BadName);
+        }
+        if fields.len() > MAX_FIELDS {
+            return Err(ObserveError::TooMany);
+        }
+        let mut kept: Vec<Field> = Vec::new();
+        for &f in fields {
+            if !name_ok(f.name.as_bytes()) {
+                return Err(ObserveError::BadName);
+            }
+            for &g in kept.as_slice() {
+                if same(g.name.as_bytes(), f.name.as_bytes()) {
+                    return Err(ObserveError::DuplicateName);
+                }
+            }
+            if !redaction_ok(f.kind) {
+                return Err(ObserveError::BadRedaction);
+            }
+            kept.push(f);
+        }
+        Ok(Event { name, level, fields: kept })
+    }
+
+    #[total]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    #[total]
+    pub fn level(&self) -> Level {
+        self.level
+    }
+
+    #[total]
+    pub fn fields(&self) -> &[Field] {
+        self.fields.as_slice()
+    }
+}
+
+/// A redaction is allowed for its sensitivity: anything but `Prefix` outside 1 to 4 for
+/// personal data, only `Omit` and `Fingerprint` for a secret.
+#[total]
+pub fn redaction_ok(kind: Kind) -> bool {
+    match kind {
+        Kind::Personal(Redaction::Prefix(n)) => n >= 1 && n <= MAX_PREFIX,
+        Kind::Secret(Redaction::Omit) => true,
+        Kind::Secret(Redaction::Fingerprint) => true,
+        Kind::Secret(_) => false,
+        _ => true,
+    }
+}
+
+/// 1 to 48 bytes of `a-z`, `0-9` and `_`, starting with a letter.
+#[total]
+pub fn name_ok(name: &[u8]) -> bool
+    ensures { result ≡ specs.name_ok name.now }
+{
+    if name.len() == 0 || name.len() > MAX_NAME {
+        return false;
+    }
+    if !(name[0] >= 97 && name[0] <= 122) {
+        return false;
+    }
+    for &b in name {
+        if !name_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn name_byte(b: u8) -> bool
+    ensures { result ≡ specs.name_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+/// Byte-wise equality.
+#[total]
+pub fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A personal or secret value. It has no accessor, no `Clone` and no formatter, so outside
+/// this crate its bytes cannot be read, copied or printed; it is only ever redacted.
+#[derive(Drop)]
+pub struct Hidden {
+    bytes: Vec<u8>,
+}
+
+impl Hidden {
+    /// The bytes, for `line::redacted` only (crate-private).
+    #[total]
+    pub(crate) fn reveal(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+/// A value passed to a log call, in the order of the event's fields.
+#[derive(Drop)]
+pub enum Arg {
+    Int(i64),
+    Uint(u64),
+    Flag(bool),
+    Code(&'static str),
+    Personal(Hidden),
+    Secret(Hidden),
+}
+
+impl Arg {
+    /// A personal value; it is copied into a `Hidden` at once.
+    pub fn personal(bytes: &[u8]) -> Arg {
+        Arg::Personal(Hidden { bytes: copy(bytes) })
+    }
+
+    /// A secret value (a token being checked, say); it is copied into a `Hidden` at once.
+    pub fn secret(bytes: &[u8]) -> Arg {
+        Arg::Secret(Hidden { bytes: copy(bytes) })
+    }
+}
+
+#[total]
+fn copy(bytes: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+/// The value fits the field's kind.
+#[total]
+pub fn fits(kind: Kind, arg: &Arg) -> bool {
+    match (kind, arg) {
+        (Kind::Int, Arg::Int(_)) => true,
+        (Kind::Uint, Arg::Uint(_)) => true,
+        (Kind::Flag, Arg::Flag(_)) => true,
+        (Kind::Code, Arg::Code(_)) => true,
+        (Kind::Personal(_), Arg::Personal(_)) => true,
+        (Kind::Secret(_), Arg::Secret(_)) => true,
+        _ => false,
+    }
+}

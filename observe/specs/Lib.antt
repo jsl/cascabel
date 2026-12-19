@@ -1,0 +1,143 @@
+-- Specs for crate `cascabel_observe`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers and byte strings are `List ℕ`. What a verified build checked
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_json.specs.Grammar use encode_string
+
+-- ---------------------------------------------------------------------------
+-- Lines
+-- ---------------------------------------------------------------------------
+
+-- A byte that is printable ASCII: no control byte (so no newline or carriage return), no
+-- DEL, nothing above 126.
+abbrev pub printable_byte : ℕ → Bool
+printable_byte b = leb 32 b && ltb b 127
+
+abbrev pub printable : List ℕ → Bool
+printable [] = true
+printable (b ∷ rest) = printable_byte b && printable rest
+
+-- Every byte above 127 replaced by `?` (63).
+abbrev pub sanitize : List ℕ → List ℕ
+sanitize [] = []
+sanitize (b ∷ rest) = cond (ltb b 128) b 63 ∷ sanitize rest
+
+abbrev pub ascii : List ℕ → Bool
+ascii [] = true
+ascii (b ∷ rest) = ltb b 128 && ascii rest
+
+-- The JSON string of `text`, as cascabel_json's `push_string` writes it.
+abbrev pub json_string : List ℕ → List ℕ
+json_string text = encode_string text
+
+-- ---------------------------------------------------------------------------
+-- Names, codes and request ids
+-- ---------------------------------------------------------------------------
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+abbrev pub name_byte : ℕ → Bool
+name_byte b = in_range 97 122 b || in_range 48 57 b || eqb b 95
+
+abbrev pub all_name : List ℕ → Bool
+all_name [] = true
+all_name (b ∷ rest) = name_byte b && all_name rest
+
+-- 1 to 48 bytes of `a-z 0-9 _`, starting with a letter.
+abbrev pub name_ok : List ℕ → Bool
+name_ok [] = false
+name_ok (b ∷ rest) = leb (length (b ∷ rest)) 48 && in_range 97 122 b && all_name (b ∷ rest)
+
+abbrev pub code_byte : ℕ → Bool
+code_byte b = in_range 65 90 b || in_range 97 122 b || in_range 48 57 b || eqb b 95 || eqb b 46 || eqb b 58
+    || eqb b 47 || eqb b 45
+
+abbrev pub all_code : List ℕ → Bool
+all_code [] = true
+all_code (b ∷ rest) = code_byte b && all_code rest
+
+-- 1 to 64 bytes of `A-Z a-z 0-9 _ . : / -`.
+abbrev pub code_ok : List ℕ → Bool
+code_ok t = leb 1 (length t) && leb (length t) 64 && all_code t
+
+abbrev pub id_byte : ℕ → Bool
+id_byte b = in_range 65 90 b || in_range 97 122 b || in_range 48 57 b || eqb b 45 || eqb b 95
+
+abbrev pub all_id : List ℕ → Bool
+all_id [] = true
+all_id (b ∷ rest) = id_byte b && all_id rest
+
+-- 8 to 64 bytes of `A-Z a-z 0-9 - _`.
+abbrev pub id_ok : List ℕ → Bool
+id_ok t = leb 8 (length t) && leb (length t) 64 && all_id t
+
+-- ---------------------------------------------------------------------------
+-- Redaction
+-- ---------------------------------------------------------------------------
+
+-- `[redacted]`
+abbrev pub omitted : List ℕ
+omitted = 91 ∷ 114 ∷ 101 ∷ 100 ∷ 97 ∷ 99 ∷ 116 ∷ 101 ∷ 100 ∷ 93 ∷ []
+
+abbrev pub alnum : ℕ → Bool
+alnum b = in_range 65 90 b || in_range 97 122 b || in_range 48 57 b
+
+-- A letter or digit stays; anything else is `*`.
+abbrev pub mask : ℕ → ℕ
+mask b = cond (alnum b) b 42
+
+abbrev pub masks : List ℕ → List ℕ
+masks [] = []
+masks (b ∷ rest) = mask b ∷ masks rest
+
+-- The first `min n 4` bytes, masked, then `...`.
+abbrev pub prefix : ℕ → List ℕ → List ℕ
+prefix n xs = masks (take (min n 4) xs) ++ (46 ∷ 46 ∷ 46 ∷ [])
+
+-- ---------------------------------------------------------------------------
+-- Histograms
+-- ---------------------------------------------------------------------------
+
+abbrev pub increasing : List ℕ → Bool
+increasing [] = true
+increasing (a ∷ []) = true
+increasing (a ∷ b ∷ rest) = ltb a b && increasing (b ∷ rest)
+
+-- How many leading bounds are below `v`: for increasing bounds, the first bucket whose
+-- bound is at least `v`, or `length bounds` (`+Inf`).
+abbrev pub bucket : List ℕ → ℕ → ℕ
+bucket [] v = 0
+bucket (b ∷ rest) v = cond (ltb b v) (1 + bucket rest v) 0
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (c ∷ rest) = c + sum rest
+
+-- One more in bucket `i`.
+abbrev pub bump : ℕ → List ℕ → List ℕ
+bump i [] = []
+bump zero (c ∷ rest) = (c + 1) ∷ rest
+bump (suc i) (c ∷ rest) = c ∷ bump i rest
+
+-- Running totals from `acc`: the exposition's cumulative bucket counts.
+abbrev pub running : ℕ → List ℕ → List ℕ
+running acc [] = []
+running acc (c ∷ rest) = (acc + c) ∷ running (acc + c) rest
+
+-- ---------------------------------------------------------------------------
+-- Health and the buffer
+-- ---------------------------------------------------------------------------
+
+-- Some critical check failed; a missing result counts as a failure.
+abbrev pub any_down : List Bool → List Bool → Bool
+any_down [] ok = false
+any_down (c ∷ cs) [] = c || any_down cs []
+any_down (c ∷ cs) (o ∷ os) = (c && not o) || any_down cs os
+
+abbrev pub inc_sat : ℕ → ℕ
+inc_sat d = cond (ltb d 18446744073709551615) (d + 1) d

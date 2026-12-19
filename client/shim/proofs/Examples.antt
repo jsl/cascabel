@@ -1,0 +1,63 @@
+-- specs/Shim.antt evaluated by `refl` on the bytes test/units.js sees the REAL shim write
+-- (an input event, tag 4, now = -5, value "é<\"&") and on the page inputs of §5.3.
+
+from Rattle.client_shim.specs.Shim use message, sent, unhex, header_ok, tok, inst, ref, p_str, p_none, i64, pos, neg
+from std.Bool use decide, false, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+mod _ where
+  unfolding decide
+
+  -- 04000000 02000000 fbffffffffffffff 05000000 c3a93c2226 (units.js, "input event")
+  input-event : message 4 2 (neg 5) (p_str (195 ∷ 169 ∷ 60 ∷ 34 ∷ 38 ∷ [])) ≡
+      (4 ∷ 0 ∷ 0 ∷ 0 ∷ 2 ∷ 0 ∷ 0 ∷ 0 ∷ 251 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷
+       5 ∷ 0 ∷ 0 ∷ 0 ∷ 195 ∷ 169 ∷ 60 ∷ 34 ∷ 38 ∷ [])
+  input-event = refl
+
+  -- a click: 16 bytes, kind 0
+  click : message 2 0 (pos 1000) p_none ≡
+      (2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 232 ∷ 3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [])
+  click = refl
+
+  -- an Int payload; ±(2^53 − 1)
+  int-max : i64 (neg 9007199254740991) ≡ (1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 224 ∷ 255 ∷ [])
+  int-max = refl
+
+  -- 21 bytes do not fit in_cap 20: dropped
+  too-long : sent 20 4 2 (pos 0) (p_str (120 ∷ [])) ≡ none
+  too-long = refl
+
+  fits : sent 21 4 2 (pos 0) (p_str (120 ∷ [])) ≡
+      some (4 ∷ 0 ∷ 0 ∷ 0 ∷ 2 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 120 ∷ [])
+  fits = refl
+
+  -- "2a00…" (the counter at 42) decodes; odd length, upper case and non-hex are refused
+  hex-42 : unhex (50 ∷ 97 ∷ 48 ∷ 48 ∷ []) ≡ some (42 ∷ 0 ∷ [])
+  hex-42 = refl
+
+  hex-odd : unhex (50 ∷ 97 ∷ 48 ∷ []) ≡ none
+  hex-odd = refl
+
+  hex-upper : unhex (50 ∷ 65 ∷ []) ≡ none
+  hex-upper = refl
+
+  hex-empty : unhex [] ≡ some []
+  hex-empty = refl
+
+  header-csb1 : header_ok (67 ∷ 83 ∷ 66 ∷ 49 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ true
+  header-csb1 = refl
+
+  header-v2 : header_ok (67 ∷ 83 ∷ 66 ∷ 49 ∷ 2 ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ false
+  header-v2 = refl
+
+  -- refs of §6.1 split back into (inst, tok)
+  ref-tok : tok (ref 3 7) ≡ 7
+  ref-tok = refl
+
+  ref-inst : inst (ref 3 7) ≡ 3
+  ref-inst = refl
+
+  ref-last : inst (ref 1048574 4095) ≡ 1048574
+  ref-last = refl

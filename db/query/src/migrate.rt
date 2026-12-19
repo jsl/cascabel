@@ -1,0 +1,456 @@
+//! Schema diff and migration steps (DESIGN.md 5.3). Plain Rattle, no IO.
+//! Proved safe and total; contracts proved (PROOF-STATUS.md).
+//!
+//! Nothing derives `PartialEq` on schema types (they may hold an `f64`), so structural equality
+//! is written out here: `field_eq`, `field_type_eq`, `check_eq`, `entity_eq`.
+
+use db_schema::{
+    unique_index_name, value_eq, Check, CmpOp, EntityDef, FieldDef, FieldType, Operand, Schema, UniqueDef, Value,
+};
+use crate::ast::Statement;
+use crate::error::DbError;
+use crate::render::push_u64;
+
+#[derive(Drop, Clone)]
+pub enum Step {
+    CreateTable { entity: usize },            // indices into the NEW schema
+    CreateUnique { entity: usize, unique: usize },
+    CreateRefIndex { entity: usize, field: usize },
+    AddColumn { entity: usize, field: usize },
+    DropIndex { name: String },               // destructive
+    DropTable { name: String },               // destructive
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum MigratePolicy { Safe, AllowDestructive }
+
+#[total]
+pub fn is_destructive(step: &Step) -> bool
+    ensures { result ≡ specs.destructive step.now }
+{
+    match step {
+        Step::DropIndex { .. } => true,
+        Step::DropTable { .. } => true,
+        _ => false,
+    }
+}
+
+/// Q6's pure helper: under `Safe`, Ok only if no step is destructive. `store::migrate` calls it
+/// before executing anything.
+#[total]
+pub fn policy_check(steps: &[Step], policy: MigratePolicy) -> Result<(), DbError>
+    ensures q6 { result ≡ Ok tt → policy ≡ types.migrate-MigratePolicy.Safe → specs.none_destructive steps.now ≡ true }
+{
+    match policy {
+        MigratePolicy::AllowDestructive => Ok(()),
+        MigratePolicy::Safe => {
+            for step in steps.iter() {
+                if is_destructive(step) {
+                    let mut text = String::from("destructive step refused under Safe: ");
+                    match step {
+                        Step::DropIndex { name } => {
+                            text.push_str("drop index ");
+                            text.push_str(name);
+                        }
+                        Step::DropTable { name } => {
+                            text.push_str("drop table ");
+                            text.push_str(name);
+                        }
+                        _ => {}
+                    }
+                    return Err(DbError::Misuse(text));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+#[total]
+pub fn step_statement(step: &Step) -> Statement {
+    match step {
+        Step::CreateTable { entity } => Statement::CreateTable { entity: *entity },
+        Step::CreateUnique { entity, unique } => Statement::CreateUnique { entity: *entity, unique: *unique },
+        Step::CreateRefIndex { entity, field } => Statement::CreateRefIndex { entity: *entity, field: *field },
+        Step::AddColumn { entity, field } => Statement::AddColumn { entity: *entity, field: *field },
+        Step::DropIndex { name } => Statement::DropIndex { name: name.clone() },
+        Step::DropTable { name } => Statement::DropTable { name: name.clone() },
+    }
+}
+
+/// The "print migration" line, e.g. `create unique index uq_note_title on note (title)`.
+#[total]
+pub fn step_describe(new: &Schema, step: &Step) -> String {
+    let mut out = String::new();
+    match step {
+        Step::CreateTable { entity } => {
+            out.push_str("create table ");
+            push_entity_name(&mut out, new, *entity);
+        }
+        Step::CreateUnique { entity, unique } => {
+            out.push_str("create unique index ");
+            match new.entity(*entity) {
+                Some(def) => {
+                    out.push_str(&unique_index_name(def, *unique));
+                    out.push_str(" on ");
+                    out.push_str(&def.name);
+                    out.push_str(" (");
+                    if let Some(u) = def.uniques.get(*unique) {
+                        let mut first = true;
+                        for f in u.fields.iter() {
+                            if !first {
+                                out.push_str(", ");
+                            }
+                            first = false;
+                            push_field_name(&mut out, def, *f);
+                        }
+                    }
+                    out.push(')');
+                }
+                None => push_missing(&mut out, *entity),
+            }
+        }
+        Step::CreateRefIndex { entity, field } => {
+            out.push_str("create index ");
+            match new.entity(*entity) {
+                Some(def) => {
+                    out.push_str(&db_schema::ref_index_name(def, *field));
+                    out.push_str(" on ");
+                    out.push_str(&def.name);
+                    out.push_str(" (");
+                    push_field_name(&mut out, def, *field);
+                    out.push(')');
+                }
+                None => push_missing(&mut out, *entity),
+            }
+        }
+        Step::AddColumn { entity, field } => {
+            out.push_str("add column ");
+            match new.entity(*entity) {
+                Some(def) => {
+                    out.push_str(&def.name);
+                    out.push('.');
+                    push_field_name(&mut out, def, *field);
+                }
+                None => push_missing(&mut out, *entity),
+            }
+        }
+        Step::DropIndex { name } => {
+            out.push_str("drop index ");
+            out.push_str(name);
+        }
+        Step::DropTable { name } => {
+            out.push_str("drop table ");
+            out.push_str(name);
+        }
+    }
+    out
+}
+
+#[total]
+fn push_missing(out: &mut String, index: usize) {
+    out.push('#');
+    push_u64(out, crate::render::usize_to_u64(index));
+}
+
+#[total]
+fn push_entity_name(out: &mut String, schema: &Schema, entity: usize) {
+    match schema.entity(entity) {
+        Some(def) => out.push_str(&def.name),
+        None => push_missing(out, entity),
+    }
+}
+
+#[total]
+fn push_field_name(out: &mut String, def: &EntityDef, field: usize) {
+    match def.fields.get(field) {
+        Some(f) => out.push_str(&f.name),
+        None => push_missing(out, field),
+    }
+}
+
+#[total]
+fn rebuild(entity: &str, item: &str) -> DbError {
+    let mut text = String::from("rebuild needed: ");
+    text.push_str(entity);
+    text.push('.');
+    text.push_str(item);
+    DbError::Misuse(text)
+}
+
+/// Steps that take `old` to `new`, matching entities and fields by name (DESIGN.md 5.3).
+/// Order: index drops, then per new entity (in `new` order) its creations, then table drops in
+/// reverse `old` order.
+#[total]
+pub fn diff(old: &Schema, new: &Schema) -> Result<Vec<Step>, DbError>
+{
+    let mut drops: Vec<Step> = Vec::new();
+    let mut creates: Vec<Step> = Vec::new();
+    let mut e: usize = 0;
+    while e < new.len()
+    {
+        let def = match new.entity(e) {
+            Some(d) => d,
+            None => break,
+        };
+        match old.find(&def.name) {
+            None => {
+                creates.push(Step::CreateTable { entity: e });
+                let mut u: usize = 0;
+                while u < def.uniques.len()
+                {
+                    creates.push(Step::CreateUnique { entity: e, unique: u });
+                    u = u.saturating_add(1);
+                }
+                let mut f: usize = 0;
+                for field in def.fields.iter() {
+                    if is_ref(&field.ty) {
+                        creates.push(Step::CreateRefIndex { entity: e, field: f });
+                    }
+                    f = f.saturating_add(1);
+                }
+            }
+            Some(old_index) => {
+                if let Some(old_def) = old.entity(old_index) {
+                    diff_entity(e, old_def, def, &mut drops, &mut creates)?;
+                }
+            }
+        }
+        e = e.saturating_add(1);
+    }
+    let mut steps = drops;
+    for s in creates {
+        steps.push(s);
+    }
+    let mut o = old.len();
+    while o > 0
+    {
+        o = o.saturating_sub(1);
+        if let Some(old_def) = old.entity(o) {
+            if new.find(&old_def.name).is_none() {
+                steps.push(Step::DropTable { name: old_def.name.clone() });
+            }
+        }
+    }
+    Ok(steps)
+}
+
+#[total]
+fn is_ref(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Ref { .. } => true,
+        _ => false,
+    }
+}
+
+/// An existing entity: old fields must be an unchanged prefix of the new ones.
+#[total]
+fn diff_entity(
+    e: usize,
+    old_def: &EntityDef,
+    def: &EntityDef,
+    drops: &mut Vec<Step>,
+    creates: &mut Vec<Step>,
+) -> Result<(), DbError> {
+    let mut i: usize = 0;
+    for old_field in old_def.fields.iter() {
+        match def.fields.get(i) {
+            Some(new_field) => {
+                if !field_eq(old_field, new_field) {
+                    return Err(rebuild(&def.name, &old_field.name));
+                }
+            }
+            None => return Err(rebuild(&def.name, &old_field.name)),
+        }
+        i = i.saturating_add(1);
+    }
+    // entity checks: same names and bodies, in order
+    if old_def.checks.len() != def.checks.len() {
+        return Err(rebuild(&def.name, "checks"));
+    }
+    for (a, b) in old_def.checks.iter().zip(def.checks.iter()) {
+        if a.name != b.name || !check_eq(&a.check, &b.check) {
+            return Err(rebuild(&def.name, &b.name));
+        }
+    }
+    // appended fields
+    let mut f: usize = 0;
+    for field in def.fields.iter() {
+        if f >= old_def.fields.len() {
+            let addable = (field.nullable || field.default.is_some()) && (field.nullable || !is_ref(&field.ty));
+            if !addable {
+                return Err(rebuild(&def.name, &field.name));
+            }
+            creates.push(Step::AddColumn { entity: e, field: f });
+            if is_ref(&field.ty) {
+                creates.push(Step::CreateRefIndex { entity: e, field: f });
+            }
+        }
+        f = f.saturating_add(1);
+    }
+    // uniques by name; a changed field list is a drop and a create
+    let mut u: usize = 0;
+    for old_u in old_def.uniques.iter() {
+        let same = match find_unique(def, &old_u.name) {
+            Some(new_u) => unique_eq(old_def, old_u, def, new_u),
+            None => false,
+        };
+        if !same {
+            drops.push(Step::DropIndex { name: unique_index_name(old_def, u) });
+        }
+        u = u.saturating_add(1);
+    }
+    let mut u: usize = 0;
+    for new_u in def.uniques.iter() {
+        let same = match find_unique(old_def, &new_u.name) {
+            Some(old_u) => unique_eq(old_def, old_u, def, new_u),
+            None => false,
+        };
+        if !same {
+            creates.push(Step::CreateUnique { entity: e, unique: u });
+        }
+        u = u.saturating_add(1);
+    }
+    Ok(())
+}
+
+#[total]
+fn find_unique<'a>(def: &'a EntityDef, name: &str) -> Option<&'a UniqueDef> {
+    for u in def.uniques.iter() {
+        if u.name == name {
+            return Some(u);
+        }
+    }
+    None
+}
+
+/// Same field names, in the same order (fields are matched by name across schemas).
+#[total]
+fn unique_eq(old_def: &EntityDef, a: &UniqueDef, def: &EntityDef, b: &UniqueDef) -> bool {
+    if a.fields.len() != b.fields.len() {
+        return false;
+    }
+    for (x, y) in a.fields.iter().zip(b.fields.iter()) {
+        let same = match (old_def.fields.get(*x), def.fields.get(*y)) {
+            (Some(fx), Some(fy)) => fx.name == fy.name,
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+    }
+    true
+}
+
+// ---- structural equality ------------------------------------------------------------------------
+
+#[total]
+pub fn field_eq(a: &FieldDef, b: &FieldDef) -> bool {
+    a.name == b.name && a.nullable == b.nullable && field_type_eq(&a.ty, &b.ty) && default_eq(&a.default, &b.default)
+}
+
+#[total]
+fn default_eq(a: &Option<Value>, b: &Option<Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => value_eq(x, y),
+        _ => false,
+    }
+}
+
+#[total]
+pub fn field_type_eq(a: &FieldType, b: &FieldType) -> bool {
+    match (a, b) {
+        (FieldType::Int { min: a1, max: a2 }, FieldType::Int { min: b1, max: b2 }) => a1 == b1 && a2 == b2,
+        (FieldType::Bool, FieldType::Bool) => true,
+        (FieldType::Real, FieldType::Real) => true,
+        (FieldType::Text { min_len: a1, max_len: a2 }, FieldType::Text { min_len: b1, max_len: b2 }) => {
+            a1 == b1 && a2 == b2
+        }
+        (FieldType::Blob { max_len: a1 }, FieldType::Blob { max_len: b1 }) => a1 == b1,
+        (FieldType::Enum { names: a1 }, FieldType::Enum { names: b1 }) => {
+            if a1.len() != b1.len() {
+                return false;
+            }
+            for (x, y) in a1.iter().zip(b1.iter()) {
+                if x != y {
+                    return false;
+                }
+            }
+            true
+        }
+        (FieldType::Ref { entity: a1, on_delete: a2 }, FieldType::Ref { entity: b1, on_delete: b2 }) => {
+            a1 == b1 && a2 == b2
+        }
+        _ => false,
+    }
+}
+
+#[total]
+fn operand_eq(a: &Operand, b: &Operand) -> bool {
+    match (a, b) {
+        (Operand::Field(x), Operand::Field(y)) => x == y,
+        (Operand::Len(x), Operand::Len(y)) => x == y,
+        (Operand::Int(x), Operand::Int(y)) => x == y,
+        _ => false,
+    }
+}
+
+#[total]
+fn op_eq(a: CmpOp, b: CmpOp) -> bool {
+    a == b
+}
+
+#[total]
+pub fn check_eq(a: &Check, b: &Check) -> bool {
+    match (a, b) {
+        (Check::Cmp { left: l1, op: o1, right: r1 }, Check::Cmp { left: l2, op: o2, right: r2 }) => {
+            operand_eq(l1, l2) && op_eq(*o1, *o2) && operand_eq(r1, r2)
+        }
+        (Check::IsNull(x), Check::IsNull(y)) => x == y,
+        (Check::And(xs), Check::And(ys)) => checks_eq(xs, ys),
+        (Check::Or(xs), Check::Or(ys)) => checks_eq(xs, ys),
+        (Check::Not(x), Check::Not(y)) => check_eq(x, y),
+        _ => false,
+    }
+}
+
+#[total]
+fn checks_eq(xs: &[Check], ys: &[Check]) -> bool {
+    if xs.len() != ys.len() {
+        return false;
+    }
+    for (x, y) in xs.iter().zip(ys.iter()) {
+        if !check_eq(x, y) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Same name, fields, uniques (by field index) and checks.
+#[total]
+pub fn entity_eq(a: &EntityDef, b: &EntityDef) -> bool {
+    if a.name != b.name || a.fields.len() != b.fields.len() || a.uniques.len() != b.uniques.len() {
+        return false;
+    }
+    if a.checks.len() != b.checks.len() {
+        return false;
+    }
+    for (x, y) in a.fields.iter().zip(b.fields.iter()) {
+        if !field_eq(x, y) {
+            return false;
+        }
+    }
+    for (x, y) in a.uniques.iter().zip(b.uniques.iter()) {
+        if x.name != y.name || x.fields != y.fields {
+            return false;
+        }
+    }
+    for (x, y) in a.checks.iter().zip(b.checks.iter()) {
+        if x.name != y.name || !check_eq(&x.check, &y.check) {
+            return false;
+        }
+    }
+    true
+}

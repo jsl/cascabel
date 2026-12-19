@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The IO shell of the list views, in the Rust dialect: tables, pager, CSV download, describe.
+# Not analysed yet: //server:cascabel does not list //authz:cascabel_authz among its deps (the
+# server reads `cascabel_authz` since access control was merged), so the integration agent fixes
+# that first. Tested by ../check-with-rattle.sh; nothing here is proved.
+rattle_library(
+    name = "cascabel_lists_web",
+    deps = [
+        "//authz:cascabel_authz",
+        "//core:cascabel_core",
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "//json:cascabel_json",
+        "//lists:cascabel_lists",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

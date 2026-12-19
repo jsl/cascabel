@@ -1,0 +1,233 @@
+-- Answers to the open proof goals for crate `cascabel_concurrency`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, pos, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, drop_of_length-le, take_of_length-le
+from std.Path use subst
+from Rattle.cascabel_concurrency.types use Cursor, TargetSpans
+from Rattle.cascabel_concurrency.specs use
+    cursor_ok, has_cursor, split_dot, u64_ok, decimal, free_of, cut,
+    trim_left, trim_right_len, trim_ascii as specs-trim_ascii, is_ws, all_ws,
+    first_byte_or, split_target_spec
+from Rattle.cascabel_concurrency.crate.proofs.Lemmas use
+    cursor_ok-format_cursor, split_dot-free, split_dot-two, split_dot-one,
+    take_drop-cut, trim_left-step, trim_left-stop, trim_right-empty, trim_right-nonempty,
+    first_byte_or-hit, first_byte_or-miss, first_byte_or-end,
+    first_byte_or-cut-hit, first_byte_or-cut-miss, first_byte_or-cut-end
+from Rattle.cascabel_concurrency.crate.invariants use parse_cursor_dot_inv
+from Rattle.cascabel_concurrency.crate.needs use
+    round_trip_cursor-returns-goal,
+    parse_cursor-returns-in-Some-goal, parse_cursor-returns-in-Some-clause-none-goal,
+    parse_cursor-returns-in-None-goal, parse_cursor-returns-in-None-clause-none-goal,
+    parse_cursor-returns-in-None-2-goal, parse_cursor-returns-in-None-2-clause-none-goal,
+    parse_cursor-returns-in-None-3-goal, parse_cursor-returns-in-None-3-clause-none-goal,
+    parse_cursor-returns-goal, parse_cursor-returns-clause-none-goal,
+    trim_ascii-returns-goal,
+    split_target_spans-loop-q-preserved-goal, split_target_spans-returns-goal
+
+pub round_trip_cursor-returns {𝓁} : round_trip_cursor-returns-goal {𝓁}
+round_trip_cursor-returns known =
+    let ok = cursor_ok-format_cursor known.args.c known.ranges.c-epoch known.ranges.c-seq in
+    let back = known.parse_cursor.ensures.value known.args.c in
+    grind (ok, back, known.format_cursor-formatted.ensures.value, known.as_slice.ensures.value)
+
+-- `parse_cursor` saw two `.`s (one at `d`, another at `i`): `split_dot` is `None`.
+pub parse_cursor-returns-in-Some {𝓁} : parse_cursor-returns-in-Some-goal {𝓁}
+parse_cursor-returns-in-Some known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some.is inv.1 in
+    let sd = split_dot-two xs d known.loop-i.i p.0 p.3
+        (grind (known.element-text.is, known.if-text-eq46.is)) p.1 in
+    grind (sd)
+
+pub parse_cursor-returns-in-Some-clause-none {𝓁} : parse_cursor-returns-in-Some-clause-none-goal {𝓁}
+parse_cursor-returns-in-Some-clause-none known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some.is inv.1 in
+    let sd = split_dot-two xs d known.loop-i.i p.0 p.3
+        (grind (known.element-text.is, known.if-text-eq46.is)) p.1 in
+    grind (sd)
+
+-- `parse_cursor` reached the end with `dot = None`: `free_of 46` holds, so `split_dot` is `None`.
+pub parse_cursor-returns-in-None {𝓁} : parse_cursor-returns-in-None-goal {𝓁}
+parse_cursor-returns-in-None known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let p : parse_cursor_dot_inv None known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-None-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-free xs (grind (p, tk)) in
+    grind (sd)
+
+pub parse_cursor-returns-in-None-clause-none {𝓁} : parse_cursor-returns-in-None-clause-none-goal {𝓁}
+parse_cursor-returns-in-None-clause-none known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let p : parse_cursor_dot_inv None known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-None-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-free xs (grind (p, tk)) in
+    grind (sd)
+
+-- `parse_cursor` saw unique `.` at `d`, and `parse_u64_strict` failed on the left slice.
+pub parse_cursor-returns-in-None-2 {𝓁} : parse_cursor-returns-in-None-2-goal {𝓁}
+parse_cursor-returns-in-None-2 known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some-dot.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-one xs d p.3 p.1 (grind (p.2, tk)) in
+    grind (sd, known.parse_u64_strict.ensures.none, known.in-None-parse_u64_strict.is, known.index.ensures.value)
+
+pub parse_cursor-returns-in-None-2-clause-none {𝓁} : parse_cursor-returns-in-None-2-clause-none-goal {𝓁}
+parse_cursor-returns-in-None-2-clause-none known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some-dot.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-one xs d p.3 p.1 (grind (p.2, tk)) in
+    grind (sd, known.parse_u64_strict.ensures.none, known.in-None-parse_u64_strict.is, known.index.ensures.value)
+
+-- `parse_cursor` saw unique `.` at `d`, left succeeded, `parse_u64_strict` failed on the right slice.
+pub parse_cursor-returns-in-None-3 {𝓁} : parse_cursor-returns-in-None-3-goal {𝓁}
+parse_cursor-returns-in-None-3 known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some-dot.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-one xs d p.3 p.1 (grind (p.2, tk)) in
+    let rtk : take known.len-2.result xs ≡ xs = take_of_length-le xs {i = known.len-2.result} (grind (known.len-2.ensures.value)) in
+    grind (sd, known.parse_u64_strict-2.ensures.none, known.in-None-parse_u64_strict-2.is, known.index-2.ensures.value, rtk)
+
+pub parse_cursor-returns-in-None-3-clause-none {𝓁} : parse_cursor-returns-in-None-3-clause-none-goal {𝓁}
+parse_cursor-returns-in-None-3-clause-none known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some-dot.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-one xs d p.3 p.1 (grind (p.2, tk)) in
+    let rtk : take known.len-2.result xs ≡ xs = take_of_length-le xs {i = known.len-2.result} (grind (known.len-2.ensures.value)) in
+    grind (sd, known.parse_u64_strict-2.ensures.none, known.in-None-parse_u64_strict-2.is, known.index-2.ensures.value, rtk)
+
+-- `parse_cursor` succeeded on both halves.
+pub parse_cursor-returns {𝓁} : parse_cursor-returns-goal {𝓁}
+parse_cursor-returns known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some-dot.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-one xs d p.3 p.1 (grind (p.2, tk)) in
+    let rtk : take known.len-2.result xs ≡ xs = take_of_length-le xs {i = known.len-2.result} (grind (known.len-2.ensures.value)) in
+    let ok1 = known.parse_u64_strict.ensures.value known.in-Some-parse_u64_strict.field-0 known.in-Some-parse_u64_strict.is in
+    let ok2 = known.parse_u64_strict-2.ensures.value known.in-Some-parse_u64_strict-2.field-0 known.in-Some-parse_u64_strict-2.is in
+    let u1 : u64_ok (take d xs) ≡ true = grind (known.parse_u64_strict.ensures.none, known.in-Some-parse_u64_strict.is, known.index.ensures.value) in
+    let u2 : u64_ok (drop (d + 1) xs) ≡ true = grind (known.parse_u64_strict-2.ensures.none, known.in-Some-parse_u64_strict-2.is, known.index-2.ensures.value, rtk) in
+    grind (sd, rtk, ok1, ok2, u1, u2, known.index.ensures.value, known.index-2.ensures.value)
+
+pub parse_cursor-returns-clause-none {𝓁} : parse_cursor-returns-clause-none-goal {𝓁}
+parse_cursor-returns-clause-none known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.text.now in
+    let d = known.in-Some-dot.field-0 in
+    let p : parse_cursor_dot_inv (Some d) known.loop-i.i xs =
+      subst (λ dot. parse_cursor_dot_inv dot known.loop-i.i xs) known.in-Some-dot.is inv.1 in
+    let at-end : known.loop-i.i ≡ length xs = grind (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    let tk : take known.loop-i.i xs ≡ xs = take_of_length-le xs {i = known.loop-i.i} (grind (at-end)) in
+    let sd = split_dot-one xs d p.3 p.1 (grind (p.2, tk)) in
+    let rtk : take known.len-2.result xs ≡ xs = take_of_length-le xs {i = known.len-2.result} (grind (known.len-2.ensures.value)) in
+    let u1 : u64_ok (take d xs) ≡ true = grind (known.parse_u64_strict.ensures.none, known.in-Some-parse_u64_strict.is, known.index.ensures.value) in
+    let u2 : u64_ok (drop (d + 1) xs) ≡ true = grind (known.parse_u64_strict-2.ensures.none, known.in-Some-parse_u64_strict-2.is, known.index-2.ensures.value, rtk) in
+    grind (sd, rtk, u1, u2, known.index.ensures.value, known.index-2.ensures.value)
+
+pub trim_ascii-returns {𝓁} : trim_ascii-returns-goal {𝓁}
+trim_ascii-returns known =
+    let xs = known.args.text.now in
+    let s = known.loop-start.start in
+    let e = known.loop-end.end in
+    let inv1 = known.loop-start.invariant in
+    let inv2 = known.loop-end.invariant in
+    let tl : trim_left (drop s xs) ≡ drop s xs =
+      elim known.not-then-start-len.branch [
+        inl w ↦
+          let at-len : s ≡ length xs = grind (w.if-start-len.is, known.len.ensures.value, inv1.0) in
+          let dr : drop s xs ≡ [] = drop_of_length-le xs {i = s} (grind (at-len)) in
+          grind (dr)
+      | inr w ↦ trim_left-stop xs s w.element-text.value w.element-text.is (grind (w.is_ascii_ws.ensures.value, w.if-is_ascii_ws.is))
+      ] in
+    let tr : cut xs s e ≡ take (trim_right_len 0 0 (drop s xs)) (drop s xs) =
+      elim known.not-then-end-start.branch [
+        inl w ↦
+          let eq-se : s ≡ e = grind (w.if-end-start.is, inv2.0) in
+          grind (eq-se, trim_right-empty xs s (grind (inv2.2, eq-se)))
+      | inr w ↦
+          trim_right-nonempty xs s e w.element-text.value
+            (grind (w.if-end-start.is)) inv2.1 w.element-text.is
+            (grind (w.is_ascii_ws-then-end-start.ensures.value, w.if-is_ascii_ws-then-end-start.is)) inv2.2
+      ] in
+    grind (inv1.1, tl, tr, known.index.ensures.value)
+
+pub split_target_spans-loop-q-preserved {𝓁} : split_target_spans-loop-q-preserved-goal {𝓁}
+split_target_spans-loop-q-preserved known =
+    let xs = known.args.target.now in
+    let end = known.loop-end.end in
+    let q = known.loop-q.q in
+    let inv = known.loop-q.invariant in
+    let step = first_byte_or-cut-miss 63 q end known.element-target.value xs known.if-q-end.is known.element-target.is known.if-target-ne63.is in
+    (grind (inv.0, known.if-q-end.is, known.q.is), grind (inv.1, step, known.q.is))
+
+pub split_target_spans-returns {𝓁} : split_target_spans-returns-goal {𝓁}
+split_target_spans-returns known =
+    let xs = known.args.target.now in
+    let end = known.loop-end.end in
+    let q = known.loop-q.q in
+    let inv1 = known.loop-end.invariant in
+    let inv2 = known.loop-q.invariant in
+    let end-eq : first_byte_or 35 0 xs ≡ end =
+      elim known.not-then-end-len.branch [
+        inl w ↦
+          let f = first_byte_or-end 35 end xs (grind (w.if-end-len.is, known.len.ensures.value)) in
+          grind (inv1.1, f)
+      | inr w ↦
+          let f = first_byte_or-hit 35 end xs (grind (w.element-target.is, w.if-target-ne35.is)) in
+          grind (inv1.1, f)
+      ] in
+    let q-eq : first_byte_or 63 0 (take end xs) ≡ q =
+      elim known.not-then-q-end.branch [
+        inl w ↦
+          let eq-qe : q ≡ end = grind (w.if-q-end.is, inv2.0) in
+          let f = first_byte_or-cut-end 63 end xs in
+          grind (inv2.1, eq-qe, f)
+      | inr w ↦
+          let f = first_byte_or-cut-hit 63 q end xs w.if-q-end.is (grind (w.element-target.is, w.if-target-ne63.is)) in
+          grind (inv2.1, f)
+      ] in
+    grind (end-eq, q-eq)

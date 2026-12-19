@@ -1,0 +1,78 @@
+-- Where everything lives in linear memory (WASM-DESIGN.md §2.3), as the compiler chooses it:
+-- the twin of src/link.rt `layout`, and the record of the layout choices the theorem's
+-- `Header`, `Holds` and `Fits` refer to.
+--
+-- STATUS: `layout` is DEFINED and type-checks; proofs/LayoutExamples.antt checks it by
+-- `refl` against the layouts the Rattle build wrote into the traces. (`nest`, from src/ast.rt's
+-- flat instructions to wasm_spec's nested `Instr`, is wasm_spec's lemma `NestCodec.nest`, used by
+-- Embed.antt `model`.)
+--
+-- Layout choices (all addresses 8-aligned, in this order):
+--   0     header, 64 bytes: "CSB1", ABI 1, in_ptr, in_cap, out_ptr, out_cap, fields, msgs,
+--         then 32 reserved zero bytes
+--   64    EMPTY: 8 zero bytes (the empty Str / Ints / Strs object every default points to)
+--   72    the payload table: one u32 per message tag (0 none, 1 Int, 2 Str, 3 Err, or shape addr)
+--   align8(72 + 4 * msgs): the static shape descriptors (for Payload::Rec)
+--   shape_end: the static Str objects, interned
+--   in_ptr = align8(static_end), out_ptr, region_a, region_b, arena: each align8 after the last
+--   pages = ceil(arena_end / 65536), memory min = max = pages
+-- Globals: 0 bump, 1 cur (the active model region), 2 nout, 3 mounted, 4 model end, 5 tmp.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, leb, ltb, ℕ, ◌&&◌, ◌||◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌∷◌
+
+pub record Limits : Type 0 where
+  pub in_cap : ℕ
+  pub out_cap : ℕ
+  pub model_cap : ℕ
+  pub scratch_cap : ℕ
+
+abbrev pub default_limits : Limits
+default_limits = record { in_cap = 65536 ; out_cap = 262144 ; model_cap = 262144 ; scratch_cap = 1048576 }
+
+pub record Layout : Type 0 where
+  pub pages : ℕ
+  pub in_ptr : ℕ
+  pub out_ptr : ℕ
+  pub region_a : ℕ
+  pub region_b : ℕ
+  pub arena : ℕ
+  pub arena_end : ℕ
+
+pub data LayoutError : Type 0 where
+  bad_limits : LayoutError
+  too_large : LayoutError
+
+pub data LResult : Type 0 where
+  l_ok : Layout → LResult
+  l_err : LayoutError → LResult
+
+abbrev pub align8 : ℕ → ℕ
+align8 n = ((n + 7) / 8) * 8
+
+abbrev pub cap_max : ℕ
+cap_max = 268435456
+
+abbrev pub limits_ok : ℕ → Limits → Bool
+limits_ok fields l =
+    leb 24 l.in_cap && leb 24 l.out_cap && leb 8 l.scratch_cap && leb 8 l.model_cap
+    && leb l.in_cap cap_max && leb l.out_cap cap_max && leb l.model_cap cap_max && leb l.scratch_cap cap_max
+    && leb (8 * fields) l.model_cap
+
+abbrev pub place : ℕ → Limits → Layout
+place static_end l =
+    let i = align8 static_end in
+    let o = align8 (i + l.in_cap) in
+    let a = align8 (o + l.out_cap) in
+    let b = align8 (a + l.model_cap) in
+    let r = align8 (b + l.model_cap) in
+    record { pages = (r + l.scratch_cap + 65535) / 65536 ; in_ptr = i ; out_ptr = o ;
+             region_a = a ; region_b = b ; arena = r ; arena_end = r + l.scratch_cap }
+
+-- At most 1 GiB, so every address and sum the code forms is below 2^31.
+abbrev pub layout : ℕ → ℕ → Limits → LResult
+layout fields static_end l =
+    cond (limits_ok fields l)
+      (cond (leb (place static_end l).arena_end 1073741824 && leb (place static_end l).pages 16384)
+        (l_ok (place static_end l)) (l_err too_large))
+      (l_err bad_limits)

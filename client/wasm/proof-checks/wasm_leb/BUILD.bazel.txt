@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# `leb_u32` of client/wasm/src/encode.rt, alone, with its contract: a verified build.
+rattle_library(
+    name = "wasm_leb",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

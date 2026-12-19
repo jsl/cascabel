@@ -1,0 +1,517 @@
+-- Specs for the core crate. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`.
+--
+-- Checked by the prover: the crate's proved build reads it (see ../PROOF-STATUS.md).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, get_or
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, Tag, VoidTag, AttrName, Flag, UrlAttr
+
+-- ---------------------------------------------------------------------------
+-- HTML escaping
+-- ---------------------------------------------------------------------------
+
+-- `&amp;` `&lt;` `&gt;` `&quot;` `&#39;`
+abbrev pub amp : List ℕ
+amp = 38 ∷ 97 ∷ 109 ∷ 112 ∷ 59 ∷ []
+
+abbrev pub lt_entity : List ℕ
+lt_entity = 38 ∷ 108 ∷ 116 ∷ 59 ∷ []
+
+abbrev pub gt_entity : List ℕ
+gt_entity = 38 ∷ 103 ∷ 116 ∷ 59 ∷ []
+
+abbrev pub quot_entity : List ℕ
+quot_entity = 38 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 59 ∷ []
+
+abbrev pub apos_entity : List ℕ
+apos_entity = 38 ∷ 35 ∷ 51 ∷ 57 ∷ 59 ∷ []
+
+abbrev pub escape_text_byte : ℕ → List ℕ
+escape_text_byte b =
+    cond (eqb b 38) amp
+      (cond (eqb b 60) lt_entity
+        (cond (eqb b 62) gt_entity (b ∷ [])))
+
+abbrev pub escape_text : List ℕ → List ℕ
+escape_text [] = []
+escape_text (b ∷ rest) = escape_text_byte b ++ escape_text rest
+
+abbrev pub escape_attribute_byte : ℕ → List ℕ
+escape_attribute_byte b =
+    cond (eqb b 38) amp
+      (cond (eqb b 60) lt_entity
+        (cond (eqb b 62) gt_entity
+          (cond (eqb b 34) quot_entity
+            (cond (eqb b 39) apos_entity (b ∷ [])))))
+
+abbrev pub escape_attribute : List ℕ → List ℕ
+escape_attribute [] = []
+escape_attribute (b ∷ rest) = escape_attribute_byte b ++ escape_attribute rest
+
+-- `free_of b xs`: the byte `b` doesn't occur in `xs`.
+abbrev pub free_of : ℕ → List ℕ → Bool
+free_of _ [] = true
+free_of b (x ∷ rest) = not (eqb x b) && free_of b rest
+
+-- What markup injection needs: text never holds `<` or `>`, and an attribute
+-- value never holds a quote either. `proofs/Safety.antt` states and proves
+-- (draft) `escape_text_safe` and `escape_attribute_safe`.
+abbrev pub text_safe : List ℕ → Bool
+text_safe xs = free_of 60 xs && free_of 62 xs
+
+abbrev pub attribute_safe : List ℕ → Bool
+attribute_safe xs = text_safe xs && free_of 34 xs && free_of 39 xs
+
+-- ---------------------------------------------------------------------------
+-- Names and tags
+-- ---------------------------------------------------------------------------
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+abbrev pub is_name_byte : ℕ → Bool
+is_name_byte b =
+    in_range 97 122 b || in_range 65 90 b || in_range 48 57 b
+      || eqb b 45 || eqb b 95 || eqb b 58 || eqb b 46
+
+abbrev pub all_name_bytes : List ℕ → Bool
+all_name_bytes [] = true
+all_name_bytes (b ∷ rest) = is_name_byte b && all_name_bytes rest
+
+abbrev pub valid_name : List ℕ → Bool
+valid_name [] = false
+valid_name (b ∷ rest) = all_name_bytes (b ∷ rest)
+
+-- ` name="escaped value"`
+abbrev pub attribute : List ℕ → List ℕ → List ℕ
+attribute name value = 32 ∷ name ++ (61 ∷ 34 ∷ escape_attribute value ++ (34 ∷ []))
+
+abbrev pub lower : ℕ → ℕ
+lower b = cond (in_range 65 90 b) (b + 32) b
+
+-- ---------------------------------------------------------------------------
+-- Percent-coding
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_hex : ℕ → Bool
+is_hex b = in_range 48 57 b || in_range 65 70 b || in_range 97 102 b
+
+abbrev pub hex_value : ℕ → ℕ
+hex_value b =
+    cond (in_range 48 57 b) (b - 48)
+      (cond (in_range 65 70 b) (b - 55)
+        (cond (in_range 97 102 b) (b - 87) 0))
+
+abbrev pub plus : Bool → ℕ → ℕ
+plus p b = cond (p && eqb b 43) 32 b
+
+-- Structural on the list: the three-element case consumes an escape whole or
+-- emits one byte and recurs on the tail.
+abbrev pub decode : Bool → List ℕ → List ℕ
+decode _ [] = []
+decode p (b ∷ []) = plus p b ∷ []
+decode p (b ∷ h ∷ []) = plus p b ∷ decode p (h ∷ [])
+decode p (b ∷ h ∷ l ∷ rest) =
+    cond (eqb b 37 && is_hex h && is_hex l)
+      ((hex_value h * 16 + hex_value l) ∷ decode p rest)
+      (plus p b ∷ decode p (h ∷ l ∷ rest))
+
+-- Every element is a byte (below 256), as every `u8` is.
+abbrev pub all_bytes : List ℕ → Bool
+all_bytes [] = true
+all_bytes (b ∷ rest) = ltb b 256 && all_bytes rest
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n = cond (ltb n 10) (48 + n) (55 + n)
+
+abbrev pub is_unreserved : ℕ → Bool
+is_unreserved b =
+    in_range 97 122 b || in_range 65 90 b || in_range 48 57 b
+      || eqb b 45 || eqb b 46 || eqb b 95 || eqb b 126
+
+abbrev pub encode_byte : ℕ → List ℕ
+encode_byte b = cond (is_unreserved b) (b ∷ []) (37 ∷ hex_digit (b / 16) ∷ hex_digit (b % 16) ∷ [])
+
+abbrev pub encode : List ℕ → List ℕ
+encode [] = []
+encode (b ∷ rest) = encode_byte b ++ encode rest
+
+-- ---------------------------------------------------------------------------
+-- JSON strings
+-- ---------------------------------------------------------------------------
+
+abbrev pub json_escape_byte : ℕ → List ℕ
+json_escape_byte b =
+    cond (eqb b 34) (92 ∷ 34 ∷ [])
+      (cond (eqb b 92) (92 ∷ 92 ∷ [])
+        (cond (eqb b 10) (92 ∷ 110 ∷ [])
+          (cond (eqb b 13) (92 ∷ 114 ∷ [])
+            (cond (eqb b 9) (92 ∷ 116 ∷ [])
+              (cond (ltb b 32 || eqb b 60 || eqb b 62 || eqb b 38 || eqb b 127)
+                (92 ∷ 117 ∷ 48 ∷ 48 ∷ hex_digit (b / 16) ∷ hex_digit (b % 16) ∷ [])
+                (b ∷ []))))))
+
+abbrev pub json_escape : List ℕ → List ℕ
+json_escape [] = []
+json_escape (b ∷ rest) = json_escape_byte b ++ json_escape rest
+
+-- ---------------------------------------------------------------------------
+-- HTTP heads
+-- ---------------------------------------------------------------------------
+
+-- `\r\n\r\n` starts at index i.
+abbrev pub blank_line_at : List ℕ → ℕ → Type 0
+blank_line_at xs i =
+    (get_elem? xs i ≡ Some 13) × (get_elem? xs (i + 1) ≡ Some 10)
+      × (get_elem? xs (i + 2) ≡ Some 13) × (get_elem? xs (i + 3) ≡ Some 10)
+
+abbrev pub is_blank_line_head : ℕ → ℕ → ℕ → ℕ → Bool
+is_blank_line_head a b c d = eqb a 13 && eqb b 10 && eqb c 13 && eqb d 10
+
+abbrev pub find_head_end_from : ℕ → List ℕ → Option ℕ
+find_head_end_from k (a ∷ b ∷ c ∷ d ∷ rest) =
+    cond (is_blank_line_head a b c d) (Some (k + 4)) (find_head_end_from (suc k) (b ∷ c ∷ d ∷ rest))
+find_head_end_from _ _ = None
+
+abbrev pub find_head_end : List ℕ → Option ℕ
+find_head_end xs = find_head_end_from 0 xs
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = in_range 48 57 b
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (b ∷ rest) = is_digit b && all_digits rest
+
+abbrev pub decimal_ok : List ℕ → Bool
+decimal_ok xs = not (eqb (length xs) 0) && leb (length xs) 15 && all_digits xs
+
+abbrev pub decimal : ℕ → List ℕ → ℕ
+decimal acc [] = acc
+decimal acc (b ∷ rest) = decimal (acc * 10 + (b - 48)) rest
+
+-- A `u64` in decimal: 1 to 20 digits whose value is below 2^64.
+abbrev pub u64_ok : List ℕ → Bool
+u64_ok xs = not (eqb (length xs) 0) && leb (length xs) 20 && all_digits xs
+    && ltb (decimal 0 xs) 18446744073709551616
+
+abbrev pub is_token_byte : ℕ → Bool
+is_token_byte b =
+    in_range 97 122 b || in_range 65 90 b || in_range 48 57 b
+      || eqb b 33 || eqb b 35 || eqb b 36 || eqb b 37 || eqb b 38 || eqb b 39 || eqb b 42 || eqb b 43
+      || eqb b 45 || eqb b 46 || eqb b 94 || eqb b 95 || eqb b 96 || eqb b 124 || eqb b 126
+
+-- ---------------------------------------------------------------------------
+-- Spans stay inside the buffer that they index
+-- ---------------------------------------------------------------------------
+
+abbrev pub span_in_bounds : ℕ → Span → Type 0
+span_in_bounds n s = (s.start ≤ s.end) × (s.end ≤ n)
+
+abbrev pub spans_in_bounds : ℕ → List Span → Type 0
+spans_in_bounds n spans = (i : ℕ) (s : Span) → get_elem? spans i ≡ Some s → span_in_bounds n s
+
+abbrev pub pair_in_bounds : ℕ → Pair → Type 0
+pair_in_bounds n p = span_in_bounds n p.key × span_in_bounds n p.value
+
+abbrev pub pairs_in_bounds : ℕ → List Pair → Type 0
+pairs_in_bounds n pairs = (i : ℕ) (p : Pair) → get_elem? pairs i ≡ Some p → pair_in_bounds n p
+
+abbrev pub request_line_in_bounds : ℕ → RequestLine → Type 0
+request_line_in_bounds n r = span_in_bounds n r.method × span_in_bounds n r.target
+
+-- ---------------------------------------------------------------------------
+-- Safe-by-construction values: the ghost invariants of Href, Attrs, Html and
+-- HeaderValue in src/lib.rt.
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_href_byte : ℕ → Bool
+is_href_byte b = is_unreserved b || eqb b 47 || eqb b 37 || eqb b 63 || eqb b 61 || eqb b 38 || eqb b 35
+
+abbrev pub all_href_bytes : List ℕ → Bool
+all_href_bytes [] = true
+all_href_bytes (b ∷ rest) = is_href_byte b && all_href_bytes rest
+
+-- Starts with one `/` and not `//` or `/\`, and has only href bytes.
+abbrev pub href_ok : List ℕ → Bool
+href_ok [] = false
+href_ok (b ∷ []) = eqb b 47
+href_ok (b ∷ c ∷ rest) =
+    eqb b 47 && not (eqb c 47) && not (eqb c 92) && all_href_bytes (b ∷ c ∷ rest)
+
+-- ---------------------------------------------------------------------------
+-- Clean paths: what the router accepts, and what a link may push.
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_dot_segment : List ℕ → Bool
+is_dot_segment [] = false
+is_dot_segment (a ∷ []) = eqb a 46
+is_dot_segment (a ∷ b ∷ []) = eqb a 46 && eqb b 46
+is_dot_segment (a ∷ b ∷ c ∷ rest) = false
+
+-- A decoded segment: not `.` or `..`, no `/` or `\`. May be empty.
+abbrev pub clean_segment : List ℕ → Bool
+clean_segment xs = not (is_dot_segment xs) && free_of 47 xs && free_of 92 xs
+
+-- A value that a link may push as a path parameter.
+abbrev pub segment_value_ok : List ℕ → Bool
+segment_value_ok [] = false
+segment_value_ok (b ∷ rest) = clean_segment (b ∷ rest)
+
+abbrev pub all_unreserved : List ℕ → Bool
+all_unreserved [] = true
+all_unreserved (b ∷ rest) = is_unreserved b && all_unreserved rest
+
+-- A route pattern's literal segment.
+abbrev pub literal_segment_ok : List ℕ → Bool
+literal_segment_ok [] = false
+literal_segment_ok (b ∷ rest) = not (is_dot_segment (b ∷ rest)) && all_unreserved (b ∷ rest)
+
+-- Splitting at `/`, as `split_path` does after the leading `/`.
+abbrev pub segments_from : List ℕ → List ℕ → List (List ℕ)
+segments_from acc [] = acc ∷ []
+segments_from acc (b ∷ rest) =
+    cond (eqb b 47) (acc ∷ segments_from [] rest) (segments_from (acc ++ (b ∷ [])) rest)
+
+-- `&xs[a..b]`, as the standard library's `between` gives it.
+abbrev pub cut : List ℕ → ℕ → ℕ → List ℕ
+cut xs a b = drop a (take b xs)
+
+-- The bytes of each span.
+abbrev pub slices : List ℕ → List Span → List (List ℕ)
+slices xs [] = []
+slices xs (s ∷ rest) = cut xs s.start s.end ∷ slices xs rest
+
+abbrev pub finish_line : List ℕ → List (List ℕ)
+finish_line [] = []
+finish_line (b ∷ rest) = (b ∷ rest) ∷ []
+
+abbrev pub split_lines_from : List ℕ → List ℕ → List (List ℕ)
+split_lines_from acc [] = finish_line acc
+split_lines_from acc (a ∷ []) = (acc ++ (a ∷ [])) ∷ []
+split_lines_from acc (a ∷ b ∷ rest) =
+    cond (eqb a 13 && eqb b 10)
+      (acc ∷ split_lines_from [] rest)
+      (split_lines_from (acc ++ (a ∷ [])) (b ∷ rest))
+
+abbrev pub split_lines : List ℕ → List (List ℕ)
+split_lines xs = split_lines_from [] xs
+
+abbrev pub split_pair_at_eq : List ℕ → List ℕ → (List ℕ × List ℕ)
+split_pair_at_eq acc [] = (acc , [])
+split_pair_at_eq acc (b ∷ rest) =
+    cond (eqb b 61) (acc , rest) (split_pair_at_eq (acc ++ (b ∷ [])) rest)
+
+abbrev pub split_urlencoded_from : List ℕ → List ℕ → List (List ℕ × List ℕ)
+split_urlencoded_from [] [] = []
+split_urlencoded_from (a ∷ rest) [] = split_pair_at_eq [] (a ∷ rest) ∷ []
+split_urlencoded_from acc (b ∷ rest) =
+    cond (eqb b 38)
+      (cond (eqb (length acc) 0)
+        (split_urlencoded_from [] rest)
+        (split_pair_at_eq [] acc ∷ split_urlencoded_from [] rest))
+      (split_urlencoded_from (acc ++ (b ∷ [])) rest)
+
+abbrev pub split_urlencoded_list : List ℕ → List (List ℕ × List ℕ)
+split_urlencoded_list xs = split_urlencoded_from [] xs
+
+abbrev pub split_urlencoded : ℕ → List ℕ → Option (List (List ℕ × List ℕ))
+split_urlencoded max_p xs =
+    cond (leb (length (split_urlencoded_list xs)) max_p) (Some (split_urlencoded_list xs)) None
+
+abbrev pub pair_slice : List ℕ → Pair → (List ℕ × List ℕ)
+pair_slice xs p = (cut xs p.key.start p.key.end , cut xs p.value.start p.value.end)
+
+abbrev pub pair_slices : List ℕ → List Pair → List (List ℕ × List ℕ)
+pair_slices xs [] = []
+pair_slices xs (p ∷ rest) = pair_slice xs p ∷ pair_slices xs rest
+
+abbrev pub opt_pair_slices : List ℕ → Option (List Pair) → Option (List (List ℕ × List ℕ))
+opt_pair_slices _ None = None
+opt_pair_slices xs (Some ps) = Some (pair_slices xs ps)
+
+abbrev pub starts_slash : List ℕ → Bool
+starts_slash [] = false
+starts_slash (b ∷ rest) = eqb b 47
+
+abbrev pub path_segments : List ℕ → List (List ℕ)
+path_segments [] = []
+path_segments (b ∷ []) = []
+path_segments (b ∷ c ∷ rest) = segments_from [] (c ∷ rest)
+
+abbrev pub all_clean : List (List ℕ) → Bool
+all_clean [] = true
+all_clean (s ∷ rest) = clean_segment (decode false s) && all_clean rest
+
+-- `is_clean_path`: starts with `/`, and every decoded segment is clean.
+abbrev pub clean_path : List ℕ → Bool
+clean_path [] = false
+clean_path (b ∷ rest) = eqb b 47 && all_clean (path_segments (b ∷ rest))
+
+-- The bytes before the first `?` or `#`.
+abbrev pub path_part : List ℕ → List ℕ
+path_part [] = []
+path_part (b ∷ rest) = cond (eqb b 63 || eqb b 35) [] (b ∷ path_part rest)
+
+-- The ghost invariants of `PathBuilder` and `QueryBuilder`.
+abbrev pub path_builder_ok : List ℕ → Bool
+path_builder_ok xs = href_ok xs && clean_path xs && free_of 63 xs && free_of 35 xs
+
+abbrev pub query_builder_ok : List ℕ → Bool → Bool
+query_builder_ok xs has_pair =
+    href_ok xs && clean_path (path_part xs) && free_of 35 xs
+      && cond has_pair (not (free_of 63 xs)) (free_of 63 xs)
+
+-- What may follow `data-` in `Attrs::data`.
+abbrev pub data_name_byte : ℕ → Bool
+data_name_byte b = in_range 97 122 b || in_range 48 57 b || eqb b 45
+
+abbrev pub all_data_name_bytes : List ℕ → Bool
+all_data_name_bytes [] = true
+all_data_name_bytes (b ∷ rest) = data_name_byte b && all_data_name_bytes rest
+
+abbrev pub data_name_ok : List ℕ → Bool
+data_name_ok [] = false
+data_name_ok (b ∷ rest) = all_data_name_bytes (b ∷ rest)
+
+abbrev pub header_byte_ok : ℕ → Bool
+header_byte_ok b = (leb 32 b && not (eqb b 127)) || eqb b 9
+
+abbrev pub header_value_ok : List ℕ → Bool
+header_value_ok [] = true
+header_value_ok (b ∷ rest) = header_byte_ok b && header_value_ok rest
+
+-- The attributes that `Attrs` may hold: each a valid name, alone or with an
+-- escaped, quoted value.
+pub data IsAttrs : List ℕ → Type 0 where
+  none : IsAttrs []
+  valued : (name value rest : List ℕ) → valid_name name ≡ true → IsAttrs rest
+    → IsAttrs (rest ++ attribute name value)
+  flag : (name rest : List ℕ) → valid_name name ≡ true → IsAttrs rest
+    → IsAttrs (rest ++ (32 ∷ name))
+
+abbrev pub doctype : List ℕ
+doctype = 60 ∷ 33 ∷ 68 ∷ 79 ∷ 67 ∷ 84 ∷ 89 ∷ 80 ∷ 69 ∷ 32 ∷ 104 ∷ 116 ∷ 109 ∷ 108 ∷ 62 ∷ []
+
+-- The markup that `Html` (and so `Node<C>`) may hold: what a tree of
+-- escaped text, elements with valid names and `IsAttrs` attributes, and the
+-- doctype renders to. The typed table and form builders and `script_src`
+-- use `element` and `void` with literal names; the context marker `C` of a
+-- `Node<C>` is not part of this invariant (it is enforced by types only).
+-- Raw text, comments, `<script>` bodies and unbalanced tags are not derivable.
+pub data IsMarkup : List ℕ → Type 0 where
+  empty : IsMarkup []
+  the_doctype : IsMarkup doctype
+  text : (t : List ℕ) → IsMarkup (escape_text t)
+  element : (name attrs children : List ℕ) → valid_name name ≡ true → IsAttrs attrs → IsMarkup children
+    → IsMarkup (60 ∷ name ++ attrs ++ (62 ∷ children ++ (60 ∷ 47 ∷ name ++ (62 ∷ []))))
+  void : (name attrs : List ℕ) → valid_name name ≡ true → IsAttrs attrs
+    → IsMarkup (60 ∷ name ++ attrs ++ (62 ∷ []))
+  sequence : (a b : List ℕ) → IsMarkup a → IsMarkup b → IsMarkup (a ++ b)
+
+-- ---------------------------------------------------------------------------
+-- Tag and attribute names as bytes, and rendered element bytes
+-- ---------------------------------------------------------------------------
+
+abbrev pub tag_bytes : Tag → List ℕ
+tag_bytes Tag.HtmlRoot = 104 ∷ 116 ∷ 109 ∷ 108 ∷ []
+tag_bytes Tag.Head = 104 ∷ 101 ∷ 97 ∷ 100 ∷ []
+tag_bytes Tag.Body = 98 ∷ 111 ∷ 100 ∷ 121 ∷ []
+tag_bytes Tag.Title = 116 ∷ 105 ∷ 116 ∷ 108 ∷ 101 ∷ []
+tag_bytes Tag.Main = 109 ∷ 97 ∷ 105 ∷ 110 ∷ []
+tag_bytes Tag.Header = 104 ∷ 101 ∷ 97 ∷ 100 ∷ 101 ∷ 114 ∷ []
+tag_bytes Tag.Footer = 102 ∷ 111 ∷ 111 ∷ 116 ∷ 101 ∷ 114 ∷ []
+tag_bytes Tag.Nav = 110 ∷ 97 ∷ 118 ∷ []
+tag_bytes Tag.Section = 115 ∷ 101 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+tag_bytes Tag.Article = 97 ∷ 114 ∷ 116 ∷ 105 ∷ 99 ∷ 108 ∷ 101 ∷ []
+tag_bytes Tag.Aside = 97 ∷ 115 ∷ 105 ∷ 100 ∷ 101 ∷ []
+tag_bytes Tag.Div = 100 ∷ 105 ∷ 118 ∷ []
+tag_bytes Tag.SpanElement = 115 ∷ 112 ∷ 97 ∷ 110 ∷ []
+tag_bytes Tag.P = 112 ∷ []
+tag_bytes Tag.A = 97 ∷ []
+tag_bytes Tag.H1 = 104 ∷ 49 ∷ []
+tag_bytes Tag.H2 = 104 ∷ 50 ∷ []
+tag_bytes Tag.H3 = 104 ∷ 51 ∷ []
+tag_bytes Tag.H4 = 104 ∷ 52 ∷ []
+tag_bytes Tag.Ul = 117 ∷ 108 ∷ []
+tag_bytes Tag.Ol = 111 ∷ 108 ∷ []
+tag_bytes Tag.Li = 108 ∷ 105 ∷ []
+tag_bytes Tag.Dl = 100 ∷ 108 ∷ []
+tag_bytes Tag.Dt = 100 ∷ 116 ∷ []
+tag_bytes Tag.Dd = 100 ∷ 100 ∷ []
+tag_bytes Tag.Strong = 115 ∷ 116 ∷ 114 ∷ 111 ∷ 110 ∷ 103 ∷ []
+tag_bytes Tag.Em = 101 ∷ 109 ∷ []
+tag_bytes Tag.Code = 99 ∷ 111 ∷ 100 ∷ 101 ∷ []
+tag_bytes Tag.Pre = 112 ∷ 114 ∷ 101 ∷ []
+tag_bytes Tag.Small = 115 ∷ 109 ∷ 97 ∷ 108 ∷ 108 ∷ []
+tag_bytes Tag.Time = 116 ∷ 105 ∷ 109 ∷ 101 ∷ []
+tag_bytes Tag.Button = 98 ∷ 117 ∷ 116 ∷ 116 ∷ 111 ∷ 110 ∷ []
+tag_bytes Tag.Form = 102 ∷ 111 ∷ 114 ∷ 109 ∷ []
+tag_bytes Tag.Label = 108 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ []
+
+abbrev pub void_tag_bytes : VoidTag → List ℕ
+void_tag_bytes VoidTag.Br = 98 ∷ 114 ∷ []
+void_tag_bytes VoidTag.Hr = 104 ∷ 114 ∷ []
+void_tag_bytes VoidTag.Img = 105 ∷ 109 ∷ 103 ∷ []
+void_tag_bytes VoidTag.Meta = 109 ∷ 101 ∷ 116 ∷ 97 ∷ []
+void_tag_bytes VoidTag.Link = 108 ∷ 105 ∷ 110 ∷ 107 ∷ []
+void_tag_bytes VoidTag.Input = 105 ∷ 110 ∷ 112 ∷ 117 ∷ 116 ∷ []
+
+abbrev pub attr_bytes : AttrName → List ℕ
+attr_bytes AttrName.Class = 99 ∷ 108 ∷ 97 ∷ 115 ∷ 115 ∷ []
+attr_bytes AttrName.Id = 105 ∷ 100 ∷ []
+attr_bytes AttrName.Name = 110 ∷ 97 ∷ 109 ∷ 101 ∷ []
+attr_bytes AttrName.Type = 116 ∷ 121 ∷ 112 ∷ 101 ∷ []
+attr_bytes AttrName.Value = 118 ∷ 97 ∷ 108 ∷ 117 ∷ 101 ∷ []
+attr_bytes AttrName.Placeholder = 112 ∷ 108 ∷ 97 ∷ 99 ∷ 101 ∷ 104 ∷ 111 ∷ 108 ∷ 100 ∷ 101 ∷ 114 ∷ []
+attr_bytes AttrName.Title = 116 ∷ 105 ∷ 116 ∷ 108 ∷ 101 ∷ []
+attr_bytes AttrName.Lang = 108 ∷ 97 ∷ 110 ∷ 103 ∷ []
+attr_bytes AttrName.Charset = 99 ∷ 104 ∷ 97 ∷ 114 ∷ 115 ∷ 101 ∷ 116 ∷ []
+attr_bytes AttrName.Content = 99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ []
+attr_bytes AttrName.Rel = 114 ∷ 101 ∷ 108 ∷ []
+attr_bytes AttrName.Method = 109 ∷ 101 ∷ 116 ∷ 104 ∷ 111 ∷ 100 ∷ []
+attr_bytes AttrName.For = 102 ∷ 111 ∷ 114 ∷ []
+attr_bytes AttrName.Min = 109 ∷ 105 ∷ 110 ∷ []
+attr_bytes AttrName.Max = 109 ∷ 97 ∷ 120 ∷ []
+attr_bytes AttrName.Step = 115 ∷ 116 ∷ 101 ∷ 112 ∷ []
+attr_bytes AttrName.Pattern = 112 ∷ 97 ∷ 116 ∷ 116 ∷ 101 ∷ 114 ∷ 110 ∷ []
+attr_bytes AttrName.Rows = 114 ∷ 111 ∷ 119 ∷ 115 ∷ []
+attr_bytes AttrName.Cols = 99 ∷ 111 ∷ 108 ∷ 115 ∷ []
+attr_bytes AttrName.Autocomplete = 97 ∷ 117 ∷ 116 ∷ 111 ∷ 99 ∷ 111 ∷ 109 ∷ 112 ∷ 108 ∷ 101 ∷ 116 ∷ 101 ∷ []
+attr_bytes AttrName.AriaLabel = 97 ∷ 114 ∷ 105 ∷ 97 ∷ 45 ∷ 108 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ []
+attr_bytes AttrName.Role = 114 ∷ 111 ∷ 108 ∷ 101 ∷ []
+attr_bytes AttrName.Datetime = 100 ∷ 97 ∷ 116 ∷ 101 ∷ 116 ∷ 105 ∷ 109 ∷ 101 ∷ []
+attr_bytes AttrName.Colspan = 99 ∷ 111 ∷ 108 ∷ 115 ∷ 112 ∷ 97 ∷ 110 ∷ []
+attr_bytes AttrName.Enctype = 101 ∷ 110 ∷ 99 ∷ 116 ∷ 121 ∷ 112 ∷ 101 ∷ []
+attr_bytes AttrName.Alt = 97 ∷ 108 ∷ 116 ∷ []
+attr_bytes AttrName.Width = 119 ∷ 105 ∷ 100 ∷ 116 ∷ 104 ∷ []
+attr_bytes AttrName.Height = 104 ∷ 101 ∷ 105 ∷ 103 ∷ 104 ∷ 116 ∷ []
+attr_bytes AttrName.Inputmode = 105 ∷ 110 ∷ 112 ∷ 117 ∷ 116 ∷ 109 ∷ 111 ∷ 100 ∷ 101 ∷ []
+attr_bytes AttrName.Maxlength = 109 ∷ 97 ∷ 120 ∷ 108 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ []
+
+abbrev pub flag_bytes : Flag → List ℕ
+flag_bytes Flag.Required = 114 ∷ 101 ∷ 113 ∷ 117 ∷ 105 ∷ 114 ∷ 101 ∷ 100 ∷ []
+flag_bytes Flag.Disabled = 100 ∷ 105 ∷ 115 ∷ 97 ∷ 98 ∷ 108 ∷ 101 ∷ 100 ∷ []
+flag_bytes Flag.Checked = 99 ∷ 104 ∷ 101 ∷ 99 ∷ 107 ∷ 101 ∷ 100 ∷ []
+flag_bytes Flag.Selected = 115 ∷ 101 ∷ 108 ∷ 101 ∷ 99 ∷ 116 ∷ 101 ∷ 100 ∷ []
+flag_bytes Flag.Autofocus = 97 ∷ 117 ∷ 116 ∷ 111 ∷ 102 ∷ 111 ∷ 99 ∷ 117 ∷ 115 ∷ []
+flag_bytes Flag.Readonly = 114 ∷ 101 ∷ 97 ∷ 100 ∷ 111 ∷ 110 ∷ 108 ∷ 121 ∷ []
+flag_bytes Flag.Multiple = 109 ∷ 117 ∷ 108 ∷ 116 ∷ 105 ∷ 112 ∷ 108 ∷ 101 ∷ []
+flag_bytes Flag.Hidden = 104 ∷ 105 ∷ 100 ∷ 100 ∷ 101 ∷ 110 ∷ []
+
+abbrev pub url_attr_bytes : UrlAttr → List ℕ
+url_attr_bytes UrlAttr.Href = 104 ∷ 114 ∷ 101 ∷ 102 ∷ []
+url_attr_bytes UrlAttr.Action = 97 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+url_attr_bytes UrlAttr.Src = 115 ∷ 114 ∷ 99 ∷ []
+
+abbrev pub element_bytes : List ℕ → List ℕ → List ℕ → List ℕ
+element_bytes name attrs children =
+    60 ∷ name ++ attrs ++ (62 ∷ children ++ (60 ∷ 47 ∷ name ++ (62 ∷ [])))
+
+abbrev pub void_element_bytes : List ℕ → List ℕ → List ℕ
+void_element_bytes name attrs = 60 ∷ name ++ attrs ++ (62 ∷ [])

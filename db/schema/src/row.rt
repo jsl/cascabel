@@ -1,0 +1,266 @@
+//! Stored rows and the issues that validation reports (DESIGN 4.4).
+//!
+//! A `Row` carries the ghost invariant "conforms to its entity, and id >= 1". The only
+//! constructor is `row_check`, so holding a `Row` is holding the invariant. Plain Rattle;
+//! contracts DRAFTED, NOT CHECKED.
+
+use std::sync::Arc;
+
+use crate::check::{check_holds, conforms, field_issue};
+use crate::def::{EntityDef, FieldType};
+use crate::value::{values_eq, Value};
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum IssueCode {
+    Required,
+    WrongType,
+    TooSmall,
+    TooLarge,
+    TooShort,
+    TooLong,
+    NotInEnum,
+    NotANumber,
+    CheckFailed,
+    UnknownField,
+    NotAllowed,
+    Malformed,
+    Duplicate,
+    Unsupported,
+    NotUnique,
+    MissingRef,
+    StillReferenced,
+}
+
+/// Base: the entity as a whole.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Target {
+    Field(usize),
+    Base,
+}
+
+#[derive(Drop, Clone)]
+pub struct Issue {
+    pub target: Target,
+    pub code: IssueCode,
+    pub detail: String,
+}
+
+#[total]
+pub fn new_issue(target: Target, code: IssueCode, detail: &str) -> Issue
+{
+    Issue { target, code, detail: String::from(detail) }
+}
+
+/// Every issue of `values` against `def`: one per non-conforming field (in field order), then a
+/// `CheckFailed` per failing entity check (detail: its name). Fields listed in `skip` already
+/// have an issue and are not reported again. Empty exactly when `conforms(def, values)`.
+#[total]
+pub fn value_issues(def: &EntityDef, values: &[Value], skip: &[usize]) -> Vec<Issue>
+    ensures ok { specs.conforms def.now values.now → result ≡ [] }
+{
+    let mut out: Vec<Issue> = Vec::new();
+    if values.len() != def.fields.len() {
+        out.push(new_issue(Target::Base, IssueCode::Malformed, "value count differs from field count"));
+        return out;
+    }
+    for (i, (field, value)) in def.fields.iter().zip(values.iter()).enumerate() {
+        if skip.contains(&i) {
+            continue;
+        }
+        if let Some(code) = field_issue(field, value) {
+            out.push(new_issue(Target::Field(i), code, ""));
+        }
+    }
+    for named in &def.checks {
+        if !check_holds(&named.check, values) {
+            out.push(new_issue(Target::Base, IssueCode::CheckFailed, &named.name));
+        }
+    }
+    out
+}
+
+/// A stored row. Only `row_check` makes one, so holding a Row is holding the invariant.
+#[derive(Drop, Clone)]
+pub struct Row {
+    def: Arc<EntityDef>,
+    id: i64,
+    values: Vec<Value>,
+    ghost conforms: { specs.conforms def values × pos 1 ≤ℤ id },
+}
+
+/// Re-establishes the invariant for values read from anywhere (a backend, a test).
+/// An id below 1 is `TooSmall` on Base with detail "id".
+#[total]
+pub fn row_check(def: &Arc<EntityDef>, id: i64, values: Vec<Value>) -> Result<Row, Vec<Issue>>
+    ensures { (r : _) → result ≡ Ok r → specs.conforms def.now r.values × r.values ≡ values × r.id ≡ id }
+    ensures complete { specs.conforms def.now values → pos 1 ≤ℤ id → (r : _) × (result ≡ Ok r) }
+{
+    let mut issues = value_issues(def, &values, &[]);
+    if id < 1 {
+        issues.push(new_issue(Target::Base, IssueCode::TooSmall, "id"));
+    }
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    if !conforms(def, &values) {
+        // Unreachable: value_issues is empty exactly when conforms holds. Kept so that the
+        // invariant rests on `conforms` alone.
+        issues.push(new_issue(Target::Base, IssueCode::Malformed, "does not conform"));
+        return Err(issues);
+    }
+    Ok(Row { def: Arc::clone(def), id, values })
+}
+
+/// Same entity name, id and values.
+#[total]
+pub fn row_eq(a: &Row, b: &Row) -> bool
+{
+    a.def.name == b.def.name && a.id == b.id && values_eq(&a.values, &b.values)
+}
+
+impl Row {
+    #[total]
+    pub fn def(&self) -> &Arc<EntityDef>
+        ensures { result.now ≡ self.now.def }
+    {
+        &self.def
+    }
+
+    #[total]
+    pub fn id(&self) -> i64
+        ensures { pos 1 ≤ℤ result }
+        ensures same { result ≡ self.now.id }
+    {
+        self.id
+    }
+
+    #[total]
+    pub fn values(&self) -> &[Value]
+        ensures { result.now ≡ self.now.values }
+    {
+        &self.values
+    }
+
+    #[total]
+    pub fn get(&self, field: usize) -> Option<&Value>
+    {
+        self.values.get(field)
+    }
+
+    #[total]
+    pub fn is_null(&self, field: usize) -> bool
+    {
+        matches!(self.values.get(field), Some(Value::Null))
+    }
+
+    // Typed reads. Precondition: the field has this type and is not nullable. If an unproved
+    // caller breaks it, the result is 0, false, 0.0, "" or &[] and nothing panics.
+
+    /// Int and Ref fields.
+    #[total]
+    pub fn int(&self, field: usize) -> i64
+        requires { specs.field_has self.now.def field specs.KInt false }
+    {
+        match self.values.get(field) {
+            Some(Value::Int(v)) => *v,
+            _ => 0,
+        }
+    }
+
+    #[total]
+    pub fn boolean(&self, field: usize) -> bool
+        requires { specs.field_has self.now.def field specs.KBool false }
+    {
+        match (self.def.fields.get(field), self.values.get(field)) {
+            (Some(f), Some(Value::Int(v))) => matches!(f.ty, FieldType::Bool) && *v == 1,
+            _ => false,
+        }
+    }
+
+    #[total]
+    pub fn real(&self, field: usize) -> f64
+        requires { specs.field_has self.now.def field specs.KReal false }
+    {
+        match self.values.get(field) {
+            Some(Value::Real(x)) => *x,
+            _ => 0.0,
+        }
+    }
+
+    /// Text and Enum fields.
+    #[total]
+    pub fn text(&self, field: usize) -> &str
+        requires { specs.field_has self.now.def field specs.KText false }
+    {
+        match self.values.get(field) {
+            Some(Value::Text(s)) => s.as_str(),
+            _ => "",
+        }
+    }
+
+    #[total]
+    pub fn blob(&self, field: usize) -> &[u8]
+        requires { specs.field_has self.now.def field specs.KBlob false }
+    {
+        match self.values.get(field) {
+            Some(Value::Blob(b)) => b.as_slice(),
+            _ => &[],
+        }
+    }
+
+    // Nullable reads: None for Null (and for a broken precondition).
+
+    #[total]
+    pub fn opt_int(&self, field: usize) -> Option<i64>
+        requires { specs.field_has self.now.def field specs.KInt true }
+    {
+        match self.values.get(field) {
+            Some(Value::Int(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn opt_boolean(&self, field: usize) -> Option<bool>
+        requires { specs.field_has self.now.def field specs.KBool true }
+    {
+        match (self.def.fields.get(field), self.values.get(field)) {
+            (Some(f), Some(Value::Int(v))) => {
+                if matches!(f.ty, FieldType::Bool) { Some(*v == 1) } else { None }
+            }
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn opt_real(&self, field: usize) -> Option<f64>
+        requires { specs.field_has self.now.def field specs.KReal true }
+    {
+        match self.values.get(field) {
+            Some(Value::Real(x)) => Some(*x),
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn opt_text(&self, field: usize) -> Option<&str>
+        requires { specs.field_has self.now.def field specs.KText true }
+    {
+        match self.values.get(field) {
+            Some(Value::Text(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    #[total]
+    pub fn opt_blob(&self, field: usize) -> Option<&[u8]>
+        requires { specs.field_has self.now.def field specs.KBlob true }
+    {
+        match self.values.get(field) {
+            Some(Value::Blob(b)) => Some(b.as_slice()),
+            _ => None,
+        }
+    }
+}

@@ -1,0 +1,77 @@
+-- Facts about the specs in Lib.antt, proved here once (they are not goals of the code; the
+-- code's contracts say `result ≡ specs.round mode n d`, and these say what that means).
+--
+--   round-down       Down:     q·d ≤ n < q·d + d                    (toward zero)
+--   round-up         Up:       n ≤ q·d < n + d                      (away from zero)
+--   round-half-up    HalfUp:   2n < 2qd + d and 2qd ≤ 2n + d        (nearest; a tie goes up)
+--   round-half-even  HalfEven: 2n ≤ 2qd + d and 2qd ≤ 2n + d,       (nearest; a tie goes to
+--                              and on a tie q is even                the even neighbour)
+--   sum-signed       sum_mag/sum_neg is addition of signed integers (ℤ).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, inl, inr, leb, ltb, not, refl, true, ℕ, ℤ, pos, ◌%◌, ◌&&◌, ◌*◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌+ℤ◌
+from RattleIntegers.Integer use neg_ℤ
+from RattleIntegers.Proofs.Integer use integers
+from native.Nat use div-add-mod', mod-lt, add-mul
+from Rattle.cascabel_money.types use Rounding, HalfEven, HalfUp, Down, Up
+from Rattle.cascabel_money.specs.Core use round, same, sum_mag, sum_neg, signed
+
+pub round-down : (n d : ℕ) → 0 < d → (round Down n d * d ≤ n) × (n < round Down n d * d + d)
+round-down n d hd =
+    let e = div-add-mod' n d in
+    let l = mod-lt n hd in
+    grind (e, l)
+
+pub round-up : (n d : ℕ) → 0 < d → (n ≤ round Up n d * d) × (round Up n d * d < n + d)
+round-up n d hd =
+    let e = div-add-mod' n d in
+    let l = mod-lt n hd in
+    let m = add-mul (n / d) 1 d in
+    let cases : (n % d ≡ 0) ⊎ (0 < n % d) = omega in
+    elim cases [
+      inl z ↦ grind (e, l, z)
+    | inr p ↦ grind (e, l, m, p) ]
+
+pub round-half-up : (n d : ℕ) → 0 < d
+    → (2 * n < 2 * (round HalfUp n d * d) + d) × (2 * (round HalfUp n d * d) ≤ 2 * n + d)
+round-half-up n d hd =
+    let e = div-add-mod' n d in
+    let l = mod-lt n hd in
+    let m = add-mul (n / d) 1 d in
+    let cases : (d ≤ 2 * (n % d)) ⊎ (2 * (n % d) < d) = omega in
+    elim cases [
+      inl up ↦ grind (e, l, m, up)
+    | inr down ↦ grind (e, l, m, down) ]
+
+pub round-half-even : (n d : ℕ) → 0 < d
+    → (2 * n ≤ 2 * (round HalfEven n d * d) + d) × (2 * (round HalfEven n d * d) ≤ 2 * n + d)
+      × ((2 * (n % d) ≡ d) → round HalfEven n d % 2 ≡ 0)
+round-half-even n d hd =
+    let e = div-add-mod' n d in
+    let l = mod-lt n hd in
+    let m = add-mul (n / d) 1 d in
+    let cases : (d < 2 * (n % d)) ⊎ (2 * (n % d) < d) ⊎ (2 * (n % d) ≡ d) = omega in
+    elim cases [
+      inl up ↦ grind (e, l, m, up)
+    | inr rest ↦ elim rest [
+        inl down ↦ grind (e, l, m, down)
+      | inr tie ↦
+          let odd : (n / d % 2 ≡ 1) ⊎ (n / d % 2 ≡ 0) = omega in
+          elim odd [
+            inl o ↦ grind (e, l, m, tie, o)
+          | inr ev ↦ grind (e, l, m, tie, ev) ] ] ]
+
+-- ---- Signed sums
+
+pub sum-signed : (an : Bool) (am : ℕ) (bn : Bool) (bm : ℕ)
+    → signed (sum_neg an am bn bm) (sum_mag an am bn bm) ≡ signed an am +ℤ signed bn bm
+sum-signed true am true bm = grind integers
+sum-signed false am false bm = grind integers
+sum-signed true am false bm =
+    let cases : (bm ≤ am) ⊎ (am < bm) = omega in
+    elim cases [ inl h ↦ grind (integers, h) | inr h ↦ grind (integers, h) ]
+sum-signed false am true bm =
+    let cases : (bm ≤ am) ⊎ (am < bm) = omega in
+    elim cases [ inl h ↦ grind (integers, h) | inr h ↦ grind (integers, h) ]

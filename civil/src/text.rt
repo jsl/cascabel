@@ -1,0 +1,544 @@
+//! ISO 8601 and RFC 3339 text: total parsers and their formatters.
+//!
+//! The formatters write one canonical spelling (specs/Text.antt): `YYYY-MM-DD`, `HH:MM:SS` with
+//! no fraction for a whole second and all nine digits otherwise, `T` between date and time, and
+//! `Z` or `+HH:MM`/`-HH:MM` after an instant. Each parser's `complete` clause says it reads that
+//! spelling back to the same value, so formatting then parsing is the identity. The parsers
+//! also accept what the standards allow besides (fractions of 1 to 9 digits; `t` and `z` in
+//! lower case in RFC 3339); that is tested, not proved. More than nine fraction digits, second
+//! 60 and offsets of a day or more are refused with a typed error.
+
+use crate::date::{Date, Ymd};
+use crate::error::CivilError;
+use crate::time::{DateTime, Instant, Offset, Time};
+
+/// The ASCII digit of `n`'s last decimal place.
+#[total]
+fn digit(n: u32) -> u8
+    ensures { result ≡ specs.digit n }
+{
+    (48 + n % 10) as u8
+}
+
+#[total]
+fn is_digit(b: u8) -> bool
+    ensures { result ≡ (leb 48 b && leb b 57) }
+{
+    b >= 48 && b <= 57
+}
+
+/// The value of two ASCII digits, or a syntax error at the first that is not one.
+#[total]
+fn num2(a: u8, b: u8, at: usize) -> Result<u32, CivilError>
+    requires { at < 100 }
+    ensures ok { 48 ≤ a × a ≤ 57 × 48 ≤ b × b ≤ 57 → result ≡ Ok ((a - 48) * 10 + (b - 48)) }
+    ensures bound { (v : ℕ) → result ≡ Ok v → v < 100 }
+{
+    if !is_digit(a) {
+        return Err(CivilError::Syntax(at));
+    }
+    if !is_digit(b) {
+        return Err(CivilError::Syntax(at + 1));
+    }
+    Ok((a as u32 - 48) * 10 + (b as u32 - 48))
+}
+
+/// Nine ASCII digits as nanoseconds, or `None` if one is not a digit.
+#[total]
+fn num9(a: u8, b: u8, c: u8, d: u8, e: u8, g: u8, h: u8, i: u8, j: u8) -> Option<u32>
+    ensures { (n : ℕ) → n < 1000000000 → [ a, b, c, d, e, g, h, i, j ] ≡ specs.nine n → result ≡ Some n }
+{
+    if is_digit(a) && is_digit(b) && is_digit(c) && is_digit(d) && is_digit(e) && is_digit(g) && is_digit(h)
+        && is_digit(i) && is_digit(j)
+    {
+        Some(
+            (a as u32 - 48) * 100000000 + (b as u32 - 48) * 10000000 + (c as u32 - 48) * 1000000
+                + (d as u32 - 48) * 100000 + (e as u32 - 48) * 10000 + (g as u32 - 48) * 1000
+                + (h as u32 - 48) * 100 + (i as u32 - 48) * 10 + (j as u32 - 48),
+        )
+    } else {
+        None
+    }
+}
+
+/// 1 to 9 fraction digits as nanoseconds (padded with zeros on the right), or `None`.
+#[total]
+fn digits(f: &[u8]) -> Option<u32>
+    ensures { (n : ℕ) → n < 1000000000 → f.now ≡ specs.nine n → result ≡ Some n }
+{
+    match f {
+        [a, b, c, d, e, g, h, i, j] => num9(*a, *b, *c, *d, *e, *g, *h, *i, *j),
+        [a, b, c, d, e, g, h, i] => num9(*a, *b, *c, *d, *e, *g, *h, *i, 48),
+        [a, b, c, d, e, g, h] => num9(*a, *b, *c, *d, *e, *g, *h, 48, 48),
+        [a, b, c, d, e, g] => num9(*a, *b, *c, *d, *e, *g, 48, 48, 48),
+        [a, b, c, d, e] => num9(*a, *b, *c, *d, *e, 48, 48, 48, 48),
+        [a, b, c, d] => num9(*a, *b, *c, *d, 48, 48, 48, 48, 48),
+        [a, b, c] => num9(*a, *b, *c, 48, 48, 48, 48, 48, 48),
+        [a, b] => num9(*a, *b, 48, 48, 48, 48, 48, 48, 48),
+        [a] => num9(*a, 48, 48, 48, 48, 48, 48, 48, 48),
+        _ => None,
+    }
+}
+
+/// The fraction after a seconds field: nothing, or `.` and 1 to 9 digits, as nanoseconds.
+/// `at` is the offset of `f` in the whole text, for errors.
+#[total]
+fn fraction(f: &[u8], at: usize) -> Result<u32, CivilError>
+    requires { at < 100 }
+    ensures zero { f.now ≡ [] → result ≡ Ok 0 }
+    ensures nine { (n : ℕ) → n < 1000000000 → f.now ≡ 46 ∷ specs.nine n → result ≡ Ok n }
+    ensures canonical { (n : ℕ) → n < 1000000000 → f.now ≡ specs.frac_text n → result ≡ Ok n }
+{
+    match f {
+        [] => Ok(0),
+        [p, rest @ ..] => {
+            if *p != 46 {
+                return Err(CivilError::Syntax(at));
+            }
+            if rest.len() > 9 {
+                return Err(CivilError::FractionOutOfRange);
+            }
+            match digits(rest) {
+                Some(n) => Ok(n),
+                None => Err(CivilError::Syntax(at + 1)),
+            }
+        }
+    }
+}
+
+/// `YYYY-MM-DD` as a date.
+#[total]
+fn date_of(t: &[u8]) -> Result<Date, CivilError>
+    ensures complete {
+        (y m d : ℕ) → specs.is_valid_date y m d → t.now ≡ specs.date_text y m d → result ≡ Ok (specs.days_of y m d)
+    }
+{
+    match t {
+        [y0, y1, y2, y3, s1, m0, m1, s2, d0, d1] => {
+            let hi = num2(*y0, *y1, 0)?;
+            let lo = num2(*y2, *y3, 2)?;
+            if *s1 != 45 {
+                return Err(CivilError::Syntax(4));
+            }
+            let month = num2(*m0, *m1, 5)?;
+            if *s2 != 45 {
+                return Err(CivilError::Syntax(7));
+            }
+            let day = num2(*d0, *d1, 8)?;
+            Date::new(hi * 100 + lo, month, day)
+        }
+        _ => Err(CivilError::Syntax(if t.len() < 10 { t.len() } else { 10 })),
+    }
+}
+
+/// `HH:MM:SS` as a second of the day; `at` is where it starts in the whole text.
+#[total]
+fn hms_of(h0: u8, h1: u8, c1: u8, m0: u8, m1: u8, c2: u8, s0: u8, s1: u8, at: usize) -> Result<u32, CivilError>
+    requires { at < 80 }
+    ensures complete {
+        (s : ℕ) → s < 86400 → [ h0, h1, c1, m0, m1, c2, s0, s1 ] ≡ specs.hms_text s → result ≡ Ok s
+    }
+{
+    let hour = num2(h0, h1, at)?;
+    if c1 != 58 {
+        return Err(CivilError::Syntax(at + 2));
+    }
+    let minute = num2(m0, m1, at + 3)?;
+    if c2 != 58 {
+        return Err(CivilError::Syntax(at + 5));
+    }
+    let second = num2(s0, s1, at + 6)?;
+    let t = Time::new(hour, minute, second)?;
+    Ok(t.second_of_day())
+}
+
+/// Appends `YYYY-MM-DD`.
+#[total]
+fn push_date(out: &mut Vec<u8>, f: Ymd)
+    ensures { out.new ≡ out.old ++ specs.date_text f.year f.month f.day }
+{
+    out.push(digit(f.year / 1000));
+    out.push(digit(f.year / 100));
+    out.push(digit(f.year / 10));
+    out.push(digit(f.year));
+    out.push(45);
+    out.push(digit(f.month / 10));
+    out.push(digit(f.month));
+    out.push(45);
+    out.push(digit(f.day / 10));
+    out.push(digit(f.day));
+}
+
+/// Appends `HH:MM:SS` and the fraction, for `nanos` since midnight.
+#[total]
+fn push_time(out: &mut Vec<u8>, nanos: u64)
+    requires { nanos < 86400000000000 }
+    ensures { out.new ≡ out.old ++ specs.time_text nanos }
+{
+    let s = (nanos / 1000000000) as u32;
+    out.push(digit(s / 36000));
+    out.push(digit(s / 3600));
+    out.push(58);
+    out.push(digit(s % 3600 / 600));
+    out.push(digit(s % 3600 / 60));
+    out.push(58);
+    out.push(digit(s % 60 / 10));
+    out.push(digit(s % 60));
+    let n = (nanos % 1000000000) as u32;
+    if n != 0 {
+        out.push(46);
+        out.push(digit(n / 100000000));
+        out.push(digit(n / 10000000));
+        out.push(digit(n / 1000000));
+        out.push(digit(n / 100000));
+        out.push(digit(n / 10000));
+        out.push(digit(n / 1000));
+        out.push(digit(n / 100));
+        out.push(digit(n / 10));
+        out.push(digit(n));
+    }
+}
+
+/// `YYYY-MM-DD`.
+#[total]
+pub fn format_date(date: Date) -> Vec<u8>
+    ensures { (y m d : ℕ) → specs.is_valid_date y m d → specs.days_of y m d ≡ date → result ≡ specs.date_text y m d }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_date(&mut out, date.ymd());
+    out
+}
+
+/// A date written `YYYY-MM-DD` (ISO 8601 extended, four-digit year), and nothing else.
+#[total]
+pub fn parse_date(text: &[u8]) -> Result<Date, CivilError>
+    ensures complete {
+        (y m d : ℕ) → specs.is_valid_date y m d → text.now ≡ specs.date_text y m d → result ≡ Ok (specs.days_of y m d)
+    }
+{
+    date_of(text)
+}
+
+/// `HH:MM:SS`, then `.` and nine digits unless the time is a whole second.
+#[total]
+pub fn format_time(time: Time) -> Vec<u8>
+    ensures { result ≡ specs.time_text time }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_time(&mut out, time.nanos_of_day());
+    out
+}
+
+/// A time written `HH:MM:SS`, optionally with `.` and 1 to 9 digits.
+#[total]
+pub fn parse_time(text: &[u8]) -> Result<Time, CivilError>
+    ensures complete { (t : ℕ) → t < 86400000000000 → text.now ≡ specs.time_text t → result ≡ Ok t }
+{
+    match text {
+        [h0, h1, c1, m0, m1, c2, s0, s1, rest @ ..] => {
+            let s = hms_of(*h0, *h1, *c1, *m0, *m1, *c2, *s0, *s1, 0)?;
+            let n = fraction(rest, 8)?;
+            match Time::from_nanos_of_day(s as u64 * 1000000000 + n as u64) {
+                Some(t) => Ok(t),
+                None => Err(CivilError::FractionOutOfRange),
+            }
+        }
+        _ => Err(CivilError::Syntax(text.len())),
+    }
+}
+
+/// `Z`, or `+HH:MM` / `-HH:MM`, as an offset; `at` is where it starts in the whole text.
+#[total]
+fn zone_of(z: &[u8], at: usize) -> Result<Offset, CivilError>
+    requires { at < 80 }
+    ensures complete {
+        (o : ℕ) → 0 < o → o < 172800 → o % 60 ≡ 0 → z.now ≡ specs.zone_text o → result ≡ Ok o
+    }
+{
+    match z {
+        [c] => {
+            if *c == 90 || *c == 122 {
+                Ok(Offset::utc())
+            } else {
+                Err(CivilError::Syntax(at))
+            }
+        }
+        [sign, h0, h1, colon, m0, m1] => {
+            let hours = num2(*h0, *h1, at + 1)?;
+            if *colon != 58 {
+                return Err(CivilError::Syntax(at + 3));
+            }
+            let minutes = num2(*m0, *m1, at + 4)?;
+            if hours > 23 || minutes > 59 {
+                return Err(CivilError::OffsetOutOfRange);
+            }
+            let seconds = hours * 3600 + minutes * 60;
+            if *sign == 43 {
+                Offset::east(seconds)
+            } else if *sign == 45 {
+                Offset::west(seconds)
+            } else {
+                Err(CivilError::Syntax(at))
+            }
+        }
+        _ => Err(CivilError::Syntax(at)),
+    }
+}
+
+/// Appends `Z`, or `+HH:MM` / `-HH:MM` for an offset of whole minutes.
+#[total]
+fn push_zone(out: &mut Vec<u8>, o: u32)
+    requires { 0 < o × o < 172800 }
+    ensures { out.new ≡ out.old ++ specs.zone_text o }
+{
+    if o == 86400 {
+        out.push(90);
+        return;
+    }
+    let s = if o > 86400 {
+        out.push(43);
+        o - 86400
+    } else {
+        out.push(45);
+        86400 - o
+    };
+    out.push(digit(s / 36000));
+    out.push(digit(s / 3600));
+    out.push(58);
+    out.push(digit(s % 3600 / 600));
+    out.push(digit(s % 3600 / 60));
+}
+
+/// A date-time with an explicit offset, as RFC 3339 writes it: the wall-clock reading and the
+/// offset from UTC that it was read at.
+#[derive(Clone, Copy)]
+pub struct Stamp {
+    pub local: DateTime,
+    pub offset: Offset,
+}
+
+/// The tail after `HH:MM:SS`: an optional fraction, then the zone. `at` is where it starts.
+#[total]
+fn tail_of(tail: &[u8], at: usize) -> Result<(u32, Offset), CivilError>
+    requires { at < 40 }
+    ensures complete {
+        (n o : ℕ) → n < 1000000000 → 0 < o → o < 172800 → o % 60 ≡ 0 →
+            tail.now ≡ specs.frac_text n ++ specs.zone_text o → result ≡ Ok (n, o)
+    }
+{
+    // The common spellings first (no fraction, or nine digits); the length alone does not
+    // decide, since `.1234Z` is as long as `+05:00`, so the first and last bytes are checked too.
+    let len = tail.len();
+    if len == 1 || (len == 6 && tail[0] != 46) {
+        let offset = zone_of(tail, at)?;
+        return Ok((0, offset));
+    }
+    if (len == 11 && (tail[10] == 90 || tail[10] == 122)) || len == 16 {
+        let (f, z) = tail.split_at(10);
+        let nanos = fraction(f, at)?;
+        let offset = zone_of(z, at + 10)?;
+        return Ok((nanos, offset));
+    }
+    // Other spellings: a fraction of 1 to 8 digits, or lower-case z.
+    if len == 0 || len > 16 {
+        return Err(CivilError::Syntax(at));
+    }
+    let last = tail[len - 1];
+    let zone_len: usize = if last == 90 || last == 122 { 1 } else { 6 };
+    if len < zone_len {
+        return Err(CivilError::Syntax(at));
+    }
+    let (f, z) = tail.split_at(len - zone_len);
+    let nanos = fraction(f, at)?;
+    let offset = zone_of(z, at + len - zone_len)?;
+    Ok((nanos, offset))
+}
+
+/// The parts of an RFC 3339 date-time.
+#[total]
+fn stamp_of(text: &[u8]) -> Result<(DateTime, Offset), CivilError>
+    ensures complete {
+        (y m d t o : ℕ) → specs.is_valid_date y m d → t < 86400000000000 → 0 < o → o < 172800 → o % 60 ≡ 0 →
+            text.now ≡ specs.stamp_text y m d t o →
+            result ≡ Ok (specs.days_of y m d * 86400000000000 + t, o)
+    }
+{
+    if text.len() < 20 {
+        return Err(CivilError::Syntax(text.len()));
+    }
+    let (d, rest) = text.split_at(10);
+    let date = date_of(d)?;
+    match rest {
+        [sep, h0, h1, c1, m0, m1, c2, s0, s1, tail @ ..] => {
+            if *sep != 84 && *sep != 116 {
+                return Err(CivilError::Syntax(10));
+            }
+            let second = hms_of(*h0, *h1, *c1, *m0, *m1, *c2, *s0, *s1, 11)?;
+            let (nanos, offset) = tail_of(tail, 19)?;
+            let time = match Time::from_nanos_of_day(second as u64 * 1000000000 + nanos as u64) {
+                Some(t) => t,
+                None => return Err(CivilError::FractionOutOfRange),
+            };
+            Ok((DateTime::new(date, time), offset))
+        }
+        _ => Err(CivilError::Syntax(10)),
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS`, then the fraction unless the time is a whole second.
+#[total]
+pub fn format_datetime(dt: DateTime) -> Vec<u8>
+    ensures {
+        (y m d : ℕ) → specs.is_valid_date y m d → specs.days_of y m d ≡ dt / 86400000000000 →
+            result ≡ specs.datetime_text y m d (dt % 86400000000000)
+    }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_date(&mut out, dt.date().ymd());
+    out.push(84);
+    push_time(&mut out, dt.time().nanos_of_day());
+    out
+}
+
+/// An ISO 8601 date-time with no offset, `YYYY-MM-DDTHH:MM:SS` with an optional fraction of 1
+/// to 9 digits: a wall-clock reading.
+#[total]
+pub fn parse_datetime(text: &[u8]) -> Result<DateTime, CivilError>
+    ensures complete {
+        (y m d t : ℕ) → specs.is_valid_date y m d → t < 86400000000000 → text.now ≡ specs.datetime_text y m d t →
+            result ≡ Ok (specs.days_of y m d * 86400000000000 + t)
+    }
+{
+    if text.len() < 19 {
+        return Err(CivilError::Syntax(text.len()));
+    }
+    let (d, rest) = text.split_at(10);
+    let date = date_of(d)?;
+    match rest {
+        [sep, time_text @ ..] => {
+            if *sep != 84 {
+                return Err(CivilError::Syntax(10));
+            }
+            match parse_time(time_text) {
+                Ok(t) => Ok(DateTime::new(date, t)),
+                Err(CivilError::Syntax(at)) => Err(CivilError::Syntax(if at < 100 { at + 11 } else { at })),
+                Err(e) => Err(e),
+            }
+        }
+        _ => Err(CivilError::Syntax(10)),
+    }
+}
+
+/// An instant in RFC 3339 at UTC: `YYYY-MM-DDTHH:MM:SS[.fffffffff]Z`.
+#[total]
+pub fn format_rfc3339(instant: Instant) -> Vec<u8>
+    ensures {
+        (y m d : ℕ) → specs.is_valid_date y m d → specs.days_of y m d ≡ instant / 86400000000000 →
+            result ≡ specs.stamp_text y m d (instant % 86400000000000) 86400
+    }
+{
+    let mut out = format_datetime(instant.to_utc());
+    out.push(90);
+    out
+}
+
+/// An instant in RFC 3339 as read at `offset` (`+HH:MM` or `-HH:MM`, or `Z` for UTC). Refused
+/// with `OffsetOutOfRange` for an offset that is not whole minutes (RFC 3339 cannot write it),
+/// and with `OutOfRange` if the local reading falls outside 0001-01-01..9999-12-31.
+#[total]
+pub fn format_rfc3339_at(instant: Instant, offset: Offset) -> Result<Vec<u8>, CivilError>
+    ensures ok {
+        (y m d : ℕ) → specs.is_valid_date y m d → offset % 60 ≡ 0 →
+            86400000000000 ≤ instant + offset * 1000000000 →
+            specs.days_of y m d ≡ (instant + offset * 1000000000 - 86400000000000) / 86400000000000 →
+            result ≡ Ok (specs.stamp_text y m d ((instant + offset * 1000000000 - 86400000000000) % 86400000000000) offset)
+    }
+{
+    if offset.biased_seconds() % 60 != 0 {
+        return Err(CivilError::OffsetOutOfRange);
+    }
+    let local = instant.to_offset(offset)?;
+    let mut out = format_datetime(local);
+    push_zone(&mut out, offset.biased_seconds());
+    Ok(out)
+}
+
+/// RFC 3339 `YYYY-MM-DDTHH:MM:SS[.f]Z` or `...+HH:MM`/`...-HH:MM`, as the wall-clock reading
+/// and the offset. `t`/`z` may be lower case; the fraction may have 1 to 9 digits.
+#[total]
+pub fn parse_rfc3339_stamp(text: &[u8]) -> Result<Stamp, CivilError>
+    ensures complete {
+        (y m d t o : ℕ) → specs.is_valid_date y m d → t < 86400000000000 → 0 < o → o < 172800 → o % 60 ≡ 0 →
+            text.now ≡ specs.stamp_text y m d t o →
+            result ≡ Ok (record { local = specs.days_of y m d * 86400000000000 + t; offset = o })
+    }
+{
+    let (local, offset) = stamp_of(text)?;
+    Ok(Stamp { local, offset })
+}
+
+/// RFC 3339 text as the instant it names.
+#[total]
+pub fn parse_rfc3339(text: &[u8]) -> Result<Instant, CivilError>
+    ensures complete {
+        (y m d t o : ℕ) → specs.is_valid_date y m d → t < 86400000000000 → 0 < o → o < 172800 → o % 60 ≡ 0 →
+            text.now ≡ specs.stamp_text y m d t o →
+            o * 1000000000 ≤ specs.days_of y m d * 86400000000000 + t + 86400000000000 →
+            specs.days_of y m d * 86400000000000 + t + 86400000000000 < 315537897600000000000 + o * 1000000000 →
+            result ≡ Ok (specs.days_of y m d * 86400000000000 + t + 86400000000000 - o * 1000000000)
+    }
+{
+    let (local, offset) = stamp_of(text)?;
+    local.at_offset(offset)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round trips as theorems. Each function's contract `result ≡ true` is the statement that
+// formatting then parsing gives the value back; the verified build checks it for every value,
+// and the self-check also runs it over sweeps.
+// ---------------------------------------------------------------------------------------------
+
+#[total]
+pub fn date_round_trips(date: Date) -> bool
+    ensures { result ≡ true }
+{
+    let _fields = date.ymd();
+    match parse_date(&format_date(date)) {
+        Ok(d) => d.day_number() == date.day_number(),
+        Err(_) => false,
+    }
+}
+
+#[total]
+pub fn time_round_trips(time: Time) -> bool
+    ensures { result ≡ true }
+{
+    let _n = time.nanos_of_day();
+    match parse_time(&format_time(time)) {
+        Ok(t) => t.nanos_of_day() == time.nanos_of_day(),
+        Err(_) => false,
+    }
+}
+
+#[total]
+pub fn datetime_round_trips(dt: DateTime) -> bool
+    ensures { result ≡ true }
+{
+    let _fields = dt.date().ymd();
+    match parse_datetime(&format_datetime(dt)) {
+        Ok(t) => t.nanos_since_start() == dt.nanos_since_start(),
+        Err(_) => false,
+    }
+}
+
+#[total]
+pub fn rfc3339_round_trips(instant: Instant) -> bool
+    ensures { result ≡ true }
+{
+    let _fields = instant.utc_date().ymd();
+    let _n = instant.nanos_since_start();
+    match parse_rfc3339(&format_rfc3339(instant)) {
+        Ok(i) => i.nanos_since_start() == instant.nanos_since_start(),
+        Err(_) => false,
+    }
+}

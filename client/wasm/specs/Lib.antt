@@ -1,0 +1,29 @@
+-- Specs for crate `client_wasm` (WASM-DESIGN.md §2.3, §4.4, §4.5, §6): the memory layout (Layout),
+-- model blobs and messages (Blob), the command stream (Stream), the shim's DOM model (Dom), the
+-- canonical view stream (View), the instruction encoder (Encode), the Rust-to-spec embeddings
+-- (Embed) and the statement of the §4.5 theorem, `Correct` / `Compiled` (Theorem).
+-- The proved lemmas P3-P7 and P9a (per scalar construct) are `Lemmas` (../lemmas,
+-- `Rattle.client_wasm.specs.Lemmas.NAME`).
+--
+-- `Correct` is a STATEMENT, not proved: no contract in src/ names it yet, so the verified build
+-- checks that it is well-formed (no hole, no axiom) and nothing more. PROOF-STATUS.md lists what
+-- stands between it and `compile`'s contract.
+
+pub mod Layout
+pub mod Blob
+pub mod Stream
+pub mod Dom
+pub mod View
+pub mod Encode
+pub mod Embed
+pub mod Theorem
+pub mod Lemmas
+
+pub from Layout use *
+pub from Stream use *
+pub from Dom use *
+pub from View use *
+pub from Encode use leb_u, U32Decodes, leb_s_z, S64Decodes, leb_s, S32Decodes, enc_mem, enc_instr, InstrDecodes
+pub from Blob use encode_values, decode_model, decode_message, fit_message, bytes_kind, kind_of
+pub from Embed use embed_model, embed_opt_model, embed_message, embed_limits, c_tys, c_payloads, embed_cmds, model
+pub from Theorem use Correct, Compiled

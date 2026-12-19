@@ -1,0 +1,35 @@
+// cascabel_css_html: class linkage meets core's typed HTML.
+//
+// `with_classes` is the integration surface for `core::Attrs`: a class attribute whose value
+// comes only from `Class` handles (through `ClassAttr`). Its contract says the attribute is
+// exactly ` class="NAMES"`: core's attribute escaping leaves the names unchanged, because
+// they are `[a-z0-9_-]` and spaces (`specs.class_list_ok`, carried by `ClassAttr::value`).
+// `stylesheet_link` is the `<link rel="stylesheet">` to the fingerprinted URL of the `.css`
+// asset that `finalize` checked.
+#![targets("x86_64-linux")]
+
+use cascabel_core::{AttrName, Attrs, Href, Html, UrlAttr, VoidTag};
+use cascabel_css::{ClassAttr, Linked};
+
+/// `attrs` followed by ` class="…"`, the value being the handles' class names, unescaped.
+#[total]
+pub fn with_classes(attrs: Attrs, classes: &ClassAttr) -> Attrs
+    ensures { result ≡ attrs ++ specs.attribute specs.class_word classes.now }
+    ensures exact { result ≡ attrs ++ (specs.class_open ++ (classes.now ++ (34 ∷ []))) }
+{
+    attrs.set(AttrName::Class, classes.value())
+}
+
+/// `<link rel="stylesheet" href="URL">` for the checked `.css` asset, URL being its
+/// fingerprinted path from the asset manifest. `None` only if that path is not a valid
+/// same-origin `Href` (core's `is_href`); a path of `[a-z0-9._/-]` always is.
+#[total]
+pub fn stylesheet_link<S>(linked: &Linked<S>) -> Option<Html> {
+    match Href::parse(linked.url()) {
+        Some(href) => Some(Html::void_element(
+            VoidTag::Link,
+            Attrs::new().set(AttrName::Rel, b"stylesheet").url(UrlAttr::Href, &href),
+        )),
+        None => None,
+    }
+}

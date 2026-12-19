@@ -1,0 +1,89 @@
+-- Specs for crate `cascabel_lists`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the proved build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.db_query.types use ast-Filter, ast-Col, ast-Filter-list, ast-Filter-list-nil, ast-Filter-list-cons
+from Rattle.db_schema.types use value-Value, check-CmpOp
+from Rattle.cascabel_lists.types use decl-Column
+
+-- ---------------------------------------------------------------------------
+-- LIKE escaping: `\`, `%`, `_` get a `\` in front (92, 37, 95).
+-- ---------------------------------------------------------------------------
+
+abbrev pub like_special : ℕ → Bool
+like_special b = eqb b 92 || eqb b 37 || eqb b 95
+
+abbrev pub like_escape : List ℕ → List ℕ
+like_escape [] = []
+like_escape (b ∷ rest) = cond (like_special b) (92 ∷ b ∷ like_escape rest) (b ∷ like_escape rest)
+
+-- ---------------------------------------------------------------------------
+-- CSV (RFC 4180) and formula neutralisation
+-- ---------------------------------------------------------------------------
+
+-- `=`, `+`, `-`, `@`, TAB, CR.
+abbrev pub formula_start : ℕ → Bool
+formula_start b = eqb b 61 || eqb b 43 || eqb b 45 || eqb b 64 || eqb b 9 || eqb b 13
+
+abbrev pub neutralise : List ℕ → List ℕ
+neutralise [] = []
+neutralise (b ∷ rest) = cond (formula_start b) (39 ∷ b ∷ rest) (b ∷ rest)
+
+-- What a spreadsheet may see first: not the start of a formula.
+abbrev pub safe_start : List ℕ → Bool
+safe_start [] = true
+safe_start (b ∷ rest) = not (formula_start b)
+
+abbrev pub quote_byte : ℕ → Bool
+quote_byte b = eqb b 44 || eqb b 34 || eqb b 13 || eqb b 10
+
+abbrev pub any_quote_byte : List ℕ → Bool
+any_quote_byte [] = false
+any_quote_byte (b ∷ rest) = quote_byte b || any_quote_byte rest
+
+abbrev pub needs_quotes : List ℕ → Bool
+needs_quotes [] = true
+needs_quotes (b ∷ rest) = any_quote_byte (b ∷ rest)
+
+-- The bytes inside quotes: every `"` doubled.
+abbrev pub doubled : List ℕ → List ℕ
+doubled [] = []
+doubled (b ∷ rest) = cond (eqb b 34) (34 ∷ 34 ∷ doubled rest) (b ∷ doubled rest)
+
+abbrev pub field_text : List ℕ → List ℕ
+field_text f = cond (needs_quotes f) (34 ∷ (doubled f ++ (34 ∷ []))) f
+
+-- ---------------------------------------------------------------------------
+-- Tenant scoping: the first conjunct of every statement of a list with a tenant column
+-- ---------------------------------------------------------------------------
+
+-- `field = account`.
+abbrev pub is_tenant_cmp : ast-Filter → ℕ → ℕ → Bool
+is_tenant_cmp (ast-Filter.Cmp (ast-Col.Field g) check-CmpOp.Eq (value-Value.Int (pos n))) f a = eqb g f && eqb n a
+is_tenant_cmp _ f a = false
+
+abbrev pub head_scoped : List ast-Filter → ℕ → ℕ → Bool
+head_scoped [] f a = false
+head_scoped (g ∷ rest) f a = is_tenant_cmp g f a
+
+-- A statement's filter is `And [field = account, ...]`.
+abbrev pub scoped_by : ast-Filter → ℕ → ℕ → Bool
+scoped_by (ast-Filter.And (ast-Filter-list-cons g rest)) f a = is_tenant_cmp g f a
+scoped_by _ f a = false
+
+-- ---------------------------------------------------------------------------
+-- What a declaration permits: the fields that may be filtered and sorted, in field order
+-- ---------------------------------------------------------------------------
+
+abbrev pub filter_fields : List decl-Column → List ℕ
+filter_fields [] = []
+filter_fields (c ∷ rest) = cond c.filter (c.field ∷ filter_fields rest) (filter_fields rest)
+
+abbrev pub sort_fields : List decl-Column → List ℕ
+sort_fields [] = []
+sort_fields (c ∷ rest) = cond c.sort (c.field ∷ sort_fields rest) (sort_fields rest)

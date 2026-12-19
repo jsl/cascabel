@@ -1,0 +1,387 @@
+//! The form island (DESIGN-SERVER-CALLS.md §8.4), derived from a `FormPlan` alone.
+//!
+//! Model, in this order: per plan field `f_NAME` (Str; Bool for a checkbox) then `e_NAME` (Str,
+//! the server's message); then `id: Int` (Update only), `tried`, `busy`, `base`, `saved`.
+//! Messages: per field `in_NAME` (MsgStr; a checkbox has `tg_NAME`, no payload), then `submit`,
+//! `ok` (a record of `result_shape()`), `failed` (a procedure error).
+//!
+//! The view uses only tags the core has (no `label`, `select`, `textarea`): `input` with
+//! `aria-label`, radio groups for enums, and no `required`/`min`/`max`/`type="number"` (native
+//! validation would swallow the submit event before the island sees it).
+//!
+//! Plain Rattle (verified for safety, bounds, overflow, and loop invariants; `#[total]` omitted on `island()` because `client_expr::Builder::{new, finish}` lack `#[total]`).
+
+use cascabel_core::{AttrName, Flag, Tag, VoidTag};
+use client_expr::wire::{ProcSig, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INVALID, ERR_NOT_FOUND};
+use client_expr::{Attr, Builder, CallArg, CheckError, Checked, EBool, EStr, FBool, FStr, Model, Name, Set, Value, View};
+use db_schema::IssueCode;
+
+use crate::check::{compile, FieldRef};
+use crate::plan::{message, prefixed, push_all, result_shape, FormPlan, Widget};
+
+pub const MSG_FORBIDDEN: &[u8] = b"You are not allowed to do this.";
+pub const MSG_NOT_FOUND: &[u8] = b"This record no longer exists.";
+pub const MSG_CONFLICT: &[u8] = b"This conflicts with a change made elsewhere.";
+pub const MSG_TRY_AGAIN: &[u8] = b"Something went wrong. Please try again.";
+pub const SAVED_TEXT: &[u8] = b"Saved";
+
+/// A name that `plan` guarantees is valid; `fallback` only on an impossible failure.
+#[total]
+fn name_or(prefix: &[u8], name: &Name, fallback: &Name) -> Name {
+    match prefixed(prefix, name) {
+        Some(n) => n,
+        None => fallback.clone(),
+    }
+}
+
+#[total]
+fn fixed(text: &[u8], fallback: &Name) -> Name {
+    match Name::new(text) {
+        Some(n) => n,
+        None => fallback.clone(),
+    }
+}
+
+#[total]
+fn decimal(n: i64) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    if n < 0 {
+        out.push(45);
+    }
+    let mut v: u64 = n.unsigned_abs();
+    let mut digits: Vec<u8> = Vec::new();
+    if v == 0 {
+        digits.push(48);
+    }
+    while v > 0 {
+        let d = u8::try_from(v % 10).unwrap_or(0);
+        digits.push(d.saturating_add(48));
+        v = v / 10;
+    }
+    while let Some(d) = digits.pop() {
+        out.push(d);
+    }
+    out
+}
+
+/// Per plan field: the model field it edits, its server message field, and its message.
+#[derive(Clone, Copy)]
+enum Edit { Text(FStr, FStr, client_expr::MsgStr), Flag(FBool, FStr, client_expr::Msg) }
+
+/// The island of §8.4. `sig` is the procedure the form calls (`proc_sig(plan)`).
+///
+/// DRAFTED CONTRACT, NOT CHECKED:
+///   ensures agrees { (c : _) → result ≡ Ok c → (m : _) → submit fires the call in `step c m submit`
+///                    ↔ specs.client_accepts (pfields plan.now) (closed plan.now) (texts_of m) }
+///   -- proofs/Sound.antt island_agrees (a hole; its subject `island_fires` is itself a hole)
+pub fn island(plan: &FormPlan, sig: &ProcSig) -> Result<Checked, CheckError> {
+    let fallback = plan.island_name().clone();
+    let mut b = Builder::new(plan.island_name().clone());
+    // --- model -------------------------------------------------------------------------
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut refs: Vec<FieldRef> = Vec::new();
+    // Field and message tables are separate, so declaring `in_NAME` beside `f_NAME` keeps
+    // both orders of §8.4.
+    for f in plan.fields().iter() {
+        match f.widget {
+            Widget::Checkbox => {
+                let v = b.field_bool(name_or(b"f_", &f.name, &fallback));
+                let e = b.field_str(name_or(b"e_", &f.name, &fallback));
+                let m = b.msg(name_or(b"tg_", &f.name, &fallback));
+                refs.push(FieldRef::Flag(v));
+                edits.push(Edit::Flag(v, e, m));
+            }
+            _ => {
+                let v = b.field_str(name_or(b"f_", &f.name, &fallback));
+                let e = b.field_str(name_or(b"e_", &f.name, &fallback));
+                let m = b.msg_str(name_or(b"in_", &f.name, &fallback));
+                refs.push(FieldRef::Text(v));
+                edits.push(Edit::Text(v, e, m));
+            }
+        }
+    }
+    let id_field = if plan.is_update() { Some(b.field_int(fixed(b"id", &fallback))) } else { None };
+    let tried = b.field_bool(fixed(b"tried", &fallback));
+    let busy = b.field_bool(fixed(b"busy", &fallback));
+    let base = b.field_str(fixed(b"base", &fallback));
+    let saved = b.field_int(fixed(b"saved", &fallback));
+    // --- messages ----------------------------------------------------------------------
+    let submit = b.msg(fixed(b"submit", &fallback));
+    let ok = b.msg_rec(fixed(b"ok", &fallback), &result_shape());
+    let failed = b.msg_err(fixed(b"failed", &fallback));
+    // --- the check, built once -----------------------------------------------------------
+    let compiled = compile(&mut b, plan, refs.as_slice());
+    let valid = compiled.valid;
+    // --- arms ----------------------------------------------------------------------------
+    let empty = b.str(b"");
+    let yes = b.bool(true);
+    let no = b.bool(false);
+    let zero = b.int(0);
+    for e in edits.iter() {
+        match *e {
+            Edit::Text(v, _, m) => {
+                let arg = b.arg_str(m);
+                let s = b.set_str(v, arg);
+                b.on(m.tag(), vec![s], vec![]);
+            }
+            Edit::Flag(v, _, m) => {
+                let cur = b.get_bool(v);
+                let flipped = b.not(cur);
+                let s = b.set_bool(v, flipped);
+                b.on(m.tag(), vec![s], vec![]);
+            }
+        }
+    }
+    // submit
+    let busy_now = b.get_bool(busy);
+    let not_busy = b.not(busy_now);
+    let when = b.and(valid, not_busy);
+    let busy_next = b.or(valid, busy_now);
+    let mut sets: Vec<Set> = Vec::new();
+    sets.push(b.set_bool(tried, yes));
+    sets.push(b.set_bool(busy, busy_next));
+    for e in edits.iter() {
+        match *e {
+            Edit::Text(_, ef, _) | Edit::Flag(_, ef, _) => sets.push(b.set_str(ef, empty)),
+        }
+    }
+    sets.push(b.set_str(base, empty));
+    let mut args: Vec<CallArg> = Vec::new();
+    match id_field {
+        Some(idf) => {
+            let idv = b.get_int(idf);
+            args.push(b.with_int(b"id", idv));
+        }
+        None => {}
+    }
+    let mut k: usize = 0;
+    for e in edits.iter() {
+        let fname = match plan.fields().get(k) { Some(f) => f.name.clone(), None => fallback.clone() };
+        match *e {
+            Edit::Text(v, _, _) => {
+                let s = b.get_str(v);
+                args.push(b.with_str(fname.as_bytes(), s));
+            }
+            Edit::Flag(v, _, _) => {
+                let s = b.get_bool(v);
+                args.push(b.with_bool(fname.as_bytes(), s));
+            }
+        }
+        k = k.saturating_add(1);
+    }
+    let call = b.call(sig, when, args, ok, failed);
+    b.on(submit.tag(), sets, vec![call]);
+    // ok
+    let mut sets: Vec<Set> = Vec::new();
+    sets.push(b.set_bool(busy, no));
+    let new_id = b.rec_int(ok, b"id");
+    sets.push(b.set_int(saved, new_id));
+    if !plan.is_update() {
+        for e in edits.iter() {
+            match *e {
+                Edit::Text(v, _, _) => sets.push(b.set_str(v, empty)),
+                Edit::Flag(v, _, _) => sets.push(b.set_bool(v, no)),
+            }
+        }
+        sets.push(b.set_bool(tried, no));
+    }
+    b.on(ok.tag(), sets, vec![]);
+    // failed
+    let mut sets: Vec<Set> = Vec::new();
+    sets.push(b.set_bool(busy, no));
+    let mut k: usize = 0;
+    for e in edits.iter() {
+        let fname = match plan.fields().get(k) { Some(f) => f.name.clone(), None => fallback.clone() };
+        match *e {
+            Edit::Text(_, ef, _) | Edit::Flag(_, ef, _) => {
+                let issue = b.err_issue(failed, fname.as_bytes());
+                sets.push(b.set_str(ef, issue));
+            }
+        }
+        k = k.saturating_add(1);
+    }
+    let base_issue = b.err_issue(failed, b"");
+    let code = b.err_code(failed);
+    let sentence = fixed_sentence(&mut b, code);
+    let has_base = b.is_empty(base_issue);
+    let base_text = b.if_str(has_base, sentence, base_issue);
+    sets.push(b.set_str(base, base_text));
+    b.on(failed.tag(), sets, vec![]);
+    // --- view ----------------------------------------------------------------------------
+    let tried_now = b.get_bool(tried);
+    let mut children: Vec<View> = Vec::new();
+    let mut k: usize = 0;
+    while k < edits.len() {
+        let (f, e, nodes) = match (plan.fields().get(k), edits.get(k), compiled.fields.get(k)) {
+            (Some(f), Some(e), Some(n)) => (f, *e, *n),
+            _ => break,
+        };
+        let label_text = b.str(f.name.as_bytes());
+        let label_cls = b.attr(AttrName::Class, b"label");
+        let label_view = b.text(label_text);
+        let label = b.el(Tag::SpanElement, vec![label_cls], vec![label_view]);
+        let input = match e {
+            Edit::Text(v, _, m) => text_input(&mut b, f, v, m),
+            Edit::Flag(v, _, m) => {
+                let checked = b.get_bool(v);
+                let a1 = b.attr(AttrName::Name, f.name.as_bytes());
+                let a2 = b.attr(AttrName::AriaLabel, f.name.as_bytes());
+                let a3 = b.attr(AttrName::Type, b"checkbox");
+                let a4 = b.flag(Flag::Checked, checked);
+                let a5 = b.on_click(m);
+                b.void(VoidTag::Input, vec![a1, a2, a3, a4, a5])
+            }
+        };
+        let server_msg = match e { Edit::Text(_, ef, _) | Edit::Flag(_, ef, _) => b.get_str(ef) };
+        let show_client = b.and(tried_now, nodes.issue);
+        let issue_text = b.if_str(show_client, nodes.message, server_msg);
+        let err_cls = b.attr(AttrName::Class, b"error");
+        let err_role = b.attr(AttrName::Role, b"alert");
+        let issue_view = b.text(issue_text);
+        let err = b.el(Tag::SpanElement, vec![err_cls, err_role], vec![issue_view]);
+        let div_cls = b.attr(AttrName::Class, b"field");
+        children.push(b.el(Tag::Div, vec![div_cls], vec![label, input, err]));
+        k = k.saturating_add(1);
+    }
+    let base_now = b.get_str(base);
+    let show_check = b.and(tried_now, compiled.any_check_fails);
+    let check_msg = b.str(message(IssueCode::CheckFailed));
+    let base_display = b.if_str(show_check, check_msg, base_now);
+    let base_cls = b.attr(AttrName::Class, b"error base");
+    let base_role = b.attr(AttrName::Role, b"alert");
+    let base_view = b.text(base_display);
+    children.push(b.el(Tag::SpanElement, vec![base_cls, base_role], vec![base_view]));
+    let btn_type = b.attr(AttrName::Type, b"submit");
+    let busy_view = b.get_bool(busy);
+    let btn_dis = b.flag(Flag::Disabled, busy_view);
+    let label = b.str(plan.submit_label());
+    let label_view = b.text(label);
+    children.push(b.el(Tag::Button, vec![btn_type, btn_dis], vec![label_view]));
+    let saved_now = b.get_int(saved);
+    let not_saved = b.eq_int(saved_now, zero);
+    let saved_cls = b.attr(AttrName::Class, b"saved");
+    let saved_hidden = b.flag(Flag::Hidden, not_saved);
+    let saved_text = b.str(SAVED_TEXT);
+    let saved_view = b.text(saved_text);
+    children.push(b.el(Tag::SpanElement, vec![saved_cls, saved_hidden], vec![saved_view]));
+    let form_cls = b.attr(AttrName::Class, b"cascabel-form");
+    let form_on = b.on_submit(submit);
+    let root = b.el(Tag::Form, vec![form_cls, form_on], children);
+    b.finish(root)
+}
+
+/// The base sentence for an error without a base issue: by `err_code`.
+#[total]
+fn fixed_sentence(b: &mut Builder, code: client_expr::EInt) -> EStr {
+    let c_invalid = b.int(ERR_INVALID);
+    let c_forbidden = b.int(ERR_FORBIDDEN);
+    let c_not_found = b.int(ERR_NOT_FOUND);
+    let c_conflict = b.int(ERR_CONFLICT);
+    let is_invalid = b.eq_int(code, c_invalid);
+    let is_forbidden = b.eq_int(code, c_forbidden);
+    let is_not_found = b.eq_int(code, c_not_found);
+    let is_conflict = b.eq_int(code, c_conflict);
+    let s_empty = b.str(b"");
+    let s_forbidden = b.str(MSG_FORBIDDEN);
+    let s_not_found = b.str(MSG_NOT_FOUND);
+    let s_conflict = b.str(MSG_CONFLICT);
+    let s_again = b.str(MSG_TRY_AGAIN);
+    let s = b.if_str(is_conflict, s_conflict, s_again);
+    let s = b.if_str(is_not_found, s_not_found, s);
+    let s = b.if_str(is_forbidden, s_forbidden, s);
+    b.if_str(is_invalid, s_empty, s)
+}
+
+/// A text, number or radio input for a `Str` model field.
+#[total]
+fn text_input(b: &mut Builder, f: &crate::plan::PlanField, v: FStr, m: client_expr::MsgStr) -> View {
+    let current = b.get_str(v);
+    match f.widget {
+        Widget::Radio => {
+            let mut spans: Vec<View> = Vec::new();
+            for o in f.options.iter() {
+                let lit = b.str(o.as_slice());
+                let on = b.eq_str(current, lit);
+                let a1 = b.attr(AttrName::Name, f.name.as_bytes());
+                let a2 = b.attr(AttrName::AriaLabel, o.as_slice());
+                let a3 = b.attr(AttrName::Type, b"radio");
+                let a4 = b.attr(AttrName::Value, o.as_slice());
+                let a5 = b.flag(Flag::Checked, on);
+                let a6 = b.on_input(m);
+                let input = b.void(VoidTag::Input, vec![a1, a2, a3, a4, a5, a6]);
+                let text = b.text(lit);
+                let cls = b.attr(AttrName::Class, b"option");
+                spans.push(b.el(Tag::SpanElement, vec![cls], vec![input, text]));
+            }
+            let cls = b.attr(AttrName::Class, b"radios");
+            let role = b.attr(AttrName::Role, b"radiogroup");
+            let aria = b.attr(AttrName::AriaLabel, f.name.as_bytes());
+            b.el(Tag::SpanElement, vec![cls, role, aria], spans)
+        }
+        _ => {
+            let mut attrs: Vec<Attr> = Vec::new();
+            attrs.push(b.attr(AttrName::Name, f.name.as_bytes()));
+            attrs.push(b.attr(AttrName::AriaLabel, f.name.as_bytes()));
+            attrs.push(b.attr(AttrName::Type, b"text"));
+            match f.widget {
+                Widget::Number => attrs.push(b.attr(AttrName::Inputmode, b"numeric")),
+                _ => {
+                    let max = decimal(f.max);
+                    attrs.push(b.attr(AttrName::Maxlength, max.as_slice()));
+                }
+            }
+            attrs.push(b.attr_dyn(AttrName::Value, current));
+            attrs.push(b.on_input(m));
+            b.void(VoidTag::Input, attrs)
+        }
+    }
+}
+
+/// `Create`: "" / false everywhere (an `Update` plan gets id 0).
+#[total]
+pub fn empty_model(plan: &FormPlan, c: &Checked) -> Option<Model> {
+    let mut texts: Vec<Vec<u8>> = Vec::new();
+    for f in plan.fields().iter() {
+        match f.widget {
+            Widget::Checkbox => {
+                let mut t: Vec<u8> = Vec::new();
+                push_all(&mut t, b"false");
+                texts.push(t);
+            }
+            _ => texts.push(Vec::new()),
+        }
+    }
+    model_from_texts(plan, c, 0, texts.as_slice())
+}
+
+/// The model for given field texts (`row_to_form` order of the plan's fields; a checkbox is
+/// "true" or anything else for false). `id` is used only by an `Update` plan.
+#[total]
+pub fn model_from_texts(plan: &FormPlan, c: &Checked, id: i64, texts: &[Vec<u8>]) -> Option<Model> {
+    if texts.len() != plan.fields().len() {
+        return None;
+    }
+    let mut values: Vec<Value> = Vec::new();
+    let mut k: usize = 0;
+    for f in plan.fields().iter() {
+        let t: &[u8] = match texts.get(k) { Some(t) => t.as_slice(), None => &[] };
+        match f.widget {
+            Widget::Checkbox => values.push(Value::Bool(crate::plan::bytes_eq(t, b"true"))),
+            _ => {
+                let mut s: Vec<u8> = Vec::new();
+                push_all(&mut s, t);
+                values.push(Value::Str(s));
+            }
+        }
+        values.push(Value::Str(Vec::new()));
+        k = k.saturating_add(1);
+    }
+    if plan.is_update() {
+        values.push(Value::Int(id));
+    }
+    values.push(Value::Bool(false));
+    values.push(Value::Bool(false));
+    values.push(Value::Str(Vec::new()));
+    values.push(Value::Int(0));
+    c.model(values)
+}

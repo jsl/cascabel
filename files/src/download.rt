@@ -1,0 +1,104 @@
+//! Download headers: Content-Disposition, Content-Type and the rest.
+
+use crate::*;
+
+// ---------------------------------------------------------------------------
+// Download headers
+// ---------------------------------------------------------------------------
+
+/// The `Content-Disposition` value for a download: `inline; filename="NAME"` only when
+/// `want_inline` and the kind is inline-safe, else `attachment; filename="NAME"`. NAME is
+/// `display_name(name)`, so it holds no quote, backslash, control byte or path separator.
+#[total]
+pub fn content_disposition(kind: Kind, name: &[u8], want_inline: bool) -> Vec<u8>
+    ensures form { specs.disp_ok (want_inline && specs.inline_safe kind) result ≡ true }
+    ensures attachment {
+        (want_inline && specs.inline_safe kind) ≡ false → specs.is_prefix specs.attachment_word result ≡ true
+    }
+{
+    let shown = display_name(name);
+    let mut out: Vec<u8> = Vec::new();
+    if want_inline && kind.inline_safe() {
+        push_all(&mut out, b"inline; filename=\"");
+    } else {
+        push_all(&mut out, b"attachment; filename=\"");
+    }
+    push_all(&mut out, shown.as_slice());
+    out.push(34);
+    out
+}
+
+/// Who may download a file.
+#[derive(Clone, Copy)]
+pub enum Visibility {
+    /// Only through a reference row in the uploader's account (the default).
+    TenantPrivate,
+    /// Anyone holding the file's link. Declared explicitly, never inferred.
+    Public,
+}
+
+impl Visibility {
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Visibility::TenantPrivate => "tenant-private",
+            Visibility::Public => "public",
+        }
+    }
+}
+
+/// The headers of a download, fixed by construction: the content type of the sniffed
+/// kind, the disposition above, `X-Content-Type-Options: nosniff`, a sandboxing
+/// `Content-Security-Policy`, and caching by visibility (`private, no-store` unless
+/// public; a public blob is content-addressed, so immutable).
+#[derive(Drop)]
+pub struct DownloadHeaders {
+    content_type: &'static [u8],
+    disposition: Vec<u8>,
+    cache: &'static [u8],
+}
+
+/// The headers for downloading a blob of `kind` named `name`.
+#[total]
+pub fn download_headers(kind: Kind, name: &[u8], want_inline: bool, visibility: Visibility) -> DownloadHeaders {
+    let cache: &'static [u8] = match visibility {
+        Visibility::TenantPrivate => b"private, no-store",
+        Visibility::Public => b"public, max-age=31536000, immutable",
+    };
+    DownloadHeaders { content_type: kind.mime(), disposition: content_disposition(kind, name, want_inline), cache }
+}
+
+impl DownloadHeaders {
+    #[total]
+    pub fn content_type(&self) -> &'static [u8] {
+        self.content_type
+    }
+
+    #[total]
+    pub fn disposition(&self) -> &[u8] {
+        self.disposition.as_slice()
+    }
+
+    #[total]
+    pub fn cache_control(&self) -> &'static [u8] {
+        self.cache
+    }
+
+    /// Always `nosniff`.
+    #[total]
+    pub fn content_type_options(&self) -> &'static [u8] {
+        b"nosniff"
+    }
+
+    /// Always a sandbox with no sources, so even a mis-sniffed file runs nothing.
+    #[total]
+    pub fn content_security_policy(&self) -> &'static [u8] {
+        b"default-src 'none'; sandbox"
+    }
+
+    /// Always `same-origin`: other sites cannot embed a download.
+    #[total]
+    pub fn resource_policy(&self) -> &'static [u8] {
+        b"same-origin"
+    }
+}

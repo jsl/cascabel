@@ -1,0 +1,87 @@
+-- DESIGN-SERVER-CALLS.md §8.3 on the board of §9.3, by computation (`refl`). No holes: the
+-- standalone `antt` admits every declaration here (forms/check-specs.sh). These are instances
+-- of `client_sound_full` on fixed inputs, not the theorem.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from Rattle.db_schema.specs use
+    Val, vnull, vint, vtext, tint, tbool, ttext, tenum, Chk, ccmp, ofield, op_ge, FSpec, fspec,
+    bias, conforms_b
+from Rattle.cascabel_forms.specs use
+    PField, pfield, wtext, wnumber, wcheckbox, wradio, client_accepts, cast, plan_wf, all_closed,
+    covers, is_int_text
+
+-- ---- Concrete instances on §9.3's board, by computation -----------------------------------
+
+-- "todo", "doing", "done".
+abbrev lanes : List (List ℕ)
+lanes = (116 ∷ 111 ∷ 100 ∷ 111 ∷ []) ∷ (100 ∷ 111 ∷ 105 ∷ 110 ∷ 103 ∷ []) ∷ (100 ∷ 111 ∷ 110 ∷ 101 ∷ []) ∷ []
+
+abbrev card_fields : List FSpec
+card_fields =
+  fspec (ttext 1 80) false ∷ fspec (ttext 0 500) false ∷ fspec (tenum lanes) false ∷
+  fspec (tint (1 + bias) (5 + bias)) false ∷ fspec tbool false ∷
+  fspec (tint bias (100000 + bias)) true ∷ fspec (tint bias (100000 + bias)) true ∷ []
+
+abbrev card_plan : List PField
+card_plan =
+  pfield 0 wtext false 1 80 [] ∷ pfield 1 wtext false 0 500 [] ∷ pfield 2 wradio false 0 0 lanes ∷
+  pfield 3 wnumber false (1 + bias) (5 + bias) [] ∷ pfield 4 wcheckbox false 0 0 [] ∷
+  pfield 5 wnumber true bias (100000 + bias) [] ∷ pfield 6 wnumber true bias (100000 + bias) [] ∷ []
+
+abbrev due_after_start : Chk
+due_after_start = ccmp (ofield 6) op_ge (ofield 5)
+
+abbrev card_defaults : List Val
+card_defaults = vnull ∷ vtext [] ∷ vtext (116 ∷ 111 ∷ 100 ∷ 111 ∷ []) ∷ vint (3 + bias) ∷ vint bias ∷ vnull ∷ vnull ∷ []
+
+-- title "hi", body "", lane "doing", priority "2", urgent "true", start "10", due "12".
+abbrev good : List (List ℕ)
+good = (104 ∷ 105 ∷ []) ∷ [] ∷ (100 ∷ 111 ∷ 105 ∷ 110 ∷ 103 ∷ []) ∷ (50 ∷ []) ∷ (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) ∷
+  (49 ∷ 48 ∷ []) ∷ (49 ∷ 50 ∷ []) ∷ []
+
+-- The same with due "9": the check is definitely false.
+abbrev early : List (List ℕ)
+early = (104 ∷ 105 ∷ []) ∷ [] ∷ (100 ∷ 111 ∷ 105 ∷ 110 ∷ 103 ∷ []) ∷ (50 ∷ []) ∷ (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) ∷
+  (49 ∷ 48 ∷ []) ∷ (57 ∷ []) ∷ []
+
+-- The same with start "": the check is unknown, so it holds.
+abbrev open_start : List (List ℕ)
+open_start = (104 ∷ 105 ∷ []) ∷ [] ∷ (100 ∷ 111 ∷ 105 ∷ 110 ∷ 103 ∷ []) ∷ (50 ∷ []) ∷ (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) ∷
+  [] ∷ (57 ∷ []) ∷ []
+
+pub card_plan_wf : plan_wf card_fields card_plan ≡ true
+card_plan_wf = refl
+
+pub card_covers : covers card_fields card_plan ≡ true
+card_covers = refl
+
+pub card_closed : all_closed card_plan (due_after_start ∷ []) ≡ true
+card_closed = refl
+
+pub good_accepted : client_accepts card_plan (due_after_start ∷ []) good ≡ true
+good_accepted = refl
+
+pub good_conforms : conforms_b card_fields (due_after_start ∷ []) (cast card_fields card_defaults card_plan good) ≡ true
+good_conforms = refl
+
+pub early_refused : client_accepts card_plan (due_after_start ∷ []) early ≡ false
+early_refused = refl
+
+pub early_not_conforms : conforms_b card_fields (due_after_start ∷ []) (cast card_fields card_defaults card_plan early) ≡ false
+early_not_conforms = refl
+
+pub open_start_accepted : client_accepts card_plan (due_after_start ∷ []) open_start ≡ true
+open_start_accepted = refl
+
+pub open_start_conforms : conforms_b card_fields (due_after_start ∷ []) (cast card_fields card_defaults card_plan open_start) ≡ true
+open_start_conforms = refl
+
+-- 16 digits: the client refuses (IsInt), where the server's parse_int would read it.
+pub sixteen_digits_refused : is_int_text (49 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ []) ≡ false
+sixteen_digits_refused = refl
+
+pub fifteen_digits_int : is_int_text (57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ []) ≡ true
+fifteen_digits_int = refl

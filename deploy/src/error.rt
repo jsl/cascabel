@@ -1,0 +1,27 @@
+// Errors with stable machine-readable codes for `cascabel_deploy`.
+
+/// Why a deployment policy or operation was rejected.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum DeployError {
+    InvalidPrefixLen,
+    TooManyCidrs,
+    ZeroCapacity,
+    ZeroKeepCount,
+    KeepCountTooLarge,
+    UnsortedBackups,
+}
+
+impl DeployError {
+    /// A stable machine-readable code.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            DeployError::InvalidPrefixLen => "deploy.invalid_prefix_len",
+            DeployError::TooManyCidrs => "deploy.too_many_cidrs",
+            DeployError::ZeroCapacity => "deploy.zero_capacity",
+            DeployError::ZeroKeepCount => "deploy.zero_keep_count",
+            DeployError::KeepCountTooLarge => "deploy.keep_count_too_large",
+            DeployError::UnsortedBackups => "deploy.unsorted_backups",
+        }
+    }
+}

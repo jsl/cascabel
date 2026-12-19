@@ -1,0 +1,124 @@
+-- Loop invariants and measures for crate `cascabel_xlsx`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_xlsx.crate.given use
+    xml-push_escaped-given, xml-push_u64-given, xml-protect-given, xml-valid_text-given,
+    xml-holds_escape_like-given, sheet-fold_name-given, zip-safe_entry_name-given,
+    sheet-column_issues-given, sheet-ascii_equal_folded-given, sheet-row_fits-given,
+    write-impl-Workbook-to_bytes-given, write-content_types-given, write-workbook_xml-given,
+    write-workbook_rels-given, write-styles_xml-given, write-sheet_xml-given
+from Rattle.cascabel_xlsx.specs use escape, fixed, strip
+
+abbrev pub xml-push_escaped {𝓁} : xml-push_escaped-given {𝓁, _}
+xml-push_escaped = record {
+  loop-b = λ now. now.out.old ++ escape now.b-iterator ≡ now.args.out.old ++ escape now.text.now;
+}
+
+abbrev pub xml-push_u64 {𝓁} : xml-push_u64-given {𝓁, _}
+xml-push_u64 = record {
+  loop-i = λ now. (now.i ≤ 18) × (0 < now.m) × (now.m ≡ now.n)
+    × (now.out.old ++ cond now.started (fixed now.i now.m) (strip (fixed now.i now.m)) ≡ now.args.out.old ++ strip (fixed 18 now.n));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub xml-protect {𝓁} : xml-protect-given {𝓁, _}
+xml-protect = record {
+  loop-i = λ now. now.i ≤ length now.text.now;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub xml-holds_escape_like {𝓁} : xml-holds_escape_like-given {𝓁, _}
+xml-holds_escape_like = record {
+  loop-i = λ now. now.i ≤ length now.text.now;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub sheet-fold_name {𝓁} : sheet-fold_name-given {𝓁, _}
+sheet-fold_name = record {
+  loop-i = λ now. now.i ≤ length now.name.now;
+  loop-i-measure = λ now. length now.name - now.i;
+}
+
+abbrev pub zip-safe_entry_name {𝓁} : zip-safe_entry_name-given {𝓁, _}
+zip-safe_entry_name = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.name.now + 1);
+  loop-i-measure = λ now. length now.name + 1 - now.i;
+}
+
+abbrev pub xml-valid_text {𝓁} : xml-valid_text-given {𝓁, _}
+xml-valid_text = record {
+  loop-i = λ now. now.i ≤ length now.text.now;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub sheet-column_issues {𝓁} : sheet-column_issues-given {𝓁, _}
+sheet-column_issues = record {
+  loop-i = λ now. now.i ≤ length now.columns.now;
+  loop-i-measure = λ now. length now.columns - now.i;
+}
+
+abbrev pub sheet-ascii_equal_folded {𝓁} : sheet-ascii_equal_folded-given {𝓁, _}
+sheet-ascii_equal_folded = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub sheet-row_fits {𝓁} : sheet-row_fits-given {𝓁, _}
+sheet-row_fits = record {
+  loop-i = λ now. (now.i ≤ length now.cells.now) × (length now.cells.now ≡ length now.columns.now);
+  loop-i-measure = λ now. length now.cells - now.i;
+}
+
+abbrev pub write-impl-Workbook-to_bytes {𝓁} : write-impl-Workbook-to_bytes-given {𝓁, _}
+write-impl-Workbook-to_bytes = record {
+  loop-i = λ now. (now.i ≤ now.n) × (now.n ≡ length now.self.now.sheets);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub write-content_types {𝓁} : write-content_types-given {𝓁, _}
+write-content_types = record {
+  loop-i = λ now. now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub write-workbook_xml {𝓁} : write-workbook_xml-given {𝓁, _}
+write-workbook_xml = record {
+  loop-i = λ now. now.i ≤ length now.sheets.now;
+  loop-i-measure = λ now. length now.sheets - now.i;
+}
+
+abbrev pub write-workbook_rels {𝓁} : write-workbook_rels-given {𝓁, _}
+write-workbook_rels = record {
+  loop-i = λ now. now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub write-styles_xml {𝓁} : write-styles_xml-given {𝓁, _}
+write-styles_xml = record {
+  loop-p = λ now. now.p ≤ 16;
+  loop-p-measure = λ now. 16 - now.p;
+  loop-k = λ now. (now.k ≤ now.p) × (now.p ≤ 15);
+  loop-k-measure = λ now. now.p - now.k;
+  loop-q = λ now. now.q ≤ 16;
+  loop-q-measure = λ now. 16 - now.q;
+}
+
+abbrev pub write-sheet_xml {𝓁} : write-sheet_xml-given {𝓁, _}
+write-sheet_xml = record {
+  loop-c = λ now. (now.c ≤ now.ncols) × (now.ncols ≡ length now.columns.now);
+  loop-c-measure = λ now. now.ncols - now.c;
+  loop-h = λ now. (now.h ≤ now.ncols) × (now.ncols ≡ length now.columns.now);
+  loop-h-measure = λ now. now.ncols - now.h;
+  loop-r = λ now. (now.r ≤ now.nrows) × (now.nrows ≡ length now.rows.now) × (now.ncols ≡ length now.columns.now);
+  loop-r-measure = λ now. now.nrows - now.r;
+  loop-k = λ now. (now.k ≤ length now.cells.now) × (now.r < now.nrows) × (now.r < 1048575)
+    × (now.row_number ≡ now.r + 2) × (now.nrows ≡ length now.rows.now) × (now.ncols ≡ length now.columns.now);
+  loop-k-measure = λ now. length now.cells - now.k;
+}

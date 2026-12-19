@@ -1,0 +1,12 @@
+-- Proofs for crate `client_shim`: the default tactic, and Examples.antt (specs/Shim.antt
+-- evaluated by `refl` on the bytes test/units.js sees the real shim write).
+-- Checked by `bazel build //client/shim:client_shim`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Examples
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+
+pub ruleset default_tactic = (auto, with_lists, with_elements)

@@ -1,0 +1,94 @@
+-- `push_decimal` writes decimal text (`decimal_ok`), which is number text: the invariant of
+-- the `Number`s that `from_u64` and `from_i64` build.
+from RattleGenerated.Prelude use ThisTarget
+mod Numbers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], inl, inr, length, take, drop, true, false, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌%◌, ◌/◌,
+    ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use reverse, reverse-append, append_assoc, append-nil
+from native.List use take_left, drop_left
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last, is_nil
+from Rattle.cascabel_json.specs.Grammar use number_ok, int_start, int_more, after_int, all_digits, is_digit
+from Rattle.cascabel_json.specs.Numbers use decimal_ok
+from Rattle.cascabel_json.crate.needs use
+    push_decimal-digits-preserved-goal, push_decimal-reversed-preserved-goal, push_decimal-returns-goal,
+    impl-Number-from_u64-invariant_of-result-goal, impl-Number-from_i64-invariant_of-result-goal
+
+pub reverse-snoc : (l : List ℕ) (x : ℕ) → reverse (l ++ [ x ]) ≡ x ∷ reverse l
+reverse-snoc l x = grind (reverse-append l [ x ])
+
+pub all_digits-int_more : (ds : List ℕ) → all_digits ds ≡ true → int_more ds ≡ true
+all_digits-int_more [] _ = refl
+all_digits-int_more (d ∷ ds) h = let r = all_digits-int_more ds (grind (h)) in grind (h, r)
+
+pub decimal_ok-int_start : (ds : List ℕ) → decimal_ok ds ≡ true → int_start ds ≡ true
+decimal_ok-int_start [] h = absurd (grind (h))
+decimal_ok-int_start (d ∷ ds) h =
+    let more = all_digits-int_more ds (grind (h)) in
+    grind (h, more)
+
+pub decimal_ok-number_ok : (ds : List ℕ) → decimal_ok ds ≡ true → number_ok ds ≡ true
+decimal_ok-number_ok [] h = absurd (grind (h))
+decimal_ok-number_ok (d ∷ ds) h = let s = decimal_ok-int_start (d ∷ ds) h in grind (h, s)
+
+pub push_decimal-digits-preserved {𝓁} : push_decimal-digits-preserved-goal {𝓁}
+push_decimal-digits-preserved known =
+    let d = 48 + (known.digits.rest % 10) in
+    let r = reverse-snoc known.digits.digits d in
+    let p = ap reverse known.push.ensures.value ∙ r in
+    let pos : 0 < known.rest.result = omega only (known.if-rest-eq0.is) in
+    elim known.digits.invariant [
+      inl a ↦ inr (pos, grind (p, a.0))
+    | inr b ↦ inr (pos, grind (p, b.1)) ]
+
+pub push_decimal-reversed-preserved {𝓁} : push_decimal-reversed-preserved-goal {𝓁}
+push_decimal-reversed-preserved known =
+    let x = known.in-Some.field-0 in
+    let at = sym known.pop.ensures.last ∙ known.in-Some.is in
+    let s = with_last known.reversed.digits (length known.reversed.digits - 1) (omega) at in
+    let r = reverse-snoc (take (length known.reversed.digits - 1) known.reversed.digits) x in
+    grind (s, r, known.pop.ensures.rest, known.push-in-Some.ensures.value, known.reversed.invariant, append_assoc)
+
+pub push_decimal-returns {𝓁} : push_decimal-returns-goal {𝓁}
+push_decimal-returns known =
+    let D = known.digits.digits in
+    let d = 48 + (known.digits.rest % 10) in
+    let R = reverse known.borrow-push.new in
+    let p : R ≡ d ∷ reverse D = ap reverse known.push.ensures.value ∙ reverse-snoc D d in
+    let empty : known.reversed.digits ≡ [] = is_nil known.reversed.digits (known.pop.ensures.some known.in-None.is) in
+    let whole : known.args.out.new ≡ known.args.out.old ++ R =
+        grind (known.end-out, known.reversed.invariant, empty, append-nil) in
+    let small : known.digits.rest < 10 = omega only (known.rest.is, known.if-rest-eq0.is) in
+    let ok : decimal_ok R ≡ true = elim known.digits.invariant [
+        inl a ↦ grind (p, a.0, small)
+      | inr b ↦ grind (p, b.0, b.1, small) ] in
+    (grind (whole, take_left known.args.out.old R), grind (whole, drop_left known.args.out.old R, ok))
+
+pub negative_text : (t : List ℕ) → take 1 t ≡ [ 45 ] → decimal_ok (drop 1 t) ≡ true → number_ok t ≡ true
+negative_text [] h _ = absurd (grind (h))
+negative_text (x ∷ r) h ok = let s = decimal_ok-int_start r (grind (ok)) in grind (h, ok, s)
+
+pub plain_text : (t : List ℕ) → decimal_ok (drop 0 t) ≡ true → number_ok t ≡ true
+plain_text t ok = decimal_ok-number_ok t (grind (ok))
+
+pub impl-Number-from_u64-invariant_of-result {𝓁} : impl-Number-from_u64-invariant_of-result-goal {𝓁}
+impl-Number-from_u64-invariant_of-result known =
+    let e = known.push_decimal.ensures.value in
+    grind (plain_text known.borrow-push_decimal.new (grind (e.1, known.new-text.ensures.value)))
+
+pub impl-Number-from_i64-invariant_of-result {𝓁} : impl-Number-from_i64-invariant_of-result-goal {𝓁}
+impl-Number-from_i64-invariant_of-result known =
+    elim known.if-n-lt0.branch [
+      inl way ↦
+        let e = way.push_decimal.ensures.value in
+        let one : way.borrow-push.new ≡ [ 45 ] = grind (way.push.ensures.value, known.new-text.ensures.value) in
+        let t = way.borrow-push_decimal.new in
+        let ok = negative_text t (grind (e.0, one)) (grind (e.1, one)) in
+        grind (ok, way.text-is)
+    | inr way ↦
+        let e = way.push_decimal-else-n-lt0.ensures.value in
+        let ok = plain_text way.borrow-push_decimal-else-n-lt0.new (grind (e.1, known.new-text.ensures.value)) in
+        grind (ok, way.text-is) ]

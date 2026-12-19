@@ -1,0 +1,220 @@
+//! Turns the text `db_query::render` produced for a data statement (Update, Delete, Select,
+//! Count) into PostgreSQL text. Plain Rattle, no IO. Checked by the verified build (PROOF-STATUS.md).
+//!
+//! A total scanner, one pass, working outside `"quoted identifiers"` and `'literals'` (copied
+//! verbatim). Outside them:
+//!
+//! | SQLite text (from render) | PostgreSQL text | why |
+//! |---|---|---|
+//! | `?N` | `$N` | placeholder spelling |
+//! | bare `1` / `0` | `TRUE` / `FALSE` | render's `Filter::All` and empty `And`/`Or`; Postgres WHERE needs a boolean |
+//! | `ASC` | `ASC NULLS FIRST` | SQLite sorts NULL lowest, Postgres highest |
+//! | `DESC` | `DESC NULLS LAST` | the same |
+//! | `LIMIT ?N` | `LIMIT NULLIF($N, -1)` | render binds -1 for "no limit"; Postgres refuses a negative limit and reads NULL as none |
+//!
+//! Refused (fail closed, `TranslateError`): any other bare numeric literal (render puts every
+//! value behind a placeholder, so one would mean the text did not come from render), `$`, `;`,
+//! `--`, `/*`, a backslash, a `?` without digits, a non-ASCII byte outside quotes, an
+//! unterminated quote, and `LIMIT` not followed by a placeholder.
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum TranslateError {
+    /// A numeric literal other than the boolean constants 1 and 0.
+    BareNumber,
+    /// A byte that render never writes outside quotes (`$`, `;`, `\`, comment openers, non-ASCII).
+    Forbidden,
+    /// `?` not followed by a decimal placeholder number.
+    BadPlaceholder,
+    /// A quote that is never closed.
+    Unterminated,
+    /// `LIMIT` not followed by a placeholder.
+    BadLimit,
+}
+
+impl TranslateError {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            TranslateError::BareNumber => "bare_number",
+            TranslateError::Forbidden => "forbidden",
+            TranslateError::BadPlaceholder => "bad_placeholder",
+            TranslateError::Unterminated => "unterminated",
+            TranslateError::BadLimit => "bad_limit",
+        }
+    }
+}
+
+#[total]
+fn push_all(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+#[total]
+fn is_digit(b: u8) -> bool {
+    b >= b'0' && b <= b'9'
+}
+
+#[total]
+fn is_word_start(b: u8) -> bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+}
+
+#[total]
+fn is_word(b: u8) -> bool {
+    is_word_start(b) || is_digit(b)
+}
+
+#[total]
+fn same(bytes: &[u8], from: usize, to: usize, word: &[u8]) -> bool {
+    if to < from || to - from != word.len() || to > bytes.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < word.len() {
+        if bytes[from + i] != word[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Copies a quoted run starting at `at` (the opening quote `q`), doubling-aware; the offset
+/// after the closing quote.
+#[total]
+fn copy_quoted(bytes: &[u8], at: usize, q: u8, out: &mut Vec<u8>) -> Result<usize, TranslateError> {
+    if at >= bytes.len() {
+        return Err(TranslateError::Unterminated);
+    }
+    out.push(q);
+    let mut i = at + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        out.push(b);
+        if b == q {
+            if i + 1 < bytes.len() && bytes[i + 1] == q {
+                out.push(q);
+                i += 2;
+            } else {
+                return Ok(i + 1);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Err(TranslateError::Unterminated)
+}
+
+/// Reads `?digits` at `at`; the digits' range.
+#[total]
+fn placeholder(bytes: &[u8], at: usize) -> Result<(usize, usize), TranslateError> {
+    if at >= bytes.len() || bytes[at] != b'?' {
+        return Err(TranslateError::BadPlaceholder);
+    }
+    let start = at + 1;
+    let mut end = start;
+    while end < bytes.len() && is_digit(bytes[end]) {
+        end += 1;
+    }
+    if end == start || bytes[start] == b'0' {
+        return Err(TranslateError::BadPlaceholder);
+    }
+    if end < bytes.len() && is_word(bytes[end]) {
+        return Err(TranslateError::BadPlaceholder);
+    }
+    Ok((start, end))
+}
+
+/// The PostgreSQL text of a data statement rendered by `db_query::render`.
+#[total]
+pub fn translate(sql: &str) -> Result<String, TranslateError> {
+    let bytes = sql.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Every branch moves `i` forward; the `<= i` guards state it so that the loop visibly
+        // ends (copy_quoted and placeholder never return an offset at or before `i`).
+        if b == b'"' || b == b'\'' {
+            let next = copy_quoted(bytes, i, b, &mut out)?;
+            if next <= i {
+                return Err(TranslateError::Unterminated);
+            }
+            i = next;
+        } else if b == b'?' {
+            let (start, end) = placeholder(bytes, i)?;
+            if end <= i || start > end || end > bytes.len() {
+                return Err(TranslateError::BadPlaceholder);
+            }
+            out.push(b'$');
+            push_all(&mut out, &bytes[start..end]);
+            i = end;
+        } else if is_digit(b) {
+            let mut end = i;
+            while end < bytes.len() && is_word(bytes[end]) {
+                end += 1;
+            }
+            if same(bytes, i, end, b"1") {
+                push_all(&mut out, b"TRUE");
+            } else if same(bytes, i, end, b"0") {
+                push_all(&mut out, b"FALSE");
+            } else {
+                return Err(TranslateError::BareNumber);
+            }
+            if end <= i {
+                return Err(TranslateError::Forbidden);
+            }
+            i = end;
+        } else if is_word_start(b) {
+            let mut end = i;
+            while end < bytes.len() && is_word(bytes[end]) {
+                end += 1;
+            }
+            if same(bytes, i, end, b"ASC") {
+                push_all(&mut out, b"ASC NULLS FIRST");
+            } else if same(bytes, i, end, b"DESC") {
+                push_all(&mut out, b"DESC NULLS LAST");
+            } else if same(bytes, i, end, b"LIMIT") {
+                let mut k = end;
+                while k < bytes.len() && bytes[k] == b' ' {
+                    k += 1;
+                }
+                if k == end {
+                    return Err(TranslateError::BadLimit);
+                }
+                let (start, stop) = match placeholder(bytes, k) {
+                    Ok(r) => r,
+                    Err(_) => return Err(TranslateError::BadLimit),
+                };
+                if start > stop || stop > bytes.len() {
+                    return Err(TranslateError::BadLimit);
+                }
+                push_all(&mut out, b"LIMIT NULLIF($");
+                push_all(&mut out, &bytes[start..stop]);
+                push_all(&mut out, b", -1)");
+                end = stop;
+            } else {
+                push_all(&mut out, &bytes[i..end]);
+            }
+            if end <= i {
+                return Err(TranslateError::Forbidden);
+            }
+            i = end;
+        } else if b == b'$' || b == b';' || b == b'\\' || b >= 128 || b < 32 {
+            return Err(TranslateError::Forbidden);
+        } else if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            return Err(TranslateError::Forbidden);
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            return Err(TranslateError::Forbidden);
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    match String::from_utf8(out) {
+        Ok(s) => Ok(s),
+        Err(_) => Err(TranslateError::Forbidden),
+    }
+}

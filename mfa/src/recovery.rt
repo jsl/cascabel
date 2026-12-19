@@ -1,0 +1,172 @@
+// Recovery codes: a set of `RECOVERY_CODES` single-use codes, of which only the SHA-256
+// hashes are stored (by the shell, in slot order). `find_slot` compares a presented hash with
+// every stored hash in constant time per slot and visits every slot (no early exit);
+// `Recovery::redeem` spends a slot once. A new set (`regenerate`) has a new generation, and a
+// redemption names the generation it read its hashes with, so no code of an older set works.
+
+use cascabel_crypto::ct_eq;
+
+use crate::{Factor, Method, Moment, Recovery, Redeemed, SecondFactor, MAX_COUNTER, RECOVERY_CODES, RECOVERY_HASH};
+
+/// The slot whose stored hash is `presented` (the first if several), among the
+/// `RECOVERY_CODES` 32-byte hashes of `hashes`. Every slot is compared with `ct_eq`.
+#[total]
+pub fn find_slot(hashes: &[u8], presented: &[u8]) -> Option<usize>
+    ensures found { (i : ℕ) → result ≡ Some i → (i < types.RECOVERY_CODES) × (specs.slot hashes.now i ≡ presented.now) }
+{
+    if hashes.len() != RECOVERY_CODES * RECOVERY_HASH {
+        return None;
+    }
+    let mut found: Option<usize> = None;
+    let mut i: usize = 0;
+    while i < RECOVERY_CODES {
+        let at = i * RECOVERY_HASH;
+        let same = ct_eq(&hashes[at..at + RECOVERY_HASH], presented);
+        found = match found {
+            Some(j) => Some(j),
+            None => {
+                if same {
+                    Some(i)
+                } else {
+                    None
+                }
+            }
+        };
+        i += 1;
+    }
+    found
+}
+
+impl Recovery {
+    /// A user with no recovery codes yet (generation 0: every slot counts as spent).
+    #[total]
+    pub fn new(user: u64) -> Recovery
+        ensures { (result.user ≡ user) × (result.generation ≡ 0) × (result.spent ≡ specs.all_spent) }
+    {
+        Recovery { user, generation: 0, spent: [true; 10] }
+    }
+
+    /// A set as stored; `None` when the generation is out of range.
+    #[total]
+    pub fn restore(user: u64, generation: u64, spent: [bool; 10]) -> Option<Recovery>
+        ensures some { result ≢ None ↔ generation ≤ types.MAX_COUNTER }
+        ensures kept { (r : types.Recovery) → result ≡ Some r → (r.user ≡ user) × (r.generation ≡ generation) × (r.spent ≡ spent) }
+    {
+        if generation > MAX_COUNTER {
+            return None;
+        }
+        Some(Recovery { user, generation, spent })
+    }
+
+    #[total]
+    pub fn user(&self) -> u64
+        ensures { result ≡ self.now.user }
+    {
+        self.user
+    }
+
+    #[total]
+    pub fn generation(&self) -> u64
+        ensures { result ≡ self.now.generation }
+    {
+        self.generation
+    }
+
+    #[total]
+    pub fn spent(&self) -> [bool; 10]
+        ensures { result ≡ self.now.spent }
+    {
+        self.spent
+    }
+
+    /// Whether code `slot` is spent (a slot past the set counts as spent).
+    #[total]
+    pub fn is_spent(&self, slot: usize) -> bool
+        ensures { result ≡ specs.spent_at self.now.spent slot }
+    {
+        if slot < RECOVERY_CODES {
+            return self.spent[slot];
+        }
+        true
+    }
+
+    /// How many codes of the set are left.
+    #[total]
+    pub fn left(&self) -> usize
+        ensures { result ≤ types.RECOVERY_CODES }
+    {
+        let mut n: usize = 0;
+        let mut i: usize = 0;
+        while i < RECOVERY_CODES {
+            if !self.spent[i] {
+                n += 1;
+            }
+            i += 1;
+        }
+        n
+    }
+
+    /// A new set: the generation moves on (every code of every older set stops working) and
+    /// no code of the new set is spent. The shell stores the new hashes in the same write.
+    #[total]
+    pub fn regenerate(&self) -> Option<Recovery>
+        ensures some { result ≢ None ↔ self.now.generation < types.MAX_COUNTER }
+        ensures fresh { (r : types.Recovery) → result ≡ Some r → (r.generation ≡ self.now.generation + 1) × (r.user ≡ self.now.user) × (r.spent ≡ specs.none_spent) }
+    {
+        if self.generation >= MAX_COUNTER {
+            return None;
+        }
+        Some(Recovery { user: self.user, generation: self.generation + 1, spent: [false; 10] })
+    }
+
+    /// Redeems code `slot` of set `generation` (the generation the shell read the hashes with;
+    /// `slot` is `find_slot`'s answer) for `factor` at `now`. Accepted exactly when the set is
+    /// current, the slot is unspent, and the factor is active and this user's; then that slot,
+    /// and only that slot, is spent.
+    #[total]
+    pub fn redeem(&self, factor: &Factor, generation: u64, slot: usize, now: Moment) -> Redeemed
+        ensures accepted { result.evidence ≢ None ↔ (generation ≡ self.now.generation) × (specs.spent_at self.now.spent slot ≡ false) × (factor.now.active ≡ true) × (factor.now.user ≡ self.now.user) }
+        ensures spends { result.evidence ≢ None → result.recovery.spent ≡ specs.spend self.now.spent slot }
+        ensures single_use { specs.spent_at self.now.spent slot ≡ true → result.evidence ≡ None }
+        ensures now_spent { specs.spent_at result.recovery.spent slot ≡ true ⊎ result.evidence ≡ None }
+        ensures others { (j : ℕ) → j ≢ slot → specs.spent_at result.recovery.spent j ≡ specs.spent_at self.now.spent j }
+        ensures unchanged { result.evidence ≡ None → result.recovery ≡ self.now }
+        ensures keeps { (result.recovery.user ≡ self.now.user) × (result.recovery.generation ≡ self.now.generation) }
+        ensures evidence { (e : types.SecondFactor) → result.evidence ≡ Some e → (e.user ≡ self.now.user) × (e.generation ≡ factor.now.generation) × (e.at ≡ now.seconds) × (e.method ≡ types.Method.RecoveryCode) }
+    {
+        if generation != self.generation || slot >= RECOVERY_CODES || !factor.active || factor.user != self.user {
+            return Redeemed { recovery: *self, evidence: None };
+        }
+        if self.spent[slot] {
+            return Redeemed { recovery: *self, evidence: None };
+        }
+        let mut spent = self.spent;
+        spent[slot] = true;
+        let evidence = SecondFactor { user: self.user, generation: factor.generation, at: now.seconds, method: Method::RecoveryCode };
+        Redeemed { recovery: Recovery { user: self.user, generation: self.generation, spent }, evidence: Some(evidence) }
+    }
+}
+
+impl Redeemed {
+    #[total]
+    pub fn recovery(&self) -> Recovery
+        ensures { result ≡ self.now.recovery }
+    {
+        self.recovery
+    }
+
+    #[total]
+    pub fn accepted(&self) -> bool
+        ensures { result ≡ true ↔ self.now.evidence ≢ None }
+    {
+        match &self.evidence {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    #[total]
+    pub fn into_parts(self) -> (Recovery, Option<SecondFactor>) {
+        (self.recovery, self.evidence)
+    }
+}

@@ -1,0 +1,117 @@
+-- Specs for crate `cascabel_pdf`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers and byte strings are `List ℕ`. What the verified build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+-- ---------------------------------------------------------------------------
+-- Numbers
+-- ---------------------------------------------------------------------------
+
+-- The k lowest decimal digits of n, most significant first, zero-padded.
+abbrev pub fixed : ℕ → ℕ → List ℕ
+fixed zero n = []
+fixed (suc k) n = (48 + n / 10 ^ k % 10) ∷ fixed k n
+
+abbrev pub strip : List ℕ → List ℕ
+strip [] = []
+strip (x ∷ xs) = cond (eqb x 48) (strip xs) (x ∷ xs)
+
+-- n in decimal with no leading zeros, "0" for zero (n < 10^18).
+abbrev pub whole : ℕ → List ℕ
+whole n = cond (eqb n 0) (48 ∷ []) (strip (fixed 18 n))
+
+-- The fraction of a thousandths value f (below 1000): nothing for 0, else `.` and one to
+-- three digits without trailing zeros.
+abbrev pub frac : ℕ → List ℕ
+frac f =
+    cond (eqb f 0) []
+      (46 ∷ cond (eqb (f % 100) 0) (fixed 1 (f / 100)) (cond (eqb (f % 10) 0) (fixed 2 (f / 10)) (fixed 3 f)))
+
+-- v thousandths as a PDF number.
+abbrev pub milli : ℕ → List ℕ
+milli v = whole (v / 1000) ++ frac (v % 1000)
+
+-- A cross-reference entry for an object at byte `offset`: 20 bytes.
+abbrev pub xref_entry : ℕ → List ℕ
+xref_entry offset = fixed 10 offset ++ (32 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 32 ∷ 110 ∷ 13 ∷ 10 ∷ [])
+
+abbrev pub is_digit : ℕ → Bool
+is_digit c = leb 48 c && leb c 57
+
+-- Every byte is a digit or `.`: what a number token in a content stream may hold.
+abbrev pub numeric : List ℕ → Bool
+numeric [] = true
+numeric (c ∷ rest) = (is_digit c || eqb c 46) && numeric rest
+
+-- ---------------------------------------------------------------------------
+-- WinAnsi text
+-- ---------------------------------------------------------------------------
+
+-- A code a `Text` may hold: LF, or a code from 32 to 255 that WinAnsiEncoding defines.
+abbrev pub text_byte : ℕ → Bool
+text_byte b =
+    eqb b 10
+      || (leb 32 b && ltb b 256 && not (eqb b 127) && not (eqb b 129) && not (eqb b 141)
+            && not (eqb b 143) && not (eqb b 144) && not (eqb b 157))
+
+abbrev pub all_text : List ℕ → Bool
+all_text [] = true
+all_text (b ∷ rest) = text_byte b && all_text rest
+
+-- ---------------------------------------------------------------------------
+-- Literal strings (ISO 32000-1 §7.3.4.2)
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_oct : ℕ → Bool
+is_oct c = leb 48 c && leb c 55
+
+-- One byte escaped: `(`, `)` and `\` get a backslash; a byte outside 32..126 becomes `\ooo`.
+abbrev pub esc : ℕ → List ℕ
+esc b =
+    cond (eqb b 40 || eqb b 41 || eqb b 92) (92 ∷ b ∷ [])
+      (cond (ltb b 32 || ltb 126 b) (92 ∷ (48 + b / 64 % 8) ∷ (48 + b / 8 % 8) ∷ (48 + b % 8) ∷ []) (b ∷ []))
+
+abbrev pub escape : List ℕ → List ℕ
+escape [] = []
+escape (b ∷ rest) = esc b ++ escape rest
+
+-- What a string body may be, as an automaton. State 0: plain; 1: after `\`; 2 and 3: after
+-- one and two octal digits of an escape; 9: refused. In state 0 only printable ASCII other
+-- than `(`, `)` and `\` passes; `\` must be followed by `(`, `)`, `\` or exactly three octal
+-- digits. A body is safe when the run from 0 ends in 0: it then has no unescaped parenthesis
+-- (so it cannot close the string early), no bare backslash and no control byte.
+abbrev pub lit_step : ℕ → ℕ → ℕ
+lit_step s b =
+    cond (eqb s 0)
+      (cond (eqb b 92) 1 (cond (eqb b 40 || eqb b 41 || ltb b 32 || ltb 126 b) 9 0))
+      (cond (eqb s 1)
+        (cond (eqb b 40 || eqb b 41 || eqb b 92) 0 (cond (is_oct b) 2 9))
+        (cond (eqb s 2) (cond (is_oct b) 3 9)
+          (cond (eqb s 3) (cond (is_oct b) 0 9) 9)))
+
+abbrev pub lit_run : ℕ → List ℕ → ℕ
+lit_run s [] = s
+lit_run s (b ∷ rest) = lit_run (lit_step s b) rest
+
+abbrev pub lit_ok : List ℕ → Bool
+lit_ok xs = eqb (lit_run 0 xs) 0
+
+-- ---------------------------------------------------------------------------
+-- Names and hex
+-- ---------------------------------------------------------------------------
+
+-- A byte of a font's PostScript name as written: a letter or `-`.
+abbrev pub name_byte : ℕ → Bool
+name_byte b = (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || eqb b 45
+
+abbrev pub all_name : List ℕ → Bool
+all_name [] = true
+all_name (b ∷ rest) = name_byte b && all_name rest
+
+-- An uppercase hex digit.
+abbrev pub hex_byte : ℕ → Bool
+hex_byte b = (leb 48 b && leb b 57) || (leb 65 b && leb b 70)

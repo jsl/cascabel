@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Time zones for cascabel_civil: zone rules generated from IANA tzdata (src/data.rt, by
+# scripts/gen_zones.py), offset lookup and local-time resolution. Plain Rattle with contracts;
+# what is proved is in PROOF-STATUS.md. tests/ and broken/ are not part of the crate.
+rattle_library(
+    name = "cascabel_civil_tz",
+    deps = [
+        "//civil:cascabel_civil",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

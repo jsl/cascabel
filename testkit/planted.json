@@ -1,0 +1,62 @@
+[
+  {
+    "name": "below can return n itself",
+    "file": "src/lib.rt",
+    "old": "self.next_u64() % n\n",
+    "new": "self.next_u64() % n + (if n < 18446744073709551615 { 1 } else { 0 })\n"
+  },
+  {
+    "name": "between draws one past hi",
+    "file": "src/lib.rt",
+    "old": "lo + self.below(span + 1)",
+    "new": "lo + self.below(span + 1) / 2 * 2 + (if span > 1 { 1 } else { 0 })"
+  },
+  {
+    "name": "int_between widens the upper bound",
+    "file": "src/lib.rt",
+    "old": "unbias(rng.between(bias(lo), bias(hi)))",
+    "new": "unbias(rng.between(bias(lo), bias(hi).saturating_add(1)))"
+  },
+  {
+    "name": "Shrink::record keeps the interval on a failure",
+    "file": "src/lib.rt",
+    "old": "Shrink { lo: self.lo, hi: mid }",
+    "new": "Shrink { lo: self.lo, hi: self.hi }"
+  },
+  {
+    "name": "letters writes one letter too many",
+    "file": "src/lib.rt",
+    "old": "        out.push((97 + r) as u8 as char);\n",
+    "new": "        out.push((97 + r) as u8 as char);\n        if i == 0 { out.push('a'); }\n"
+  },
+  {
+    "name": "typical_len ignores max",
+    "file": "src/lib.rt",
+    "old": "let cap = if max - min > TYPICAL_LEN { min + TYPICAL_LEN } else { max };",
+    "new": "let cap = if min < 1000 { min + TYPICAL_LEN } else { max };"
+  },
+  {
+    "name": "valid_row returns the first candidate unchecked",
+    "file": "src/lib.rt",
+    "old": "        if conforms(def, &values) {\n            return Some(values);",
+    "new": "        if conforms(def, &values) || t == 0 {\n            return Some(values);"
+  },
+  {
+    "name": "invalid_row keeps a conforming row",
+    "file": "src/lib.rt",
+    "old": "if conforms(def, &row) { None } else { Some(row) }",
+    "new": "if conforms(def, &row) && at > 0 { None } else { Some(row) }"
+  },
+  {
+    "name": "expect hides a same-account refusal",
+    "file": "src/lib.rt",
+    "old": "    } else if !same_account {\n        Expect::Hidden",
+    "new": "    } else if !same_account || !decision {\n        Expect::Hidden"
+  },
+  {
+    "name": "bias is off by one for negatives",
+    "file": "src/lib.rt",
+    "old": "9223372036854775807 - below\n",
+    "new": "9223372036854775806 - below\n"
+  }
+]

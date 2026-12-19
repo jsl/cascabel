@@ -1,0 +1,148 @@
+-- Request framing: the declarative rule (RFC 9112 §6.1-§6.3, §7.1; RFC 9110 §5.6.1 lists,
+-- §8.6 Content-Length). `framing::request_framing` is proved equal to `request_framing`.
+--
+-- In words, for a request of HTTP/1.`minor` with header fields `fs`:
+--   1. A field name starting with a space or tab, or a value holding CR or LF, is obsolete
+--      line folding: refused (ObsFold).
+--   2. Both Transfer-Encoding and Content-Length present: refused (BothLengthAndEncoding).
+--   3. Transfer-Encoding present:
+--      a. in HTTP/1.0: refused (EncodingInHttp10);
+--      b. the codings are the comma-separated elements of every Transfer-Encoding value, in
+--         order, empty elements dropped; each must be a token between optional whitespace
+--         (else BadEncoding);
+--      c. `chunked` (any case) more than once: refused (ChunkedTwice);
+--      d. the final coding is not `chunked`, or there is none: refused (ChunkedNotFinal);
+--      e. another coding before `chunked`: refused, 501 (UnsupportedCoding);
+--      f. otherwise the body is chunked.
+--   4. Content-Length present (and no Transfer-Encoding): every value must be byte-for-byte
+--      the same (else ConflictingContentLength), and 1 to 15 decimal digits (else
+--      BadContentLength); the body is that many bytes.
+--   5. Neither: no body.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not, true,
+    ℕ, refl, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_core.specs use decimal_ok, decimal
+from Rattle.cascabel_http_stream.types use Field, Framing, FramingError
+from Rattle.cascabel_http_stream.specs.Machine use
+    is_ows, is_token_byte, lower, leq, lower_all, t_content_length, t_transfer_encoding
+
+-- `chunked`
+abbrev pub t_chunked : List ℕ
+t_chunked = 99 ∷ 104 ∷ 117 ∷ 110 ∷ 107 ∷ 101 ∷ 100 ∷ []
+
+-- A field name equal, ignoring ASCII case, to a lower-case name.
+abbrev pub name_is : List ℕ → List ℕ → Bool
+name_is name lit = leq (lower_all name) lit
+
+-- Obsolete line folding.
+abbrev pub starts_ows : List ℕ → Bool
+starts_ows [] = false
+starts_ows (b ∷ rest) = is_ows b
+
+abbrev pub has_crlf : List ℕ → Bool
+has_crlf [] = false
+has_crlf (b ∷ rest) = eqb b 13 || eqb b 10 || has_crlf rest
+
+abbrev pub folded : Field → Bool
+folded f = starts_ows f.name || has_crlf f.value
+
+abbrev pub any_folded : List Field → Bool
+any_folded [] = false
+any_folded (f ∷ rest) = folded f || any_folded rest
+
+-- The values of the fields named `lit`, in order.
+abbrev pub values_of : List ℕ → List Field → List (List ℕ)
+values_of lit [] = []
+values_of lit (f ∷ rest) = cond (name_is f.name lit) (f.value ∷ values_of lit rest) (values_of lit rest)
+
+-- A list value split at commas (`cur` is the element read so far).
+abbrev pub pieces_from : List ℕ → List ℕ → List (List ℕ)
+pieces_from cur [] = cur ∷ []
+pieces_from cur (b ∷ rest) = cond (eqb b 44) (cur ∷ pieces_from [] rest) (pieces_from (cur ++ (b ∷ [])) rest)
+
+abbrev pub pieces : List ℕ → List (List ℕ)
+pieces v = pieces_from [] v
+
+-- An element's shape, as the automaton of `OWS token OWS`: 0 only whitespace so far (an
+-- empty element), 1 in the token, 2 whitespace after it, 3 malformed.
+abbrev pub shape_step : ℕ → ℕ → ℕ
+shape_step s b =
+    cond (eqb s 0) (cond (is_ows b) 0 (cond (is_token_byte b) 1 3))
+      (cond (eqb s 1) (cond (is_token_byte b) 1 (cond (is_ows b) 2 3))
+        (cond (eqb s 2) (cond (is_ows b) 2 3) 3))
+
+abbrev pub shape : ℕ → List ℕ → ℕ
+shape s [] = s
+shape s (b ∷ rest) = shape (shape_step s b) rest
+
+-- An element without its whitespace, lower-cased: for a well-shaped element, its token.
+abbrev pub squeeze : List ℕ → List ℕ
+squeeze [] = []
+squeeze (b ∷ rest) = cond (is_ows b) (squeeze rest) (lower b ∷ squeeze rest)
+
+-- An element's kind: 0 empty (dropped), 1 `chunked`, 2 another coding, 3 malformed.
+abbrev pub kind : List ℕ → ℕ
+kind p = cond (eqb (shape 0 p) 0) 0 (cond (eqb (shape 0 p) 3) 3 (cond (leq (squeeze p) t_chunked) 1 2))
+
+abbrev pub kinds : List (List ℕ) → List ℕ
+kinds [] = []
+kinds (p ∷ rest) = cond (eqb (kind p) 0) (kinds rest) (kind p ∷ kinds rest)
+
+-- The transfer codings of a list of Transfer-Encoding values, in order.
+abbrev pub codings : List (List ℕ) → List ℕ
+codings [] = []
+codings (v ∷ rest) = kinds (pieces v) ++ codings rest
+
+abbrev pub has_bad : List ℕ → Bool
+has_bad [] = false
+has_bad (k ∷ rest) = eqb k 3 || has_bad rest
+
+-- How many codings are `chunked`, counting no further than 2.
+abbrev pub chunked_from : ℕ → List ℕ → ℕ
+chunked_from c [] = c
+chunked_from c (k ∷ rest) = chunked_from (cond (eqb k 1) (cond (ltb c 2) (c + 1) c) c) rest
+
+-- The last coding's kind (0 for none).
+abbrev pub last_from : ℕ → List ℕ → ℕ
+last_from c [] = c
+last_from c (k ∷ rest) = last_from k rest
+
+abbrev pub encoding_rule : List ℕ → Result Framing FramingError
+encoding_rule ks =
+    cond (has_bad ks) (Err FramingError.BadEncoding)
+      (cond (leb 2 (chunked_from 0 ks)) (Err FramingError.ChunkedTwice)
+        (cond (not (eqb (last_from 0 ks) 1)) (Err FramingError.ChunkedNotFinal)
+          (cond (leb 2 (length ks)) (Err FramingError.UnsupportedCoding) (Ok Framing.Chunked))))
+
+-- Every value byte-for-byte equal to `v`.
+abbrev pub all_same : List ℕ → List (List ℕ) → Bool
+all_same v [] = true
+all_same v (w ∷ rest) = leq w v && all_same v rest
+
+abbrev pub length_rule : List (List ℕ) → Result Framing FramingError
+length_rule [] = Ok Framing.Empty
+length_rule (v ∷ rest) =
+    cond (not (all_same v rest)) (Err FramingError.ConflictingContentLength)
+      (cond (decimal_ok v) (Ok (Framing.Length (decimal 0 v))) (Err FramingError.BadContentLength))
+
+abbrev pub request_framing : ℕ → List Field → Result Framing FramingError
+request_framing minor fs =
+    cond (any_folded fs) (Err FramingError.ObsFold)
+      (cond (not (eqb (length (values_of t_transfer_encoding fs)) 0))
+        (cond (not (eqb (length (values_of t_content_length fs)) 0)) (Err FramingError.BothLengthAndEncoding)
+          (cond (eqb minor 0) (Err FramingError.EncodingInHttp10)
+            (encoding_rule (codings (values_of t_transfer_encoding fs)))))
+        (length_rule (values_of t_content_length fs)))
+
+-- ---------------------------------------------------------------------------
+-- Facts used by the proofs of src/framing.rt.
+-- ---------------------------------------------------------------------------
+
+pub leq-refl : (xs : List ℕ) → leq xs xs ≡ true
+leq-refl [] = refl
+leq-refl (x ∷ xs) = let ih = leq-refl xs in grind (ih)
+
+pub all_same-head : (v : List ℕ) (rest : List (List ℕ)) → all_same v (v ∷ rest) ≡ all_same v rest
+all_same-head v rest = let r = leq-refl v in grind (r)

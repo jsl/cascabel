@@ -1,0 +1,302 @@
+//! Field semantics (DESIGN 4.3) and entity checks with SQL three-valued semantics.
+//!
+//! One `Check` AST is both evaluated here and rendered as a CHECK constraint by `db_query`, so
+//! what validation accepts is what the table accepts (S3, S4). Plain Rattle; contracts DRAFTED,
+//! NOT CHECKED.
+
+use crate::def::{EntityDef, FieldDef, FieldType};
+use crate::row::IssueCode;
+use crate::value::Value;
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Drop, Clone, PartialEq, Eq)]
+#[total]
+pub enum Operand {
+    /// The value of an Int, Bool or Ref field.
+    Field(usize),
+    /// The byte length of a Text or Blob field.
+    Len(usize),
+    /// An integer literal (at least `MIN_INT`).
+    Int(i64),
+}
+
+/// An entity check. `Check` is recursive, so a total drop needs a measure (proofs/Invariants).
+/// No `PartialEq`: a derived `==` recurses through `Vec<Check>`'s `==`, whose contract asks
+/// every pair of checks (not just the elements) to be smaller than the whole, which no size
+/// gives, so it can't be proved to end. `check_eq` is the same comparison, written out.
+#[derive(Drop, Clone)]
+#[total]
+pub enum Check {
+    Cmp { left: Operand, op: CmpOp, right: Operand },
+    IsNull(usize),
+    And(Vec<Check>),
+    Or(Vec<Check>),
+    Not(Box<Check>),
+}
+
+/// Structural equality of checks, as a derived `==` would be.
+#[total]
+pub fn check_eq(a: &Check, b: &Check) -> bool
+{
+    match (a, b) {
+        (Check::Cmp { left: l1, op: o1, right: r1 }, Check::Cmp { left: l2, op: o2, right: r2 }) => {
+            *l1 == *l2 && *o1 == *o2 && *r1 == *r2
+        }
+        (Check::IsNull(i), Check::IsNull(j)) => *i == *j,
+        (Check::And(x), Check::And(y)) => {
+            if x.len() != y.len() {
+                return false;
+            }
+            let mut i: usize = 0;
+            while i < x.len() {
+                match (x.get(i), y.get(i)) {
+                    (Some(p), Some(q)) => {
+                        if !check_eq(p, q) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+                i += 1;
+            }
+            true
+        }
+        (Check::Or(x), Check::Or(y)) => {
+            if x.len() != y.len() {
+                return false;
+            }
+            let mut j: usize = 0;
+            while j < x.len() {
+                match (x.get(j), y.get(j)) {
+                    (Some(p), Some(q)) => {
+                        if !check_eq(p, q) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+                j += 1;
+            }
+            true
+        }
+        (Check::Not(x), Check::Not(y)) => check_eq(x, y),
+        _ => false,
+    }
+}
+
+/// None is "unknown": a Null field, or (only in unproved callers) a value of the wrong class.
+#[total]
+fn operand_eval(operand: &Operand, values: &[Value]) -> Option<i64>
+    ensures { specs.opt_biased result ≡ specs.opnd_sem (specs.opnd_of operand.now) (specs.vals_of values.now) }
+{
+    match operand {
+        Operand::Int(k) => Some(*k),
+        Operand::Field(i) => match values.get(*i) {
+            Some(Value::Int(v)) => Some(*v),
+            _ => None,
+        },
+        Operand::Len(i) => match values.get(*i) {
+            Some(Value::Text(s)) => i64::try_from(s.len()).ok(),
+            Some(Value::Blob(b)) => i64::try_from(b.len()).ok(),
+            _ => None,
+        },
+    }
+}
+
+#[total]
+pub fn cmp_holds(op: CmpOp, a: i64, b: i64) -> bool
+    ensures { result ≡ specs.op_sem (specs.op_of op) (specs.biased a) (specs.biased b) }
+{
+    match op {
+        CmpOp::Eq => a == b,
+        CmpOp::Ne => a != b,
+        CmpOp::Lt => a < b,
+        CmpOp::Le => a <= b,
+        CmpOp::Gt => a > b,
+        CmpOp::Ge => a >= b,
+    }
+}
+
+/// SQL three-valued evaluation over a row's values. None is "unknown".
+#[total]
+pub fn check_eval(check: &Check, values: &[Value]) -> Option<bool>
+    ensures { specs.tri_of result ≡ specs.check_sem (specs.check_of check.now) (specs.vals_of values.now) }
+{
+    match check {
+        Check::Cmp { left, op, right } => {
+            match (operand_eval(left, values), operand_eval(right, values)) {
+                (Some(a), Some(b)) => Some(cmp_holds(*op, a, b)),
+                _ => None,
+            }
+        }
+        // A column past the end reads as Null, as in `operand_eval` and the spec (`specs.at`).
+        Check::IsNull(i) => Some(matches!(values.get(*i), Some(Value::Null) | None)),
+        Check::And(parts) => {
+            let mut unknown = false;
+            for part in parts {
+                match check_eval(part, values) {
+                    Some(false) => return Some(false),
+                    None => unknown = true,
+                    Some(true) => {}
+                }
+            }
+            if unknown { None } else { Some(true) }
+        }
+        Check::Or(parts) => {
+            let mut unknown = false;
+            for part in parts {
+                match check_eval(part, values) {
+                    Some(true) => return Some(true),
+                    None => unknown = true,
+                    Some(false) => {}
+                }
+            }
+            if unknown { None } else { Some(false) }
+        }
+        Check::Not(inner) => match check_eval(inner, values) {
+            Some(b) => Some(!b),
+            None => None,
+        },
+    }
+}
+
+/// A CHECK constraint holds unless it evaluates to false.
+#[total]
+pub fn check_holds(check: &Check, values: &[Value]) -> bool
+    ensures { result ≡ specs.tri_holds (specs.check_sem (specs.check_of check.now) (specs.vals_of values.now)) }
+{
+    !matches!(check_eval(check, values), Some(false))
+}
+
+/// Nesting depth: 1 for Cmp and IsNull, one more than the deepest part otherwise.
+#[total]
+pub fn check_depth(check: &Check) -> usize
+{
+    match check {
+        Check::Cmp { .. } | Check::IsNull(_) => 1,
+        Check::And(parts) | Check::Or(parts) => {
+            let mut deepest: usize = 0;
+            for part in parts {
+                let d = check_depth(part);
+                if d > deepest {
+                    deepest = d;
+                }
+            }
+            deepest.saturating_add(1)
+        }
+        Check::Not(inner) => check_depth(inner).saturating_add(1),
+    }
+}
+
+/// Why a value does not conform to a field (table 4.3), or None when it does.
+/// Codes: Required (Null in a non-null field), WrongType (wrong storage class, or a Bool that is
+/// not 0/1), TooSmall/TooLarge (Int bounds; a Ref below 1 is TooSmall), TooShort/TooLong (byte
+/// lengths), NotInEnum, NotANumber (a NaN Real).
+#[total]
+pub fn field_issue(field: &FieldDef, value: &Value) -> Option<IssueCode>
+    ensures { result ≡ None ↔ specs.field_ok (specs.ty_of field.now.ty) field.now.nullable (specs.val_of value.now) ≡ true }
+{
+    match value {
+        Value::Null => {
+            return if field.nullable { None } else { Some(IssueCode::Required) };
+        }
+        _ => {}
+    }
+    match &field.ty {
+        FieldType::Int { min, max } => match value {
+            Value::Int(v) => {
+                if *v < *min {
+                    Some(IssueCode::TooSmall)
+                } else if *v > *max {
+                    Some(IssueCode::TooLarge)
+                } else {
+                    None
+                }
+            }
+            _ => Some(IssueCode::WrongType),
+        },
+        FieldType::Bool => match value {
+            Value::Int(0) | Value::Int(1) => None,
+            _ => Some(IssueCode::WrongType),
+        },
+        FieldType::Real => match value {
+            Value::Real(x) => {
+                if *x != *x { Some(IssueCode::NotANumber) } else { None }
+            }
+            _ => Some(IssueCode::WrongType),
+        },
+        FieldType::Text { min_len, max_len } => match value {
+            Value::Text(s) => {
+                if s.len() < *min_len {
+                    Some(IssueCode::TooShort)
+                } else if s.len() > *max_len {
+                    Some(IssueCode::TooLong)
+                } else {
+                    None
+                }
+            }
+            _ => Some(IssueCode::WrongType),
+        },
+        FieldType::Blob { max_len } => match value {
+            Value::Blob(b) => {
+                if b.len() > *max_len { Some(IssueCode::TooLong) } else { None }
+            }
+            _ => Some(IssueCode::WrongType),
+        },
+        FieldType::Enum { names } => match value {
+            Value::Text(s) => {
+                for name in names {
+                    if name.as_bytes() == s.as_bytes() {
+                        return None;
+                    }
+                }
+                Some(IssueCode::NotInEnum)
+            }
+            _ => Some(IssueCode::WrongType),
+        },
+        FieldType::Ref { .. } => match value {
+            Value::Int(v) => {
+                if *v >= 1 { None } else { Some(IssueCode::TooSmall) }
+            }
+            _ => Some(IssueCode::WrongType),
+        },
+    }
+}
+
+#[total]
+pub fn field_conforms(field: &FieldDef, value: &Value) -> bool
+    ensures { result ≡ specs.field_ok (specs.ty_of field.now.ty) field.now.nullable (specs.val_of value.now) }
+{
+    field_issue(field, value).is_none()
+}
+
+/// `values.len() == def.fields.len()`, every field conforms and every entity check holds.
+#[total]
+pub fn conforms(def: &EntityDef, values: &[Value]) -> bool
+    ensures { result ≡ specs.conforms_b (specs.fields_of def.now) (specs.checks_of def.now) (specs.vals_of values.now) }
+{
+    if values.len() != def.fields.len() {
+        return false;
+    }
+    for (field, value) in def.fields.iter().zip(values.iter()) {
+        if !field_conforms(field, value) {
+            return false;
+        }
+    }
+    for named in &def.checks {
+        if !check_holds(&named.check, values) {
+            return false;
+        }
+    }
+    true
+}

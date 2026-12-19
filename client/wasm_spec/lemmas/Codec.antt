@@ -1,0 +1,262 @@
+-- LEB128 and single-instruction codec proofs for the binary format (WASM-DESIGN.md §11, P1 and P2).
+--
+-- Proved against `Rattle.wasm_spec.specs.Binary` (the hand-transcribed decoder, TRUSTED to say
+-- what spec §5 says; it has not been checked against SpecTec or WasmCert). Every declaration
+-- here is checked with no hole and no axiom (../check-specs.sh, and ../../wasm/proof-checks/check-proofs.sh).
+--
+--   uleb_leb, u32_leb        decode_u32 (leb_u n ++ rest) = some (n, rest), n < 2^32
+--   sleb_pos, sleb_neg       the signed reader on the signed encoding, any width
+--   s32_leb, s64_leb         i32.const / i64.const immediates: s32/s64 (leb_s w v ++ rest) = some (v, rest)
+--   leb_uk_fuel, leb_u_small, leb_u_big   the encoder's unfolding (used by the Rattle proof of leb_u32)
+--   instr_codec              every instruction except block/loop/if: read_instr (enc_flat i ++ rest) = some (i, rest)
+--
+-- `leb_u`, `leb_s` and `enc_flat` are twins of client/wasm/src/encode.rt (`leb_u32`, `leb_s32`,
+-- `leb_s64`, `encode_instr`). Only `leb_u32` is connected to its twin by a verified Rattle build
+-- (client/wasm/proof-checks/wasm_leb, PROOF-STATUS.md).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use pow-add, add-mul-mod_self_left, mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌, refl, sym, ap
+from Rattle.wasm_spec.specs.Binary use uleb, sleb, u32, s32, s64, bind, Read, instr
+from Rattle.wasm_spec.specs.Syntax use Instr, Rel32, Bin32, Rel64, Bin64, unreachable, block, loop, if_, br, br_if, return_, call, drop, select, local_get, local_set, local_tee, global_get, global_set, i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const, i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u
+
+abbrev pub leb_uk : ℕ → ℕ → List ℕ
+leb_uk zero n = n ∷ []
+leb_uk (suc f) n = cond (ltb n 128) (n ∷ []) ((n % 128 + 128) ∷ leb_uk f (n / 128))
+
+abbrev pub leb_u : ℕ → List ℕ
+leb_u n = leb_uk n n
+
+-- 2^N for N ≤ 7 is at most 128.
+small_pow : (N : ℕ) → N ≤ 7 → 2 ^ N ≤ 128
+small_pow N h = two-pow-le-two-pow N 7 h
+
+pub uleb_leb : (k N f n : ℕ) (rest : List ℕ) → 1 ≤ k → N ≤ 7 * k → n < 2 ^ N → n ≤ f
+    → uleb k N (leb_uk f n ++ rest) ≡ some (n , rest)
+uleb_leb zero N f n rest h1 hN hn hf = absurd omega
+uleb_leb (suc k) N zero n rest h1 hN hn hf = grind
+uleb_leb (suc k) N (suc f) n rest h1 hN hn hf =
+    let p7 : 2 ^ N ≤ 128 * 2 ^ (N - 7) ⊎ N ≤ 7 = grind (pow-add 2 (N - 7) 7) in
+    grind (uleb_leb k (N - 7) f (n / 128) rest, small_pow N)
+
+pub u32_leb : (n : ℕ) (rest : List ℕ) → n < 2 ^ 32 → u32 (leb_u n ++ rest) ≡ some (n , rest)
+u32_leb n rest h = uleb_leb 5 32 n n rest omega omega h omega
+
+-- Signed LEB128. A value is given by its sign and, for a negative one, its complement:
+-- x ≥ 0 is (false, x), x < 0 is (true, −x − 1). Low 7 bits of x are b (resp. 127 − b) where
+-- b = c % 128; the arithmetic shift x >> 7 has complement c / 128.
+abbrev pub sbyte : Bool → ℕ → ℕ
+sbyte ng b = cond ng (127 - b) b
+
+abbrev pub leb_sk : ℕ → Bool → ℕ → List ℕ
+leb_sk zero ng c = sbyte ng c ∷ []
+leb_sk (suc f) ng c =
+    cond (eqb (c / 128) 0 && ltb (c % 128) 64) (sbyte ng (c % 128) ∷ [])
+      ((sbyte ng (c % 128) + 128) ∷ leb_sk f ng (c / 128))
+
+-- The value modulo 2^w that (ng, c) stands for.
+abbrev pub sval : ℕ → Bool → ℕ → ℕ
+sval w ng c = cond ng (2 ^ w - 1 - c) c
+
+neg_mod : (W c : ℕ) → c < W → (128 * (W - 1 - c / 128) + (127 - c % 128)) % W ≡ W - 1 - c
+neg_mod W c h =
+    let e : 128 * (W - 1 - c / 128) + (127 - c % 128) ≡ (W - 1 - c) + W * 127 = omega in
+    rw (e, add-mul-mod_self_left) (mod-eq_of_lt omega)
+
+pub sleb_pos : (k N w f c : ℕ) (rest : List ℕ) → 1 ≤ k → N ≤ 7 * k → 1 ≤ N → N ≤ w
+    → c < 2 ^ (N - 1) → c ≤ f → sleb w k N (leb_sk f false c ++ rest) ≡ some (c , rest)
+sleb_pos zero N w f c rest h1 hN hN1 hw hc hf = absurd omega
+sleb_pos (suc k) N w zero c rest h1 hN hN1 hw hc hf = grind (two-pow-le-two-pow (N - 1) w omega)
+sleb_pos (suc k) N w (suc f) c rest h1 hN hN1 hw hc hf =
+    let p7 : (2 ^ (N - 1) ≤ 64) ⊎ ((2 ^ (N - 1) ≡ 2 ^ (N - 8) * 128) × (8 ≤ N)) =
+      grind (pow-add 2 (N - 8) 7, two-pow-le-two-pow (N - 1) 6) in
+    let pw : 2 ^ (N - 1) ≤ 2 ^ w = two-pow-le-two-pow (N - 1) w omega in
+    grind (sleb_pos k (N - 7) w f (c / 128) rest, mod-eq_of_lt {n = c} {m = 2 ^ w})
+
+pub sleb_neg : (k N w f c : ℕ) (rest : List ℕ) → 1 ≤ k → N ≤ 7 * k → 1 ≤ N → N ≤ w
+    → c < 2 ^ (N - 1) → c ≤ f → sleb w k N (leb_sk f true c ++ rest) ≡ some (2 ^ w - 1 - c , rest)
+sleb_neg zero N w f c rest h1 hN hN1 hw hc hf = absurd omega
+sleb_neg (suc k) N w zero c rest h1 hN hN1 hw hc hf = grind (two-pow-le-two-pow (N - 1) w omega, two-pow-pos (N - 1))
+sleb_neg (suc k) N w (suc f) c rest h1 hN hN1 hw hc hf =
+    let p7 : (2 ^ (N - 1) ≤ 64) ⊎ ((2 ^ (N - 1) ≡ 2 ^ (N - 8) * 128) × (8 ≤ N)) =
+      grind (pow-add 2 (N - 8) 7, two-pow-le-two-pow (N - 1) 6) in
+    let pw : 2 ^ (N - 1) ≤ 2 ^ w = two-pow-le-two-pow (N - 1) w omega in
+    grind (sleb_neg k (N - 7) w f (c / 128) rest, neg_mod (2 ^ w) c)
+
+-- The immediate of `i64.const` / `i32.const` (an unsigned representative v below 2^w),
+-- as the encoder writes it: signed LEB128 of the two's-complement value.
+abbrev pub leb_s : ℕ → ℕ → List ℕ
+leb_s w v = cond (ltb v (2 ^ (w - 1))) (leb_sk v false v) (leb_sk (2 ^ w - 1 - v) true (2 ^ w - 1 - v))
+
+pub s64_leb : (v : ℕ) (rest : List ℕ) → v < 2 ^ 64 → s64 (leb_s 64 v ++ rest) ≡ some (v , rest)
+s64_leb v rest h = grind (sleb_pos 10 64 64 v v rest, sleb_neg 10 64 64 (2 ^ 64 - 1 - v) (2 ^ 64 - 1 - v) rest)
+
+pub s32_leb : (v : ℕ) (rest : List ℕ) → v < 2 ^ 32 → s32 (leb_s 32 v ++ rest) ≡ some (v , rest)
+s32_leb v rest h = grind (sleb_pos 5 32 32 v v rest, sleb_neg 5 32 32 (2 ^ 32 - 1 - v) (2 ^ 32 - 1 - v) rest)
+
+-- Fuel past the value changes nothing (each step at least halves a value ≥ 128).
+pub leb_uk_fuel : (f g n : ℕ) → n ≤ f → n ≤ g → leb_uk f n ≡ leb_uk g n
+leb_uk_fuel zero g n hf hg = let e : n ≡ 0 = omega in rw e (grind)
+leb_uk_fuel (suc f) zero n hf hg = let e : n ≡ 0 = omega in rw e refl
+leb_uk_fuel (suc f) (suc g) n hf hg = grind (leb_uk_fuel f g (n / 128))
+
+pub leb_u_small : (n : ℕ) → n < 128 → leb_u n ≡ n ∷ []
+leb_u_small zero h = refl
+leb_u_small (suc m) h = grind
+
+pub leb_u_big : (n : ℕ) → 128 ≤ n → leb_u n ≡ (n % 128 + 128) ∷ leb_u (n / 128)
+leb_u_big zero h = absurd omega
+leb_u_big (suc m) h = grind (leb_uk_fuel m (suc m / 128) (suc m / 128))
+
+-- The examples of the spec (§5.2.2) and of WASM-DESIGN.md §3.3, by computation.
+ex_u : leb_u 624485 ≡ 0xE5 ∷ 0x8E ∷ 0x26 ∷ []
+ex_u = refl
+ex_s32 : leb_s 32 (2 ^ 32 - 29) ≡ 0x63 ∷ []
+ex_s32 = refl
+ex_s64_min : leb_s 64 (2 ^ 63) ≡ 0x80 ∷ 0x80 ∷ 0x80 ∷ 0x80 ∷ 0x80 ∷ 0x80 ∷ 0x80 ∷ 0x80 ∷ 0x80 ∷ 0x7F ∷ []
+ex_s64_min = refl
+ex_s64_64 : leb_s 64 64 ≡ 0xC0 ∷ 0x00 ∷ []
+ex_s64_64 = refl
+
+-- ---------------------------------------------------------------------------
+-- P2: one instruction (no block, loop or if) is read back by `instr`
+-- ---------------------------------------------------------------------------
+
+-- The bytes encode.rt's `encode_instr` writes for an instruction without a body: opcode, then
+-- immediates (u32 LEB128 for an index; alignment 0 then the u32 offset for memory; signed
+-- LEB128 for constants). `block`, `loop` and `if_` are not covered here ([]).
+abbrev pub enc_flat : Instr → List ℕ
+enc_flat unreachable = 0x00 ∷ []
+enc_flat (block b) = []
+enc_flat (loop b) = []
+enc_flat (if_ a b) = []
+enc_flat (br l) = 0x0C ∷ leb_u l
+enc_flat (br_if l) = 0x0D ∷ leb_u l
+enc_flat return_ = 0x0F ∷ []
+enc_flat (call x) = 0x10 ∷ leb_u x
+enc_flat drop = 0x1A ∷ []
+enc_flat select = 0x1B ∷ []
+enc_flat (local_get x) = 0x20 ∷ leb_u x
+enc_flat (local_set x) = 0x21 ∷ leb_u x
+enc_flat (local_tee x) = 0x22 ∷ leb_u x
+enc_flat (global_get x) = 0x23 ∷ leb_u x
+enc_flat (global_set x) = 0x24 ∷ leb_u x
+enc_flat (i32_load o) = 0x28 ∷ 0 ∷ leb_u o
+enc_flat (i64_load o) = 0x29 ∷ 0 ∷ leb_u o
+enc_flat (i32_load8_u o) = 0x2D ∷ 0 ∷ leb_u o
+enc_flat (i32_store o) = 0x36 ∷ 0 ∷ leb_u o
+enc_flat (i64_store o) = 0x37 ∷ 0 ∷ leb_u o
+enc_flat (i32_store8 o) = 0x3A ∷ 0 ∷ leb_u o
+enc_flat (i32_const v) = 0x41 ∷ leb_s 32 v
+enc_flat (i64_const v) = 0x42 ∷ leb_s 64 v
+enc_flat i32_eqz = 0x45 ∷ []
+enc_flat (i32_rel Rel32.eq) = 0x46 ∷ []
+enc_flat (i32_rel Rel32.ne) = 0x47 ∷ []
+enc_flat (i32_rel Rel32.lt_u) = 0x49 ∷ []
+enc_flat (i32_rel Rel32.gt_u) = 0x4B ∷ []
+enc_flat (i32_rel Rel32.le_u) = 0x4D ∷ []
+enc_flat (i32_rel Rel32.ge_u) = 0x4F ∷ []
+enc_flat (i32_bin Bin32.add) = 0x6A ∷ []
+enc_flat (i32_bin Bin32.sub) = 0x6B ∷ []
+enc_flat (i32_bin Bin32.mul) = 0x6C ∷ []
+enc_flat (i32_bin Bin32.and) = 0x71 ∷ []
+enc_flat (i32_bin Bin32.or) = 0x72 ∷ []
+enc_flat i64_eqz = 0x50 ∷ []
+enc_flat (i64_rel Rel64.eq) = 0x51 ∷ []
+enc_flat (i64_rel Rel64.ne) = 0x52 ∷ []
+enc_flat (i64_rel Rel64.lt_s) = 0x53 ∷ []
+enc_flat (i64_rel Rel64.gt_s) = 0x55 ∷ []
+enc_flat (i64_rel Rel64.le_s) = 0x57 ∷ []
+enc_flat (i64_rel Rel64.ge_s) = 0x59 ∷ []
+enc_flat (i64_bin Bin64.add) = 0x7C ∷ []
+enc_flat (i64_bin Bin64.sub) = 0x7D ∷ []
+enc_flat (i64_bin Bin64.mul) = 0x7E ∷ []
+enc_flat (i64_bin Bin64.div_s) = 0x7F ∷ []
+enc_flat (i64_bin Bin64.rem_s) = 0x81 ∷ []
+enc_flat i32_wrap_i64 = 0xA7 ∷ []
+enc_flat i64_extend_i32_u = 0xAD ∷ []
+
+-- What the encoder may assume of an instruction: no body, immediates in range.
+abbrev pub Flat : Instr → Type 0
+Flat (block b) = ⊥
+Flat (loop b) = ⊥
+Flat (if_ a b) = ⊥
+Flat (br l) = l < 2 ^ 32
+Flat (br_if l) = l < 2 ^ 32
+Flat (call x) = x < 2 ^ 32
+Flat (local_get x) = x < 2 ^ 32
+Flat (local_set x) = x < 2 ^ 32
+Flat (local_tee x) = x < 2 ^ 32
+Flat (global_get x) = x < 2 ^ 32
+Flat (global_set x) = x < 2 ^ 32
+Flat (i32_load o) = o < 2 ^ 32
+Flat (i64_load o) = o < 2 ^ 32
+Flat (i32_load8_u o) = o < 2 ^ 32
+Flat (i32_store o) = o < 2 ^ 32
+Flat (i64_store o) = o < 2 ^ 32
+Flat (i32_store8 o) = o < 2 ^ 32
+Flat (i32_const v) = v < 2 ^ 32
+Flat (i64_const v) = v < 2 ^ 64
+Flat i = Unit
+
+-- `read_instr f bytes`: the first instruction of the bytes, as `instrs` reads one (Binary.antt).
+abbrev pub read_instr : ℕ → List ℕ → Read Instr
+read_instr f [] = none
+read_instr f (op ∷ rest) = instr (suc f) op rest
+
+pub instr_codec : (i : Instr) (f : ℕ) (rest : List ℕ) → Flat i → read_instr f (enc_flat i ++ rest) ≡ some (i , rest)
+instr_codec unreachable f rest h = refl
+instr_codec return_ f rest h = refl
+instr_codec drop f rest h = refl
+instr_codec select f rest h = refl
+instr_codec i32_eqz f rest h = refl
+instr_codec i64_eqz f rest h = refl
+instr_codec i32_wrap_i64 f rest h = refl
+instr_codec i64_extend_i32_u f rest h = refl
+instr_codec (i32_rel Rel32.eq) f rest h = refl
+instr_codec (i32_rel Rel32.ne) f rest h = refl
+instr_codec (i32_rel Rel32.lt_u) f rest h = refl
+instr_codec (i32_rel Rel32.gt_u) f rest h = refl
+instr_codec (i32_rel Rel32.le_u) f rest h = refl
+instr_codec (i32_rel Rel32.ge_u) f rest h = refl
+instr_codec (i32_bin Bin32.add) f rest h = refl
+instr_codec (i32_bin Bin32.sub) f rest h = refl
+instr_codec (i32_bin Bin32.mul) f rest h = refl
+instr_codec (i32_bin Bin32.and) f rest h = refl
+instr_codec (i32_bin Bin32.or) f rest h = refl
+instr_codec (i64_rel Rel64.eq) f rest h = refl
+instr_codec (i64_rel Rel64.ne) f rest h = refl
+instr_codec (i64_rel Rel64.lt_s) f rest h = refl
+instr_codec (i64_rel Rel64.gt_s) f rest h = refl
+instr_codec (i64_rel Rel64.le_s) f rest h = refl
+instr_codec (i64_rel Rel64.ge_s) f rest h = refl
+instr_codec (i64_bin Bin64.add) f rest h = refl
+instr_codec (i64_bin Bin64.sub) f rest h = refl
+instr_codec (i64_bin Bin64.mul) f rest h = refl
+instr_codec (i64_bin Bin64.div_s) f rest h = refl
+instr_codec (i64_bin Bin64.rem_s) f rest h = refl
+instr_codec (block b) f rest h = absurd h
+instr_codec (loop b) f rest h = absurd h
+instr_codec (if_ a b) f rest h = absurd h
+instr_codec (br x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (br_if x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (call x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (local_get x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (local_set x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (local_tee x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (global_get x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (global_set x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (i32_load x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (i64_load x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (i32_load8_u x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (i32_store x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (i64_store x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (i32_store8 x) f rest h = rw (u32_leb x rest h) refl
+instr_codec (i32_const v) f rest h = rw (s32_leb v rest h) refl
+instr_codec (i64_const v) f rest h = rw (s64_leb v rest h) refl

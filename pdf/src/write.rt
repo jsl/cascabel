@@ -1,0 +1,323 @@
+// The writer: placed pages in, the bytes of a PDF 1.4 file out (ISO 32000-1 §7.5).
+//
+// Objects, in order: 1 the catalog, 2 the page tree, 3 the information dictionary, then one
+// Type1 font object per standard font in use (WinAnsiEncoding, not embedded), then for each
+// page its page object and its content stream. The cross-reference table records each
+// object's byte offset as the writer reaches it, every entry 20 bytes (`push_xref_entry`), and
+// `startxref` gives the table's own offset. Streams are not compressed, so `/Length` is the
+// exact count of the bytes between `stream` EOL and the EOL before `endstream`.
+//
+// Content streams hold only what this file writes: operators from a fixed list, numbers from
+// `push_milli` (digits and one `.`), font names `/F0` to `/F11`, and text through
+// `push_literal` (escaped, `specs.lit_ok`). No caller's byte reaches a stream any other way.
+// Nothing here reads a clock or a random source: the same document gives the same bytes.
+
+use crate::doc::{Color, Document, Stroke};
+use crate::fonts::{Font, FONTS};
+use crate::layout::{layout, Op};
+use crate::num::{push_fixed, push_milli, push_whole, push_xref_entry, MAX_WHOLE};
+use crate::text::{push_literal, push_utf16_hex, Text};
+use crate::Error;
+
+/// The largest file the cross-reference table can describe (offsets have ten digits).
+pub const MAX_FILE: u64 = 9999999999;
+
+/// Appends every byte of `bytes`.
+#[total]
+pub(crate) fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+/// A number of thousandths, kept to what `push_milli` prints (layout never comes near it).
+#[total]
+fn push_num(out: &mut Vec<u8>, v: u64) {
+    push_milli(out, if v > MAX_WHOLE { MAX_WHOLE } else { v });
+}
+
+/// A whole number (object numbers, counts, lengths).
+#[total]
+fn push_int(out: &mut Vec<u8>, v: u64) {
+    push_whole(out, if v > MAX_WHOLE { MAX_WHOLE } else { v });
+}
+
+/// `r g b` then the operator `op` (`rg` fill, `RG` stroke).
+#[total]
+fn push_color(out: &mut Vec<u8>, c: Color, op: &[u8]) {
+    push_milli(out, c.red());
+    out.push(32);
+    push_milli(out, c.green());
+    out.push(32);
+    push_milli(out, c.blue());
+    out.push(32);
+    push_all(out, op);
+    out.push(10);
+}
+
+/// The content stream of one page.
+#[total]
+pub fn content(ops: &[Op]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for op in ops {
+        match op {
+            Op::Text(t) => {
+                push_all(&mut out, b"BT\n");
+                push_color(&mut out, t.color, b"rg");
+                push_all(&mut out, b"/F");
+                push_int(&mut out, t.font.index() as u64);
+                out.push(32);
+                push_num(&mut out, t.size);
+                push_all(&mut out, b" Tf\n");
+                push_num(&mut out, t.x);
+                out.push(32);
+                push_num(&mut out, t.y);
+                push_all(&mut out, b" Td\n");
+                push_literal(&mut out, t.codes.as_slice());
+                push_all(&mut out, b" Tj\nET\n");
+            }
+            Op::Line(l) => {
+                push_all(&mut out, b"q\n");
+                push_color(&mut out, l.color, b"RG");
+                push_num(&mut out, l.width);
+                push_all(&mut out, b" w\n");
+                push_num(&mut out, l.x1);
+                out.push(32);
+                push_num(&mut out, l.y1);
+                push_all(&mut out, b" m\n");
+                push_num(&mut out, l.x2);
+                out.push(32);
+                push_num(&mut out, l.y2);
+                push_all(&mut out, b" l\nS\nQ\n");
+            }
+            Op::Rect(r) => {
+                push_all(&mut out, b"q\n");
+                match r.fill {
+                    Some(c) => push_color(&mut out, c, b"rg"),
+                    None => {}
+                }
+                let mut stroked = false;
+                match r.stroke {
+                    Some(s) => {
+                        push_stroke(&mut out, s);
+                        stroked = true;
+                    }
+                    None => {}
+                }
+                push_num(&mut out, r.x);
+                out.push(32);
+                push_num(&mut out, r.y);
+                out.push(32);
+                push_num(&mut out, r.w);
+                out.push(32);
+                push_num(&mut out, r.h);
+                push_all(&mut out, b" re\n");
+                let filled = match r.fill {
+                    Some(_) => true,
+                    None => false,
+                };
+                if filled && stroked {
+                    push_all(&mut out, b"B\n");
+                } else if filled {
+                    push_all(&mut out, b"f\n");
+                } else if stroked {
+                    push_all(&mut out, b"S\n");
+                } else {
+                    push_all(&mut out, b"n\n");
+                }
+                push_all(&mut out, b"Q\n");
+            }
+        }
+    }
+    out
+}
+
+/// A stroke's colour and line width.
+#[total]
+fn push_stroke(out: &mut Vec<u8>, s: Stroke) {
+    push_color(out, s.color, b"RG");
+    push_num(out, s.width.get());
+    push_all(out, b" w\n");
+}
+
+/// `N 0 obj` and an end of line.
+#[total]
+fn open_object(out: &mut Vec<u8>, offsets: &mut Vec<u64>, number: u64) {
+    offsets.push(out.len() as u64);
+    push_int(out, number);
+    push_all(out, b" 0 obj\n");
+}
+
+/// `N 0 R`.
+#[total]
+fn push_ref(out: &mut Vec<u8>, number: u64) {
+    push_int(out, number);
+    push_all(out, b" 0 R");
+}
+
+/// ` /Key <FEFF...>` when the entry is set.
+#[total]
+fn push_entry(out: &mut Vec<u8>, key: &[u8], value: &Option<Text>) {
+    match value {
+        Some(t) => {
+            push_all(out, b" /");
+            push_all(out, key);
+            out.push(32);
+            push_utf16_hex(out, t);
+        }
+        None => {}
+    }
+}
+
+/// `(D:YYYYMMDDHHmmSSZ)`: the creation time in UTC (§7.9.4).
+#[total]
+fn push_date(out: &mut Vec<u8>, doc: &Document) {
+    let dt = doc.info().created.to_utc();
+    let date = dt.date();
+    let time = dt.time();
+    push_all(out, b"(D:");
+    push_fixed(out, date.year() as u64, 4);
+    push_fixed(out, date.month() as u64, 2);
+    push_fixed(out, date.day() as u64, 2);
+    push_fixed(out, time.hour() as u64, 2);
+    push_fixed(out, time.minute() as u64, 2);
+    push_fixed(out, time.second() as u64, 2);
+    push_all(out, b"Z)");
+}
+
+/// The bytes of the PDF file for `doc`. Errors are layout's (`ColumnsTooWide`, `RowTooTall`,
+/// `TooManyPages`) and `TooLarge` past `MAX_FILE` bytes.
+#[total]
+pub fn render(doc: &Document) -> Result<Vec<u8>, Error> {
+    let pages = layout(doc)?;
+    let mut used: Vec<bool> = Vec::new();
+    let mut f: usize = 0;
+    while f < FONTS {
+        used.push(false);
+        f += 1;
+    }
+    for ops in pages.as_slice() {
+        for op in ops.as_slice() {
+            match op {
+                Op::Text(t) => {
+                    let i = t.font.index();
+                    if i < used.len() {
+                        used[i] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut font_obj: Vec<u64> = Vec::new();
+    let mut next: u64 = 4;
+    for &u in used.as_slice() {
+        if u {
+            font_obj.push(next);
+            next = next.saturating_add(1);
+        } else {
+            font_obj.push(0);
+        }
+    }
+    let first_page = next;
+    let page_count = pages.len() as u64;
+    let objects = first_page.saturating_add(page_count.saturating_mul(2));
+
+    let mut out: Vec<u8> = Vec::new();
+    let mut offsets: Vec<u64> = Vec::new();
+    push_all(&mut out, b"%PDF-1.4\n%");
+    out.push(226);
+    out.push(227);
+    out.push(207);
+    out.push(211);
+    out.push(10);
+
+    open_object(&mut out, &mut offsets, 1);
+    push_all(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    open_object(&mut out, &mut offsets, 2);
+    push_all(&mut out, b"<< /Type /Pages /Kids [");
+    let mut k: u64 = 0;
+    while k < page_count {
+        if k > 0 {
+            out.push(32);
+        }
+        push_ref(&mut out, first_page.saturating_add(k.saturating_mul(2)));
+        k += 1;
+    }
+    push_all(&mut out, b"] /Count ");
+    push_int(&mut out, page_count);
+    push_all(&mut out, b" >>\nendobj\n");
+
+    open_object(&mut out, &mut offsets, 3);
+    push_all(&mut out, b"<< /Producer (Cascabel pdf) /CreationDate ");
+    push_date(&mut out, doc);
+    let info = doc.info();
+    push_entry(&mut out, b"Title", &info.title);
+    push_entry(&mut out, b"Author", &info.author);
+    push_entry(&mut out, b"Subject", &info.subject);
+    push_entry(&mut out, b"Keywords", &info.keywords);
+    push_entry(&mut out, b"Creator", &info.creator);
+    push_all(&mut out, b" >>\nendobj\n");
+
+    let mut resources: Vec<u8> = Vec::new();
+    push_all(&mut resources, b"<< /Font <<");
+    let mut i: usize = 0;
+    for &number in font_obj.as_slice() {
+        if number > 0 {
+            open_object(&mut out, &mut offsets, number);
+            push_all(&mut out, b"<< /Type /Font /Subtype /Type1 /BaseFont /");
+            push_all(&mut out, Font::from_index(i).base_name());
+            push_all(&mut out, b" /Encoding /WinAnsiEncoding >>\nendobj\n");
+            push_all(&mut resources, b" /F");
+            push_int(&mut resources, i as u64);
+            resources.push(32);
+            push_ref(&mut resources, number);
+        }
+        i = i.saturating_add(1);
+    }
+    push_all(&mut resources, b" >> >>");
+
+    let page = doc.page();
+    let mut number = first_page;
+    for ops in pages.as_slice() {
+        open_object(&mut out, &mut offsets, number);
+        push_all(&mut out, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ");
+        push_num(&mut out, page.width());
+        out.push(32);
+        push_num(&mut out, page.height());
+        push_all(&mut out, b"] /Resources ");
+        push_all(&mut out, resources.as_slice());
+        push_all(&mut out, b" /Contents ");
+        push_ref(&mut out, number.saturating_add(1));
+        push_all(&mut out, b" >>\nendobj\n");
+
+        let stream = content(ops.as_slice());
+        open_object(&mut out, &mut offsets, number.saturating_add(1));
+        push_all(&mut out, b"<< /Length ");
+        push_int(&mut out, stream.len() as u64);
+        push_all(&mut out, b" >>\nstream\n");
+        push_all(&mut out, stream.as_slice());
+        push_all(&mut out, b"\nendstream\nendobj\n");
+        number = number.saturating_add(2);
+    }
+
+    let xref = out.len() as u64;
+    if xref > MAX_FILE {
+        return Err(Error::TooLarge);
+    }
+    push_all(&mut out, b"xref\n0 ");
+    push_int(&mut out, objects);
+    push_all(&mut out, b"\n0000000000 65535 f\r\n");
+    for &offset in offsets.as_slice() {
+        push_xref_entry(&mut out, if offset > MAX_FILE { MAX_FILE } else { offset });
+    }
+    push_all(&mut out, b"trailer\n<< /Size ");
+    push_int(&mut out, objects);
+    push_all(&mut out, b" /Root 1 0 R /Info 3 0 R >>\nstartxref\n");
+    push_int(&mut out, xref);
+    push_all(&mut out, b"\n%%EOF\n");
+    Ok(out)
+}

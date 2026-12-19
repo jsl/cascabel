@@ -1,0 +1,19 @@
+INFO: Invocation ID: dae60612-f503-4961-991d-9fe8e352f05e
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //examples/board:board (0 packages loaded, 0 targets configured)
+INFO: Analyzed target //examples/board:board (0 packages loaded, 0 targets configured).
+
+ERROR: /workspace/cascabel/examples/board/BUILD.bazel:6:14: in rust_library rule //examples/board:board_shims_crate: Visibility error:
+target '//db/sqlite:sqlite3_c' is not visible from
+target '//examples/board:board_shims_crate'
+Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility
+ERROR: /workspace/cascabel/examples/board/BUILD.bazel:6:14: Analysis of target '//examples/board:board_shims_crate' (config: 72a5446) failed
+WARNING: errors encountered while analyzing target '//examples/board:board', it will not be built.
+Analysis failed
+INFO: Found 0 targets...
+ERROR: command succeeded, but not all targets were analyzed
+INFO: Elapsed time: 0.117s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+ERROR: Build did NOT complete successfully

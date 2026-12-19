@@ -1,0 +1,18 @@
+-- Lemmas about the specs that the loops of src/lib.rt need.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_admin.types use RuleRef, Route, EntitySpec
+from Rattle.cascabel_admin.specs use all_declared, all_entities_ok, all_entities_declared
+
+pub all_declared-append : (ds : List RuleRef) (xs ys : List Route)
+    → all_declared ds (xs ++ ys) ≡ (all_declared ds xs && all_declared ds ys)
+all_declared-append ds [] ys = refl
+all_declared-append ds (x ∷ rest) ys = let r = all_declared-append ds rest ys in grind (r)
+
+pub entities-declared : (ds : List RuleRef) (es : List EntitySpec)
+    → all_entities_ok ds es ≡ true → all_entities_declared ds es ≡ true
+entities-declared ds [] h = refl
+entities-declared ds (e ∷ rest) h = let r = entities-declared ds rest (grind (h)) in grind (h, r)

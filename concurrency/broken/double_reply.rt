@@ -1,0 +1,15 @@
+// DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
+// Bug: attempting to reply twice consumes `ReplyToken` twice.
+
+#![targets("x86_64-linux")]
+
+use cascabel_concurrency::{begin_request, send_reply, ReplyReceipt};
+
+pub fn handle(req_id: u64) -> (ReplyReceipt, ReplyReceipt) {
+    let tok = begin_request(req_id);
+    let r1 = send_reply(tok, 200);
+    let r2 = send_reply(tok, 500);
+    (r1, r2)
+}
+
+fn main() {}

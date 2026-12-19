@@ -1,0 +1,94 @@
+// The payload of a flash: the version byte, the expiry as 8 big-endian bytes, then one byte per
+// message (its catalogue index). Proved: decoding gives back exactly what was encoded, every
+// payload that decodes is the encoding of what it decodes to, and decoding is total.
+
+use crate::{Flash, MAX_EXPIRES, MAX_MESSAGES, PAYLOAD_VERSION};
+
+/// Appends `n` as 8 big-endian bytes.
+#[total]
+fn push_be8(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.be8 n }
+{
+    out.push((n / 72057594037927936) as u8);
+    out.push((n / 281474976710656 % 256) as u8);
+    out.push((n / 1099511627776 % 256) as u8);
+    out.push((n / 4294967296 % 256) as u8);
+    out.push((n / 16777216 % 256) as u8);
+    out.push((n / 65536 % 256) as u8);
+    out.push((n / 256 % 256) as u8);
+    out.push((n % 256) as u8);
+}
+
+/// The number whose 8 big-endian bytes these are.
+#[total]
+fn be8_value(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u64
+    ensures { specs.be8 result ≡ a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ [] }
+{
+    (a as u64) * 72057594037927936 + (b as u64) * 281474976710656 + (c as u64) * 1099511627776
+        + (d as u64) * 4294967296 + (e as u64) * 16777216 + (f as u64) * 65536 + (g as u64) * 256 + (h as u64)
+}
+
+/// The payload of `flash`.
+#[total]
+pub fn encode_payload(flash: &Flash) -> Vec<u8>
+    ensures { result ≡ specs.encode flash.now.expires flash.now.keys }
+    ensures size { length result ≤ types.MAX_PAYLOAD }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(PAYLOAD_VERSION);
+    push_be8(&mut out, flash.expires);
+    for &k in flash.keys.as_slice() {
+        out.push(k);
+    }
+    out
+}
+
+/// The flash whose payload `bytes` is, when every index is below `catalogue_len`; otherwise
+/// `None`. Never panics, for any bytes.
+#[total]
+pub fn decode_payload(bytes: &[u8], catalogue_len: usize) -> Option<Flash>
+    ensures exact { (f : types.Flash) → result ≡ Some f → specs.encode f.expires f.keys ≡ bytes.now }
+    ensures known { (f : types.Flash) → result ≡ Some f → specs.below catalogue_len f.keys ≡ true }
+    ensures round_trip {
+        (f g : types.Flash) → bytes.now ≡ specs.encode f.expires f.keys → result ≡ Some g
+            → (g.expires ≡ f.expires) × (g.keys ≡ f.keys)
+    }
+    ensures complete {
+        (e : ℕ) (ks : List ℕ) → e ≤ types.MAX_EXPIRES → length ks ≤ types.MAX_MESSAGES
+            → specs.below catalogue_len ks ≡ true → bytes.now ≡ specs.encode e ks → result ≢ None
+    }
+{
+    match bytes {
+        [v, a, b, c, d, e, f, g, h, rest @ ..] => {
+            if *v != PAYLOAD_VERSION || rest.len() > MAX_MESSAGES {
+                return None;
+            }
+            let expires = be8_value(*a, *b, *c, *d, *e, *f, *g, *h);
+            if expires > MAX_EXPIRES {
+                return None;
+            }
+            let mut keys: Vec<u8> = Vec::new();
+            for &k in rest {
+                if (k as usize) >= catalogue_len {
+                    return None;
+                }
+                keys.push(k);
+            }
+            Some(Flash { expires, keys })
+        }
+        _ => None,
+    }
+}
+
+/// `flash` encoded and decoded again: the round trip as a contract. It always gives the same
+/// flash back when its indices are below `catalogue_len` (which `Catalogue::key` guarantees).
+#[total]
+pub fn reopen(flash: &Flash, catalogue_len: usize) -> Option<Flash>
+    ensures same {
+        (g : types.Flash) → result ≡ Some g → (g.expires ≡ flash.now.expires) × (g.keys ≡ flash.now.keys)
+    }
+    ensures always { specs.below catalogue_len flash.now.keys ≡ true → result ≢ None }
+{
+    let bytes = encode_payload(flash);
+    decode_payload(bytes.as_slice(), catalogue_len)
+}

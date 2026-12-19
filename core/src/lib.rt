@@ -1,0 +1,1814 @@
+// The pure core of Cascabel, a web framework for Rattle: escaping, percent-coding,
+// path matching, HTTP head parsing and JSON string encoding, over byte slices.
+//
+// This file is plain Rattle (not the Rust dialect), so every index and every
+// `+` is a proof obligation, and each `ensures` is stated against a spec in
+// `specs/Lib.antt`. Nothing here does IO, allocates through anything but
+// `Vec`, or panics in a proved build.
+//
+// Where Topcoat relies on its `view!` proc macro to escape text and attribute
+// values, this crate states the property as a contract instead: what a render
+// function appends is exactly the spec's escape of its input, and the spec's
+// escape provably holds no raw `<`, `>`, `"` or `'` (see `specs/Lib.antt`,
+// `proofs/Safety.antt`).
+//
+// Status (2026-12-18): every contract, loop invariant, ghost invariant and
+// `#[total]` here is PROVED: `bazel build //core:cascabel_core` exits 0 (see
+// PROOF-STATUS.md for the commands). `rattle build --unproved` still skips them.
+
+#![targets("x86_64-linux")]
+
+use core::marker::{Model, PhantomData};
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+/// The most bytes that a request line and its headers may take together.
+pub const MAX_HEAD_BYTES: usize = 16384;
+/// The most header fields that a request may have.
+pub const MAX_HEADERS: usize = 100;
+/// Topcoat's default limit on a buffered request body: 2 MiB.
+pub const DEFAULT_BODY_LIMIT: usize = 2097152;
+/// The most key/value pairs in a query string or urlencoded form.
+pub const MAX_PAIRS: usize = 256;
+
+// ---------------------------------------------------------------------------
+// Spans: a byte range of some buffer that the caller keeps.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Appending bytes
+// ---------------------------------------------------------------------------
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTML escaping (Topcoat: text and attribute values in `view!` are escaped)
+// ---------------------------------------------------------------------------
+
+/// Appends `text` with `&`, `<` and `>` escaped, as element content.
+#[total]
+pub fn push_text_escaped(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.escape_text text.now }
+{
+    for &b in text {
+        if b == 38 {
+            push_all(out, b"&amp;");
+        } else if b == 60 {
+            push_all(out, b"&lt;");
+        } else if b == 62 {
+            push_all(out, b"&gt;");
+        } else {
+            out.push(b);
+        }
+    }
+}
+
+/// Appends `value` with `&`, `<`, `>`, `"` and `'` escaped, for a quoted
+/// attribute value.
+#[total]
+pub fn push_attribute_escaped(out: &mut Vec<u8>, value: &[u8])
+    ensures { out.new ≡ out.old ++ specs.escape_attribute value.now }
+{
+    for &b in value {
+        if b == 38 {
+            push_all(out, b"&amp;");
+        } else if b == 60 {
+            push_all(out, b"&lt;");
+        } else if b == 62 {
+            push_all(out, b"&gt;");
+        } else if b == 34 {
+            push_all(out, b"&quot;");
+        } else if b == 39 {
+            push_all(out, b"&#39;");
+        } else {
+            out.push(b);
+        }
+    }
+}
+
+/// The escaped text as a new buffer.
+#[total]
+pub fn escape_text(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.escape_text text.now }
+    ensures safe { specs.text_safe result ≡ true }
+{
+    let mut out = Vec::new();
+    push_text_escaped(&mut out, text);
+    out
+}
+
+/// The escaped attribute value as a new buffer.
+#[total]
+pub fn escape_attribute(value: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.escape_attribute value.now }
+    ensures safe { specs.attribute_safe result ≡ true }
+{
+    let mut out = Vec::new();
+    push_attribute_escaped(&mut out, value);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Element and attribute names. Topcoat's macro checks them at compile time;
+// here they are checked when rendered, and a bad name writes nothing.
+// ---------------------------------------------------------------------------
+
+/// A byte that may appear in an element or attribute name: ASCII letters,
+/// digits, `-`, `_`, `:` and `.`.
+#[total]
+pub fn is_name_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_name_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 58 || b == 46
+}
+
+/// Whether `name` is a non-empty run of name bytes.
+#[total]
+pub fn is_valid_name(name: &[u8]) -> bool
+    ensures { result ≡ specs.valid_name name.now }
+{
+    if name.len() == 0 {
+        return false;
+    }
+    let mut ok = true;
+    for &b in name {
+        if !is_name_byte(b) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Appends `<name` (an element's start tag, still open for attributes).
+/// Returns false, and appends nothing, if the name is invalid.
+#[total]
+pub fn push_start_tag_open(out: &mut Vec<u8>, name: &[u8]) -> bool
+    ensures { result ≡ specs.valid_name name.now }
+    ensures { out.new ≡ cond result (out.old ++ (60 ∷ name.now)) out.old }
+{
+    if !is_valid_name(name) {
+        return false;
+    }
+    out.push(60);
+    push_all(out, name);
+    true
+}
+
+/// Appends ` name="value"`, with the value escaped. Returns false, and
+/// appends nothing, if the name is invalid.
+#[total]
+pub fn push_attribute(out: &mut Vec<u8>, name: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ specs.valid_name name.now }
+    ensures { out.new ≡ cond result (out.old ++ specs.attribute name.now value.now) out.old }
+{
+    if !is_valid_name(name) {
+        return false;
+    }
+    out.push(32);
+    push_all(out, name);
+    out.push(61);
+    out.push(34);
+    push_attribute_escaped(out, value);
+    out.push(34);
+    true
+}
+
+/// Appends ` name`, a boolean attribute such as `disabled`.
+#[total]
+pub fn push_flag(out: &mut Vec<u8>, name: &[u8]) -> bool
+    ensures { result ≡ specs.valid_name name.now }
+    ensures { out.new ≡ cond result (out.old ++ (32 ∷ name.now)) out.old }
+{
+    if !is_valid_name(name) {
+        return false;
+    }
+    out.push(32);
+    push_all(out, name);
+    true
+}
+
+/// Appends `</name>`.
+#[total]
+pub fn push_end_tag(out: &mut Vec<u8>, name: &[u8]) -> bool
+    ensures { result ≡ specs.valid_name name.now }
+    ensures { out.new ≡ cond result (out.old ++ (60 ∷ 47 ∷ name.now ++ (62 ∷ []))) out.old }
+{
+    if !is_valid_name(name) {
+        return false;
+    }
+    out.push(60);
+    out.push(47);
+    push_all(out, name);
+    out.push(62);
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Comparing bytes
+// ---------------------------------------------------------------------------
+
+/// Whether two byte strings are equal.
+#[total]
+pub fn bytes_equal(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// An ASCII byte in lower case.
+#[total]
+pub fn lower(b: u8) -> u8
+    ensures { result ≡ specs.lower b }
+{
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// Whether `bytes[span]` equals `literal`, ignoring ASCII case. A span that
+/// is out of bounds compares unequal, so this never reads out of bounds.
+#[total]
+pub fn span_equals_ignore_case(bytes: &[u8], span: Span, literal: &[u8]) -> bool {
+    if span.start > span.end || span.end > bytes.len() {
+        return false;
+    }
+    if span.end - span.start != literal.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < literal.len() {
+        if lower(bytes[span.start + i]) != lower(literal[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Percent-coding (Topcoat: `Form`, query params and path params)
+// ---------------------------------------------------------------------------
+
+/// Whether `b` is an ASCII hex digit.
+#[total]
+pub fn is_hex(b: u8) -> bool
+    ensures { result ≡ specs.is_hex b }
+{
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+/// The value of a hex digit, or 0 for any other byte.
+#[total]
+pub fn hex_value(b: u8) -> u8
+    ensures { result ≡ specs.hex_value b }
+{
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else {
+        0
+    }
+}
+
+/// Decodes `%XX` escapes, and with `plus_as_space` also `+` as a space, as
+/// `application/x-www-form-urlencoded` does. A `%` that isn't followed by two
+/// hex digits is kept as it is. The result may not be UTF-8; the caller
+/// checks that.
+#[total]
+pub fn percent_decode(input: &[u8], plus_as_space: bool) -> Vec<u8>
+    ensures { result ≡ specs.decode plus_as_space input.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < input.len() {
+        let b = input[i];
+        if b == 37 && i + 2 < input.len() && is_hex(input[i + 1]) && is_hex(input[i + 2]) {
+            out.push(hex_value(input[i + 1]) * 16 + hex_value(input[i + 2]));
+            i += 3;
+        } else if plus_as_space && b == 43 {
+            out.push(32);
+            i += 1;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// An upper-case hex digit for a value below 16.
+#[total]
+pub fn hex_digit(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex_digit n }
+{
+    if n < 10 { 48 + n } else { 55 + n }
+}
+
+/// Whether `b` is left as it is by `percent_encode`: ASCII letters, digits,
+/// `-`, `.`, `_` and `~` (RFC 3986's unreserved set).
+#[total]
+pub fn is_unreserved(b: u8) -> bool
+    ensures { result ≡ specs.is_unreserved b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+/// Encodes every byte outside the unreserved set as `%XX`, so the result
+/// can be used as a path segment or a query key or value.
+#[total]
+pub fn percent_encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.encode input.now }
+{
+    let mut out = Vec::new();
+    for &b in input {
+        if is_unreserved(b) {
+            out.push(b);
+        } else {
+            out.push(37);
+            out.push(hex_digit(b / 16));
+            out.push(hex_digit(b % 16));
+        }
+    }
+    out
+}
+
+/// Splits `a=1&b=2` into the spans of each key and value, still encoded.
+/// An empty piece is skipped, and a piece with no `=` has an empty value.
+/// More than `MAX_PAIRS` pieces is refused with `None` (the caller answers
+/// 400), so a form or query can't make the server build an unbounded list.
+#[total]
+pub fn split_urlencoded(input: &[u8]) -> Option<Vec<Pair>>
+    ensures { (ps : _) → result ≡ Some ps → specs.pairs_in_bounds (length input.now) ps }
+    ensures { (ps : _) → result ≡ Some ps → length ps ≤ types.MAX_PAIRS }
+    ensures pairs { specs.opt_pair_slices input.now result ≡ specs.split_urlencoded types.MAX_PAIRS input.now }
+{
+    let mut pairs = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i <= input.len() {
+        if i == input.len() || input[i] == 38 {
+            if i > start {
+                if pairs.len() >= MAX_PAIRS {
+                    return None;
+                }
+                let mut eq = start;
+                while eq < i && input[eq] != 61 {
+                    eq += 1;
+                }
+                if eq < i {
+                    pairs.push(Pair { key: Span { start, end: eq }, value: Span { start: eq + 1, end: i } });
+                } else {
+                    pairs.push(Pair { key: Span { start, end: i }, value: Span { start: i, end: i } });
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    Some(pairs)
+}
+
+#[derive(Clone, Copy)]
+pub struct Pair {
+    pub key: Span,
+    pub value: Span,
+}
+
+// ---------------------------------------------------------------------------
+// JSON strings
+// ---------------------------------------------------------------------------
+
+/// Appends `text` as a JSON string, with its quotes. `"` and `\` are
+/// escaped, as is every control byte, and `<`, `>` and `&` too, so the
+/// result can sit inside an HTML `<script>`. Other bytes pass through, so
+/// UTF-8 input gives UTF-8 output.
+#[total]
+pub fn push_json_string(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ (34 ∷ specs.json_escape text.now ++ (34 ∷ [])) }
+{
+    out.push(34);
+    for &b in text {
+        if b == 34 {
+            out.push(92);
+            out.push(34);
+        } else if b == 92 {
+            out.push(92);
+            out.push(92);
+        } else if b == 10 {
+            out.push(92);
+            out.push(110);
+        } else if b == 13 {
+            out.push(92);
+            out.push(114);
+        } else if b == 9 {
+            out.push(92);
+            out.push(116);
+        } else if b < 32 || b == 60 || b == 62 || b == 38 || b == 127 {
+            push_all(out, b"\\u00");
+            out.push(hex_digit(b / 16));
+            out.push(hex_digit(b % 16));
+        } else {
+            out.push(b);
+        }
+    }
+    out.push(34);
+}
+
+// ---------------------------------------------------------------------------
+// HTTP heads (Topcoat delegates this to hyper)
+// ---------------------------------------------------------------------------
+
+/// Where the head ends: just past the first `\r\n\r\n`.
+#[total]
+pub fn find_head_end(buffer: &[u8]) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → (4 ≤ i) × (i ≤ length buffer.now) }
+    ensures { (i : ℕ) → result ≡ Some i → specs.blank_line_at buffer.now (i - 4) }
+    ensures exact { result ≡ specs.find_head_end buffer.now }
+{
+    let mut i = 0;
+    while i + 3 < buffer.len() {
+        if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A decimal number of 1 to 15 digits, with no sign or spaces.
+#[total]
+pub fn parse_decimal(text: &[u8]) -> Option<u64>
+    ensures { (n : ℕ) → result ≡ Some n → n ≡ specs.decimal 0 text.now }
+    ensures { result ≡ None ↔ specs.decimal_ok text.now ≡ false }
+{
+    if text.len() == 0 || text.len() > 15 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &b in text {
+        if b < 48 || b > 57 {
+            return None;
+        }
+        value = value * 10 + (b - 48) as u64;
+    }
+    Some(value)
+}
+
+/// The largest `u64` divided by 10: a value above it can't take another digit.
+pub const U64_MAX_TENTH: u64 = 1844674407370955161;
+
+/// A decimal `u64` of 1 to 20 digits, with no sign or spaces, refusing any
+/// value above `u64::MAX`. Unlike `parse_decimal` it reads every `u64`, so a
+/// link built from any `u64` id reads back (route parameters use it).
+#[total]
+pub fn parse_u64(text: &[u8]) -> Option<u64>
+    ensures { (n : ℕ) → result ≡ Some n → n ≡ specs.decimal 0 text.now }
+    ensures { result ≡ None ↔ specs.u64_ok text.now ≡ false }
+{
+    if text.len() == 0 || text.len() > 20 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &b in text {
+        if b < 48 || b > 57 {
+            return None;
+        }
+        let digit = (b - 48) as u64;
+        if value > U64_MAX_TENTH || (value == U64_MAX_TENTH && digit > 5) {
+            return None;
+        }
+        value = value * 10 + digit;
+    }
+    Some(value)
+}
+
+/// A token byte, as RFC 9110 defines for methods and header names.
+#[total]
+pub fn is_token_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_token_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57)
+        || b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42 || b == 43
+        || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126
+}
+
+/// Whether `bytes[start..end]` is a non-empty token. Out of bounds is false.
+#[total]
+pub fn is_token_span(bytes: &[u8], span: Span) -> bool {
+    if span.start >= span.end || span.end > bytes.len() {
+        return false;
+    }
+    let mut i = span.start;
+    while i < span.end {
+        if !is_token_byte(bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The lines of a head, split at each `\r\n`. A final line with no `\r\n`
+/// is kept.
+#[total]
+pub fn split_lines(bytes: &[u8]) -> Vec<Span>
+    ensures { specs.spans_in_bounds (length bytes.now) result }
+    ensures lines { specs.slices bytes.now result ≡ specs.split_lines bytes.now }
+{
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == 13 && bytes[i + 1] == 10 {
+            lines.push(Span { start, end: i });
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < bytes.len() {
+        lines.push(Span { start, end: bytes.len() });
+    }
+    lines
+}
+
+/// The parts of a request line. `minor` is 0 for HTTP/1.0 and 1 for 1.1.
+#[derive(Clone, Copy)]
+pub struct RequestLine {
+    pub method: Span,
+    pub target: Span,
+    pub minor: u8,
+}
+
+/// Parses `METHOD /target HTTP/1.x`. Errors are HTTP statuses: 400 for a
+/// malformed line, 505 for another version.
+#[total]
+pub fn parse_request_line(bytes: &[u8], line: Span) -> Result<RequestLine, u16>
+    ensures { (r : _) → result ≡ Ok r → specs.request_line_in_bounds (length bytes.now) r }
+    ensures statuses { (status : ℕ) → result ≡ Err status → (status ≡ 400) ⊎ (status ≡ 505) }
+{
+    if line.start > line.end || line.end > bytes.len() {
+        return Err(400);
+    }
+    let mut first = line.end;
+    let mut second = line.end;
+    let mut spaces: usize = 0;
+    let mut i = line.start;
+    while i < line.end {
+        if bytes[i] == 32 {
+            if spaces == 0 {
+                first = i;
+            } else if spaces == 1 {
+                second = i;
+            }
+            if spaces < 3 {
+                spaces += 1;
+            }
+        }
+        i += 1;
+    }
+    if spaces != 2 {
+        return Err(400);
+    }
+    let method = Span { start: line.start, end: first };
+    let target = Span { start: first + 1, end: second };
+    let version = Span { start: second + 1, end: line.end };
+    if !is_token_span(bytes, method) {
+        return Err(400);
+    }
+    if target.start >= target.end || bytes[target.start] != 47 {
+        return Err(400);
+    }
+    let mut j = target.start;
+    while j < target.end {
+        if bytes[j] <= 32 || bytes[j] == 127 {
+            return Err(400);
+        }
+        j += 1;
+    }
+    if span_equals_ignore_case(bytes, version, b"HTTP/1.1") {
+        Ok(RequestLine { method, target, minor: 1 })
+    } else if span_equals_ignore_case(bytes, version, b"HTTP/1.0") {
+        Ok(RequestLine { method, target, minor: 0 })
+    } else {
+        Err(505)
+    }
+}
+
+/// Parses `Name: value`, trimming spaces and tabs around the value. Control
+/// bytes other than tab, and DEL, are refused (so a value can't smuggle a
+/// line break).
+#[total]
+pub fn parse_header_line(bytes: &[u8], line: Span) -> Option<Pair>
+    ensures { (p : _) → result ≡ Some p → specs.pair_in_bounds (length bytes.now) p }
+{
+    if line.start > line.end || line.end > bytes.len() {
+        return None;
+    }
+    let mut colon = line.start;
+    while colon < line.end && bytes[colon] != 58 {
+        colon += 1;
+    }
+    if colon == line.end {
+        return None;
+    }
+    let name = Span { start: line.start, end: colon };
+    if !is_token_span(bytes, name) {
+        return None;
+    }
+    let mut start = colon + 1;
+    let mut end = line.end;
+    while start < end && (bytes[start] == 32 || bytes[start] == 9) {
+        start += 1;
+    }
+    while end > start && (bytes[end - 1] == 32 || bytes[end - 1] == 9) {
+        end -= 1;
+    }
+    let mut k = start;
+    while k < end {
+        let b = bytes[k];
+        if (b < 32 && b != 9) || b == 127 {
+            return None;
+        }
+        k += 1;
+    }
+    Some(Pair { key: name, value: Span { start, end } })
+}
+
+/// A request's head, as spans of the buffer that was parsed.
+#[derive(Drop)]
+pub struct HeadSpans {
+    pub line: RequestLine,
+    pub headers: Vec<Pair>,
+}
+
+/// Parses a request head: `head` is the buffer up to `find_head_end`'s
+/// index. Errors are statuses: 400, 431 (too large or too many headers) or
+/// 505.
+#[total]
+pub fn parse_head(head: &[u8]) -> Result<HeadSpans, u16>
+    ensures { (h : _) → result ≡ Ok h → length h.headers ≤ types.MAX_HEADERS }
+    ensures { (h : _) → result ≡ Ok h → specs.pairs_in_bounds (length head.now) h.headers }
+    ensures { (status : ℕ) → result ≡ Err status → (status ≡ 400) ⊎ (status ≡ 431) ⊎ (status ≡ 505) }
+{
+    if head.len() > MAX_HEAD_BYTES {
+        return Err(431);
+    }
+    let lines = split_lines(head);
+    if lines.len() == 0 {
+        return Err(400);
+    }
+    let line = match parse_request_line(head, lines[0]) {
+        Ok(line) => line,
+        Err(status) => return Err(status),
+    };
+    let mut headers = Vec::new();
+    let mut n = 1;
+    while n < lines.len() {
+        let span = lines[n];
+        if span.end > span.start {
+            if headers.len() >= MAX_HEADERS {
+                return Err(431);
+            }
+            match parse_header_line(head, span) {
+                Some(pair) => headers.push(pair),
+                None => return Err(400),
+            }
+        }
+        n += 1;
+    }
+    Ok(HeadSpans { line, headers })
+}
+
+// ---------------------------------------------------------------------------
+// Path patterns (Topcoat: `{param}` and `{*rest}` segments)
+// ---------------------------------------------------------------------------
+
+/// Whether `bytes` is `.` or `..`.
+#[total]
+pub fn is_dot_segment(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.is_dot_segment bytes.now }
+{
+    if bytes.len() == 1 {
+        return bytes[0] == 46;
+    }
+    if bytes.len() == 2 {
+        return bytes[0] == 46 && bytes[1] == 46;
+    }
+    false
+}
+
+/// Whether a DECODED segment is one the router accepts: not `.` or `..`,
+/// and holding no `/` or `\` (which would have been `%2F` or `%5C` on the
+/// wire). It may be empty (a trailing slash gives an empty last segment).
+#[total]
+pub fn is_clean_segment(decoded: &[u8]) -> bool
+    ensures { result ≡ specs.clean_segment decoded.now }
+{
+    if is_dot_segment(decoded) {
+        return false;
+    }
+    let mut ok = true;
+    for &b in decoded {
+        if b == 47 || b == 92 {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Whether a value may be a path parameter: a non-empty clean segment once
+/// decoded. A link pushes `percent_encode value`, the router decodes it back
+/// (`decode-encode`), so such a value always survives the round trip, while
+/// any other value would give a path that the router refuses (a dead link).
+#[total]
+pub fn is_segment_value(value: &[u8]) -> bool
+    ensures { result ≡ specs.segment_value_ok value.now }
+{
+    value.len() > 0 && is_clean_segment(value)
+}
+
+/// Whether a route pattern's literal segment is acceptable: non-empty,
+/// unreserved bytes only, and not `.` or `..`. Such a literal is the same
+/// encoded and decoded, so it is written into links as it is.
+#[total]
+pub fn is_literal_segment(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.literal_segment_ok bytes.now }
+{
+    if bytes.len() == 0 || is_dot_segment(bytes) {
+        return false;
+    }
+    let mut ok = true;
+    for &b in bytes {
+        if !is_unreserved(b) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Whether a request path is clean: it starts with `/`, and no segment,
+/// once percent-decoded, is `.` or `..` or holds `/` or `\`. So `%2F` can't
+/// smuggle a separator past the matcher and `/a/%2e%2e/b` can't step out of
+/// a prefix; the router answers 400 to any other path.
+#[total]
+pub fn is_clean_path(path: &[u8]) -> bool
+    ensures { result ≡ specs.clean_path path.now }
+{
+    if path.len() == 0 || path[0] != 47 {
+        return false;
+    }
+    let segments = split_path(path);
+    let mut n = 0;
+    while n < segments.len() {
+        let span = segments[n];
+        let decoded = percent_decode(&path[span.start..span.end], false);
+        if !is_clean_segment(decoded.as_slice()) {
+            return false;
+        }
+        n += 1;
+    }
+    true
+}
+
+/// Whether `bytes[span]`, percent-decoded, equals `literal`. Out of bounds
+/// is false. So `/%61bout` matches the literal `about`.
+#[total]
+pub fn decoded_span_equals(bytes: &[u8], span: Span, literal: &[u8]) -> bool
+    ensures { result ≡ true → specs.span_in_bounds (length bytes.now) span }
+{
+    if span.start > span.end || span.end > bytes.len() {
+        return false;
+    }
+    let decoded = percent_decode(&bytes[span.start..span.end], false);
+    bytes_equal(decoded.as_slice(), literal)
+}
+
+/// One segment of a route's path pattern.
+#[derive(Drop, Clone)]
+pub enum Segment {
+    /// Matches a segment whose DECODED bytes are exactly these. A literal is
+    /// unreserved bytes only (`is_literal_segment`), so it reads the same
+    /// encoded or not.
+    Literal(Vec<u8>),
+    /// `{name}`: matches one segment, which it captures.
+    Param,
+    /// `{*name}`: matches one or more segments to the end, captured whole.
+    CatchAll,
+}
+
+/// The spans of a path's segments, after the leading `/`. `/` has none, and
+/// a trailing `/` gives a last, empty segment, so `/a/` and `/a` differ.
+/// Returns an empty list if the path doesn't start with `/`.
+#[total]
+pub fn split_path(path: &[u8]) -> Vec<Span>
+    ensures { specs.spans_in_bounds (length path.now) result }
+    ensures segments { specs.starts_slash path.now ≡ true → specs.slices path.now result ≡ specs.path_segments path.now }
+{
+    let mut segments = Vec::new();
+    if path.len() == 0 || path[0] != 47 {
+        return segments;
+    }
+    if path.len() == 1 {
+        return segments;
+    }
+    let mut start = 1;
+    let mut i = 1;
+    while i < path.len() {
+        if path[i] == 47 {
+            segments.push(Span { start, end: i });
+            start = i + 1;
+        }
+        i += 1;
+    }
+    segments.push(Span { start, end: path.len() });
+    segments
+}
+
+/// Matches a path against a pattern. On success, gives one span of `path`
+/// for each `Param` or `CatchAll`, in order; a catch-all's span runs to the
+/// end of the path. Segments are compared after percent-decoding, and an
+/// unclean path (`is_clean_path`) matches nothing.
+#[total]
+pub fn match_path(pattern: &[Segment], path: &[u8]) -> Option<Vec<Span>>
+    ensures { (captures : _) → result ≡ Some captures → specs.spans_in_bounds (length path.now) captures }
+    ensures { (captures : _) → result ≡ Some captures → specs.clean_path path.now ≡ true }
+{
+    if !is_clean_path(path) {
+        return None;
+    }
+    let segments = split_path(path);
+    let mut captures = Vec::new();
+    let mut p = 0;
+    while p < pattern.len() {
+        if p >= segments.len() {
+            return None;
+        }
+        let segment = segments[p];
+        match &pattern[p] {
+            Segment::Literal(literal) => {
+                if !decoded_span_equals(path, segment, literal.as_slice()) {
+                    return None;
+                }
+            }
+            Segment::Param => {
+                if segment.start >= segment.end {
+                    return None;
+                }
+                captures.push(segment);
+            }
+            Segment::CatchAll => {
+                if segment.start >= segment.end {
+                    return None;
+                }
+                captures.push(Span { start: segment.start, end: path.len() });
+                return Some(captures);
+            }
+        }
+        p += 1;
+    }
+    if p == segments.len() {
+        Some(captures)
+    } else {
+        None
+    }
+}
+
+/// Whether `bytes[span]` equals `literal`. Out of bounds is false.
+#[total]
+pub fn span_equals(bytes: &[u8], span: Span, literal: &[u8]) -> bool {
+    if span.start > span.end || span.end > bytes.len() {
+        return false;
+    }
+    if span.end - span.start != literal.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < literal.len() {
+        if bytes[span.start + i] != literal[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether a pattern is a prefix of another, segment by segment, with
+/// literals compared and `Param` matching `Param` (Topcoat matches layouts
+/// to routes by their logical path prefixes).
+#[total]
+pub fn is_pattern_prefix(prefix: &[Segment], pattern: &[Segment]) -> bool {
+    if prefix.len() > pattern.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        let same = match (&prefix[i], &pattern[i]) {
+            (Segment::Literal(a), Segment::Literal(b)) => bytes_equal(a.as_slice(), b.as_slice()),
+            (Segment::Param, Segment::Param) => true,
+            (Segment::CatchAll, Segment::CatchAll) => true,
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ===========================================================================
+// Safe-by-construction values (Ur/Web style)
+//
+// `Html`, `Attrs`, `Href` and `HeaderValue` have private fields and a ghost
+// invariant. Outside this crate the only way to make one is through the
+// functions below, so code that holds one holds bytes with the invariant:
+// markup that the `specs.IsMarkup` grammar derives, a path-only link, or a
+// header value with no line break. A proved build checks each constructor
+// against its invariant; in an unproved build the privacy of the fields
+// still enforces the same discipline.
+// ===========================================================================
+
+/// Elements that take any (flow) children. There is no `script`, `style`
+/// or `iframe`: the vocabulary itself rules out inline script and CSS (the
+/// one script form is `Html::script_src`, a same-origin file). Table
+/// elements are not here: they are built only through the typed `Node<C>`
+/// builders below, so a row can't land outside a table and a cell outside a
+/// row. `Button` and `Form` are here for client islands, whose views are
+/// built from `Tag`s (client/DESIGN.md §4); this loses no guarantee the
+/// typed builders gave, since `Node::<InForm>::flow` already lets any flow
+/// into a form and `into_flow` lets buttons out of one. Server code should
+/// still prefer `Html::form` with `Node<InForm>` items. `Label` is here for
+/// the same reason (client/DESIGN.md §12.1) and widens nothing either:
+/// `Node::<InForm>::label(attrs, html).into_flow()` already writes a label
+/// around any flow. `select`, `option` and `textarea` are deliberately not
+/// here: their content is restricted, so only `Node<InForm>`/`Node<InSelect>`
+/// write them.
+#[derive(Clone, Copy)]
+pub enum Tag {
+    HtmlRoot, Head, Body, Title, Main, Header, Footer, Nav, Section, Article, Aside,
+    Div, SpanElement, P, A, H1, H2, H3, H4, Ul, Ol, Li, Dl, Dt, Dd,
+    Strong, Em, Code, Pre, Small, Time, Button, Form, Label,
+}
+
+/// Elements with no end tag and no children. `Input` is here for client
+/// islands (see `Tag`); server forms use `Node::<InForm>::input`.
+#[derive(Clone, Copy)]
+pub enum VoidTag {
+    Br, Hr, Img, Meta, Link, Input,
+}
+
+/// Attributes whose value is text. There is no `style`, no `on*` handler,
+/// no `srcdoc` and no `http-equiv`; URL-valued attributes are `UrlAttr`.
+#[derive(Clone, Copy)]
+pub enum AttrName {
+    Class, Id, Name, Type, Value, Placeholder, Title, Lang, Charset, Content, Rel,
+    Method, For, Min, Max, Step, Pattern, Rows, Cols, Autocomplete, AriaLabel, Role,
+    Datetime, Colspan, Enctype, Alt, Width, Height, Inputmode, Maxlength,
+}
+
+/// Boolean attributes.
+#[derive(Clone, Copy)]
+pub enum Flag {
+    Required, Disabled, Checked, Selected, Autofocus, Readonly, Multiple, Hidden,
+}
+
+/// Attributes whose value is a URL, which must be an `Href`.
+#[derive(Clone, Copy)]
+pub enum UrlAttr {
+    Href, Action, Src,
+}
+
+#[total]
+pub fn tag_name(tag: Tag) -> &'static [u8]
+    ensures { specs.valid_name result.now ≡ true }
+    ensures bytes { result.now ≡ specs.tag_bytes tag }
+{
+    match tag {
+        Tag::HtmlRoot => b"html", Tag::Head => b"head", Tag::Body => b"body", Tag::Title => b"title",
+        Tag::Main => b"main", Tag::Header => b"header", Tag::Footer => b"footer", Tag::Nav => b"nav",
+        Tag::Section => b"section", Tag::Article => b"article", Tag::Aside => b"aside", Tag::Div => b"div",
+        Tag::SpanElement => b"span", Tag::P => b"p", Tag::A => b"a", Tag::H1 => b"h1", Tag::H2 => b"h2",
+        Tag::H3 => b"h3", Tag::H4 => b"h4", Tag::Ul => b"ul", Tag::Ol => b"ol", Tag::Li => b"li",
+        Tag::Dl => b"dl", Tag::Dt => b"dt", Tag::Dd => b"dd",
+        Tag::Strong => b"strong", Tag::Em => b"em", Tag::Code => b"code", Tag::Pre => b"pre",
+        Tag::Small => b"small", Tag::Time => b"time",
+        Tag::Button => b"button", Tag::Form => b"form", Tag::Label => b"label",
+    }
+}
+
+#[total]
+pub fn void_tag_name(tag: VoidTag) -> &'static [u8]
+    ensures { specs.valid_name result.now ≡ true }
+    ensures bytes { result.now ≡ specs.void_tag_bytes tag }
+{
+    match tag {
+        VoidTag::Br => b"br", VoidTag::Hr => b"hr", VoidTag::Img => b"img",
+        VoidTag::Meta => b"meta", VoidTag::Link => b"link",
+        VoidTag::Input => b"input",
+    }
+}
+
+#[total]
+pub fn attr_name(name: AttrName) -> &'static [u8]
+    ensures { specs.valid_name result.now ≡ true }
+    ensures bytes { result.now ≡ specs.attr_bytes name }
+{
+    match name {
+        AttrName::Class => b"class", AttrName::Id => b"id", AttrName::Name => b"name",
+        AttrName::Type => b"type", AttrName::Value => b"value", AttrName::Placeholder => b"placeholder",
+        AttrName::Title => b"title", AttrName::Lang => b"lang", AttrName::Charset => b"charset",
+        AttrName::Content => b"content", AttrName::Rel => b"rel", AttrName::Method => b"method",
+        AttrName::For => b"for", AttrName::Min => b"min", AttrName::Max => b"max",
+        AttrName::Step => b"step", AttrName::Pattern => b"pattern", AttrName::Rows => b"rows",
+        AttrName::Cols => b"cols", AttrName::Autocomplete => b"autocomplete",
+        AttrName::AriaLabel => b"aria-label", AttrName::Role => b"role",
+        AttrName::Datetime => b"datetime", AttrName::Colspan => b"colspan",
+        AttrName::Enctype => b"enctype", AttrName::Alt => b"alt", AttrName::Width => b"width",
+        AttrName::Height => b"height", AttrName::Inputmode => b"inputmode",
+        AttrName::Maxlength => b"maxlength",
+    }
+}
+
+#[total]
+pub fn flag_name(flag: Flag) -> &'static [u8]
+    ensures { specs.valid_name result.now ≡ true }
+    ensures bytes { result.now ≡ specs.flag_bytes flag }
+{
+    match flag {
+        Flag::Required => b"required", Flag::Disabled => b"disabled", Flag::Checked => b"checked",
+        Flag::Selected => b"selected", Flag::Autofocus => b"autofocus", Flag::Readonly => b"readonly",
+        Flag::Multiple => b"multiple", Flag::Hidden => b"hidden",
+    }
+}
+
+#[total]
+pub fn url_attr_name(name: UrlAttr) -> &'static [u8]
+    ensures { specs.valid_name result.now ≡ true }
+    ensures bytes { result.now ≡ specs.url_attr_bytes name }
+{
+    match name {
+        UrlAttr::Href => b"href", UrlAttr::Action => b"action", UrlAttr::Src => b"src",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Href: a same-origin path, optionally with a query and fragment.
+// ---------------------------------------------------------------------------
+
+/// A same-origin link: it starts with exactly one `/` (so not `//host`), and
+/// every byte is unreserved or one of `/ % ? = & #`. That rules out
+/// `javascript:` and other schemes, other hosts, quotes, spaces and line
+/// breaks, whatever the dynamic parts held.
+#[derive(Drop, Clone)]
+pub struct Href {
+    bytes: Vec<u8>,
+    ghost safe: { specs.href_ok bytes ≡ true },
+}
+
+impl Model for Href {
+    ghost Value = { List ℕ };
+    ghost Href = { λ bytes. bytes };
+}
+
+/// A byte that an `Href` may hold.
+#[total]
+pub fn is_href_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_href_byte b }
+{
+    is_unreserved(b) || b == 47 || b == 37 || b == 63 || b == 61 || b == 38 || b == 35
+}
+
+/// Whether `bytes` would be a valid `Href`.
+#[total]
+pub fn is_href(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.href_ok bytes.now }
+{
+    if bytes.len() == 0 || bytes[0] != 47 {
+        return false;
+    }
+    if bytes.len() > 1 && (bytes[1] == 47 || bytes[1] == 92) {
+        return false;
+    }
+    let mut ok = true;
+    for &b in bytes {
+        if !is_href_byte(b) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+impl Href {
+    /// `/`.
+    #[total]
+    pub fn root() -> Href {
+        let mut bytes = Vec::new();
+        bytes.push(47);
+        Href { bytes }
+    }
+
+    /// A fixed path written in the program, such as `b"/entries"`. Gives
+    /// `None` if it isn't a valid `Href`, or if its path part isn't clean
+    /// (`is_clean_path`), which the router would refuse; it is meant for
+    /// literals, so the shell turns `None` into a panic.
+    ///
+    /// An `Href` is finished: it has no methods that append. Dynamic links
+    /// are built with `PathBuilder` and then `QueryBuilder`.
+    #[total]
+    pub fn from_static(path: &'static [u8]) -> Option<Href> {
+        if !is_href(path) || !is_clean_path(path_part(path)) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        push_all(&mut bytes, path);
+        Some(Href { bytes })
+    }
+
+    /// Checks bytes from elsewhere, such as a request's own path for a
+    /// trailing-slash redirect. Same invariant, so still same-origin only.
+    #[total]
+    pub fn parse(path: &[u8]) -> Option<Href> {
+        if !is_href(path) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        push_all(&mut bytes, path);
+        Some(Href { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+/// The path part of a link: the bytes before the first `?` or `#`.
+#[total]
+pub fn path_part(bytes: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.path_part bytes.now }
+{
+    let mut end = 0;
+    while end < bytes.len() && bytes[end] != 63 && bytes[end] != 35 {
+        end += 1;
+    }
+    &bytes[0..end]
+}
+
+/// A link being built, still in its path: an `Href` with no `?` or `#` yet,
+/// whose path is clean. Segments can only be added here; `query` moves on
+/// to a `QueryBuilder`, which can't add segments, so a segment can never
+/// land after the query (the two-stage type replaces `Href::push_segment`
+/// and `Href::push_query`).
+#[derive(Drop)]
+pub struct PathBuilder {
+    bytes: Vec<u8>,
+    ghost safe: { specs.path_builder_ok bytes ≡ true },
+}
+
+impl PathBuilder {
+    /// `/`.
+    #[total]
+    pub fn root() -> PathBuilder {
+        let mut bytes = Vec::new();
+        bytes.push(47);
+        PathBuilder { bytes }
+    }
+
+    /// A fixed path written in the program, such as `b"/notes"`. `None` if
+    /// it isn't a clean `Href` path or holds `?` or `#`.
+    #[total]
+    pub fn from_static(path: &'static [u8]) -> Option<PathBuilder> {
+        if !is_href(path) || !is_clean_path(path) {
+            return None;
+        }
+        for &b in path {
+            if b == 63 || b == 35 {
+                return None;
+            }
+        }
+        let mut bytes = Vec::new();
+        push_all(&mut bytes, path);
+        Some(PathBuilder { bytes })
+    }
+
+    /// Appends `/` and the segment, percent-encoded, so it can't add a `/`,
+    /// `?` or `#`. Gives `None` for a value that the router would refuse
+    /// once decoded (`is_segment_value`: empty, `.`, `..`, or holding `/` or
+    /// `\`), since that link could never reach a route.
+    #[total]
+    pub fn push_segment(mut self, segment: &[u8]) -> Option<PathBuilder>
+        ensures { (b : _) → result ≡ Some b → specs.segment_value_ok segment.now ≡ true }
+    {
+        if !is_segment_value(segment) {
+            return None;
+        }
+        let last = self.bytes.len() - 1;
+        if self.bytes[last] != 47 {
+            self.bytes.push(47);
+        }
+        let encoded = percent_encode(segment);
+        push_all(&mut self.bytes, encoded.as_slice());
+        Some(self)
+    }
+
+    /// Moves on to the query. No more segments can be added.
+    #[total]
+    pub fn query(self) -> QueryBuilder {
+        QueryBuilder { bytes: self.bytes, has_pair: false }
+    }
+
+    /// The finished link, with no query.
+    #[total]
+    pub fn finish(self) -> Href {
+        Href { bytes: self.bytes }
+    }
+}
+
+/// A link's query being built: `?k=v&k=v`, keys and values percent-encoded.
+#[derive(Drop)]
+pub struct QueryBuilder {
+    bytes: Vec<u8>,
+    has_pair: bool,
+    ghost safe: { specs.query_builder_ok bytes has_pair ≡ true },
+}
+
+impl QueryBuilder {
+    /// Appends `?key=value`, or `&key=value` after the first, both encoded.
+    #[total]
+    pub fn push(mut self, key: &[u8], value: &[u8]) -> QueryBuilder {
+        if self.has_pair {
+            self.bytes.push(38);
+        } else {
+            self.bytes.push(63);
+        }
+        let k = percent_encode(key);
+        push_all(&mut self.bytes, k.as_slice());
+        self.bytes.push(61);
+        let v = percent_encode(value);
+        push_all(&mut self.bytes, v.as_slice());
+        self.has_pair = true;
+        self
+    }
+
+    /// The finished link.
+    #[total]
+    pub fn finish(self) -> Href {
+        Href { bytes: self.bytes }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Attrs: a run of well-formed, escaped attributes.
+// ---------------------------------------------------------------------------
+
+#[derive(Drop)]
+pub struct Attrs {
+    bytes: Vec<u8>,
+    ghost ok: { specs.IsAttrs bytes },
+}
+
+impl Model for Attrs {
+    ghost Value = { List ℕ };
+    ghost Attrs = { λ bytes. bytes };
+}
+
+impl Attrs {
+    #[total]
+    pub fn new() -> Attrs
+        ensures { result ≡ [] }
+    {
+        Attrs { bytes: Vec::new() }
+    }
+
+    /// Adds ` name="value"` with the value escaped.
+    #[total]
+    pub fn set(mut self, name: AttrName, value: &[u8]) -> Attrs
+        ensures { result ≡ self ++ specs.attribute (specs.attr_bytes name) value.now }
+    {
+        push_attribute(&mut self.bytes, attr_name(name), value);
+        self
+    }
+
+    /// Adds the attribute only for `Some`, like Topcoat's `title=(Option<T>)`.
+    #[total]
+    pub fn set_opt(self, name: AttrName, value: Option<&[u8]>) -> Attrs {
+        match value {
+            Some(value) => self.set(name, value),
+            None => self,
+        }
+    }
+
+    /// Adds ` name` when `on`, like Topcoat's `disabled=(bool)`.
+    #[total]
+    pub fn flag(mut self, flag: Flag, on: bool) -> Attrs
+        ensures { result ≡ cond on (self ++ (32 ∷ specs.flag_bytes flag)) self }
+    {
+        if on {
+            push_flag(&mut self.bytes, flag_name(flag));
+        }
+        self
+    }
+
+    /// Adds a URL-valued attribute, which only an `Href` can fill.
+    #[total]
+    pub fn url(mut self, name: UrlAttr, href: &Href) -> Attrs
+        ensures { result ≡ self ++ specs.attribute (specs.url_attr_bytes name) href.now }
+    {
+        push_attribute(&mut self.bytes, url_attr_name(name), href.bytes.as_slice());
+        self
+    }
+
+    /// Adds ` data-name="value"`, with the value escaped, for a client
+    /// runtime to read. `name` must be lower-case ASCII letters, digits and
+    /// `-` (`is_data_name`), or nothing is added. A `data-*` attribute is
+    /// never an event handler, style or URL, so this opens no injection.
+    #[total]
+    pub fn data(mut self, name: &[u8], value: &[u8]) -> Attrs {
+        if !is_data_name(name) {
+            return self;
+        }
+        let mut full = Vec::new();
+        push_all(&mut full, b"data-");
+        push_all(&mut full, name);
+        push_attribute(&mut self.bytes, full.as_slice(), value);
+        self
+    }
+}
+
+/// Whether `name` may follow `data-`: non-empty, lower-case ASCII letters,
+/// digits and `-`.
+#[total]
+pub fn is_data_name(name: &[u8]) -> bool
+    ensures { result ≡ specs.data_name_ok name.now }
+{
+    if name.len() == 0 {
+        return false;
+    }
+    let mut ok = true;
+    for &b in name {
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+// ---------------------------------------------------------------------------
+// Html: markup that the `specs.IsMarkup` grammar derives.
+// ---------------------------------------------------------------------------
+
+#[derive(Drop)]
+pub struct Html {
+    bytes: Vec<u8>,
+    ghost markup: { specs.IsMarkup bytes },
+}
+
+impl Model for Html {
+    ghost Value = { List ℕ };
+    ghost Html = { λ bytes. bytes };
+}
+
+impl Html {
+    /// No markup.
+    #[total]
+    pub fn empty() -> Html
+        ensures { result ≡ [] }
+    {
+        Html { bytes: Vec::new() }
+    }
+
+    /// `<!DOCTYPE html>`.
+    #[total]
+    pub fn doctype() -> Html {
+        let mut bytes = Vec::new();
+        push_all(&mut bytes, b"<!DOCTYPE html>");
+        Html { bytes }
+    }
+
+    /// A text node: the text, escaped.
+    #[total]
+    pub fn text(text: &[u8]) -> Html
+        ensures { result ≡ specs.escape_text text.now }
+    {
+        Html { bytes: escape_text(text) }
+    }
+
+    /// `<tag attrs>children</tag>`.
+    #[total]
+    pub fn element(tag: Tag, attrs: Attrs, children: Html) -> Html
+        ensures { result ≡ specs.element_bytes (specs.tag_bytes tag) attrs children }
+    {
+        Html { bytes: element_bytes(tag_name(tag), attrs, children.bytes.as_slice()) }
+    }
+
+    /// `<script src="..." defer></script>`: a script file from this origin.
+    /// It takes an `Href`, so never another host, and it has no body, so
+    /// there is still no inline script (the CSP's `script-src 'self'` would
+    /// refuse one anyway).
+    #[total]
+    pub fn script_src(src: &Href) -> Html {
+        let mut attrs = Attrs::new().url(UrlAttr::Src, src);
+        push_flag(&mut attrs.bytes, b"defer");
+        Html { bytes: element_bytes(b"script", attrs, b"") }
+    }
+
+    /// `<table attrs>parts</table>`. Only `Node<InTable>` parts (caption,
+    /// thead, tbody, tfoot) go in a table.
+    #[total]
+    pub fn table(attrs: Attrs, parts: Node<InTable>) -> Html {
+        Html { bytes: element_bytes(b"table", attrs, parts.html.bytes.as_slice()) }
+    }
+
+    /// `<form attrs>items</form>`. Set `method` and `action` in `attrs`
+    /// (the shell's `post_form` and `get_form` do).
+    #[total]
+    pub fn form(attrs: Attrs, items: Node<InForm>) -> Html {
+        Html { bytes: element_bytes(b"form", attrs, items.html.bytes.as_slice()) }
+    }
+
+    /// `<tag attrs>`, for an element with no children.
+    #[total]
+    pub fn void_element(tag: VoidTag, attrs: Attrs) -> Html
+        ensures { result ≡ specs.void_element_bytes (specs.void_tag_bytes tag) attrs }
+    {
+        let mut bytes = Vec::new();
+        bytes.push(60);
+        push_all(&mut bytes, void_tag_name(tag));
+        push_all(&mut bytes, attrs.bytes.as_slice());
+        bytes.push(62);
+        Html { bytes }
+    }
+
+    /// Appends another fragment after this one.
+    #[total]
+    pub fn push(&mut self, next: Html)
+        ensures { self.new ≡ self.old ++ next }
+    {
+        push_all(&mut self.bytes, next.bytes.as_slice());
+    }
+
+    /// The escape hatch. The caller has to prove that the bytes are markup
+    /// that the grammar derives, so no unproved call can be part of a proved
+    /// program. The shell does not re-export it, and the example doesn't use it.
+    #[total]
+    pub fn dangerous_raw_html(bytes: Vec<u8>) -> Html
+        requires { specs.IsMarkup bytes }
+    {
+        Html { bytes }
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now }
+    {
+        self.bytes.as_slice()
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// `<name attrs>children</name>`. `name` is a valid name (every caller
+/// passes a literal or a `tag_name`), so the result is `IsMarkup` when the
+/// children are.
+#[total]
+fn element_bytes(name: &'static [u8], attrs: Attrs, children: &[u8]) -> Vec<u8>
+    requires { specs.valid_name name.now ≡ true }
+    ensures markup { specs.IsMarkup children.now → specs.IsMarkup result }
+    ensures bytes { result ≡ specs.element_bytes name.now attrs children.now }
+{
+    let mut bytes = Vec::new();
+    bytes.push(60);
+    push_all(&mut bytes, name);
+    push_all(&mut bytes, attrs.bytes.as_slice());
+    bytes.push(62);
+    push_all(&mut bytes, children);
+    bytes.push(60);
+    bytes.push(47);
+    push_all(&mut bytes, name);
+    bytes.push(62);
+    bytes
+}
+
+// ---------------------------------------------------------------------------
+// Node<C>: markup that may only go in the context `C`. Valid nesting for
+// tables and forms by types. `Html` stays the untyped flow context; these
+// contexts are the exceptions:
+//
+//   Html::table      takes Node<InTable>      (caption, thead, tbody, tfoot)
+//   thead/tbody/tfoot take Node<InRowGroup>   (tr)
+//   tr               takes Node<InRow>        (th, td)
+//   th/td            take Html                (any flow)
+//   Html::form       takes Node<InForm>       (label, input, textarea,
+//                                             button, select, fieldset,
+//                                             groups of items, any flow)
+//   select           takes Node<InSelect>     (option)
+//
+// The table elements are not in `Tag`/`VoidTag`, so these builders are the
+// only way to make them, and a row outside a table or a cell outside a row
+// can't be written. (`form`, `button` and `input` are also in `Tag`/`VoidTag`
+// for client islands; see `Tag`.) A `Node<InForm>` may also leave for
+// flow (`into_flow`): labels and inputs are valid there too. Not enforced:
+// a `form` inside a form (a form is `Html`, and `Node::flow` takes any
+// `Html`), and phrasing-versus-flow content in general.
+// ---------------------------------------------------------------------------
+
+/// Context marker: the children of `<table>`.
+#[derive(Drop)]
+pub struct InTable;
+/// Context marker: the children of `<thead>`, `<tbody>` and `<tfoot>`.
+#[derive(Drop)]
+pub struct InRowGroup;
+/// Context marker: the children of `<tr>`.
+#[derive(Drop)]
+pub struct InRow;
+/// Context marker: the content of a `<form>`.
+#[derive(Drop)]
+pub struct InForm;
+/// Context marker: the children of `<select>`.
+#[derive(Drop)]
+pub struct InSelect;
+
+/// Markup for the context `C`. Its `Html` keeps the `IsMarkup` invariant;
+/// `C` only says where it may go.
+#[derive(Drop)]
+pub struct Node<C> {
+    html: Html,
+    context: PhantomData<C>,
+}
+
+impl<C> Model for Node<C> {
+    ghost Value = { List ℕ };
+    ghost Node = { λ html context. html };
+}
+
+impl<C> Node<C> {
+    /// No markup.
+    #[total]
+    pub fn empty() -> Node<C>
+        ensures { result ≡ [] }
+    {
+        Node { html: Html::empty(), context: PhantomData }
+    }
+
+    /// Appends another node of the same context.
+    #[total]
+    pub fn push(&mut self, next: Node<C>)
+        ensures { self.new ≡ self.old ++ next }
+    {
+        self.html.push(next.html);
+    }
+
+    #[total]
+    fn of(bytes: Vec<u8>) -> Node<C>
+        requires { specs.IsMarkup bytes }
+        ensures { result ≡ bytes }
+    {
+        Node { html: Html { bytes }, context: PhantomData }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.html.as_bytes()
+    }
+}
+
+impl Node<InTable> {
+    #[total]
+    pub fn caption(attrs: Attrs, children: Html) -> Node<InTable> {
+        Node::of(element_bytes(b"caption", attrs, children.bytes.as_slice()))
+    }
+
+    #[total]
+    pub fn thead(attrs: Attrs, rows: Node<InRowGroup>) -> Node<InTable> {
+        Node::of(element_bytes(b"thead", attrs, rows.html.bytes.as_slice()))
+    }
+
+    #[total]
+    pub fn tbody(attrs: Attrs, rows: Node<InRowGroup>) -> Node<InTable> {
+        Node::of(element_bytes(b"tbody", attrs, rows.html.bytes.as_slice()))
+    }
+
+    #[total]
+    pub fn tfoot(attrs: Attrs, rows: Node<InRowGroup>) -> Node<InTable> {
+        Node::of(element_bytes(b"tfoot", attrs, rows.html.bytes.as_slice()))
+    }
+}
+
+impl Node<InRowGroup> {
+    #[total]
+    pub fn tr(attrs: Attrs, cells: Node<InRow>) -> Node<InRowGroup> {
+        Node::of(element_bytes(b"tr", attrs, cells.html.bytes.as_slice()))
+    }
+}
+
+impl Node<InRow> {
+    #[total]
+    pub fn th(attrs: Attrs, children: Html) -> Node<InRow> {
+        Node::of(element_bytes(b"th", attrs, children.bytes.as_slice()))
+    }
+
+    #[total]
+    pub fn td(attrs: Attrs, children: Html) -> Node<InRow> {
+        Node::of(element_bytes(b"td", attrs, children.bytes.as_slice()))
+    }
+}
+
+impl Node<InForm> {
+    #[total]
+    pub fn label(attrs: Attrs, children: Html) -> Node<InForm> {
+        Node::of(element_bytes(b"label", attrs, children.bytes.as_slice()))
+    }
+
+    /// `<input attrs>`.
+    #[total]
+    pub fn input(attrs: Attrs) -> Node<InForm> {
+        let mut bytes = Vec::new();
+        bytes.push(60);
+        push_all(&mut bytes, b"input");
+        push_all(&mut bytes, attrs.bytes.as_slice());
+        bytes.push(62);
+        Node::of(bytes)
+    }
+
+    /// `<textarea attrs>value</textarea>`, the value escaped.
+    #[total]
+    pub fn textarea(attrs: Attrs, value: &[u8]) -> Node<InForm>
+        ensures { result ≡ specs.element_bytes (116 ∷ 101 ∷ 120 ∷ 116 ∷ 97 ∷ 114 ∷ 101 ∷ 97 ∷ []) attrs (specs.escape_text value.now) }
+    {
+        let text = escape_text(value);
+        Node::of(element_bytes(b"textarea", attrs, text.as_slice()))
+    }
+
+    #[total]
+    pub fn button(attrs: Attrs, children: Html) -> Node<InForm> {
+        Node::of(element_bytes(b"button", attrs, children.bytes.as_slice()))
+    }
+
+    #[total]
+    pub fn select(attrs: Attrs, options: Node<InSelect>) -> Node<InForm>
+        ensures { result ≡ specs.element_bytes (115 ∷ 101 ∷ 108 ∷ 101 ∷ 99 ∷ 116 ∷ []) attrs options }
+    {
+        Node::of(element_bytes(b"select", attrs, options.html.bytes.as_slice()))
+    }
+
+    /// `<fieldset attrs><legend>legend</legend>items</fieldset>`.
+    #[total]
+    pub fn fieldset(attrs: Attrs, legend: Html, items: Node<InForm>) -> Node<InForm> {
+        let mut inner = element_bytes(b"legend", Attrs::new(), legend.bytes.as_slice());
+        push_all(&mut inner, items.html.bytes.as_slice());
+        Node::of(element_bytes(b"fieldset", attrs, inner.as_slice()))
+    }
+
+    /// Form items inside a flow element, such as `<p>` or `<div>`.
+    #[total]
+    pub fn group(tag: Tag, attrs: Attrs, items: Node<InForm>) -> Node<InForm> {
+        Node::of(element_bytes(tag_name(tag), attrs, items.html.bytes.as_slice()))
+    }
+
+    /// Any flow content inside a form (help text, headings, lists).
+    #[total]
+    pub fn flow(html: Html) -> Node<InForm> {
+        Node { html, context: PhantomData }
+    }
+
+    /// Labels and inputs are valid in flow content too (for example an
+    /// input tied to a form elsewhere with `form=`).
+    #[total]
+    pub fn into_flow(self) -> Html
+        ensures { result ≡ self }
+    {
+        self.html
+    }
+}
+
+impl Node<InSelect> {
+    /// `<option attrs>label</option>`, the label escaped.
+    #[total]
+    pub fn option(attrs: Attrs, label: &[u8]) -> Node<InSelect>
+        ensures { result ≡ specs.element_bytes (111 ∷ 112 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []) attrs (specs.escape_text label.now) }
+    {
+        let text = escape_text(label);
+        Node::of(element_bytes(b"option", attrs, text.as_slice()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Response headers: fixed names, values with no line break.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub enum HeaderName {
+    ContentType, Location, CacheControl, Allow, Vary,
+    XContentTypeOptions, ContentSecurityPolicy, ReferrerPolicy, XFrameOptions,
+    /// On a fragment answer to a write: where a full-page client would have
+    /// been redirected, so a client runtime can update the address bar.
+    CascabelLocation,
+}
+
+#[total]
+pub fn header_name(name: HeaderName) -> &'static [u8] {
+    match name {
+        HeaderName::ContentType => b"Content-Type",
+        HeaderName::Location => b"Location",
+        HeaderName::CacheControl => b"Cache-Control",
+        HeaderName::Allow => b"Allow",
+        HeaderName::Vary => b"Vary",
+        HeaderName::XContentTypeOptions => b"X-Content-Type-Options",
+        HeaderName::ContentSecurityPolicy => b"Content-Security-Policy",
+        HeaderName::ReferrerPolicy => b"Referrer-Policy",
+        HeaderName::XFrameOptions => b"X-Frame-Options",
+        HeaderName::CascabelLocation => b"X-Cascabel-Location",
+    }
+}
+
+/// A header value: no byte below 0x20 but tab, and no DEL, so no CR or LF.
+#[derive(Drop, Clone)]
+pub struct HeaderValue {
+    bytes: Vec<u8>,
+    ghost clean: { specs.header_value_ok bytes ≡ true },
+}
+
+/// Whether `bytes` would be a valid `HeaderValue`.
+#[total]
+pub fn is_header_value(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.header_value_ok bytes.now }
+{
+    let mut ok = true;
+    for &b in bytes {
+        if (b < 32 && b != 9) || b == 127 {
+            ok = false;
+        }
+    }
+    ok
+}
+
+impl HeaderValue {
+    /// Gives `None` if the value holds a control byte, such as CR or LF.
+    #[total]
+    pub fn new(value: &[u8]) -> Option<HeaderValue> {
+        if !is_header_value(value) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        push_all(&mut bytes, value);
+        Some(HeaderValue { bytes })
+    }
+
+    /// A link is always a valid value (its bytes are a subset).
+    #[total]
+    pub fn from_href(href: &Href) -> HeaderValue {
+        let mut bytes = Vec::new();
+        push_all(&mut bytes, href.bytes.as_slice());
+        HeaderValue { bytes }
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+}
+
+/// Appends `Name: value\r\n`. Since the value can't hold CR or LF, this
+/// can't start another header or the body.
+#[total]
+pub fn push_header(out: &mut Vec<u8>, name: HeaderName, value: &HeaderValue) {
+    push_all(out, header_name(name));
+    out.push(58);
+    out.push(32);
+    push_all(out, value.bytes.as_slice());
+    out.push(13);
+    out.push(10);
+}

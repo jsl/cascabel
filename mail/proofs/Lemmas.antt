@@ -1,0 +1,162 @@
+-- Lemmas about the specs that the code of src/ needs: base64 read from an index on, its
+-- length and alphabet; the fold automaton and clean bytes; addresses over a concatenation;
+-- MIME line lengths; dot-stuffing and its inverse; the UTF-8 automaton over a concatenation.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from native.List use get_elem?, drop_of_length-le
+from Rattle.cascabel_mail.specs use
+    base64, b64_char, is_b64_char, ctl, no_ctl, fold_step, fold_run, addr_byte, all_addr, name_byte, all_name,
+    utf8_run, utf8_step, wrap, no_breaks, lines_ok, stuff, unstuff, dot_step, dot_run
+
+-- ---------------------------------------------------------------------------
+-- Clean bytes and the fold automaton
+-- ---------------------------------------------------------------------------
+
+pub fold-append : (s : ℕ) (xs ys : List ℕ) → fold_run s (xs ++ ys) ≡ fold_run (fold_run s xs) ys
+fold-append s [] ys = refl
+fold-append s (x ∷ rest) ys = fold-append (fold_step s x) rest ys
+
+pub clean-fold : (xs : List ℕ) → no_ctl xs ≡ true → fold_run 0 xs ≡ 0
+clean-fold [] p = refl
+clean-fold (x ∷ rest) p =
+    let tail : no_ctl rest ≡ true = grind (p) in
+    let r = clean-fold rest tail in
+    grind (p, r)
+
+pub fold-push-clean : (xs ys : List ℕ) → fold_run 0 xs ≡ 0 → no_ctl ys ≡ true → fold_run 0 (xs ++ ys) ≡ 0
+fold-push-clean xs ys a b = grind (fold-append 0 xs ys, a, clean-fold ys b)
+
+pub fold-push-byte : (xs : List ℕ) (b : ℕ) → fold_run 0 xs ≡ 0 → ctl b ≡ false → fold_run 0 (xs ++ (b ∷ [])) ≡ 0
+fold-push-byte xs b a c = grind (fold-append 0 xs (b ∷ []), a, c)
+
+pub fold-push-fold : (xs : List ℕ) → fold_run 0 xs ≡ 0
+    → fold_run 0 (((xs ++ (13 ∷ [])) ++ (10 ∷ [])) ++ (32 ∷ [])) ≡ 0
+fold-push-fold xs a =
+    let e1 = fold-append 0 (xs ++ (13 ∷ [])) (10 ∷ []) in
+    let e2 = fold-append 0 ((xs ++ (13 ∷ [])) ++ (10 ∷ [])) (32 ∷ []) in
+    let e0 = fold-append 0 xs (13 ∷ []) in
+    grind (a, e0, e1, e2)
+
+pub addr-clean : (xs : List ℕ) → all_addr xs ≡ true → no_ctl xs ≡ true
+addr-clean [] p = refl
+addr-clean (x ∷ rest) p =
+    let tail : all_addr rest ≡ true = grind (p) in
+    let r = addr-clean rest tail in
+    grind (p, r)
+
+pub all_addr-append : (xs ys : List ℕ) → all_addr (xs ++ ys) ≡ (all_addr xs && all_addr ys)
+all_addr-append [] ys = refl
+all_addr-append (x ∷ rest) ys = let r = all_addr-append rest ys in grind (r)
+
+-- ---------------------------------------------------------------------------
+-- Base64
+-- ---------------------------------------------------------------------------
+
+pub b64_char-clean : (v : ℕ) → ctl (b64_char v) ≡ false
+b64_char-clean v = grind
+
+pub b64_char-nobreak : (v : ℕ) → (not (eqb (b64_char v) 13) && not (eqb (b64_char v) 10)) ≡ true
+b64_char-nobreak v = grind
+
+pub base64-clean : (xs : List ℕ) → no_ctl (base64 xs) ≡ true
+base64-clean [] = refl
+base64-clean (a ∷ []) = grind (b64_char-clean (a / 4), b64_char-clean ((a % 4) * 16))
+base64-clean (a ∷ b ∷ []) =
+    grind (b64_char-clean (a / 4), b64_char-clean ((a % 4) * 16 + b / 16), b64_char-clean ((b % 16) * 4))
+base64-clean (a ∷ b ∷ c ∷ rest) =
+    grind (b64_char-clean (a / 4), b64_char-clean ((a % 4) * 16 + b / 16), b64_char-clean ((b % 16) * 4 + c / 64),
+           b64_char-clean (c % 64), base64-clean rest)
+
+pub base64-nobreaks : (xs : List ℕ) → no_breaks (base64 xs) ≡ true
+base64-nobreaks [] = refl
+base64-nobreaks (a ∷ []) = grind (b64_char-nobreak (a / 4), b64_char-nobreak ((a % 4) * 16))
+base64-nobreaks (a ∷ b ∷ []) =
+    grind (b64_char-nobreak (a / 4), b64_char-nobreak ((a % 4) * 16 + b / 16), b64_char-nobreak ((b % 16) * 4))
+base64-nobreaks (a ∷ b ∷ c ∷ rest) =
+    grind (b64_char-nobreak (a / 4), b64_char-nobreak ((a % 4) * 16 + b / 16),
+           b64_char-nobreak ((b % 16) * 4 + c / 64), b64_char-nobreak (c % 64), base64-nobreaks rest)
+
+pub base64-length : (xs : List ℕ) → length (base64 xs) ≡ 4 * ((length xs + 2) / 3)
+base64-length [] = refl
+base64-length (a ∷ []) = refl
+base64-length (a ∷ b ∷ []) = refl
+base64-length (a ∷ b ∷ c ∷ rest) = let r = base64-length rest in grind (r)
+
+-- The loop of `base64_encode`: three bytes at `i`, two at the end, one at the end, none.
+pub base64-drop3 : (xs : List ℕ) (i a b c : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → get_elem? xs (i + 2) ≡ Some c
+    → base64 (drop i xs) ≡ b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4 + c / 64)
+        ∷ b64_char (c % 64) ∷ base64 (drop (i + 3) xs)
+base64-drop3 xs i a b c e0 e1 e2 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let s : drop i xs ≡ a ∷ b ∷ c ∷ drop (i + 3) xs = grind (d0, d1, d2) in
+    grind (s)
+
+pub base64-drop2 : (xs : List ℕ) (i a b : ℕ) → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → length xs ≤ i + 2
+    → base64 (drop i xs) ≡ b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4) ∷ 61 ∷ []
+base64-drop2 xs i a b e0 e1 end =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let z : drop (i + 2) xs ≡ [] = drop_of_length-le xs {i = i + 2} end in
+    let s : drop i xs ≡ a ∷ b ∷ [] = grind (d0, d1, z) in
+    grind (s)
+
+pub base64-drop1 : (xs : List ℕ) (i a : ℕ) → get_elem? xs i ≡ Some a → length xs ≤ i + 1
+    → base64 (drop i xs) ≡ b64_char (a / 4) ∷ b64_char ((a % 4) * 16) ∷ 61 ∷ 61 ∷ []
+base64-drop1 xs i a e0 end =
+    let d0 = drop_next xs i e0 in
+    let z : drop (i + 1) xs ≡ [] = drop_of_length-le xs {i = i + 1} end in
+    let s : drop i xs ≡ a ∷ [] = grind (d0, z) in
+    grind (s)
+
+pub base64-drop0 : (xs : List ℕ) (i : ℕ) → length xs ≤ i → base64 (drop i xs) ≡ []
+base64-drop0 xs i end = let z : drop i xs ≡ [] = drop_of_length-le xs {i = i} end in grind (z)
+
+-- ---------------------------------------------------------------------------
+-- MIME lines
+-- ---------------------------------------------------------------------------
+
+pub wrap-lines : (c : ℕ) (xs : List ℕ) → c ≤ 76 → no_breaks xs ≡ true → lines_ok c (wrap c xs) ≡ true
+wrap-lines c [] le nb = grind
+wrap-lines c (b ∷ rest) le nb =
+    let tail : no_breaks rest ≡ true = grind (nb) in
+    let one = wrap-lines 1 rest (grind) tail in
+    let next = wrap-lines (c + 1) rest in
+    grind (nb, le, one, next, tail)
+
+pub base64-lines : (xs : List ℕ) → lines_ok 0 (wrap 0 (base64 xs)) ≡ true
+base64-lines xs = wrap-lines 0 (base64 xs) (grind) (base64-nobreaks xs)
+
+-- ---------------------------------------------------------------------------
+-- Dot-stuffing
+-- ---------------------------------------------------------------------------
+
+pub unstuff-stuff : (s : Bool) (xs : List ℕ) → unstuff s (stuff s xs) ≡ xs
+unstuff-stuff s [] = refl
+unstuff-stuff s (b ∷ rest) =
+    let r1 = unstuff-stuff false rest in
+    let r2 = unstuff-stuff (eqb b 10) rest in
+    grind (r1, r2)
+
+pub stuff-safe : (s : Bool) (xs : List ℕ) → ltb (dot_run (cond s 1 0) (stuff s xs)) 2 ≡ true
+stuff-safe s [] = grind
+stuff-safe s (b ∷ rest) =
+    let r1 = stuff-safe false rest in
+    let r2 = stuff-safe (eqb b 10) rest in
+    grind (r1, r2)
+
+-- ---------------------------------------------------------------------------
+-- UTF-8
+-- ---------------------------------------------------------------------------
+
+pub run-append : (s : ℕ) (xs ys : List ℕ) → utf8_run s (xs ++ ys) ≡ utf8_run (utf8_run s xs) ys
+run-append s [] ys = refl
+run-append s (x ∷ rest) ys = run-append (utf8_step s x) rest ys

@@ -1,0 +1,415 @@
+// `eval`: one Wasm function that evaluates every expression node of the
+// island, in order, into a frame of 8-byte slots (WASM-DESIGN.md §9.2,
+// "value frames"). The code for node `i` reads its operands' slots, computes,
+// and stores slot `i`, leaving the operand stack empty: this is the shape of
+// `client_expr::eval_all` (a forward loop over `nodes()`), and of the per-node
+// contract P4 of §11 (`specs/Correct.antt`, `node_code_correct`, a named hole).
+//
+// eval(frame: i32, model: i32, now: i64, arg_i: i64, arg_s: i32,
+//      item_i: i64, item_s: i32, index: i64,
+//      arg_rec: i32, arg_shape: i32, arg_err_code: i64, arg_err_ptr: i32)
+//
+// `model` points at 8-byte field slots (a model region, or the arena copy a
+// step builds). The caller passes `arg_i = 0` / `arg_s = EMPTY` / `arg_rec = 0` /
+// `arg_shape = NONE` / `arg_err_code = 0` / `arg_err_ptr = 0` unless the
+// message's argument fits, and `item_i = 0` / `item_s = EMPTY` /
+// `index = 0` outside an `Each`, which is exactly what `client_expr`'s
+// `Arg::None` and `Value::Int(0)` item read as.
+
+use client_expr::{BinOp, Checked, Node, Ty, UnOp, MAX_INT_DIGITS};
+use crate::ast::{Func, Rel32, Rel64, Bin64, ValType};
+use crate::lib_wasm::{Code, Lay, Types, F_CLAMP, F_CONCAT, F_DIV, F_ERRISSUE, F_MUL, F_NTHI, F_NTHS, F_NUM, F_PUSHI, F_PUSHS, F_REM, F_REMOVE, F_STREQ, MAX_I};
+use crate::link::Statics;
+
+#[total]
+fn clamp_const(n: i64) -> i64 {
+    if n > MAX_I { MAX_I } else if n < 0 - MAX_I { 0 - MAX_I } else { n }
+}
+
+#[total]
+fn is_ty(a: Ty, b: Ty) -> bool {
+    match (a, b) {
+        (Ty::Int, Ty::Int) => true,
+        (Ty::Bool, Ty::Bool) => true,
+        (Ty::Str, Ty::Str) => true,
+        (Ty::Ints, Ty::Ints) => true,
+        (Ty::Strs, Ty::Strs) => true,
+        _ => false,
+    }
+}
+
+/// Slot `j` of the frame (param 0) onto the stack, as i64.
+#[total]
+fn slot(c: &mut Code, j: u32)
+    requires { j < 536870912 }
+{
+    c.lg(0);
+    c.ld64(8 * j);
+}
+
+/// Slot `j` as an i32 address.
+#[total]
+fn addr(c: &mut Code, j: u32)
+    requires { j < 536870912 }
+{
+    slot(c, j);
+    c.wrap();
+}
+
+/// Slot `j` as an i32 truth value 0 / 1.
+#[total]
+fn truth(c: &mut Code, j: u32)
+    requires { j < 536870912 }
+{
+    slot(c, j);
+    c.truth();
+}
+
+#[total]
+fn slot_or_trap(c: &mut Code, j: u32) {
+    if j < 536870912 {
+        slot(c, j);
+    } else {
+        c.trap();
+        c.k64(0);
+    }
+}
+
+#[total]
+fn addr_or_trap(c: &mut Code, j: u32) {
+    if j < 536870912 {
+        addr(c, j);
+    } else {
+        c.trap();
+        c.k32(0);
+    }
+}
+
+#[total]
+fn truth_or_trap(c: &mut Code, j: u32) {
+    if j < 536870912 {
+        truth(c, j);
+    } else {
+        c.trap();
+        c.k32(0);
+    }
+}
+
+#[total]
+fn ty_of_slice(types: &[Ty], j: u32) -> Ty {
+    let k = j as usize;
+    if k < types.len() { types[k] } else { Ty::Int }
+}
+
+/// The locals of `int_text`, allocated once per `eval` and only when an
+/// island uses `IsInt` or `ToInt`, so every other island's `eval` (and
+/// module) is byte-identical to the code before these operators existed.
+#[derive(Clone, Copy)]
+struct TextLocals { p: u32, n: u32, i: u32, ok: u32, neg: u32, v: u32 }
+
+fn uses_int_text(nodes: &[Node]) -> bool {
+    for n in nodes.iter() {
+        match *n {
+            Node::Un(UnOp::IsInt, _) => return true,
+            Node::Un(UnOp::ToInt, _) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn uses_rec(nodes: &[Node]) -> bool {
+    for n in nodes.iter() {
+        match *n {
+            Node::RecInt(_) | Node::RecBool(_) | Node::RecStr(_) | Node::RecInts(_) | Node::RecStrs(_) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[total]
+fn rec_default(l: &Lay, want: Ty) -> i64 {
+    match want {
+        Ty::Int | Ty::Bool => 0,
+        Ty::Str | Ty::Ints | Ty::Strs => l.empty as i64,
+    }
+}
+
+/// Reads field `ck.strings()[name_idx]` of the validated record in `arg_rec`
+/// (param 8) when `arg_shape` (param 9) matches a shape having that field at
+/// type `want`; otherwise returns `rec_default(l, want)`. Leaves one i64 on the stack.
+fn rec_read(c: &mut Code, ck: &Checked, strings: &[Vec<u8>], l: &Lay, rec_tmp: Option<u32>, name_idx: u32, want: Ty) {
+    let def = rec_default(l, want);
+    let ni = name_idx as usize;
+    if ni >= strings.len() {
+        c.k64(def);
+        return;
+    }
+    let name = strings[ni].as_slice();
+    let shapes = ck.shapes();
+    let mut matches_s: Vec<u32> = Vec::new();
+    let mut matches_f: Vec<u32> = Vec::new();
+    let mut s = 0;
+    while s < shapes.len() {
+        match shapes[s].index_of(name) {
+            Some(fi) => {
+                let typed = match shapes[s].ty(fi) {
+                    Some(t) => is_ty(t, want),
+                    None => false,
+                };
+                if typed && s <= 0xFFFF_FFFF && fi < 536870912 {
+                    matches_s.push(s as u32);
+                    matches_f.push(fi as u32);
+                }
+            }
+            None => {}
+        }
+        s += 1;
+    }
+    if matches_s.len() == 0 {
+        c.k64(def);
+        return;
+    }
+    let rt = match rec_tmp {
+        Some(r) => r,
+        None => {
+            c.trap();
+            c.k64(def);
+            return;
+        }
+    };
+    c.k64(def);
+    c.ls(rt);
+    c.lg(8);
+    c.if_();
+    let mut k = 0;
+    while k < matches_s.len() && k < matches_f.len() {
+        let fi = matches_f[k];
+        if fi < 536870912 {
+            c.lg(9);
+            c.k32(matches_s[k]);
+            c.rel32(Rel32::Eq);
+            c.if_();
+            c.lg(8);
+            c.ld64(8 * fi);
+            c.ls(rt);
+            c.end();
+        }
+        k += 1;
+    }
+    c.end();
+    c.lg(rt);
+}
+
+/// Inline: the Str in slot `a` read as `-?[0-9]{1,MAX_INT_DIGITS}`
+/// (`client_expr::int_text_ok` / `int_text_value`). Leaves the stack empty;
+/// sets `ok` (i32 0 / 1), `neg` (i32) and `v` (i64, the digits' value, below
+/// 10^15, so no clamp and no overflow). Reads only bytes 4 .. 4 + len of the
+/// object, like `str_eq`.
+#[total]
+fn int_text(c: &mut Code, x: TextLocals, a: u32)
+    requires { a < 536870912 }
+{
+    let v = x.v;
+    addr(c, a); c.ls(x.p);
+    c.lg(x.p); c.ld32(0); c.ls(x.n);
+    // neg = n > 0 && byte 0 == '-'
+    c.k32(0); c.ls(x.neg);
+    c.lg(x.n); c.if_();
+    c.lg(x.p); c.ld8(4); c.k32(45); c.rel32(Rel32::Eq); c.ls(x.neg);
+    c.end();
+    c.lg(x.neg); c.ls(x.i);
+    // ok = 1 <= n - i <= MAX_DIGITS, i.e. (n - i - 1) <u MAX_DIGITS (n >= i)
+    c.lg(x.n); c.lg(x.i); c.sub32(); c.k32(1); c.sub32(); c.k32(MAX_INT_DIGITS as u32); c.rel32(Rel32::LtU); c.ls(x.ok);
+    c.k64(0); c.ls(v);
+    c.block();
+    c.lg(x.ok); c.eqz32(); c.br_if(0);
+    c.loop_();
+    c.lg(x.i); c.lg(x.n); c.rel32(Rel32::GeU); c.br_if(1);
+    // d = byte - '0'; not a digit when d >u 9
+    c.lg(x.p); c.lg(x.i); c.add32(); c.ld8(4); c.k32(48); c.sub32(); c.k32(9); c.rel32(Rel32::GtU);
+    c.if_(); c.k32(0); c.ls(x.ok); c.br(2); c.end();
+    c.lg(v); c.k64(10); c.bin64(Bin64::Mul);
+    c.lg(x.p); c.lg(x.i); c.add32(); c.ld8(4); c.k32(48); c.sub32(); c.ext(); c.bin64(Bin64::Add); c.ls(v);
+    c.inc(x.i, 1);
+    c.br(0);
+    c.end();
+    c.end();
+}
+
+/// The value of node `i` onto the stack (one i64).
+fn node_value(
+    c: &mut Code,
+    ck: &Checked,
+    nodes: &[Node],
+    types: &[Ty],
+    strings: &[Vec<u8>],
+    st: &Statics,
+    l: &Lay,
+    tl: Option<TextLocals>,
+    rec_tmp: Option<u32>,
+    i: usize,
+)
+    requires { i < length nodes.now }
+{
+    match nodes[i] {
+        Node::Int(n) => c.k64(clamp_const(n)),
+        Node::Bool(b) => c.k64(if b { 1 } else { 0 }),
+        Node::Str(s) => {
+            let si = s as usize;
+            let a = if si < strings.len() { st.find(strings[si].as_slice()) } else { l.empty };
+            c.k64(a as i64);
+        }
+        Node::EmptyInts => c.k64(l.empty as i64),
+        Node::EmptyStrs => c.k64(l.empty as i64),
+        Node::Field(f) => {
+            if f < l.fields {
+                c.lg(1);
+                c.ld64(8 * f);
+            } else {
+                c.trap();
+                c.k64(0);
+            }
+        }
+        Node::Now => { c.lg(2); c.call(F_CLAMP); }
+        Node::ArgInt => { c.lg(3); c.call(F_CLAMP); }
+        Node::ArgStr => { c.lg(4); c.ext(); }
+        Node::ItemInt => { c.lg(5); c.call(F_CLAMP); }
+        Node::ItemStr => { c.lg(6); c.ext(); }
+        Node::Index => { c.lg(7); c.call(F_CLAMP); }
+        Node::Un(op, a) => match op {
+            UnOp::Not => { slot_or_trap(c, a); c.eqz64(); c.ext(); }
+            UnOp::Neg => { c.k64(0); slot_or_trap(c, a); c.bin64(Bin64::Sub); }
+            UnOp::Show => { slot_or_trap(c, a); c.k32(0); c.call(F_NUM); c.ext(); }
+            UnOp::Pad2 => { slot_or_trap(c, a); c.k32(1); c.call(F_NUM); c.ext(); }
+            UnOp::IsEmpty => { addr_or_trap(c, a); c.ld32(0); c.eqz32(); c.ext(); }
+            UnOp::Len => { addr_or_trap(c, a); c.ld32(0); c.ext(); }
+            // the byte count (below 2^32, so `clamp` is the identity)
+            UnOp::Utf8Len => { addr_or_trap(c, a); c.ld32(0); c.ext(); }
+            UnOp::IsInt => match tl {
+                Some(x) => {
+                    if a < 536870912 {
+                        int_text(c, x, a);
+                        c.lg(x.ok); c.ext();
+                    } else {
+                        c.trap();
+                        c.k64(0);
+                    }
+                }
+                None => c.trap(),
+            },
+            UnOp::ToInt => match tl {
+                Some(x) => {
+                    if a < 536870912 {
+                        let v = x.v;
+                        int_text(c, x, a);
+                        // ok ? (neg ? -v : v) : 0
+                        c.k64(0); c.lg(v); c.bin64(Bin64::Sub); c.lg(v); c.lg(x.neg); c.i(crate::ast::Instr::Select);
+                        c.k64(0); c.lg(x.ok); c.i(crate::ast::Instr::Select);
+                    } else {
+                        c.trap();
+                        c.k64(0);
+                    }
+                }
+                None => c.trap(),
+            },
+        },
+        Node::Bin(op, a, b) => match op {
+            BinOp::Add => { slot_or_trap(c, a); slot_or_trap(c, b); c.bin64(Bin64::Add); c.call(F_CLAMP); }
+            BinOp::Sub => { slot_or_trap(c, a); slot_or_trap(c, b); c.bin64(Bin64::Sub); c.call(F_CLAMP); }
+            BinOp::Mul => { slot_or_trap(c, a); slot_or_trap(c, b); c.call(F_MUL); }
+            BinOp::Div => { slot_or_trap(c, a); slot_or_trap(c, b); c.call(F_DIV); }
+            BinOp::Rem => { slot_or_trap(c, a); slot_or_trap(c, b); c.call(F_REM); }
+            BinOp::Min => { slot_or_trap(c, a); slot_or_trap(c, b); slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::LtS); c.i(crate::ast::Instr::Select); }
+            BinOp::Max => { slot_or_trap(c, a); slot_or_trap(c, b); slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::GtS); c.i(crate::ast::Instr::Select); }
+            BinOp::Lt => { slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::LtS); c.ext(); }
+            BinOp::Le => { slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::LeS); c.ext(); }
+            BinOp::Gt => { slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::GtS); c.ext(); }
+            BinOp::Ge => { slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::GeS); c.ext(); }
+            BinOp::Eq => {
+                if is_ty(ty_of_slice(types, a), Ty::Str) {
+                    addr_or_trap(c, a); addr_or_trap(c, b); c.call(F_STREQ); c.ext();
+                } else {
+                    slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::Eq); c.ext();
+                }
+            }
+            BinOp::Ne => {
+                if is_ty(ty_of_slice(types, a), Ty::Str) {
+                    addr_or_trap(c, a); addr_or_trap(c, b); c.call(F_STREQ); c.eqz32(); c.ext();
+                } else {
+                    slot_or_trap(c, a); slot_or_trap(c, b); c.rel64(Rel64::Ne); c.ext();
+                }
+            }
+            BinOp::And => { truth_or_trap(c, a); truth_or_trap(c, b); c.and32(); c.ext(); }
+            BinOp::Or => { truth_or_trap(c, a); truth_or_trap(c, b); c.or32(); c.ext(); }
+            BinOp::Concat => { addr_or_trap(c, a); addr_or_trap(c, b); c.call(F_CONCAT); c.ext(); }
+            BinOp::Push => {
+                if is_ty(ty_of_slice(types, a), Ty::Ints) {
+                    addr_or_trap(c, a); slot_or_trap(c, b); c.call(F_PUSHI); c.ext();
+                } else {
+                    addr_or_trap(c, a); addr_or_trap(c, b); c.call(F_PUSHS); c.ext();
+                }
+            }
+            BinOp::RemoveAt => {
+                let w: u32 = if is_ty(ty_of_slice(types, a), Ty::Ints) { 8 } else { 4 };
+                addr_or_trap(c, a); slot_or_trap(c, b); c.k32(w); c.call(F_REMOVE); c.ext();
+            }
+            BinOp::Nth => {
+                if is_ty(ty_of_slice(types, a), Ty::Ints) {
+                    addr_or_trap(c, a); slot_or_trap(c, b); c.call(F_NTHI);
+                } else {
+                    addr_or_trap(c, a); slot_or_trap(c, b); c.call(F_NTHS); c.ext();
+                }
+            }
+        },
+        Node::If(k, a, b) => { slot_or_trap(c, a); slot_or_trap(c, b); truth_or_trap(c, k); c.i(crate::ast::Instr::Select); }
+        Node::RecInt(s) => rec_read(c, ck, strings, l, rec_tmp, s, Ty::Int),
+        Node::RecBool(s) => rec_read(c, ck, strings, l, rec_tmp, s, Ty::Bool),
+        Node::RecStr(s) => rec_read(c, ck, strings, l, rec_tmp, s, Ty::Str),
+        Node::RecInts(s) => rec_read(c, ck, strings, l, rec_tmp, s, Ty::Ints),
+        Node::RecStrs(s) => rec_read(c, ck, strings, l, rec_tmp, s, Ty::Strs),
+        Node::ErrCode => { c.lg(10); c.call(F_CLAMP); }
+        Node::ErrIssue(s) => {
+            let si = s as usize;
+            let addr = if si < strings.len() { st.find(strings[si].as_slice()) } else { l.empty };
+            c.lg(11);
+            c.k32(addr);
+            c.call(F_ERRISSUE);
+            c.ext();
+        }
+    }
+}
+
+/// The `eval` function (index F_EVAL).
+pub fn gen_eval(t: &mut Types, ck: &Checked, st: &Statics, l: &Lay) -> Func {
+    let nodes = ck.nodes();
+    let types = ck.types();
+    let strings = ck.strings();
+    let mut c = Code::new(12);
+    let tl = if uses_int_text(nodes) {
+        let p = c.local(ValType::I32);
+        let n = c.local(ValType::I32);
+        let i = c.local(ValType::I32);
+        let ok = c.local(ValType::I32);
+        let neg = c.local(ValType::I32);
+        let v = c.local(ValType::I64);
+        Some(TextLocals { p, n, i, ok, neg, v })
+    } else {
+        None
+    };
+    let rec_tmp = if uses_rec(nodes) {
+        Some(c.local(ValType::I64))
+    } else {
+        None
+    };
+    let count = if nodes.len() > 536870912 { 536870912 } else { nodes.len() };
+    let mut i = 0;
+    while i < count {
+        c.lg(0);
+        node_value(&mut c, ck, nodes, types, strings, st, l, tl, rec_tmp, i);
+        c.st64(8 * (i as u32));
+        i += 1;
+    }
+    c.finish(t.sig(b"iillililiili", b""))
+}

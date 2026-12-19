@@ -1,0 +1,17 @@
+-- Proofs for crate `cascabel_crypto`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //crypto:cascabel_crypto.dev` and `bazel build //crypto:cascabel_crypto`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_crypto.crate.proofs.Lemmas use hex-append, hex-length
+
+pub mod Lemmas
+pub mod Answers
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, hex-append, hex-length)

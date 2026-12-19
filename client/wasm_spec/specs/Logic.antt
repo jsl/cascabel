@@ -1,0 +1,756 @@
+-- A program logic over Exec.antt (WASM-DESIGN.md §4.3): total correctness of one call of an
+-- export (`Runs`), and Hoare triples on instruction sequences inside a function (`Triple`),
+-- which the compiler's per-construct contracts use, as exprc's `Triple` does.
+--
+-- The four derived rules (`exec_mono`, `invoke_mono`, `triple_seq`, `triple_block`) are PROVED
+-- here, with no hole and no axiom. Their statements are unchanged from the earlier draft,
+-- where each was a named hole; the proofs were checked first in proofs/Mono.antt and
+-- proofs/LogicProofs.antt (lane/wasm-p5-p7) and moved here so that a Rattle build of
+-- `wasm_spec` (which rejects holes in specs/) and dependent crates (which cannot import
+-- another crate's proofs/) can use them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+from native.Nat use zero-add, suc-add, add_comm
+from native.Bool use eqb
+from Rattle.wasm_spec.specs.Syntax use
+    Module, Func, FuncType, Instr, Instrs, instrs_list, block, ExportDesc, func, memory,
+    unreachable, block, loop, if_, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u
+from Rattle.wasm_spec.specs.Binary use obind
+from Rattle.wasm_spec.specs.Valid use nth, len, reverse_onto
+from Rattle.wasm_spec.specs.Exec use
+    Val, v32, v64, Store, Machine, machine, Res, done, branch, returned, trap, stuck, timeout,
+    Frame, lbl_block, lbl_loop, activation, Config, cfg, Step, fin, go,
+    settle, after, do_br, do_return, exec1, ready, step, run,
+    Outcome, returns, traps, diverges, wrong, outcome, exec, find_export, call_func, invoke, types_match, defaults,
+    take_exact, drop_exact, pop1, pop_i32, pop_i64,
+    set_nth, ostep, with_stack,
+    read_bytes, write_bytes, le_value, le_bytes, set_mem, bool32, rel32, bin32, rel64, bin64, opt_v64, w32
+from std.Logic use Empty
+
+-- A call ended: it returned or trapped (not out of fuel, not stuck or ill-called).
+abbrev pub Settled : Outcome → Type 0
+Settled (returns s vs) = Unit
+Settled (traps s) = Unit
+Settled diverges = Empty
+Settled wrong = Empty
+
+-- Total correctness of one call: it terminates, without fuel running out, and Q holds of how
+-- it ended. (Any fuel at least the one given gives the same outcome: `invoke_mono` below.)
+abbrev pub Runs : Module → Store → List ℕ → List Val → (Outcome → Type 0) → Type 0
+Runs m s f args Q = (fuel : ℕ) × (o : Outcome) × (invoke fuel m s f args ≡ o) × Settled o × Q o
+
+-- Inside a function: from every machine that meets P, the sequence runs to its end (no
+-- branch out, no return, no trap, no timeout) and the final machine is related to the first
+-- one by Q.
+abbrev pub Triple : Module → (Machine → Type 0) → List Instr → (Machine → Machine → Type 0) → Type 0
+Triple m P is Q =
+    (x : Machine) → P x → (fuel : ℕ) × (y : Machine) × (exec fuel m is x ≡ done y) × Q x y
+
+
+-- ---------------------------------------------------------------------------
+-- Derived rules, proved
+-- ---------------------------------------------------------------------------
+
+
+-- Fuel monotonicity of `run` (first proved as proofs/Mono.antt's `run_mono`).
+mono_step : (m : Module) (k f : ℕ)
+    → ((c : Config) (r : Res) → run f m c ≡ r → r ≢ timeout → run (f + k) m c ≡ r)
+    → (s : Step) (r : Res)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c'' ↦ run f m c'' ] ≡ r → r ≢ timeout
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c'' ↦ run (f + k) m c'' ] ≡ r
+mono_step m k f ih (fin r') r e nt = e
+mono_step m k f ih (go c) r e nt = ih c r e nt
+
+mono_lift : (s : Step) (r : Res) (G H : Config → Res)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ G c' ] ≡ r
+    → ((c' : Config) → G c' ≡ r → H c' ≡ r)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ H c' ] ≡ r
+mono_lift (fin r') r G H e g = e
+mono_lift (go c) r G H e g = g c e
+
+mono_start : (s : Step) (r : Res) (H : Config → Res)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ timeout ] ≡ r → r ≢ timeout
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ H c' ] ≡ r
+mono_start (fin r') r H e nt = e
+mono_start (go c) r H e nt = absurd (nt (sym e))
+
+run_mono_l : (f k : ℕ) (m : Module) (c : Config) (r : Res) → run f m c ≡ r → r ≢ timeout → run (f + k) m c ≡ r
+run_mono_l zero zero m c r e nt = e
+run_mono_l zero (suc k) m c r e nt = rw zero-add (mono_start (ready c) r _ e nt)
+run_mono_l (suc f) k m c r e nt =
+    rw suc-add (mono_lift (ready c) r _ _ e (λ c' e'. mono_step m k f (run_mono_l f k m) (step m c') r e' nt))
+
+-- More fuel changes nothing once a run has ended.
+pub exec_mono : (f k : ℕ) (m : Module) (is : List Instr) (x : Machine) (r : Res) →
+    exec f m is x ≡ r → r ≢ timeout → exec (f + k) m is x ≡ r
+exec_mono f k m is x r e nt = run_mono_l f k m (cfg is (Machine.stack x) (Machine.locals x) (Machine.store x) []) r e nt
+
+-- Constructor discriminators.
+abbrev is_done_res : Res → Type 0
+is_done_res (done _) = Unit
+is_done_res _ = ⊥
+
+done_inj : {y1 y2 : Machine} → done y1 ≡ done y2 → y1 ≡ y2
+done_inj {y1} {y2} e = subst (λ r. y1 ≡ elim r as (λ _. Machine) [ done y ↦ y | _ ↦ y1 ]) e refl
+
+not_done_abs : {A : Type 0} {r : Res} {y : Machine} → (is_done_res r → ⊥) → r ≡ done y → A
+not_done_abs f e = absurd (f (subst is_done_res (sym e) tt))
+
+abbrev is_go_step : Step → Type 0
+is_go_step (go _) = Unit
+is_go_step (fin _) = ⊥
+
+fin_neq_go : {A : Type 0} {r : Res} {c : Config} → fin r ≡ go c → A
+fin_neq_go e = absurd (subst is_go_step (sym e) tt)
+
+go_neq_fin : {A : Type 0} {r : Res} {c : Config} → go c ≡ fin r → A
+go_neq_fin e = absurd (subst is_go_step e tt)
+
+go_inj : {c1 c2 : Config} → go c1 ≡ go c2 → c1 ≡ c2
+go_inj {c1} {c2} e = subst (λ s. c1 ≡ elim s as (λ _. Config) [ go c ↦ c | fin _ ↦ c1 ]) e refl
+
+fin_inj : {r1 r2 : Res} → fin r1 ≡ fin r2 → r1 ≡ r2
+fin_inj {r1} {r2} e = subst (λ s. r1 ≡ elim s as (λ _. Res) [ fin r ↦ r | go _ ↦ r1 ]) e refl
+
+-- ---------------------------------------------------------------------------
+-- 1. invoke_mono
+-- ---------------------------------------------------------------------------
+
+outcome_not_timeout : (r : Res) (o : Outcome) → outcome r ≡ o → o ≢ diverges → r ≢ timeout
+outcome_not_timeout timeout o e nd h = nd (sym e)
+outcome_not_timeout (done m) o e nd h = absurd (subst (λ r. elim r as (λ _. Type 0) [ done _ ↦ Unit | _ ↦ ⊥ ]) h tt)
+outcome_not_timeout (branch n m) o e nd h = absurd (subst (λ r. elim r as (λ _. Type 0) [ branch _ _ ↦ Unit | _ ↦ ⊥ ]) h tt)
+outcome_not_timeout (returned m) o e nd h = absurd (subst (λ r. elim r as (λ _. Type 0) [ returned _ ↦ Unit | _ ↦ ⊥ ]) h tt)
+outcome_not_timeout (trap s) o e nd h = absurd (subst (λ r. elim r as (λ _. Type 0) [ trap _ ↦ Unit | _ ↦ ⊥ ]) h tt)
+outcome_not_timeout stuck o e nd h = absurd (subst (λ r. elim r as (λ _. Type 0) [ stuck ↦ Unit | _ ↦ ⊥ ]) h tt)
+
+call_func_tm : (f k : ℕ) (m : Module) (s : Store) (fn : Func)
+    (ft : FuncType) (args : List Val) (o : Outcome) (b : Bool) →
+    types_match ft.params args ≡ b →
+    cond b (outcome (run f m (cfg fn.body [] (args ++ defaults fn.locals) s (activation (len ft.results) [] [] [] ∷ [])))) wrong ≡ o →
+    o ≢ diverges →
+    cond b (outcome (run (f + k) m (cfg fn.body [] (args ++ defaults fn.locals) s (activation (len ft.results) [] [] [] ∷ [])))) wrong ≡ o
+call_func_tm f k m s fn ft args o false eb e nd = e
+call_func_tm f k m s fn ft args o true eb e nd =
+    let c = cfg fn.body [] (args ++ defaults fn.locals) s (activation (len ft.results) [] [] [] ∷ []) in
+    let nt = outcome_not_timeout (run f m c) o e nd in
+    rw (run_mono_l f k m c (run f m c) refl nt) e
+
+call_func_ft : (f k : ℕ) (m : Module) (s : Store) (fn : Func)
+    (args : List Val) (o : Outcome) (oft : Option FuncType) →
+    nth fn.type m.types ≡ oft →
+    elim oft as (λ _. Outcome) [
+        none ↦ wrong
+      | some ft ↦ cond (types_match ft.params args)
+          (outcome (run f m (cfg fn.body [] (args ++ defaults fn.locals) s (activation (len ft.results) [] [] [] ∷ []))))
+          wrong ] ≡ o →
+    o ≢ diverges →
+    elim oft as (λ _. Outcome) [
+        none ↦ wrong
+      | some ft ↦ cond (types_match ft.params args)
+          (outcome (run (f + k) m (cfg fn.body [] (args ++ defaults fn.locals) s (activation (len ft.results) [] [] [] ∷ []))))
+          wrong ] ≡ o
+call_func_ft f k m s fn args o none eft e nd = e
+call_func_ft f k m s fn args o (some ft) eft e nd = call_func_tm f k m s fn ft args o _ refl e nd
+
+call_func_fn : (f k : ℕ) (m : Module) (s : Store) (x : ℕ) (args : List Val) (o : Outcome) (ofn : Option Func) →
+    nth x m.funcs ≡ ofn →
+    elim ofn as (λ _. Outcome) [
+        none ↦ wrong
+      | some fn ↦ elim (nth fn.type m.types) [
+          none ↦ wrong
+        | some ft ↦ cond (types_match ft.params args)
+            (outcome (run f m (cfg fn.body [] (args ++ defaults fn.locals) s (activation (len ft.results) [] [] [] ∷ []))))
+            wrong ] ] ≡ o →
+    o ≢ diverges →
+    elim ofn as (λ _. Outcome) [
+        none ↦ wrong
+      | some fn ↦ elim (nth fn.type m.types) [
+          none ↦ wrong
+        | some ft ↦ cond (types_match ft.params args)
+            (outcome (run (f + k) m (cfg fn.body [] (args ++ defaults fn.locals) s (activation (len ft.results) [] [] [] ∷ []))))
+            wrong ] ] ≡ o
+call_func_fn f k m s x args o none efn e nd = e
+call_func_fn f k m s x args o (some fn) efn e nd = call_func_ft f k m s fn args o (nth fn.type m.types) refl e nd
+
+call_func_mono : (f k : ℕ) (m : Module) (s : Store) (x : ℕ) (args : List Val) (o : Outcome) →
+    call_func f m s x args ≡ o → o ≢ diverges → call_func (f + k) m s x args ≡ o
+call_func_mono f k m s x args o e nd = call_func_fn f k m s x args o (nth x m.funcs) refl e nd
+
+invoke_exp : (f k : ℕ) (m : Module) (s : Store) (args : List Val) (o : Outcome) (ed : Option ExportDesc) →
+    elim ed as (λ _. Outcome) [ none ↦ wrong | some d ↦ elim d [ func x ↦ call_func f m s x args | memory ↦ wrong ] ] ≡ o →
+    o ≢ diverges →
+    elim ed as (λ _. Outcome) [ none ↦ wrong | some d ↦ elim d [ func x ↦ call_func (f + k) m s x args | memory ↦ wrong ] ] ≡ o
+invoke_exp f k m s args o none e nd = e
+invoke_exp f k m s args o (some memory) e nd = e
+invoke_exp f k m s args o (some (func x)) e nd = call_func_mono f k m s x args o e nd
+
+pub invoke_mono : (f k : ℕ) (m : Module) (s : Store) (n : List ℕ) (args : List Val) (o : Outcome) →
+    invoke f m s n args ≡ o → o ≢ diverges → invoke (f + k) m s n args ≡ o
+invoke_mono f k m s n args o e nd = invoke_exp f k m s args o (find_export n m.exports) e nd
+
+-- ---------------------------------------------------------------------------
+-- 2. Frame-context extension for triple_seq and triple_block
+-- ---------------------------------------------------------------------------
+
+abbrev ext_frames : List Instr → List Frame → List Frame → List Frame
+ext_frames b outer [] = outer
+ext_frames b outer (lbl_block k below ∷ []) = lbl_block (k ++ b) below ∷ outer
+ext_frames b outer (lbl_loop body k below ∷ []) = lbl_loop body (k ++ b) below ∷ outer
+ext_frames b outer (activation n lo' k below ∷ []) = activation n lo' (k ++ b) below ∷ outer
+ext_frames b outer (f ∷ f' ∷ fs) = f ∷ ext_frames b outer (f' ∷ fs)
+
+abbrev ext_cfg : List Instr → List Frame → Config → Config
+ext_cfg b outer c =
+    elim c.frames [
+        [] ↦ cfg (c.code ++ b) c.stack c.locals c.store outer
+      | f ∷ fs ↦ cfg c.code c.stack c.locals c.store (ext_frames b outer (f ∷ fs)) ]
+
+-- Whenever `settle` returns `go c''`, `c''.code` starts with an instruction.
+act_ne : (n : ℕ) (lo' : List Val) (kk : List Instr) (below : List Val) (fs : List Frame)
+    (st lo : List Val) (s : Store) (c'' : Config) (ok : Bool) →
+    eqb (len st) n ≡ ok →
+    (settle fs (st ++ below) lo' s ≡ go c'' → (i : Instr) × (is : List Instr) × (c''.code ≡ i ∷ is)) →
+    settle (activation n lo' kk below ∷ fs) st lo s ≡ go c'' →
+    (i : Instr) × (is : List Instr) × (c''.code ≡ i ∷ is)
+act_ne n lo' [] below fs st lo s c'' false eb ih e1 = fin_neq_go (rw eb at e1)
+act_ne n lo' (i ∷ is) below fs st lo s c'' false eb ih e1 = fin_neq_go (rw eb at e1)
+act_ne n lo' [] below fs st lo s c'' true eb ih e1 = ih (rw eb at e1)
+act_ne n lo' (i ∷ is) below fs st lo s c'' true eb ih e1 = (i , is , ap Config.code (sym (go_inj (rw eb at e1))))
+
+settle_nonempty : (fs : List Frame) (st lo : List Val) (s : Store) (c'' : Config) →
+    settle fs st lo s ≡ go c'' → (i : Instr) × (is : List Instr) × (c''.code ≡ i ∷ is)
+settle_nonempty [] st lo s c'' e = fin_neq_go e
+settle_nonempty (lbl_block [] below ∷ fs) st lo s c'' e = settle_nonempty fs (st ++ below) lo s c'' e
+settle_nonempty (lbl_block (i ∷ is) below ∷ fs) st lo s c'' e =
+    (i , is , ap Config.code (sym (go_inj e)))
+settle_nonempty (lbl_loop bd [] below ∷ fs) st lo s c'' e = settle_nonempty fs (st ++ below) lo s c'' e
+settle_nonempty (lbl_loop bd (i ∷ is) below ∷ fs) st lo s c'' e =
+    (i , is , ap Config.code (sym (go_inj e)))
+settle_nonempty (activation n lo' k below ∷ fs) st lo s c'' e =
+    act_ne n lo' k below fs st lo s c'' (eqb (len st) n) refl (settle_nonempty fs (st ++ below) lo' s c'') e
+
+run_ready_eq : (f : ℕ) (m : Module) (c1 c2 : Config) → ready c1 ≡ ready c2 → run f m c1 ≡ run f m c2
+run_ready_eq zero m c1 c2 e = ap (λ st. elim st as (λ _. Res) [ fin r ↦ r | go _ ↦ timeout ]) e
+run_ready_eq (suc f) m c1 c2 e = ap (λ st. elim st as (λ _. Res) [ fin r ↦ r | go c' ↦ elim (step m c') [ fin r ↦ r | go c'' ↦ run f m c'' ] ]) e
+
+ready_nonempty : (c : Config) (i : Instr) (is : List Instr) → c.code ≡ i ∷ is → ready c ≡ go c
+ready_nonempty c i is ep =
+    subst (λ cd. elim cd as (λ _. Step) [ [] ↦ settle c.frames c.stack c.locals c.store | _ ∷ _ ↦ go c ] ≡ go c) (sym ep) refl
+
+run_settle_top : (k : ℕ) (m : Module) (b : List Instr) (outer : List Frame) (st lo : List Val) (s : Store) →
+    elim (elim b as (λ _. Step) [ [] ↦ settle outer st lo s | i ∷ is ↦ go (cfg (i ∷ is) st lo s outer) ]) as (λ _. Res)
+      [ fin r ↦ r | go c'' ↦ run k m c'' ]
+    ≡ run k m (cfg b st lo s outer)
+run_settle_top k m (i ∷ is) outer st lo s = refl
+run_settle_top k m [] outer st lo s =
+    helper (settle outer st lo s) refl
+  where
+    helper : (stp : Step) → settle outer st lo s ≡ stp →
+        elim stp as (λ _. Res) [ fin r ↦ r | go c'' ↦ run k m c'' ]
+        ≡ run k m (cfg [] st lo s outer)
+    helper (fin r) es = elim k as (λ kk. r ≡ run kk m (cfg [] st lo s outer)) [ zero ↦ rw es refl | suc f ↦ rw es refl ]
+    helper (go c'') es =
+        let (i , is , ep) = settle_nonempty outer st lo s c'' es in
+        run_ready_eq k m c'' (cfg [] st lo s outer) (ready_nonempty c'' i is ep ∙ sym es)
+
+-- Step relation: if `s1` finishes with `done y`, `s2` continues as `(b, outer)` on `y`;
+-- if `s1` goes to `c'`, `s2` goes to `ext_cfg b outer c'`.
+abbrev StepOk : Module → List Instr → List Frame → Step → Step → Type 0
+StepOk m b outer (fin (done y)) s2 =
+    (k : ℕ) → elim s2 as (λ _. Res) [ fin r ↦ r | go c'' ↦ run k m c'' ] ≡ run k m (cfg b y.stack y.locals y.store outer)
+StepOk m b outer (fin (branch _ _)) s2 = Unit
+StepOk m b outer (fin (returned _)) s2 = Unit
+StepOk m b outer (fin (trap _)) s2 = Unit
+StepOk m b outer (fin stuck) s2 = Unit
+StepOk m b outer (fin timeout) s2 = Unit
+StepOk m b outer (go c') s2 = s2 ≡ go (ext_cfg b outer c')
+
+act_ok : (m : Module) (b : List Instr) (outer : List Frame) (n : ℕ) (lo' : List Val)
+    (kk : List Instr) (below : List Val) (rest : List Frame) (st lo : List Val) (s : Store)
+    (ok : Bool) → eqb (len st) n ≡ ok →
+    (elim rest as (λ _. Type 0) [ [] ↦ Unit | f' ∷ fs' ↦ StepOk m b outer (settle (f' ∷ fs') (st ++ below) lo' s) (settle (ext_frames b outer (f' ∷ fs')) (st ++ below) lo' s) ]) →
+    StepOk m b outer
+      (settle (activation n lo' kk below ∷ rest) st lo s)
+      (settle (ext_frames b outer (activation n lo' kk below ∷ rest)) st lo s)
+act_ok m [] outer n lo' [] below [] st lo s false eb ih =
+    subst (λ ok'. StepOk m [] outer (cond ok' (fin (done (machine (st ++ below) lo' s))) (fin stuck))
+            (cond ok' (settle outer (st ++ below) lo' s) (fin stuck))) (sym eb) tt
+act_ok m (ib ∷ isb) outer n lo' [] below [] st lo s false eb ih =
+    subst (λ ok'. StepOk m (ib ∷ isb) outer (cond ok' (fin (done (machine (st ++ below) lo' s))) (fin stuck))
+            (cond ok' (go (cfg (ib ∷ isb) (st ++ below) lo' s outer)) (fin stuck))) (sym eb) tt
+act_ok m b outer n lo' (i ∷ is) below [] st lo s false eb ih =
+    subst (λ ok'. StepOk m b outer (cond ok' (go (cfg (i ∷ is) (st ++ below) lo' s [])) (fin stuck))
+            (cond ok' (go (cfg (i ∷ (is ++ b)) (st ++ below) lo' s outer)) (fin stuck))) (sym eb) tt
+act_ok m b outer n lo' [] below (f' ∷ fs') st lo s false eb ih =
+    subst (λ ok'. StepOk m b outer (cond ok' (settle (f' ∷ fs') (st ++ below) lo' s) (fin stuck))
+            (cond ok' (settle (ext_frames b outer (f' ∷ fs')) (st ++ below) lo' s) (fin stuck))) (sym eb) tt
+act_ok m b outer n lo' (i ∷ is) below (f' ∷ fs') st lo s false eb ih =
+    subst (λ ok'. StepOk m b outer (cond ok' (go (cfg (i ∷ is) (st ++ below) lo' s (f' ∷ fs'))) (fin stuck))
+            (cond ok' (go (cfg (i ∷ is) (st ++ below) lo' s (ext_frames b outer (f' ∷ fs')))) (fin stuck))) (sym eb) tt
+act_ok m [] outer n lo' [] below [] st lo s true eb ih =
+    subst (λ ok'. StepOk m [] outer (cond ok' (fin (done (machine (st ++ below) lo' s))) (fin stuck))
+            (cond ok' (settle outer (st ++ below) lo' s) (fin stuck))) (sym eb)
+      (λ k1. run_settle_top k1 m [] outer (st ++ below) lo' s)
+act_ok m (ib ∷ isb) outer n lo' [] below [] st lo s true eb ih =
+    subst (λ ok'. StepOk m (ib ∷ isb) outer (cond ok' (fin (done (machine (st ++ below) lo' s))) (fin stuck))
+            (cond ok' (go (cfg (ib ∷ isb) (st ++ below) lo' s outer)) (fin stuck))) (sym eb)
+      (λ k1. run_settle_top k1 m (ib ∷ isb) outer (st ++ below) lo' s)
+act_ok m b outer n lo' (i ∷ is) below [] st lo s true eb ih =
+    subst (λ ok'. StepOk m b outer (cond ok' (go (cfg (i ∷ is) (st ++ below) lo' s [])) (fin stuck))
+            (cond ok' (go (cfg (i ∷ (is ++ b)) (st ++ below) lo' s outer)) (fin stuck))) (sym eb) refl
+act_ok m b outer n lo' [] below (f' ∷ fs') st lo s true eb ih =
+    subst (λ ok'. StepOk m b outer (cond ok' (settle (f' ∷ fs') (st ++ below) lo' s) (fin stuck))
+            (cond ok' (settle (ext_frames b outer (f' ∷ fs')) (st ++ below) lo' s) (fin stuck))) (sym eb) ih
+act_ok m b outer n lo' (i ∷ is) below (f' ∷ fs') st lo s true eb ih =
+    subst (λ ok'. StepOk m b outer (cond ok' (go (cfg (i ∷ is) (st ++ below) lo' s (f' ∷ fs'))) (fin stuck))
+            (cond ok' (go (cfg (i ∷ is) (st ++ below) lo' s (ext_frames b outer (f' ∷ fs')))) (fin stuck))) (sym eb) refl
+
+settle_ok : (m : Module) (b : List Instr) (outer : List Frame) (f : Frame) (fs : List Frame)
+    (st lo : List Val) (s : Store) →
+    StepOk m b outer (settle (f ∷ fs) st lo s) (settle (ext_frames b outer (f ∷ fs)) st lo s)
+settle_ok m b outer (lbl_block [] below) [] st lo s =
+    elim b as (λ bb. (k : ℕ) → elim (settle (lbl_block bb below ∷ outer) st lo s) as (λ _. Res) [ fin r ↦ r | go c'' ↦ run k m c'' ] ≡ run k m (cfg bb (st ++ below) lo s outer))
+      [ [] ↦ λ k. run_settle_top k m [] outer (st ++ below) lo s | i ∷ is ↦ λ k. refl ]
+settle_ok m b outer (lbl_block (i ∷ is) below) [] st lo s = refl
+settle_ok m b outer (lbl_block [] below) (f' ∷ fs) st lo s =
+    settle_ok m b outer f' fs (st ++ below) lo s
+settle_ok m b outer (lbl_block (i ∷ is) below) (f' ∷ fs) st lo s = refl
+settle_ok m b outer (lbl_loop bd [] below) [] st lo s =
+    elim b as (λ bb. (k : ℕ) → elim (settle (lbl_loop bd bb below ∷ outer) st lo s) as (λ _. Res) [ fin r ↦ r | go c'' ↦ run k m c'' ] ≡ run k m (cfg bb (st ++ below) lo s outer))
+      [ [] ↦ λ k. run_settle_top k m [] outer (st ++ below) lo s | i ∷ is ↦ λ k. refl ]
+settle_ok m b outer (lbl_loop bd (i ∷ is) below) [] st lo s = refl
+settle_ok m b outer (lbl_loop bd [] below) (f' ∷ fs) st lo s =
+    settle_ok m b outer f' fs (st ++ below) lo s
+settle_ok m b outer (lbl_loop bd (i ∷ is) below) (f' ∷ fs) st lo s = refl
+settle_ok m b outer (activation n lo' k below) [] st lo s =
+    act_ok m b outer n lo' k below [] st lo s (eqb (len st) n) refl tt
+settle_ok m b outer (activation n lo' k below) (f' ∷ fs) st lo s =
+    act_ok m b outer n lo' k below (f' ∷ fs) st lo s (eqb (len st) n) refl (settle_ok m b outer f' fs (st ++ below) lo' s)
+
+after_ok : (m : Module) (b : List Instr) (outer : List Frame) (k : List Instr) (fs : List Frame)
+    (st lo : List Val) (s : Store) →
+    StepOk m b outer (after k st lo s fs)
+      (elim fs [ [] ↦ after (k ++ b) st lo s outer | f ∷ fs' ↦ after k st lo s (ext_frames b outer (f ∷ fs')) ])
+after_ok m b outer [] [] st lo s =
+    elim b as (λ bb. (k1 : ℕ) → elim (after bb st lo s outer) as (λ _. Res) [ fin r ↦ r | go c'' ↦ run k1 m c'' ] ≡ run k1 m (cfg bb st lo s outer))
+      [ [] ↦ λ k1. run_settle_top k1 m [] outer st lo s | i ∷ is ↦ λ k1. refl ]
+after_ok m b outer (i ∷ is) [] st lo s = refl
+after_ok m b outer [] (f ∷ fs) st lo s = settle_ok m b outer f fs st lo s
+after_ok m b outer (i ∷ is) (f ∷ fs) st lo s = refl
+
+do_br_ok : (m : Module) (b : List Instr) (outer : List Frame) (l : ℕ) (fs : List Frame)
+    (st lo : List Val) (s : Store) →
+    StepOk m b outer (do_br l fs st lo s)
+      (elim fs [ [] ↦ do_br l outer st lo s | f ∷ fs' ↦ do_br l (ext_frames b outer (f ∷ fs')) st lo s ])
+do_br_ok m b outer l [] st lo s = tt
+do_br_ok m b outer zero (lbl_block k below ∷ []) st lo s = after_ok m b outer k [] below lo s
+do_br_ok m b outer zero (lbl_block k below ∷ f' ∷ fs) st lo s = after_ok m b outer k (f' ∷ fs) below lo s
+do_br_ok m b outer (suc l) (lbl_block k below ∷ []) st lo s =
+    elim l as (λ ll. StepOk m b outer (fin (branch ll (machine st lo s))) (do_br l outer st lo s)) [ zero ↦ tt | suc _ ↦ tt ]
+do_br_ok m b outer (suc l) (lbl_block k below ∷ f' ∷ fs) st lo s = do_br_ok m b outer l (f' ∷ fs) st lo s
+do_br_ok m b outer zero (lbl_loop bd k below ∷ []) st lo s = refl
+do_br_ok m b outer zero (lbl_loop bd k below ∷ f' ∷ fs) st lo s = refl
+do_br_ok m b outer (suc l) (lbl_loop bd k below ∷ []) st lo s =
+    elim l as (λ ll. StepOk m b outer (fin (branch ll (machine st lo s))) (do_br l outer st lo s)) [ zero ↦ tt | suc _ ↦ tt ]
+do_br_ok m b outer (suc l) (lbl_loop bd k below ∷ f' ∷ fs) st lo s = do_br_ok m b outer l (f' ∷ fs) st lo s
+do_br_ok m b outer zero (activation n lo' k below ∷ []) st lo s =
+    elim (take_exact n st) as (λ ovs. StepOk m b outer
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after k (vs ++ below) lo' s [] ])
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after (k ++ b) (vs ++ below) lo' s outer ]))
+      [ none ↦ tt | some vs ↦ after_ok m b outer k [] (vs ++ below) lo' s ]
+do_br_ok m b outer zero (activation n lo' k below ∷ f' ∷ fs) st lo s =
+    elim (take_exact n st) as (λ ovs. StepOk m b outer
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after k (vs ++ below) lo' s (f' ∷ fs) ])
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after k (vs ++ below) lo' s (ext_frames b outer (f' ∷ fs)) ]))
+      [ none ↦ tt | some vs ↦ after_ok m b outer k (f' ∷ fs) (vs ++ below) lo' s ]
+do_br_ok m b outer (suc l) (activation n lo' k below ∷ []) st lo s = tt
+do_br_ok m b outer (suc l) (activation n lo' k below ∷ f' ∷ fs) st lo s = tt
+
+do_return_ok : (m : Module) (b : List Instr) (outer : List Frame) (fs : List Frame)
+    (st lo : List Val) (s : Store) →
+    StepOk m b outer (do_return fs st lo s)
+      (elim fs [ [] ↦ do_return outer st lo s | f ∷ fs' ↦ do_return (ext_frames b outer (f ∷ fs')) st lo s ])
+do_return_ok m b outer [] st lo s = tt
+do_return_ok m b outer (lbl_block k below ∷ []) st lo s = tt
+do_return_ok m b outer (lbl_block k below ∷ f' ∷ fs) st lo s = do_return_ok m b outer (f' ∷ fs) st lo s
+do_return_ok m b outer (lbl_loop bd k below ∷ []) st lo s = tt
+do_return_ok m b outer (lbl_loop bd k below ∷ f' ∷ fs) st lo s = do_return_ok m b outer (f' ∷ fs) st lo s
+do_return_ok m b outer (activation n lo' k below ∷ []) st lo s =
+    elim (take_exact n st) as (λ ovs. StepOk m b outer
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after k (vs ++ below) lo' s [] ])
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after (k ++ b) (vs ++ below) lo' s outer ]))
+      [ none ↦ tt | some vs ↦ after_ok m b outer k [] (vs ++ below) lo' s ]
+do_return_ok m b outer (activation n lo' k below ∷ f' ∷ fs) st lo s =
+    elim (take_exact n st) as (λ ovs. StepOk m b outer
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after k (vs ++ below) lo' s (f' ∷ fs) ])
+      (elim ovs [ none ↦ fin stuck | some vs ↦ after k (vs ++ below) lo' s (ext_frames b outer (f' ∷ fs)) ]))
+      [ none ↦ tt | some vs ↦ after_ok m b outer k (f' ∷ fs) (vs ++ below) lo' s ]
+
+ostep_go : {A : Type 0} (m : Module) (b : List Instr) (outer : List Frame) (opt : Option A)
+    (k1 k2 : A → Option Step) →
+    ((a : A) → StepOk m b outer (ostep (k1 a)) (ostep (k2 a))) →
+    StepOk m b outer (ostep (obind opt k1)) (ostep (obind opt k2))
+ostep_go m b outer none k1 k2 hk = tt
+ostep_go m b outer (some a) k1 k2 hk = hk a
+
+opt_trap_go : {A : Type 0} (m : Module) (b : List Instr) (outer : List Frame) (opt : Option A)
+    (s : Store) (k1 k2 : A → Step) →
+    ((a : A) → StepOk m b outer (k1 a) (k2 a)) →
+    StepOk m b outer (elim opt [ none ↦ fin (trap s) | some a ↦ k1 a ])
+                     (elim opt [ none ↦ fin (trap s) | some a ↦ k2 a ])
+opt_trap_go m b outer none s k1 k2 hk = tt
+opt_trap_go m b outer (some a) s k1 k2 hk = hk a
+
+call_cfg_go : (b : List Instr) (outer fs : List Frame) (body : List Instr) (lo' : List Val) (s : Store)
+    (n : ℕ) (lo : List Val) (is : List Instr) (below : List Val) →
+    go (cfg body [] lo' s (activation n lo (elim fs [ [] ↦ is ++ b | _ ∷ _ ↦ is ]) below ∷ elim fs [ [] ↦ outer | f ∷ fs' ↦ ext_frames b outer (f ∷ fs') ]))
+    ≡ go (ext_cfg b outer (cfg body [] lo' s (activation n lo is below ∷ fs)))
+call_cfg_go b outer [] body lo' s n lo is below = refl
+call_cfg_go b outer (f ∷ fs) body lo' s n lo is below = refl
+
+-- Cleaner: `StepOk m b outer (go c1) (go c2)` does not depend on `m` at all (`c2 = ext_cfg b outer c1`).
+fs_go : (m : Module) (b : List Instr) (outer fs : List Frame) (is : List Instr) (st lo : List Val) (s : Store) →
+    go (cfg (elim fs [ [] ↦ is ++ b | _ ∷ _ ↦ is ]) st lo s (elim fs [ [] ↦ outer | f ∷ fs' ↦ ext_frames b outer (f ∷ fs') ]))
+    ≡ go (ext_cfg b outer (cfg is st lo s fs))
+fs_go m b outer [] is st lo s = refl
+fs_go m b outer (f ∷ fs) is st lo s = refl
+
+exec1_ok : (m : Module) (b : List Instr) (outer : List Frame) (i : Instr) (is : List Instr)
+    (st lo : List Val) (s : Store) (fs : List Frame) →
+    StepOk m b outer
+      (exec1 m i (cfg is st lo s fs))
+      (exec1 m i (cfg (elim fs [ [] ↦ is ++ b | _ ∷ _ ↦ is ]) st lo s (elim fs [ [] ↦ outer | f ∷ fs' ↦ ext_frames b outer (f ∷ fs') ])))
+exec1_ok m b outer unreachable is st lo s fs = tt
+exec1_ok m b outer (block bd) is st lo s [] = refl
+exec1_ok m b outer (block bd) is st lo s (f ∷ fs) = refl
+exec1_ok m b outer (loop bd) is st lo s [] = refl
+exec1_ok m b outer (loop bd) is st lo s (f ∷ fs) = refl
+exec1_ok m b outer (if_ bd1 bd2) is st lo s [] =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p. refl)
+exec1_ok m b outer (if_ bd1 bd2) is st lo s (f ∷ fs) =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p. refl)
+exec1_ok m b outer (br l) is st lo s [] = do_br_ok m b outer l [] st lo s
+exec1_ok m b outer (br l) is st lo s (f ∷ fs) = do_br_ok m b outer l (f ∷ fs) st lo s
+exec1_ok m b outer (br_if l) is st lo s [] =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p.
+      elim (eqb p.0 0) as (λ z. StepOk m b outer
+        (cond z (go (with_stack (cfg is st lo s []) p.1)) (do_br l [] p.1 lo s))
+        (cond z (go (with_stack (cfg (is ++ b) st lo s outer) p.1)) (do_br l outer p.1 lo s)))
+        [ true ↦ refl | false ↦ do_br_ok m b outer l [] p.1 lo s ])
+exec1_ok m b outer (br_if l) is st lo s (f ∷ fs) =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p.
+      elim (eqb p.0 0) as (λ z. StepOk m b outer
+        (cond z (go (with_stack (cfg is st lo s (f ∷ fs)) p.1)) (do_br l (f ∷ fs) p.1 lo s))
+        (cond z (go (with_stack (cfg is st lo s (ext_frames b outer (f ∷ fs))) p.1)) (do_br l (ext_frames b outer (f ∷ fs)) p.1 lo s)))
+        [ true ↦ refl | false ↦ do_br_ok m b outer l (f ∷ fs) p.1 lo s ])
+exec1_ok m b outer return_ is st lo s [] = do_return_ok m b outer [] st lo s
+exec1_ok m b outer return_ is st lo s (f ∷ fs) = do_return_ok m b outer (f ∷ fs) st lo s
+exec1_ok m b outer (call x) is st lo s fs =
+    ostep_go m b outer (nth x m.funcs) _ _ (λ fn.
+    ostep_go m b outer (nth fn.type m.types) _ _ (λ ft.
+    ostep_go m b outer (take_exact (len ft.params) st) _ _ (λ top.
+    ostep_go m b outer (drop_exact (len ft.params) st) _ _ (λ below.
+      elim (types_match ft.params (reverse_onto top [])) as (λ tm. StepOk m b outer
+        (ostep (cond tm (some (go (cfg fn.body [] (reverse_onto top [] ++ defaults fn.locals) s (activation (len ft.results) lo is below ∷ fs)))) none))
+        (ostep (cond tm (some (go (cfg fn.body [] (reverse_onto top [] ++ defaults fn.locals) s (activation (len ft.results) lo (elim fs [ [] ↦ is ++ b | _ ∷ _ ↦ is ]) below ∷ elim fs [ [] ↦ outer | f ∷ fs' ↦ ext_frames b outer (f ∷ fs') ])))) none)))
+        [ false ↦ tt | true ↦ call_cfg_go b outer fs fn.body (reverse_onto top [] ++ defaults fn.locals) s (len ft.results) lo is below ]))))
+exec1_ok m b outer drop is st lo s fs =
+    ostep_go m b outer (pop1 st) _ _ (λ p. fs_go m b outer fs is p.1 lo s)
+exec1_ok m b outer select is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ k.
+    ostep_go m b outer (pop1 k.1) _ _ (λ v2.
+    ostep_go m b outer (pop1 v2.1) _ _ (λ v1. fs_go m b outer fs is (cond (eqb k.0 0) v2.0 v1.0 ∷ v1.1) lo s)))
+exec1_ok m b outer (local_get x) is st lo s fs =
+    ostep_go m b outer (nth x lo) _ _ (λ v. fs_go m b outer fs is (v ∷ st) lo s)
+exec1_ok m b outer (local_set x) is st lo s fs =
+    ostep_go m b outer (pop1 st) _ _ (λ p.
+    ostep_go m b outer (set_nth x p.0 lo) _ _ (λ lo'. fs_go m b outer fs is p.1 lo' s))
+exec1_ok m b outer (local_tee x) is st lo s fs =
+    ostep_go m b outer (pop1 st) _ _ (λ p.
+    ostep_go m b outer (set_nth x p.0 lo) _ _ (λ lo'. fs_go m b outer fs is (p.0 ∷ p.1) lo' s))
+exec1_ok m b outer (global_get x) is st lo s fs =
+    ostep_go m b outer (nth x s.globals) _ _ (λ v. fs_go m b outer fs is (v ∷ st) lo s)
+exec1_ok m b outer (global_set x) is st lo s fs =
+    ostep_go m b outer (pop1 st) _ _ (λ p.
+    ostep_go m b outer (set_nth x p.0 s.globals) _ _ (λ gs. fs_go m b outer fs is p.1 lo (record { mem = s.mem; globals = gs })))
+exec1_ok m b outer (i32_load o) is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p.
+      opt_trap_go m b outer (read_bytes (p.0 + o) 4 s.mem) s _ _ (λ bs. fs_go m b outer fs is (v32 (le_value bs) ∷ p.1) lo s))
+exec1_ok m b outer (i64_load o) is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p.
+      opt_trap_go m b outer (read_bytes (p.0 + o) 8 s.mem) s _ _ (λ bs. fs_go m b outer fs is (v64 (le_value bs) ∷ p.1) lo s))
+exec1_ok m b outer (i32_load8_u o) is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p.
+      opt_trap_go m b outer (read_bytes (p.0 + o) 1 s.mem) s _ _ (λ bs. fs_go m b outer fs is (v32 (le_value bs) ∷ p.1) lo s))
+exec1_ok m b outer (i32_store o) is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ v.
+    ostep_go m b outer (pop_i32 v.1) _ _ (λ a.
+      opt_trap_go m b outer (write_bytes (a.0 + o) (le_bytes 4 v.0) s.mem) s _ _ (λ mem. fs_go m b outer fs is a.1 lo (set_mem s mem))))
+exec1_ok m b outer (i64_store o) is st lo s fs =
+    ostep_go m b outer (pop_i64 st) _ _ (λ v.
+    ostep_go m b outer (pop_i32 v.1) _ _ (λ a.
+      opt_trap_go m b outer (write_bytes (a.0 + o) (le_bytes 8 v.0) s.mem) s _ _ (λ mem. fs_go m b outer fs is a.1 lo (set_mem s mem))))
+exec1_ok m b outer (i32_store8 o) is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ v.
+    ostep_go m b outer (pop_i32 v.1) _ _ (λ a.
+      opt_trap_go m b outer (write_bytes (a.0 + o) (le_bytes 1 v.0) s.mem) s _ _ (λ mem. fs_go m b outer fs is a.1 lo (set_mem s mem))))
+exec1_ok m b outer (i32_const n) is st lo s [] = refl
+exec1_ok m b outer (i32_const n) is st lo s (f ∷ fs) = refl
+exec1_ok m b outer (i64_const n) is st lo s [] = refl
+exec1_ok m b outer (i64_const n) is st lo s (f ∷ fs) = refl
+exec1_ok m b outer i32_eqz is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p. fs_go m b outer fs is (v32 (bool32 (eqb p.0 0)) ∷ p.1) lo s)
+exec1_ok m b outer (i32_rel r) is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ b'.
+    ostep_go m b outer (pop_i32 b'.1) _ _ (λ a'. fs_go m b outer fs is (v32 (bool32 (rel32 r a'.0 b'.0)) ∷ a'.1) lo s))
+exec1_ok m b outer (i32_bin o) is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ b'.
+    ostep_go m b outer (pop_i32 b'.1) _ _ (λ a'. fs_go m b outer fs is (v32 (bin32 o a'.0 b'.0) ∷ a'.1) lo s))
+exec1_ok m b outer i64_eqz is st lo s fs =
+    ostep_go m b outer (pop_i64 st) _ _ (λ p. fs_go m b outer fs is (v32 (bool32 (eqb p.0 0)) ∷ p.1) lo s)
+exec1_ok m b outer (i64_rel r) is st lo s fs =
+    ostep_go m b outer (pop_i64 st) _ _ (λ b'.
+    ostep_go m b outer (pop_i64 b'.1) _ _ (λ a'. fs_go m b outer fs is (v32 (bool32 (rel64 r a'.0 b'.0)) ∷ a'.1) lo s))
+exec1_ok m b outer (i64_bin o) is st lo s fs =
+    ostep_go m b outer (pop_i64 st) _ _ (λ b'.
+    ostep_go m b outer (pop_i64 b'.1) _ _ (λ a'.
+      opt_trap_go m b outer (opt_v64 (bin64 o a'.0 b'.0)) s _ _ (λ v. fs_go m b outer fs is (v ∷ a'.1) lo s)))
+exec1_ok m b outer i32_wrap_i64 is st lo s fs =
+    ostep_go m b outer (pop_i64 st) _ _ (λ p. fs_go m b outer fs is (v32 (p.0 % w32) ∷ p.1) lo s)
+exec1_ok m b outer i64_extend_i32_u is st lo s fs =
+    ostep_go m b outer (pop_i32 st) _ _ (λ p. fs_go m b outer fs is (v64 p.0 ∷ p.1) lo s)
+
+step_ok : (m : Module) (b : List Instr) (outer : List Frame) (c : Config) →
+    StepOk m b outer (step m c) (step m (ext_cfg b outer c))
+step_ok m b outer c =
+    helper c.code c.stack c.locals c.store c.frames
+  where
+    helper : (cd : List Instr) (st lo : List Val) (s : Store) (fs : List Frame) →
+        StepOk m b outer
+          (step m (cfg cd st lo s fs))
+          (step m (ext_cfg b outer (cfg cd st lo s fs)))
+    helper [] st lo s [] = elim b as (λ bb. StepOk m b outer (fin stuck) (step m (cfg bb st lo s outer))) [ [] ↦ tt | _ ∷ _ ↦ tt ]
+    helper [] st lo s (f ∷ fs) = tt
+    helper (i ∷ is) st lo s [] = exec1_ok m b outer i is st lo s []
+    helper (i ∷ is) st lo s (f ∷ fs) = exec1_ok m b outer i is st lo s (f ∷ fs)
+
+act_se : (f2 : ℕ) (m1 : Module) (b1 : List Instr) (outer1 : List Frame)
+    (n : ℕ) (lo' : List Val) (kk : List Instr) (below : List Val) (rs : List Frame)
+    (st1 lo1 : List Val) (s1 : Store) (y1 : Machine) (ok : Bool) → eqb (len st1) n ≡ ok →
+    (elim rs as (λ _. Type 0) [ [] ↦ Unit | f' ∷ fs' ↦
+      settle (f' ∷ fs') (st1 ++ below) lo' s1 ≡ fin (done y1) →
+      run f2 m1 (cfg [] (st1 ++ below) lo' s1 (ext_frames b1 outer1 (f' ∷ fs'))) ≡ run f2 m1 (cfg b1 y1.stack y1.locals y1.store outer1) ]) →
+    settle (activation n lo' kk below ∷ rs) st1 lo1 s1 ≡ fin (done y1) →
+    run f2 m1 (cfg [] st1 lo1 s1 (ext_frames b1 outer1 (activation n lo' kk below ∷ rs))) ≡ run f2 m1 (cfg b1 y1.stack y1.locals y1.store outer1)
+act_se f2 m1 b1 outer1 n lo' [] below [] st1 lo1 s1 y1 false eb ih e2 = not_done_abs (λ h. h) (fin_inj (rw eb at e2))
+act_se f2 m1 b1 outer1 n lo' (i ∷ is) below [] st1 lo1 s1 y1 false eb ih e2 = not_done_abs (λ h. h) (fin_inj (rw eb at e2))
+act_se f2 m1 b1 outer1 n lo' [] below (f' ∷ fs') st1 lo1 s1 y1 false eb ih e2 = not_done_abs (λ h. h) (fin_inj (rw eb at e2))
+act_se f2 m1 b1 outer1 n lo' (i ∷ is) below (f' ∷ fs') st1 lo1 s1 y1 false eb ih e2 = not_done_abs (λ h. h) (fin_inj (rw eb at e2))
+act_se f2 m1 [] outer1 n lo' [] below [] st1 lo1 s1 y1 true eb ih e2 =
+    let ey : machine (st1 ++ below) lo' s1 ≡ y1 = done_inj (fin_inj (rw eb at e2)) in
+    let rq : run f2 m1 (cfg [] st1 lo1 s1 (activation n lo' [] below ∷ outer1)) ≡
+             run f2 m1 (cfg [] (st1 ++ below) lo' s1 outer1) =
+        run_ready_eq f2 m1 _ _ (rw eb refl) in
+    rw (← ey) rq
+act_se f2 m1 (ib ∷ isb) outer1 n lo' [] below [] st1 lo1 s1 y1 true eb ih e2 =
+    let ey : machine (st1 ++ below) lo' s1 ≡ y1 = done_inj (fin_inj (rw eb at e2)) in
+    let rq : run f2 m1 (cfg [] st1 lo1 s1 (activation n lo' (ib ∷ isb) below ∷ outer1)) ≡
+             run f2 m1 (cfg (ib ∷ isb) (st1 ++ below) lo' s1 outer1) =
+        run_ready_eq f2 m1 _ _ (rw eb refl) in
+    rw (← ey) rq
+act_se f2 m1 b1 outer1 n lo' (i ∷ is) below [] st1 lo1 s1 y1 true eb ih e2 = go_neq_fin (rw eb at e2)
+act_se f2 m1 b1 outer1 n lo' [] below (f' ∷ fs') st1 lo1 s1 y1 true eb ih e2 =
+    let rq : run f2 m1 (cfg [] st1 lo1 s1 (ext_frames b1 outer1 (activation n lo' [] below ∷ f' ∷ fs'))) ≡
+             run f2 m1 (cfg [] (st1 ++ below) lo' s1 (ext_frames b1 outer1 (f' ∷ fs'))) =
+        run_ready_eq f2 m1 _ _ (rw eb refl) in
+    rq ∙ ih (rw eb at e2)
+act_se f2 m1 b1 outer1 n lo' (i ∷ is) below (f' ∷ fs') st1 lo1 s1 y1 true eb ih e2 = go_neq_fin (rw eb at e2)
+
+settle_ext : (f2 : ℕ) (m1 : Module) (b1 : List Instr) (outer1 : List Frame) (f1 : Frame) (fs1 : List Frame) (st1 lo1 : List Val) (s1 : Store) (y1 : Machine) →
+    settle (f1 ∷ fs1) st1 lo1 s1 ≡ fin (done y1) →
+    run f2 m1 (cfg [] st1 lo1 s1 (ext_frames b1 outer1 (f1 ∷ fs1))) ≡ run f2 m1 (cfg b1 y1.stack y1.locals y1.store outer1)
+settle_ext f2 m1 b1 outer1 (lbl_block [] below) [] st1 lo1 s1 y1 e1 =
+    let ey : machine (st1 ++ below) lo1 s1 ≡ y1 = done_inj (fin_inj e1) in
+    rw (← ey) (elim b1 as (λ bb. run f2 m1 (cfg [] st1 lo1 s1 (lbl_block bb below ∷ outer1)) ≡ run f2 m1 (cfg bb (st1 ++ below) lo1 s1 outer1))
+      [ [] ↦ run_ready_eq f2 m1 _ _ refl | i ∷ is ↦ run_ready_eq f2 m1 _ _ refl ])
+settle_ext f2 m1 b1 outer1 (lbl_block (i ∷ is) below) [] st1 lo1 s1 y1 e1 = go_neq_fin e1
+settle_ext f2 m1 b1 outer1 (lbl_block [] below) (f' ∷ fs') st1 lo1 s1 y1 e1 =
+    run_ready_eq f2 m1 _ _ refl ∙ settle_ext f2 m1 b1 outer1 f' fs' (st1 ++ below) lo1 s1 y1 e1
+settle_ext f2 m1 b1 outer1 (lbl_block (i ∷ is) below) (f' ∷ fs') st1 lo1 s1 y1 e1 = go_neq_fin e1
+settle_ext f2 m1 b1 outer1 (lbl_loop bd [] below) [] st1 lo1 s1 y1 e1 =
+    let ey : machine (st1 ++ below) lo1 s1 ≡ y1 = done_inj (fin_inj e1) in
+    rw (← ey) (elim b1 as (λ bb. run f2 m1 (cfg [] st1 lo1 s1 (lbl_loop bd bb below ∷ outer1)) ≡ run f2 m1 (cfg bb (st1 ++ below) lo1 s1 outer1))
+      [ [] ↦ run_ready_eq f2 m1 _ _ refl | i ∷ is ↦ run_ready_eq f2 m1 _ _ refl ])
+settle_ext f2 m1 b1 outer1 (lbl_loop bd (i ∷ is) below) [] st1 lo1 s1 y1 e1 = go_neq_fin e1
+settle_ext f2 m1 b1 outer1 (lbl_loop bd [] below) (f' ∷ fs') st1 lo1 s1 y1 e1 =
+    run_ready_eq f2 m1 _ _ refl ∙ settle_ext f2 m1 b1 outer1 f' fs' (st1 ++ below) lo1 s1 y1 e1
+settle_ext f2 m1 b1 outer1 (lbl_loop bd (i ∷ is) below) (f' ∷ fs') st1 lo1 s1 y1 e1 = go_neq_fin e1
+settle_ext f2 m1 b1 outer1 (activation n lo' k1 below) [] st1 lo1 s1 y1 e1 =
+    act_se f2 m1 b1 outer1 n lo' k1 below [] st1 lo1 s1 y1 (eqb (len st1) n) refl tt e1
+settle_ext f2 m1 b1 outer1 (activation n lo' k1 below) (f' ∷ fs') st1 lo1 s1 y1 e1 =
+    act_se f2 m1 b1 outer1 n lo' k1 below (f' ∷ fs') st1 lo1 s1 y1 (eqb (len st1) n) refl
+      (settle_ext f2 m1 b1 outer1 f' fs' (st1 ++ below) lo' s1 y1) e1
+
+ready_done_run : (k : ℕ) (m : Module) (b : List Instr) (outer : List Frame) (c : Config) (y : Machine) →
+    ready c ≡ fin (done y) →
+    run k m (ext_cfg b outer c) ≡ run k m (cfg b y.stack y.locals y.store outer)
+ready_done_run k m b outer c y e =
+    helper c.code c.stack c.locals c.store c.frames e
+  where
+    helper : (cd : List Instr) (st lo : List Val) (s : Store) (fs : List Frame) →
+        ready (cfg cd st lo s fs) ≡ fin (done y) →
+        run k m (ext_cfg b outer (cfg cd st lo s fs)) ≡ run k m (cfg b y.stack y.locals y.store outer)
+    helper (i ∷ is) st lo s fs er = go_neq_fin er
+    helper [] st lo s [] er =
+        let ey : machine st lo s ≡ y = done_inj (fin_inj er) in
+        rw (← ey) refl
+    helper [] st lo s (f ∷ fs) er = settle_ext k m b outer f fs st lo s y er
+
+act_sg : (b : List Instr) (outer : List Frame) (c' : Config) (n : ℕ) (lo' : List Val)
+    (kk : List Instr) (below : List Val) (rs : List Frame) (st1 lo1 : List Val) (s1 : Store) (ok : Bool) →
+    eqb (len st1) n ≡ ok →
+    (settle rs (st1 ++ below) lo' s1 ≡ go c' →
+     settle (ext_frames b outer rs) (st1 ++ below) lo' s1 ≡ go (ext_cfg b outer c')) →
+    settle (activation n lo' kk below ∷ rs) st1 lo1 s1 ≡ go c' →
+    settle (ext_frames b outer (activation n lo' kk below ∷ rs)) st1 lo1 s1 ≡ go (ext_cfg b outer c')
+act_sg b outer c' n lo' [] below [] st1 lo1 s1 false eb ih e2 = fin_neq_go (rw eb at e2)
+act_sg b outer c' n lo' (i ∷ is) below [] st1 lo1 s1 false eb ih e2 = fin_neq_go (rw eb at e2)
+act_sg b outer c' n lo' [] below (f' ∷ fs') st1 lo1 s1 false eb ih e2 = fin_neq_go (rw eb at e2)
+act_sg b outer c' n lo' (i ∷ is) below (f' ∷ fs') st1 lo1 s1 false eb ih e2 = fin_neq_go (rw eb at e2)
+act_sg b outer c' n lo' [] below [] st1 lo1 s1 true eb ih e2 = fin_neq_go (rw eb at e2)
+act_sg b outer c' n lo' (i ∷ is) below [] st1 lo1 s1 true eb ih e2 = rw (eb, ← (go_inj (rw eb at e2))) refl
+act_sg b outer c' n lo' [] below (f' ∷ fs') st1 lo1 s1 true eb ih e2 = rw eb (ih (rw eb at e2))
+act_sg b outer c' n lo' (i ∷ is) below (f' ∷ fs') st1 lo1 s1 true eb ih e2 = rw (eb, ← (go_inj (rw eb at e2))) refl
+
+settle_go_h : (b : List Instr) (outer : List Frame) (c' : Config) (fs1 : List Frame) (st1 lo1 : List Val) (s1 : Store) →
+    settle fs1 st1 lo1 s1 ≡ go c' →
+    settle (ext_frames b outer fs1) st1 lo1 s1 ≡ go (ext_cfg b outer c')
+settle_go_h b outer c' [] st1 lo1 s1 e1 = fin_neq_go e1
+settle_go_h b outer c' (lbl_block [] below ∷ []) st1 lo1 s1 e1 = fin_neq_go e1
+settle_go_h b outer c' (lbl_block (i ∷ is) below ∷ []) st1 lo1 s1 e1 = rw (← (go_inj e1)) refl
+settle_go_h b outer c' (lbl_block [] below ∷ f' ∷ fs') st1 lo1 s1 e1 = settle_go_h b outer c' (f' ∷ fs') (st1 ++ below) lo1 s1 e1
+settle_go_h b outer c' (lbl_block (i ∷ is) below ∷ f' ∷ fs') st1 lo1 s1 e1 = rw (← (go_inj e1)) refl
+settle_go_h b outer c' (lbl_loop bd [] below ∷ []) st1 lo1 s1 e1 = fin_neq_go e1
+settle_go_h b outer c' (lbl_loop bd (i ∷ is) below ∷ []) st1 lo1 s1 e1 = rw (← (go_inj e1)) refl
+settle_go_h b outer c' (lbl_loop bd [] below ∷ f' ∷ fs') st1 lo1 s1 e1 = settle_go_h b outer c' (f' ∷ fs') (st1 ++ below) lo1 s1 e1
+settle_go_h b outer c' (lbl_loop bd (i ∷ is) below ∷ f' ∷ fs') st1 lo1 s1 e1 = rw (← (go_inj e1)) refl
+settle_go_h b outer c' (activation n lo' k below ∷ rest) st1 lo1 s1 e1 =
+    act_sg b outer c' n lo' k below rest st1 lo1 s1 (eqb (len st1) n) refl
+      (settle_go_h b outer c' rest (st1 ++ below) lo' s1) e1
+
+ready_go_ok : (m : Module) (b : List Instr) (outer : List Frame) (c c' : Config) →
+    ready c ≡ go c' →
+    ready (ext_cfg b outer c) ≡ go (ext_cfg b outer c')
+ready_go_ok m b outer c c' e =
+    helper c.code c.stack c.locals c.store c.frames e
+  where
+    helper : (cd : List Instr) (st lo : List Val) (s : Store) (fs : List Frame) →
+        ready (cfg cd st lo s fs) ≡ go c' →
+        ready (ext_cfg b outer (cfg cd st lo s fs)) ≡ go (ext_cfg b outer c')
+    helper (i ∷ is) st lo s [] eg = rw (← (go_inj eg)) refl
+    helper (i ∷ is) st lo s (f ∷ fs) eg = rw (← (go_inj eg)) refl
+    helper [] st lo s [] eg = fin_neq_go eg
+    helper [] st lo s (f ∷ fs) eg = settle_go_h b outer c' (f ∷ fs) st lo s eg
+
+done_not_timeout : (y : Machine) → done y ≢ timeout
+done_not_timeout y h = absurd (subst is_done_res h tt)
+
+run_ext_zero : (f2 : ℕ) (m : Module) (b : List Instr) (outer : List Frame) (c : Config) (y z : Machine) →
+    (st : Step) → ready c ≡ st →
+    elim st as (λ _. Res) [ fin r ↦ r | go c' ↦ timeout ] ≡ done y →
+    run f2 m (cfg b y.stack y.locals y.store outer) ≡ done z →
+    run (zero + f2) m (ext_cfg b outer c) ≡ done z
+run_ext_zero f2 m b outer c y z (go c') er e1 e2 = not_done_abs (λ h. h) e1
+run_ext_zero f2 m b outer c y z (fin (branch _ _)) er e1 e2 = not_done_abs (λ h. h) e1
+run_ext_zero f2 m b outer c y z (fin (returned _)) er e1 e2 = not_done_abs (λ h. h) e1
+run_ext_zero f2 m b outer c y z (fin (trap _)) er e1 e2 = not_done_abs (λ h. h) e1
+run_ext_zero f2 m b outer c y z (fin stuck) er e1 e2 = not_done_abs (λ h. h) e1
+run_ext_zero f2 m b outer c y z (fin timeout) er e1 e2 = not_done_abs (λ h. h) e1
+run_ext_zero f2 m b outer c y z (fin (done y')) er e1 e2 =
+    let ey : y' ≡ y = done_inj e1 in
+    let e2' : run f2 m (cfg b y'.stack y'.locals y'.store outer) ≡ done z = rw ey e2 in
+    rw (zero-add, ready_done_run f2 m b outer c y' er) e2'
+
+run_ext_sc : (f1 f2 : ℕ) (m : Module) (b : List Instr) (outer : List Frame) (y z : Machine)
+    (c' : Config) (st2 : Step) → step m c' ≡ st2 →
+    elim st2 as (λ _. Res) [ fin r ↦ r | go c'' ↦ run f1 m c'' ] ≡ done y →
+    run f2 m (cfg b y.stack y.locals y.store outer) ≡ done z →
+    ((c'' : Config) → run f1 m c'' ≡ done y → run (f1 + f2) m (ext_cfg b outer c'') ≡ done z) →
+    elim (step m (ext_cfg b outer c')) as (λ _. Res) [ fin r ↦ r | go c'' ↦ run (f1 + f2) m c'' ] ≡ done z
+run_ext_sc f1 f2 m b outer y z c' (fin (branch _ _)) es e1'' e2 ih = not_done_abs (λ h. h) e1''
+run_ext_sc f1 f2 m b outer y z c' (fin (returned _)) es e1'' e2 ih = not_done_abs (λ h. h) e1''
+run_ext_sc f1 f2 m b outer y z c' (fin (trap _)) es e1'' e2 ih = not_done_abs (λ h. h) e1''
+run_ext_sc f1 f2 m b outer y z c' (fin stuck) es e1'' e2 ih = not_done_abs (λ h. h) e1''
+run_ext_sc f1 f2 m b outer y z c' (fin timeout) es e1'' e2 ih = not_done_abs (λ h. h) e1''
+run_ext_sc f1 f2 m b outer y z c' (fin (done y')) es e1'' e2 ih =
+    let ey : y' ≡ y = done_inj e1'' in
+    let sok : StepOk m b outer (fin (done y')) (step m (ext_cfg b outer c')) = rw es at (step_ok m b outer c') in
+    let e2' : run f2 m (cfg b y'.stack y'.locals y'.store outer) ≡ done z = rw ey e2 in
+    let mono : run (f2 + f1) m (cfg b y'.stack y'.locals y'.store outer) ≡ done z =
+        run_mono_l f2 f1 m (cfg b y'.stack y'.locals y'.store outer) (done z) e2' (done_not_timeout z) in
+    rw (sok (f1 + f2), add_comm f1 f2) mono
+run_ext_sc f1 f2 m b outer y z c' (go c'') es e1'' e2 ih =
+    let sok : step m (ext_cfg b outer c') ≡ go (ext_cfg b outer c'') = rw es at (step_ok m b outer c') in
+    rw sok (ih c'' e1'')
+
+run_ext_rc : (f1 f2 : ℕ) (m : Module) (b : List Instr) (outer : List Frame) (c : Config) (y z : Machine)
+    (st : Step) → ready c ≡ st →
+    elim st as (λ _. Res) [ fin r ↦ r | go c' ↦ elim (step m c') [ fin r ↦ r | go c'' ↦ run f1 m c'' ] ] ≡ done y →
+    run f2 m (cfg b y.stack y.locals y.store outer) ≡ done z →
+    ((c'' : Config) → run f1 m c'' ≡ done y → run (f1 + f2) m (ext_cfg b outer c'') ≡ done z) →
+    run (suc f1 + f2) m (ext_cfg b outer c) ≡ done z
+run_ext_rc f1 f2 m b outer c y z (fin (branch _ _)) er e1' e2 ih = not_done_abs (λ h. h) e1'
+run_ext_rc f1 f2 m b outer c y z (fin (returned _)) er e1' e2 ih = not_done_abs (λ h. h) e1'
+run_ext_rc f1 f2 m b outer c y z (fin (trap _)) er e1' e2 ih = not_done_abs (λ h. h) e1'
+run_ext_rc f1 f2 m b outer c y z (fin stuck) er e1' e2 ih = not_done_abs (λ h. h) e1'
+run_ext_rc f1 f2 m b outer c y z (fin timeout) er e1' e2 ih = not_done_abs (λ h. h) e1'
+run_ext_rc f1 f2 m b outer c y z (fin (done y')) er e1' e2 ih =
+    let ey : y' ≡ y = done_inj e1' in
+    let e2' : run f2 m (cfg b y'.stack y'.locals y'.store outer) ≡ done z = rw ey e2 in
+    let mono : run (f2 + suc f1) m (cfg b y'.stack y'.locals y'.store outer) ≡ done z =
+        run_mono_l f2 (suc f1) m (cfg b y'.stack y'.locals y'.store outer) (done z) e2' (done_not_timeout z) in
+    rw (add_comm (suc f1) f2, ready_done_run (f2 + suc f1) m b outer c y' er) mono
+run_ext_rc f1 f2 m b outer c y z (go c') er e1' e2 ih =
+    let er2 : ready (ext_cfg b outer c) ≡ go (ext_cfg b outer c') = ready_go_ok m b outer c c' er in
+    rw (suc-add, er2) (run_ext_sc f1 f2 m b outer y z c' (step m c') refl e1' e2 ih)
+
+run_ext : (f1 f2 : ℕ) (m : Module) (b : List Instr) (outer : List Frame) (c : Config) (y z : Machine) →
+    run f1 m c ≡ done y →
+    run f2 m (cfg b y.stack y.locals y.store outer) ≡ done z →
+    run (f1 + f2) m (ext_cfg b outer c) ≡ done z
+run_ext zero f2 m b outer c y z e1 e2 = run_ext_zero f2 m b outer c y z (ready c) refl e1 e2
+run_ext (suc f1) f2 m b outer c y z e1 e2 =
+    run_ext_rc f1 f2 m b outer c y z (ready c) refl e1 e2 (λ c'' e''. run_ext f1 f2 m b outer c'' y z e'' e2)
+
+-- ---------------------------------------------------------------------------
+-- 3. triple_seq and triple_block
+-- ---------------------------------------------------------------------------
+
+pub triple_seq : (m : Module) (P : Machine → Type 0) (a b : List Instr) (Q R : Machine → Machine → Type 0) →
+    Triple m P a Q → ((x : Machine) → P x → Triple m (Q x) b (λ y z. R x z)) → Triple m P (a ++ b) R
+triple_seq m P a b Q R ta tb x px =
+    let (f1 , y , e1 , qxy) = ta x px in
+    let (f2 , z , e2 , rxz) = tb x px y qxy in
+    (f1 + f2 , z , run_ext f1 f2 m b [] (cfg a x.stack x.locals x.store []) y z e1 e2 , rxz)
+
+pub triple_block : (m : Module) (P : Machine → Type 0) (b : Instrs) (Q : Machine → Machine → Type 0) →
+    Triple m P (instrs_list b) Q → Triple m (λ x. P x × (Machine.stack x ≡ [])) (block b ∷ []) Q
+triple_block m P b Q t x p =
+    let (px , sx) = p in
+    let (f1 , y , e1 , qxy) = t x px in
+    let c_in = cfg (instrs_list b) [] x.locals x.store [] in
+    let e1' : run f1 m c_in ≡ done y = rw (sym sx) e1 in
+    let e_done : run (f1 + 0) m (ext_cfg [] (lbl_block [] [] ∷ []) c_in) ≡ done y =
+        run_ext f1 0 m [] (lbl_block [] [] ∷ []) c_in y y e1' (rw (append-nil y.stack) refl) in
+    let e_done' : run f1 m (cfg (instrs_list b) [] x.locals x.store (lbl_block [] [] ∷ [])) ≡ done y =
+        rw (add_comm f1 0, zero-add, append-nil (instrs_list b)) at e_done in
+    (suc f1 , y , rw sx e_done' , qxy)

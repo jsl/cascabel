@@ -1,0 +1,151 @@
+-- Loop invariants and measures.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌, ◌∷◌, length, ⊤
+from Rattle.cascabel_css.crate.given use
+    name-push_slice-given, name-all_ns_bytes-given, name-all_name_bytes-given, name-contains_name-given,
+    name-bytes_equal-given, scan-scan_classes-given, scan-all_class_bytes-given, link-all_found_in-given,
+    selector-close_paren-given, selector-spaces-given, selector-selector_list_ok-given,
+    selector-simple_list-given, selector-layer_prelude_ok-given, selector-word_is-given,
+    selector-compound-given, selector-ident-given, selector-an_plus_b-given,
+    selector-sub-size-type, selector-compound-size-type, selector-simple_list-size-type,
+    policy-all_target_bytes-given, policy-has_colon-given, policy-resource_policy-given
+from Rattle.cascabel_css.specs use ns_bytes, name_bytes, mem_bytes, all_ident, all_mem, all_target, has_colon
+from native.List use take
+
+abbrev pub name-push_slice {𝓁} : name-push_slice-given {𝓁, _}
+name-push_slice = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub name-all_ns_bytes {𝓁} : name-all_ns_bytes-given {𝓁, _}
+name-all_ns_bytes = record {
+  loop-b = λ now. ns_bytes now.t.now ≡ ns_bytes now.b-iterator;
+}
+
+abbrev pub name-all_name_bytes {𝓁} : name-all_name_bytes-given {𝓁, _}
+name-all_name_bytes = record {
+  loop-b = λ now. name_bytes now.t.now ≡ name_bytes now.b-iterator;
+}
+
+abbrev pub name-contains_name {𝓁} : name-contains_name-given {𝓁, _}
+name-contains_name = record {
+  loop-n = λ now. mem_bytes now.t.now now.names.now ≡ mem_bytes now.t.now now.n-iterator;
+}
+
+abbrev pub name-bytes_equal {𝓁} : name-bytes_equal-given {𝓁, _}
+name-bytes_equal = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now)
+    × (take now.i now.a.now ≡ take now.i now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub scan-all_class_bytes {𝓁} : scan-all_class_bytes-given {𝓁, _}
+scan-all_class_bytes = record {
+  loop-b = λ now. all_ident now.t.now ≡ all_ident now.b-iterator;
+}
+
+abbrev pub link-all_found_in {𝓁} : link-all_found_in-given {𝓁, _}
+link-all_found_in = record {
+  loop-n = λ now. all_mem now.names.now now.found.now.names ≡ all_mem now.n-iterator now.found.now.names;
+}
+
+-- The scan: the index stays within the file, and the file is within the scan's limit.
+abbrev pub scan-scan_classes {𝓁} : scan-scan_classes-given {𝓁, _}
+scan-scan_classes = record {
+  loop-i = λ now. (now.i ≤ length now.css.now) × (length now.css.now ≤ 2097152);
+  loop-i-measure = λ now. length now.css - now.i;
+}
+
+-- The resource policy: the same bound as the scan; the target checks, like `all_class_bytes`.
+abbrev pub policy-resource_policy {𝓁} : policy-resource_policy-given {𝓁, _}
+policy-resource_policy = record {
+  loop-i = λ now. (now.i ≤ length now.css.now) × (length now.css.now ≤ 2097152);
+  loop-i-measure = λ now. length now.css - now.i;
+  loop-f = λ now. ⊤;
+  loop-f-measure = λ now. length now.f-iterator;
+}
+
+abbrev pub policy-all_target_bytes {𝓁} : policy-all_target_bytes-given {𝓁, _}
+policy-all_target_bytes = record {
+  loop-b = λ now. all_target now.t.now ≡ all_target now.b-iterator;
+}
+
+abbrev pub policy-has_colon {𝓁} : policy-has_colon-given {𝓁, _}
+policy-has_colon = record {
+  loop-b = λ now. has_colon now.t.now ≡ has_colon now.b-iterator;
+}
+
+-- The selector check: every loop moves its index forward within the prelude.
+abbrev pub selector-close_paren {𝓁} : selector-close_paren-given {𝓁, _}
+selector-close_paren = record {
+  loop-j = λ now. now.depth ≤ now.j;
+  loop-j-measure = λ now. length now.p - now.j;
+}
+
+abbrev pub selector-spaces {𝓁} : selector-spaces-given {𝓁, _}
+selector-spaces = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.p - now.j;
+}
+
+abbrev pub selector-ident {𝓁} : selector-ident-given {𝓁, _}
+selector-ident = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.p - now.j;
+}
+
+abbrev pub selector-word_is {𝓁} : selector-word_is-given {𝓁, _}
+selector-word_is = record {
+  loop-k = λ now. (now.k ≤ length now.word.now) × (now.from ≤ now.to)
+    × (now.to - now.from ≡ length now.word.now) × (now.to ≤ length now.p.now);
+  loop-k-measure = λ now. length now.word - now.k;
+}
+
+abbrev pub selector-compound {𝓁} : selector-compound-given {𝓁, _}
+selector-compound = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.p - now.j;
+}
+
+abbrev pub selector-simple_list {𝓁} : selector-simple_list-given {𝓁, _}
+selector-simple_list = record {
+  loop-j = λ now. now.to ≤ length now.p.now;
+  loop-j-measure = λ now. now.to - now.j;
+}
+
+abbrev pub selector-selector_list_ok {𝓁} : selector-selector_list_ok-given {𝓁, _}
+selector-selector_list_ok = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.p - now.j;
+}
+
+abbrev pub selector-layer_prelude_ok {𝓁} : selector-layer_prelude_ok-given {𝓁, _}
+selector-layer_prelude_ok = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.p - now.j;
+}
+
+abbrev pub selector-an_plus_b {𝓁} : selector-an_plus_b-given {𝓁, _}
+selector-an_plus_b = record {
+  loop-j = λ now. (now.j ≤ now.to) × (now.to ≤ length now.p.now);
+  loop-j-measure = λ now. now.to - now.j;
+  loop-j-2 = λ now. (now.j ≤ now.to) × (now.to ≤ length now.p.now);
+  loop-j-2-measure = λ now. now.to - now.j;
+}
+
+-- `sub` calls `simple_list` only when `functional`; `simple_list` calls `compound` without it,
+-- and `compound` calls `sub` with its own flag, so these sizes fall at every call.
+abbrev pub selector-sub-size {𝓁} : selector-sub-size-type {𝓁}
+selector-sub-size p i functional = cond functional 5 2
+
+abbrev pub selector-compound-size {𝓁} : selector-compound-size-type {𝓁}
+selector-compound-size p i functional = cond functional 6 3
+
+abbrev pub selector-simple_list-size {𝓁} : selector-simple_list-size-type {𝓁}
+selector-simple_list-size p from to = 4

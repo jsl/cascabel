@@ -1,0 +1,578 @@
+//! `statement_check` and `render` (DESIGN.md 5.2). Plain Rattle, no IO.
+//!
+//! `render` is check-then-emit: it runs `statement_check` and, only on Ok, an emitter that cannot
+//! fail. So it fails exactly when `statement_check` fails. Every `Value` goes to `params` behind
+//! the next `?k`; the emitters never write a value byte into `sql`.
+//!
+//! Proved (PROOF-STATUS.md): for a data statement, `render`'s SQL is exactly
+//! `specs.statement_sql` and its parameters exactly the statement's values (Q3); the SQL text is
+//! the same whatever values the statement carries (Q2, `q2_statement` in proofs/Render.antt); the
+//! names quoted into it are identifiers (Q4).
+
+use db_schema::{column_type, is_identifier, value_type, CmpOp, ColumnType, EntityDef, Schema, Value};
+use crate::ast::{Col, Dir, Filter, Rendered, Select, Statement, MAX_FILTER_DEPTH, MAX_IN_VALUES, MAX_PARAMS};
+use crate::ddl;
+use crate::error::DbError;
+
+/// Ok iff the statement fits the schema: indices in range, value counts equal the field count,
+/// each filter value has its column's storage class, limits respected, names are identifiers.
+#[total]
+pub fn statement_check(schema: &Schema, statement: &Statement) -> Result<(), DbError>
+    ensures fits { result ≡ Ok tt → specs.data_fits schema.now.entities statement.now ≡ true }
+{
+    match statement {
+        Statement::Insert { entity, values } => {
+            let def = data_entity(schema, *entity)?;
+            check_values(def, values)
+        }
+        Statement::Update { entity, id: _, values } => {
+            let def = data_entity(schema, *entity)?;
+            check_values(def, values)
+        }
+        Statement::Delete { entity, filter } => {
+            let def = data_entity(schema, *entity)?;
+            let mut count: usize = 0;
+            check_filter(def, filter, 0, &mut count)
+        }
+        Statement::Count { entity, filter } => {
+            let def = data_entity(schema, *entity)?;
+            let mut count: usize = 0;
+            check_filter(def, filter, 0, &mut count)
+        }
+        Statement::Select(select) => check_select(schema, select),
+        _ => ddl::ddl_check(schema, statement),
+    }
+}
+
+/// One SQL statement and its parameters. Fails exactly when `statement_check` fails.
+#[total]
+pub fn render(schema: &Schema, statement: &Statement) -> Result<Rendered, DbError>
+    ensures sql {
+        (r : _) → result ≡ Ok r → specs.is_data statement.now ≡ true
+          → r.sql ≡ specs.statement_sql schema.now.entities statement.now 0
+    }
+    ensures q3 {
+        (r : _) → result ≡ Ok r → specs.is_data statement.now ≡ true
+          → r.params ≡ specs.statement_values statement.now
+    }
+{
+    statement_check(schema, statement)?;
+    let mut out = Rendered { sql: String::new(), params: Vec::new() };
+    emit(schema, statement, &mut out);
+    Ok(out)
+}
+
+// ---- checking -----------------------------------------------------------------------------------
+
+#[total]
+fn misuse(text: &str) -> DbError {
+    DbError::Misuse(String::from(text))
+}
+
+/// The entity, after checking that its own name and every field name is an identifier, so a
+/// quoted identifier can never be escaped from (Q4 does not have to trust the schema).
+#[total]
+pub fn data_entity(schema: &Schema, entity: usize) -> Result<&EntityDef, DbError>
+    ensures { (d : _) → result ≡ Ok d → specs.entity_of schema.now.entities entity ≡ Some d.now }
+    ensures q4 { (d : _) → result ≡ Ok d → specs.names_ok d.now ≡ true }
+    ensures complete {
+        (d : _) → specs.entity_of schema.now.entities entity ≡ Some d → specs.names_ok d ≡ true
+        → (r : _) × (result ≡ Ok r) × (r.now ≡ d)
+    }
+{
+    let def = match schema.entity(entity) {
+        Some(d) => d,
+        None => return Err(misuse("entity index out of range")),
+    };
+    if !is_identifier(&def.name) {
+        return Err(misuse("entity name is not an identifier"));
+    }
+    for field in def.fields.iter() {
+        if !is_identifier(&field.name) {
+            return Err(misuse("field name is not an identifier"));
+        }
+    }
+    Ok(def)
+}
+
+/// Insert and Update: one value per field, each Null or of the field's storage class. Null in a
+/// NOT NULL column and out-of-bound values are left to the database's constraints.
+#[total]
+fn check_values(def: &EntityDef, values: &[Value]) -> Result<(), DbError>
+    ensures { result ≡ Ok tt → length values.now ≡ length def.now.fields }
+{
+    if values.len() != def.fields.len() {
+        return Err(misuse("value count differs from the field count"));
+    }
+    if values.len() >= MAX_PARAMS {
+        return Err(misuse("too many parameters"));
+    }
+    for (field, value) in def.fields.iter().zip(values.iter()) {
+        match value_type(value) {
+            None => {}
+            Some(t) => {
+                if t != column_type(&field.ty) {
+                    return Err(misuse("value storage class differs from the column"));
+                }
+                if is_nan(value) {
+                    return Err(misuse("NaN value"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[total]
+fn is_nan(value: &Value) -> bool {
+    match value {
+        Value::Real(x) => *x != *x,
+        _ => false,
+    }
+}
+
+/// The storage class of a column; None for an out-of-range field.
+#[total]
+pub fn col_type(def: &EntityDef, col: &Col) -> Option<ColumnType> {
+    match col {
+        Col::Id => Some(ColumnType::Integer),
+        Col::Field(i) => match def.fields.get(*i) {
+            Some(f) => Some(column_type(&f.ty)),
+            None => None,
+        },
+    }
+}
+
+#[total]
+fn check_col(def: &EntityDef, col: &Col) -> Result<ColumnType, DbError> {
+    match col_type(def, col) {
+        Some(t) => Ok(t),
+        None => Err(misuse("field index out of range")),
+    }
+}
+
+/// A filter value: never Null, never NaN, of the column's class; counts one parameter.
+#[total]
+fn check_filter_value(column: ColumnType, value: &Value, count: &mut usize) -> Result<(), DbError> {
+    match value_type(value) {
+        None => return Err(misuse("Null filter value (use IsNull)")),
+        Some(t) => {
+            if t != column {
+                return Err(misuse("filter value storage class differs from the column"));
+            }
+        }
+    }
+    if is_nan(value) {
+        return Err(misuse("NaN filter value"));
+    }
+    bump(count, 1)
+}
+
+#[total]
+fn bump(count: &mut usize, by: usize) -> Result<(), DbError> {
+    match count.checked_add(by) {
+        Some(n) => {
+            if n > MAX_PARAMS {
+                return Err(misuse("too many parameters"));
+            }
+            *count = n;
+            Ok(())
+        }
+        None => Err(misuse("too many parameters")),
+    }
+}
+
+/// Checks a filter and adds its parameter count to `count`.
+#[total]
+pub fn check_filter(def: &EntityDef, filter: &Filter, depth: usize, count: &mut usize) -> Result<(), DbError> {
+    if depth > MAX_FILTER_DEPTH {
+        return Err(misuse("filter nested too deep"));
+    }
+    let next = match depth.checked_add(1) {
+        Some(n) => n,
+        None => return Err(misuse("filter nested too deep")),
+    };
+    match filter {
+        Filter::All => Ok(()),
+        Filter::Cmp { col, op: _, value } => {
+            let t = check_col(def, col)?;
+            check_filter_value(t, value, count)
+        }
+        Filter::In { col, values } => {
+            let t = check_col(def, col)?;
+            if values.is_empty() {
+                return Err(misuse("empty In list"));
+            }
+            if values.len() > MAX_IN_VALUES {
+                return Err(misuse("In list longer than MAX_IN_VALUES"));
+            }
+            for value in values.iter() {
+                check_filter_value(t, value, count)?;
+            }
+            Ok(())
+        }
+        Filter::IsNull(col) => {
+            check_col(def, col)?;
+            Ok(())
+        }
+        Filter::NotNull(col) => {
+            check_col(def, col)?;
+            Ok(())
+        }
+        Filter::And(parts) => {
+            for part in parts.iter() {
+                check_filter(def, part, next, count)?;
+            }
+            Ok(())
+        }
+        Filter::Or(parts) => {
+            for part in parts.iter() {
+                check_filter(def, part, next, count)?;
+            }
+            Ok(())
+        }
+        Filter::Not(inner) => check_filter(def, inner, next, count),
+    }
+}
+
+#[total]
+fn check_select(schema: &Schema, select: &Select) -> Result<(), DbError>
+    ensures { result ≡ Ok tt → specs.has_entity (specs.entity_of schema.now.entities select.now.entity) ≡ true }
+{
+    let def = data_entity(schema, select.entity)?;
+    let mut count: usize = 0;
+    check_filter(def, &select.filter, 0, &mut count)?;
+    for item in select.order.iter() {
+        check_col(def, &item.0)?;
+    }
+    match select.limit {
+        Some(n) => {
+            if i64::try_from(n).is_err() {
+                return Err(misuse("limit above i64::MAX"));
+            }
+        }
+        None => {}
+    }
+    if i64::try_from(select.offset).is_err() {
+        return Err(misuse("offset above i64::MAX"));
+    }
+    bump(&mut count, 2)
+}
+
+// ---- emitting (only after a successful check) ---------------------------------------------------
+
+#[total]
+fn emit(schema: &Schema, statement: &Statement, out: &mut Rendered)
+    ensures sql {
+        specs.is_data statement.now ≡ true
+          → out.new.sql ≡ out.old.sql ++ specs.statement_sql schema.now.entities statement.now (length out.old.params)
+    }
+    ensures params {
+        specs.is_data statement.now ≡ true
+          → out.new.params ≡ out.old.params ++ specs.statement_params schema.now.entities statement.now
+    }
+{
+    match statement {
+        Statement::Insert { entity, values } => {
+            if let Some(def) = schema.entity(*entity) {
+                emit_insert(def, values, out);
+            }
+        }
+        Statement::Update { entity, id, values } => {
+            if let Some(def) = schema.entity(*entity) {
+                emit_update(def, *id, values, out);
+            }
+        }
+        Statement::Delete { entity, filter } => {
+            if let Some(def) = schema.entity(*entity) {
+                out.sql.push_str("DELETE FROM ");
+                push_ident(&mut out.sql, &def.name);
+                out.sql.push_str(" WHERE ");
+                emit_filter(def, filter, out);
+            }
+        }
+        Statement::Count { entity, filter } => {
+            if let Some(def) = schema.entity(*entity) {
+                out.sql.push_str("SELECT COUNT(*) FROM ");
+                push_ident(&mut out.sql, &def.name);
+                out.sql.push_str(" WHERE ");
+                emit_filter(def, filter, out);
+            }
+        }
+        Statement::Select(select) => {
+            if let Some(def) = schema.entity(select.entity) {
+                emit_select(def, select, out);
+            }
+        }
+        _ => ddl::ddl_emit(schema, statement, out),
+    }
+}
+
+#[total]
+fn emit_insert(def: &EntityDef, values: &[Value], out: &mut Rendered)
+    ensures sql { out.new.sql ≡ out.old.sql ++ specs.insert_sql def.now values.now (length out.old.params) }
+    ensures params { out.new.params ≡ out.old.params ++ values.now }
+{
+    out.sql.push_str("INSERT INTO ");
+    push_ident(&mut out.sql, &def.name);
+    out.sql.push_str(" (");
+    let mut first = true;
+    for field in def.fields.iter() {
+        if !first {
+            out.sql.push_str(", ");
+        }
+        first = false;
+        push_ident(&mut out.sql, &field.name);
+    }
+    out.sql.push_str(") VALUES (");
+    let mut first = true;
+    for value in values.iter() {
+        if !first {
+            out.sql.push_str(", ");
+        }
+        first = false;
+        push_param(out, value);
+    }
+    out.sql.push(')');
+}
+
+#[total]
+fn emit_update(def: &EntityDef, id: i64, values: &[Value], out: &mut Rendered)
+    ensures sql { out.new.sql ≡ out.old.sql ++ specs.update_sql def.now values.now (length out.old.params) }
+    ensures params { out.new.params ≡ out.old.params ++ specs.zipped def.now.fields values.now ++ (specs.id_value id ∷ []) }
+{
+    out.sql.push_str("UPDATE ");
+    push_ident(&mut out.sql, &def.name);
+    out.sql.push_str(" SET ");
+    let mut first = true;
+    for (field, value) in def.fields.iter().zip(values.iter()) {
+        if !first {
+            out.sql.push_str(", ");
+        }
+        first = false;
+        push_ident(&mut out.sql, &field.name);
+        out.sql.push_str(" = ");
+        push_param(out, value);
+    }
+    out.sql.push_str(" WHERE \"id\" = ");
+    push_param(out, &Value::Int(id));
+}
+
+#[total]
+fn emit_select(def: &EntityDef, select: &Select, out: &mut Rendered)
+    ensures sql { out.new.sql ≡ out.old.sql ++ specs.select_sql def.now select.now (length out.old.params) }
+    ensures params { out.new.params ≡ out.old.params ++ specs.select_values select.now }
+{
+    out.sql.push_str("SELECT \"id\"");
+    for field in def.fields.iter() {
+        out.sql.push_str(", ");
+        push_ident(&mut out.sql, &field.name);
+    }
+    out.sql.push_str(" FROM ");
+    push_ident(&mut out.sql, &def.name);
+    out.sql.push_str(" WHERE ");
+    emit_filter(def, &select.filter, out);
+    out.sql.push_str(" ORDER BY ");
+    for item in select.order.iter() {
+        push_col(&mut out.sql, def, &item.0);
+        match item.1 {
+            Dir::Asc => out.sql.push_str(" ASC, "),
+            Dir::Desc => out.sql.push_str(" DESC, "),
+        }
+    }
+    out.sql.push_str("\"id\" ASC LIMIT ");
+    let limit = match select.limit {
+        Some(n) => match i64::try_from(n) {
+            Ok(v) => v,
+            Err(_) => -1,
+        },
+        None => -1,
+    };
+    push_param(out, &Value::Int(limit));
+    out.sql.push_str(" OFFSET ");
+    let offset = match i64::try_from(select.offset) {
+        Ok(v) => v,
+        Err(_) => 0,
+    };
+    push_param(out, &Value::Int(offset));
+}
+
+#[total]
+pub fn cmp_op_text(op: CmpOp) -> &'static str
+    ensures { result.now ≡ specs.op_sql op }
+{
+    match op {
+        CmpOp::Eq => "=",
+        CmpOp::Ne => "<>",
+        CmpOp::Lt => "<",
+        CmpOp::Le => "<=",
+        CmpOp::Gt => ">",
+        CmpOp::Ge => ">=",
+    }
+}
+
+#[total]
+fn emit_filter(def: &EntityDef, filter: &Filter, out: &mut Rendered)
+    ensures sql { out.new.sql ≡ out.old.sql ++ specs.filter_sql def.now filter.now (length out.old.params) }
+    ensures params { out.new.params ≡ out.old.params ++ specs.filter_values filter.now }
+{
+    match filter {
+        Filter::All => out.sql.push('1'),
+        Filter::Cmp { col, op, value } => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push(' ');
+            out.sql.push_str(cmp_op_text(*op));
+            out.sql.push(' ');
+            push_param(out, value);
+            out.sql.push(')');
+        }
+        Filter::In { col, values } => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push_str(" IN (");
+            let mut first = true;
+            for value in values.iter() {
+                if !first {
+                    out.sql.push_str(", ");
+                }
+                first = false;
+                push_param(out, value);
+            }
+            out.sql.push_str("))");
+        }
+        Filter::IsNull(col) => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push_str(" IS NULL)");
+        }
+        Filter::NotNull(col) => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push_str(" IS NOT NULL)");
+        }
+        Filter::And(parts) => emit_junction(def, parts, " AND ", '1', out),
+        Filter::Or(parts) => emit_junction(def, parts, " OR ", '0', out),
+        Filter::Not(inner) => {
+            out.sql.push_str("(NOT ");
+            emit_filter(def, inner, out);
+            out.sql.push(')');
+        }
+    }
+}
+
+#[total]
+fn emit_junction(def: &EntityDef, parts: &[Filter], joiner: &str, empty: char, out: &mut Rendered)
+    ensures sql { out.new.sql ≡ out.old.sql ++ specs.junction_list def.now joiner.now empty parts.now (length out.old.params) }
+    ensures params { out.new.params ≡ out.old.params ++ specs.values_list parts.now }
+{
+    if parts.is_empty() {
+        out.sql.push(empty);
+        return;
+    }
+    out.sql.push('(');
+    let mut first = true;
+    for part in parts.iter() {
+        if !first {
+            out.sql.push_str(joiner);
+        }
+        first = false;
+        emit_filter(def, part, out);
+    }
+    out.sql.push(')');
+}
+
+// ---- text helpers shared with ddl ---------------------------------------------------------------
+
+/// The next placeholder `?k` (k = the new parameter count) and its value.
+#[total]
+pub fn push_param(out: &mut Rendered, value: &Value)
+    ensures sql { out.new.sql ≡ out.old.sql ++ specs.param_sql (length out.old.params) }
+    ensures params { out.new.params ≡ out.old.params ++ (value.now ∷ []) }
+{
+    out.params.push(value.clone());
+    out.sql.push('?');
+    push_u64(&mut out.sql, usize_to_u64(out.params.len()));
+}
+
+/// `"name"`. Callers pass only names that passed `is_identifier`, which excludes `"`.
+#[total]
+pub fn push_ident(out: &mut String, name: &str)
+    ensures { out.new ≡ out.old ++ specs.quoted name.now }
+{
+    out.push('"');
+    out.push_str(name);
+    out.push('"');
+}
+
+#[total]
+pub fn push_col(out: &mut String, def: &EntityDef, col: &Col)
+    ensures { out.new ≡ out.old ++ specs.col_sql def.now col.now }
+{
+    match col {
+        Col::Id => push_ident(out, "id"),
+        Col::Field(i) => match def.fields.get(*i) {
+            Some(f) => push_ident(out, &f.name),
+            None => push_ident(out, "id"),
+        },
+    }
+}
+
+#[total]
+pub fn usize_to_u64(n: usize) -> u64
+    ensures { result ≡ n }
+{
+    match u64::try_from(n) {
+        Ok(v) => v,
+        Err(_) => u64::MAX,
+    }
+}
+
+#[total]
+fn digit(d: u64) -> char
+    ensures { d < 10 → specs.enc result ≡ specs.digit_text d }
+{
+    match d {
+        0 => '0',
+        1 => '1',
+        2 => '2',
+        3 => '3',
+        4 => '4',
+        5 => '5',
+        6 => '6',
+        7 => '7',
+        8 => '8',
+        _ => '9',
+    }
+}
+
+/// Decimal digits of `n`, no sign, no leading zeros ("0" for zero).
+#[total]
+pub fn push_u64(out: &mut String, n: u64)
+    ensures { out.new ≡ out.old ++ specs.dec n }
+{
+    if n >= 10 {
+        push_u64(out, n / 10);
+    }
+    out.push(digit(n % 10));
+}
+
+/// Decimal `n` with a leading `-` when negative (including i64::MIN).
+#[total]
+pub fn push_i64(out: &mut String, n: i64) {
+    if n < 0 {
+        out.push('-');
+        match n.checked_neg() {
+            Some(p) => match u64::try_from(p) {
+                Ok(v) => push_u64(out, v),
+                Err(_) => {}
+            },
+            None => out.push_str("9223372036854775808"),
+        }
+    } else {
+        match u64::try_from(n) {
+            Ok(v) => push_u64(out, v),
+            Err(_) => {}
+        }
+    }
+}

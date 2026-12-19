@@ -1,0 +1,486 @@
+//! The form plan (DESIGN-SERVER-CALLS.md §8.1): which entity fields a form shows, with which
+//! widget and which client bounds, and the procedure signature derived from it.
+//!
+//! Plain Rattle. Unproved plain Rattle has no run-time bounds or overflow checks, so this
+//! module uses `.get`, `checked_*`/`saturating_*` and `try_from` throughout (no `[i]`, no `+`,
+//! no `as`). Contracts DRAFTED, NOT CHECKED.
+
+use db_schema::{Check, CmpOp, EntityDef, FieldType, IssueCode, Operand, MAX_CHECK_DEPTH};
+use client_expr::wire::{Bound, FieldShape, ProcKind, ProcSig, Shape, MAX_FIELDS, MAX_STR_BYTES};
+use client_expr::{Name, MAX_INT, MAX_NODES};
+
+/// 15 digits: the largest magnitude `IsInt` accepts.
+pub const MAX_CLIENT_INT: i64 = 999999999999999;
+/// Longest field name: model fields are `f_NAME`/`e_NAME` and messages `in_NAME`/`tg_NAME`,
+/// all at most 32 bytes (a `Name`).
+pub const MAX_FIELD_NAME: usize = 29;
+/// Bytes of a number's text on the wire: `-` and 19 digits cover every `i64`.
+pub const NUMBER_TEXT_BYTES: u32 = 20;
+
+#[derive(Clone, Copy)]
+pub enum FormMode { Create, Update }
+
+#[derive(Clone, Copy)]
+pub enum Widget { Text, Number, Checkbox, Radio }
+
+#[derive(Drop, Clone)]
+pub struct FormOptions { pub island: Name, pub mode: FormMode, pub fields: Vec<usize>, pub submit_label: Vec<u8> }
+
+#[derive(Drop, Clone)]
+pub struct PlanField {
+    pub index: usize,
+    pub name: Name,
+    pub widget: Widget,
+    pub nullable: bool,
+    /// Number: value bounds after clamping to ±MAX_CLIENT_INT; Text: byte-length bounds (the
+    /// upper one cut to the wire cap); else 0.
+    pub min: i64,
+    pub max: i64,
+    /// Radio: the enum names.
+    pub options: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum FormError { NoFields, BadField, DuplicateField, Unsupported, NameTooLong, EmptyRange, TooLarge }
+
+#[derive(Drop, Clone)]
+pub struct FormPlan {
+    entity: Name,
+    island: Name,
+    mode: FormMode,
+    submit_label: Vec<u8>,
+    fields: Vec<PlanField>,
+    /// The entity's checks, by entity check index.
+    checks: Vec<Check>,
+    closed: Vec<usize>,
+    server_only: Vec<usize>,
+}
+
+#[total]
+pub(crate) fn push_all(out: &mut Vec<u8>, text: &[u8]) {
+    for &b in text {
+        out.push(b);
+    }
+}
+
+#[total]
+pub(crate) fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i.saturating_add(1);
+    }
+    true
+}
+
+/// `prefix` then `name`, as a `Name` (None if it is not one, e.g. too long).
+#[total]
+pub(crate) fn prefixed(prefix: &[u8], name: &Name) -> Option<Name> {
+    let mut text: Vec<u8> = Vec::new();
+    push_all(&mut text, prefix);
+    push_all(&mut text, name.as_bytes());
+    Name::new(text.as_slice())
+}
+
+#[total]
+fn usize_i64(n: usize) -> i64 {
+    match i64::try_from(n) {
+        Ok(v) => v,
+        Err(_) => MAX_INT,
+    }
+}
+
+#[total]
+fn contains(list: &[usize], x: usize) -> bool {
+    for &y in list {
+        if y == x {
+            return true;
+        }
+    }
+    false
+}
+
+/// The plan field showing entity field `entity_index`, if any.
+#[total]
+pub(crate) fn plan_index(fields: &[PlanField], entity_index: usize) -> Option<usize> {
+    let mut k: usize = 0;
+    while k < fields.len() {
+        match fields.get(k) {
+            Some(f) => {
+                if f.index == entity_index {
+                    return Some(k);
+                }
+            }
+            None => {}
+        }
+        k = k.saturating_add(1);
+    }
+    None
+}
+
+/// Whether a check is closed: every field it names is in the form, every literal lies within
+/// ±MAX_CLIENT_INT, and it nests at most MAX_CHECK_DEPTH deep (also how many entries the
+/// explicit stack may hold per level). Walked with an explicit stack, no recursion.
+#[total]
+fn is_closed(check: &Check, fields: &[PlanField]) -> bool {
+    let mut stack: Vec<(&Check, usize)> = Vec::new();
+    stack.push((check, 1));
+    let mut visited: usize = 0;
+    while let Some((c, depth)) = stack.pop() {
+        visited = visited.saturating_add(1);
+        if depth > MAX_CHECK_DEPTH || visited > MAX_NODES {
+            return false;
+        }
+        let deeper = depth.saturating_add(1);
+        match c {
+            Check::Cmp { left, op: _, right } => {
+                if !operand_closed(left, fields) || !operand_closed(right, fields) {
+                    return false;
+                }
+            }
+            Check::IsNull(i) => {
+                if plan_index(fields, *i).is_none() {
+                    return false;
+                }
+            }
+            Check::And(parts) | Check::Or(parts) => {
+                for p in parts.iter() {
+                    stack.push((p, deeper));
+                }
+            }
+            Check::Not(inner) => stack.push((inner, deeper)),
+        }
+    }
+    true
+}
+
+#[total]
+fn operand_closed(op: &Operand, fields: &[PlanField]) -> bool {
+    match op {
+        Operand::Int(k) => *k >= 0 - MAX_CLIENT_INT && *k <= MAX_CLIENT_INT,
+        Operand::Field(i) | Operand::Len(i) => plan_index(fields, *i).is_some(),
+    }
+}
+
+/// A rough node count for the island (§8.4), so `plan` can refuse what `finish` would.
+#[total]
+fn node_budget(fields: &[PlanField], checks: &[Check], closed: &[usize]) -> usize {
+    let mut n: usize = 64;
+    for f in fields {
+        n = n.saturating_add(48);
+        n = n.saturating_add(f.options.len().saturating_mul(8));
+    }
+    for &c in closed {
+        match checks.get(c) {
+            Some(ch) => n = n.saturating_add(check_size(ch).saturating_mul(16)),
+            None => {}
+        }
+    }
+    n
+}
+
+#[total]
+fn check_size(check: &Check) -> usize {
+    let mut stack: Vec<&Check> = Vec::new();
+    stack.push(check);
+    let mut n: usize = 0;
+    while let Some(c) = stack.pop() {
+        n = n.saturating_add(1);
+        if n > MAX_NODES {
+            return n;
+        }
+        match c {
+            Check::And(parts) | Check::Or(parts) => {
+                for p in parts.iter() {
+                    stack.push(p);
+                }
+            }
+            Check::Not(inner) => stack.push(inner),
+            _ => {}
+        }
+    }
+    n
+}
+
+/// Plans a form over `def` (§8.1). Every refusal is a `FormError`; nothing panics.
+///
+/// DRAFTED CONTRACT, NOT CHECKED:
+///   ensures { (p : _) → result ≡ Ok p → specs.plan_wf (fspecs def.now) (pfields p) ≡ true
+///                                      ∧ specs.all_closed (pfields p) (closed p) ≡ true }
+#[total]
+pub fn plan(def: &EntityDef, options: FormOptions) -> Result<FormPlan, FormError>
+{
+    if options.fields.len() == 0 {
+        return Err(FormError::NoFields);
+    }
+    let reserved = match options.mode { FormMode::Create => 0, FormMode::Update => 1 };
+    if options.fields.len().saturating_add(reserved) > MAX_FIELDS {
+        return Err(FormError::TooLarge);
+    }
+    let entity = match Name::new(def.name.as_bytes()) {
+        Some(n) => n,
+        None => return Err(FormError::NameTooLong),
+    };
+    // "<entity>_create" / "<entity>_update" must be a Name.
+    if prefixed(b"", &entity).is_none() || def.name.len().saturating_add(7) > 32 {
+        return Err(FormError::NameTooLong);
+    }
+    let mut seen: Vec<usize> = Vec::new();
+    let mut fields: Vec<PlanField> = Vec::new();
+    for &i in options.fields.iter() {
+        if contains(seen.as_slice(), i) {
+            return Err(FormError::DuplicateField);
+        }
+        seen.push(i);
+        let fd = match def.fields.get(i) {
+            Some(f) => f,
+            None => return Err(FormError::BadField),
+        };
+        if fd.name.len() > MAX_FIELD_NAME {
+            return Err(FormError::NameTooLong);
+        }
+        let name = match Name::new(fd.name.as_bytes()) {
+            Some(n) => n,
+            None => return Err(FormError::BadField),
+        };
+        let is_update = match options.mode { FormMode::Update => true, FormMode::Create => false };
+        if is_update && bytes_eq(fd.name.as_bytes(), b"id") {
+            return Err(FormError::BadField);
+        }
+        let (widget, min, max, opts) = match &fd.ty {
+            FieldType::Int { min, max } => {
+                let lo = if *min > 0 - MAX_CLIENT_INT { *min } else { 0 - MAX_CLIENT_INT };
+                let hi = if *max < MAX_CLIENT_INT { *max } else { MAX_CLIENT_INT };
+                if lo > hi {
+                    return Err(FormError::EmptyRange);
+                }
+                (Widget::Number, lo, hi, Vec::new())
+            }
+            FieldType::Ref { .. } => (Widget::Number, 1, MAX_CLIENT_INT, Vec::new()),
+            FieldType::Bool => (Widget::Checkbox, 0, 0, Vec::new()),
+            FieldType::Text { min_len, max_len } => {
+                let cap = usize::try_from(MAX_STR_BYTES).unwrap_or(65536);
+                let hi = if *max_len < cap { *max_len } else { cap };
+                if *min_len > hi {
+                    return Err(FormError::EmptyRange);
+                }
+                (Widget::Text, usize_i64(*min_len), usize_i64(hi), Vec::new())
+            }
+            FieldType::Enum { names } => {
+                let mut opts: Vec<Vec<u8>> = Vec::new();
+                for n in names.iter() {
+                    let mut o: Vec<u8> = Vec::new();
+                    push_all(&mut o, n.as_bytes());
+                    opts.push(o);
+                }
+                if opts.len() == 0 {
+                    return Err(FormError::EmptyRange);
+                }
+                (Widget::Radio, 0, 0, opts)
+            }
+            FieldType::Real | FieldType::Blob { .. } => return Err(FormError::Unsupported),
+        };
+        fields.push(PlanField { index: i, name, widget, nullable: fd.nullable, min, max, options: opts });
+    }
+    let mut checks: Vec<Check> = Vec::new();
+    let mut closed: Vec<usize> = Vec::new();
+    let mut server_only: Vec<usize> = Vec::new();
+    let mut c: usize = 0;
+    for named in def.checks.iter() {
+        checks.push(named.check.clone());
+        if is_closed(&named.check, fields.as_slice()) {
+            closed.push(c);
+        } else {
+            server_only.push(c);
+        }
+        c = c.saturating_add(1);
+    }
+    if node_budget(fields.as_slice(), checks.as_slice(), closed.as_slice()) > MAX_NODES {
+        return Err(FormError::TooLarge);
+    }
+    Ok(FormPlan {
+        entity,
+        island: options.island,
+        mode: options.mode,
+        submit_label: options.submit_label,
+        fields,
+        checks,
+        closed,
+        server_only,
+    })
+}
+
+impl FormPlan {
+    #[total]
+    pub fn fields(&self) -> &[PlanField]
+        ensures { result.now ≡ self.now.fields }
+    { self.fields.as_slice() }
+    #[total]
+    pub fn mode(&self) -> FormMode { self.mode }
+    #[total]
+    pub fn island_name(&self) -> &Name { &self.island }
+    #[total]
+    pub fn entity_name(&self) -> &Name { &self.entity }
+    #[total]
+    pub fn submit_label(&self) -> &[u8] { self.submit_label.as_slice() }
+    #[total]
+    pub fn checks(&self) -> &[Check] { self.checks.as_slice() }
+    #[total]
+    pub fn field_indices(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for f in self.fields.iter() {
+            out.push(f.index);
+        }
+        out
+    }
+    #[total]
+    pub fn closed_checks(&self) -> &[usize] { self.closed.as_slice() }
+    #[total]
+    pub fn server_only_checks(&self) -> &[usize] { self.server_only.as_slice() }
+    #[total]
+    pub fn is_update(&self) -> bool {
+        match self.mode { FormMode::Update => true, FormMode::Create => false }
+    }
+}
+
+#[total]
+fn field_shape(name: &[u8], bound: Bound) -> Option<FieldShape> {
+    match Name::new(name) {
+        Some(n) => Some(FieldShape { name: n, bound }),
+        None => None,
+    }
+}
+
+#[total]
+fn longest(options: &[Vec<u8>]) -> u32 {
+    let mut n: usize = 0;
+    for o in options {
+        if o.len() > n {
+            n = o.len();
+        }
+    }
+    u32::try_from(n).unwrap_or(MAX_STR_BYTES)
+}
+
+/// One field per plan field, named as the entity field; `Update` adds `id: Int 1..=MAX_INT` first.
+/// `plan` established every condition `Shape::new` needs; the empty shape is the (unreachable)
+/// fallback.
+#[total]
+pub fn args_shape(plan: &FormPlan) -> Shape {
+    let mut out: Vec<FieldShape> = Vec::new();
+    if plan.is_update() {
+        match field_shape(b"id", Bound::Int { min: 1, max: MAX_INT }) {
+            Some(f) => out.push(f),
+            None => {}
+        }
+    }
+    for f in plan.fields.iter() {
+        let bound = match f.widget {
+            Widget::Text => Bound::Str { max_bytes: u32::try_from(f.max).unwrap_or(MAX_STR_BYTES) },
+            Widget::Number => Bound::Str { max_bytes: NUMBER_TEXT_BYTES },
+            Widget::Checkbox => Bound::Bool,
+            Widget::Radio => Bound::Str { max_bytes: longest(f.options.as_slice()) },
+        };
+        out.push(FieldShape { name: f.name.clone(), bound });
+    }
+    match Shape::new(out) {
+        Some(s) => s,
+        None => Shape::empty(),
+    }
+}
+
+/// `{id: Int 1..=MAX_INT}`.
+#[total]
+pub fn result_shape() -> Shape {
+    let mut out: Vec<FieldShape> = Vec::new();
+    match field_shape(b"id", Bound::Int { min: 1, max: MAX_INT }) {
+        Some(f) => out.push(f),
+        None => {}
+    }
+    match Shape::new(out) {
+        Some(s) => s,
+        None => Shape::empty(),
+    }
+}
+
+/// The procedure's name: `<entity>_create` or `<entity>_update` (a Name: `plan` checked the length).
+#[total]
+pub fn proc_name(plan: &FormPlan) -> Name {
+    let mut text: Vec<u8> = Vec::new();
+    push_all(&mut text, plan.entity.as_bytes());
+    if plan.is_update() {
+        push_all(&mut text, b"_update");
+    } else {
+        push_all(&mut text, b"_create");
+    }
+    match Name::new(text.as_slice()) {
+        Some(n) => n,
+        None => plan.entity.clone(),
+    }
+}
+
+/// Write; name `<entity>_create`/`<entity>_update`; `args_shape` → `result_shape`.
+#[total]
+pub fn proc_sig(plan: &FormPlan) -> ProcSig {
+    ProcSig::new(proc_name(plan), ProcKind::Write, args_shape(plan), result_shape())
+}
+
+/// snake_case, db_schema's spellings.
+#[total]
+pub fn code_name(code: IssueCode) -> &'static [u8] {
+    match code {
+        IssueCode::Required => b"required",
+        IssueCode::WrongType => b"wrong_type",
+        IssueCode::TooSmall => b"too_small",
+        IssueCode::TooLarge => b"too_large",
+        IssueCode::TooShort => b"too_short",
+        IssueCode::TooLong => b"too_long",
+        IssueCode::NotInEnum => b"not_in_enum",
+        IssueCode::NotANumber => b"not_a_number",
+        IssueCode::CheckFailed => b"check_failed",
+        IssueCode::UnknownField => b"unknown_field",
+        IssueCode::NotAllowed => b"not_allowed",
+        IssueCode::Malformed => b"malformed",
+        IssueCode::Duplicate => b"duplicate",
+        IssueCode::Unsupported => b"unsupported",
+        IssueCode::NotUnique => b"not_unique",
+        IssueCode::MissingRef => b"missing_ref",
+        IssueCode::StillReferenced => b"still_referenced",
+    }
+}
+
+/// One English sentence per code: the same text on the client (compiled into the island) and
+/// on the server (`glue::issues_of`).
+#[total]
+pub fn message(code: IssueCode) -> &'static [u8] {
+    match code {
+        IssueCode::Required => b"This field is required.",
+        IssueCode::WrongType => b"Enter a whole number.",
+        IssueCode::TooSmall => b"This number is too small.",
+        IssueCode::TooLarge => b"This number is too large.",
+        IssueCode::TooShort => b"This text is too short.",
+        IssueCode::TooLong => b"This text is too long.",
+        IssueCode::NotInEnum => b"Choose one of the options.",
+        IssueCode::NotANumber => b"This is not a number.",
+        IssueCode::CheckFailed => b"These values do not fit together.",
+        IssueCode::UnknownField => b"This field is not part of the form.",
+        IssueCode::NotAllowed => b"This field cannot be changed here.",
+        IssueCode::Malformed => b"This value is malformed.",
+        IssueCode::Duplicate => b"This field was sent twice.",
+        IssueCode::Unsupported => b"This field cannot be edited in a form.",
+        IssueCode::NotUnique => b"This value is already taken.",
+        IssueCode::MissingRef => b"The referenced record does not exist.",
+        IssueCode::StillReferenced => b"Other records still refer to this one.",
+    }
+}
+
+/// Unused import guard: `CmpOp` is part of this module's vocabulary through `Check`.
+#[total]
+pub(crate) fn cmp_op_holds(op: CmpOp, a: i64, b: i64) -> bool {
+    db_schema::cmp_holds(op, a, b)
+}

@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The IO half of civil time, in the Rust dialect: the system clock and the app's declaration
+# (CivilDecl) with describe(). Tested, not proved beyond what the dialect proves by itself.
+rattle_library(
+    name = "cascabel_civil_shell",
+    deps = [
+        "//civil:cascabel_civil",
+        "//civil/tz:cascabel_civil_tz",
+        "//json:cascabel_json",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

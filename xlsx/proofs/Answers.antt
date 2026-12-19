@@ -1,0 +1,14 @@
+-- Answers to the goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, ◌≡◌
+from Rattle.cascabel_xlsx.crate.proofs.Lemmas use escape-safe
+from Rattle.cascabel_xlsx.crate.needs use xml-escape-returns-clause-safe-goal
+
+-- `escape` returns `specs.escape text` (its first clause), and escaped text is markup-free.
+pub xml-escape-returns-clause-safe {𝓁} : xml-escape-returns-clause-safe-goal {𝓁}
+xml-escape-returns-clause-safe known =
+    let r = escape-safe known.args.text.now in
+    grind (r, known.push_escaped.ensures.value)

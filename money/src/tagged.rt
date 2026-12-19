@@ -1,0 +1,326 @@
+//! AnyMoney operations: an amount whose currency is a run-time `CurrencyInfo` (read from a
+//! row, a form or JSON), and the exact seams to and from `Money<C>`. The type and its
+//! checked constructor `any_money` are at the crate root.
+//!
+//! The rule that `Money<C>` enforces by types, this module enforces by values: every
+//! operation on two amounts compares their currencies first and returns
+//! `Err(CurrencyMismatch)` when they differ, whatever the amounts. Same-currency arithmetic
+//! is exact, with the same contracts as `Money<C>`'s.
+
+use core::marker::PhantomData;
+use crate::{any_money, pow10, scale_up, AnyMoney, Currency, CurrencyInfo, Decimal, Error, Money, Rounding};
+
+impl AnyMoney {
+    /// Zero of `currency`.
+    #[total]
+    pub fn zero(currency: CurrencyInfo) -> AnyMoney
+        ensures { (result.minor ≡ 0) × (result.neg ≡ false) × (result.currency ≡ currency) }
+    {
+        AnyMoney { neg: false, minor: 0, currency }
+    }
+
+    /// `minor` minor units of `currency` (cents for USD).
+    #[total]
+    pub fn from_minor(currency: CurrencyInfo, minor: i64) -> Result<AnyMoney, Error>
+        ensures {
+            (m : types.AnyMoney) → result ≡ Ok m →
+            (m.minor ≡ specs.magnitude minor) × ((m.neg ≡ true) ↔ (minor <ℤ pos 0)) × (m.currency ≡ currency) }
+        ensures refused {
+            (e : types.Error) → result ≡ Err e →
+            (e ≡ types.Error.Overflow) × (999999999999999999 < specs.magnitude minor) }
+    {
+        any_money(minor < 0, minor.unsigned_abs() as u128, currency)
+    }
+
+    /// The signed amount in minor units; always fits an i64.
+    #[total]
+    pub fn minor_units(self) -> i64
+        ensures { result ≡ specs.signed self.neg self.minor }
+    {
+        if self.neg { 0 - (self.minor as i64) } else { self.minor as i64 }
+    }
+
+    #[total]
+    pub fn currency(self) -> CurrencyInfo
+        ensures { result ≡ self.currency }
+    {
+        self.currency
+    }
+
+    #[total]
+    pub fn is_negative(self) -> bool
+        ensures { result ≡ self.neg }
+    {
+        self.neg
+    }
+
+    #[total]
+    pub fn is_zero(self) -> bool
+        ensures { result ≡ eqb self.minor 0 }
+    {
+        self.minor == 0
+    }
+
+    /// Whether `other` is of the same currency (by ISO 4217 number).
+    #[total]
+    pub fn same_currency(self, other: AnyMoney) -> bool
+        ensures { result ≡ eqb self.currency.number other.currency.number }
+    {
+        self.currency.same(other.currency)
+    }
+
+    /// The amount as a decimal at the currency's exponent.
+    #[total]
+    pub fn to_decimal(self) -> Decimal
+        ensures { (result.neg ≡ self.neg) × (result.mag ≡ self.minor) × (result.scale ≡ self.currency.exponent) }
+    {
+        Decimal { neg: self.neg, mag: self.minor, scale: self.currency.exponent() }
+    }
+
+    /// `d` rounded once, by `mode`, to the minor unit of `currency`.
+    #[total]
+    pub fn from_decimal(currency: CurrencyInfo, d: Decimal, mode: Rounding) -> Result<AnyMoney, Error>
+        ensures {
+            (m : types.AnyMoney) → result ≡ Ok m →
+            (m.minor ≡ specs.rescale mode d.mag d.scale currency.exponent)
+              × (m.neg ≡ (d.neg && ltb 0 m.minor)) × (m.currency ≡ currency) }
+    {
+        match d.rescale(currency.exponent(), mode) {
+            Ok(r) => any_money(r.neg, r.mag, currency),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `d` exactly in `currency`, or `Inexact` if it has a non-zero digit below the minor unit.
+    #[total]
+    pub fn from_decimal_exact(currency: CurrencyInfo, d: Decimal) -> Result<AnyMoney, Error>
+        ensures exact {
+            (m : types.AnyMoney) → result ≡ Ok m →
+            (m.minor * 10 ^ d.scale ≡ d.mag * 10 ^ currency.exponent)
+              × (m.neg ≡ (d.neg && ltb 0 m.minor)) × (m.currency ≡ currency) }
+        ensures refused {
+            (e : types.Error) → result ≡ Err e →
+              ((e ≡ types.Error.Inexact) × (currency.exponent < d.scale))
+            ⊎ ((e ≡ types.Error.Overflow) × (d.scale ≤ currency.exponent)
+                × (999999999999999999 < d.mag * 10 ^ (currency.exponent - d.scale))) }
+    {
+        let exponent = currency.exponent();
+        if d.scale <= exponent {
+            any_money(d.neg, scale_up(d.mag, exponent - d.scale), currency)
+        } else {
+            let p = pow10(d.scale - exponent);
+            if d.mag % p != 0 {
+                return Err(Error::Inexact);
+            }
+            any_money(d.neg, d.mag / p, currency)
+        }
+    }
+
+    /// Reads decimal text ("12.50") exactly in `currency`; more digits than its minor unit
+    /// holds are `Inexact` unless they are zeros. Nothing is rounded silently.
+    #[total]
+    pub fn parse(currency: CurrencyInfo, text: &[u8]) -> Result<AnyMoney, Error>
+        ensures exact {
+            (m : types.AnyMoney) → result ≡ Ok m →
+            (m.minor * 10 ^ specs.after_point text.now ≡ specs.digits_value 0 text.now * 10 ^ currency.exponent)
+              × (m.currency ≡ currency) }
+    {
+        match Decimal::parse(text) {
+            Ok(d) => AnyMoney::from_decimal_exact(currency, d),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The decimal text at the currency's exponent ("12.50" for USD, "1200" for JPY,
+    /// "1.500" for KWD).
+    #[total]
+    pub fn format(self) -> Vec<u8>
+        ensures { result ≡ specs.format self.neg self.minor self.currency.exponent }
+    {
+        self.to_decimal().format()
+    }
+
+    /// self + other, exactly, if both are of the same currency; `CurrencyMismatch` if not,
+    /// whatever the amounts; `Overflow` only when the exact sum does not fit.
+    #[total]
+    pub fn add(self, other: AnyMoney) -> Result<AnyMoney, Error>
+        ensures {
+            (m : types.AnyMoney) → result ≡ Ok m →
+            (m.minor ≡ specs.sum_mag self.neg self.minor other.neg other.minor)
+              × (m.neg ≡ specs.sum_neg self.neg self.minor other.neg other.minor)
+              × (m.currency ≡ self.currency)
+              × (self.currency.number ≡ other.currency.number) }
+        ensures mixed {
+            eqb self.currency.number other.currency.number ≡ false → result ≡ Err types.Error.CurrencyMismatch }
+        ensures refused {
+            (e : types.Error) → result ≡ Err e →
+              ((e ≡ types.Error.CurrencyMismatch) × (eqb self.currency.number other.currency.number ≡ false))
+            ⊎ ((e ≡ types.Error.Overflow) × (self.currency.number ≡ other.currency.number)
+                × (999999999999999999 < specs.sum_mag self.neg self.minor other.neg other.minor)) }
+    {
+        if !self.currency.same(other.currency) {
+            return Err(Error::CurrencyMismatch);
+        }
+        if self.neg == other.neg {
+            any_money(self.neg, self.minor + other.minor, self.currency)
+        } else if other.minor <= self.minor {
+            any_money(self.neg, self.minor - other.minor, self.currency)
+        } else {
+            any_money(other.neg, other.minor - self.minor, self.currency)
+        }
+    }
+
+    /// −self, in the same currency.
+    #[total]
+    pub fn negate(self) -> AnyMoney
+        ensures {
+            (result.minor ≡ self.minor) × (result.neg ≡ (not self.neg && ltb 0 self.minor))
+              × (result.currency ≡ self.currency) }
+    {
+        AnyMoney { neg: !self.neg && self.minor > 0, minor: self.minor, currency: self.currency }
+    }
+
+    /// self − other, exactly, if both are of the same currency; `CurrencyMismatch` if not.
+    #[total]
+    pub fn sub(self, other: AnyMoney) -> Result<AnyMoney, Error>
+        ensures {
+            (m : types.AnyMoney) → result ≡ Ok m →
+            (m.minor ≡ specs.sum_mag self.neg self.minor (not other.neg && ltb 0 other.minor) other.minor)
+              × (m.neg ≡ specs.sum_neg self.neg self.minor (not other.neg && ltb 0 other.minor) other.minor)
+              × (m.currency ≡ self.currency)
+              × (self.currency.number ≡ other.currency.number) }
+        ensures mixed {
+            eqb self.currency.number other.currency.number ≡ false → result ≡ Err types.Error.CurrencyMismatch }
+    {
+        self.add(other.negate())
+    }
+
+    /// Whether self and other are the same amount; `CurrencyMismatch` if their currencies
+    /// differ (two amounts of different currencies are neither equal nor unequal).
+    #[total]
+    pub fn equals(self, other: AnyMoney) -> Result<bool, Error>
+        ensures {
+            (b : Bool) → result ≡ Ok b →
+            (b ≡ (eqb self.minor other.minor && specs.same self.neg other.neg))
+              × (self.currency.number ≡ other.currency.number) }
+        ensures mixed {
+            eqb self.currency.number other.currency.number ≡ false → result ≡ Err types.Error.CurrencyMismatch }
+    {
+        if !self.currency.same(other.currency) {
+            return Err(Error::CurrencyMismatch);
+        }
+        Ok(self.minor == other.minor && self.neg == other.neg)
+    }
+
+    /// Whether self < other; `CurrencyMismatch` if their currencies differ.
+    #[total]
+    pub fn less_than(self, other: AnyMoney) -> Result<bool, Error>
+        ensures {
+            (b : Bool) → result ≡ Ok b →
+            (b ≡ cond self.neg (cond other.neg (ltb other.minor self.minor) true)
+                   (cond other.neg false (ltb self.minor other.minor)))
+              × (self.currency.number ≡ other.currency.number) }
+        ensures mixed {
+            eqb self.currency.number other.currency.number ≡ false → result ≡ Err types.Error.CurrencyMismatch }
+    {
+        if !self.currency.same(other.currency) {
+            return Err(Error::CurrencyMismatch);
+        }
+        if self.neg {
+            if other.neg { Ok(other.minor < self.minor) } else { Ok(true) }
+        } else {
+            if other.neg { Ok(false) } else { Ok(self.minor < other.minor) }
+        }
+    }
+
+    /// self · factor, rounded once, by `mode`, to the minor unit, in the same currency.
+    #[total]
+    pub fn times(self, factor: Decimal, mode: Rounding) -> Result<AnyMoney, Error>
+        ensures {
+            (m : types.AnyMoney) → result ≡ Ok m →
+            (m.minor ≡ specs.rescale mode (self.minor * factor.mag) (self.currency.exponent + factor.scale) self.currency.exponent)
+              × (m.neg ≡ (specs.differ self.neg factor.neg && ltb 0 m.minor))
+              × (m.currency ≡ self.currency) }
+    {
+        let exponent = self.currency.exponent();
+        match self.to_decimal().mul(factor, exponent, mode) {
+            Ok(d) => any_money(d.neg, d.mag, self.currency),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl<C: Currency> Money<C> {
+    /// self with its currency as a value: the same sign and minor units, tagged `C::info()`.
+    /// Never fails.
+    #[total]
+    pub fn to_any(self) -> AnyMoney
+        ensures { (result.minor ≡ self.minor) × (result.neg ≡ self.neg) }
+    {
+        AnyMoney { neg: self.neg, minor: self.minor, currency: C::info() }
+    }
+
+    /// `a` as a `Money<C>`: the same sign and minor units if `a`'s currency is `C`, else
+    /// `CurrencyMismatch`. Nothing is converted or rounded; this is how a currency read at
+    /// run time re-enters the typed world.
+    #[total]
+    pub fn from_any(a: AnyMoney) -> Result<Money<C>, Error>
+        ensures { (m : types.Money C) → result ≡ Ok m → (m.minor ≡ a.minor) × (m.neg ≡ a.neg) }
+        ensures refused { (e : types.Error) → result ≡ Err e → e ≡ types.Error.CurrencyMismatch }
+    {
+        retag(C::info(), a)
+    }
+}
+
+/// `a` as a `Money<C>` whose currency is `expected`: the same sign and minor units if `a`'s
+/// currency is `expected`, else `CurrencyMismatch`. Private: its only caller is
+/// `Money::<C>::from_any`, which passes `C::info()`. The verified build checks that `Ok`
+/// implies the two currencies are equal and that every other currency is refused, so the
+/// currency check cannot be dropped without the build failing.
+#[total]
+fn retag<C: Currency>(expected: CurrencyInfo, a: AnyMoney) -> Result<Money<C>, Error>
+    ensures {
+        (m : types.Money C) → result ≡ Ok m →
+        (a.currency.number ≡ expected.number) × (m.minor ≡ a.minor) × (m.neg ≡ a.neg)
+          × (m.exponent ≡ expected.exponent) }
+    ensures mixed {
+        eqb a.currency.number expected.number ≡ false → result ≡ Err types.Error.CurrencyMismatch }
+    ensures refused {
+        (e : types.Error) → result ≡ Err e →
+        (e ≡ types.Error.CurrencyMismatch) × (eqb a.currency.number expected.number ≡ false) }
+{
+    if !expected.same(a.currency) {
+        return Err(Error::CurrencyMismatch);
+    }
+    Ok(Money { neg: a.neg, minor: a.minor, exponent: expected.exponent(), currency: PhantomData })
+}
+
+/// Reading back the minor units of an amount built from them gives the same number and
+/// currency, for every i64 within the limits: always `true`. The verified build checks the
+/// `ensures`; the self-check runs it as well.
+#[total]
+pub fn minor_round_trip(currency: CurrencyInfo, minor: i64) -> bool
+    requires { specs.magnitude minor ≤ 999999999999999999 }
+    ensures { result ≡ true }
+{
+    match AnyMoney::from_minor(currency, minor) {
+        Ok(m) => m.minor_units() == minor && m.currency.same(currency),
+        Err(_) => false,
+    }
+}
+
+/// The canonical text of an amount, read back at its currency's minor unit, gives the same
+/// amount: always `true`. (The text `AnyMoney::format` prints is `to_decimal().format()`.)
+/// The verified build checks the `ensures`; the self-check runs it as well.
+#[total]
+pub fn text_round_trip(m: AnyMoney) -> bool
+    ensures { result ≡ true }
+{
+    match Decimal::parse(m.to_decimal().format().as_slice()) {
+        Ok(d) => match AnyMoney::from_decimal_exact(m.currency, d) {
+            Ok(back) => back.neg == m.neg && back.minor == m.minor && back.currency.same(m.currency),
+            Err(_) => false,
+        },
+        Err(_) => false,
+    }
+}

@@ -1,0 +1,33 @@
+-- What `compile` ensures: `Agrees c js`. DRAFTED, NOT CHECKED: it needs client_expr's specs
+-- (`Checked`, `Value`, `Model`, `well_formed`, …), which did not exist when this was written,
+-- so the standalone check (README.md) leaves this one file out.
+--
+-- `lower c` is the `JProg` that `compile` prints: the same forward loops as `src/lib.rt`,
+-- written over the spec's `Checked`. Its definition is left as a hole: proofs/PrintCounter.antt
+-- shows `print` of a hand-lowered counter equal to the real output of `compile`, which is the
+-- evidence so far that `print ∘ lower` describes `compile`.
+
+from Rattle.client_js.specs.Js use JProg, JVal, print, num, bool, str, arr, obj, pcons, pnil, embed_ints, embed_strs
+from Rattle.client_expr.specs use SValue, v_int, v_bool, v_str, v_ints, v_strs
+-- ASSUMED, not in client_expr's specs as written: a `Checked` record of its tables.
+from Rattle.client_expr.specs use Checked
+from std.List use List
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌
+
+-- NOTE: client_expr's ℤ is RattleGenerated.Prelude's; Js.antt uses native.Int's ℤ (standalone).
+-- A conversion between the two is needed here before this can check.
+abbrev pub embed : SValue → JVal
+embed (v_int n) = num n
+embed (v_bool b) = bool b
+embed (v_str s) = str s
+embed (v_ints xs) = arr (embed_ints xs)
+embed (v_strs xs) = arr (embed_strs xs)
+
+pub lower : Checked → JProg
+lower c = ?lower
+
+-- `js.bytes ≡ print (lower c)`; with proofs/Agreement.antt's four theorems this is the
+-- agreement theorem of DESIGN.md §5.1.
+abbrev pub Agrees : Checked → List ℕ → Type 0
+Agrees c bytes = bytes ≡ print (lower c)

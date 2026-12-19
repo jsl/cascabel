@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Rate limiting and sign-in lockout, the pure half: plain Rattle with contracts (crate root
+# src/lib.rt, specs in specs/, proofs in proofs/). A build proves it; what is proved is in
+# PROOF-STATUS.md. shell/ (Rust dialect: clock, lock, declarations, responses), tests/,
+# examples/ and broken/ are not part of this crate.
+rattle_library(
+    name = "cascabel_ratelimit",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

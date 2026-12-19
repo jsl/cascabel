@@ -1,0 +1,29 @@
+-- Answers to the goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, refl,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_ratelimit.crate.proofs.Lemmas use live-at
+from Rattle.cascabel_ratelimit.specs use live
+from Rattle.cascabel_ratelimit.crate.needs use slide-prove-goal, find-loop-i-preserved-goal
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+
+-- The oldest of the `n` newest admissions is still inside the window (else it would not
+-- be refused), so the wait is positive and at most the window.
+pub slide-prove {𝓁} : slide-prove-goal {𝓁}
+slide-prove known =
+    let inside : (known.args.n - 1) < length (live known.args.w known.later-t.result known.args.st.log) =
+        grind (known.if-len-n.is, known.len.ensures.value, known.live-inside.ensures.value, known.as_slice-2.ensures.value, known.requires) in
+    let la = live-at known.args.w known.later-t.result known.args.st.log (known.args.n - 1) inside in
+    grind (la, known.element-oldest.ensures.value, known.as_slice-else-len-n.ensures.value)
+
+pub find-loop-i-preserved {𝓁} : find-loop-i-preserved-goal {𝓁}
+find-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let dn = drop_next known.args.entries.now known.loop-i.i known.element-entries.is in
+    (grind (known.loop-i-test.is, known.len.ensures.value, known.i.is, inv.0),
+     grind (inv.1, dn, known.same_key.ensures.value, known.if-same_key.is, known.i.is))

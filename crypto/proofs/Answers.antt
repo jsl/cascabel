@@ -1,0 +1,277 @@
+-- Answers to the goals that the default tactic leaves: one step of the loops of `ct_eq`,
+-- `hex_decode` and `b64_encode`, and the results of `ct_eq` and `b64_encode`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb,
+    not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc, append-nil
+from native.List use get_elem?, drop_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cascabel_crypto.specs use
+    hex, hex_value, hex_ok, hex_decode_spec, all_bytes, each-bytes, hex-is-hex_ok, hex_decode_spec-hex,
+    mismatches, b64, b64_char, xor_bytes, keystream, block
+from Rattle.cascabel_crypto.crate.proofs.Lemmas use
+    hex-append, hex-pair, hex_ok-odd, hex_decode_spec-odd, hex_value-is_hex_byte, hex_decode_spec-none,
+    hex_decode-step, hex-length, mismatches-zero, byte-mismatch, b64-drop3, b64-drop0, drop-two, drop-one,
+    drop-four, xor-nil-r, xor-nil-l, xor-step, xor-append, xor-length, ks-next, length-append
+from Rattle.cascabel_crypto.crate.needs use
+    ct-ct_eq-loop-i-preserved-goal, ct-ct_eq-returns-goal,
+    codec-hex_encode-returns-clause-canonical-goal, codec-hex_encode-returns-clause-round_trip-goal,
+    codec-hex_decode-loop-text-preserved-goal, codec-hex_decode-returns-then-len-ne0-clause-complete-goal,
+    codec-hex_decode-returns-then-len-ne0-clause-exact-goal,
+    codec-hex_decode-returns-then-lo-gt15-clause-complete-goal,
+    codec-hex_decode-returns-then-lo-gt15-clause-exact-goal,
+    codec-hex_decode-returns-then-lo-gt15-clause-round_trip-goal,
+    codec-hex_decode-returns-clause-complete-goal, codec-hex_decode-returns-clause-exact-goal,
+    codec-hex_decode-returns-clause-round_trip-goal,
+    mac-impl-HmacKey-verify_hex-returns-goal,
+    codec-b64_encode-loop-n-preserved-goal, codec-b64_encode-returns-goal, chacha-load_le32-returns-goal,
+    chacha-xor_chunk-loop-j-preserved-goal, chacha-xor_chunk-returns-goal, chacha-xor-loop-b-preserved-goal,
+    chacha-xor-returns-clause-size-goal
+
+pub ct-ct_eq-loop-i-preserved {𝓁} : ct-ct_eq-loop-i-preserved-goal {𝓁}
+ct-ct_eq-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let da = drop_next known.args.a.now i known.element-a.is in
+    let db = drop_next known.args.b.now i known.element-b.is in
+    let m = byte-mismatch known.element-a.value known.element-b.value known.ranges-a.value known.ranges-b.value in
+    (omega, inv.1, grind (inv.2, m, known.differ.is, known.i.is), grind (inv.3, da, db, m, known.differ.is, known.i.is))
+
+pub ct-ct_eq-returns {𝓁} : ct-ct_eq-returns-goal {𝓁}
+ct-ct_eq-returns known =
+    let inv = known.loop-i.invariant in
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let za : drop i a ≡ [] = drop_of_length-le a {i = i} (grind (known.loop-i-test.is, known.len-3.ensures.value)) in
+    let zb : drop i b ≡ [] = drop_of_length-le b {i = i} (grind (known.loop-i-test.is, known.len-3.ensures.value, inv.1)) in
+    let m : known.loop-i.differ ≡ mismatches a b = grind (inv.3, za, zb) in
+    let z = mismatches-zero a b inv.1 in
+    grind (m, z)
+
+pub codec-hex_encode-returns-clause-canonical {𝓁} : codec-hex_encode-returns-clause-canonical-goal {𝓁}
+codec-hex_encode-returns-clause-canonical known =
+    let bs = known.args.bytes.now in
+    let ab : all_bytes bs ≡ true = each-bytes bs known.ranges.bytes-items in
+    let ok = hex-is-hex_ok bs ab in
+    let eq : known.loop-b.out ≡ hex bs = grind (known.loop-b.invariant, known.in-None.is, known.next.ensures.value, append-nil known.loop-b.out) in
+    grind (ok, eq)
+
+pub codec-hex_encode-returns-clause-round_trip {𝓁} : codec-hex_encode-returns-clause-round_trip-goal {𝓁}
+codec-hex_encode-returns-clause-round_trip known =
+    let bs = known.args.bytes.now in
+    let ab : all_bytes bs ≡ true = each-bytes bs known.ranges.bytes-items in
+    let rt = hex_decode_spec-hex bs ab in
+    let eq : known.loop-b.out ≡ hex bs = grind (known.loop-b.invariant, known.in-None.is, known.next.ensures.value, append-nil known.loop-b.out) in
+    grind (rt, eq)
+
+pub codec-hex_decode-loop-text-preserved {𝓁} : codec-hex_decode-loop-text-preserved-goal {𝓁}
+codec-hex_decode-loop-text-preserved known =
+    let inv = known.loop-text.invariant in
+    let xs = known.args.text.now in
+    let i = known.loop-text.i in
+    let d0 = drop_next xs i known.element-text.is in
+    let d1 = drop_next xs (i + 1) known.element-text-2.is in
+    let step = hex_decode-step xs i known.element-text.value known.element-text-2.value known.element-text.is known.element-text-2.is in
+    let hi : known.hex_value-hi.result ≡ hex_value known.element-text.value = known.hex_value-hi.ensures.value in
+    let lo : known.hex_value-lo.result ≡ hex_value known.element-text-2.value = known.hex_value-lo.ensures.value in
+    let b0 = hex_value-is_hex_byte known.element-text.value in
+    let b1 = hex_value-is_hex_byte known.element-text-2.value in
+    let pair = hex-pair known.element-text.value known.element-text-2.value
+        (grind (hi, known.if-hi-gt15.is)) (grind (lo, known.if-lo-gt15.is)) in
+    let app = hex-append known.loop-text.out (((known.hex_value-hi.result * 16) + known.hex_value-lo.result) ∷ []) in
+    let h_some : (rest : List ℕ) → hex_decode_spec (drop known.i.result xs) ≡ Some rest
+               → hex_decode_spec xs ≡ Some (known.borrow-push.new ++ rest) = λ rest h.
+      let h1 : hex_decode_spec (drop i xs) ≡ Some (((known.hex_value-hi.result * 16) + known.hex_value-lo.result) ∷ rest) =
+        grind (step, b0, b1, hi, lo, known.if-hi-gt15.is, known.if-lo-gt15.is, known.i.is, h) in
+      let h2 = inv.4 (((known.hex_value-hi.result * 16) + known.hex_value-lo.result) ∷ rest) h1 in
+      grind (h2, known.push.ensures.value, append_assoc) in
+    let h_none : hex_decode_spec (drop known.i.result xs) ≡ None → hex_decode_spec xs ≡ None = λ h.
+      let h1 : hex_decode_spec (drop i xs) ≡ None =
+        grind (step, b0, b1, hi, lo, known.if-hi-gt15.is, known.if-lo-gt15.is, known.i.is, h) in
+      inv.5 h1 in
+    (grind (known.loop-text-test.is, known.len-2.ensures.value, known.i.is), grind (inv.1, known.i.is), inv.2,
+     grind (inv.3, d0, d1, pair, app, hi, lo, known.push.ensures.value, known.i.is, append_assoc),
+     h_some, h_none)
+
+pub codec-hex_decode-returns-then-len-ne0-clause-complete {𝓁} : codec-hex_decode-returns-then-len-ne0-clause-complete-goal {𝓁}
+codec-hex_decode-returns-then-len-ne0-clause-complete known =
+    let odd = hex_ok-odd known.args.text.now (grind (known.if-len-ne0.is, known.len.ensures.value)) in
+    grind (odd)
+
+pub codec-hex_decode-returns-then-len-ne0-clause-exact {𝓁} : codec-hex_decode-returns-then-len-ne0-clause-exact-goal {𝓁}
+codec-hex_decode-returns-then-len-ne0-clause-exact known =
+    let odd = hex_decode_spec-odd known.args.text.now (grind (known.if-len-ne0.is, known.len.ensures.value)) in
+    grind (odd)
+
+pub codec-hex_decode-returns-then-lo-gt15-clause-exact {𝓁} : codec-hex_decode-returns-then-lo-gt15-clause-exact-goal {𝓁}
+codec-hex_decode-returns-then-lo-gt15-clause-exact known =
+    let inv = known.loop-text.invariant in
+    let xs = known.args.text.now in
+    let i = known.loop-text.i in
+    let step = hex_decode-step xs i known.element-text.value known.element-text-2.value known.element-text.is known.element-text-2.is in
+    let hi : known.hex_value-hi.result ≡ hex_value known.element-text.value = known.hex_value-hi.ensures.value in
+    let lo : known.hex_value-lo.result ≡ hex_value known.element-text-2.value = known.hex_value-lo.ensures.value in
+    let b0 = hex_value-is_hex_byte known.element-text.value in
+    let b1 = hex_value-is_hex_byte known.element-text-2.value in
+    let hn : hex_decode_spec (drop i xs) ≡ None =
+      elim known.after-if-hi-gt15-2.branch [
+        | inl w ↦ grind (step, b0, hi, w.if-hi-gt15.is)
+        | inr w ↦ grind (step, b1, lo, w.if-lo-gt15.is)
+      ] in
+    grind (inv.5 hn)
+
+pub codec-hex_decode-returns-then-lo-gt15-clause-complete {𝓁} : codec-hex_decode-returns-then-lo-gt15-clause-complete-goal {𝓁}
+codec-hex_decode-returns-then-lo-gt15-clause-complete known =
+    let ex = codec-hex_decode-returns-then-lo-gt15-clause-exact known in
+    let nc = hex_decode_spec-none known.args.text.now in
+    grind (ex, nc)
+
+pub codec-hex_decode-returns-then-lo-gt15-clause-round_trip {𝓁} : codec-hex_decode-returns-then-lo-gt15-clause-round_trip-goal {𝓁}
+codec-hex_decode-returns-then-lo-gt15-clause-round_trip known = λ b hb eq.
+    let ex = codec-hex_decode-returns-then-lo-gt15-clause-exact known in
+    let rt = hex_decode_spec-hex b hb in
+    grind (ex, rt, eq)
+
+pub codec-hex_decode-returns-clause-exact {𝓁} : codec-hex_decode-returns-clause-exact-goal {𝓁}
+codec-hex_decode-returns-clause-exact known =
+    let inv = known.loop-text.invariant in
+    let xs = known.args.text.now in
+    let i = known.loop-text.i in
+    let at_end : drop i xs ≡ [] = drop_of_length-le xs {i = i} (grind (known.loop-text-test.is, known.len-2.ensures.value, inv.1, inv.2)) in
+    let h1 : hex_decode_spec (drop i xs) ≡ Some [] = grind (at_end) in
+    let h2 = inv.4 [] h1 in
+    grind (h2, append-nil known.loop-text.out)
+
+pub codec-hex_decode-returns-clause-complete {𝓁} : codec-hex_decode-returns-clause-complete-goal {𝓁}
+codec-hex_decode-returns-clause-complete known =
+    let ex = codec-hex_decode-returns-clause-exact known in
+    let nc = hex_decode_spec-none known.args.text.now in
+    grind (ex, nc)
+
+pub codec-hex_decode-returns-clause-round_trip {𝓁} : codec-hex_decode-returns-clause-round_trip-goal {𝓁}
+codec-hex_decode-returns-clause-round_trip known = λ b hb eq.
+    let ex = codec-hex_decode-returns-clause-exact known in
+    let rt = hex_decode_spec-hex b hb in
+    grind (ex, rt, eq)
+
+pub mac-impl-HmacKey-verify_hex-returns {𝓁} : mac-impl-HmacKey-verify_hex-returns-goal {𝓁}
+mac-impl-HmacKey-verify_hex-returns known =
+    elim known.match-hex_decode.branch [
+      | inl way ↦
+          let c = known.hex_decode.ensures.canonical way.in-Some.field-0 way.in-Some.is in
+          let l = hex-length way.in-Some.field-0 in
+          grind (c, l, way.as_slice.ensures.value, way.verify.ensures.value, way.value-is)
+      | inr way ↦ grind (way.value-is)
+    ]
+
+pub codec-b64_encode-loop-n-preserved {𝓁} : codec-b64_encode-loop-n-preserved-goal {𝓁}
+codec-b64_encode-loop-n-preserved known =
+    let inv = known.loop-n.invariant in
+    let xs = known.args.input.now in
+    let i = known.loop-n.i in
+    let step = b64-drop3 known.args.url xs i known.element-input.value known.element-input-2.value
+        known.element-input-3.value known.element-input.is known.element-input-2.is known.element-input-3.is in
+    (grind (inv.0, known.loop-n-test.is, known.i.is), inv.1,
+     grind (inv.2, step, known.push.ensures.value, known.push-2.ensures.value, known.push-3.ensures.value,
+            known.push-4.ensures.value, known.b64_char.ensures.value, known.b64_char-2.ensures.value,
+            known.b64_char-3.ensures.value, known.b64_char-4.ensures.value, known.i.is, append_assoc))
+
+pub codec-b64_encode-returns {𝓁} : codec-b64_encode-returns-goal {𝓁}
+codec-b64_encode-returns known =
+    let inv = known.loop-n.invariant in
+    let xs = known.args.input.now in
+    let i = known.loop-n.i in
+    let u = known.args.url in
+    elim known.if-n-eq2.branch [
+      inl way ↦
+        let d = drop-two xs i way.element-input.value way.element-input-2.value way.element-input.is
+            way.element-input-2.is (grind (inv.0, inv.1, way.if-n-eq2.is, known.len-n.ensures.value)) in
+        grind (inv.2, d, way.b64_tail2-tail.ensures.value, way.as_slice.ensures.value, way.push_all.ensures.value, way.out-is)
+    | inr way ↦
+        elim way.if-n-eq1.branch [
+          inl w ↦
+            let d = drop-one xs i w.element-input.value w.element-input.is
+                (grind (inv.0, inv.1, w.if-n-eq1.is, known.len-n.ensures.value)) in
+            grind (inv.2, d, w.b64_tail1-tail.ensures.value, w.as_slice-then-n-eq1.ensures.value,
+                   w.push_all-then-n-eq1.ensures.value, w.out-is, way.out-is)
+        | inr w ↦
+            let at_end : length xs ≤ i = grind (inv.0, inv.1, known.loop-n-test.is, way.if-n-eq2.is, w.if-n-eq1.is, known.len-n.ensures.value) in
+            let z = b64-drop0 u xs i at_end in
+            grind (inv.2, z, w.out-is, way.out-is, append-nil (known.loop-n.out))
+        ]
+    ]
+
+pub chacha-load_le32-returns {𝓁} : chacha-load_le32-returns-goal {𝓁}
+chacha-load_le32-returns known =
+    let d = drop-four known.args.bytes.now known.args.i known.element-bytes.value known.element-bytes-2.value
+        known.element-bytes-3.value known.element-bytes-4.value known.element-bytes.is known.element-bytes-2.is
+        known.element-bytes-3.is known.element-bytes-4.is in
+    grind (d)
+
+pub chacha-xor_chunk-loop-j-preserved {𝓁} : chacha-xor_chunk-loop-j-preserved-goal {𝓁}
+chacha-xor_chunk-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let st = known.args.start in
+    let dd = drop_next known.args.data.now (st + j) known.element-data.is in
+    let dk = drop_next known.args.ks.now j known.element-ks.is in
+    let step = xor-step known.loop-j.out (drop (st + j + 1) known.args.data.now) (drop (j + 1) known.args.ks.now)
+        known.element-data.value known.element-ks.value in
+    (grind (known.if-j-len.is, known.len.ensures.value, known.j.is),
+     grind (known.if-start-len.is, known.len-then-j-len.ensures.value, known.j.is),
+     grind (inv.2, dd, dk, step, known.push.ensures.value, known.j.is))
+
+pub chacha-xor_chunk-returns {𝓁} : chacha-xor_chunk-returns-goal {𝓁}
+chacha-xor_chunk-returns known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let st = known.args.start in
+    let ds = drop (st + j) known.args.data.now in
+    let ks = drop j known.args.ks.now in
+    let gone : xor_bytes ds ks ≡ [] =
+        elim known.not-then-j-len.branch [
+          inl way ↦
+            let z : ks ≡ [] = drop_of_length-le known.args.ks.now {i = j} (grind (way.if-j-len.is, known.len.ensures.value)) in
+            grind (z, xor-nil-r ds)
+        | inr way ↦
+            let z : ds ≡ [] = drop_of_length-le known.args.data.now {i = st + j}
+                (grind (way.if-start-len.is, way.len-then-j-len.ensures.value)) in
+            grind (z, xor-nil-l ks)
+        ] in
+    grind (inv.2, gone, append-nil known.loop-j.out, known.end-out)
+
+pub chacha-xor-loop-b-preserved {𝓁} : chacha-xor-loop-b-preserved-goal {𝓁}
+chacha-xor-loop-b-preserved known =
+    let inv = known.loop-b.invariant in
+    let b = known.loop-b.b in
+    let dat = known.args.data.now in
+    let ks = keystream known.args.key.now known.args.counter known.args.nonce.now b in
+    let blk = known.block-ks.result in
+    let fits : length ks ≤ length dat =
+        grind (inv.1, inv.2, inv.4, known.loop-b-test.is, known.blocks_for-blocks.ensures.value, known.len-n.ensures.value) in
+    let app = xor-append dat ks blk fits in
+    let nx = ks-next known.args.key.now known.args.counter known.args.nonce.now b in
+    let bv : blk ≡ block known.args.key.now (known.args.counter + b) known.args.nonce.now = known.block-ks.ensures.value in
+    let ks1 : keystream known.args.key.now known.args.counter known.args.nonce.now known.b.result ≡ ks ++ blk =
+        grind only (nx, bv, known.b.is) in
+    let out1 : known.borrow-xor_chunk.new ≡ xor_bytes dat ks ++ xor_bytes (drop (64 * b) dat) blk =
+        grind only (inv.3, known.as_slice.ensures.value, known.xor_chunk.ensures.value) in
+    (grind (known.loop-b-test.is, known.b.is), inv.1, inv.2,
+     grind only (ks1, out1, app, inv.4),
+     grind only (ks1, inv.4, length-append ks blk, known.block-ks.ensures.size, known.b.is))
+
+pub chacha-xor-returns-clause-size {𝓁} : chacha-xor-returns-clause-size-goal {𝓁}
+chacha-xor-returns-clause-size known =
+    let inv = known.loop-b.invariant in
+    let b = known.loop-b.b in
+    let dat = known.args.data.now in
+    let ks = keystream known.args.key.now known.args.counter known.args.nonce.now b in
+    let l = xor-length dat ks in
+    grind (inv.0, inv.1, inv.2, inv.3, inv.4, l, known.loop-b-test.is, known.blocks_for-blocks.ensures.value,
+           known.len-n.ensures.value)

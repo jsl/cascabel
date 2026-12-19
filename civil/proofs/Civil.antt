@@ -1,0 +1,80 @@
+-- Answers to the goals about Hinnant's arithmetic against `specs.days_of` that `auto` leaves.
+-- Adapted from a proved date crate (epoch 1970) to day 0 = 0001-01-01.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Civil ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cascabel_civil.crate.needs use
+    date-day_number-returns-goal, date-civil_from_days-returns-clause-inverse-goal
+from Rattle.cascabel_civil.specs.CivilFacts use days_of_hinnant, march1
+from Rattle.cascabel_civil.specs use days_of
+from RattleGenerated.Prelude use ℕ, inl, inr, refl, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌, ◌<◌, ◌≡◌
+
+pub date-day_number-returns {𝓁} : date-day_number-returns-goal {𝓁}
+date-day_number-returns known =
+  let v = known.requires in
+  let ok : known.days.result ≡ days_of known.args.year known.args.month known.args.day =
+    elim (days_of_hinnant known.args.year known.args.month known.args.day v.0 v.2.0 v.2.1 v.2.2) [
+      inl early ↦
+        elim known.if-month-le2.branch [
+          inl a ↦
+            elim known.if-m-gt2.branch [
+              inl b ↦ absurd (omega (early.0, b.if-m-gt2.is, known.m.is))
+            | inr b ↦
+                omega (early.1, a.y.is, a.y-is, b.shifted_month.is, b.shifted_month-is, known.m.is,
+                  known.era.is, known.year_of_era.is, known.day_of_year.is, known.day_of_era.is,
+                  known.days.is)
+            ]
+        | inr a ↦ absurd (omega (early.0, a.if-month-le2.is))
+        ]
+    | inr late ↦
+        elim known.if-month-le2.branch [
+          inl a ↦ absurd (omega (late.0, a.if-month-le2.is))
+        | inr a ↦
+            elim known.if-m-gt2.branch [
+              inl b ↦
+                omega (late.1, a.y.is, a.y-is, b.shifted_month.is, b.shifted_month-is, known.m.is,
+                  known.era.is, known.year_of_era.is, known.day_of_year.is, known.day_of_era.is,
+                  known.days.is)
+            | inr b ↦ absurd (omega (late.0, b.if-m-gt2.is, known.m.is))
+            ]
+        ]
+    ]
+  in ok
+
+pub date-civil_from_days-returns-clause-inverse {𝓁} : date-civil_from_days-returns-clause-inverse-goal {𝓁}
+date-civil_from_days-returns-clause-inverse known =
+  elim known.if-shifted_month-lt10.branch [
+    inl a ↦
+      elim known.if-month-le2.branch [
+        inl b ↦ absurd (omega (a.month.is, a.month-is, b.if-month-le2.is))
+      | inr b ↦
+        let y = known.if-month-le2.year in
+        let m = known.if-shifted_month-lt10.month in
+        let d = known.day.result in
+        let facts : (1 ≤ y) × (3 ≤ m) × (m ≤ 12) × (1 ≤ d) × (m - 3 ≡ known.shifted_month.result) =
+          omega (a.month.is, a.month-is, b.year-is, a.if-shifted_month-lt10.is, known.ranges.days, known.requires, known.z.is, known.era.is, known.day_of_era.is, known.year_of_era.is,
+              known.day_of_year.is, known.shifted_month.is, known.day.is, known.march_year.is) in
+        elim (days_of_hinnant y m d facts.0 (omega (facts.1)) facts.2 facts.3) [
+          inl e ↦ absurd (omega (e.0, facts.1))
+        | inr l ↦ omega (l.1, facts.4, b.year-is, known.ranges.days, known.requires, known.z.is, known.era.is, known.day_of_era.is, known.year_of_era.is,
+              known.day_of_year.is, known.shifted_month.is, known.day.is, known.march_year.is)
+        ]
+      ]
+  | inr a ↦
+      elim known.if-month-le2.branch [
+        inl b ↦
+        let y = known.if-month-le2.year in
+        let m = known.if-shifted_month-lt10.month in
+        let d = known.day.result in
+        let facts : (1 ≤ y) × (1 ≤ m) × (m ≤ 2) × (1 ≤ d) × (m + 9 ≡ known.shifted_month.result) =
+          omega (a.month.is, a.month-is, b.year.is, b.year-is, b.if-month-le2.is, a.if-shifted_month-lt10.is, known.ranges.days, known.requires, known.z.is, known.era.is, known.day_of_era.is, known.year_of_era.is,
+              known.day_of_year.is, known.shifted_month.is, known.day.is, known.march_year.is) in
+        elim (days_of_hinnant y m d facts.0 facts.1 (omega (facts.2)) facts.3) [
+          inl e ↦ omega (e.1, facts.4, b.year.is, b.year-is, known.ranges.days, known.requires, known.z.is, known.era.is, known.day_of_era.is, known.year_of_era.is,
+              known.day_of_year.is, known.shifted_month.is, known.day.is, known.march_year.is)
+        | inr l ↦ absurd (omega (l.0, facts.2))
+        ]
+      | inr b ↦ absurd (omega (a.if-shifted_month-lt10.is, a.month.is, a.month-is, b.if-month-le2.is, known.shifted_month.is, known.day_of_year.is, known.day_of_era.is, known.era.is, known.z.is, known.year_of_era.is))
+      ]
+  ]

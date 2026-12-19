@@ -1,0 +1,205 @@
+-- Loop invariants, measures and sizes of db_query. Names are the ones that
+-- `bazel run //query:db_query.dev` printed.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.db_query.crate.given as given
+from Rattle.db_query.specs use
+    acked_by, all_acked, field_drop_acked, entity_drop_acked, uses, fields_carried, ops_keep, ops_ddl_ok, sources_ok, sources_fit,
+    filter_size, fsizes, none_destructive, sep_list, values_list, in_sql, cols_sql, order_sql, names_sql, set_sql, zipped, fields_named,
+    columns_ok, named_checks_ok, unique_fields_ok, all_schema_ident, checks_list_ok
+from Rattle.db_schema.specs use check_size, sizes
+from native.List use length
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌-◌, ◌*◌, ◌+◌, ⊤, ◌++◌, true
+
+-- ---- Sizes ----------------------------------------------------------------------------------
+-- A filter (check) call has twice the nodes of its argument; a junction call over a list of
+-- parts has twice their nodes plus one, so each call in the mutual recursion is smaller.
+
+abbrev pub render-check_filter-size {𝓁} : given.render-check_filter-size-type {𝓁}
+render-check_filter-size def filter depth count = filter_size filter.now
+
+abbrev pub render-emit_filter-size {𝓁} : given.render-emit_filter-size-type {𝓁}
+render-emit_filter-size def filter out = 2 * filter_size filter.now
+
+abbrev pub render-emit_junction-size {𝓁} : given.render-emit_junction-size-type {𝓁}
+render-emit_junction-size def parts joiner empty out = 2 * fsizes parts.now + 1
+
+abbrev pub render-push_u64-size {𝓁} : given.render-push_u64-size-type {𝓁}
+render-push_u64-size out n = n
+
+abbrev pub ddl-check_check-size {𝓁} : given.ddl-check_check-size-type {𝓁}
+ddl-check_check-size def check depth = check_size check.now
+
+abbrev pub ddl-push_check-size {𝓁} : given.ddl-push_check-size-type {𝓁}
+ddl-push_check-size out def check = 2 * check_size check.now
+
+abbrev pub ddl-push_check_junction-size {𝓁} : given.ddl-push_check_junction-size-type {𝓁}
+ddl-push_check_junction-size out def parts joiner empty = 2 * sizes parts.now + 1
+
+abbrev pub migrate-check_eq-size {𝓁} : given.migrate-check_eq-size-type {𝓁}
+migrate-check_eq-size a b = 2 * check_size a.now
+
+abbrev pub migrate-checks_eq-size {𝓁} : given.migrate-checks_eq-size-type {𝓁}
+migrate-checks_eq-size xs ys = 2 * sizes xs.now + 1
+
+-- ---- Loops ----------------------------------------------------------------------------------
+
+abbrev pub migrate-policy_check {𝓁} : given.migrate-policy_check-given {𝓁, _}
+migrate-policy_check = record {
+  loop-step = λ now. none_destructive now.steps.now ≡ none_destructive now.step-iterator;
+}
+
+abbrev pub migrate-diff {𝓁} : given.migrate-diff-given {𝓁, _}
+migrate-diff = record {
+  loop-e = λ now. ⊤;
+  loop-e-measure = λ now. length now.new.entities - now.e;
+  loop-u = λ now. ⊤;
+  loop-u-measure = λ now. length now.def.uniques - now.u;
+  loop-field = λ now. ⊤;
+  loop-field-measure = λ now. length now.field-iterator;
+  loop-s = λ now. ⊤;
+  loop-s-measure = λ now. length now.s-iterator;
+  loop-o = λ now. ⊤;
+  loop-o-measure = λ now. now.o;
+}
+
+abbrev pub render-check_filter {𝓁} : given.render-check_filter-given {𝓁, _}
+render-check_filter = record {
+  loop-part = λ now. fsizes now.part-iterator ≤ fsizes now.parts.now;
+  loop-part-in-Or = λ now. fsizes now.part-iterator ≤ fsizes now.parts.now;
+  loop-value = λ now. ⊤;
+  loop-value-measure = λ now. length now.value-iterator;
+}
+
+abbrev pub render-emit_junction {𝓁} : given.render-emit_junction-given {𝓁, _}
+render-emit_junction = record {
+  loop-part = λ now. (fsizes now.part-iterator ≤ fsizes now.parts.now)
+    × (now.out-initial.old.sql ++ sep_list now.def.now now.joiner.now true now.parts.now (length now.out-initial.old.params)
+       ≡ now.out.old.sql ++ sep_list now.def.now now.joiner.now now.first now.part-iterator (length now.out.old.params))
+    × (now.out-initial.old.params ++ values_list now.parts.now ≡ now.out.old.params ++ values_list now.part-iterator);
+}
+
+abbrev pub ddl-check_check {𝓁} : given.ddl-check_check-given {𝓁, _}
+ddl-check_check = record {
+  loop-p = λ now. (sizes now.p-iterator ≤ sizes now.parts.now)
+    × (checks_list_ok now.def.now now.parts.now (suc now.depth) ≡ checks_list_ok now.def.now now.p-iterator (suc now.depth));
+  loop-p-in-Or = λ now. (sizes now.p-iterator ≤ sizes now.parts.now)
+    × (checks_list_ok now.def.now now.parts.now (suc now.depth) ≡ checks_list_ok now.def.now now.p-iterator (suc now.depth));
+}
+
+abbrev pub ddl-ddl_check {𝓁} : given.ddl-ddl_check-given {𝓁, _}
+ddl-ddl_check = record {
+  loop-field = λ now. columns_ok now.def.now.fields ≡ columns_ok now.field-iterator;
+  loop-named = λ now. (columns_ok now.def.now.fields ≡ true)
+    × (named_checks_ok now.def.now now.def.now.checks ≡ named_checks_ok now.def.now now.named-iterator);
+  loop-f = λ now. unique_fields_ok now.def.now now.u.now.fields ≡ unique_fields_ok now.def.now now.f-iterator;
+}
+
+abbrev pub ddl-check_column {𝓁} : given.ddl-check_column-given {𝓁, _}
+ddl-check_column = record {
+  loop-n = λ now. all_schema_ident now.names.now ≡ all_schema_ident now.n-iterator;
+}
+
+abbrev pub ddl-push_check_junction {𝓁} : given.ddl-push_check_junction-given {𝓁, _}
+ddl-push_check_junction = record {
+  loop-p = λ now. sizes now.p-iterator ≤ sizes now.parts.now;
+}
+
+abbrev pub migrate-checks_eq {𝓁} : given.migrate-checks_eq-given {𝓁, _}
+migrate-checks_eq = record {
+  loop-x = λ now. sizes now.x-iterator.left ≤ sizes now.xs.now;
+}
+
+abbrev pub render-emit_filter {𝓁} : given.render-emit_filter-given {𝓁, _}
+render-emit_filter = record {
+  loop-value = λ now.
+    (now.out-initial.old.sql ++ in_sql true now.values.now (length now.out-initial.old.params)
+       ≡ now.out.old.sql ++ in_sql now.first now.value-iterator (length now.out.old.params))
+    × (now.out-initial.old.params ++ now.values.now ≡ now.out.old.params ++ now.value-iterator);
+}
+
+abbrev pub render-emit_select {𝓁} : given.render-emit_select-given {𝓁, _}
+render-emit_select = record {
+  loop-field = λ now. now.out-initial.old.sql ++ cols_sql now.def.now.fields ≡ now.out.old.sql ++ cols_sql now.field-iterator;
+  loop-field-measure = λ now. length now.field-iterator;
+  loop-item = λ now. now.out-initial.old.sql ++ order_sql now.def.now now.select.now.order ≡ now.out.old.sql ++ order_sql now.def.now now.item-iterator;
+  loop-item-measure = λ now. length now.item-iterator;
+}
+
+abbrev pub render-emit_insert {𝓁} : given.render-emit_insert-given {𝓁, _}
+render-emit_insert = record {
+  loop-field = λ now. now.out-initial.old.sql ++ names_sql true now.def.now.fields ≡ now.out.old.sql ++ names_sql now.first now.field-iterator;
+  loop-value = λ now.
+    (now.out-initial.old.sql ++ in_sql true now.values.now (length now.out-initial.old.params)
+       ≡ now.out.old.sql ++ in_sql now.first now.value-iterator (length now.out.old.params))
+    × (now.out-initial.old.params ++ now.values.now ≡ now.out.old.params ++ now.value-iterator);
+}
+
+abbrev pub render-emit_update {𝓁} : given.render-emit_update-given {𝓁, _}
+render-emit_update = record {
+  loop-field = λ now.
+    (now.out-initial.old.sql ++ set_sql true now.def.now.fields now.values.now (length now.out-initial.old.params)
+       ≡ now.out.old.sql ++ set_sql now.first now.field-iterator.left now.field-iterator.right (length now.out.old.params))
+    × (now.out-initial.old.params ++ zipped now.def.now.fields now.values.now
+       ≡ now.out.old.params ++ zipped now.field-iterator.left now.field-iterator.right);
+}
+
+abbrev pub render-data_entity {𝓁} : given.render-data_entity-given {𝓁, _}
+render-data_entity = record {
+  loop-field = λ now. fields_named now.def.now.fields ≡ fields_named now.field-iterator;
+}
+
+-- ---- evolve.rt: each gate's loop keeps "the whole list holds iff the rest does" ----------------
+
+abbrev pub evolve-acknowledged {𝓁} : given.evolve-acknowledged-given {𝓁, _}
+evolve-acknowledged = record {
+  loop-ack = λ now. acked_by now.step.now now.acks.now ≡ acked_by now.step.now now.ack-iterator;
+}
+
+abbrev pub evolve-ack_check {𝓁} : given.evolve-ack_check-given {𝓁, _}
+evolve-ack_check = record {
+  loop-step = λ now. all_acked now.steps.now now.acks.now ≡ all_acked now.step-iterator now.acks.now;
+}
+
+abbrev pub evolve-drop_field_acked {𝓁} : given.evolve-drop_field_acked-given {𝓁, _}
+evolve-drop_field_acked = record {
+  loop-ack = λ now. field_drop_acked now.entity.now now.field.now now.acks.now ≡ field_drop_acked now.entity.now now.field.now now.ack-iterator;
+}
+
+abbrev pub evolve-drop_entity_acked {𝓁} : given.evolve-drop_entity_acked-given {𝓁, _}
+evolve-drop_entity_acked = record {
+  loop-ack = λ now. entity_drop_acked now.entity.now now.acks.now ≡ entity_drop_acked now.entity.now now.ack-iterator;
+}
+
+abbrev pub evolve-source_uses {𝓁} : given.evolve-source_uses-given {𝓁, _}
+evolve-source_uses = record {
+  loop-s = λ now. uses now.sources.now now.name.now ≡ uses now.s-iterator now.name.now;
+}
+
+abbrev pub evolve-ops_ack_check {𝓁} : given.evolve-ops_ack_check-given {𝓁, _}
+evolve-ops_ack_check = record {
+  loop-op = λ now. ops_keep now.stored.now.entities now.target.now.entities now.acks.now now.ops.now
+    ≡ ops_keep now.stored.now.entities now.target.now.entities now.acks.now now.op-iterator;
+}
+
+abbrev pub evolve-ops_check {𝓁} : given.evolve-ops_check-given {𝓁, _}
+evolve-ops_check = record {
+  loop-op = λ now. ops_ddl_ok now.target.now.entities now.ops.now ≡ ops_ddl_ok now.target.now.entities now.op-iterator;
+}
+
+abbrev pub evolve-rebuild_ack_check {𝓁} : given.evolve-rebuild_ack_check-given {𝓁, _}
+evolve-rebuild_ack_check = record {
+  loop-f = λ now. fields_carried now.r.now.sources now.def.now.name now.old.now.fields now.acks.now
+    ≡ fields_carried now.r.now.sources now.def.now.name now.f-iterator now.acks.now;
+}
+
+abbrev pub evolve-rebuild_check {𝓁} : given.evolve-rebuild_check-given {𝓁, _}
+evolve-rebuild_check = record {
+  loop-s = λ now. sources_ok now.r.now.sources ≡ sources_ok now.s-iterator;
+  loop-s-2 = λ now. (sources_ok now.r.now.sources ≡ true)
+    × (length now.s-iterator.left ≡ length now.s-iterator.right)
+    × (sources_fit now.r.now.sources now.def.now.fields ≡ sources_fit now.s-iterator.left now.s-iterator.right);
+}

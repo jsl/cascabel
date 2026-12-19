@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# hello over HTTPS. A binary above foreign code lists every crate whose contracts it assumes;
+# here that is only cascabel_tls_ffi. Blocked like //examples/hello (docs/guarantees.md);
+# tls/scripts/build.sh builds it unproved, and tls/scripts/test-hello-tls.sh tests it.
+rattle_binary(
+    name = "hello_tls",
+    axioms = ["cascabel_tls_ffi"],
+    rust_deps = [],
+    deps = [
+        "//core:cascabel_core",
+        "//server:cascabel",
+        "//tls:cascabel_tls",
+        "@rattle//library/std",
+    ],
+)

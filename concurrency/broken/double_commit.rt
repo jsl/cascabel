@@ -1,0 +1,15 @@
+// DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
+// Bug: committing (or aborting after committing) consumes `TxToken` twice.
+
+#![targets("x86_64-linux")]
+
+use cascabel_concurrency::{abort_tx, begin_tx, commit_tx, TxOutcome};
+
+pub fn run_write(tx_id: u64) -> (TxOutcome, TxOutcome) {
+    let tx = begin_tx(tx_id);
+    let o1 = commit_tx(tx);
+    let o2 = abort_tx(tx);
+    (o1, o2)
+}
+
+fn main() {}

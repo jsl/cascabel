@@ -1,0 +1,171 @@
+// Reading a command stream back out of linear memory (§6): the twin of
+// specs/Stream.antt's `read_stream`. Total on any bytes: an entry with an
+// unknown or reserved op, a non-zero unused word, a flag word other than 0 / 1,
+// or a string address whose object leaves `memory` makes the whole read None.
+
+/// One command, with its strings copied out (§6.2, one constructor per row).
+#[derive(Drop, Clone)]
+pub enum Cmd {
+    Elem { node: u32, tag: Vec<u8>, slot: bool },
+    Text { node: u32, text: Vec<u8> },
+    Attr { node: u32, name: Vec<u8>, value: Vec<u8> },
+    Flag { node: u32, name: Vec<u8>, on: bool },
+    On { node: u32, event: u32, tag: u32, mode: u32 },
+    Append { parent: u32, node: u32 },
+    Before { next: u32, node: u32 },
+    Remove { node: u32 },
+    SetText { node: u32, text: Vec<u8> },
+    InstIns { lo: u32, hi: u32, k: u32 },
+    InstDel { lo: u32, hi: u32, k: u32 },
+    InstReset { lo: u32, hi: u32 },
+    Root { node: u32 },
+    Timer { index: u32, ms: u32, tag: u32 },
+    Untimer { index: u32 },
+    Dispatch { tag: u32 },
+    Refresh { form: Vec<u8>, target: Vec<u8>, ok: u32, fail: u32 },
+    Call { path: Vec<u8>, hash: Vec<u8>, body: Vec<u8>, ok: u32, fail: u32 },
+    Reload { target: Vec<u8>, href: Vec<u8>, ok: u32, fail: u32 },
+    Listen { index: u32, key: Vec<u8>, msg: u32, resync: u32 },
+    Unlisten { index: u32 },
+}
+
+#[total]
+fn word(m: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length m.now }
+{
+    (m[at] as u32) | ((m[at + 1] as u32) << 8) | ((m[at + 2] as u32) << 16) | ((m[at + 3] as u32) << 24)
+}
+
+/// The Str object at `addr`, or None if it leaves `m`.
+#[total]
+fn string_at(m: &[u8], addr: u32) -> Option<Vec<u8>> {
+    let a = addr as u64;
+    if a + 4 > m.len() as u64 {
+        return None;
+    }
+    let n = word(m, addr as usize) as u64;
+    if a + 4 + n > m.len() as u64 {
+        return None;
+    }
+    let mut s: Vec<u8> = Vec::new();
+    let mut i: u64 = 0;
+    while i < n {
+        s.push(m[(a + 4 + i) as usize]);
+        i += 1;
+    }
+    Some(s)
+}
+
+/// Whether words `from ..= 5` of the entry at `at` are all 0.
+#[total]
+fn zeros(m: &[u8], at: usize, from: usize) -> bool
+    requires { at + 24 ≤ length m.now × from ≤ 6 }
+{
+    let mut k = from;
+    while k < 6 {
+        if word(m, at + 4 * k) != 0 {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// One entry, or None.
+#[total]
+fn read_entry(m: &[u8], at: usize) -> Option<Cmd>
+    requires { at + 24 ≤ length m.now }
+{
+    let op = word(m, at);
+    let a = word(m, at + 4);
+    let b = word(m, at + 8);
+    let c = word(m, at + 12);
+    let d = word(m, at + 16);
+    let e = word(m, at + 20);
+    match op {
+        1 => {
+            if !zeros(m, at, 4) || c > 1 { return None; }
+            match string_at(m, b) { Some(tag) => Some(Cmd::Elem { node: a, tag, slot: c == 1 }), None => None }
+        }
+        2 => {
+            if !zeros(m, at, 3) { return None; }
+            match string_at(m, b) { Some(text) => Some(Cmd::Text { node: a, text }), None => None }
+        }
+        3 => {
+            if !zeros(m, at, 4) { return None; }
+            match (string_at(m, b), string_at(m, c)) {
+                (Some(name), Some(value)) => Some(Cmd::Attr { node: a, name, value }),
+                _ => None,
+            }
+        }
+        4 => {
+            if !zeros(m, at, 4) || c > 1 { return None; }
+            match string_at(m, b) { Some(name) => Some(Cmd::Flag { node: a, name, on: c == 1 }), None => None }
+        }
+        5 => {
+            if !zeros(m, at, 5) || b > 2 || d > 1 { return None; }
+            Some(Cmd::On { node: a, event: b, tag: c, mode: d })
+        }
+        6 => if zeros(m, at, 3) { Some(Cmd::Append { parent: a, node: b }) } else { None },
+        7 => if zeros(m, at, 3) { Some(Cmd::Before { next: a, node: b }) } else { None },
+        8 => if zeros(m, at, 2) { Some(Cmd::Remove { node: a }) } else { None },
+        9 => {
+            if !zeros(m, at, 3) { return None; }
+            match string_at(m, b) { Some(text) => Some(Cmd::SetText { node: a, text }), None => None }
+        }
+        10 => if zeros(m, at, 4) { Some(Cmd::InstIns { lo: a, hi: b, k: c }) } else { None },
+        11 => if zeros(m, at, 4) { Some(Cmd::InstDel { lo: a, hi: b, k: c }) } else { None },
+        12 => if zeros(m, at, 3) { Some(Cmd::InstReset { lo: a, hi: b }) } else { None },
+        13 => if zeros(m, at, 2) { Some(Cmd::Root { node: a }) } else { None },
+        14 => if zeros(m, at, 4) { Some(Cmd::Timer { index: a, ms: b, tag: c }) } else { None },
+        15 => if zeros(m, at, 2) { Some(Cmd::Untimer { index: a }) } else { None },
+        16 => if zeros(m, at, 2) { Some(Cmd::Dispatch { tag: a }) } else { None },
+        17 => {
+            if !zeros(m, at, 5) { return None; }
+            match (string_at(m, a), string_at(m, b)) {
+                (Some(form), Some(target)) => Some(Cmd::Refresh { form, target, ok: c, fail: d }),
+                _ => None,
+            }
+        }
+        18 => match (string_at(m, a), string_at(m, b), string_at(m, c)) {
+            (Some(path), Some(hash), Some(body)) => Some(Cmd::Call { path, hash, body, ok: d, fail: e }),
+            _ => None,
+        },
+        19 => {
+            if !zeros(m, at, 5) { return None; }
+            match (string_at(m, a), string_at(m, b)) {
+                (Some(target), Some(href)) => Some(Cmd::Reload { target, href, ok: c, fail: d }),
+                _ => None,
+            }
+        }
+        20 => {
+            if !zeros(m, at, 5) { return None; }
+            match string_at(m, b) {
+                Some(key) => Some(Cmd::Listen { index: a, key, msg: c, resync: d }),
+                None => None,
+            }
+        }
+        21 => if zeros(m, at, 2) { Some(Cmd::Unlisten { index: a }) } else { None },
+        _ => None,
+    }
+}
+
+/// The `count` entries at `out_ptr`, or None if any is malformed or the
+/// entries leave `memory`.
+#[total]
+pub fn read_stream(memory: &[u8], out_ptr: u32, count: u32) -> Option<Vec<Cmd>> {
+    let end = (out_ptr as u64) + 24 * (count as u64);
+    if end > memory.len() as u64 {
+        return None;
+    }
+    let mut out: Vec<Cmd> = Vec::new();
+    let mut i: u64 = 0;
+    while i < count as u64 {
+        match read_entry(memory, (out_ptr as u64 + 24 * i) as usize) {
+            Some(cmd) => out.push(cmd),
+            None => return None,
+        }
+        i += 1;
+    }
+    Some(out)
+}

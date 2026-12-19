@@ -1,0 +1,114 @@
+-- Loop invariants and measures for crate `cascabel_pdf`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.cascabel_pdf.crate.given use
+    num-push_fixed-given, num-push_whole-given, text-push_literal-given, write-push_all-given, text-impl-Text-new-given,
+    fonts-impl-Font-units-given, layout-next_line-given, layout-trim_end-given, layout-skip_spaces-given, layout-wrap-given,
+    layout-push_count-given, layout-impl-Flow-text_line-given, layout-draw_row-given, write-render-given
+from Rattle.cascabel_pdf.specs use fixed, strip, escape, all_text
+
+abbrev pub num-push_fixed {𝓁} : num-push_fixed-given {𝓁, _}
+num-push_fixed = record {
+  loop-i = λ now. (now.i ≤ now.k) × (now.k ≤ 18)
+    × (now.out.old ++ fixed now.i now.n ≡ now.args.out.old ++ fixed now.k now.n);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub num-push_whole {𝓁} : num-push_whole-given {𝓁, _}
+num-push_whole = record {
+  loop-i = λ now. (now.i ≤ 18) × (0 < now.n)
+    × (now.out.old ++ cond now.started (fixed now.i now.n) (strip (fixed now.i now.n)) ≡ now.args.out.old ++ strip (fixed 18 now.n));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub write-push_all {𝓁} : write-push_all-given {𝓁, _}
+write-push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub text-push_literal {𝓁} : text-push_literal-given {𝓁, _}
+text-push_literal = record {
+  loop-b = λ now. now.out.old ++ escape now.b-iterator ≡ (now.args.out.old ++ (40 ∷ [])) ++ escape now.bytes.now;
+}
+
+abbrev pub text-impl-Text-new {𝓁} : text-impl-Text-new-given {𝓁, _}
+text-impl-Text-new = record {
+  loop-i = λ now. (now.i ≤ length now.utf8.now) × (all_text now.bytes ≡ true) × (length now.bytes ≤ 65536);
+  loop-i-measure = λ now. length now.utf8 - now.i;
+}
+
+abbrev pub fonts-impl-Font-units {𝓁} : fonts-impl-Font-units-given {𝓁, _}
+fonts-impl-Font-units = record {
+  loop-i = λ now. (now.from ≤ now.i) × (now.i ≤ now.to) × (now.to ≤ length now.codes.now) × (now.to ≤ 65536)
+    × (now.total ≤ (now.i - now.from) * 1100);
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+abbrev pub layout-next_line {𝓁} : layout-next_line-given {𝓁, _}
+layout-next_line = record {
+  loop-j = λ now. (now.start ≤ now.j) × (now.j ≤ length now.codes.now) × (now.start < length now.codes.now)
+    × ((now.space ≡ length now.codes.now) ⊎ ((now.start ≤ now.space) × (now.space < now.j)));
+  loop-j-measure = λ now. length now.codes - now.j;
+}
+
+abbrev pub layout-trim_end {𝓁} : layout-trim_end-given {𝓁, _}
+layout-trim_end = record {
+  loop-e = λ now. (now.from ≤ now.e) × (now.e ≤ now.to) × (now.to ≤ length now.codes.now);
+  loop-e-measure = λ now. now.e;
+}
+
+abbrev pub layout-skip_spaces {𝓁} : layout-skip_spaces-given {𝓁, _}
+layout-skip_spaces = record {
+  loop-i = λ now. (now.at < now.i) × (now.i ≤ length now.codes.now);
+  loop-i-measure = λ now. length now.codes - now.i;
+}
+
+abbrev pub layout-wrap {𝓁} : layout-wrap-given {𝓁, _}
+layout-wrap = record {
+  loop-i = λ now. (now.i ≤ length now.codes.now) × (length now.codes.now ≤ 65536);
+  loop-i-measure = λ now. length now.codes - now.i;
+}
+
+abbrev pub layout-push_count {𝓁} : layout-push_count-given {𝓁, _}
+layout-push_count = record {
+  loop-i = λ now. now.i ≤ 20;
+  loop-i-measure = λ now. 20 - now.i;
+  loop-k = λ now. now.k ≤ length now.digits;
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub layout-impl-Flow-text_line {𝓁} : layout-impl-Flow-text_line-given {𝓁, _}
+layout-impl-Flow-text_line = record {
+  loop-k = λ now. (now.line.from ≤ now.k) × (now.k ≤ now.line.to) × (now.line.to ≤ length now.codes.now);
+  loop-k-measure = λ now. now.line.to - now.k;
+}
+
+abbrev pub layout-draw_row {𝓁} : layout-draw_row-given {𝓁, _}
+layout-draw_row = record {
+  loop-w = λ now. ⊤;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.cells - now.k;
+  loop-line = λ now. ⊤;
+}
+
+abbrev pub write-render {𝓁} : write-render-given {𝓁, _}
+write-render = record {
+  loop-f = λ now. now.f ≤ 12;
+  loop-f-measure = λ now. 12 - now.f;
+  loop-ops = λ now. ⊤;
+  loop-op = λ now. ⊤;
+  loop-u = λ now. ⊤;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.page_count - now.k;
+  loop-number = λ now. ⊤;
+  loop-ops-2 = λ now. ⊤;
+  loop-offset = λ now. ⊤;
+}

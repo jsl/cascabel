@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Serving goes only through the canonical production runtime. Do not depend on
+# //runtime/dispatch or //runtime/supervision directly; production.py refuses it.
+rattle_binary(
+    name = "production_evidence",
+    deps = [
+        "//api:cascabel_api",
+        "//api/shell:cascabel_api_shell",
+        "//authz:cascabel_authz",
+        "//deploy:cascabel_deploy",
+        "//deploy/shell:cascabel_deploy_shell",
+        "//files:cascabel_files",
+        "//runtime/production:cascabel_production",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+)

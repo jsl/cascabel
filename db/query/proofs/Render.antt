@@ -1,0 +1,246 @@
+-- Answers for render.rt's text goals, and lemmas about the filter SQL spec.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Render ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌-◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false, Bool, ◌/◌, ◌%◌, ◌++◌, cond
+from std.Option use Option, some, none
+from native.List use get_elem?, length
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, ◌∙◌
+from Rattle.db_query.types use ast-Filter, ast-Filter-list, ast-Filter-list-back, ast-Filter-list-nil, ast-Filter-list-cons
+from Rattle.db_schema.types use def-FieldDef, def-EntityDef
+from Rattle.db_query.types use ast-Statement
+from Rattle.db_schema.types use value-Value
+from RattleGenerated.Prelude use ℤ, None, Some
+from Rattle.db_schema.specs use entity_at
+from Rattle.db_query.specs use
+    nulls, blank_filter, blank_filters, blank, blank_select, in_sql, set_sql, statement_sql,
+    zipped, fits_values, has_entity, with_entity, id_value, data_fits, statement_params, statement_values, select_values,
+    name_at, filter_sql, filter_values, filters_values, values_list, junction_sql, sep_sql, junction_list, sep_list
+from Rattle.core.specs.Numbers.Decimal use of_natural, digit
+from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
+from native.List use get_elem?-eq-none
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleOwnership.References use RefValue
+from Rattle.db_query.crate.needs use render-push_u64-returns-goal, render-push_col-returns-goal
+
+-- ---- Copied from db_schema's proofs (a crate's proofs are not importable from another) --------
+
+-- The digits of n ≥ 10 are those of n / 10, then n's last.
+pub dec_step : (n : ℕ) → 10 ≤ n → of_natural n ≡ of_natural (n / 10) ++ (digit (n % 10) ∷ [])
+dec_step n h = let l = last_digit n in grind
+
+pub dec_last : (n : ℕ) → n < 10 → of_natural n ≡ digit (n % 10) ∷ []
+dec_last n h = let l = last_digit n in grind
+
+-- What `slice.get(i)` returned, as a fact about the list.
+pub get_some : {A : Type 0} (vs : List A) (i : ℕ) (res : Option (RefValue A)) (x : RefValue A)
+  → Gets (i < length vs) (λ el. HasAt vs i el.now) res → res ≡ some x → get_elem? vs i ≡ some x.now
+get_some vs i none x g eq = absurd grind
+get_some vs i (some y) x g eq = let y_is : y ≡ x = cc in grind
+
+pub get_none : {A : Type 0} (vs : List A) (i : ℕ) (res : Option (RefValue A))
+  → Gets (i < length vs) (λ el. HasAt vs i el.now) res → res ≡ none → get_elem? vs i ≡ none
+get_none vs i none g eq = get_elem?-eq-none vs {n = i} omega
+get_none vs i (some y) g eq = absurd grind
+
+-- ---- The Vec view of an And/Or list ---------------------------------------------------------------
+
+pub values_back : (l : List ast-Filter) → filters_values (ast-Filter-list-back l) ≡ values_list l
+values_back [] = refl
+values_back (y ∷ ys) = let ih = values_back ys in grind
+
+pub sep_back : (d : def-EntityDef) (j : List ℕ) (l : List ast-Filter) (k : ℕ)
+  → sep_sql d j (ast-Filter-list-back l) k ≡ sep_list d j false l k
+sep_back d j [] k = refl
+sep_back d j (y ∷ ys) k = let ih = sep_back d j ys (k + length (filter_values y)) in grind
+
+pub junction_back : (d : def-EntityDef) (j : List ℕ) (e : ℕ) (l : List ast-Filter) (k : ℕ)
+  → junction_sql d j e (ast-Filter-list-back l) k ≡ junction_list d j e l k
+junction_back d j e [] k = refl
+junction_back d j e (y ∷ ys) k =
+  let k2 = k + length (filter_values y) in
+  let ih = sep_back d j ys k2 in
+  ap (λ t. 40 ∷ filter_sql d y k ++ (t ++ (41 ∷ []))) ih
+  ∙ ap (λ t. 40 ∷ t) (sym (append_assoc (filter_sql d y k) (sep_list d j false ys k2) (41 ∷ [])))
+
+-- ---- Columns ---------------------------------------------------------------------------------------
+
+pub name_some : (fs : List def-FieldDef) (i : ℕ) (f : def-FieldDef) → get_elem? fs i ≡ some f → name_at fs i ≡ f.name
+name_some [] i f h = absurd grind
+name_some (y ∷ ys) zero f h = grind
+name_some (y ∷ ys) (suc i) f h = name_some ys i f h
+
+pub name_none : (fs : List def-FieldDef) (i : ℕ) → get_elem? fs i ≡ none → name_at fs i ≡ 105 ∷ 100 ∷ []
+name_none [] i h = refl
+name_none (y ∷ ys) zero h = absurd grind
+name_none (y ∷ ys) (suc i) h = name_none ys i h
+
+pub render-push_col-returns {𝓁} : render-push_col-returns-goal {𝓁}
+render-push_col-returns known = elim known.match-col.branch [
+  | inl way ↦ grind (way.push_ident.ensures.value, way.in-Id.is)
+  | inr way ↦
+    let fs = known.args.def.now.fields in
+    let i = way.in-Field.field-0 in
+    let dr : way.deref.result.now ≡ fs = grind way.deref.ensures.value in
+    elim way.match-get.branch [
+    | inl w ↦
+      let g = get_some way.deref.result.now i way.get.result w.in-Some.field-0 way.get.ensures.value w.in-Some.is in
+      let n = name_some fs i w.in-Some.field-0.now (grind (g, dr)) in
+      grind (w.push_ident-in-Some.ensures.value, w.deref-in-Some.ensures.value, way.in-Field.is, n)
+    | inr w ↦
+      let g = get_none way.deref.result.now i way.get.result way.get.ensures.value w.in-None.is in
+      let n = name_none fs i (grind (g, dr)) in
+      grind (w.push_ident-in-None.ensures.value, way.in-Field.is, n)
+    ]
+  ]
+
+-- ---- push_u64 --------------------------------------------------------------------------------------
+
+pub render-push_u64-returns {𝓁} : render-push_u64-returns-goal {𝓁}
+render-push_u64-returns known =
+  let n = known.args.n in
+  let small : n % 10 < 10 = omega in
+  let d = known.digit.ensures.value small in
+  let p = known.push.ensures.value in
+  elim known.if-n-ge10.branch [
+  | inl way ↦
+    let r = way.push_u64.ensures.value in
+    let st = dec_step n way.if-n-ge10.is in
+    grind (r, way.out-is, d, p, st, append_assoc known.args.out.old (of_natural (n / 10)) (digit (n % 10) ∷ []))
+  | inr way ↦
+    let st = dec_last n way.if-n-ge10.is in
+    grind (way.out-is, d, p, st)
+  ]
+
+-- ---- Q3: a checked data statement binds exactly its values -------------------------------------
+
+pub zipped_all : (fs : List def-FieldDef) (vs : List value-Value) → length vs ≡ length fs → zipped fs vs ≡ vs
+zipped_all [] [] h = refl
+zipped_all [] (v ∷ vs) h = absurd grind
+zipped_all (f ∷ fs) [] h = refl
+zipped_all (f ∷ fs) (v ∷ vs) h = let ih = zipped_all fs vs omega in grind
+
+pub fits_zipped : (o : Option def-EntityDef) (vs : List value-Value) (id : ℤ) → fits_values o vs ≡ true
+  → with_entity [] o (λ d. zipped d.fields vs ++ (id_value id ∷ [])) ≡ vs ++ (id_value id ∷ [])
+fits_zipped None vs id h = absurd grind
+fits_zipped (Some d) vs id h = let z = zipped_all d.fields vs grind in grind
+
+pub fits_plain : (o : Option def-EntityDef) (vs : List value-Value) → fits_values o vs ≡ true
+  → with_entity [] o (λ d. vs) ≡ vs
+fits_plain None vs h = absurd grind
+fits_plain (Some d) vs h = refl
+
+pub has_plain : (o : Option def-EntityDef) (x : List value-Value) → has_entity o ≡ true → with_entity [] o (λ d. x) ≡ x
+has_plain None x h = absurd grind
+has_plain (Some d) x h = refl
+
+pub params_are_values : (es : List def-EntityDef) (st : ast-Statement) → data_fits es st ≡ true
+  → statement_params es st ≡ statement_values st
+params_are_values es (ast-Statement.Insert e vs) h = fits_plain (entity_at es e) vs h
+params_are_values es (ast-Statement.Update e id vs) h = fits_zipped (entity_at es e) vs id h
+params_are_values es (ast-Statement.Delete e f) h = has_plain (entity_at es e) (filter_values f) h
+params_are_values es (ast-Statement.Select s) h = has_plain (entity_at es s.entity) (select_values s) h
+params_are_values es (ast-Statement.Count e f) h = has_plain (entity_at es e) (filter_values f) h
+params_are_values es st h = grind
+
+-- ---- Q2: the SQL text does not depend on the values --------------------------------------------
+
+pub in_blank : (first : Bool) (vs : List value-Value) (k : ℕ) → in_sql first (nulls vs) k ≡ in_sql first vs k
+in_blank first [] k = refl
+in_blank first (v ∷ vs) k = let ih = in_blank false vs (suc k) in grind
+
+pub len_app : (xs ys : List value-Value) → length (xs ++ ys) ≡ length xs + length ys
+len_app [] ys = omega
+len_app (x ∷ xs) ys = let ih = len_app xs ys in omega
+
+pub nulls_length : (vs : List value-Value) → length (nulls vs) ≡ length vs
+nulls_length [] = refl
+nulls_length (v ∷ vs) = let ih = nulls_length vs in grind
+
+mutual
+  pub blank_count : (f : ast-Filter) → length (filter_values (blank_filter f)) ≡ length (filter_values f)
+  blank_count (ast-Filter.Cmp c o v) = refl
+  blank_count (ast-Filter.In c vs) = nulls_length vs
+  blank_count (ast-Filter.And ps) = blanks_count ps
+  blank_count (ast-Filter.Or ps) = blanks_count ps
+  blank_count (ast-Filter.Not f) = blank_count f
+  blank_count ast-Filter.All = refl
+  blank_count (ast-Filter.IsNull c) = refl
+  blank_count (ast-Filter.NotNull c) = refl
+
+  pub blanks_count : (fs : ast-Filter-list) → length (filters_values (blank_filters fs)) ≡ length (filters_values fs)
+  blanks_count ast-Filter-list-nil = refl
+  blanks_count (ast-Filter-list-cons f fs) =
+    let a = blank_count f in
+    let b = blanks_count fs in
+    let l1 : length (filter_values (blank_filter f) ++ filters_values (blank_filters fs))
+           ≡ length (filter_values (blank_filter f)) + length (filters_values (blank_filters fs)) =
+      len_app (filter_values (blank_filter f)) (filters_values (blank_filters fs)) in
+    let l2 : length (filter_values f ++ filters_values fs) ≡ length (filter_values f) + length (filters_values fs) =
+      len_app (filter_values f) (filters_values fs) in
+    l1 ∙ grind (a, b) ∙ sym l2
+
+mutual
+  pub blank_sql : (d : def-EntityDef) (f : ast-Filter) (k : ℕ) → filter_sql d (blank_filter f) k ≡ filter_sql d f k
+  blank_sql d (ast-Filter.Cmp c o v) k = refl
+  blank_sql d (ast-Filter.In c vs) k = let i = in_blank true vs k in grind
+  blank_sql d (ast-Filter.And ps) k = blank_junction d (32 ∷ 65 ∷ 78 ∷ 68 ∷ 32 ∷ []) 49 ps k
+  blank_sql d (ast-Filter.Or ps) k = blank_junction d (32 ∷ 79 ∷ 82 ∷ 32 ∷ []) 48 ps k
+  blank_sql d (ast-Filter.Not f) k = let ih = blank_sql d f k in grind
+  blank_sql d ast-Filter.All k = refl
+  blank_sql d (ast-Filter.IsNull c) k = refl
+  blank_sql d (ast-Filter.NotNull c) k = refl
+
+  pub blank_junction : (d : def-EntityDef) (j : List ℕ) (e : ℕ) (ps : ast-Filter-list) (k : ℕ)
+    → junction_sql d j e (blank_filters ps) k ≡ junction_sql d j e ps k
+  blank_junction d j e ast-Filter-list-nil k = refl
+  blank_junction d j e (ast-Filter-list-cons p ps) k =
+    let a = blank_sql d p k in
+    let c = blank_count p in
+    let b = blank_sep d j ps (k + length (filter_values p)) in
+    grind
+
+  pub blank_sep : (d : def-EntityDef) (j : List ℕ) (ps : ast-Filter-list) (k : ℕ)
+    → sep_sql d j (blank_filters ps) k ≡ sep_sql d j ps k
+  blank_sep d j ast-Filter-list-nil k = refl
+  blank_sep d j (ast-Filter-list-cons p ps) k =
+    let a = blank_sql d p k in
+    let c = blank_count p in
+    let b = blank_sep d j ps (k + length (filter_values p)) in
+    grind
+
+pub set_blank : (first : Bool) (fs : List def-FieldDef) (vs : List value-Value) (k : ℕ)
+  → set_sql first fs (nulls vs) k ≡ set_sql first fs vs k
+set_blank first [] vs k = refl
+set_blank first (f ∷ fs) [] k = refl
+set_blank first (f ∷ fs) (v ∷ vs) k = let ih = set_blank false fs vs (suc k) in grind
+
+pub zipped_blank : (fs : List def-FieldDef) (vs : List value-Value) → length (zipped fs (nulls vs)) ≡ length (zipped fs vs)
+zipped_blank [] vs = refl
+zipped_blank (f ∷ fs) [] = refl
+zipped_blank (f ∷ fs) (v ∷ vs) = let ih = zipped_blank fs vs in grind
+
+pub with_entity_eq : (o : Option def-EntityDef) (f g : def-EntityDef → List ℕ) → ((d : def-EntityDef) → f d ≡ g d)
+  → with_entity [] o f ≡ with_entity [] o g
+with_entity_eq None f g h = refl
+with_entity_eq (Some d) f g h = h d
+
+-- Q2 for every data statement: erasing the values leaves the SQL text unchanged.
+pub q2_statement : (es : List def-EntityDef) (st : ast-Statement) (k : ℕ)
+  → statement_sql es (blank st) k ≡ statement_sql es st k
+q2_statement es (ast-Statement.Insert e vs) k =
+  with_entity_eq (entity_at es e) _ _ (λ d. let i = in_blank true vs k in grind)
+q2_statement es (ast-Statement.Update e id vs) k =
+  with_entity_eq (entity_at es e) _ _ (λ d.
+    let i = set_blank true d.fields vs k in let z = zipped_blank d.fields vs in grind)
+q2_statement es (ast-Statement.Delete e f) k =
+  with_entity_eq (entity_at es e) _ _ (λ d. let i = blank_sql d f k in grind)
+q2_statement es (ast-Statement.Count e f) k =
+  with_entity_eq (entity_at es e) _ _ (λ d. let i = blank_sql d f k in grind)
+q2_statement es (ast-Statement.Select s) k =
+  with_entity_eq (entity_at es s.entity) _ _ (λ d.
+    let i = blank_sql d s.filter k in let c = blank_count s.filter in grind)
+q2_statement es st k = grind

@@ -1,0 +1,78 @@
+-- Loop invariants and measures for crate `cascabel_ws`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, replicate
+from Rattle.cascabel_ws.crate.given use
+    push_all-given, sha1_block-given, sha1-given, base64_encode-given, is_valid_key-given, unmask-given, utf8_feed-given
+from Rattle.cascabel_ws.specs use
+    base64, all_b64, utf8_run, unmask_from, sha1_w1_run, sha1_w2_run, sha1_r_run,
+    zeros_list, be8_from, sha1_pad, sha1_init, sha1_blocks_run, elem0
+
+abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
+push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub sha1_block {𝓁} : sha1_block-given {𝓁, _}
+sha1_block = record {
+  loop-t = λ now. (now.t ≤ 16) × (length now.w ≡ 80) × (now.at + 64 ≤ length now.bytes.now)
+    × (sha1_w1_run (16 - now.t) now.t now.w now.bytes.now now.at ≡ sha1_w1_run 16 0 (replicate 80 0) now.bytes.now now.at);
+  loop-t-measure = λ now. 16 - now.t;
+  loop-t-2 = λ now. (16 ≤ now.t) × (now.t ≤ 80) × (length now.w ≡ 80)
+    × (sha1_w2_run (80 - now.t) now.t now.w ≡ sha1_w2_run 64 16 (sha1_w1_run 16 0 (replicate 80 0) now.bytes.now now.at));
+  loop-t-2-measure = λ now. 80 - now.t;
+  loop-r = λ now. (now.r ≤ 80) × (length now.w ≡ 80)
+    × (sha1_r_run (80 - now.r) now.r now.a now.b now.c now.d now.e now.w now.h
+       ≡ sha1_r_run 80 0 (elem0 now.h 0) (elem0 now.h 1) (elem0 now.h 2) (elem0 now.h 3) (elem0 now.h 4) now.w now.h);
+  loop-r-measure = λ now. 80 - now.r;
+}
+
+abbrev pub sha1 {𝓁} : sha1-given {𝓁, _}
+sha1 = record {
+  loop-z = λ now. (now.z ≤ now.zeros)
+    × (now.data ++ zeros_list (now.zeros - now.z) ≡ now.message.now ++ (128 ∷ zeros_list now.zeros));
+  loop-z-measure = λ now. now.zeros - now.z;
+  loop-shift = λ now. (now.shift ≤ 64) × (now.shift % 8 ≡ 0)
+    × (now.data ++ be8_from (now.shift / 8) now.bits ≡ sha1_pad now.message.now);
+  loop-shift-measure = λ now. now.shift;
+  loop-padded = λ now. (now.at ≤ length now.padded.now)
+    × ((length now.padded.now - now.at) % 64 ≡ 0)
+    × (sha1_blocks_run ((length now.padded.now - now.at) / 64) now.h now.padded.now now.at
+       ≡ sha1_blocks_run (length now.padded.now / 64) sha1_init now.padded.now 0);
+  loop-padded-measure = λ now. length now.padded - now.at;
+}
+
+abbrev pub base64_encode {𝓁} : base64_encode-given {𝓁, _}
+base64_encode = record {
+  loop-i = λ now. (now.n ≡ length now.input.now) × (now.i ≤ now.n)
+    × (now.out ++ base64 (drop now.i now.input.now) ≡ base64 now.input.now);
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub is_valid_key {𝓁} : is_valid_key-given {𝓁, _}
+is_valid_key = record {
+  loop-i = λ now. (now.i ≤ 22) × (length now.key.now ≡ 24)
+    × (all_b64 (take 22 now.key.now) ≡ all_b64 (take (22 - now.i) (drop now.i now.key.now)));
+  loop-i-measure = λ now. 22 - now.i;
+}
+
+
+abbrev pub unmask {𝓁} : unmask-given {𝓁, _}
+unmask = record {
+  loop-b = λ now. (now.i < 4)
+    × (now.out ++ unmask_from now.mask now.i now.b-iterator ≡ unmask_from now.mask (now.offset % 4) now.payload.now)
+    × (length now.out + length now.b-iterator ≡ length now.payload.now);
+}
+
+abbrev pub utf8_feed {𝓁} : utf8_feed-given {𝓁, _}
+utf8_feed = record {
+  loop-b = λ now. utf8_run now.s now.b-iterator ≡ utf8_run now.state now.bytes.now;
+}

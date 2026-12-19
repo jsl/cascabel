@@ -1,0 +1,1879 @@
+// cascabel_json: a hardened JSON decoder (RFC 8259) and its matching encoder.
+//
+// This is PLAIN Rattle (not the Rust dialect), and every public function is `#[total]`:
+// in a proved build it never panics and always terminates, for every byte input. Every
+// `+`, `-`, index and `as` below is a proof obligation, not a run-time check.
+//
+// The design answers one class of bug: a parser whose explicit continuation stack is left
+// inconsistent on an early-return error path (the December 2026 V8 `JSON.parse` bug
+// rejected deeply nested malformed input and corrupted memory on the way out).
+//
+//   * No recursion on the input's structure. `decode_with` is one loop over the input, with
+//     an explicit `Stack` of open containers, bounded by `Limits::max_depth` (default 64).
+//     The encoder is iterative too, and so is `dispose`.
+//   * Stack frames are LINEAR: `Frame` is neither `Drop` nor `Copy`, and neither is `Stack`
+//     (it holds a `Vec<Frame>`). A path out of `decode_with` that does not hand the stack to
+//     `Stack::finish` (only when it is empty) or `Stack::unwind` (which pops and discards
+//     every frame) leaves a linear value in scope, and Rattle refuses to compile it. The
+//     same holds for a frame that was popped and then neither pushed back, closed into a
+//     value, nor given to `discard`. See ../broken/ and ../README.md.
+//   * The stack is touched only through `Stack::push` / `Stack::pop`, whose contracts state
+//     the LIFO law on the ghost list of frames, and whose ghost invariant bounds its length.
+//   * On `Err`, the result holds only an `Error` (byte offset + kind); no partial value can
+//     escape, by the type, and every frame was discarded, by linearity.
+//   * On `Ok`, the value is `Accepts limits input v` (specs/Grammar.antt); on `Err`, no value
+//     at all is accepted (`Rejects`). `encode` meets `specs.encode`, and
+//     proofs/RoundTrip.antt states decode (encode v) = Ok v.
+//
+// Status: contracts and proofs are DRAFTED, and no proof has been checked. The real Rattle
+// compiler (stage 2) builds this file unchanged with `rattle build --unproved`, and the
+// Rattle-built ../tests/selfcheck.rs passes; ../broken/early_return.rt is refused for
+// linearity (../check-with-rattle.sh, ../RATTLE-COMPILE.md). An unproved build checks only
+// the layout of `ensures`/`requires`/ghost text, not its names or types.
+// specs/Grammar.antt type-checks with the standalone `antt`. The logic also compiles and
+// passes ../tests/selfcheck.rs under the rustc proxy (../check-with-rustc.sh), which is
+// still the only build with run-time bounds and overflow checks. See ../README.md, "Status".
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+
+ghost {
+    from Rattle.cascabel_json.specs.Grammar use
+        Accepts, JValue, Val, default_limits, Limits as LimitsSpec, Rejects, StringText, encode as encode_spec,
+        encode_string, items_of, jarr, jbool, jnull, jnum, jobj, jstr, members_of, number_ok,
+        u64_of, hex_digit as hex_digit_spec, all_digits, decimal, is_empty, is_digit as is_digit_spec,
+        is_ws as is_ws_spec, all_ws, list_eqb, distinct_keys,
+        hex_value as hex_value_spec, utf8_of, escape_step, utf8_step, valid_utf8, simple_escape, is_high, is_low
+};
+
+ghost {
+    from Rattle.cascabel_json.specs.Strings use byte_at, hex_at, unescaped, lead_info
+};
+
+ghost {
+    from Rattle.cascabel_json.specs.Sizes use Below
+};
+
+ghost {
+    from Rattle.cascabel_json.specs.Sorting use list_le, Perm, SortedSlice
+};
+
+ghost {
+    from Rattle.cascabel_json.specs.Decoder use
+        follows, RemTarget, RemValue, RemKeyVal, RemOuter, RemState, JFrame, mk_member,
+        ValueOpen, ValueComplete, StepContinueSound, StepCompleteSound, PlaceNestedFrames
+};
+
+ghost {
+    from std.List use reverse
+};
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+/// How many arrays and objects may be open at once, by default.
+pub const DEFAULT_MAX_DEPTH: usize = 64;
+/// The most bytes of input, by default: 1 MiB.
+pub const DEFAULT_MAX_INPUT: usize = 1048576;
+/// The most bytes of one number's text, by default.
+pub const DEFAULT_MAX_NUMBER_LEN: usize = 64;
+/// The most elements of one array or members of one object, by default.
+pub const DEFAULT_MAX_CONTAINER_LEN: usize = 65536;
+
+/// What to do with an object that has two members with the same key (the same bytes after
+/// unescaping). RFC 8259 §4 leaves it open, so it is explicit here.
+#[derive(Clone, Copy)]
+pub enum DuplicateKeys {
+    /// Refuse the document with `ErrorKind::DuplicateKey` at the second key. The default.
+    Reject,
+    /// Keep every member, in order. `encode` writes them all back.
+    KeepAll,
+}
+
+impl Model for DuplicateKeys {
+    ghost Value = { Bool };
+    ghost Reject = { true };
+    ghost KeepAll = { false };
+}
+
+/// The bounds of one decode. All of them are part of the contract: a document over a bound
+/// is refused, and `Accepts` (specs/Grammar.antt) states every bound.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub max_depth: usize,
+    pub max_input: usize,
+    pub max_number_len: usize,
+    pub max_container_len: usize,
+    pub duplicate_keys: DuplicateKeys,
+}
+
+impl Model for Limits {
+    ghost Value = { LimitsSpec };
+    ghost Limits = {
+        λ max_depth max_input max_number_len max_container_len duplicate_keys. record {
+            max_depth = max_depth; max_input = max_input; max_number_len = max_number_len;
+            max_container_len = max_container_len; reject_duplicates = duplicate_keys
+        }
+    };
+}
+
+impl Limits {
+    #[total]
+    pub fn new() -> Limits
+        ensures { result ≡ default_limits }
+    {
+        Limits {
+            max_depth: DEFAULT_MAX_DEPTH,
+            max_input: DEFAULT_MAX_INPUT,
+            max_number_len: DEFAULT_MAX_NUMBER_LEN,
+            max_container_len: DEFAULT_MAX_CONTAINER_LEN,
+            duplicate_keys: DuplicateKeys::Reject,
+        }
+    }
+
+    #[total]
+    pub fn with_max_depth(self, max_depth: usize) -> Limits {
+        let mut limits = self;
+        limits.max_depth = max_depth;
+        limits
+    }
+
+    #[total]
+    pub fn with_max_input(self, max_input: usize) -> Limits {
+        let mut limits = self;
+        limits.max_input = max_input;
+        limits
+    }
+
+    #[total]
+    pub fn with_max_number_len(self, max_number_len: usize) -> Limits {
+        let mut limits = self;
+        limits.max_number_len = max_number_len;
+        limits
+    }
+
+    #[total]
+    pub fn with_max_container_len(self, max_container_len: usize) -> Limits {
+        let mut limits = self;
+        limits.max_container_len = max_container_len;
+        limits
+    }
+
+    #[total]
+    pub fn with_duplicate_keys(self, duplicate_keys: DuplicateKeys) -> Limits {
+        let mut limits = self;
+        limits.duplicate_keys = duplicate_keys;
+        limits
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+/// A JSON number, kept as its exact text: no floats and no rounding. Its private field and
+/// ghost invariant make every `Number` valid RFC 8259 number text.
+#[derive(Drop, Clone)]
+pub struct Number {
+    text: Vec<u8>,
+    ghost valid: { number_ok text ≡ true },
+}
+
+impl Model for Number {
+    ghost Value = { List ℕ };
+    ghost Number = { λ text. text };
+}
+
+/// A JSON value. Strings and keys are bytes; a decoded one is always valid UTF-8 (the
+/// `Ok` contract says so through `StringText`), and `encode` needs it to be so for the
+/// round trip.
+///
+/// Dropping is derived and recursive, so dropping a value N levels deep uses N stack
+/// frames. A decoded value is at most `max_depth` deep. For values built by other code,
+/// `dispose` frees iteratively.
+#[derive(Drop)]
+#[total]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number(Number),
+    Str(Vec<u8>),
+    Array(Vec<Json>),
+    /// Members in document order. Duplicates only under `DuplicateKeys::KeepAll`.
+    Object(Vec<Member>),
+}
+
+#[derive(Drop)]
+#[total]
+pub struct Member {
+    pub key: Vec<u8>,
+    pub value: Json,
+}
+
+impl Model for Json {
+    ghost Value = { JValue };
+    ghost Null = { jnull };
+    ghost Bool = { jbool };
+    ghost Number = { jnum };
+    ghost Str = { jstr };
+    ghost Array = { λ items. jarr (items_of items) };
+    ghost Object = { λ members. jobj (members_of members) };
+    ghost any = { jnull };
+}
+
+impl Model for Member {
+    ghost Value = { List ℕ × JValue };
+    ghost Member = { λ key value. (key, value) };
+    ghost any = { ([], jnull) };
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub enum ErrorKind {
+    /// The input is longer than `max_input`. The offset is `max_input`.
+    TooLarge,
+    /// The input ends inside a value, or holds only whitespace. The offset is its length.
+    UnexpectedEnd,
+    /// A byte that can't stand here: a bad literal, a stray `,` or `:`, a mismatched bracket.
+    UnexpectedByte,
+    /// An array or object would open more than `max_depth` containers.
+    TooDeep,
+    /// An array or object would get more than `max_container_len` entries.
+    TooManyItems,
+    /// A number's text is longer than `max_number_len`. The offset is its first byte.
+    NumberTooLong,
+    /// A number that breaks the grammar: `01` is read as `0` and then `1`, so that is an
+    /// `UnexpectedByte`, but `1.`, `1e`, `-x` and `.5` land here.
+    BadNumber,
+    /// `\` followed by a byte that starts no escape.
+    BadEscape,
+    /// `\u` followed by something other than four hex digits.
+    BadUnicodeEscape,
+    /// A `\u` low surrogate on its own, or a high one without a `\u` low one after it.
+    LoneSurrogate,
+    /// A raw byte below 0x20 inside a string.
+    ControlInString,
+    /// Raw bytes in a string that are not strict UTF-8 (overlong forms, encoded surrogates,
+    /// above U+10FFFF, stray continuation bytes).
+    InvalidUtf8,
+    /// A second member with an equal key, under `DuplicateKeys::Reject`.
+    DuplicateKey,
+    /// More than whitespace after the value.
+    TrailingData,
+}
+
+impl ErrorKind {
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrorKind::TooLarge => "too large",
+            ErrorKind::UnexpectedEnd => "unexpected end",
+            ErrorKind::UnexpectedByte => "unexpected byte",
+            ErrorKind::TooDeep => "too deep",
+            ErrorKind::TooManyItems => "too many items",
+            ErrorKind::NumberTooLong => "number too long",
+            ErrorKind::BadNumber => "bad number",
+            ErrorKind::BadEscape => "bad escape",
+            ErrorKind::BadUnicodeEscape => "bad unicode escape",
+            ErrorKind::LoneSurrogate => "lone surrogate",
+            ErrorKind::ControlInString => "control byte in string",
+            ErrorKind::InvalidUtf8 => "invalid utf-8",
+            ErrorKind::DuplicateKey => "duplicate key",
+            ErrorKind::TrailingData => "trailing data",
+        }
+    }
+}
+
+/// Why a decode failed, and where: a byte offset into the input, at most its length.
+#[derive(Clone, Copy)]
+pub struct Error {
+    pub offset: usize,
+    pub kind: ErrorKind,
+}
+
+// ---------------------------------------------------------------------------
+// Bytes
+// ---------------------------------------------------------------------------
+
+const QUOTE: u8 = 34;
+const BACKSLASH: u8 = 92;
+const SLASH: u8 = 47;
+const COMMA: u8 = 44;
+const COLON: u8 = 58;
+const MINUS: u8 = 45;
+const PLUS: u8 = 43;
+const DOT: u8 = 46;
+const ZERO: u8 = 48;
+const OPEN_ARRAY: u8 = 91;
+const CLOSE_ARRAY: u8 = 93;
+const OPEN_OBJECT: u8 = 123;
+const CLOSE_OBJECT: u8 = 125;
+
+#[total]
+fn is_ws(b: u8) -> bool
+    ensures spec { result ≡ is_ws_spec b }
+{
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+#[total]
+fn is_digit(b: u8) -> bool
+    ensures { result ≡ true → (48 ≤ b) × (b ≤ 57) }
+    ensures spec { result ≡ is_digit_spec b }
+{
+    b >= 48 && b <= 57
+}
+
+/// The first index from `pos` on that is not whitespace, or the length.
+#[total]
+fn skip_ws(input: &[u8], pos: usize) -> usize
+    ensures {
+        (pos ≤ result)
+          × ((pos ≤ length input.now) → result ≤ length input.now)
+          × ((pos ≤ length input.now) → all_ws (take (result - pos) (drop pos input.now)) ≡ true)
+          × ((result < length input.now) → (b : ℕ) (r : List ℕ) → drop result input.now ≡ b ∷ r → is_ws_spec b ≡ false)
+    }
+{
+    let mut i = pos;
+    while i < input.len() && is_ws(input[i]) {
+        i += 1;
+    }
+    i
+}
+
+#[total]
+fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+#[total]
+fn bytes_equal(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ list_eqb a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// The stack of open containers. LINEAR: see the file's head comment.
+// ---------------------------------------------------------------------------
+
+/// An array or object that has been opened and not closed yet. Not `Drop`, not `Copy`: a
+/// frame must be pushed, closed into a value (`close_array`, `close_object`), or handed
+/// to `discard`. Letting one go out of scope does not compile.
+enum Frame {
+    Array { items: Vec<Json> },
+    /// Between members: the next thing is a key or `}`. `offsets[i]` is where member
+    /// `i`'s key starts, for a duplicate-key error.
+    Object { members: Vec<Member>, offsets: Vec<usize> },
+    /// A key and its `:` have been read; the member's value is pending. `offsets` already
+    /// holds this key's offset.
+    Member { members: Vec<Member>, offsets: Vec<usize>, key: Vec<u8> },
+}
+
+/// What kind of frame is on top. Copy, so the loop can look without popping.
+#[derive(Clone, Copy)]
+enum Open {
+    Array,
+    Object,
+    Member,
+}
+
+#[total]
+fn frame_kind(frame: &Frame) -> Open
+    ensures arr { result ≡ types.Open.Array → (items : List JValue) × (frame.now ≡ types.Frame.Array items) }
+    ensures obj { result ≡ types.Open.Object → (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (frame.now ≡ types.Frame.Object members offsets) }
+    ensures mem { result ≡ types.Open.Member → (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (key : List ℕ) × (frame.now ≡ types.Frame.Member members offsets key) }
+{
+    match frame {
+        Frame::Array { items: _ } => Open::Array,
+        Frame::Object { members: _, offsets: _ } => Open::Object,
+        Frame::Member { members: _, offsets: _, key: _ } => Open::Member,
+    }
+}
+
+/// The one way to give up a frame: every field is named, and its contents (which are
+/// `Drop`) are dropped here. No value built inside it survives.
+#[total]
+fn discard(frame: Frame) {
+    match frame {
+        Frame::Array { items } => dispose_all(items),
+        Frame::Object { members, offsets } => {
+            dispose_members(members);
+            drop(offsets);
+        }
+        Frame::Member { members, offsets, key } => {
+            dispose_members(members);
+            drop(offsets);
+            drop(key);
+        }
+    }
+}
+
+/// The open containers, innermost last. Linear, because `Vec<Frame>` is.
+struct Stack {
+    frames: Vec<Frame>,
+    limit: usize,
+    ghost bounded: { length frames ≤ limit },
+}
+
+impl Stack {
+    #[total]
+    fn new(limit: usize) -> Stack
+        ensures { (result.frames ≡ []) × (result.limit ≡ limit) }
+    {
+        Stack { frames: Vec::new(), limit }
+    }
+
+    #[total]
+    fn depth(&self) -> usize
+        ensures { result ≡ length self.now.frames }
+    {
+        self.frames.len()
+    }
+
+    /// Pushes `frame`, or, when `limit` frames are already open, gives it back unchanged.
+    /// The caller then owns the frame again and must consume it.
+    #[total]
+    fn push(&mut self, frame: Frame) -> Result<(), Frame>
+        ensures pushed { result ≡ Ok tt → (self.new.frames ≡ self.old.frames ++ [ frame ]) × (length self.new.frames ≤ self.new.limit) }
+        ensures full {
+            (back : types.Frame JValue (List ℕ × JValue)) → result ≡ Err back
+            → (back ≡ frame) × (self.new ≡ self.old) × (length self.old.frames ≡ self.old.limit)
+        }
+        ensures limit { self.new.limit ≡ self.old.limit }
+    {
+        if self.frames.len() >= self.limit {
+            return Err(frame);
+        }
+        self.frames.push(frame);
+        Ok(())
+    }
+
+    /// Pops the frame pushed last (LIFO), if any.
+    #[total]
+    fn pop(&mut self) -> Option<Frame>
+        ensures popped { (f : types.Frame JValue (List ℕ × JValue)) → result ≡ Some f → self.old.frames ≡ self.new.frames ++ [ f ] }
+        ensures empty { result ≡ None → (self.old.frames ≡ []) × (self.new ≡ self.old) }
+        ensures limit { self.new.limit ≡ self.old.limit }
+    {
+        self.frames.pop()
+    }
+
+    /// The kind of the frame on top.
+    #[total]
+    fn top(&self) -> Option<Open>
+        ensures { result ≡ None ↔ self.now.frames ≡ [] }
+        ensures some_arr { result ≡ Some types.Open.Array → (rest : List JFrame) × (items : List JValue) × (self.now.frames ≡ rest ++ [ types.Frame.Array items ]) }
+        ensures some_obj { result ≡ Some types.Open.Object → (rest : List JFrame) × (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (self.now.frames ≡ rest ++ [ types.Frame.Object members offsets ]) }
+        ensures some_mem { result ≡ Some types.Open.Member → (rest : List JFrame) × (members : List (List ℕ × JValue)) × (offsets : List ℕ) × (key : List ℕ) × (self.now.frames ≡ rest ++ [ types.Frame.Member members offsets key ]) }
+    {
+        let n = self.frames.len();
+        if n == 0 {
+            return None;
+        }
+        Some(frame_kind(&self.frames[n - 1]))
+    }
+
+    /// Ends a decode that closed every container.
+    #[total]
+    fn finish(self)
+        requires { self.frames ≡ [] }
+    {
+        let Stack { frames, limit: _ } = self;
+        frames.destroy_empty();
+    }
+
+    /// Ends a failed decode: pops every frame and discards it, innermost first.
+    #[total]
+    fn unwind(self) {
+        let mut stack = self;
+        'frames: while let Some(frame) = stack.pop() {
+            discard(frame);
+        }
+        stack.finish();
+    }
+}
+
+/// Every error path of `decode_with` goes through here, which takes the stack by value.
+#[total]
+fn fail(stack: Stack, offset: usize, kind: ErrorKind) -> Result<Json, Error>
+    ensures { (e : types.Error) → result ≡ Err e → (e.offset ≡ offset) × (e.kind ≡ kind) }
+    ensures { (v : JValue) → result ≢ Ok v }
+{
+    stack.unwind();
+    Err(Error { offset, kind })
+}
+
+// ---------------------------------------------------------------------------
+// Scalars
+// ---------------------------------------------------------------------------
+
+/// `word` at `pos`. A mismatch is `UnexpectedByte` at the byte; running out is
+/// `UnexpectedEnd`.
+#[total]
+fn literal(input: &[u8], pos: usize, word: &[u8]) -> Result<usize, Error>
+    requires { pos ≤ length input.now }
+    ensures {
+        (end : ℕ) → result ≡ Ok end
+        → (end ≡ pos + length word.now) × (end ≤ length input.now)
+          × (drop pos input.now ≡ word.now ++ drop end input.now)
+    }
+    ensures err {
+        (e : types.Error) → result ≡ Err e
+        → (e.offset ≤ length input.now) × ((z : List ℕ) → drop pos input.now ≡ word.now ++ z → ⊥)
+    }
+{
+    let mut k = 0;
+    while k < word.len() {
+        if pos + k >= input.len() {
+            return Err(Error { offset: input.len(), kind: ErrorKind::UnexpectedEnd });
+        }
+        if input[pos + k] != word[k] {
+            return Err(Error { offset: pos + k, kind: ErrorKind::UnexpectedByte });
+        }
+        k += 1;
+    }
+    Ok(pos + word.len())
+}
+
+/// Digits from `i` on; gives the index after the last one.
+#[total]
+fn skip_digits(input: &[u8], i: usize) -> usize
+    ensures {
+        (i ≤ result)
+          × ((i ≤ length input.now) → result ≤ length input.now)
+          × ((i ≤ length input.now) → all_digits (take (result - i) (drop i input.now)) ≡ true)
+          × ((result < length input.now) → (b : ℕ) (r : List ℕ) → drop result input.now ≡ b ∷ r → is_digit_spec b ≡ false)
+    }
+{
+    let mut j = i;
+    while j < input.len() && is_digit(input[j]) {
+        j += 1;
+    }
+    j
+}
+
+/// The longest number text at `start`, which must hold all of it (RFC 8259 §6). Ending
+/// inside a number is `UnexpectedEnd`, so that every proper prefix of a document whose
+/// value is a container fails with `UnexpectedEnd`.
+#[total]
+fn scan_number(input: &[u8], start: usize, max_len: usize) -> Result<(Number, usize), Error>
+    requires { start ≤ length input.now }
+    ensures {
+        (n : List ℕ) (end : ℕ) → result ≡ Ok (n, end)
+        → (start < end) × (end ≤ length input.now) × (n ≡ take (end - start) (drop start input.now))
+          × (length n ≤ max_len) × (number_ok n ≡ true)
+    }
+    ensures err { (e : types.Error) → result ≡ Err e → e.offset ≤ length input.now }
+    ensures ok_det {
+        (n : List ℕ) (end : ℕ) → result ≡ Ok (n, end)
+        → (t z : List ℕ) → drop start input.now ≡ t ++ z → number_ok t ≡ true → follows z ≡ true
+        → (n ≡ t) × (end ≡ start + length t)
+    }
+    ensures err_complete {
+        (e : types.Error) → result ≡ Err e
+        → (t z : List ℕ) → drop start input.now ≡ t ++ z → number_ok t ≡ true → follows z ≡ true
+        → length t ≤ max_len → ⊥
+    }
+{
+    let len = input.len();
+    let mut i = start;
+    if i < len && input[i] == MINUS {
+        i += 1;
+    }
+    if i >= len {
+        return Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd });
+    }
+    if input[i] == ZERO {
+        i += 1;
+    } else if is_digit(input[i]) {
+        i = skip_digits(input, i + 1);
+    } else {
+        return Err(Error { offset: i, kind: ErrorKind::BadNumber });
+    }
+    if i < len && input[i] == DOT {
+        i += 1;
+        if i >= len {
+            return Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd });
+        }
+        if !is_digit(input[i]) {
+            return Err(Error { offset: i, kind: ErrorKind::BadNumber });
+        }
+        i = skip_digits(input, i + 1);
+    }
+    if i < len && (input[i] == 101 || input[i] == 69) {
+        i += 1;
+        if i < len && (input[i] == PLUS || input[i] == MINUS) {
+            i += 1;
+        }
+        if i >= len {
+            return Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd });
+        }
+        if !is_digit(input[i]) {
+            return Err(Error { offset: i, kind: ErrorKind::BadNumber });
+        }
+        i = skip_digits(input, i + 1);
+    }
+    if i - start > max_len {
+        return Err(Error { offset: start, kind: ErrorKind::NumberTooLong });
+    }
+    // The scan above follows RFC 8259's number grammar; this second pass over the (at most
+    // `max_len`) bytes is the one that the proof of `Number`'s invariant reads. It never
+    // refuses what the scan accepted (the self-check compares both with a reference).
+    if !number_text_ok(&input[start..i]) {
+        return Err(Error { offset: start, kind: ErrorKind::BadNumber });
+    }
+    let mut text = Vec::new();
+    push_all(&mut text, &input[start..i]);
+    Ok((Number { text }, i))
+}
+
+/// One byte of `number_ok`'s state machine (specs/Numbers.antt): the state after `b`.
+#[total]
+fn number_step(state: u8, b: u8) -> u8
+    ensures { (rest : List ℕ) → specs.number_state state (b ∷ rest) ≡ specs.number_state result rest }
+{
+    if state == 0 {
+        if b == MINUS {
+            return 1;
+        }
+        return number_int_start(b);
+    }
+    if state == 1 {
+        return number_int_start(b);
+    }
+    if state == 2 {
+        if b >= 48 && b <= 57 {
+            return 2;
+        }
+        return number_after_int(b);
+    }
+    if state == 3 {
+        return number_after_int(b);
+    }
+    if state == 4 {
+        if b >= 48 && b <= 57 {
+            return 5;
+        }
+        return 9;
+    }
+    if state == 5 {
+        if b >= 48 && b <= 57 {
+            return 5;
+        }
+        if b == 101 || b == 69 {
+            return 6;
+        }
+        return 9;
+    }
+    if state == 6 {
+        if b == PLUS || b == MINUS {
+            return 7;
+        }
+        if b >= 48 && b <= 57 {
+            return 8;
+        }
+        return 9;
+    }
+    if state == 7 || state == 8 {
+        if b >= 48 && b <= 57 {
+            return 8;
+        }
+        return 9;
+    }
+    9
+}
+
+#[total]
+fn number_int_start(b: u8) -> u8
+    ensures { (rest : List ℕ) → specs.number_state 1 (b ∷ rest) ≡ specs.number_state result rest }
+{
+    if b == ZERO {
+        return 3;
+    }
+    if b >= 49 && b <= 57 {
+        return 2;
+    }
+    9
+}
+
+#[total]
+fn number_after_int(b: u8) -> u8
+    ensures { (rest : List ℕ) → specs.number_state 3 (b ∷ rest) ≡ specs.number_state result rest }
+{
+    if b == DOT {
+        return 4;
+    }
+    if b == 101 || b == 69 {
+        return 6;
+    }
+    9
+}
+
+/// Whether `text` is exactly RFC 8259 number text (`specs.number_ok`).
+#[total]
+fn number_text_ok(text: &[u8]) -> bool
+    ensures { result ≡ number_ok text.now }
+{
+    let mut state: u8 = 0;
+    for &b in text {
+        state = number_step(state, b);
+    }
+    state == 2 || state == 3 || state == 5 || state == 8
+}
+
+// ---------------------------------------------------------------------------
+// Strings
+// ---------------------------------------------------------------------------
+
+#[total]
+fn hex_value(b: u8) -> Option<u32>
+    ensures { (d : ℕ) → result ≡ Some d → d < 16 }
+    ensures spec { result ≡ hex_value_spec b }
+{
+    if b >= 48 && b <= 57 {
+        Some((b - 48) as u32)
+    } else if b >= 97 && b <= 102 {
+        Some((b - 87) as u32)
+    } else if b >= 65 && b <= 70 {
+        Some((b - 55) as u32)
+    } else {
+        None
+    }
+}
+
+/// Four hex digits at `at`. `escape` is where the `\u` started, for the error's offset.
+#[total]
+fn hex4(input: &[u8], at: usize, escape: usize) -> Result<u32, Error>
+    requires { at ≤ length input.now }
+    ensures { (u : ℕ) → result ≡ Ok u → (u < 65536) × (at + 4 ≤ length input.now) }
+    ensures err { (e : types.Error) → result ≡ Err e → (e.offset ≡ length input.now) ⊎ (e.offset ≡ escape) }
+    ensures spec_ok { (u : ℕ) → result ≡ Ok u → hex_at (drop at input.now) ≡ Some u }
+    ensures spec_err { (e : types.Error) → result ≡ Err e → hex_at (drop at input.now) ≡ None }
+{
+    let mut value: u32 = 0;
+    let mut k = 0;
+    while k < 4 {
+        if at + k >= input.len() {
+            return Err(Error { offset: input.len(), kind: ErrorKind::UnexpectedEnd });
+        }
+        match hex_value(input[at + k]) {
+            Some(d) => value = value * 16 + d,
+            None => return Err(Error { offset: escape, kind: ErrorKind::BadUnicodeEscape }),
+        }
+        k += 1;
+    }
+    Ok(value)
+}
+
+#[total]
+fn is_high_surrogate(u: u32) -> bool
+    ensures { result ≡ true → (55296 ≤ u) × (u ≤ 56319) }
+    ensures spec { result ≡ is_high u }
+{
+    u >= 55296 && u <= 56319
+}
+
+#[total]
+fn is_low_surrogate(u: u32) -> bool
+    ensures { result ≡ true → (56320 ≤ u) × (u ≤ 57343) }
+    ensures spec { result ≡ is_low u }
+{
+    u >= 56320 && u <= 57343
+}
+
+/// Appends the UTF-8 bytes of the scalar value `u` (`specs.utf8_of`).
+#[total]
+fn push_utf8(out: &mut Vec<u8>, u: u32)
+    requires { u < 1114112 }
+    ensures { out.new ≡ out.old ++ utf8_of u }
+{
+    if u < 128 {
+        out.push(u as u8);
+    } else if u < 2048 {
+        out.push((192 + u / 64) as u8);
+        out.push((128 + u % 64) as u8);
+    } else if u < 65536 {
+        out.push((224 + u / 4096) as u8);
+        out.push((128 + (u / 64) % 64) as u8);
+        out.push((128 + u % 64) as u8);
+    } else {
+        out.push((240 + u / 262144) as u8);
+        out.push((128 + (u / 4096) % 64) as u8);
+        out.push((128 + (u / 64) % 64) as u8);
+        out.push((128 + u % 64) as u8);
+    }
+}
+
+/// The escape at `i` (where `input[i]` is `\`): appends what it means, and gives the index
+/// after it. Surrogate pairs must come as two `\u` escapes, high then low.
+#[total]
+fn decode_escape(input: &[u8], i: usize, out: &mut Vec<u8>) -> Result<usize, Error>
+    requires { i < length input.now }
+    ensures { (end : ℕ) → result ≡ Ok end → (i < end) × (end ≤ length input.now) }
+    ensures err { (e : types.Error) → result ≡ Err e → (i ≤ e.offset) × (e.offset ≤ length input.now) }
+    ensures spec_ok {
+        (end : ℕ) → result ≡ Ok end
+        → (o : List ℕ) × (out.new ≡ out.old ++ o) × (escape_step (drop (i + 1) input.now) ≡ Some (o, drop end input.now))
+    }
+    ensures spec_err { (e : types.Error) → result ≡ Err e → escape_step (drop (i + 1) input.now) ≡ None }
+{
+    let len = input.len();
+    if i + 1 >= len {
+        return Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd });
+    }
+    let c = input[i + 1];
+    if c == 117 {
+        let u = match hex4(input, i + 2, i) {
+            Ok(u) => u,
+            Err(e) => return Err(e),
+        };
+        if is_low_surrogate(u) {
+            return Err(Error { offset: i, kind: ErrorKind::LoneSurrogate });
+        }
+        if !is_high_surrogate(u) {
+            push_utf8(out, u);
+            return Ok(i + 6);
+        }
+        let j = i + 6;
+        if j >= len {
+            return Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd });
+        }
+        if input[j] != BACKSLASH {
+            return Err(Error { offset: i, kind: ErrorKind::LoneSurrogate });
+        }
+        if j + 1 >= len {
+            return Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd });
+        }
+        if input[j + 1] != 117 {
+            return Err(Error { offset: i, kind: ErrorKind::LoneSurrogate });
+        }
+        let low = match hex4(input, j + 2, j) {
+            Ok(low) => low,
+            Err(e) => return Err(e),
+        };
+        if !is_low_surrogate(low) {
+            return Err(Error { offset: i, kind: ErrorKind::LoneSurrogate });
+        }
+        push_utf8(out, 65536 + (u - 55296) * 1024 + (low - 56320));
+        return Ok(j + 6);
+    }
+    match simple_escape_byte(c) {
+        Some(byte) => {
+            out.push(byte);
+            Ok(i + 2)
+        }
+        None => Err(Error { offset: i, kind: ErrorKind::BadEscape }),
+    }
+}
+
+/// What the one-letter escape `\c` stands for (`"` `\` `/` `b` `f` `n` `r` `t`), if it is one.
+#[total]
+fn simple_escape_byte(c: u8) -> Option<u8>
+    ensures spec { result ≡ simple_escape c }
+{
+    if c == QUOTE {
+        Some(QUOTE)
+    } else if c == BACKSLASH {
+        Some(BACKSLASH)
+    } else if c == SLASH {
+        Some(SLASH)
+    } else if c == 98 {
+        Some(8)
+    } else if c == 102 {
+        Some(12)
+    } else if c == 110 {
+        Some(10)
+    } else if c == 114 {
+        Some(13)
+    } else if c == 116 {
+        Some(9)
+    } else {
+        None
+    }
+}
+
+/// What the lead byte `lead` asks of the bytes after it (`specs.lead_info`): how many
+/// continuation bytes, and the range of the first one. `None`: not a lead byte.
+#[total]
+fn utf8_lead(lead: u8) -> Option<(usize, u8, u8)>
+    ensures spec { result ≡ lead_info lead }
+    ensures range {
+        (c low high : ℕ) → result ≡ Some (c, low, high) → (1 ≤ c) × (c ≤ 3) × (128 ≤ low) × (high ≤ 191)
+    }
+{
+    if lead >= 194 && lead <= 223 {
+        Some((1, 128, 191))
+    } else if lead == 224 {
+        Some((2, 160, 191))
+    } else if (lead >= 225 && lead <= 236) || lead == 238 || lead == 239 {
+        Some((2, 128, 191))
+    } else if lead == 237 {
+        Some((2, 128, 159))
+    } else if lead == 240 {
+        Some((3, 144, 191))
+    } else if lead >= 241 && lead <= 243 {
+        Some((3, 128, 191))
+    } else if lead == 244 {
+        Some((3, 128, 143))
+    } else {
+        None
+    }
+}
+
+/// The length of the strict UTF-8 sequence at `i` (Unicode Table 3-7), whose first byte is
+/// at least 0x80.
+#[total]
+fn utf8_sequence(input: &[u8], i: usize) -> Result<usize, Error>
+    requires { i < length input.now }
+    ensures { (n : ℕ) → result ≡ Ok n → (2 ≤ n) × (n ≤ 4) × (i + n ≤ length input.now) }
+    ensures err { (e : types.Error) → result ≡ Err e → (i ≤ e.offset) × (e.offset ≤ length input.now) }
+    ensures spec_ok { (n : ℕ) → result ≡ Ok n → utf8_step (drop i input.now) ≡ Some (drop (i + n) input.now) }
+    ensures spec_err {
+        (e : types.Error) → result ≡ Err e
+        → (b : ℕ) (rest : List ℕ) → drop i input.now ≡ b ∷ rest → 128 ≤ b → utf8_step (b ∷ rest) ≡ None
+    }
+{
+    let len = input.len();
+    let (count, first_low, first_high) = match utf8_lead(input[i]) {
+        Some(found) => found,
+        None => return Err(Error { offset: i, kind: ErrorKind::InvalidUtf8 }),
+    };
+    let n = count + 1;
+    let mut low = first_low;
+    let mut high = first_high;
+    let mut k = 1;
+    while k < n {
+        if i + k >= len {
+            return Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd });
+        }
+        let c = input[i + k];
+        if c < low || c > high {
+            return Err(Error { offset: i, kind: ErrorKind::InvalidUtf8 });
+        }
+        low = 128;
+        high = 191;
+        k += 1;
+    }
+    Ok(n)
+}
+
+/// The string literal at `start` (where `input[start]` is `"`): its decoded bytes, and the
+/// index after its closing quote.
+#[total]
+fn parse_string(input: &[u8], start: usize) -> Result<(Vec<u8>, usize), Error>
+    requires { start < length input.now }
+    requires quote { byte_at input.now start ≡ Some 34 }
+    ensures ok {
+        (s : List ℕ) (end : ℕ) → result ≡ Ok (s, end)
+        → (start < end) × (end ≤ length input.now)
+          × StringText (take (end - start) (drop start input.now)) s
+    }
+    ensures err_offset { (e : types.Error) → result ≡ Err e → (start ≤ e.offset) × (e.offset ≤ length input.now) }
+    ensures err {
+        (e : types.Error) → result ≡ Err e
+        → (end : ℕ) (s : List ℕ) → StringText (take (end - start) (drop start input.now)) s → ⊥
+    }
+{
+    let len = input.len();
+    let mut out = Vec::new();
+    let mut i = start + 1;
+    while i < len {
+        let b = input[i];
+        if b == QUOTE {
+            return Ok((out, i + 1));
+        }
+        if b == BACKSLASH {
+            match decode_escape(input, i, &mut out) {
+                Ok(next) => i = next,
+                Err(e) => return Err(e),
+            }
+        } else if b < 32 {
+            return Err(Error { offset: i, kind: ErrorKind::ControlInString });
+        } else if b < 128 {
+            out.push(b);
+            i += 1;
+        } else {
+            match utf8_sequence(input, i) {
+                Ok(n) => {
+                    push_all(&mut out, &input[i..i + n]);
+                    i += n;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Err(Error { offset: len, kind: ErrorKind::UnexpectedEnd })
+}
+
+// ---------------------------------------------------------------------------
+// The decoder
+// ---------------------------------------------------------------------------
+
+/// What the next non-whitespace byte may be.
+#[derive(Clone, Copy)]
+enum Expect {
+    /// A value: at the start, after `,` in an array, after `:`.
+    Value,
+    /// A value or `]`: just after `[`.
+    FirstValue,
+    /// A key or `}`: just after `{`.
+    FirstKey,
+    /// A key: after `,` in an object.
+    Key,
+    /// `,` or the close of the innermost container: after a value inside one.
+    Next,
+}
+
+/// What one step of the loop did. No variant holds a frame, so a step can't smuggle one out.
+enum Step {
+    Continue(Expect, usize),
+    /// A whole value ends just before the index.
+    Complete(Json, usize),
+    Fail(usize, ErrorKind),
+}
+
+/// Where a finished value went.
+enum Placed {
+    /// Into the open container on top.
+    Nested,
+    /// No container is open: this is the document's value.
+    Root(Json),
+    Refused(ErrorKind),
+}
+
+/// Decodes one JSON document under the default `Limits`.
+#[total]
+pub fn decode(input: &[u8]) -> Result<Json, Error>
+    ensures accepted { (v : JValue) → result ≡ Ok v → Accepts default_limits input.now v }
+    ensures rejected_offset { (e : types.Error) → result ≡ Err e → e.offset ≤ length input.now }
+    ensures rejected { (e : types.Error) → result ≡ Err e → Rejects default_limits input.now }
+{
+    decode_with(input, Limits::new())
+}
+
+/// Decodes one JSON document: the whole input must be one value, with only whitespace
+/// around it.
+///
+/// It never panics and always terminates (`#[total]`). Its stack use is constant: it does
+/// not recurse, and the containers that are open live in a `Stack` on the heap of at most
+/// `limits.max_depth` frames. Its work is linear in the input, apart from the duplicate-key
+/// check, which sorts each object's keys: O(n log n) key comparisons for n members.
+#[total]
+pub fn decode_with(input: &[u8], limits: Limits) -> Result<Json, Error>
+    ensures accepted { (v : JValue) → result ≡ Ok v → Accepts limits input.now v }
+    ensures rejected_offset { (e : types.Error) → result ≡ Err e → e.offset ≤ length input.now }
+    ensures rejected { (e : types.Error) → result ≡ Err e → Rejects limits input.now }
+{
+    let len = input.len();
+    if len > limits.max_input {
+        return Err(Error { offset: limits.max_input, kind: ErrorKind::TooLarge });
+    }
+    let mut stack = Stack::new(limits.max_depth);
+    let mut expect = Expect::Value;
+    let mut pos: usize = 0;
+    'scan: loop {
+        pos = skip_ws(input, pos);
+        if pos >= len {
+            return fail(stack, len, ErrorKind::UnexpectedEnd);
+        }
+        match step(input, pos, expect, &mut stack, &limits) {
+            Step::Continue(next, after) => {
+                expect = next;
+                pos = after;
+            }
+            Step::Fail(offset, kind) => return fail(stack, offset, kind),
+            Step::Complete(value, after) => match place(&mut stack, value, &limits) {
+                Placed::Nested => {
+                    expect = Expect::Next;
+                    pos = after;
+                }
+                Placed::Refused(kind) => return fail(stack, pos, kind),
+                Placed::Root(value) => {
+                    let end = skip_ws(input, after);
+                    if end < len {
+                        drop(value);
+                        return fail(stack, end, ErrorKind::TrailingData);
+                    }
+                    stack.finish();
+                    return Ok(value);
+                }
+            },
+        }
+    }
+}
+
+/// One step at `pos`, where `input[pos]` is not whitespace. Every `Continue` and
+/// `Complete` moves past `pos`, which is the loop's measure.
+#[total]
+fn step(input: &[u8], pos: usize, expect: Expect, stack: &mut Stack, limits: &Limits) -> Step
+    requires { pos < length input.now }
+    ensures cont_bounds {
+        (next : types.Expect) (after : ℕ) → result ≡ types.Continue next after
+        → (pos < after) × (after ≤ length input.now)
+    }
+    ensures comp_bounds {
+        (v : JValue) (after : ℕ) → result ≡ types.Complete v after
+        → (pos < after) × (after ≤ length input.now)
+    }
+    ensures fail_bounds { (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind → offset ≤ length input.now }
+    ensures limit { stack.new.limit ≡ stack.old.limit }
+    ensures sound_cont {
+        (stack.old.limit ≡ limits.now.max_depth)
+        → (next : types.Expect) (after : ℕ) → result ≡ types.Continue next after
+        → StepContinueSound limits.now input.now pos expect stack.old.frames next after stack.new.frames
+    }
+    ensures sound_comp {
+        (v : JValue) (after : ℕ) → result ≡ types.Complete v after
+        → StepCompleteSound limits.now input.now pos expect stack.old.frames v after stack.new.frames
+    }
+    ensures rem_fail {
+        (stack.old.limit ≡ limits.now.max_depth)
+        → RemTarget limits.now (reverse stack.old.frames) expect (drop pos input.now)
+        → (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind → ⊥
+    }
+    ensures rem_cont {
+        RemTarget limits.now (reverse stack.old.frames) expect (drop pos input.now)
+        → (next : types.Expect) (after : ℕ) → result ≡ types.Continue next after
+        → RemState limits.now (reverse stack.new.frames) next (drop after input.now)
+    }
+    ensures rem_comp {
+        RemTarget limits.now (reverse stack.old.frames) expect (drop pos input.now)
+        → (v : JValue) (after : ℕ) → result ≡ types.Complete v after
+        → RemOuter limits.now (reverse stack.new.frames) v (drop after input.now)
+    }
+{
+    let b = input[pos];
+    match expect {
+        Expect::Value => value_start(input, pos, stack, limits),
+        Expect::FirstValue => {
+            if b == CLOSE_ARRAY {
+                close_array(stack, pos)
+            } else {
+                value_start(input, pos, stack, limits)
+            }
+        }
+        Expect::FirstKey => {
+            if b == CLOSE_OBJECT {
+                close_object(stack, pos, limits)
+            } else {
+                key(input, pos, stack, limits)
+            }
+        }
+        Expect::Key => key(input, pos, stack, limits),
+        Expect::Next => match stack.top() {
+            Some(Open::Array) => {
+                if b == COMMA {
+                    Step::Continue(Expect::Value, pos + 1)
+                } else if b == CLOSE_ARRAY {
+                    close_array(stack, pos)
+                } else {
+                    Step::Fail(pos, ErrorKind::UnexpectedByte)
+                }
+            }
+            Some(Open::Object) => {
+                if b == COMMA {
+                    Step::Continue(Expect::Key, pos + 1)
+                } else if b == CLOSE_OBJECT {
+                    close_object(stack, pos, limits)
+                } else {
+                    Step::Fail(pos, ErrorKind::UnexpectedByte)
+                }
+            }
+            // A pending member or no container can't be on top after a value.
+            Some(Open::Member) => Step::Fail(pos, ErrorKind::UnexpectedByte),
+            None => Step::Fail(pos, ErrorKind::UnexpectedByte),
+        },
+    }
+}
+
+/// The first byte of a value.
+#[total]
+fn value_start(input: &[u8], pos: usize, stack: &mut Stack, limits: &Limits) -> Step
+    requires { pos < length input.now }
+    ensures continues {
+        (next : types.Expect) (after : ℕ) → result ≡ types.Continue next after
+        → (pos < after) × (after ≤ length input.now) × (after ≡ pos + 1)
+          × (length stack.new.frames ≤ stack.new.limit)
+          × ValueOpen stack.old.frames stack.new.frames next input.now pos
+    }
+    ensures completes {
+        (v : JValue) (after : ℕ) → result ≡ types.Complete v after
+        → (stack.new.frames ≡ stack.old.frames) × ValueComplete limits.now input.now pos v after
+    }
+    ensures comp_det {
+        (t z : List ℕ) (v_exp : JValue) → drop pos input.now ≡ t ++ z → Val t v_exp → follows z ≡ true
+        → (v : JValue) (after : ℕ) → result ≡ types.Complete v after
+        → (v ≡ v_exp) × (drop after input.now ≡ z)
+    }
+    ensures fails { (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind → offset ≤ length input.now }
+    ensures err_complete {
+        (stack.old.limit ≡ limits.now.max_depth)
+        → RemValue limits.now (reverse stack.old.frames) (drop pos input.now)
+        → (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind → ⊥
+    }
+    ensures limit { stack.new.limit ≡ stack.old.limit }
+{
+    let b = input[pos];
+    if b == OPEN_ARRAY {
+        return open(stack, Frame::Array { items: Vec::new() }, pos, Expect::FirstValue);
+    }
+    if b == OPEN_OBJECT {
+        return open(stack, Frame::Object { members: Vec::new(), offsets: Vec::new() }, pos, Expect::FirstKey);
+    }
+    if b == QUOTE {
+        return match parse_string(input, pos) {
+            Ok((text, after)) => Step::Complete(Json::Str(text), after),
+            Err(e) => Step::Fail(e.offset, e.kind),
+        };
+    }
+    if b == MINUS || is_digit(b) {
+        return match scan_number(input, pos, limits.max_number_len) {
+            Ok((number, after)) => Step::Complete(Json::Number(number), after),
+            Err(e) => Step::Fail(e.offset, e.kind),
+        };
+    }
+    let (word, value): (&[u8], Json) = if b == 116 {
+        (b"true", Json::Bool(true))
+    } else if b == 102 {
+        (b"false", Json::Bool(false))
+    } else if b == 110 {
+        (b"null", Json::Null)
+    } else {
+        return Step::Fail(pos, ErrorKind::UnexpectedByte);
+    };
+    match literal(input, pos, word) {
+        Ok(after) => Step::Complete(value, after),
+        Err(e) => {
+            drop(value);
+            Step::Fail(e.offset, e.kind)
+        }
+    }
+}
+
+/// Pushes a new container's frame, unless `max_depth` are open already.
+#[total]
+fn open(stack: &mut Stack, frame: Frame, pos: usize, next: Expect) -> Step
+    requires { pos + 1 < 2 ^ 64 }
+    ensures continues {
+        (n : types.Expect) (after : ℕ) → result ≡ types.Continue n after
+        → (n ≡ next) × (after ≡ pos + 1) × (stack.new.frames ≡ stack.old.frames ++ [ frame ])
+          × (length stack.new.frames ≤ stack.new.limit)
+    }
+    ensures completes { (v : JValue) (after : ℕ) → result ≡ types.Complete v after → ⊥ }
+    ensures fails {
+        (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind
+        → (offset ≤ pos) × (length stack.old.frames ≡ stack.old.limit) × (stack.new ≡ stack.old)
+    }
+    ensures limit { stack.new.limit ≡ stack.old.limit }
+{
+    match stack.push(frame) {
+        Ok(()) => Step::Continue(next, pos + 1),
+        Err(back) => {
+            // The frame came back: consume it, or this does not compile.
+            discard(back);
+            Step::Fail(pos, ErrorKind::TooDeep)
+        }
+    }
+}
+
+/// `]` at `pos`: the top frame must be an array.
+#[total]
+fn close_array(stack: &mut Stack, pos: usize) -> Step
+    requires { pos + 1 < 2 ^ 64 }
+    ensures continues { (next : types.Expect) (after : ℕ) → result ≡ types.Continue next after → ⊥ }
+    ensures completes {
+        (v : JValue) (after : ℕ) → result ≡ types.Complete v after
+        → (after ≡ pos + 1) × ((items : List JValue) × (stack.old.frames ≡ stack.new.frames ++ [ types.Frame.Array items ]) × (v ≡ jarr (items_of items)))
+    }
+    ensures fails {
+        (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind
+        → (offset ≤ pos) × ((items : List JValue) (rest : List JFrame) → stack.old.frames ≡ rest ++ [ types.Frame.Array items ] → ⊥)
+    }
+    ensures limit { stack.new.limit ≡ stack.old.limit }
+{
+    match stack.pop() {
+        Some(Frame::Array { items }) => Step::Complete(Json::Array(items), pos + 1),
+        Some(other) => {
+            discard(other);
+            Step::Fail(pos, ErrorKind::UnexpectedByte)
+        }
+        None => Step::Fail(pos, ErrorKind::UnexpectedByte),
+    }
+}
+
+/// `}` at `pos`: the top frame must be an object between members. Under
+/// `DuplicateKeys::Reject` its keys are checked here, in O(n log n) (see `find_duplicate`).
+#[total]
+fn close_object(stack: &mut Stack, pos: usize, limits: &Limits) -> Step
+    requires { pos + 1 < 2 ^ 64 }
+    ensures continues { (next : types.Expect) (after : ℕ) → result ≡ types.Continue next after → ⊥ }
+    ensures completes {
+        (v : JValue) (after : ℕ) → result ≡ types.Complete v after
+        → (after ≡ pos + 1)
+          × ((members : List (List ℕ × JValue)) × (offsets : List ℕ)
+               × (stack.old.frames ≡ stack.new.frames ++ [ types.Frame.Object members offsets ])
+               × (v ≡ jobj (members_of members))
+               × ((not limits.now.reject_duplicates || distinct_keys (members_of members)) ≡ true))
+    }
+    ensures fails {
+        (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind
+        → (offset ≤ pos)
+          × ((members : List (List ℕ × JValue)) (offsets : List ℕ) (rest : List JFrame)
+             → stack.old.frames ≡ rest ++ [ types.Frame.Object members offsets ]
+             → (not limits.now.reject_duplicates || distinct_keys (members_of members)) ≡ true
+             → ⊥)
+    }
+    ensures limit { stack.new.limit ≡ stack.old.limit }
+{
+    match stack.pop() {
+        Some(Frame::Object { members, offsets }) => {
+            let duplicate = match limits.duplicate_keys {
+                DuplicateKeys::Reject => find_duplicate(&members),
+                DuplicateKeys::KeepAll => None,
+            };
+            match duplicate {
+                None => {
+                    drop(offsets);
+                    Step::Complete(Json::Object(members), pos + 1)
+                }
+                Some(i) => {
+                    let at = if i < offsets.len() && offsets[i] <= pos { offsets[i] } else { pos };
+                    discard(Frame::Object { members, offsets });
+                    Step::Fail(at, ErrorKind::DuplicateKey)
+                }
+            }
+        }
+        Some(other) => {
+            discard(other);
+            Step::Fail(pos, ErrorKind::UnexpectedByte)
+        }
+        None => Step::Fail(pos, ErrorKind::UnexpectedByte),
+    }
+}
+
+/// A member's key at `pos`, then `:`. Checks the member count before the value is read;
+/// duplicates are checked when the object closes.
+#[total]
+fn key(input: &[u8], pos: usize, stack: &mut Stack, limits: &Limits) -> Step
+    requires { pos < length input.now }
+    ensures continues {
+        (next : types.Expect) (after : ℕ) → result ≡ types.Continue next after
+        → (pos < after) × (after ≤ length input.now) × (next ≡ types.Expect.Value)
+          × ((members : List (List ℕ × JValue)) × (offsets : List ℕ) × (key : List ℕ) × (rest : List JFrame)
+               × (k_txt : List ℕ) × (w2 : List ℕ)
+               × (stack.old.frames ≡ rest ++ [ types.Frame.Object members offsets ])
+               × (stack.new.frames ≡ rest ++ [ mk_member members (offsets ++ [ pos ]) key ])
+               × (length members < limits.now.max_container_len)
+               × (drop pos input.now ≡ k_txt ++ (w2 ++ (58 ∷ drop after input.now)))
+               × StringText k_txt key × (all_ws w2 ≡ true))
+    }
+    ensures completes { (v : JValue) (after : ℕ) → result ≡ types.Complete v after → ⊥ }
+    ensures fails { (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind → offset ≤ length input.now }
+    ensures err_complete {
+        (members : List (List ℕ × JValue)) (offsets : List ℕ) (rest : List JFrame)
+        → reverse stack.old.frames ≡ types.Frame.Object members offsets ∷ rest
+        → RemKeyVal limits.now (reverse stack.old.frames) members offsets rest (drop pos input.now)
+        → (offset : ℕ) (kind : types.ErrorKind) → result ≡ types.Fail offset kind → ⊥
+    }
+    ensures limit { stack.new.limit ≡ stack.old.limit }
+{
+    if input[pos] != QUOTE {
+        return Step::Fail(pos, ErrorKind::UnexpectedByte);
+    }
+    let (text, after) = match parse_string(input, pos) {
+        Ok(found) => found,
+        Err(e) => return Step::Fail(e.offset, e.kind),
+    };
+    let colon = skip_ws(input, after);
+    if colon >= input.len() {
+        return Step::Fail(input.len(), ErrorKind::UnexpectedEnd);
+    }
+    if input[colon] != COLON {
+        return Step::Fail(colon, ErrorKind::UnexpectedByte);
+    }
+    match stack.pop() {
+        Some(Frame::Object { members, offsets }) => {
+            if members.len() >= limits.max_container_len {
+                drop(text);
+                discard(Frame::Object { members, offsets });
+                return Step::Fail(pos, ErrorKind::TooManyItems);
+            }
+            let mut offsets = offsets;
+            offsets.push(pos);
+            match stack.push(Frame::Member { members, offsets, key: text }) {
+                Ok(()) => Step::Continue(Expect::Value, colon + 1),
+                // Can't happen: a frame was just popped, so there is room.
+                Err(back) => {
+                    discard(back);
+                    Step::Fail(pos, ErrorKind::TooDeep)
+                }
+            }
+        }
+        Some(other) => {
+            discard(other);
+            Step::Fail(pos, ErrorKind::UnexpectedByte)
+        }
+        None => Step::Fail(pos, ErrorKind::UnexpectedByte),
+    }
+}
+
+/// Byte-wise order on keys: `a` before or equal to `b`.
+#[total]
+fn key_le(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ list_le a.now b.now }
+{
+    let mut i = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    a.len() <= b.len()
+}
+
+/// The member indices, stably sorted by key: an iterative bottom-up merge sort, so
+/// O(n log n) key comparisons and no recursion.
+#[total]
+fn sorted_by_key(members: &Vec<Member>) -> Vec<usize>
+    ensures { length result ≡ length members.now }
+    ensures below { Below (length members.now) result }
+    ensures perm { Perm (length members.now) result }
+    ensures sorted { SortedSlice members.now result 0 (length result) }
+{
+    let n = members.len();
+    let mut order = Vec::new();
+    let mut k = 0;
+    while k < n {
+        order.push(k);
+        k += 1;
+    }
+    let mut width: usize = 1;
+    'passes: while width < n {
+        let mut merged = Vec::new();
+        let mut low = 0;
+        'runs: while low < n {
+            let mid = if n - low > width { low + width } else { n };
+            let high = if n - mid > width { mid + width } else { n };
+            let mut i = low;
+            let mut j = mid;
+            'merge: while i < mid || j < high {
+                let take_left = if j >= high {
+                    true
+                } else if i >= mid {
+                    false
+                } else {
+                    key_le(members[order[i]].key.as_slice(), members[order[j]].key.as_slice())
+                };
+                if take_left {
+                    merged.push(order[i]);
+                    i += 1;
+                } else {
+                    merged.push(order[j]);
+                    j += 1;
+                }
+            }
+            low = high;
+        }
+        order = merged;
+        width = if n - width > width { width * 2 } else { n };
+    }
+    order
+}
+
+/// The first member (in document order) whose key equals an earlier member's key, if any.
+/// Sorting first makes this O(n log n) in the member count rather than O(n²), so an object
+/// of many distinct keys can't make the duplicate check a denial of service.
+#[total]
+fn find_duplicate(members: &Vec<Member>) -> Option<usize>
+    ensures none { result ≡ None → distinct_keys (members_of members.now) ≡ true }
+    ensures some { (i : ℕ) → result ≡ Some i → distinct_keys (members_of members.now) ≡ false }
+{
+    let order = sorted_by_key(members);
+    let mut found: Option<usize> = None;
+    let mut k = 1;
+    while k < order.len() {
+        let earlier = order[k - 1];
+        let later = order[k];
+        if earlier < members.len() && later < members.len()
+            && bytes_equal(members[earlier].key.as_slice(), members[later].key.as_slice())
+        {
+            // The sort is stable, so `later` comes after `earlier` in the document.
+            found = match found {
+                Some(best) => Some(if later < best { later } else { best }),
+                None => Some(later),
+            };
+        }
+        k += 1;
+    }
+    found
+}
+
+/// Puts a finished value into the open container on top, or, if none is open, gives it
+/// back as the document's value.
+#[total]
+fn place(stack: &mut Stack, value: Json, limits: &Limits) -> Placed
+    ensures root { (v : JValue) → result ≡ types.Root v → (v ≡ value) × (stack.old.frames ≡ []) × (stack.new.frames ≡ []) }
+    ensures nested { result ≡ types.Nested → PlaceNestedFrames stack.old.frames stack.new.frames value limits.now }
+    ensures no_refuse_rem {
+        (z : List ℕ) → RemOuter limits.now (reverse stack.old.frames) value z
+        → (kind : types.ErrorKind) → result ≡ types.Refused kind → ⊥
+    }
+    ensures { stack.new.limit ≡ stack.old.limit }
+{
+    match stack.pop() {
+        None => Placed::Root(value),
+        Some(Frame::Array { items }) => {
+            if items.len() >= limits.max_container_len {
+                drop(value);
+                discard(Frame::Array { items });
+                return Placed::Refused(ErrorKind::TooManyItems);
+            }
+            let mut items = items;
+            items.push(value);
+            match stack.push(Frame::Array { items }) {
+                Ok(()) => Placed::Nested,
+                // Can't happen: a frame was just popped.
+                Err(back) => {
+                    discard(back);
+                    Placed::Refused(ErrorKind::TooDeep)
+                }
+            }
+        }
+        Some(Frame::Member { members, offsets, key }) => {
+            let mut members = members;
+            members.push(Member { key, value });
+            match stack.push(Frame::Object { members, offsets }) {
+                Ok(()) => Placed::Nested,
+                Err(back) => {
+                    discard(back);
+                    Placed::Refused(ErrorKind::TooDeep)
+                }
+            }
+        }
+        // Can't happen: a value never follows `{` or `,` in an object without a key.
+        Some(Frame::Object { members, offsets }) => {
+            drop(value);
+            discard(Frame::Object { members, offsets });
+            Placed::Refused(ErrorKind::UnexpectedByte)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Numbers: exact text, checked integer conversions
+// ---------------------------------------------------------------------------
+
+/// Decimal digits of `n`, most significant first.
+#[total]
+fn push_decimal(out: &mut Vec<u8>, n: u64)
+    ensures { (take (length out.old) out.new ≡ out.old) × (specs.decimal_ok (drop (length out.old) out.new) ≡ true) }
+{
+    let mut digits = Vec::new();
+    let mut rest = n;
+    'digits: loop {
+        digits.push(ZERO + (rest % 10) as u8);
+        rest = rest / 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    'reversed: while let Some(d) = digits.pop() {
+        out.push(d);
+    }
+}
+
+/// The magnitude of decimal digits `text`, or `None` if a byte is no digit or the value
+/// is at least 2^64.
+#[total]
+fn digits_value(text: &[u8]) -> Option<u64>
+    ensures {
+        result ≡ cond (not (is_empty text.now) && all_digits text.now && ltb (decimal 0 text.now) 18446744073709551616)
+          (Some (decimal 0 text.now)) None
+    }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &b in text {
+        if !is_digit(b) {
+            return None;
+        }
+        let d = (b - ZERO) as u64;
+        if value > (18446744073709551615 - d) / 10 {
+            return None;
+        }
+        value = value * 10 + d;
+    }
+    Some(value)
+}
+
+impl Number {
+    /// `text` as a number, if it is exactly RFC 8259 number text.
+    #[total]
+    pub fn parse(text: &[u8]) -> Option<Number>
+        ensures { (n : List ℕ) → result ≡ Some n → (n ≡ text.now) × (number_ok n ≡ true) }
+        ensures { result ≡ None → number_ok text.now ≡ false }
+    {
+        if !number_text_ok(text) {
+            return None;
+        }
+        let mut copy = Vec::new();
+        push_all(&mut copy, text);
+        Some(Number { text: copy })
+    }
+
+    #[total]
+    pub fn from_u64(n: u64) -> Number {
+        let mut text = Vec::new();
+        push_decimal(&mut text, n);
+        Number { text }
+    }
+
+    #[total]
+    pub fn from_i64(n: i64) -> Number {
+        let mut text = Vec::new();
+        if n < 0 {
+            text.push(MINUS);
+            // |n| without overflow at i64::MIN
+            push_decimal(&mut text, ((-(n + 1)) as u64) + 1);
+        } else {
+            push_decimal(&mut text, n as u64);
+        }
+        Number { text }
+    }
+
+    /// The exact text.
+    #[total]
+    pub fn text(&self) -> &[u8]
+        ensures { result.now ≡ self.now }
+    {
+        self.text.as_slice()
+    }
+
+    /// The value, if the text is a non-negative integer (no `-`, fraction or exponent) below
+    /// 2^64. `1e2` and `1.0` give `None`: this is a conversion of integer text, not a float.
+    #[total]
+    pub fn as_u64(&self) -> Option<u64>
+        ensures { result ≡ u64_of self.now }
+    {
+        digits_value(self.text.as_slice())
+    }
+
+    /// The value, if the text is an integer (no fraction or exponent) in i64's range.
+    /// `-0` gives 0.
+    #[total]
+    pub fn as_i64(&self) -> Option<i64> {
+        let text = self.text.as_slice();
+        if text.len() > 0 && text[0] == MINUS {
+            let magnitude = match digits_value(&text[1..]) {
+                Some(m) => m,
+                None => return None,
+            };
+            if magnitude > 9223372036854775808 {
+                return None;
+            }
+            if magnitude == 9223372036854775808 {
+                return Some(-9223372036854775807 - 1);
+            }
+            return Some(-(magnitude as i64));
+        }
+        match digits_value(text) {
+            Some(m) => {
+                if m > 9223372036854775807 {
+                    None
+                } else {
+                    Some(m as i64)
+                }
+            }
+            None => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The encoder. Iterative, so it writes values of any depth with constant stack.
+// ---------------------------------------------------------------------------
+
+/// Appends `text` as a JSON string, quotes included, escaped exactly as
+/// `cascabel_core::push_json_string` does (`specs.encode_string`): `"`, `\`, controls, and
+/// also `<`, `>`, `&` and DEL, so the output can sit inside HTML.
+#[total]
+pub fn push_string(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ encode_string text.now }
+{
+    out.push(QUOTE);
+    for &b in text {
+        if b == QUOTE {
+            out.push(BACKSLASH);
+            out.push(QUOTE);
+        } else if b == BACKSLASH {
+            out.push(BACKSLASH);
+            out.push(BACKSLASH);
+        } else if b == 10 {
+            out.push(BACKSLASH);
+            out.push(110);
+        } else if b == 13 {
+            out.push(BACKSLASH);
+            out.push(114);
+        } else if b == 9 {
+            out.push(BACKSLASH);
+            out.push(116);
+        } else if b < 32 || b == 60 || b == 62 || b == 38 || b == 127 {
+            push_all(out, b"\\u00");
+            out.push(hex_digit(b / 16));
+            out.push(hex_digit(b % 16));
+        } else {
+            out.push(b);
+        }
+    }
+    out.push(QUOTE);
+}
+
+#[total]
+fn hex_digit(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ hex_digit_spec n }
+{
+    if n < 10 {
+        48 + n
+    } else {
+        55 + n
+    }
+}
+
+/// Work for the encoder, last pushed first.
+#[derive(Clone, Copy)]
+enum Task<'a> {
+    Value(&'a Json),
+    Byte(u8),
+    /// A member's key and its `:`.
+    Key(&'a [u8]),
+}
+
+/// Writes `value` with no whitespace. Numbers are written as their text.
+#[total]
+pub fn encode(value: &Json) -> Vec<u8>
+    ensures { result ≡ encode_spec value.now }
+{
+    let mut out = Vec::new();
+    let mut tasks: Vec<Task> = Vec::new();
+    tasks.push(Task::Value(value));
+    'tasks: while let Some(task) = tasks.pop() {
+        match task {
+            Task::Byte(b) => out.push(b),
+            Task::Key(text) => {
+                push_string(&mut out, text);
+                out.push(COLON);
+            }
+            Task::Value(v) => match v {
+                Json::Null => push_all(&mut out, b"null"),
+                Json::Bool(flag) => {
+                    if *flag {
+                        push_all(&mut out, b"true")
+                    } else {
+                        push_all(&mut out, b"false")
+                    }
+                }
+                Json::Number(number) => push_all(&mut out, number.text()),
+                Json::Str(text) => push_string(&mut out, text.as_slice()),
+                Json::Array(items) => {
+                    out.push(OPEN_ARRAY);
+                    tasks.push(Task::Byte(CLOSE_ARRAY));
+                    let mut i = items.len();
+                    while i > 0 {
+                        i -= 1;
+                        tasks.push(Task::Value(&items[i]));
+                        if i > 0 {
+                            tasks.push(Task::Byte(COMMA));
+                        }
+                    }
+                }
+                Json::Object(members) => {
+                    out.push(OPEN_OBJECT);
+                    tasks.push(Task::Byte(CLOSE_OBJECT));
+                    let mut i = members.len();
+                    while i > 0 {
+                        i -= 1;
+                        tasks.push(Task::Value(&members[i].value));
+                        tasks.push(Task::Key(members[i].key.as_slice()));
+                        if i > 0 {
+                            tasks.push(Task::Byte(COMMA));
+                        }
+                    }
+                }
+            },
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Freeing deep values with constant stack
+// ---------------------------------------------------------------------------
+
+/// Frees `value` with an explicit work list, so a value of any depth is freed with
+/// constant stack. (The derived drop recurses once per level.)
+#[total]
+pub fn dispose(value: Json) {
+    let mut work = Vec::new();
+    work.push(value);
+    dispose_all(work);
+}
+
+#[total]
+fn dispose_all(values: Vec<Json>) {
+    let mut work = values;
+    'work: while let Some(value) = work.pop() {
+        match value {
+            Json::Array(items) => {
+                let mut items = items;
+                'items: while let Some(item) = items.pop() {
+                    work.push(item);
+                }
+            }
+            Json::Object(members) => {
+                let mut members = members;
+                'members: while let Some(member) = members.pop() {
+                    let Member { key, value } = member;
+                    drop(key);
+                    work.push(value);
+                }
+            }
+            other => drop(other),
+        }
+    }
+}
+
+#[total]
+fn dispose_members(members: Vec<Member>) {
+    let mut work = Vec::new();
+    let mut members = members;
+    'members: while let Some(member) = members.pop() {
+        let Member { key, value } = member;
+        drop(key);
+        work.push(value);
+    }
+    dispose_all(work);
+}

@@ -1,0 +1,32 @@
+-- Loop invariants and measures for crate `cascabel_testkit`. What a build checked of them is
+-- in ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use length, ℕ, ◌-◌, ◌≤◌, ◌≡◌
+from Rattle.cascabel_testkit.crate.given use letters-given, some_bytes-given, valid_row-given, with_value-given
+
+abbrev pub letters {𝓁} : letters-given {𝓁, _}
+letters = record {
+  loop-i = λ now. (now.i ≤ now.len) × (length now.out ≡ now.i);
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub some_bytes {𝓁} : some_bytes-given {𝓁, _}
+some_bytes = record {
+  loop-i = λ now. (now.i ≤ now.len) × (length now.out ≡ now.i);
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub valid_row {𝓁} : valid_row-given {𝓁, _}
+valid_row = record {
+  loop-t = λ now. now.t ≤ 256;
+  loop-t-measure = λ now. 256 - now.t;
+}
+
+abbrev pub with_value {𝓁} : with_value-given {𝓁, _}
+with_value = record {
+  loop-i = λ now. now.i ≤ length now.base.now;
+  loop-i-measure = λ now. length now.base - now.i;
+}

@@ -1,0 +1,62 @@
+// cascabel_tls_ffi: the whole foreign surface of cascabel_tls, as its own crate: the functions of
+// `tls/rust/src/lib.rs` (crate `cascabel_tls_rs`, which wraps rustls). Plain Rattle, so the
+// declarations can carry contracts. Each contract here is an AXIOM: no proof checks it, and a
+// verdict for a program that links this crate lists it (`axioms = ["cascabel_tls_ffi"]`, or
+// `--axiom cascabel_tls_ffi` by hand). tls/AXIOMS.md says what each one assumes and why it holds.
+// It is a crate of its own so that a proved program can depend on it without the socket shell.
+//
+// Kept deliberately weak:
+// - Only clauses about lengths, each of which our wrapper enforces itself with `.min(len)`, so
+//   they hold whatever rustls does (short of memory corruption in the foreign code).
+// - No `#[total]` and no `#[never_panics]`: the wrapper catches unwinding panics, but an
+//   allocation failure in Rust aborts the process, so "always returns" would be an overstatement.
+// - Every function is `safe` with no `requires`: each is total over its arguments' types (that is
+//   the axiom a `safe` import always states).
+// - No clause mentions state kept inside a Session; the shell asks for it with a call instead.
+//
+// The shell (`tls/src/lib.rs`) does not rely on the length clauses either: it passes each returned
+// length through `cascabel_tls_pure::clamp`, which is proved.
+
+#![targets("x86_64-linux")]
+
+#[rust_path = "cascabel_tls_rs"]
+unsafe extern "Rust" {
+    /// A server configuration: certificate chain and key, or the error that parsing them gave.
+    pub type ServerConfig: Drop + Send + Sync;
+    /// A client configuration: the trusted roots, or the error that parsing them gave.
+    pub type ClientConfig: Drop + Send + Sync;
+    /// One connection's TLS state machine. It holds no socket.
+    pub type Session: Drop + Send;
+
+    pub safe fn server_config_new(cert_chain_pem: &[u8], key_pem: &[u8]) -> ServerConfig;
+    pub safe fn server_config_error(config: &ServerConfig) -> u32;
+    pub safe fn server_config_error_text(config: &ServerConfig) -> &str;
+
+    pub safe fn client_config_new(roots_pem: &[u8]) -> ClientConfig;
+    pub safe fn client_config_error(config: &ClientConfig) -> u32;
+    pub safe fn client_config_error_text(config: &ClientConfig) -> &str;
+
+    pub safe fn session_new_server(config: &ServerConfig) -> Session;
+    pub safe fn session_new_client(config: &ClientConfig, server_name: &str) -> Session;
+
+    pub safe fn session_feed(session: &mut Session, input: &[u8]) -> usize
+        ensures { result ≤ length input.now };
+
+    pub safe fn session_take_tls(session: &mut Session, out: &mut [u8]) -> usize
+        ensures { result ≤ length out.old };
+
+    pub safe fn session_wants_write(session: &Session) -> bool;
+    pub safe fn session_is_handshaking(session: &Session) -> bool;
+
+    pub safe fn session_write_plain(session: &mut Session, data: &[u8]) -> usize
+        ensures { result ≤ length data.now };
+
+    pub safe fn session_read_plain(session: &mut Session, out: &mut [u8]) -> usize
+        ensures { result ≤ length out.old };
+
+    pub safe fn session_peer_closed(session: &Session) -> bool;
+    pub safe fn session_close(session: &mut Session);
+    pub safe fn session_error(session: &Session) -> u32;
+    pub safe fn session_error_text(session: &Session) -> &str;
+    pub safe fn session_protocol_version(session: &Session) -> u16;
+}

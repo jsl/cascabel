@@ -1,0 +1,12 @@
+-- Lemmas about the specs that the code's proofs need.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], ℕ, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, refl
+from Rattle.cascabel_oauth.specs use none_has
+from Rattle.cascabel_oauth.types use flow-Pending
+
+-- Adding a flow with another state keeps `none_has`.
+pub none_has-snoc : (xs : List flow-Pending) → (p : flow-Pending) → (s : List ℕ)
+    → none_has xs s → p.state ≢ s → none_has (xs ++ [ p ]) s
+none_has-snoc [] p s h q = grind (q)
+none_has-snoc (x ∷ rest) p s h q = let r = none_has-snoc rest p s (grind (h)) q in grind (h, r)

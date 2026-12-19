@@ -1,0 +1,45 @@
+-- Answers for ddl.rt's ddl_check goals.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ddl ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Bool, List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false
+from std.Option use Option, some, none
+from native.List use get_elem?, length
+from std.Path use ◌∙◌, sym
+from Rattle.db_query.crate.proofs.Render use get_some, get_none
+from Rattle.db_query.crate.needs use
+    ddl-ddl_check-returns-in-None-clause-ok-goal,
+    ddl-ddl_check-returns-in-None-2-clause-ok-goal,
+    ddl-ddl_check-returns-clause-ok-goal
+
+pub ddl-ddl_check-returns-in-None-clause-ok {𝓁} : ddl-ddl_check-returns-in-None-clause-ok-goal {𝓁}
+ddl-ddl_check-returns-in-None-clause-ok known =
+  let g = get_none known.deref-in-CreateUnique.result.now known.in-CreateUnique.unique known.get.result known.get.ensures.value known.in-None-get.is in
+  grind g
+
+pub ddl-ddl_check-returns-in-None-2-clause-ok {𝓁} : ddl-ddl_check-returns-in-None-2-clause-ok-goal {𝓁}
+ddl-ddl_check-returns-in-None-2-clause-ok known =
+  let g = get_none known.deref-in-AddColumn.result.now known.in-AddColumn.field known.get-in-AddColumn.result known.get-in-AddColumn.ensures.value known.in-None-get-3.is in
+  grind g
+
+pub ddl-ddl_check-returns-clause-ok {𝓁} : ddl-ddl_check-returns-clause-ok-goal {𝓁}
+ddl-ddl_check-returns-clause-ok known = elim known.match-statement.branch [
+  | inl way ↦ grind
+  | inr (inl way) ↦
+    let g = get_some way.deref-in-CreateUnique.result.now way.in-CreateUnique.unique way.get.result way.in-Some-get.field-0 way.get.ensures.value way.in-Some-get.is in
+    grind g
+  | inr (inr (inl way)) ↦ elim way.match-get-in-CreateRefIndex.branch [
+    | inl w ↦
+      let g = get_some way.deref-in-CreateRefIndex.result.now way.in-CreateRefIndex.field way.get-in-CreateRefIndex.result w.in-Some-get-2.field-0 way.get-in-CreateRefIndex.ensures.value w.in-Some-get-2.is in
+      grind g
+    | inr w ↦
+      let g = get_none way.deref-in-CreateRefIndex.result.now way.in-CreateRefIndex.field way.get-in-CreateRefIndex.result way.get-in-CreateRefIndex.ensures.value w.in-None-get-2.is in
+      grind g
+    ]
+  | inr (inr (inr (inl way))) ↦
+    let g = get_some way.deref-in-AddColumn.result.now way.in-AddColumn.field way.get-in-AddColumn.result way.in-Some-get-3.field-0 way.get-in-AddColumn.ensures.value way.in-Some-get-3.is in
+    grind g
+  | inr (inr (inr (inr way))) ↦ grind
+  ]

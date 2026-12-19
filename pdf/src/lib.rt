@@ -1,0 +1,109 @@
+// cascabel_pdf: PDF documents from a declared value, as plain Rattle.
+//
+// An app declares a `Document` (doc.rt): a page size and margins, the information dictionary
+// with an injected creation time, blocks in reading order (paragraphs, tables with repeating
+// headers, rules, rectangles, spacers, page breaks) and optional page numbers. `render`
+// (write.rt) lays it out (layout.rt) with the standard fonts' published widths (fonts.rt,
+// widths.rt) and writes a PDF 1.4 file: objects, content streams, the cross-reference table
+// (num.rt) and the trailer. Text enters only as `Text` (text.rt, WinAnsi, refused with a typed
+// error otherwise) and leaves only escaped. No interface takes PDF operators or stream bytes.
+// Not in scope: embedded fonts, images, compression, links, forms, encryption.
+//
+// What a verified build has checked is in ../PROOF-STATUS.md; an unproved build skips all of
+// it and has no run-time bounds or overflow checks here, which is why every public function
+// either has no `requires` clause or takes values whose bounds its types already carry.
+
+#![targets("x86_64-linux")]
+
+pub mod num;
+pub mod text;
+pub mod widths;
+pub mod fonts;
+pub mod doc;
+pub mod layout;
+pub mod write;
+
+pub use doc::{Align, Block, Color, Column, Document, Footer, FontSize, Info, Length, Margins, Page, Stroke, Style, Table, Width};
+pub use fonts::Font;
+pub use layout::{layout, line_after, line_width, text_width, wrap_text, Break, Line, Op};
+pub use text::{Text, MAX_TEXT};
+pub use write::{content, render};
+
+/// What can go wrong, each with a stable machine-readable code.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// The bytes at this offset are not UTF-8.
+    NotUtf8(usize),
+    /// The character at this offset has no WinAnsi code (or is a control other than LF).
+    NotWinAnsi(usize),
+    /// More than `MAX_TEXT` characters.
+    TooLong,
+    /// A font size outside 1 pt to 500 pt.
+    BadSize,
+    /// A colour channel above 1000.
+    BadColor,
+    /// Margins that leave less than 36 pt of content across or down.
+    BadPage,
+    /// A table with no column.
+    NoColumns,
+    /// A table with more than `MAX_COLUMNS` columns.
+    TooManyColumns,
+    /// A row whose cell count is not the column count.
+    CellCount,
+    /// More than `MAX_ROWS` rows in a table.
+    TooManyRows,
+    /// More than `MAX_BLOCKS` blocks.
+    TooManyBlocks,
+    /// Fixed-width columns wider than the content width.
+    ColumnsTooWide,
+    /// A table's header and one row are taller than a page's content.
+    RowTooTall,
+    /// More than `MAX_PAGES` pages.
+    TooManyPages,
+    /// A line of text, a rule or a rectangle taller than a page's content.
+    TooTall,
+    /// A line of text wider than its box: a single code wider than a line or a table cell.
+    TooWide,
+    /// Page numbers that do not fit in the bottom margin (taller than it, or wider than the
+    /// content), or whose text holds an LF.
+    BadFooter,
+    /// A file larger than the cross-reference table can describe.
+    TooLarge,
+}
+
+impl Error {
+    /// The stable code of this error, for reports and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::NotUtf8(_) => "not_utf8",
+            Error::NotWinAnsi(_) => "not_winansi",
+            Error::TooLong => "text_too_long",
+            Error::BadSize => "bad_size",
+            Error::BadColor => "bad_color",
+            Error::BadPage => "bad_page",
+            Error::NoColumns => "no_columns",
+            Error::TooManyColumns => "too_many_columns",
+            Error::CellCount => "cell_count",
+            Error::TooManyRows => "too_many_rows",
+            Error::TooManyBlocks => "too_many_blocks",
+            Error::ColumnsTooWide => "columns_too_wide",
+            Error::RowTooTall => "row_too_tall",
+            Error::TooManyPages => "too_many_pages",
+            Error::TooTall => "too_tall",
+            Error::TooWide => "too_wide",
+            Error::BadFooter => "bad_footer",
+            Error::TooLarge => "too_large",
+        }
+    }
+
+    /// The byte offset in the input, for `NotUtf8` and `NotWinAnsi`.
+    #[total]
+    pub fn offset(&self) -> Option<usize> {
+        match self {
+            Error::NotUtf8(i) => Some(*i),
+            Error::NotWinAnsi(i) => Some(*i),
+            _ => None,
+        }
+    }
+}

@@ -1,0 +1,15 @@
+-- Specs for crate `cascabel_http_body`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Most contracts are plain arithmetic on the fields of `Pipe` and `BodyLimit`; these are the
+-- two helpers they share.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, leb, ltb, true, ℕ, ◌≡◌, ◌≤◌, ◌<◌
+
+-- The smaller of two numbers.
+abbrev pub min : ℕ → ℕ → ℕ
+min a b = cond (ltb b a) b a
+
+-- `value` moved into `[low, high]`: `low` below it, `high` above it, else itself.
+abbrev pub clamp : ℕ → ℕ → ℕ → ℕ
+clamp low high value = cond (ltb value low) low (cond (ltb high value) high value)

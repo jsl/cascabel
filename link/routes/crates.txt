@@ -1,0 +1,3 @@
+crate cascabel_routes link/routes/src/lib.rt core std
+crate cascabel_link link/routes/web/src/lib.rs core std cascabel cascabel_routes
+bin route_check link/routes/tests/main.rs core std cascabel cascabel_routes cascabel_link

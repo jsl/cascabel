@@ -1,0 +1,622 @@
+// The SMTP client (RFC 5321, STARTTLS per RFC 3207, AUTH PLAIN/LOGIN per RFC 4954 and
+// 4616) as a state machine with no IO. The shell writes what `Step::Send` holds, reads,
+// passes what it read to `receive`, upgrades the transport on `Step::StartTls`, and stops on
+// `Closed` or `Failed`. It takes the per-phase read timeout from `timeout_secs`.
+//
+// Security rules, in the code and (for the first two) in contracts the verified build checks:
+// - Credentials are only ever turned into bytes by `auth_command` and `login_step`, which
+//   require that the transport is encrypted.
+// - Under `Security::Tls` (the default), no command after EHLO is sent before the transport
+//   is encrypted: a server that does not offer STARTTLS fails the send with
+//   `mail.tls.unavailable`. Plain text needs `Security::LocalRelayPlaintext`, which can hold
+//   no credentials; the shell connects it to the loopback interface only.
+// - Bytes a server sends after its `220` to STARTTLS (a plaintext-injection attempt) fail
+//   the send; so does any reply nobody asked for.
+
+use crate::reply::{ehlo_caps, parse_reply, Caps, Fault, Reply, MAX_LINE, MAX_LINES};
+use crate::text::{Address, Domain};
+use crate::wire::{base64_encode, data_block, push_all};
+
+/// The most recipients one message may have (RFC 5321 §4.5.3.1.8).
+pub const MAX_RECIPIENTS: usize = 100;
+/// The most unread server bytes the session keeps.
+pub const MAX_INBOX: usize = 65536;
+/// The longest user name or password.
+pub const MAX_SECRET: usize = 255;
+
+/// A user name and password for AUTH. Neither may hold NUL, CR or LF.
+#[derive(Clone, Drop)]
+pub struct Credentials {
+    user: Vec<u8>,
+    pass: Vec<u8>,
+}
+
+impl Credentials {
+    #[total]
+    pub fn new(user: &[u8], pass: &[u8]) -> Option<Credentials> {
+        if user.len() == 0 || user.len() > MAX_SECRET || pass.len() > MAX_SECRET || !no_nul_crlf(user)
+            || !no_nul_crlf(pass)
+        {
+            return None;
+        }
+        let mut u: Vec<u8> = Vec::new();
+        push_all(&mut u, user);
+        let mut p: Vec<u8> = Vec::new();
+        push_all(&mut p, pass);
+        Some(Credentials { user: u, pass: p })
+    }
+
+    /// The user name (never the password).
+    #[total]
+    pub fn user(&self) -> &[u8] {
+        self.user.as_slice()
+    }
+}
+
+#[total]
+fn no_nul_crlf(bytes: &[u8]) -> bool {
+    for &b in bytes {
+        if b == 0 || b == 10 || b == 13 {
+            return false;
+        }
+    }
+    true
+}
+
+/// How the session protects itself on the wire.
+#[derive(Clone, Drop)]
+pub enum Security {
+    /// The default: the transport is encrypted (STARTTLS, or a transport that already is)
+    /// before any command after EHLO, and the credentials, if any, are sent only then.
+    Tls(Option<Credentials>),
+    /// The named opt-out: plain text to a relay on this host. It holds no credentials, and
+    /// the shell connects it to 127.0.0.1 only.
+    LocalRelayPlaintext,
+}
+
+/// Where in the conversation a server refused.
+#[derive(Clone, Copy, Drop)]
+pub enum Stage {
+    Greeting,
+    Ehlo,
+    StartTls,
+    Mail,
+    Data,
+    Message,
+}
+
+/// What went wrong with an IO operation (the shell's).
+#[derive(Clone, Copy, Drop)]
+pub enum Io {
+    Connect,
+    Read,
+    Write,
+    Timeout,
+    Closed,
+}
+
+/// Every way a send can fail, each with a stable code.
+#[derive(Clone, Copy, Drop)]
+pub enum MailError {
+    /// A reply that is not SMTP.
+    Reply(Fault),
+    /// More than `MAX_INBOX` bytes without a complete reply.
+    ReplyOverflow,
+    /// The server sent a reply or bytes that nothing asked for.
+    UnexpectedData,
+    /// A refusal: where, and the code.
+    Rejected(Stage, u16),
+    /// A recipient was refused (the message is then not sent to anyone).
+    RecipientRejected(u16),
+    /// TLS is required and the server or the transport cannot do it.
+    TlsUnavailable,
+    /// The TLS handshake failed.
+    TlsFailed,
+    /// Bytes followed the server's 220 to STARTTLS before the handshake.
+    TlsInjection,
+    /// Credentials were given and the server offers neither PLAIN nor LOGIN.
+    AuthUnavailable,
+    /// The server refused the credentials.
+    AuthRejected(u16),
+    /// The message is larger than the server's SIZE.
+    TooLarge,
+    /// Bytes of a message or envelope are not acceptable (from the reader or the queue).
+    Invalid,
+    Io(Io),
+}
+
+impl MailError {
+    /// A stable machine-readable code.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            MailError::Reply(f) => f.code(),
+            MailError::ReplyOverflow => "mail.reply.overflow",
+            MailError::UnexpectedData => "mail.smtp.unexpected_data",
+            MailError::Rejected(stage, _) => match stage {
+                Stage::Greeting => "mail.smtp.greeting_rejected",
+                Stage::Ehlo => "mail.smtp.ehlo_rejected",
+                Stage::StartTls => "mail.smtp.starttls_rejected",
+                Stage::Mail => "mail.smtp.sender_rejected",
+                Stage::Data => "mail.smtp.data_rejected",
+                Stage::Message => "mail.smtp.message_rejected",
+            },
+            MailError::RecipientRejected(_) => "mail.smtp.recipient_rejected",
+            MailError::TlsUnavailable => "mail.tls.unavailable",
+            MailError::TlsFailed => "mail.tls.failed",
+            MailError::TlsInjection => "mail.tls.injection",
+            MailError::AuthUnavailable => "mail.auth.unavailable",
+            MailError::AuthRejected(_) => "mail.auth.rejected",
+            MailError::TooLarge => "mail.size.too_large",
+            MailError::Invalid => "mail.invalid",
+            MailError::Io(io) => match io {
+                Io::Connect => "mail.io.connect",
+                Io::Read => "mail.io.read",
+                Io::Write => "mail.io.write",
+                Io::Timeout => "mail.io.timeout",
+                Io::Closed => "mail.io.closed",
+            },
+        }
+    }
+
+    /// The server's reply code, when a server refused; 0 otherwise.
+    #[total]
+    pub fn reply_code(self) -> u16 {
+        match self {
+            MailError::Rejected(_, c) => c,
+            MailError::RecipientRejected(c) => c,
+            MailError::AuthRejected(c) => c,
+            _ => 0,
+        }
+    }
+
+    /// Whether a later retry may succeed: 4xx replies and IO failures. A 5xx refusal, bad
+    /// input and the security failures are permanent.
+    #[total]
+    pub fn transient(self) -> bool {
+        let c = self.reply_code();
+        if c > 0 {
+            return c >= 400 && c < 500;
+        }
+        match self {
+            MailError::Io(_) => true,
+            MailError::ReplyOverflow => true,
+            _ => false,
+        }
+    }
+}
+
+/// The sender and recipients of one message (1 to 100 recipients).
+#[derive(Clone, Drop)]
+pub struct Envelope {
+    from: Address,
+    to: Vec<Address>,
+}
+
+impl Envelope {
+    #[total]
+    pub fn new(from: Address, to: Vec<Address>) -> Option<Envelope> {
+        if to.len() == 0 || to.len() > MAX_RECIPIENTS {
+            return None;
+        }
+        Some(Envelope { from, to })
+    }
+
+    #[total]
+    pub fn from(&self) -> &Address {
+        &self.from
+    }
+
+    #[total]
+    pub fn recipients(&self) -> &[Address] {
+        self.to.as_slice()
+    }
+}
+
+/// What the shell does next.
+#[derive(Drop)]
+pub enum Step {
+    /// Write these bytes, then read and call `receive`.
+    Send(Vec<u8>),
+    /// Read more and call `receive`.
+    Wait,
+    /// Run the TLS handshake on the transport, then call `tls_started`.
+    StartTls,
+    /// The server accepted the message (this reply code). Record it, then call `advance`.
+    Accepted(u16),
+    /// The conversation is over.
+    Closed,
+    Failed(MailError),
+}
+
+const GREETING: u8 = 0;
+const EHLO: u8 = 1;
+const STARTTLS: u8 = 2;
+const TLS_PENDING: u8 = 3;
+const AUTH_DONE: u8 = 4;
+const AUTH_LOGIN: u8 = 5;
+const AUTH_LOGIN_USER: u8 = 6;
+const MAIL: u8 = 7;
+const RCPT: u8 = 8;
+const DATA: u8 = 9;
+const BODY: u8 = 10;
+const ACCEPTED: u8 = 11;
+const QUIT: u8 = 12;
+const CLOSED: u8 = 13;
+const FAILED: u8 = 14;
+
+/// One message's conversation with one server.
+#[derive(Drop)]
+pub struct Session {
+    phase: u8,
+    security: Security,
+    relay: bool,
+    tls: bool,
+    helo: Domain,
+    envelope: Envelope,
+    message: Vec<u8>,
+    caps: Caps,
+    rcpt: usize,
+    inbox: Vec<u8>,
+    ghost relay_is_named: { relay ≡ true → security ≡ types.smtp-Security.LocalRelayPlaintext },
+}
+
+impl Session {
+    /// A session for `message` (the bytes `Message::render` made). `encrypted` says whether
+    /// the transport is already encrypted (implicit TLS); usually false.
+    #[total]
+    pub fn new(helo: Domain, security: Security, envelope: Envelope, message: Vec<u8>, encrypted: bool) -> Session {
+        let relay = match &security {
+            Security::LocalRelayPlaintext => true,
+            Security::Tls(_) => false,
+        };
+        Session {
+            phase: GREETING,
+            security,
+            relay,
+            tls: encrypted,
+            helo,
+            envelope,
+            message,
+            caps: Caps::none(),
+            rcpt: 0,
+            inbox: Vec::new(),
+        }
+    }
+
+    /// Whether the transport is encrypted, as far as the session knows.
+    #[total]
+    pub fn encrypted(&self) -> bool {
+        self.tls
+    }
+
+    /// What the server advertised in its last EHLO reply.
+    #[total]
+    pub fn caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// The read timeout for the current phase, in seconds (RFC 5321 §4.5.3.2).
+    #[total]
+    pub fn timeout_secs(&self) -> u64 {
+        if self.phase == DATA {
+            120
+        } else if self.phase == BODY {
+            600
+        } else {
+            300
+        }
+    }
+
+    /// Takes bytes the server sent and says what to do next.
+    #[total]
+    pub fn receive(&mut self, bytes: &[u8]) -> Step {
+        if self.phase == FAILED || self.phase == CLOSED {
+            return Step::Closed;
+        }
+        if bytes.len() > MAX_INBOX || self.inbox.len() > MAX_INBOX - bytes.len() {
+            return self.fail(MailError::ReplyOverflow);
+        }
+        push_all(&mut self.inbox, bytes);
+        self.advance()
+    }
+
+    /// Acts on a complete reply in the inbox, if any.
+    #[total]
+    pub fn advance(&mut self) -> Step {
+        if self.phase == FAILED || self.phase == CLOSED {
+            return Step::Closed;
+        }
+        if self.phase == ACCEPTED {
+            self.phase = QUIT;
+            return Step::Send(command(b"QUIT"));
+        }
+        let head = match parse_reply(self.inbox.as_slice()) {
+            Reply::Incomplete => {
+                if self.inbox.len() >= MAX_LINE * MAX_LINES {
+                    return self.fail(MailError::ReplyOverflow);
+                }
+                return Step::Wait;
+            }
+            Reply::Malformed(f) => return self.fail(MailError::Reply(f)),
+            Reply::Complete(h) => h,
+        };
+        if self.phase == EHLO && head.code == 250 {
+            self.caps = ehlo_caps(self.inbox.as_slice(), head.size);
+        }
+        self.drain(head.size);
+        if self.inbox.len() > 0 {
+            if self.phase == STARTTLS {
+                return self.fail(MailError::TlsInjection);
+            }
+            return self.fail(MailError::UnexpectedData);
+        }
+        self.on_reply(head.code)
+    }
+
+    /// The shell's answer to `Step::StartTls`: whether the handshake succeeded.
+    #[total]
+    pub fn tls_started(&mut self, ok: bool) -> Step {
+        if self.phase != TLS_PENDING {
+            return self.fail(MailError::UnexpectedData);
+        }
+        if !ok {
+            return self.fail(MailError::TlsFailed);
+        }
+        self.tls = true;
+        self.caps = Caps::none();
+        self.inbox = Vec::new();
+        self.phase = EHLO;
+        Step::Send(self.ehlo())
+    }
+
+    #[total]
+    fn fail(&mut self, e: MailError) -> Step {
+        self.phase = FAILED;
+        Step::Failed(e)
+    }
+
+    #[total]
+    fn drain(&mut self, size: usize) {
+        self.inbox = tail(self.inbox.as_slice(), size);
+    }
+
+    #[total]
+    fn ehlo(&self) -> Vec<u8> {
+        let mut c: Vec<u8> = Vec::new();
+        push_all(&mut c, b"EHLO ");
+        push_all(&mut c, self.helo.as_bytes());
+        push_all(&mut c, b"\r\n");
+        c
+    }
+
+    #[total]
+    fn on_reply(&mut self, code: u16) -> Step {
+        let phase = self.phase;
+        if phase == GREETING {
+            if code != 220 {
+                return self.fail(MailError::Rejected(Stage::Greeting, code));
+            }
+            self.phase = EHLO;
+            return Step::Send(self.ehlo());
+        }
+        if phase == EHLO {
+            if code != 250 {
+                return self.fail(MailError::Rejected(Stage::Ehlo, code));
+            }
+            return self.after_ehlo();
+        }
+        if phase == STARTTLS {
+            if code != 220 {
+                return self.fail(MailError::Rejected(Stage::StartTls, code));
+            }
+            self.phase = TLS_PENDING;
+            return Step::StartTls;
+        }
+        if phase == AUTH_LOGIN || phase == AUTH_LOGIN_USER {
+            if code != 334 {
+                return self.fail(MailError::AuthRejected(code));
+            }
+            if !self.tls {
+                return self.fail(MailError::TlsUnavailable);
+            }
+            let next = login_step(&self.security, self.tls, phase == AUTH_LOGIN);
+            self.phase = if phase == AUTH_LOGIN { AUTH_LOGIN_USER } else { AUTH_DONE };
+            return Step::Send(next);
+        }
+        if phase == AUTH_DONE {
+            if code != 235 {
+                return self.fail(MailError::AuthRejected(code));
+            }
+            if !self.tls {
+                return self.fail(MailError::TlsUnavailable);
+            }
+            return self.mail_from();
+        }
+        if phase == MAIL {
+            if code != 250 {
+                return self.fail(MailError::Rejected(Stage::Mail, code));
+            }
+            self.rcpt = 0;
+            self.phase = RCPT;
+            return Step::Send(self.rcpt_command());
+        }
+        if phase == RCPT {
+            if code != 250 && code != 251 {
+                return self.fail(MailError::RecipientRejected(code));
+            }
+            if self.rcpt >= self.envelope.to.len() {
+                return self.fail(MailError::UnexpectedData);
+            }
+            self.rcpt += 1;
+            if self.rcpt < self.envelope.to.len() {
+                return Step::Send(self.rcpt_command());
+            }
+            self.phase = DATA;
+            return Step::Send(command(b"DATA"));
+        }
+        if phase == DATA {
+            if code != 354 {
+                return self.fail(MailError::Rejected(Stage::Data, code));
+            }
+            self.phase = BODY;
+            return Step::Send(data_block(self.message.as_slice()));
+        }
+        if phase == BODY {
+            if code != 250 {
+                return self.fail(MailError::Rejected(Stage::Message, code));
+            }
+            self.phase = ACCEPTED;
+            return Step::Accepted(code);
+        }
+        if phase == QUIT {
+            self.phase = CLOSED;
+            return Step::Closed;
+        }
+        self.fail(MailError::UnexpectedData)
+    }
+
+    /// After a 250 to EHLO: STARTTLS, the size check, AUTH, or MAIL.
+    #[total]
+    fn after_ehlo(&mut self) -> Step {
+        if !self.relay && !self.tls {
+            if self.caps.starttls {
+                self.phase = STARTTLS;
+                return Step::Send(command(b"STARTTLS"));
+            }
+            return self.fail(MailError::TlsUnavailable);
+        }
+        if self.caps.size > 0 && (self.message.len() as u64) > self.caps.size {
+            return self.fail(MailError::TooLarge);
+        }
+        let wants_auth = match &self.security {
+            Security::Tls(Some(_)) => true,
+            _ => false,
+        };
+        if !wants_auth {
+            return self.mail_from();
+        }
+        if !self.tls {
+            return self.fail(MailError::TlsUnavailable);
+        }
+        if self.caps.auth_plain {
+            let c = auth_command(&self.security, self.tls);
+            self.phase = AUTH_DONE;
+            return Step::Send(c);
+        }
+        if self.caps.auth_login {
+            self.phase = AUTH_LOGIN;
+            return Step::Send(command(b"AUTH LOGIN"));
+        }
+        self.fail(MailError::AuthUnavailable)
+    }
+
+    /// MAIL FROM, with SIZE when the server advertised it.
+    #[total]
+    fn mail_from(&mut self) -> Step
+        requires { self.old.tls ≡ true ⊎ self.old.relay ≡ true }
+    {
+        let mut c: Vec<u8> = Vec::new();
+        push_all(&mut c, b"MAIL FROM:<");
+        let from = self.envelope.from.to_bytes();
+        push_all(&mut c, from.as_slice());
+        push_all(&mut c, b">");
+        if self.caps.size > 0 {
+            push_all(&mut c, b" SIZE=");
+            push_number(&mut c, self.message.len() as u64);
+        }
+        push_all(&mut c, b"\r\n");
+        self.phase = MAIL;
+        Step::Send(c)
+    }
+
+    #[total]
+    fn rcpt_command(&self) -> Vec<u8> {
+        let mut c: Vec<u8> = Vec::new();
+        push_all(&mut c, b"RCPT TO:<");
+        let to = self.envelope.to.as_slice();
+        if self.rcpt < to.len() {
+            let a = to[self.rcpt].to_bytes();
+            push_all(&mut c, a.as_slice());
+        }
+        push_all(&mut c, b">\r\n");
+        c
+    }
+}
+
+/// A command word and CRLF.
+#[total]
+fn command(word: &[u8]) -> Vec<u8> {
+    let mut c: Vec<u8> = Vec::new();
+    push_all(&mut c, word);
+    push_all(&mut c, b"\r\n");
+    c
+}
+
+/// The bytes of `bytes` from `from` on.
+#[total]
+fn tail(bytes: &[u8], from: usize) -> Vec<u8> {
+    let mut rest: Vec<u8> = Vec::new();
+    let n = bytes.len();
+    let mut i = from;
+    while i < n {
+        rest.push(bytes[i]);
+        i += 1;
+    }
+    rest
+}
+
+/// Decimal digits of `n`.
+#[total]
+fn push_number(out: &mut Vec<u8>, n: u64) {
+    let mut p: u64 = 1;
+    while p <= n / 10 {
+        p = p * 10;
+    }
+    while p > 0 {
+        out.push(48 + ((n / p) % 10) as u8);
+        p = p / 10;
+    }
+}
+
+/// `AUTH PLAIN` with the credentials (RFC 4616: NUL user NUL password, in base64). Only on
+/// an encrypted transport.
+#[total]
+fn auth_command(security: &Security, tls: bool) -> Vec<u8>
+    requires { tls ≡ true }
+{
+    let mut c: Vec<u8> = Vec::new();
+    push_all(&mut c, b"AUTH PLAIN ");
+    match security {
+        Security::Tls(Some(creds)) => {
+            let mut raw: Vec<u8> = Vec::new();
+            raw.push(0);
+            push_all(&mut raw, creds.user.as_slice());
+            raw.push(0);
+            push_all(&mut raw, creds.pass.as_slice());
+            let encoded = base64_encode(raw.as_slice());
+            push_all(&mut c, encoded.as_slice());
+        }
+        _ => {}
+    }
+    push_all(&mut c, b"\r\n");
+    c
+}
+
+/// The user name (`user` true) or the password, in base64, for AUTH LOGIN. Only on an
+/// encrypted transport.
+#[total]
+fn login_step(security: &Security, tls: bool, user: bool) -> Vec<u8>
+    requires { tls ≡ true }
+{
+    let mut c: Vec<u8> = Vec::new();
+    match security {
+        Security::Tls(Some(creds)) => {
+            let encoded = if user { base64_encode(creds.user.as_slice()) } else { base64_encode(creds.pass.as_slice()) };
+            push_all(&mut c, encoded.as_slice());
+        }
+        _ => {}
+    }
+    push_all(&mut c, b"\r\n");
+    c
+}

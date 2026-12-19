@@ -1,0 +1,40 @@
+-- Loop invariants and measures for crate `cascabel_ratelimit`. What a build checked of them
+-- is in ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, refl,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_ratelimit.crate.given use live-given, slide-given, backoff-given, find-given, pick_idle-given
+from Rattle.cascabel_ratelimit.specs use live as spec_live, has_key
+
+abbrev pub live {𝓁} : live-given {𝓁, _}
+live = record {
+  loop-x = λ now. now.out ++ spec_live now.w now.t now.x-iterator ≡ spec_live now.w now.t now.log.now;
+}
+
+abbrev pub slide {𝓁} : slide-given {𝓁, _}
+slide = record {
+  loop-x = λ now. now.next ++ now.x-iterator ≡ now.t ∷ now.inside;
+}
+
+abbrev pub backoff {𝓁} : backoff-given {𝓁, _}
+backoff = record {
+  loop-i = λ now. (now.d ≡ now.base * 2 ^ now.i) × (now.i ≤ now.k) × (now.d ≤ 2 * now.cap);
+  loop-i-measure = λ now. now.k - now.i;
+}
+
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-i = λ now. (now.i ≤ length now.entries.now) × (has_key now.key.now now.entries.now ≡ has_key now.key.now (drop now.i now.entries.now));
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub pick_idle {𝓁} : pick_idle-given {𝓁, _}
+pick_idle = record {
+  loop-i = λ now. (now.i ≤ length now.entries.now) × (1 ≤ now.best);
+  loop-i-measure = λ now. length now.entries - now.i;
+}

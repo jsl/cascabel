@@ -1,0 +1,21 @@
+-- Answers to the goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, refl, take, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc, append-nil
+from native.List use drop_left, drop-drop, length-take_of_le, lengths
+from Rattle.cascabel_jobs.crate.needs use step-returns-clause-after-goal
+
+pub step-returns-clause-after {𝓁} : step-returns-clause-after-goal {𝓁}
+step-returns-clause-after known =
+    let j = known.args.jobs.now in
+    let at = known.args.at in
+    let lt = length-take_of_le at j (grind (known.if-at-len.is, known.len.ensures.value)) in
+    grind (known.new-out.ensures.value, known.push_jobs-2.ensures.value, known.push.ensures.value,
+        known.push_jobs-3.ensures.value, known.split_at-head.ensures.front, known.split_at-head.ensures.rest,
+        known.split_at-one.ensures.rest, lt, drop_left, drop-drop, append_assoc, append-nil, lengths)

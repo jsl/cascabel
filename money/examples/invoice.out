@@ -1,0 +1,21 @@
+## Money
+
+| field | currency | minor unit | sign | stored as | rounding |
+|---|---|---|---|---|---|
+| invoice.net | USD (840) | 10^-2 | non-negative | integer minor units | half_even |
+| invoice.refund | USD (840) | 10^-2 | any sign | integer minor units | half_even |
+| invoice.net_eur | EUR (978) | 10^-2 | non-negative | integer minor units | half_up |
+
+| tax | rate | rounding | rounding point |
+|---|---|---|---|
+| vat | 21% | half_even | each line: tax rounded once to the minor unit; gross = net + tax exactly |
+
+| conversion | rounding | rate |
+|---|---|---|
+| USD -> EUR | half_up | a `Rate<USD, EUR>` value given at run time |
+net 19.99 tax 4.20 gross 24.19
+split 8.06 + 8.06 + 8.07
+in EUR 22.29
+19.999 -> money.inexact
+-1.00 -> money.negative
+1e3 -> money.syntax

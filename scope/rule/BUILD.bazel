@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_scope_rule: the tenant rule of a scoped transaction (src/lib.rt, plain Rattle with
+# contracts over db_query's statement model; specs in specs/, proofs in proofs/). A build proves
+# it; what is proved is in PROOF-STATUS.md. tests/ is the self-check binary; the shell that runs
+# the rule against a database is //scope:cascabel_scope.
+rattle_library(
+    name = "cascabel_scope_rule",
+    deps = [
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

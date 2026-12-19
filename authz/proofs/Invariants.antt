@@ -1,0 +1,119 @@
+-- Loop invariants and measures for crate `cascabel_authz`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_authz.crate.given use
+    push_all-given, compress-given, absorb-given, impl-Hmac-new-given, ct_eq-given, hex_encode-given,
+    hex_decode-given, decide-given, authorize-given, open_session-given, pbkdf2_sha256-given
+from Rattle.cascabel_authz.specs use
+    hex, any_grants, mismatches, hex_decode_spec,
+    sha256_w1_run, sha256_w2_run, sha256_r_run, elem0, zeros_list, sha256_pad, sha256_blocks_run,
+    xor_const, hmac_key_block, hmac_inner, hmac_outer, xor_bytes, pbkdf2_run, pbkdf2_sha256 as specs-pbkdf2_sha256
+from native.List use replicate
+
+abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
+push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub compress {𝓁} : compress-given {𝓁, _}
+compress = record {
+  loop-t = λ now. (now.t ≤ 16) × (length now.w ≡ 64) × (now.at + 64 ≤ length now.bytes.now)
+    × (sha256_w1_run (16 - now.t) now.t now.w now.bytes.now now.at ≡ sha256_w1_run 16 0 (replicate 64 0) now.bytes.now now.at);
+  loop-t-measure = λ now. 16 - now.t;
+  loop-t-2 = λ now. (16 ≤ now.t) × (now.t ≤ 64) × (length now.w ≡ 64)
+    × (sha256_w2_run (64 - now.t) now.t now.w ≡ sha256_w2_run 48 16 (sha256_w1_run 16 0 (replicate 64 0) now.bytes.now now.at));
+  loop-t-2-measure = λ now. 64 - now.t;
+  loop-r = λ now. (now.r ≤ 64) × (length now.w ≡ 64)
+    × (sha256_r_run (64 - now.r) now.r now.a now.b now.c now.d now.e now.f now.g now.k now.w now.h
+       ≡ sha256_r_run 64 0 (elem0 now.h 0) (elem0 now.h 1) (elem0 now.h 2) (elem0 now.h 3)
+           (elem0 now.h 4) (elem0 now.h 5) (elem0 now.h 6) (elem0 now.h 7) now.w now.h);
+  loop-r-measure = λ now. 64 - now.r;
+}
+
+abbrev pub absorb {𝓁} : absorb-given {𝓁, _}
+absorb = record {
+  loop-z = λ now. (now.z ≤ now.zeros)
+    × (now.data ++ zeros_list (now.zeros - now.z) ≡ now.message.now ++ (128 ∷ zeros_list now.zeros));
+  loop-z-measure = λ now. now.zeros - now.z;
+  loop-padded = λ now. (now.at ≤ length now.padded.now)
+    × ((length now.padded.now - now.at) % 64 ≡ 0)
+    × (sha256_blocks_run ((length now.padded.now - now.at) / 64) now.state now.padded.now now.at
+       ≡ sha256_blocks_run (length now.padded.now / 64) now.h now.padded.now 0);
+  loop-padded-measure = λ now. length now.padded - now.at;
+}
+
+abbrev pub impl-Hmac-new {𝓁} : impl-Hmac-new-given {𝓁, _}
+impl-Hmac-new = record {
+  loop-i = λ now. (now.i ≤ 32) × (length now.block ≡ 64) × (length now.hashed ≡ 32)
+    × (now.block ≡ take now.i now.hashed ++ zeros_list (64 - now.i));
+  loop-i-measure = λ now. 32 - now.i;
+  loop-i-else-len-gt64 = λ now. (now.i ≤ length now.key.now) × (length now.key.now ≤ 64) × (length now.block ≡ 64)
+    × (now.block ≡ take now.i now.key.now ++ zeros_list (64 - now.i));
+  loop-i-else-len-gt64-measure = λ now. length now.key - now.i;
+  loop-j = λ now. (now.j ≤ 64) × (length now.block ≡ 64) × (length now.ipad ≡ 64) × (length now.opad ≡ 64)
+    × (take now.j now.ipad ≡ xor_const 54 (take now.j now.block))
+    × (take now.j now.opad ≡ xor_const 92 (take now.j now.block));
+  loop-j-measure = λ now. 64 - now.j;
+}
+
+abbrev pub ct_eq {𝓁} : ct_eq-given {𝓁, _}
+ct_eq = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now) × (now.differ ≤ now.i)
+    × (now.differ + mismatches (drop now.i now.a.now) (drop now.i now.b.now) ≡ mismatches now.a.now now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub hex_encode {𝓁} : hex_encode-given {𝓁, _}
+hex_encode = record {
+  loop-b = λ now. now.out ++ hex now.b-iterator ≡ hex now.bytes.now;
+}
+
+abbrev pub hex_decode {𝓁} : hex_decode-given {𝓁, _}
+hex_decode = record {
+  loop-text = λ now. (now.i ≤ length now.text.now) × (now.i % 2 ≡ 0) × (length now.text.now % 2 ≡ 0)
+    × (hex now.out ++ drop now.i now.text.now ≡ now.text.now)
+    × ((rest : List ℕ) → hex_decode_spec (drop now.i now.text.now) ≡ Some rest → hex_decode_spec now.text.now ≡ Some (now.out ++ rest))
+    × (hex_decode_spec (drop now.i now.text.now) ≡ None → hex_decode_spec now.text.now ≡ None);
+  loop-text-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub decide {𝓁} : decide-given {𝓁, _}
+decide = record {
+  loop-r = λ now. any_grants now.rules.now now.subject.now now.target.now
+    ≡ any_grants now.r-iterator now.subject.now now.target.now;
+}
+
+abbrev pub authorize {𝓁} : authorize-given {𝓁, _}
+authorize = record {
+  loop-r = λ now. any_grants now.rules.now now.subject now.target ≡ any_grants now.r-iterator now.subject now.target;
+}
+
+abbrev pub open_session {𝓁} : open_session-given {𝓁, _}
+open_session = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.i ≤ 17) × (length now.p.now ≡ 42) × (length now.nonce + 1 ≡ now.i)
+    × (now.nonce ≡ take (now.i - 1) (drop 1 now.p.now));
+  loop-i-measure = λ now. 17 - now.i;
+}
+
+abbrev pub pbkdf2_sha256 {𝓁} : pbkdf2_sha256-given {𝓁, _}
+pbkdf2_sha256 = record {
+  loop-j = λ now. (now.j ≤ 32) × (length now.t ≡ 32) × (length now.u ≡ 32)
+    × (take now.j now.t ≡ take now.j now.u);
+  loop-j-measure = λ now. 32 - now.j;
+  loop-n = λ now. (1 ≤ now.n) × (length now.t ≡ 32) × (length now.u ≡ 32)
+    × (pbkdf2_run (now.iterations - now.n) (hmac_inner now.password.now) (hmac_outer now.password.now) now.u now.t
+       ≡ specs-pbkdf2_sha256 now.password.now now.salt.now now.iterations);
+  loop-n-measure = λ now. now.iterations - now.n;
+  loop-m = λ now. (now.m ≤ 32) × (length now.t ≡ 32) × (length now.u ≡ 32)
+    × (take now.m now.t ≡ xor_bytes (take now.m now.t-initial) (take now.m now.u))
+    × (drop now.m now.t ≡ drop now.m now.t-initial);
+  loop-m-measure = λ now. 32 - now.m;
+}

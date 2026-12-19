@@ -1,0 +1,246 @@
+{
+  "contract_locks": {},
+  "exceptions": {
+    "//tls/verdict:tls_verdict": {
+      "--axiom": [
+        "cascabel_tls_ffi"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc.tests": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core.tests": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std.tests": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    }
+  },
+  "foreign_verdict": {
+    "sha256": "aa9f34db6bfc67edda23d259bf2da583014203b5bf23f101295aaeb5d8322306",
+    "symbols": [
+      "cascabel_tls_ffi::ClientConfig::impl-Drop::drop",
+      "cascabel_tls_ffi::ServerConfig::impl-Drop::drop",
+      "cascabel_tls_ffi::Session::impl-Drop::drop",
+      "cascabel_tls_ffi::server_config_error",
+      "cascabel_tls_ffi::server_config_new",
+      "cascabel_tls_ffi::session_error",
+      "cascabel_tls_ffi::session_feed",
+      "cascabel_tls_ffi::session_new_server",
+      "cascabel_tls_ffi::session_take_tls"
+    ]
+  },
+  "native_rules": {
+    "//tls/ffi:cascabel_tls_ffi_shims_crate": "rust_library",
+    "//tls/rust:cascabel_tls_rs": "rust_library",
+    "//tls/verdict:tls_verdict_shims_crate": "rust_library"
+  },
+  "proof_targets": {
+    "//tls/ffi:cascabel_tls_ffi": {
+      "kind": "_library",
+      "requires": [
+        "//tls/ffi:cascabel_tls_ffi.tests",
+        "//tls/ffi:cascabel_tls_ffi_shims",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//tls/ffi:cascabel_tls_ffi.tests": {
+      "kind": "_library",
+      "requires": [
+        "//tls/ffi:cascabel_tls_ffi_shims",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//tls/pure:cascabel_tls_pure": {
+      "kind": "_library",
+      "requires": [
+        "//tls/pure:cascabel_tls_pure.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//tls/pure:cascabel_tls_pure.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//tls/verdict:tls_verdict": {
+      "kind": "_conditional_binary",
+      "requires": [
+        "//tls/verdict:tls_verdict.crate"
+      ]
+    },
+    "//tls/verdict:tls_verdict.crate": {
+      "kind": "_library",
+      "requires": [
+        "//tls/ffi:cascabel_tls_ffi",
+        "//tls/pure:cascabel_tls_pure",
+        "//tls/verdict:tls_verdict.tests",
+        "//tls/verdict:tls_verdict_shims",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//tls/verdict:tls_verdict.tests": {
+      "kind": "_library",
+      "requires": [
+        "//tls/ffi:cascabel_tls_ffi",
+        "//tls/pure:cascabel_tls_pure",
+        "//tls/verdict:tls_verdict_shims",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "@@rattle+//library/access:access": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/access:access.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/alloc:alloc.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/global:global"
+      ]
+    },
+    "@@rattle+//library/core:core": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core.tests"
+      ]
+    },
+    "@@rattle+//library/core:core.tests": {
+      "kind": "_library",
+      "requires": []
+    },
+    "@@rattle+//library/global:global": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/global:global.tests"
+      ]
+    },
+    "@@rattle+//library/global:global.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core"
+      ]
+    },
+    "@@rattle+//library/heap:heap": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/core:core",
+        "@rattle//library/heap:heap.tests",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/heap:heap.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/os:os": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/os:os.tests"
+      ]
+    },
+    "@@rattle+//library/os:os.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core"
+      ]
+    },
+    "@@rattle+//library/std:std": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/alloc:alloc",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global",
+        "@rattle//library/heap:heap",
+        "@rattle//library/os:os",
+        "@rattle//library/std:std.tests"
+      ]
+    },
+    "@@rattle+//library/std:std.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/alloc:alloc",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global",
+        "@rattle//library/heap:heap",
+        "@rattle//library/os:os"
+      ]
+    }
+  },
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "target": "//tls/verdict:tls_verdict"
+}

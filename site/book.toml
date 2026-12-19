@@ -1,0 +1,23 @@
+# The docs site for cascabel.dev. Build it with ./site/build.sh, which stages
+# the pages from docs/ into build/src and runs mdBook over them.
+[book]
+title = "Cascabel"
+description = "A web framework for Rattle: typed pages, routes, forms and push, with proved guarantees."
+language = "en"
+src = "build/src"
+
+[build]
+build-dir = "build/html"
+create-missing = false
+
+[output.html]
+site-url = "/"
+cname = "cascabel.dev"
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/cascabel.css"]
+no-section-label = true
+# Add git-repository-url = "https://github.com/jsl/cascabel" once the repository is public.
+
+[output.html.search]
+limit-results = 20

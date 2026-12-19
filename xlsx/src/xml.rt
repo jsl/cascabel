@@ -1,0 +1,197 @@
+//! XML text: escaping, what text a cell may hold, and decimal digits.
+//!
+//! `push_escaped` is the only way text reaches a part: every byte that could end a text node
+//! or an attribute value (`&`, `<`, `>`, `"`, `'`) becomes an entity, and TAB, LF and CR
+//! become character references, so a parser hands back exactly the bytes written (a raw CR
+//! or LF would be normalised away, in an attribute even a TAB). The same escaping is right
+//! for element text and for attribute values, so no caller has to choose.
+//!
+//! Spreadsheet strings have one more escape on top of XML (ECMA-376 Part 1, ST_Xstring):
+//! a reader turns `_xHHHH_` into the character U+HHHH. `protect` uses it both ways: it
+//! writes the `_` of every literal `_xHHHH_` as `_x005F_`, so text that happens to look like
+//! the escape reads back as itself, and it writes each character XML 1.0 cannot carry (a
+//! control character other than TAB, LF and CR, and U+FFFE / U+FFFF) as its `_xHHHH_`
+//! escape, so any text reads back as itself and nothing is refused for its characters.
+
+use cascabel_money::pow10;
+
+/// Whether `b` starts a formula when typed into a spreadsheet: `=`, `+`, `-` or `@`.
+#[total]
+pub fn is_formula_start(b: u8) -> bool
+    ensures { result ≡ specs.formula_start b }
+{
+    b == 61 || b == 43 || b == 45 || b == 64
+}
+
+/// Appends `text` escaped: `&` `<` `>` `"` `'` as entities, TAB LF CR as character
+/// references, every other byte as is.
+#[total]
+pub fn push_escaped(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.escape text.now }
+{
+    for &b in text {
+        if b == 38 {
+            out.extend_from_slice(b"&amp;");
+        } else if b == 60 {
+            out.extend_from_slice(b"&lt;");
+        } else if b == 62 {
+            out.extend_from_slice(b"&gt;");
+        } else if b == 34 {
+            out.extend_from_slice(b"&quot;");
+        } else if b == 39 {
+            out.extend_from_slice(b"&apos;");
+        } else if b == 9 {
+            out.extend_from_slice(b"&#9;");
+        } else if b == 10 {
+            out.extend_from_slice(b"&#10;");
+        } else if b == 13 {
+            out.extend_from_slice(b"&#13;");
+        } else {
+            out.push(b);
+        }
+    }
+}
+
+/// `text` escaped, as `push_escaped` writes it.
+#[total]
+pub fn escape(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.escape text.now }
+    ensures safe { specs.markup_free result ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_escaped(&mut out, text);
+    out
+}
+
+/// Whether `b` is an ASCII hexadecimal digit.
+#[total]
+fn is_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+/// Whether `text` holds `_xHHHH_` starting at `at`.
+#[total]
+pub(crate) fn escape_like_at(text: &[u8], at: usize) -> bool {
+    if at >= text.len() || text.len() - at < 7 {
+        return false;
+    }
+    text[at] == 95 && text[at + 1] == 120 && is_hex(text[at + 2]) && is_hex(text[at + 3]) && is_hex(text[at + 4])
+        && is_hex(text[at + 5]) && text[at + 6] == 95
+}
+
+/// Whether `text` holds `_xHHHH_` anywhere (text a reader would unescape).
+#[total]
+pub fn holds_escape_like(text: &[u8]) -> bool {
+    let mut i: usize = 0;
+    while i < text.len() {
+        if escape_like_at(text, i) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The ASCII hexadecimal digit (upper case) of `n` (below 16).
+#[total]
+fn hex_digit(n: u8) -> u8
+    requires { n < 16 }
+{
+    if n < 10 {
+        48 + n
+    } else {
+        55 + n
+    }
+}
+
+/// `text` as spreadsheet string content (ST_Xstring): the `_` of every literal `_xHHHH_`
+/// written `_x005F_`, every control character other than TAB, LF and CR written `_x00HH_`,
+/// and U+FFFE / U+FFFF written `_xFFFE_` / `_xFFFF_`; every other byte as is. A reader's
+/// ST_Xstring unescaping gives `text` back, and the result holds only characters XML 1.0
+/// allows (`valid_text`).
+#[total]
+pub fn protect(text: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < text.len() {
+        let b = text[i];
+        if escape_like_at(text, i) {
+            out.extend_from_slice(b"_x005F_");
+            i += 1;
+        } else if b < 32 && b != 9 && b != 10 && b != 13 {
+            out.extend_from_slice(b"_x00");
+            out.push(hex_digit(b / 16));
+            out.push(hex_digit(b % 16));
+            out.push(95);
+            i += 1;
+        } else if b == 0xEF && text.len() - i >= 3 && text[i + 1] == 0xBF && (text[i + 2] == 0xBE || text[i + 2] == 0xBF) {
+            if text[i + 2] == 0xBE {
+                out.extend_from_slice(b"_xFFFE_");
+            } else {
+                out.extend_from_slice(b"_xFFFF_");
+            }
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Whether `text` (UTF-8) holds only characters XML 1.0 allows: no control character other
+/// than TAB, LF and CR, and neither U+FFFE nor U+FFFF (bytes EF BF BE, EF BF BF).
+#[total]
+pub fn valid_text(text: &[u8]) -> bool {
+    let mut i: usize = 0;
+    while i < text.len() {
+        let b = text[i];
+        if b < 32 && b != 9 && b != 10 && b != 13 {
+            return false;
+        }
+        if b == 0xEF && text.len() - i >= 3 && text[i + 1] == 0xBF && (text[i + 2] == 0xBE || text[i + 2] == 0xBF) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The length of UTF-8 `text` in UTF-16 units: one per character, two for a character past
+/// U+FFFF (a four-byte sequence), which is how spreadsheets count a cell's length.
+#[total]
+pub fn utf16_len(text: &[u8]) -> usize {
+    let mut n: usize = 0;
+    for &b in text {
+        if b < 128 || b >= 192 {
+            n = n.saturating_add(1);
+        }
+        if b >= 240 {
+            n = n.saturating_add(1);
+        }
+    }
+    n
+}
+
+/// Appends `n` (below 10^18) in decimal, with no leading zeros; `0` for zero.
+#[total]
+pub fn push_u64(out: &mut Vec<u8>, n: u64)
+    requires { n ≤ 999999999999999999 }
+    ensures { out.new ≡ out.old ++ specs.whole n }
+{
+    if n == 0 {
+        out.push(48);
+        return;
+    }
+    let m = n as u128;
+    let mut started = false;
+    let mut i: u8 = 18;
+    while i > 0 {
+        i -= 1;
+        let digit = ((m / pow10(i)) % 10) as u8;
+        if started || digit != 0 {
+            out.push(48 + digit);
+            started = true;
+        }
+    }
+}

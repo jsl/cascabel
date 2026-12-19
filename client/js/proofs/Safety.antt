@@ -1,0 +1,30 @@
+-- The literal lemma of DESIGN.md §5: whatever `text` is (valid UTF-8 or not), the bytes
+-- that `push_js_string` puts between the quotes hold no `"` that is not preceded by an odd
+-- run of `\`, no line break, and none of `< > &`, and they end with an even run of `\`
+-- so the closing quote is not escaped. So a literal never ends early and never holds
+-- `</script` or `<!--`.
+--
+-- `lit_safe` reads the bytes left to right; `odd` says whether an odd run of `\` stands
+-- just before.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from Rattle.client_js.specs.Js use js_escape, js_escape_byte, u_escape, hex_digit
+
+abbrev pub bad_byte : ℕ → Bool
+bad_byte b = eqb b 10 || eqb b 13 || eqb b 60 || eqb b 62 || eqb b 38
+
+abbrev pub lit_safe : Bool → List ℕ → Bool
+lit_safe odd [] = not odd
+lit_safe odd (b ∷ rest) = cond (eqb b 34 && not odd) false (cond (bad_byte b) false (lit_safe (eqb b 92 && not odd) rest))
+
+-- One byte's escape, followed by anything, is as safe as what follows.
+pub escape_byte-safe : (b : ℕ) (rest : List ℕ) → lit_safe false (js_escape_byte b ++ rest) ≡ lit_safe false rest
+escape_byte-safe b rest = grind
+
+pub js_escape-safe : (text : List ℕ) → lit_safe false (js_escape text) ≡ true
+js_escape-safe [] = refl
+js_escape-safe (b ∷ rest) = escape_byte-safe b (js_escape rest) ∙ js_escape-safe rest

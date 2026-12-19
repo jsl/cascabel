@@ -1,0 +1,336 @@
+//! Zone rules, offset lookup and local-time resolution.
+
+use cascabel_civil::{CivilError, Date, DateTime, Instant, Offset};
+use cascabel_civil::date::days_in_month;
+
+ghost { from Rattle.cascabel_civil.types use error-CivilError as CivilErrorT };
+
+/// Seconds from 0001-01-01T00:00:00Z to the last supported second, 9999-12-31T23:59:59Z.
+const MAX_SECOND: u64 = 315537897599;
+
+/// What a zone's clocks read during one stretch of time: the offset from UTC, whether it is
+/// daylight saving time, and the abbreviation (`EST`, `CEST`, `-05`).
+#[derive(Clone, Copy)]
+pub struct Period {
+    pub(crate) biased: u32,
+    pub(crate) dst: bool,
+    pub(crate) abbr: &'static str,
+    ghost ok: { 0 < biased × biased < 172800 },
+}
+
+/// The moment (seconds since 0001-01-01T00:00:00Z) from which `period` holds.
+#[derive(Clone, Copy)]
+pub struct Transition {
+    pub(crate) at: u64,
+    pub(crate) period: Period,
+}
+
+/// A day of a POSIX rule, `Mm.w.d/time`: weekday `weekday` (0 = Sunday) of week `week` (1 to 4,
+/// or 5 for the last) of `month`, at `time` seconds after local midnight.
+#[derive(Clone, Copy)]
+pub struct RuleDay {
+    pub(crate) month: u32,
+    pub(crate) week: u32,
+    pub(crate) weekday: u32,
+    pub(crate) time: u32,
+    ghost ok: { 1 ≤ month × month ≤ 12 × 1 ≤ week × week ≤ 5 × weekday < 7 × time < 604800 },
+}
+
+/// A yearly daylight-saving rule: `dst` from `start` (read on standard time) until `end` (read
+/// on daylight time), `std` otherwise.
+#[derive(Clone, Copy)]
+pub struct Rule {
+    pub(crate) std: Period,
+    pub(crate) dst: Period,
+    pub(crate) start: RuleDay,
+    pub(crate) end: RuleDay,
+}
+
+/// A time zone: the period before its first transition, its transitions in increasing order,
+/// and the rule that decides from its last transition on (`None`: the last period lasts).
+pub struct Zone {
+    pub(crate) name: &'static str,
+    pub(crate) initial: Period,
+    pub(crate) transitions: &'static [Transition],
+    pub(crate) rule: Option<Rule>,
+    pub(crate) rule_text: &'static str,
+}
+
+/// How a wall-clock reading falls in a zone.
+#[derive(Clone, Copy)]
+pub enum LocalResult {
+    /// Exactly one instant reads so.
+    Single(Instant),
+    /// Clocks went back, so two instants read so; the earlier first.
+    Ambiguous(Instant, Instant),
+    /// Clocks went forward over it, so no instant reads so. The first instant is the reading
+    /// taken with the offset after the change (it falls before the change), the second with the
+    /// offset before it (after the change); the clocks jumped between the two.
+    Gap(Instant, Instant),
+}
+
+/// What to do with a reading that is ambiguous or skipped. There is no default: an app states
+/// one in its declaration, and `describe` shows it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Disambiguation {
+    /// As RFC 5545 and JavaScript's Temporal: the earlier of two, and across a gap the later.
+    Compatible,
+    /// The earlier instant in both cases.
+    Earlier,
+    /// The later instant in both cases.
+    Later,
+    /// Refuse both, with `LocalTimeAmbiguous` or `LocalTimeSkipped`.
+    Reject,
+}
+
+impl Disambiguation {
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Disambiguation::Compatible => "compatible",
+            Disambiguation::Earlier => "earlier",
+            Disambiguation::Later => "later",
+            Disambiguation::Reject => "reject",
+        }
+    }
+}
+
+impl Period {
+    #[total]
+    pub fn offset(self) -> Offset {
+        match Offset::from_biased_seconds(self.biased) {
+            Some(o) => o,
+            None => Offset::utc(),
+        }
+    }
+
+    #[total]
+    pub fn is_dst(self) -> bool {
+        self.dst
+    }
+
+    #[total]
+    pub fn abbreviation(self) -> &'static str {
+        self.abbr
+    }
+}
+
+/// The period of a transition table at second `t`: the period of the last transition at or
+/// before `t` (scanning stops at the first later one), or `initial` if there is none.
+#[total]
+fn table_period(initial: Period, transitions: &[Transition], t: u64) -> Period
+    ensures { result ≡ specs.table_period initial transitions.now t }
+{
+    let mut current = initial;
+    for tr in transitions {
+        if tr.at > t {
+            break;
+        }
+        current = tr.period;
+    }
+    current
+}
+
+/// The day number (days since 0001-01-01) of a rule's day in `year`.
+#[total]
+fn rule_day(year: u32, rd: RuleDay) -> u32
+    requires { 1 ≤ year × year ≤ 9999 }
+    ensures in_month {
+        specs.days_of year rd.month 1 ≤ result × result < specs.days_of year rd.month 1 + specs.days_in_month year rd.month
+    }
+    ensures weekday { (result + 1) % 7 ≡ rd.weekday }
+{
+    let first = match Date::new(year, rd.month, 1) {
+        Ok(d) => d.day_number(),
+        Err(_) => 0,
+    };
+    let length = days_in_month(year, rd.month);
+    // Day 0 was a Monday, so (n + 1) % 7 is the weekday with 0 = Sunday.
+    let first_weekday = (first + 1) % 7;
+    let day = first + (rd.weekday + 7 - first_weekday) % 7 + 7 * (rd.week - 1);
+    if day + 1 > first + length { day - 7 } else { day }
+}
+
+/// The second (since 0001-01-01T00:00:00Z) at which a rule's day and time arrive on a clock
+/// running at `biased` (offset plus 86400); 0 if that is before the start.
+#[total]
+fn rule_second(year: u32, rd: RuleDay, biased: u32) -> u64
+    requires { 1 ≤ year × year ≤ 9999 }
+{
+    let local: u64 = rule_day(year, rd) as u64 * 86400 + rd.time as u64 + 86400;
+    if local < biased as u64 { 0 } else { local - biased as u64 }
+}
+
+/// The period that a rule gives at second `t`.
+#[total]
+fn rule_period(rule: Rule, t: u64) -> Period
+    requires { t ≤ 315537897599 }
+{
+    // The year is that of the standard-time reading of t.
+    let shifted: u64 = t + rule.std.biased as u64;
+    let day: u64 = if shifted < 86400 { 0 } else { (shifted - 86400) / 86400 };
+    let date = match Date::from_day_number(if day > 3652058 { 3652058 } else { day as u32 }) {
+        Some(d) => d,
+        None => Date::max(),
+    };
+    let year = date.year();
+    let start = rule_second(year, rule.start, rule.std.biased);
+    let end = rule_second(year, rule.end, rule.dst.biased);
+    if start < end {
+        if start <= t && t < end { rule.dst } else { rule.std }
+    } else if end <= t && t < start {
+        rule.std
+    } else {
+        rule.dst
+    }
+}
+
+impl Zone {
+    /// The IANA name, such as `Europe/Madrid`.
+    #[total]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The final rule as tzdata writes it (a POSIX TZ string such as `CET-1CEST,M3.5.0,M10.5.0/3`).
+    #[total]
+    pub fn rule_text(&self) -> &'static str {
+        self.rule_text
+    }
+
+    /// How many transitions the table keeps before the rule takes over.
+    #[total]
+    pub fn transition_count(&self) -> usize {
+        self.transitions.len()
+    }
+
+    /// The period in effect at second `t` (since 0001-01-01T00:00:00Z).
+    #[total]
+    fn period_at_second(&self, t: u64) -> Period
+        requires { t ≤ 315537897599 }
+    {
+        let n = self.transitions.len();
+        let after_table = n == 0 || self.transitions[n - 1].at <= t;
+        match self.rule {
+            Some(rule) => {
+                if after_table { rule_period(rule, t) } else { table_period(self.initial, self.transitions, t) }
+            }
+            None => table_period(self.initial, self.transitions, t),
+        }
+    }
+
+    /// The offset, DST flag and abbreviation in effect at `instant`. Total: every instant has
+    /// exactly one.
+    #[total]
+    pub fn period_at(&self, instant: Instant) -> Period {
+        self.period_at_second((instant.nanos_since_start() / 1000000000) as u64)
+    }
+
+    /// The UTC offset in effect at `instant`.
+    #[total]
+    pub fn offset_at(&self, instant: Instant) -> Offset {
+        self.period_at(instant).offset()
+    }
+
+    /// The wall-clock reading in this zone at `instant`, or `OutOfRange` past 9999-12-31 or
+    /// before 0001-01-01 on that clock.
+    #[total]
+    pub fn to_local(&self, instant: Instant) -> Result<DateTime, CivilError> {
+        instant.to_offset(self.offset_at(instant))
+    }
+
+    /// The instant that `local` names here, if `period` is in effect then.
+    #[total]
+    fn reads_as(&self, local: DateTime, period: Period) -> Option<Instant> {
+        match local.at_offset(period.offset()) {
+            Ok(u) => {
+                if self.period_at(u).biased == period.biased { Some(u) } else { None }
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Every instant that reads as `local` on this zone's clocks: one, two (clocks went back) or
+    /// none (clocks went forward). `OutOfRange` if a candidate instant would fall outside
+    /// 0001-01-01..9999-12-31. Each `Single` and `Ambiguous` instant is checked here to read as
+    /// `local`; that no other instant does is tested against Python's zoneinfo, not proved.
+    #[total]
+    pub fn from_local(&self, local: DateTime) -> Result<LocalResult, CivilError> {
+        // Offsets are under a day, so any instant that reads as `local` lies within a day of
+        // `local` read as UTC; take the periods in effect a day before and a day after.
+        let l: u64 = (local.nanos_since_start() / 1000000000) as u64;
+        let before = self.period_at_second(if l < 86400 { 0 } else { l - 86400 });
+        let after = self.period_at_second(if l > MAX_SECOND - 86400 { MAX_SECOND } else { l + 86400 });
+        let first = self.reads_as(local, before);
+        let second = self.reads_as(local, after);
+        match (first, second) {
+            (Some(a), Some(b)) => {
+                if before.biased == after.biased {
+                    Ok(LocalResult::Single(a))
+                } else if a.is_before(b) {
+                    Ok(LocalResult::Ambiguous(a, b))
+                } else {
+                    Ok(LocalResult::Ambiguous(b, a))
+                }
+            }
+            (Some(a), None) => Ok(LocalResult::Single(a)),
+            (None, Some(b)) => Ok(LocalResult::Single(b)),
+            (None, None) => {
+                let a = local.at_offset(after.offset())?;
+                let b = local.at_offset(before.offset())?;
+                if a.is_before(b) { Ok(LocalResult::Gap(a, b)) } else { Ok(LocalResult::Gap(b, a)) }
+            }
+        }
+    }
+
+    /// `from_local`, then the declared policy for the two DST cases.
+    #[total]
+    pub fn resolve(&self, local: DateTime, policy: Disambiguation) -> Result<Instant, CivilError> {
+        let r = self.from_local(local)?;
+        r.resolve(policy)
+    }
+}
+
+impl LocalResult {
+    /// The instant under `policy`.
+    #[total]
+    pub fn resolve(self, policy: Disambiguation) -> Result<Instant, CivilError>
+        ensures single { (u : ℕ) → self ≡ types.zone-LocalResult.Single u → result ≡ Ok u }
+        ensures reject_ambiguous {
+            (a b : ℕ) → self ≡ types.zone-LocalResult.Ambiguous a b → policy ≡ types.zone-Disambiguation.Reject →
+                result ≡ Err CivilErrorT.LocalTimeAmbiguous
+        }
+        ensures reject_gap {
+            (a b : ℕ) → self ≡ types.zone-LocalResult.Gap a b → policy ≡ types.zone-Disambiguation.Reject →
+                result ≡ Err CivilErrorT.LocalTimeSkipped
+        }
+        ensures earlier {
+            (a b : ℕ) → policy ≡ types.zone-Disambiguation.Earlier →
+                (self ≡ types.zone-LocalResult.Ambiguous a b → result ≡ Ok a) × (self ≡ types.zone-LocalResult.Gap a b → result ≡ Ok a)
+        }
+        ensures later {
+            (a b : ℕ) → policy ≡ types.zone-Disambiguation.Later →
+                (self ≡ types.zone-LocalResult.Ambiguous a b → result ≡ Ok b) × (self ≡ types.zone-LocalResult.Gap a b → result ≡ Ok b)
+        }
+        ensures compatible {
+            (a b : ℕ) → policy ≡ types.zone-Disambiguation.Compatible →
+                (self ≡ types.zone-LocalResult.Ambiguous a b → result ≡ Ok a) × (self ≡ types.zone-LocalResult.Gap a b → result ≡ Ok b)
+        }
+    {
+        match self {
+            LocalResult::Single(u) => Ok(u),
+            LocalResult::Ambiguous(a, b) => match policy {
+                Disambiguation::Compatible => Ok(a),
+                Disambiguation::Earlier => Ok(a),
+                Disambiguation::Later => Ok(b),
+                Disambiguation::Reject => Err(CivilError::LocalTimeAmbiguous),
+            },
+            LocalResult::Gap(a, b) => match policy {
+                Disambiguation::Compatible => Ok(b),
+                Disambiguation::Earlier => Ok(a),
+                Disambiguation::Later => Ok(b),
+                Disambiguation::Reject => Err(CivilError::LocalTimeSkipped),
+            },
+        }
+    }
+}

@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Fernet tokens: plain Rattle (crate root src/lib.rt: aes, cbc, b64, token, declare) plus two
+# Rust-dialect modules (src/random.rt, OS randomness; src/vectors.rs, the test vectors).
+# The contracts are drafted and this crate has no loop invariants or answers yet, so a build
+# does not prove it: PROOF-STATUS.md records what a verified build said. shell/ (env, clock,
+# review), tests/, examples/ and broken/ are not part of the crate.
+rattle_library(
+    name = "cascabel_fernet",
+    deps = [
+        "//crypto:cascabel_crypto",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,12 @@
+[
+  {"name": "next_part searches for the closing delimiter one byte late (a part could hold a delimiter)", "file": "src/multipart.rt", "old": "let found = find(buf, start, b.delim.as_slice());", "new": "let found = find(buf, start + 1, b.delim.as_slice());"},
+  {"name": "find skips its first position", "file": "src/lib.rt", "old": "    let mut i = from;\n    while n - i >= m {", "new": "    let mut i = from + 1;\n    while n - i >= m {"},
+  {"name": "parse lets one part past max_parts", "file": "src/multipart.rt", "old": "if parts.len() >= limits.max_parts {", "new": "if parts.len() > limits.max_parts {"},
+  {"name": "display_name keeps a leading dot", "file": "src/names.rt", "old": "if out.len() > 0 || m != 46 {", "new": "if out.len() > 0 || m != 47 {"},
+  {"name": "display names may contain '/'", "file": "src/names.rt", "old": "(b >= 48 && b <= 57) || b == 95 || b == 45 || b == 46\n", "new": "(b >= 48 && b <= 57) || b == 95 || b == 45 || b == 46 || b == 47\n"},
+  {"name": "content_disposition serves any kind inline when asked", "file": "src/download.rt", "old": "if want_inline && kind.inline_safe() {", "new": "if want_inline {"},
+  {"name": "sniff tries text before the magic numbers", "file": "src/kinds.rt", "old": "    if is_png(content) {\n        Some(Kind::Png)\n    } else if", "new": "    if is_text(content) {\n        Some(Kind::PlainText)\n    } else if is_png(content) {\n        Some(Kind::Png)\n    } else if"},
+  {"name": "hex digits above 9 are upper case (a digest path that from_hex and tail_ok refuse)", "file": "src/paths.rt", "old": "if v < 10 { 48 + v } else { 87 + v }", "new": "if v < 10 { 48 + v } else { 55 + v }"},
+  {"name": "a boundary may contain ';'", "file": "src/multipart.rt", "old": "|| b == 58 || b == 61 || b == 63 || b == 95 || b == 32", "new": "|| b == 58 || b == 59 || b == 61 || b == 63 || b == 95 || b == 32"},
+  {"name": "is_text forgets the control-byte check (ESC, NUL served as text)", "file": "src/kinds.rt", "old": "xs.len() > 0 && no_controls(xs) && is_utf8(xs)", "new": "xs.len() > 0 && is_utf8(xs)"}
+]

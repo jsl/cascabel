@@ -1,0 +1,11 @@
+-- Sizes of checks: every element of an And/Or list is smaller than the list (the termination
+-- goals of pgddl's push_check and push_check_junction). The same lemma as db_query's
+-- proofs/Sizes.antt (`cback_sizes`), which is not visible from another crate.
+
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl
+from Rattle.db_schema.types use check-Check, check-Check-list-back
+from Rattle.db_schema.specs use checks_size, sizes
+
+pub cback_sizes : (l : List check-Check) → checks_size (check-Check-list-back l) ≡ sizes l
+cback_sizes [] = refl
+cback_sizes (y ∷ ys) = let ih = cback_sizes ys in grind

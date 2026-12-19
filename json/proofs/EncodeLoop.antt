@@ -1,0 +1,132 @@
+-- Lemmas for the loops of `encode`: what the work list still has to write (`pending`) and
+-- its weight, when a task is pushed, and the step of the items/members loops.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], length, take, drop, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌
+from std.List use append_assoc, append-nil
+from native.List use get_elem?, drop-length
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, with_last
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.cascabel_json.types use Task
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, jnull, jbool, jnum, jstr, jarr, jobj, encode, encode_string, encode_items, items_tail, encode_members, members_tail, items_of, members_of
+from Rattle.cascabel_json.specs.Encoding use
+    task_text, pending, weight, items_weight, members_weight, task_weight, tasks_weight, items_part, members_part
+
+pub pending-snoc : (l : List (Task JValue)) (t : Task JValue) → pending (l ++ [ t ]) ≡ task_text t ++ pending l
+pending-snoc [] t = grind (append-nil)
+pending-snoc (x ∷ l) t = let r = pending-snoc l t in grind (r, append_assoc)
+
+pub tasks_weight-snoc : (l : List (Task JValue)) (t : Task JValue) → tasks_weight (l ++ [ t ]) ≡ tasks_weight l + task_weight t
+tasks_weight-snoc [] t = grind
+tasks_weight-snoc (x ∷ l) t = let r = tasks_weight-snoc l t in omega only r
+
+pub items_weight-snoc : (l : List JValue) (x : JValue)
+    → items_weight (items_of (l ++ [ x ])) ≡ items_weight (items_of l) + weight x + 1
+items_weight-snoc [] x = grind
+items_weight-snoc (y ∷ l) x = let r = items_weight-snoc l x in omega only r
+
+pub members_weight-snoc : (l : List (List ℕ × JValue)) (m : List ℕ × JValue)
+    → members_weight (members_of (l ++ [ m ])) ≡ members_weight (members_of l) + weight m.1 + 2
+members_weight-snoc [] m = grind
+members_weight-snoc (y ∷ l) m = let r = members_weight-snoc l m in omega only r
+
+pub items_part-full : (xs : List JValue) → items_part (length xs) xs ≡ []
+items_part-full [] = refl
+items_part-full (x ∷ xs) = grind (drop-length)
+
+pub members_part-full : (ms : List (List ℕ × JValue)) → members_part (length ms) ms ≡ []
+members_part-full [] = refl
+members_part-full (m ∷ ms) = grind (drop-length)
+
+-- One turn of the items loop: item `i` is pushed, after a `,` once `i > 0`.
+pub items_part-last : (xs : List JValue) (x : JValue) → get_elem? xs 0 ≡ Some x
+    → items_part 0 xs ≡ encode x ++ items_part 1 xs
+items_part-last xs x at = let d = drop_next xs 0 at in grind (d)
+
+pub items_part-more : (xs : List JValue) (k : ℕ) (x : JValue) → get_elem? xs (suc k) ≡ Some x
+    → items_part (suc k) xs ≡ 44 ∷ (encode x ++ items_part (suc (suc k)) xs)
+items_part-more xs k x at = let d = drop_next xs (suc k) at in grind (d)
+
+pub members_part-last : (ms : List (List ℕ × JValue)) (m : List ℕ × JValue) → get_elem? ms 0 ≡ Some m
+    → members_part 0 ms ≡ encode_string m.0 ++ (58 ∷ (encode m.1 ++ members_part 1 ms))
+members_part-last ms m at = let d = drop_next ms 0 at in grind (d)
+
+pub members_part-more : (ms : List (List ℕ × JValue)) (k : ℕ) (m : List ℕ × JValue) → get_elem? ms (suc k) ≡ Some m
+    → members_part (suc k) ms ≡ 44 ∷ (encode_string m.0 ++ (58 ∷ (encode m.1 ++ members_part (suc (suc k)) ms)))
+members_part-more ms k m at = let d = drop_next ms (suc k) at in grind (d)
+
+pub items_weight-take : (xs : List JValue) (i : ℕ) (x : JValue) → get_elem? xs i ≡ Some x
+    → items_weight (items_of (take (i + 1) xs)) ≡ items_weight (items_of (take i xs)) + weight x + 1
+items_weight-take xs i x at =
+    let t = take_next xs i at in
+    let w = items_weight-snoc (take i xs) x in
+    grind (t, w)
+
+pub members_weight-take : (ms : List (List ℕ × JValue)) (i : ℕ) (m : List ℕ × JValue) → get_elem? ms i ≡ Some m
+    → members_weight (members_of (take (i + 1) ms)) ≡ members_weight (members_of (take i ms)) + weight m.1 + 2
+members_weight-take ms i m at =
+    let t = take_next ms i at in
+    let w = members_weight-snoc (take i ms) m in
+    grind (t, w)
+
+pub pop_pending : (old new : List (Task JValue)) (t : Task JValue)
+    → get_elem? old (length old - 1) ≡ Some t → new ≡ take (length old - 1) old
+    → pending old ≡ task_text t ++ pending new
+pop_pending old new t at rest =
+    let s = with_last old (length old - 1) (omega) at in
+    let p = pending-snoc (take (length old - 1) old) t in
+    grind (s, p, rest)
+
+pub pop_weight : (old new : List (Task JValue)) (t : Task JValue)
+    → get_elem? old (length old - 1) ≡ Some t → new ≡ take (length old - 1) old
+    → tasks_weight old ≡ tasks_weight new + task_weight t
+pop_weight old new t at rest =
+    let s = with_last old (length old - 1) (omega) at in
+    let p = tasks_weight-snoc (take (length old - 1) old) t in
+    let e1 = ap tasks_weight s in
+    let e2 = ap tasks_weight rest in
+    omega only (p, e1, e2)
+
+pub push_pending : (old new : List (Task JValue)) (t : Task JValue) → new ≡ old ++ [ t ] → pending new ≡ task_text t ++ pending old
+push_pending old new t e = ap pending e ∙ pending-snoc old t
+
+pub push_weight : (old new : List (Task JValue)) (t : Task JValue) → new ≡ old ++ [ t ] → tasks_weight new ≡ tasks_weight old + task_weight t
+push_weight old new t e = ap tasks_weight e ∙ tasks_weight-snoc old t
+
+pub weight-positive : (v : JValue) → 1 ≤ weight v
+weight-positive jnull = omega
+weight-positive (jbool _) = omega
+weight-positive (jnum _) = omega
+weight-positive (jstr _) = omega
+weight-positive (jarr _) = omega
+weight-positive (jobj _) = omega
+
+pub empty_pending : (l : List (Task JValue)) → length l ≡ 0 → pending l ≡ []
+empty_pending [] _ = refl
+empty_pending (x ∷ l) e = absurd (omega only e)
+
+pub items_part-step : (xs : List JValue) (i : ℕ) (x : JValue) → 0 < i → get_elem? xs i ≡ Some x
+    → items_part i xs ≡ 44 ∷ (encode x ++ items_part (i + 1) xs)
+items_part-step xs zero x h _ = absurd (omega only h)
+items_part-step xs (suc k) x _ at =
+    let e : suc k + 1 ≡ suc (suc k) = omega in
+    subst (λ j. items_part (suc k) xs ≡ 44 ∷ (encode x ++ items_part j xs)) (sym e) (items_part-more xs k x at)
+
+pub items_part-first : (xs : List JValue) (i : ℕ) (x : JValue) → i ≤ 0 → get_elem? xs i ≡ Some x
+    → items_part i xs ≡ encode x ++ items_part (i + 1) xs
+items_part-first xs zero x _ at = items_part-last xs x at
+items_part-first xs (suc k) x h _ = absurd (omega only h)
+
+pub members_part-step : (ms : List (List ℕ × JValue)) (i : ℕ) (m : List ℕ × JValue) → 0 < i → get_elem? ms i ≡ Some m
+    → members_part i ms ≡ 44 ∷ (encode_string m.0 ++ (58 ∷ (encode m.1 ++ members_part (i + 1) ms)))
+members_part-step ms zero m h _ = absurd (omega only h)
+members_part-step ms (suc k) m _ at =
+    let e : suc k + 1 ≡ suc (suc k) = omega in
+    subst (λ j. members_part (suc k) ms ≡ 44 ∷ (encode_string m.0 ++ (58 ∷ (encode m.1 ++ members_part j ms)))) (sym e)
+      (members_part-more ms k m at)
+
+pub members_part-first : (ms : List (List ℕ × JValue)) (i : ℕ) (m : List ℕ × JValue) → i ≤ 0 → get_elem? ms i ≡ Some m
+    → members_part i ms ≡ encode_string m.0 ++ (58 ∷ (encode m.1 ++ members_part (i + 1) ms))
+members_part-first ms zero m _ at = members_part-last ms m at
+members_part-first ms (suc k) m h _ = absurd (omega only h)

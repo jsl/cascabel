@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_flash: signed one-shot flash messages and typed error pages. Plain Rattle with
+# contracts (crate root src/lib.rt and its modules src/*.rt, specs in specs/, proofs in proofs/).
+# A build proves it; what is proved is in PROOF-STATUS.md and status.json. tests/ is the
+# self-check binary, examples/ the USAGE.md example, broken/ the must-not-compile demos; none
+# is part of the crate. It depends on //json nowhere, so its verdict is its own.
+rattle_library(
+    name = "cascabel_flash",
+    deps = [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

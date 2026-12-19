@@ -1,0 +1,20 @@
+-- Proofs for crate `cascabel_css`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //css:cascabel_css` (tools/agent/check css runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from native.List use take-length
+from Rattle.cascabel_css.crate.proofs.Lemmas use
+    eq_bytes-refl, eq_bytes-sound, mem_bytes-snoc-self, class_list-append, class_list-class_name,
+    eq_bytes-length, all_found-snoc, words-join, words-class_name
+
+pub ruleset default_tactic =
+    (auto, with_lists, append-nil, append_assoc, eq_bytes-refl, eq_bytes-sound, mem_bytes-snoc-self,
+     class_list-append, class_list-class_name, take_next, take-length, eq_bytes-length, all_found-snoc, words-join, words-class_name)

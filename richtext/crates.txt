@@ -1,0 +1,8 @@
+# The lines the root build.sh needs for richtext/ (NAME PATH DEP...; see tools/agent/README.md).
+crate cascabel_richtext richtext/src/lib.rt core std cascabel_core
+bin richtext_check richtext/tests/self_check.rs core std cascabel_core cascabel_richtext
+bin richtext_example richtext/examples/minimal.rs core std cascabel_core cascabel_richtext
+#! selfcheck richtext_example --demo
+#! expect richtext_example richtext example: ok
+bin richtext_render richtext/tools/render.rs core std cascabel_core cascabel_richtext
+#! selfcheck richtext_render skip

@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The socket shell of the TLS building block (src/lib.rs, Rust dialect). The foreign code is
+# below it in //tls/ffi (rust_deps on //tls/rust); the proved decisions are //tls/pure.
+# Blocked like //server:cascabel, which it depends on (docs/guarantees.md); the scripts in
+# scripts/ build and test it unproved. src/check.rs is the in-memory self-check.
+rattle_library(
+    name = "cascabel_tls",
+    deps = [
+        "//server:cascabel",
+        "//tls/ffi:cascabel_tls_ffi",
+        "//tls/pure:cascabel_tls_pure",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

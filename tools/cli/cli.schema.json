@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cascabel-cli/1",
+  "title": "cascabel --json output",
+  "description": "Every cascabel command with --json prints one envelope object (dev: JSON Lines of #/$defs/dev_event, then one envelope). `data` depends on `command` and on success; #/$defs/data_COMMAND describes it when ok is true. Field meanings: tools/cli/README.md.",
+  "type": "object",
+  "required": ["schema", "command", "ok", "exit", "code", "message", "next", "root", "dir", "data"],
+  "properties": {
+    "schema": {"const": "cascabel-cli/1"},
+    "command": {"enum": ["new", "build", "dev", "test", "check", "verify", "migrate", "status", "doctor", "help", "cascabel"]},
+    "ok": {"type": "boolean", "description": "the gate passed; equals exit == 0"},
+    "exit": {"enum": [0, 1, 2], "description": "the process exit status: 0 ok, 1 a gate did not pass, 2 usage or environment"},
+    "code": {"type": ["string", "null"], "description": "null when ok; else a stable code (README, Error codes)"},
+    "message": {"type": "string", "description": "one line"},
+    "next": {"type": ["string", "null"], "description": "one line: what to do next"},
+    "root": {"type": ["string", "null"], "description": "the Cascabel checkout used"},
+    "dir": {"type": ["string", "null"], "description": "the folder acted on, relative to root when inside it"},
+    "data": {"type": "object"}
+  },
+  "$defs": {
+    "diagnostic": {
+      "type": "object",
+      "required": ["tool", "severity", "file", "line", "kind", "message"],
+      "properties": {
+        "tool": {"type": "string"}, "severity": {"type": "string"},
+        "file": {"type": ["string", "null"]}, "line": {"type": ["integer", "null"]},
+        "kind": {"type": "string"}, "message": {"type": "string"}, "hint": {"type": ["string", "null"]}
+      }
+    },
+    "build": {
+      "type": "object",
+      "required": ["status", "out", "binaries", "own_crates", "own_binaries", "order", "stepped", "failed", "diagnostics", "notes", "commands", "log"],
+      "properties": {
+        "status": {"enum": ["passed", "failed", "skipped", "error"]},
+        "out": {"type": "string"},
+        "binaries": {"type": "array", "items": {"type": "object", "required": ["name", "path"],
+                     "properties": {"name": {"type": "string"}, "path": {"type": "string"}}}},
+        "own_crates": {"type": "array", "items": {"type": "string"}},
+        "own_binaries": {"type": "array", "items": {"type": "string"}},
+        "order": {"type": "array", "items": {"type": "string"}, "description": "every crate the folder needs, dependencies first"},
+        "stepped": {"type": "array", "items": {"type": "string"}},
+        "failed": {"type": "array", "items": {"type": "string"}},
+        "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}},
+        "notes": {"type": "array", "items": {"type": "string"}},
+        "commands": {"type": "array", "items": {"type": "object", "required": ["what", "exit", "seconds"]}},
+        "log": {"type": "string"}
+      }
+    },
+    "data_new": {
+      "type": "object",
+      "required": ["kind", "name", "dir", "files", "manifest", "crate"],
+      "properties": {
+        "kind": {"enum": ["app", "crate"]}, "name": {"type": "string"}, "dir": {"type": "string"},
+        "files": {"type": "array", "items": {"type": "string"}}, "manifest": {"type": "string"},
+        "crate": {"type": ["string", "null"]}
+      }
+    },
+    "data_build": {"$ref": "#/$defs/build"},
+    "data_test": {
+      "type": "object",
+      "required": ["report", "order", "notes"],
+      "properties": {
+        "report": {"type": "object", "description": "the tools/agent/check report, unchanged (tools/agent/report.schema.json)"},
+        "order": {"type": "array", "items": {"type": "string"}},
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "data_check": {"$ref": "#/$defs/data_test"},
+    "verify_target": {
+      "type": "object",
+      "required": ["target", "verdict", "failed_step", "blocked_by", "axioms", "unproved_modules", "open_goals", "log"],
+      "properties": {
+        "target": {"type": "string"},
+        "verdict": {"enum": ["proved", "built_unproved", "failed", "blocked", "not_analysed", "missing"]},
+        "failed_step": {"type": ["string", "null"]},
+        "blocked_by": {"type": "array", "items": {"type": "string"}},
+        "axioms": {"type": "array", "items": {"type": "string"}},
+        "unproved_modules": {"type": "array", "items": {"type": "string"}},
+        "open_goals": {"type": "object"},
+        "log": {"type": ["string", "null"]}
+      }
+    },
+    "data_verify": {
+      "type": "object",
+      "required": ["targets", "counts", "proof", "next_actions", "diagnostics", "command", "logs", "unrequested_rows", "meaning"],
+      "properties": {
+        "targets": {"type": "array", "items": {"$ref": "#/$defs/verify_target"}},
+        "counts": {"type": "object", "required": ["proved", "built_unproved", "failed", "blocked", "not_analysed", "missing"]},
+        "proof": {"type": "array", "items": {"type": "object"}},
+        "next_actions": {"type": "array", "items": {"type": "object", "required": ["action", "text"]}},
+        "diagnostics": {"type": "array"},
+        "command": {"type": "array", "items": {"type": "string"}},
+        "logs": {"type": "string"},
+        "unrequested_rows": {"type": "array", "items": {"type": "string"}},
+        "meaning": {"type": "string"}
+      }
+    },
+    "data_dev": {
+      "type": "object",
+      "required": ["stats", "pids", "leftover", "log", "state", "binary", "port", "roots"],
+      "properties": {
+        "stats": {"type": "object", "required": ["cycles", "builds", "build_failures", "starts", "restarts", "child_exits", "reason"]},
+        "pids": {"type": "array", "items": {"type": "integer"}, "description": "every app process this run started"},
+        "leftover": {"type": "array", "items": {"type": "integer"}, "description": "those still alive at exit (must be empty)"},
+        "log": {"type": "string"}, "state": {"type": "string"}, "binary": {"type": "string"},
+        "port": {"type": ["integer", "null"]}, "roots": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "dev_event": {
+      "type": "object",
+      "required": ["schema", "event", "cycle", "time", "text"],
+      "properties": {
+        "schema": {"const": "cascabel-cli-dev/1"},
+        "event": {"enum": ["watching", "started", "restarted", "build-failed", "child-exited", "port-in-use"]},
+        "cycle": {"type": "integer"}, "time": {"type": "number"}, "text": {"type": "string"},
+        "pid": {"type": ["integer", "null"]}, "generation": {"type": "integer"}, "running": {"type": "boolean"},
+        "changed": {"type": "array", "items": {"type": "string"}}, "code": {"type": "string"},
+        "ready": {"type": ["boolean", "null"]}, "exited": {"type": ["integer", "null"]}
+      }
+    },
+    "data_migrate": {
+      "type": "object",
+      "required": ["wired_to", "contract", "schema", "binary", "argv", "exit_code", "stderr_tail", "database", "env_keys", "result"],
+      "properties": {
+        "wired_to": {"const": "convention"},
+        "result": {"type": ["object", "null"], "description": "the app's cascabel-migrate/1 object (tools/cli/migrate.schema.json)"}
+      }
+    },
+    "data_status": {
+      "type": "object",
+      "required": ["crates", "manifests", "free_gib"],
+      "properties": {
+        "crates": {"type": "array", "items": {"type": "object"}, "description": "tools/agent/status rows"},
+        "manifests": {"type": "array", "items": {"type": "object", "required": ["dir", "own_crates", "own_binaries", "order", "origins"]}}
+      }
+    },
+    "data_doctor": {
+      "type": "object",
+      "required": ["checks", "can_run"],
+      "properties": {
+        "checks": {"type": "array", "items": {"type": "object", "required": ["name", "status", "detail", "fix", "needed_for"],
+                   "properties": {"status": {"enum": ["ok", "warn", "missing"]}}}},
+        "can_run": {"type": "object"}
+      }
+    },
+    "data_help": {"type": "object"}
+  }
+}

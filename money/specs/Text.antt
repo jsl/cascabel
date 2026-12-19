@@ -1,0 +1,64 @@
+-- The canonical text of a decimal and the grammar `Decimal::parse` reads. Lib.antt
+-- re-exports these; RoundTrip.antt proves that the grammar reads the canonical text back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, ltb, not, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+-- The k lowest decimal digits of n, most significant first, zero-padded.
+abbrev pub fixed : ℕ → ℕ → List ℕ
+fixed zero n = []
+fixed (suc k) n = (48 + n / 10 ^ k % 10) ∷ fixed k n
+
+abbrev pub strip : List ℕ → List ℕ
+strip [] = []
+strip (x ∷ xs) = cond (eqb x 48) (strip xs) (x ∷ xs)
+
+-- n in decimal with no leading zeros, "0" for zero (n < 10^18).
+abbrev pub whole : ℕ → List ℕ
+whole n = cond (eqb n 0) (48 ∷ []) (strip (fixed 18 n))
+
+-- The canonical text of a decimal.
+abbrev pub format : Bool → ℕ → ℕ → List ℕ
+format neg mag scale =
+    cond neg (45 ∷ []) [] ++ (whole (mag / 10 ^ scale) ++ cond (eqb scale 0) [] (46 ∷ fixed scale (mag % 10 ^ scale)))
+
+abbrev pub is_digit : ℕ → Bool
+is_digit c = leb 48 c && leb c 57
+
+-- `[0-9]+(\.[0-9]+)?` after an optional `-`: i digits before the point so far, `dot` once
+-- the point is read, f digits after it.
+abbrev pub wf_body : ℕ → Bool → ℕ → List ℕ → Bool
+wf_body i dot f [] = ltb 0 i && (not dot || ltb 0 f)
+wf_body i dot f (c ∷ rest) =
+    cond (eqb c 46) (cond (dot || eqb i 0) false (wf_body i true f rest))
+      (cond (is_digit c) (cond dot (wf_body i dot (f + 1) rest) (wf_body (i + 1) dot f rest)) false)
+
+abbrev pub well_formed : List ℕ → Bool
+well_formed [] = false
+well_formed (c ∷ rest) = cond (eqb c 45) (wf_body 0 false 0 rest) (wf_body 0 false 0 (c ∷ rest))
+
+-- The digits read as one number, ignoring every other byte.
+abbrev pub digits_value : ℕ → List ℕ → ℕ
+digits_value acc [] = acc
+digits_value acc (c ∷ rest) = cond (is_digit c) (digits_value (acc * 10 + (c - 48)) rest) (digits_value acc rest)
+
+-- The number of digits after the first `.`.
+abbrev pub after_from : Bool → List ℕ → ℕ
+after_from dot [] = 0
+after_from dot (c ∷ rest) =
+    cond (eqb c 46) (after_from true rest) (cond (dot && is_digit c) (after_from dot rest + 1) (after_from dot rest))
+
+abbrev pub after_point : List ℕ → ℕ
+after_point text = after_from false text
+
+-- The text starts with `-`.
+abbrev pub minus : List ℕ → Bool
+minus [] = false
+minus (c ∷ rest) = eqb c 45
+
+-- Every byte is a digit.
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (c ∷ rest) = is_digit c && all_digits rest

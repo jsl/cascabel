@@ -1,0 +1,222 @@
+// Asset manifest and entry metadata: maps clean logical paths to fingerprinted
+// paths, strong ETags, closed-table MIME types, and optional gzip availability.
+
+use crate::error::AssetError;
+use crate::http_meta::format_etag_from_sha256;
+use crate::mime::{is_compressible, mime_for_path};
+use crate::path::{
+    bytes_eq, fingerprint_path, is_clean_asset_path, is_valid_asset_url, is_valid_prefix,
+    push_slice, AssetPath,
+};
+
+/// Maximum number of entries in one `AssetManifest`.
+pub const MAX_MANIFEST_ENTRIES: usize = 1024;
+
+/// Metadata for a single registered static asset.
+#[derive(Drop)]
+pub struct AssetEntry {
+    logical_path: AssetPath,
+    fingerprinted_path: AssetPath,
+    etag: Vec<u8>,
+    mime: &'static [u8],
+    compressible: bool,
+    size: u64,
+    has_gzip: bool,
+    gzip_size: u64,
+    ghost ok: {
+        (specs.strong_etag_ok etag ≡ true)
+            × (compressible ≡ specs.is_compressible_mime mime.now)
+            × (specs.is_html_mime mime.now ≡ false)
+    },
+}
+
+impl AssetEntry {
+    #[total]
+    pub fn logical_path(&self) -> &AssetPath {
+        &self.logical_path
+    }
+
+    #[total]
+    pub fn fingerprinted_path(&self) -> &AssetPath {
+        &self.fingerprinted_path
+    }
+
+    #[total]
+    pub fn etag(&self) -> &[u8] {
+        self.etag.as_slice()
+    }
+
+    #[total]
+    pub fn mime(&self) -> &'static [u8] {
+        self.mime
+    }
+
+    #[total]
+    pub fn compressible(&self) -> bool {
+        self.compressible
+    }
+
+    #[total]
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    #[total]
+    pub fn has_gzip(&self) -> bool {
+        self.has_gzip
+    }
+
+    #[total]
+    pub fn gzip_size(&self) -> u64 {
+        self.gzip_size
+    }
+}
+
+/// Pure static-asset manifest: stores validated entries under one mount prefix.
+#[derive(Drop)]
+pub struct AssetManifest {
+    prefix: Vec<u8>,
+    entries: Vec<AssetEntry>,
+    ghost ok: { (specs.valid_prefix prefix ≡ true) × (length entries ≤ 1024) },
+}
+
+impl AssetManifest {
+    /// Creates an empty manifest for `prefix` (e.g. `b"/assets"` or `b"/"`).
+    #[total]
+    pub fn new(prefix: &[u8]) -> Result<AssetManifest, AssetError>
+        ensures err { specs.valid_prefix prefix.now ≡ false → result ≡ Err types.error-AssetError.InvalidPrefix }
+    {
+        if !is_valid_prefix(prefix) {
+            return Err(AssetError::InvalidPrefix);
+        }
+        let mut p: Vec<u8> = Vec::new();
+        push_slice(&mut p, prefix);
+        Ok(AssetManifest {
+            prefix: p,
+            entries: Vec::new(),
+        })
+    }
+
+    #[total]
+    pub fn prefix(&self) -> &[u8] {
+        self.prefix.as_slice()
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.entries }
+    {
+        self.entries.len()
+    }
+
+    /// Registers a logical asset path and its 32-byte SHA-256 digest.
+    /// Rejects full manifests, duplicate logical paths, invalid paths, and non-32-byte digests.
+    #[total]
+    pub fn register(
+        &mut self,
+        logical_path: &[u8],
+        sha256_bytes: &[u8],
+        size: u64,
+        has_gzip: bool,
+        gzip_size: u64,
+    ) -> Result<usize, AssetError> {
+        if self.entries.len() >= MAX_MANIFEST_ENTRIES {
+            return Err(AssetError::ManifestFull);
+        }
+        let logical = AssetPath::parse(logical_path)?;
+        if self.lookup_logical(logical.as_bytes()).is_some() {
+            return Err(AssetError::DuplicatePath);
+        }
+        let fingerprinted = fingerprint_path(self.prefix.as_slice(), logical.as_bytes(), sha256_bytes)?;
+        let etag = format_etag_from_sha256(sha256_bytes)?;
+        let mime = mime_for_path(logical.as_bytes());
+        let compressible = is_compressible(mime);
+        let idx = self.entries.len();
+        self.entries.push(AssetEntry {
+            logical_path: logical,
+            fingerprinted_path: fingerprinted,
+            etag,
+            mime,
+            compressible,
+            size,
+            has_gzip,
+            gzip_size,
+        });
+        Ok(idx)
+    }
+
+    /// Looks up an entry index by logical path (e.g. `b"/app.css"`).
+    #[total]
+    pub fn lookup_logical(&self, logical_path: &[u8]) -> Option<usize>
+        ensures { (idx : ℕ) → result ≡ Some idx → idx < length self.now.entries }
+    {
+        if !is_clean_asset_path(logical_path) {
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < self.entries.len() {
+            if bytes_eq(self.entries[i].logical_path.as_bytes(), logical_path) {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Looks up an entry index by full fingerprinted request URL path.
+    /// Returns `None` immediately if `url_path` fails `is_valid_asset_url`.
+    #[total]
+    pub fn lookup_fingerprinted(&self, url_path: &[u8]) -> Option<usize>
+        ensures { (idx : ℕ) → result ≡ Some idx → idx < length self.now.entries }
+        ensures invalid_url { specs.valid_asset_url self.now.prefix url_path.now ≡ false → result ≡ None }
+    {
+        if !is_valid_asset_url(self.prefix.as_slice(), url_path) {
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < self.entries.len() {
+            if bytes_eq(self.entries[i].fingerprinted_path.as_bytes(), url_path) {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Looks up an entry index by un-fingerprinted request URL path under `prefix`
+    /// (e.g. `b"/assets/app.css"` when `prefix == b"/assets"`).
+    /// Returns `None` immediately if `url_path` fails `is_valid_asset_url`.
+    #[total]
+    pub fn lookup_unfingerprinted_url(&self, url_path: &[u8]) -> Option<usize>
+        ensures { (idx : ℕ) → result ≡ Some idx → idx < length self.now.entries }
+        ensures invalid_url { specs.valid_asset_url self.now.prefix url_path.now ≡ false → result ≡ None }
+    {
+        if !is_valid_asset_url(self.prefix.as_slice(), url_path) {
+            return None;
+        }
+        let logical = if self.prefix.len() == 1 {
+            url_path
+        } else {
+            &url_path[self.prefix.len()..url_path.len()]
+        };
+        self.lookup_logical(logical)
+    }
+
+    /// Returns the entry at `idx` (requires `idx < self.len()`).
+    #[total]
+    pub fn entry(&self, idx: usize) -> &AssetEntry
+        requires { idx < length self.now.entries }
+    {
+        &self.entries[idx]
+    }
+
+    /// Unchecked convenience accessor returning `Option<&AssetEntry>`.
+    #[total]
+    pub fn get(&self, idx: usize) -> Option<&AssetEntry> {
+        if idx < self.entries.len() {
+            Some(&self.entries[idx])
+        } else {
+            None
+        }
+    }
+}

@@ -1,0 +1,204 @@
+-- Lemmas about the specs that the loops of src/lib.rt need: hex over a concatenation, its
+-- length, and its prefix.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_authz.specs use
+    hex, hex_digit, hex_value, mismatches, is_hex_byte, hex_ok, hex_decode_spec,
+    elem0, zeros_list, sha256_pad, xor_const, eq_bytes, xor_bytes
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, at_drop
+from native.List use get_elem?, set, take_of_length-le
+from std.Path use ap, sym, ◌∙◌
+
+pub hex-append : (xs ys : List ℕ) → hex (xs ++ ys) ≡ hex xs ++ hex ys
+hex-append [] ys = refl
+hex-append (x ∷ rest) ys = let r = hex-append rest ys in grind (r)
+
+pub hex-length : (xs : List ℕ) → length (hex xs) ≡ 2 * length xs
+hex-length [] = refl
+hex-length (x ∷ rest) = let r = hex-length rest in grind (r)
+
+pub hex-take : (xs ys : List ℕ) → take (2 * length xs) (hex (xs ++ ys)) ≡ hex xs
+hex-take [] ys = refl
+hex-take (x ∷ rest) ys =
+    let r = hex-take rest ys in
+    let k : 2 * length (x ∷ rest) ≡ suc (suc (2 * length rest)) = omega in
+    grind (r, k)
+
+-- A prefix of hex is the hex of a prefix (for any `m`, also past the end).
+pub hex-take-split : (xs : List ℕ) (m : ℕ) → take (2 * m) (hex xs) ≡ hex (take m xs)
+hex-take-split [] m = grind
+hex-take-split (x ∷ rest) zero = refl
+hex-take-split (x ∷ rest) (suc m) =
+    let r = hex-take-split rest m in
+    let k : 2 * suc m ≡ suc (suc (2 * m)) = omega in
+    grind (r, k)
+
+-- Two valid digits read back as one byte give the same two digits.
+pub hex-pair : (c d : ℕ) → hex_value c ≤ 15 → hex_value d ≤ 15
+    → hex (((hex_value c * 16) + hex_value d) ∷ []) ≡ c ∷ d ∷ []
+hex-pair c d hc hd = grind
+
+-- Equal-length lists with no mismatch are equal, and conversely.
+pub mismatches-zero : (xs ys : List ℕ) → length xs ≡ length ys → (mismatches xs ys ≡ 0 ↔ xs ≡ ys)
+mismatches-zero [] [] e = grind
+mismatches-zero [] (y ∷ ys) e = grind (e)
+mismatches-zero (x ∷ xs) [] e = grind (e)
+mismatches-zero (x ∷ xs) (y ∷ ys) e =
+    let r = mismatches-zero xs ys (grind (e)) in
+    grind (r)
+
+-- The branch-free mismatch of two bytes.
+pub byte-mismatch : (x y : ℕ) → x < 256 → y < 256 → ((x + 256 - y) % 256 + 255) / 256 ≡ cond (eqb x y) 0 1
+byte-mismatch x y hx hy = grind
+
+pub hex_ok-odd : (xs : List ℕ) → length xs % 2 ≡ 1 → hex_ok xs ≡ false
+hex_ok-odd [] h = absurd (grind (h))
+hex_ok-odd (c ∷ []) h = refl
+hex_ok-odd (c ∷ d ∷ rest) h =
+    let ih = hex_ok-odd rest (omega (h)) in
+    grind (ih)
+
+pub hex_decode_spec-odd : (xs : List ℕ) → length xs % 2 ≡ 1 → hex_decode_spec xs ≡ None
+hex_decode_spec-odd [] h = absurd (grind (h))
+hex_decode_spec-odd (c ∷ []) h = refl
+hex_decode_spec-odd (c ∷ d ∷ rest) h =
+    let ih = hex_decode_spec-odd rest (omega (h)) in
+    grind (ih)
+
+pub hex_value-is_hex_byte : (c : ℕ) → (hex_value c ≤ 15 ↔ is_hex_byte c ≡ true)
+hex_value-is_hex_byte c = grind
+
+pub hex_decode_spec-none : (xs : List ℕ) → (hex_decode_spec xs ≡ None ↔ hex_ok xs ≡ false)
+hex_decode_spec-none [] = grind
+hex_decode_spec-none (c ∷ []) = grind
+hex_decode_spec-none (c ∷ d ∷ rest) =
+    let ih = hex_decode_spec-none rest in
+    grind (ih)
+
+pub hex_decode_spec-hex-aux : (c d : ℕ) (rest b : List ℕ) (r : Option (List ℕ))
+    → ((bs : List ℕ) → r ≡ Some bs → hex bs ≡ rest)
+    → cond (is_hex_byte c && is_hex_byte d)
+        (elim r [ | Some bs ↦ Some ((hex_value c * 16 + hex_value d) ∷ bs) | None ↦ None ])
+        None ≡ Some b
+    → hex b ≡ c ∷ d ∷ rest
+hex_decode_spec-hex-aux c d rest b None ih h = absurd (grind (h))
+hex_decode_spec-hex-aux c d rest b (Some bs) ih h =
+    let r = ih bs refl in
+    let pair = hex-pair c d (grind (h)) (grind (h)) in
+    grind (h, r, pair)
+
+pub hex_decode_spec-hex : (xs b : List ℕ) → hex_decode_spec xs ≡ Some b → hex b ≡ xs
+hex_decode_spec-hex [] b h = grind (h)
+hex_decode_spec-hex (c ∷ []) b h = absurd (grind (h))
+hex_decode_spec-hex (c ∷ d ∷ rest) b h =
+    hex_decode_spec-hex-aux c d rest b (hex_decode_spec rest) (hex_decode_spec-hex rest) h
+
+pub hex_decode-step : (xs : List ℕ) (i c d : ℕ) → get_elem? xs i ≡ Some c → get_elem? xs (i + 1) ≡ Some d
+    → drop i xs ≡ c ∷ d ∷ drop (i + 2) xs
+hex_decode-step xs i c d ec ed =
+    let d0 = drop_next xs i ec in
+    let d1 = drop_next xs (i + 1) ed in
+    grind (d0, d1)
+
+pub elem0-some : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ Some v → elem0 xs i ≡ v
+elem0-some [] i v h = absurd grind
+elem0-some (x ∷ xs) zero v h = grind
+elem0-some (x ∷ xs) (suc i) v h = elem0-some xs i v h
+
+pub zeros-len : (n : ℕ) → length (zeros_list n) ≡ n
+zeros-len zero = refl
+zeros-len (suc n) = let ih = zeros-len n in omega
+
+pub len-append : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+len-append [] ys = omega
+len-append (x ∷ xs) ys = let ih = len-append xs ys in omega
+
+pub set-len : (xs : List ℕ) (i : ℕ) {v : ℕ} → length (set xs i v) ≡ length xs
+set-len [] i = refl
+set-len (x ∷ xs) zero = refl
+set-len (x ∷ xs) (suc i) {v = v} = let ih = set-len xs i {v = v} in omega ih
+
+pub sha256_pad-mod64 : (prior : ℕ) (msg : List ℕ) → length (sha256_pad prior msg) % 64 ≡ 0
+sha256_pad-mod64 prior msg =
+    let rest = (length msg + 1) % 64 in
+    let zeros = cond (leb rest 56) (56 - rest) (120 - rest) in
+    let bits = (((prior + length msg) % 2 ^ 64) * 8) % 2 ^ 64 in
+    let l1 = len-append msg (128 ∷ zeros_list zeros ++ (bits / 72057594037927936 ∷ bits / 281474976710656 % 256 ∷ bits / 1099511627776 % 256 ∷ bits / 4294967296 % 256 ∷ bits / 16777216 % 256 ∷ bits / 65536 % 256 ∷ bits / 256 % 256 ∷ bits % 256 ∷ [])) in
+    let l2 = len-append (zeros_list zeros) (bits / 72057594037927936 ∷ bits / 281474976710656 % 256 ∷ bits / 1099511627776 % 256 ∷ bits / 4294967296 % 256 ∷ bits / 16777216 % 256 ∷ bits / 65536 % 256 ∷ bits / 256 % 256 ∷ bits % 256 ∷ []) in
+    let z = zeros-len zeros in
+    grind (l1, l2, z)
+
+pub take-set-step : (xs : List ℕ) (j v : ℕ) → j < length xs
+    → take (j + 1) (set xs j v) ≡ take j xs ++ (v ∷ [])
+take-set-step [] j v h = absurd (omega h)
+take-set-step (x ∷ xs) zero v h = refl
+take-set-step (x ∷ xs) (suc j) v h =
+    let ih = take-set-step xs j v (omega h) in
+    grind (ih)
+
+pub drop-set-step : (xs : List ℕ) (j v : ℕ) → j < length xs
+    → drop (suc j) (set xs j v) ≡ drop (suc j) xs
+drop-set-step [] j v h = absurd (omega h)
+drop-set-step (x ∷ xs) zero v h = refl
+drop-set-step (x ∷ xs) (suc j) v h = drop-set-step xs j v (omega h)
+
+pub get-drop1 : (xs : List ℕ) (i : ℕ) → 1 ≤ i → get_elem? (drop 1 xs) (i - 1) ≡ get_elem? xs i
+get-drop1 [] i h = refl
+get-drop1 (x ∷ xs) zero h = absurd (omega h)
+get-drop1 (x ∷ xs) (suc i) h = grind
+
+pub get-from-drop : (xs ys : List ℕ) (m : ℕ) {v : ℕ} → drop m xs ≡ drop m ys → get_elem? xs m ≡ Some v → get_elem? ys m ≡ Some v
+get-from-drop xs ys m eq h =
+    let a1 = at_drop xs m in
+    let a2 = at_drop ys m in
+    grind only (a1, a2, eq, h)
+
+drop-suc-as-drop1 : (xs : List ℕ) (m : ℕ) → drop (suc m) xs ≡ drop 1 (drop m xs)
+drop-suc-as-drop1 xs zero = refl
+drop-suc-as-drop1 [] (suc m) = refl
+drop-suc-as-drop1 (x ∷ xs) (suc m) = drop-suc-as-drop1 xs m
+
+pub drop-suc-eq : (xs ys : List ℕ) (m : ℕ) → drop m xs ≡ drop m ys → drop (suc m) xs ≡ drop (suc m) ys
+drop-suc-eq xs ys m eq = drop-suc-as-drop1 xs m ∙ ap (drop 1) eq ∙ sym (drop-suc-as-drop1 ys m)
+
+pub take-take-append : (ys zs : List ℕ) (i : ℕ) → i ≤ length ys → take i (take i ys ++ zs) ≡ take i ys
+take-take-append ys zs zero h = refl
+take-take-append [] zs (suc i) h = absurd (omega h)
+take-take-append (y ∷ ys) zs (suc i) h =
+    let ih = take-take-append ys zs i (omega h) in
+    grind (ih)
+
+pub set-zero-step : (xs : List ℕ) (i n v : ℕ) → i < length xs → xs ≡ take i xs ++ zeros_list (n - i)
+    → set xs i v ≡ (take i xs ++ (v ∷ [])) ++ zeros_list (n - (i + 1))
+set-zero-step [] i n v lt eq = absurd (omega lt)
+set-zero-step (x ∷ xs) zero (suc n) v lt eq = grind (eq)
+set-zero-step (x ∷ xs) zero zero v lt eq = grind (eq)
+set-zero-step (x ∷ xs) (suc i) (suc n) v lt eq =
+    let ih = set-zero-step xs i n v (omega lt) (grind (eq)) in
+    grind (ih)
+set-zero-step (x ∷ xs) (suc i) zero v lt eq =
+    let ih = set-zero-step xs i 0 v (omega lt) (grind (eq)) in
+    grind (ih)
+
+pub xor_const-append : (c : ℕ) (xs ys : List ℕ) → xor_const c (xs ++ ys) ≡ xor_const c xs ++ xor_const c ys
+xor_const-append c [] ys = refl
+xor_const-append c (x ∷ xs) ys = let ih = xor_const-append c xs ys in grind (ih)
+
+pub eq_bytes-eq : (xs ys : List ℕ) → (eq_bytes xs ys ≡ true ↔ xs ≡ ys)
+eq_bytes-eq [] [] = grind
+eq_bytes-eq [] (y ∷ ys) = grind
+eq_bytes-eq (x ∷ xs) [] = grind
+eq_bytes-eq (x ∷ xs) (y ∷ ys) = let ih = eq_bytes-eq xs ys in grind (ih)
+
+pub xor_bytes-append : (xs1 xs2 ys1 ys2 : List ℕ) → length xs1 ≡ length ys1
+    → xor_bytes (xs1 ++ xs2) (ys1 ++ ys2) ≡ xor_bytes xs1 ys1 ++ xor_bytes xs2 ys2
+xor_bytes-append [] xs2 [] ys2 h = refl
+xor_bytes-append [] xs2 (y ∷ ys1) ys2 h = absurd (omega h)
+xor_bytes-append (x ∷ xs1) xs2 [] ys2 h = absurd (omega h)
+xor_bytes-append (x ∷ xs1) xs2 (y ∷ ys1) ys2 h =
+    let ih = xor_bytes-append xs1 xs2 ys1 ys2 (omega h) in
+    grind (ih)

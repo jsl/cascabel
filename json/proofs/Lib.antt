@@ -1,0 +1,46 @@
+-- Proofs for crate `cascabel_json`.
+--
+-- Two kinds of file live here:
+--   * Standalone lemmas about the spec, which name no generated goal and need no header:
+--     Examples.antt, Strings.antt, Encoder.antt, RoundTrip.antt. These were CHECKED with the
+--     standalone `antt` (../README.md, "Checking the specs"); RoundTrip.antt has one open
+--     hole, `unambiguous`.
+--   * The crate's goal answers: Invariants.antt (loop invariants and measures) and this
+--     file's default tactic. These are DRAFTED and NOT CHECKED: no Rattle compiler has
+--     generated this crate's goals yet. The first `bazel run //json:cascabel_json.dev` will
+--     print what is still open.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Examples
+pub mod Strings
+pub mod Encoder
+pub mod RoundTrip
+pub mod Drops
+pub mod Stack
+pub mod Sizes
+pub mod Dispose
+pub mod EncodeLoop
+pub mod Encode
+pub mod Numbers
+pub mod Digits
+pub mod StringScan
+pub mod StringGoals
+pub mod Unambiguous
+pub mod DecodeHelpers
+pub mod Sorting
+pub mod SortLemmas
+pub mod NumberScan
+pub mod DecoderLemmas
+pub mod DecodeGoals
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths, drop-take
+from Rattle.cascabel_json.crate.proofs.Strings use char_step-escape, length-escape, unescape-escape
+from Rattle.cascabel_json.crate.proofs.Sizes use below_at, below_push
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc,
+     char_step-escape, length-escape, unescape-escape, below_at, below_push, drop-take)

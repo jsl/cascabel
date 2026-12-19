@@ -1,0 +1,53 @@
+// Base32 (RFC 4648 §6, upper case, no padding) of whole 5-byte groups: how a TOTP secret is
+// written in the provisioning URI and shown as the manual key, and how a recovery code is
+// written. The one module of this crate that encodes base32. It is here only because
+// cascabel_crypto has no base32 (it has hex, base64 and base64url); it is a candidate to move
+// to cascabel_crypto's `codec`, after which `cascabel_mfa` would re-export it from there.
+//
+// What it carries, against specs/Lib.antt: `base32(bytes)` requires `length bytes % 5 ≡ 0`
+// and ensures `result ≡ specs.base32 bytes` and `alphabet`: `specs.all_b32 result ≡ true`
+// (every output byte is in `A-Z2-7`); the private `b32_char` ensures `≡ specs.b32_char`. The
+// specs it needs if it moves: `b32_char`, `is_b32_char`, `all_b32`, `base32`; the lemmas
+// `base32-drop5`, `base32-safe` (and `b32_char-safe`) in proofs/Lemmas.antt. There is no
+// decoder: the library never reads base32 (an authenticator app does).
+
+/// The base32 character for a value below 32.
+#[total]
+fn b32_char(v: u8) -> u8
+    requires { v < 32 }
+    ensures { result ≡ specs.b32_char v }
+{
+    if v < 26 {
+        return 65 + v;
+    }
+    24 + v
+}
+
+/// Base32 without padding, of whole 5-byte groups.
+#[total]
+pub fn base32(bytes: &[u8]) -> Vec<u8>
+    requires { length bytes.now % 5 ≡ 0 }
+    ensures { result ≡ specs.base32 bytes.now }
+    ensures alphabet { specs.all_b32 result ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let n = bytes.len();
+    let mut i: usize = 0;
+    while i < n {
+        let a = bytes[i];
+        let b = bytes[i + 1];
+        let c = bytes[i + 2];
+        let d = bytes[i + 3];
+        let e = bytes[i + 4];
+        out.push(b32_char(a / 8));
+        out.push(b32_char(a % 8 * 4 + b / 64));
+        out.push(b32_char(b / 2 % 32));
+        out.push(b32_char(b % 2 * 16 + c / 16));
+        out.push(b32_char(c % 16 * 2 + d / 128));
+        out.push(b32_char(d / 4 % 32));
+        out.push(b32_char(d % 4 * 8 + e / 32));
+        out.push(b32_char(e % 32));
+        i += 5;
+    }
+    out
+}

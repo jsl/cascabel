@@ -1,0 +1,506 @@
+-- The JSON language (RFC 8259) and its encoding, as the contracts of `src/lib.rt` see them.
+--
+-- Bytes are natural numbers and byte strings are `List ℕ`. This file imports only AnTT's
+-- `std` and `native` libraries and nothing of the crate, so the standalone checker can
+-- type-check it without a Rattle compiler (see ../README.md, "Checking the specs").
+--
+-- What is here:
+--   * `JValue`        the mathematical JSON value (the model of the Rattle type `Json`)
+--   * `Val`, `Elems`, `Membs`   the grammar, as an inductive relation between the exact
+--                     text of a value and the value it denotes
+--   * `number_ok`, `unescape`, `valid_utf8`   numbers, string escapes (with surrogate
+--                     pairs) and strict UTF-8
+--   * `Limits`, `depth`, `ok_nodes`, `Accepts`, `Rejects`   what one call of the decoder
+--                     accepts under its limits
+--   * `encode`        the encoder; `proofs/RoundTrip.antt` states decode ∘ encode = id
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---------------------------------------------------------------------------
+-- Values
+-- ---------------------------------------------------------------------------
+
+-- A number is kept as its exact text (no floats, no rounding). A string is its decoded
+-- bytes, which `Accepts` requires to be valid UTF-8. An object keeps its members in
+-- order, duplicates included; whether duplicates are allowed is a limit, below.
+mutual
+  pub data JValue : Type 0 where
+    jnull : JValue
+    jbool : Bool → JValue
+    jnum : List ℕ → JValue
+    jstr : List ℕ → JValue
+    jarr : JItems → JValue
+    jobj : JMembers → JValue
+
+  pub data JItems : Type 0 where
+    inil : JItems
+    icons : JValue → JItems → JItems
+
+  pub data JMembers : Type 0 where
+    mnil : JMembers
+    mcons : List ℕ → JValue → JMembers → JMembers
+
+-- ---------------------------------------------------------------------------
+-- Bytes
+-- ---------------------------------------------------------------------------
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+-- RFC 8259 §2: space, tab, line feed, carriage return.
+abbrev pub is_ws : ℕ → Bool
+is_ws b = eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13
+
+abbrev pub all_ws : List ℕ → Bool
+all_ws [] = true
+all_ws (b ∷ rest) = is_ws b && all_ws rest
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = in_range 48 57 b
+
+abbrev pub lit_null : List ℕ
+lit_null = 110 ∷ 117 ∷ 108 ∷ 108 ∷ []
+
+abbrev pub lit_true : List ℕ
+lit_true = 116 ∷ 114 ∷ 117 ∷ 101 ∷ []
+
+abbrev pub lit_false : List ℕ
+lit_false = 102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []
+
+abbrev pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb [] [] = true
+list_eqb [] (_ ∷ _) = false
+list_eqb (_ ∷ _) [] = false
+list_eqb (a ∷ xs) (b ∷ ys) = eqb a b && list_eqb xs ys
+
+-- ---------------------------------------------------------------------------
+-- Numbers (RFC 8259 §6):  -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+-- Each state is a function of the bytes left; each calls only states above it or
+-- itself on the tail, so every one is structural.
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_exp_mark : ℕ → Bool
+is_exp_mark b = eqb b 101 || eqb b 69
+
+-- Zero or more digits, then the end.
+abbrev pub digits_to_end : List ℕ → Bool
+digits_to_end [] = true
+digits_to_end (b ∷ rest) = is_digit b && digits_to_end rest
+
+-- One or more digits, then the end.
+abbrev pub exp_digits : List ℕ → Bool
+exp_digits [] = false
+exp_digits (b ∷ rest) = is_digit b && digits_to_end rest
+
+abbrev pub exp_sign : List ℕ → Bool
+exp_sign [] = false
+exp_sign (b ∷ rest) = cond (eqb b 43 || eqb b 45) (exp_digits rest) (exp_digits (b ∷ rest))
+
+-- More fraction digits, then maybe an exponent.
+abbrev pub frac_more : List ℕ → Bool
+frac_more [] = true
+frac_more (b ∷ rest) = cond (is_digit b) (frac_more rest) (cond (is_exp_mark b) (exp_sign rest) false)
+
+-- After `.`: at least one digit.
+abbrev pub frac : List ℕ → Bool
+frac [] = false
+frac (b ∷ rest) = is_digit b && frac_more rest
+
+-- After the integer part: the end, a fraction or an exponent.
+abbrev pub after_int : List ℕ → Bool
+after_int [] = true
+after_int (b ∷ rest) = cond (eqb b 46) (frac rest) (cond (is_exp_mark b) (exp_sign rest) false)
+
+abbrev pub int_more : List ℕ → Bool
+int_more [] = true
+int_more (b ∷ rest) = cond (is_digit b) (int_more rest) (after_int (b ∷ rest))
+
+-- No leading zeros: `0` stands alone.
+abbrev pub int_start : List ℕ → Bool
+int_start [] = false
+int_start (b ∷ rest) = cond (eqb b 48) (after_int rest) (cond (in_range 49 57 b) (int_more rest) false)
+
+abbrev pub number_ok : List ℕ → Bool
+number_ok [] = false
+number_ok (b ∷ rest) = cond (eqb b 45) (int_start rest) (int_start (b ∷ rest))
+
+-- A number in integer form: `-?(0|[1-9][0-9]*)`, no fraction or exponent.
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (b ∷ rest) = is_digit b && all_digits rest
+
+abbrev pub decimal : ℕ → List ℕ → ℕ
+decimal acc [] = acc
+decimal acc (b ∷ rest) = decimal (acc * 10 + (b - 48)) rest
+
+-- `as_u64`: the text is a non-negative integer below 2^64.
+abbrev pub u64_of : List ℕ → Option ℕ
+u64_of t = cond (number_ok t && all_digits t && ltb (decimal 0 t) 18446744073709551616) (some (decimal 0 t)) none
+
+-- ---------------------------------------------------------------------------
+-- Strings (RFC 8259 §7): escapes, surrogate pairs, and strict UTF-8 (Unicode
+-- Table 3-7: no overlong forms, no encoded surrogates, nothing above U+10FFFF).
+-- ---------------------------------------------------------------------------
+
+abbrev pub hex_value : ℕ → Option ℕ
+hex_value b =
+    cond (in_range 48 57 b) (some (b - 48))
+      (cond (in_range 97 102 b) (some (b - 87))
+        (cond (in_range 65 70 b) (some (b - 55)) none))
+
+abbrev pub hex4 : ℕ → ℕ → ℕ → ℕ → Option ℕ
+hex4 a b c d =
+    elim (hex_value a) [
+      none ↦ none
+    | some x ↦ elim (hex_value b) [
+        none ↦ none
+      | some y ↦ elim (hex_value c) [
+          none ↦ none
+        | some z ↦ elim (hex_value d) [
+            none ↦ none
+          | some w ↦ some (x * 4096 + y * 256 + z * 16 + w) ] ] ] ]
+
+abbrev pub is_high : ℕ → Bool
+is_high u = in_range 55296 56319 u
+
+abbrev pub is_low : ℕ → Bool
+is_low u = in_range 56320 57343 u
+
+abbrev pub combine : ℕ → ℕ → ℕ
+combine high low = 65536 + (high - 55296) * 1024 + (low - 56320)
+
+-- A scalar value's UTF-8 bytes.
+abbrev pub utf8_of : ℕ → List ℕ
+utf8_of u =
+    cond (ltb u 128) (u ∷ [])
+      (cond (ltb u 2048) ((192 + u / 64) ∷ (128 + u % 64) ∷ [])
+        (cond (ltb u 65536) ((224 + u / 4096) ∷ (128 + (u / 64) % 64) ∷ (128 + u % 64) ∷ [])
+          ((240 + u / 262144) ∷ (128 + (u / 4096) % 64) ∷ (128 + (u / 64) % 64) ∷ (128 + u % 64) ∷ [])))
+
+-- `"` `\` `/` `b` `f` `n` `r` `t`
+abbrev pub simple_escape : ℕ → Option ℕ
+simple_escape c =
+    cond (eqb c 34) (some 34)
+      (cond (eqb c 92) (some 92)
+        (cond (eqb c 47) (some 47)
+          (cond (eqb c 98) (some 8)
+            (cond (eqb c 102) (some 12)
+              (cond (eqb c 110) (some 10)
+                (cond (eqb c 114) (some 13)
+                  (cond (eqb c 116) (some 9) none)))))))
+
+-- After a high surrogate, `\u` and a low surrogate must follow. One step gives the bytes
+-- that it decodes and what is left.
+abbrev pub low_after : ℕ → List ℕ → Option (List ℕ × List ℕ)
+low_after high (x ∷ y ∷ a ∷ b ∷ c ∷ d ∷ rest) =
+    cond (eqb x 92 && eqb y 117)
+      (elim (hex4 a b c d) [
+         none ↦ none
+       | some low ↦ cond (is_low low) (some (utf8_of (combine high low), rest)) none ])
+      none
+low_after _ _ = none
+
+-- After `\u`. A lone low surrogate, or a high one without its low one, is refused.
+abbrev pub unicode_escape : List ℕ → Option (List ℕ × List ℕ)
+unicode_escape (a ∷ b ∷ c ∷ d ∷ rest) =
+    elim (hex4 a b c d) [
+      none ↦ none
+    | some u ↦ cond (is_high u) (low_after u rest) (cond (is_low u) none (some (utf8_of u, rest))) ]
+unicode_escape _ = none
+
+-- After `\`.
+abbrev pub escape_step : List ℕ → Option (List ℕ × List ℕ)
+escape_step [] = none
+escape_step (c ∷ rest) =
+    cond (eqb c 117) (unicode_escape rest)
+      (elim (simple_escape c) [ none ↦ none | some e ↦ some (e ∷ [], rest) ])
+
+-- One unit of a string's body: a raw byte (not `"`, `\` or a control byte) or an escape.
+abbrev pub char_step : List ℕ → Option (List ℕ × List ℕ)
+char_step [] = none
+char_step (b ∷ rest) =
+    cond (eqb b 92) (escape_step rest)
+      (cond (ltb b 32 || eqb b 34) none (some (b ∷ [], rest)))
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+-- The decoded bytes of a string's body, the text between its quotes. Each step takes at
+-- least one byte, so the body's length is enough fuel. (It matches on the fuel only, and
+-- `char_step [] ≡ none`, so that proofs can unfold it at any list.)
+abbrev pub unescape : ℕ → List ℕ → Option (List ℕ)
+unescape zero xs = cond (is_empty xs) (some []) none
+unescape (suc fuel) xs =
+    elim (char_step xs) [
+      none ↦ cond (is_empty xs) (some []) none
+    | some step ↦ elim (unescape fuel step.1) [ none ↦ none | some tail ↦ some (step.0 ++ tail) ] ]
+
+abbrev pub is_cont : ℕ → Bool
+is_cont b = in_range 128 191 b
+
+abbrev pub cont1 : List ℕ → Option (List ℕ)
+cont1 (x ∷ rest) = cond (is_cont x) (some rest) none
+cont1 [] = none
+
+abbrev pub lead3 : ℕ → ℕ → List ℕ → Option (List ℕ)
+lead3 low high (x ∷ y ∷ rest) = cond (in_range low high x && is_cont y) (some rest) none
+lead3 _ _ _ = none
+
+abbrev pub lead4 : ℕ → ℕ → List ℕ → Option (List ℕ)
+lead4 low high (x ∷ y ∷ z ∷ rest) = cond (in_range low high x && is_cont y && is_cont z) (some rest) none
+lead4 _ _ _ = none
+
+-- One well-formed UTF-8 sequence (Unicode Table 3-7); gives what is left.
+abbrev pub utf8_step : List ℕ → Option (List ℕ)
+utf8_step [] = none
+utf8_step (b ∷ rest) =
+    cond (ltb b 128) (some rest)
+      (cond (in_range 194 223 b) (cont1 rest)
+        (cond (eqb b 224) (lead3 160 191 rest)
+          (cond (in_range 225 236 b || in_range 238 239 b) (lead3 128 191 rest)
+            (cond (eqb b 237) (lead3 128 159 rest)
+              (cond (eqb b 240) (lead4 144 191 rest)
+                (cond (in_range 241 243 b) (lead4 128 191 rest)
+                  (cond (eqb b 244) (lead4 128 143 rest) none)))))))
+
+abbrev pub utf8_ok : ℕ → List ℕ → Bool
+utf8_ok _ [] = true
+utf8_ok zero (_ ∷ _) = false
+utf8_ok (suc fuel) (b ∷ rest) =
+    elim (utf8_step (b ∷ rest)) [ none ↦ false | some tail ↦ utf8_ok fuel tail ]
+
+abbrev pub valid_utf8 : List ℕ → Bool
+valid_utf8 xs = utf8_ok (length xs) xs
+
+-- `t` is the text of a string literal, quotes included, that decodes to `s`.
+abbrev pub StringText : List ℕ → List ℕ → Type 0
+StringText t s =
+    (body : List ℕ) × (t ≡ 34 ∷ (body ++ (34 ∷ [])))
+      × (unescape (length body) body ≡ some s) × (valid_utf8 s ≡ true)
+
+-- ---------------------------------------------------------------------------
+-- The grammar (`++` is infixl in AnTT's std, so concatenations below are bracketed to the
+-- right, which is how the encoder builds its text). `Val t v` says that the text `t`, with no whitespace around it, is a JSON
+-- value that denotes `v`. Whitespace inside containers is explicit.
+-- ---------------------------------------------------------------------------
+
+mutual
+  pub data Val : List ℕ → JValue → Type 0 where
+    val_null : Val lit_null jnull
+    val_true : Val lit_true (jbool true)
+    val_false : Val lit_false (jbool false)
+    val_num : (t : List ℕ) → number_ok t ≡ true → Val t (jnum t)
+    val_str : (t s : List ℕ) → StringText t s → Val t (jstr s)
+    val_arr_empty : (w : List ℕ) → all_ws w ≡ true → Val (91 ∷ (w ++ (93 ∷ []))) (jarr inil)
+    val_arr : (t : List ℕ) (xs : JItems) → Elems t xs → Val (91 ∷ (t ++ (93 ∷ []))) (jarr xs)
+    val_obj_empty : (w : List ℕ) → all_ws w ≡ true → Val (123 ∷ (w ++ (125 ∷ []))) (jobj mnil)
+    val_obj : (t : List ℕ) (ms : JMembers) → Membs t ms → Val (123 ∷ (t ++ (125 ∷ []))) (jobj ms)
+
+  -- `value (, value)*`, each with whitespace around it.
+  pub data Elems : List ℕ → JItems → Type 0 where
+    elems_one : (w1 t w2 : List ℕ) (v : JValue)
+      → all_ws w1 ≡ true → Val t v → all_ws w2 ≡ true
+      → Elems (w1 ++ (t ++ w2)) (icons v inil)
+    elems_more : (w1 t w2 rest : List ℕ) (v : JValue) (vs : JItems)
+      → all_ws w1 ≡ true → Val t v → all_ws w2 ≡ true → Elems rest vs
+      → Elems (w1 ++ (t ++ (w2 ++ (44 ∷ rest)))) (icons v vs)
+
+  -- `string : value (, string : value)*`, each part with whitespace around it.
+  pub data Membs : List ℕ → JMembers → Type 0 where
+    membs_one : (w1 k w2 w3 t w4 key : List ℕ) (v : JValue)
+      → all_ws w1 ≡ true → StringText k key → all_ws w2 ≡ true
+      → all_ws w3 ≡ true → Val t v → all_ws w4 ≡ true
+      → Membs (w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ w4)))))) (mcons key v mnil)
+    membs_more : (w1 k w2 w3 t w4 rest key : List ℕ) (v : JValue) (ms : JMembers)
+      → all_ws w1 ≡ true → StringText k key → all_ws w2 ≡ true
+      → all_ws w3 ≡ true → Val t v → all_ws w4 ≡ true → Membs rest ms
+      → Membs (w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ rest)))))))) (mcons key v ms)
+
+-- ---------------------------------------------------------------------------
+-- Limits. They are part of what is accepted: a document over a limit is refused, and the
+-- decoder's `Err` contract says that nothing in `Accepts` was refused.
+-- ---------------------------------------------------------------------------
+
+pub record Limits : Type 0 where
+  -- How many arrays and objects may be open at once. A scalar has depth 0, `[]` depth 1.
+  pub max_depth : ℕ
+  -- The most bytes of input.
+  pub max_input : ℕ
+  -- The most bytes in one number's text.
+  pub max_number_len : ℕ
+  -- The most elements of one array, or members of one object.
+  pub max_container_len : ℕ
+  -- `true`: an object with two equal keys is refused. `false`: all are kept, in order.
+  pub reject_duplicates : Bool
+
+-- `Limits::new()` in src/lib.rt.
+abbrev pub default_limits : Limits
+default_limits = record {
+  max_depth = 64; max_input = 1048576; max_number_len = 64; max_container_len = 65536;
+  reject_duplicates = true
+}
+
+abbrev mutual
+  pub depth : JValue → ℕ
+  depth jnull = zero
+  depth (jbool _) = zero
+  depth (jnum _) = zero
+  depth (jstr _) = zero
+  depth (jarr xs) = suc (items_depth xs)
+  depth (jobj ms) = suc (members_depth ms)
+
+  pub items_depth : JItems → ℕ
+  items_depth inil = zero
+  items_depth (icons v rest) = max (depth v) (items_depth rest)
+
+  pub members_depth : JMembers → ℕ
+  members_depth mnil = zero
+  members_depth (mcons _ v rest) = max (depth v) (members_depth rest)
+
+-- The models of the Rattle containers: `Vec<Json>` and `Vec<Member>` are lists.
+abbrev pub items_of : List JValue → JItems
+items_of [] = inil
+items_of (v ∷ rest) = icons v (items_of rest)
+
+abbrev pub members_of : List (List ℕ × JValue) → JMembers
+members_of [] = mnil
+members_of (m ∷ rest) = mcons m.0 m.1 (members_of rest)
+
+abbrev pub items_len : JItems → ℕ
+items_len inil = zero
+items_len (icons _ rest) = suc (items_len rest)
+
+abbrev pub members_len : JMembers → ℕ
+members_len mnil = zero
+members_len (mcons _ _ rest) = suc (members_len rest)
+
+abbrev pub has_key : List ℕ → JMembers → Bool
+has_key _ mnil = false
+has_key k (mcons key _ rest) = list_eqb k key || has_key k rest
+
+abbrev pub distinct_keys : JMembers → Bool
+distinct_keys mnil = true
+distinct_keys (mcons key _ rest) = not (has_key key rest) && distinct_keys rest
+
+-- Every node within the per-node limits.
+abbrev mutual
+  pub ok_nodes : Limits → JValue → Bool
+  ok_nodes _ jnull = true
+  ok_nodes _ (jbool _) = true
+  ok_nodes lim (jnum t) = leb (length t) lim.max_number_len
+  ok_nodes _ (jstr _) = true
+  ok_nodes lim (jarr xs) = leb (items_len xs) lim.max_container_len && ok_items lim xs
+  ok_nodes lim (jobj ms) =
+      leb (members_len ms) lim.max_container_len
+        && (not lim.reject_duplicates || distinct_keys ms) && ok_members lim ms
+
+  pub ok_items : Limits → JItems → Bool
+  ok_items _ inil = true
+  ok_items lim (icons v rest) = ok_nodes lim v && ok_items lim rest
+
+  pub ok_members : Limits → JMembers → Bool
+  ok_members _ mnil = true
+  ok_members lim (mcons _ v rest) = ok_nodes lim v && ok_members lim rest
+
+-- What one call of the decoder accepts: the whole input is one value with whitespace
+-- around it (so trailing data is refused), within every limit.
+abbrev pub Accepts : Limits → List ℕ → JValue → Type 0
+Accepts lim input v =
+    (leb (length input) lim.max_input ≡ true)
+      × ((w1 t w2 : List ℕ) × (input ≡ w1 ++ (t ++ w2))
+           × (all_ws w1 ≡ true) × (all_ws w2 ≡ true) × Val t v)
+      × (leb (depth v) lim.max_depth ≡ true)
+      × (ok_nodes lim v ≡ true)
+
+-- The decoder's `Err` promise: no value at all is accepted.
+abbrev pub Rejects : Limits → List ℕ → Type 0
+Rejects lim input = (v : JValue) → Accepts lim input v → ⊥
+
+-- ---------------------------------------------------------------------------
+-- The encoder. Strings are escaped exactly as `cascabel_core::push_json_string` does it
+-- (its `specs.json_escape`): `"` `\` and controls, and also `<` `>` `&` and DEL as
+-- `\u00XX`, so the text is safe inside HTML. Other bytes pass through.
+-- ---------------------------------------------------------------------------
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n = cond (ltb n 10) (48 + n) (55 + n)
+
+abbrev pub json_escape_byte : ℕ → List ℕ
+json_escape_byte b =
+    cond (eqb b 34) (92 ∷ 34 ∷ [])
+      (cond (eqb b 92) (92 ∷ 92 ∷ [])
+        (cond (eqb b 10) (92 ∷ 110 ∷ [])
+          (cond (eqb b 13) (92 ∷ 114 ∷ [])
+            (cond (eqb b 9) (92 ∷ 116 ∷ [])
+              (cond (ltb b 32 || eqb b 60 || eqb b 62 || eqb b 38 || eqb b 127)
+                (92 ∷ 117 ∷ 48 ∷ 48 ∷ hex_digit (b / 16) ∷ hex_digit (b % 16) ∷ [])
+                (b ∷ []))))))
+
+abbrev pub json_escape : List ℕ → List ℕ
+json_escape [] = []
+json_escape (b ∷ rest) = json_escape_byte b ++ json_escape rest
+
+abbrev pub encode_string : List ℕ → List ℕ
+encode_string s = 34 ∷ (json_escape s ++ (34 ∷ []))
+
+-- No whitespace is written. Numbers are written as their text.
+abbrev mutual
+  pub encode : JValue → List ℕ
+  encode jnull = lit_null
+  encode (jbool b) = cond b lit_true lit_false
+  encode (jnum t) = t
+  encode (jstr s) = encode_string s
+  encode (jarr xs) = 91 ∷ (encode_items xs ++ (93 ∷ []))
+  encode (jobj ms) = 123 ∷ (encode_members ms ++ (125 ∷ []))
+
+  -- `v1,v2,…`
+  pub encode_items : JItems → List ℕ
+  encode_items inil = []
+  encode_items (icons v rest) = encode v ++ items_tail rest
+
+  -- `,v2,v3,…`
+  pub items_tail : JItems → List ℕ
+  items_tail inil = []
+  items_tail (icons v rest) = 44 ∷ (encode v ++ items_tail rest)
+
+  pub encode_members : JMembers → List ℕ
+  encode_members mnil = []
+  encode_members (mcons k v rest) = encode_string k ++ (58 ∷ (encode v ++ members_tail rest))
+
+  pub members_tail : JMembers → List ℕ
+  members_tail mnil = []
+  members_tail (mcons k v rest) = 44 ∷ (encode_string k ++ (58 ∷ (encode v ++ members_tail rest)))
+
+-- A value the encoder can write so that it decodes again: numbers are valid number
+-- text, strings and keys are valid UTF-8.
+abbrev mutual
+  pub well_formed : JValue → Bool
+  well_formed jnull = true
+  well_formed (jbool _) = true
+  well_formed (jnum t) = number_ok t
+  well_formed (jstr s) = valid_utf8 s
+  well_formed (jarr xs) = wf_items xs
+  well_formed (jobj ms) = wf_members ms
+
+  pub wf_items : JItems → Bool
+  wf_items inil = true
+  wf_items (icons v rest) = well_formed v && wf_items rest
+
+  pub wf_members : JMembers → Bool
+  wf_members mnil = true
+  wf_members (mcons k v rest) = valid_utf8 k && well_formed v && wf_members rest
+
+-- What the round trip needs: well-formed, and within every limit once encoded.
+abbrev pub Encodable : Limits → JValue → Type 0
+Encodable lim v =
+    (well_formed v ≡ true)
+      × (leb (length (encode v)) lim.max_input ≡ true)
+      × (leb (depth v) lim.max_depth ≡ true)
+      × (ok_nodes lim v ≡ true)

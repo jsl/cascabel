@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Outbound email's shell, in the Rust dialect: declarations and describe, the transport,
+# the mailer and the queue seam. The dialect is proved safe without handwritten proofs;
+# what a build of it gives is in ../PROOF-STATUS.md (it waits on //json:cascabel_json,
+# whose verified build still has open goals).
+rattle_library(
+    name = "cascabel_mailer",
+    deps = [
+        "//json:cascabel_json",
+        "//mail:cascabel_mail",
+        "//observe:cascabel_observe",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

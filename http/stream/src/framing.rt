@@ -1,0 +1,290 @@
+//! Request framing (RFC 9112 §6): from the parsed header fields, the one way the body is
+//! delimited, refusing every ambiguous message. `request_framing` is proved equal to the
+//! declarative rule `specs.request_framing` (specs/Framing.antt states it in words).
+
+use cascabel_core::{is_token_byte, lower, parse_decimal, push_all};
+
+use crate::decode::{is_ows, same_bytes};
+use crate::encode::lower_all;
+use crate::{Field, Framing, FramingError};
+
+/// Whether a field name is `lit` (a lower-case name), ignoring ASCII case.
+#[total]
+pub fn field_name_is(name: &[u8], lit: &[u8]) -> bool
+    ensures { result ≡ specs.name_is name.now lit.now }
+{
+    let lowered = lower_all(name);
+    same_bytes(lowered.as_slice(), lit)
+}
+
+#[total]
+fn starts_ows(name: &[u8]) -> bool
+    ensures { result ≡ specs.starts_ows name.now }
+{
+    if name.len() == 0 {
+        return false;
+    }
+    is_ows(name[0])
+}
+
+#[total]
+fn has_crlf(value: &[u8]) -> bool
+    ensures { result ≡ specs.has_crlf value.now }
+{
+    for &b in value {
+        if b == 13 || b == 10 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a field shows obsolete line folding (a name starting with whitespace, or a value
+/// holding CR or LF).
+#[total]
+pub fn is_folded(field: &Field) -> bool
+    ensures { result ≡ specs.folded field.now }
+{
+    starts_ows(field.name.as_slice()) || has_crlf(field.value.as_slice())
+}
+
+#[total]
+fn any_folded(fields: &[Field]) -> bool
+    ensures { result ≡ specs.any_folded fields.now }
+{
+    for f in fields {
+        if is_folded(f) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The values of the fields named `lit` (lower case), in order.
+#[total]
+pub fn values_of(lit: &[u8], fields: &[Field]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.values_of lit.now fields.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for f in fields {
+        if field_name_is(f.name.as_slice(), lit) {
+            out.push(f.value.clone());
+        }
+    }
+    out
+}
+
+/// A list value split at commas (elements keep their whitespace).
+#[total]
+pub fn pieces(value: &[u8]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.pieces value.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut cur: Vec<u8> = Vec::new();
+    for &b in value {
+        if b == 44 {
+            out.push(cur);
+            cur = Vec::new();
+        } else {
+            cur.push(b);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+#[total]
+fn shape_step(s: u8, b: u8) -> u8
+    ensures { result ≡ specs.shape_step s b }
+{
+    if s == 0 {
+        if is_ows(b) { 0 } else if is_token_byte(b) { 1 } else { 3 }
+    } else if s == 1 {
+        if is_token_byte(b) { 1 } else if is_ows(b) { 2 } else { 3 }
+    } else if s == 2 {
+        if is_ows(b) { 2 } else { 3 }
+    } else {
+        3
+    }
+}
+
+#[total]
+fn shape(piece: &[u8]) -> u8
+    ensures { result ≡ specs.shape 0 piece.now }
+{
+    let mut s: u8 = 0;
+    for &b in piece {
+        s = shape_step(s, b);
+    }
+    s
+}
+
+#[total]
+fn squeeze(piece: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.squeeze piece.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in piece {
+        if !is_ows(b) {
+            out.push(lower(b));
+        }
+    }
+    out
+}
+
+/// An element's kind: 0 empty, 1 `chunked`, 2 another coding, 3 malformed.
+#[total]
+pub fn kind(piece: &[u8]) -> u8
+    ensures { result ≡ specs.kind piece.now }
+{
+    let s = shape(piece);
+    if s == 0 {
+        return 0;
+    }
+    if s == 3 {
+        return 3;
+    }
+    let token = squeeze(piece);
+    if same_bytes(token.as_slice(), b"chunked") {
+        1
+    } else {
+        2
+    }
+}
+
+#[total]
+fn kinds(ps: &[Vec<u8>]) -> Vec<u8>
+    ensures { result ≡ specs.kinds ps.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for p in ps {
+        let k = kind(p.as_slice());
+        if k != 0 {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// The transfer codings of the Transfer-Encoding values, in order, as kinds.
+#[total]
+pub fn codings(values: &[Vec<u8>]) -> Vec<u8>
+    ensures { result ≡ specs.codings values.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for v in values {
+        let ps = pieces(v.as_slice());
+        let ks = kinds(ps.as_slice());
+        push_all(&mut out, ks.as_slice());
+    }
+    out
+}
+
+#[total]
+fn has_bad(ks: &[u8]) -> bool
+    ensures { result ≡ specs.has_bad ks.now }
+{
+    for &k in ks {
+        if k == 3 {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn chunked_count(ks: &[u8]) -> u8
+    ensures { result ≡ specs.chunked_from 0 ks.now }
+{
+    let mut c: u8 = 0;
+    for &k in ks {
+        if k == 1 && c < 2 {
+            c = c + 1;
+        }
+    }
+    c
+}
+
+#[total]
+fn last_kind(ks: &[u8]) -> u8
+    ensures { result ≡ specs.last_from 0 ks.now }
+{
+    let mut c: u8 = 0;
+    for &k in ks {
+        c = k;
+    }
+    c
+}
+
+#[total]
+fn encoding_rule(ks: &[u8]) -> Result<Framing, FramingError>
+    ensures { result ≡ specs.encoding_rule ks.now }
+{
+    if has_bad(ks) {
+        return Err(FramingError::BadEncoding);
+    }
+    if chunked_count(ks) >= 2 {
+        return Err(FramingError::ChunkedTwice);
+    }
+    if last_kind(ks) != 1 {
+        return Err(FramingError::ChunkedNotFinal);
+    }
+    if ks.len() >= 2 {
+        return Err(FramingError::UnsupportedCoding);
+    }
+    Ok(Framing::Chunked)
+}
+
+#[total]
+fn all_same(v: &[u8], vs: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.all_same v.now vs.now }
+{
+    for w in vs {
+        if !same_bytes(w.as_slice(), v) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn length_rule(vs: &[Vec<u8>]) -> Result<Framing, FramingError>
+    ensures { result ≡ specs.length_rule vs.now }
+{
+    if vs.len() == 0 {
+        return Ok(Framing::Empty);
+    }
+    let v = &vs[0];
+    if !all_same(v.as_slice(), vs) {
+        return Err(FramingError::ConflictingContentLength);
+    }
+    match parse_decimal(v.as_slice()) {
+        Some(n) => Ok(Framing::Length(n)),
+        None => Err(FramingError::BadContentLength),
+    }
+}
+
+/// How the body of a request of HTTP/1.`minor` with these header fields is delimited, or
+/// why the request is refused (`FramingError::status()`: 400, or 501 for a coding other than
+/// `chunked`). Exactly the rule `specs.request_framing`.
+#[total]
+pub fn request_framing(minor: u8, fields: &[Field]) -> Result<Framing, FramingError>
+    ensures { result ≡ specs.request_framing minor fields.now }
+{
+    if any_folded(fields) {
+        return Err(FramingError::ObsFold);
+    }
+    let te = values_of(b"transfer-encoding", fields);
+    let cl = values_of(b"content-length", fields);
+    if te.len() != 0 {
+        if cl.len() != 0 {
+            return Err(FramingError::BothLengthAndEncoding);
+        }
+        if minor == 0 {
+            return Err(FramingError::EncodingInHttp10);
+        }
+        let ks = codings(te.as_slice());
+        return encoding_rule(ks.as_slice());
+    }
+    length_rule(cl.as_slice())
+}

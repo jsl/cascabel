@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_csrf: the pure half of the router's CSRF protection (token message, constant-time
+# check, stripping the `_csrf` field from urlencoded segments, the epoch in a session nonce).
+# Plain Rattle with contracts (src/lib.rt, specs/, proofs/); a build proves it.
+rattle_library(
+    name = "cascabel_csrf",
+    deps = [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

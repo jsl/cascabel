@@ -1,0 +1,444 @@
+-- Answers for the string decoder's functional goals (`hex4`, `decode_escape`,
+-- `utf8_sequence`, `parse_string`), from the lemmas in StringScan.antt.
+from RattleGenerated.Prelude use ThisTarget
+mod StringGoals ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], inl, inr, true, false, length, take, drop, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc, append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, at_bound
+from Rattle.cascabel_json.specs.Strings use hex_at, hex_fold, conts, lead_info, unescaped
+from Rattle.cascabel_json.crate.proofs.StringScan use
+    unescaped-unit, unescaped-append, unescaped-high, escape_step-valid, valid_utf8-append, valid_utf8-ascii,
+    valid_utf8-step, valid_utf8-prefix, utf8_step-frame, string_at, take-closed, string_rest, rest-char, rest-utf8,
+    hex_at-fold, utf8_step-lead, lead_info-high, unicode_escape-hex, low_after-nil, low_after-one, low_after-not92, low_after-not117, low_after-hex
+from native.List use drop-drop, drop_of_length-le, drop-take, take-append_of_le, take_left, length-append, length-drop, take-length
+from Rattle.cascabel_json.specs.Grammar use utf8_of, combine, escape_step, low_after, utf8_step, char_step, valid_utf8
+from Rattle.cascabel_json.crate.needs use
+    hex4-returns-in-None-clause-spec_err-goal, hex4-returns-clause-spec_ok-goal, hex4-loop-k-preserved-goal,
+    decode_escape-returns-then-i-len-clause-spec_err-goal,
+    decode_escape-returns-in-Err-clause-spec_err-goal,
+    decode_escape-returns-then-is_low_surrogate-clause-spec_err-goal,
+    decode_escape-returns-then-not-is_high_surrogate-clause-spec_ok-goal,
+    decode_escape-returns-then-j-len-clause-spec_err-goal,
+    decode_escape-returns-then-input-ne92-clause-spec_err-goal,
+    decode_escape-returns-then-j-len-2-clause-spec_err-goal,
+    decode_escape-returns-then-input-ne117-clause-spec_err-goal,
+    decode_escape-returns-in-Err-2-clause-spec_err-goal,
+    decode_escape-returns-then-not-is_low_surrogate-clause-spec_err-goal,
+    decode_escape-returns-then-c-eq117-clause-spec_ok-goal,
+    decode_escape-returns-clause-spec_ok-goal,
+    decode_escape-returns-clause-spec_err-goal,
+    utf8_sequence-returns-in-None-clause-spec_err-goal, utf8_sequence-loop-k-init-goal,
+    utf8_sequence-returns-then-c-high-clause-spec_err-goal, utf8_sequence-loop-k-preserved-goal,
+    parse_string-loop-i-preserved-goal, parse_string-returns-then-b-eq34-clause-ok-goal,
+    parse_string-returns-in-Err-clause-err-goal, parse_string-returns-then-b-lt32-clause-err-goal,
+    parse_string-returns-in-Err-2-clause-err-goal, parse_string-returns-clause-err-goal
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub hex4-returns-in-None-clause-spec_err {𝓁} : hex4-returns-in-None-clause-spec_err-goal {𝓁}
+hex4-returns-in-None-clause-spec_err known e _ =
+    let d = drop_next known.args.input.now (known.args.at + known.loop-k.k) known.element-input.is in
+    grind (hex_at-fold (drop known.args.at known.args.input.now), known.loop-k.invariant.4, d,
+           known.hex_value.ensures.spec, known.in-None.is, known.loop-k-test.is)
+
+pub hex4-returns-clause-spec_ok {𝓁} : hex4-returns-clause-spec_ok-goal {𝓁}
+hex4-returns-clause-spec_ok known u e =
+    grind (hex_at-fold (drop known.args.at known.args.input.now), known.loop-k.invariant.4,
+           known.loop-k.invariant.0, known.loop-k-test.is, e)
+
+pub hex4-loop-k-preserved {𝓁} : hex4-loop-k-preserved-goal {𝓁}
+hex4-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let k = known.loop-k.k in
+    let d = drop_next known.args.input.now (known.args.at + k) known.element-input.is in
+    let m : 4 - k ≡ suc (4 - known.k.result) = omega (known.k.is, known.loop-k-test.is) in
+    let sp = known.hex_value.ensures.spec in
+    ( omega (known.k.is, known.loop-k-test.is, inv.0)
+    , grind (auto, inv.1, known.value.is, known.k.is, known.hex_value.ensures.value _ known.in-Some.is)
+    , inv.2
+    , λ _. omega (known.k.is, known.if-at-len.is, known.len.ensures.value)
+    , grind (inv.4, d, m, sp, known.in-Some.is, known.value.is, known.k.is) )
+
+-- ---------------------------------------------------------------------------
+-- decode_escape: each exit is one case of `escape_step` at `i + 1`.
+-- ---------------------------------------------------------------------------
+
+pub decode_escape-returns-then-i-len-clause-spec_err {𝓁} : decode_escape-returns-then-i-len-clause-spec_err-goal {𝓁}
+decode_escape-returns-then-i-len-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    grind (drop_of_length-le inp {i = known.args.i + 1} (omega (known.if-i-len.is, known.len-len.ensures.value)))
+
+pub decode_escape-returns-in-Err-clause-spec_err {𝓁} : decode_escape-returns-in-Err-clause-spec_err-goal {𝓁}
+decode_escape-returns-in-Err-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let h = known.hex4.ensures.spec_err known.in-Err.field-0 known.in-Err.is in
+    grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h)
+
+pub decode_escape-returns-then-is_low_surrogate-clause-spec_err {𝓁} : decode_escape-returns-then-is_low_surrogate-clause-spec_err-goal {𝓁}
+decode_escape-returns-then-is_low_surrogate-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let h = known.hex4.ensures.spec_ok known.in-Ok.field-0 known.in-Ok.is in
+    grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+           known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is)
+
+pub decode_escape-returns-then-not-is_high_surrogate-clause-spec_ok {𝓁} : decode_escape-returns-then-not-is_high_surrogate-clause-spec_ok-goal {𝓁}
+decode_escape-returns-then-not-is_high_surrogate-clause-spec_ok known end eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    ( utf8_of u
+    , known.push_utf8.ensures.value
+    , grind (eq, d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+             known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+             known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp) )
+
+pub decode_escape-returns-then-j-len-clause-spec_err {𝓁} : decode_escape-returns-then-j-len-clause-spec_err-goal {𝓁}
+decode_escape-returns-then-j-len-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    let empty = drop_of_length-le inp {i = known.j.result} (omega (known.if-j-len.is, known.len-len.ensures.value)) in
+    grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+           known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+           known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp,
+           known.j.is, empty, low_after-nil u)
+
+pub decode_escape-returns-then-input-ne92-clause-spec_err {𝓁} : decode_escape-returns-then-input-ne92-clause-spec_err-goal {𝓁}
+decode_escape-returns-then-input-ne92-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let j = known.j.result in
+    let x = known.element-input-2.value in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let dj = drop_next inp j known.element-input-2.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    let n92 = low_after-not92 u x (drop (j + 1) inp) (grind (known.if-input-ne92.is)) in
+    let hi : escape_step (drop (i + 1) inp) ≡ low_after u (drop j inp) =
+        grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+               known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+               known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp,
+               known.j.is) in
+    grind (hi, dj, n92)
+
+pub decode_escape-returns-then-j-len-2-clause-spec_err {𝓁} : decode_escape-returns-then-j-len-2-clause-spec_err-goal {𝓁}
+decode_escape-returns-then-j-len-2-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let j = known.j.result in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let dj = drop_next inp j known.element-input-2.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    let empty = drop_of_length-le inp {i = j + 1} (omega (known.if-j-len-then-c-eq117.is, known.len-len.ensures.value)) in
+    let hi : escape_step (drop (i + 1) inp) ≡ low_after u (drop j inp) =
+        grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+               known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+               known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp,
+               known.j.is) in
+    grind (hi, dj, empty, known.if-input-ne92.is, low_after-one u known.element-input-2.value)
+
+pub decode_escape-returns-then-input-ne117-clause-spec_err {𝓁} : decode_escape-returns-then-input-ne117-clause-spec_err-goal {𝓁}
+decode_escape-returns-then-input-ne117-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let j = known.j.result in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let dj = drop_next inp j known.element-input-2.is in
+    let dj1 = drop_next inp (j + 1) known.element-input-3.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    let n117 = low_after-not117 u known.element-input-2.value known.element-input-3.value (drop (j + 1 + 1) inp)
+        (grind (known.if-input-ne117.is)) in
+    grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+           known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+           known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp,
+           known.j.is, dj, dj1, n117)
+
+pub decode_escape-returns-in-Err-2-clause-spec_err {𝓁} : decode_escape-returns-in-Err-2-clause-spec_err-goal {𝓁}
+decode_escape-returns-in-Err-2-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let j = known.j.result in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let dj = drop_next inp j known.element-input-2.is in
+    let dj1 = drop_next inp (j + 1) known.element-input-3.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    let h2 = known.hex4-then-c-eq117.ensures.spec_err known.in-Err-hex4.field-0 known.in-Err-hex4.is in
+    let hi : escape_step (drop (i + 1) inp) ≡ low_after u (drop j inp) =
+        grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+               known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+               known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp,
+               known.j.is) in
+    grind (hi, dj, dj1, known.if-input-ne92.is, known.if-input-ne117.is, low_after-hex u (drop (j + 1 + 1) inp), h2)
+
+pub decode_escape-returns-then-not-is_low_surrogate-clause-spec_err {𝓁} : decode_escape-returns-then-not-is_low_surrogate-clause-spec_err-goal {𝓁}
+decode_escape-returns-then-not-is_low_surrogate-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let j = known.j.result in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let dj = drop_next inp j known.element-input-2.is in
+    let dj1 = drop_next inp (j + 1) known.element-input-3.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    let h2 = known.hex4-then-c-eq117.ensures.spec_ok known.in-Ok-hex4.field-0 known.in-Ok-hex4.is in
+    grind (d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+           known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+           known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp,
+           known.j.is, dj, dj1, known.if-input-ne92.is, known.if-input-ne117.is, low_after-hex u (drop (j + 1 + 1) inp), h2,
+           known.is_low_surrogate-then-c-eq117.ensures.spec, known.if-not-is_low_surrogate.is)
+
+pub decode_escape-returns-then-c-eq117-clause-spec_ok {𝓁} : decode_escape-returns-then-c-eq117-clause-spec_ok-goal {𝓁}
+decode_escape-returns-then-c-eq117-clause-spec_ok known end eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let u = known.in-Ok.field-0 in
+    let j = known.j.result in
+    let low = known.in-Ok-hex4.field-0 in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    let dj = drop_next inp j known.element-input-2.is in
+    let dj1 = drop_next inp (j + 1) known.element-input-3.is in
+    let h = known.hex4.ensures.spec_ok u known.in-Ok.is in
+    let h2 = known.hex4-then-c-eq117.ensures.spec_ok low known.in-Ok-hex4.is in
+    ( utf8_of (combine u low)
+    , grind (known.push_utf8-then-c-eq117.ensures.value)
+    , grind (eq, d1, known.if-c-eq117.is, unicode_escape-hex (drop (i + 1 + 1) inp), h,
+             known.is_low_surrogate.ensures.spec, known.if-is_low_surrogate.is,
+             known.is_high_surrogate.ensures.spec, known.if-not-is_high_surrogate.is, drop-drop 4 (i + 1 + 1) inp,
+             known.j.is, dj, dj1, known.if-input-ne92.is, known.if-input-ne117.is, low_after-hex u (drop (j + 1 + 1) inp), h2,
+             known.is_low_surrogate-then-c-eq117.ensures.spec, known.if-not-is_low_surrogate.is,
+             drop-drop 4 (j + 1 + 1) inp) )
+
+pub decode_escape-returns-clause-spec_ok {𝓁} : decode_escape-returns-clause-spec_ok-goal {𝓁}
+decode_escape-returns-clause-spec_ok known end eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    elim known.match-simple_escape_byte.branch [
+      inl way ↦
+        ( way.in-Some.field-0 ∷ []
+        , way.push.ensures.value
+        , grind (eq, way.value-is, d1, known.if-c-eq117.is, known.simple_escape_byte.ensures.spec, way.in-Some.is) )
+    | inr way ↦ absurd (grind (eq, way.value-is)) ]
+
+pub decode_escape-returns-clause-spec_err {𝓁} : decode_escape-returns-clause-spec_err-goal {𝓁}
+decode_escape-returns-clause-spec_err known e eq =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let d1 = drop_next inp (i + 1) known.element-input.is in
+    elim known.match-simple_escape_byte.branch [
+      inl way ↦ absurd (grind (eq, way.value-is))
+    | inr way ↦ grind (d1, known.if-c-eq117.is, known.simple_escape_byte.ensures.spec, way.in-None.is) ]
+
+-- ---------------------------------------------------------------------------
+-- utf8_sequence: the loop checks `conts` of `lead_info`, which is `utf8_step`.
+-- ---------------------------------------------------------------------------
+
+pub utf8_sequence-returns-in-None-clause-spec_err {𝓁} : utf8_sequence-returns-in-None-clause-spec_err-goal {𝓁}
+utf8_sequence-returns-in-None-clause-spec_err known e eq b rest dr hb =
+    let inp = known.args.input.now in
+    let d0 = drop_next inp known.args.i known.element-input.is in
+    grind (d0, dr, utf8_step-lead b rest hb, known.utf8_lead.ensures.spec, known.in-None.is)
+
+pub utf8_sequence-loop-k-init {𝓁} : utf8_sequence-loop-k-init-goal {𝓁}
+utf8_sequence-loop-k-init known =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let t = known.in-Some.field-0 in
+    let c = known.element-input.value in
+    let d0 = drop_next inp i known.element-input.is in
+    let li : lead_info c ≡ Some t = grind (known.utf8_lead.ensures.spec, known.in-Some.is) in
+    let rg = known.utf8_lead.ensures.range t.0 t.1 t.2 (grind (known.in-Some.is)) in
+    let hi = lead_info-high c t li in
+    let at = at_bound inp i known.element-input.is in
+    ( omega, omega (known.n.is, rg.0), omega (known.n.is, rg.0), omega (known.n.is, rg.1),
+      omega (at), grind (d0, utf8_step-lead c (drop (i + 1) inp) (omega (hi)), li, known.n.is) )
+
+pub utf8_sequence-returns-then-c-high-clause-spec_err {𝓁} : utf8_sequence-returns-then-c-high-clause-spec_err-goal {𝓁}
+utf8_sequence-returns-then-c-high-clause-spec_err known e eq b rest dr hb =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let k = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let dk = drop_next inp (i + k) known.element-input-2.is in
+    let m : known.n.result - k ≡ suc (known.n.result - (k + 1)) = omega (known.loop-k-test.is) in
+    let bad : conts (known.n.result - k) known.loop-k.low known.loop-k.high (drop (i + k) inp) ≡ None =
+        elim known.after-if-c-low-2.branch [
+          inl way ↦ grind (dk, m, way.if-c-low.is)
+        | inr way ↦ grind (dk, m, way.if-c-high.is) ] in
+    grind (dr, inv.5, bad)
+
+pub utf8_sequence-loop-k-preserved {𝓁} : utf8_sequence-loop-k-preserved-goal {𝓁}
+utf8_sequence-loop-k-preserved known =
+    let inp = known.args.input.now in
+    let i = known.args.i in
+    let k = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let dk = drop_next inp (i + k) known.element-input-2.is in
+    let m : known.n.result - k ≡ suc (known.n.result - (k + 1)) = omega (known.loop-k-test.is) in
+    ( omega (known.k.is), omega (known.k.is, known.loop-k-test.is), inv.2, inv.3,
+      omega (known.k.is, known.if-i-len.is, known.len-len.ensures.value),
+      grind (inv.5, dk, m, known.k.is, known.if-c-low.is, known.if-c-high.is) )
+
+-- ---------------------------------------------------------------------------
+-- parse_string: the bytes read so far are a body prefix `P` that decodes to `out`.
+-- ---------------------------------------------------------------------------
+
+pub parse_string-loop-i-preserved {𝓁} : parse_string-loop-i-preserved-goal {𝓁}
+parse_string-loop-i-preserved known =
+    let inp = known.args.input.now in
+    let i = known.loop-i.i in
+    let out = known.loop-i.out in
+    let inv = known.loop-i.invariant in
+    let P = inv.3.0 in
+    let b = known.element-input.value in
+    let di = drop_next inp i known.element-input.is in
+    let at = at_bound inp i known.element-input.is in
+    elim known.if-b-eq92.branch [
+      inl way ↦
+        let next = way.in-Ok.field-0 in
+        let bounds = way.decode_escape.ensures.value next way.in-Ok.is in
+        let so = way.decode_escape.ensures.spec_ok next way.in-Ok.is in
+        let o = so.0 in
+        let cs : char_step (drop i inp) ≡ Some (o, drop next inp) = grind (di, way.if-b-eq92.is, so.2) in
+        let uu = unescaped-unit (drop i inp) o (drop next inp) cs in
+        let ua = unescaped-append (length P) P uu.0 out o (omega) inv.3.2 uu.2 in
+        let va = valid_utf8-append out o inv.3.3 (escape_step-valid (drop (i + 1) inp) o (drop next inp) so.2) in
+        ( omega (inv.0, bounds.0, way.i-is), omega (bounds.1, way.i-is), inv.2
+        , ( P ++ uu.0
+          , grind (inv.3.1, uu.1, append_assoc, way.i-is)
+          , grind (ua, way.out-is, so.1)
+          , grind (va, way.out-is, so.1) ) )
+    | inr way ↦ elim way.if-b-lt128.branch [
+        inl w2 ↦
+          let one : unescaped (b ∷ []) ≡ Some (b ∷ []) =
+              grind (way.if-b-lt32.is, way.if-b-eq92.is, known.if-b-eq34.is) in
+          let ua = unescaped-append (length P) P (b ∷ []) out (b ∷ []) (omega) inv.3.2 one in
+          let va = valid_utf8-append out (b ∷ []) inv.3.3 (valid_utf8-ascii b w2.if-b-lt128.is) in
+          ( omega (inv.0, w2.i-is, way.i-is, w2.i-2.is), omega (at, w2.i-is, way.i-is, w2.i-2.is), inv.2
+          , ( P ++ (b ∷ [])
+            , grind (inv.3.1, di, append_assoc, w2.i-is, way.i-is, w2.i-2.is)
+            , grind (ua, w2.out-is, way.out-is, w2.push.ensures.value)
+            , grind (va, w2.out-is, way.out-is, w2.push.ensures.value) ) )
+      | inr w2 ↦
+          let n = w2.in-Ok-utf8_sequence.field-0 in
+          let bounds = w2.utf8_sequence.ensures.value n w2.in-Ok-utf8_sequence.is in
+          let so = w2.utf8_sequence.ensures.spec_ok n w2.in-Ok-utf8_sequence.is in
+          let f = utf8_step-frame b (drop (i + 1) inp) (drop (i + n) inp) (grind (di, so)) in
+          let hb : 128 ≤ b = w2.if-b-lt128.is in
+          let u = b ∷ f.0 in
+          let split : drop i inp ≡ u ++ drop (i + n) inp = grind (di, f.1) in
+          let lu : length u ≡ n = omega (ap length split, length-append u (drop (i + n) inp), length-drop i inp,
+              length-drop (i + n) inp, bounds.1) in
+          let slice : w2.index.result.now ≡ u =
+              grind (w2.index.ensures.value, drop-take i (i + n) inp, split, lu, take-append_of_le n u (drop (i + n) inp) (omega (lu)),
+                     take-length u) in
+          let uh = unescaped-high u (f.3 hb) in
+          let vu : valid_utf8 u ≡ true =
+              grind (valid_utf8-step b f.0 [] (grind (f.2 [], append-nil))) in
+          let ua = unescaped-append (length P) P u out u (omega) inv.3.2 uh in
+          let va = valid_utf8-append out u inv.3.3 vu in
+          ( omega (inv.0, w2.i-is, way.i-is, w2.i-2.is, bounds.0), omega (bounds.2, w2.i-is, way.i-is, w2.i-2.is), inv.2
+          , ( P ++ u
+            , grind (inv.3.1, split, append_assoc, w2.i-is, way.i-is, w2.i-2.is)
+            , grind (ua, w2.out-is, way.out-is, w2.push_all.ensures.value, slice)
+            , grind (va, w2.out-is, way.out-is, w2.push_all.ensures.value, slice) ) ) ] ]
+
+pub parse_string-returns-then-b-eq34-clause-ok {𝓁} : parse_string-returns-then-b-eq34-clause-ok-goal {𝓁}
+parse_string-returns-then-b-eq34-clause-ok known s end eq =
+    let inp = known.args.input.now in
+    let start = known.args.start in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let P = inv.3.0 in
+    let ds = drop_next inp start known.requires.quote in
+    let di = drop_next inp i known.element-input.is in
+    let lp : length P + 1 ≡ i - start =
+        omega (ap length inv.3.1, length-append P (drop i inp), length-drop (start + 1) inp, length-drop i inp, inv.0, inv.1) in
+    let whole : drop start inp ≡ 34 ∷ (P ++ (34 ∷ drop (i + 1) inp)) = grind (ds, inv.3.1, di, known.if-b-eq34.is) in
+    let tk : take (end - start) (drop start inp) ≡ 34 ∷ (P ++ (34 ∷ [])) =
+        grind (eq, whole, take-closed P (drop (i + 1) inp), lp, inv.0) in
+    let ee : end ≡ i + 1 = grind (eq) in
+    ( omega (ee, inv.0), omega (ee, known.loop-i-test.is, inv.2)
+    , (P, tk, grind (inv.3.2, eq), grind (inv.3.3, eq)) )
+
+pub parse_string-returns-clause-err {𝓁} : parse_string-returns-clause-err-goal {𝓁}
+parse_string-returns-clause-err known e eq end s st =
+    let inp = known.args.input.now in
+    let start = known.args.start in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ds = drop_next inp start known.requires.quote in
+    let L = drop start inp in
+    let tq = string_at L st.0 (end - start) st.1 in
+    let r = string_rest (length inv.3.0) inv.3.0 (drop i inp) st.0 (drop (end - start) L) known.loop-i.out s (omega)
+        (grind (inv.3.1, ds, tq)) inv.3.2 st.2 in
+    let empty = drop_of_length-le inp {i = i} (omega (known.loop-i-test.is, inv.2)) in
+    absurd (grind (r.2, empty))
+
+pub parse_string-returns-then-b-lt32-clause-err {𝓁} : parse_string-returns-then-b-lt32-clause-err-goal {𝓁}
+parse_string-returns-then-b-lt32-clause-err known e eq end s st =
+    let inp = known.args.input.now in
+    let start = known.args.start in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ds = drop_next inp start known.requires.quote in
+    let di = drop_next inp i known.element-input.is in
+    let L = drop start inp in
+    let tq = string_at L st.0 (end - start) st.1 in
+    let r = string_rest (length inv.3.0) inv.3.0 (drop i inp) st.0 (drop (end - start) L) known.loop-i.out s (omega)
+        (grind (inv.3.1, ds, tq)) inv.3.2 st.2 in
+    let cs : char_step (drop i inp) ≡ None = grind (di, known.if-b-lt32.is) in
+    let q = rest-char (drop i inp) r.0 (drop (end - start) L) r.1 r.2 r.3 cs in
+    absurd (grind (q, di, known.if-b-lt32.is))
+
+pub parse_string-returns-in-Err-clause-err {𝓁} : parse_string-returns-in-Err-clause-err-goal {𝓁}
+parse_string-returns-in-Err-clause-err known e eq end s st =
+    let inp = known.args.input.now in
+    let start = known.args.start in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ds = drop_next inp start known.requires.quote in
+    let di = drop_next inp i known.element-input.is in
+    let L = drop start inp in
+    let tq = string_at L st.0 (end - start) st.1 in
+    let r = string_rest (length inv.3.0) inv.3.0 (drop i inp) st.0 (drop (end - start) L) known.loop-i.out s (omega)
+        (grind (inv.3.1, ds, tq)) inv.3.2 st.2 in
+    let none = known.decode_escape.ensures.spec_err known.in-Err.field-0 known.in-Err.is in
+    let cs : char_step (drop i inp) ≡ None = grind (di, known.if-b-eq92.is, none) in
+    let q = rest-char (drop i inp) r.0 (drop (end - start) L) r.1 r.2 r.3 cs in
+    absurd (grind (q, di, known.if-b-eq92.is))
+
+pub parse_string-returns-in-Err-2-clause-err {𝓁} : parse_string-returns-in-Err-2-clause-err-goal {𝓁}
+parse_string-returns-in-Err-2-clause-err known e eq end s st =
+    let inp = known.args.input.now in
+    let start = known.args.start in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let b = known.element-input.value in
+    let ds = drop_next inp start known.requires.quote in
+    let di = drop_next inp i known.element-input.is in
+    let L = drop start inp in
+    let tt = drop (end - start) L in
+    let tq = string_at L st.0 (end - start) st.1 in
+    let r = string_rest (length inv.3.0) inv.3.0 (drop i inp) st.0 tt out s (omega) (grind (inv.3.1, ds, tq)) inv.3.2 st.2 in
+    let hb : 128 ≤ b = known.if-b-lt128.is in
+    let none = known.utf8_sequence.ensures.spec_err known.in-Err-utf8_sequence.field-0 known.in-Err-utf8_sequence.is
+        b (drop (i + 1) inp) di hb in
+    let bad = rest-utf8 b (drop (i + 1) inp) r.0 tt r.1 (grind (di, r.2)) r.3 hb none in
+    let pre = valid_utf8-prefix (length out) out r.1 (omega) inv.3.3 in
+    absurd (grind (st.3, r.4, pre, bad))

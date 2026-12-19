@@ -1,0 +1,144 @@
+// The text of a document with no markup: for previews, search indexes and mail subject
+// lines. `plain_text` keeps line structure (a newline between blocks and at hard breaks);
+// `plain_line` gives one line. Neither result holds a control byte (`plain_text` keeps only
+// `\n`), and neither is markup: it is text, to be escaped where it is used (`Html::text`, a
+// header value). Characters the user typed, `<` included, are kept as text.
+
+use crate::block::parse;
+use crate::text::at;
+use crate::{Error, Event, Kind, Policy};
+
+/// Appends `b`, a control byte or DEL as a space (a newline too unless `newlines`).
+#[total]
+fn push_clean(out: &mut Vec<u8>, b: u8, newlines: bool)
+    requires { specs.plain_ok out.old ≡ true }
+    ensures { specs.plain_ok out.new ≡ true }
+{
+    if b == 10 && newlines {
+        out.push(10);
+    } else if b < 32 || b == 127 {
+        out.push(32);
+    } else {
+        out.push(b);
+    }
+}
+
+/// Appends every byte of `text` through `push_clean`.
+#[total]
+fn push_text(out: &mut Vec<u8>, text: &[u8], newlines: bool)
+    requires { specs.plain_ok out.old ≡ true }
+    ensures { specs.plain_ok out.new ≡ true }
+{
+    for &b in text {
+        push_clean(out, b, newlines);
+    }
+}
+
+/// A newline, unless the text is empty or already ends in one.
+#[total]
+fn push_newline(out: &mut Vec<u8>)
+    requires { specs.plain_ok out.old ≡ true }
+    ensures { specs.plain_ok out.new ≡ true }
+{
+    let n = out.len();
+    if n > 0 && at(out.as_slice(), n - 1) != 10 {
+        out.push(10);
+    }
+}
+
+/// The text of the events.
+#[total]
+fn text_of(events: &[Event]) -> Vec<u8>
+    ensures { specs.plain_ok result ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for event in events {
+        match event {
+            Event::Open(kind) => {
+                match kind {
+                    Kind::Emphasis => {}
+                    Kind::Strong => {}
+                    _ => push_newline(&mut out),
+                }
+            }
+            Event::Link(_) => {}
+            Event::Close => {}
+            Event::Text(text) => push_text(&mut out, text.as_slice(), false),
+            Event::Code(text) => push_text(&mut out, text.as_slice(), false),
+            Event::CodeBlock(_, text) => {
+                push_newline(&mut out);
+                push_text(&mut out, text.as_slice(), true);
+            }
+            Event::SoftBreak => push_clean(&mut out, 32, false),
+            Event::HardBreak => push_clean(&mut out, 10, true),
+            Event::Rule => push_newline(&mut out),
+        }
+    }
+    out
+}
+
+/// The text of `input` read as Markdown under `policy`: markup removed, a newline between
+/// blocks. `Err(TooLarge)` exactly when `to_html` would refuse the input; the result holds no
+/// control byte but `\n`, and no DEL (`specs.plain_ok`).
+#[total]
+pub fn plain_text(policy: &Policy, input: &[u8]) -> Result<Vec<u8>, Error>
+    ensures refused { result ≡ Err types.Error.TooLarge ↔ policy.now.max_input < length input.now }
+    ensures clean { (t : _) → result ≡ Ok t → specs.plain_ok t ≡ true }
+{
+    if input.len() > policy.max_input() {
+        return Err(Error::TooLarge);
+    }
+    match parse(policy, input) {
+        Ok(doc) => {
+            if doc.overflowed() {
+                let mut out: Vec<u8> = Vec::new();
+                push_text(&mut out, input, true);
+                Ok(out)
+            } else {
+                Ok(text_of(doc.events()))
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// One line of text, at most `max_len` bytes, for a mail subject or a preview: `plain_text`
+/// with every run of spaces and newlines made one space, trimmed, and cut at a character
+/// boundary. The result holds no control byte at all (`specs.line_ok`), so it is a valid
+/// header value.
+#[total]
+pub fn plain_line(policy: &Policy, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error>
+    ensures refused { result ≡ Err types.Error.TooLarge ↔ policy.now.max_input < length input.now }
+    ensures clean { (t : _) → result ≡ Ok t → specs.line_ok t ≡ true }
+    ensures short { (t : _) → result ≡ Ok t → length t ≤ max_len }
+{
+    let text = match plain_text(policy, input) {
+        Ok(text) => text,
+        Err(e) => return Err(e),
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut space = false;
+    for &b in text.as_slice() {
+        if b <= 32 || b == 127 {
+            space = out.len() > 0;
+        } else {
+            if space {
+                out.push(32);
+                space = false;
+            }
+            out.push(b);
+        }
+    }
+    let mut cut = if out.len() < max_len { out.len() } else { max_len };
+    for _round in 0..4 {
+        let b = at(out.as_slice(), cut);
+        if cut > 0 && b >= 128 && b < 192 {
+            cut -= 1;
+        }
+    }
+    if cut > 0 && at(out.as_slice(), cut - 1) == 32 {
+        cut -= 1;
+    }
+    out.truncate(cut);
+    Ok(out)
+}

@@ -1,0 +1,283 @@
+//! The SCRAM-SHA-256 client (RFC 5802 with the SHA-256 of RFC 7677), without channel binding
+//! (`n,,`: TLS is not in this crate's scope yet). Plain Rattle, no IO: the shell supplies the
+//! client nonce from the OS random source. Checked by the verified build (PROOF-STATUS.md says what it proves).
+//!
+//! The exchange is a typed state machine: `client_first` gives a `ScramClient`, which
+//! `client_final` consumes (so one nonce cannot answer two challenges) and turns into a
+//! `ScramVerifier`, which holds the server signature the server must prove it knows. The
+//! fields are private: the only way to the next state is through the checks.
+//!
+//! Checked on the server's messages: the server nonce extends the client's and is printable
+//! without commas, the salt is canonical base64 and not empty, the iteration count is in
+//! `MIN_ITERATIONS..=MAX_ITERATIONS`, no mandatory extension (`m=`) is present, and the final
+//! `v=` signature equals ours (constant-time). An `e=` answer is refused with its text.
+
+use cascabel_crypto::{base64_decode, base64_encode, ct_eq, hmac_sha256, pbkdf2_sha256, sha256};
+
+/// RFC 7677 asks for at least 4096; PostgreSQL's default is 4096.
+pub const MIN_ITERATIONS: u32 = 4096;
+/// Bounds the work a server can make the client do.
+pub const MAX_ITERATIONS: u32 = 1000000;
+/// Bounds a server message.
+pub const MAX_SCRAM_MESSAGE: usize = 4096;
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum ScramError {
+    /// The client nonce is empty or has a byte outside printable ASCII or a comma.
+    BadNonce,
+    /// The user name contains `,` or `=` (we do not escape them; PostgreSQL ignores the name).
+    BadUser,
+    /// The server-first message is not `r=..,s=..,i=..` as RFC 5802 spells it.
+    Malformed,
+    /// The server nonce does not start with the client nonce, or adds nothing.
+    NonceMismatch,
+    /// The salt is not canonical base64, or is empty.
+    BadSalt,
+    /// The iteration count is outside `MIN_ITERATIONS..=MAX_ITERATIONS`.
+    BadIterations,
+    /// The server sent `e=...`.
+    ServerError,
+    /// The server's signature is not the one the password gives: the server does not know it.
+    BadServerSignature,
+}
+
+impl ScramError {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            ScramError::BadNonce => "bad_nonce",
+            ScramError::BadUser => "bad_user",
+            ScramError::Malformed => "malformed",
+            ScramError::NonceMismatch => "nonce_mismatch",
+            ScramError::BadSalt => "bad_salt",
+            ScramError::BadIterations => "bad_iterations",
+            ScramError::ServerError => "server_error",
+            ScramError::BadServerSignature => "bad_server_signature",
+        }
+    }
+}
+
+/// After the client-first message: what the client-final message needs.
+#[derive(Drop)]
+pub struct ScramClient {
+    client_first_bare: Vec<u8>,
+    nonce: Vec<u8>,
+}
+
+/// After the client-final message: the server signature the server must send back.
+#[derive(Drop)]
+pub struct ScramVerifier {
+    server_signature: Vec<u8>,
+}
+
+#[total]
+fn push_all(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+/// Printable ASCII other than `,` (RFC 5802 `printable`).
+#[total]
+fn is_printable(b: u8) -> bool {
+    b >= 33 && b <= 126 && b != b','
+}
+
+/// The client-first message `n,,n=USER,r=NONCE` and the state for the next step.
+#[total]
+pub fn client_first(user: &[u8], nonce: &[u8]) -> Result<(ScramClient, Vec<u8>), ScramError> {
+    if nonce.is_empty() {
+        return Err(ScramError::BadNonce);
+    }
+    for &b in nonce {
+        if !is_printable(b) {
+            return Err(ScramError::BadNonce);
+        }
+    }
+    for &b in user {
+        if b == b',' || b == b'=' || b == 0 {
+            return Err(ScramError::BadUser);
+        }
+    }
+    let mut bare: Vec<u8> = Vec::new();
+    push_all(&mut bare, b"n=");
+    push_all(&mut bare, user);
+    push_all(&mut bare, b",r=");
+    push_all(&mut bare, nonce);
+    let mut message: Vec<u8> = Vec::new();
+    push_all(&mut message, b"n,,");
+    push_all(&mut message, &bare);
+    Ok((ScramClient { client_first_bare: bare, nonce: nonce.to_vec() }, message))
+}
+
+/// The comma-separated attributes `k=value` of a SCRAM message, in order.
+#[total]
+fn attributes(message: &[u8]) -> Option<Vec<(u8, Vec<u8>)>> {
+    let mut out: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut i: usize = 0;
+    while i < message.len() {
+        if i + 1 >= message.len() || message[i + 1] != b'=' {
+            return None;
+        }
+        let key = message[i];
+        if key < b'a' || key > b'z' {
+            return None;
+        }
+        let mut value: Vec<u8> = Vec::new();
+        let mut j = i + 2;
+        while j < message.len() && message[j] != b',' {
+            value.push(message[j]);
+            j += 1;
+        }
+        out.push((key, value));
+        if j >= message.len() {
+            return Some(out);
+        }
+        i = j + 1;
+    }
+    None
+}
+
+/// A decimal u32 without sign or leading zeros; None otherwise.
+#[total]
+fn parse_u32(text: &[u8]) -> Option<u32> {
+    if text.is_empty() || text.len() > 10 || (text.len() > 1 && text[0] == b'0') {
+        return None;
+    }
+    let mut n: u64 = 0;
+    for &b in text {
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        // At most 10 digits, so this never overflows; checked all the same.
+        n = match n.checked_mul(10) {
+            Some(m) => match m.checked_add((b - b'0') as u64) {
+                Some(x) => x,
+                None => return None,
+            },
+            None => return None,
+        };
+    }
+    if n > 4294967295 {
+        return None;
+    }
+    Some(n as u32)
+}
+
+#[total]
+fn starts_with(bytes: &[u8], prefix: &[u8]) -> bool {
+    if bytes.len() < prefix.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len() {
+        if bytes[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len() {
+        out.push(a[i] ^ b[i]);
+        i += 1;
+    }
+    out
+}
+
+impl ScramClient {
+    /// Answers the server-first message with the client-final message
+    /// `c=biws,r=NONCE,p=PROOF`, and keeps the server signature to check.
+    #[total]
+    pub fn client_final(self, server_first: &[u8], password: &[u8]) -> Result<(ScramVerifier, Vec<u8>), ScramError> {
+        if server_first.len() > MAX_SCRAM_MESSAGE {
+            return Err(ScramError::Malformed);
+        }
+        let attrs = match attributes(server_first) {
+            Some(a) => a,
+            None => return Err(ScramError::Malformed),
+        };
+        // r=, s=, i= in that order; extensions after them are ignored, a leading m= refused.
+        if attrs.len() < 3 {
+            return Err(ScramError::Malformed);
+        }
+        let (k0, nonce) = (attrs[0].0, &attrs[0].1);
+        let (k1, salt_text) = (attrs[1].0, &attrs[1].1);
+        let (k2, iter_text) = (attrs[2].0, &attrs[2].1);
+        if k0 != b'r' || k1 != b's' || k2 != b'i' {
+            return Err(ScramError::Malformed);
+        }
+        if !starts_with(nonce, &self.nonce) || nonce.len() == self.nonce.len() {
+            return Err(ScramError::NonceMismatch);
+        }
+        for &b in nonce.iter() {
+            if !is_printable(b) {
+                return Err(ScramError::NonceMismatch);
+            }
+        }
+        let salt = match base64_decode(salt_text) {
+            Some(s) => s,
+            None => return Err(ScramError::BadSalt),
+        };
+        if salt.is_empty() {
+            return Err(ScramError::BadSalt);
+        }
+        let iterations = match parse_u32(iter_text) {
+            Some(n) => n,
+            None => return Err(ScramError::Malformed),
+        };
+        if iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS {
+            return Err(ScramError::BadIterations);
+        }
+        let salted = pbkdf2_sha256(password, &salt, iterations);
+        let client_key = hmac_sha256(&salted, b"Client Key");
+        let stored_key = sha256(&client_key);
+        let mut without_proof: Vec<u8> = Vec::new();
+        push_all(&mut without_proof, b"c=biws,r=");
+        push_all(&mut without_proof, nonce);
+        let mut auth: Vec<u8> = Vec::new();
+        push_all(&mut auth, &self.client_first_bare);
+        auth.push(b',');
+        push_all(&mut auth, server_first);
+        auth.push(b',');
+        push_all(&mut auth, &without_proof);
+        let client_signature = hmac_sha256(&stored_key, &auth);
+        let proof = xor(&client_key, &client_signature);
+        let server_key = hmac_sha256(&salted, b"Server Key");
+        let server_signature = hmac_sha256(&server_key, &auth);
+        let mut message = without_proof;
+        push_all(&mut message, b",p=");
+        push_all(&mut message, &base64_encode(&proof));
+        Ok((ScramVerifier { server_signature }, message))
+    }
+}
+
+impl ScramVerifier {
+    /// Ok exactly when the server-final message is `v=SIGNATURE` with our signature.
+    #[total]
+    pub fn verify(&self, server_final: &[u8]) -> Result<(), ScramError> {
+        if server_final.len() > MAX_SCRAM_MESSAGE {
+            return Err(ScramError::Malformed);
+        }
+        if starts_with(server_final, b"e=") {
+            return Err(ScramError::ServerError);
+        }
+        let attrs = match attributes(server_final) {
+            Some(a) => a,
+            None => return Err(ScramError::Malformed),
+        };
+        if attrs.is_empty() || attrs[0].0 != b'v' {
+            return Err(ScramError::Malformed);
+        }
+        let got = match base64_decode(&attrs[0].1) {
+            Some(g) => g,
+            None => return Err(ScramError::BadServerSignature),
+        };
+        if ct_eq(&got, &self.server_signature) { Ok(()) } else { Err(ScramError::BadServerSignature) }
+    }
+}

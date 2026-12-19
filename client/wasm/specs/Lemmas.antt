@@ -1,0 +1,17 @@
+-- Lemmas of client_wasm (`lemmas/`, `Rattle.client_wasm.specs.Lemmas.NAME`), checked with
+-- specs/ by every Rattle build of the crate (no hole, no axiom):
+--   Ints, IntTriples   P3: integer helpers against client_expr's operators
+--   Nodes              P4: scalar expression nodes (Triples)
+--   Heap               P5: heap / string / list helpers, region separation
+--   Commit             P6: atomic two-region commit (`HoldsModel`, which Theorem.antt names)
+--   BlobRoundTrip      P7: model blob round trip
+--   ViewAgrees         P7: `html_agrees`, `handles_agree`
+--   Valid              P9a (per construct): scalar node code is valid (`scalar_nodes_valid`)
+pub mod Ints
+pub mod IntTriples
+pub mod Nodes
+pub mod Heap
+pub mod Commit
+pub mod BlobRoundTrip
+pub mod ViewAgrees
+pub mod Valid

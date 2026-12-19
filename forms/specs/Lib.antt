@@ -1,0 +1,394 @@
+-- The vocabulary of cascabel_forms' §8.3 statements (DESIGN-SERVER-CALLS.md §8.2, §8.3).
+--
+-- Built on db_schema's own spec vocabulary (cascabel-db/schema/specs/Lib.antt: `Val`, `Ty`,
+-- `Chk`, `check_sem`, `field_ok`, `conforms_b`, biased i64s), so "the server accepts" here
+-- means exactly what db_schema's contracts say `conforms` means. Plain AnTT libraries only, so
+-- forms/check-specs.sh can check it with the standalone `antt` (it rewrites the db_schema
+-- import to a scratch mount).
+--
+-- Modelling choices:
+-- * Texts are UTF-8 byte lists (what the server receives); the client's `Utf8Len` is `length`
+--   on them. That `P.utf8len` in the browser equals it for well-formed strings is a TRUSTED
+--   runtime fact (§3.5, §8.3), not stated here.
+-- * Integers are biased by 2^63 (db_schema's convention); MAX_CLIENT_INT is 999999999999999.
+-- * A plan field is `pfield INDEX WIDGET NULLABLE LO HI OPTIONS`: LO/HI biased for numbers,
+--   byte lengths for text, unused otherwise.
+-- * The client's check of an entity check is a Kleene pair `kp t f` (definitely true,
+--   definitely false); it holds iff `not f`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from Rattle.db_schema.specs use
+    Val, vnull, vint, vreal, vtext, vblob, Ty, tint, tbool, treal, ttext, tblob, tenum, tref,
+    Tri, tt3, ff3, uu3, tri_holds, MaybeN, nothing, just, Opnd, ofield, olen, oint, Op, Chk,
+    ccmp, cisnull, cand, cor, cnot, ctrue, cfalse, cmp_sem, bias, bytes_eq, mem_bytes, field_ok,
+    check_sem, FSpec, fspec, conforms_b
+
+-- ---- Constants ----------------------------------------------------------------------------
+
+abbrev pub max_client_int : ℕ
+max_client_int = 999999999999999
+
+abbrev pub wire_cap : ℕ
+wire_cap = 65536
+
+abbrev pub t_true : List ℕ
+t_true = 116 ∷ 114 ∷ 117 ∷ 101 ∷ []
+
+abbrev pub t_false : List ℕ
+t_false = 102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []
+
+-- ---- Text → integer: the client's IsInt/ToInt and the server's parse_int ------------------
+
+abbrev pub is_digit_b : ℕ → Bool
+is_digit_b b = leb 48 b && leb b 57
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (b ∷ bs) = is_digit_b b && all_digits bs
+
+-- The decimal value of a digit string, read most significant first.
+abbrev pub digits_val : ℕ → List ℕ → ℕ
+digits_val acc [] = acc
+digits_val acc (b ∷ bs) = digits_val (acc * 10 + (b - 48)) bs
+
+-- `[0-9]{1,15}`.
+abbrev pub digits15 : List ℕ → Bool
+digits15 ds = all_digits ds && leb 1 (length ds) && leb (length ds) 15
+
+abbrev pub is_minus : List ℕ → Bool
+is_minus [] = false
+is_minus (b ∷ bs) = eqb b 45
+
+abbrev pub tail_of : List ℕ → List ℕ
+tail_of [] = []
+tail_of (b ∷ bs) = bs
+
+-- `IsInt`: `-?[0-9]{1,15}` exactly.
+abbrev pub is_int_text : List ℕ → Bool
+is_int_text s = cond (is_minus s) (digits15 (tail_of s)) (digits15 s)
+
+-- `ToInt`, biased (only meaningful when `is_int_text`).
+abbrev pub to_int_b : List ℕ → ℕ
+to_int_b s = cond (is_minus s) (bias - digits_val 0 (tail_of s)) (bias + digits_val 0 s)
+
+pub data Parsed : Type 0 where
+  pok : Val → Parsed
+  perr : Parsed
+
+-- db_schema's `parse_int`: optional '-', one or more digits, within i64 (biased: 0 ..= 2^64-1).
+abbrev pub server_int : List ℕ → Parsed
+server_int s = cond (is_minus s)
+  (cond (all_digits (tail_of s) && leb 1 (length (tail_of s)) && leb (digits_val 0 (tail_of s)) bias)
+    (pok (vint (bias - digits_val 0 (tail_of s)))) perr)
+  (cond (all_digits s && leb 1 (length s) && ltb (digits_val 0 s) bias)
+    (pok (vint (bias + digits_val 0 s))) perr)
+
+-- ---- db_schema's parse_field, for the field types a form can show --------------------------
+
+abbrev pub t_on : List ℕ
+t_on = 111 ∷ 110 ∷ []
+abbrev pub t_off : List ℕ
+t_off = 111 ∷ 102 ∷ 102 ∷ []
+abbrev pub t_one : List ℕ
+t_one = 49 ∷ []
+abbrev pub t_zero : List ℕ
+t_zero = 48 ∷ []
+
+abbrev pub parse_bool : List ℕ → Parsed
+parse_bool s = cond (bytes_eq s t_true || bytes_eq s t_on || bytes_eq s t_one) (pok (vint (bias + 1)))
+  (cond (bytes_eq s t_false || bytes_eq s t_off || bytes_eq s t_zero) (pok (vint bias)) perr)
+
+-- A non-empty text.
+abbrev pub parse_some : Ty → List ℕ → Parsed
+parse_some (tint lo hi) s = server_int s
+parse_some tbool s = parse_bool s
+parse_some treal s = perr
+parse_some (ttext a b) s = pok (vtext s)
+parse_some (tblob m) s = perr
+parse_some (tenum ns) s = pok (vtext s)
+parse_some tref s = server_int s
+
+-- "" is Null in a nullable field; "" in a non-null Text/Enum is the empty text; else Required.
+abbrev pub parse_empty : Ty → Bool → Parsed
+parse_empty t true = pok vnull
+parse_empty (ttext a b) false = pok (vtext [])
+parse_empty (tenum ns) false = pok (vtext [])
+parse_empty (tint lo hi) false = perr
+parse_empty tbool false = perr
+parse_empty treal false = perr
+parse_empty (tblob m) false = perr
+parse_empty tref false = perr
+
+abbrev pub parse_field : Ty → Bool → List ℕ → Parsed
+parse_field t n [] = parse_empty t n
+parse_field t n (b ∷ bs) = parse_some t (b ∷ bs)
+
+-- Parses and conforms (`cast_form`'s per-field work, then `field_conforms`).
+abbrev pub parsed_ok : Ty → Bool → Parsed → Bool
+parsed_ok t n (pok v) = field_ok t n v
+parsed_ok t n perr = false
+
+-- ---- The plan -----------------------------------------------------------------------------
+
+pub data Widget : Type 0 where
+  wtext : Widget
+  wnumber : Widget
+  wcheckbox : Widget
+  wradio : Widget
+
+pub data PField : Type 0 where
+  pfield : ℕ → Widget → Bool → ℕ → ℕ → List (List ℕ) → PField
+
+abbrev pub pf_index : PField → ℕ
+pf_index (pfield i w n lo hi os) = i
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (b ∷ bs) = false
+
+-- ---- §8.2 table: one field ----------------------------------------------------------------
+
+abbrev pub widget_ok : Widget → ℕ → ℕ → List (List ℕ) → List ℕ → Bool
+widget_ok wnumber lo hi os s = is_int_text s && leb lo (to_int_b s) && leb (to_int_b s) hi
+widget_ok wtext lo hi os s = leb lo (length s) && leb (length s) hi
+widget_ok wradio lo hi os s = mem_bytes s os
+widget_ok wcheckbox lo hi os s = bytes_eq s t_true || bytes_eq s t_false
+
+-- `client_issue … ≡ None`.
+abbrev pub field_fine : PField → List ℕ → Bool
+field_fine (pfield i w n lo hi os) s = (n && is_empty s) || widget_ok w lo hi os s
+
+-- ---- The client's three-valued check ------------------------------------------------------
+
+pub data KP : Type 0 where
+  kp : Bool → Bool → KP
+
+abbrev pub kp_of_tri : Tri → KP
+kp_of_tri tt3 = kp true false
+kp_of_tri ff3 = kp false true
+kp_of_tri uu3 = kp false false
+
+abbrev pub kand : KP → KP → KP
+kand (kp t1 f1) (kp t2 f2) = kp (t1 && t2) (f1 || f2)
+
+abbrev pub kor : KP → KP → KP
+kor (kp t1 f1) (kp t2 f2) = kp (t1 || t2) (f1 && f2)
+
+abbrev pub knot : KP → KP
+knot (kp t f) = kp f t
+
+abbrev pub kfails : KP → Bool
+kfails (kp t f) = f
+
+pub data Slot : Type 0 where
+  slot_none : Slot
+  slot : PField → List ℕ → Slot
+
+-- The plan field showing entity field `i`, with its text.
+abbrev pub find_slot : List PField → List (List ℕ) → ℕ → Slot
+find_slot [] ts i = slot_none
+find_slot (p ∷ ps) [] i = slot_none
+find_slot (p ∷ ps) (t ∷ ts) i = cond (eqb (pf_index p) i) (slot p t) (find_slot ps ts i)
+
+-- `Field`: known for an IsInt number text and a checkbox; never for text or enums.
+abbrev pub field_known : Slot → MaybeN
+field_known slot_none = nothing
+field_known (slot (pfield i wnumber n lo hi os) s) = cond ((n && is_empty s) || not (is_int_text s)) nothing (just (to_int_b s))
+field_known (slot (pfield i wcheckbox n lo hi os) s) = cond (bytes_eq s t_true) (just (bias + 1)) (cond (bytes_eq s t_false) (just bias) nothing)
+field_known (slot (pfield i wtext n lo hi os) s) = nothing
+field_known (slot (pfield i wradio n lo hi os) s) = nothing
+
+-- `Len`: known for non-null text and enums (biased, as db_schema's `len_num`).
+abbrev pub len_known : Slot → MaybeN
+len_known slot_none = nothing
+len_known (slot (pfield i wtext n lo hi os) s) = cond (n && is_empty s) nothing (just (length s + bias))
+len_known (slot (pfield i wradio n lo hi os) s) = cond (n && is_empty s) nothing (just (length s + bias))
+len_known (slot (pfield i wnumber n lo hi os) s) = nothing
+len_known (slot (pfield i wcheckbox n lo hi os) s) = nothing
+
+abbrev pub slot_null : Slot → Bool
+slot_null slot_none = false
+slot_null (slot (pfield i w n lo hi os) s) = n && is_empty s
+
+abbrev pub copnd : List PField → List (List ℕ) → Opnd → MaybeN
+copnd ps ts (ofield i) = field_known (find_slot ps ts i)
+copnd ps ts (olen i) = len_known (find_slot ps ts i)
+copnd ps ts (oint k) = just k
+
+-- The compiled pair of a check (what `check::compile_pair` builds as nodes).
+abbrev pub cpair : List PField → List (List ℕ) → Chk → KP
+cpair ps ts (ccmp l op r) = kp_of_tri (cmp_sem (copnd ps ts l) op (copnd ps ts r))
+cpair ps ts (cisnull i) = kp (slot_null (find_slot ps ts i)) (not (slot_null (find_slot ps ts i)))
+cpair ps ts (cand a b) = kand (cpair ps ts a) (cpair ps ts b)
+cpair ps ts (cor a b) = kor (cpair ps ts a) (cpair ps ts b)
+cpair ps ts (cnot a) = knot (cpair ps ts a)
+cpair ps ts ctrue = kp true false
+cpair ps ts cfalse = kp false true
+
+-- ---- client_accepts ------------------------------------------------------------------------
+
+abbrev pub fields_fine : List PField → List (List ℕ) → Bool
+fields_fine [] [] = true
+fields_fine [] (t ∷ ts) = false
+fields_fine (p ∷ ps) [] = false
+fields_fine (p ∷ ps) (t ∷ ts) = field_fine p t && fields_fine ps ts
+
+abbrev pub none_fail : List PField → List (List ℕ) → List Chk → Bool
+none_fail ps ts [] = true
+none_fail ps ts (c ∷ cs) = not (kfails (cpair ps ts c)) && none_fail ps ts cs
+
+-- `client_accepts plan texts`, with `closed` the plan's closed checks.
+abbrev pub client_accepts : List PField → List Chk → List (List ℕ) → Bool
+client_accepts ps closed ts = fields_fine ps ts && none_fail ps ts closed
+
+-- ---- The server side: cast and the per-field conditions of client_sound -------------------
+
+abbrev pub spec_at : List FSpec → ℕ → FSpec
+spec_at [] i = fspec treal true
+spec_at (f ∷ fs) zero = f
+spec_at (f ∷ fs) (suc i) = spec_at fs i
+
+abbrev pub parse_spec : FSpec → List ℕ → Parsed
+parse_spec (fspec ty n) t = parse_field ty n t
+
+abbrev pub ok_spec : FSpec → Parsed → Bool
+ok_spec (fspec ty n) r = parsed_ok ty n r
+
+abbrev pub parse_at : List FSpec → PField → List ℕ → Parsed
+parse_at fs p t = parse_spec (spec_at fs (pf_index p)) t
+
+-- Every form field parses and conforms.
+abbrev pub fields_server_ok : List FSpec → List PField → List (List ℕ) → Bool
+fields_server_ok fs [] ts = true
+fields_server_ok fs (p ∷ ps) [] = false
+fields_server_ok fs (p ∷ ps) (t ∷ ts) = ok_spec (spec_at fs (pf_index p)) (parse_at fs p t) && fields_server_ok fs ps ts
+
+abbrev pub value_of : Parsed → Val
+value_of (pok v) = v
+value_of perr = vnull
+
+abbrev pub cast_slot : List FSpec → Val → Slot → Val
+cast_slot fs d slot_none = d
+cast_slot fs d (slot p t) = value_of (parse_at fs p t)
+
+-- The value of entity field `i` after `cast_form` over insert defaults `ds`.
+abbrev pub cast_one : List FSpec → List PField → List (List ℕ) → Val → ℕ → Val
+cast_one fs ps ts d i = cast_slot fs d (find_slot ps ts i)
+
+abbrev pub cast_from : List FSpec → List PField → List (List ℕ) → List Val → ℕ → List Val
+cast_from fs ps ts [] i = []
+cast_from fs ps ts (d ∷ ds) i = cast_one fs ps ts d i ∷ cast_from fs ps ts ds (suc i)
+
+-- `Changeset::for_insert` + `cast_form(pairs, plan.field_indices())` → `values()`.
+abbrev pub cast : List FSpec → List Val → List PField → List (List ℕ) → List Val
+cast fs ds ps ts = cast_from fs ps ts ds 0
+
+abbrev pub closed_hold : List Chk → List Val → Bool
+closed_hold [] vs = true
+closed_hold (c ∷ cs) vs = tri_holds (check_sem c vs) && closed_hold cs vs
+
+-- ---- Plan well-formedness (what `plan` establishes; drafted) ------------------------------
+
+abbrev pub lo_client : ℕ
+lo_client = bias - max_client_int
+
+abbrev pub hi_client : ℕ
+hi_client = bias + max_client_int
+
+abbrev pub max_n : ℕ → ℕ → ℕ
+max_n a b = cond (leb a b) b a
+
+abbrev pub min_n : ℕ → ℕ → ℕ
+min_n a b = cond (leb a b) a b
+
+abbrev pub eqb_b : Bool → Bool → Bool
+eqb_b true b = b
+eqb_b false b = not b
+
+abbrev pub names_eq : List (List ℕ) → List (List ℕ) → Bool
+names_eq [] [] = true
+names_eq [] (n ∷ ns) = false
+names_eq (o ∷ os) [] = false
+names_eq (o ∷ os) (n ∷ ns) = bytes_eq o n && names_eq os ns
+
+abbrev pub derived_num : Widget → Bool → Bool → ℕ → ℕ → ℕ → ℕ → Bool
+derived_num wnumber n m plo phi lo hi = eqb_b n m && eqb plo lo && eqb phi hi
+derived_num wtext n m plo phi lo hi = false
+derived_num wcheckbox n m plo phi lo hi = false
+derived_num wradio n m plo phi lo hi = false
+
+abbrev pub derived_box : Widget → Bool → Bool → Bool
+derived_box wcheckbox n m = eqb_b n m
+derived_box wnumber n m = false
+derived_box wtext n m = false
+derived_box wradio n m = false
+
+abbrev pub derived_text : Widget → Bool → Bool → ℕ → ℕ → ℕ → ℕ → Bool
+derived_text wtext n m plo phi lo hi = eqb_b n m && eqb plo lo && eqb phi hi
+derived_text wnumber n m plo phi lo hi = false
+derived_text wcheckbox n m plo phi lo hi = false
+derived_text wradio n m plo phi lo hi = false
+
+abbrev pub derived_radio : Widget → Bool → Bool → List (List ℕ) → List (List ℕ) → Bool
+derived_radio wradio n m os ns = eqb_b n m && names_eq os ns
+derived_radio wnumber n m os ns = false
+derived_radio wtext n m os ns = false
+derived_radio wcheckbox n m os ns = false
+
+-- The plan field for an entity field of type `ty`, per §8.1 (widgets and clamped bounds).
+abbrev pub derived : Ty → Bool → PField → Bool
+derived (tint lo hi) n (pfield i w m plo phi os) = derived_num w n m plo phi (max_n lo lo_client) (min_n hi hi_client)
+derived tref n (pfield i w m plo phi os) = derived_num w n m plo phi (bias + 1) hi_client
+derived tbool n (pfield i w m plo phi os) = derived_box w n m
+derived (ttext a b) n (pfield i w m plo phi os) = derived_text w n m plo phi a (min_n b wire_cap)
+derived (tenum ns) n (pfield i w m plo phi os) = derived_radio w n m os ns
+derived treal n p = false
+derived (tblob k) n p = false
+
+abbrev pub spec_derived : FSpec → PField → Bool
+spec_derived (fspec ty n) p = derived ty n p
+
+abbrev pub plan_wf : List FSpec → List PField → Bool
+plan_wf fs [] = true
+plan_wf fs (p ∷ ps) = spec_derived (spec_at fs (pf_index p)) p && plan_wf fs ps
+
+abbrev pub in_plan : List PField → ℕ → Bool
+in_plan [] i = false
+in_plan (p ∷ ps) i = eqb (pf_index p) i || in_plan ps i
+
+-- A closed check names only plan fields and literals within ±MAX_CLIENT_INT.
+abbrev pub opnd_closed : List PField → Opnd → Bool
+opnd_closed ps (ofield i) = in_plan ps i
+opnd_closed ps (olen i) = in_plan ps i
+opnd_closed ps (oint k) = leb lo_client k && leb k hi_client
+
+abbrev pub chk_closed : List PField → Chk → Bool
+chk_closed ps (ccmp l op r) = opnd_closed ps l && opnd_closed ps r
+chk_closed ps (cisnull i) = in_plan ps i
+chk_closed ps (cand a b) = chk_closed ps a && chk_closed ps b
+chk_closed ps (cor a b) = chk_closed ps a && chk_closed ps b
+chk_closed ps (cnot a) = chk_closed ps a
+chk_closed ps ctrue = true
+chk_closed ps cfalse = true
+
+abbrev pub all_closed : List PField → List Chk → Bool
+all_closed ps [] = true
+all_closed ps (c ∷ cs) = chk_closed ps c && all_closed ps cs
+
+-- The form covers every entity field (in order) and every check is closed (`client_sound_full`).
+abbrev pub covers_from : List FSpec → List PField → ℕ → Bool
+covers_from [] [] i = true
+covers_from [] (p ∷ ps) i = false
+covers_from (f ∷ fs) [] i = false
+covers_from (f ∷ fs) (p ∷ ps) i = eqb (pf_index p) i && covers_from fs ps (suc i)
+
+abbrev pub covers : List FSpec → List PField → Bool
+covers fs ps = covers_from fs ps 0
+
+-- What the island computes (`island_fires` / `island_agrees`) is drafted future work;
+-- defining it requires a full AnTT model of `client_expr::step` and `island::island`.

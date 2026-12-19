@@ -1,0 +1,188 @@
+-- Specs for crate `cascabel_csrf`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`, a urlencoded body is split into
+-- segments (`List (List ℕ)`) at `&`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, not, take, true, ℕ, ◌≡◌, ◌≤◌, ◌<◌,
+    ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌&&◌, ◌||◌, ◌∷◌, length
+pub from Rattle.cascabel_core.specs use attribute_safe, decode, escape_attribute, lower
+
+-- `csrf:`
+abbrev pub prefix : List ℕ
+prefix = 99 ∷ 115 ∷ 114 ∷ 102 ∷ 58 ∷ []
+
+-- `n` as 8 big-endian bytes.
+abbrev pub be8 : ℕ → List ℕ
+be8 n =
+    n / 72057594037927936 ∷ n / 281474976710656 % 256 ∷ n / 1099511627776 % 256 ∷ n / 4294967296 % 256
+      ∷ n / 16777216 % 256 ∷ n / 65536 % 256 ∷ n / 256 % 256 ∷ n % 256 ∷ []
+
+-- The bytes before the first `=` (61).
+abbrev pub key_of : List ℕ → List ℕ
+key_of [] = []
+key_of (b ∷ rest) = cond (eqb b 61) [] (b ∷ key_of rest)
+
+-- Exactly `_csrf`.
+abbrev pub is_field : List ℕ → Bool
+is_field [] = false
+is_field (a ∷ []) = false
+is_field (a ∷ b ∷ []) = false
+is_field (a ∷ b ∷ c ∷ []) = false
+is_field (a ∷ b ∷ c ∷ d ∷ []) = false
+is_field (a ∷ b ∷ c ∷ d ∷ e ∷ []) = eqb a 95 && eqb b 99 && eqb c 115 && eqb d 114 && eqb e 102
+is_field (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ rest) = false
+
+-- A segment whose key, decoded as a form decoder does (`+` as space), is `_csrf`.
+abbrev pub names_field : List ℕ → Bool
+names_field segment = is_field (decode true (key_of segment))
+
+-- The segments that do not name the field, in order.
+abbrev pub without_field : List (List ℕ) → List (List ℕ)
+without_field [] = []
+without_field (s ∷ rest) = cond (names_field s) (without_field rest) (s ∷ without_field rest)
+
+-- No segment names the field.
+abbrev pub no_field : List (List ℕ) → Bool
+no_field [] = true
+no_field (s ∷ rest) = not (names_field s) && no_field rest
+
+-- ---------------------------------------------------------------------------
+-- HTML CSRF token insertion
+-- ---------------------------------------------------------------------------
+
+-- `<input type="hidden" name="_csrf" value="`
+abbrev pub hidden_input_prefix : List ℕ
+hidden_input_prefix =
+    60 ∷ 105 ∷ 110 ∷ 112 ∷ 117 ∷ 116 ∷ 32 ∷ 116 ∷ 121 ∷ 112 ∷ 101 ∷ 61 ∷ 34 ∷ 104 ∷ 105 ∷ 100
+      ∷ 100 ∷ 101 ∷ 110 ∷ 34 ∷ 32 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ 95 ∷ 99 ∷ 115 ∷ 114 ∷ 102
+      ∷ 34 ∷ 32 ∷ 118 ∷ 97 ∷ 108 ∷ 117 ∷ 101 ∷ 61 ∷ 34 ∷ []
+
+-- `">`
+abbrev pub tag_close_quote : List ℕ
+tag_close_quote = 34 ∷ 62 ∷ []
+
+-- `<meta name="cascabel-csrf" content="`
+abbrev pub meta_tag_prefix : List ℕ
+meta_tag_prefix =
+    60 ∷ 109 ∷ 101 ∷ 116 ∷ 97 ∷ 32 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ 99 ∷ 97 ∷ 115 ∷ 99 ∷ 97
+      ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 34 ∷ 32 ∷ 99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110
+      ∷ 116 ∷ 61 ∷ 34 ∷ []
+
+abbrev pub hidden_input : List ℕ → List ℕ
+hidden_input token = hidden_input_prefix ++ escape_attribute token ++ tag_close_quote
+
+abbrev pub meta_tag : List ℕ → List ℕ
+meta_tag token = meta_tag_prefix ++ escape_attribute token ++ tag_close_quote
+
+-- Case-insensitive prefix match.
+abbrev pub starts_with_icase : List ℕ → List ℕ → Bool
+starts_with_icase _ [] = true
+starts_with_icase [] (_ ∷ _) = false
+starts_with_icase (x ∷ xs) (y ∷ ys) = eqb (lower x) (lower y) && starts_with_icase xs ys
+
+-- Case-insensitive substring search.
+abbrev pub contains_icase : List ℕ → List ℕ → Bool
+contains_icase [] needle = starts_with_icase [] needle
+contains_icase (x ∷ xs) needle = starts_with_icase (x ∷ xs) needle || contains_icase xs needle
+
+-- `<head>`
+abbrev pub head_open_bytes : List ℕ
+head_open_bytes = 60 ∷ 104 ∷ 101 ∷ 97 ∷ 100 ∷ 62 ∷ []
+
+-- `</head>`
+abbrev pub head_close_bytes : List ℕ
+head_close_bytes = 60 ∷ 47 ∷ 104 ∷ 101 ∷ 97 ∷ 100 ∷ 62 ∷ []
+
+-- `<form`
+abbrev pub form_prefix_bytes : List ℕ
+form_prefix_bytes = 60 ∷ 102 ∷ 111 ∷ 114 ∷ 109 ∷ []
+
+-- `</form>`
+abbrev pub form_close_bytes : List ℕ
+form_close_bytes = 60 ∷ 47 ∷ 102 ∷ 111 ∷ 114 ∷ 109 ∷ 62 ∷ []
+
+-- ` method="post"`
+abbrev pub method_post_bytes : List ℕ
+method_post_bytes = 32 ∷ 109 ∷ 101 ∷ 116 ∷ 104 ∷ 111 ∷ 100 ∷ 61 ∷ 34 ∷ 112 ∷ 111 ∷ 115 ∷ 116 ∷ 34 ∷ []
+
+-- `name="_csrf"` and `name='_csrf'`
+abbrev pub name_csrf_dq : List ℕ
+name_csrf_dq = 110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ 95 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 34 ∷ []
+
+abbrev pub name_csrf_sq : List ℕ
+name_csrf_sq = 110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 39 ∷ 95 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 39 ∷ []
+
+-- `name="cascabel-csrf"` and `name='cascabel-csrf'`
+abbrev pub name_meta_dq : List ℕ
+name_meta_dq =
+    110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ 99 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 34 ∷ []
+
+abbrev pub name_meta_sq : List ℕ
+name_meta_sq =
+    110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 39 ∷ 99 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 39 ∷ []
+
+-- Whether `xs` starts with `<head>` (case-insensitive).
+abbrev pub is_head_open : List ℕ → Bool
+is_head_open xs = starts_with_icase xs head_open_bytes
+
+-- Whether `xs` starts with `<form ` or `<form>` (case-insensitive).
+abbrev pub is_form_open : List ℕ → Bool
+is_form_open (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ _) =
+    starts_with_icase (a ∷ b ∷ c ∷ d ∷ e ∷ []) form_prefix_bytes && (eqb f 32 || eqb f 62)
+is_form_open _ = false
+
+-- Whether a form tag's inner attribute slice contains ` method="post"`.
+abbrev pub has_post_method : List ℕ → Bool
+has_post_method tag = contains_icase tag method_post_bytes
+
+-- Whether a form body (up to `</form>` or a nested `<form`) already carries a `_csrf` field.
+abbrev pub has_csrf_in_form : List ℕ → Bool
+has_csrf_in_form [] = false
+has_csrf_in_form (b ∷ rest) =
+    cond (starts_with_icase (b ∷ rest) form_close_bytes || is_form_open (b ∷ rest))
+      false
+      (cond (starts_with_icase (b ∷ rest) name_csrf_dq || starts_with_icase (b ∷ rest) name_csrf_sq)
+        true
+        (has_csrf_in_form rest))
+
+-- Whether a `<head>` body (up to `</head>`) already carries `<meta name="cascabel-csrf"`.
+abbrev pub has_meta_in_head : List ℕ → Bool
+has_meta_in_head [] = false
+has_meta_in_head (b ∷ rest) =
+    cond (starts_with_icase (b ∷ rest) head_close_bytes)
+      false
+      (cond (starts_with_icase (b ∷ rest) name_meta_dq || starts_with_icase (b ∷ rest) name_meta_sq)
+        true
+        (has_meta_in_head rest))
+
+-- Index of the first `>` (62) in `xs`, offset by `k`.
+abbrev pub find_gt_from : ℕ → List ℕ → Option ℕ
+find_gt_from _ [] = None
+find_gt_from k (b ∷ rest) = cond (eqb b 62) (Some k) (find_gt_from (suc k) rest)
+
+-- Step-by-step spec of `insert_token`, bounded by `fuel`.
+abbrev pub insert_loop : ℕ → List ℕ → List ℕ → List ℕ → Bool → List ℕ
+insert_loop zero _ _ _ _ = []
+insert_loop (suc _) [] _ _ _ = []
+insert_loop (suc fuel) (b ∷ rest) field meta head_done =
+    cond (eqb b 60)
+      (cond (not head_done && is_head_open (b ∷ rest))
+        (take 6 (b ∷ rest)
+          ++ cond (has_meta_in_head (drop 6 (b ∷ rest))) [] meta
+          ++ insert_loop fuel (drop 6 (b ∷ rest)) field meta true)
+        (cond (is_form_open (b ∷ rest))
+          (elim (find_gt_from 5 (drop 5 (b ∷ rest))) [
+            | Some close ↦
+                take (close + 1) (b ∷ rest)
+                  ++ cond (has_post_method (take (close - 5) (drop 5 (b ∷ rest)))
+                            && not (has_csrf_in_form (drop (close + 1) (b ∷ rest))))
+                       field []
+                  ++ insert_loop fuel (drop (close + 1) (b ∷ rest)) field meta head_done
+            | None ↦ b ∷ insert_loop fuel rest field meta head_done
+          ])
+          (b ∷ insert_loop fuel rest field meta head_done)))
+      (b ∷ insert_loop fuel rest field meta head_done)
+
+abbrev pub insert_token : List ℕ → List ℕ → List ℕ
+insert_token html token = insert_loop (length html) html (hidden_input token) (meta_tag token) false

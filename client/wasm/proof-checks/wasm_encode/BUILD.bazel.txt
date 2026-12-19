@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# `leb_u32`, `leb_s64`, `leb_s32`, `mem`, and `encode_instr` of client/wasm/src/encode.rt,
+# with contracts for appending and LEB128/instruction round-trip decoding.
+rattle_library(
+    name = "wasm_encode",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

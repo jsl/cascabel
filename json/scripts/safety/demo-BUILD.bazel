@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# A proved program over cascabel_json (safety-only variant): its verdict covers totality,
+# bounds and overflow of every call below; its exit status is checked by running it.
+rattle_binary(
+    name = "demo",
+    deps = ["//:cascabel_json", "@rattle//library/std"],
+)

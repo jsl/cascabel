@@ -1,0 +1,12 @@
+## Money
+
+| field | currency | minor unit | sign | stored as | rounding |
+|---|---|---|---|---|---|
+| project.hourly_rate | one of USD, EUR, GBP (column currency) | USD 10^-2, EUR 10^-2, GBP 10^-2 | non-negative | integer minor units | half_even |
+billable 2265.00 USD, 3800.00 EUR, 880.00 GBP
+USD + EUR -> money.currency_mismatch
+typed 3800.00 EUR
+as EUR from USD -> money.currency_mismatch
+CHF -> money.currency_not_declared
+USD 100.001 -> money.inexact
+json {"currency":"EUR","amount":"3800.00"}

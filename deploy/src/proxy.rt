@@ -1,0 +1,600 @@
+// Trusted reverse-proxy headers: IPv4 parser, CIDR matcher, and spoof-proof
+// right-to-left `X-Forwarded-*` resolution.
+//
+// Only `TrustedProxies` (built from typed `Ipv4`/`Cidr` blocks, never raw strings)
+// may influence `ForwardedInfo`: when `!proxies.is_trusted(peer_ip)`, `resolve_forwarded`
+// is proved to return `client_ip == peer_ip`, `is_https == false`, `forwarded_host == None`,
+// and `via_trusted_proxy == false`.
+
+use crate::error::DeployError;
+
+/// Maximum CIDR blocks in one `TrustedProxies` set.
+pub const MAX_TRUSTED_CIDRS: usize = 64;
+/// Maximum byte length accepted for `X-Forwarded-For`.
+pub const MAX_XFF_BYTES: usize = 2048;
+/// Maximum proxy hops scanned in `X-Forwarded-For`.
+pub const MAX_XFF_HOPS: usize = 16;
+/// Maximum byte length accepted for `X-Forwarded-Proto`.
+pub const MAX_XFP_BYTES: usize = 32;
+/// Maximum byte length accepted for `X-Forwarded-Host`.
+pub const MAX_HOST_BYTES: usize = 255;
+
+/// An IPv4 address.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv4 {
+    addr: u32,
+}
+
+impl Ipv4 {
+    /// IPv4 loopback (`127.0.0.1`).
+    pub const LOCALHOST: Ipv4 = Ipv4 { addr: 0x7f00_0001 };
+
+    /// Constructs an IPv4 address from four octets `a.b.c.d`.
+    #[total]
+    pub fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Ipv4
+        ensures { result.addr ≡ specs.pack_ipv4 a b c d }
+    {
+        let addr = ((a as u32) << 24) | ((b as u32) << 16) | ((c as u32) << 8) | (d as u32);
+        Ipv4 { addr }
+    }
+
+    /// Raw 32-bit big-endian value.
+    #[total]
+    pub fn to_u32(self) -> u32
+        ensures { result ≡ self.addr }
+    {
+        self.addr
+    }
+
+    /// Returns the four octets `[a, b, c, d]`.
+    #[total]
+    pub fn octets(self) -> [u8; 4] {
+        [
+            ((self.addr >> 24) & 255) as u8,
+            ((self.addr >> 16) & 255) as u8,
+            ((self.addr >> 8) & 255) as u8,
+            (self.addr & 255) as u8,
+        ]
+    }
+
+    /// Formats `a.b.c.d` as ASCII bytes.
+    #[total]
+    pub fn format_bytes(self) -> Vec<u8> {
+        let octs = self.octets();
+        let mut out: Vec<u8> = Vec::new();
+        let mut idx: usize = 0;
+        while idx < 4 {
+            if idx > 0 {
+                out.push(46);
+            }
+            push_u8_dec(&mut out, octs[idx]);
+            idx += 1;
+        }
+        out
+    }
+}
+
+#[total]
+fn push_u8_dec(out: &mut Vec<u8>, v: u8) {
+    if v >= 100 {
+        out.push(48 + (v / 100));
+        out.push(48 + ((v / 10) % 10));
+        out.push(48 + (v % 10));
+    } else if v >= 10 {
+        out.push(48 + (v / 10));
+        out.push(48 + (v % 10));
+    } else {
+        out.push(48 + v);
+    }
+}
+
+/// Computes the big-endian bitmask for `prefix_len` (`0..=32`).
+#[total]
+fn compute_mask(prefix_len: u8) -> u32
+    requires { prefix_len ≤ 32 }
+    ensures { result ≡ specs.cidr_mask prefix_len }
+{
+    let mut mask: u32 = 0;
+    let mut bit: u32 = 0x8000_0000;
+    let mut i: u8 = 0;
+    while i < prefix_len {
+        mask = mask | bit;
+        bit = bit >> 1;
+        i += 1;
+    }
+    mask
+}
+
+/// An IPv4 CIDR block (`network/prefix_len`, with `prefix_len` in `0..=32`).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    network: u32,
+    prefix_len: u8,
+    mask: u32,
+    ghost ok: { (prefix_len ≤ 32) × (mask ≡ specs.cidr_mask prefix_len) },
+}
+
+impl Cidr {
+    /// Loopback host block `127.0.0.1/32`.
+    #[total]
+    pub fn loopback() -> Cidr {
+        Cidr {
+            network: 0x7f00_0001,
+            prefix_len: 32,
+            mask: 0xFFFF_FFFF,
+        }
+    }
+
+    /// Creates a CIDR block from `ip` and `prefix_len` (`0..=32`), masking host bits.
+    #[total]
+    pub fn new(ip: Ipv4, prefix_len: u8) -> Result<Cidr, DeployError>
+        ensures ok {
+            (c : types.proxy-Cidr) → result ≡ Ok c →
+                (c.prefix_len ≡ prefix_len) × (c.mask ≡ specs.cidr_mask prefix_len)
+        }
+        ensures err { (32 < prefix_len) → result ≡ Err types.error-DeployError.InvalidPrefixLen }
+    {
+        if prefix_len > 32 {
+            return Err(DeployError::InvalidPrefixLen);
+        }
+        let mask = compute_mask(prefix_len);
+        Ok(Cidr {
+            network: ip.addr & mask,
+            prefix_len,
+            mask,
+        })
+    }
+
+    /// Exact `/32` CIDR block for a single IPv4 address.
+    #[total]
+    pub fn exact(ip: Ipv4) -> Cidr {
+        Cidr {
+            network: ip.addr,
+            prefix_len: 32,
+            mask: 0xFFFF_FFFF,
+        }
+    }
+
+    /// Convenience constructor from octets and prefix length (`0..=32`).
+    #[total]
+    pub fn from_octets(a: u8, b: u8, c: u8, d: u8, prefix_len: u8) -> Result<Cidr, DeployError> {
+        Cidr::new(Ipv4::from_octets(a, b, c, d), prefix_len)
+    }
+
+    #[total]
+    pub fn prefix_len(self) -> u8
+        ensures { result ≡ self.prefix_len }
+    {
+        self.prefix_len
+    }
+
+    #[total]
+    pub fn network(self) -> Ipv4 {
+        Ipv4 { addr: self.network }
+    }
+}
+
+/// True iff `ip` lies inside `cidr`.
+#[total]
+pub fn cidr_contains(cidr: Cidr, ip: Ipv4) -> bool
+    ensures { result ≡ specs.cidr_matches cidr ip }
+{
+    (ip.addr & cidr.mask) == (cidr.network & cidr.mask)
+}
+
+/// Parses a strict dotted-quad IPv4 address (`0..=255`, no leading zeros, no spaces).
+#[total]
+pub fn parse_ipv4(bytes: &[u8]) -> Option<Ipv4>
+    ensures valid_len {
+        (ip : types.proxy-Ipv4) → result ≡ Some ip →
+            (7 ≤ length bytes.now) × (length bytes.now ≤ 15) × (specs.all_ipv4_chars bytes.now ≡ true)
+    }
+{
+    if bytes.len() < 7 || bytes.len() > 15 {
+        return None;
+    }
+    let mut octets: [u32; 4] = [0; 4];
+    let mut idx: usize = 0;
+    let mut val: u32 = 0;
+    let mut digits: usize = 0;
+    let mut leading_zero = false;
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 46 {
+            if digits == 0 || idx >= 3 {
+                return None;
+            }
+            octets[idx] = val;
+            idx += 1;
+            val = 0;
+            digits = 0;
+            leading_zero = false;
+        } else if b >= 48 && b <= 57 {
+            if digits >= 3 {
+                return None;
+            }
+            if digits == 1 && leading_zero {
+                return None;
+            }
+            if digits == 0 && b == 48 {
+                leading_zero = true;
+            }
+            val = val * 10 + (b - 48) as u32;
+            if val > 255 {
+                return None;
+            }
+            digits += 1;
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    if idx != 3 || digits == 0 {
+        return None;
+    }
+    octets[3] = val;
+    let addr = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+    Some(Ipv4 { addr })
+}
+
+/// Configured set of trusted reverse-proxy CIDR blocks (no raw untrusted strings).
+#[derive(Drop, Clone)]
+pub struct TrustedProxies {
+    blocks: Vec<Cidr>,
+    ghost ok: { length blocks ≤ 64 },
+}
+
+impl TrustedProxies {
+    /// Empty trust set: no peer is trusted, so all `X-Forwarded-*` headers are ignored.
+    #[total]
+    pub fn empty() -> TrustedProxies
+        ensures { result.blocks ≡ [] }
+    {
+        TrustedProxies { blocks: Vec::new() }
+    }
+
+    /// Trusts only `127.0.0.1/32`.
+    #[total]
+    pub fn loopback() -> TrustedProxies
+        ensures { length result.blocks ≡ 1 }
+    {
+        let mut blocks: Vec<Cidr> = Vec::new();
+        blocks.push(Cidr::loopback());
+        TrustedProxies { blocks }
+    }
+
+    /// Builds a `TrustedProxies` set from typed `Cidr` blocks (at most `MAX_TRUSTED_CIDRS`).
+    #[total]
+    pub fn from_cidrs(cidrs: &[Cidr]) -> Result<TrustedProxies, DeployError>
+        ensures ok { (tp : types.proxy-TrustedProxies) → result ≡ Ok tp → tp.blocks ≡ cidrs.now }
+        ensures err { (64 < length cidrs.now) → result ≡ Err types.error-DeployError.TooManyCidrs }
+    {
+        if cidrs.len() > MAX_TRUSTED_CIDRS {
+            return Err(DeployError::TooManyCidrs);
+        }
+        let mut blocks: Vec<Cidr> = Vec::new();
+        let mut i: usize = 0;
+        while i < cidrs.len() {
+            blocks.push(cidrs[i]);
+            i += 1;
+        }
+        Ok(TrustedProxies { blocks })
+    }
+
+    /// Adds one `Cidr` block if capacity (`MAX_TRUSTED_CIDRS`) permits.
+    #[total]
+    pub fn add_cidr(&mut self, cidr: Cidr) -> Result<(), DeployError>
+        ensures err_full { (length self.old.blocks ≡ 64) → result ≡ Err types.error-DeployError.TooManyCidrs }
+    {
+        if self.blocks.len() >= MAX_TRUSTED_CIDRS {
+            return Err(DeployError::TooManyCidrs);
+        }
+        self.blocks.push(cidr);
+        Ok(())
+    }
+
+    /// Adds a single IPv4 host as `/32`.
+    #[total]
+    pub fn add_ipv4(&mut self, ip: Ipv4) -> Result<(), DeployError> {
+        self.add_cidr(Cidr::exact(ip))
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.blocks }
+    {
+        self.blocks.len()
+    }
+
+    /// True iff `ip` matches any trusted CIDR block in this set.
+    #[total]
+    pub fn is_trusted(&self, ip: Ipv4) -> bool
+        ensures { result ≡ specs.is_trusted self.now.blocks ip }
+    {
+        let mut i: usize = 0;
+        while i < self.blocks.len() {
+            if cidr_contains(self.blocks[i], ip) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+/// Resolved client metadata derived from socket peer and (if trusted) `X-Forwarded-*` headers.
+#[derive(Drop, Clone)]
+pub struct ForwardedInfo {
+    client_ip: Ipv4,
+    is_https: bool,
+    forwarded_host: Option<Vec<u8>>,
+    via_trusted_proxy: bool,
+    ghost ok: {
+        (via_trusted_proxy ≡ false) →
+            (is_https ≡ false) × (forwarded_host ≡ None)
+    },
+}
+
+impl ForwardedInfo {
+    #[total]
+    pub fn client_ip(&self) -> Ipv4
+        ensures { result ≡ self.now.client_ip }
+    {
+        self.client_ip
+    }
+
+    #[total]
+    pub fn is_https(&self) -> bool
+        ensures { result ≡ self.now.is_https }
+    {
+        self.is_https
+    }
+
+    /// Validated `X-Forwarded-Host` bytes (non-empty, `<= 255` bytes, no controls/whitespace),
+    /// or `None` if absent, invalid, or peer was untrusted.
+    #[total]
+    pub fn forwarded_host_bytes(&self) -> Option<&[u8]> {
+        match &self.forwarded_host {
+            Some(bytes) => Some(bytes.as_slice()),
+            None => None,
+        }
+    }
+
+    /// `forwarded_host_bytes` as `&str` (guaranteed ASCII UTF-8).
+    pub fn forwarded_host(&self) -> Option<&str> {
+        match &self.forwarded_host {
+            Some(bytes) => match core::str::from_utf8(bytes.as_slice()) {
+                Ok(s) => Some(s),
+                Err(_) => None,
+            },
+            None => None,
+        }
+    }
+
+    #[total]
+    pub fn via_trusted_proxy(&self) -> bool
+        ensures { result ≡ self.now.via_trusted_proxy }
+    {
+        self.via_trusted_proxy
+    }
+}
+
+/// True iff `bytes` equals `"https"` (case-insensitive ASCII).
+#[total]
+pub fn is_https_proto(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.is_https_proto bytes.now }
+{
+    if bytes.len() != 5 {
+        return false;
+    }
+    (bytes[0] == 104 || bytes[0] == 72)
+        && (bytes[1] == 116 || bytes[1] == 84)
+        && (bytes[2] == 116 || bytes[2] == 84)
+        && (bytes[3] == 112 || bytes[3] == 80)
+        && (bytes[4] == 115 || bytes[4] == 83)
+}
+
+/// True iff `bytes` is a safe `X-Forwarded-Host` value: 1..=255 printable ASCII bytes
+/// with NO control bytes, CR, LF, whitespace, or path/userinfo delimiters (`/`, `\`, `@`, `,`, `?`, `#`).
+#[total]
+pub fn valid_forwarded_host(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.valid_host_bytes bytes.now }
+{
+    if bytes.len() == 0 || bytes.len() > MAX_HOST_BYTES {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b <= 32 || b >= 127 || b == 44 || b == 47 || b == 63 || b == 64 || b == 92 || b == 35 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[derive(Drop, Clone, Copy)]
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+#[total]
+fn trim_ows(bytes: &[u8], mut s: usize, mut e: usize) -> Span
+    requires { s ≤ e }
+    requires { e ≤ length bytes.now }
+    ensures { (result.start ≤ result.end) × (result.end ≤ length bytes.now) }
+{
+    while s < e && (bytes[s] == 32 || bytes[s] == 9) {
+        s += 1;
+    }
+    while e > s && (bytes[e - 1] == 32 || bytes[e - 1] == 9) {
+        e -= 1;
+    }
+    Span { start: s, end: e }
+}
+
+#[total]
+fn copy_bytes(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Collects comma-separated `X-Forwarded-For` segments from right to left and parses each
+/// as IPv4. Fails closed (`None`) if empty, oversized (`> MAX_XFF_BYTES`), `> MAX_XFF_HOPS`,
+/// or if any segment is malformed.
+#[total]
+fn parse_xff_rtl(bytes: &[u8]) -> Option<Vec<Ipv4>> {
+    if bytes.len() == 0 || bytes.len() > MAX_XFF_BYTES {
+        return None;
+    }
+    let mut spans: Vec<Span> = Vec::new();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if bytes[i] == 44 {
+            if spans.len() >= MAX_XFF_HOPS {
+                return None;
+            }
+            spans.push(trim_ows(bytes, start, i));
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if spans.len() >= MAX_XFF_HOPS {
+        return None;
+    }
+    spans.push(trim_ows(bytes, start, bytes.len()));
+    let mut ips_rtl: Vec<Ipv4> = Vec::new();
+    let mut rem = spans.len();
+    while rem > 0 {
+        rem -= 1;
+        let sp = spans[rem];
+        if sp.start > sp.end || sp.end > bytes.len() {
+            return None;
+        }
+        match parse_ipv4(&bytes[sp.start..sp.end]) {
+            Some(ip) => ips_rtl.push(ip),
+            None => return None,
+        }
+    }
+    Some(ips_rtl)
+}
+
+#[total]
+fn first_untrusted_rtl(proxies: &TrustedProxies, peer_ip: Ipv4, ips_rtl: &[Ipv4]) -> Ipv4
+    ensures { result ≡ specs.first_untrusted proxies.now.blocks peer_ip ips_rtl.now }
+{
+    let mut i: usize = 0;
+    while i < ips_rtl.len() {
+        let ip = ips_rtl[i];
+        if !proxies.is_trusted(ip) {
+            return ip;
+        }
+        i += 1;
+    }
+    peer_ip
+}
+
+/// Resolves client IP, HTTPS flag, and forwarded host from socket `peer_ip` and optional
+/// proxy headers.
+///
+/// Proved spoof-proof contract: if `!proxies.is_trusted(peer_ip)`, the result ALWAYS has
+/// `client_ip == peer_ip`, `is_https == false`, `forwarded_host == None`, and
+/// `via_trusted_proxy == false`.
+#[total]
+pub fn resolve_forwarded(
+    proxies: &TrustedProxies,
+    peer_ip: Ipv4,
+    xff_header: Option<&[u8]>,
+    xfp_header: Option<&[u8]>,
+    xfh_header: Option<&[u8]>,
+) -> ForwardedInfo
+    ensures untrusted {
+        specs.is_trusted proxies.now.blocks peer_ip ≡ false →
+            (result.client_ip ≡ peer_ip)
+              × (result.is_https ≡ false)
+              × (result.forwarded_host ≡ None)
+              × (result.via_trusted_proxy ≡ false)
+    }
+    ensures trusted_via {
+        specs.is_trusted proxies.now.blocks peer_ip ≡ true →
+            result.via_trusted_proxy ≡ true
+    }
+    ensures trusted_xff_none {
+        (xff_header ≡ None) → (result.client_ip ≡ peer_ip)
+    }
+    ensures trusted_proto_none {
+        (specs.is_trusted proxies.now.blocks peer_ip ≡ true) →
+            (xfp_header ≡ None) → (result.is_https ≡ false)
+    }
+    ensures trusted_proto_some {
+        (bs : _) → (specs.is_trusted proxies.now.blocks peer_ip ≡ true) →
+            (xfp_header ≡ Some bs) →
+            (result.is_https ≡ cond (leb (length bs.now) 32) (specs.is_https_proto bs.now) false)
+    }
+    ensures trusted_host_none {
+        (specs.is_trusted proxies.now.blocks peer_ip ≡ true) →
+            (xfh_header ≡ None) → (result.forwarded_host ≡ None)
+    }
+    ensures trusted_host_some {
+        (bs : _) → (specs.is_trusted proxies.now.blocks peer_ip ≡ true) →
+            (xfh_header ≡ Some bs) →
+            (specs.host_matches (Some bs.now) result.forwarded_host ≡ true)
+    }
+{
+    if !proxies.is_trusted(peer_ip) {
+        return ForwardedInfo {
+            client_ip: peer_ip,
+            is_https: false,
+            forwarded_host: None,
+            via_trusted_proxy: false,
+        };
+    }
+
+    let client_ip = match xff_header {
+        Some(bytes) => match parse_xff_rtl(bytes) {
+            Some(ips_rtl) => first_untrusted_rtl(proxies, peer_ip, ips_rtl.as_slice()),
+            None => peer_ip,
+        },
+        None => peer_ip,
+    };
+
+    let is_https = match xfp_header {
+        Some(bytes) => {
+            if bytes.len() <= MAX_XFP_BYTES {
+                is_https_proto(bytes)
+            } else {
+                false
+            }
+        }
+        None => false,
+    };
+
+    let forwarded_host = match xfh_header {
+        Some(bytes) => {
+            if valid_forwarded_host(bytes) {
+                Some(copy_bytes(bytes))
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    ForwardedInfo {
+        client_ip,
+        is_https,
+        forwarded_host,
+        via_trusted_proxy: true,
+    }
+}

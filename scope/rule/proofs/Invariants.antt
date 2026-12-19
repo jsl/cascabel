@@ -1,0 +1,17 @@
+-- Loop invariants for crate `cascabel_scope_rule`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use length, ◌+◌, ◌++◌, ◌≡◌
+from Rattle.cascabel_scope_rule.crate.given use verify_classifications-given
+from Rattle.cascabel_scope_rule.specs use marks_list, slots_ok
+
+abbrev pub verify_classifications {𝓁} : verify_classifications-given {𝓁, _}
+verify_classifications = record {
+  loop-s = λ now.
+    (now.i + length now.s-iterator ≡ length now.slots.now)
+    × (length now.marks + length now.s-iterator ≡ length now.slots.now)
+    × (slots_ok now.slots.now ≡ slots_ok now.s-iterator)
+    × (now.marks ++ marks_list now.s-iterator ≡ marks_list now.slots.now);
+}

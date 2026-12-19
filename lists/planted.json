@@ -1,0 +1,158 @@
+[
+  {
+    "name": "base_filter leaves the tenant comparison out",
+    "file": "src/plan.rt",
+    "old": "            Some(g) => parts.push(g),",
+    "new": "            Some(_) => {}"
+  },
+  {
+    "name": "base_filter puts a condition before the tenant comparison",
+    "file": "src/plan.rt",
+    "old": "    for cond in q.conds().iter() {\n        parts.push(cond_filter(cond));\n    }\n",
+    "new": "    for cond in q.conds().iter() {\n        parts.insert(0, cond_filter(cond));\n    }\n"
+  },
+  {
+    "name": "tenant_filter compares with >= instead of =",
+    "file": "src/plan.rt",
+    "old": "Some(Filter::Cmp { col: Col::Field(field), op: CmpOp::Eq,",
+    "new": "Some(Filter::Cmp { col: Col::Field(field), op: CmpOp::Ge,"
+  },
+  {
+    "name": "tenant_filter compares the id column",
+    "file": "src/plan.rt",
+    "old": "Some(Filter::Cmp { col: Col::Field(field), op: CmpOp::Eq,",
+    "new": "Some(Filter::Cmp { col: Col::Id, op: CmpOp::Eq,"
+  },
+  {
+    "name": "statement joins the conditions with OR",
+    "file": "src/plan.rt",
+    "old": "        filter: Filter::And(parts),",
+    "new": "        filter: Filter::Or(parts),"
+  },
+  {
+    "name": "like_escape forgets `_`",
+    "file": "src/text.rt",
+    "old": "if b == 92 || b == 37 || b == 95 {",
+    "new": "if b == 92 || b == 37 {"
+  },
+  {
+    "name": "is_formula_start forgets `@`",
+    "file": "src/csv.rt",
+    "old": "b == 61 || b == 43 || b == 45 || b == 64 || b == 9 || b == 13",
+    "new": "b == 61 || b == 43 || b == 45 || b == 9 || b == 13"
+  },
+  {
+    "name": "needs_quotes forgets CR",
+    "file": "src/csv.rt",
+    "old": "if b == 44 || b == 34 || b == 13 || b == 10 {",
+    "new": "if b == 44 || b == 34 || b == 10 {"
+  },
+  {
+    "name": "push_field does not double a quote",
+    "file": "src/csv.rt",
+    "old": "            if b == 34 {\n                out.push(34);\n            }\n            out.push(b);",
+    "new": "            out.push(b);"
+  },
+  {
+    "name": "neutralise checks the second byte",
+    "file": "src/csv.rt",
+    "old": "    match text.first() {",
+    "new": "    match text.get(1) {"
+  },
+  {
+    "name": "finish accepts a default page size of 0",
+    "file": "src/decl.rt",
+    "old": "let sizes_ok = self.default_size >= 1 && self.default_size",
+    "new": "let sizes_ok = self.default_size"
+  },
+  {
+    "name": "parse bounds the size by 500, not by the declared maximum",
+    "file": "src/query.rt",
+    "old": "match bounded(value, u64::from(decl.max_size())) {",
+    "new": "match bounded(value, 500) {"
+  },
+  {
+    "name": "parse accepts size=0",
+    "file": "src/query.rt",
+    "old": "            if v < 1 {\n                return Err(QueryCode::OutOfRange);\n            }\n            match u64::try_from(v) {",
+    "new": "            match u64::try_from(v) {"
+  },
+  {
+    "name": "empty ignores the declared default size",
+    "file": "src/query.rt",
+    "old": "        size: decl.default_size(),\n        page: Page::First,",
+    "new": "        size: 25,\n        page: Page::First,"
+  },
+  {
+    "name": "filter_fields reports the sortable fields",
+    "file": "src/decl.rt",
+    "old": "            if c.filter {\n                out.push(c.field);",
+    "new": "            if c.sort {\n                out.push(c.field);"
+  },
+  {
+    "name": "sort_fields skips field 0",
+    "file": "src/decl.rt",
+    "old": "            if c.sort {\n                out.push(c.field);",
+    "new": "            if c.sort && c.field > 0 {\n                out.push(c.field);"
+  },
+  {
+    "name": "lookup_statement leaves the tenant comparison out",
+    "file": "src/plan.rt",
+    "old": "            Some(scope) => parts.push(scope),",
+    "new": "            Some(_) => {}"
+  },
+  {
+    "name": "lookup_statement puts id IN before the tenant comparison",
+    "file": "src/plan.rt",
+    "old": "    parts.push(Filter::In { col: Col::Id, values });",
+    "new": "    parts.insert(0, Filter::In { col: Col::Id, values });"
+  },
+  {
+    "name": "lookup_statement joins the conditions with OR",
+    "file": "src/plan.rt",
+    "old": "    let lookup = Filter::And(parts);",
+    "new": "    let lookup = Filter::Or(parts);"
+  },
+  {
+    "name": "lookup_statement reads a scoped list without a tenant",
+    "file": "src/plan.rt",
+    "old": "        (Some(_), None) => {\n            return Err(ListError::TenantRequired);\n        }",
+    "new": "        (Some(_), None) => {}"
+  },
+  {
+    "name": "AggBuilder::finish accepts a default page size of 0",
+    "file": "src/agg.rt",
+    "old": "let sizes_ok = self.default_size >= 1 && self.default_size",
+    "new": "let sizes_ok = self.default_size"
+  },
+  {
+    "name": "parse_agg bounds the size by 500, not by the declared maximum",
+    "file": "src/agg.rt",
+    "old": "match in_range(value, u64::from(decl.max_size())) {",
+    "new": "match in_range(value, 500) {"
+  },
+  {
+    "name": "in_range accepts 0",
+    "file": "src/agg.rt",
+    "old": "            if v < 1 {\n                return Err(QueryCode::OutOfRange);\n            }\n            match u64::try_from(v) {",
+    "new": "            match u64::try_from(v) {"
+  },
+  {
+    "name": "Groups::page indexes past the last group",
+    "file": "src/agg.rt",
+    "old": "        match self.rows.get(start..end) {\n            Some(s) => (s, end < len),\n            None => (&[], false),\n        }",
+    "new": "        (&self.rows[start..start.saturating_add(size)], end < len)"
+  },
+  {
+    "name": "push_digit adds an unbounded byte to '0'",
+    "file": "src/format.rt",
+    "old": "    let d = u8::try_from(n % 10).unwrap_or(0);\n    out.push(char::from(48u8.saturating_add(d)));",
+    "new": "    let d = u8::try_from(n).unwrap_or(0);\n    out.push(char::from(48u8 + d));"
+  },
+  {
+    "name": "pow10 multiplies unchecked",
+    "file": "src/format.rt",
+    "old": "        p = match p.checked_mul(10) {\n            Some(x) => x,\n            None => return None,\n        };",
+    "new": "        p = p * 10;"
+  }
+]

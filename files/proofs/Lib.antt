@@ -1,0 +1,20 @@
+-- Proofs for crate `cascabel_files`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //files:cascabel_files.dev` and `bazel build //files:cascabel_files`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths, drop_left, take_left
+from Rattle.cascabel_files.crate.proofs.Lemmas use
+    prefix-short, prefix-nil, prefix-step, prefix-past, prefix-short-at, all_safe-snoc, first-snoc, root-step,
+    tail-append, hex-tail, blob_tail-tail
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, drop_left, take_left,
+     prefix-nil, prefix-step, prefix-past, prefix-short-at, all_safe-snoc, first-snoc, root-step, blob_tail-tail)

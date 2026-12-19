@@ -1,0 +1,225 @@
+//! The SQLite API as db_sqlite calls it, with a contract on every import (DESIGN.md 6.2).
+//!
+//! Plain Rattle (a `.rt` file), because a `.rs` file cannot hold a contract. Under a verdict
+//! each import's contract is an AXIOM: no proof checks it. A program lists every import below
+//! by its path (`db_sqlite::ffi::cascabel_sqlite_step`, ...) in `axioms` (axioms.bzl), and its
+//! verdict prints them. docs/sqlite-verification.md justifies each one. Read it before changing
+//! a clause.
+//!
+//! How the declarations are shaped, so that each axiom is true as Rattle reads it, AT EVERY
+//! ARGUMENT VALUE and on any threads at once (rattle/compiler/backend/abi/ffi/README.md,
+//! "Writing an axiom"):
+//!
+//! - **No SQLite pointer crosses into Rattle.** A connection or a statement is a HANDLE ID, a
+//!   plain `u64`, issued by `c/cascabel_sqlite.c`. Every function there looks the id up in a
+//!   registry of live handles and only returns an error for one that is not live (never
+//!   issued, already closed or finalized, 0, or any other number), holds the connection's own
+//!   mutex for the whole call, and checks a column read against the current row. So no axiom
+//!   depends on the caller using a handle correctly: a forged, stale or shared id is refused or
+//!   serialized, never dereferenced. (Rattle cannot protect a C pointer, only `extern "Rust"`
+//!   types; an id that the C side validates needs no protection.)
+//! - **No import writes or reads Rattle memory through a raw pointer.** The out-parameters (a
+//!   new connection or statement id) are `&mut u64`. Text and blobs that SQLite reads are slices
+//!   (`&[u8]`, which C receives as a pointer and a length), and text or blobs that SQLite hands
+//!   back are copied into a `&mut [u8]`. Rattle code never follows a pointer that SQLite returns.
+//! - **The `requires` clauses are db_sqlite's discipline, not the C side's need.** Each import
+//!   that takes an id is `unsafe` and asks for a non-zero id (and a non-negative column, and one
+//!   of the two open-flag values), which conn.rs proves at every call. The C side checks all of
+//!   it again, so each axiom would hold even without its `requires`.
+//! - **The one import that takes no argument** (`sqlite3_libversion_number`) is `safe`, and is
+//!   SQLite's own function.
+//!
+//! Each `;` that ends a declaration is on its own line, so that scripts/proxy_strip.py (which
+//! removes `requires` and `ensures` lines for the rustc proxy) leaves valid Rust.
+//!
+//! Built only with `feature = "sqlite"`.
+
+use std::ffi::c_int;
+
+pub const SQLITE_OK: c_int = 0;
+pub const SQLITE_BUSY: c_int = 5;
+pub const SQLITE_LOCKED: c_int = 6;
+pub const SQLITE_CONSTRAINT: c_int = 19;
+pub const SQLITE_MISUSE: c_int = 21;
+pub const SQLITE_ROW: c_int = 100;
+pub const SQLITE_DONE: c_int = 101;
+
+pub const SQLITE_CONSTRAINT_CHECK: c_int = 275;
+pub const SQLITE_CONSTRAINT_FOREIGNKEY: c_int = 787;
+pub const SQLITE_CONSTRAINT_NOTNULL: c_int = 1299;
+pub const SQLITE_CONSTRAINT_PRIMARYKEY: c_int = 1555;
+/// Observed with SQLite 3.45.1: an `ON DELETE RESTRICT` violation reports this code
+/// ("FOREIGN KEY constraint failed"), not 787.
+pub const SQLITE_CONSTRAINT_TRIGGER: c_int = 1811;
+pub const SQLITE_CONSTRAINT_UNIQUE: c_int = 2067;
+/// STRICT tables: "cannot store TEXT value in INTEGER column e.f".
+pub const SQLITE_CONSTRAINT_DATATYPE: c_int = 3091;
+
+/// `SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX` (2 | 4 | 0x8000). NOMUTEX
+/// is safe because c/cascabel_sqlite.c serializes every call on a connection and its statements.
+pub const OPEN_READ_WRITE: c_int = 32774;
+/// `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX` (1 | 0x8000).
+pub const OPEN_READ_ONLY: c_int = 32769;
+
+pub const SQLITE_INTEGER: c_int = 1;
+pub const SQLITE_FLOAT: c_int = 2;
+pub const SQLITE_TEXT: c_int = 3;
+pub const SQLITE_BLOB: c_int = 4;
+pub const SQLITE_NULL: c_int = 5;
+
+// SQLite's own function (sqlite3.c or libsqlite3.so.0).
+unsafe extern "C" {
+    /// `SQLITE_VERSION_NUMBER` of the linked library, such as 3045001 for 3.45.1. Takes nothing
+    /// and returns a constant, so it is safe at any arguments.
+    pub safe fn sqlite3_libversion_number() -> c_int;
+}
+
+// db_sqlite's own C functions, in `c/cascabel_sqlite.c` (trusted, like SQLite itself). Each one
+// that takes an id returns SQLITE_MISUSE (or 0, or SQLITE_NULL, for the readers) when the id
+// names no live handle of its kind, and otherwise runs the SQLite call named in its comment
+// under the connection's mutex.
+unsafe extern "C" {
+    /// `sqlite3_open_v2` on the file named by `path`, which must end in its only NUL byte, with
+    /// one of the two flag values above (otherwise SQLITE_MISUSE, opening nothing). Always writes
+    /// `db`: 0, or the id of a connection to close with `cascabel_sqlite_close` whatever the
+    /// result.
+    pub unsafe fn cascabel_sqlite_open(path: &[u8], db: &mut u64, flags: c_int) -> c_int
+        requires { (flags ≡ pos 32774) ⊎ (flags ≡ pos 32769) }
+    ;
+
+    /// Retires a connection id. SQLite closes the connection once no statement prepared on it
+    /// is live (`sqlite3_close_v2`).
+    pub unsafe fn cascabel_sqlite_close(db: u64) -> c_int
+        requires { 0 < db }
+    ;
+
+    /// `sqlite3_busy_timeout`: sleep and retry for up to `millis` ms (0 or less: none).
+    pub unsafe fn cascabel_sqlite_busy_timeout(db: u64, millis: c_int) -> c_int
+        requires { 0 < db }
+    ;
+
+    /// `sqlite3_extended_result_codes`: extended result codes on (`on` != 0) or off.
+    pub unsafe fn cascabel_sqlite_extended_result_codes(db: u64, on: c_int) -> c_int
+        requires { 0 < db }
+    ;
+
+    /// `sqlite3_extended_errcode`: the extended code of the connection's last failed call.
+    pub unsafe fn cascabel_sqlite_extended_errcode(db: u64) -> c_int
+        requires { 0 < db }
+    ;
+
+    /// `sqlite3_changes64`: rows changed by the connection's last INSERT, UPDATE or DELETE.
+    pub unsafe fn cascabel_sqlite_changes(db: u64) -> i64
+        requires { 0 < db }
+    ;
+
+    /// `sqlite3_last_insert_rowid`: the rowid of the connection's last successful INSERT.
+    pub unsafe fn cascabel_sqlite_last_insert_rowid(db: u64) -> i64
+        requires { 0 < db }
+    ;
+
+    /// Copies the connection's current error message (`sqlite3_errmsg`), up to `out`'s length,
+    /// into `out`, and returns how many bytes it wrote.
+    pub unsafe fn cascabel_sqlite_errmsg(db: u64, out: &mut [u8]) -> usize
+        requires { 0 < db }
+        ensures { result ≤ length out.old }
+    ;
+
+    /// `sqlite3_prepare_v2` of the first statement of `sql` (no NUL needed; SQLITE_TOOBIG past
+    /// 2^31 - 1 bytes). Always writes `stmt`: 0 on error or for text with no statement, else the
+    /// id of a statement to finalize.
+    pub unsafe fn cascabel_sqlite_prepare(db: u64, sql: &[u8], stmt: &mut u64) -> c_int
+        requires { 0 < db }
+    ;
+
+    /// `sqlite3_finalize`, and retires the statement id.
+    pub unsafe fn cascabel_sqlite_finalize(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_step`: to the next row (SQLITE_ROW), to the end (SQLITE_DONE), or to an error.
+    pub unsafe fn cascabel_sqlite_step(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_reset`: back to the start. Its bindings stay.
+    pub unsafe fn cascabel_sqlite_reset(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_clear_bindings`: every parameter to NULL. Refused (`SQLITE_MISUSE`) while the
+    /// statement is running: reset it first.
+    pub unsafe fn cascabel_sqlite_clear_bindings(stmt: u64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_bind_null` of parameter `index` (from 1; out of range gives SQLITE_RANGE).
+    pub unsafe fn cascabel_sqlite_bind_null(stmt: u64, index: c_int) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_bind_int64` of parameter `index`.
+    pub unsafe fn cascabel_sqlite_bind_int64(stmt: u64, index: c_int, value: i64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_bind_double` of parameter `index`.
+    pub unsafe fn cascabel_sqlite_bind_double(stmt: u64, index: c_int, value: f64) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_bind_text64` of parameter `index` to `text` (UTF-8), with SQLITE_TRANSIENT: SQLite
+    /// copies the bytes before it returns, so it only reads `text`.
+    pub unsafe fn cascabel_sqlite_bind_text(stmt: u64, index: c_int, text: &[u8]) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_bind_blob64` of parameter `index` to `data`, as `cascabel_sqlite_bind_text`.
+    pub unsafe fn cascabel_sqlite_bind_blob(stmt: u64, index: c_int, data: &[u8]) -> c_int
+        requires { 0 < stmt }
+    ;
+
+    /// `sqlite3_column_count`: the number of columns in the statement's result.
+    pub unsafe fn cascabel_sqlite_column_count(stmt: u64) -> c_int
+        requires { 0 < stmt }
+        ensures { pos 0 ≤ℤ result }
+    ;
+
+    /// `sqlite3_column_type` of a column of the current row: SQLITE_INTEGER, _FLOAT, _TEXT,
+    /// _BLOB or _NULL. SQLITE_NULL when the statement is not on a row or the column is out of
+    /// range (checked by the C side, since SQLite leaves that undefined).
+    pub unsafe fn cascabel_sqlite_column_type(stmt: u64, column: c_int) -> c_int
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+    ;
+
+    /// `sqlite3_column_int64` of a column of the current row (0 when not readable).
+    pub unsafe fn cascabel_sqlite_column_int64(stmt: u64, column: c_int) -> i64
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+    ;
+
+    /// `sqlite3_column_double` of a column of the current row (0.0 when not readable).
+    pub unsafe fn cascabel_sqlite_column_double(stmt: u64, column: c_int) -> f64
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+    ;
+
+    /// `sqlite3_column_bytes`: the length in bytes of a TEXT or BLOB column of the current row
+    /// (0 when not readable).
+    pub unsafe fn cascabel_sqlite_column_bytes(stmt: u64, column: c_int) -> c_int
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+        ensures { pos 0 ≤ℤ result }
+    ;
+
+    /// Copies a TEXT column of the current row (`sqlite3_column_text`), up to `out`'s length,
+    /// into `out`, and returns how many bytes it wrote (0 when not readable).
+    pub unsafe fn cascabel_sqlite_column_text(stmt: u64, column: c_int, out: &mut [u8]) -> usize
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+        ensures { result ≤ length out.old }
+    ;
+
+    /// Copies a BLOB column of the current row (`sqlite3_column_blob`), as
+    /// `cascabel_sqlite_column_text` does text.
+    pub unsafe fn cascabel_sqlite_column_blob(stmt: u64, column: c_int, out: &mut [u8]) -> usize
+        requires { (0 < stmt) × (pos 0 ≤ℤ column) }
+        ensures { result ≤ length out.old }
+    ;
+}

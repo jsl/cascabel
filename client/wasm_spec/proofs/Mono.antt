@@ -1,0 +1,46 @@
+-- Fuel monotonicity of wasm_spec's machine (Exec.antt `run`), checked with no hole and no axiom.
+-- `exec_mono` here is specs/Logic.antt's hole of the same name, statement copied word for word,
+-- proved. (specs/Logic.antt now proves all four derived rules in place, with no hole.)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+from Rattle.wasm_spec.specs.Syntax use Module, Instr
+from std.List use List, []
+from native.Nat use zero-add, suc-add
+from Rattle.wasm_spec.specs.Exec use Res, timeout, Step, go, fin, Config, run, ready, step, exec, Machine, cfg
+
+-- One unit of fuel past the start.
+step_case : (m : Module) (k f : ℕ)
+    → ((c : Config) (r : Res) → run f m c ≡ r → r ≢ timeout → run (f + k) m c ≡ r)
+    → (s : Step) (r : Res)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c'' ↦ run f m c'' ] ≡ r → r ≢ timeout
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c'' ↦ run (f + k) m c'' ] ≡ r
+step_case m k f ih (fin r') r e nt = e
+step_case m k f ih (go c) r e nt = ih c r e nt
+
+-- A case on the next step, with the `go` branch improved.
+lift : (s : Step) (r : Res) (G H : Config → Res)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ G c' ] ≡ r
+    → ((c' : Config) → G c' ≡ r → H c' ≡ r)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ H c' ] ≡ r
+lift (fin r') r G H e g = e
+lift (go c) r G H e g = g c e
+
+-- Out of fuel at the start: only a run that ended before its first instruction is not a timeout.
+start : (s : Step) (r : Res) (H : Config → Res)
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ timeout ] ≡ r → r ≢ timeout
+    → elim s as (λ _. Res) [ fin r' ↦ r' | go c' ↦ H c' ] ≡ r
+start (fin r') r H e nt = e
+start (go c) r H e nt = absurd (nt (sym e))
+
+pub run_mono : (f k : ℕ) (m : Module) (c : Config) (r : Res) → run f m c ≡ r → r ≢ timeout → run (f + k) m c ≡ r
+run_mono zero zero m c r e nt = e
+run_mono zero (suc k) m c r e nt = rw zero-add (start (ready c) r _ e nt)
+run_mono (suc f) k m c r e nt =
+    rw suc-add (lift (ready c) r _ _ e (λ c' e'. step_case m k f (run_mono f k m) (step m c') r e' nt))
+
+-- specs/Logic.antt's hole `exec_mono`, word for word, proved.
+pub exec_mono : (f k : ℕ) (m : Module) (is : List Instr) (x : Machine) (r : Res) →
+    exec f m is x ≡ r → r ≢ timeout → exec (f + k) m is x ≡ r
+exec_mono f k m is x r e nt = run_mono f k m (cfg is (Machine.stack x) (Machine.locals x) (Machine.store x) []) r e nt

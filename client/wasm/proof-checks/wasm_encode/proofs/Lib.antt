@@ -1,0 +1,9 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Loop
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wasm_encode.specs use u32_leb, leb_u_small, leb_u_big, or128, and127, leb_s32_z, leb_s64_s, leb_s64_u, flat_instr_roundtrip
+from std.List use append_assoc
+
+pub ruleset default_tactic = (auto, u32_leb, leb_u_small, leb_u_big, or128, and127, leb_s32_z, leb_s64_s, leb_s64_u, append_assoc, flat_instr_roundtrip)

@@ -1,0 +1,182 @@
+//! The worked example of DESIGN 3: notes with tags. Used by every crate's docs and tests.
+//!
+//! The store-level rule `at_most_three_pinned` (`count(note where pinned = 1) <= 3`) needs a
+//! connection, so it lives with `db_query`'s `StoreRule`, not here.
+
+use std::sync::Arc;
+
+use crate::check::{Check, CmpOp, Operand};
+use crate::def::{entity_def_eq, EntityDef, FieldDef, FieldType, NamedCheck, OnDelete, Schema, UniqueDef};
+use crate::row::Row;
+use crate::value::Value;
+
+pub const TAG: usize = 0;
+pub const NOTE: usize = 1;
+pub const NOTE_TAG: usize = 2;
+pub const TAG_NAME: usize = 0;
+pub const NOTE_TITLE: usize = 0;
+pub const NOTE_BODY: usize = 1;
+pub const NOTE_PRIORITY: usize = 2;
+pub const NOTE_PINNED: usize = 3;
+pub const NOTE_STATUS: usize = 4;
+pub const NOTE_CREATED_DAY: usize = 5;
+pub const NOTE_DUE_DAY: usize = 6;
+pub const NOTE_AUTHOR: usize = 7;
+pub const NOTE_TAG_NOTE: usize = 0;
+pub const NOTE_TAG_TAG: usize = 1;
+
+#[total]
+fn field(name: &str, ty: FieldType, nullable: bool, default: Option<Value>) -> FieldDef
+    ensures { (result.ty ≡ ty) × (result.nullable ≡ nullable) }
+{
+    FieldDef { name: String::from(name), ty, nullable, default }
+}
+
+#[total]
+fn unique(name: &str, fields: Vec<usize>) -> UniqueDef
+{
+    UniqueDef { name: String::from(name), fields }
+}
+
+/// The entity definitions of the table in DESIGN 3, in entity order.
+#[total]
+pub fn entities() -> Vec<EntityDef>
+    ensures { specs.note_second result }
+{
+    let tag = EntityDef {
+        name: String::from("tag"),
+        fields: vec![field("name", FieldType::Text { min_len: 1, max_len: 40 }, false, None)],
+        uniques: vec![unique("name", vec![TAG_NAME])],
+        checks: Vec::new(),
+    };
+    let statuses = vec![String::from("draft"), String::from("published"), String::from("archived")];
+    let note = EntityDef {
+        name: String::from("note"),
+        fields: vec![
+            field("title", FieldType::Text { min_len: 1, max_len: 120 }, false, None),
+            field("body", FieldType::Text { min_len: 0, max_len: 10000 }, false, Some(Value::Text(String::new()))),
+            field("priority", FieldType::Int { min: 1, max: 5 }, false, Some(Value::Int(3))),
+            field("pinned", FieldType::Bool, false, Some(Value::Int(0))),
+            field("status", FieldType::Enum { names: statuses }, false, Some(Value::Text(String::from("draft")))),
+            field("created_day", FieldType::Int { min: 0, max: 100000 }, false, None),
+            field("due_day", FieldType::Int { min: 0, max: 100000 }, true, None),
+            field("author", FieldType::Blob { max_len: 64 }, true, None),
+        ],
+        uniques: vec![unique("title", vec![NOTE_TITLE])],
+        checks: vec![NamedCheck {
+            name: String::from("due_after_created"),
+            check: Check::Cmp { left: Operand::Field(NOTE_DUE_DAY), op: CmpOp::Ge, right: Operand::Field(NOTE_CREATED_DAY) },
+        }],
+    };
+    let note_tag = EntityDef {
+        name: String::from("note_tag"),
+        fields: vec![
+            field("note", FieldType::Ref { entity: String::from("note"), on_delete: OnDelete::Cascade }, false, None),
+            field("tag", FieldType::Ref { entity: String::from("tag"), on_delete: OnDelete::Restrict }, false, None),
+        ],
+        uniques: vec![unique("pair", vec![NOTE_TAG_NOTE, NOTE_TAG_TAG])],
+        checks: Vec::new(),
+    };
+    vec![tag, note, note_tag]
+}
+
+/// The table above. Never fails: the definitions are well-formed (the self-check confirms it;
+/// a proof would discharge it by computation). The `Err` arm is unreachable and returns the
+/// empty schema rather than panicking.
+#[total]
+pub fn schema() -> Schema
+{
+    match Schema::new(entities()) {
+        Ok(s) => s,
+        Err(_) => Schema::empty(),
+    }
+}
+
+/// The typed accessor pattern (DESIGN 4.5), written by hand over the index constants.
+#[derive(Drop, Clone)]
+pub struct Note {
+    row: Row,
+    ghost is_note: { specs.fields_of row.def ≡ specs.example_note_fields },
+}
+
+impl Note {
+    /// None unless the row's entity is exactly the example's `note` (name, fields, uniques and
+    /// checks), which is what makes each accessor's precondition follow from `conforms`.
+    #[total]
+    pub fn from_row(row: Row) -> Option<Note>
+    {
+        let expected = entities();
+        let note = expected.get(NOTE)?;
+        if row.def().name != "note" || !entity_def_eq(row.def(), note) {
+            return None;
+        }
+        Some(Note { row })
+    }
+
+    #[total]
+    pub fn id(&self) -> i64
+    {
+        self.row.id()
+    }
+
+    #[total]
+    pub fn title(&self) -> &str
+    {
+        self.row.text(NOTE_TITLE)
+    }
+
+    #[total]
+    pub fn body(&self) -> &str
+    {
+        self.row.text(NOTE_BODY)
+    }
+
+    #[total]
+    pub fn priority(&self) -> i64
+    {
+        self.row.int(NOTE_PRIORITY)
+    }
+
+    #[total]
+    pub fn pinned(&self) -> bool
+    {
+        self.row.boolean(NOTE_PINNED)
+    }
+
+    #[total]
+    pub fn status(&self) -> &str
+    {
+        self.row.text(NOTE_STATUS)
+    }
+
+    #[total]
+    pub fn created_day(&self) -> i64
+    {
+        self.row.int(NOTE_CREATED_DAY)
+    }
+
+    #[total]
+    pub fn due_day(&self) -> Option<i64>
+    {
+        self.row.opt_int(NOTE_DUE_DAY)
+    }
+
+    #[total]
+    pub fn author(&self) -> Option<&[u8]>
+    {
+        self.row.opt_blob(NOTE_AUTHOR)
+    }
+
+    #[total]
+    pub fn row(&self) -> &Row
+    {
+        &self.row
+    }
+}
+
+/// The shared definition of one entity, for tests: `schema().entity(i)` cloned.
+#[total]
+pub fn entity(index: usize) -> Option<Arc<EntityDef>>
+{
+    schema().entity(index).cloned()
+}

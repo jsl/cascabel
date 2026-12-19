@@ -1,0 +1,884 @@
+// cascabel_ratelimit: the pure half of rate limiting and sign-in lockout, as plain Rattle.
+//
+// Every decision about whether a request may proceed is made here, from a state and a time
+// the caller passes in (the clock is injected; nothing here reads it). The algorithms:
+//
+// - a sliding window: at most `n` admissions in any window of `w` ms (exact, a log of at
+//   most `n` times per key);
+// - a token bucket, as the generic cell rate algorithm: a burst of `b`, then one every `T`
+//   ms (one number per key);
+// - a sign-in lockout with exponential backoff, bounded by a longest lock.
+//
+// A `Table` holds the state of at most `capacity` keys. It forgets a key only when its
+// state is idle, which is proved to be indistinguishable from a fresh one, and when every
+// slot is busy it refuses a new key rather than forget a busy one. Integer arithmetic
+// only. Every public function is `#[total]`; the contracts are against `specs/Lib.antt`
+// and the theorems about whole runs are in `proofs/Trace.antt`. What a verified build has
+// checked is in ../PROOF-STATUS.md. The IO shell (clock, lock, declarations, responses) is
+// `ratelimit/shell/` in the Rust dialect.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+
+// ---------------------------------------------------------------------------
+// Bounds
+// ---------------------------------------------------------------------------
+
+/// Times are milliseconds; the limiter's clock never goes past this (about 73 million years).
+pub const MAX_NOW: u64 = 2305843009213693952;
+/// The most admissions a sliding window may allow (its log is that long per key).
+pub const MAX_WINDOW_LIMIT: u32 = 1024;
+/// The largest burst of a token bucket, and the highest lockout threshold.
+pub const MAX_BURST: u32 = 65536;
+/// The longest window, refill interval or lock: 2^32 ms, about 49 days.
+pub const MAX_PERIOD_MS: u64 = 4294967296;
+/// The longest a lockout remembers a failure: 2^40 ms, about 34 years.
+pub const MAX_FORGET_MS: u64 = 1099511627776;
+/// The most failures a lockout counts.
+pub const MAX_FAILURES: u64 = 1024;
+/// The most keys a table may hold.
+pub const MAX_CAPACITY: usize = 1048576;
+
+pub const KIND_SLIDING_WINDOW: u64 = 1;
+pub const KIND_TOKEN_BUCKET: u64 = 2;
+pub const KIND_LOCKOUT: u64 = 3;
+
+// ---------------------------------------------------------------------------
+// Errors and reasons, with stable codes
+// ---------------------------------------------------------------------------
+
+/// Why a set of numbers is not a limit.
+#[derive(Drop, Clone, Copy)]
+pub enum ParamsError {
+    LimitZero,
+    LimitTooLarge,
+    PeriodZero,
+    PeriodTooLong,
+    LockOrder,
+    ForgetTooLong,
+    CapacityZero,
+    CapacityTooLarge,
+    WrongKind,
+}
+
+impl ParamsError {
+    /// A stable machine-readable code.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            ParamsError::LimitZero => "limit_zero",
+            ParamsError::LimitTooLarge => "limit_too_large",
+            ParamsError::PeriodZero => "period_zero",
+            ParamsError::PeriodTooLong => "period_too_long",
+            ParamsError::LockOrder => "lock_order",
+            ParamsError::ForgetTooLong => "forget_too_long",
+            ParamsError::CapacityZero => "capacity_zero",
+            ParamsError::CapacityTooLarge => "capacity_too_large",
+            ParamsError::WrongKind => "wrong_kind",
+        }
+    }
+}
+
+/// Why a request was refused.
+#[derive(Drop, Clone, Copy)]
+pub enum Reason {
+    /// The key used up its limit.
+    RateLimited,
+    /// The key is new and every slot of the table holds a busy key.
+    TableFull,
+    /// The account is locked after failed sign-ins.
+    LockedOut,
+}
+
+impl Reason {
+    /// A stable machine-readable code.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            Reason::RateLimited => "rate_limited",
+            Reason::TableFull => "table_full",
+            Reason::LockedOut => "locked_out",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parameters: only the constructors below make one, so every `Params` is in range.
+// ---------------------------------------------------------------------------
+
+/// A limit's numbers. `kind` 1 is a sliding window (`limit` admissions per `period` ms), 2 a
+/// token bucket (a burst of `limit`, one token every `period` ms, `tau` = (limit-1)*period),
+/// 3 a lockout (`limit` failures before the first lock of `period` ms, doubling up to `cap`
+/// ms, failures forgotten after `forget` ms).
+#[derive(Drop, Clone, Copy)]
+pub struct Params {
+    kind: u64,
+    limit: usize,
+    period: u64,
+    tau: u64,
+    cap: u64,
+    forget: u64,
+    ghost ok: {
+        ((kind ≡ 1) ⊎ (kind ≡ 2) ⊎ (kind ≡ 3)) × (1 ≤ limit) × (limit ≤ 65536) × (1 ≤ period)
+          × (period ≤ cap) × (cap ≤ 2 ^ 32) × (tau ≤ 2 ^ 48) × (cap ≤ forget) × (forget ≤ 2 ^ 40)
+    },
+}
+
+impl Params {
+    /// At most `limit` admissions in any window of `window_ms`.
+    #[total]
+    pub fn sliding_window(limit: u32, window_ms: u64) -> Result<Params, ParamsError>
+        ensures { (p : types.Params) → result ≡ Ok p → (p.kind ≡ 1) × (p.limit ≡ limit) × (p.period ≡ window_ms) }
+    {
+        if limit == 0 {
+            return Err(ParamsError::LimitZero);
+        }
+        if limit > MAX_WINDOW_LIMIT {
+            return Err(ParamsError::LimitTooLarge);
+        }
+        if window_ms == 0 {
+            return Err(ParamsError::PeriodZero);
+        }
+        if window_ms > MAX_PERIOD_MS {
+            return Err(ParamsError::PeriodTooLong);
+        }
+        Ok(Params { kind: KIND_SLIDING_WINDOW, limit: limit as usize, period: window_ms, tau: 0, cap: window_ms, forget: window_ms })
+    }
+
+    /// A burst of `burst`, then one admission every `refill_every_ms`.
+    #[total]
+    pub fn token_bucket(burst: u32, refill_every_ms: u64) -> Result<Params, ParamsError>
+        ensures {
+            (p : types.Params) → result ≡ Ok p
+              → (p.kind ≡ 2) × (p.limit ≡ burst) × (p.period ≡ refill_every_ms) × (p.tau ≡ (burst - 1) * refill_every_ms)
+        }
+    {
+        if burst == 0 {
+            return Err(ParamsError::LimitZero);
+        }
+        if burst > MAX_BURST {
+            return Err(ParamsError::LimitTooLarge);
+        }
+        if refill_every_ms == 0 {
+            return Err(ParamsError::PeriodZero);
+        }
+        if refill_every_ms > MAX_PERIOD_MS {
+            return Err(ParamsError::PeriodTooLong);
+        }
+        let tau = (burst as u64 - 1) * refill_every_ms;
+        Ok(Params { kind: KIND_TOKEN_BUCKET, limit: burst as usize, period: refill_every_ms, tau, cap: refill_every_ms, forget: refill_every_ms })
+    }
+
+    /// After `threshold` counted failures, lock for `first_lock_ms`, doubling with each
+    /// further failure up to `longest_lock_ms`; a failure stops counting `forget_after_ms`
+    /// after the latest one. Needs `first ≤ longest ≤ forget`.
+    #[total]
+    pub fn lockout(threshold: u32, first_lock_ms: u64, longest_lock_ms: u64, forget_after_ms: u64) -> Result<Params, ParamsError>
+        ensures {
+            (p : types.Params) → result ≡ Ok p
+              → (p.kind ≡ 3) × (p.limit ≡ threshold) × (p.period ≡ first_lock_ms) × (p.cap ≡ longest_lock_ms)
+                × (p.forget ≡ forget_after_ms)
+        }
+    {
+        if threshold == 0 {
+            return Err(ParamsError::LimitZero);
+        }
+        if threshold > MAX_BURST {
+            return Err(ParamsError::LimitTooLarge);
+        }
+        if first_lock_ms == 0 {
+            return Err(ParamsError::PeriodZero);
+        }
+        if longest_lock_ms > MAX_PERIOD_MS {
+            return Err(ParamsError::PeriodTooLong);
+        }
+        if first_lock_ms > longest_lock_ms || longest_lock_ms > forget_after_ms {
+            return Err(ParamsError::LockOrder);
+        }
+        if forget_after_ms > MAX_FORGET_MS {
+            return Err(ParamsError::ForgetTooLong);
+        }
+        Ok(Params {
+            kind: KIND_LOCKOUT,
+            limit: threshold as usize,
+            period: first_lock_ms,
+            tau: 0,
+            cap: longest_lock_ms,
+            forget: forget_after_ms,
+        })
+    }
+
+    #[total]
+    pub fn kind(&self) -> u64
+        ensures { result ≡ self.now.kind }
+    {
+        self.kind
+    }
+
+    /// Admissions per window, burst, or failures before a lock.
+    #[total]
+    pub fn limit(&self) -> usize
+        ensures { result ≡ self.now.limit }
+    {
+        self.limit
+    }
+
+    /// Window, refill interval, or first lock, in ms.
+    #[total]
+    pub fn period_ms(&self) -> u64
+        ensures { result ≡ self.now.period }
+    {
+        self.period
+    }
+
+    /// The longest lock (lockout only; otherwise the period).
+    #[total]
+    pub fn longest_ms(&self) -> u64
+        ensures { result ≡ self.now.cap }
+    {
+        self.cap
+    }
+
+    /// How long a failure is remembered (lockout only; otherwise the period).
+    #[total]
+    pub fn forget_ms(&self) -> u64
+        ensures { result ≡ self.now.forget }
+    {
+        self.forget
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keys: what a limit counts by. Numbers only, so two keys are equal exactly when they
+// are the same key (no hashing, no collision) — except `login_name`, which the shell
+// derives from a keyed hash of a submitted name and where a collision only shares a count.
+// ---------------------------------------------------------------------------
+
+pub const KEY_IP: u64 = 1;
+pub const KEY_ACCOUNT: u64 = 2;
+pub const KEY_PRINCIPAL: u64 = 3;
+pub const KEY_IP_ROUTE: u64 = 4;
+pub const KEY_LOGIN_NAME: u64 = 5;
+
+#[derive(Drop, Clone, Copy)]
+pub struct Key {
+    kind: u64,
+    a: u64,
+    b: u64,
+    c: u64,
+}
+
+impl Key {
+    /// An IP address as 128 bits (an IPv4 address as its IPv4-mapped IPv6 form).
+    #[total]
+    pub fn ip(high: u64, low: u64) -> Key {
+        Key { kind: KEY_IP, a: high, b: low, c: 0 }
+    }
+
+    #[total]
+    pub fn account(account: u64) -> Key {
+        Key { kind: KEY_ACCOUNT, a: account, b: 0, c: 0 }
+    }
+
+    #[total]
+    pub fn principal(principal: u64) -> Key {
+        Key { kind: KEY_PRINCIPAL, a: principal, b: 0, c: 0 }
+    }
+
+    /// An IP address on one route (`route` is the route's index in the router's table).
+    #[total]
+    pub fn ip_route(high: u64, low: u64, route: u64) -> Key {
+        Key { kind: KEY_IP_ROUTE, a: high, b: low, c: route }
+    }
+
+    /// A name typed at sign-in, as a 64-bit keyed hash (so unknown names are counted too).
+    #[total]
+    pub fn login_name(hash: u64) -> Key {
+        Key { kind: KEY_LOGIN_NAME, a: hash, b: 0, c: 0 }
+    }
+
+    #[total]
+    pub fn kind(&self) -> u64
+        ensures { result ≡ self.now.kind }
+    {
+        self.kind
+    }
+}
+
+#[total]
+fn same_key(x: &Key, y: &Key) -> bool
+    ensures { result ≡ specs.same_key x.now y.now }
+{
+    x.kind == y.kind && x.a == y.a && x.b == y.b && x.c == y.c
+}
+
+// ---------------------------------------------------------------------------
+// The state of one key
+// ---------------------------------------------------------------------------
+
+/// One key's state. A sliding window uses `log` (admission times, newest first); a token
+/// bucket uses `tat`; a lockout uses `failures`, `until` and `last`.
+#[derive(Drop)]
+pub struct State {
+    log: Vec<u64>,
+    tat: u64,
+    failures: u64,
+    until: u64,
+    last: u64,
+    ghost ok: {
+        (specs.desc log ≡ true) × (specs.head_or log ≤ 2 ^ 61) × (tat ≤ 2 ^ 62) × (until ≤ 2 ^ 62)
+          × (last ≤ 2 ^ 61) × (failures ≤ 1024)
+    },
+}
+
+impl State {
+    /// The state of a key never seen.
+    #[total]
+    pub fn fresh() -> State
+        ensures { result.log ≡ [] }
+        ensures { result.tat ≡ 0 }
+        ensures { result.failures ≡ 0 }
+        ensures { result.until ≡ 0 }
+        ensures { result.last ≡ 0 }
+    {
+        State { log: Vec::new(), tat: 0, failures: 0, until: 0, last: 0 }
+    }
+}
+
+/// The newest time in a log (0 for an empty one).
+#[total]
+fn newest(log: &[u64]) -> u64
+    ensures { result ≡ specs.head_or log.now }
+{
+    if log.len() > 0 { log[0] } else { 0 }
+}
+
+/// The element at `i`.
+#[total]
+fn element(log: &[u64], i: usize) -> u64
+    requires { i < length log.now }
+    ensures { result ≡ specs.at i log.now }
+{
+    log[i]
+}
+
+#[total]
+fn later(a: u64, b: u64) -> u64
+    ensures { result ≡ max a b }
+{
+    if a > b { a } else { b }
+}
+
+/// The entries of `log` still inside the window of `w` ms that ends at `t`.
+#[total]
+fn live(log: &[u64], w: u64, t: u64) -> Vec<u64>
+    ensures { result ≡ specs.live w t log.now }
+{
+    let mut out: Vec<u64> = Vec::new();
+    for &x in log {
+        if t < x || t - x < w {
+            out.push(x);
+        } else {
+            return out;
+        }
+    }
+    out
+}
+
+/// A sliding window's step: the new state, and 0 if admitted or the milliseconds until
+/// a retry can succeed.
+#[total]
+fn slide(st: State, n: usize, w: u64, now: u64) -> (State, u64)
+    requires { 1 ≤ n }
+    requires { 1 ≤ w }
+    requires { now ≤ 2 ^ 61 }
+    ensures { result.0.log ≡ specs.sw_next n w st.log now }
+    ensures same { (result.0.tat ≡ st.tat) × (result.0.failures ≡ st.failures) × (result.0.until ≡ st.until) × (result.0.last ≡ st.last) }
+    ensures admitted { result.1 ≡ 0 ↔ specs.sw_ok n w st.log now ≡ true }
+    ensures wait { specs.sw_ok n w st.log now ≡ false → result.1 ≡ specs.sw_wait n w st.log now }
+    ensures short { result.1 ≤ w }
+{
+    let State { log, tat, failures, until, last } = st;
+    let t = later(now, newest(log.as_slice()));
+    let inside = live(log.as_slice(), w, t);
+    if inside.len() < n {
+        let mut next: Vec<u64> = Vec::new();
+        next.push(t);
+        for &x in inside.as_slice() {
+            next.push(x);
+        }
+        (State { log: next, tat, failures, until, last }, 0)
+    } else {
+        let oldest = element(log.as_slice(), n - 1);
+        prove! { t - oldest < w };
+        let wait = w - (t - oldest);
+        (State { log, tat, failures, until, last }, wait)
+    }
+}
+
+/// A token bucket's step (the generic cell rate algorithm): the new state, and 0 if
+/// admitted or the milliseconds until a retry can succeed.
+#[total]
+fn bucket(st: State, period: u64, tau: u64, now: u64) -> (State, u64)
+    requires { period ≤ 2 ^ 32 }
+    requires { tau ≤ 2 ^ 48 }
+    requires { now ≤ 2 ^ 61 }
+    ensures { result.0.tat ≡ specs.gc_next period tau st.tat now }
+    ensures same { (result.0.log ≡ st.log) × (result.0.failures ≡ st.failures) × (result.0.until ≡ st.until) × (result.0.last ≡ st.last) }
+    ensures admitted { result.1 ≡ 0 ↔ specs.gc_ok tau st.tat now ≡ true }
+    ensures wait { specs.gc_ok tau st.tat now ≡ false → result.1 ≡ specs.gc_wait tau st.tat now }
+{
+    let State { log, tat, failures, until, last } = st;
+    if tat <= now || tat - now <= tau {
+        let start = if tat > now { tat } else { now };
+        (State { log, tat: start + period, failures, until, last }, 0)
+    } else {
+        let wait = tat - now - tau;
+        (State { log, tat, failures, until, last }, wait)
+    }
+}
+
+/// `min(base * 2^k, cap)`, without overflow.
+#[total]
+fn backoff(base: u64, cap: u64, k: u64) -> u64
+    requires { base ≤ cap }
+    requires { cap ≤ 2 ^ 32 }
+    ensures { result ≡ specs.backoff base cap k }
+    ensures bounded { result ≤ cap }
+{
+    let mut d = base;
+    let mut i: u64 = 0;
+    while i < k && d < cap {
+        d = d * 2;
+        i += 1;
+    }
+    if d < cap { d } else { cap }
+}
+
+/// How long `st` stays locked at `t` (0 if it is not).
+#[total]
+fn locked_for(st: &State, t: u64) -> u64
+    ensures { result ≡ 0 ↔ specs.lo_locked st.now.until t ≡ false }
+    ensures exact { specs.lo_locked st.now.until t ≡ true → result ≡ st.now.until - t }
+{
+    if t < st.until { st.until - t } else { 0 }
+}
+
+/// A lockout's step on a failed sign-in at `t`.
+#[total]
+fn fail(st: State, p: &Params, t: u64) -> State
+    requires { t ≤ 2 ^ 61 }
+    ensures failures { result.failures ≡ specs.lo_failures 1024 p.now.forget st.failures st.last t }
+    ensures until { result.until ≡ specs.lo_until p.now.limit p.now.period p.now.cap result.failures t }
+    ensures last { result.last ≡ t }
+    ensures same { (result.log ≡ st.log) × (result.tat ≡ st.tat) }
+    ensures bounded { result.until ≤ t + p.now.cap }
+{
+    let State { log, tat, failures, until: _, last } = st;
+    let counted = if last <= t && t - last >= p.forget { 0 } else { failures };
+    let f = if counted >= MAX_FAILURES { MAX_FAILURES } else { counted + 1 };
+    let threshold = p.limit as u64;
+    let until = if f >= threshold { t + backoff(p.period, p.cap, f - threshold) } else { 0 };
+    State { log, tat, failures: f, until, last: t }
+}
+
+/// 0 if `st` is idle at `t` (indistinguishable from a fresh state from `t` on), otherwise
+/// a positive number of milliseconds after which it will be.
+#[total]
+fn until_idle(st: &State, p: &Params, t: u64) -> u64
+    requires { t ≤ 2 ^ 61 }
+    ensures sliding { p.now.kind ≡ 1 → (result ≡ 0 ↔ specs.sw_idle p.now.period st.now.log t ≡ true) }
+    ensures bucket { p.now.kind ≡ 2 → (result ≡ 0 ↔ specs.gc_idle st.now.tat t ≡ true) }
+    ensures lockout { p.now.kind ≡ 3 → (result ≡ 0 ↔ specs.lo_idle p.now.forget st.now.until st.now.last t ≡ true) }
+{
+    if p.kind == KIND_SLIDING_WINDOW {
+        let end = newest(st.log.as_slice()) + p.period;
+        if end <= t { 0 } else { end - t }
+    } else if p.kind == KIND_TOKEN_BUCKET {
+        if st.tat <= t { 0 } else { st.tat - t }
+    } else {
+        let forgotten = st.last + p.forget;
+        let end = if st.until > forgotten { st.until } else { forgotten };
+        if end <= t { 0 } else { end - t }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Decisions and Retry-After
+// ---------------------------------------------------------------------------
+
+/// What a limiter answered. Only this crate makes one. A refusal carries how long to wait.
+#[derive(Drop, Clone, Copy)]
+pub struct Decision {
+    allowed: bool,
+    reason: Reason,
+    wait_ms: u64,
+    ghost ok: { (allowed ≡ true → wait_ms ≡ 0) × (allowed ≡ false → 1 ≤ wait_ms) },
+}
+
+/// A `Retry-After` value in whole seconds, at least 1, never earlier than the wait the
+/// limiter computed. Only `Decision::retry_after` makes one.
+#[derive(Drop, Clone, Copy)]
+pub struct RetryAfter {
+    seconds: u64,
+    ghost positive: { 1 ≤ seconds },
+}
+
+impl RetryAfter {
+    /// A fixed wait of `seconds`, at least 1 (for refusals that are not a limiter's, such as
+    /// a request whose key cannot be made).
+    #[total]
+    pub fn at_least(seconds: u64) -> RetryAfter
+        ensures { result.seconds ≡ max seconds 1 }
+    {
+        RetryAfter { seconds: if seconds > 1 { seconds } else { 1 } }
+    }
+
+    #[total]
+    pub fn seconds(&self) -> u64
+        ensures { result ≡ self.now.seconds }
+        ensures positive { 1 ≤ result }
+    {
+        self.seconds
+    }
+}
+
+#[total]
+fn allow() -> Decision
+    ensures { result.allowed ≡ true }
+{
+    Decision { allowed: true, reason: Reason::RateLimited, wait_ms: 0 }
+}
+
+#[total]
+fn refuse(reason: Reason, wait_ms: u64) -> Decision
+    requires { 1 ≤ wait_ms }
+    ensures { result.allowed ≡ false }
+    ensures { result.wait_ms ≡ wait_ms }
+{
+    Decision { allowed: false, reason, wait_ms }
+}
+
+impl Decision {
+    #[total]
+    pub fn allowed(&self) -> bool
+        ensures { result ≡ self.now.allowed }
+    {
+        self.allowed
+    }
+
+    /// Why it was refused, or `None` if it was allowed.
+    #[total]
+    pub fn reason(&self) -> Option<Reason> {
+        if self.allowed { None } else { Some(self.reason) }
+    }
+
+    /// The exact wait in milliseconds (0 if allowed).
+    #[total]
+    pub fn wait_ms(&self) -> u64
+        ensures { result ≡ self.now.wait_ms }
+    {
+        self.wait_ms
+    }
+
+    /// The `Retry-After` of a refusal: the wait rounded up to whole seconds.
+    #[total]
+    pub fn retry_after(&self) -> Option<RetryAfter>
+        ensures some { result ≡ None ↔ self.now.allowed ≡ true }
+        ensures enough { (r : types.RetryAfter) → result ≡ Some r → self.now.wait_ms ≤ r.seconds * 1000 }
+        ensures tight { (r : types.RetryAfter) → result ≡ Some r → r.seconds * 1000 < self.now.wait_ms + 1000 }
+    {
+        if self.allowed {
+            return None;
+        }
+        let whole = self.wait_ms / 1000;
+        let seconds = if self.wait_ms % 1000 > 0 { whole + 1 } else { whole };
+        Some(RetryAfter { seconds })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The table: at most `capacity` keys
+// ---------------------------------------------------------------------------
+
+#[derive(Drop)]
+pub struct Entry {
+    key: Key,
+    state: State,
+}
+
+/// The state of every key a limit has seen recently, at most `capacity` of them, and the
+/// limiter's clock, which never goes backwards.
+#[derive(Drop)]
+pub struct Table {
+    params: Params,
+    entries: Vec<Entry>,
+    capacity: usize,
+    clock: u64,
+    ghost ok: { (length entries ≤ capacity) × (capacity ≤ 1048576) × (clock ≤ 2 ^ 61) },
+}
+
+/// The index of `key` in `entries`.
+#[total]
+fn find(entries: &[Entry], key: &Key) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → i < length entries.now }
+    ensures matches { (i : ℕ) (e : types.Entry) → result ≡ Some i → get_elem? entries.now i ≡ Some e → specs.same_key e.key key.now ≡ true }
+    ensures absent { result ≡ None → specs.has_key key.now entries.now ≡ false }
+{
+    let mut i: usize = 0;
+    while i < entries.len() {
+        if same_key(&entries[i].key, key) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The first idle entry at `t`, or the shortest time until one becomes idle.
+#[total]
+fn pick_idle(entries: &[Entry], p: &Params, t: u64) -> Result<usize, u64>
+    requires { t ≤ 2 ^ 61 }
+    ensures inside { (i : ℕ) → result ≡ Ok i → i < length entries.now }
+    ensures idle { (i : ℕ) (e : types.Entry) → result ≡ Ok i → get_elem? entries.now i ≡ Some e → specs.idle p.now e.state t ≡ true }
+    ensures positive { (w : ℕ) → result ≡ Err w → 1 ≤ w }
+{
+    let mut best: u64 = MAX_NOW;
+    let mut i: usize = 0;
+    while i < entries.len() {
+        let wait = until_idle(&entries[i].state, p, t);
+        if wait == 0 {
+            return Ok(i);
+        }
+        if wait < best {
+            best = wait;
+        }
+        i += 1;
+    }
+    Err(best)
+}
+
+impl Table {
+    /// An empty table for `params`, holding at most `capacity` keys.
+    #[total]
+    pub fn new(params: Params, capacity: usize) -> Result<Table, ParamsError>
+        ensures { (t : types.Table) → result ≡ Ok t → (t.capacity ≡ capacity) × (length t.entries ≡ 0) × (t.clock ≡ 0) }
+    {
+        if capacity == 0 {
+            return Err(ParamsError::CapacityZero);
+        }
+        if capacity > MAX_CAPACITY {
+            return Err(ParamsError::CapacityTooLarge);
+        }
+        Ok(Table { params, entries: Vec::new(), capacity, clock: 0 })
+    }
+
+    #[total]
+    pub fn params(&self) -> Params
+        ensures { result ≡ self.now.params }
+    {
+        self.params
+    }
+
+    /// How many keys it holds: never more than its capacity.
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.entries }
+        ensures bounded { result ≤ self.now.capacity }
+    {
+        self.entries.len()
+    }
+
+    #[total]
+    pub fn capacity(&self) -> usize
+        ensures { result ≡ self.now.capacity }
+    {
+        self.capacity
+    }
+
+    /// The limiter's clock.
+    #[total]
+    pub fn clock(&self) -> u64
+        ensures { result ≡ self.now.clock }
+    {
+        self.clock
+    }
+
+    /// Moves the clock to `now`, unless that is earlier (a clock that steps back is read as
+    /// no time passing), and never past `MAX_NOW`.
+    #[total]
+    fn tick(&mut self, now: u64) -> u64
+        ensures monotone { self.old.clock ≤ self.new.clock }
+        ensures read { result ≡ self.new.clock }
+        ensures at_least { min now (2 ^ 61) ≤ result }
+        ensures exact { result ≡ min (max now self.old.clock) (2 ^ 61) }
+        ensures same { (self.new.entries ≡ self.old.entries) × (self.new.params ≡ self.old.params) × (self.new.capacity ≡ self.old.capacity) }
+    {
+        let later = if now > self.clock { now } else { self.clock };
+        let t = if later > MAX_NOW { MAX_NOW } else { later };
+        self.clock = t;
+        t
+    }
+
+    /// The slot for `key` at time `t`: its own, a new one, or an idle one taken over
+    /// (`Err` with the wait if every slot is busy).
+    #[total]
+    fn slot(&mut self, key: Key, t: u64) -> Result<usize, u64>
+        requires { t ≤ 2 ^ 61 }
+        ensures inside { (i : ℕ) → result ≡ Ok i → i < length self.new.entries }
+        ensures grows { length self.new.entries ≤ length self.old.entries + 1 }
+        ensures full { (w : ℕ) → result ≡ Err w → (1 ≤ w) × (self.new.entries ≡ self.old.entries) }
+        ensures keeps {
+            (j : ℕ) (e : types.Entry) → get_elem? self.old.entries j ≡ Some e
+              → (get_elem? self.new.entries j ≡ Some e) ⊎ (specs.idle self.old.params e.state t ≡ true)
+        }
+        ensures same { (self.new.clock ≡ self.old.clock) × (self.new.params ≡ self.old.params) × (self.new.capacity ≡ self.old.capacity) }
+    {
+        match find(self.entries.as_slice(), &key) {
+            Some(i) => Ok(i),
+            None => {
+                if self.entries.len() < self.capacity {
+                    self.entries.push(Entry { key, state: State::fresh() });
+                    Ok(self.entries.len() - 1)
+                } else {
+                    match pick_idle(self.entries.as_slice(), &self.params, t) {
+                        Ok(i) => {
+                            self.entries[i] = Entry { key, state: State::fresh() };
+                            Ok(i)
+                        }
+                        Err(wait) => Err(wait),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A request from `key` at `now` on a sliding-window or token-bucket table: admitted, or
+    /// refused with the time until a retry can succeed. On a lockout table it only reports
+    /// whether the key is locked.
+    #[total]
+    pub fn admit(&mut self, key: Key, now: u64) -> Decision
+        ensures monotone { self.old.clock ≤ self.new.clock }
+    {
+        let t = self.tick(now);
+        if self.params.kind == KIND_LOCKOUT {
+            return self.check(key, now);
+        }
+        let i = match self.slot(key, t) {
+            Ok(i) => i,
+            Err(wait) => return refuse(Reason::TableFull, wait),
+        };
+        let current = std::mem::replace(&mut self.entries[i].state, State::fresh());
+        let (next, wait) = if self.params.kind == KIND_SLIDING_WINDOW {
+            slide(current, self.params.limit, self.params.period, t)
+        } else {
+            bucket(current, self.params.period, self.params.tau, t)
+        };
+        self.entries[i].state = next;
+        if wait == 0 { allow() } else { refuse(Reason::RateLimited, wait) }
+    }
+
+    /// Whether `key` is locked out at `now` (a lockout table). Changes no key's state.
+    #[total]
+    pub fn check(&mut self, key: Key, now: u64) -> Decision
+        ensures monotone { self.old.clock ≤ self.new.clock }
+        ensures same { self.new.entries ≡ self.old.entries }
+    {
+        let t = self.tick(now);
+        match find(self.entries.as_slice(), &key) {
+            None => allow(),
+            Some(i) => {
+                let wait = locked_for(&self.entries[i].state, t);
+                if wait == 0 { allow() } else { refuse(Reason::LockedOut, wait) }
+            }
+        }
+    }
+
+    /// Records a failed sign-in for `key` at `now` (a lockout table). If every slot holds an
+    /// account that is locked or still counting, the failure is not recorded and the
+    /// refusal says so; the caller has already answered the attempt as failed.
+    #[total]
+    pub fn failed(&mut self, key: Key, now: u64) -> Decision
+        ensures monotone { self.old.clock ≤ self.new.clock }
+    {
+        let t = self.tick(now);
+        let i = match self.slot(key, t) {
+            Ok(i) => i,
+            Err(wait) => return refuse(Reason::TableFull, wait),
+        };
+        let current = std::mem::replace(&mut self.entries[i].state, State::fresh());
+        let next = fail(current, &self.params, t);
+        let wait = locked_for(&next, t);
+        self.entries[i].state = next;
+        if wait == 0 { allow() } else { refuse(Reason::LockedOut, wait) }
+    }
+
+    /// Forgets `key`'s failures after a successful sign-in.
+    #[total]
+    pub fn succeeded(&mut self, key: Key)
+        ensures bounded { length self.new.entries ≤ length self.old.entries }
+        ensures same { self.new.clock ≡ self.old.clock }
+    {
+        match find(self.entries.as_slice(), &key) {
+            None => {}
+            Some(i) => {
+                self.entries[i].state = State::fresh();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sign-in attempts: a lockout table hands out an `Attempt` that must be finished
+// ---------------------------------------------------------------------------
+
+/// A sign-in attempt the lockout let through. It has no `Drop`: the only way to end one is
+/// `Table::finished`, which records whether the password matched, so a handler that
+/// checks a password cannot forget to count a failure.
+pub struct Attempt {
+    key: Key,
+}
+
+impl Table {
+    /// Starts a sign-in attempt for `key` at `now`, unless the key is locked out, or it is
+    /// not tracked and every slot holds a busy key (then a failure could not be counted, so
+    /// the attempt is refused rather than let through uncounted).
+    #[total]
+    pub fn begin(&mut self, key: Key, now: u64) -> Result<Attempt, Decision>
+        ensures monotone { self.old.clock ≤ self.new.clock }
+        ensures same { self.new.entries ≡ self.old.entries }
+        ensures refused { (d : types.Decision) → result ≡ Err d → d.allowed ≡ false }
+    {
+        let d = self.check(key, now);
+        if !d.allowed {
+            return Err(d);
+        }
+        if self.entries.len() < self.capacity {
+            return Ok(Attempt { key });
+        }
+        match find(self.entries.as_slice(), &key) {
+            Some(_) => Ok(Attempt { key }),
+            None => match pick_idle(self.entries.as_slice(), &self.params, self.clock) {
+                Ok(_) => Ok(Attempt { key }),
+                Err(wait) => Err(refuse(Reason::TableFull, wait)),
+            },
+        }
+    }
+
+    /// Ends an attempt: a match forgets the key's failures, a mismatch counts one (and may
+    /// lock the key; the decision then says for how long).
+    #[total]
+    pub fn finished(&mut self, attempt: Attempt, matched: bool, now: u64) -> Decision
+        ensures monotone { self.old.clock ≤ self.new.clock }
+    {
+        let Attempt { key } = attempt;
+        if matched {
+            self.succeeded(key);
+            let _ = self.tick(now);
+            allow()
+        } else {
+            self.failed(key, now)
+        }
+    }
+}

@@ -1,0 +1,123 @@
+// Health checks as a typed response.
+//
+// The app declares its checks once (a name, and whether a failure takes the service down
+// or only degrades it). The shell runs them; `health` turns their results into a response
+// whose status is 503 exactly when a critical check failed (proved), else 200.
+
+use crate::error::ObserveError;
+use crate::event::{name_ok, same};
+use crate::line::{push_all, push_text};
+
+pub const MAX_CHECKS: usize = 32;
+
+/// One declared check.
+#[derive(Drop, Clone, Copy)]
+pub struct Check {
+    pub name: &'static str,
+    /// A failure makes the whole service unavailable (503); otherwise it is `degraded` (200).
+    pub critical: bool,
+}
+
+/// The declared checks.
+#[derive(Drop, Clone)]
+pub struct HealthDecl {
+    checks: Vec<Check>,
+}
+
+impl HealthDecl {
+    pub fn declare(checks: &[Check]) -> Result<HealthDecl, ObserveError> {
+        if checks.len() > MAX_CHECKS {
+            return Err(ObserveError::TooMany);
+        }
+        let mut kept: Vec<Check> = Vec::new();
+        for &c in checks {
+            if !name_ok(c.name.as_bytes()) {
+                return Err(ObserveError::BadName);
+            }
+            for &d in kept.as_slice() {
+                if same(d.name.as_bytes(), c.name.as_bytes()) {
+                    return Err(ObserveError::DuplicateName);
+                }
+            }
+            kept.push(c);
+        }
+        Ok(HealthDecl { checks: kept })
+    }
+
+    pub fn checks(&self) -> &[Check] {
+        self.checks.as_slice()
+    }
+
+    /// Which checks are critical, in order.
+    pub fn critical(&self) -> Vec<bool> {
+        let mut out: Vec<bool> = Vec::new();
+        for &c in self.checks.as_slice() {
+            out.push(c.critical);
+        }
+        out
+    }
+}
+
+/// A health response: the status code and a JSON body.
+#[derive(Drop, Clone)]
+pub struct HealthResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// 503 if some critical check failed, else 200 (`ok` is each check's result, in order;
+/// a missing result counts as a failure).
+#[total]
+pub fn health_status(critical: &[bool], ok: &[bool]) -> u16
+    ensures { result ≡ 503 ↔ specs.any_down critical.now ok.now ≡ true }
+    ensures { result ≡ 200 ⊎ result ≡ 503 }
+{
+    let mut i: usize = 0;
+    while i < critical.len() {
+        if critical[i] && !(i < ok.len() && ok[i]) {
+            return 503;
+        }
+        i += 1;
+    }
+    200
+}
+
+/// The response: `{"status":"up|degraded|down","checks":{"db":"up",…}}`.
+pub fn health(decl: &HealthDecl, ok: &[bool]) -> HealthResponse {
+    let critical = decl.critical();
+    let status = health_status(critical.as_slice(), ok);
+    let mut all_up = true;
+    let mut i: usize = 0;
+    while i < decl.checks.len() {
+        if !(i < ok.len() && ok[i]) {
+            all_up = false;
+        }
+        i += 1;
+    }
+    let mut body: Vec<u8> = Vec::new();
+    push_all(&mut body, b"{\"status\":");
+    if status == 503 {
+        push_text(&mut body, b"down");
+    } else if all_up {
+        push_text(&mut body, b"up");
+    } else {
+        push_text(&mut body, b"degraded");
+    }
+    push_all(&mut body, b",\"checks\":{");
+    let mut j: usize = 0;
+    while j < decl.checks.len() {
+        if j > 0 {
+            body.push(44);
+        }
+        push_text(&mut body, decl.checks[j].name.as_bytes());
+        body.push(58);
+        if j < ok.len() && ok[j] {
+            push_text(&mut body, b"up");
+        } else {
+            push_text(&mut body, b"down");
+        }
+        j += 1;
+    }
+    push_all(&mut body, b"}}");
+    HealthResponse { status, body }
+}

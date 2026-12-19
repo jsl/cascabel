@@ -1,0 +1,1559 @@
+-- P4 (WASM-DESIGN.md §11): scalar expression node evaluation `Triple`s and forward-loop
+-- frame induction for `client/wasm/src/nodes.rt` against `client/expr/specs` and
+-- `client/wasm_spec/specs` (`Exec`, `Logic` / `LogicProofs`) + P3 (`Ints`, `IntTriples`).
+--
+-- Covers all 25 scalar expression nodes (`Int`, `Bool`, `Field`, `Now`, `ArgInt`,
+-- `ItemInt`, `Index`, `Not`, `Neg`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Min`, `Max`,
+-- `Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`, `And`, `Or`, `If`): each writes the exact
+-- `client/expr/specs` value into slot `frame + 8*i` while preserving earlier frame slots
+-- and model / non-frame memory, and the forward loop over a well-typed scalar node list
+-- computes `eval_from` / `eval_all` in the frame.
+--
+-- Checked with no holes or axioms of its own (imports `Logic.antt`'s 4 holes only for
+-- `Triple`; sequencing uses the proved `LogicProofs.triple_seq`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bool use ltb
+from native.Nat use zero-add, add-zero
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, Option, Some, [], cond, false, length, not, pos, true, ℤ, ◌&&◌, ◌||◌, ◌++◌, ◌∷◌
+from RattleIntegers.Integer use negsuc, eqb_ℤ, leb_ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option as SOption, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+from Rattle.wasm_spec.specs.Syntax use
+    Instr, Rel64, Bin32, Bin64, local_get, i64_load, i64_store, i64_const,
+    i64_eqz, i32_eqz, i32_bin, i64_rel, i64_bin, i64_extend_i32_u, select, call, Module
+from Rattle.wasm_spec.specs.Binary use obind
+from Rattle.wasm_spec.specs.Valid use nth
+from Rattle.wasm_spec.specs.Exec use
+    Val, v32, v64, Store, set_mem, Machine, machine, w64, bool32,
+    read_bytes, write_bytes, overwrite, take_exact, le_value, le_bytes, exec, done
+from Rattle.wasm_spec.specs.Logic use Triple
+from Rattle.wasm_spec.specs.Logic use triple_seq
+from Rattle.client_expr.specs use
+    STy, t_int, t_bool, ty_at, SValue, v_int, v_bool, SArg, a_int,
+    SUn, u_not, u_neg, SBin, b_add, b_sub, b_mul, b_div, b_rem, b_min, b_max,
+    b_lt, b_le, b_gt, b_ge, b_eq, b_ne, b_and, b_or,
+    SNode, n_int, n_bool, n_field, n_now, n_arg_int, n_item_int, n_index, n_un, n_bin, n_if,
+    SShape, as_int, as_bool, value_eq, read_field, eval_node, eval_from, eval_all,
+    clamp, in_range, ltb_ℤ, op_add, op_sub, op_mul, op_div, op_rem, op_neg, op_min, op_max
+from Rattle.client_wasm.specs.Lemmas.Ints use
+    rep, Fits, HasClamp, HasMul, HasDiv, HasRem, HasSlot,
+    slot_body, neg_slot_body, min_slot_body, max_slot_body, in_range_fits, clamp_id
+from Rattle.client_wasm.specs.Lemmas.IntTriples use
+    add_triple, sub_triple, clamp_triple, mul_triple, div_triple, rem_triple,
+    neg_slot_triple, slot_triple, min_slot_triple, max_slot_triple,
+    eq_triple, ne_triple, lt_triple, le_triple, gt_triple, ge_triple
+
+-- ---------------------------------------------------------------------------
+-- 1. Little-endian & linear memory read/write lemmas
+-- ---------------------------------------------------------------------------
+
+le_bytes_len : (k x : ℕ) → length (le_bytes k x) ≡ k
+le_bytes_len zero x = refl
+le_bytes_len (suc k) x = ap suc (le_bytes_len k (x / 256))
+
+overwrite_in_bounds : (bs mem : List ℕ) → length bs ≤ length mem
+    → (mem' : List ℕ) × (overwrite bs mem ≡ some mem')
+overwrite_in_bounds [] mem h = (mem , refl)
+overwrite_in_bounds (b ∷ bs) [] h = absurd omega
+overwrite_in_bounds (b ∷ bs) (x ∷ rest) h =
+    let (r , er) = overwrite_in_bounds bs rest omega in
+    (b ∷ r , rw er refl)
+
+write_bytes_in_bounds : (at : ℕ) (bs mem : List ℕ) → at + length bs ≤ length mem
+    → (mem' : List ℕ) × (write_bytes at bs mem ≡ some mem')
+write_bytes_in_bounds zero bs mem h = overwrite_in_bounds bs mem (omega h)
+write_bytes_in_bounds (suc at) bs [] h = absurd omega
+write_bytes_in_bounds (suc at) bs (x ∷ rest) h =
+    let (r , er) = write_bytes_in_bounds at bs rest omega in
+    (x ∷ r , rw er refl)
+
+overwrite_len : (bs mem mem' : List ℕ) → overwrite bs mem ≡ some mem' → length mem' ≡ length mem
+overwrite_len [] mem mem' e =
+    let em : mem ≡ mem' = grind e in
+    ap length (sym em)
+overwrite_len (b ∷ bs) [] mem' e = absurd (grind e)
+overwrite_len (b ∷ bs) (x ∷ rest) mem' e =
+    helper (overwrite bs rest) refl e (λ r eo. overwrite_len bs rest r eo)
+  where
+    helper : (o : SOption (List ℕ)) → overwrite bs rest ≡ o
+        → obind o (λ r. some (b ∷ r)) ≡ some mem'
+        → ((r : List ℕ) → overwrite bs rest ≡ some r → length r ≡ length rest)
+        → length mem' ≡ suc (length rest)
+    helper none _ e1 _ = absurd (grind e1)
+    helper (some r) eo e1 ih =
+        let e_eq : b ∷ r ≡ mem' = grind e1 in
+        rw (← e_eq) (ap suc (ih r eo))
+
+write_bytes_len : (at : ℕ) (bs mem mem' : List ℕ) → write_bytes at bs mem ≡ some mem' → length mem' ≡ length mem
+write_bytes_len zero bs mem mem' e = overwrite_len bs mem mem' e
+write_bytes_len (suc at) bs [] mem' e = absurd (grind e)
+write_bytes_len (suc at) bs (x ∷ rest) mem' e =
+    helper (write_bytes at bs rest) refl e (λ r eo. write_bytes_len at bs rest r eo)
+  where
+    helper : (o : SOption (List ℕ)) → write_bytes at bs rest ≡ o
+        → obind o (λ r. some (x ∷ r)) ≡ some mem'
+        → ((r : List ℕ) → write_bytes at bs rest ≡ some r → length r ≡ length rest)
+        → length mem' ≡ suc (length rest)
+    helper none _ e1 _ = absurd (grind e1)
+    helper (some r) eo e1 ih =
+        let e_eq : x ∷ r ≡ mem' = grind e1 in
+        rw (← e_eq) (ap suc (ih r eo))
+
+take_overwrite_same : (bs mem mem' : List ℕ) → overwrite bs mem ≡ some mem'
+    → take_exact (length bs) mem' ≡ some bs
+take_overwrite_same [] mem mem' e = refl
+take_overwrite_same (b ∷ bs) [] mem' e = absurd (grind e)
+take_overwrite_same (b ∷ bs) (x ∷ rest) mem' e =
+    helper (overwrite bs rest) refl e (λ r eo. take_overwrite_same bs rest r eo)
+  where
+    helper : (o : SOption (List ℕ)) → overwrite bs rest ≡ o
+        → obind o (λ r. some (b ∷ r)) ≡ some mem'
+        → ((r : List ℕ) → overwrite bs rest ≡ some r → take_exact (length bs) r ≡ some bs)
+        → take_exact (suc (length bs)) mem' ≡ some (b ∷ bs)
+    helper none _ e1 _ = absurd (grind e1)
+    helper (some r) eo e1 ih =
+        let e_eq : b ∷ r ≡ mem' = grind e1 in
+        rw (← e_eq, ih r eo) refl
+
+read_write_same : (at : ℕ) (bs mem mem' : List ℕ) → write_bytes at bs mem ≡ some mem'
+    → read_bytes at (length bs) mem' ≡ some bs
+read_write_same zero bs mem mem' e = take_overwrite_same bs mem mem' e
+read_write_same (suc at) bs [] mem' e = absurd (grind e)
+read_write_same (suc at) bs (x ∷ rest) mem' e =
+    helper (write_bytes at bs rest) refl e (λ r eo. read_write_same at bs rest r eo)
+  where
+    helper : (o : SOption (List ℕ)) → write_bytes at bs rest ≡ o
+        → obind o (λ r. some (x ∷ r)) ≡ some mem'
+        → ((r : List ℕ) → write_bytes at bs rest ≡ some r → read_bytes at (length bs) r ≡ some bs)
+        → read_bytes (suc at) (length bs) mem' ≡ some bs
+    helper none _ e1 _ = absurd (grind e1)
+    helper (some r) eo e1 ih =
+        let e_eq : x ∷ r ≡ mem' = grind e1 in
+        rw (← e_eq) (ih r eo)
+
+take_write_before : (n at2 : ℕ) (bs2 mem mem' : List ℕ) → n ≤ at2
+    → write_bytes at2 bs2 mem ≡ some mem' → take_exact n mem' ≡ take_exact n mem
+take_write_before zero at2 bs2 mem mem' h e = refl
+take_write_before (suc n) zero bs2 mem mem' h e = absurd omega
+take_write_before (suc n) (suc at2) bs2 [] mem' h e = absurd (grind e)
+take_write_before (suc n) (suc at2) bs2 (x ∷ rest) mem' h e =
+    helper (write_bytes at2 bs2 rest) refl e (λ r eo. take_write_before n at2 bs2 rest r omega eo)
+  where
+    helper : (o : SOption (List ℕ)) → write_bytes at2 bs2 rest ≡ o
+        → obind o (λ r. some (x ∷ r)) ≡ some mem'
+        → ((r : List ℕ) → write_bytes at2 bs2 rest ≡ some r → take_exact n r ≡ take_exact n rest)
+        → take_exact (suc n) mem' ≡ take_exact (suc n) (x ∷ rest)
+    helper none _ e1 _ = absurd (grind e1)
+    helper (some r) eo e1 ih =
+        let e_eq : x ∷ r ≡ mem' = grind e1 in
+        rw (← e_eq, ih r eo) refl
+
+read_overwrite_after : (at1 n1 : ℕ) (bs2 mem mem' : List ℕ) → length bs2 ≤ at1
+    → overwrite bs2 mem ≡ some mem' → read_bytes at1 n1 mem' ≡ read_bytes at1 n1 mem
+read_overwrite_after at1 n1 [] mem mem' h e =
+    let em : mem ≡ mem' = grind e in
+    rw (sym em) refl
+read_overwrite_after zero n1 (b ∷ bs2) mem mem' h e = absurd omega
+read_overwrite_after (suc at1) n1 (b ∷ bs2) [] mem' h e = absurd (grind e)
+read_overwrite_after (suc at1) n1 (b ∷ bs2) (x ∷ rest) mem' h e =
+    helper (overwrite bs2 rest) refl e (λ r eo. read_overwrite_after at1 n1 bs2 rest r omega eo)
+  where
+    helper : (o : SOption (List ℕ)) → overwrite bs2 rest ≡ o
+        → obind o (λ r. some (b ∷ r)) ≡ some mem'
+        → ((r : List ℕ) → overwrite bs2 rest ≡ some r → read_bytes at1 n1 r ≡ read_bytes at1 n1 rest)
+        → read_bytes (suc at1) n1 mem' ≡ read_bytes (suc at1) n1 (x ∷ rest)
+    helper none _ e1 _ = absurd (grind e1)
+    helper (some r) eo e1 ih =
+        let e_eq : b ∷ r ≡ mem' = grind e1 in
+        rw (← e_eq) (ih r eo)
+
+pub read_write_disjoint : (at1 n1 at2 : ℕ) (bs2 mem mem' : List ℕ)
+    → (at1 + n1 ≤ at2 ⊎ at2 + length bs2 ≤ at1)
+    → write_bytes at2 bs2 mem ≡ some mem'
+    → read_bytes at1 n1 mem' ≡ read_bytes at1 n1 mem
+read_write_disjoint zero n1 at2 bs2 mem mem' (inl h) e =
+    take_write_before n1 at2 bs2 mem mem' omega e
+read_write_disjoint zero n1 zero bs2 mem mem' (inr h) e =
+    read_overwrite_after zero n1 bs2 mem mem' omega e
+read_write_disjoint zero n1 (suc at2) bs2 mem mem' (inr h) e = absurd omega
+read_write_disjoint (suc at1) n1 zero bs2 mem mem' (inl h) e = absurd omega
+read_write_disjoint (suc at1) n1 zero bs2 mem mem' (inr h) e =
+    read_overwrite_after (suc at1) n1 bs2 mem mem' omega e
+read_write_disjoint (suc at1) n1 (suc at2) bs2 [] mem' _ e = absurd (grind e)
+read_write_disjoint (suc at1) n1 (suc at2) bs2 (x ∷ rest) mem' h e =
+    let h' : at1 + n1 ≤ at2 ⊎ at2 + length bs2 ≤ at1 =
+        elim h as (λ _. at1 + n1 ≤ at2 ⊎ at2 + length bs2 ≤ at1) [ inl a ↦ inl omega | inr b ↦ inr omega ] in
+    helper (write_bytes at2 bs2 rest) refl e (λ r eo. read_write_disjoint at1 n1 at2 bs2 rest r h' eo)
+  where
+    helper : (o : SOption (List ℕ)) → write_bytes at2 bs2 rest ≡ o
+        → obind o (λ r. some (x ∷ r)) ≡ some mem'
+        → ((r : List ℕ) → write_bytes at2 bs2 rest ≡ some r → read_bytes at1 n1 r ≡ read_bytes at1 n1 rest)
+        → read_bytes (suc at1) n1 mem' ≡ read_bytes (suc at1) n1 (x ∷ rest)
+    helper none _ e1 _ = absurd (grind e1)
+    helper (some r) eo e1 ih =
+        let e_eq : x ∷ r ≡ mem' = grind e1 in
+        rw (← e_eq) (ih r eo)
+
+le_val_le_bytes : (k x : ℕ) → x < 256 ^ k → le_value (le_bytes k x) ≡ x
+le_val_le_bytes zero x hx = omega
+le_val_le_bytes (suc k) x hx =
+    let ih = le_val_le_bytes k (x / 256) grind in
+    grind (ih)
+
+-- ---------------------------------------------------------------------------
+-- 2. Scalar types, values, node typing, and frame/memory invariants
+-- ---------------------------------------------------------------------------
+
+abbrev pub IntOrBool : STy → Type 0
+IntOrBool t_int = Unit
+IntOrBool t_bool = Unit
+IntOrBool _ = ⊥
+
+abbrev pub ScalarValOk : STy → SValue → Type 0
+ScalarValOk t_int (v_int n) = in_range n ≡ true
+ScalarValOk t_bool (v_bool _) = Unit
+ScalarValOk _ _ = ⊥
+
+abbrev pub val_rep : SValue → ℕ
+val_rep (v_int n) = rep (clamp n)
+val_rep (v_bool b) = bool32 b
+val_rep _ = 0
+
+val_rep_lt : (t : STy) (v : SValue) → ScalarValOk t v → val_rep v < w64
+val_rep_lt t_int (v_int n) h = grind
+val_rep_lt t_bool (v_bool true) _ = omega
+val_rep_lt t_bool (v_bool false) _ = omega
+val_rep_lt t_int (v_bool _) h = absurd h
+val_rep_lt t_bool (v_int _) h = absurd h
+val_rep_lt STy.t_str (v_int _) h = absurd h
+val_rep_lt STy.t_str (v_bool _) h = absurd h
+val_rep_lt STy.t_ints (v_int _) h = absurd h
+val_rep_lt STy.t_ints (v_bool _) h = absurd h
+val_rep_lt STy.t_strs (v_int _) h = absurd h
+val_rep_lt STy.t_strs (v_bool _) h = absurd h
+val_rep_lt t_int (SValue.v_str _) h = absurd h
+val_rep_lt t_bool (SValue.v_str _) h = absurd h
+val_rep_lt STy.t_str (SValue.v_str _) h = absurd h
+val_rep_lt STy.t_ints (SValue.v_str _) h = absurd h
+val_rep_lt STy.t_strs (SValue.v_str _) h = absurd h
+val_rep_lt t_int (SValue.v_ints _) h = absurd h
+val_rep_lt t_bool (SValue.v_ints _) h = absurd h
+val_rep_lt STy.t_str (SValue.v_ints _) h = absurd h
+val_rep_lt STy.t_ints (SValue.v_ints _) h = absurd h
+val_rep_lt STy.t_strs (SValue.v_ints _) h = absurd h
+val_rep_lt t_int (SValue.v_strs _) h = absurd h
+val_rep_lt t_bool (SValue.v_strs _) h = absurd h
+val_rep_lt STy.t_str (SValue.v_strs _) h = absurd h
+val_rep_lt STy.t_ints (SValue.v_strs _) h = absurd h
+val_rep_lt STy.t_strs (SValue.v_strs _) h = absurd h
+
+clamp_idem : (z : ℤ) → clamp (clamp z) ≡ clamp z
+clamp_idem (pos n) = grind
+clamp_idem (negsuc n) = grind
+
+clamp_in_range : (z : ℤ) → in_range (clamp z) ≡ true
+clamp_in_range (pos n) = grind
+clamp_in_range (negsuc n) = grind
+
+as_int_in_range : (v : SValue) → in_range (as_int v) ≡ true
+as_int_in_range (v_int n) = clamp_in_range n
+as_int_in_range (v_bool _) = refl
+as_int_in_range (SValue.v_str _) = refl
+as_int_in_range (SValue.v_ints _) = refl
+as_int_in_range (SValue.v_strs _) = refl
+
+as_int_clamp : (v : SValue) → clamp (as_int v) ≡ as_int v
+as_int_clamp v = clamp_id (as_int v) (as_int_in_range v)
+
+abbrev pub arg_int_of : SArg → ℤ
+arg_int_of (a_int n) = clamp n
+arg_int_of _ = pos 0
+
+arg_int_eval : (strs : List (List ℕ)) (tys : List STy) (model : List SValue) (now : ℤ)
+    (arg : SArg) (rs : Option SShape) (item : SValue) (idx : ℤ) (vals : List SValue)
+    → eval_node strs tys model now arg rs item idx vals n_arg_int ≡ v_int (arg_int_of arg)
+arg_int_eval strs tys model now SArg.a_none rs item idx vals = refl
+arg_int_eval strs tys model now (a_int n) rs item idx vals = refl
+arg_int_eval strs tys model now (SArg.a_str _) rs item idx vals = refl
+arg_int_eval strs tys model now (SArg.a_rec _) rs item idx vals = refl
+arg_int_eval strs tys model now (SArg.a_err _ _) rs item idx vals = refl
+
+arg_int_in_range : (arg : SArg) → in_range (arg_int_of arg) ≡ true
+arg_int_in_range (a_int n) = clamp_in_range n
+arg_int_in_range SArg.a_none = refl
+arg_int_in_range (SArg.a_str _) = refl
+arg_int_in_range (SArg.a_rec _) = refl
+arg_int_in_range (SArg.a_err _ _) = refl
+
+read_field_val_ok : (tys : List STy) (model : List SValue) (f : ℕ) (t : STy)
+    → ty_at tys f ≡ Some t → IntOrBool t → ScalarValOk t (read_field tys model f)
+read_field_val_ok [] model f t hf ht = absurd (grind hf)
+read_field_val_ok (ty ∷ tys) model zero t hf ht =
+    helper ty (get_or model 0 (v_int (pos 0))) (sym (grind hf)) ht
+  where
+    helper : (ty' : STy) (v : SValue) → t ≡ ty' → IntOrBool t
+        → ScalarValOk t (cond (ltb 0 (suc (length tys)))
+             (cond (Rattle.client_expr.specs.ty_eq (Rattle.client_expr.specs.value_ty v) ty') (Rattle.client_expr.specs.clamp_value v) (Rattle.client_expr.specs.default_value ty'))
+             (v_int (pos 0)))
+    helper t_int (v_int n) et _ = rw et (grind (clamp_in_range n))
+    helper t_int (v_bool _) et _ = rw et grind
+    helper t_int (SValue.v_str _) et _ = rw et grind
+    helper t_int (SValue.v_ints _) et _ = rw et grind
+    helper t_int (SValue.v_strs _) et _ = rw et grind
+    helper t_bool (v_bool _) et _ = rw et grind
+    helper t_bool (v_int _) et _ = rw et grind
+    helper t_bool (SValue.v_str _) et _ = rw et grind
+    helper t_bool (SValue.v_ints _) et _ = rw et grind
+    helper t_bool (SValue.v_strs _) et _ = rw et grind
+    helper STy.t_str v et h = absurd (rw et at h)
+    helper STy.t_ints v et h = absurd (rw et at h)
+    helper STy.t_strs v et h = absurd (rw et at h)
+read_field_val_ok (ty ∷ tys) [] (suc f) t hf ht =
+    let v_ok = read_field_val_ok tys [] f t hf ht in
+    grind v_ok
+read_field_val_ok (ty ∷ tys) (mv ∷ mrest) (suc f) t hf ht =
+    let v_ok = read_field_val_ok tys mrest f t hf ht in
+    grind v_ok
+
+-- Scalar node well-typedness: covers the 25 scalar nodes of `nodes.rt`.
+abbrev pub ScalarNodeOk : List STy → List STy → SNode → Type 0
+ScalarNodeOk ftys earlier (n_int _) = Unit
+ScalarNodeOk ftys earlier (n_bool _) = Unit
+ScalarNodeOk ftys earlier (n_field f) = (t : STy) × (ty_at ftys f ≡ Some t) × IntOrBool t
+ScalarNodeOk ftys earlier n_now = Unit
+ScalarNodeOk ftys earlier n_arg_int = Unit
+ScalarNodeOk ftys earlier n_item_int = Unit
+ScalarNodeOk ftys earlier n_index = Unit
+ScalarNodeOk ftys earlier (n_un u_not a) = ty_at earlier a ≡ Some t_bool
+ScalarNodeOk ftys earlier (n_un u_neg a) = ty_at earlier a ≡ Some t_int
+ScalarNodeOk ftys earlier (n_bin b_add a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_sub a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_mul a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_div a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_rem a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_min a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_max a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_lt a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_le a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_gt a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_ge a b) = (ty_at earlier a ≡ Some t_int) × (ty_at earlier b ≡ Some t_int)
+ScalarNodeOk ftys earlier (n_bin b_eq a b) = (t : STy) × (ty_at earlier a ≡ Some t) × (ty_at earlier b ≡ Some t) × IntOrBool t
+ScalarNodeOk ftys earlier (n_bin b_ne a b) = (t : STy) × (ty_at earlier a ≡ Some t) × (ty_at earlier b ≡ Some t) × IntOrBool t
+ScalarNodeOk ftys earlier (n_bin b_and a b) = (ty_at earlier a ≡ Some t_bool) × (ty_at earlier b ≡ Some t_bool)
+ScalarNodeOk ftys earlier (n_bin b_or a b) = (ty_at earlier a ≡ Some t_bool) × (ty_at earlier b ≡ Some t_bool)
+ScalarNodeOk ftys earlier (n_if k a b) = (t : STy) × (ty_at earlier k ≡ Some t_bool) × (ty_at earlier a ≡ Some t) × (ty_at earlier b ≡ Some t) × IntOrBool t
+ScalarNodeOk ftys earlier _ = ⊥
+
+abbrev pub scalar_node_ty : (ftys earlier : List STy) (n : SNode) → ScalarNodeOk ftys earlier n → STy
+scalar_node_ty ftys earlier (n_int _) _ = t_int
+scalar_node_ty ftys earlier (n_bool _) _ = t_bool
+scalar_node_ty ftys earlier (n_field f) h = h.0
+scalar_node_ty ftys earlier n_now _ = t_int
+scalar_node_ty ftys earlier n_arg_int _ = t_int
+scalar_node_ty ftys earlier n_item_int _ = t_int
+scalar_node_ty ftys earlier n_index _ = t_int
+scalar_node_ty ftys earlier (n_un u_not a) _ = t_bool
+scalar_node_ty ftys earlier (n_un u_neg a) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_add a b) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_sub a b) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_mul a b) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_div a b) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_rem a b) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_min a b) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_max a b) _ = t_int
+scalar_node_ty ftys earlier (n_bin b_lt a b) _ = t_bool
+scalar_node_ty ftys earlier (n_bin b_le a b) _ = t_bool
+scalar_node_ty ftys earlier (n_bin b_gt a b) _ = t_bool
+scalar_node_ty ftys earlier (n_bin b_ge a b) _ = t_bool
+scalar_node_ty ftys earlier (n_bin b_eq a b) _ = t_bool
+scalar_node_ty ftys earlier (n_bin b_ne a b) _ = t_bool
+scalar_node_ty ftys earlier (n_bin b_and a b) _ = t_bool
+scalar_node_ty ftys earlier (n_bin b_or a b) _ = t_bool
+scalar_node_ty ftys earlier (n_if k a b) h = h.0
+scalar_node_ty ftys earlier (SNode.n_str _) h = absurd h
+scalar_node_ty ftys earlier SNode.n_empty_ints h = absurd h
+scalar_node_ty ftys earlier SNode.n_empty_strs h = absurd h
+scalar_node_ty ftys earlier SNode.n_arg_str h = absurd h
+scalar_node_ty ftys earlier SNode.n_item_str h = absurd h
+scalar_node_ty ftys earlier (SNode.n_rec _ _) h = absurd h
+scalar_node_ty ftys earlier SNode.n_err_code h = absurd h
+scalar_node_ty ftys earlier (SNode.n_err_issue _) h = absurd h
+scalar_node_ty ftys earlier (n_un SUn.u_show _) h = absurd h
+scalar_node_ty ftys earlier (n_un SUn.u_pad2 _) h = absurd h
+scalar_node_ty ftys earlier (n_un SUn.u_is_empty _) h = absurd h
+scalar_node_ty ftys earlier (n_un SUn.u_len _) h = absurd h
+scalar_node_ty ftys earlier (n_un SUn.u_utf8_len _) h = absurd h
+scalar_node_ty ftys earlier (n_un SUn.u_is_int _) h = absurd h
+scalar_node_ty ftys earlier (n_un SUn.u_to_int _) h = absurd h
+scalar_node_ty ftys earlier (n_bin SBin.b_concat _ _) h = absurd h
+scalar_node_ty ftys earlier (n_bin SBin.b_push _ _) h = absurd h
+scalar_node_ty ftys earlier (n_bin SBin.b_remove_at _ _) h = absurd h
+scalar_node_ty ftys earlier (n_bin SBin.b_nth _ _) h = absurd h
+
+abbrev pub ScalarNodesOk : List STy → List STy → List SNode → Type 0
+ScalarNodesOk ftys earlier [] = Unit
+ScalarNodesOk ftys earlier (n ∷ ns) =
+    (hn : ScalarNodeOk ftys earlier n) × ScalarNodesOk ftys (earlier ++ (scalar_node_ty ftys earlier n hn ∷ [])) ns
+
+abbrev pub ValsTyped : List STy → List SValue → Type 0
+ValsTyped [] [] = Unit
+ValsTyped (t ∷ ts) (v ∷ vs) = ScalarValOk t v × ValsTyped ts vs
+ValsTyped _ _ = ⊥
+
+vals_typed_len : (ts : List STy) (vs : List SValue) → ValsTyped ts vs → length vs ≡ length ts
+vals_typed_len [] [] _ = refl
+vals_typed_len (_ ∷ _) [] h = absurd h
+vals_typed_len [] (_ ∷ _) h = absurd h
+vals_typed_len (t ∷ ts) (v ∷ vs) h = ap suc (vals_typed_len ts vs h.1)
+
+vals_typed_lookup : (ts : List STy) (vs : List SValue) (j : ℕ) (t : STy)
+    → ValsTyped ts vs → ty_at ts j ≡ Some t
+    → (j < length vs) × ScalarValOk t (get_or vs j (v_int (pos 0)))
+vals_typed_lookup [] [] j t h ht = absurd (grind ht)
+vals_typed_lookup (_ ∷ _) [] j t h ht = absurd h
+vals_typed_lookup [] (_ ∷ _) j t h ht = absurd h
+vals_typed_lookup (ty ∷ ts) (v ∷ vs) zero t h ht =
+    let ety : t ≡ ty = sym (grind ht) in
+    (omega , rw ety h.0)
+vals_typed_lookup (ty ∷ ts) (v ∷ vs) (suc j) t h ht =
+    let (hj , hv) = vals_typed_lookup ts vs j t h.1 ht in
+    (omega , hv)
+
+vals_typed_snoc : (ts : List STy) (vs : List SValue) (t : STy) (v : SValue)
+    → ValsTyped ts vs → ScalarValOk t v → ValsTyped (ts ++ (t ∷ [])) (vs ++ (v ∷ []))
+vals_typed_snoc [] [] t v h hv = (hv , tt)
+vals_typed_snoc (_ ∷ _) [] t v h hv = absurd h
+vals_typed_snoc [] (_ ∷ _) t v h hv = absurd h
+vals_typed_snoc (ty ∷ ts) (u ∷ vs) t v h hv = (h.0 , vals_typed_snoc ts vs t v h.1 hv)
+
+neg_in_range : (z : ℤ) → in_range (op_neg z) ≡ true
+neg_in_range (pos n) = grind
+neg_in_range (negsuc n) = grind
+
+val_rep_op_neg : (z : ℤ) → in_range z ≡ true → clamp (op_neg (clamp z)) ≡ op_neg z
+val_rep_op_neg (pos n) h = grind
+val_rep_op_neg (negsuc n) h = grind
+
+div_in_range : (a b : ℤ) → in_range (op_div a b) ≡ true
+div_in_range (pos m) (pos n) = grind
+div_in_range (pos m) (negsuc n) = grind
+div_in_range (negsuc m) (pos n) = grind
+div_in_range (negsuc m) (negsuc n) = grind
+
+rem_in_range : (a b : ℤ) → in_range (op_rem a b) ≡ true
+rem_in_range (pos m) (pos n) = grind
+rem_in_range (pos m) (negsuc n) = grind
+rem_in_range (negsuc m) (pos n) = grind
+rem_in_range (negsuc m) (negsuc n) = grind
+
+min_in_range : (a b : ℤ) → in_range (op_min a b) ≡ true
+min_in_range (pos m) (pos n) = grind
+min_in_range (pos m) (negsuc n) = grind
+min_in_range (negsuc m) (pos n) = grind
+min_in_range (negsuc m) (negsuc n) = grind
+
+max_in_range : (a b : ℤ) → in_range (op_max a b) ≡ true
+max_in_range (pos m) (pos n) = grind
+max_in_range (pos m) (negsuc n) = grind
+max_in_range (negsuc m) (pos n) = grind
+max_in_range (negsuc m) (negsuc n) = grind
+
+val_rep_op_add : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → clamp (op_add (clamp a) (clamp b)) ≡ op_add a b
+val_rep_op_add (pos m) (pos n) ha hb = grind
+val_rep_op_add (pos m) (negsuc n) ha hb = grind
+val_rep_op_add (negsuc m) (pos n) ha hb = grind
+val_rep_op_add (negsuc m) (negsuc n) ha hb = grind
+
+val_rep_op_sub : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → clamp (op_sub (clamp a) (clamp b)) ≡ op_sub a b
+val_rep_op_sub (pos m) (pos n) ha hb = grind
+val_rep_op_sub (pos m) (negsuc n) ha hb = grind
+val_rep_op_sub (negsuc m) (pos n) ha hb = grind
+val_rep_op_sub (negsuc m) (negsuc n) ha hb = grind
+
+val_rep_op_mul : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → clamp (op_mul (clamp a) (clamp b)) ≡ op_mul a b
+val_rep_op_mul (pos m) (pos n) ha hb = grind
+val_rep_op_mul (pos m) (negsuc n) ha hb = grind
+val_rep_op_mul (negsuc m) (pos n) ha hb = grind
+val_rep_op_mul (negsuc m) (negsuc n) ha hb = grind
+
+val_rep_op_div : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → clamp (op_div (clamp a) (clamp b)) ≡ op_div a b
+val_rep_op_div (pos m) (pos n) ha hb = grind
+val_rep_op_div (pos m) (negsuc n) ha hb = grind
+val_rep_op_div (negsuc m) (pos n) ha hb = grind
+val_rep_op_div (negsuc m) (negsuc n) ha hb = grind
+
+val_rep_op_rem : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → clamp (op_rem (clamp a) (clamp b)) ≡ op_rem a b
+val_rep_op_rem (pos m) (pos n) ha hb = grind
+val_rep_op_rem (pos m) (negsuc n) ha hb = grind
+val_rep_op_rem (negsuc m) (pos n) ha hb = grind
+val_rep_op_rem (negsuc m) (negsuc n) ha hb = grind
+
+val_rep_op_min : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → clamp (op_min (clamp a) (clamp b)) ≡ op_min a b
+val_rep_op_min (pos m) (pos n) ha hb = grind
+val_rep_op_min (pos m) (negsuc n) ha hb = grind
+val_rep_op_min (negsuc m) (pos n) ha hb = grind
+val_rep_op_min (negsuc m) (negsuc n) ha hb = grind
+
+val_rep_op_max : (a b : ℤ) → in_range a ≡ true → in_range b ≡ true → clamp (op_max (clamp a) (clamp b)) ≡ op_max a b
+val_rep_op_max (pos m) (pos n) ha hb = grind
+val_rep_op_max (pos m) (negsuc n) ha hb = grind
+val_rep_op_max (negsuc m) (pos n) ha hb = grind
+val_rep_op_max (negsuc m) (negsuc n) ha hb = grind
+
+cond_val_ok : (t : STy) (bk : Bool) (va vb : SValue)
+    → ScalarValOk t va → ScalarValOk t vb → ScalarValOk t (cond bk va vb)
+cond_val_ok t true va vb ha hb = ha
+cond_val_ok t false va vb ha hb = hb
+
+pub scalar_eval_typed : (strs : List (List ℕ)) (ftys : List STy) (model : List SValue)
+    (now : ℤ) (arg : SArg) (rs : Option SShape) (item : SValue) (idx : ℤ)
+    (earlier : List STy) (vals : List SValue) (n : SNode)
+    → (hn : ScalarNodeOk ftys earlier n) → ValsTyped earlier vals
+    → ScalarValOk (scalar_node_ty ftys earlier n hn) (eval_node strs ftys model now arg rs item idx vals n)
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_int z) _ _ = clamp_in_range z
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bool b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_field f) h _ =
+    read_field_val_ok ftys model f h.0 h.1 h.2
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals n_now _ _ = clamp_in_range now
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals n_arg_int _ _ =
+    rw (arg_int_eval strs ftys model now arg rs item idx vals) (arg_int_in_range arg)
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals n_item_int _ _ = as_int_in_range item
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals n_index _ _ = clamp_in_range idx
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_un u_not a) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_un u_neg a) _ _ =
+    neg_in_range (as_int (get_or vals a (v_int (pos 0))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_add a b) _ _ =
+    clamp_in_range (clamp (as_int (get_or vals a (v_int (pos 0)))) +ℤ clamp (as_int (get_or vals b (v_int (pos 0)))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_sub a b) _ _ =
+    clamp_in_range (clamp (as_int (get_or vals a (v_int (pos 0)))) -ℤ clamp (as_int (get_or vals b (v_int (pos 0)))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_mul a b) _ _ =
+    clamp_in_range (clamp (as_int (get_or vals a (v_int (pos 0)))) *ℤ clamp (as_int (get_or vals b (v_int (pos 0)))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_div a b) _ _ =
+    div_in_range (as_int (get_or vals a (v_int (pos 0)))) (as_int (get_or vals b (v_int (pos 0))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_rem a b) _ _ =
+    rem_in_range (as_int (get_or vals a (v_int (pos 0)))) (as_int (get_or vals b (v_int (pos 0))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_min a b) _ _ =
+    min_in_range (as_int (get_or vals a (v_int (pos 0)))) (as_int (get_or vals b (v_int (pos 0))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_max a b) _ _ =
+    max_in_range (as_int (get_or vals a (v_int (pos 0)))) (as_int (get_or vals b (v_int (pos 0))))
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_lt a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_le a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_gt a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_ge a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_eq a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_ne a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_and a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_bin b_or a b) _ _ = tt
+scalar_eval_typed strs ftys model now arg rs item idx earlier vals (n_if k a b) h hv =
+    let va_ok = (vals_typed_lookup earlier vals a h.0 hv h.2).1 in
+    let vb_ok = (vals_typed_lookup earlier vals b h.0 hv h.3).1 in
+    cond_val_ok h.0 (as_bool (get_or vals k (v_int (pos 0)))) (get_or vals a (v_int (pos 0))) (get_or vals b (v_int (pos 0))) va_ok vb_ok
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (SNode.n_str _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ SNode.n_empty_ints h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ SNode.n_empty_strs h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ SNode.n_arg_str h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ SNode.n_item_str h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (SNode.n_rec _ _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ SNode.n_err_code h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (SNode.n_err_issue _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_un SUn.u_show _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_un SUn.u_pad2 _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_un SUn.u_is_empty _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_un SUn.u_len _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_un SUn.u_utf8_len _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_un SUn.u_is_int _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_un SUn.u_to_int _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_bin SBin.b_concat _ _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_bin SBin.b_push _ _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_bin SBin.b_remove_at _ _) h _ = absurd h
+scalar_eval_typed _ _ _ _ _ _ _ _ _ _ (n_bin SBin.b_nth _ _) h _ = absurd h
+
+-- ---------------------------------------------------------------------------
+-- 3. Frame invariant (`FrameHolds`), model memory (`ModelHolds`), locals (`LocalsOk`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub FrameHoldsFrom : Store → ℕ → ℕ → List SValue → Type 0
+FrameHoldsFrom s frame j [] = Unit
+FrameHoldsFrom s frame j (v ∷ vs) =
+    (read_bytes (frame + 8 * j) 8 s.mem ≡ some (le_bytes 8 (val_rep v)))
+    × FrameHoldsFrom s frame (suc j) vs
+
+abbrev pub FrameHolds : Store → ℕ → List SValue → Type 0
+FrameHolds s frame vals = FrameHoldsFrom s frame 0 vals
+
+frame_lookup_from : (s : Store) (frame k j : ℕ) (vals : List SValue)
+    → FrameHoldsFrom s frame k vals → j < length vals
+    → read_bytes (frame + 8 * (k + j)) 8 s.mem ≡ some (le_bytes 8 (val_rep (get_or vals j (v_int (pos 0)))))
+frame_lookup_from s frame k j [] hf hj = absurd omega
+frame_lookup_from s frame k zero (v ∷ vs) hf hj = grind hf.0
+frame_lookup_from s frame k (suc j) (v ∷ vs) hf hj =
+    grind (frame_lookup_from s frame (suc k) j vs hf.1 omega)
+
+pub frame_lookup : (s : Store) (frame j : ℕ) (vals : List SValue)
+    → FrameHolds s frame vals → j < length vals
+    → read_bytes (frame + 8 * j) 8 s.mem ≡ some (le_bytes 8 (val_rep (get_or vals j (v_int (pos 0)))))
+frame_lookup s frame j vals hf hj = rw (zero-add j) at (frame_lookup_from s frame 0 j vals hf hj)
+
+frame_preserve_snoc_from : (s : Store) (mem' : List ℕ) (frame k : ℕ) (vals : List SValue) (v : SValue)
+    → FrameHoldsFrom s frame k vals
+    → write_bytes (frame + 8 * (k + length vals)) (le_bytes 8 (val_rep v)) s.mem ≡ some mem'
+    → FrameHoldsFrom (set_mem s mem') frame k (vals ++ (v ∷ []))
+frame_preserve_snoc_from s mem' frame k [] v hf ew =
+    let er = read_write_same (frame + 8 * (k + 0)) (le_bytes 8 (val_rep v)) s.mem mem' ew in
+    (rw (add-zero k, le_bytes_len 8 (val_rep v)) at er , tt)
+frame_preserve_snoc_from s mem' frame k (u ∷ vs) v hf ew =
+    let hd : read_bytes (frame + 8 * k) 8 mem' ≡ read_bytes (frame + 8 * k) 8 s.mem =
+        read_write_disjoint (frame + 8 * k) 8 (frame + 8 * (k + suc (length vs))) (le_bytes 8 (val_rep v)) s.mem mem' (inl omega) ew in
+    let ek : k + suc (length vs) ≡ suc k + length vs = omega in
+    let ew' : write_bytes (frame + 8 * (suc k + length vs)) (le_bytes 8 (val_rep v)) s.mem ≡ some mem' =
+        rw ek at ew in
+    let tl = frame_preserve_snoc_from s mem' frame (suc k) vs v hf.1 ew' in
+    (hd ∙ hf.0 , tl)
+
+pub frame_preserve_snoc : (s : Store) (mem' : List ℕ) (frame : ℕ) (vals : List SValue) (v : SValue)
+    → FrameHolds s frame vals
+    → write_bytes (frame + 8 * length vals) (le_bytes 8 (val_rep v)) s.mem ≡ some mem'
+    → FrameHolds (set_mem s mem') frame (vals ++ (v ∷ []))
+frame_preserve_snoc s mem' frame vals v hf ew =
+    let ew' : write_bytes (frame + 8 * (0 + length vals)) (le_bytes 8 (val_rep v)) s.mem ≡ some mem' =
+        rw (sym (zero-add (length vals))) at ew in
+    frame_preserve_snoc_from s mem' frame 0 vals v hf ew'
+
+pub record EvalHelpers (m : Module) : Type 0 where
+  pub f_clamp : ℕ
+  pub f_mul : ℕ
+  pub f_div : ℕ
+  pub f_rem : ℕ
+  pub hc : HasClamp m f_clamp
+  pub hm : HasMul m f_mul
+  pub hd : HasDiv m f_div
+  pub hr : HasRem m f_rem
+
+pub record EvalCtx : Type 0 where
+  pub strs : List (List ℕ)
+  pub ftys : List STy
+  pub model : List SValue
+  pub now : ℤ
+  pub arg : SArg
+  pub rs : Option SShape
+  pub item : SValue
+  pub «index» : ℤ
+  pub frame : ℕ
+  pub model_ptr : ℕ
+  pub frame_len : ℕ
+
+pub record LocalsOk (lo : List Val) (ctx : EvalCtx) : Type 0 where
+  pub frame_local : nth 0 lo ≡ some (v32 ctx.frame)
+  pub model_local : nth 1 lo ≡ some (v32 ctx.model_ptr)
+  pub now_raw : ℤ
+  pub now_fits : Fits now_raw
+  pub now_eq : clamp now_raw ≡ clamp ctx.now
+  pub now_local : nth 2 lo ≡ some (v64 (rep now_raw))
+  pub arg_raw : ℤ
+  pub arg_fits : Fits arg_raw
+  pub arg_eq : clamp arg_raw ≡ arg_int_of ctx.arg
+  pub arg_local : nth 3 lo ≡ some (v64 (rep arg_raw))
+  pub item_raw : ℤ
+  pub item_fits : Fits item_raw
+  pub item_eq : clamp item_raw ≡ as_int ctx.item
+  pub item_local : nth 5 lo ≡ some (v64 (rep item_raw))
+  pub idx_raw : ℤ
+  pub idx_fits : Fits idx_raw
+  pub idx_eq : clamp idx_raw ≡ clamp ctx.index
+  pub idx_local : nth 7 lo ≡ some (v64 (rep idx_raw))
+
+abbrev pub ModelHolds : Store → EvalCtx → Type 0
+ModelHolds s ctx = (f : ℕ) → f < length ctx.ftys
+    → read_bytes (ctx.model_ptr + 8 * f) 8 s.mem ≡ some (le_bytes 8 (val_rep (read_field ctx.ftys ctx.model f)))
+
+abbrev pub DisjointFrameModel : EvalCtx → Type 0
+DisjointFrameModel ctx = (f : ℕ) → f < length ctx.ftys
+    → (ctx.model_ptr + 8 * f + 8 ≤ ctx.frame ⊎ ctx.frame + 8 * ctx.frame_len ≤ ctx.model_ptr + 8 * f)
+
+-- ---------------------------------------------------------------------------
+-- 4. Scalar code emitter (`nodes.rt` lines 204-293, 331-337)
+-- ---------------------------------------------------------------------------
+
+abbrev pub truth_body : ℕ → List Instr
+truth_body j = slot_body j ++ (i64_eqz ∷ i32_eqz ∷ [])
+
+abbrev pub emit_scalar_val : (f_clamp f_mul f_div f_rem : ℕ) → SNode → List Instr
+emit_scalar_val f_clamp f_mul f_div f_rem (n_int n) = i64_const (rep (clamp n)) ∷ []
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bool b) = i64_const (bool32 b) ∷ []
+emit_scalar_val f_clamp f_mul f_div f_rem (n_field f) = local_get 1 ∷ i64_load (8 * f) ∷ []
+emit_scalar_val f_clamp f_mul f_div f_rem n_now = local_get 2 ∷ call f_clamp ∷ []
+emit_scalar_val f_clamp f_mul f_div f_rem n_arg_int = local_get 3 ∷ call f_clamp ∷ []
+emit_scalar_val f_clamp f_mul f_div f_rem n_item_int = local_get 5 ∷ call f_clamp ∷ []
+emit_scalar_val f_clamp f_mul f_div f_rem n_index = local_get 7 ∷ call f_clamp ∷ []
+emit_scalar_val f_clamp f_mul f_div f_rem (n_un u_not a) = slot_body a ++ (i64_eqz ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_un u_neg a) = neg_slot_body a
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_add a b) = slot_body a ++ slot_body b ++ (i64_bin Bin64.add ∷ call f_clamp ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_sub a b) = slot_body a ++ slot_body b ++ (i64_bin Bin64.sub ∷ call f_clamp ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_mul a b) = slot_body a ++ slot_body b ++ (call f_mul ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_div a b) = slot_body a ++ slot_body b ++ (call f_div ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_rem a b) = slot_body a ++ slot_body b ++ (call f_rem ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_min a b) = min_slot_body a b
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_max a b) = max_slot_body a b
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_lt a b) = slot_body a ++ slot_body b ++ (i64_rel Rel64.lt_s ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_le a b) = slot_body a ++ slot_body b ++ (i64_rel Rel64.le_s ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_gt a b) = slot_body a ++ slot_body b ++ (i64_rel Rel64.gt_s ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_ge a b) = slot_body a ++ slot_body b ++ (i64_rel Rel64.ge_s ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_eq a b) = slot_body a ++ slot_body b ++ (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_ne a b) = slot_body a ++ slot_body b ++ (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_and a b) = truth_body a ++ truth_body b ++ (i32_bin Bin32.and ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_bin b_or a b) = truth_body a ++ truth_body b ++ (i32_bin Bin32.or ∷ i64_extend_i32_u ∷ [])
+emit_scalar_val f_clamp f_mul f_div f_rem (n_if k a b) = slot_body a ++ slot_body b ++ truth_body k ++ (select ∷ [])
+emit_scalar_val _ _ _ _ _ = []
+
+abbrev pub emit_scalar_slot : (f_clamp f_mul f_div f_rem : ℕ) → ℕ → SNode → List Instr
+emit_scalar_slot fc fm fd fr i n = local_get 0 ∷ emit_scalar_val fc fm fd fr n ++ (i64_store (8 * i) ∷ [])
+
+abbrev pub emit_scalar_nodes : (f_clamp f_mul f_div f_rem : ℕ) → ℕ → List SNode → List Instr
+emit_scalar_nodes fc fm fd fr i [] = []
+emit_scalar_nodes fc fm fd fr i (n ∷ ns) =
+    emit_scalar_slot fc fm fd fr i n ++ emit_scalar_nodes fc fm fd fr (suc i) ns
+
+-- ---------------------------------------------------------------------------
+-- 5. Primitive & boolean/if Triples
+-- ---------------------------------------------------------------------------
+
+truth_run : (m : Module) (frame j : ℕ) (b : Bool) (st lo : List Val) (s : Store)
+    → HasSlot lo s frame j (bool32 b)
+    → exec 4 m (truth_body j) (machine st lo s) ≡ done (machine (v32 (bool32 b) ∷ st) lo s)
+truth_run m frame j true st lo s hs = rw (hs.frame_local, hs.mem_bytes) refl
+truth_run m frame j false st lo s hs = rw (hs.frame_local, hs.mem_bytes) refl
+
+truth_triple : (m : Module) (frame j : ℕ) (b : Bool) (st : List Val)
+    → Triple m (λ x. (Machine.stack x ≡ st) × HasSlot (Machine.locals x) (Machine.store x) frame j (bool32 b))
+        (truth_body j)
+        (λ x y. y ≡ machine (v32 (bool32 b) ∷ st) (Machine.locals x) (Machine.store x))
+truth_triple m frame j b st x p =
+    (4, machine (v32 (bool32 b) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p.0 (truth_run m frame j b st (Machine.locals x) (Machine.store x) p.1), refl)
+
+not_run : (m : Module) (frame ja : ℕ) (b : Bool) (st lo : List Val) (s : Store)
+    → HasSlot lo s frame ja (bool32 b)
+    → exec 4 m (slot_body ja ++ (i64_eqz ∷ i64_extend_i32_u ∷ [])) (machine st lo s)
+        ≡ done (machine (v64 (bool32 (not b)) ∷ st) lo s)
+not_run m frame ja true st lo s hs = rw (hs.frame_local, hs.mem_bytes) refl
+not_run m frame ja false st lo s hs = rw (hs.frame_local, hs.mem_bytes) refl
+
+not_triple : (m : Module) (frame ja : ℕ) (b : Bool) (st : List Val)
+    → Triple m (λ x. (Machine.stack x ≡ st) × HasSlot (Machine.locals x) (Machine.store x) frame ja (bool32 b))
+        (slot_body ja ++ (i64_eqz ∷ i64_extend_i32_u ∷ []))
+        (λ x y. y ≡ machine (v64 (bool32 (not b)) ∷ st) (Machine.locals x) (Machine.store x))
+not_triple m frame ja b st x p =
+    (4, machine (v64 (bool32 (not b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p.0 (not_run m frame ja b st (Machine.locals x) (Machine.store x) p.1), refl)
+
+bool_eq_run : (m : Module) (a b : Bool) (st lo : List Val) (s : Store)
+    → exec 2 m (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ []) (machine (v64 (bool32 b) ∷ v64 (bool32 a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (cond a b (not b))) ∷ st) lo s)
+bool_eq_run m true true st lo s = refl
+bool_eq_run m true false st lo s = refl
+bool_eq_run m false true st lo s = refl
+bool_eq_run m false false st lo s = refl
+
+bool_eq_triple : (m : Module) (a b : Bool) (st : List Val)
+    → Triple m (λ x. Machine.stack x ≡ v64 (bool32 b) ∷ v64 (bool32 a) ∷ st)
+        (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (cond a b (not b))) ∷ st) (Machine.locals x) (Machine.store x))
+bool_eq_triple m a b st x p =
+    (2, machine (v64 (bool32 (cond a b (not b))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (bool_eq_run m a b st (Machine.locals x) (Machine.store x)), refl)
+
+bool_ne_run : (m : Module) (a b : Bool) (st lo : List Val) (s : Store)
+    → exec 2 m (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ []) (machine (v64 (bool32 b) ∷ v64 (bool32 a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (not (cond a b (not b)))) ∷ st) lo s)
+bool_ne_run m true true st lo s = refl
+bool_ne_run m true false st lo s = refl
+bool_ne_run m false true st lo s = refl
+bool_ne_run m false false st lo s = refl
+
+bool_ne_triple : (m : Module) (a b : Bool) (st : List Val)
+    → Triple m (λ x. Machine.stack x ≡ v64 (bool32 b) ∷ v64 (bool32 a) ∷ st)
+        (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (not (cond a b (not b)))) ∷ st) (Machine.locals x) (Machine.store x))
+bool_ne_triple m a b st x p =
+    (2, machine (v64 (bool32 (not (cond a b (not b)))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (bool_ne_run m a b st (Machine.locals x) (Machine.store x)), refl)
+
+and_run : (m : Module) (a b : Bool) (st lo : List Val) (s : Store)
+    → exec 2 m (i32_bin Bin32.and ∷ i64_extend_i32_u ∷ []) (machine (v32 (bool32 b) ∷ v32 (bool32 a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (a && b)) ∷ st) lo s)
+and_run m true true st lo s = grind
+and_run m true false st lo s = grind
+and_run m false true st lo s = grind
+and_run m false false st lo s = grind
+
+and_triple : (m : Module) (a b : Bool) (st : List Val)
+    → Triple m (λ x. Machine.stack x ≡ v32 (bool32 b) ∷ v32 (bool32 a) ∷ st)
+        (i32_bin Bin32.and ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (a && b)) ∷ st) (Machine.locals x) (Machine.store x))
+and_triple m a b st x p =
+    (2, machine (v64 (bool32 (a && b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (and_run m a b st (Machine.locals x) (Machine.store x)), refl)
+
+or_run : (m : Module) (a b : Bool) (st lo : List Val) (s : Store)
+    → exec 2 m (i32_bin Bin32.or ∷ i64_extend_i32_u ∷ []) (machine (v32 (bool32 b) ∷ v32 (bool32 a) ∷ st) lo s)
+        ≡ done (machine (v64 (bool32 (a || b)) ∷ st) lo s)
+or_run m true true st lo s = grind
+or_run m true false st lo s = grind
+or_run m false true st lo s = grind
+or_run m false false st lo s = grind
+
+or_triple : (m : Module) (a b : Bool) (st : List Val)
+    → Triple m (λ x. Machine.stack x ≡ v32 (bool32 b) ∷ v32 (bool32 a) ∷ st)
+        (i32_bin Bin32.or ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (a || b)) ∷ st) (Machine.locals x) (Machine.store x))
+or_triple m a b st x p =
+    (2, machine (v64 (bool32 (a || b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (or_run m a b st (Machine.locals x) (Machine.store x)), refl)
+
+if_sel_run : (m : Module) (bk : Bool) (va vb : ℕ) (st lo : List Val) (s : Store)
+    → exec 1 m (select ∷ []) (machine (v32 (bool32 bk) ∷ v64 vb ∷ v64 va ∷ st) lo s)
+        ≡ done (machine (v64 (cond bk va vb) ∷ st) lo s)
+if_sel_run m true va vb st lo s = refl
+if_sel_run m false va vb st lo s = refl
+
+if_sel_triple : (m : Module) (bk : Bool) (va vb : ℕ) (st : List Val)
+    → Triple m (λ x. Machine.stack x ≡ v32 (bool32 bk) ∷ v64 vb ∷ v64 va ∷ st)
+        (select ∷ [])
+        (λ x y. y ≡ machine (v64 (cond bk va vb) ∷ st) (Machine.locals x) (Machine.store x))
+if_sel_triple m bk va vb st x p =
+    (1, machine (v64 (cond bk va vb) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (if_sel_run m bk va vb st (Machine.locals x) (Machine.store x)), refl)
+
+-- Helper: `slot_triple` generalized to any `ScalarValOk t v`
+scalar_slot_triple : (m : Module) (frame j : ℕ) (t : STy) (v : SValue) (st : List Val)
+    → ScalarValOk t v
+    → Triple m (λ x. (Machine.stack x ≡ st) × HasSlot (Machine.locals x) (Machine.store x) frame j (val_rep v))
+        (slot_body j)
+        (λ x y. y ≡ machine (v64 (val_rep v) ∷ st) (Machine.locals x) (Machine.store x))
+scalar_slot_triple m frame j t_int (v_int n) st hn x p =
+    let fa = in_range_fits n hn in
+    let hp : (Machine.stack x ≡ st) × HasSlot (Machine.locals x) (Machine.store x) frame j (rep n) =
+        rw (clamp_id n hn) at p in
+    rw (clamp_id n hn) (slot_triple m frame j n st fa x hp)
+scalar_slot_triple m frame j t_bool (v_bool true) st _ x p =
+    (2, machine (v64 1 ∷ st) (Machine.locals x) (Machine.store x),
+     rw (p.0, p.1.frame_local, p.1.mem_bytes) refl, refl)
+scalar_slot_triple m frame j t_bool (v_bool false) st _ x p =
+    (2, machine (v64 0 ∷ st) (Machine.locals x) (Machine.store x),
+     rw (p.0, p.1.frame_local, p.1.mem_bytes) refl, refl)
+scalar_slot_triple m frame j STy.t_str (v_int _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_ints (v_int _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_strs (v_int _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_str (v_bool _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_ints (v_bool _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_strs (v_bool _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_int (v_bool _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_bool (v_int _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_int (SValue.v_str _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_bool (SValue.v_str _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_str (SValue.v_str _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_ints (SValue.v_str _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_strs (SValue.v_str _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_int (SValue.v_ints _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_bool (SValue.v_ints _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_str (SValue.v_ints _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_ints (SValue.v_ints _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_strs (SValue.v_ints _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_int (SValue.v_strs _) _ h _ _ = absurd h
+scalar_slot_triple m frame j t_bool (SValue.v_strs _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_str (SValue.v_strs _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_ints (SValue.v_strs _) _ h _ _ = absurd h
+scalar_slot_triple m frame j STy.t_strs (SValue.v_strs _) _ h _ _ = absurd h
+
+-- Compose two `slot_body`s + a binary tail producing `v64 res ∷ st` via `triple_seq`.
+bin_int_slots_triple : (m : Module) (frame ja jb : ℕ) (a b : ℤ) (tail : List Instr) (st : List Val) (res : ℕ)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st) tail
+        (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+    → Triple m (λ x. (Machine.stack x ≡ st)
+        × HasSlot (Machine.locals x) (Machine.store x) frame ja (rep a)
+        × HasSlot (Machine.locals x) (Machine.store x) frame jb (rep b))
+        (slot_body ja ++ slot_body jb ++ tail)
+        (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+bin_int_slots_triple m frame ja jb a b tail st res ha hb t_tail =
+    let fa = in_range_fits a ha in
+    let fb = in_range_fits b hb in
+    triple_seq m
+      (λ x. (Machine.stack x ≡ st)
+          × HasSlot (Machine.locals x) (Machine.store x) frame ja (rep a)
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (rep b))
+      (slot_body ja) (slot_body jb ++ tail)
+      (λ x y. (y ≡ machine (v64 (rep a) ∷ st) (Machine.locals x) (Machine.store x))
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (rep b))
+      (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+      (λ x p. let (hst , hsa , hsb) = p in
+              let (f , y , e , ey) = slot_triple m frame ja a st fa x (hst , hsa) in
+              (f , y , e , (ey , hsb)))
+      (λ x _ . triple_seq m
+          (λ y. (y ≡ machine (v64 (rep a) ∷ st) (Machine.locals x) (Machine.store x))
+              × HasSlot (Machine.locals x) (Machine.store x) frame jb (rep b))
+          (slot_body jb) tail
+          (λ y z. z ≡ machine (v64 (rep b) ∷ v64 (rep a) ∷ st) (Machine.locals x) (Machine.store x))
+          (λ y z. z ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+          (λ y q. let hsy : HasSlot (Machine.locals y) (Machine.store y) frame jb (rep b) =
+                      subst (λ m'. HasSlot (Machine.locals m') (Machine.store m') frame jb (rep b)) (sym q.0) q.1 in
+                  let (f , z , e , ez) = slot_triple m frame jb b (v64 (rep a) ∷ st) fb y (ap Machine.stack q.0 , hsy) in
+                  (f , z , e , ez ∙ ap (λ m'. machine (v64 (rep b) ∷ v64 (rep a) ∷ st) (Machine.locals m') (Machine.store m')) q.0))
+          (λ y q z ez.
+              let (f , w , ew , ewf) = t_tail z (ap Machine.stack ez) in
+              (f , w , ew , ewf ∙ ap (λ m'. machine (v64 res ∷ st) (Machine.locals m') (Machine.store m')) ez)))
+
+bin_bool_slots_triple : (m : Module) (frame ja jb : ℕ) (a b : Bool) (tail : List Instr) (st : List Val) (res : ℕ)
+    → Triple m (λ x. Machine.stack x ≡ v64 (bool32 b) ∷ v64 (bool32 a) ∷ st) tail
+        (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+    → Triple m (λ x. (Machine.stack x ≡ st)
+        × HasSlot (Machine.locals x) (Machine.store x) frame ja (bool32 a)
+        × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+        (slot_body ja ++ slot_body jb ++ tail)
+        (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+bin_bool_slots_triple m frame ja jb a b tail st res t_tail =
+    triple_seq m
+      (λ x. (Machine.stack x ≡ st)
+          × HasSlot (Machine.locals x) (Machine.store x) frame ja (bool32 a)
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+      (slot_body ja) (slot_body jb ++ tail)
+      (λ x y. (y ≡ machine (v64 (bool32 a) ∷ st) (Machine.locals x) (Machine.store x))
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+      (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+      (λ x p. let (hst , hsa , hsb) = p in
+              let (f , y , e , ey) = scalar_slot_triple m frame ja t_bool (v_bool a) st tt x (hst , hsa) in
+              (f , y , e , (ey , hsb)))
+      (λ x _. triple_seq m
+          (λ y. (y ≡ machine (v64 (bool32 a) ∷ st) (Machine.locals x) (Machine.store x))
+              × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+          (slot_body jb) tail
+          (λ y z. z ≡ machine (v64 (bool32 b) ∷ v64 (bool32 a) ∷ st) (Machine.locals x) (Machine.store x))
+          (λ y z. z ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+          (λ y q. let hsy : HasSlot (Machine.locals y) (Machine.store y) frame jb (bool32 b) =
+                      subst (λ m'. HasSlot (Machine.locals m') (Machine.store m') frame jb (bool32 b)) (sym q.0) q.1 in
+                  let (f , z , e , ez) = scalar_slot_triple m frame jb t_bool (v_bool b) (v64 (bool32 a) ∷ st) tt y (ap Machine.stack q.0 , hsy) in
+                  (f , z , e , ez ∙ ap (λ m'. machine (v64 (bool32 b) ∷ v64 (bool32 a) ∷ st) (Machine.locals m') (Machine.store m')) q.0))
+          (λ y q z ez.
+              let (f , w , ew , ewf) = t_tail z (ap Machine.stack ez) in
+              (f , w , ew , ewf ∙ ap (λ m'. machine (v64 res ∷ st) (Machine.locals m') (Machine.store m')) ez)))
+
+truth_bin_triple : (m : Module) (frame ja jb : ℕ) (a b : Bool) (tail : List Instr) (st : List Val) (res : ℕ)
+    → Triple m (λ x. Machine.stack x ≡ v32 (bool32 b) ∷ v32 (bool32 a) ∷ st) tail
+        (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+    → Triple m (λ x. (Machine.stack x ≡ st)
+        × HasSlot (Machine.locals x) (Machine.store x) frame ja (bool32 a)
+        × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+        (truth_body ja ++ truth_body jb ++ tail)
+        (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+truth_bin_triple m frame ja jb a b tail st res t_tail =
+    triple_seq m
+      (λ x. (Machine.stack x ≡ st)
+          × HasSlot (Machine.locals x) (Machine.store x) frame ja (bool32 a)
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+      (truth_body ja) (truth_body jb ++ tail)
+      (λ x y. (y ≡ machine (v32 (bool32 a) ∷ st) (Machine.locals x) (Machine.store x))
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+      (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+      (λ x p. let (hst , hsa , hsb) = p in
+              let (f , y , e , ey) = truth_triple m frame ja a st x (hst , hsa) in
+              (f , y , e , (ey , hsb)))
+      (λ x _. triple_seq m
+          (λ y. (y ≡ machine (v32 (bool32 a) ∷ st) (Machine.locals x) (Machine.store x))
+              × HasSlot (Machine.locals x) (Machine.store x) frame jb (bool32 b))
+          (truth_body jb) tail
+          (λ y z. z ≡ machine (v32 (bool32 b) ∷ v32 (bool32 a) ∷ st) (Machine.locals x) (Machine.store x))
+          (λ y z. z ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+          (λ y q. let hsy : HasSlot (Machine.locals y) (Machine.store y) frame jb (bool32 b) =
+                      subst (λ m'. HasSlot (Machine.locals m') (Machine.store m') frame jb (bool32 b)) (sym q.0) q.1 in
+                  let (f , z , e , ez) = truth_triple m frame jb b (v32 (bool32 a) ∷ st) y (ap Machine.stack q.0 , hsy) in
+                  (f , z , e , ez ∙ ap (λ m'. machine (v32 (bool32 b) ∷ v32 (bool32 a) ∷ st) (Machine.locals m') (Machine.store m')) q.0))
+          (λ y q z ez.
+              let (f , w , ew , ewf) = t_tail z (ap Machine.stack ez) in
+              (f , w , ew , ewf ∙ ap (λ m'. machine (v64 res ∷ st) (Machine.locals m') (Machine.store m')) ez)))
+
+if_slots_triple : (m : Module) (frame jk ja jb : ℕ) (bk : Bool) (t : STy) (va vb : SValue) (st : List Val)
+    → ScalarValOk t va → ScalarValOk t vb
+    → Triple m (λ x. (Machine.stack x ≡ st)
+        × HasSlot (Machine.locals x) (Machine.store x) frame jk (bool32 bk)
+        × HasSlot (Machine.locals x) (Machine.store x) frame ja (val_rep va)
+        × HasSlot (Machine.locals x) (Machine.store x) frame jb (val_rep vb))
+        (slot_body ja ++ slot_body jb ++ truth_body jk ++ (select ∷ []))
+        (λ x y. y ≡ machine (v64 (val_rep (cond bk va vb)) ∷ st) (Machine.locals x) (Machine.store x))
+if_slots_triple m frame jk ja jb bk t va vb st hva hvb =
+    let res = cond bk (val_rep va) (val_rep vb) in
+    let eres : val_rep (cond bk va vb) ≡ res = elim bk as (λ b. val_rep (cond b va vb) ≡ cond b (val_rep va) (val_rep vb)) [ true ↦ refl | false ↦ refl ] in
+    rw eres (triple_seq m
+      (λ x. (Machine.stack x ≡ st)
+          × HasSlot (Machine.locals x) (Machine.store x) frame jk (bool32 bk)
+          × HasSlot (Machine.locals x) (Machine.store x) frame ja (val_rep va)
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (val_rep vb))
+      (slot_body ja) (slot_body jb ++ truth_body jk ++ (select ∷ []))
+      (λ x y. (y ≡ machine (v64 (val_rep va) ∷ st) (Machine.locals x) (Machine.store x))
+          × HasSlot (Machine.locals x) (Machine.store x) frame jk (bool32 bk)
+          × HasSlot (Machine.locals x) (Machine.store x) frame jb (val_rep vb))
+      (λ x y. y ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+      (λ x p. let (hst , hsk , hsa , hsb) = p in
+              let (f , y , e , ey) = scalar_slot_triple m frame ja t va st hva x (hst , hsa) in
+              (f , y , e , (ey , hsk , hsb)))
+      (λ x _. triple_seq m
+          (λ y. (y ≡ machine (v64 (val_rep va) ∷ st) (Machine.locals x) (Machine.store x))
+              × HasSlot (Machine.locals x) (Machine.store x) frame jk (bool32 bk)
+              × HasSlot (Machine.locals x) (Machine.store x) frame jb (val_rep vb))
+          (slot_body jb) (truth_body jk ++ (select ∷ []))
+          (λ y z. (z ≡ machine (v64 (val_rep vb) ∷ v64 (val_rep va) ∷ st) (Machine.locals x) (Machine.store x))
+              × HasSlot (Machine.locals x) (Machine.store x) frame jk (bool32 bk))
+          (λ y z. z ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+          (λ y q. let (qy , hsky , hsby) = q in
+                  let hsy : HasSlot (Machine.locals y) (Machine.store y) frame jb (val_rep vb) =
+                      subst (λ m'. HasSlot (Machine.locals m') (Machine.store m') frame jb (val_rep vb)) (sym qy) hsby in
+                  let (f , z , e , ez) = scalar_slot_triple m frame jb t vb (v64 (val_rep va) ∷ st) hvb y (ap Machine.stack qy , hsy) in
+                  (f , z , e , (ez ∙ ap (λ m'. machine (v64 (val_rep vb) ∷ v64 (val_rep va) ∷ st) (Machine.locals m') (Machine.store m')) qy , hsky)))
+          (λ y _ . triple_seq m
+              (λ z. (z ≡ machine (v64 (val_rep vb) ∷ v64 (val_rep va) ∷ st) (Machine.locals x) (Machine.store x))
+                  × HasSlot (Machine.locals x) (Machine.store x) frame jk (bool32 bk))
+              (truth_body jk) (select ∷ [])
+              (λ z w. w ≡ machine (v32 (bool32 bk) ∷ v64 (val_rep vb) ∷ v64 (val_rep va) ∷ st) (Machine.locals x) (Machine.store x))
+              (λ z w. w ≡ machine (v64 res ∷ st) (Machine.locals x) (Machine.store x))
+              (λ z q. let (qz , hskz) = q in
+                      let hsz : HasSlot (Machine.locals z) (Machine.store z) frame jk (bool32 bk) =
+                          subst (λ m'. HasSlot (Machine.locals m') (Machine.store m') frame jk (bool32 bk)) (sym qz) hskz in
+                      let (f , w , e , ew) = truth_triple m frame jk bk (v64 (val_rep vb) ∷ v64 (val_rep va) ∷ st) z (ap Machine.stack qz , hsz) in
+                      (f , w , e , ew ∙ ap (λ m'. machine (v32 (bool32 bk) ∷ v64 (val_rep vb) ∷ v64 (val_rep va) ∷ st) (Machine.locals m') (Machine.store m')) qz))
+              (λ z q w ew.
+                  let (f , u , eu , euf) = if_sel_triple m bk (val_rep va) (val_rep vb) st w (ap Machine.stack ew) in
+                  (f , u , eu , euf ∙ ap (λ m'. machine (v64 res ∷ st) (Machine.locals m') (Machine.store m')) ew)))))
+
+-- ---------------------------------------------------------------------------
+-- 6. Per-node value Triple (all 25 scalar expression nodes)
+-- ---------------------------------------------------------------------------
+
+abbrev pub NodeValPre : EvalCtx → List STy → List SValue → List Val → Machine → Type 0
+NodeValPre ctx earlier vals st x =
+    (Machine.stack x ≡ st)
+    × LocalsOk (Machine.locals x) ctx
+    × FrameHolds (Machine.store x) ctx.frame vals
+    × ModelHolds (Machine.store x) ctx
+    × ValsTyped earlier vals
+
+get_slot_ok : (ctx : EvalCtx) (earlier : List STy) (vals : List SValue) (x : Machine) (j : ℕ) (t : STy)
+    → LocalsOk (Machine.locals x) ctx
+    → FrameHolds (Machine.store x) ctx.frame vals
+    → ValsTyped earlier vals
+    → ty_at earlier j ≡ Some t
+    → ScalarValOk t (get_or vals j (v_int (pos 0)))
+      × HasSlot (Machine.locals x) (Machine.store x) ctx.frame j (val_rep (get_or vals j (v_int (pos 0))))
+get_slot_ok ctx earlier vals x j t hlo hfr hvt hj =
+    let (hj_lt , hv) = vals_typed_lookup earlier vals j t hvt hj in
+    (hv , record { frame_local = hlo.frame_local ; mem_bytes = frame_lookup (Machine.store x) ctx.frame j vals hfr hj_lt })
+
+get_int_slot : (ctx : EvalCtx) (earlier : List STy) (vals : List SValue) (x : Machine) (j : ℕ)
+    → LocalsOk (Machine.locals x) ctx
+    → FrameHolds (Machine.store x) ctx.frame vals
+    → ValsTyped earlier vals
+    → ty_at earlier j ≡ Some t_int
+    → (z : ℤ) × (get_or vals j (v_int (pos 0)) ≡ v_int z) × (in_range z ≡ true)
+      × HasSlot (Machine.locals x) (Machine.store x) ctx.frame j (rep z)
+get_int_slot ctx earlier vals x j hlo hfr hvt hj =
+    let (hv , hs) = get_slot_ok ctx earlier vals x j t_int hlo hfr hvt hj in
+    helper (get_or vals j (v_int (pos 0))) refl hv hs
+  where
+    helper : (v : SValue) → get_or vals j (v_int (pos 0)) ≡ v
+        → ScalarValOk t_int v
+        → HasSlot (Machine.locals x) (Machine.store x) ctx.frame j (val_rep v)
+        → (z : ℤ) × (get_or vals j (v_int (pos 0)) ≡ v_int z) × (in_range z ≡ true)
+          × HasSlot (Machine.locals x) (Machine.store x) ctx.frame j (rep z)
+    helper (v_int z) ev hok hs' =
+        (z , ev , hok , rw (clamp_id z hok) at hs')
+    helper (v_bool _) _ h _ = absurd h
+    helper (SValue.v_str _) _ h _ = absurd h
+    helper (SValue.v_ints _) _ h _ = absurd h
+    helper (SValue.v_strs _) _ h _ = absurd h
+
+get_bool_slot : (ctx : EvalCtx) (earlier : List STy) (vals : List SValue) (x : Machine) (j : ℕ)
+    → LocalsOk (Machine.locals x) ctx
+    → FrameHolds (Machine.store x) ctx.frame vals
+    → ValsTyped earlier vals
+    → ty_at earlier j ≡ Some t_bool
+    → (b : Bool) × (get_or vals j (v_int (pos 0)) ≡ v_bool b)
+      × HasSlot (Machine.locals x) (Machine.store x) ctx.frame j (bool32 b)
+get_bool_slot ctx earlier vals x j hlo hfr hvt hj =
+    let (hv , hs) = get_slot_ok ctx earlier vals x j t_bool hlo hfr hvt hj in
+    helper (get_or vals j (v_int (pos 0))) refl hv hs
+  where
+    helper : (v : SValue) → get_or vals j (v_int (pos 0)) ≡ v
+        → ScalarValOk t_bool v
+        → HasSlot (Machine.locals x) (Machine.store x) ctx.frame j (val_rep v)
+        → (b : Bool) × (get_or vals j (v_int (pos 0)) ≡ v_bool b)
+          × HasSlot (Machine.locals x) (Machine.store x) ctx.frame j (bool32 b)
+    helper (v_bool b) ev _ hs' = (b , ev , hs')
+    helper (v_int _) _ h _ = absurd h
+    helper (SValue.v_str _) _ h _ = absurd h
+    helper (SValue.v_ints _) _ h _ = absurd h
+    helper (SValue.v_strs _) _ h _ = absurd h
+
+ty_at_lt : (ts : List STy) (f : ℕ) (t : STy) → ty_at ts f ≡ Some t → f < length ts
+ty_at_lt [] f t h = absurd (grind h)
+ty_at_lt (_ ∷ _) zero t h = omega
+ty_at_lt (_ ∷ ts) (suc f) t h = let ih = ty_at_lt ts f t h in omega
+
+clamp_local_triple : (m : Module) (f_clamp k : ℕ) (hc : HasClamp m f_clamp) (raw : ℤ) (st : List Val)
+    → Fits raw
+    → Triple m (λ x. (Machine.stack x ≡ st) × (nth k (Machine.locals x) ≡ some (v64 (rep raw))))
+        (local_get k ∷ call f_clamp ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (clamp raw)) ∷ st) (Machine.locals x) (Machine.store x))
+clamp_local_triple m f_clamp k hc raw st hfit =
+    triple_seq m
+      (λ x. (Machine.stack x ≡ st) × (nth k (Machine.locals x) ≡ some (v64 (rep raw))))
+      (local_get k ∷ []) (call f_clamp ∷ [])
+      (λ x y. y ≡ machine (v64 (rep raw) ∷ st) (Machine.locals x) (Machine.store x))
+      (λ x y. y ≡ machine (v64 (rep (clamp raw)) ∷ st) (Machine.locals x) (Machine.store x))
+      (λ x p. (1, machine (v64 (rep raw) ∷ st) (Machine.locals x) (Machine.store x),
+               rw (p.0, p.1) refl, refl))
+      (λ x _ y ey.
+          let (f , z , ez , ezf) = clamp_triple m f_clamp hc raw st hfit y (ap Machine.stack ey) in
+          (f , z , ez , ezf ∙ rw ey refl))
+
+pub node_val_triple : (m : Module) (h : EvalHelpers m) (ctx : EvalCtx) (earlier : List STy) (vals : List SValue)
+    (n : SNode) (hn : ScalarNodeOk ctx.ftys earlier n) (st : List Val)
+    → Triple m (NodeValPre ctx earlier vals st)
+        (emit_scalar_val h.f_clamp h.f_mul h.f_div h.f_rem n)
+        (λ x y. y ≡ machine (v64 (val_rep (eval_node ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index vals n)) ∷ st) (Machine.locals x) (Machine.store x))
+node_val_triple m h ctx earlier vals (n_int z) hn st x p =
+    (1, machine (v64 (rep (clamp z)) ∷ st) (Machine.locals x) (Machine.store x), rw p.0 refl, rw (clamp_idem z) refl)
+node_val_triple m h ctx earlier vals (n_bool true) hn st x p =
+    (1, machine (v64 1 ∷ st) (Machine.locals x) (Machine.store x), rw p.0 refl, refl)
+node_val_triple m h ctx earlier vals (n_bool false) hn st x p =
+    (1, machine (v64 0 ∷ st) (Machine.locals x) (Machine.store x), rw p.0 refl, refl)
+node_val_triple m h ctx earlier vals (n_field f) hn st x p =
+    let (hst , hlo , hfr , hmo , hvt) = p in
+    let hf_lt = ty_at_lt ctx.ftys f hn.0 hn.1 in
+    let v = read_field ctx.ftys ctx.model f in
+    let hv_ok : ScalarValOk hn.0 v = read_field_val_ok ctx.ftys ctx.model f hn.0 hn.1 hn.2 in
+    let hmem = hmo f hf_lt in
+    let hlt : val_rep v < 256 ^ 8 = val_rep_lt hn.0 v hv_ok in
+    (2, machine (v64 (val_rep v) ∷ st) (Machine.locals x) (Machine.store x),
+     rw (hst, hlo.model_local, hmem, le_val_le_bytes 8 (val_rep v) hlt) refl, refl)
+node_val_triple m h ctx earlier vals n_now hn st x p =
+    let (hst , hlo , _ , _ , _) = p in
+    rw (clamp_idem ctx.now, ← hlo.now_eq) (clamp_local_triple m h.f_clamp 2 h.hc hlo.now_raw st hlo.now_fits x (hst , hlo.now_local))
+node_val_triple m h ctx earlier vals n_arg_int hn st x p =
+    let (hst , hlo , _ , _ , _) = p in
+    let ea = arg_int_eval ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index vals in
+    let ec = clamp_id (arg_int_of ctx.arg) (arg_int_in_range ctx.arg) in
+    rw (ea, ec, ← hlo.arg_eq)
+       (clamp_local_triple m h.f_clamp 3 h.hc hlo.arg_raw st hlo.arg_fits x (hst , hlo.arg_local))
+node_val_triple m h ctx earlier vals n_item_int hn st x p =
+    let (hst , hlo , _ , _ , _) = p in
+    rw (as_int_clamp ctx.item, ← hlo.item_eq)
+       (clamp_local_triple m h.f_clamp 5 h.hc hlo.item_raw st hlo.item_fits x (hst , hlo.item_local))
+node_val_triple m h ctx earlier vals n_index hn st x p =
+    let (hst , hlo , _ , _ , _) = p in
+    rw (clamp_idem ctx.index, ← hlo.idx_eq) (clamp_local_triple m h.f_clamp 7 h.hc hlo.idx_raw st hlo.idx_fits x (hst , hlo.idx_local))
+node_val_triple m h ctx earlier vals (n_un u_not a) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (ba , eba , hsa) = get_bool_slot ctx earlier vals x a hlo hfr hvt hn in
+    rw eba (not_triple m ctx.frame a ba st x (hst , hsa))
+node_val_triple m h ctx earlier vals (n_un u_neg a) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn in
+    rw (eza, val_rep_op_neg za hza)
+       (neg_slot_triple m ctx.frame a za st hza x (hst , hsa))
+node_val_triple m h ctx earlier vals (n_bin b_add a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb, val_rep_op_add za zb hza hzb)
+       (bin_int_slots_triple m ctx.frame a b za zb (i64_bin Bin64.add ∷ call h.f_clamp ∷ []) st (rep (op_add za zb)) hza hzb
+          (add_triple m h.f_clamp h.hc za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_sub a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb, val_rep_op_sub za zb hza hzb)
+       (bin_int_slots_triple m ctx.frame a b za zb (i64_bin Bin64.sub ∷ call h.f_clamp ∷ []) st (rep (op_sub za zb)) hza hzb
+          (sub_triple m h.f_clamp h.hc za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_mul a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb, val_rep_op_mul za zb hza hzb)
+       (bin_int_slots_triple m ctx.frame a b za zb (call h.f_mul ∷ []) st (rep (op_mul za zb)) hza hzb
+          (mul_triple m h.f_mul h.hm za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_div a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb, val_rep_op_div za zb hza hzb)
+       (bin_int_slots_triple m ctx.frame a b za zb (call h.f_div ∷ []) st (rep (op_div za zb)) hza hzb
+          (div_triple m h.f_div h.hd za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_rem a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb, val_rep_op_rem za zb hza hzb)
+       (bin_int_slots_triple m ctx.frame a b za zb (call h.f_rem ∷ []) st (rep (op_rem za zb)) hza hzb
+          (rem_triple m h.f_rem h.hr za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_min a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb, val_rep_op_min za zb hza hzb)
+       (min_slot_triple m ctx.frame a b za zb st hza hzb x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_max a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb, val_rep_op_max za zb hza hzb)
+       (max_slot_triple m ctx.frame a b za zb st hza hzb x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_lt a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb)
+       (bin_int_slots_triple m ctx.frame a b za zb (i64_rel Rel64.lt_s ∷ i64_extend_i32_u ∷ []) st
+          (bool32 (ltb_ℤ (clamp za) (clamp zb))) hza hzb
+          (lt_triple m za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_le a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb)
+       (bin_int_slots_triple m ctx.frame a b za zb (i64_rel Rel64.le_s ∷ i64_extend_i32_u ∷ []) st
+          (bool32 (leb_ℤ (clamp za) (clamp zb))) hza hzb
+          (le_triple m za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_gt a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb)
+       (bin_int_slots_triple m ctx.frame a b za zb (i64_rel Rel64.gt_s ∷ i64_extend_i32_u ∷ []) st
+          (bool32 (ltb_ℤ (clamp zb) (clamp za))) hza hzb
+          (gt_triple m za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_ge a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eza, ezb)
+       (bin_int_slots_triple m ctx.frame a b za zb (i64_rel Rel64.ge_s ∷ i64_extend_i32_u ∷ []) st
+          (bool32 (leb_ℤ (clamp zb) (clamp za))) hza hzb
+          (ge_triple m za zb st hza hzb) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_eq a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (t , ha , hb , ht) = hn in
+    eq_cases hst hlo hfr hvt t ha hb ht
+  where
+    eq_cases : Machine.stack x ≡ st → LocalsOk (Machine.locals x) ctx
+        → FrameHolds (Machine.store x) ctx.frame vals → ValsTyped earlier vals
+        → (t : STy) → ty_at earlier a ≡ Some t → ty_at earlier b ≡ Some t → IntOrBool t
+        → (fuel : ℕ) × (y : Machine) × (exec fuel m (slot_body a ++ slot_body b ++ (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ [])) x ≡ done y)
+          × (y ≡ machine (v64 (bool32 (value_eq (get_or vals a (v_int (pos 0))) (get_or vals b (v_int (pos 0))))) ∷ st) (Machine.locals x) (Machine.store x))
+    eq_cases hst' hlo' hfr' hvt' t_int ha hb _ =
+        let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo' hfr' hvt' ha in
+        let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo' hfr' hvt' hb in
+        rw (eza, ezb)
+           (bin_int_slots_triple m ctx.frame a b za zb (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ []) st
+              (bool32 (eqb_ℤ (clamp za) (clamp zb))) hza hzb
+              (eq_triple m za zb st hza hzb) x (hst' , hsa , hsb))
+    eq_cases hst' hlo' hfr' hvt' t_bool ha hb _ =
+        let (ba , eba , hsa) = get_bool_slot ctx earlier vals x a hlo' hfr' hvt' ha in
+        let (bb , ebb , hsb) = get_bool_slot ctx earlier vals x b hlo' hfr' hvt' hb in
+        rw (eba, ebb)
+           (bin_bool_slots_triple m ctx.frame a b ba bb (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ []) st
+              (bool32 (cond ba bb (not bb)))
+              (bool_eq_triple m ba bb st) x (hst' , hsa , hsb))
+    eq_cases _ _ _ _ STy.t_str _ _ ht = absurd ht
+    eq_cases _ _ _ _ STy.t_ints _ _ ht = absurd ht
+    eq_cases _ _ _ _ STy.t_strs _ _ ht = absurd ht
+node_val_triple m h ctx earlier vals (n_bin b_ne a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (t , ha , hb , ht) = hn in
+    ne_cases hst hlo hfr hvt t ha hb ht
+  where
+    ne_cases : Machine.stack x ≡ st → LocalsOk (Machine.locals x) ctx
+        → FrameHolds (Machine.store x) ctx.frame vals → ValsTyped earlier vals
+        → (t : STy) → ty_at earlier a ≡ Some t → ty_at earlier b ≡ Some t → IntOrBool t
+        → (fuel : ℕ) × (y : Machine) × (exec fuel m (slot_body a ++ slot_body b ++ (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ [])) x ≡ done y)
+          × (y ≡ machine (v64 (bool32 (not (value_eq (get_or vals a (v_int (pos 0))) (get_or vals b (v_int (pos 0)))))) ∷ st) (Machine.locals x) (Machine.store x))
+    ne_cases hst' hlo' hfr' hvt' t_int ha hb _ =
+        let (za , eza , hza , hsa) = get_int_slot ctx earlier vals x a hlo' hfr' hvt' ha in
+        let (zb , ezb , hzb , hsb) = get_int_slot ctx earlier vals x b hlo' hfr' hvt' hb in
+        rw (eza, ezb)
+           (bin_int_slots_triple m ctx.frame a b za zb (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ []) st
+              (bool32 (not (eqb_ℤ (clamp za) (clamp zb)))) hza hzb
+              (ne_triple m za zb st hza hzb) x (hst' , hsa , hsb))
+    ne_cases hst' hlo' hfr' hvt' t_bool ha hb _ =
+        let (ba , eba , hsa) = get_bool_slot ctx earlier vals x a hlo' hfr' hvt' ha in
+        let (bb , ebb , hsb) = get_bool_slot ctx earlier vals x b hlo' hfr' hvt' hb in
+        rw (eba, ebb)
+           (bin_bool_slots_triple m ctx.frame a b ba bb (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ []) st
+              (bool32 (not (cond ba bb (not bb))))
+              (bool_ne_triple m ba bb st) x (hst' , hsa , hsb))
+    ne_cases _ _ _ _ STy.t_str _ _ ht = absurd ht
+    ne_cases _ _ _ _ STy.t_ints _ _ ht = absurd ht
+    ne_cases _ _ _ _ STy.t_strs _ _ ht = absurd ht
+node_val_triple m h ctx earlier vals (n_bin b_and a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (ba , eba , hsa) = get_bool_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (bb , ebb , hsb) = get_bool_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eba, ebb)
+       (truth_bin_triple m ctx.frame a b ba bb (i32_bin Bin32.and ∷ i64_extend_i32_u ∷ []) st
+          (bool32 (ba && bb)) (and_triple m ba bb st) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_bin b_or a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (ba , eba , hsa) = get_bool_slot ctx earlier vals x a hlo hfr hvt hn.0 in
+    let (bb , ebb , hsb) = get_bool_slot ctx earlier vals x b hlo hfr hvt hn.1 in
+    rw (eba, ebb)
+       (truth_bin_triple m ctx.frame a b ba bb (i32_bin Bin32.or ∷ i64_extend_i32_u ∷ []) st
+          (bool32 (ba || bb)) (or_triple m ba bb st) x (hst , hsa , hsb))
+node_val_triple m h ctx earlier vals (n_if k a b) hn st x p =
+    let (hst , hlo , hfr , _ , hvt) = p in
+    let (t , hk , ha , hb , ht) = hn in
+    let (bk , ebk , hsk) = get_bool_slot ctx earlier vals x k hlo hfr hvt hk in
+    let (hva , hsa) = get_slot_ok ctx earlier vals x a t hlo hfr hvt ha in
+    let (hvb , hsb) = get_slot_ok ctx earlier vals x b t hlo hfr hvt hb in
+    rw ebk (if_slots_triple m ctx.frame k a b bk t (get_or vals a (v_int (pos 0))) (get_or vals b (v_int (pos 0))) st hva hvb x (hst , hsk , hsa , hsb))
+node_val_triple _ _ _ _ _ (SNode.n_str _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ SNode.n_empty_ints hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ SNode.n_empty_strs hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ SNode.n_arg_str hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ SNode.n_item_str hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (SNode.n_rec _ _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ SNode.n_err_code hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (SNode.n_err_issue _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_un SUn.u_show _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_un SUn.u_pad2 _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_un SUn.u_is_empty _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_un SUn.u_len _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_un SUn.u_utf8_len _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_un SUn.u_is_int _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_un SUn.u_to_int _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_bin SBin.b_concat _ _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_bin SBin.b_push _ _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_bin SBin.b_remove_at _ _) hn _ _ _ = absurd hn
+node_val_triple _ _ _ _ _ (n_bin SBin.b_nth _ _) hn _ _ _ = absurd hn
+
+-- ---------------------------------------------------------------------------
+-- 7. Single-slot write Triple (`node_slot_triple`) & forward-loop induction (`scalar_nodes_triple`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub LoopInv : EvalCtx → List STy → List SValue → Machine → Type 0
+LoopInv ctx earlier vals x =
+    (Machine.stack x ≡ [])
+    × LocalsOk (Machine.locals x) ctx
+    × FrameHolds (Machine.store x) ctx.frame vals
+    × ModelHolds (Machine.store x) ctx
+    × ValsTyped earlier vals
+    × DisjointFrameModel ctx
+    × (ctx.frame + 8 * ctx.frame_len ≤ length (Machine.store x).mem)
+
+abbrev pub NodeSlotPost : (ctx : EvalCtx) (earlier : List STy) (vals : List SValue) (n : SNode)
+    → ScalarNodeOk ctx.ftys earlier n → Machine → Machine → Type 0
+NodeSlotPost ctx earlier vals n hn x y =
+    let i = length vals in
+    let v = eval_node ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index vals n in
+    let t = scalar_node_ty ctx.ftys earlier n hn in
+    LoopInv ctx (earlier ++ (t ∷ [])) (vals ++ (v ∷ [])) y
+    × (y.locals ≡ x.locals)
+    × (y.store.globals ≡ x.store.globals)
+    × (length y.store.mem ≡ length x.store.mem)
+    × (read_bytes (ctx.frame + 8 * i) 8 y.store.mem ≡ some (le_bytes 8 (val_rep v)))
+    × ((at len_b : ℕ) → (at + len_b ≤ ctx.frame + 8 * i ⊎ ctx.frame + 8 * suc i ≤ at)
+        → read_bytes at len_b y.store.mem ≡ read_bytes at len_b x.store.mem)
+
+model_holds_preserve : (s : Store) (mem' : List ℕ) (ctx : EvalCtx) (i : ℕ) (bs : List ℕ)
+    → ModelHolds s ctx → DisjointFrameModel ctx → length bs ≡ 8 → suc i ≤ ctx.frame_len
+    → write_bytes (ctx.frame + 8 * i) bs s.mem ≡ some mem'
+    → ModelHolds (set_mem s mem') ctx
+model_holds_preserve s mem' ctx i bs hmo hdisj hbs hi ew f hf =
+    let hd : read_bytes (ctx.model_ptr + 8 * f) 8 mem' ≡ read_bytes (ctx.model_ptr + 8 * f) 8 s.mem =
+        read_write_disjoint (ctx.model_ptr + 8 * f) 8 (ctx.frame + 8 * i) bs s.mem mem'
+          (elim (hdisj f hf) as (λ _. ctx.model_ptr + 8 * f + 8 ≤ ctx.frame + 8 * i ⊎ ctx.frame + 8 * i + length bs ≤ ctx.model_ptr + 8 * f)
+            [ inl a ↦ inl omega | inr b ↦ inr omega ]) ew in
+    hd ∙ hmo f hf
+
+store64_triple : (m : Module) (frame i v : ℕ)
+    → Triple m (λ x. (Machine.stack x ≡ v64 v ∷ v32 frame ∷ [])
+        × (frame + 8 * i + 8 ≤ length (Machine.store x).mem))
+        (i64_store (8 * i) ∷ [])
+        (λ x y. (mem' : List ℕ) × (write_bytes (frame + 8 * i) (le_bytes 8 v) (Machine.store x).mem ≡ some mem')
+          × (y ≡ machine [] (Machine.locals x) (set_mem (Machine.store x) mem')))
+store64_triple m frame i v x p =
+    let (hst , hmem) = p in
+    let hlen : frame + 8 * i + length (le_bytes 8 v) ≤ length (Machine.store x).mem =
+        rw (← le_bytes_len 8 v) hmem in
+    let (mem' , ew) = write_bytes_in_bounds (frame + 8 * i) (le_bytes 8 v) (Machine.store x).mem hlen in
+    (1, machine [] (Machine.locals x) (set_mem (Machine.store x) mem'),
+     rw (hst, ew) refl, (mem' , ew , refl))
+
+pub node_slot_triple : (m : Module) (h : EvalHelpers m) (ctx : EvalCtx) (earlier : List STy) (vals : List SValue)
+    (n : SNode) (hn : ScalarNodeOk ctx.ftys earlier n)
+    → suc (length vals) ≤ ctx.frame_len
+    → Triple m (LoopInv ctx earlier vals)
+        (emit_scalar_slot h.f_clamp h.f_mul h.f_div h.f_rem (length vals) n)
+        (NodeSlotPost ctx earlier vals n hn)
+node_slot_triple m h ctx earlier vals n hn hlen =
+    let i = length vals in
+    let v = eval_node ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index vals n in
+    let t = scalar_node_ty ctx.ftys earlier n hn in
+    triple_seq m (LoopInv ctx earlier vals)
+      (local_get 0 ∷ [])
+      (emit_scalar_val h.f_clamp h.f_mul h.f_div h.f_rem n ++ (i64_store (8 * i) ∷ []))
+      (λ x y. (y ≡ machine (v32 ctx.frame ∷ []) (Machine.locals x) (Machine.store x)) × LoopInv ctx earlier vals x)
+      (NodeSlotPost ctx earlier vals n hn)
+      (λ x p. let (hst , hlo , _ , _ , _ , _ , _) = p in
+              (1, machine (v32 ctx.frame ∷ []) (Machine.locals x) (Machine.store x),
+               rw (hst, hlo.frame_local) refl, (refl , p)))
+      (λ x _ . triple_seq m
+          (λ y. (y ≡ machine (v32 ctx.frame ∷ []) (Machine.locals x) (Machine.store x)) × LoopInv ctx earlier vals x)
+          (emit_scalar_val h.f_clamp h.f_mul h.f_div h.f_rem n)
+          (i64_store (8 * i) ∷ [])
+          (λ y z. (z ≡ machine (v64 (val_rep v) ∷ v32 ctx.frame ∷ []) (Machine.locals x) (Machine.store x)) × LoopInv ctx earlier vals x)
+          (λ y z. NodeSlotPost ctx earlier vals n hn x z)
+          (λ y q. let (qy , invy) = q in
+                  let (_ , hlo , hfr , hmo , hvt , hdisj , hmem) = invy in
+                  let hlo_y = subst (λ m'. LocalsOk (Machine.locals m') ctx) (sym qy) hlo in
+                  let hfr_y = subst (λ m'. FrameHolds (Machine.store m') ctx.frame vals) (sym qy) hfr in
+                  let hmo_y = subst (λ m'. ModelHolds (Machine.store m') ctx) (sym qy) hmo in
+                  let pre_v : NodeValPre ctx earlier vals (v32 ctx.frame ∷ []) y =
+                      (ap Machine.stack qy , hlo_y , hfr_y , hmo_y , hvt) in
+                  let (f , z , ez , ez_eq) = node_val_triple m h ctx earlier vals n hn (v32 ctx.frame ∷ []) y pre_v in
+                  (f , z , ez , (ez_eq ∙ ap (λ m'. machine (v64 (val_rep v) ∷ v32 ctx.frame ∷ []) (Machine.locals m') (Machine.store m')) qy , invy)))
+          (λ y q z ez.
+              let (ez_eq , inv) = ez in
+              let (_ , hlo , hfr , hmo , hvt , hdisj , hmem) = inv in
+              let hmem_z : ctx.frame + 8 * i + 8 ≤ length (Machine.store z).mem =
+                  rw ez_eq (omega hmem) in
+              let (f , w , ew_exec , (mem' , ew_bytes , ew_eq)) =
+                  store64_triple m ctx.frame i (val_rep v) z (ap Machine.stack ez_eq , hmem_z) in
+              let hw_eq : w ≡ machine [] (Machine.locals x) (set_mem (Machine.store x) mem') =
+                  ew_eq ∙ ap (λ m'. machine [] (Machine.locals m') (set_mem (Machine.store m') mem')) ez_eq in
+              let ew_x : write_bytes (ctx.frame + 8 * i) (le_bytes 8 (val_rep v)) (Machine.store x).mem ≡ some mem' =
+                  rw ez_eq at ew_bytes in
+              let hv_typed : ScalarValOk t v = scalar_eval_typed ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index earlier vals n hn hvt in
+              let hfr' : FrameHolds (set_mem (Machine.store x) mem') ctx.frame (vals ++ (v ∷ [])) =
+                  frame_preserve_snoc (Machine.store x) mem' ctx.frame vals v hfr ew_x in
+              let hmo' : ModelHolds (set_mem (Machine.store x) mem') ctx =
+                  model_holds_preserve (Machine.store x) mem' ctx i (le_bytes 8 (val_rep v)) hmo hdisj (le_bytes_len 8 (val_rep v)) hlen ew_x in
+              let hmem_len' : length mem' ≡ length (Machine.store x).mem =
+                  write_bytes_len (ctx.frame + 8 * i) (le_bytes 8 (val_rep v)) (Machine.store x).mem mem' ew_x in
+              let inv' : LoopInv ctx (earlier ++ (t ∷ [])) (vals ++ (v ∷ [])) w =
+                  (ap Machine.stack hw_eq ,
+                   subst (λ m'. LocalsOk (Machine.locals m') ctx) (sym hw_eq) hlo ,
+                   subst (λ m'. FrameHolds (Machine.store m') ctx.frame (vals ++ (v ∷ []))) (sym hw_eq) hfr' ,
+                   subst (λ m'. ModelHolds (Machine.store m') ctx) (sym hw_eq) hmo' ,
+                   vals_typed_snoc earlier vals t v hvt hv_typed ,
+                   hdisj ,
+                   subst (λ m'. ctx.frame + 8 * ctx.frame_len ≤ length (Machine.store m').mem) (sym hw_eq)
+                     (subst (λ n. ctx.frame + 8 * ctx.frame_len ≤ n) (sym hmem_len') hmem)) in
+              let er_slot_mem : read_bytes (ctx.frame + 8 * i) 8 mem' ≡ some (le_bytes 8 (val_rep v)) =
+                  subst (λ k. read_bytes (ctx.frame + 8 * i) k mem' ≡ some (le_bytes 8 (val_rep v)))
+                    (le_bytes_len 8 (val_rep v))
+                    (read_write_same (ctx.frame + 8 * i) (le_bytes 8 (val_rep v)) (Machine.store x).mem mem' ew_x) in
+              let er_slot : read_bytes (ctx.frame + 8 * i) 8 (Machine.store w).mem ≡ some (le_bytes 8 (val_rep v)) =
+                  subst (λ m'. read_bytes (ctx.frame + 8 * i) 8 (Machine.store m').mem ≡ some (le_bytes 8 (val_rep v)))
+                    (sym hw_eq) er_slot_mem in
+              let er_disj : (at len_b : ℕ) → (at + len_b ≤ ctx.frame + 8 * i ⊎ ctx.frame + 8 * suc i ≤ at)
+                  → read_bytes at len_b (Machine.store w).mem ≡ read_bytes at len_b (Machine.store x).mem =
+                  λ at len_b hd.
+                    let hd' : at + len_b ≤ ctx.frame + 8 * i ⊎ ctx.frame + 8 * i + length (le_bytes 8 (val_rep v)) ≤ at =
+                        elim hd as (λ _. at + len_b ≤ ctx.frame + 8 * i ⊎ ctx.frame + 8 * i + length (le_bytes 8 (val_rep v)) ≤ at)
+                          [ inl a ↦ inl a | inr b ↦ inr (rw (le_bytes_len 8 (val_rep v)) omega) ] in
+                    subst (λ m'. read_bytes at len_b (Machine.store m').mem ≡ read_bytes at len_b (Machine.store x).mem)
+                      (sym hw_eq)
+                      (read_write_disjoint at len_b (ctx.frame + 8 * i) (le_bytes 8 (val_rep v)) (Machine.store x).mem mem' hd' ew_x) in
+              (f , w , ew_exec ,
+               (inv' , ap Machine.locals hw_eq , ap Store.globals (ap Machine.store hw_eq) ,
+                ap length (ap Store.mem (ap Machine.store hw_eq)) ∙ hmem_len' , er_slot , er_disj))))
+
+-- Forward-loop frame induction over any scalar node list.
+abbrev pub LoopPost : EvalCtx → List SValue → List SNode → Machine → Machine → Type 0
+LoopPost ctx vals ns x y =
+    let vals' = eval_from ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index vals ns in
+    (Machine.stack y ≡ [])
+    × (y.locals ≡ x.locals)
+    × (y.store.globals ≡ x.store.globals)
+    × (length y.store.mem ≡ length x.store.mem)
+    × FrameHolds y.store ctx.frame vals'
+    × ModelHolds y.store ctx
+    × ((j : ℕ) → j < length vals → read_bytes (ctx.frame + 8 * j) 8 y.store.mem ≡ read_bytes (ctx.frame + 8 * j) 8 x.store.mem)
+    × ((at len_b : ℕ) → (at + len_b ≤ ctx.frame ⊎ ctx.frame + 8 * ctx.frame_len ≤ at)
+        → read_bytes at len_b y.store.mem ≡ read_bytes at len_b x.store.mem)
+
+len_snoc : {A : Type 0} (xs : List A) (x : A) → length (xs ++ (x ∷ [])) ≡ suc (length xs)
+len_snoc [] x = refl
+len_snoc (y ∷ xs) x = ap suc (len_snoc xs x)
+
+pub scalar_nodes_triple : (m : Module) (h : EvalHelpers m) (ctx : EvalCtx)
+    (earlier : List STy) (vals : List SValue) (ns : List SNode)
+    → ScalarNodesOk ctx.ftys earlier ns
+    → length vals + length ns ≤ ctx.frame_len
+    → Triple m (LoopInv ctx earlier vals)
+        (emit_scalar_nodes h.f_clamp h.f_mul h.f_div h.f_rem (length vals) ns)
+        (LoopPost ctx vals ns)
+scalar_nodes_triple m h ctx earlier vals [] hns hlen = λ x p.
+    let (hst , hlo , hfr , hmo , hvt , hdisj , hmem) = p in
+    (0, x, refl, (hst , refl , refl , refl , hfr , hmo , (λ j hj. refl) , (λ at lb hd. refl)))
+scalar_nodes_triple m h ctx earlier vals (n ∷ ns) hns hlen =
+    let (hn , hrest) = hns in
+    let i = length vals in
+    let v = eval_node ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index vals n in
+    let t = scalar_node_ty ctx.ftys earlier n hn in
+    let vals1 = vals ++ (v ∷ []) in
+    let earlier1 = earlier ++ (t ∷ []) in
+    triple_seq m (LoopInv ctx earlier vals)
+      (emit_scalar_slot h.f_clamp h.f_mul h.f_div h.f_rem i n)
+      (emit_scalar_nodes h.f_clamp h.f_mul h.f_div h.f_rem (suc i) ns)
+      (NodeSlotPost ctx earlier vals n hn)
+      (LoopPost ctx vals (n ∷ ns))
+      (node_slot_triple m h ctx earlier vals n hn omega)
+      (λ x _ .
+          let ih : Triple m (LoopInv ctx earlier1 vals1)
+                     (emit_scalar_nodes h.f_clamp h.f_mul h.f_div h.f_rem (suc i) ns)
+                     (LoopPost ctx vals1 ns) =
+              subst (λ k. Triple m (LoopInv ctx earlier1 vals1)
+                            (emit_scalar_nodes h.f_clamp h.f_mul h.f_div h.f_rem k ns)
+                            (LoopPost ctx vals1 ns))
+                (len_snoc vals v)
+                (scalar_nodes_triple m h ctx earlier1 vals1 ns hrest (rw (len_snoc vals v) omega)) in
+          λ y py.
+            let (inv1 , ly , gy , ml , _ , disj_y) = py in
+            let (f2 , z , ez , pz) = ih y inv1 in
+            let (st_z , lz , gz , ml_z , fr_z , mo_z , slots_z , out_z) = pz in
+            let slots_comb : (j : ℕ) → j < i → read_bytes (ctx.frame + 8 * j) 8 z.store.mem ≡ read_bytes (ctx.frame + 8 * j) 8 x.store.mem =
+                λ j hj.
+                  let e1 = slots_z j (rw (len_snoc vals v) omega) in
+                  let e2 = disj_y (ctx.frame + 8 * j) 8 (inl omega) in
+                  e1 ∙ e2 in
+            let out_comb : (at len_b : ℕ) → (at + len_b ≤ ctx.frame ⊎ ctx.frame + 8 * ctx.frame_len ≤ at)
+                → read_bytes at len_b z.store.mem ≡ read_bytes at len_b x.store.mem =
+                λ at lb hd.
+                  let e1 = out_z at lb hd in
+                  let e2 = disj_y at lb (elim hd as (λ _. at + lb ≤ ctx.frame + 8 * i ⊎ ctx.frame + 8 * suc i ≤ at) [ inl a ↦ inl omega | inr b ↦ inr omega ]) in
+                  e1 ∙ e2 in
+            (f2 , z , ez , (st_z , lz ∙ ly , gz ∙ gy , ml_z ∙ ml , fr_z , mo_z , slots_comb , out_comb)))
+
+-- Full `eval_all` corollary starting from `vals = []` (`i = 0`).
+pub eval_all_scalar_triple : (m : Module) (h : EvalHelpers m) (ctx : EvalCtx) (ns : List SNode)
+    → ScalarNodesOk ctx.ftys [] ns
+    → length ns ≤ ctx.frame_len
+    → Triple m (LoopInv ctx [] [])
+        (emit_scalar_nodes h.f_clamp h.f_mul h.f_div h.f_rem 0 ns)
+        (λ x y.
+            let vals' = eval_all ctx.strs ctx.ftys ctx.model ctx.now ctx.arg ctx.rs ctx.item ctx.index ns in
+            (Machine.stack y ≡ [])
+            × (y.locals ≡ x.locals)
+            × (y.store.globals ≡ x.store.globals)
+            × (length y.store.mem ≡ length x.store.mem)
+            × FrameHolds y.store ctx.frame vals'
+            × ModelHolds y.store ctx
+            × ((at len_b : ℕ) → (at + len_b ≤ ctx.frame ⊎ ctx.frame + 8 * ctx.frame_len ≤ at)
+                → read_bytes at len_b y.store.mem ≡ read_bytes at len_b x.store.mem))
+eval_all_scalar_triple m h ctx ns hns hlen x p =
+    let (f , y , ey , py) = scalar_nodes_triple m h ctx [] [] ns hns (omega hlen) x p in
+    let (st_y , ly , gy , ml_y , fr_y , mo_y , slots_y , out_y) = py in
+    (f , y , ey , (st_y , ly , gy , ml_y , fr_y , mo_y , out_y))
+

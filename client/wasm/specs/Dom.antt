@@ -1,0 +1,516 @@
+-- The DOM model (WASM-DESIGN.md §4.4, Dom.antt): what the shim's interpreter does, as a
+-- function. This file is the specification of shim.js and the twin of src/dom.rs.
+--
+-- STATUS: EXECUTABLE SPEC (0 holes). `apply`, `html` and `handles` match src/dom.rs,
+-- using `escape_text` and `escape_attribute` from client_expr/specs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, not, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌
+from Rattle.client_expr.specs use bytes_eq, escape_attribute, escape_text
+from Rattle.client_wasm.specs.Stream use
+    Cmd, c_elem, c_text, c_attr, c_flag, c_on, c_append, c_before, c_remove, c_set_text,
+    c_inst_ins, c_inst_del, c_inst_reset, c_root, c_timer, c_untimer, c_dispatch, c_refresh,
+    c_call, c_reload, c_listen, c_unlisten
+
+-- One DOM node. `handle` is the node's identity (src/dom.rs numbers nodes as it makes them);
+-- refs reach a node through `insts` (per token: the handles of its instances, in order).
+pub data DKind : Type 0 where
+  d_element : List ℕ → DKind      -- tag
+  d_text : List ℕ → DKind         -- text
+  d_slot : List ℕ → DKind         -- a server slot element (tag): its children are the server's
+
+-- An attribute: name, value, and whether it was made by FLAG (serialised bare).
+pub record DAttr : Type 0 where
+  pub name : List ℕ
+  pub value : List ℕ
+  pub bare : Bool
+
+pub record DNode : Type 0 where
+  pub kind : DKind
+  pub attrs : List DAttr
+  -- (event, tag, mode) of each ON on this node
+  pub handlers : List (ℕ × ℕ × ℕ)
+  pub children : List ℕ
+  pub parent : Option ℕ
+
+pub record Dom : Type 0 where
+  pub nodes : List (ℕ × DNode)          -- handle ↦ node
+  pub insts : List (List (Option ℕ))    -- token ↦ instance ↦ handle (ref = inst * 4096 + tok)
+  pub root : Option ℕ
+  pub next : ℕ                          -- the next fresh handle
+
+abbrev pub empty : Dom
+empty = record { nodes = [] ; insts = [] ; root = None ; next = 0 }
+
+-- ---------------------------------------------------------------------------
+-- Node table and ref table helpers
+-- ---------------------------------------------------------------------------
+
+abbrev pub get_node : ℕ → List (ℕ × DNode) → Option DNode
+get_node h [] = None
+get_node h ((k, nd) ∷ rest) = cond (eqb k h) (Some nd) (get_node h rest)
+
+abbrev pub upd_node : ℕ → (DNode → DNode) → List (ℕ × DNode) → List (ℕ × DNode)
+upd_node h f [] = []
+upd_node h f ((k, nd) ∷ rest) = cond (eqb k h) ((k, f nd) ∷ rest) ((k, nd) ∷ upd_node h f rest)
+
+abbrev pub set_node_attrs : List DAttr → DNode → DNode
+set_node_attrs ats nd = record { kind = nd.kind ; attrs = ats ; handlers = nd.handlers ; children = nd.children ; parent = nd.parent }
+
+abbrev pub set_node_handlers : List (ℕ × ℕ × ℕ) → DNode → DNode
+set_node_handlers hs nd = record { kind = nd.kind ; attrs = nd.attrs ; handlers = hs ; children = nd.children ; parent = nd.parent }
+
+abbrev pub set_node_children : List ℕ → DNode → DNode
+set_node_children cs nd = record { kind = nd.kind ; attrs = nd.attrs ; handlers = nd.handlers ; children = cs ; parent = nd.parent }
+
+abbrev pub set_node_parent : Option ℕ → DNode → DNode
+set_node_parent p nd = record { kind = nd.kind ; attrs = nd.attrs ; handlers = nd.handlers ; children = nd.children ; parent = p }
+
+abbrev pub set_node_kind : DKind → DNode → DNode
+set_node_kind k nd = record { kind = k ; attrs = nd.attrs ; handlers = nd.handlers ; children = nd.children ; parent = nd.parent }
+
+abbrev pub is_elem_kind : DKind → Bool
+is_elem_kind (d_element _) = true
+is_elem_kind (d_slot _) = true
+is_elem_kind (d_text _) = false
+
+abbrev pub ensure_tbl : ℕ → List (List (Option ℕ)) → List (List (Option ℕ))
+ensure_tbl zero [] = (None ∷ []) ∷ []
+ensure_tbl zero (r ∷ rs) = r ∷ rs
+ensure_tbl (suc k) [] = (None ∷ []) ∷ ensure_tbl k []
+ensure_tbl (suc k) (r ∷ rs) = r ∷ ensure_tbl k rs
+
+abbrev pub row_at : ℕ → List (List (Option ℕ)) → List (Option ℕ)
+row_at _ [] = []
+row_at zero (r ∷ _) = r
+row_at (suc k) (_ ∷ rs) = row_at k rs
+
+abbrev pub opt_at : ℕ → List (Option ℕ) → Option ℕ
+opt_at _ [] = None
+opt_at zero (x ∷ _) = x
+opt_at (suc k) (_ ∷ xs) = opt_at k xs
+
+abbrev pub tbl_get : List (List (Option ℕ)) → ℕ → Option ℕ
+tbl_get tbl r = opt_at (r / 4096) (row_at (r % 4096) tbl)
+
+abbrev pub set_in_row : ℕ → Option ℕ → List (Option ℕ) → Option (List (Option ℕ))
+set_in_row _ _ [] = None
+set_in_row zero v (_ ∷ xs) = Some (v ∷ xs)
+set_in_row (suc i) v (x ∷ xs) =
+    elim (set_in_row i v xs) [ Some xs' ↦ Some (x ∷ xs') | None ↦ None ]
+
+abbrev pub set_row : ℕ → List (Option ℕ) → List (List (Option ℕ)) → List (List (Option ℕ))
+set_row _ _ [] = []
+set_row zero r (_ ∷ rs) = r ∷ rs
+set_row (suc k) r (x ∷ rs) = x ∷ set_row k r rs
+
+abbrev pub tbl_set : List (List (Option ℕ)) → ℕ → ℕ → Option (List (List (Option ℕ)))
+tbl_set tbl r h =
+    let tbl1 = ensure_tbl (r % 4096) tbl in
+    elim (set_in_row (r / 4096) (Some h) (row_at (r % 4096) tbl1))
+      [ Some row' ↦ Some (set_row (r % 4096) row' tbl1)
+      | None ↦ None ]
+
+abbrev pub find_in_row : ℕ → ℕ → List (Option ℕ) → Option ℕ
+find_in_row h inst [] = None
+find_in_row h inst (None ∷ xs) = find_in_row h (suc inst) xs
+find_in_row h inst (Some k ∷ xs) = cond (eqb k h) (Some inst) (find_in_row h (suc inst) xs)
+
+abbrev pub find_in_tbl : ℕ → ℕ → List (List (Option ℕ)) → Option ℕ
+find_in_tbl h tok [] = None
+find_in_tbl h tok (row ∷ rows) =
+    elim (find_in_row h 0 row)
+      [ Some inst ↦ Some (inst * 4096 + tok)
+      | None ↦ find_in_tbl h (suc tok) rows ]
+
+abbrev pub ref_of : Dom → ℕ → ℕ
+ref_of d h = elim (find_in_tbl h 0 d.insts) [ Some r ↦ r | None ↦ 4294967295 ]
+
+-- ---------------------------------------------------------------------------
+-- Attribute, handler, and tree helpers
+-- ---------------------------------------------------------------------------
+
+abbrev pub attr_set : List DAttr → List ℕ → List ℕ → List DAttr
+attr_set [] name val = (record { name = name ; value = val ; bare = false }) ∷ []
+attr_set (a ∷ rest) name val =
+    cond (bytes_eq a.name name)
+      ((record { name = a.name ; value = val ; bare = false }) ∷ rest)
+      (a ∷ attr_set rest name val)
+
+abbrev pub attr_has : List DAttr → List ℕ → Bool
+attr_has [] name = false
+attr_has (a ∷ rest) name = bytes_eq a.name name || attr_has rest name
+
+abbrev pub attr_remove : List DAttr → List ℕ → List DAttr
+attr_remove [] name = []
+attr_remove (a ∷ rest) name =
+    cond (bytes_eq a.name name) (attr_remove rest name) (a ∷ attr_remove rest name)
+
+abbrev pub attr_flag : List DAttr → List ℕ → Bool → List DAttr
+attr_flag attrs name true =
+    cond (attr_has attrs name) attrs (attrs ++ ((record { name = name ; value = [] ; bare = true }) ∷ []))
+attr_flag attrs name false = attr_remove attrs name
+
+abbrev pub handler_filter : ℕ → List (ℕ × ℕ × ℕ) → List (ℕ × ℕ × ℕ)
+handler_filter ev [] = []
+handler_filter ev (h ∷ rest) =
+    cond (eqb h.0 ev) (handler_filter ev rest) (h ∷ handler_filter ev rest)
+
+abbrev pub handler_set : List (ℕ × ℕ × ℕ) → ℕ → ℕ → ℕ → List (ℕ × ℕ × ℕ)
+handler_set hs ev tag mode = handler_filter ev hs ++ ((ev, tag, mode) ∷ [])
+
+abbrev pub remove_child_list : ℕ → List ℕ → List ℕ
+remove_child_list h [] = []
+remove_child_list h (c ∷ cs) = cond (eqb c h) (remove_child_list h cs) (c ∷ remove_child_list h cs)
+
+abbrev pub insert_before_list : ℕ → ℕ → List ℕ → List ℕ
+insert_before_list _ _ [] = []
+insert_before_list x n (c ∷ cs) = cond (eqb c x) (n ∷ c ∷ cs) (c ∷ insert_before_list x n cs)
+
+abbrev pub detach_nodes : ℕ → List (ℕ × DNode) → List (ℕ × DNode)
+detach_nodes h ns =
+    elim (get_node h ns)
+      [ None ↦ ns
+      | Some nd ↦ elim nd.parent
+          [ None ↦ ns
+          | Some p ↦
+              let ns1 = upd_node p (λ pn. set_node_children (remove_child_list h pn.children) pn) ns in
+              upd_node h (set_node_parent None) ns1 ] ]
+
+abbrev pub contains_go : ℕ → List (ℕ × DNode) → ℕ → ℕ → Bool
+contains_go zero ns a b = false
+contains_go (suc f) ns a b =
+    cond (eqb a b) true
+      (elim (get_node b ns)
+        [ None ↦ false
+        | Some nd ↦ elim nd.parent [ None ↦ false | Some p ↦ contains_go f ns a p ] ])
+
+abbrev pub contains_dom : Dom → ℕ → ℕ → Bool
+contains_dom d a b = contains_go (suc (length d.nodes)) d.nodes a b
+
+-- ---------------------------------------------------------------------------
+-- Instance table splicing
+-- ---------------------------------------------------------------------------
+
+abbrev pub ins_row : ℕ → List (Option ℕ) → Option (List (Option ℕ))
+ins_row zero xs = Some (None ∷ xs)
+ins_row (suc i) [] = None
+ins_row (suc i) (x ∷ xs) = elim (ins_row i xs) [ Some xs' ↦ Some (x ∷ xs') | None ↦ None ]
+
+abbrev pub del_row : ℕ → List (Option ℕ) → Option (List (Option ℕ))
+del_row _ [] = None
+del_row zero (_ ∷ xs) = Some xs
+del_row (suc i) (x ∷ xs) = elim (del_row i xs) [ Some xs' ↦ Some (x ∷ xs') | None ↦ None ]
+
+abbrev pub reset_row : List (Option ℕ) → List (Option ℕ)
+reset_row [] = []
+reset_row (x ∷ _) = x ∷ []
+
+abbrev pub inst_map_range : ℕ → ℕ → (List (Option ℕ) → Option (List (Option ℕ))) → List (List (Option ℕ)) → Option (List (List (Option ℕ)))
+inst_map_range t zero f tbl = Some tbl
+inst_map_range t (suc n) f tbl =
+    let tbl1 = ensure_tbl t tbl in
+    elim (f (row_at t tbl1))
+      [ Some row' ↦ inst_map_range (suc t) n f (set_row t row' tbl1)
+      | None ↦ None ]
+
+-- ---------------------------------------------------------------------------
+-- Slot transplantation for ROOT
+-- ---------------------------------------------------------------------------
+
+abbrev pub attr_id_val : List DAttr → Option (List ℕ)
+attr_id_val [] = None
+attr_id_val (a ∷ rest) = cond (bytes_eq a.name (105 ∷ 100 ∷ [])) (Some a.value) (attr_id_val rest)
+
+abbrev pub id_of_node : List (ℕ × DNode) → ℕ → Option (List ℕ)
+id_of_node ns h = elim (get_node h ns) [ None ↦ None | Some nd ↦ attr_id_val nd.attrs ]
+
+abbrev pub list_concat_map : {A : Type 0} → {B : Type 0} → (A → List B) → List A → List B
+list_concat_map f [] = []
+list_concat_map f (x ∷ xs) = f x ++ list_concat_map f xs
+
+abbrev pub collect_slots : ℕ → List (ℕ × DNode) → ℕ → List ℕ
+collect_slots zero ns h = []
+collect_slots (suc f) ns h =
+    elim (get_node h ns)
+      [ None ↦ []
+      | Some nd ↦
+          let here : List ℕ = elim nd.kind [ d_slot _ ↦ h ∷ [] | _ ↦ [] ] in
+          here ++ list_concat_map (collect_slots f ns) nd.children ]
+
+abbrev pub first_some : {A : Type 0} → (A → Option ℕ) → List A → Option ℕ
+first_some f [] = None
+first_some f (x ∷ xs) = elim (f x) [ Some y ↦ Some y | None ↦ first_some f xs ]
+
+abbrev pub find_id_node : ℕ → List (ℕ × DNode) → ℕ → List ℕ → Option ℕ
+find_id_node zero ns h id = None
+find_id_node (suc f) ns h id =
+    let match_here : Bool = elim (id_of_node ns h)
+          [ None ↦ false
+          | Some hid ↦ bytes_eq hid id ] in
+    cond match_here (Some h)
+      (elim (get_node h ns)
+        [ None ↦ None
+        | Some nd ↦ first_some (λ c. find_id_node f ns c id) nd.children ])
+
+abbrev pub move_kids : ℕ → List ℕ → List (ℕ × DNode) → List (ℕ × DNode)
+move_kids s [] ns = ns
+move_kids s (k ∷ ks) ns =
+    let ns1 = detach_nodes k ns in
+    let ns2 = upd_node s (λ sn. set_node_children (sn.children ++ (k ∷ [])) sn) ns1 in
+    let ns3 = upd_node k (set_node_parent (Some s)) ns2 in
+    move_kids s ks ns3
+
+abbrev pub transplant_slots : ℕ → ℕ → List ℕ → List (ℕ × DNode) → List (ℕ × DNode)
+transplant_slots fuel old [] ns = ns
+transplant_slots fuel old (s ∷ ss) ns =
+    let ns1 : List (ℕ × DNode) = elim (id_of_node ns s)
+          [ None ↦ ns
+          | Some id ↦ elim (find_id_node fuel ns old id)
+              [ None ↦ ns
+              | Some o ↦ cond (eqb o s) ns
+                  (elim (get_node o ns)
+                    [ None ↦ ns
+                    | Some ond ↦ move_kids s ond.children ns ]) ] ] in
+    transplant_slots fuel old ss ns1
+
+-- ---------------------------------------------------------------------------
+-- Single command application (`apply_ok` and `apply`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub with_nodes : Dom → List (ℕ × DNode) → Dom
+with_nodes d ns = record { nodes = ns ; insts = d.insts ; root = d.root ; next = d.next }
+
+abbrev pub alloc_node : Dom → ℕ → DKind → Option Dom
+alloc_node d r k =
+    let nd : DNode = record { kind = k ; attrs = [] ; handlers = [] ; children = [] ; parent = None } in
+    elim (tbl_set d.insts r d.next)
+      [ Some insts' ↦ Some (record { nodes = (d.next, nd) ∷ d.nodes ; insts = insts' ; root = d.root ; next = suc d.next })
+      | None ↦ None ]
+
+-- One command, returning `None` when src/dom.rs refuses it (shim stops the island).
+abbrev pub apply_ok : Cmd → Dom → Option Dom
+apply_ok (c_elem r tag slot) d = alloc_node d r (cond slot (d_slot tag) (d_element tag))
+apply_ok (c_text r txt) d = alloc_node d r (d_text txt)
+apply_ok (c_attr r name val) d =
+    elim (tbl_get d.insts r)
+      [ None ↦ None
+      | Some h ↦ elim (get_node h d.nodes)
+          [ None ↦ None
+          | Some nd ↦ cond (is_elem_kind nd.kind)
+              (Some (with_nodes d (upd_node h (λ x. set_node_attrs (attr_set x.attrs name val) x) d.nodes)))
+              None ] ]
+apply_ok (c_flag r name on) d =
+    elim (tbl_get d.insts r)
+      [ None ↦ None
+      | Some h ↦ elim (get_node h d.nodes)
+          [ None ↦ None
+          | Some nd ↦ cond (is_elem_kind nd.kind)
+              (Some (with_nodes d (upd_node h (λ x. set_node_attrs (attr_flag x.attrs name on) x) d.nodes)))
+              None ] ]
+apply_ok (c_on r ev tag mode) d =
+    elim (tbl_get d.insts r)
+      [ None ↦ None
+      | Some h ↦ elim (get_node h d.nodes)
+          [ None ↦ None
+          | Some nd ↦ cond (is_elem_kind nd.kind)
+              (Some (with_nodes d (upd_node h (λ x. set_node_handlers (handler_set x.handlers ev tag mode) x) d.nodes)))
+              None ] ]
+apply_ok (c_append p_ref n_ref) d =
+    elim (tbl_get d.insts p_ref)
+      [ None ↦ None
+      | Some p ↦ elim (tbl_get d.insts n_ref)
+          [ None ↦ None
+          | Some n ↦ elim (get_node p d.nodes)
+              [ None ↦ None
+              | Some pnd ↦ cond (is_elem_kind pnd.kind && not (contains_dom d n p))
+                  (let ns1 = detach_nodes n d.nodes in
+                   let ns2 = upd_node p (λ x. set_node_children (x.children ++ (n ∷ [])) x) ns1 in
+                   let ns3 = upd_node n (set_node_parent (Some p)) ns2 in
+                   Some (with_nodes d ns3))
+                  None ] ] ]
+apply_ok (c_before x_ref n_ref) d =
+    elim (tbl_get d.insts x_ref)
+      [ None ↦ None
+      | Some x ↦ elim (tbl_get d.insts n_ref)
+          [ None ↦ None
+          | Some n ↦ elim (get_node x d.nodes)
+              [ None ↦ None
+              | Some xnd ↦ elim xnd.parent
+                  [ None ↦ None
+                  | Some p ↦ cond (not (eqb n x) && not (contains_dom d n p))
+                      (let ns1 = detach_nodes n d.nodes in
+                       let ns2 = upd_node p (λ y. set_node_children (insert_before_list x n y.children) y) ns1 in
+                       let ns3 = upd_node n (set_node_parent (Some p)) ns2 in
+                       Some (with_nodes d ns3))
+                      None ] ] ] ]
+apply_ok (c_remove n_ref) d =
+    elim (tbl_get d.insts n_ref)
+      [ None ↦ None
+      | Some n ↦ Some (with_nodes d (detach_nodes n d.nodes)) ]
+apply_ok (c_set_text n_ref txt) d =
+    elim (tbl_get d.insts n_ref)
+      [ None ↦ None
+      | Some n ↦ elim (get_node n d.nodes)
+          [ None ↦ None
+          | Some nd ↦ elim nd.kind
+              [ d_text _ ↦ Some (with_nodes d (upd_node n (set_node_kind (d_text txt)) d.nodes))
+              | _ ↦ None ] ] ]
+apply_ok (c_inst_ins lo hi k) d =
+    cond (leb lo hi)
+      (elim (inst_map_range lo (hi - lo) (ins_row (suc k)) d.insts)
+        [ Some insts' ↦ Some (record { nodes = d.nodes ; insts = insts' ; root = d.root ; next = d.next })
+        | None ↦ None ])
+      None
+apply_ok (c_inst_del lo hi k) d =
+    cond (leb lo hi)
+      (elim (inst_map_range lo (hi - lo) (del_row (suc k)) d.insts)
+        [ Some insts' ↦ Some (record { nodes = d.nodes ; insts = insts' ; root = d.root ; next = d.next })
+        | None ↦ None ])
+      None
+apply_ok (c_inst_reset lo hi) d =
+    cond (leb lo hi)
+      (elim (inst_map_range lo (hi - lo) (λ r. Some (reset_row r)) d.insts)
+        [ Some insts' ↦ Some (record { nodes = d.nodes ; insts = insts' ; root = d.root ; next = d.next })
+        | None ↦ None ])
+      None
+apply_ok (c_root n_ref) d =
+    elim (tbl_get d.insts n_ref)
+      [ None ↦ None
+      | Some n ↦ elim (get_node n d.nodes)
+          [ None ↦ None
+          | Some nd ↦ cond (is_elem_kind nd.kind)
+              (let fuel = suc (length d.nodes) in
+               let ns1 : List (ℕ × DNode) = elim d.root
+                     [ None ↦ d.nodes
+                     | Some old ↦
+                         let slots = collect_slots fuel d.nodes n in
+                         transplant_slots fuel old slots d.nodes ] in
+               let ns2 = detach_nodes n ns1 in
+               Some (record { nodes = ns2 ; insts = d.insts ; root = Some n ; next = d.next }))
+              None ] ]
+apply_ok _ d = Some d
+
+unfoldable pub apply : Cmd → Dom → Dom
+apply c d = elim (apply_ok c d) [ Some d' ↦ d' | None ↦ d ]
+
+abbrev pub apply_all : List Cmd → Dom → Dom
+apply_all [] d = d
+apply_all (c ∷ cs) d = apply_all cs (apply c d)
+
+-- ---------------------------------------------------------------------------
+-- HTML serialisation and handler table from the root
+-- ---------------------------------------------------------------------------
+
+-- Void elements per cascabel_core::void_tag_name (`br`, `hr`, `img`, `meta`, `link`, `input`).
+abbrev pub is_void : List ℕ → Bool
+is_void tag =
+    bytes_eq tag (98 ∷ 114 ∷ [])
+      || bytes_eq tag (104 ∷ 114 ∷ [])
+      || bytes_eq tag (105 ∷ 109 ∷ 103 ∷ [])
+      || bytes_eq tag (109 ∷ 101 ∷ 116 ∷ 97 ∷ [])
+      || bytes_eq tag (108 ∷ 105 ∷ 110 ∷ 107 ∷ [])
+      || bytes_eq tag (105 ∷ 110 ∷ 112 ∷ 117 ∷ 116 ∷ [])
+
+abbrev pub render_attrs : List DAttr → List ℕ
+render_attrs [] = []
+render_attrs (a ∷ rest) =
+    ((32 ∷ a.name) ++ cond a.bare [] ((61 ∷ 34 ∷ escape_attribute a.value) ++ (34 ∷ []))) ++ render_attrs rest
+
+abbrev pub tag_of_kind : DKind → List ℕ
+tag_of_kind (d_element t) = t
+tag_of_kind (d_slot t) = t
+tag_of_kind (d_text _) = []
+
+abbrev pub write_node : ℕ → Dom → ℕ → List ℕ
+write_node zero d h = []
+write_node (suc f) d h =
+    elim (get_node h d.nodes)
+      [ None ↦ []
+      | Some nd ↦ elim nd.kind
+          [ d_text txt ↦ escape_text txt
+          | d_element tag ↦
+              ((60 ∷ tag) ++ render_attrs nd.attrs ++ (62 ∷ []))
+                ++ cond (is_void tag) [] (list_concat_map (write_node f d) nd.children ++ (60 ∷ 47 ∷ tag) ++ (62 ∷ []))
+          | d_slot tag ↦
+              ((60 ∷ tag) ++ render_attrs nd.attrs ++ (62 ∷ []))
+                ++ cond (is_void tag) [] (list_concat_map (write_node f d) nd.children ++ (60 ∷ 47 ∷ tag) ++ (62 ∷ []))
+          ] ]
+
+-- Serialisation from the root, with the server's escaping; empty text nodes
+-- contribute nothing (src/dom.rs `Dom::html`).
+unfoldable pub html : Dom → List ℕ
+html d = elim d.root [ None ↦ [] | Some r ↦ write_node (suc (length d.nodes)) d r ]
+
+abbrev pub map_handlers : ℕ → List (ℕ × ℕ × ℕ) → List (ℕ × ℕ × ℕ × ℕ)
+map_handlers r [] = []
+map_handlers r ((ev, tag, mode) ∷ rest) = (r, ev, tag, mode) ∷ map_handlers r rest
+
+abbrev pub handles_from : ℕ → Dom → ℕ → List (ℕ × ℕ × ℕ × ℕ)
+handles_from zero d h = []
+handles_from (suc f) d h =
+    elim (get_node h d.nodes)
+      [ None ↦ []
+      | Some nd ↦
+          let here : List (ℕ × ℕ × ℕ × ℕ) = elim nd.kind [ d_text _ ↦ [] | _ ↦ map_handlers (ref_of d h) nd.handlers ] in
+          here ++ list_concat_map (handles_from f d) nd.children ]
+
+-- (ref, event, tag, mode) of reachable elements, in document order (src/dom.rs
+-- `Dom::handles`).
+unfoldable pub handles : Dom → List (ℕ × ℕ × ℕ × ℕ)
+handles d = elim d.root [ None ↦ [] | Some r ↦ handles_from (suc (length d.nodes)) d r ]
+
+-- ---------------------------------------------------------------------------
+-- What a stream asks of the shim besides the DOM
+-- ---------------------------------------------------------------------------
+
+abbrev pub set_at : ℕ → Bool → List Bool → List Bool
+set_at n b [] = []
+set_at zero b (_ ∷ xs) = b ∷ xs
+set_at (suc n) b (x ∷ xs) = x ∷ set_at n b xs
+
+-- Which subscriptions' timers run after the stream, from which ran before.
+abbrev pub timers : List Cmd → List Bool → List Bool
+timers [] on = on
+timers (c_timer i ms tag ∷ cs) on = timers cs (set_at i true on)
+timers (c_untimer i ∷ cs) on = timers cs (set_at i false on)
+timers (_ ∷ cs) on = timers cs on
+
+-- Which channel listens are active after the stream, from which were active before.
+abbrev pub listens : List Cmd → List Bool → List Bool
+listens [] on = on
+listens (c_listen i key msg resync ∷ cs) on = listens cs (set_at i true on)
+listens (c_unlisten i ∷ cs) on = listens cs (set_at i false on)
+listens (_ ∷ cs) on = listens cs on
+
+pub data SEffect : Type 0 where
+  e_refresh : List ℕ → List ℕ → ℕ → ℕ → SEffect
+  e_call : List ℕ → List ℕ → List ℕ → ℕ → ℕ → SEffect
+  e_reload : List ℕ → List ℕ → ℕ → ℕ → SEffect
+
+abbrev pub effects : List Cmd → List SEffect
+effects [] = []
+effects (c_refresh f t ok fail ∷ cs) = e_refresh f t ok fail ∷ effects cs
+effects (c_call p h b ok fail ∷ cs) = e_call p h b ok fail ∷ effects cs
+effects (c_reload t h ok fail ∷ cs) = e_reload t h ok fail ∷ effects cs
+effects (_ ∷ cs) = effects cs
+
+abbrev pub dispatches : List Cmd → List ℕ
+dispatches [] = []
+dispatches (c_dispatch tag ∷ cs) = tag ∷ dispatches cs
+dispatches (_ ∷ cs) = dispatches cs
+
+-- The commands that change the DOM (all but TIMER, UNTIMER, DISPATCH, REFRESH, CALL, RELOAD, LISTEN, UNLISTEN).
+abbrev pub dom_cmds : List Cmd → List Cmd
+dom_cmds [] = []
+dom_cmds (c_timer _ _ _ ∷ cs) = dom_cmds cs
+dom_cmds (c_untimer _ ∷ cs) = dom_cmds cs
+dom_cmds (c_dispatch _ ∷ cs) = dom_cmds cs
+dom_cmds (c_refresh _ _ _ _ ∷ cs) = dom_cmds cs
+dom_cmds (c_call _ _ _ _ _ ∷ cs) = dom_cmds cs
+dom_cmds (c_reload _ _ _ _ ∷ cs) = dom_cmds cs
+dom_cmds (c_listen _ _ _ _ ∷ cs) = dom_cmds cs
+dom_cmds (c_unlisten _ ∷ cs) = dom_cmds cs
+dom_cmds (c ∷ cs) = c ∷ dom_cmds cs

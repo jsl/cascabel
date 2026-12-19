@@ -1,0 +1,107 @@
+//! Percent, TaxLine and Rate operations. The types are at the crate root.
+
+use core::marker::PhantomData;
+use crate::{Currency, Decimal, Error, Money, Percent, Rate, Rounding, TaxLine};
+
+impl Percent {
+    #[total]
+    pub fn new(value: Decimal) -> Result<Percent, Error>
+        ensures { (p : types.Percent) → result ≡ Ok p → p.value ≡ value }
+        ensures refused { result ≡ Err types.Error.ScaleTooLarge → 16 < value.scale }
+    {
+        if value.scale > 16 {
+            return Err(Error::ScaleTooLarge);
+        }
+        Ok(Percent { value })
+    }
+
+    #[total]
+    pub fn parse(text: &[u8]) -> Result<Percent, Error> {
+        match Decimal::parse(text) {
+            Ok(d) => Percent::new(d),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn value(self) -> Decimal
+        ensures { result ≡ self.value }
+    {
+        self.value
+    }
+
+    /// value / 100, exactly.
+    #[total]
+    pub fn fraction(self) -> Decimal
+        ensures { (result.neg ≡ self.value.neg) × (result.mag ≡ self.value.mag) × (result.scale ≡ self.value.scale + 2) }
+    {
+        Decimal { neg: self.value.neg, mag: self.value.mag, scale: self.value.scale + 2 }
+    }
+}
+
+impl<C: Currency> TaxLine<C> {
+    #[total]
+    pub fn compute(net: Money<C>, rate: Percent, mode: Rounding) -> Result<TaxLine<C>, Error>
+        ensures gross {
+            (t : types.TaxLine C) → result ≡ Ok t →
+            (t.net ≡ net) × (t.gross.minor ≡ specs.sum_mag net.neg net.minor t.tax.neg t.tax.minor)
+              × (t.gross.neg ≡ specs.sum_neg net.neg net.minor t.tax.neg t.tax.minor) }
+    {
+        match net.percent(rate, mode) {
+            Ok(tax) => match net.add(tax) {
+                Ok(gross) => Ok(TaxLine { net, tax, gross }),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn net(self) -> Money<C>
+        ensures { result ≡ self.net }
+    {
+        self.net
+    }
+
+    #[total]
+    pub fn tax(self) -> Money<C>
+        ensures { result ≡ self.tax }
+    {
+        self.tax
+    }
+
+    #[total]
+    pub fn gross(self) -> Money<C>
+        ensures { result ≡ self.gross }
+    {
+        self.gross
+    }
+}
+
+impl<From: Currency, To: Currency> Rate<From, To> {
+    #[total]
+    pub fn new(value: Decimal) -> Result<Rate<From, To>, Error>
+        ensures { (r : types.Rate From To) → result ≡ Ok r → r.value ≡ value }
+        ensures refused { result ≡ Err types.Error.RateNotPositive → (value.neg ≡ true) ⊎ (value.mag ≡ 0) }
+    {
+        if value.neg || value.mag == 0 {
+            return Err(Error::RateNotPositive);
+        }
+        Ok(Rate { value, from: PhantomData, to: PhantomData })
+    }
+
+    #[total]
+    pub fn parse(text: &[u8]) -> Result<Rate<From, To>, Error> {
+        match Decimal::parse(text) {
+            Ok(d) => Rate::new(d),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn value(self) -> Decimal
+        ensures { result ≡ self.value }
+    {
+        self.value
+    }
+}

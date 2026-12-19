@@ -1,0 +1,30 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The board with its SQLite store (examples/board/build-sqlite.sh is the unproved route
+# that ran). It calls foreign code through db_sqlite, so it is built unproved, as
+# db/examples/notes is.
+rattle_binary(
+    name = "board",
+    srcs = glob(["src/**"]),
+    cc_deps = ["//db/sqlite:sqlite3_c"],
+    const_eval = True,
+    crate_features = ["sqlite"],
+    foreign_stack = 1048576,
+    proved = False,
+    deps = [
+        "//authz:cascabel_authz",
+        "//client/expr:client_expr",
+        "//client/runtime:client_runtime",
+        "//client/shim:client_shim",
+        "//config:cascabel_config",
+        "//core:cascabel_core",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//db/sqlite:db_sqlite",
+        "//forms:cascabel_forms",
+        "//scope:cascabel_scope",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+)

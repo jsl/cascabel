@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_http_stream: bounded streaming of HTTP/1.1 bodies (RFC 9112): request framing,
+# the chunked decoder and encoder. Plain Rattle with contracts (src/, specs/, proofs/); a
+# build proves it (PROOF-STATUS.md, status.json). tests/ (self-check, loopback) and broken/
+# are not part of the crate.
+rattle_library(
+    name = "cascabel_http_stream",
+    deps = [
+        "//core:cascabel_core",
+        "//http/body:cascabel_http_body",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

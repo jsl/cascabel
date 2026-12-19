@@ -1,0 +1,212 @@
+-- Specs for crate `cascabel_mfa`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`, times are natural numbers of Unix
+-- seconds. What the proved build checks against these is listed in ../PROOF-STATUS.md.
+--
+-- The one-time-password half is written from RFC 2104 (HMAC), RFC 4226 §5.3 (HOTP, dynamic
+-- truncation) and RFC 6238 §4 (TOTP); SHA-1 itself is `cascabel_ws`'s functional spec
+-- (FIPS 180-4 §6.1), proved there.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_ws.specs use sha1
+from Rattle.cascabel_mfa.types use Algorithm, Factor, SecondFactor, Totp
+from native.List use set, replicate
+
+-- ---------------------------------------------------------------------------
+-- Bytes
+-- ---------------------------------------------------------------------------
+
+-- The byte at `i`, or 0 past the end (HMAC's zero padding of a short key comes from this).
+abbrev pub at0 : List ℕ → ℕ → ℕ
+at0 [] i = 0
+at0 (x ∷ xs) zero = x
+at0 (x ∷ xs) (suc i) = at0 xs i
+
+-- Eight big-endian bytes: the HOTP counter as RFC 4226 §5.1 feeds it to HMAC.
+abbrev pub be8 : ℕ → List ℕ
+be8 n =
+    n / 2 ^ 56 % 256 ∷ n / 2 ^ 48 % 256 ∷ n / 2 ^ 40 % 256 ∷ n / 2 ^ 32 % 256
+      ∷ n / 2 ^ 24 % 256 ∷ n / 2 ^ 16 % 256 ∷ n / 2 ^ 8 % 256 ∷ n % 256 ∷ []
+
+-- ---------------------------------------------------------------------------
+-- HMAC-SHA-1 (RFC 2104, B = 64)
+-- ---------------------------------------------------------------------------
+
+-- A key longer than a block is replaced by its digest; a shorter one is zero-padded by `at0`.
+abbrev pub key_block : List ℕ → List ℕ
+key_block key = cond (ltb 64 (length key)) (sha1 key) key
+
+-- `n` bytes of the key block from `i` on, each xored with `p` (0x36 = 54 or 0x5c = 92).
+abbrev pub pad_from : ℕ → ℕ → List ℕ → ℕ → List ℕ
+pad_from zero i k p = []
+pad_from (suc n) i k p = bit_xor (at0 k i) p ∷ pad_from n (suc i) k p
+
+-- H(K ⊕ opad ‖ H(K ⊕ ipad ‖ text)).
+abbrev pub hmac_sha1 : List ℕ → List ℕ → List ℕ
+hmac_sha1 key msg =
+    sha1 (pad_from 64 0 (key_block key) 92 ++ sha1 (pad_from 64 0 (key_block key) 54 ++ msg))
+
+-- The tag length of each algorithm.
+abbrev pub mac_len : Algorithm → ℕ
+mac_len Algorithm.Sha1 = 20
+mac_len Algorithm.Sha256 = 32
+mac_len Algorithm.Sha512 = 64
+
+-- ---------------------------------------------------------------------------
+-- HOTP (RFC 4226 §5.3) and TOTP (RFC 6238 §4)
+-- ---------------------------------------------------------------------------
+
+-- Dynamic truncation: the low four bits of the last byte pick an offset; the 31-bit
+-- big-endian number at that offset (top bit cleared) is the result.
+abbrev pub truncate : List ℕ → ℕ
+truncate mac =
+    let off = at0 mac (length mac - 1) % 16 in
+    at0 mac off % 128 * 16777216 + at0 mac (off + 1) * 65536 + at0 mac (off + 2) * 256 + at0 mac (off + 3)
+
+-- HOTP(K, C) as a number: the truncation of HMAC-SHA-1(K, C) modulo 10^digits.
+abbrev pub hotp_value : List ℕ → ℕ → ℕ → ℕ
+hotp_value key counter digits = truncate (hmac_sha1 key (be8 counter)) % 10 ^ digits
+
+-- The last `k` decimal digits of `v`, most significant first, as ASCII ('0' = 48).
+abbrev pub dec_from : ℕ → ℕ → List ℕ
+dec_from zero v = []
+dec_from (suc k) v = (48 + v / 10 ^ k % 10) ∷ dec_from k v
+
+-- The code a person types: HOTP with leading zeros, exactly `digits` characters.
+abbrev pub hotp_text : List ℕ → ℕ → ℕ → List ℕ
+hotp_text key counter digits = dec_from digits (hotp_value key counter digits)
+
+-- RFC 6238: the time-step counter T = floor((now - T0) / X), with T0 = 0.
+abbrev pub time_step : ℕ → ℕ → ℕ
+time_step period now = now / period
+
+abbrev pub totp_text : List ℕ → ℕ → ℕ → ℕ → List ℕ
+totp_text key period now digits = hotp_text key (time_step period now) digits
+
+-- ---------------------------------------------------------------------------
+-- Replay, windows, freshness
+-- ---------------------------------------------------------------------------
+
+-- A step is fresh for a replay state when no code was accepted yet, or it is after the last
+-- accepted step. A code is accepted only for a fresh step, and accepting it makes that step
+-- and every earlier one stale: so no code is ever accepted twice.
+abbrev pub fresh_step : Bool → ℕ → ℕ → Bool
+fresh_step used last s = not used || ltb last s
+
+abbrev pub fresh : Factor → ℕ → Bool
+fresh f s = fresh_step f.used f.last s
+
+-- Step `s` is within `w` steps of the current step `c`.
+abbrev pub in_window : ℕ → ℕ → ℕ → Bool
+in_window c w s = leb c (s + w) && leb s (c + w)
+
+-- The evidence is for this factor: it is active, and the evidence names its user and its
+-- generation.
+abbrev pub binds : Factor → SecondFactor → Bool
+binds f e = f.active && eqb e.user f.user && eqb e.generation f.generation
+
+-- The evidence was shown at most `age` seconds before `now` (and not after it).
+abbrev pub recent : SecondFactor → ℕ → ℕ → Bool
+recent e now age = leb e.at now && leb now (e.at + age)
+
+-- What replacing an active factor needs: a fresh second factor for it.
+abbrev pub step_up_ok : Factor → Option SecondFactor → ℕ → ℕ → Bool
+step_up_ok f None now age = false
+step_up_ok f (Some e) now age = binds f e && recent e now age
+
+-- ---------------------------------------------------------------------------
+-- Recovery codes
+-- ---------------------------------------------------------------------------
+
+-- Whether code `i` of a set is spent (past the end counts as spent: it cannot be redeemed).
+abbrev pub spent_at : List Bool → ℕ → Bool
+spent_at [] i = true
+spent_at (x ∷ xs) zero = x
+spent_at (x ∷ xs) (suc i) = spent_at xs i
+
+-- The stored hash of code `i`: the 32 bytes at `32 i`.
+abbrev pub slot : List ℕ → ℕ → List ℕ
+slot hs i = drop (i * 32) (take (i * 32 + 32) hs)
+
+-- ---------------------------------------------------------------------------
+-- Base32 (RFC 4648 §6, no padding: inputs are whole 5-byte groups)
+-- ---------------------------------------------------------------------------
+
+-- 0..25 are 'A'..'Z' (65..90), 26..31 are '2'..'7' (50..55). (Base32 only ever asks for
+-- values below 32; the last case makes the alphabet fact hold without that hypothesis.)
+abbrev pub b32_char : ℕ → ℕ
+b32_char v = cond (ltb v 26) (65 + v) (cond (ltb v 32) (24 + v) 65)
+
+abbrev pub is_b32_char : ℕ → Bool
+is_b32_char c = (leb 65 c && leb c 90) || (leb 50 c && leb c 55)
+
+abbrev pub base32 : List ℕ → List ℕ
+base32 [] = []
+base32 (a ∷ []) = []
+base32 (a ∷ b ∷ []) = []
+base32 (a ∷ b ∷ c ∷ []) = []
+base32 (a ∷ b ∷ c ∷ d ∷ []) = []
+base32 (a ∷ b ∷ c ∷ d ∷ e ∷ rest) =
+    b32_char (a / 8) ∷ b32_char (a % 8 * 4 + b / 64) ∷ b32_char (b / 2 % 32) ∷ b32_char (b % 2 * 16 + c / 16)
+      ∷ b32_char (c % 16 * 2 + d / 128) ∷ b32_char (d / 4 % 32) ∷ b32_char (d % 4 * 8 + e / 32) ∷ b32_char (e % 32)
+      ∷ base32 rest
+
+abbrev pub all_b32 : List ℕ → Bool
+all_b32 [] = true
+all_b32 (c ∷ rest) = is_b32_char c && all_b32 rest
+
+-- ---------------------------------------------------------------------------
+-- Percent-encoding (RFC 3986 §2.1) and the otpauth:// URI
+-- ---------------------------------------------------------------------------
+
+-- RFC 3986's unreserved characters: ALPHA, DIGIT, '-', '.', '_', '~'.
+abbrev pub unreserved : ℕ → Bool
+unreserved b = (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || (leb 48 b && leb b 57)
+    || eqb b 45 || eqb b 46 || eqb b 95 || eqb b 126
+
+abbrev pub hex_up : ℕ → ℕ
+hex_up v = cond (ltb v 10) (48 + v) (55 + v)
+
+abbrev pub pct_byte : ℕ → List ℕ
+pct_byte b = cond (unreserved b) (b ∷ []) (37 ∷ hex_up (b / 16 % 16) ∷ hex_up (b % 16) ∷ [])
+
+abbrev pub pct : List ℕ → List ℕ
+pct [] = []
+pct (b ∷ rest) = pct_byte b ++ pct rest
+
+-- What an encoded component may contain: unreserved characters, '%' and upper-case hex (all
+-- of which are unreserved but '%'). No ':', '/', '?', '&', '=', '#', space or control byte,
+-- so an issuer or account name cannot end its field or add one.
+abbrev pub uri_safe : List ℕ → Bool
+uri_safe [] = true
+uri_safe (b ∷ rest) = (unreserved b || eqb b 37) && uri_safe rest
+
+abbrev pub alg_name : Algorithm → List ℕ
+alg_name Algorithm.Sha1 = 83 ∷ 72 ∷ 65 ∷ 49 ∷ []
+alg_name Algorithm.Sha256 = 83 ∷ 72 ∷ 65 ∷ 50 ∷ 53 ∷ 54 ∷ []
+alg_name Algorithm.Sha512 = 83 ∷ 72 ∷ 65 ∷ 53 ∷ 49 ∷ 50 ∷ []
+
+-- otpauth://totp/ISSUER:ACCOUNT?secret=BASE32&issuer=ISSUER&algorithm=A&digits=D&period=P
+-- (the Key Uri Format authenticator apps read), each name percent-encoded.
+abbrev pub otpauth : Totp → List ℕ → List ℕ → List ℕ → List ℕ
+otpauth t secret issuer account =
+    (111 ∷ 116 ∷ 112 ∷ 97 ∷ 117 ∷ 116 ∷ 104 ∷ 58 ∷ 47 ∷ 47 ∷ 116 ∷ 111 ∷ 116 ∷ 112 ∷ 47 ∷ []) ++ pct issuer ++ (58 ∷ []) ++ pct account
+      ++ (63 ∷ 115 ∷ 101 ∷ 99 ∷ 114 ∷ 101 ∷ 116 ∷ 61 ∷ []) ++ base32 secret
+      ++ (38 ∷ 105 ∷ 115 ∷ 115 ∷ 117 ∷ 101 ∷ 114 ∷ 61 ∷ []) ++ pct issuer
+      ++ (38 ∷ 97 ∷ 108 ∷ 103 ∷ 111 ∷ 114 ∷ 105 ∷ 116 ∷ 104 ∷ 109 ∷ 61 ∷ []) ++ alg_name t.algorithm
+      ++ (38 ∷ 100 ∷ 105 ∷ 103 ∷ 105 ∷ 116 ∷ 115 ∷ 61 ∷ []) ++ dec_from 1 t.digits
+      ++ (38 ∷ 112 ∷ 101 ∷ 114 ∷ 105 ∷ 111 ∷ 100 ∷ 61 ∷ []) ++ dec_from (cond (ltb t.period 100) 2 3) t.period
+
+-- The set with code `i` spent.
+abbrev pub spend : List Bool → ℕ → List Bool
+spend xs i = set xs i true
+
+-- A set with every code spent (no set issued yet), and a new set.
+abbrev pub all_spent : List Bool
+all_spent = replicate 10 true
+
+abbrev pub none_spent : List Bool
+none_spent = replicate 10 false

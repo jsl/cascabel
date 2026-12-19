@@ -1,0 +1,197 @@
+-- Answers to the goals `default_tactic` leaves: mostly that each element the renderer builds
+-- is one of the `IsRich` constructors, after rewriting core's byte-level `ensures`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, leb, length, not, refl,
+    take, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from std.Path use subst, sym, ◌∙◌
+from Rattle.cascabel_core.specs use escape_text, href_ok
+from Rattle.cascabel_richtext.specs use IsRich, CodeElement
+from Rattle.cascabel_richtext.crate.proofs.Lemmas use rich-push
+from Rattle.cascabel_richtext.crate.needs use
+    render-wrap-returns-in-Paragraph-goal, render-wrap-returns-then-quotes-goal,
+    render-wrap-returns-then-lists-goal, render-wrap-returns-then-lists-2-goal,
+    render-wrap-returns-then-lists-3-goal, render-wrap-returns-in-Emphasis-goal,
+    render-wrap-returns-in-Strong-goal,
+    render-heading-returns-then-not-headings-goal, render-heading-returns-then-floor-le2-goal,
+    render-heading-returns-then-floor-le3-goal, render-heading-returns-goal,
+    render-link-returns-goal, render-code_span-returns-then-not-code-goal, render-code_span-returns-goal,
+    render-code_element-returns-then-not-is_lang-goal, render-code_element-returns-goal,
+    render-code_block-returns-then-not-code-goal, render-code_block-returns-goal,
+    render-rule-returns-then-not-rules-goal, render-rule-returns-goal, render-hard_break-returns-goal,
+    render-render_range-loop-i-init-goal, render-render_range-loop-i-preserved-goal,
+    render-render_doc-returns-then-overflowed-clause-rich-goal, render-leaf-returns-in-Text-goal,
+    render-leaf-returns-in-SoftBreak-goal, render-leaf-returns-in-Open-goal, render-leaf-returns-in-Link-goal,
+    render-leaf-returns-in-Close-goal, render-to_html-returns-then-is_plain-clause-rich-goal
+
+pub render-wrap-returns-in-Paragraph {𝓁} : render-wrap-returns-in-Paragraph-goal {𝓁}
+render-wrap-returns-in-Paragraph known =
+    rw (known.element.ensures.value, known.new.ensures.value) (IsRich.para known.args.child known.requires)
+
+pub render-wrap-returns-then-quotes {𝓁} : render-wrap-returns-then-quotes-goal {𝓁}
+render-wrap-returns-then-quotes known =
+    rw (known.element-then-quotes.ensures.value, known.set.ensures.value, known.new-then-quotes.ensures.value)
+      (IsRich.quote known.args.child (grind (known.quotes.ensures.value, known.if-quotes.is)) known.requires)
+
+pub render-wrap-returns-then-lists {𝓁} : render-wrap-returns-then-lists-goal {𝓁}
+render-wrap-returns-then-lists known =
+    rw (known.element-then-lists.ensures.value, known.new-then-lists.ensures.value)
+      (IsRich.bullets known.args.child (grind (known.lists.ensures.value, known.if-lists.is)) known.requires)
+
+pub render-wrap-returns-then-lists-2 {𝓁} : render-wrap-returns-then-lists-2-goal {𝓁}
+render-wrap-returns-then-lists-2 known =
+    rw (known.element-then-lists-2.ensures.value, known.new-then-lists-2.ensures.value)
+      (IsRich.numbered known.args.child
+        (grind (known.lists-in-OrderedList.ensures.value, known.if-lists-in-OrderedList.is)) known.requires)
+
+pub render-wrap-returns-then-lists-3 {𝓁} : render-wrap-returns-then-lists-3-goal {𝓁}
+render-wrap-returns-then-lists-3 known =
+    rw (known.element-then-lists-3.ensures.value, known.new-then-lists-3.ensures.value)
+      (IsRich.item known.args.child (grind (known.lists-in-Item.ensures.value, known.if-lists-in-Item.is))
+        known.requires)
+
+pub render-wrap-returns-in-Emphasis {𝓁} : render-wrap-returns-in-Emphasis-goal {𝓁}
+render-wrap-returns-in-Emphasis known =
+    rw (known.element-in-Emphasis.ensures.value, known.new-in-Emphasis.ensures.value)
+      (IsRich.emphasis known.args.child known.requires)
+
+pub render-wrap-returns-in-Strong {𝓁} : render-wrap-returns-in-Strong-goal {𝓁}
+render-wrap-returns-in-Strong known =
+    rw (known.element-in-Strong.ensures.value, known.new-in-Strong.ensures.value)
+      (IsRich.strong known.args.child known.requires)
+
+pub render-heading-returns-then-not-headings {𝓁} : render-heading-returns-then-not-headings-goal {𝓁}
+render-heading-returns-then-not-headings known =
+    rw (known.element.ensures.value, known.new.ensures.value) (IsRich.para known.args.child known.requires)
+
+pub render-heading-returns-then-floor-le2 {𝓁} : render-heading-returns-then-floor-le2-goal {𝓁}
+render-heading-returns-then-floor-le2 known =
+    rw (known.element-then-floor-le2.ensures.value, known.new-then-floor-le2.ensures.value)
+      (IsRich.h2 known.args.child (grind (known.headings.ensures.value, known.if-not-headings.is))
+        (grind (known.heading_floor-floor.ensures.value, known.if-floor-le2.is)) known.requires)
+
+pub render-heading-returns-then-floor-le3 {𝓁} : render-heading-returns-then-floor-le3-goal {𝓁}
+render-heading-returns-then-floor-le3 known =
+    rw (known.element-then-floor-le3.ensures.value, known.new-then-floor-le3.ensures.value)
+      (IsRich.h3 known.args.child (grind (known.headings.ensures.value, known.if-not-headings.is))
+        (grind (known.heading_floor-floor.ensures.value, known.if-floor-le3.is)) known.requires)
+
+pub render-heading-returns {𝓁} : render-heading-returns-goal {𝓁}
+render-heading-returns known =
+    rw (known.element-2.ensures.value, known.new-2.ensures.value)
+      (IsRich.h4 known.args.child (grind (known.headings.ensures.value, known.if-not-headings.is))
+        (grind (known.heading_floor-floor.ensures.value, known.heading_floor-floor.ensures.floor)) known.requires)
+
+pub render-link-returns {𝓁} : render-link-returns-goal {𝓁}
+render-link-returns known =
+    let ok : href_ok known.args.href.now ≡ true = grind (known.is_href.ensures.value, known.if-not-is_href.is, known.as_bytes.ensures.value) in
+    rw (known.element.ensures.value, known.set-attrs.ensures.value, known.url.ensures.value, known.new.ensures.value)
+      (IsRich.link known.args.href.now known.args.child (grind (known.links.ensures.value, known.if-not-links.is))
+        ok known.requires)
+
+pub render-code_span-returns-then-not-code {𝓁} : render-code_span-returns-then-not-code-goal {𝓁}
+render-code_span-returns-then-not-code known = rw (known.text.ensures.value) (IsRich.text known.args.text.now)
+
+pub render-code_span-returns {𝓁} : render-code_span-returns-goal {𝓁}
+render-code_span-returns known =
+    rw (known.element.ensures.value, known.new.ensures.value, known.text-2.ensures.value)
+      (IsRich.code known.args.text.now (grind (known.code.ensures.value, known.if-not-code.is)))
+
+pub render-code_element-returns-then-not-is_lang {𝓁} : render-code_element-returns-then-not-is_lang-goal {𝓁}
+render-code_element-returns-then-not-is_lang known =
+    rw (known.element.ensures.value, known.new.ensures.value, known.text.ensures.value)
+      (CodeElement.plain known.args.text.now)
+
+pub render-code_element-returns {𝓁} : render-code_element-returns-goal {𝓁}
+render-code_element-returns known =
+    rw (known.element-2.ensures.value, known.set.ensures.value, known.new-2.ensures.value, known.text-2.ensures.value,
+        known.as_slice.ensures.value, known.push_all-2.ensures.value, known.push_all.ensures.value,
+        known.new-class.ensures.value)
+      (CodeElement.language known.args.lang.now known.args.text.now
+        (grind (known.is_lang.ensures.value, known.if-not-is_lang.is)))
+
+pub render-code_block-returns-then-not-code {𝓁} : render-code_block-returns-then-not-code-goal {𝓁}
+render-code_block-returns-then-not-code known =
+    rw (known.element.ensures.value, known.new.ensures.value, known.text.ensures.value)
+      (IsRich.para (escape_text known.args.text.now) (IsRich.text known.args.text.now))
+
+pub render-code_block-returns {𝓁} : render-code_block-returns-goal {𝓁}
+render-code_block-returns known =
+    rw (known.element-2.ensures.value, known.new-2.ensures.value)
+      (IsRich.code_block known.code_element.result (grind (known.code.ensures.value, known.if-not-code.is))
+        known.code_element.ensures.value)
+
+pub render-rule-returns-then-not-rules {𝓁} : render-rule-returns-then-not-rules-goal {𝓁}
+render-rule-returns-then-not-rules known = rw (known.empty.ensures.value) IsRich.empty
+
+pub render-rule-returns {𝓁} : render-rule-returns-goal {𝓁}
+render-rule-returns known =
+    rw (known.void_element.ensures.value, known.new.ensures.value)
+      (IsRich.rule (grind (known.rules.ensures.value, known.if-not-rules.is)))
+
+pub render-hard_break-returns {𝓁} : render-hard_break-returns-goal {𝓁}
+render-hard_break-returns known =
+    rw (known.push.ensures.value, known.void_element-html.ensures.value, known.new.ensures.value,
+        known.text.ensures.value)
+      (IsRich.sequence _ _ IsRich.hard_break (IsRich.text (10 ∷ [])))
+
+pub render-render_range-loop-i-init {𝓁} : render-render_range-loop-i-init-goal {𝓁}
+render-render_range-loop-i-init known = (grind, rw (known.empty-acc.ensures.value) IsRich.empty)
+
+pub render-render_range-loop-i-preserved {𝓁} : render-render_range-loop-i-preserved-goal {𝓁}
+render-render_range-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let p = known.args.policy.now in
+    let acc-ok : IsRich p known.match-events.acc = elim known.match-events.branch [
+      inl way ↦ rw (way.acc-is) inv.1
+    | inr rest ↦ elim rest [
+        inl way ↦ elim way.if-depth-max_depth.branch [
+          inl w ↦ rw (way.acc-is, w.acc-is)
+                    (rich-push p _ _ _ w.push.ensures.value inv.1 w.wrap.ensures.value)
+        | inr w ↦ rw (way.acc-is, w.acc-is) inv.1
+        ]
+      | inr rest2 ↦ elim rest2 [
+          inl way ↦ elim way.if-depth-max_depth-in-Link.branch [
+            inl w ↦ rw (way.acc-is, w.acc-is)
+                      (rich-push p _ _ _ w.push-then-depth-max_depth.ensures.value inv.1 w.link.ensures.value)
+          | inr w ↦ rw (way.acc-is, w.acc-is) inv.1
+          ]
+        | inr way ↦ rw (way.acc-is)
+                      (rich-push p _ _ _ way.push-in_default.ensures.value inv.1 way.leaf.ensures.value)
+        ]
+      ]
+    ] in
+    let after : known.args.start ≤ known.if-next-i.value = elim known.if-next-i.branch [
+      inl w ↦ grind (w.value-is, w.if-next-i.is, inv.0)
+    | inr w ↦ grind (w.value-is, inv.0)
+    ] in
+    (after, acc-ok)
+
+pub render-render_doc-returns-then-overflowed-clause-rich {𝓁} : render-render_doc-returns-then-overflowed-clause-rich-goal {𝓁}
+render-render_doc-returns-then-overflowed-clause-rich known =
+    rw (known.paragraph.ensures.value) (IsRich.para _ (IsRich.text known.args.input.now))
+
+pub render-to_html-returns-then-is_plain-clause-rich {𝓁} : render-to_html-returns-then-is_plain-clause-rich-goal {𝓁}
+render-to_html-returns-then-is_plain-clause-rich known =
+    λ h e. let same : known.paragraph.result ≡ h = grind (e) in
+      subst (IsRich known.args.policy.now) same
+        (rw (known.paragraph.ensures.value) (IsRich.para _ (IsRich.text known.index.result.now)))
+
+pub render-leaf-returns-in-Text {𝓁} : render-leaf-returns-in-Text-goal {𝓁}
+render-leaf-returns-in-Text known = rw (known.text.ensures.value) (IsRich.text known.as_slice.result.now)
+
+pub render-leaf-returns-in-SoftBreak {𝓁} : render-leaf-returns-in-SoftBreak-goal {𝓁}
+render-leaf-returns-in-SoftBreak known = rw (known.text-in-SoftBreak.ensures.value) (IsRich.text (10 ∷ []))
+
+pub render-leaf-returns-in-Open {𝓁} : render-leaf-returns-in-Open-goal {𝓁}
+render-leaf-returns-in-Open known = rw (known.empty.ensures.value) IsRich.empty
+
+pub render-leaf-returns-in-Link {𝓁} : render-leaf-returns-in-Link-goal {𝓁}
+render-leaf-returns-in-Link known = rw (known.empty-in-Link.ensures.value) IsRich.empty
+
+pub render-leaf-returns-in-Close {𝓁} : render-leaf-returns-in-Close-goal {𝓁}
+render-leaf-returns-in-Close known = rw (known.empty-in-Close.ensures.value) IsRich.empty

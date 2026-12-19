@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# {{crate}}: plain Rattle with contracts (crate root src/lib.rt, specs in specs/, proofs in
+# proofs/). A build proves it; what is proved is in PROOF-STATUS.md and status.json. tests/
+# is the self-check binary and broken/ the must-not-compile demos; neither is in the crate.
+rattle_library(
+    name = "{{crate}}",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

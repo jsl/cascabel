@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Typed start-up configuration with Secret, in the Rust dialect. Tested only.
+rattle_library(
+    name = "cascabel_config",
+    deps = [
+        "//authz:cascabel_authz",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

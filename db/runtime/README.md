@@ -1,0 +1,152 @@
+# db_runtime
+
+The concurrent runtime of cascabel-db (DESIGN.md section 7). It runs one writer thread and N reader
+threads, and each thread owns one backend connection for its whole life. Bounded queues give
+back-pressure, and tickets act as join handles. A write transaction is retried on `Busy` with
+exponential backoff, checked against the store rules before commit, and rolled back on any error.
+The crate is written in the Rust dialect (only `.rs` files). It uses only `std::sync::{Arc, Mutex,
+Condvar}`, atomics, `VecDeque`, `std::thread` and `std::time`. It does not use `mpsc` or `async`. It
+depends on `db_query` and `db_schema` only, not on `db_sqlite`.
+
+## API
+
+```rust
+let mut db = Db::open(backend, schema, rules, default_config())?; // writer first, then readers
+db.migrate(MigratePolicy::Safe)?;                                // one write transaction (&mut)
+let id = db.transaction(move |tx| tx.insert(&valid_row))?;       // Fn: rerun on Busy
+let n  = db.read(|tx| tx.count(ENTITY, Filter::All))?;           // one snapshot, FnOnce
+let t: Ticket<u64> = db.submit_read(|tx| tx.count(ENTITY, Filter::All)); // non-blocking hand-off
+let n  = t.wait_timeout(50)?;                                    // Timeout; the job still runs
+db.try_submit_transaction(work)?;                                // QueueFull instead of blocking
+db.stats();  db.shutdown();                                      // shutdown is idempotent
+let r: DbReader<_> = db.reader();                                // Clone, read-only
+let w: Db<_> = db.split();                                       // another write handle (&mut)
+```
+
+- **The write capability.** `Db` is not `Clone`; `transaction`, `submit_transaction`,
+  `try_submit_transaction`, `migrate`, `split` and `shutdown` take `&mut self`, so code holding
+  only `&Db` (a read handler's `&S`) can read but not write. `DbReader` reads only. See
+  [../README.md](../README.md#the-write-capability) and `broken/` (5 demos the root
+  `check-with-rattle.sh` requires Rattle to refuse).
+
+- `ReadTx` has `schema`, `get`, `get_by`, `select`, `referencing` and `count`. `WriteTx` has those
+  plus `insert`, `update`, `delete` and `delete_where`. They are the `db_query::store` functions
+  without `conn` and `schema`. Neither exposes the connection, a `Statement`, or `begin`/`commit`.
+- Building blocks: `BoundedQueue<T>` (MPMC, two condvars), `Ticket<R>`/`Reply<R>` (a one-shot slot,
+  `ticket()` makes a pair), `RetryPolicy` and `backoff_ms`.
+- Write loop (per attempt): `begin(Write)` → `work` → `check_rules` → `commit`. A `Busy` from any
+  of these steps rolls back, sleeps `backoff_ms(attempt)` and reruns `work`. When the attempts run
+  out, the result is `Busy`. Any other error, including `Rule(name)`, rolls back and is returned
+  unchanged. A failed rollback is ignored.
+- Reads: `Busy` is retried only at `begin`. `work` runs at most once, and the read transaction is
+  always rolled back.
+- **Deadlock (documented, not detected):** calling `db.transaction` (or waiting on a write ticket)
+  from inside a transaction closure on the same `Db` deadlocks, because the single writer is busy
+  running the closure. The same holds for reads when every reader is busy.
+
+## Tokio comparison
+
+These tokio ideas are used:
+- bounded queues for back-pressure (like tokio's bounded `mpsc`, here a `Mutex<VecDeque>` with two
+  condvars);
+- one shared injector queue for all readers;
+- tickets as join handles;
+- the worker threads as a blocking pool (`spawn_blocking`), because SQLite calls block;
+- clean shutdown: close the queues, drain queued jobs, join the workers. Dropping the last `Db`
+  clone shuts the pool down, as dropping a tokio `Runtime` does.
+
+These tokio ideas are not used:
+- work stealing and per-worker local queues;
+- the LIFO slot;
+- a reactor (epoll);
+- timers (backoff is `thread::sleep` on the worker);
+- cooperative budgeting.
+
+### Async notes (DESIGN 7.4)
+`Ticket<R>` is where async would attach. The plan:
+- Add a `Waker` slot next to the result and `impl Future for Ticket<R>` (Rattle's `Future` also
+  needs `finish`), plus a `block_on` built on `thread::park`.
+- Keep the worker threads; they become the blocking pool under an executor.
+- `submit_*` would wait for queue capacity through an async semaphore, not a condvar.
+- The reactor (`epoll_wait` plus `eventfd`) belongs in the web server.
+
+## How to run the checks
+
+| Command | What it is |
+|---|---|
+| `scripts/rustc-check.sh [SCRATCH]` | **rustc proxy, not Rattle.** It runs `scripts/proxy-build.sh SCRATCH/proxy`, which builds `../query` (and through it `../schema`) with their own scripts, then this crate. It then builds and runs `check/src/main.rs`. The output is `self-check: all passed (N checks)` or the failures, with exit status 0 or 1. The default SCRATCH is `$CASCABEL_SCRATCH/db/db_runtime`. |
+| `scripts/integration-mem.sh [SCRATCH]` | Optional, **rustc proxy**. It runs this crate over `db_sqlite::MemBackend` with the worked example, using two pools on one backend so that `Busy` contention is real. It skips with exit 0 if `../sqlite/scripts/proxy-build.sh` does not exist yet. |
+| `scripts/build-unproved.sh [RATTLE] [CHECKOUT] [OUT]` | **Real Rattle**, `rattle build --unproved` (no proofs). It compiles std, `db_schema`, `db_query`, this crate and `check/` from source in one command, then runs the check binary. It takes about 0.5 s with `build/rattle`. `RATTLE_FLAGS=-O3` is passed through. |
+| `scripts/integration-unproved.sh [RATTLE] [CHECKOUT] [OUT]` | **Real Rattle**, unproved. It builds and runs `integration/src/main.rs` over `../sqlite`'s `MemBackend`, compiled from its source as it stands. |
+| `scripts/proxy_strip.py SRC OUT` | The section-8 stripper. This crate is all `.rs`, so for this crate it only copies the files. |
+
+The self-check (`src/selfcheck.rs`, 92 checks) uses a scripted fake backend. The fake can return
+`Busy` a set number of times at `begin(Write)`, at `begin(Read)` or at commit, or on every k-th
+write begin. It has WAL-like snapshots and a single-writer rule. The checks cover:
+- queue FIFO order, bounds, close and drain, with 4 producers and 3 consumers checked by sum and
+  count, and blocked push and pop released by `close`;
+- ticket send, drop to `Closed`, cross-thread wait, `wait_timeout`, `try_take` and spent tickets;
+- backoff values and saturation;
+- get, count, select and migrate through the pool;
+- `Busy` at begin (retried, work runs once) and at commit (rolled back and rerun), and exhausted
+  attempts (exactly `max_attempts` begins);
+- read retries;
+- rollback on error and on a store-rule failure;
+- back-pressure (`QueueFull`, a blocking submit that waits, readers not blocked by the writer) and
+  `wait_timeout`;
+- shutdown: queued jobs finish, every later submit gives `Closed`, shutdown is idempotent, dropping
+  the last handle closes every connection, and shutdown can be called from inside a job;
+- a stress run: 8 threads × 60 mixed operations over 4 readers, with every 7th write begin `Busy`,
+  checked by the final count, distinct names and the transaction counter.
+
+## Status (what was run, with what)
+
+- **Rattle (2026-12-18, `build/rattle` and `build/stage2/rattle`, `--unproved`):** the crate
+  compiled on the first try with no source change, no errors and no warnings. The check binary
+  printed `self-check: all passed (92 checks)` in 30 of 30 runs in a row, and in 96 of 96 runs
+  done 8 at a time (with and without `-O3`). `integration-unproved.sh` over the real
+  `db_sqlite::MemBackend` printed `integration: all passed (13 checks)` in 22 of 22 runs, with
+  about 40 real `Busy` retries per run. Details and probes are in RATTLE-COMPILE.md. The crate
+  has no contracts, so antt was not used.
+- **rustc proxy (rustc 1.98.1, edition 2024):**
+  - Against a throwaway stub of `db_schema`/`db_query` built from DESIGN.md signatures (scratch
+    only, `$CASCABEL_SCRATCH/db/db_runtime/stub/`, not committed): it compiled with no warnings
+    and passed `self-check: all passed (92 checks)`. That included 40 copies run concurrently and
+    20 runs in a row.
+  - Against the real sibling sources: the committed `scripts/rustc-check.sh` ran end to end. It
+    built `schema/` and `query/` through their own `proxy-build.sh` scripts as they stood
+    mid-development, then this crate, and printed `self-check: all passed (92 checks)`, exit 0.
+    Earlier, against a hand-built scratch copy of the siblings, 30 of 30 repeated runs passed.
+  - Integration over the real `db_sqlite::MemBackend`: `sqlite/` had no `lib.rs` yet, so a scratch
+    `lib.rs` exposing only `mem.rs` was used. Result: `integration: all passed (13 checks)` in 30 of
+    30 runs, with about 40 real `Busy` retries per run between the two pools. The committed
+    `integration-mem.sh` has not run end to end, because `db_sqlite` has no `proxy-build.sh` yet.
+- Not run: the SQLite FFI backend under this runtime, and anything Bazel.
+
+## Deviations from DESIGN.md
+
+All of these add to the design; no specified signature was changed.
+- Extra public items: `ticket()` and `Reply<R>` (the producing half), `Ticket::ready`,
+  `Ticket::is_ready`, `default_retry()` and `selfcheck::self_check_counted()` (used by `check` to
+  print N).
+- Degenerate settings are raised: `readers: 0` to 1 (otherwise reads would hang), `queue_bound: 0`
+  to 1, and `max_attempts: 0` to one attempt.
+- Dropping the last `Db` clone runs `shutdown`, which blocks until queued jobs finish. If that drop
+  happens on a worker thread, that worker is detached, not joined.
+- `Db::migrate` also runs `check_rules` before commit, so every committed write transaction has
+  passed the store rules.
+- After `try_take` has returned `Some`, the ticket is spent, and `wait`/`try_take` give
+  `Misuse("ticket already taken")`.
+- If a job panics under rustc, its ticket resolves to `Closed`. If a worker thread dies, its queue
+  is closed and drained, so no ticket waits forever. In the Rattle dialect a panic aborts the
+  process, so this only matters for the proxy.
+
+## Former open risks for a Rattle build (all resolved by the 2026-12-18 compile)
+- `Box<dyn FnOnce(..) + Send>` compiles unchanged. In a `.rs` file the dialect quietly reads it as
+  `dyn FnOnce(..) + Send + Drop + Unconditional`. An explicit `+ Drop` is also accepted, but it is
+  not needed, so Rattle and the proxy share one spelling.
+- `thread::Builder::spawn` (`F: Unconditional + Drop`) accepts the worker closures.
+- `Condvar::wait_timeout`, `JoinHandle::thread().id()`, `ThreadId: PartialEq`,
+  `available_parallelism`, `Builder::name`/`stack_size` and the atomics all compile, and the
+  self-check exercises them.
+- The `macro_rules!` that generates methods inside `impl` blocks compiles.

@@ -1,0 +1,311 @@
+{
+  "schema": "cascabel-agent-status/1",
+  "root": "/workspace/cascabel",
+  "crates": [
+    {
+      "dir": "authz",
+      "crate": "cascabel_authz",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 9
+    },
+    {
+      "dir": "client/expr",
+      "crate": "client_expr",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 0
+    },
+    {
+      "dir": "client/js",
+      "crate": "client_js",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": false,
+      "build_file": true,
+      "problems": [
+        "no status.json or PROOF-STATUS.md"
+      ]
+    },
+    {
+      "dir": "client/runtime",
+      "crate": "client_runtime",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": false,
+      "build_file": true,
+      "problems": [
+        "no status.json or PROOF-STATUS.md"
+      ]
+    },
+    {
+      "dir": "client/shim",
+      "crate": "client_shim",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": false,
+      "build_file": true,
+      "problems": [
+        "no status.json or PROOF-STATUS.md"
+      ]
+    },
+    {
+      "dir": "client/wasm",
+      "crate": "client_wasm",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 0
+    },
+    {
+      "dir": "client/wasm_spec",
+      "crate": "wasm_spec",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 0
+    },
+    {
+      "dir": "config",
+      "crate": "cascabel_config",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": null,
+      "unproved_modules": null,
+      "proof_status_md": false,
+      "build_file": false,
+      "problems": [
+        "no status.json or PROOF-STATUS.md",
+        "no BUILD.bazel: nothing in this folder is proved"
+      ]
+    },
+    {
+      "dir": "core",
+      "crate": "cascabel_core",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 0
+    },
+    {
+      "dir": "db/query",
+      "crate": "db_query",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [
+        "backend",
+        "store",
+        "selfcheck"
+      ],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 0
+    },
+    {
+      "dir": "db/runtime",
+      "crate": "db_runtime",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": false,
+      "build_file": true,
+      "problems": [
+        "no status.json or PROOF-STATUS.md"
+      ]
+    },
+    {
+      "dir": "db/schema",
+      "crate": "db_schema",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [
+        "selfcheck"
+      ],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 0
+    },
+    {
+      "dir": "db/sqlite",
+      "crate": "db_sqlite",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": false,
+      "build_file": true,
+      "problems": [
+        "no status.json or PROOF-STATUS.md"
+      ]
+    },
+    {
+      "dir": "forms",
+      "crate": "cascabel_forms",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": false,
+      "build_file": true,
+      "problems": [
+        "no status.json or PROOF-STATUS.md"
+      ]
+    },
+    {
+      "dir": "json",
+      "crate": "cascabel_json",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 0
+    },
+    {
+      "dir": "scope",
+      "crate": "cascabel_scope",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": null,
+      "unproved_modules": null,
+      "proof_status_md": false,
+      "build_file": false,
+      "problems": [
+        "no status.json or PROOF-STATUS.md",
+        "no BUILD.bazel: nothing in this folder is proved"
+      ]
+    },
+    {
+      "dir": "server",
+      "crate": "cascabel",
+      "source": "none",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": false,
+      "build_file": true,
+      "problems": [
+        "no status.json or PROOF-STATUS.md"
+      ]
+    },
+    {
+      "dir": "ws",
+      "crate": "cascabel_ws",
+      "source": "PROOF-STATUS.md",
+      "verdict": null,
+      "proved": null,
+      "open": null,
+      "tested": null,
+      "axioms": [],
+      "unproved_modules": [],
+      "proof_status_md": true,
+      "build_file": true,
+      "problems": [
+        "no status.json: read PROOF-STATUS.md (prose; axioms and unproved modules here are from BUILD.bazel)"
+      ],
+      "planted_refused_md": 6
+    }
+  ]
+}

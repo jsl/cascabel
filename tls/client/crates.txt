@@ -1,0 +1,5 @@
+# Lines for tls/scripts/build.sh or root build.sh (paths relative to the repo root; prefix with $here/).
+# Library crate, in dependency order, for the CRATES=( ... ) array:
+cascabel_tls_client $here/tls/client/src/lib.rs core std cascabel_core cascabel_fetch cascabel_fetch_shell cascabel_mail cascabel_mailer cascabel_tls_pure cascabel_tls
+# Binary entry (binary_line):
+tls_client_check $here/tls/client/tests/client_check.rs core std cascabel_core cascabel_fetch cascabel_fetch_shell cascabel_mail cascabel_mailer cascabel_tls_pure cascabel_tls cascabel_tls_client

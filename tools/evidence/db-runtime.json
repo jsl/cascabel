@@ -1,0 +1,90 @@
+{
+  "contract_locks": {
+    "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+    "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9"
+  },
+  "exceptions": {
+    "//db/schema:db_schema": {
+      "--unproved-module": [
+        "selfcheck"
+      ]
+    },
+    "//db/schema:db_schema.tests": {
+      "--unproved-module": [
+        "selfcheck"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc.tests": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core.tests": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std.tests": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    }
+  },
+  "libraries": [
+    "//db/query:db_query",
+    "//db/query:db_query.tests",
+    "//db/runtime:db_runtime",
+    "//db/runtime:db_runtime.tests",
+    "//db/schema:db_schema",
+    "//db/schema:db_schema.tests",
+    "@@rattle+//library/access:access",
+    "@@rattle+//library/access:access.tests",
+    "@@rattle+//library/alloc:alloc",
+    "@@rattle+//library/alloc:alloc.tests",
+    "@@rattle+//library/core:core",
+    "@@rattle+//library/core:core.tests",
+    "@@rattle+//library/global:global",
+    "@@rattle+//library/global:global.tests",
+    "@@rattle+//library/heap:heap",
+    "@@rattle+//library/heap:heap.tests",
+    "@@rattle+//library/os:os",
+    "@@rattle+//library/os:os.tests",
+    "@@rattle+//library/std:std",
+    "@@rattle+//library/std:std.tests"
+  ],
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "target": "//db/runtime:db_runtime"
+}

@@ -1,0 +1,9 @@
+-- Proofs for crate `cascabel_mail_queue` (Rust dialect): only the default tactic, for the few
+-- goals the dialect leaves (a `requires` of std's getrandom).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

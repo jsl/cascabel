@@ -1,0 +1,9 @@
+# Entries the root build.sh needs for cascabel_crypto (`name path direct-deps...`, paths from
+# the repository root). Crates go into CRATES after cascabel_json; binaries into binary_line
+# and ALL_BINARIES. check-with-rattle.sh would add: "$out/crypto_check" and the crypto/broken
+# refusals (crypto/check-with-rattle.sh has the patterns).
+cascabel_crypto crypto/src/lib.rt core std
+cascabel_crypto_shell crypto/shell/src/lib.rs core std cascabel_crypto cascabel_json
+crypto_check crypto/tests/self_check.rs core std cascabel_crypto cascabel_authz
+crypto_example crypto/examples/minimal.rs core std cascabel_crypto cascabel_crypto_shell
+#! selfcheck crypto_example --review

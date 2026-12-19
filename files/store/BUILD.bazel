@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The files shell, in the Rust dialect (src/lib.rs): blob stores (disk, memory), tenant-scoped
+# reference rows through cascabel_scope, reference-counted deletion, describe(). No contracts
+# of its own. Compiled with real Rattle in --unproved mode by files/check-with-rattle.sh; not
+# built with Bazel yet: //scope has no BUILD.bazel (see files/crates.txt). If a dialect
+# construct gets no proof, add `proved = False`.
+rattle_library(
+    name = "cascabel_files_store",
+    deps = [
+        "//authz:cascabel_authz",
+        "//files:cascabel_files",
+        "//json:cascabel_json",
+        "//scope:cascabel_scope",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,221 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, length, ltb, not, take, true,
+    ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.List use get_elem?
+use Rattle.cascabel_json.crate.given as given
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, inil, icons, mnil, mcons
+from Rattle.cascabel_json.specs.Sizes use nodes, items_nodes, members_nodes, list_nodes, member_list_nodes, Below
+from Rattle.cascabel_json.specs.Numbers use number_state
+from Rattle.cascabel_json.specs.Strings use hex_fold, conts, unescaped
+from Rattle.cascabel_json.specs.Grammar use utf8_step, valid_utf8
+from Rattle.cascabel_json.specs.Grammar use Accepts, number_ok, items_of, members_of, all_digits, decimal, all_ws, list_eqb, distinct_keys
+from Rattle.cascabel_json.specs.Decoder use FramesBoundsOk, GramCtx, RemState
+from Rattle.cascabel_json.specs.Sorting use list_le, count_in, count_slice, Perm, key_of, SortedSlice, BlocksSorted
+from std.List use reverse
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.cascabel_json.specs.Grammar use encode as encode_spec, json_escape
+from Rattle.cascabel_json.specs.Encoding use pending, tasks_weight, items_weight, members_weight, items_part, members_part
+
+abbrev pub Json-impl-Drop-drop-size : given.Json-impl-Drop-drop-size-type {𝓁}
+Json-impl-Drop-drop-size = λ v. nodes v
+
+abbrev pub Member-impl-Drop-drop-size : given.Member-impl-Drop-drop-size-type {𝓁}
+Member-impl-Drop-drop-size = λ m. 1 + nodes m.1
+
+abbrev pub skip_ws : given.skip_ws-given {𝓁, _}
+skip_ws = record {
+  loop-i = λ now.
+      (now.args.pos ≤ now.i)
+        × ((now.args.pos ≤ length now.input.now) → now.i ≤ length now.input.now)
+        × ((now.args.pos ≤ length now.input.now) → all_ws (take (now.i - now.args.pos) (drop now.args.pos now.input.now)) ≡ true);
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub skip_digits : given.skip_digits-given {𝓁, _}
+skip_digits = record {
+  loop-j = λ now.
+      (now.args.i ≤ now.j)
+        × ((now.args.i ≤ length now.input.now) → now.j ≤ length now.input.now)
+        × ((now.args.i ≤ length now.input.now) → all_digits (take (now.j - now.args.i) (drop now.args.i now.input.now)) ≡ true);
+  loop-j-measure = λ now. length now.input - now.j;
+}
+
+abbrev pub bytes_equal : given.bytes_equal-given {𝓁, _}
+bytes_equal = record {
+  loop-i = λ now.
+      (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now)
+        × (list_eqb (drop now.i now.a.now) (drop now.i now.b.now) ≡ list_eqb now.a.now now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub key_le : given.key_le-given {𝓁, _}
+key_le = record {
+  loop-i = λ now.
+      (now.i ≤ length now.a.now) × (now.i ≤ length now.b.now)
+        × (list_le (drop now.i now.a.now) (drop now.i now.b.now) ≡ list_le now.a.now now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub literal : given.literal-given {𝓁, _}
+literal = record {
+  loop-k = λ now.
+      (now.k ≤ length now.word.now) × (now.pos + now.k ≤ length now.input.now)
+        × (take now.k (drop now.pos now.input.now) ≡ take now.k now.word.now);
+  loop-k-measure = λ now. length now.word - now.k;
+}
+
+abbrev pub hex4 : given.hex4-given {𝓁, _}
+hex4 = record {
+  loop-k = λ now. (now.k ≤ 4) × (now.value < 16 ^ now.k) × (now.at ≤ length now.input.now)
+      × ((0 < now.k) → now.at + now.k ≤ length now.input.now)
+      × (hex_fold 4 0 (drop now.at now.input.now) ≡ hex_fold (4 - now.k) now.value (drop (now.at + now.k) now.input.now));
+  loop-k-measure = λ now. 4 - now.k;
+}
+
+abbrev pub utf8_sequence : given.utf8_sequence-given {𝓁, _}
+utf8_sequence = record {
+  loop-k = λ now. (1 ≤ now.k) × (now.k ≤ now.n) × (2 ≤ now.n) × (now.n ≤ 4) × (now.i + now.k ≤ length now.input.now)
+      × (utf8_step (drop now.i now.input.now) ≡ conts (now.n - now.k) now.low now.high (drop (now.i + now.k) now.input.now));
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub parse_string : given.parse_string-given {𝓁, _}
+parse_string = record {
+  loop-i = λ now. (now.start < now.i) × (now.i ≤ length now.input.now) × (now.len ≡ length now.input.now)
+      × ((P : List ℕ) × (drop (now.start + 1) now.input.now ≡ P ++ drop now.i now.input.now)
+           × (unescaped P ≡ Some now.out) × (valid_utf8 now.out ≡ true));
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub find_duplicate : given.find_duplicate-given {𝓁, _}
+find_duplicate = record {
+  loop-k = λ now.
+      (1 ≤ now.k)
+        × (0 < length now.order → now.k ≤ length now.order)
+        × ((idx : ℕ) → now.found ≡ Some idx → distinct_keys (members_of now.members.now) ≡ false)
+        × (now.found ≡ None → (r : ℕ) → 1 ≤ r → r < now.k → (a b : ℕ)
+             → get_elem? now.order (r - 1) ≡ Some a → get_elem? now.order r ≡ Some b
+             → (key_of now.members.now a ≡ key_of now.members.now b → ⊥));
+  loop-k-measure = λ now. length now.order - now.k;
+}
+
+abbrev pub impl-Stack-unwind : given.impl-Stack-unwind-given {𝓁, _}
+impl-Stack-unwind = record {
+  frames = λ now. ⊤;
+  frames-measure = λ now. length now.stack.frames;
+}
+
+abbrev pub push_decimal : given.push_decimal-given {𝓁, _}
+push_decimal = record {
+  digits = λ now. ((now.digits ≡ []) × (now.rest ≡ now.n)) ⊎ ((0 < now.rest) × (all_digits (reverse now.digits) ≡ true));
+  digits-measure = λ now. now.rest;
+  reversed = λ now. now.out.old ++ reverse now.digits ≡ now.args.out.old ++ reverse now.digits-initial;
+  reversed-measure = λ now. length now.digits;
+}
+
+abbrev pub dispose_members : given.dispose_members-given {𝓁, _}
+dispose_members = record {
+  members = λ now. ⊤;
+  members-measure = λ now. length now.members;
+}
+
+abbrev pub decode_with : given.decode_with-given {𝓁, _}
+decode_with = record {
+  scan = λ now.
+      (now.pos ≤ length now.input.now) × (now.len ≡ length now.input.now)
+        × (now.stack.limit ≡ now.fields_of-limits.max_depth)
+        × FramesBoundsOk now.limits (reverse now.stack.frames)
+        × GramCtx (reverse now.stack.frames) now.expect (take now.pos now.input.now)
+        × ((V : JValue) → Accepts now.limits now.input.now V → RemState now.limits (reverse now.stack.frames) now.expect (drop now.pos now.input.now));
+  scan-measure = λ now. length now.input + 1 - now.pos;
+}
+
+abbrev pub push_all : given.push_all-given {𝓁, _}
+push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub dispose_all : given.dispose_all-given {𝓁, _}
+dispose_all = record {
+  work = λ now. ⊤;
+  work-measure = λ now. list_nodes now.work;
+  items = λ now. list_nodes now.work + list_nodes now.items ≡ list_nodes now.work-initial + list_nodes now.items-initial;
+  items-measure = λ now. length now.items;
+  members = λ now.
+      list_nodes now.work + member_list_nodes now.members ≤ list_nodes now.work-initial + member_list_nodes now.members-initial;
+  members-measure = λ now. length now.members;
+}
+
+abbrev pub sorted_by_key : given.sorted_by_key-given {𝓁, _}
+sorted_by_key = record {
+  loop-k = λ now.
+      (now.n ≡ length now.members.now) × (now.k ≤ now.n) × (length now.order ≡ now.k) × Below now.n now.order
+        × ((x : ℕ) → count_in x now.order ≡ cond (ltb x now.k) 1 0);
+  loop-k-measure = λ now. now.n - now.k;
+  passes = λ now.
+      (now.n ≡ length now.members.now) × (1 ≤ now.width) × (length now.order ≡ now.n) × Below now.n now.order
+        × Perm now.n now.order × BlocksSorted now.members.now now.order now.width now.n;
+  passes-measure = λ now. now.n - now.width;
+  runs = λ now.
+      (now.n ≡ length now.members.now) × (1 ≤ now.width) × (length now.order ≡ now.n) × Below now.n now.order
+        × Perm now.n now.order × BlocksSorted now.members.now now.order now.width now.n
+        × (now.low ≤ now.n) × (length now.merged ≡ now.low) × Below now.n now.merged
+        × ((x : ℕ) → x < now.n → count_in x now.merged ≡ count_slice x now.order 0 now.low)
+        × BlocksSorted now.members.now now.merged (2 * now.width) now.low
+        × ((now.low < now.n) → (q : ℕ) × (now.low ≡ q * (2 * now.width)));
+  runs-measure = λ now. now.n - now.low;
+  merge = λ now.
+      (now.n ≡ length now.members.now) × (1 ≤ now.width) × (length now.order ≡ now.n) × Below now.n now.order
+        × Perm now.n now.order × BlocksSorted now.members.now now.order now.width now.n
+        × (now.low ≤ now.i) × (now.i ≤ now.mid) × (now.mid ≤ now.j) × (now.j ≤ now.high) × (now.high ≤ now.n)
+        × (now.low < now.high)
+        × (length now.merged ≡ now.low + (now.i - now.low) + (now.j - now.mid)) × Below now.n now.merged
+        × ((x : ℕ) → x < now.n → count_in x now.merged + count_slice x now.order now.i now.mid + count_slice x now.order now.j now.high ≡ count_slice x now.order 0 now.high)
+        × BlocksSorted now.members.now now.merged (2 * now.width) now.low
+        × SortedSlice now.members.now now.merged now.low (length now.merged)
+        × ((p a : ℕ) → now.low ≤ p → p < length now.merged → get_elem? now.merged p ≡ Some a
+             → ((now.i < now.mid → (b : ℕ) → get_elem? now.order now.i ≡ Some b → list_le (key_of now.members.now a) (key_of now.members.now b) ≡ true)
+                  × (now.j < now.high → (b : ℕ) → get_elem? now.order now.j ≡ Some b → list_le (key_of now.members.now a) (key_of now.members.now b) ≡ true)))
+        × SortedSlice now.members.now now.order now.low now.mid
+        × SortedSlice now.members.now now.order now.mid now.high
+        × ((q : ℕ) × (now.low ≡ q * (2 * now.width)))
+        × (now.mid ≡ cond (ltb (now.low + now.width) now.n) (now.low + now.width) now.n)
+        × (now.high ≡ cond (ltb (now.mid + now.width) now.n) (now.mid + now.width) now.n);
+  merge-measure = λ now. (now.mid - now.i) + (now.high - now.j);
+}
+
+abbrev pub number_text_ok : given.number_text_ok-given {𝓁, _}
+number_text_ok = record {
+  loop-b = λ now. number_state now.state now.b-iterator ≡ number_ok now.text.now;
+}
+
+abbrev pub encode : given.encode-given {𝓁, _}
+encode = record {
+  tasks = λ now. now.out ++ pending now.tasks ≡ encode_spec now.value.now;
+  tasks-measure = λ now. tasks_weight now.tasks;
+  loop-i = λ now. (now.i ≤ length now.items.now)
+      × (pending now.tasks ≡ items_part now.i now.items.now ++ pending now.tasks-initial)
+      × (tasks_weight now.tasks + items_weight (items_of (take now.i now.items.now))
+           ≤ tasks_weight now.tasks-initial + items_weight (items_of now.items.now));
+  loop-i-measure = λ now. now.i;
+  loop-i-in-Object = λ now. (now.i ≤ length now.members.now)
+      × (pending now.tasks ≡ members_part now.i now.members.now ++ pending now.tasks-initial)
+      × (tasks_weight now.tasks + members_weight (members_of (take now.i now.members.now))
+           ≤ tasks_weight now.tasks-initial + members_weight (members_of now.members.now));
+  loop-i-in-Object-measure = λ now. now.i;
+}
+
+abbrev pub push_string : given.push_string-given {𝓁, _}
+push_string = record {
+  loop-b = λ now. now.out.old ++ json_escape now.b-iterator ≡ now.args.out.old ++ (34 ∷ json_escape now.text.now);
+}
+
+abbrev pub digits_value : given.digits_value-given {𝓁, _}
+digits_value = record {
+  loop-b = λ now. (decimal now.value now.b-iterator ≡ decimal 0 now.text.now)
+      × (all_digits now.text.now ≡ all_digits now.b-iterator);
+}

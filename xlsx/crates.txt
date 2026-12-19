@@ -1,0 +1,8 @@
+# The lines the root build.sh needs for xlsx/ (NAME PATH DEP...; see tools/agent/README.md).
+crate cascabel_xlsx xlsx/src/lib.rt core std cascabel_money cascabel_civil
+bin xlsx_check xlsx/tests/self_check.rs core std cascabel_money cascabel_civil cascabel_xlsx
+crate cascabel_xlsx_lists xlsx/lists/src/lib.rs core std cascabel_core cascabel_json cascabel cascabel_authz db_schema db_query cascabel_lists cascabel_lists_web cascabel_xlsx
+bin xlsx_lists_check xlsx/lists/tests/self_check.rs core std cascabel_core cascabel_json cascabel cascabel_authz db_schema db_query db_sqlite cascabel_lists cascabel_lists_web cascabel_xlsx cascabel_xlsx_lists
+bin xlsx_example xlsx/examples/export.rs core std cascabel_money cascabel_civil cascabel_xlsx
+#! selfcheck xlsx_example --self-check
+#! expect xlsx_example xlsx example: 5 checks, 0 failed

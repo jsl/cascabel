@@ -1,0 +1,10 @@
+# The lines the root build.sh needs for oauth/ (NAME PATH DEP...; see tools/agent/README.md).
+# cascabel_oauth goes after cascabel_fetch, cascabel_crypto and cascabel_json in CRATES;
+# cascabel_oauth_shell after cascabel_fetch_shell and cascabel_observe. The self-check runs a
+# loopback fake provider on 127.0.0.1 (ports from OAUTH_TEST_PORTS, default 4880-4889).
+crate cascabel_oauth oauth/src/lib.rt core std cascabel_core cascabel_json cascabel_crypto cascabel_fetch
+crate cascabel_oauth_shell oauth/shell/src/lib.rs core std cascabel_core cascabel_json cascabel_crypto cascabel_fetch cascabel_fetch_shell cascabel_observe cascabel_oauth
+bin oauth_check oauth/tests/self_check.rs core std cascabel_core cascabel_json cascabel_crypto cascabel_fetch cascabel_fetch_shell cascabel_observe cascabel_oauth cascabel_oauth_shell
+bin oauth_example oauth/examples/minimal.rs core std cascabel_core cascabel_json cascabel_crypto cascabel_fetch cascabel_fetch_shell cascabel_observe cascabel_oauth cascabel_oauth_shell
+#! selfcheck oauth_example
+#! expect oauth_example example: ok

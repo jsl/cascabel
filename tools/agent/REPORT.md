@@ -1,0 +1,99 @@
+# The `tools/agent/check` report
+
+One JSON document per run (`schema: "cascabel-agent-check/1"`), on stdout by default,
+also written with `--out FILE`; `--md` prints the same content as Markdown. The JSON Schema
+is [`report.schema.json`](report.schema.json); real reports are in [`samples/`](samples/).
+The exit status is the gate: **0** passed, **1** a step failed, **2** usage or environment.
+
+Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the details.
+
+## Top level
+
+| Field | Meaning |
+|---|---|
+| `target` | The folder checked, relative to the repository root |
+| `commit`, `started`, `seconds` | `git rev-parse --short HEAD` (null outside git), UTC start, wall time |
+| `mode` | `full`, or `fast` (`--fast`: no verified build, so nothing about contracts is known) |
+| `only` | The `--only` names |
+| `out` | Where builds and logs went (`CASCABEL_AGENT_OUT`, default `ROOT/build/agent`) |
+| `steps` | One entry per step, always all six, in order (below) |
+| `proof` | One entry per crate of the folder (below) |
+| `diagnostics` | Every diagnostic of every step, with `phase` = the step's name |
+| `changed_contracts` | Lock differences (`class` added/removed/changed, `key`, `reason`, `dir`) |
+| `lint` | Counts of `warn` and `info` findings |
+| `next_actions` | What to do, most blocking first (below) |
+| `gate` | `passed`, `failed_steps`, `meaning` |
+
+## Steps
+
+| `name` | What runs | `failed` when |
+|---|---|---|
+| `build` | The unproved build: `build.sh core_check` for the standard library, then `interface`/`bodies`/`object` for each crate the folder needs (build.sh's table plus the folder's `crates.txt`) and `rattle build --unproved` for each binary | any compiler step exits non-zero (`error`: the environment is broken, e.g. no compiler) |
+| `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, or a `#! expect` text missing |
+| `broken` | Each `broken/*.rs`/`*.rt`, built as a binary when it has a valid `// expect: TEXT` header ([format](README.md#must-not-compile-demos-the--expect-header)) | any demo is not `refused`: it compiles (`accepted`), is refused without every TEXT or with another error count than `// errors: N` (`wrong-error`), has no header (`unchecked`), a malformed one (`bad-header`), or cannot be built (`error`) |
+| `verify` | `./verify.sh //DIR:TARGET...` for each `rattle_*` rule in the folder's `BUILD.bazel` | a target is not `proved` (or `built unproved` for `proved = False`) |
+| `planted` | With `--planted`: each bug of `planted.json` on a copy inside the module, then `bazel build` | a bug is `accepted`, `invalid` (failed without a goal or checker error) or `did-not-apply` |
+| `contracts` | `tools/contracts`: surface counts, `lint`, `lock --check` | the lock differs, a tool crashed, or (`--strict-lint`) a lint warning |
+
+Each step has `status` (`passed`, `failed`, `error`, `skipped`), `seconds`, a one-line
+`summary`, its `diagnostics`, and step-specific fields: `build.log` and `build.commands`;
+`selfcheck.results[]` (`binary`, `args`, `exit`, `checks` (null when the binary prints no
+`N checks, M failed` line), `failed`, `failures`, `log`); `broken.results[]` (`file`, `status`
+`refused`/`accepted`/`wrong-error`/`unchecked`/`bad-header`/`error`, `expect`, `missing`,
+`first_error`, `reason`) and `broken.counts` (`total` and one count per status, `-` as `_`);
+`verify.crates[]` (as `proof` below, plus `log`); `planted.results[]` (`name`, `status`,
+`first_goal_or_error`); `contracts.crates[]` (`surface`, `lint[]`, `lock`, `trust`).
+A skipped step says why in `summary` (`--fast`, no BUILD.bazel, the build failed first).
+
+## Diagnostics
+
+| Field | Meaning |
+|---|---|
+| `tool` | `rattle` (compiler, and the `contracts`/`theorem` steps inside Bazel), `antt`, `bazel` |
+| `file`, `line`, `column` | From the `-->` line (relative to the repository or module root); null when the tool printed none |
+| `kind` | Stable classification, below |
+| `code` | The tool's own code where it prints one (antt: `TypeMismatch`, `Scope`, ...) |
+| `message` | The first line, verbatim |
+| `hint` | `did you mean ...`, the compiler's `note:` lines, or a fixed hint for the kind |
+| `step`, `target` | The Bazel step (`contracts`, `theorem`, ...) and target, or the build step (`interface`, `bodies`, `object`, `link`) |
+| `function`, `goals[]` | For `open-goals`: the function's theorem name (`impl-Level-new`) and each goal: `name`, `line`, `statement`, the checker's first `advice` line, and `counterexample` (true when the checker printed values for which the hypotheses hold and the goal fails: the goal is false as written) |
+
+Kinds: `open-goals`, `linearity`, `type-mismatch`, `contract-name`, `contract-layout`,
+`unresolved-name`, `private-field`, `no-method`, `missing-trait`, `visibility`, `dialect`,
+`include`, `not-analysed`, `antt-<code>` for antt, and `error` for any message the parser
+does not know (kept verbatim, never dropped).
+
+## Proof status (`proof[]`)
+
+| Field | Meaning |
+|---|---|
+| `crate`, `dir`, `target` | Crate (Bazel target) name, folder, label |
+| `verdict` | `proved`, `built_unproved` (`proved = False`), `fails`, `blocked`, `not_analysed`, `not_run` (fast, or the build failed), `no_build_file` |
+| `failed_step` | For `fails`: `contracts`, `theorem`, `typing`, ... (comma-separated when several) |
+| `blocked_by` | For `blocked`: the crates below that failed |
+| `axioms`, `unproved_modules` | Read by verify.sh from the theorem command Bazel runs; from BUILD.bazel when verify did not run |
+| `open_goals` | `{function: [goal]}`, deduplicated (the `.tests` crate repeats the crate's goals) |
+| `contracted` | Every `.rt` function with `requires`/`ensures`/`#[total]` and every struct with a ghost invariant |
+| `proved` | All of `contracted` when the verdict is `proved`; when only the theorem step failed and every failure is a goal, those without an open goal; else empty |
+| `open` | One line per function with open goals, or why the whole crate is open |
+
+`proved` means: a verified build of this target exited 0 in this run. It is never inferred
+from text.
+
+## Next actions
+
+Objects `{action, text}` plus `file`, `line`, `function`, `goals`, `kind` where they apply.
+`action` codes, stable for tooling: `nothing-to-build`, `fix-compile-error`, `fix-build`,
+`fix-selfcheck`, `demo-accepted`, `demo-wrong-error`, `demo-unchecked`, `demo-bad-header`,
+`demo-error`, `false-goal` (the checker printed
+values that break a goal), `open-goals`, `step-fails`, `blocked`, `not-analysed`,
+`review-trust` (axioms or unproved modules), `verify-not-run`, `planted-accepted`,
+`planted-invalid`, `planted-stale`, `tool-error`, `review-contract-change` (a person must
+approve, then `lock.py` re-locks), `lint-warning`, `adopt-lock`.
+
+## Gate
+
+`gate.passed` is true when the build passed and no step `failed` or ended in `error`.
+Lint warnings and a missing lock do not fail it (they become next actions) unless
+`--strict-lint`. In `--fast` mode `gate.meaning` says that no contract was checked: a fast
+pass is evidence of types and linearity only.

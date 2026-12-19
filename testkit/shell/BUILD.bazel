@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The test kit's shell, in the Rust dialect: the in-process client, HTML tree, factories,
+# policy matrix, widget driver, properties and reports. Tested, not proved: the dialect would be
+# proved safe without handwritten proofs, but this target has not been built with Bazel (the
+# unproved route is ../check-with-rattle.sh), so it is marked proved = False until it is.
+# Test code only: visible to examples and to tests.
+rattle_library(
+    name = "cascabel_testkit_shell",
+    proved = False,
+    deps = [
+        "//authz:cascabel_authz",
+        "//client/expr:client_expr",
+        "//core:cascabel_core",
+        "//db/schema:db_schema",
+        "//json:cascabel_json",
+        "//server:cascabel",
+        "//testkit:cascabel_testkit",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

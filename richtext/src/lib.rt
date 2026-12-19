@@ -1,0 +1,467 @@
+// cascabel_richtext: user-written Markdown rendered to core's typed `Html`, as plain Rattle
+// with contracts. USAGE.md is the guide for app authors, docs/richtext.md the grammar and the
+// deviations from CommonMark, PROOF-STATUS.md what a verified build has checked.
+//
+// User text (comments, descriptions, notes) is the classic source of cross-site scripting.
+// This crate never makes markup from bytes: the parser produces a flat list of `Event`s, and
+// the renderer turns them into `Html` only through core's constructors (`Html::text`,
+// `Html::element`, `Html::void_element`, `Attrs::url` with an `Href`). There is no call of
+// `dangerous_raw_html` and no string concatenation of markup anywhere in the crate. Raw HTML
+// in the input is text: `<script>` arrives in the page as `&lt;script&gt;`.
+//
+// The renderer's contract is the allow-list: every output is derived by the `specs.IsRich`
+// grammar for the app's `Policy`, whose only element names are p, h2-h4, em, strong, code,
+// pre, ul, ol, li, div, a, br and hr, and whose only attribute names are href (an `Href` that
+// passed core's `href_ok`), rel (fixed to `nofollow noopener ugc`) and class (two fixed forms).
+// `specs.rich_markup` proves that every such output is also core's `IsMarkup`.
+//
+// Modules:
+//   text      byte helpers (bounds-safe reads, classes of bytes)
+//   entity    character references (`&amp;`, `&#123;`, `&#x1F600;`) and UTF-8 encoding
+//   sink      the bounded event list the parser writes into (`Doc`'s cap by type)
+//   inline    emphasis, code spans, links, escapes, breaks inside one block of text
+//   block     the line-based block parser: containers, leaves, lists, code blocks
+//   render    events to `Html` (the allow-list proof)
+//   plain     the text of a document with no markup, for previews and subject lines
+//   describe  the review table and JSON of a policy
+// Types that contracts cite (`Policy`, `Kind`, `Event`, `Doc`, `Error`) are defined here.
+
+#![targets("x86_64-linux")]
+
+use cascabel_core::Href;
+
+pub mod text;
+pub mod entity;
+pub mod sink;
+pub mod inline;
+pub mod block;
+pub mod render;
+pub mod plain;
+pub mod describe;
+
+pub use render::{check, render_doc, to_html, is_plain};
+pub use block::parse;
+pub use plain::{plain_line, plain_text};
+pub use describe::{describe_json, describe_markdown};
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+/// The deepest nesting of containers and inline elements any policy may allow.
+pub const MAX_DEPTH: usize = 16;
+/// The largest input any policy may accept, in bytes (1 MiB).
+pub const HARD_MAX_INPUT: usize = 1048576;
+/// The most events any policy may let a document have.
+pub const HARD_MAX_NODES: usize = 200000;
+/// The fewest events a policy may allow (a paragraph of text).
+pub const MIN_NODES: usize = 3;
+/// The most emphasis openers that wait for a closer in one block of text; a delimiter
+/// beyond them is literal text. Each closer looks back at most this far.
+pub const MAX_OPENERS: usize = 64;
+/// A run of `*` or `_` longer than this is literal text.
+pub const MAX_DELIM_RUN: usize = 16;
+/// The longest link destination, in bytes; a longer one is not a link.
+pub const MAX_DEST: usize = 512;
+/// The longest link title, in bytes; a longer one is not a link.
+pub const MAX_TITLE: usize = 256;
+/// The longest backtick run that can open a code span.
+pub const MAX_TICKS: usize = 32;
+/// The longest code block language token.
+pub const MAX_LANG: usize = 32;
+/// The longest list item number (`123456789.`).
+pub const MAX_ORDINAL_DIGITS: usize = 9;
+/// The deepest parenthesis nesting inside a link destination.
+pub const MAX_PARENS: usize = 32;
+
+/// The class of a block quote's `div` (core has no `blockquote` element).
+pub const QUOTE_CLASS: &[u8] = b"blockquote";
+/// What every user link carries in `rel`.
+pub const LINK_REL: &[u8] = b"nofollow noopener ugc";
+/// What precedes a code block's language in its `class`.
+pub const LANGUAGE_PREFIX: &[u8] = b"language-";
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// What can go wrong, each with a stable machine-readable code. Rendering itself never fails:
+/// only input above the policy's size is refused, and a policy that cannot hold is refused
+/// when it is declared.
+#[derive(Drop, Clone, Copy)]
+pub enum Error {
+    /// The input is longer than the policy's `max_input`.
+    TooLarge,
+    /// A heading floor outside 2..=4 (user content may never make an `h1`).
+    BadHeadingFloor,
+    /// A size limit above the crate's hard limit, or a node limit below `MIN_NODES`.
+    BadLimit,
+}
+
+impl Error {
+    /// The stable code of this error, for reports and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::TooLarge => "too_large",
+            Error::BadHeadingFloor => "bad_heading_floor",
+            Error::BadLimit => "bad_limit",
+        }
+    }
+
+    /// A sentence for a person.
+    #[total]
+    pub fn message(&self) -> &'static str {
+        match self {
+            Error::TooLarge => "the text is longer than this field allows",
+            Error::BadHeadingFloor => "a heading floor must be 2, 3 or 4",
+            Error::BadLimit => "a limit is above the hard limit or below the minimum",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Policy
+// ---------------------------------------------------------------------------
+
+/// What one field of an app accepts: which constructs are on, the heading floor, and the
+/// limits. Fields are private; the constructors give a valid policy and the setters check,
+/// so holding a `Policy` is the evidence that its floor is 2 to 4 and its limits are within
+/// the hard limits. Emphasis, strong emphasis and line breaks are always on; images and raw
+/// HTML are never on (an image is its alt text, raw HTML is text).
+#[derive(Drop, Clone, Copy)]
+pub struct Policy {
+    links: bool,
+    headings: bool,
+    heading_floor: usize,
+    lists: bool,
+    quotes: bool,
+    code: bool,
+    rules: bool,
+    max_input: usize,
+    max_nodes: usize,
+    max_depth: usize,
+    ghost ok: {
+        (2 ≤ heading_floor) × (heading_floor ≤ 4) × (max_depth ≤ types.MAX_DEPTH)
+          × (max_input ≤ types.HARD_MAX_INPUT) × (max_nodes ≤ types.HARD_MAX_NODES)
+          × (types.MIN_NODES ≤ max_nodes)
+    },
+}
+
+impl Policy {
+    /// For a comment: links, lists, quotes, code; no headings, no rules. 16 KiB, 4,000 events,
+    /// depth 8.
+    #[total]
+    pub fn comment() -> Policy
+        ensures { result.headings ≡ false }
+        ensures { result.links ≡ true }
+    {
+        Policy {
+            links: true, headings: false, heading_floor: 3, lists: true, quotes: true, code: true,
+            rules: false, max_input: 16384, max_nodes: 4000, max_depth: 8,
+        }
+    }
+
+    /// For a longer document (a description, a note): everything on, headings from `h2`.
+    /// 256 KiB, 50,000 events, depth 12.
+    #[total]
+    pub fn document() -> Policy
+        ensures { result.heading_floor ≡ 2 }
+        ensures { result.headings ≡ true }
+    {
+        Policy {
+            links: true, headings: true, heading_floor: 2, lists: true, quotes: true, code: true,
+            rules: true, max_input: 262144, max_nodes: 50000, max_depth: 12,
+        }
+    }
+
+    /// Emphasis, inline code and line breaks only: no links, no blocks but paragraphs.
+    /// 4 KiB, 1,000 events, depth 4.
+    #[total]
+    pub fn inline_only() -> Policy
+        ensures { result.links ≡ false }
+        ensures { result.headings ≡ false }
+    {
+        Policy {
+            links: false, headings: false, heading_floor: 4, lists: false, quotes: false, code: true,
+            rules: false, max_input: 4096, max_nodes: 1000, max_depth: 4,
+        }
+    }
+
+    /// Links on or off.
+    #[total]
+    pub fn with_links(mut self, on: bool) -> Policy
+        ensures { result.links ≡ on }
+    {
+        self.links = on;
+        self
+    }
+
+    /// Lists on or off.
+    #[total]
+    pub fn with_lists(mut self, on: bool) -> Policy
+        ensures { result.lists ≡ on }
+    {
+        self.lists = on;
+        self
+    }
+
+    /// Block quotes on or off.
+    #[total]
+    pub fn with_quotes(mut self, on: bool) -> Policy
+        ensures { result.quotes ≡ on }
+    {
+        self.quotes = on;
+        self
+    }
+
+    /// Code spans and code blocks on or off.
+    #[total]
+    pub fn with_code(mut self, on: bool) -> Policy
+        ensures { result.code ≡ on }
+    {
+        self.code = on;
+        self
+    }
+
+    /// Horizontal rules on or off.
+    #[total]
+    pub fn with_rules(mut self, on: bool) -> Policy
+        ensures { result.rules ≡ on }
+    {
+        self.rules = on;
+        self
+    }
+
+    /// Headings off.
+    #[total]
+    pub fn without_headings(mut self) -> Policy
+        ensures { result.headings ≡ false }
+    {
+        self.headings = false;
+        self
+    }
+
+    /// Headings on, the highest being `h{floor}`: `#` gives `h{floor}`, `##` the next, and
+    /// so on up to `h4`. `Err(BadHeadingFloor)` exactly when `floor` is not 2, 3 or 4.
+    #[total]
+    pub fn with_headings(mut self, floor: usize) -> Result<Policy, Error>
+        ensures refused { result ≡ Err types.Error.BadHeadingFloor ↔ ((floor < 2) ⊎ (4 < floor)) }
+        ensures kept { (p : types.Policy) → result ≡ Ok p → (p.heading_floor ≡ floor) × (p.headings ≡ true) }
+    {
+        if floor < 2 || floor > 4 {
+            return Err(Error::BadHeadingFloor);
+        }
+        self.headings = true;
+        self.heading_floor = floor;
+        Ok(self)
+    }
+
+    /// The size limits. `Err(BadLimit)` when any is above its hard limit (`HARD_MAX_INPUT`,
+    /// `HARD_MAX_NODES`, `MAX_DEPTH`) or `max_nodes` is below `MIN_NODES`.
+    #[total]
+    pub fn with_limits(mut self, max_input: usize, max_nodes: usize, max_depth: usize) -> Result<Policy, Error>
+        ensures refused {
+            result ≡ Err types.Error.BadLimit ↔ ((types.HARD_MAX_INPUT < max_input) ⊎ (types.HARD_MAX_NODES < max_nodes)
+              ⊎ (max_nodes < types.MIN_NODES) ⊎ (types.MAX_DEPTH < max_depth))
+        }
+        ensures kept {
+            (p : types.Policy) → result ≡ Ok p
+              → (p.max_input ≡ max_input) × (p.max_nodes ≡ max_nodes) × (p.max_depth ≡ max_depth)
+        }
+    {
+        if max_input > HARD_MAX_INPUT || max_nodes > HARD_MAX_NODES || max_nodes < MIN_NODES || max_depth > MAX_DEPTH {
+            return Err(Error::BadLimit);
+        }
+        self.max_input = max_input;
+        self.max_nodes = max_nodes;
+        self.max_depth = max_depth;
+        Ok(self)
+    }
+
+    #[total]
+    pub fn links(&self) -> bool
+        ensures { result ≡ self.now.links }
+    {
+        self.links
+    }
+
+    #[total]
+    pub fn headings(&self) -> bool
+        ensures { result ≡ self.now.headings }
+    {
+        self.headings
+    }
+
+    /// Never below 2 and never above 4.
+    #[total]
+    pub fn heading_floor(&self) -> usize
+        ensures { result ≡ self.now.heading_floor }
+        ensures floor { (2 ≤ result) × (result ≤ 4) }
+    {
+        self.heading_floor
+    }
+
+    #[total]
+    pub fn lists(&self) -> bool
+        ensures { result ≡ self.now.lists }
+    {
+        self.lists
+    }
+
+    #[total]
+    pub fn quotes(&self) -> bool
+        ensures { result ≡ self.now.quotes }
+    {
+        self.quotes
+    }
+
+    #[total]
+    pub fn code(&self) -> bool
+        ensures { result ≡ self.now.code }
+    {
+        self.code
+    }
+
+    #[total]
+    pub fn rules(&self) -> bool
+        ensures { result ≡ self.now.rules }
+    {
+        self.rules
+    }
+
+    /// Never above `HARD_MAX_INPUT`.
+    #[total]
+    pub fn max_input(&self) -> usize
+        ensures { result ≡ self.now.max_input }
+        ensures bounded { result ≤ types.HARD_MAX_INPUT }
+    {
+        self.max_input
+    }
+
+    /// Between `MIN_NODES` and `HARD_MAX_NODES`.
+    #[total]
+    pub fn max_nodes(&self) -> usize
+        ensures { result ≡ self.now.max_nodes }
+        ensures bounded { (types.MIN_NODES ≤ result) × (result ≤ types.HARD_MAX_NODES) }
+    {
+        self.max_nodes
+    }
+
+    /// Never above `MAX_DEPTH`.
+    #[total]
+    pub fn max_depth(&self) -> usize
+        ensures { result ≡ self.now.max_depth }
+        ensures bounded { result ≤ types.MAX_DEPTH }
+    {
+        self.max_depth
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The document: a flat list of events
+// ---------------------------------------------------------------------------
+
+/// What an `Open` event starts (each is ended by a `Close`).
+#[derive(Drop, Clone, Copy)]
+pub enum Kind {
+    /// `<p>`.
+    Paragraph,
+    /// A paragraph of a tight list item: its content with no element around it.
+    TightParagraph,
+    /// A heading of the given level, already moved down by the policy's floor (2 to 4).
+    Heading(usize),
+    /// A block quote, `<div class="blockquote">`.
+    Quote,
+    /// `<ul>`.
+    BulletList,
+    /// `<ol>`.
+    OrderedList,
+    /// `<li>`.
+    Item,
+    /// `<em>`.
+    Emphasis,
+    /// `<strong>`.
+    Strong,
+}
+
+/// One step of a document. Text is kept as bytes and escaped only by core's `Html::text`; a
+/// link holds a core `Href`, so it was checked by `Href::parse` when it was made.
+#[derive(Drop)]
+pub enum Event {
+    /// Starts an element; the next unmatched `Close` ends it.
+    Open(Kind),
+    /// Starts a link to the `Href`; the next unmatched `Close` ends it.
+    Link(Href),
+    /// Ends the innermost open element or link.
+    Close,
+    /// Text, as the user wrote it (after escapes and character references).
+    Text(Vec<u8>),
+    /// An inline code span's text.
+    Code(Vec<u8>),
+    /// A code block: its language token (maybe empty) and its text.
+    CodeBlock(Vec<u8>, Vec<u8>),
+    /// A line break inside a paragraph that the browser may reflow (a newline).
+    SoftBreak,
+    /// A forced line break, `<br>`.
+    HardBreak,
+    /// A horizontal rule, `<hr>`.
+    Rule,
+}
+
+/// A parsed document: its events, never more than its cap (the policy's `max_nodes`), and
+/// whether the parser met the cap (then `to_html` renders the whole input as one paragraph of
+/// text instead, so nothing is silently lost).
+#[derive(Drop)]
+pub struct Doc {
+    events: Vec<Event>,
+    cap: usize,
+    overflowed: bool,
+    ghost bounded: { (length events ≤ cap) × (cap ≤ types.HARD_MAX_NODES) },
+}
+
+impl Doc {
+    /// The events, in order.
+    #[total]
+    pub fn events(&self) -> &[Event]
+        ensures { result.now ≡ self.now.events }
+        ensures bounded { length result.now ≤ self.now.cap }
+    {
+        self.events.as_slice()
+    }
+
+    /// The cap the parser kept to.
+    #[total]
+    pub fn cap(&self) -> usize
+        ensures { result ≡ self.now.cap }
+        ensures bounded { result ≤ types.HARD_MAX_NODES }
+    {
+        self.cap
+    }
+
+    /// Whether the parser met the cap (some content would have been lost).
+    #[total]
+    pub fn overflowed(&self) -> bool
+        ensures { result ≡ self.now.overflowed }
+    {
+        self.overflowed
+    }
+
+    /// How many events.
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.events }
+        ensures bounded { result ≤ self.now.cap }
+    {
+        self.events.len()
+    }
+
+    #[total]
+    pub(crate) fn of(events: Vec<Event>, cap: usize, overflowed: bool) -> Doc
+        requires { (length events ≤ cap) × (cap ≤ types.HARD_MAX_NODES) }
+        ensures { result.cap ≡ cap }
+        ensures { result.overflowed ≡ overflowed }
+    {
+        Doc { events, cap, overflowed }
+    }
+}

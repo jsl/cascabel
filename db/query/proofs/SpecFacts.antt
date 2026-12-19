@@ -1,0 +1,201 @@
+-- Lemmas about the specs alone, with no Rattle goal. CHECKED with the standalone `antt` binary
+-- by scripts/check-specs.sh (which rewrites the import below to the scratch library name).
+--
+-- Q2 (non-interference): `render` factors through `shape`, so filters of the same shape render
+--    the same tokens, whatever their values.
+-- Q1 (filters): the placeholders of `render names f k` are exactly k, k+1, .., k + nparams f - 1.
+-- Q4: if every column name is an identifier, every identifier token is one, and an identifier
+--    has no `"` byte (34), so a quoted identifier cannot end early.
+-- Plus concrete instances by computation (an injection payload against a plain value).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, true, false≢true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.db_query.specs use
+    Val, vnull, vint, vreal, vtext, vblob, Cls, cls, classes, Col, cid, cfield, Op, op_eq, op_lt,
+    Flt, fall, fnone, fcmp, fin, fisnull, fnotnull, fand, ffor, fnot, Shape, shape,
+    Tok, kw, ident, param, k_rp, nvals, ncls, nparams, sparams, in_params, sin_params, render, srender,
+    params_of, range, id_name, nth_or, col_tok, is_identifier, ident_rest, ident_byte, all_ident, toks_ok, has_byte
+
+-- ---- Q2: non-interference -------------------------------------------------------------------
+
+pub nvals_shape : (vs : List Val) → nvals vs ≡ ncls (classes vs)
+nvals_shape [] = refl
+nvals_shape (v ∷ vs) = ap (λ n. suc n) (nvals_shape vs)
+
+pub nparams_shape : (f : Flt) → nparams f ≡ sparams (shape f)
+nparams_shape fall = refl
+nparams_shape fnone = refl
+nparams_shape (fcmp c o v) = refl
+nparams_shape (fin c vs) = nvals_shape vs
+nparams_shape (fisnull c) = refl
+nparams_shape (fnotnull c) = refl
+nparams_shape (fand a b) = omega (nparams_shape a, nparams_shape b)
+nparams_shape (ffor a b) = omega (nparams_shape a, nparams_shape b)
+nparams_shape (fnot a) = nparams_shape a
+
+pub in_params_shape : (k : ℕ) (vs : List Val) → in_params k vs ≡ sin_params k (classes vs)
+in_params_shape k [] = refl
+in_params_shape k (v ∷ []) = refl
+in_params_shape k (v ∷ (w ∷ ws)) = ap (λ r. param k ∷ (kw 9 ∷ r)) (in_params_shape (suc k) (w ∷ ws))
+
+pub render_shape : (names : List (List ℕ)) (f : Flt) (k : ℕ) → render names f k ≡ srender names (shape f) k
+render_shape names fall k = refl
+render_shape names fnone k = refl
+render_shape names (fcmp c o v) k = refl
+render_shape names (fin c vs) k = rw (in_params_shape k vs) refl
+render_shape names (fisnull c) k = refl
+render_shape names (fnotnull c) k = refl
+render_shape names (fand a b) k = rw (render_shape names a k, nparams_shape a, render_shape names b (k + sparams (shape a))) refl
+render_shape names (ffor a b) k = rw (render_shape names a k, nparams_shape a, render_shape names b (k + sparams (shape a))) refl
+render_shape names (fnot a) k = rw (render_shape names a k) refl
+
+-- Q2. Same shape (values erased to their storage class, In lists to their classes), same SQL.
+pub q2_non_interference : (names : List (List ℕ)) (f g : Flt) (k : ℕ) → shape f ≡ shape g → render names f k ≡ render names g k
+q2_non_interference names f g k same =
+  render_shape names f k ∙ (ap (λ s. srender names s k) same ∙ sym (render_shape names g k))
+
+-- ---- Q1 for filters: placeholders in order ---------------------------------------------------
+
+pub params_append : (xs ys : List Tok) → params_of (xs ++ ys) ≡ params_of xs ++ params_of ys
+params_append [] ys = refl
+params_append (kw c ∷ xs) ys = params_append xs ys
+params_append (ident n ∷ xs) ys = params_append xs ys
+params_append (param k ∷ xs) ys = ap (λ r. k ∷ r) (params_append xs ys)
+
+pub params_col : (names : List (List ℕ)) (c : Col) (ts : List Tok) → params_of (col_tok names c ∷ ts) ≡ params_of ts
+params_col names cid ts = refl
+params_col names (cfield i) ts = refl
+
+pub range_add : (k a b : ℕ) → range k (a + b) ≡ range k a ++ range (k + a) b
+range_add k zero b =
+  let e1 : zero + b ≡ b = omega in
+  let e2 : k + zero ≡ k = omega in
+  rw (e1, e2) refl
+range_add k (suc a) b =
+  let e1 : suc a + b ≡ suc (a + b) = omega in
+  let e2 : suc k + a ≡ k + suc a = omega in
+  rw (e1, range_add (suc k) a b, e2) refl
+
+pub in_params_range : (k : ℕ) (vs : List Val) → params_of (in_params k vs) ≡ range k (nvals vs)
+in_params_range k [] = refl
+in_params_range k (v ∷ []) = refl
+in_params_range k (v ∷ (w ∷ ws)) = ap (λ r. k ∷ r) (in_params_range (suc k) (w ∷ ws))
+
+-- Q1 (filters).
+pub q1_placeholders : (names : List (List ℕ)) (f : Flt) (k : ℕ) → params_of (render names f k) ≡ range k (nparams f)
+q1_placeholders names fall k = refl
+q1_placeholders names fnone k = refl
+q1_placeholders names (fcmp c o v) k = params_col names c _
+q1_placeholders names (fin c vs) k =
+  rw (params_col names c _, params_append (in_params k vs) (kw 4 ∷ (kw 4 ∷ [])), append-nil (params_of (in_params k vs)), in_params_range k vs) refl
+q1_placeholders names (fisnull c) k = params_col names c _
+q1_placeholders names (fnotnull c) k = params_col names c _
+q1_placeholders names (fand a b) k =
+  rw (params_append (render names a k) _, params_append (render names b (k + nparams a)) _,
+      append-nil (params_of (render names b (k + nparams a))),
+      q1_placeholders names a k, q1_placeholders names b (k + nparams a), range_add k (nparams a) (nparams b)) refl
+q1_placeholders names (ffor a b) k =
+  rw (params_append (render names a k) _, params_append (render names b (k + nparams a)) _,
+      append-nil (params_of (render names b (k + nparams a))),
+      q1_placeholders names a k, q1_placeholders names b (k + nparams a), range_add k (nparams a) (nparams b)) refl
+q1_placeholders names (fnot a) k =
+  rw (params_append (render names a k) _, append-nil (params_of (render names a k)), q1_placeholders names a k) refl
+
+-- ---- Q4: identifiers cannot escape their quotes ------------------------------------------------
+
+pub and_left : (a b : Bool) → a && b ≡ true → a ≡ true
+and_left true b h = refl
+and_left false b h = h
+
+pub and_right : (a b : Bool) → a && b ≡ true → b ≡ true
+and_right true b h = h
+and_right false b h = absurd (false≢true h)
+
+pub and_mono : (a b c : Bool) → (b ≡ true → c ≡ true) → a && b ≡ true → a && c ≡ true
+and_mono true b c f h = f h
+and_mono false b c f h = h
+
+pub toks_ok_append : (xs ys : List Tok) → toks_ok xs ≡ true → toks_ok ys ≡ true → toks_ok (xs ++ ys) ≡ true
+toks_ok_append [] ys hx hy = hy
+toks_ok_append (kw c ∷ xs) ys hx hy = toks_ok_append xs ys hx hy
+toks_ok_append (param k ∷ xs) ys hx hy = toks_ok_append xs ys hx hy
+toks_ok_append (ident n ∷ xs) ys hx hy =
+  and_mono (is_identifier n) (toks_ok xs) (toks_ok (xs ++ ys)) (λ h. toks_ok_append xs ys h hy) hx
+
+pub id_is_identifier : is_identifier id_name ≡ true
+id_is_identifier = refl
+
+pub nth_or_ident : (d : List ℕ) (ns : List (List ℕ)) (i : ℕ) → all_ident ns ≡ true → is_identifier d ≡ true → is_identifier (nth_or d ns i) ≡ true
+nth_or_ident d [] i h hd = hd
+nth_or_ident d (n ∷ ns) zero h hd = and_left (is_identifier n) (all_ident ns) h
+nth_or_ident d (n ∷ ns) (suc i) h hd = nth_or_ident d ns i (and_right (is_identifier n) (all_ident ns) h) hd
+
+pub col_ok : (names : List (List ℕ)) (c : Col) (ts : List Tok) → all_ident names ≡ true → toks_ok ts ≡ true → toks_ok (col_tok names c ∷ ts) ≡ true
+col_ok names cid ts h ht = ht
+col_ok names (cfield i) ts h ht =
+  and_mono (is_identifier (nth_or id_name names i)) true (toks_ok ts) (λ _. ht)
+    (ap (λ b. b && true) (nth_or_ident id_name names i h id_is_identifier))
+
+pub in_params_ok : (k : ℕ) (vs : List Val) → toks_ok (in_params k vs) ≡ true
+in_params_ok k [] = refl
+in_params_ok k (v ∷ []) = refl
+in_params_ok k (v ∷ (w ∷ ws)) = in_params_ok (suc k) (w ∷ ws)
+
+-- Q4. Every identifier token of a rendered filter is an identifier (given the column names are).
+pub q4_identifiers : (names : List (List ℕ)) (f : Flt) (k : ℕ) → all_ident names ≡ true → toks_ok (render names f k) ≡ true
+q4_identifiers names fall k h = refl
+q4_identifiers names fnone k h = refl
+q4_identifiers names (fcmp c o v) k h = col_ok names c _ h refl
+q4_identifiers names (fin c vs) k h = col_ok names c _ h (toks_ok_append (in_params k vs) _ (in_params_ok k vs) refl)
+q4_identifiers names (fisnull c) k h = col_ok names c _ h refl
+q4_identifiers names (fnotnull c) k h = col_ok names c _ h refl
+q4_identifiers names (fand a b) k h =
+  toks_ok_append (render names a k) _ (q4_identifiers names a k h)
+    (toks_ok_append (render names b (k + nparams a)) _ (q4_identifiers names b (k + nparams a) h) refl)
+q4_identifiers names (ffor a b) k h =
+  toks_ok_append (render names a k) _ (q4_identifiers names a k h)
+    (toks_ok_append (render names b (k + nparams a)) _ (q4_identifiers names b (k + nparams a) h) refl)
+q4_identifiers names (fnot a) k h = toks_ok_append (render names a k) _ (q4_identifiers names a k h) refl
+
+-- ... and an identifier has no `"` (byte 34), so `"name"` cannot be closed early.
+pub rest_no_quote : (bs : List ℕ) → ident_rest bs ≡ true → has_byte 34 bs ≡ false
+rest_no_quote [] h = refl
+rest_no_quote (b ∷ bs) h =
+  let hb : ident_byte b ≡ true = and_left (ident_byte b) (ident_rest bs) h in
+  let hr : has_byte 34 bs ≡ false = rest_no_quote bs (and_right (ident_byte b) (ident_rest bs) h) in
+  grind (hb, hr)
+
+pub identifier_no_quote : (n : List ℕ) → is_identifier n ≡ true → has_byte 34 n ≡ false
+identifier_no_quote [] h = absurd (false≢true h)
+identifier_no_quote (b ∷ bs) h =
+  let hb : (leb 97 b && leb b 122) ≡ true = and_left (leb 97 b && leb b 122) (ident_rest bs) h in
+  let hr : has_byte 34 bs ≡ false = rest_no_quote bs (and_right (leb 97 b && leb b 122) (ident_rest bs) h) in
+  grind (hb, hr)
+
+-- ---- Concrete instances, by computation -----------------------------------------------------
+
+-- `note`'s column names, as bytes: title, pinned (index 1 here), status (index 2 here).
+abbrev cols : List (List ℕ)
+cols = (116 ∷ 105 ∷ 116 ∷ 108 ∷ 101 ∷ []) ∷ (112 ∷ 105 ∷ 110 ∷ 110 ∷ 101 ∷ 100 ∷ []) ∷ (115 ∷ 116 ∷ 97 ∷ 116 ∷ 117 ∷ 115 ∷ []) ∷ []
+
+pub cols_are_identifiers : all_ident cols ≡ true
+cols_are_identifiers = refl
+
+-- `title = 'work'` and `title = 'work'' OR ''1''=''1'` (bytes) render the same tokens.
+pub payload_same_sql :
+  render cols (fcmp (cfield 0) op_eq (vtext (119 ∷ 111 ∷ 114 ∷ 107 ∷ []))) 1
+    ≡ render cols (fcmp (cfield 0) op_eq (vtext (119 ∷ 39 ∷ 32 ∷ 79 ∷ 82 ∷ 32 ∷ 39 ∷ 49 ∷ 39 ∷ 61 ∷ 39 ∷ 49 ∷ []))) 1
+payload_same_sql = refl
+
+-- `(pinned = ?1) AND (status IN (?2, ?3))`: placeholders 1, 2, 3.
+pub example_placeholders :
+  params_of (render cols (fand (fcmp (cfield 1) op_eq (vint 1)) (fin (cfield 2) (vtext [] ∷ (vtext [] ∷ [])))) 1)
+    ≡ 1 ∷ (2 ∷ (3 ∷ []))
+example_placeholders = refl
+
+-- Through Q2 rather than computation: any two texts compared with `title` give the same SQL.
+pub any_text_same_sql : (s t : List ℕ) (k : ℕ) → render cols (fcmp (cfield 0) op_lt (vtext s)) k ≡ render cols (fcmp (cfield 0) op_lt (vtext t)) k
+any_text_same_sql s t k = q2_non_interference cols (fcmp (cfield 0) op_lt (vtext s)) (fcmp (cfield 0) op_lt (vtext t)) k refl

@@ -1,0 +1,270 @@
+// AES-128 (FIPS-197): the key schedule and the block cipher in both directions.
+//
+// NOT CONSTANT TIME. SubBytes and InvSubBytes look up the S-box tables with an index that is
+// a secret byte (key or state), so which cache lines are touched depends on the key and the
+// data. An attacker who can time this process (or share its CPU cache) may learn the key.
+// That is acceptable for what this crate is for: reading and rewriting values that other
+// stacks stored in the Fernet format, at rest, during a migration. It is not the
+// framework's cipher; new data is sealed with cascabel_crypto's `XKey`
+// (XChaCha20-Poly1305, which has no table). The multiplications in MixColumns are
+// branch-free (`xtime` masks instead of testing the high bit).
+//
+// The state is FIPS-197's: byte `i` of a block is row `i % 4`, column `i / 4`. Crate-private:
+// apps reach AES only through `FernetKey`, which pairs it with HMAC-SHA-256.
+
+/// Bytes in a block and in an AES-128 key.
+pub(crate) const BLOCK: usize = 16;
+/// Bytes of the expanded key: eleven round keys (FIPS-197 §5.2, Nr = 10).
+pub(crate) const SCHEDULE: usize = 176;
+
+/// FIPS-197 §5.1.1 Figure 7: the S-box, indexed by the input byte.
+const SBOX: [u8; 256] = [
+    99, 124, 119, 123, 242, 107, 111, 197, 48, 1, 103, 43, 254, 215, 171, 118,
+    202, 130, 201, 125, 250, 89, 71, 240, 173, 212, 162, 175, 156, 164, 114, 192,
+    183, 253, 147, 38, 54, 63, 247, 204, 52, 165, 229, 241, 113, 216, 49, 21,
+    4, 199, 35, 195, 24, 150, 5, 154, 7, 18, 128, 226, 235, 39, 178, 117,
+    9, 131, 44, 26, 27, 110, 90, 160, 82, 59, 214, 179, 41, 227, 47, 132,
+    83, 209, 0, 237, 32, 252, 177, 91, 106, 203, 190, 57, 74, 76, 88, 207,
+    208, 239, 170, 251, 67, 77, 51, 133, 69, 249, 2, 127, 80, 60, 159, 168,
+    81, 163, 64, 143, 146, 157, 56, 245, 188, 182, 218, 33, 16, 255, 243, 210,
+    205, 12, 19, 236, 95, 151, 68, 23, 196, 167, 126, 61, 100, 93, 25, 115,
+    96, 129, 79, 220, 34, 42, 144, 136, 70, 238, 184, 20, 222, 94, 11, 219,
+    224, 50, 58, 10, 73, 6, 36, 92, 194, 211, 172, 98, 145, 149, 228, 121,
+    231, 200, 55, 109, 141, 213, 78, 169, 108, 86, 244, 234, 101, 122, 174, 8,
+    186, 120, 37, 46, 28, 166, 180, 198, 232, 221, 116, 31, 75, 189, 139, 138,
+    112, 62, 181, 102, 72, 3, 246, 14, 97, 53, 87, 185, 134, 193, 29, 158,
+    225, 248, 152, 17, 105, 217, 142, 148, 155, 30, 135, 233, 206, 85, 40, 223,
+    140, 161, 137, 13, 191, 230, 66, 104, 65, 153, 45, 15, 176, 84, 187, 22,
+];
+
+/// FIPS-197 §5.3.2 Figure 14: the inverse S-box.
+const INV_SBOX: [u8; 256] = [
+    82, 9, 106, 213, 48, 54, 165, 56, 191, 64, 163, 158, 129, 243, 215, 251,
+    124, 227, 57, 130, 155, 47, 255, 135, 52, 142, 67, 68, 196, 222, 233, 203,
+    84, 123, 148, 50, 166, 194, 35, 61, 238, 76, 149, 11, 66, 250, 195, 78,
+    8, 46, 161, 102, 40, 217, 36, 178, 118, 91, 162, 73, 109, 139, 209, 37,
+    114, 248, 246, 100, 134, 104, 152, 22, 212, 164, 92, 204, 93, 101, 182, 146,
+    108, 112, 72, 80, 253, 237, 185, 218, 94, 21, 70, 87, 167, 141, 157, 132,
+    144, 216, 171, 0, 140, 188, 211, 10, 247, 228, 88, 5, 184, 179, 69, 6,
+    208, 44, 30, 143, 202, 63, 15, 2, 193, 175, 189, 3, 1, 19, 138, 107,
+    58, 145, 17, 65, 79, 103, 220, 234, 151, 242, 207, 206, 240, 180, 230, 115,
+    150, 172, 116, 34, 231, 173, 53, 133, 226, 249, 55, 232, 28, 117, 223, 110,
+    71, 241, 26, 113, 29, 41, 197, 137, 111, 183, 98, 14, 170, 24, 190, 27,
+    252, 86, 62, 75, 198, 210, 121, 32, 154, 219, 192, 254, 120, 205, 90, 244,
+    31, 221, 168, 51, 136, 7, 199, 49, 177, 18, 16, 89, 39, 128, 236, 95,
+    96, 81, 127, 169, 25, 181, 74, 13, 45, 229, 122, 159, 147, 201, 156, 239,
+    160, 224, 59, 77, 174, 42, 245, 176, 200, 235, 187, 60, 131, 83, 153, 97,
+    23, 43, 4, 126, 186, 119, 214, 38, 225, 105, 20, 99, 85, 33, 12, 125,
+];
+
+/// FIPS-197 §5.2: the round constants Rcon[1..10] (first byte of each word).
+const RCON: [u8; 10] = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54];
+
+/// Multiplication by x (that is, by 2) in GF(2^8) mod x^8 + x^4 + x^3 + x + 1 (FIPS-197
+/// §4.2.1), with no branch on the byte.
+#[total]
+fn xtime(b: u8) -> u8 {
+    ((b % 128) * 2) ^ ((b / 128) * 27)
+}
+
+/// Multiplication by the constants InvMixColumns uses (9, 11, 13, 14), from `xtime`.
+#[total]
+fn mul9(b: u8) -> u8 {
+    let b2 = xtime(b);
+    let b4 = xtime(b2);
+    let b8 = xtime(b4);
+    b8 ^ b
+}
+
+#[total]
+fn mul11(b: u8) -> u8 {
+    let b2 = xtime(b);
+    let b4 = xtime(b2);
+    let b8 = xtime(b4);
+    b8 ^ b2 ^ b
+}
+
+#[total]
+fn mul13(b: u8) -> u8 {
+    let b2 = xtime(b);
+    let b4 = xtime(b2);
+    let b8 = xtime(b4);
+    b8 ^ b4 ^ b
+}
+
+#[total]
+fn mul14(b: u8) -> u8 {
+    let b2 = xtime(b);
+    let b4 = xtime(b2);
+    let b8 = xtime(b4);
+    b8 ^ b4 ^ b2
+}
+
+/// The eleven round keys of one AES-128 key. No `Debug`, `Display`, `Clone` or accessor;
+/// overwritten with zeros when dropped (best effort, as for cascabel_crypto's `Key`).
+pub(crate) struct Schedule {
+    w: [u8; 176],
+}
+
+impl Drop for Schedule {
+    #[total]
+    fn drop(&mut self) {
+        let mut i: usize = 0;
+        while i < SCHEDULE {
+            self.w[i] = 0;
+            i += 1;
+        }
+    }
+}
+
+/// KeyExpansion (FIPS-197 §5.2) for a 16-byte key: words w[0..44] as 176 bytes.
+#[total]
+pub(crate) fn expand(key: &[u8]) -> Schedule
+    requires { length key.now ≡ 16 }
+{
+    let mut w: [u8; 176] = [0; 176];
+    let mut i: usize = 0;
+    while i < 16 {
+        w[i] = key[i];
+        i += 1;
+    }
+    // Word by word: w[k] = w[k-4] xor temp, temp = SubWord(RotWord(w[k-1])) xor Rcon at
+    // k % 4 == 0, else w[k-1].
+    let mut k: usize = 4;
+    while k < 44 {
+        let p = 4 * k - 4;
+        let mut t0 = w[p];
+        let mut t1 = w[p + 1];
+        let mut t2 = w[p + 2];
+        let mut t3 = w[p + 3];
+        if k % 4 == 0 {
+            let r0 = SBOX[t1 as usize] ^ RCON[k / 4 - 1];
+            let r1 = SBOX[t2 as usize];
+            let r2 = SBOX[t3 as usize];
+            let r3 = SBOX[t0 as usize];
+            t0 = r0;
+            t1 = r1;
+            t2 = r2;
+            t3 = r3;
+        }
+        let q = 4 * k - 16;
+        w[4 * k] = w[q] ^ t0;
+        w[4 * k + 1] = w[q + 1] ^ t1;
+        w[4 * k + 2] = w[q + 2] ^ t2;
+        w[4 * k + 3] = w[q + 3] ^ t3;
+        k += 1;
+    }
+    Schedule { w }
+}
+
+/// AddRoundKey (§5.1.4) with round key `round`.
+#[total]
+fn add_round_key(s: [u8; 16], ks: &Schedule, round: usize) -> [u8; 16]
+    requires { round ≤ 10 }
+{
+    let mut out = s;
+    let mut i: usize = 0;
+    while i < 16 {
+        out[i] = s[i] ^ ks.w[16 * round + i];
+        i += 1;
+    }
+    out
+}
+
+/// SubBytes (§5.1.1) then ShiftRows (§5.1.2): row r moves left by r, so output byte
+/// (r, c) is S(input byte (r, c + r mod 4)).
+#[total]
+fn sub_shift(s: [u8; 16]) -> [u8; 16] {
+    [
+        SBOX[s[0] as usize], SBOX[s[5] as usize], SBOX[s[10] as usize], SBOX[s[15] as usize],
+        SBOX[s[4] as usize], SBOX[s[9] as usize], SBOX[s[14] as usize], SBOX[s[3] as usize],
+        SBOX[s[8] as usize], SBOX[s[13] as usize], SBOX[s[2] as usize], SBOX[s[7] as usize],
+        SBOX[s[12] as usize], SBOX[s[1] as usize], SBOX[s[6] as usize], SBOX[s[11] as usize],
+    ]
+}
+
+/// InvShiftRows (§5.3.1) then InvSubBytes (§5.3.2): row r moves right by r.
+#[total]
+fn inv_shift_sub(s: [u8; 16]) -> [u8; 16] {
+    [
+        INV_SBOX[s[0] as usize], INV_SBOX[s[13] as usize], INV_SBOX[s[10] as usize], INV_SBOX[s[7] as usize],
+        INV_SBOX[s[4] as usize], INV_SBOX[s[1] as usize], INV_SBOX[s[14] as usize], INV_SBOX[s[11] as usize],
+        INV_SBOX[s[8] as usize], INV_SBOX[s[5] as usize], INV_SBOX[s[2] as usize], INV_SBOX[s[15] as usize],
+        INV_SBOX[s[12] as usize], INV_SBOX[s[9] as usize], INV_SBOX[s[6] as usize], INV_SBOX[s[3] as usize],
+    ]
+}
+
+/// MixColumns (§5.1.3) on each column: multiplication by {03}x^3 + {01}x^2 + {01}x + {02}.
+#[total]
+fn mix_columns(s: [u8; 16]) -> [u8; 16] {
+    let mut out = s;
+    let mut c: usize = 0;
+    while c < 4 {
+        let a0 = s[4 * c];
+        let a1 = s[4 * c + 1];
+        let a2 = s[4 * c + 2];
+        let a3 = s[4 * c + 3];
+        out[4 * c] = xtime(a0) ^ (xtime(a1) ^ a1) ^ a2 ^ a3;
+        out[4 * c + 1] = a0 ^ xtime(a1) ^ (xtime(a2) ^ a2) ^ a3;
+        out[4 * c + 2] = a0 ^ a1 ^ xtime(a2) ^ (xtime(a3) ^ a3);
+        out[4 * c + 3] = (xtime(a0) ^ a0) ^ a1 ^ a2 ^ xtime(a3);
+        c += 1;
+    }
+    out
+}
+
+/// InvMixColumns (§5.3.3): multiplication by {0b}x^3 + {0d}x^2 + {09}x + {0e}.
+#[total]
+fn inv_mix_columns(s: [u8; 16]) -> [u8; 16] {
+    let mut out = s;
+    let mut c: usize = 0;
+    while c < 4 {
+        let a0 = s[4 * c];
+        let a1 = s[4 * c + 1];
+        let a2 = s[4 * c + 2];
+        let a3 = s[4 * c + 3];
+        out[4 * c] = mul14(a0) ^ mul11(a1) ^ mul13(a2) ^ mul9(a3);
+        out[4 * c + 1] = mul9(a0) ^ mul14(a1) ^ mul11(a2) ^ mul13(a3);
+        out[4 * c + 2] = mul13(a0) ^ mul9(a1) ^ mul14(a2) ^ mul11(a3);
+        out[4 * c + 3] = mul11(a0) ^ mul13(a1) ^ mul9(a2) ^ mul14(a3);
+        c += 1;
+    }
+    out
+}
+
+/// Cipher (FIPS-197 §5.1, Figure 5) for Nr = 10.
+#[total]
+pub(crate) fn encrypt_block(ks: &Schedule, input: [u8; 16]) -> [u8; 16] {
+    let mut s = add_round_key(input, ks, 0);
+    let mut round: usize = 1;
+    while round < 10 {
+        s = add_round_key(mix_columns(sub_shift(s)), ks, round);
+        round += 1;
+    }
+    add_round_key(sub_shift(s), ks, 10)
+}
+
+/// InvCipher (FIPS-197 §5.3, Figure 12) for Nr = 10.
+#[total]
+pub(crate) fn decrypt_block(ks: &Schedule, input: [u8; 16]) -> [u8; 16] {
+    let mut s = add_round_key(input, ks, 10);
+    let mut round: usize = 9;
+    while round > 0 {
+        s = add_round_key(inv_shift_sub(s), ks, round);
+        s = inv_mix_columns(s);
+        round -= 1;
+    }
+    add_round_key(inv_shift_sub(s), ks, 0)
+}
+
+/// The last round key (w[40..44]), for the FIPS-197 Appendix A.1 check of the schedule.
+#[total]
+pub(crate) fn last_round_key(ks: &Schedule) -> [u8; 16] {
+    let mut out: [u8; 16] = [0; 16];
+    let mut i: usize = 0;
+    while i < 16 {
+        out[i] = ks.w[160 + i];
+        i += 1;
+    }
+    out
+}

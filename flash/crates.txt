@@ -1,0 +1,7 @@
+# The lines the root build.sh needs for flash/ (NAME PATH DEP...; see tools/agent/README.md).
+bin flash_check flash/tests/self_check.rs core std cascabel_core cascabel_crypto cascabel_flash
+bin flash_example flash/examples/minimal.rs core std cascabel_core cascabel_crypto cascabel_flash
+#! selfcheck flash_example --demo
+#! expect flash_example flash example: ok
+# The library as the server's router uses it (the server crate depends on this one):
+bin flash_router_check flash/tests/router_check.rs core std cascabel

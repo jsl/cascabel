@@ -1,0 +1,139 @@
+-- The abstract syntax of the Wasm 1.0 subset of WASM-DESIGN.md §3.2 and §3.3, after the
+-- W3C WebAssembly Core Specification 1.0 (2019-12-05), §2 "Structure". Each type below is the
+-- spec's syntax class of the same name, restricted to the subset; a comment names the class.
+--
+-- Knows nothing about Cascabel. Imports only AnTT's `std` and `native` libraries.
+--
+-- Deviations from §4.1 of WASM-DESIGN.md, forced by AnTT (README.md, "Deviations"):
+--   * `block`, `loop` and `if_` carry `Instrs`, a copy of `List Instr` declared in the same
+--     `mutual` block, because AnTT refuses nested recursion (`NestedRecursion`: `Instr` may not
+--     occur inside `List Instr` in its own constructors). `Func.body` and everything outside the
+--     constructors keep `List Instr`; `instrs_list` and `list_instrs` convert.
+--   * Constructors that share a name between two types (`eq`, `ne`, `add`, `sub`, `mul`) are
+--     written qualified where both are in scope: `Rel32.eq`, `Bin64.add`.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+
+-- §2.3.1 valtype (no f32/f64)
+pub data ValType : Type 0 where
+  i32 : ValType
+  i64 : ValType
+
+-- §2.4.1 irelop at i32, the unsigned comparisons only
+pub data Rel32 : Type 0 where
+  eq : Rel32
+  ne : Rel32
+  lt_u : Rel32
+  gt_u : Rel32
+  le_u : Rel32
+  ge_u : Rel32
+
+-- §2.4.1 ibinop at i32
+pub data Bin32 : Type 0 where
+  add : Bin32
+  sub : Bin32
+  mul : Bin32
+  and : Bin32
+  or : Bin32
+
+-- §2.4.1 irelop at i64, the signed comparisons only
+pub data Rel64 : Type 0 where
+  eq : Rel64
+  ne : Rel64
+  lt_s : Rel64
+  gt_s : Rel64
+  le_s : Rel64
+  ge_s : Rel64
+
+-- §2.4.1 ibinop at i64
+pub data Bin64 : Type 0 where
+  add : Bin64
+  sub : Bin64
+  mul : Bin64
+  div_s : Bin64
+  rem_s : Bin64
+
+-- §2.4 instr. Block types are always empty (§3.3: `40`), so `block`, `loop` and `if` carry
+-- only their bodies. A memory instruction carries its `memarg.offset`; `memarg.align` is
+-- always 0 and is not kept. Constants are their unsigned representatives (i32: below 2^32,
+-- i64: below 2^64), as the spec's `iN` values are.
+mutual
+  pub data Instr : Type 0 where
+    unreachable : Instr                       -- §2.4.5 control
+    block : Instrs → Instr
+    loop : Instrs → Instr
+    if_ : Instrs → Instrs → Instr
+    br : ℕ → Instr
+    br_if : ℕ → Instr
+    return_ : Instr
+    call : ℕ → Instr
+    drop : Instr                              -- §2.4.2 parametric
+    select : Instr
+    local_get : ℕ → Instr                     -- §2.4.3 variable
+    local_set : ℕ → Instr
+    local_tee : ℕ → Instr
+    global_get : ℕ → Instr
+    global_set : ℕ → Instr
+    i32_load : ℕ → Instr                      -- §2.4.4 memory (the offset)
+    i64_load : ℕ → Instr
+    i32_load8_u : ℕ → Instr
+    i32_store : ℕ → Instr
+    i64_store : ℕ → Instr
+    i32_store8 : ℕ → Instr
+    i32_const : ℕ → Instr                     -- §2.4.1 numeric
+    i64_const : ℕ → Instr
+    i32_eqz : Instr
+    i32_rel : Rel32 → Instr
+    i32_bin : Bin32 → Instr
+    i64_eqz : Instr
+    i64_rel : Rel64 → Instr
+    i64_bin : Bin64 → Instr
+    i32_wrap_i64 : Instr
+    i64_extend_i32_u : Instr
+
+  -- `List Instr`, copied (see the head of the file).
+  pub data Instrs : Type 0 where
+    inil : Instrs
+    icons : Instr → Instrs → Instrs
+
+abbrev pub instrs_list : Instrs → List Instr
+instrs_list inil = []
+instrs_list (icons i is) = i ∷ instrs_list is
+
+abbrev pub list_instrs : List Instr → Instrs
+list_instrs [] = inil
+list_instrs (i ∷ is) = icons i (list_instrs is)
+
+-- §2.3.3 functype. The subset allows at most one result (multi-value is Wasm 2.0).
+pub record FuncType : Type 0 where
+  pub params : List ValType
+  pub results : List ValType
+
+-- §2.5.3 func: the type index, the declared locals (expanded, one entry per local), the body.
+pub record Func : Type 0 where
+  pub type : ℕ
+  pub locals : List ValType
+  pub body : List Instr
+
+-- §2.5.10 exportdesc: a function, or memory 0. Tables and globals are never exported.
+pub data ExportDesc : Type 0 where
+  func : ℕ → ExportDesc
+  memory : ExportDesc
+
+-- §2.5 module, restricted:
+--   types    §2.5.2  the function types
+--   funcs    §2.5.3  the functions, in index order (there are no imported functions)
+--   pages    §2.5.5  memory 0's limits, min = max = pages (the one memory; always present)
+--   globals  §2.5.6  every global is `mut i32` with an `i32.const` initialiser: its value
+--   exports  §2.5.10 (name bytes, desc)
+--   datas    §2.5.8  active segments of memory 0: (offset, bytes), the offset an `i32.const`
+-- No field for imports, tables, elements or a start function: a module that has one does not
+-- decode (Binary.antt).
+pub record Module : Type 0 where
+  pub types : List FuncType
+  pub funcs : List Func
+  pub pages : ℕ
+  pub globals : List ℕ
+  pub exports : List (List ℕ × ExportDesc)
+  pub datas : List (ℕ × List ℕ)

@@ -1,0 +1,115 @@
+// SQLite backup retention planner.
+//
+// Given ascending-sorted backup timestamps and a `BackupPolicy` with `keep_count >= 1`,
+// `select_expired_backups` returns the exact indices of oldest backups to prune:
+// - Unsorted timestamp slices are rejected (`Err(DeployError::UnsortedBackups)`).
+// - When `len <= keep_count`, zero backups are selected for deletion.
+// - At most `len - keep_count` oldest backups are pruned.
+// - The newest backup (index `len - 1`) is NEVER selected for deletion.
+
+use crate::error::DeployError;
+
+/// Maximum number of retained backups configurable in `BackupPolicy`.
+pub const MAX_KEEP_BACKUPS: usize = 4096;
+
+/// Retention policy requiring at least one backup (`keep_count >= 1`) to be retained.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct BackupPolicy {
+    keep_count: usize,
+    ghost ok: { (1 ≤ keep_count) × (keep_count ≤ 4096) },
+}
+
+impl BackupPolicy {
+    /// Creates a retention policy keeping `keep_count` newest backups (`1..=MAX_KEEP_BACKUPS`).
+    #[total]
+    pub fn new(keep_count: usize) -> Result<BackupPolicy, DeployError>
+        ensures ok { (p : types.backup-BackupPolicy) → result ≡ Ok p → p.keep_count ≡ keep_count }
+        ensures zero_err { (keep_count ≡ 0) → result ≡ Err types.error-DeployError.ZeroKeepCount }
+        ensures cap_err { (4096 < keep_count) → result ≡ Err types.error-DeployError.KeepCountTooLarge }
+    {
+        if keep_count == 0 {
+            return Err(DeployError::ZeroKeepCount);
+        }
+        if keep_count > MAX_KEEP_BACKUPS {
+            return Err(DeployError::KeepCountTooLarge);
+        }
+        Ok(BackupPolicy { keep_count })
+    }
+
+    /// Number of newest backups to keep.
+    #[total]
+    pub fn keep_count(self) -> usize
+        ensures { result ≡ self.keep_count }
+    {
+        self.keep_count
+    }
+}
+
+/// True iff `timestamps` is monotonically non-decreasing (`timestamps[i] <= timestamps[i + 1]`).
+#[total]
+pub fn is_sorted_asc(timestamps: &[u64]) -> bool
+    ensures { result ≡ specs.sorted_asc timestamps.now }
+{
+    if timestamps.len() <= 1 {
+        return true;
+    }
+    let mut i: usize = 0;
+    while i + 1 < timestamps.len() {
+        if timestamps[i] > timestamps[i + 1] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Selects oldest backup indices to delete from `sorted_timestamps` under `policy`.
+///
+/// Rejects unsorted timestamps (`DeployError::UnsortedBackups`). Otherwise returns the
+/// indices `[0 .. prune_count)` where `prune_count = max(0, len - keep_count)`:
+/// - zero indices when `len <= keep_count`,
+/// - at most `len - keep_count` indices,
+/// - never the newest backup (`len - 1`).
+#[total]
+pub fn select_expired_backups(
+    sorted_timestamps: &[u64],
+    policy: &BackupPolicy,
+) -> Result<Vec<usize>, DeployError>
+    ensures unsorted {
+        specs.sorted_asc sorted_timestamps.now ≡ false →
+            result ≡ Err types.error-DeployError.UnsortedBackups
+    }
+    ensures within_keep {
+        (specs.sorted_asc sorted_timestamps.now ≡ true) →
+            (length sorted_timestamps.now ≤ policy.now.keep_count) →
+            (xs : _) → (result ≡ Ok xs) → (length xs ≡ 0)
+    }
+    ensures bounded {
+        (xs : _) → (result ≡ Ok xs) →
+            (length xs ≤ length sorted_timestamps.now - policy.now.keep_count)
+    }
+    ensures newest_safe {
+        (xs : _) → (result ≡ Ok xs) → (1 ≤ length sorted_timestamps.now) →
+            (specs.contains_nat xs (length sorted_timestamps.now - 1) ≡ false)
+    }
+    ensures exact {
+        (specs.sorted_asc sorted_timestamps.now ≡ true) →
+            (xs : _) → (result ≡ Ok xs) →
+            (xs ≡ specs.expired_indices (length sorted_timestamps.now) policy.now.keep_count)
+    }
+{
+    if !is_sorted_asc(sorted_timestamps) {
+        return Err(DeployError::UnsortedBackups);
+    }
+    let mut expired: Vec<usize> = Vec::new();
+    if sorted_timestamps.len() <= policy.keep_count {
+        return Ok(expired);
+    }
+    let prune_count = sorted_timestamps.len() - policy.keep_count;
+    let mut i: usize = 0;
+    while i < prune_count {
+        expired.push(i);
+        i += 1;
+    }
+    Ok(expired)
+}

@@ -1,0 +1,24 @@
+-- Answers for the stack's LIFO law and for `Number`'s derived `Clone`.
+from RattleGenerated.Prelude use ThisTarget
+mod Stack ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], length, take, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_json.crate.needs use
+    impl-Stack-pop-returns-clause-popped-goal, Number-impl-Clone-clone-invariant_of-result-goal
+
+pub impl-Stack-pop-returns-clause-popped {𝓁} : impl-Stack-pop-returns-clause-popped-goal {𝓁}
+impl-Stack-pop-returns-clause-popped known f found =
+    let old = known.args.self.old.frames in
+    let at : _ = sym known.pop.ensures.last ∙ found in
+    let split = with_last old (length old - 1) (omega) at in
+    grind (split, known.pop.ensures.rest, known.end-self)
+
+pub Number-impl-Clone-clone-invariant_of-result {𝓁} : Number-impl-Clone-clone-invariant_of-result-goal {𝓁}
+Number-impl-Clone-clone-invariant_of-result known =
+    let same = equal_clones known.fields_of-value.text known.clone.result known.clone.ensures.value in
+    grind (same, known.invariant_of-value)

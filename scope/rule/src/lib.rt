@@ -1,0 +1,405 @@
+//! cascabel_scope_rule: the tenant rule of a scoped transaction, over db_query's statement model.
+//! Plain Rattle, no IO; every function `#[total]`, its contract proved by the verified build
+//! (PROOF-STATUS.md). The shell that runs it against a database is `cascabel_scope`.
+//!
+//! An entity is either **owned** (it has an account column; `Mark::Owned(field)`) or **global**
+//! (`Mark::Global`). For an owned entity the rule decides:
+//!
+//! - every filter a scoped select, count or delete uses is `And[account = ?, the caller's]`
+//!   (`scope_filter`, `scope_select`): the tenant's account is a `Value` inside a `Cmp`, so
+//!   db_query's renderer binds it as a parameter (its Q2/Q3), never as SQL text;
+//! - a row may be written only if its account column holds the tenant's account (`in_tenant`);
+//! - a `Ref` value that points at an owned entity is checked with a guarded by-id select
+//!   (`ref_probe`), so it can only name a row of the same tenant.
+//!
+//! A global entity is refused by every function here (`Refusal::Global`): the shell reaches it
+//! only through its explicitly named `global_*` methods.
+
+#![targets("x86_64-linux")]
+
+use db_query::{Col, Filter, Select};
+use db_schema::{CmpOp, Value};
+
+/// How a scoped transaction reaches an entity.
+#[derive(Drop, Clone, Copy)]
+pub enum Mark {
+    /// No account column: reachable only through the shell's `global_*` methods.
+    Global,
+    /// The index of the entity's account field.
+    Owned(usize),
+}
+
+/// Why the rule refused, each with a stable code.
+#[derive(Drop, Clone, Copy)]
+pub enum Refusal {
+    /// The entity is global: use the shell's `global_*` method.
+    Global,
+    /// The entity (or the account field) is not in the declaration.
+    OutOfRange,
+    /// The row's account column is not the tenant's account.
+    OtherTenant,
+    /// An account id must be positive.
+    BadAccount,
+}
+
+impl Refusal {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Refusal::Global => "global_entity",
+            Refusal::OutOfRange => "out_of_range",
+            Refusal::OtherTenant => "other_tenant",
+            Refusal::BadAccount => "bad_account",
+        }
+    }
+}
+
+/// A positive account id. The field is private and `Account::new` is the only constructor.
+#[derive(Drop, Clone, Copy)]
+pub struct Account {
+    id: i64,
+}
+
+impl Account {
+    /// `Ok` holding `id` when it is positive, else `BadAccount`.
+    #[total]
+    pub fn new(id: i64) -> Result<Account, Refusal>
+        ensures kept { (a : types.Account) → result ≡ Ok a → a.id ≡ id }
+    {
+        if id <= 0 {
+            return Err(Refusal::BadAccount);
+        }
+        Ok(Account { id })
+    }
+
+    #[total]
+    pub fn id(&self) -> i64
+        ensures { result ≡ self.now.id }
+    {
+        self.id
+    }
+}
+
+/// The mark of `entity`; `None` when it is outside the declaration.
+#[total]
+pub fn mark_at(marks: &[Mark], entity: usize) -> Option<&Mark>
+    ensures found { (m : _) → result ≡ Some m → specs.mark_at marks.now entity ≡ Some m.now }
+    ensures missing { result ≡ None → specs.mark_at marks.now entity ≡ None }
+{
+    marks.get(entity)
+}
+
+/// The tenant predicate `account_field = ?`, the account a bound value.
+#[total]
+pub fn predicate(account_field: usize, account: &Account) -> Filter
+    ensures { result ≡ specs.pred account_field account.now.id }
+{
+    Filter::Cmp { col: Col::Field(account_field), op: CmpOp::Eq, value: Value::Int(account.id) }
+}
+
+/// `And[predicate, filter]`.
+#[total]
+pub fn guard(account_field: usize, account: &Account, filter: Filter) -> Filter
+    ensures { result ≡ specs.guarded account_field account.now.id filter }
+{
+    let mut parts: Vec<Filter> = Vec::new();
+    parts.push(predicate(account_field, account));
+    parts.push(filter);
+    Filter::And(parts)
+}
+
+/// A refused filter, handed back unchanged with the reason.
+#[derive(Drop)]
+pub struct FilterRefused {
+    pub why: Refusal,
+    pub filter: Filter,
+}
+
+/// A refused select, handed back unchanged with the reason.
+#[derive(Drop)]
+pub struct SelectRefused {
+    pub why: Refusal,
+    pub select: Select,
+}
+
+/// The filter a scoped select, count or delete on `entity` runs with: guarded for an owned
+/// entity, refused (and handed back) for a global or unknown one.
+#[total]
+pub fn scope_filter(marks: &[Mark], entity: usize, account: &Account, filter: Filter) -> Result<Filter, FilterRefused>
+    ensures owned {
+        (a : ℕ) → specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a)
+        → result ≡ Ok (specs.guarded a account.now.id filter)
+    }
+    ensures global {
+        specs.mark_at marks.now entity ≡ Some types.Mark.Global
+        → (e : _) × (result ≡ Err e) × (e.why ≡ types.Refusal.Global)
+    }
+    ensures missing {
+        specs.mark_at marks.now entity ≡ None
+        → (e : _) × (result ≡ Err e) × (e.why ≡ types.Refusal.OutOfRange)
+    }
+{
+    match mark_at(marks, entity) {
+        Some(&Mark::Owned(a)) => Ok(guard(a, account, filter)),
+        Some(&Mark::Global) => Err(FilterRefused { why: Refusal::Global, filter }),
+        None => Err(FilterRefused { why: Refusal::OutOfRange, filter }),
+    }
+}
+
+/// `select` with its filter guarded; entity, order, limit and offset unchanged.
+#[total]
+pub fn scope_select(marks: &[Mark], account: &Account, select: Select) -> Result<Select, SelectRefused>
+    ensures owned {
+        (a : ℕ) → specs.mark_at marks.now select.entity ≡ Some (types.Mark.Owned a)
+        → (s : _) × (result ≡ Ok s) × (s.filter ≡ specs.guarded a account.now.id select.filter)
+    }
+    ensures kept {
+        (s : _) → result ≡ Ok s
+        → (s.entity ≡ select.entity) × (s.order ≡ select.order) × (s.limit ≡ select.limit) × (s.offset ≡ select.offset)
+    }
+    ensures global {
+        specs.mark_at marks.now select.entity ≡ Some types.Mark.Global
+        → (e : _) × (result ≡ Err e) × (e.why ≡ types.Refusal.Global)
+    }
+    ensures missing {
+        specs.mark_at marks.now select.entity ≡ None
+        → (e : _) × (result ≡ Err e) × (e.why ≡ types.Refusal.OutOfRange)
+    }
+{
+    let Select { entity, filter, order, limit, offset } = select;
+    match scope_filter(marks, entity, account, filter) {
+        Ok(f) => Ok(Select { entity, filter: f, order, limit, offset }),
+        Err(FilterRefused { why, filter }) => Err(SelectRefused { why, select: Select { entity, filter, order, limit, offset } }),
+    }
+}
+
+/// `Ok` when `values` (a row of `entity`, field order) may be written in this tenant: the
+/// entity is owned and its account column holds the tenant's account.
+#[total]
+pub fn in_tenant(marks: &[Mark], entity: usize, account: &Account, values: &[Value]) -> Result<(), Refusal>
+    ensures written {
+        result ≡ Ok tt
+        → (a : ℕ) × (specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a))
+          × (specs.value_at values.now a ≡ Some (specs.int account.now.id))
+    }
+    ensures global { specs.mark_at marks.now entity ≡ Some types.Mark.Global → result ≡ Err types.Refusal.Global }
+{
+    let a = match mark_at(marks, entity) {
+        Some(&Mark::Owned(a)) => a,
+        Some(&Mark::Global) => return Err(Refusal::Global),
+        None => return Err(Refusal::OutOfRange),
+    };
+    if a >= values.len() {
+        return Err(Refusal::OutOfRange);
+    }
+    match &values[a] {
+        Value::Int(n) => {
+            if *n == account.id {
+                Ok(())
+            } else {
+                Err(Refusal::OtherTenant)
+            }
+        }
+        _ => Err(Refusal::OtherTenant),
+    }
+}
+
+/// For a `Ref` value that points at `target`: the guarded by-id select that must find exactly
+/// one row (`Some`) when the target is owned and the value is not Null; `None` when nothing
+/// needs checking (Null, or a global target).
+#[total]
+pub fn ref_probe(marks: &[Mark], account: &Account, target: usize, value: &Value) -> Result<Option<Select>, Refusal>
+    ensures owned {
+        (a : ℕ) (id : ℤ) → specs.mark_at marks.now target ≡ Some (types.Mark.Owned a)
+        → value.now ≡ specs.int id
+        → (s : _) × (result ≡ Ok (Some s)) × (s.entity ≡ target)
+          × (s.filter ≡ specs.guarded a account.now.id (specs.id_is id))
+    }
+    ensures missing { specs.mark_at marks.now target ≡ None → result ≡ Err types.Refusal.OutOfRange }
+{
+    let a = match mark_at(marks, target) {
+        Some(&Mark::Owned(a)) => a,
+        Some(&Mark::Global) => return Ok(None),
+        None => return Err(Refusal::OutOfRange),
+    };
+    match value {
+        Value::Int(id) => {
+            let by_id = Filter::Cmp { col: Col::Id, op: CmpOp::Eq, value: Value::Int(*id) };
+            Ok(Some(Select { entity: target, filter: guard(a, account, by_id), order: Vec::new(), limit: Some(1), offset: 0 }))
+        }
+        Value::Null => Ok(None),
+        _ => Err(Refusal::OtherTenant),
+    }
+}
+
+/// How an entity in a schema is classified under `Tenancy::strict`.
+#[derive(Drop, Clone, Copy)]
+pub enum EntityClass {
+    /// Tenant-owned through this account field index.
+    Owned(usize),
+    /// Shared global lookup data (read-only in strict tenancy).
+    Global,
+    /// Framework/system infrastructure table (jobs, receipts, audit).
+    System,
+}
+
+/// Incremental slot for building an exhaustive entity classification table.
+#[derive(Drop, Clone, Copy)]
+pub enum ClassSlot {
+    Unclassified,
+    Assigned(EntityClass),
+    Conflict,
+}
+
+/// Why strict entity classification failed.
+#[derive(Drop, Clone, Copy)]
+pub enum StrictRefusal {
+    /// The entity at this schema index was never classified.
+    Unclassified(usize),
+    /// The entity at this schema index was classified twice with conflicting kinds.
+    Conflict(usize),
+}
+
+impl StrictRefusal {
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            StrictRefusal::Unclassified(_) => "unclassified",
+            StrictRefusal::Conflict(_) => "conflict",
+        }
+    }
+
+    #[total]
+    pub fn entity(&self) -> usize {
+        match self {
+            StrictRefusal::Unclassified(i) => *i,
+            StrictRefusal::Conflict(i) => *i,
+        }
+    }
+}
+
+/// True when two entity classifications are identical.
+#[total]
+pub fn same_class(a: &EntityClass, b: &EntityClass) -> bool
+    ensures { result ≡ specs.same_class a.now b.now }
+{
+    match (a, b) {
+        (&EntityClass::Owned(x), &EntityClass::Owned(y)) => x == y,
+        (&EntityClass::Global, &EntityClass::Global) => true,
+        (&EntityClass::System, &EntityClass::System) => true,
+        _ => false,
+    }
+}
+
+/// Records `next` into `slot`: idempotent when identical, `Conflict` when contradictory.
+#[total]
+pub fn assign_class(slot: ClassSlot, next: EntityClass) -> ClassSlot
+    ensures from_unclassified {
+        slot ≡ types.ClassSlot.Unclassified → result ≡ types.ClassSlot.Assigned next
+    }
+    ensures conflict_sticky {
+        slot ≡ types.ClassSlot.Conflict → result ≡ types.ClassSlot.Conflict
+    }
+    ensures idempotent {
+        (prev : types.EntityClass) → slot ≡ types.ClassSlot.Assigned prev
+        → specs.same_class prev next ≡ true
+        → result ≡ types.ClassSlot.Assigned prev
+    }
+    ensures conflicting {
+        (prev : types.EntityClass) → slot ≡ types.ClassSlot.Assigned prev
+        → specs.same_class prev next ≡ false
+        → result ≡ types.ClassSlot.Conflict
+    }
+{
+    match slot {
+        ClassSlot::Unclassified => ClassSlot::Assigned(next),
+        ClassSlot::Assigned(prev) => {
+            if same_class(&prev, &next) {
+                ClassSlot::Assigned(prev)
+            } else {
+                ClassSlot::Conflict
+            }
+        }
+        ClassSlot::Conflict => ClassSlot::Conflict,
+    }
+}
+
+/// The `Mark` corresponding to an `EntityClass` (`Owned(a)` -> `Owned(a)`; `Global`/`System` -> `Global`).
+#[total]
+pub fn class_mark(c: &EntityClass) -> Mark
+    ensures { result ≡ specs.class_mark c.now }
+{
+    match c {
+        EntityClass::Owned(a) => Mark::Owned(*a),
+        EntityClass::Global => Mark::Global,
+        EntityClass::System => Mark::Global,
+    }
+}
+
+/// Verifies that every slot in `slots` is classified without conflict, and lowers them to `Mark`s.
+#[total]
+pub fn verify_classifications(slots: &[ClassSlot]) -> Result<Vec<Mark>, StrictRefusal>
+    ensures accepted {
+        (ms : _) → result ≡ Ok ms
+        → (specs.slots_ok slots.now ≡ true) × (ms ≡ specs.marks_list slots.now)
+    }
+    ensures complete { (ms : _) → result ≡ Ok ms → length ms ≡ length slots.now }
+    ensures refused { (e : _) → result ≡ Err e → specs.slots_ok slots.now ≡ false }
+{
+    let mut marks: Vec<Mark> = Vec::new();
+    let mut i: usize = 0;
+    for s in slots {
+        match s {
+            ClassSlot::Unclassified => return Err(StrictRefusal::Unclassified(i)),
+            ClassSlot::Conflict => return Err(StrictRefusal::Conflict(i)),
+            ClassSlot::Assigned(c) => marks.push(class_mark(c)),
+        }
+        i += 1;
+    }
+    Ok(marks)
+}
+
+/// The classification of `entity`; `None` when outside the declaration.
+#[total]
+pub fn class_at(classes: &[EntityClass], entity: usize) -> Option<&EntityClass>
+    ensures found { (c : _) → result ≡ Some c → specs.class_at classes.now entity ≡ Some c.now }
+    ensures missing { result ≡ None → specs.class_at classes.now entity ≡ None }
+{
+    classes.get(entity)
+}
+
+/// `Ok` when `entity` may be read through `global_*` (`Global` only; `Owned` and `System` are refused).
+#[total]
+pub fn global_read_allowed(classes: &[EntityClass], entity: usize) -> Result<(), Refusal>
+    ensures global { specs.class_at classes.now entity ≡ Some types.EntityClass.Global → result ≡ Ok tt }
+    ensures owned { (a : ℕ) → specs.class_at classes.now entity ≡ Some (types.EntityClass.Owned a) → result ≡ Err types.Refusal.OtherTenant }
+    ensures system { specs.class_at classes.now entity ≡ Some types.EntityClass.System → result ≡ Err types.Refusal.Global }
+    ensures missing { specs.class_at classes.now entity ≡ None → result ≡ Err types.Refusal.OutOfRange }
+{
+    match class_at(classes, entity) {
+        Some(&EntityClass::Global) => Ok(()),
+        Some(&EntityClass::Owned(_)) => Err(Refusal::OtherTenant),
+        Some(&EntityClass::System) => Err(Refusal::Global),
+        None => Err(Refusal::OutOfRange),
+    }
+}
+
+/// `Ok` when `entity` may be written through `global_*` (only `Global` in non-strict mode).
+#[total]
+pub fn global_write_allowed(classes: &[EntityClass], entity: usize, strict: bool) -> Result<(), Refusal>
+    ensures strict_refuses { strict ≡ true → (e : _) × (result ≡ Err e) }
+    ensures non_strict_global {
+        strict ≡ false → specs.class_at classes.now entity ≡ Some types.EntityClass.Global → result ≡ Ok tt
+    }
+    ensures system { specs.class_at classes.now entity ≡ Some types.EntityClass.System → result ≡ Err types.Refusal.Global }
+    ensures missing { specs.class_at classes.now entity ≡ None → result ≡ Err types.Refusal.OutOfRange }
+{
+    if strict {
+        return match class_at(classes, entity) {
+            Some(&EntityClass::Owned(_)) => Err(Refusal::OtherTenant),
+            Some(&EntityClass::Global) | Some(&EntityClass::System) => Err(Refusal::Global),
+            None => Err(Refusal::OutOfRange),
+        };
+    }
+    global_read_allowed(classes, entity)
+}

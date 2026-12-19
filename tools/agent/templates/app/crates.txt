@@ -1,0 +1,4 @@
+# The lines the root build.sh needs for {{dir}}/ (NAME PATH DEP...; see tools/agent/README.md).
+bin {{name}} {{dir}}/src/main.rs core std cascabel_core cascabel client_expr client_runtime db_schema db_query db_sqlite db_runtime cascabel_forms cascabel_authz cascabel_config cascabel_scope
+#! selfcheck {{name}} --self-check
+#! expect {{name}} {{name}} self-check:

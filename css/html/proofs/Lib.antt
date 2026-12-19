@@ -1,0 +1,23 @@
+-- Proofs for crate `cascabel_css_html`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, true, ℕ, ◌≡◌, ◌++◌, ◌∷◌, ◌&&◌, refl
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from std.List use append-nil, append_assoc
+from Rattle.cascabel_core.specs use attribute, escape_attribute, escape_attribute_byte
+from Rattle.cascabel_css.specs use class_list_ok, class_list_byte
+
+-- Attribute escaping leaves a class list unchanged: no `&` `<` `>` `"` `'` in it.
+pub class_list-escape : (v : List ℕ) → class_list_ok v ≡ true → escape_attribute v ≡ v
+class_list-escape [] h = refl
+class_list-escape (b ∷ rest) h =
+    let t : class_list_ok rest ≡ true = grind only (h) in
+    let hb : class_list_byte b ≡ true = grind only (h) in
+    let one : escape_attribute_byte b ≡ b ∷ [] = grind (hb) in
+    grind (one, class_list-escape rest t)
+
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, class_list-escape)

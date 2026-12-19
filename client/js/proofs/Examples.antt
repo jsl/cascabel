@@ -1,0 +1,156 @@
+-- Sanity checks of specs/Js.antt by computation (`refl`): the spec says what §5/§6.2/§6.3
+-- mean on concrete inputs. Standalone: needs only the specs and AnTT's std/native libraries.
+
+from Rattle.client_js.specs.Js use
+    js_escape, js_literal, decimal, pad2, tdiv, trem, clamp, max_int, js_ident, digits,
+    JVal, num, str, bool, arr, null, vnil, vcons, JExpr, temp, prim, p_add, p_show, binop, i_eq,
+    lit_num, lit_str, field, JEnv, env0, obj, pcons, pnil, js_eval, run_decls, JDecl,
+    v_elem, v_text, va_attr, va_flag, vn_cons, vn_nil, vnode_html, econs, enil, prim_apply, p_nth, p_remove_at,
+    p_utf8len, p_is_int, p_to_int, p_fint, p_fstr, p_ecode, p_eissue, p_vrec, p_vint, p_vstr, p_vints,
+    drop_nulls, fired_effects, JVals
+from native.Int use computes, of_nat, neg_of_nat
+from std.Bool use decide, false, true
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+mod _ where
+  unfolding computes decide
+
+  -- `"<a\"b\\c&"` → `"\u003Ca\"b\\c\u0026"`
+  escape-1 : js_escape (60 ∷ 97 ∷ 34 ∷ 98 ∷ 92 ∷ 99 ∷ 38 ∷ []) ≡
+      (92 ∷ 117 ∷ 48 ∷ 48 ∷ 51 ∷ 67 ∷ 97 ∷ 92 ∷ 34 ∷ 98 ∷ 92 ∷ 92 ∷ 99 ∷ 92 ∷ 117 ∷ 48 ∷ 48 ∷ 50 ∷ 54 ∷ [])
+  escape-1 = refl
+
+  -- a line feed and DEL; a byte ≥ 0x80 passes through
+  escape-2 : js_escape (10 ∷ 127 ∷ 233 ∷ []) ≡
+      (92 ∷ 117 ∷ 48 ∷ 48 ∷ 48 ∷ 65 ∷ 92 ∷ 117 ∷ 48 ∷ 48 ∷ 55 ∷ 70 ∷ 233 ∷ [])
+  escape-2 = refl
+
+  literal-empty : js_literal [] ≡ (34 ∷ 34 ∷ [])
+  literal-empty = refl
+
+  decimal-neg : decimal (neg_of_nat 120) ≡ (45 ∷ 49 ∷ 50 ∷ 48 ∷ [])
+  decimal-neg = refl
+
+  decimal-zero : decimal (of_nat 0) ≡ (48 ∷ [])
+  decimal-zero = refl
+
+  pad2-7 : pad2 (of_nat 7) ≡ (48 ∷ 55 ∷ [])
+  pad2-7 = refl
+
+  pad2-neg : pad2 (neg_of_nat 3) ≡ (45 ∷ 48 ∷ 51 ∷ [])
+  pad2-neg = refl
+
+  -- Math.trunc(-7 / 2) = -3; -7 % 2 = -1; x / 0 = 0
+  tdiv-neg : tdiv (neg_of_nat 7) (of_nat 2) ≡ neg_of_nat 3
+  tdiv-neg = refl
+
+  trem-neg : trem (neg_of_nat 7) (of_nat 2) ≡ neg_of_nat 1
+  trem-neg = refl
+
+  tdiv-zero : tdiv (of_nat 7) (of_nat 0) ≡ of_nat 0
+  tdiv-zero = refl
+
+  clamp-top : clamp (of_nat 9007199254740992) ≡ of_nat max_int
+  clamp-top = refl
+
+  ident-ok : js_ident (99 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ []) ≡ true
+  ident-ok = refl
+
+  ident-proto : js_ident (95 ∷ 95 ∷ 112 ∷ []) ≡ false
+  ident-proto = refl
+
+  -- The counter at count = MAX: P.add(t0, t1) saturates.
+  add-saturates : prim_apply p_add (vcons (num (of_nat max_int)) (vcons (num (of_nat 1)) vnil)) ≡ num (of_nat max_int)
+  add-saturates = refl
+
+  nth-default : prim_apply p_nth (vcons (arr vnil) (vcons (num (of_nat 3)) (vcons (str []) vnil))) ≡ str []
+  nth-default = refl
+
+  remove-out-of-range :
+      prim_apply p_remove_at (vcons (arr (vcons (num (of_nat 5)) vnil)) (vcons (num (neg_of_nat 1)) vnil))
+        ≡ arr (vcons (num (of_nat 5)) vnil)
+  remove-out-of-range = refl
+
+  -- `<button disabled>reset</button>`
+  html-flag : vnode_html (v_elem (98 ∷ []) (va_flag (100 ∷ []) true ∷ []) (vn_cons (v_text (60 ∷ [])) vn_nil))
+      ≡ (60 ∷ 98 ∷ 32 ∷ 100 ∷ 62 ∷ 38 ∷ 108 ∷ 116 ∷ 59 ∷ 60 ∷ 47 ∷ 98 ∷ 62 ∷ [])
+  html-flag = refl
+
+  -- DESIGN-SERVER-CALLS.md §3.4 / §4 primitives on concrete inputs.
+
+  -- "é€😀" is 2 + 3 + 4 UTF-8 bytes
+  utf8len-mixed : prim_apply p_utf8len (vcons (str (195 ∷ 169 ∷ 226 ∷ 130 ∷ 172 ∷ 240 ∷ 159 ∷ 152 ∷ 128 ∷ [])) vnil) ≡ num (of_nat 9)
+  utf8len-mixed = refl
+
+  is-int-neg-zero : prim_apply p_is_int (vcons (str (45 ∷ 48 ∷ [])) vnil) ≡ bool true
+  is-int-neg-zero = refl
+
+  is-int-15 : prim_apply p_is_int (vcons (str (57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ 57 ∷ [])) vnil) ≡ bool true
+  is-int-15 = refl
+
+  is-int-16 : prim_apply p_is_int (vcons (str (49 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ 48 ∷ [])) vnil) ≡ bool false
+  is-int-16 = refl
+
+  is-int-space : prim_apply p_is_int (vcons (str (32 ∷ 49 ∷ [])) vnil) ≡ bool false
+  is-int-space = refl
+
+  is-int-dash : prim_apply p_is_int (vcons (str (45 ∷ [])) vnil) ≡ bool false
+  is-int-dash = refl
+
+  to-int-leading-zeros : prim_apply p_to_int (vcons (str (45 ∷ 48 ∷ 48 ∷ 55 ∷ [])) vnil) ≡ num (neg_of_nat 7)
+  to-int-leading-zeros = refl
+
+  to-int-plus : prim_apply p_to_int (vcons (str (43 ∷ 49 ∷ [])) vnil) ≡ num (of_nat 0)
+  to-int-plus = refl
+
+  -- P.fint(p, "n"): present → value; a string there → 0; not an object → 0
+  fint-present : prim_apply p_fint (vcons (obj (pcons (110 ∷ []) (num (of_nat 4)) pnil)) (vcons (str (110 ∷ [])) vnil)) ≡ num (of_nat 4)
+  fint-present = refl
+
+  fint-mistyped : prim_apply p_fint (vcons (obj (pcons (110 ∷ []) (str (52 ∷ [])) pnil)) (vcons (str (110 ∷ [])) vnil)) ≡ num (of_nat 0)
+  fint-mistyped = refl
+
+  fint-unsafe : prim_apply p_fint (vcons (obj (pcons (110 ∷ []) (num (of_nat 9007199254740992)) pnil)) (vcons (str (110 ∷ [])) vnil)) ≡ num (of_nat 0)
+  fint-unsafe = refl
+
+  fstr-null : prim_apply p_fstr (vcons null (vcons (str (110 ∷ [])) vnil)) ≡ str []
+  fstr-null = refl
+
+  ecode-present : prim_apply p_ecode (vcons (obj (pcons (101 ∷ []) (num (of_nat 4)) pnil)) vnil) ≡ num (of_nat 4)
+  ecode-present = refl
+
+  -- the FIRST issue on field "a" wins; another field's issue is skipped
+  eissue-first :
+      prim_apply p_eissue (vcons (obj (pcons (105 ∷ []) (arr
+          (vcons (arr (vcons (str (98 ∷ [])) (vcons (str []) (vcons (str (120 ∷ [])) vnil))))
+          (vcons (arr (vcons (str (97 ∷ [])) (vcons (str []) (vcons (str (121 ∷ [])) vnil))))
+          (vcons (arr (vcons (str (97 ∷ [])) (vcons (str []) (vcons (str (122 ∷ [])) vnil)))) vnil)))) pnil))
+        (vcons (str (97 ∷ [])) vnil))
+        ≡ str (121 ∷ [])
+  eissue-first = refl
+
+  vrec-array : prim_apply p_vrec (vcons (arr vnil) vnil) ≡ bool false
+  vrec-array = refl
+
+  vint-above : prim_apply p_vint (vcons (obj (pcons (110 ∷ []) (num (of_nat 6)) pnil))
+      (vcons (str (110 ∷ [])) (vcons (num (of_nat 0)) (vcons (num (of_nat 5)) vnil)))) ≡ bool false
+  vint-above = refl
+
+  vint-missing : prim_apply p_vint (vcons (obj pnil)
+      (vcons (str (110 ∷ [])) (vcons (num (of_nat 0)) (vcons (num (of_nat 5)) vnil)))) ≡ bool false
+  vint-missing = refl
+
+  -- a 3-byte character over a 2-byte cap
+  vstr-bytes : prim_apply p_vstr (vcons (obj (pcons (115 ∷ []) (str (226 ∷ 130 ∷ 172 ∷ [])) pnil))
+      (vcons (str (115 ∷ [])) (vcons (num (of_nat 2)) vnil))) ≡ bool false
+  vstr-bytes = refl
+
+  vints-long : prim_apply p_vints (vcons (obj (pcons (120 ∷ []) (arr (vcons (num (of_nat 1)) (vcons (num (of_nat 1)) vnil))) pnil))
+      (vcons (str (120 ∷ [])) (vcons (num (of_nat 1)) (vcons (num (of_nat 0)) (vcons (num (of_nat 9)) vnil))))) ≡ bool false
+  vints-long = refl
+
+  -- `[m, [null, ["x"]]]`: the guarded call that did not fire is dropped
+  fired-drops-null : fired_effects (arr (vcons null (vcons (arr (vcons null (vcons (arr (vcons (str (120 ∷ [])) vnil)) vnil))) vnil)))
+      ≡ vcons (arr (vcons (str (120 ∷ [])) vnil)) vnil
+  fired-drops-null = refl

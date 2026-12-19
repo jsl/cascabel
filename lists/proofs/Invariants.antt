@@ -1,0 +1,76 @@
+-- Loop invariants and measures for crate `cascabel_lists`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_lists.crate.given use
+    text-prefix_upper-given, text-like_escape-given, csv-neutralise-given, csv-needs_quotes-given, csv-push_field-given, plan-base_filter-given,
+    decl-impl-ListDecl-filter_fields-given, decl-impl-ListDecl-sort_fields-given, query-parse-given,
+    agg-parse_agg-given
+from Rattle.cascabel_lists.specs use like_escape, neutralise, any_quote_byte, doubled, head_scoped, filter_fields, sort_fields
+
+abbrev pub text-prefix_upper {𝓁} : text-prefix_upper-given {𝓁, _}
+text-prefix_upper = record {
+  loop-end = λ now. now.end ≤ length now.bytes.now;
+  loop-end-measure = λ now. now.end;
+}
+
+abbrev pub text-like_escape {𝓁} : text-like_escape-given {𝓁, _}
+text-like_escape = record {
+  loop-b = λ now. now.out ++ like_escape now.b-iterator ≡ like_escape now.term.now;
+}
+
+abbrev pub csv-neutralise {𝓁} : csv-neutralise-given {𝓁, _}
+csv-neutralise = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ neutralise now.text.now;
+}
+
+abbrev pub csv-needs_quotes {𝓁} : csv-needs_quotes-given {𝓁, _}
+csv-needs_quotes = record {
+  loop-b = λ now. any_quote_byte now.field.now ≡ any_quote_byte now.b-iterator;
+}
+
+abbrev pub csv-push_field {𝓁} : csv-push_field-given {𝓁, _}
+csv-push_field = record {
+  loop-b = λ now. now.out.old ++ doubled now.b-iterator ≡ now.args.out.old ++ (34 ∷ doubled now.field.now);
+  loop-b-else-needs_quotes = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.field.now;
+}
+
+abbrev pub plan-base_filter {𝓁} : plan-base_filter-given {𝓁, _}
+plan-base_filter = record {
+  loop-cond = λ now. (f : ℕ) (t : _) → now.decl.now.tenant ≡ Some f → now.tenant ≡ Some t
+    → head_scoped now.parts f t.now.account ≡ true;
+  loop-c = λ now. (f : ℕ) (t : _) → now.decl.now.tenant ≡ Some f → now.tenant ≡ Some t
+    → head_scoped now.parts f t.now.account ≡ true;
+}
+
+abbrev pub decl-impl-ListDecl-filter_fields {𝓁} : decl-impl-ListDecl-filter_fields-given {𝓁, _}
+decl-impl-ListDecl-filter_fields = record {
+  loop-c = λ now. now.out ++ filter_fields now.c-iterator ≡ filter_fields now.self.now.columns;
+}
+
+abbrev pub decl-impl-ListDecl-sort_fields {𝓁} : decl-impl-ListDecl-sort_fields-given {𝓁, _}
+decl-impl-ListDecl-sort_fields = record {
+  loop-c = λ now. now.out ++ sort_fields now.c-iterator ≡ sort_fields now.self.now.columns;
+}
+
+abbrev pub query-parse {𝓁} : query-parse-given {𝓁, _}
+query-parse = record {
+  loop-pair = λ now. (m : ℕ) → now.size ≡ Some m → (1 ≤ m) × (m ≤ now.decl.now.max_size);
+  loop-slots = λ now. ⊤;
+  loop-slots-measure = λ now. length now.iterator;
+  loop-slot = λ now. (m : ℕ) → now.size ≡ Some m → (1 ≤ m) × (m ≤ now.decl.now.max_size);
+  loop-slot-measure = λ now. length now.slot-iterator;
+}
+
+abbrev pub agg-parse_agg {𝓁} : agg-parse_agg-given {𝓁, _}
+agg-parse_agg = record {
+  loop-pair = λ now. (m : ℕ) → now.size ≡ Some m → (1 ≤ m) × (m ≤ now.decl.now.max_size);
+  loop-e = λ now. (m : ℕ) → now.size ≡ Some m → (1 ≤ m) × (m ≤ now.decl.now.max_size);
+}

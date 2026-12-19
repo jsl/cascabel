@@ -1,0 +1,674 @@
+// Layout: from the declared blocks to pages of placed drawing operations.
+//
+// Positions are thousandths of a point from the page's bottom-left corner, as PDF counts them.
+// The flow keeps a cursor measured down from the top margin; a block that does not fit in what
+// is left of the page starts a new one. Paragraph lines move to the next page one at a time; a
+// table row moves whole, under a repeated header. Arithmetic on lengths saturates, so no
+// overflow is possible.
+//
+// What keeps placed positions on the page (enforced by the checks below, tested by the
+// self-check, not proved): a line of text, a rule or a rectangle taller than the page's content
+// is refused (`TooTall`), as is a table whose header and one row are (`RowTooTall`); a line of
+// text wider than its box, which only a single code wider than a line or cell can be, is
+// refused (`TooWide`); page numbers are placed inside the bottom margin, and refused when they
+// do not fit there (`BadFooter`). A stroke may still spread half its width past the box it
+// outlines.
+//
+// The measuring helpers that carry `requires` clauses (`width_of`, `next_line`, `wrap`) are
+// private to the crate: an unproved build does not check `requires`, so apps get the checked
+// `text_width`, `line_width`, `line_after` and `wrap_text`, which take a `Text` (whose length
+// is bounded by construction) and check positions at run time.
+
+use crate::doc::{Align, Block, Color, Document, Page, Stroke, Style, Table, Width};
+use crate::fonts::Font;
+use crate::text::{Text, MAX_TEXT};
+use crate::Error;
+
+/// The most pages one document may have.
+pub const MAX_PAGES: usize = 10000;
+
+/// Text at a baseline position: `codes` (WinAnsi) in `font` at `size`, starting at `x`.
+#[derive(Clone, Drop)]
+pub struct TextOp {
+    pub(crate) font: Font,
+    pub(crate) size: u64,
+    pub(crate) color: Color,
+    pub(crate) x: u64,
+    pub(crate) y: u64,
+    pub(crate) codes: Vec<u8>,
+}
+
+impl TextOp {
+    /// The font.
+    #[total]
+    pub fn font(&self) -> Font {
+        self.font
+    }
+
+    /// The size, in thousandths of a point.
+    #[total]
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Where the baseline starts, from the page's left edge.
+    #[total]
+    pub fn x(&self) -> u64 {
+        self.x
+    }
+
+    /// Where the baseline is, from the page's bottom edge.
+    #[total]
+    pub fn y(&self) -> u64 {
+        self.y
+    }
+
+    /// The WinAnsi codes.
+    #[total]
+    pub fn codes(&self) -> &[u8] {
+        self.codes.as_slice()
+    }
+}
+
+/// A straight line from (x1, y1) to (x2, y2).
+#[derive(Clone, Copy, Drop)]
+pub struct LineOp {
+    pub(crate) x1: u64,
+    pub(crate) y1: u64,
+    pub(crate) x2: u64,
+    pub(crate) y2: u64,
+    pub(crate) width: u64,
+    pub(crate) color: Color,
+}
+
+/// A rectangle with its lower-left corner at (x, y).
+#[derive(Clone, Copy, Drop)]
+pub struct RectOp {
+    pub(crate) x: u64,
+    pub(crate) y: u64,
+    pub(crate) w: u64,
+    pub(crate) h: u64,
+    pub(crate) fill: Option<Color>,
+    pub(crate) stroke: Option<Stroke>,
+}
+
+impl LineOp {
+    /// The start and end points, (x1, y1, x2, y2), in thousandths of a point.
+    #[total]
+    pub fn ends(&self) -> (u64, u64, u64, u64) {
+        (self.x1, self.y1, self.x2, self.y2)
+    }
+}
+
+impl RectOp {
+    /// The lower-left corner and the size, (x, y, w, h), in thousandths of a point.
+    #[total]
+    pub fn bounds(&self) -> (u64, u64, u64, u64) {
+        (self.x, self.y, self.w, self.h)
+    }
+}
+
+/// One placed drawing operation. Only `layout` makes them: the fields are private to the crate,
+/// so `content` (write.rt) never sees a position or a code that layout did not place.
+#[derive(Clone, Drop)]
+pub enum Op {
+    Text(TextOp),
+    Line(LineOp),
+    Rect(RectOp),
+}
+
+/// A line of a wrapped text: codes `from..to`.
+#[derive(Clone, Copy, Drop)]
+pub struct Line {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// A line, and where the line after it starts.
+#[derive(Clone, Copy, Drop)]
+pub struct Break {
+    pub line: Line,
+    pub next: usize,
+}
+
+/// The width of `codes[from..to]` at `size`, in thousandths of a point.
+#[total]
+pub(crate) fn width_of(font: Font, size: u64, codes: &[u8], from: usize, to: usize) -> u64
+    requires { (from ≤ to) × (to ≤ length codes.now) × (to ≤ types.text-MAX_TEXT) }
+{
+    font.units(codes, from, to).saturating_mul(size) / 1000
+}
+
+/// The next line of `codes` from `start` (which is below the length), at most `width` wide:
+/// the line, and where the line after it starts (always past `start`). A line ends at LF, at
+/// the last space that keeps it within `width`, or, for a word longer than a line, inside the
+/// word (also when the only space before it is at `start`, so a line never comes out empty
+/// for want of a break); a line ends inside a word only after at least one code. Spaces at a
+/// soft break are dropped from both sides; a run of spaces wider than a whole line gives an
+/// empty line, which `wrap` drops.
+#[total]
+pub(crate) fn next_line(font: Font, size: u64, codes: &[u8], start: usize, width: u64) -> Break
+    requires { (start < length codes.now) × (length codes.now ≤ types.text-MAX_TEXT) }
+    ensures { (start < result.next) × (result.next ≤ length codes.now) }
+    ensures line { (start ≤ result.line.from) × (result.line.from ≤ result.line.to) × (result.line.to ≤ length codes.now) }
+{
+    let n = codes.len();
+    let limit = width.saturating_mul(1000);
+    let mut units: u64 = 0;
+    let mut space: usize = n;
+    let mut j = start;
+    while j < n {
+        let c = codes[j];
+        if c == 10 {
+            return Break { line: Line { from: start, to: trim_end(codes, start, j) }, next: j + 1 };
+        }
+        let next = units.saturating_add(font.glyph_width(c));
+        if j > start && next.saturating_mul(size) > limit {
+            if c == 32 {
+                return Break { line: Line { from: start, to: trim_end(codes, start, j) }, next: skip_spaces(codes, j) };
+            }
+            if space < j {
+                let e = trim_end(codes, start, space);
+                if e > start {
+                    return Break { line: Line { from: start, to: e }, next: skip_spaces(codes, space) };
+                }
+            }
+            return Break { line: Line { from: start, to: j }, next: j };
+        }
+        if c == 32 {
+            space = j;
+        }
+        units = next;
+        j += 1;
+    }
+    Break { line: Line { from: start, to: trim_end(codes, start, n) }, next: n }
+}
+
+/// `to`, moved back over spaces but not before `from`.
+#[total]
+fn trim_end(codes: &[u8], from: usize, to: usize) -> usize
+    requires { (from ≤ to) × (to ≤ length codes.now) }
+    ensures { (from ≤ result) × (result ≤ to) }
+{
+    let mut e = to;
+    while e > from && codes[e - 1] == 32 {
+        e -= 1;
+    }
+    e
+}
+
+/// The first index from `at + 1` on that is not a space (or the length).
+#[total]
+fn skip_spaces(codes: &[u8], at: usize) -> usize
+    requires { at < length codes.now }
+    ensures { (at < result) × (result ≤ length codes.now) }
+{
+    let mut i = at + 1;
+    while i < codes.len() && codes[i] == 32 {
+        i += 1;
+    }
+    i
+}
+
+/// `codes` broken into lines at most `width` wide (see `next_line`). Empty text has no line,
+/// and no line is empty unless an LF ends it (a blank line the text asks for).
+#[total]
+pub(crate) fn wrap(font: Font, size: u64, codes: &[u8], width: u64) -> Vec<Line>
+    requires { length codes.now ≤ types.text-MAX_TEXT }
+{
+    let mut lines: Vec<Line> = Vec::new();
+    let n = codes.len();
+    let mut i: usize = 0;
+    while i < n {
+        let b = next_line(font, size, codes, i, width);
+        if b.line.from < b.line.to || codes[b.next - 1] == 10 {
+            lines.push(b.line);
+        }
+        i = b.next;
+    }
+    lines
+}
+
+/// The width of all of `text` in `font` at `size` thousandths of a point, in thousandths of a
+/// point.
+#[total]
+pub fn text_width(font: Font, size: u64, text: &Text) -> u64 {
+    let codes = text.as_bytes();
+    width_of(font, size, codes, 0, codes.len())
+}
+
+/// The width of `line` of `text`, or `None` when the line is not within the text.
+#[total]
+pub fn line_width(font: Font, size: u64, text: &Text, line: Line) -> Option<u64> {
+    let codes = text.as_bytes();
+    if line.from > line.to || line.to > codes.len() {
+        return None;
+    }
+    Some(width_of(font, size, codes, line.from, line.to))
+}
+
+/// The line of `text` that starts at `start`, at most `width` wide (see `next_line`), or
+/// `None` when `start` is not below the text's length.
+#[total]
+pub fn line_after(font: Font, size: u64, text: &Text, start: usize, width: u64) -> Option<Break> {
+    let codes = text.as_bytes();
+    if start >= codes.len() {
+        return None;
+    }
+    Some(next_line(font, size, codes, start, width))
+}
+
+/// `text` broken into lines at most `width` wide (see `wrap`).
+#[total]
+pub fn wrap_text(font: Font, size: u64, text: &Text, width: u64) -> Vec<Line> {
+    wrap(font, size, text.as_bytes(), width)
+}
+
+/// Where a line `w` wide starts in a box from `left`, `room` wide.
+#[total]
+fn aligned(align: Align, left: u64, room: u64, w: u64) -> u64 {
+    let slack = room.saturating_sub(w);
+    match align {
+        Align::Left => left,
+        Align::Center => left.saturating_add(slack / 2),
+        Align::Right => left.saturating_add(slack),
+    }
+}
+
+/// The pages being filled: the finished ones, the current one, and the cursor (how far below
+/// the top margin the next block starts).
+#[derive(Drop)]
+struct Flow {
+    page: Page,
+    done: Vec<Vec<Op>>,
+    ops: Vec<Op>,
+    cursor: u64,
+}
+
+impl Flow {
+    #[total]
+    fn new(page: Page) -> Flow {
+        Flow { page, done: Vec::new(), ops: Vec::new(), cursor: 0 }
+    }
+
+    /// Closes the current page; `TooManyPages` past `MAX_PAGES`.
+    #[total]
+    fn break_page(&mut self) -> Result<(), Error> {
+        if self.done.len() + 1 >= MAX_PAGES {
+            return Err(Error::TooManyPages);
+        }
+        let ops = core::mem::replace(&mut self.ops, Vec::new());
+        self.done.push(ops);
+        self.cursor = 0;
+        Ok(())
+    }
+
+    /// What is left of the current page.
+    #[total]
+    fn room(&self) -> u64 {
+        self.page.content_height().saturating_sub(self.cursor)
+    }
+
+    /// Starts a new page unless `h` fits in what is left, or the page is still empty;
+    /// `TooTall` when `h` is more than a whole page's content.
+    #[total]
+    fn ensure(&mut self, h: u64) -> Result<(), Error> {
+        if h > self.page.content_height() {
+            return Err(Error::TooTall);
+        }
+        if h > self.room() && self.cursor > 0 {
+            return self.break_page();
+        }
+        Ok(())
+    }
+
+    /// The page y of a point `down` below the top margin.
+    #[total]
+    fn y(&self, down: u64) -> u64 {
+        self.page.height().saturating_sub(self.page.top()).saturating_sub(down)
+    }
+
+    /// One line of text in a box from `left`, `room` wide, whose top is `down` below the top
+    /// margin; `TooWide` when the line is wider than the box.
+    #[total]
+    fn text_line(&mut self, style: Style, align: Align, codes: &[u8], line: Line, left: u64, room: u64, down: u64) -> Result<(), Error>
+        requires { (line.from ≤ line.to) × (line.to ≤ length codes.now) × (length codes.now ≤ types.text-MAX_TEXT) }
+    {
+        if line.from == line.to {
+            return Ok(());
+        }
+        let size = style.size();
+        let w = width_of(style.font(), size, codes, line.from, line.to);
+        if w > room {
+            return Err(Error::TooWide);
+        }
+        let x = aligned(align, left, room, w);
+        let lead = style.line_height();
+        let baseline = down.saturating_add(lead.saturating_sub(size) / 2).saturating_add(size * 4 / 5);
+        let mut copy: Vec<u8> = Vec::new();
+        let mut k = line.from;
+        while k < line.to {
+            copy.push(codes[k]);
+            k += 1;
+        }
+        let y = self.y(baseline);
+        self.ops.push(Op::Text(TextOp { font: style.font(), size, color: style.text_color(), x, y, codes: copy }));
+        Ok(())
+    }
+
+    #[total]
+    fn paragraph(&mut self, style: Style, align: Align, codes: &[u8]) -> Result<(), Error>
+        requires { length codes.now ≤ types.text-MAX_TEXT }
+    {
+        let lines = wrap(style.font(), style.size(), codes, self.page.content_width());
+        let lead = style.line_height();
+        for line in lines.as_slice() {
+            self.ensure(lead)?;
+            let left = self.page.left();
+            let room = self.page.content_width();
+            let down = self.cursor;
+            if line.from <= line.to && line.to <= codes.len() {
+                self.text_line(style, align, codes, *line, left, room, down)?;
+            }
+            self.cursor = self.cursor.saturating_add(lead);
+        }
+        Ok(())
+    }
+
+    /// A spacer that does not fit in what is left ends the page; on a page that is still empty
+    /// it does nothing, so a spacer never makes a blank page.
+    #[total]
+    fn spacer(&mut self, h: u64) -> Result<(), Error> {
+        if h >= self.room() {
+            if self.cursor == 0 {
+                return Ok(());
+            }
+            return self.break_page();
+        }
+        self.cursor = self.cursor.saturating_add(h);
+        Ok(())
+    }
+
+    #[total]
+    fn rule(&mut self, thickness: u64, color: Color) -> Result<(), Error> {
+        self.ensure(thickness)?;
+        let y = self.y(self.cursor.saturating_add(thickness / 2));
+        let x1 = self.page.left();
+        let x2 = x1.saturating_add(self.page.content_width());
+        self.ops.push(Op::Line(LineOp { x1, y1: y, x2, y2: y, width: thickness, color }));
+        self.cursor = self.cursor.saturating_add(thickness);
+        Ok(())
+    }
+
+    #[total]
+    fn rect(&mut self, h: u64, fill: Option<Color>, stroke: Option<Stroke>) -> Result<(), Error> {
+        self.ensure(h)?;
+        let y = self.y(self.cursor.saturating_add(h));
+        let x = self.page.left();
+        let w = self.page.content_width();
+        self.ops.push(Op::Rect(RectOp { x, y, w, h, fill, stroke }));
+        self.cursor = self.cursor.saturating_add(h);
+        Ok(())
+    }
+}
+
+/// The widths of a table's columns across `room`: fixed columns as declared, the rest shared
+/// by weight, the last share column taking what rounding leaves. `ColumnsTooWide` when the
+/// fixed columns alone are wider than `room`.
+#[total]
+pub fn column_widths(table: &Table, room: u64) -> Result<Vec<u64>, Error> {
+    let mut fixed: u64 = 0;
+    let mut shares: u64 = 0;
+    let mut last_share: usize = 0;
+    let mut any_share = false;
+    let mut i: usize = 0;
+    for c in table.columns() {
+        match c.width() {
+            Width::Fixed(l) => fixed = fixed.saturating_add(l.get()),
+            Width::Share(s) => {
+                shares = shares.saturating_add(s);
+                last_share = i;
+                any_share = true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    if fixed > room {
+        return Err(Error::ColumnsTooWide);
+    }
+    let rest = room - fixed;
+    let mut widths: Vec<u64> = Vec::new();
+    let mut given: u64 = 0;
+    let mut k: usize = 0;
+    for c in table.columns() {
+        let w = match c.width() {
+            Width::Fixed(l) => l.get(),
+            Width::Share(s) => {
+                if any_share && k == last_share {
+                    rest.saturating_sub(given)
+                } else if shares == 0 {
+                    0
+                } else {
+                    let part = rest.saturating_mul(s) / shares;
+                    given = given.saturating_add(part);
+                    part
+                }
+            }
+        };
+        widths.push(w);
+        k = k.saturating_add(1);
+    }
+    Ok(widths)
+}
+
+/// The cells' wrapped lines, and the row's height: the most lines times the leading, plus the
+/// vertical padding.
+#[total]
+fn row_lines(style: Style, cells: &[&Text], widths: &[u64], pad: u64) -> (Vec<Vec<Line>>, u64) {
+    let mut all: Vec<Vec<Line>> = Vec::new();
+    let mut most: u64 = 1;
+    let mut k: usize = 0;
+    for t in cells {
+        let w = if k < widths.len() { widths[k] } else { 0 };
+        let inner = w.saturating_sub(pad.saturating_mul(2));
+        let lines = wrap(style.font(), style.size(), t.as_bytes(), inner);
+        let count = lines.len() as u64;
+        if count > most {
+            most = count;
+        }
+        all.push(lines);
+        k = k.saturating_add(1);
+    }
+    (all, most.saturating_mul(style.line_height()).saturating_add(pad))
+}
+
+/// Draws one row whose top is at the cursor, then moves the cursor below it.
+#[total]
+fn draw_row(flow: &mut Flow, style: Style, cells: &[&Text], lines: &[Vec<Line>], widths: &[u64], aligns: &[Align],
+            pad: u64, height: u64, fill: Option<Color>, rule: Option<Color>) -> Result<(), Error> {
+    let left = flow.page.left();
+    let mut total: u64 = 0;
+    for w in widths {
+        total = total.saturating_add(*w);
+    }
+    let top = flow.cursor;
+    match fill {
+        Some(color) => {
+            let y = flow.y(top.saturating_add(height));
+            flow.ops.push(Op::Rect(RectOp { x: left, y, w: total, h: height, fill: Some(color), stroke: None }));
+        }
+        None => {}
+    }
+    let mut x = left;
+    let mut k: usize = 0;
+    while k < cells.len() && k < lines.len() && k < widths.len() {
+        let codes = cells[k].as_bytes();
+        let align = if k < aligns.len() { aligns[k] } else { Align::Left };
+        let w = widths[k];
+        let inner = w.saturating_sub(pad.saturating_mul(2));
+        let mut down = top.saturating_add(pad / 2);
+        for line in lines[k].as_slice() {
+            if line.from <= line.to && line.to <= codes.len() && codes.len() <= MAX_TEXT {
+                flow.text_line(style, align, codes, *line, x.saturating_add(pad), inner, down)?;
+            }
+            down = down.saturating_add(style.line_height());
+        }
+        x = x.saturating_add(w);
+        k += 1;
+    }
+    match rule {
+        Some(color) => {
+            let y = flow.y(top.saturating_add(height));
+            flow.ops.push(Op::Line(LineOp { x1: left, y1: y, x2: left.saturating_add(total), y2: y, width: 500, color }));
+        }
+        None => {}
+    }
+    flow.cursor = top.saturating_add(height);
+    Ok(())
+}
+
+/// Lays out a table: the header, then each row; a row that does not fit goes to a new page
+/// under a repeated header. `RowTooTall` when the header and one row exceed a whole page.
+#[total]
+fn table(flow: &mut Flow, table: &Table) -> Result<(), Error> {
+    let widths = column_widths(table, flow.page.content_width())?;
+    let pad = table.cell_padding();
+    let mut heads: Vec<&Text> = Vec::new();
+    let mut aligns: Vec<Align> = Vec::new();
+    for c in table.columns() {
+        heads.push(c.header());
+        aligns.push(c.align());
+    }
+    let head = table.head_style();
+    let body = table.body_style();
+    let (head_lines, head_h) = row_lines(head, heads.as_slice(), widths.as_slice(), pad);
+    let full = flow.page.content_height();
+    let mut first = true;
+    for row in table.rows() {
+        let mut cells: Vec<&Text> = Vec::new();
+        for t in row.as_slice() {
+            cells.push(t);
+        }
+        let (lines, h) = row_lines(body, cells.as_slice(), widths.as_slice(), pad);
+        if head_h.saturating_add(h) > full {
+            return Err(Error::RowTooTall);
+        }
+        let need = if first { head_h.saturating_add(h) } else { h };
+        let fresh = need > flow.room() && flow.cursor > 0;
+        if fresh {
+            flow.break_page()?;
+        }
+        if first || fresh {
+            draw_row(flow, head, heads.as_slice(), head_lines.as_slice(), widths.as_slice(), aligns.as_slice(), pad, head_h,
+                     table.fill(), table.rule_color())?;
+        }
+        draw_row(flow, body, cells.as_slice(), lines.as_slice(), widths.as_slice(), aligns.as_slice(), pad, h, None,
+                 table.rule_color())?;
+        first = false;
+    }
+    if first {
+        if head_h > full {
+            return Err(Error::RowTooTall);
+        }
+        flow.ensure(head_h)?;
+        draw_row(flow, head, heads.as_slice(), head_lines.as_slice(), widths.as_slice(), aligns.as_slice(), pad, head_h,
+                 table.fill(), table.rule_color())?;
+    }
+    Ok(())
+}
+
+/// Whether `codes` holds an LF.
+#[total]
+fn has_lf(codes: &[u8]) -> bool {
+    for &b in codes {
+        if b == 10 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Appends `n` in decimal (as WinAnsi digits, which are ASCII).
+#[total]
+fn push_count(out: &mut Vec<u8>, n: u64) {
+    let mut digits: Vec<u8> = Vec::new();
+    let mut v = n;
+    let mut i: u32 = 0;
+    while i < 20 {
+        digits.push(48 + (v % 10) as u8);
+        v = v / 10;
+        i += 1;
+        if v == 0 {
+            break;
+        }
+    }
+    let mut k = digits.len();
+    while k > 0 {
+        k -= 1;
+        out.push(digits[k]);
+    }
+}
+
+/// Lays out `doc`: one list of placed operations per page (at least one page), with the
+/// footer's page numbers added once the page count is known. The page numbers' line box is
+/// centred in the bottom margin, below the content; `BadFooter` when the line is taller than
+/// the bottom margin, wider than the content, or its text holds an LF.
+#[total]
+pub fn layout(doc: &Document) -> Result<Vec<Vec<Op>>, Error> {
+    let page = *doc.page();
+    let mut flow = Flow::new(page);
+    for block in doc.blocks() {
+        match block {
+            Block::Paragraph(style, align, text) => flow.paragraph(*style, *align, text.as_bytes())?,
+            Block::Table(t) => table(&mut flow, t)?,
+            Block::Spacer(h) => flow.spacer(h.get())?,
+            Block::Rule(thickness, color) => flow.rule(thickness.get(), *color)?,
+            Block::Rect(h, fill, stroke) => flow.rect(h.get(), *fill, *stroke)?,
+            Block::PageBreak => flow.break_page()?,
+        }
+    }
+    let last = core::mem::replace(&mut flow.ops, Vec::new());
+    let mut pages = core::mem::replace(&mut flow.done, Vec::new());
+    pages.push(last);
+    match doc.footer_spec() {
+        Some(f) => {
+            let count = pages.len() as u64;
+            let style = f.style();
+            let lead = style.line_height();
+            let bottom = page.bottom();
+            if lead > bottom || has_lf(f.before().as_bytes()) || has_lf(f.between().as_bytes()) {
+                return Err(Error::BadFooter);
+            }
+            // The line box's top, up from the page's bottom edge, then the baseline as
+            // `text_line` places it in a box.
+            let box_top = bottom - (bottom - lead) / 2;
+            let y = box_top.saturating_sub(lead.saturating_sub(style.size()) / 2).saturating_sub(style.size() * 4 / 5);
+            let mut number: u64 = 0;
+            for ops in pages.as_mut_slice() {
+                number = number.saturating_add(1);
+                let mut codes: Vec<u8> = Vec::new();
+                for &b in f.before().as_bytes() {
+                    codes.push(b);
+                }
+                push_count(&mut codes, number);
+                for &b in f.between().as_bytes() {
+                    codes.push(b);
+                }
+                push_count(&mut codes, count);
+                let size = style.size();
+                let n = codes.len();
+                if n > MAX_TEXT {
+                    return Err(Error::BadFooter);
+                }
+                let w = width_of(style.font(), size, codes.as_slice(), 0, n);
+                if w > page.content_width() {
+                    return Err(Error::BadFooter);
+                }
+                let x = aligned(f.align(), page.left(), page.content_width(), w);
+                ops.push(Op::Text(TextOp { font: style.font(), size, color: style.text_color(), x, y, codes }));
+            }
+        }
+        None => {}
+    }
+    Ok(pages)
+}

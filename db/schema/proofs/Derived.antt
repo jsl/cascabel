@@ -1,0 +1,71 @@
+-- Termination of the derived Drop, Clone and PartialEq of the recursive `Check`: each element
+-- of an And/Or list is smaller than the whole (Sizes.elem_smaller).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Derived ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl
+from Rattle.db_schema.crate.needs use
+    check-Check-impl-Drop-drop-drop-value-field-0-ends-goal, check-Check-impl-Drop-drop-drop-value-field-0-ends-2-goal,
+    check-Check-impl-Clone-clone-clone-in-And-ends-goal, check-Check-impl-Clone-clone-clone-in-Or-ends-goal,
+    check-check_eq-check_eq-smaller-goal, check-check_eq-check_eq-in-Some-smaller-goal
+
+
+from Rattle.db_schema.crate.proofs.Sizes use elem_smaller, get_some
+from native.List use get_elem?
+from std.Option use some
+from Rattle.db_schema.specs use check_size
+from std.Path use ap
+
+pub check-Check-impl-Drop-drop-drop-value-field-0-ends {𝓁} : check-Check-impl-Drop-drop-drop-value-field-0-ends-goal {𝓁}
+check-Check-impl-Drop-drop-drop-value-field-0-ends known total limit within =
+  (λ index x has.
+      let e = elem_smaller known.in-And.field-0 index x has in
+      let s = ap check_size known.in-And.is in
+      (tt, omega),
+   (λ _ _ _. tt, (λ _ _ _ _. tt, (λ _ _ _. tt, (λ _ _ _ _ _. tt, tt)))),
+   λ _. tt)
+
+pub check-Check-impl-Drop-drop-drop-value-field-0-ends-2 {𝓁} : check-Check-impl-Drop-drop-drop-value-field-0-ends-2-goal {𝓁}
+check-Check-impl-Drop-drop-drop-value-field-0-ends-2 known total limit within =
+  (λ index x has.
+      let e = elem_smaller known.in-Or.field-0 index x has in
+      let s = ap check_size known.in-Or.is in
+      (tt, omega),
+   (λ _ _ _. tt, (λ _ _ _ _. tt, (λ _ _ _. tt, (λ _ _ _ _ _. tt, tt)))),
+   λ _. tt)
+
+pub check-Check-impl-Clone-clone-clone-in-And-ends {𝓁} : check-Check-impl-Clone-clone-clone-in-And-ends-goal {𝓁}
+check-Check-impl-Clone-clone-clone-in-And-ends known total limit within =
+  (λ index x has.
+      let e = elem_smaller known.in-And.field-0 index x has in
+      let s = ap check_size known.in-And.is in
+      (tt, omega),
+   (λ _ _ _. tt, (λ _ _ _ _. tt, (λ _ _ _. tt, (λ _ _ _ _ _. tt, tt)))))
+
+pub check-Check-impl-Clone-clone-clone-in-Or-ends {𝓁} : check-Check-impl-Clone-clone-clone-in-Or-ends-goal {𝓁}
+check-Check-impl-Clone-clone-clone-in-Or-ends known total limit within =
+  (λ index x has.
+      let e = elem_smaller known.in-Or.field-0 index x has in
+      let s = ap check_size known.in-Or.is in
+      (tt, omega),
+   (λ _ _ _. tt, (λ _ _ _ _. tt, (λ _ _ _. tt, (λ _ _ _ _ _. tt, tt)))))
+
+pub check-check_eq-check_eq-smaller {𝓁} : check-check_eq-check_eq-smaller-goal {𝓁}
+check-check_eq-check_eq-smaller known total =
+  let g = get_some known.deref.result.now known.loop-i.i known.get.result known.in-Some.field-0 known.get.ensures.value known.in-Some.is in
+  let d = known.deref.ensures.value in
+  let g2 : get_elem? known.in-And.field-0 known.loop-i.i ≡ some known.in-Some.field-0.now = grind in
+  let e = elem_smaller known.in-And.field-0 known.loop-i.i known.in-Some.field-0.now g2 in
+  let s = ap check_size known.in-And.is in
+  omega
+
+pub check-check_eq-check_eq-in-Some-smaller {𝓁} : check-check_eq-check_eq-in-Some-smaller-goal {𝓁}
+check-check_eq-check_eq-in-Some-smaller known total =
+  let g = get_some known.deref-in-Or.result.now known.loop-j.j known.get-in-Or.result known.in-Some-3.field-0 known.get-in-Or.ensures.value known.in-Some-3.is in
+  let d = known.deref-in-Or.ensures.value in
+  let g2 : get_elem? known.in-Or.field-0 known.loop-j.j ≡ some known.in-Some-3.field-0.now = grind in
+  let e = elem_smaller known.in-Or.field-0 known.loop-j.j known.in-Some-3.field-0.now g2 in
+  let s = ap check_size known.in-Or.is in
+  omega

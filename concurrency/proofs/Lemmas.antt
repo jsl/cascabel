@@ -1,0 +1,516 @@
+-- Lemmas for crate `cascabel_concurrency`:
+--   1. Lock-hierarchy irreflexivity, asymmetry, transitivity, and `no_lock_cycle`.
+--   2. Monotonic event log & single total order for subscribers (`same_order_on_common_events`).
+--   3. Decimal digits, `parse_cursor`, `cursor_round_trip`, `trim_ascii`, `split_target_spec`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, pos, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, at_bound
+from native.List use get_elem?, length-take, length-append, drop_of_length-le, drop-append_of_le, take_of_length-le, take-length
+from std.List use append_assoc, append-nil, reverse-cons, reverse-append
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_concurrency.types use Cursor, LogEvent, PendingEvent, TargetSpans
+from Rattle.cascabel_concurrency.specs use
+    strict_lt, valid_edge, lock_path,
+    assign_seqs, seqs_from, hub_log_ok, all_seq_le, strictly_increasing_from, strictly_increasing_seqs,
+    sub_view_ok, eq_log_event, in_log, precedes,
+    is_digit, all_digits, decimal, u64_ok, free_of, split_dot_from, split_dot, cursor_ok,
+    digits_fuel, digits, format_cursor,
+    cut, is_ws, all_ws, trim_left, trim_right_len, trim_ascii, first_byte_or, split_target_spec
+
+-- ---------------------------------------------------------------------------
+-- (A) Lock-hierarchy ordering & acyclicity (`no_lock_cycle`)
+-- ---------------------------------------------------------------------------
+
+pub strict_lt_irrefl : (x : ℕ) → strict_lt x x ≡ false
+strict_lt_irrefl x = grind
+
+pub strict_lt_asym : (x y : ℕ) → strict_lt x y ≡ true → strict_lt y x ≡ false
+strict_lt_asym x y h = grind (h)
+
+pub strict_lt_trans : (x y z : ℕ) → strict_lt x y ≡ true → strict_lt y z ≡ true → strict_lt x z ≡ true
+strict_lt_trans x y z h1 h2 = grind (h1, h2)
+
+pub lock_path_monotone : (start end : ℕ) (xs : List ℕ) → lock_path start xs end ≡ true → start ≤ end
+lock_path_monotone start end [] h = grind (h)
+lock_path_monotone start end (x ∷ rest) h =
+    let ih = lock_path_monotone x end rest (grind (h)) in
+    grind (h, ih)
+
+-- Any non-empty valid lock acquisition path strictly increases rank, so no cycle exists.
+pub no_lock_cycle : (start mid : ℕ) (rest : List ℕ) → lock_path start (mid ∷ rest) start ≡ false
+no_lock_cycle start mid rest =
+    let cases : (lock_path start (mid ∷ rest) start ≡ true) ⊎ (lock_path start (mid ∷ rest) start ≡ false) = grind in
+    elim cases [
+      inl h ↦
+        let le : mid ≤ start = lock_path_monotone mid start rest (grind (h)) in
+        grind (h, le)
+    | inr h ↦ h
+    ]
+
+-- ---------------------------------------------------------------------------
+-- (C) Monotonic event log & single subscriber order
+-- ---------------------------------------------------------------------------
+
+pub seqs_from-snoc : (base : ℕ) (xs : List LogEvent) (e : LogEvent)
+    → seqs_from base xs ≡ true → e.seq ≡ base + length xs → seqs_from base (xs ++ (e ∷ [])) ≡ true
+seqs_from-snoc base [] e h eq = grind (eq)
+seqs_from-snoc base (x ∷ rest) e h eq =
+    let ih = seqs_from-snoc (suc base) rest e (grind (h)) (omega (eq)) in
+    grind (h, ih)
+
+pub seqs_from-get : (base : ℕ) (xs : List LogEvent) (i : ℕ) (ev : LogEvent)
+    → seqs_from base xs ≡ true → get_elem? xs i ≡ Some ev → ev.seq ≡ base + i
+seqs_from-get base [] i ev h g = grind (g)
+seqs_from-get base (x ∷ rest) zero ev h g = grind (h, g)
+seqs_from-get base (x ∷ rest) (suc i) ev h g =
+    let ih = seqs_from-get (suc base) rest i ev (grind (h)) (grind (g)) in
+    grind (ih)
+
+pub in_log-get : (xs : List LogEvent) (i : ℕ) (ev : LogEvent)
+    → get_elem? xs i ≡ Some ev → in_log ev xs ≡ true
+in_log-get [] i ev g = grind (g)
+in_log-get (x ∷ rest) zero ev g = grind (g)
+in_log-get (x ∷ rest) (suc i) ev g =
+    let ih = in_log-get rest i ev (grind (g)) in
+    grind (ih)
+
+pub all_seq_le-mono : (a b : ℕ) (xs : List LogEvent) → a ≤ b → all_seq_le a xs ≡ true → all_seq_le b xs ≡ true
+all_seq_le-mono a b [] le h = refl
+all_seq_le-mono a b (x ∷ rest) le h =
+    let ih = all_seq_le-mono a b rest le (grind (h)) in
+    grind (le, h, ih)
+
+pub all_seq_le-snoc : (bound : ℕ) (xs : List LogEvent) (e : LogEvent)
+    → all_seq_le bound xs ≡ true → e.seq ≤ bound → all_seq_le bound (xs ++ (e ∷ [])) ≡ true
+all_seq_le-snoc bound [] e h le = grind (le)
+all_seq_le-snoc bound (x ∷ rest) e h le =
+    let ih = all_seq_le-snoc bound rest e (grind (h)) le in
+    grind (h, ih)
+
+pub strictly_increasing_from-snoc : (prev : ℕ) (xs : List LogEvent) (e : LogEvent)
+    → strictly_increasing_from prev xs ≡ true → prev < e.seq → all_seq_le (e.seq - 1) xs ≡ true
+    → strictly_increasing_from prev (xs ++ (e ∷ [])) ≡ true
+strictly_increasing_from-snoc prev [] e h lt bound = grind (lt)
+strictly_increasing_from-snoc prev (x ∷ rest) e h lt bound =
+    let ih = strictly_increasing_from-snoc x.seq rest e (grind (h)) (grind (bound)) (grind (bound)) in
+    grind (h, ih)
+
+pub strictly_increasing_seqs-snoc : (xs : List LogEvent) (e : LogEvent)
+    → strictly_increasing_seqs xs ≡ true → 0 < e.seq → all_seq_le (e.seq - 1) xs ≡ true
+    → strictly_increasing_seqs (xs ++ (e ∷ [])) ≡ true
+strictly_increasing_seqs-snoc [] e h epos bound = grind (epos)
+strictly_increasing_seqs-snoc (x ∷ rest) e h epos bound =
+    let ih = strictly_increasing_from-snoc x.seq rest e (grind (h)) (grind (bound)) (grind (bound)) in
+    grind (h, ih)
+
+-- Any element appearing after `prev` in a strictly increasing log has a strictly larger `seq`.
+pub strictly_increasing_from-all_gt : (prev : ℕ) (xs : List LogEvent) (e : LogEvent)
+    → strictly_increasing_from prev xs ≡ true → in_log e xs ≡ true → prev < e.seq
+strictly_increasing_from-all_gt prev [] e h mem = absurd (grind (mem))
+strictly_increasing_from-all_gt prev (x ∷ rest) e h mem =
+    let cases : (eq_log_event e x ≡ true) ⊎ (eq_log_event e x ≡ false) = grind in
+    elim cases [
+      inl eq ↦ grind (h, eq)
+    | inr ne ↦
+        let ih = strictly_increasing_from-all_gt x.seq rest e (grind (h)) (grind (mem, ne)) in
+        grind (h, ih)
+    ]
+
+-- Precedence in a strictly increasing delivery list implies strictly smaller `seq`.
+pub precedes_from-seq-lt : (prev : ℕ) (xs : List LogEvent) (e1 e2 : LogEvent)
+    → strictly_increasing_from prev xs ≡ true → precedes e1 e2 xs ≡ true → e1.seq < e2.seq
+precedes_from-seq-lt prev [] e1 e2 h pr = absurd (grind (pr))
+precedes_from-seq-lt prev (x ∷ rest) e1 e2 h pr =
+    let cases : (eq_log_event x e1 ≡ true) ⊎ (eq_log_event x e1 ≡ false) = grind in
+    elim cases [
+      inl eq ↦
+        let gt = strictly_increasing_from-all_gt x.seq rest e2 (grind (h)) (grind (pr, eq)) in
+        grind (eq, gt)
+    | inr ne ↦
+        let ih = precedes_from-seq-lt x.seq rest e1 e2 (grind (h)) (grind (pr, ne)) in
+        ih
+    ]
+
+pub precedes-seq-lt : (xs : List LogEvent) (e1 e2 : LogEvent)
+    → strictly_increasing_seqs xs ≡ true → precedes e1 e2 xs ≡ true → e1.seq < e2.seq
+precedes-seq-lt [] e1 e2 h pr = absurd (grind (pr))
+precedes-seq-lt (x ∷ rest) e1 e2 h pr =
+    let cases : (eq_log_event x e1 ≡ true) ⊎ (eq_log_event x e1 ≡ false) = grind in
+    elim cases [
+      inl eq ↦
+        let gt = strictly_increasing_from-all_gt x.seq rest e2 (grind (h)) (grind (pr, eq)) in
+        grind (eq, gt)
+    | inr ne ↦
+        let ih = precedes_from-seq-lt x.seq rest e1 e2 (grind (h)) (grind (pr, ne)) in
+        ih
+    ]
+
+-- Two subscribers with strictly increasing delivery logs can never observe `e1` and `e2`
+-- in opposite orders.
+pub same_order_on_common_events : (sub1 sub2 : List LogEvent) (e1 e2 : LogEvent)
+    → strictly_increasing_seqs sub1 ≡ true → strictly_increasing_seqs sub2 ≡ true
+    → precedes e1 e2 sub1 ≡ true → precedes e2 e1 sub2 ≡ false
+same_order_on_common_events sub1 sub2 e1 e2 h1 h2 p1 =
+    let lt1 : e1.seq < e2.seq = precedes-seq-lt sub1 e1 e2 h1 p1 in
+    let cases : (precedes e2 e1 sub2 ≡ true) ⊎ (precedes e2 e1 sub2 ≡ false) = grind in
+    elim cases [
+      inl p2 ↦
+        let lt2 : e2.seq < e1.seq = precedes-seq-lt sub2 e2 e1 h2 p2 in
+        absurd (grind (lt1, lt2))
+    | inr f ↦ f
+    ]
+
+-- ---------------------------------------------------------------------------
+-- (D) Decimal numbers, cursor parsing/formatting round-trip, trim, split_target
+-- ---------------------------------------------------------------------------
+
+pub decimal-ge : (acc : ℕ) (xs : List ℕ) → acc ≤ decimal acc xs
+decimal-ge acc [] = omega
+decimal-ge acc (b ∷ rest) = omega (decimal-ge (acc * 10 + (b - 48)) rest)
+
+pub digits_fuel-lt : (f v : ℕ) (acc : List ℕ) → 0 < f → v < 10 → digits_fuel f v acc ≡ (48 + v) ∷ acc
+digits_fuel-lt zero v acc h g = absurd (grind h)
+digits_fuel-lt (suc f) v acc h g = grind (g)
+
+pub digits_fuel-ge : (f v : ℕ) (acc : List ℕ) → 0 < f → 10 ≤ v
+    → digits_fuel f v acc ≡ digits_fuel (f - 1) (v / 10) ((48 + v % 10) ∷ acc)
+digits_fuel-ge zero v acc h g = absurd (grind h)
+digits_fuel-ge (suc f) v acc h g = grind (g)
+
+pub digits_fuel-all_digits : (f v : ℕ) (acc : List ℕ) → all_digits acc ≡ true → all_digits (digits_fuel f v acc) ≡ true
+digits_fuel-all_digits zero v acc h = h
+digits_fuel-all_digits (suc f) v acc h =
+    let cases : (v < 10) ⊎ (10 ≤ v) = omega in
+    elim cases [
+      inl lt ↦ grind (lt, h)
+    | inr ge ↦
+        let ih = digits_fuel-all_digits f (v / 10) ((48 + v % 10) ∷ acc) (grind (h)) in
+        grind (ge, ih)
+    ]
+
+pub digits_fuel-free_of_dot : (f v : ℕ) (acc : List ℕ) → free_of 46 acc ≡ true → free_of 46 (digits_fuel f v acc) ≡ true
+digits_fuel-free_of_dot zero v acc h = h
+digits_fuel-free_of_dot (suc f) v acc h =
+    let cases : (v < 10) ⊎ (10 ≤ v) = omega in
+    elim cases [
+      inl lt ↦ grind (lt, h)
+    | inr ge ↦
+        let ih = digits_fuel-free_of_dot f (v / 10) ((48 + v % 10) ∷ acc) (grind (h)) in
+        grind (ge, ih)
+    ]
+
+pub digits_fuel-nonempty : (f v : ℕ) (acc : List ℕ) → 0 < f → 1 ≤ length (digits_fuel f v acc)
+digits_fuel-nonempty zero v acc h = absurd (grind h)
+digits_fuel-nonempty (suc f) v acc h =
+    let cases : (v < 10) ⊎ (10 ≤ v) = omega in
+    elim cases [
+      inl lt ↦ grind (lt)
+    | inr ge ↦
+        let ih : 1 ≤ length (digits_fuel f (v / 10) ((48 + v % 10) ∷ acc)) =
+          -- if f = 0, length acc' >= 1; if f > 0, ih!
+          let fcases : (f ≡ 0) ⊎ (0 < f) = omega in
+          elim fcases [
+            inl z ↦ grind (z)
+          | inr fpos ↦ digits_fuel-nonempty f (v / 10) ((48 + v % 10) ∷ acc) fpos
+          ] in
+        grind (ge, ih)
+    ]
+
+pub digits_fuel-len : (f v : ℕ) (acc : List ℕ) → length (digits_fuel f v acc) ≤ f + length acc
+digits_fuel-len zero v acc = omega
+digits_fuel-len (suc f) v acc =
+    let cases : (v < 10) ⊎ (10 ≤ v) = omega in
+    elim cases [
+      inl lt ↦ grind (lt)
+    | inr ge ↦
+        let ih = digits_fuel-len f (v / 10) ((48 + v % 10) ∷ acc) in
+        grind (ge, ih)
+    ]
+
+pub decimal-append : (acc : ℕ) (xs ys : List ℕ) → decimal acc (xs ++ ys) ≡ decimal (decimal acc xs) ys
+decimal-append acc [] ys = refl
+decimal-append acc (b ∷ rest) ys = decimal-append (acc * 10 + (b - 48)) rest ys
+
+pub decimal-pow10 : (acc : ℕ) (xs : List ℕ) → decimal acc xs ≡ acc * 10 ^ length xs + decimal 0 xs
+decimal-pow10 acc [] = grind
+decimal-pow10 acc (b ∷ rest) =
+    let ih1 = decimal-pow10 (acc * 10 + (b - 48)) rest in
+    let ih2 = decimal-pow10 (b - 48) rest in
+    grind (ih1, ih2)
+
+-- Key arithmetic lemma: `decimal acc (digits_fuel f v acc')` when `v < 10^f` and `acc' = []` (or generalized).
+-- Even simpler: `decimal 0 (digits_fuel f v rest)` when `v < 10 ^ f`:
+pub digits_fuel-decimal : (f v : ℕ) (rest : List ℕ) → 0 < f → v < 10 ^ f
+    → decimal 0 (digits_fuel f v rest) ≡ v * 10 ^ length rest + decimal 0 rest
+digits_fuel-decimal zero v rest h lt = absurd (grind h)
+digits_fuel-decimal (suc f) v rest h lt =
+    let cases : (v < 10) ⊎ (10 ≤ v) = omega in
+    elim cases [
+      inl vlt ↦
+        let dp = decimal-pow10 (v) rest in
+        grind (vlt, dp)
+    | inr vge ↦
+        let fpos : 0 < f =
+          let fcases : (f ≡ 0) ⊎ (0 < f) = omega in
+          elim fcases [
+            inl fz ↦ absurd (grind (fz, vge, lt))
+          | inr fp ↦ fp
+          ] in
+        let ih = digits_fuel-decimal f (v / 10) ((48 + v % 10) ∷ rest) fpos (grind (lt, vge)) in
+        let dp = decimal-pow10 (v % 10) rest in
+        grind (vge, ih, dp)
+    ]
+
+pub digits-u64_ok : (n : ℕ) → n < 18446744073709551616 → (u64_ok (digits n) ≡ true) × (decimal 0 (digits n) ≡ n) × (free_of 46 (digits n) ≡ true)
+digits-u64_ok n bound =
+    let all = digits_fuel-all_digits 20 n [] refl in
+    let ne = digits_fuel-nonempty 20 n [] omega in
+    let le = digits_fuel-len 20 n [] in
+    let dec = digits_fuel-decimal 20 n [] omega (grind (bound)) in
+    let free = digits_fuel-free_of_dot 20 n [] refl in
+    (grind (all, ne, le, dec, bound), grind (dec), free)
+
+pub split_dot_from-free : (acc xs : List ℕ) → free_of 46 xs ≡ true → split_dot_from acc xs ≡ None
+split_dot_from-free acc [] h = refl
+split_dot_from-free acc (b ∷ rest) h =
+    let ih = split_dot_from-free (acc ++ (b ∷ [])) rest (grind (h)) in
+    grind (h, ih)
+
+pub split_dot_from-unique : (acc lhs rhs : List ℕ) → free_of 46 lhs ≡ true → free_of 46 rhs ≡ true
+    → split_dot_from acc (lhs ++ (46 ∷ rhs)) ≡ Some (acc ++ lhs , rhs)
+split_dot_from-unique acc [] rhs fl fr = grind (fr, append-nil)
+split_dot_from-unique acc (b ∷ rest) rhs fl fr =
+    let ih = split_dot_from-unique (acc ++ (b ∷ [])) rest rhs (grind (fl)) fr in
+    grind (fl, ih, append_assoc)
+
+pub cursor_ok-format_cursor : (c : Cursor) → c.epoch < 18446744073709551616 → c.seq < 18446744073709551616
+    → cursor_ok (format_cursor c) c ≡ true
+cursor_ok-format_cursor c he hs =
+    let pe = digits-u64_ok c.epoch he in
+    let ps = digits-u64_ok c.seq hs in
+    let sd = split_dot_from-unique [] (digits c.epoch) (digits c.seq) pe.2 ps.2 in
+    grind (pe.0, pe.1, ps.0, ps.1, sd)
+
+pub cut-empty : (xs : List ℕ) (a : ℕ) → cut xs a a ≡ []
+cut-empty xs a = drop_of_length-le (take a xs) {i = a} (grind (length-take a xs))
+
+pub cut-snoc : (xs : List ℕ) (a i b : ℕ) → get_elem? xs i ≡ Some b → a ≤ i → cut xs a (i + 1) ≡ cut xs a i ++ (b ∷ [])
+cut-snoc xs a i b e le =
+    let t = take_next xs i e in
+    let bound : i < length xs = at_bound xs i e in
+    let lt : a ≤ length (take i xs) = grind (length-take i xs, bound, le) in
+    grind (t, drop-append_of_le a (take i xs) (b ∷ []) lt)
+
+pub free_of-snoc : (target : ℕ) (xs : List ℕ) (b : ℕ) → free_of target xs ≡ true → b ≢ target → free_of target (xs ++ (b ∷ [])) ≡ true
+free_of-snoc target [] b h ne = grind (ne)
+free_of-snoc target (x ∷ rest) b h ne =
+    let ih = free_of-snoc target rest b (grind (h)) ne in
+    grind (h, ih)
+
+pub free_of-has : (target : ℕ) (mid rhs : List ℕ) → free_of target (mid ++ (target ∷ rhs)) ≡ false
+free_of-has target [] rhs = grind
+free_of-has target (x ∷ rest) rhs =
+    let ih = free_of-has target rest rhs in
+    grind (ih)
+
+pub split_dot_from-two : (acc lhs mid rhs : List ℕ)
+    → free_of 46 lhs ≡ true → split_dot_from acc (lhs ++ (46 ∷ mid ++ (46 ∷ rhs))) ≡ None
+split_dot_from-two acc [] mid rhs fl =
+    let nf = free_of-has 46 mid rhs in
+    grind (nf)
+split_dot_from-two acc (b ∷ rest) mid rhs fl =
+    let ih = split_dot_from-two (acc ++ (b ∷ [])) rest mid rhs (grind (fl)) in
+    grind (fl, ih)
+
+pub trim_left-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b → is_ws b ≡ true
+    → trim_left (drop i xs) ≡ trim_left (drop (i + 1) xs)
+trim_left-step xs i b e w =
+    let d = drop_next xs i e in
+    grind (d, w)
+
+pub trim_left-stop : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b → is_ws b ≡ false
+    → trim_left (drop i xs) ≡ drop i xs
+trim_left-stop xs i b e w =
+    let d = drop_next xs i e in
+    grind (d, w)
+
+pub all_ws-cons : (b : ℕ) (xs : List ℕ) → is_ws b ≡ true → all_ws xs ≡ true → all_ws (b ∷ xs) ≡ true
+all_ws-cons b xs w h = grind (w, h)
+
+pub trim_right_len-append-ws : (k last : ℕ) (xs ys : List ℕ) → all_ws ys ≡ true
+    → trim_right_len k last (xs ++ ys) ≡ trim_right_len k last xs
+trim_right_len-append-ws k last [] [] h = refl
+trim_right_len-append-ws k last [] (y ∷ ys) h =
+    let ih = trim_right_len-append-ws (suc k) last [] ys (grind (h)) in
+    grind (h, ih)
+trim_right_len-append-ws k last (x ∷ xs) ys h =
+    let cases : (is_ws x ≡ true) ⊎ (is_ws x ≡ false) = grind in
+    elim cases [
+      inl w ↦
+        let ih = trim_right_len-append-ws (suc k) last xs ys h in
+        grind (w, ih)
+    | inr nw ↦
+        let ih = trim_right_len-append-ws (suc k) (suc k) xs ys h in
+        grind (nw, ih)
+    ]
+
+pub trim_right_len-last-nonws : (k last : ℕ) (xs : List ℕ) (b : ℕ) → is_ws b ≡ false
+    → trim_right_len k last (xs ++ (b ∷ [])) ≡ k + length xs + 1
+trim_right_len-last-nonws k last [] b nw = grind (nw)
+trim_right_len-last-nonws k last (x ∷ xs) b nw =
+    let cases : (is_ws x ≡ true) ⊎ (is_ws x ≡ false) = grind in
+    elim cases [
+      inl w ↦
+        let ih = trim_right_len-last-nonws (suc k) last xs b nw in
+        grind (w, ih)
+    | inr xnw ↦
+        let ih = trim_right_len-last-nonws (suc k) (suc k) xs b nw in
+        grind (xnw, ih)
+    ]
+
+pub first_byte_or-hit : (target idx : ℕ) (xs : List ℕ) → get_elem? xs idx ≡ Some target
+    → first_byte_or target idx (drop idx xs) ≡ idx
+first_byte_or-hit target idx xs e =
+    let d = drop_next xs idx e in
+    grind (d)
+
+pub first_byte_or-miss : (target idx b : ℕ) (xs : List ℕ) → get_elem? xs idx ≡ Some b → b ≢ target
+    → first_byte_or target idx (drop idx xs) ≡ first_byte_or target (suc idx) (drop (suc idx) xs)
+first_byte_or-miss target idx b xs e ne =
+    let d = drop_next xs idx e in
+    grind (d, ne)
+
+pub first_byte_or-end : (target idx : ℕ) (xs : List ℕ) → length xs ≤ idx
+    → first_byte_or target idx (drop idx xs) ≡ idx
+first_byte_or-end target idx xs le =
+    let d = drop_of_length-le xs {i = idx} le in
+    grind (d)
+
+pub get_elem?-take : (xs : List ℕ) (n i : ℕ) → i < n → get_elem? (take n xs) i ≡ get_elem? xs i
+get_elem?-take [] n i lt = grind
+get_elem?-take (x ∷ rest) zero i lt = absurd (grind lt)
+get_elem?-take (x ∷ rest) (suc n) zero lt = refl
+get_elem?-take (x ∷ rest) (suc n) (suc i) lt = get_elem?-take rest n i (omega lt)
+
+pub get_elem?-drop : (xs : List ℕ) (k i : ℕ) → get_elem? (drop k xs) i ≡ get_elem? xs (k + i)
+get_elem?-drop [] k i = grind
+get_elem?-drop (x ∷ rest) zero i = grind
+get_elem?-drop (x ∷ rest) (suc k) i = grind (get_elem?-drop rest k i)
+
+pub take_drop-at : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → take i xs ++ (x ∷ drop (i + 1) xs) ≡ xs
+take_drop-at [] i x e = absurd (grind e)
+take_drop-at (y ∷ rest) zero x e = grind (e)
+take_drop-at (y ∷ rest) (suc i) x e =
+    let ih = take_drop-at rest i x (grind (e)) in
+    grind (ih)
+
+pub free_of-at : (target : ℕ) (xs : List ℕ) (i : ℕ) → get_elem? xs i ≡ Some target → free_of target xs ≡ false
+free_of-at target [] i e = absurd (grind e)
+free_of-at target (x ∷ rest) zero e = grind (e)
+free_of-at target (x ∷ rest) (suc i) e =
+    let ih = free_of-at target rest i (grind (e)) in
+    grind (ih)
+
+pub split_dot-free : (xs : List ℕ) → free_of 46 xs ≡ true → split_dot xs ≡ None
+split_dot-free xs h = split_dot_from-free [] xs h
+
+pub split_dot-one : (xs : List ℕ) (d : ℕ)
+    → get_elem? xs d ≡ Some 46 → free_of 46 (take d xs) ≡ true → free_of 46 (drop (d + 1) xs) ≡ true
+    → split_dot xs ≡ Some (take d xs , drop (d + 1) xs)
+split_dot-one xs d ed fl fr =
+    let td = take_drop-at xs d 46 ed in
+    let u = split_dot_from-unique [] (take d xs) (drop (d + 1) xs) fl fr in
+    grind (td, u)
+
+pub split_dot_from-bad : (acc lhs rhs : List ℕ) → free_of 46 lhs ≡ true → free_of 46 rhs ≡ false
+    → split_dot_from acc (lhs ++ (46 ∷ rhs)) ≡ None
+split_dot_from-bad acc [] rhs fl fr = grind (fr)
+split_dot_from-bad acc (b ∷ rest) rhs fl fr =
+    let ih = split_dot_from-bad (acc ++ (b ∷ [])) rest rhs (grind (fl)) fr in
+    grind (fl, ih)
+
+pub split_dot-two : (xs : List ℕ) (d i : ℕ)
+    → d < i → get_elem? xs d ≡ Some 46 → get_elem? xs i ≡ Some 46 → free_of 46 (take d xs) ≡ true
+    → split_dot xs ≡ None
+split_dot-two xs d i lt ed ei fl =
+    let td = take_drop-at xs d 46 ed in
+    let k = i - (d + 1) in
+    let gd : get_elem? (drop (d + 1) xs) k ≡ Some 46 =
+      let gd0 = get_elem?-drop xs (d + 1) k in
+      grind (gd0, ei, lt) in
+    let nf = free_of-at 46 (drop (d + 1) xs) k gd in
+    let bad = split_dot_from-bad [] (take d xs) (drop (d + 1) xs) fl nf in
+    grind (td, bad)
+
+pub take_drop-split : (xs : List ℕ) (a b : ℕ) → a ≤ b → cut xs a b ++ drop b xs ≡ drop a xs
+take_drop-split [] a b le = grind
+take_drop-split (x ∷ rest) zero zero le = refl
+take_drop-split (x ∷ rest) zero (suc b) le =
+    let ih = take_drop-split rest zero b omega in
+    grind (ih)
+take_drop-split (x ∷ rest) (suc a) zero le = absurd (grind le)
+take_drop-split (x ∷ rest) (suc a) (suc b) le =
+    let ih = take_drop-split rest a b (omega le) in
+    grind (ih)
+
+pub take_drop-cut : (xs : List ℕ) (a b : ℕ) → a ≤ b → take (b - a) (drop a xs) ≡ cut xs a b
+take_drop-cut [] a b le = grind
+take_drop-cut (x ∷ rest) zero zero le = refl
+take_drop-cut (x ∷ rest) zero (suc b) le =
+    let ih = take_drop-cut rest zero b omega in
+    grind (ih)
+take_drop-cut (x ∷ rest) (suc a) zero le = absurd (grind le)
+take_drop-cut (x ∷ rest) (suc a) (suc b) le =
+    let ih = take_drop-cut rest a b (omega le) in
+    grind (ih)
+
+pub length-cut : (xs : List ℕ) (a b : ℕ) → a ≤ b → b ≤ length xs → length (cut xs a b) ≡ b - a
+length-cut xs a b le1 le2 =
+    let td = take_drop-cut xs a b le1 in
+    let lt = length-take (b - a) (drop a xs) in
+    let ld = native.List.length-drop a xs in
+    grind (td, lt, ld, le1, le2)
+
+pub trim_right-empty : (xs : List ℕ) (start : ℕ) → all_ws (drop start xs) ≡ true
+    → cut xs start start ≡ take (trim_right_len 0 0 (drop start xs)) (drop start xs)
+trim_right-empty xs start h =
+    let tr = trim_right_len-append-ws 0 0 [] (drop start xs) h in
+    let ce = cut-empty xs start in
+    grind (tr, ce)
+
+pub trim_right-nonempty : (xs : List ℕ) (start end b : ℕ)
+    → start < end → end ≤ length xs → get_elem? xs (end - 1) ≡ Some b → is_ws b ≡ false → all_ws (drop end xs) ≡ true
+    → cut xs start end ≡ take (trim_right_len 0 0 (drop start xs)) (drop start xs)
+trim_right-nonempty xs start end b lt le eb nw aw =
+    let cs = cut-snoc xs start (end - 1) b eb (omega lt) in
+    let td = take_drop-split xs start end (omega lt) in
+    let ap : (cut xs start (end - 1) ++ (b ∷ [])) ++ drop end xs ≡ drop start xs =
+      grind (cs, td, lt, append_assoc) in
+    let tr1 = trim_right_len-append-ws 0 0 (cut xs start (end - 1) ++ (b ∷ [])) (drop end xs) aw in
+    let tr2 = trim_right_len-last-nonws 0 0 (cut xs start (end - 1)) b nw in
+    let lc = length-cut xs start (end - 1) (omega lt) (omega le) in
+    let tc = take_drop-cut xs start end (omega lt) in
+    grind (ap, tr1, tr2, lc, tc, lt)
+
+pub first_byte_or-cut-hit : (target q end : ℕ) (xs : List ℕ) → q < end → get_elem? xs q ≡ Some target
+    → first_byte_or target q (cut xs q end) ≡ q
+first_byte_or-cut-hit target q end xs lt e =
+    let ge = get_elem?-take xs end q lt in
+    let d = drop_next (take end xs) q {x = target} (grind (e, ge)) in
+    grind (d)
+
+pub first_byte_or-cut-miss : (target q end b : ℕ) (xs : List ℕ) → q < end → get_elem? xs q ≡ Some b → b ≢ target
+    → first_byte_or target q (cut xs q end) ≡ first_byte_or target (suc q) (cut xs (suc q) end)
+first_byte_or-cut-miss target q end b xs lt e ne =
+    let ge = get_elem?-take xs end q lt in
+    let d = drop_next (take end xs) q {x = b} (grind (e, ge)) in
+    grind (d, ne)
+
+pub first_byte_or-cut-end : (target end : ℕ) (xs : List ℕ) → first_byte_or target end (cut xs end end) ≡ end
+first_byte_or-cut-end target end xs =
+    let ce = cut-empty xs end in
+    grind (ce)

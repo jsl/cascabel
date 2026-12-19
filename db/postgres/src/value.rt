@@ -1,0 +1,164 @@
+//! `db_schema::Value` and the binary wire formats. Plain Rattle, no IO.
+//! Checked by the verified build (PROOF-STATUS.md says what it proves).
+//!
+//! Parameters always travel in binary with an explicit type OID: Int -> int8, Real -> float8,
+//! Text -> text, Blob -> bytea, Null -> the column's type when the caller knows it, else
+//! unspecified (0, the server infers it). Results are requested in binary; a column of a type
+//! this module does not decode is refused, never guessed.
+
+use db_schema::{ColumnType, Value};
+
+pub const OID_UNKNOWN: u32 = 0;
+pub const OID_BOOL: u32 = 16;
+pub const OID_BYTEA: u32 = 17;
+pub const OID_INT8: u32 = 20;
+pub const OID_INT2: u32 = 21;
+pub const OID_INT4: u32 = 23;
+pub const OID_TEXT: u32 = 25;
+pub const OID_FLOAT8: u32 = 701;
+pub const OID_VARCHAR: u32 = 1043;
+pub const OID_NAME: u32 = 19;
+/// `void`: the result of `pg_advisory_xact_lock`; decoded as Null.
+pub const OID_VOID: u32 = 2278;
+
+/// The type OID of a column of storage class `t`.
+#[total]
+pub fn column_oid(t: ColumnType) -> u32 {
+    match t {
+        ColumnType::Integer => OID_INT8,
+        ColumnType::Real => OID_FLOAT8,
+        ColumnType::Text => OID_TEXT,
+        ColumnType::Blob => OID_BYTEA,
+    }
+}
+
+/// The parameter type OID of `value`; a Null takes `null_type` (a column's OID, or 0).
+#[total]
+pub fn param_type(value: &Value, null_type: u32) -> u32 {
+    match value {
+        Value::Null => null_type,
+        Value::Int(_) => OID_INT8,
+        Value::Real(_) => OID_FLOAT8,
+        Value::Text(_) => OID_TEXT,
+        Value::Blob(_) => OID_BYTEA,
+    }
+}
+
+/// `v` as eight big-endian bytes.
+#[total]
+pub fn be64(v: u64) -> Vec<u8>
+    ensures { length result ≡ 8 }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(((v >> 56) & 255) as u8);
+    out.push(((v >> 48) & 255) as u8);
+    out.push(((v >> 40) & 255) as u8);
+    out.push(((v >> 32) & 255) as u8);
+    out.push(((v >> 24) & 255) as u8);
+    out.push(((v >> 16) & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+    out.push((v & 255) as u8);
+    out
+}
+
+/// The first eight bytes of `bytes` as a big-endian u64; None unless exactly eight.
+#[total]
+pub fn read_be64(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() != 8 {
+        return None;
+    }
+    let mut v: u64 = 0;
+    for &b in bytes {
+        v = (v << 8) | (b as u64);
+    }
+    Some(v)
+}
+
+/// The two's-complement bits of `i` (no `as` between signed and unsigned: every cast below is
+/// in range).
+#[total]
+pub fn i64_bits(i: i64) -> u64
+{
+    if i >= 0 {
+        i as u64
+    } else {
+        ((i - i64::MIN) as u64) + 9223372036854775808
+    }
+}
+
+/// The inverse of `i64_bits` (tested on the extremes and around zero by the self-check).
+#[total]
+pub fn bits_i64(v: u64) -> i64
+{
+    if v >= 9223372036854775808 {
+        ((v - 9223372036854775808) as i64) + i64::MIN
+    } else {
+        v as i64
+    }
+}
+
+/// The binary encoding of a parameter; None is SQL NULL.
+#[total]
+pub fn encode_param(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::Null => None,
+        Value::Int(i) => Some(be64(i64_bits(*i))),
+        Value::Real(x) => Some(be64(x.to_bits())),
+        Value::Text(s) => Some(s.as_bytes().to_vec()),
+        Value::Blob(b) => Some(b.clone()),
+    }
+}
+
+/// A result column in binary format. Err names what was refused.
+#[total]
+pub fn decode_value(type_oid: u32, bytes: &Option<Vec<u8>>) -> Result<Value, &'static str> {
+    let b = match bytes {
+        None => return Ok(Value::Null),
+        Some(b) => b,
+    };
+    if type_oid == OID_INT8 {
+        return match read_be64(b) {
+            Some(v) => Ok(Value::Int(bits_i64(v))),
+            None => Err("int8 value is not 8 bytes"),
+        };
+    }
+    if type_oid == OID_INT4 {
+        if b.len() != 4 {
+            return Err("int4 value is not 4 bytes");
+        }
+        let u = (b[0] as u32) * 16777216 + (b[1] as u32) * 65536 + (b[2] as u32) * 256 + (b[3] as u32);
+        return Ok(Value::Int(if u >= 2147483648 { (u as i64) - 4294967296 } else { u as i64 }));
+    }
+    if type_oid == OID_INT2 {
+        if b.len() != 2 {
+            return Err("int2 value is not 2 bytes");
+        }
+        let u = (b[0] as u16) * 256 + (b[1] as u16);
+        return Ok(Value::Int(if u >= 32768 { (u as i64) - 65536 } else { u as i64 }));
+    }
+    if type_oid == OID_BOOL {
+        if b.len() != 1 || b[0] > 1 {
+            return Err("bool value is not one byte 0 or 1");
+        }
+        return Ok(Value::Int(b[0] as i64));
+    }
+    if type_oid == OID_FLOAT8 {
+        return match read_be64(b) {
+            Some(v) => Ok(Value::Real(f64::from_bits(v))),
+            None => Err("float8 value is not 8 bytes"),
+        };
+    }
+    if type_oid == OID_TEXT || type_oid == OID_VARCHAR || type_oid == OID_NAME {
+        return match String::from_utf8(b.clone()) {
+            Ok(s) => Ok(Value::Text(s)),
+            Err(_) => Err("text value is not UTF-8"),
+        };
+    }
+    if type_oid == OID_BYTEA {
+        return Ok(Value::Blob(b.clone()));
+    }
+    if type_oid == OID_VOID {
+        return Ok(Value::Null);
+    }
+    Err("result column of a type the backend does not decode")
+}

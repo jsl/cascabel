@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The Wasm island example (Rust dialect): the counter and the stopwatch compiled by
+# client_wasm and run by client_shim's shim.js. `stopwatch_wasm --self-check` checks every route
+# without a browser; client/shim/test/browser.sh drives it in headless Chromium.
+# src/replay.js (the browser replay, served only with --replay) is embedded with include_str!.
+rattle_binary(
+    name = "stopwatch_wasm",
+    const_eval = True,
+    srcs = glob(["src/**"]),
+    deps = [
+        "//client/expr:client_expr",
+        "//client/shim:client_shim",
+        "//client/wasm:client_wasm",
+        "//core:cascabel_core",
+        "//json:cascabel_json",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+)

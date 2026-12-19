@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_mfa_web: starts a session from cascabel_mfa's Authenticated through the server's
+# second-factor gate (Rust dialect; docs/mfa.md).
+rattle_library(
+    name = "cascabel_mfa_web",
+    deps = [
+        "//mfa:cascabel_mfa",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,149 @@
+// The twelve Latin standard fonts (ISO 32000-1 §9.6.2.2) and their advance widths.
+//
+// Every conforming reader has these fonts, so nothing is embedded. Widths come from Adobe's
+// published AFM metrics (widths.rt, generated; its header names the source), indexed by WinAnsi
+// code. Symbol and ZapfDingbats, the other two standard fonts, have their own encodings and no
+// WinAnsi text, so they are not offered.
+
+use crate::widths::{HELVETICA, HELVETICA_BOLD, MAX_GLYPH, TIMES_BOLD, TIMES_BOLD_ITALIC, TIMES_ITALIC, TIMES_ROMAN};
+
+/// How many fonts there are; `Font::index` is below this.
+pub const FONTS: usize = 12;
+
+/// A standard Latin font.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Font {
+    Helvetica,
+    HelveticaBold,
+    HelveticaOblique,
+    HelveticaBoldOblique,
+    TimesRoman,
+    TimesBold,
+    TimesItalic,
+    TimesBoldItalic,
+    Courier,
+    CourierBold,
+    CourierOblique,
+    CourierBoldOblique,
+}
+
+impl Font {
+    /// A stable number from 0 to 11; the page resource name is `/F` and this number.
+    #[total]
+    pub fn index(self) -> usize
+        ensures { result < types.fonts-FONTS }
+    {
+        match self {
+            Font::Helvetica => 0,
+            Font::HelveticaBold => 1,
+            Font::HelveticaOblique => 2,
+            Font::HelveticaBoldOblique => 3,
+            Font::TimesRoman => 4,
+            Font::TimesBold => 5,
+            Font::TimesItalic => 6,
+            Font::TimesBoldItalic => 7,
+            Font::Courier => 8,
+            Font::CourierBold => 9,
+            Font::CourierOblique => 10,
+            Font::CourierBoldOblique => 11,
+        }
+    }
+
+    /// The font with index `i` (the inverse of `index`; past 11, Courier-BoldOblique).
+    #[total]
+    pub fn from_index(i: usize) -> Font {
+        if i == 0 {
+            Font::Helvetica
+        } else if i == 1 {
+            Font::HelveticaBold
+        } else if i == 2 {
+            Font::HelveticaOblique
+        } else if i == 3 {
+            Font::HelveticaBoldOblique
+        } else if i == 4 {
+            Font::TimesRoman
+        } else if i == 5 {
+            Font::TimesBold
+        } else if i == 6 {
+            Font::TimesItalic
+        } else if i == 7 {
+            Font::TimesBoldItalic
+        } else if i == 8 {
+            Font::Courier
+        } else if i == 9 {
+            Font::CourierBold
+        } else if i == 10 {
+            Font::CourierOblique
+        } else {
+            Font::CourierBoldOblique
+        }
+    }
+
+    /// The PostScript name, as written after `/BaseFont /`: letters and `-` only.
+    #[total]
+    pub fn base_name(self) -> &'static [u8]
+        ensures { specs.all_name result.now ≡ true }
+    {
+        match self {
+            Font::Helvetica => b"Helvetica",
+            Font::HelveticaBold => b"Helvetica-Bold",
+            Font::HelveticaOblique => b"Helvetica-Oblique",
+            Font::HelveticaBoldOblique => b"Helvetica-BoldOblique",
+            Font::TimesRoman => b"Times-Roman",
+            Font::TimesBold => b"Times-Bold",
+            Font::TimesItalic => b"Times-Italic",
+            Font::TimesBoldItalic => b"Times-BoldItalic",
+            Font::Courier => b"Courier",
+            Font::CourierBold => b"Courier-Bold",
+            Font::CourierOblique => b"Courier-Oblique",
+            Font::CourierBoldOblique => b"Courier-BoldOblique",
+        }
+    }
+
+    /// The advance width of WinAnsi code `code`, in 1/1000 of the font size (0 below 32).
+    /// The generator checks that no table entry exceeds `MAX_GLYPH`; the final clamp makes that
+    /// bound a proved fact without the checker reading the tables, and never changes a width.
+    #[total]
+    pub fn glyph_width(self, code: u8) -> u64
+        ensures { result ≤ types.widths-MAX_GLYPH }
+    {
+        if code < 32 {
+            return 0;
+        }
+        let i = (code - 32) as usize;
+        let w: u64 = match self {
+            Font::Helvetica => HELVETICA[i] as u64,
+            Font::HelveticaOblique => HELVETICA[i] as u64,
+            Font::HelveticaBold => HELVETICA_BOLD[i] as u64,
+            Font::HelveticaBoldOblique => HELVETICA_BOLD[i] as u64,
+            Font::TimesRoman => TIMES_ROMAN[i] as u64,
+            Font::TimesBold => TIMES_BOLD[i] as u64,
+            Font::TimesItalic => TIMES_ITALIC[i] as u64,
+            Font::TimesBoldItalic => TIMES_BOLD_ITALIC[i] as u64,
+            Font::Courier => 600,
+            Font::CourierBold => 600,
+            Font::CourierOblique => 600,
+            Font::CourierBoldOblique => 600,
+        };
+        if w > MAX_GLYPH {
+            MAX_GLYPH
+        } else {
+            w
+        }
+    }
+
+    /// The summed advance widths of `codes[from..to]`, in 1/1000 of the font size.
+    #[total]
+    pub(crate) fn units(self, codes: &[u8], from: usize, to: usize) -> u64
+        requires { (from ≤ to) × (to ≤ length codes.now) × (to ≤ types.text-MAX_TEXT) }
+        ensures { result ≤ (to - from) * types.widths-MAX_GLYPH }
+    {
+        let mut total: u64 = 0;
+        let mut i = from;
+        while i < to {
+            total += self.glyph_width(codes[i]);
+            i += 1;
+        }
+        total
+    }
+}

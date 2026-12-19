@@ -1,0 +1,200 @@
+-- Lemmas on the specs: stripping leaves no field.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, not, take, true, ℕ, ⊤, refl,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, length
+from std.List use append_assoc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from native.List use get_elem?, drop_of_length-le, length-drop
+from Rattle.cascabel_core.specs use escape_attribute, escape_attribute_byte, attribute_safe, free_of
+from Rattle.cascabel_csrf.specs use
+    names_field, without_field, no_field, starts_with_icase, contains_icase, lower,
+    find_gt_from, insert_loop, is_head_open, is_form_open, form_prefix_bytes,
+    has_post_method, has_csrf_in_form, has_meta_in_head
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub no_field-without : (xs : List (List ℕ)) → no_field (without_field xs) ≡ true
+no_field-without [] = refl
+no_field-without (x ∷ rest) = let r = no_field-without rest in grind (r)
+
+pub swi-too-short : (xs ys : List ℕ) → length xs < length ys → starts_with_icase xs ys ≡ false
+swi-too-short xs [] h = absurd (grind (h))
+swi-too-short [] (y ∷ ys) h = refl
+swi-too-short (x ∷ xs) (y ∷ ys) h =
+    let ih = swi-too-short xs ys (omega (h)) in
+    grind (ih)
+
+pub swi-len : (xs ys : List ℕ) → starts_with_icase xs ys ≡ true → length ys ≤ length xs
+swi-len xs [] h = omega
+swi-len [] (y ∷ ys) h = absurd (grind (h))
+swi-len (x ∷ xs) (y ∷ ys) h =
+    let ih = swi-len xs ys (grind (h)) in
+    omega (ih)
+
+pub take-drop-step : (xs : List ℕ) (k end x : ℕ) → k < end → get_elem? xs k ≡ Some x
+    → take (end - k) (drop k xs) ≡ x ∷ take (end - (k + 1)) (drop (k + 1) xs)
+take-drop-step xs k end x hk hx =
+    let d = drop_next xs k hx in
+    let m : end - k ≡ suc (end - (k + 1)) = omega (hk) in
+    let s1 : take (end - k) (drop k xs) ≡ take (suc (end - (k + 1))) (x ∷ drop (k + 1) xs) =
+      grind (d, m) in
+    grind (s1)
+
+pub drop-sum : (m n : ℕ) (xs : List ℕ) → drop m (drop n xs) ≡ drop (n + m) xs
+drop-sum m zero xs = grind
+drop-sum m (suc n) [] = grind
+drop-sum m (suc n) (x ∷ xs) =
+    let ih = drop-sum m n xs in
+    let s : suc n + m ≡ suc (n + m) = omega in
+    grind (ih, s)
+
+pub take-drop-empty : (xs : List ℕ) (k end : ℕ) → end ≤ k → take (end - k) (drop k xs) ≡ []
+take-drop-empty xs k end h =
+    let z : end - k ≡ 0 = omega (h) in
+    grind (z)
+
+pub drop-take-6 : (xs : List ℕ) (a b c d e f : ℕ) (rest : List ℕ)
+    → xs ≡ a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ rest
+    → take 5 xs ≡ a ∷ b ∷ c ∷ d ∷ e ∷ []
+drop-take-6 xs a b c d e f rest h = grind (h)
+
+pub free_of-append : (b : ℕ) (xs ys : List ℕ) → free_of b (xs ++ ys) ≡ (free_of b xs && free_of b ys)
+free_of-append _ [] _ = refl
+free_of-append b (x ∷ xs) ys = grind (free_of-append b xs ys)
+
+pub escape_attribute_byte-safe : (b : ℕ) → attribute_safe (escape_attribute_byte b) ≡ true
+escape_attribute_byte-safe b = grind
+
+pub escape_attribute-safe : (xs : List ℕ) → attribute_safe (escape_attribute xs) ≡ true
+escape_attribute-safe [] = refl
+escape_attribute-safe (x ∷ xs) =
+    grind (free_of-append 60 (escape_attribute_byte x) (escape_attribute xs),
+           free_of-append 62 (escape_attribute_byte x) (escape_attribute xs),
+           free_of-append 34 (escape_attribute_byte x) (escape_attribute xs),
+           free_of-append 39 (escape_attribute_byte x) (escape_attribute xs),
+           escape_attribute_byte-safe x, escape_attribute-safe xs)
+
+pub find_gt_from-bound : (k : ℕ) (xs : List ℕ) (idx : ℕ) → find_gt_from k xs ≡ Some idx
+    → (k ≤ idx) × (idx < k + length xs)
+find_gt_from-bound k [] idx h = absurd (grind (h))
+find_gt_from-bound k (b ∷ rest) idx h =
+    go (eqb b 62) refl (λ h2. find_gt_from-bound (suc k) rest idx h2)
+  where
+    go : (e : Bool) → eqb b 62 ≡ e
+        → (find_gt_from (suc k) rest ≡ Some idx → (suc k ≤ idx) × (idx < suc k + length rest))
+        → (k ≤ idx) × (idx < k + length (b ∷ rest))
+    go true eb _ = grind (h, eb)
+    go false eb ih_fn =
+        let ih = ih_fn (grind (h, eb)) in
+        (omega (ih.0), omega (ih.1))
+
+pub insert_loop-fuel-irr : (k1 k2 : ℕ) (xs field meta : List ℕ) (hd : Bool)
+    → length xs ≤ k1 → length xs ≤ k2
+    → insert_loop k1 xs field meta hd ≡ insert_loop k2 xs field meta hd
+insert_loop-fuel-irr zero zero [] field meta hd h1 h2 = refl
+insert_loop-fuel-irr zero (suc k2) [] field meta hd h1 h2 = refl
+insert_loop-fuel-irr zero k2 (_ ∷ _) field meta hd h1 h2 = absurd (omega (h1))
+insert_loop-fuel-irr (suc k1) zero [] field meta hd h1 h2 = refl
+insert_loop-fuel-irr (suc k1) zero (_ ∷ _) field meta hd h1 h2 = absurd (omega (h2))
+insert_loop-fuel-irr (suc k1) (suc k2) [] field meta hd h1 h2 = refl
+insert_loop-fuel-irr (suc k1) (suc k2) (b ∷ rest) field meta hd h1 h2 =
+    let r_rest = insert_loop-fuel-irr k1 k2 rest field meta hd (omega (h1)) (omega (h2)) in
+    let l6 : length (drop 6 (b ∷ rest)) ≤ k1 = grind (length-drop 6 (b ∷ rest), h1) in
+    let l6b : length (drop 6 (b ∷ rest)) ≤ k2 = grind (length-drop 6 (b ∷ rest), h2) in
+    let r_6 = insert_loop-fuel-irr k1 k2 (drop 6 (b ∷ rest)) field meta true l6 l6b in
+    go_gt (find_gt_from 5 (drop 5 (b ∷ rest))) refl r_rest r_6
+      (λ ys l1 l2. insert_loop-fuel-irr k1 k2 ys field meta hd l1 l2)
+  where
+    go_gt : (fg : Option ℕ) → find_gt_from 5 (drop 5 (b ∷ rest)) ≡ fg
+        → insert_loop k1 rest field meta hd ≡ insert_loop k2 rest field meta hd
+        → insert_loop k1 (drop 6 (b ∷ rest)) field meta true ≡ insert_loop k2 (drop 6 (b ∷ rest)) field meta true
+        → ((ys : List ℕ) → length ys ≤ k1 → length ys ≤ k2 → insert_loop k1 ys field meta hd ≡ insert_loop k2 ys field meta hd)
+        → insert_loop (suc k1) (b ∷ rest) field meta hd ≡ insert_loop (suc k2) (b ∷ rest) field meta hd
+    go_gt None efg rr r6 _ = grind (rr, r6, efg)
+    go_gt (Some close) efg rr r6 f_rec =
+        let bd = find_gt_from-bound 5 (drop 5 (b ∷ rest)) close efg in
+        let ldrop : length (drop (close + 1) (b ∷ rest)) ≤ k1 =
+          grind (length-drop (close + 1) (b ∷ rest), h1, bd.0) in
+        let ldrop2 : length (drop (close + 1) (b ∷ rest)) ≤ k2 =
+          grind (length-drop (close + 1) (b ∷ rest), h2, bd.0) in
+        let r_c = f_rec (drop (close + 1) (b ∷ rest)) ldrop ldrop2 in
+        grind (rr, r6, r_c, efg)
+
+pub contains_icase-drop-step : (xs needle : List ℕ) (j to : ℕ) → j < to → to ≤ length xs
+    → starts_with_icase (take (to - j) (drop j xs)) needle ≡ false
+    → contains_icase (take (to - (j + 1)) (drop (j + 1) xs)) needle
+        ≡ contains_icase (take (to - j) (drop j xs)) needle
+contains_icase-drop-step [] needle j to hj hto hs = absurd (omega (hj, hto))
+contains_icase-drop-step (x ∷ xs) needle zero to hj hto hs =
+    let m : to - 0 ≡ suc (to - 1) = omega (hj) in
+    grind (m, hs)
+contains_icase-drop-step (x ∷ xs) needle (suc j) zero hj hto hs = absurd (omega (hj))
+contains_icase-drop-step (x ∷ xs) needle (suc j) (suc to) hj hto hs =
+    let ih = contains_icase-drop-step xs needle j to (omega (hj)) (omega (hto)) (grind (hs)) in
+    let s : suc j + 1 ≡ suc (j + 1) = omega in
+    grind (ih, s)
+
+pub is_form_open-split : (xs : List ℕ) (at f : ℕ) → at + 6 ≤ length xs → get_elem? xs (at + 5) ≡ Some f
+    → is_form_open (drop at xs)
+        ≡ (starts_with_icase (take 5 (drop at xs)) form_prefix_bytes && (eqb f 32 || eqb f 62))
+is_form_open-split (a ∷ b ∷ c ∷ d ∷ e ∷ f2 ∷ _) zero f hl he = grind (he)
+is_form_open-split [] zero f hl he = absurd (omega (hl))
+is_form_open-split (_ ∷ []) zero f hl he = absurd (omega (hl))
+is_form_open-split (_ ∷ _ ∷ []) zero f hl he = absurd (omega (hl))
+is_form_open-split (_ ∷ _ ∷ _ ∷ []) zero f hl he = absurd (omega (hl))
+is_form_open-split (_ ∷ _ ∷ _ ∷ _ ∷ []) zero f hl he = absurd (omega (hl))
+is_form_open-split (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) zero f hl he = absurd (omega (hl))
+is_form_open-split [] (suc at) f hl he = absurd (omega (hl))
+is_form_open-split (x ∷ xs) (suc at) f hl he =
+    let s : suc at + 5 ≡ suc (at + 5) = omega in
+    let ih = is_form_open-split xs at f (omega (hl)) (grind (he, s)) in
+    grind (ih)
+
+pub is_form_open-too-short : (xs : List ℕ) → length xs < 6 → is_form_open xs ≡ false
+is_form_open-too-short [] h = refl
+is_form_open-too-short (a ∷ []) h = refl
+is_form_open-too-short (a ∷ b ∷ []) h = refl
+is_form_open-too-short (a ∷ b ∷ c ∷ []) h = refl
+is_form_open-too-short (a ∷ b ∷ c ∷ d ∷ []) h = refl
+is_form_open-too-short (a ∷ b ∷ c ∷ d ∷ e ∷ []) h = refl
+is_form_open-too-short (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ rest) h = absurd (omega (h))
+
+pub drop-nonempty-step : (xs : List ℕ) (j : ℕ) → j < length xs
+    → drop j xs ≡ (elim (drop j xs) [ | [] ↦ 0 | x ∷ _ ↦ x ]) ∷ drop (j + 1) xs
+drop-nonempty-step [] j h = absurd (omega (h))
+drop-nonempty-step (x ∷ xs) zero h = refl
+drop-nonempty-step (x ∷ xs) (suc j) h =
+    let ih = drop-nonempty-step xs j (omega (h)) in
+    let s : suc j + 1 ≡ suc (j + 1) = omega in
+    grind (ih, s)
+
+pub has_csrf_in_form-step : (xs : List ℕ) (j : ℕ) → j < length xs
+    → has_csrf_in_form (drop j xs) ≡
+        cond (starts_with_icase (drop j xs) (60 ∷ 47 ∷ 102 ∷ 111 ∷ 114 ∷ 109 ∷ 62 ∷ []) || is_form_open (drop j xs))
+          false
+          (cond (starts_with_icase (drop j xs) (110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ 95 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 34 ∷ [])
+                  || starts_with_icase (drop j xs) (110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 39 ∷ 95 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 39 ∷ []))
+            true
+            (has_csrf_in_form (drop (j + 1) xs)))
+has_csrf_in_form-step [] j h = absurd (omega (h))
+has_csrf_in_form-step (x ∷ xs) zero h = refl
+has_csrf_in_form-step (x ∷ xs) (suc j) h =
+    let ih = has_csrf_in_form-step xs j (omega (h)) in
+    let s : suc j + 1 ≡ suc (j + 1) = omega in
+    grind (ih, s)
+
+pub has_meta_in_head-step : (xs : List ℕ) (j : ℕ) → j < length xs
+    → has_meta_in_head (drop j xs) ≡
+        cond (starts_with_icase (drop j xs) (60 ∷ 47 ∷ 104 ∷ 101 ∷ 97 ∷ 100 ∷ 62 ∷ []))
+          false
+          (cond (starts_with_icase (drop j xs) (110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ 99 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 34 ∷ [])
+                  || starts_with_icase (drop j xs) (110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 39 ∷ 99 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 99 ∷ 115 ∷ 114 ∷ 102 ∷ 39 ∷ []))
+            true
+            (has_meta_in_head (drop (j + 1) xs)))
+has_meta_in_head-step [] j h = absurd (omega (h))
+has_meta_in_head-step (x ∷ xs) zero h = refl
+has_meta_in_head-step (x ∷ xs) (suc j) h =
+    let ih = has_meta_in_head-step xs j (omega (h)) in
+    let s : suc j + 1 ≡ suc (j + 1) = omega in
+    grind (ih, s)

@@ -1,0 +1,599 @@
+// One JSON object per line. Every string goes through cascabel_json's `push_string`, after
+// any byte above 127 is replaced by `?`, so a line is printable ASCII and its only newline
+// is the one a sink adds: a value cannot end the line or start a forged one.
+//
+// The shape of a line:
+//   {"ts":1734567890123,"level":"info","event":"card_moved","request_id":"…","fields":{…}}
+// and an error report adds "error_code" and "fingerprint" after "event".
+
+use cascabel_authz::{hex_encode, sha256, Hmac};
+use cascabel_json::push_string;
+
+use crate::error::ObserveError;
+use crate::event::{fits, same, Arg, Event, Hidden, Kind, Redaction, MAX_PREFIX};
+use crate::log::{Level, LogValue};
+
+/// A rendered entry: printable ASCII with no newline. Built only by this module, so a sink
+/// that takes a `&Line` cannot be handed raw bytes.
+#[derive(Drop)]
+pub struct Line {
+    body: Vec<u8>,
+    ghost one_line: { specs.printable body ≡ true },
+}
+
+impl Line {
+    /// The entry without its newline.
+    #[total]
+    pub fn body(&self) -> &[u8]
+        ensures { result.now ≡ self.now.body }
+        ensures printable { specs.printable result.now ≡ true }
+    {
+        self.body.as_slice()
+    }
+
+    /// Appends the entry and one newline: the only newline the entry contributes.
+    #[total]
+    pub fn write_to(&self, out: &mut Vec<u8>)
+        ensures { out.new ≡ out.old ++ (self.now.body ++ (10 ∷ [])) }
+    {
+        push_all(out, self.body.as_slice());
+        out.push(10);
+    }
+}
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+/// `text` with every byte above 127 replaced by `?` (63).
+#[total]
+pub fn ascii_only(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.sanitize text.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in text {
+        if b < 128 {
+            out.push(b);
+        } else {
+            out.push(63);
+        }
+    }
+    out
+}
+
+/// Appends `text` as a JSON string (non-ASCII bytes become `?`).
+#[total]
+pub fn push_text(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.json_string (specs.sanitize text.now) }
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    let clean = ascii_only(text);
+    push_string(out, clean.as_slice());
+}
+
+/// Appends one printable byte (punctuation of the line's shape).
+#[total]
+fn push_byte(out: &mut Vec<u8>, b: u8)
+    requires { specs.printable_byte b ≡ true }
+    ensures { out.new ≡ out.old ++ (b ∷ []) }
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    out.push(b);
+}
+
+/// Appends `"key":`.
+#[total]
+fn push_key(out: &mut Vec<u8>, key: &[u8])
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    push_text(out, key);
+    push_byte(out, 58);
+}
+
+/// Appends `true` or `false`.
+#[total]
+fn push_flag(out: &mut Vec<u8>, f: bool)
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    if f {
+        push_byte(out, 116);
+        push_byte(out, 114);
+        push_byte(out, 117);
+        push_byte(out, 101);
+    } else {
+        push_byte(out, 102);
+        push_byte(out, 97);
+        push_byte(out, 108);
+        push_byte(out, 115);
+        push_byte(out, 101);
+    }
+}
+
+/// Appends `n` in decimal (no leading zeros).
+#[total]
+pub fn push_u64(out: &mut Vec<u8>, n: u64)
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    let mut div: u64 = 1;
+    while div <= n / 10 {
+        div = div * 10;
+    }
+    while div > 0 {
+        out.push(48 + ((n / div) % 10) as u8);
+        div = div / 10;
+    }
+}
+
+/// Appends `v` in decimal, with `-` when negative.
+#[total]
+pub fn push_i64(out: &mut Vec<u8>, v: i64)
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    if v < 0 {
+        push_byte(out, 45);
+        let magnitude: u64 = (-(v + 1)) as u64 + 1;
+        push_u64(out, magnitude);
+    } else {
+        push_u64(out, v as u64);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Request ids
+// ---------------------------------------------------------------------------
+
+pub const MAX_REQUEST_ID: usize = 64;
+
+/// A request id: 8 to 64 bytes of `A-Z a-z 0-9 - _`. One is made per request (from 16
+/// random bytes, as 32 hex digits) and threaded through every entry of that request.
+#[derive(Drop, Clone)]
+pub struct RequestId {
+    text: Vec<u8>,
+    ghost ok: { specs.id_ok text ≡ true },
+}
+
+impl RequestId {
+    /// The id of 16 random bytes: 32 lowercase hex digits.
+    #[total]
+    pub fn from_random(bytes: &[u8; 16]) -> RequestId
+        ensures { length result.text ≡ 32 }
+    {
+        let text = hex_encode(bytes.as_slice());
+        if id_ok(text.as_slice()) {
+            RequestId { text }
+        } else {
+            RequestId { text: zero_id() }
+        }
+    }
+
+    /// An id given by a trusted proxy, if it is 8 to 64 bytes of `A-Z a-z 0-9 - _`.
+    #[total]
+    pub fn parse(text: &[u8]) -> Option<RequestId>
+        ensures { result ≡ None ↔ specs.id_ok text.now ≡ false }
+    {
+        if id_ok(text) {
+            let mut kept: Vec<u8> = Vec::new();
+            push_all(&mut kept, text);
+            Some(RequestId { text: kept })
+        } else {
+            None
+        }
+    }
+
+    #[total]
+    pub fn text(&self) -> &[u8]
+        ensures { result.now ≡ self.now.text }
+        ensures safe { specs.id_ok result.now ≡ true }
+    {
+        self.text.as_slice()
+    }
+}
+
+#[total]
+fn zero_id() -> Vec<u8>
+    ensures { specs.id_ok result ≡ true }
+    ensures size { length result ≡ 32 }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 32 {
+        out.push(48);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+pub fn id_ok(text: &[u8]) -> bool
+    ensures { result ≡ specs.id_ok text.now }
+{
+    if text.len() < 8 || text.len() > MAX_REQUEST_ID {
+        return false;
+    }
+    for &b in text {
+        if !id_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn id_byte(b: u8) -> bool
+    ensures { result ≡ specs.id_byte b }
+{
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+}
+
+// ---------------------------------------------------------------------------
+// Redaction: the only reader of a `Hidden`'s bytes
+// ---------------------------------------------------------------------------
+
+/// `[redacted]`
+pub const OMITTED: [u8; 10] = [91, 114, 101, 100, 97, 99, 116, 101, 100, 93];
+
+/// What a personal (`secret` false) or secret (`secret` true) value is shown as. A secret is
+/// only ever `[redacted]` or a fingerprint, whatever redaction is asked for; a personal
+/// value is also never more than 4 of its bytes.
+#[total]
+pub fn redacted(how: Redaction, secret: bool, value: &Hidden, key: &Hmac) -> Vec<u8>
+    ensures fingerprint { how ≡ types.event-Redaction.Fingerprint → length result ≡ 12 }
+    ensures secret { secret ≡ true → (how ≢ types.event-Redaction.Fingerprint) → result ≡ specs.omitted }
+    ensures omit { how ≡ types.event-Redaction.Omit → result ≡ specs.omitted }
+    ensures prefix {
+        (n : ℕ) → how ≡ types.event-Redaction.Prefix n → secret ≡ false → result ≡ specs.prefix n value.now.bytes
+    }
+{
+    let bytes = value.reveal();
+    match how {
+        Redaction::Fingerprint => {
+            let tag = key.tag(bytes);
+            let mut head: Vec<u8> = Vec::new();
+            let mut i: usize = 0;
+            while i < 6 {
+                head.push(tag[i]);
+                i += 1;
+            }
+            hex_encode(head.as_slice())
+        }
+        Redaction::Omit => omitted(),
+        Redaction::Length => {
+            if secret {
+                omitted()
+            } else {
+                let mut out: Vec<u8> = Vec::new();
+                push_u64(&mut out, bytes.len() as u64);
+                out
+            }
+        }
+        Redaction::Prefix(n) => {
+            if secret {
+                omitted()
+            } else {
+                prefix(bytes, n)
+            }
+        }
+    }
+}
+
+#[total]
+fn omitted() -> Vec<u8>
+    ensures { result ≡ specs.omitted }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, OMITTED.as_slice());
+    out
+}
+
+/// At most `min(n, 4)` bytes of `bytes`, each letter or digit kept and anything else shown
+/// as `*`, then `...`.
+#[total]
+pub fn prefix(bytes: &[u8], n: u8) -> Vec<u8>
+    ensures { result ≡ specs.prefix n bytes.now }
+    ensures short { length result ≤ 7 }
+{
+    let mut keep = n as usize;
+    if keep > MAX_PREFIX as usize {
+        keep = MAX_PREFIX as usize;
+    }
+    if keep > bytes.len() {
+        keep = bytes.len();
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < keep {
+        out.push(mask(bytes[i]));
+        i += 1;
+    }
+    out.push(46);
+    out.push(46);
+    out.push(46);
+    out
+}
+
+#[total]
+fn mask(b: u8) -> u8
+    ensures { result ≡ specs.mask b }
+{
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+        b
+    } else {
+        42
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lines
+// ---------------------------------------------------------------------------
+
+/// `{"ts":…,"level":"…","event":"…"`, the start of every line.
+#[total]
+fn push_head(out: &mut Vec<u8>, at_millis: u64, level: Level, event: &[u8])
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    push_byte(out, 123);
+    push_key(out, b"ts");
+    push_u64(out, at_millis);
+    push_byte(out, 44);
+    push_key(out, b"level");
+    push_text(out, level.name().as_bytes());
+    push_byte(out, 44);
+    push_key(out, b"event");
+    push_text(out, event);
+}
+
+/// `,"request_id":"…"` when there is one.
+#[total]
+fn push_request(out: &mut Vec<u8>, request: Option<&RequestId>)
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    match request {
+        Some(id) => {
+            push_byte(out, 44);
+            push_key(out, b"request_id");
+            push_text(out, id.text());
+        }
+        None => {}
+    }
+}
+
+/// One public value.
+#[total]
+fn push_public(out: &mut Vec<u8>, value: &LogValue)
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    match value {
+        LogValue::Int(v) => push_i64(out, *v),
+        LogValue::Uint(v) => push_u64(out, *v),
+        LogValue::Flag(f) => push_flag(out, *f),
+        LogValue::Code(c) => push_text(out, c.as_bytes()),
+    }
+}
+
+/// A code is 1 to 64 bytes of `a-z A-Z 0-9 _ . : / -`.
+#[total]
+pub fn code_ok(text: &[u8]) -> bool
+    ensures { result ≡ specs.code_ok text.now }
+{
+    if text.len() == 0 || text.len() > 64 {
+        return false;
+    }
+    for &b in text {
+        if !code_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn code_byte(b: u8) -> bool
+    ensures { result ≡ specs.code_byte b }
+{
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 58
+        || b == 47 || b == 45
+}
+
+/// The value of a declared field, checked against its kind.
+#[total]
+fn push_arg(out: &mut Vec<u8>, kind: Kind, arg: &Arg, key: &Hmac) -> Result<(), ObserveError>
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    if !fits(kind, arg) {
+        return Err(ObserveError::ArgKind);
+    }
+    match arg {
+        Arg::Int(v) => push_i64(out, *v),
+        Arg::Uint(v) => push_u64(out, *v),
+        Arg::Flag(f) => push_flag(out, *f),
+        Arg::Code(c) => {
+            if !code_ok(c.as_bytes()) {
+                return Err(ObserveError::BadCode);
+            }
+            push_text(out, c.as_bytes());
+        }
+        Arg::Personal(h) => {
+            let how = match kind {
+                Kind::Personal(r) => r,
+                _ => Redaction::Omit,
+            };
+            let shown = redacted(how, false, h, key);
+            push_text(out, shown.as_slice());
+        }
+        Arg::Secret(h) => {
+            let how = match kind {
+                Kind::Secret(r) => r,
+                _ => Redaction::Omit,
+            };
+            let shown = redacted(how, true, h, key);
+            push_text(out, shown.as_slice());
+        }
+    }
+    Ok(())
+}
+
+/// The fields object of a declared event, `,"fields":{…}}`.
+#[total]
+fn push_fields(out: &mut Vec<u8>, event: &Event, args: &[Arg], key: &Hmac) -> Result<(), ObserveError>
+    ensures printable { specs.printable out.old ≡ true → specs.printable out.new ≡ true }
+{
+    let fields = event.fields();
+    if fields.len() != args.len() {
+        return Err(ObserveError::ArgCount);
+    }
+    push_byte(out, 44);
+    push_key(out, b"fields");
+    push_byte(out, 123);
+    let mut i: usize = 0;
+    while i < fields.len() {
+        if i > 0 {
+            push_byte(out, 44);
+        }
+        push_key(out, fields[i].name().as_bytes());
+        match push_arg(out, fields[i].kind(), &args[i], key) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        i += 1;
+    }
+    push_byte(out, 125);
+    push_byte(out, 125);
+    Ok(())
+}
+
+/// The line for a declared event with `args` in the order of its fields. Refused: a wrong
+/// count, a value of the wrong kind, a malformed code.
+#[total]
+pub fn render(event: &Event, args: &[Arg], at_millis: u64, request: Option<&RequestId>, key: &Hmac)
+    -> Result<Line, ObserveError>
+{
+    let mut body: Vec<u8> = Vec::new();
+    push_head(&mut body, at_millis, event.level(), event.name().as_bytes());
+    push_request(&mut body, request);
+    match push_fields(&mut body, event, args, key) {
+        Ok(()) => Ok(Line { body }),
+        Err(e) => Err(e),
+    }
+}
+
+/// The line for an entry through the `Log` trait: public values only, so it cannot fail.
+#[total]
+pub fn render_log(level: Level, event: &'static str, fields: &[(&'static str, LogValue)], at_millis: u64,
+    request: Option<&RequestId>) -> Line
+{
+    let mut body: Vec<u8> = Vec::new();
+    push_head(&mut body, at_millis, level, event.as_bytes());
+    push_request(&mut body, request);
+    push_byte(&mut body, 44);
+    push_key(&mut body, b"fields");
+    push_byte(&mut body, 123);
+    let mut i: usize = 0;
+    while i < fields.len() {
+        if i > 0 {
+            push_byte(&mut body, 44);
+        }
+        let (name, value) = fields[i];
+        push_key(&mut body, name.as_bytes());
+        push_public(&mut body, &value);
+        i += 1;
+    }
+    push_byte(&mut body, 125);
+    push_byte(&mut body, 125);
+    Line { body }
+}
+
+/// The line that reports `count` entries dropped since the last flush.
+#[total]
+pub fn render_dropped(count: u64, at_millis: u64) -> Line {
+    let mut body: Vec<u8> = Vec::new();
+    push_head(&mut body, at_millis, Level::Warn, b"log_dropped");
+    push_byte(&mut body, 44);
+    push_key(&mut body, b"fields");
+    push_byte(&mut body, 123);
+    push_key(&mut body, b"count");
+    push_u64(&mut body, count);
+    push_byte(&mut body, 125);
+    push_byte(&mut body, 125);
+    Line { body }
+}
+
+// ---------------------------------------------------------------------------
+// Error reports
+// ---------------------------------------------------------------------------
+
+/// A declared kind of error: a stable code and the event whose fields are its context
+/// (under the same sensitivity rules). Its fingerprint groups occurrences.
+#[derive(Drop, Clone)]
+pub struct ErrorDecl {
+    code: &'static str,
+    event: Event,
+    fingerprint: Vec<u8>,
+}
+
+impl ErrorDecl {
+    /// Declares an error kind. `event` should be at level `Error` or `Warn`.
+    pub fn declare(code: &'static str, event: Event) -> Result<ErrorDecl, ObserveError> {
+        if !code_ok(code.as_bytes()) {
+            return Err(ObserveError::BadCode);
+        }
+        let mut material: Vec<u8> = Vec::new();
+        push_all(&mut material, code.as_bytes());
+        material.push(0);
+        push_all(&mut material, event.name().as_bytes());
+        let digest = sha256(material.as_slice());
+        let mut head: Vec<u8> = Vec::new();
+        let mut i: usize = 0;
+        while i < 8 {
+            head.push(digest[i]);
+            i += 1;
+        }
+        Ok(ErrorDecl { code, event, fingerprint: hex_encode(head.as_slice()) })
+    }
+
+    #[total]
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    #[total]
+    pub fn event(&self) -> &Event {
+        &self.event
+    }
+
+    /// 16 hex digits of SHA-256 over the code and the event's name.
+    #[total]
+    pub fn fingerprint(&self) -> &[u8] {
+        self.fingerprint.as_slice()
+    }
+}
+
+/// The line of one error report.
+#[total]
+pub fn render_error(decl: &ErrorDecl, args: &[Arg], at_millis: u64, request: Option<&RequestId>, key: &Hmac)
+    -> Result<Line, ObserveError>
+{
+    let mut body: Vec<u8> = Vec::new();
+    push_head(&mut body, at_millis, decl.event.level(), decl.event.name().as_bytes());
+    push_byte(&mut body, 44);
+    push_key(&mut body, b"error_code");
+    push_text(&mut body, decl.code.as_bytes());
+    push_byte(&mut body, 44);
+    push_key(&mut body, b"fingerprint");
+    push_text(&mut body, decl.fingerprint.as_slice());
+    push_request(&mut body, request);
+    match push_fields(&mut body, &decl.event, args, key) {
+        Ok(()) => Ok(Line { body }),
+        Err(e) => Err(e),
+    }
+}
+
+/// True when `a` and `b` are the same text (for callers comparing names).
+pub fn same_text(a: &str, b: &str) -> bool {
+    same(a.as_bytes(), b.as_bytes())
+}

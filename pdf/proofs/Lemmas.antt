@@ -1,0 +1,54 @@
+-- Lemmas about the specs that the code of src/ needs: the literal-string automaton over a
+-- concatenation, and that every escaped string is a safe string body.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, refl, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_pdf.specs use esc, escape, lit_step, lit_run, lit_ok, is_oct, text_byte, all_text, fixed, strip, whole, frac, milli, numeric, is_digit
+
+pub lit-append : (s : ℕ) (xs ys : List ℕ) → lit_run s (xs ++ ys) ≡ lit_run (lit_run s xs) ys
+lit-append s [] ys = refl
+lit-append s (x ∷ rest) ys = lit-append (lit_step s x) rest ys
+
+pub esc-ok : (b : ℕ) → lit_run 0 (esc b) ≡ 0
+esc-ok b = grind
+
+pub escape-ok : (xs : List ℕ) → lit_run 0 (escape xs) ≡ 0
+escape-ok [] = refl
+escape-ok (b ∷ rest) = grind (lit-append 0 (esc b) (escape rest), esc-ok b, escape-ok rest)
+
+pub escape-safe : (xs : List ℕ) → lit_ok (escape xs) ≡ true
+escape-safe xs = grind (escape-ok xs)
+
+pub all_text-append : (xs ys : List ℕ) → all_text (xs ++ ys) ≡ (all_text xs && all_text ys)
+all_text-append [] ys = refl
+all_text-append (x ∷ rest) ys = let r = all_text-append rest ys in grind (r)
+
+-- ---------------------------------------------------------------------------
+-- Numbers hold only digits and `.`
+-- ---------------------------------------------------------------------------
+
+pub numeric-append : (xs ys : List ℕ) → numeric (xs ++ ys) ≡ (numeric xs && numeric ys)
+numeric-append [] ys = refl
+numeric-append (x ∷ rest) ys = let r = numeric-append rest ys in grind (r)
+
+pub fixed-numeric : (k n : ℕ) → numeric (fixed k n) ≡ true
+fixed-numeric zero n = refl
+fixed-numeric (suc k) n = let r = fixed-numeric k n in grind (r)
+
+pub strip-numeric : (xs : List ℕ) → numeric xs ≡ true → numeric (strip xs) ≡ true
+strip-numeric [] p = refl
+strip-numeric (x ∷ rest) p =
+    let tail : numeric rest ≡ true = grind (p) in
+    let r = strip-numeric rest tail in
+    grind (p, r)
+
+pub milli-numeric : (v : ℕ) → numeric (milli v) ≡ true
+milli-numeric v =
+    let w = strip-numeric (fixed 18 (v / 1000)) (fixed-numeric 18 (v / 1000)) in
+    let a = numeric-append (whole (v / 1000)) (frac (v % 1000)) in
+    let f1 = fixed-numeric 1 (v % 1000 / 100) in
+    let f2 = fixed-numeric 2 (v % 1000 / 10) in
+    let f3 = fixed-numeric 3 (v % 1000) in
+    grind (w, a, f1, f2, f3)

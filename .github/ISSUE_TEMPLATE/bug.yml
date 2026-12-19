@@ -1,0 +1,25 @@
+name: Bug report
+description: Show a reproducible difference between expected and observed behaviour.
+body:
+  - type: textarea
+    id: example
+    attributes:
+      label: Smallest example
+      description: Include the steps or command and a small synthetic input. Remove credentials and private paths.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Include the relevant output or a screenshot. If a proof passed unexpectedly, name the target and contract.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Cascabel version, Rattle revision and platform
+  - type: input
+    id: agent
+    attributes:
+      label: Model and tool, if an agent filed this report

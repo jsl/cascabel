@@ -1,0 +1,272 @@
+-- Loop invariants and measures for crate `cascabel_api`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_api.crate.given use
+    cors-all_headers_allowed-given, cors-all_origin_auth_bytes-given, cors-bytes_eq-given,
+    cors-bytes_eq_ascii_ci-given, cors-contains_bytes_ci-given, cors-contains_bytes_exact-given,
+    cors-copy_byte_lists-given, cors-copy_bytes-given, cors-impl-CorsPolicy-build-given,
+    cors-is_valid_header_name-given, cors-is_valid_method-given, cors-is_valid_port_digits-given,
+    cors-parse_request_headers-given, cors-trim_ows-given, cors-valid_bracketed_authority-given,
+    cors-valid_unbracketed_authority-given,
+    token-copy_range-given, token-parse_bearer-given, token-scan_lower_alnum_segment-given,
+    openapi-endpoint_matches_from-given, openapi-field_name_unique_from-given,
+    openapi-field_seen_before-given, openapi-has_duplicate_endpoint_from-given,
+    openapi-impl-ApiDecl-validate-given, openapi-is_valid_api_path-given,
+    openapi-is_valid_optional_text-given, openapi-method_seen_before_for_path-given,
+    openapi-path_seen_before-given, openapi-push_object_schema-given,
+    openapi-push_operation-given, openapi-render_openapi-given, openapi-validate_fields-given
+from Rattle.cascabel_api.specs use
+    all_api_path_bytes, all_endpoints_valid, all_fields_valid, all_header_name_bytes,
+    all_headers_allowed, all_lower_alnum, all_lower_hex, all_origin_auth_bytes, all_text_bytes,
+    all_upper_alpha, all_valid_headers, all_valid_methods, all_valid_origins, contains_bytes,
+    contains_bytes_ci, endpoint_matches, eq_bytes, eq_bytes_ci, field_name_unique,
+    has_dup_endpoint_from
+
+abbrev pub cors-copy_bytes {𝓁} : cors-copy_bytes-given {𝓁, _}
+cors-copy_bytes = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now) × (now.out ++ drop now.i now.bytes.now ≡ now.bytes.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub cors-copy_byte_lists {𝓁} : cors-copy_byte_lists-given {𝓁, _}
+cors-copy_byte_lists = record {
+  loop-i = λ now. (now.i ≤ length now.items.now) × (now.out ++ drop now.i now.items.now ≡ now.items.now);
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub cors-bytes_eq {𝓁} : cors-bytes_eq-given {𝓁, _}
+cors-bytes_eq = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now)
+    × (eq_bytes now.a.now now.b.now ≡ eq_bytes (drop now.i now.a.now) (drop now.i now.b.now));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub cors-bytes_eq_ascii_ci {𝓁} : cors-bytes_eq_ascii_ci-given {𝓁, _}
+cors-bytes_eq_ascii_ci = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now)
+    × (eq_bytes_ci now.a.now now.b.now ≡ eq_bytes_ci (drop now.i now.a.now) (drop now.i now.b.now));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub cors-all_origin_auth_bytes {𝓁} : cors-all_origin_auth_bytes-given {𝓁, _}
+cors-all_origin_auth_bytes = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.bytes.now)
+    × (all_origin_auth_bytes (drop now.start now.bytes.now) ≡ all_origin_auth_bytes (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub cors-is_valid_port_digits {𝓁} : cors-is_valid_port_digits-given {𝓁, _}
+cors-is_valid_port_digits = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now) × (now.val ≤ 65535);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub cors-valid_bracketed_authority {𝓁} : cors-valid_bracketed_authority-given {𝓁, _}
+cors-valid_bracketed_authority = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.i ≤ length now.rest.now)
+    × ((now.found_close ≡ true) → (now.close_idx < length now.rest.now));
+  loop-i-measure = λ now. length now.rest - now.i;
+}
+
+abbrev pub cors-valid_unbracketed_authority {𝓁} : cors-valid_unbracketed_authority-given {𝓁, _}
+cors-valid_unbracketed_authority = record {
+  loop-i = λ now. (now.i ≤ length now.rest.now)
+    × ((now.has_colon ≡ true) → (now.colon_idx < length now.rest.now));
+  loop-i-measure = λ now. length now.rest - now.i;
+}
+
+abbrev pub cors-is_valid_method {𝓁} : cors-is_valid_method-given {𝓁, _}
+cors-is_valid_method = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (all_upper_alpha now.bytes.now ≡ all_upper_alpha (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub cors-is_valid_header_name {𝓁} : cors-is_valid_header_name-given {𝓁, _}
+cors-is_valid_header_name = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (all_header_name_bytes now.bytes.now ≡ all_header_name_bytes (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub cors-contains_bytes_exact {𝓁} : cors-contains_bytes_exact-given {𝓁, _}
+cors-contains_bytes_exact = record {
+  loop-i = λ now. (now.i ≤ length now.haystack.now)
+    × (contains_bytes now.haystack.now now.needle.now ≡ contains_bytes (drop now.i now.haystack.now) now.needle.now);
+  loop-i-measure = λ now. length now.haystack - now.i;
+}
+
+abbrev pub cors-contains_bytes_ci {𝓁} : cors-contains_bytes_ci-given {𝓁, _}
+cors-contains_bytes_ci = record {
+  loop-i = λ now. (now.i ≤ length now.haystack.now)
+    × (contains_bytes_ci now.haystack.now now.needle.now ≡ contains_bytes_ci (drop now.i now.haystack.now) now.needle.now);
+  loop-i-measure = λ now. length now.haystack - now.i;
+}
+
+abbrev pub cors-all_headers_allowed {𝓁} : cors-all_headers_allowed-given {𝓁, _}
+cors-all_headers_allowed = record {
+  loop-i = λ now. (now.i ≤ length now.requested.now)
+    × (all_headers_allowed now.allowed.now now.requested.now ≡ all_headers_allowed now.allowed.now (drop now.i now.requested.now));
+  loop-i-measure = λ now. length now.requested - now.i;
+}
+
+abbrev pub cors-impl-CorsPolicy-build {𝓁} : cors-impl-CorsPolicy-build-given {𝓁, _}
+cors-impl-CorsPolicy-build = record {
+  loop-i = λ now. (now.i ≤ length now.allowed_origins.now)
+    × (now.origins_out ++ drop now.i now.allowed_origins.now ≡ now.allowed_origins.now)
+    × (all_valid_origins now.origins_out ≡ true);
+  loop-i-measure = λ now. length now.allowed_origins - now.i;
+  loop-m = λ now. (now.m ≤ length now.allowed_methods.now)
+    × (now.methods_out ++ drop now.m now.allowed_methods.now ≡ now.allowed_methods.now)
+    × (all_valid_methods now.methods_out ≡ true);
+  loop-m-measure = λ now. length now.allowed_methods - now.m;
+  loop-h1 = λ now. (now.h1 ≤ length now.allowed_headers.now)
+    × (now.allow_hdrs_out ++ drop now.h1 now.allowed_headers.now ≡ now.allowed_headers.now)
+    × (all_valid_headers now.allow_hdrs_out ≡ true);
+  loop-h1-measure = λ now. length now.allowed_headers - now.h1;
+  loop-h2 = λ now. (now.h2 ≤ length now.exposed_headers.now)
+    × (now.expose_hdrs_out ++ drop now.h2 now.exposed_headers.now ≡ now.exposed_headers.now)
+    × (all_valid_headers now.expose_hdrs_out ≡ true);
+  loop-h2-measure = λ now. length now.exposed_headers - now.h2;
+}
+
+abbrev pub cors-trim_ows {𝓁} : cors-trim_ows-given {𝓁, _}
+cors-trim_ows = record {
+  loop-s = λ now. (now.s ≤ now.e) × (now.e ≤ length now.bytes.now);
+  loop-s-measure = λ now. now.e - now.s;
+  loop-e = λ now. (now.s ≤ now.e) × (now.e ≤ length now.bytes.now);
+  loop-e-measure = λ now. now.e - now.s;
+}
+
+abbrev pub cors-parse_request_headers {𝓁} : cors-parse_request_headers-given {𝓁, _}
+cors-parse_request_headers = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.raw.now)
+    × (length now.out ≤ 32) × (all_valid_headers now.out ≡ true);
+  loop-i-measure = λ now. length now.raw - now.i;
+}
+
+-- ---------------------------------------------------------------------------
+-- Token invariants
+-- ---------------------------------------------------------------------------
+
+abbrev pub token-copy_range {𝓁} : token-copy_range-given {𝓁, _}
+token-copy_range = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end)
+    × (now.out ≡ take (now.i - now.start) (drop now.start now.bytes.now));
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub token-scan_lower_alnum_segment {𝓁} : token-scan_lower_alnum_segment-given {𝓁, _}
+token-scan_lower_alnum_segment = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.bytes.now)
+    × (now.i ≤ now.start + now.max_len)
+    × (all_lower_alnum (take (now.i - now.start) (drop now.start now.bytes.now)) ≡ true);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub token-parse_bearer {𝓁} : token-parse_bearer-given {𝓁, _}
+token-parse_bearer = record {
+  loop-i = λ now. (now.secret_start ≤ now.i) × (now.i ≤ length now.auth_header.now)
+    × (all_lower_hex (drop now.secret_start now.auth_header.now) ≡ all_lower_hex (drop now.i now.auth_header.now));
+  loop-i-measure = λ now. length now.auth_header - now.i;
+}
+
+-- ---------------------------------------------------------------------------
+-- OpenAPI invariants
+-- ---------------------------------------------------------------------------
+
+abbrev pub openapi-is_valid_optional_text {𝓁} : openapi-is_valid_optional_text-given {𝓁, _}
+openapi-is_valid_optional_text = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (all_text_bytes now.bytes.now ≡ all_text_bytes (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub openapi-is_valid_api_path {𝓁} : openapi-is_valid_api_path-given {𝓁, _}
+openapi-is_valid_api_path = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.i ≤ length now.bytes.now)
+    × (all_api_path_bytes (drop 1 now.bytes.now) ≡ all_api_path_bytes (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub openapi-field_name_unique_from {𝓁} : openapi-field_name_unique_from-given {𝓁, _}
+openapi-field_name_unique_from = record {
+  loop-j = λ now. (now.start ≤ now.j) × (now.j ≤ length now.fields.now)
+    × (field_name_unique now.name.now (drop now.start now.fields.now)
+         ≡ field_name_unique now.name.now (drop now.j now.fields.now));
+  loop-j-measure = λ now. length now.fields - now.j;
+}
+
+abbrev pub openapi-validate_fields {𝓁} : openapi-validate_fields-given {𝓁, _}
+openapi-validate_fields = record {
+  loop-i = λ now. (now.i ≤ length now.fields.now)
+    × (all_fields_valid now.fields.now ≡ all_fields_valid (drop now.i now.fields.now));
+  loop-i-measure = λ now. length now.fields - now.i;
+}
+
+abbrev pub openapi-endpoint_matches_from {𝓁} : openapi-endpoint_matches_from-given {𝓁, _}
+openapi-endpoint_matches_from = record {
+  loop-j = λ now. (now.start ≤ now.j) × (now.j ≤ length now.endpoints.now)
+    × (endpoint_matches now.ep.now (drop now.start now.endpoints.now)
+         ≡ endpoint_matches now.ep.now (drop now.j now.endpoints.now));
+  loop-j-measure = λ now. length now.endpoints - now.j;
+}
+
+abbrev pub openapi-has_duplicate_endpoint_from {𝓁} : openapi-has_duplicate_endpoint_from-given {𝓁, _}
+openapi-has_duplicate_endpoint_from = record {
+  loop-idx = λ now. (now.i ≤ now.idx) × (now.idx ≤ length now.endpoints.now)
+    × (has_dup_endpoint_from now.endpoints.now now.i ≡ has_dup_endpoint_from now.endpoints.now now.idx);
+  loop-idx-measure = λ now. length now.endpoints - now.idx;
+}
+
+abbrev pub openapi-impl-ApiDecl-validate {𝓁} : openapi-impl-ApiDecl-validate-given {𝓁, _}
+openapi-impl-ApiDecl-validate = record {
+  loop-i = λ now. (now.i ≤ length now.self.now.endpoints)
+    × (all_endpoints_valid now.self.now.endpoints ≡ all_endpoints_valid (drop now.i now.self.now.endpoints));
+  loop-i-measure = λ now. length now.self.endpoints - now.i;
+}
+
+abbrev pub openapi-field_seen_before {𝓁} : openapi-field_seen_before-given {𝓁, _}
+openapi-field_seen_before = record {
+  loop-j = λ now. (now.j ≤ now.idx);
+  loop-j-measure = λ now. now.idx - now.j;
+}
+
+abbrev pub openapi-push_object_schema {𝓁} : openapi-push_object_schema-given {𝓁, _}
+openapi-push_object_schema = record {
+  loop-i = λ now. (now.i ≤ length now.fields.now);
+  loop-i-measure = λ now. length now.fields - now.i;
+  loop-r = λ now. (now.r ≤ length now.fields.now);
+  loop-r-measure = λ now. length now.fields - now.r;
+}
+
+abbrev pub openapi-push_operation {𝓁} : openapi-push_operation-given {𝓁, _}
+openapi-push_operation = record {
+  loop-bit = λ now. (now.bit ≤ 64);
+  loop-bit-measure = λ now. 64 - now.bit;
+}
+
+abbrev pub openapi-path_seen_before {𝓁} : openapi-path_seen_before-given {𝓁, _}
+openapi-path_seen_before = record {
+  loop-j = λ now. (now.j ≤ now.idx);
+  loop-j-measure = λ now. now.idx - now.j;
+}
+
+abbrev pub openapi-method_seen_before_for_path {𝓁} : openapi-method_seen_before_for_path-given {𝓁, _}
+openapi-method_seen_before_for_path = record {
+  loop-j = λ now. (now.j ≤ now.idx);
+  loop-j-measure = λ now. now.idx - now.j;
+}
+
+abbrev pub openapi-render_openapi {𝓁} : openapi-render_openapi-given {𝓁, _}
+openapi-render_openapi = record {
+  loop-i = λ now. (now.i ≤ length now.eps.now);
+  loop-i-measure = λ now. length now.eps - now.i;
+  loop-k = λ now. (now.k ≤ length now.eps.now);
+  loop-k-measure = λ now. length now.eps - now.k;
+}

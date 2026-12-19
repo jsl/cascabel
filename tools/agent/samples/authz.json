@@ -1,0 +1,399 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "authz",
+  "root": "/workspace/cascabel",
+  "commit": "ea7ce0d",
+  "started": "2026-12-18T22:29:34Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 0.22,
+      "summary": "1 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_authz"
+      ],
+      "own_crates": [
+        "cascabel_authz"
+      ],
+      "binaries": [
+        "authz_check"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.15
+        },
+        {
+          "what": "interface cascabel_authz",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "bodies cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "link authz_check",
+          "exit": 0,
+          "seconds": 0.03
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 1.34,
+      "summary": "1 self-check binaries, 274 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "authz_check",
+          "args": [],
+          "exit": 0,
+          "seconds": 1.34,
+          "passed": true,
+          "checks": 274,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "cascabel_authz self-check: 274 checks, 0 failed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/selfcheck-authz_check.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "no must-not-compile demo with `// expect:` (4 unchecked)",
+      "diagnostics": [],
+      "results": [
+        {
+          "file": "authz/broken/forge_tenant.rs",
+          "status": "unchecked",
+          "reason": "no `// expect:` line: nothing says which error must refuse it"
+        },
+        {
+          "file": "authz/broken/no_rule.rs",
+          "status": "unchecked",
+          "reason": "no `// expect:` line: nothing says which error must refuse it"
+        },
+        {
+          "file": "authz/broken/show_secret.rs",
+          "status": "unchecked",
+          "reason": "no `// expect:` line: nothing says which error must refuse it"
+        },
+        {
+          "file": "authz/broken/unguarded_handler.rs",
+          "status": "unchecked",
+          "reason": "no `// expect:` line: nothing says which error must refuse it"
+        }
+      ]
+    },
+    {
+      "name": "verify",
+      "status": "passed",
+      "seconds": 0.37,
+      "summary": "1 of 1 targets proved",
+      "diagnostics": [],
+      "command": [
+        "verify.sh",
+        "//authz:cascabel_authz"
+      ],
+      "crates": [
+        {
+          "target": "//authz:cascabel_authz",
+          "verdict": "proved",
+          "failed_step": null,
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 0,
+          "crate": "cascabel_authz",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/verify/authz_cascabel_authz.log",
+          "open_goals": {}
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.02,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "authz",
+          "surface": {
+            "public_functions": 39,
+            "with_ensures": 37,
+            "with_requires": 5,
+            "total": 39,
+            "ghost_invariants": 1,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 165,
+              "item": "sha256",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "authz/src/lib.rt",
+              "line": 186,
+              "item": "Hmac::new",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Hmac`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "authz/src/lib.rt",
+              "line": 215,
+              "item": "Hmac::from_secret",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Hmac`"
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 222,
+              "item": "Hmac::tag",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 232,
+              "item": "hmac_sha256",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 435,
+              "item": "own_collection",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 453,
+              "item": "Policy::new",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 563,
+              "item": "Allowed::tenant",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 721,
+              "item": "pbkdf2_sha256",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 755,
+              "item": "hash_password",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 811,
+              "item": "Secret::new",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "authz/src/lib.rt",
+              "line": 828,
+              "item": "Secret::password_hash",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "authz/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_authz",
+      "dir": "authz",
+      "verdict": "proved",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [
+        "push_all",
+        "compress",
+        "push_be32",
+        "digest",
+        "absorb",
+        "sha256",
+        "Hmac::new",
+        "Hmac::from_secret",
+        "Hmac::tag",
+        "hmac_sha256",
+        "ct_eq",
+        "hex_digit",
+        "hex_value",
+        "hex_encode",
+        "hex_decode",
+        "seal",
+        "unseal",
+        "Subject::principal",
+        "Subject::account",
+        "Subject::role",
+        "own_collection",
+        "Policy::new",
+        "Policy::rules",
+        "grants",
+        "decide",
+        "Allowed",
+        "authorize",
+        "Tenant::account",
+        "Allowed::subject",
+        "Allowed::target",
+        "Allowed::object",
+        "Allowed::tenant",
+        "push_be64",
+        "read_be64",
+        "session_payload",
+        "issue_session",
+        "Opened::subject",
+        "Opened::nonce",
+        "Opened::expires",
+        "open_session",
+        "pbkdf2_sha256",
+        "hash_password",
+        "verify_password",
+        "Secret::new",
+        "Secret::len",
+        "Secret::password_hash"
+      ],
+      "open": [],
+      "contracted": [
+        "push_all",
+        "compress",
+        "push_be32",
+        "digest",
+        "absorb",
+        "sha256",
+        "Hmac::new",
+        "Hmac::from_secret",
+        "Hmac::tag",
+        "hmac_sha256",
+        "ct_eq",
+        "hex_digit",
+        "hex_value",
+        "hex_encode",
+        "hex_decode",
+        "seal",
+        "unseal",
+        "Subject::principal",
+        "Subject::account",
+        "Subject::role",
+        "own_collection",
+        "Policy::new",
+        "Policy::rules",
+        "grants",
+        "decide",
+        "Allowed",
+        "authorize",
+        "Tenant::account",
+        "Allowed::subject",
+        "Allowed::target",
+        "Allowed::object",
+        "Allowed::tenant",
+        "push_be64",
+        "read_be64",
+        "session_payload",
+        "issue_session",
+        "Opened::subject",
+        "Opened::nonce",
+        "Opened::expires",
+        "open_session",
+        "pbkdf2_sha256",
+        "hash_password",
+        "verify_password",
+        "Secret::new",
+        "Secret::len",
+        "Secret::password_hash"
+      ],
+      "target": "//authz:cascabel_authz"
+    }
+  ],
+  "diagnostics": [],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 12
+  },
+  "next_actions": [
+    {
+      "action": "adopt-lock",
+      "text": "authz has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py authz"
+    }
+  ],
+  "gate": {
+    "passed": true,
+    "failed_steps": [],
+    "proved_only_if_verify_ran": true,
+    "meaning": "every step that ran passed"
+  },
+  "seconds": 1.96
+}

@@ -1,0 +1,163 @@
+// Typed paths with one hole (client/DESIGN.md §12.2): the path of a route with exactly one
+// parameter, filled in the browser from the island's model. The literal segments come from the
+// route's own pattern; the model gives one segment, encoded by `cascabel_core::PathBuilder`, so a
+// filled path is always a clean same-origin path under that route, or nothing.
+
+use cascabel_core::{is_literal_segment, Href, PathBuilder};
+use crate::Value;
+
+/// Literal segments, the hole, literal segments. Every literal is `is_literal_segment`.
+/// Private fields: only `IntPath::from_pattern` and `TextPath::from_pattern` build one.
+#[derive(Drop, Clone)]
+pub struct PathHole {
+    before: Vec<Vec<u8>>,
+    after: Vec<Vec<u8>>,
+    text: bool,
+}
+
+impl PathHole {
+    /// The literal segments before the hole.
+    #[total]
+    pub fn before(&self) -> &[Vec<u8>] { self.before.as_slice() }
+    /// The literal segments after the hole.
+    #[total]
+    pub fn after(&self) -> &[Vec<u8>] { self.after.as_slice() }
+    /// Whether the hole takes text (`PathText`) rather than a non-negative integer (`u64`).
+    #[total]
+    pub fn is_text(&self) -> bool { self.text }
+}
+
+/// A path whose hole is a `u64` parameter; `Builder::reload_int` fills it from an `EInt`.
+#[derive(Drop, Clone)]
+pub struct IntPath { hole: PathHole }
+
+/// A path whose hole is a `PathText` parameter; `Builder::reload_text` fills it from an `EStr`.
+#[derive(Drop, Clone)]
+pub struct TextPath { hole: PathHole }
+
+impl IntPath {
+    /// From a route pattern such as `/day/{n}/live`: `/`-separated, exactly one `{name}`
+    /// segment, every other segment a literal segment. `None` for anything else.
+    #[total]
+    pub fn from_pattern(pattern: &[u8]) -> Option<IntPath> {
+        match parse(pattern, false) {
+            Some(h) => Some(IntPath { hole: h }),
+            None => None,
+        }
+    }
+    #[total]
+    pub fn hole(&self) -> &PathHole { &self.hole }
+}
+
+impl TextPath {
+    /// As `IntPath::from_pattern`.
+    #[total]
+    pub fn from_pattern(pattern: &[u8]) -> Option<TextPath> {
+        match parse(pattern, true) {
+            Some(h) => Some(TextPath { hole: h }),
+            None => None,
+        }
+    }
+    #[total]
+    pub fn hole(&self) -> &PathHole { &self.hole }
+}
+
+/// Whether `seg` is `{name}` with a non-empty name holding no `{`, `}` or `/`.
+#[total]
+fn is_param(seg: &[u8]) -> bool {
+    if seg.len() < 3 || seg[0] != 123 || seg[seg.len() - 1] != 125 {
+        return false;
+    }
+    let mut k = 1;
+    while k + 1 < seg.len() {
+        if seg[k] == 123 || seg[k] == 125 {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+#[total]
+fn parse(pattern: &[u8], text: bool) -> Option<PathHole> {
+    if pattern.len() < 2 || pattern[0] != 47 {
+        return None;
+    }
+    let mut before: Vec<Vec<u8>> = Vec::new();
+    let mut after: Vec<Vec<u8>> = Vec::new();
+    let mut seen = false;
+    let mut start = 1;
+    let mut i = 1;
+    while i <= pattern.len() {
+        if i == pattern.len() || pattern[i] == 47 {
+            let mut seg: Vec<u8> = Vec::new();
+            let mut k = start;
+            while k < i {
+                seg.push(pattern[k]);
+                k += 1;
+            }
+            if is_param(seg.as_slice()) {
+                if seen {
+                    return None;
+                }
+                seen = true;
+            } else if is_literal_segment(seg.as_slice()) {
+                if seen {
+                    after.push(seg);
+                } else {
+                    before.push(seg);
+                }
+            } else {
+                return None;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if !seen {
+        return None;
+    }
+    Some(PathHole { before, after, text })
+}
+
+/// The path the browser fetches for `value`: `PathBuilder::root()`, then `push_segment` of each
+/// literal before, of the value's segment and of each literal after. The value's segment is the
+/// decimal text of a non-negative `Int` (an integer hole) or the `Str` itself (a text hole);
+/// a negative `Int`, a `Str` that `is_segment_value` refuses, or a value of the other kind has
+/// no path. This is what `Route1<u64>::href` / `Route1<PathText>::href` build on the server.
+#[total]
+pub fn fill(hole: &PathHole, value: &Value) -> Option<Href> {
+    let seg: Vec<u8> = match value {
+        Value::Int(n) => {
+            if hole.text || *n < 0 {
+                return None;
+            }
+            crate::show_int(*n)
+        }
+        Value::Str(text) => {
+            if !hole.text {
+                return None;
+            }
+            crate::copy_bytes(text.as_slice())
+        }
+        _ => return None,
+    };
+    let mut path = PathBuilder::root();
+    for lit in hole.before.iter() {
+        path = match path.push_segment(lit.as_slice()) {
+            Some(p) => p,
+            None => return None,
+        };
+    }
+    path = match path.push_segment(seg.as_slice()) {
+        Some(p) => p,
+        None => return None,
+    };
+    for lit in hole.after.iter() {
+        path = match path.push_segment(lit.as_slice()) {
+            Some(p) => p,
+            None => return None,
+        };
+    }
+    Some(path.finish())
+}

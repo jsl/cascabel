@@ -1,0 +1,1066 @@
+-- P2 (WASM-DESIGN.md §11): full encoder round-trip proofs against `Rattle.wasm_spec.specs.Binary`.
+--
+-- Extends `Codec.antt` (which covers LEB128 and flat single instructions) to:
+--   * nested structured instructions (`block`, `loop`, `if_`/`else`/`end`) and `expr`
+--   * function bodies (`rle_locals`, `code_func`, `code`)
+--   * all subset sections (`typesec`, `funcsec`, `memsec`, `globalsec`, `exportsec`, `codesec`, `datasec`)
+--   * the full module theorem: `encode_decodes : ValidEnc m → Decodes (enc_module m) m`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bool use eqb, leb, ltb
+from native.Nat use add-zero, zero-add, suc-add, add_assoc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+from Rattle.wasm_spec.specs.Syntax use
+    ValType, i32, i64, Rel32, Bin32, Rel64, Bin64,
+    Instr, Instrs, inil, icons, instrs_list, list_instrs,
+    unreachable, block, loop, if_, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u,
+    FuncType, Func, ExportDesc, func, memory, Module
+from Rattle.wasm_spec.specs.Binary use
+    Read, bind, obind, guard, expect, split, all_bytes, byte, name, length_n, u32, s32, s64,
+    count, vec, whole, utf8, valtype, functype, memtype,
+    Stop, at_end, at_else, is_end, instr, instrs, expr,
+    typesec, funcsec, memsec, global, globalsec, exportdesc, export, exportsec,
+    local_group, local_count, repeat, expand, code_func, code, codesec,
+    data_seg, datasec, sections, known_id, in_order, find_section, optional,
+    zip_funcs, magic, prefix, module_of, decode, Decodes
+from Rattle.wasm_spec.specs.Valid use valtype_eqb, len
+from Rattle.wasm_spec.specs.Lemmas.Codec use leb_u, leb_uk, leb_s, leb_sk, sbyte, u32_leb, s32_leb, s64_leb, enc_flat, Flat, read_instr, instr_codec
+
+-- ---------------------------------------------------------------------------
+-- Basic list, length, split, and byte helpers
+-- ---------------------------------------------------------------------------
+
+pub length_n_append : (xs ys : List ℕ) → length_n (xs ++ ys) ≡ length_n xs + length_n ys
+length_n_append [] ys = sym (zero-add (length_n ys))
+length_n_append (x ∷ xs) ys = ap suc (length_n_append xs ys) ∙ sym (suc-add (length_n xs) (length_n ys))
+
+pub split_append : (xs rest : List ℕ) → split (length_n xs) (xs ++ rest) ≡ some (xs , rest)
+split_append [] rest = refl
+split_append (x ∷ xs) rest = rw (split_append xs rest) refl
+
+pub all_bytes_append : (xs ys : List ℕ) → all_bytes xs ≡ true → all_bytes ys ≡ true → all_bytes (xs ++ ys) ≡ true
+all_bytes_append [] ys hx hy = hy
+all_bytes_append (x ∷ xs) ys hx hy = grind (all_bytes_append xs ys)
+
+pub leb_uk_all_bytes : (f n : ℕ) → n < 2 ^ 32 → n ≤ f → all_bytes (Rattle.wasm_spec.specs.Lemmas.Codec.leb_uk f n) ≡ true
+leb_uk_all_bytes zero n hn hf = grind
+leb_uk_all_bytes (suc f) n hn hf = grind (leb_uk_all_bytes f (n / 128))
+
+-- ---------------------------------------------------------------------------
+-- 1. Nested structured instructions (`block`, `loop`, `if_`) and `expr`
+-- ---------------------------------------------------------------------------
+
+abbrev mutual
+  pub enc_instr : Instr → List ℕ
+  enc_instr (block b) = 0x02 ∷ 0x40 ∷ enc_instrs b ++ (0x0B ∷ [])
+  enc_instr (loop b) = 0x03 ∷ 0x40 ∷ enc_instrs b ++ (0x0B ∷ [])
+  enc_instr (if_ a b) =
+      elim b [
+          inil ↦ 0x04 ∷ 0x40 ∷ enc_instrs a ++ (0x0B ∷ [])
+        | icons _ _ ↦ 0x04 ∷ 0x40 ∷ (enc_instrs a ++ (0x05 ∷ (enc_instrs b ++ (0x0B ∷ [])))) ]
+  enc_instr i = enc_flat i
+
+  pub enc_instrs : Instrs → List ℕ
+  enc_instrs inil = []
+  enc_instrs (icons i is) = enc_instr i ++ enc_instrs is
+
+abbrev mutual
+  pub ValidInstr : Instr → Type 0
+  ValidInstr (block b) = ValidInstrs b
+  ValidInstr (loop b) = ValidInstrs b
+  ValidInstr (if_ a b) = ValidInstrs a × ValidInstrs b
+  ValidInstr i = Flat i
+
+  pub ValidInstrs : Instrs → Type 0
+  ValidInstrs inil = Unit
+  ValidInstrs (icons i is) = ValidInstr i × ValidInstrs is
+
+abbrev stop_byte : Stop → ℕ
+stop_byte at_end = 0x0B
+stop_byte at_else = 0x05
+
+-- Every encoded instruction starts with a non-0x0B, non-0x05 opcode byte.
+enc_instr_head : (i : Instr) → (op : ℕ) × (tail : List ℕ) × (enc_instr i ≡ op ∷ tail) × (eqb op 0x0B ≡ false) × (eqb op 0x05 ≡ false)
+enc_instr_head unreachable = (0x00 , [] , refl , refl , refl)
+enc_instr_head (block b) = (0x02 , 0x40 ∷ enc_instrs b ++ (0x0B ∷ []) , refl , refl , refl)
+enc_instr_head (loop b) = (0x03 , 0x40 ∷ enc_instrs b ++ (0x0B ∷ []) , refl , refl , refl)
+enc_instr_head (if_ a inil) = (0x04 , 0x40 ∷ enc_instrs a ++ (0x0B ∷ []) , refl , refl , refl)
+enc_instr_head (if_ a (icons i is)) = (0x04 , 0x40 ∷ (enc_instrs a ++ (0x05 ∷ (enc_instrs (icons i is) ++ (0x0B ∷ [])))) , refl , refl , refl)
+enc_instr_head (br l) = (0x0C , leb_u l , refl , refl , refl)
+enc_instr_head (br_if l) = (0x0D , leb_u l , refl , refl , refl)
+enc_instr_head return_ = (0x0F , [] , refl , refl , refl)
+enc_instr_head (call x) = (0x10 , leb_u x , refl , refl , refl)
+enc_instr_head drop = (0x1A , [] , refl , refl , refl)
+enc_instr_head select = (0x1B , [] , refl , refl , refl)
+enc_instr_head (local_get x) = (0x20 , leb_u x , refl , refl , refl)
+enc_instr_head (local_set x) = (0x21 , leb_u x , refl , refl , refl)
+enc_instr_head (local_tee x) = (0x22 , leb_u x , refl , refl , refl)
+enc_instr_head (global_get x) = (0x23 , leb_u x , refl , refl , refl)
+enc_instr_head (global_set x) = (0x24 , leb_u x , refl , refl , refl)
+enc_instr_head (i32_load o) = (0x28 , 0 ∷ leb_u o , refl , refl , refl)
+enc_instr_head (i64_load o) = (0x29 , 0 ∷ leb_u o , refl , refl , refl)
+enc_instr_head (i32_load8_u o) = (0x2D , 0 ∷ leb_u o , refl , refl , refl)
+enc_instr_head (i32_store o) = (0x36 , 0 ∷ leb_u o , refl , refl , refl)
+enc_instr_head (i64_store o) = (0x37 , 0 ∷ leb_u o , refl , refl , refl)
+enc_instr_head (i32_store8 o) = (0x3A , 0 ∷ leb_u o , refl , refl , refl)
+enc_instr_head (i32_const v) = (0x41 , leb_s 32 v , refl , refl , refl)
+enc_instr_head (i64_const v) = (0x42 , leb_s 64 v , refl , refl , refl)
+enc_instr_head i32_eqz = (0x45 , [] , refl , refl , refl)
+enc_instr_head (i32_rel Rel32.eq) = (0x46 , [] , refl , refl , refl)
+enc_instr_head (i32_rel Rel32.ne) = (0x47 , [] , refl , refl , refl)
+enc_instr_head (i32_rel Rel32.lt_u) = (0x49 , [] , refl , refl , refl)
+enc_instr_head (i32_rel Rel32.gt_u) = (0x4B , [] , refl , refl , refl)
+enc_instr_head (i32_rel Rel32.le_u) = (0x4D , [] , refl , refl , refl)
+enc_instr_head (i32_rel Rel32.ge_u) = (0x4F , [] , refl , refl , refl)
+enc_instr_head (i32_bin Bin32.add) = (0x6A , [] , refl , refl , refl)
+enc_instr_head (i32_bin Bin32.sub) = (0x6B , [] , refl , refl , refl)
+enc_instr_head (i32_bin Bin32.mul) = (0x6C , [] , refl , refl , refl)
+enc_instr_head (i32_bin Bin32.and) = (0x71 , [] , refl , refl , refl)
+enc_instr_head (i32_bin Bin32.or) = (0x72 , [] , refl , refl , refl)
+enc_instr_head i64_eqz = (0x50 , [] , refl , refl , refl)
+enc_instr_head (i64_rel Rel64.eq) = (0x51 , [] , refl , refl , refl)
+enc_instr_head (i64_rel Rel64.ne) = (0x52 , [] , refl , refl , refl)
+enc_instr_head (i64_rel Rel64.lt_s) = (0x53 , [] , refl , refl , refl)
+enc_instr_head (i64_rel Rel64.gt_s) = (0x55 , [] , refl , refl , refl)
+enc_instr_head (i64_rel Rel64.le_s) = (0x57 , [] , refl , refl , refl)
+enc_instr_head (i64_rel Rel64.ge_s) = (0x59 , [] , refl , refl , refl)
+enc_instr_head (i64_bin Bin64.add) = (0x7C , [] , refl , refl , refl)
+enc_instr_head (i64_bin Bin64.sub) = (0x7D , [] , refl , refl , refl)
+enc_instr_head (i64_bin Bin64.mul) = (0x7E , [] , refl , refl , refl)
+enc_instr_head (i64_bin Bin64.div_s) = (0x7F , [] , refl , refl , refl)
+enc_instr_head (i64_bin Bin64.rem_s) = (0x81 , [] , refl , refl , refl)
+enc_instr_head i32_wrap_i64 = (0xA7 , [] , refl , refl , refl)
+enc_instr_head i64_extend_i32_u = (0xAD , [] , refl , refl , refl)
+
+read_flat_helper : (i : Instr) (f : ℕ) (rest : List ℕ) → Flat i →
+    (enc_instr i ≡ enc_flat i) →
+    read_instr f (enc_instr i ++ rest) ≡ some (i , rest)
+read_flat_helper i f rest hf eq = rw eq (instr_codec i f rest hf)
+
+mutual
+  pub instr_roundtrip : (i : Instr) (f : ℕ) (rest : List ℕ) → ValidInstr i →
+      length_n (enc_instr i) ≤ suc f →
+      read_instr f (enc_instr i ++ rest) ≡ some (i , rest)
+  instr_roundtrip (block b) f rest vb hlen =
+      let h1 : suc (length_n (enc_instrs b)) ≤ f =
+          let l1 = length_n_append (enc_instrs b) (0x0B ∷ []) in
+          omega in
+      rw (append_assoc (enc_instrs b) (0x0B ∷ []) rest, instrs_roundtrip b f at_end rest vb h1) refl
+  instr_roundtrip (loop b) f rest vb hlen =
+      let h1 : suc (length_n (enc_instrs b)) ≤ f =
+          let l1 = length_n_append (enc_instrs b) (0x0B ∷ []) in
+          omega in
+      rw (append_assoc (enc_instrs b) (0x0B ∷ []) rest, instrs_roundtrip b f at_end rest vb h1) refl
+  instr_roundtrip (if_ a inil) f rest (va , vb) hlen =
+      let h1 : suc (length_n (enc_instrs a)) ≤ f =
+          let l1 = length_n_append (enc_instrs a) (0x0B ∷ []) in
+          omega in
+      rw (append_assoc (enc_instrs a) (0x0B ∷ []) rest, instrs_roundtrip a f at_end rest va h1) refl
+  instr_roundtrip (if_ a (icons b0 bs)) f rest (va , vb) hlen =
+      let body_b = enc_instr b0 ++ enc_instrs bs in
+      let la = length_n_append (enc_instrs a) (0x05 ∷ (body_b ++ (0x0B ∷ []))) in
+      let lb = length_n_append body_b (0x0B ∷ []) in
+      let ha : suc (length_n (enc_instrs a)) ≤ f = omega (la, lb) in
+      let hb : suc (length_n body_b) ≤ f = omega (la, lb) in
+      let a1 = append_assoc (enc_instrs a) (0x05 ∷ (body_b ++ (0x0B ∷ []))) rest in
+      let a2 = append_assoc body_b (0x0B ∷ []) rest in
+      rw (a1, a2, instrs_roundtrip a f at_else (body_b ++ (0x0B ∷ rest)) va ha,
+          instrs_roundtrip (icons b0 bs) f at_end rest vb hb) refl
+  instr_roundtrip unreachable f rest vi hlen = refl
+  instr_roundtrip (br l) f rest vi hlen = read_flat_helper (br l) f rest vi refl
+  instr_roundtrip (br_if l) f rest vi hlen = read_flat_helper (br_if l) f rest vi refl
+  instr_roundtrip return_ f rest vi hlen = refl
+  instr_roundtrip (call x) f rest vi hlen = read_flat_helper (call x) f rest vi refl
+  instr_roundtrip drop f rest vi hlen = refl
+  instr_roundtrip select f rest vi hlen = refl
+  instr_roundtrip (local_get x) f rest vi hlen = read_flat_helper (local_get x) f rest vi refl
+  instr_roundtrip (local_set x) f rest vi hlen = read_flat_helper (local_set x) f rest vi refl
+  instr_roundtrip (local_tee x) f rest vi hlen = read_flat_helper (local_tee x) f rest vi refl
+  instr_roundtrip (global_get x) f rest vi hlen = read_flat_helper (global_get x) f rest vi refl
+  instr_roundtrip (global_set x) f rest vi hlen = read_flat_helper (global_set x) f rest vi refl
+  instr_roundtrip (i32_load o) f rest vi hlen = read_flat_helper (i32_load o) f rest vi refl
+  instr_roundtrip (i64_load o) f rest vi hlen = read_flat_helper (i64_load o) f rest vi refl
+  instr_roundtrip (i32_load8_u o) f rest vi hlen = read_flat_helper (i32_load8_u o) f rest vi refl
+  instr_roundtrip (i32_store o) f rest vi hlen = read_flat_helper (i32_store o) f rest vi refl
+  instr_roundtrip (i64_store o) f rest vi hlen = read_flat_helper (i64_store o) f rest vi refl
+  instr_roundtrip (i32_store8 o) f rest vi hlen = read_flat_helper (i32_store8 o) f rest vi refl
+  instr_roundtrip (i32_const v) f rest vi hlen = read_flat_helper (i32_const v) f rest vi refl
+  instr_roundtrip (i64_const v) f rest vi hlen = read_flat_helper (i64_const v) f rest vi refl
+  instr_roundtrip i32_eqz f rest vi hlen = refl
+  instr_roundtrip (i32_rel r) f rest vi hlen = read_flat_helper (i32_rel r) f rest vi refl
+  instr_roundtrip (i32_bin b) f rest vi hlen = read_flat_helper (i32_bin b) f rest vi refl
+  instr_roundtrip i64_eqz f rest vi hlen = refl
+  instr_roundtrip (i64_rel r) f rest vi hlen = read_flat_helper (i64_rel r) f rest vi refl
+  instr_roundtrip (i64_bin b) f rest vi hlen = read_flat_helper (i64_bin b) f rest vi refl
+  instr_roundtrip i32_wrap_i64 f rest vi hlen = refl
+  instr_roundtrip i64_extend_i32_u f rest vi hlen = refl
+
+  pub instrs_roundtrip : (is : Instrs) (f : ℕ) (st : Stop) (rest : List ℕ) → ValidInstrs is →
+      suc (length_n (enc_instrs is)) ≤ f →
+      instrs f (enc_instrs is ++ (stop_byte st ∷ rest)) ≡ some ((is , st) , rest)
+  instrs_roundtrip inil zero st rest vis hlen = absurd omega
+  instrs_roundtrip inil (suc f) at_end rest vis hlen = refl
+  instrs_roundtrip inil (suc f) at_else rest vis hlen = refl
+  instrs_roundtrip (icons i is) zero st rest vis hlen = absurd omega
+  instrs_roundtrip (icons i is) (suc f) st rest (vi , vis) hlen =
+      let (op , tail , ehd , ne1 , ne2) = enc_instr_head i in
+      let hl = length_n_append (enc_instr i) (enc_instrs is) in
+      let lhd : length_n (enc_instr i) ≡ suc (length_n tail) = rw ehd refl in
+      let hi : length_n (enc_instr i) ≤ f = omega in
+      let his : suc (length_n (enc_instrs is)) ≤ f = omega in
+      elim f as (λ ff. length_n (enc_instr i) ≤ ff → suc (length_n (enc_instrs is)) ≤ ff →
+          instrs (suc ff) (enc_instrs (icons i is) ++ (stop_byte st ∷ rest)) ≡ some ((icons i is , st) , rest))
+        [ zero ↦ λ h0 _. absurd (let h0' = rw lhd at h0 in omega)
+        | suc f' ↦ λ hi' his'.
+            let ih1 = instr_roundtrip i f' (enc_instrs is ++ (stop_byte st ∷ rest)) vi hi' in
+            let ih2 = instrs_roundtrip is (suc f') st rest vis his' in
+            rw (append_assoc (enc_instr i) (enc_instrs is) (stop_byte st ∷ rest),
+                ehd, ne1, ne2,
+                rw ehd at ih1,
+                ih2) refl ] hi his
+
+-- ---------------------------------------------------------------------------
+-- 2. Byte-range (`all_bytes`) and generic `vec` / `whole` / `sections` helpers
+-- ---------------------------------------------------------------------------
+
+pub leb_uk_bytes : (f n : ℕ) → n ≤ f → all_bytes (leb_uk f n) ≡ true
+leb_uk_bytes zero n hf = grind
+leb_uk_bytes (suc f) n hf = grind (leb_uk_bytes f (n / 128))
+
+pub leb_u_bytes : (n : ℕ) → all_bytes (leb_u n) ≡ true
+leb_u_bytes n = leb_uk_bytes n n omega
+
+pub leb_sk_bytes : (f : ℕ) (ng : Bool) (c : ℕ) → c ≤ f → all_bytes (leb_sk f ng c) ≡ true
+leb_sk_bytes zero ng c hf = grind
+leb_sk_bytes (suc f) ng c hf = grind (leb_sk_bytes f ng (c / 128))
+
+pub leb_s_bytes : (w v : ℕ) → v < 2 ^ w → all_bytes (leb_s w v) ≡ true
+leb_s_bytes w v hv = grind (leb_sk_bytes v false v, leb_sk_bytes (2 ^ w - 1 - v) true (2 ^ w - 1 - v))
+
+abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
+All P [] = Unit
+All P (x ∷ xs) = P x × All P xs
+
+abbrev pub enc_concat : {A : Type 0} → (A → List ℕ) → List A → List ℕ
+enc_concat enc [] = []
+enc_concat enc (x ∷ xs) = enc x ++ enc_concat enc xs
+
+pub enc_concat_bytes : {A : Type 0} (enc : A → List ℕ) (P : A → Type 0)
+    (hb : (a : A) → P a → all_bytes (enc a) ≡ true) (xs : List A) →
+    All P xs → all_bytes (enc_concat enc xs) ≡ true
+enc_concat_bytes enc P hb [] hxs = refl
+enc_concat_bytes enc P hb (x ∷ xs) (hx , hxs') =
+    all_bytes_append (enc x) (enc_concat enc xs) (hb x hx) (enc_concat_bytes enc P hb xs hxs')
+
+pub count_roundtrip : {A : Type 0} (p : List ℕ → Read A) (enc : A → List ℕ) (P : A → Type 0)
+    (ok : (a : A) (rest : List ℕ) → P a → p (enc a ++ rest) ≡ some (a , rest))
+    (xs : List A) (rest : List ℕ) → All P xs →
+    count (len xs) p (enc_concat enc xs ++ rest) ≡ some (xs , rest)
+count_roundtrip p enc P ok [] rest hxs = refl
+count_roundtrip p enc P ok (x ∷ xs) rest (hx , hxs') =
+    rw (append_assoc (enc x) (enc_concat enc xs) rest,
+        ok x (enc_concat enc xs ++ rest) hx,
+        count_roundtrip p enc P ok xs rest hxs') refl
+
+abbrev pub enc_vec : {A : Type 0} → (A → List ℕ) → List A → List ℕ
+enc_vec enc xs = leb_u (len xs) ++ enc_concat enc xs
+
+pub enc_vec_bytes : {A : Type 0} (enc : A → List ℕ) (P : A → Type 0)
+    (hb : (a : A) → P a → all_bytes (enc a) ≡ true) (xs : List A) →
+    All P xs → all_bytes (enc_vec enc xs) ≡ true
+enc_vec_bytes enc P hb xs hxs =
+    all_bytes_append (leb_u (len xs)) (enc_concat enc xs) (leb_u_bytes (len xs)) (enc_concat_bytes enc P hb xs hxs)
+
+pub vec_roundtrip : {A : Type 0} (p : List ℕ → Read A) (enc : A → List ℕ) (P : A → Type 0)
+    (ok : (a : A) (rest : List ℕ) → P a → p (enc a ++ rest) ≡ some (a , rest))
+    (xs : List A) (rest : List ℕ) → len xs < 2 ^ 32 → All P xs →
+    vec p (enc_vec enc xs ++ rest) ≡ some (xs , rest)
+vec_roundtrip p enc P ok xs rest hlen hxs =
+    rw (append_assoc (leb_u (len xs)) (enc_concat enc xs) rest,
+        u32_leb (len xs) (enc_concat enc xs ++ rest) hlen,
+        count_roundtrip p enc P ok xs rest hxs) refl
+
+pub whole_ok : {A : Type 0} (p : List ℕ → Read A) (bs : List ℕ) (a : A) →
+    p bs ≡ some (a , []) → whole p bs ≡ some a
+whole_ok p bs a e = rw e refl
+
+-- ---------------------------------------------------------------------------
+-- 3. Instruction list (`expr`), RLE locals, and function bodies (`code`)
+-- ---------------------------------------------------------------------------
+
+pub instrs_list_inv : (xs : List Instr) → instrs_list (list_instrs xs) ≡ xs
+instrs_list_inv [] = refl
+instrs_list_inv (x ∷ xs) = ap (λ ys. x ∷ ys) (instrs_list_inv xs)
+
+mutual
+  pub enc_instr_bytes : (i : Instr) → ValidInstr i → all_bytes (enc_instr i) ≡ true
+  enc_instr_bytes unreachable _ = refl
+  enc_instr_bytes (block b) vb =
+      all_bytes_append (enc_instrs b) (0x0B ∷ []) (enc_instrs_bytes b vb) refl
+  enc_instr_bytes (loop b) vb =
+      all_bytes_append (enc_instrs b) (0x0B ∷ []) (enc_instrs_bytes b vb) refl
+  enc_instr_bytes (if_ a inil) (va , _) =
+      all_bytes_append (enc_instrs a) (0x0B ∷ []) (enc_instrs_bytes a va) refl
+  enc_instr_bytes (if_ a (icons b0 bs)) (va , vb) =
+      all_bytes_append (enc_instrs a) (0x05 ∷ (enc_instrs (icons b0 bs) ++ (0x0B ∷ [])))
+        (enc_instrs_bytes a va)
+        (all_bytes_append (enc_instrs (icons b0 bs)) (0x0B ∷ []) (enc_instrs_bytes (icons b0 bs) vb) refl)
+  enc_instr_bytes (br l) _ = leb_u_bytes l
+  enc_instr_bytes (br_if l) _ = leb_u_bytes l
+  enc_instr_bytes return_ _ = refl
+  enc_instr_bytes (call x) _ = leb_u_bytes x
+  enc_instr_bytes drop _ = refl
+  enc_instr_bytes select _ = refl
+  enc_instr_bytes (local_get x) _ = leb_u_bytes x
+  enc_instr_bytes (local_set x) _ = leb_u_bytes x
+  enc_instr_bytes (local_tee x) _ = leb_u_bytes x
+  enc_instr_bytes (global_get x) _ = leb_u_bytes x
+  enc_instr_bytes (global_set x) _ = leb_u_bytes x
+  enc_instr_bytes (i32_load o) _ = leb_u_bytes o
+  enc_instr_bytes (i64_load o) _ = leb_u_bytes o
+  enc_instr_bytes (i32_load8_u o) _ = leb_u_bytes o
+  enc_instr_bytes (i32_store o) _ = leb_u_bytes o
+  enc_instr_bytes (i64_store o) _ = leb_u_bytes o
+  enc_instr_bytes (i32_store8 o) _ = leb_u_bytes o
+  enc_instr_bytes (i32_const v) hv = leb_s_bytes 32 v hv
+  enc_instr_bytes (i64_const v) hv = leb_s_bytes 64 v hv
+  enc_instr_bytes i32_eqz _ = refl
+  enc_instr_bytes (i32_rel Rel32.eq) _ = refl
+  enc_instr_bytes (i32_rel Rel32.ne) _ = refl
+  enc_instr_bytes (i32_rel Rel32.lt_u) _ = refl
+  enc_instr_bytes (i32_rel Rel32.gt_u) _ = refl
+  enc_instr_bytes (i32_rel Rel32.le_u) _ = refl
+  enc_instr_bytes (i32_rel Rel32.ge_u) _ = refl
+  enc_instr_bytes (i32_bin Bin32.add) _ = refl
+  enc_instr_bytes (i32_bin Bin32.sub) _ = refl
+  enc_instr_bytes (i32_bin Bin32.mul) _ = refl
+  enc_instr_bytes (i32_bin Bin32.and) _ = refl
+  enc_instr_bytes (i32_bin Bin32.or) _ = refl
+  enc_instr_bytes i64_eqz _ = refl
+  enc_instr_bytes (i64_rel Rel64.eq) _ = refl
+  enc_instr_bytes (i64_rel Rel64.ne) _ = refl
+  enc_instr_bytes (i64_rel Rel64.lt_s) _ = refl
+  enc_instr_bytes (i64_rel Rel64.gt_s) _ = refl
+  enc_instr_bytes (i64_rel Rel64.le_s) _ = refl
+  enc_instr_bytes (i64_rel Rel64.ge_s) _ = refl
+  enc_instr_bytes (i64_bin Bin64.add) _ = refl
+  enc_instr_bytes (i64_bin Bin64.sub) _ = refl
+  enc_instr_bytes (i64_bin Bin64.mul) _ = refl
+  enc_instr_bytes (i64_bin Bin64.div_s) _ = refl
+  enc_instr_bytes (i64_bin Bin64.rem_s) _ = refl
+  enc_instr_bytes i32_wrap_i64 _ = refl
+  enc_instr_bytes i64_extend_i32_u _ = refl
+
+  pub enc_instrs_bytes : (is : Instrs) → ValidInstrs is → all_bytes (enc_instrs is) ≡ true
+  enc_instrs_bytes inil _ = refl
+  enc_instrs_bytes (icons i is) (vi , vis) =
+      all_bytes_append (enc_instr i) (enc_instrs is) (enc_instr_bytes i vi) (enc_instrs_bytes is vis)
+
+abbrev pub enc_expr : List Instr → List ℕ
+enc_expr body = enc_instrs (list_instrs body) ++ (0x0B ∷ [])
+
+pub enc_expr_bytes : (body : List Instr) → ValidInstrs (list_instrs body) → all_bytes (enc_expr body) ≡ true
+enc_expr_bytes body vb = all_bytes_append (enc_instrs (list_instrs body)) (0x0B ∷ []) (enc_instrs_bytes (list_instrs body) vb) refl
+
+-- Binary.length_n is identical to our length_n.
+bin_len_eq : (bs : List ℕ) → Rattle.wasm_spec.specs.Binary.length_n bs ≡ length_n bs
+bin_len_eq [] = refl
+bin_len_eq (b ∷ bs) = ap suc (bin_len_eq bs)
+
+pub expr_roundtrip : (body : List Instr) (rest : List ℕ) → ValidInstrs (list_instrs body) →
+    expr (enc_expr body ++ rest) ≡ some (body , rest)
+expr_roundtrip body rest vb =
+    let bs = enc_expr body ++ rest in
+    let a = append_assoc (enc_instrs (list_instrs body)) (0x0B ∷ []) rest in
+    let l1 = length_n_append (enc_expr body) rest in
+    let l2 = length_n_append (enc_instrs (list_instrs body)) (0x0B ∷ []) in
+    let be = bin_len_eq bs in
+    let hfuel : suc (length_n (enc_instrs (list_instrs body))) ≤ suc (Rattle.wasm_spec.specs.Binary.length_n (enc_instrs (list_instrs body) ++ (0x0B ∷ rest))) =
+        let la = ap length_n a in
+        let be' = rw a at be in
+        let l3 = length_n_append (enc_instrs (list_instrs body)) (0x0B ∷ rest) in
+        omega (be', l3) in
+    let ir = instrs_roundtrip (list_instrs body) (suc (Rattle.wasm_spec.specs.Binary.length_n (enc_instrs (list_instrs body) ++ (0x0B ∷ rest)))) at_end rest vb hfuel in
+    rw (a, ir, instrs_list_inv body) refl
+
+-- RLE compression of locals (matching encode.rt `code_entry`).
+abbrev pub rle_cons : ValType → List (ℕ × ValType) → List (ℕ × ValType)
+rle_cons t [] = (1 , t) ∷ []
+rle_cons t (g ∷ rest) = cond (valtype_eqb t g.1) ((suc g.0 , g.1) ∷ rest) ((1 , t) ∷ g ∷ rest)
+
+abbrev pub rle_locals : List ValType → List (ℕ × ValType)
+rle_locals [] = []
+rle_locals (t ∷ rest) = rle_cons t (rle_locals rest)
+
+rle_cons_expand : (t : ValType) (gs : List (ℕ × ValType)) → expand (rle_cons t gs) ≡ t ∷ expand gs
+rle_cons_expand t [] = refl
+rle_cons_expand i32 ((n , i32) ∷ rest) = refl
+rle_cons_expand i32 ((n , i64) ∷ rest) = refl
+rle_cons_expand i64 ((n , i32) ∷ rest) = refl
+rle_cons_expand i64 ((n , i64) ∷ rest) = refl
+
+pub rle_locals_expand : (ls : List ValType) → expand (rle_locals ls) ≡ ls
+rle_locals_expand [] = refl
+rle_locals_expand (t ∷ rest) = rle_cons_expand t (rle_locals rest) ∙ ap (λ xs. t ∷ xs) (rle_locals_expand rest)
+
+rle_cons_count : (t : ValType) (gs : List (ℕ × ValType)) → local_count (rle_cons t gs) ≡ suc (local_count gs)
+rle_cons_count t [] = refl
+rle_cons_count i32 ((n , i32) ∷ rest) = omega
+rle_cons_count i32 ((n , i64) ∷ rest) = omega
+rle_cons_count i64 ((n , i32) ∷ rest) = omega
+rle_cons_count i64 ((n , i64) ∷ rest) = omega
+
+pub rle_locals_count : (ls : List ValType) → local_count (rle_locals ls) ≡ len ls
+rle_locals_count [] = refl
+rle_locals_count (t ∷ rest) = rle_cons_count t (rle_locals rest) ∙ ap suc (rle_locals_count rest)
+
+abbrev pub GroupOk : ℕ → (ℕ × ValType) → Type 0
+GroupOk bound g = g.0 ≤ bound
+
+weaken_groups : (n m : ℕ) (rs : List (ℕ × ValType)) → n ≤ m →
+    All (GroupOk n) rs → All (GroupOk m) rs
+weaken_groups n m [] h _ = tt
+weaken_groups n m (r ∷ rs) h (hr , hrs) = (omega , weaken_groups n m rs h hrs)
+
+rle_cons_groups : (t : ValType) (gs : List (ℕ × ValType)) →
+    All (GroupOk (local_count gs)) gs →
+    All (GroupOk (suc (local_count gs))) (rle_cons t gs) × (len (rle_cons t gs) ≤ suc (len gs))
+rle_cons_groups t [] _ = ((omega , tt) , omega)
+rle_cons_groups i32 ((n , i32) ∷ rest) (hn , hrest) =
+    ((omega , weaken_groups (n + local_count rest) (suc (n + local_count rest)) rest omega hrest) , omega)
+rle_cons_groups i32 ((n , i64) ∷ rest) (hn , hrest) =
+    ((omega , (omega , weaken_groups (n + local_count rest) (suc (n + local_count rest)) rest omega hrest)) , omega)
+rle_cons_groups i64 ((n , i32) ∷ rest) (hn , hrest) =
+    ((omega , (omega , weaken_groups (n + local_count rest) (suc (n + local_count rest)) rest omega hrest)) , omega)
+rle_cons_groups i64 ((n , i64) ∷ rest) (hn , hrest) =
+    ((omega , weaken_groups (n + local_count rest) (suc (n + local_count rest)) rest omega hrest) , omega)
+
+pub rle_locals_groups : (ls : List ValType) →
+    All (GroupOk (local_count (rle_locals ls))) (rle_locals ls) × (len (rle_locals ls) ≤ len ls)
+rle_locals_groups [] = (tt , omega)
+rle_locals_groups (t ∷ rest) =
+    let (hg , hl) = rle_locals_groups rest in
+    let (hg' , hl') = rle_cons_groups t (rle_locals rest) hg in
+    let ec = rle_cons_count t (rle_locals rest) in
+    (subst (λ k. All (GroupOk k) (rle_cons t (rle_locals rest))) (sym ec) hg' , omega)
+
+abbrev pub enc_valtype : ValType → List ℕ
+enc_valtype i32 = 0x7F ∷ []
+enc_valtype i64 = 0x7E ∷ []
+
+pub valtype_roundtrip : (t : ValType) (rest : List ℕ) → Unit {0} → valtype (enc_valtype t ++ rest) ≡ some (t , rest)
+valtype_roundtrip i32 rest _ = refl
+valtype_roundtrip i64 rest _ = refl
+
+abbrev pub enc_local_group : (ℕ × ValType) → List ℕ
+enc_local_group g = leb_u g.0 ++ enc_valtype g.1
+
+pub local_group_roundtrip : (g : ℕ × ValType) (rest : List ℕ) → g.0 < 2 ^ 32 →
+    local_group (enc_local_group g ++ rest) ≡ some (g , rest)
+local_group_roundtrip (n , t) rest hn =
+    rw (append_assoc (leb_u n) (enc_valtype t) rest, u32_leb n (enc_valtype t ++ rest) hn, valtype_roundtrip t rest tt) refl
+
+abbrev pub enc_code_func : Func → List ℕ
+enc_code_func f = enc_vec enc_local_group (rle_locals f.locals) ++ enc_expr f.body
+
+abbrev pub ValidFunc : Func → Type 0
+ValidFunc f = (f.type < 2 ^ 32) × (len f.locals ≤ 50000) × ValidInstrs (list_instrs f.body) × (length_n (enc_code_func f) < 2 ^ 32)
+
+map_all_groups : (bound : ℕ) (xs : List (ℕ × ValType)) →
+    All (GroupOk bound) xs → bound ≤ 50000 → All (λ g. g.0 < 2 ^ 32) xs
+map_all_groups bound [] _ _ = tt
+map_all_groups bound (g ∷ xs) (hg , hxs) hb = (omega , map_all_groups bound xs hxs hb)
+
+pub code_func_roundtrip : (f : Func) (rest : List ℕ) → ValidFunc f →
+    code_func (enc_code_func f ++ rest) ≡ some ((f.locals , f.body) , rest)
+code_func_roundtrip f rest (ht , hloc , hbody , hsz) =
+    let gs = rle_locals f.locals in
+    let (hgs , hglen) = rle_locals_groups f.locals in
+    let ec = rle_locals_count f.locals in
+    let hgs32 = map_all_groups (local_count gs) gs hgs (omega (ec, hloc)) in
+    let hvec = vec_roundtrip local_group enc_local_group (λ g. g.0 < 2 ^ 32) local_group_roundtrip gs (enc_expr f.body ++ rest) (omega) hgs32 in
+    let hcnt : leb (local_count gs) 50000 ≡ true = grind (ec, hloc) in
+    let hexp = expr_roundtrip f.body rest hbody in
+    rw (append_assoc (enc_vec enc_local_group gs) (enc_expr f.body) rest,
+        hvec, hcnt, hexp, rle_locals_expand f.locals) refl
+
+abbrev pub enc_code : Func → List ℕ
+enc_code f = leb_u (length_n (enc_code_func f)) ++ enc_code_func f
+
+pub code_roundtrip : (f : Func) (rest : List ℕ) → ValidFunc f →
+    code (enc_code f ++ rest) ≡ some ((f.locals , f.body) , rest)
+code_roundtrip f rest vf =
+    let (_ , _ , _ , hsz) = vf in
+    let cf = code_func_roundtrip f [] vf in
+    let wf = whole_ok code_func (enc_code_func f) (f.locals , f.body) (rw (append-nil (enc_code_func f)) at cf) in
+    rw (append_assoc (leb_u (length_n (enc_code_func f))) (enc_code_func f) rest,
+        u32_leb (length_n (enc_code_func f)) (enc_code_func f ++ rest) hsz,
+        split_append (enc_code_func f) rest,
+        wf) refl
+
+-- ---------------------------------------------------------------------------
+-- 4. Sections (`typesec` .. `datasec`) and full module theorem `encode_decodes`
+-- ---------------------------------------------------------------------------
+
+pub byte_roundtrip : (b : ℕ) (rest : List ℕ) → Unit {0} → byte ((b ∷ []) ++ rest) ≡ some (b , rest)
+byte_roundtrip b rest _ = refl
+
+pub enc_bytes_id : (bs : List ℕ) → enc_concat (λ b. b ∷ []) bs ≡ bs
+enc_bytes_id [] = refl
+enc_bytes_id (b ∷ bs) = ap (λ xs. b ∷ xs) (enc_bytes_id bs)
+
+pub len_eq_length_n : (xs : List ℕ) → len xs ≡ length_n xs
+len_eq_length_n [] = refl
+len_eq_length_n (x ∷ xs) = ap suc (len_eq_length_n xs)
+
+abbrev pub enc_bytes_vec : List ℕ → List ℕ
+enc_bytes_vec bs = leb_u (length_n bs) ++ bs
+
+pub enc_bytes_vec_bytes : (bs : List ℕ) → all_bytes bs ≡ true → all_bytes (enc_bytes_vec bs) ≡ true
+enc_bytes_vec_bytes bs hb = all_bytes_append (leb_u (length_n bs)) bs (leb_u_bytes (length_n bs)) hb
+
+pub vec_byte_roundtrip : (bs rest : List ℕ) → length_n bs < 2 ^ 32 →
+    vec byte (enc_bytes_vec bs ++ rest) ≡ some (bs , rest)
+vec_byte_roundtrip bs rest hlen =
+    let hr = vec_roundtrip byte (λ b. b ∷ []) (λ _. Unit {0}) byte_roundtrip bs rest (rw (len_eq_length_n bs) hlen) (all_tt bs) in
+    let hr1 : vec byte (leb_u (length_n bs) ++ enc_concat (λ b. b ∷ []) bs ++ rest) ≡ some (bs , rest) =
+        rw (len_eq_length_n bs) at hr in
+    rw (enc_bytes_id bs) at hr1
+  where
+    all_tt : (xs : List ℕ) → All (λ _. Unit {0}) xs
+    all_tt [] = tt
+    all_tt (_ ∷ xs) = (tt , all_tt xs)
+
+abbrev pub ValidName : List ℕ → Type 0
+ValidName nm = (all_bytes nm ≡ true) × (utf8 nm ≡ true) × (length_n nm < 2 ^ 32)
+
+pub name_roundtrip : (nm rest : List ℕ) → ValidName nm → name (enc_bytes_vec nm ++ rest) ≡ some (nm , rest)
+name_roundtrip nm rest (hb , hu , hlen) =
+    rw (vec_byte_roundtrip nm rest hlen, hu) refl
+
+-- Type section (id 1)
+abbrev pub enc_functype : FuncType → List ℕ
+enc_functype ft = 0x60 ∷ (enc_vec enc_valtype ft.params ++ enc_vec enc_valtype ft.results)
+
+abbrev pub ValidFuncType : FuncType → Type 0
+ValidFuncType ft = (len ft.params < 2 ^ 32) × (len ft.results ≤ 1)
+
+enc_valtype_bytes : (t : ValType) → Unit {0} → all_bytes (enc_valtype t) ≡ true
+enc_valtype_bytes i32 _ = refl
+enc_valtype_bytes i64 _ = refl
+
+pub enc_functype_bytes : (ft : FuncType) → ValidFuncType ft → all_bytes (enc_functype ft) ≡ true
+enc_functype_bytes ft _ =
+    all_bytes_append (enc_vec enc_valtype ft.params) (enc_vec enc_valtype ft.results)
+      (enc_vec_bytes enc_valtype (λ _. Unit {0}) enc_valtype_bytes ft.params (all_tt ft.params))
+      (enc_vec_bytes enc_valtype (λ _. Unit {0}) enc_valtype_bytes ft.results (all_tt ft.results))
+  where
+    all_tt : (xs : List ValType) → All (λ _. Unit {0}) xs
+    all_tt [] = tt
+    all_tt (_ ∷ xs) = (tt , all_tt xs)
+
+pub functype_roundtrip : (ft : FuncType) (rest : List ℕ) → ValidFuncType ft →
+    functype (enc_functype ft ++ rest) ≡ some (ft , rest)
+functype_roundtrip (record { params = ps; results = rs }) rest (hp , hr) =
+    let all_ps = all_tt ps in
+    let all_rs = all_tt rs in
+    let vp = vec_roundtrip valtype enc_valtype (λ _. Unit {0}) valtype_roundtrip ps (enc_vec enc_valtype rs ++ rest) hp all_ps in
+    let vr = vec_roundtrip valtype enc_valtype (λ _. Unit {0}) valtype_roundtrip rs rest omega all_rs in
+    let amo : Rattle.wasm_spec.specs.Binary.at_most_one rs ≡ true =
+        elim rs as (λ x. len x ≤ 1 → Rattle.wasm_spec.specs.Binary.at_most_one x ≡ true)
+          [ [] ↦ λ _. refl | a ∷ rs' ↦ elim rs' as (λ y. len (a ∷ y) ≤ 1 → Rattle.wasm_spec.specs.Binary.at_most_one (a ∷ y) ≡ true)
+              [ [] ↦ λ _. refl | b ∷ _ ↦ λ h. absurd omega ] ] hr in
+    rw (append_assoc (enc_vec enc_valtype ps) (enc_vec enc_valtype rs) rest, vp, vr, amo) refl
+  where
+    all_tt : (xs : List ValType) → All (λ _. Unit {0}) xs
+    all_tt [] = tt
+    all_tt (_ ∷ xs) = (tt , all_tt xs)
+
+abbrev pub enc_typesec : List FuncType → List ℕ
+enc_typesec ts = enc_vec enc_functype ts
+
+pub typesec_roundtrip : (ts : List FuncType) → len ts < 2 ^ 32 → All ValidFuncType ts →
+    whole typesec (enc_typesec ts) ≡ some ts
+typesec_roundtrip ts hlen hts =
+    let e = vec_roundtrip functype enc_functype ValidFuncType functype_roundtrip ts [] hlen hts in
+    whole_ok typesec (enc_typesec ts) ts (rw (append-nil (enc_typesec ts)) at e)
+
+-- Function section (id 3)
+pub u32_roundtrip : (x : ℕ) (rest : List ℕ) → x < 2 ^ 32 → u32 (leb_u x ++ rest) ≡ some (x , rest)
+u32_roundtrip x rest hx = u32_leb x rest hx
+
+abbrev pub func_types_ix : List Func → List ℕ
+func_types_ix [] = []
+func_types_ix (f ∷ fs) = f.type ∷ func_types_ix fs
+
+abbrev pub enc_funcsec : List Func → List ℕ
+enc_funcsec fs = enc_vec leb_u (func_types_ix fs)
+
+pub len_func_types_ix : (fs : List Func) → len (func_types_ix fs) ≡ len fs
+len_func_types_ix [] = refl
+len_func_types_ix (_ ∷ fs) = ap suc (len_func_types_ix fs)
+
+pub all_func_types_32 : (fs : List Func) → All ValidFunc fs → All (λ x. x < 2 ^ 32) (func_types_ix fs)
+all_func_types_32 [] _ = tt
+all_func_types_32 (f ∷ fs) (vf , vfs) = (vf.0 , all_func_types_32 fs vfs)
+
+pub funcsec_roundtrip : (fs : List Func) → len fs < 2 ^ 32 → All ValidFunc fs →
+    whole funcsec (enc_funcsec fs) ≡ some (func_types_ix fs)
+funcsec_roundtrip fs hlen hfs =
+    let ix = func_types_ix fs in
+    let hix : len ix < 2 ^ 32 = rw (len_func_types_ix fs) hlen in
+    let e = vec_roundtrip u32 leb_u (λ x. x < 2 ^ 32) u32_roundtrip ix [] hix (all_func_types_32 fs hfs) in
+    whole_ok funcsec (enc_funcsec fs) ix (rw (append-nil (enc_funcsec fs)) at e)
+
+-- Memory section (id 5)
+abbrev pub enc_memsec : ℕ → List ℕ
+enc_memsec pages = leb_u 1 ++ (0x01 ∷ (leb_u pages ++ leb_u pages))
+
+pub enc_memsec_bytes : (pages : ℕ) → all_bytes (enc_memsec pages) ≡ true
+enc_memsec_bytes pages =
+    all_bytes_append (leb_u 1) (0x01 ∷ (leb_u pages ++ leb_u pages)) (leb_u_bytes 1)
+      (all_bytes_append (leb_u pages) (leb_u pages) (leb_u_bytes pages) (leb_u_bytes pages))
+
+eqb_refl : (n : ℕ) → eqb n n ≡ true
+eqb_refl n = grind
+
+pub memsec_roundtrip : (pages : ℕ) → pages < 2 ^ 32 → whole memsec (enc_memsec pages) ≡ some pages
+memsec_roundtrip pages hp =
+    let e1 = u32_leb pages (leb_u pages) hp in
+    let e2 = rw (append-nil (leb_u pages)) at (u32_leb pages [] hp) in
+    let e3 : memsec (enc_memsec pages) ≡ some (pages , []) =
+        rw (e1, e2, eqb_refl pages) refl in
+    whole_ok memsec (enc_memsec pages) pages e3
+
+-- Global section (id 6)
+abbrev pub enc_global : ℕ → List ℕ
+enc_global g = 0x7F ∷ 0x01 ∷ 0x41 ∷ (leb_s 32 g ++ (0x0B ∷ []))
+
+pub enc_global_bytes : (g : ℕ) → g < 2 ^ 32 → all_bytes (enc_global g) ≡ true
+enc_global_bytes g hg = all_bytes_append (leb_s 32 g) (0x0B ∷ []) (leb_s_bytes 32 g hg) refl
+
+pub global_roundtrip : (g : ℕ) (rest : List ℕ) → g < 2 ^ 32 →
+    global (enc_global g ++ rest) ≡ some (g , rest)
+global_roundtrip g rest hg =
+    rw (append_assoc (leb_s 32 g) (0x0B ∷ []) rest, s32_leb g (0x0B ∷ rest) hg) refl
+
+abbrev pub enc_globalsec : List ℕ → List ℕ
+enc_globalsec gs = enc_vec enc_global gs
+
+pub globalsec_roundtrip : (gs : List ℕ) → len gs < 2 ^ 32 → All (λ g. g < 2 ^ 32) gs →
+    whole globalsec (enc_globalsec gs) ≡ some gs
+globalsec_roundtrip gs hlen hgs =
+    let e = vec_roundtrip global enc_global (λ g. g < 2 ^ 32) global_roundtrip gs [] hlen hgs in
+    whole_ok globalsec (enc_globalsec gs) gs (rw (append-nil (enc_globalsec gs)) at e)
+
+-- Export section (id 7)
+abbrev pub enc_exportdesc : ExportDesc → List ℕ
+enc_exportdesc (func x) = 0x00 ∷ leb_u x
+enc_exportdesc memory = 0x02 ∷ leb_u 0
+
+abbrev pub ValidExportDesc : ExportDesc → Type 0
+ValidExportDesc (func x) = x < 2 ^ 32
+ValidExportDesc memory = Unit {0}
+
+pub enc_exportdesc_bytes : (d : ExportDesc) → all_bytes (enc_exportdesc d) ≡ true
+enc_exportdesc_bytes (func x) = leb_u_bytes x
+enc_exportdesc_bytes memory = leb_u_bytes 0
+
+pub exportdesc_roundtrip : (d : ExportDesc) (rest : List ℕ) → ValidExportDesc d →
+    exportdesc (enc_exportdesc d ++ rest) ≡ some (d , rest)
+exportdesc_roundtrip (func x) rest hx = rw (u32_leb x rest hx) refl
+exportdesc_roundtrip memory rest _ = refl
+
+abbrev pub enc_export : (List ℕ × ExportDesc) → List ℕ
+enc_export e = enc_bytes_vec e.0 ++ enc_exportdesc e.1
+
+abbrev pub ValidExport : (List ℕ × ExportDesc) → Type 0
+ValidExport e = ValidName e.0 × ValidExportDesc e.1
+
+pub enc_export_bytes : (e : List ℕ × ExportDesc) → ValidExport e → all_bytes (enc_export e) ≡ true
+enc_export_bytes (nm , d) ((hb , _ , _) , _) =
+    all_bytes_append (enc_bytes_vec nm) (enc_exportdesc d) (enc_bytes_vec_bytes nm hb) (enc_exportdesc_bytes d)
+
+pub export_roundtrip : (e : List ℕ × ExportDesc) (rest : List ℕ) → ValidExport e →
+    export (enc_export e ++ rest) ≡ some (e , rest)
+export_roundtrip (nm , d) rest (hn , hd) =
+    rw (append_assoc (enc_bytes_vec nm) (enc_exportdesc d) rest,
+        name_roundtrip nm (enc_exportdesc d ++ rest) hn,
+        exportdesc_roundtrip d rest hd) refl
+
+abbrev pub enc_exportsec : List (List ℕ × ExportDesc) → List ℕ
+enc_exportsec es = enc_vec enc_export es
+
+pub exportsec_roundtrip : (es : List (List ℕ × ExportDesc)) → len es < 2 ^ 32 → All ValidExport es →
+    whole exportsec (enc_exportsec es) ≡ some es
+exportsec_roundtrip es hlen hes =
+    let e = vec_roundtrip export enc_export ValidExport export_roundtrip es [] hlen hes in
+    whole_ok exportsec (enc_exportsec es) es (rw (append-nil (enc_exportsec es)) at e)
+
+-- Code section (id 10)
+abbrev pub func_bodies : List Func → List (List ValType × List Instr)
+func_bodies [] = []
+func_bodies (f ∷ fs) = (f.locals , f.body) ∷ func_bodies fs
+
+abbrev pub enc_codesec : List Func → List ℕ
+enc_codesec fs = leb_u (len fs) ++ enc_concat enc_code fs
+
+enc_local_group_bytes : (g : ℕ × ValType) → Unit {0} → all_bytes (enc_local_group g) ≡ true
+enc_local_group_bytes (n , i32) _ = all_bytes_append (leb_u n) (0x7F ∷ []) (leb_u_bytes n) refl
+enc_local_group_bytes (n , i64) _ = all_bytes_append (leb_u n) (0x7E ∷ []) (leb_u_bytes n) refl
+
+pub enc_code_func_bytes : (f : Func) → ValidFunc f → all_bytes (enc_code_func f) ≡ true
+enc_code_func_bytes f (_ , _ , hb , _) =
+    all_bytes_append (enc_vec enc_local_group (rle_locals f.locals)) (enc_expr f.body)
+      (enc_vec_bytes enc_local_group (λ _. Unit {0}) enc_local_group_bytes (rle_locals f.locals) (all_tt (rle_locals f.locals)))
+      (enc_expr_bytes f.body hb)
+  where
+    all_tt : (xs : List (ℕ × ValType)) → All (λ _. Unit {0}) xs
+    all_tt [] = tt
+    all_tt (_ ∷ xs) = (tt , all_tt xs)
+
+pub enc_code_bytes : (f : Func) → ValidFunc f → all_bytes (enc_code f) ≡ true
+enc_code_bytes f vf = all_bytes_append (leb_u (length_n (enc_code_func f))) (enc_code_func f) (leb_u_bytes (length_n (enc_code_func f))) (enc_code_func_bytes f vf)
+
+count_codesec : (fs : List Func) (rest : List ℕ) → All ValidFunc fs →
+    count (len fs) code (enc_concat enc_code fs ++ rest) ≡ some (func_bodies fs , rest)
+count_codesec [] rest _ = refl
+count_codesec (f ∷ fs) rest (vf , vfs) =
+    rw (append_assoc (enc_code f) (enc_concat enc_code fs) rest,
+        code_roundtrip f (enc_concat enc_code fs ++ rest) vf,
+        count_codesec fs rest vfs) refl
+
+pub codesec_roundtrip : (fs : List Func) → len fs < 2 ^ 32 → All ValidFunc fs →
+    whole codesec (enc_codesec fs) ≡ some (func_bodies fs)
+codesec_roundtrip fs hlen hfs =
+    let e = count_codesec fs [] hfs in
+    let h1 : codesec (enc_codesec fs ++ []) ≡ some (func_bodies fs , []) =
+        rw (append_assoc (leb_u (len fs)) (enc_concat enc_code fs) [],
+            u32_leb (len fs) (enc_concat enc_code fs ++ []) hlen, e) refl in
+    let h : codesec (enc_codesec fs) ≡ some (func_bodies fs , []) =
+        rw (append-nil (enc_codesec fs)) at h1 in
+    whole_ok codesec (enc_codesec fs) (func_bodies fs) h
+
+pub zip_funcs_roundtrip : (fs : List Func) → zip_funcs (func_types_ix fs) (func_bodies fs) ≡ some fs
+zip_funcs_roundtrip [] = refl
+zip_funcs_roundtrip (record { type = t; locals = lo; body = bd } ∷ fs) =
+    rw (zip_funcs_roundtrip fs) refl
+
+-- Data section (id 11)
+abbrev pub enc_data_seg : (ℕ × List ℕ) → List ℕ
+enc_data_seg d = leb_u 0 ++ (0x41 ∷ (leb_s 32 d.0 ++ (0x0B ∷ enc_bytes_vec d.1)))
+
+abbrev pub ValidData : (ℕ × List ℕ) → Type 0
+ValidData d = (d.0 < 2 ^ 32) × (all_bytes d.1 ≡ true) × (length_n d.1 < 2 ^ 32)
+
+pub enc_data_seg_bytes : (d : ℕ × List ℕ) → ValidData d → all_bytes (enc_data_seg d) ≡ true
+enc_data_seg_bytes (off , bs) (hoff , hb , _) =
+    all_bytes_append (leb_u 0) (0x41 ∷ (leb_s 32 off ++ (0x0B ∷ enc_bytes_vec bs))) (leb_u_bytes 0)
+      (all_bytes_append (leb_s 32 off) (0x0B ∷ enc_bytes_vec bs) (leb_s_bytes 32 off hoff)
+        (enc_bytes_vec_bytes bs hb))
+
+pub data_seg_roundtrip : (d : ℕ × List ℕ) (rest : List ℕ) → ValidData d →
+    data_seg (enc_data_seg d ++ rest) ≡ some (d , rest)
+data_seg_roundtrip (off , bs) rest (hoff , _ , hlen) =
+    rw (append_assoc (leb_s 32 off) (0x0B ∷ enc_bytes_vec bs) rest,
+        s32_leb off (0x0B ∷ (enc_bytes_vec bs ++ rest)) hoff,
+        vec_byte_roundtrip bs rest hlen) refl
+
+abbrev pub enc_datasec : List (ℕ × List ℕ) → List ℕ
+enc_datasec ds = enc_vec enc_data_seg ds
+
+pub datasec_roundtrip : (ds : List (ℕ × List ℕ)) → len ds < 2 ^ 32 → All ValidData ds →
+    whole datasec (enc_datasec ds) ≡ some ds
+datasec_roundtrip ds hlen hds =
+    let e = vec_roundtrip data_seg enc_data_seg ValidData data_seg_roundtrip ds [] hlen hds in
+    whole_ok datasec (enc_datasec ds) ds (rw (append-nil (enc_datasec ds)) at e)
+
+-- ---------------------------------------------------------------------------
+-- 5. Sections container & Full module encoder (`enc_module`, `encode_decodes`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub enc_sec : (ℕ × List ℕ) → List ℕ
+enc_sec s = s.0 ∷ (leb_u (length_n s.1) ++ s.1)
+
+abbrev pub enc_sections : List (ℕ × List ℕ) → List ℕ
+enc_sections [] = []
+enc_sections (s ∷ ss) = enc_sec s ++ enc_sections ss
+
+abbrev pub SecOk : (ℕ × List ℕ) → Type 0
+SecOk s = (s.0 < 256) × (all_bytes s.1 ≡ true) × (length_n s.1 < 2 ^ 32)
+
+pub enc_sections_bytes : (ss : List (ℕ × List ℕ)) → All SecOk ss → all_bytes (enc_sections ss) ≡ true
+enc_sections_bytes [] _ = refl
+enc_sections_bytes ((id , payload) ∷ ss) ((hid , hpb , _) , hss) =
+    all_bytes_append (id ∷ (leb_u (length_n payload) ++ payload)) (enc_sections ss)
+      (grind (all_bytes_append (leb_u (length_n payload)) payload (leb_u_bytes (length_n payload)) hpb))
+      (enc_sections_bytes ss hss)
+
+pub sections_roundtrip : (ss : List (ℕ × List ℕ)) (f : ℕ) →
+    All SecOk ss → suc (length_n (enc_sections ss)) ≤ f →
+    sections f (enc_sections ss) ≡ some ss
+sections_roundtrip [] zero _ h = absurd omega
+sections_roundtrip [] (suc f) _ _ = refl
+sections_roundtrip ((id , payload) ∷ ss) zero _ h = absurd omega
+sections_roundtrip ((id , payload) ∷ ss) (suc f) ((hid , _ , hsz) , hss) h =
+    let l1 = length_n_append (id ∷ (leb_u (length_n payload) ++ payload)) (enc_sections ss) in
+    let hf : suc (length_n (enc_sections ss)) ≤ f = omega (l1) in
+    rw (append_assoc (leb_u (length_n payload)) payload (enc_sections ss),
+        u32_leb (length_n payload) (payload ++ enc_sections ss) hsz,
+        split_append payload (enc_sections ss),
+        sections_roundtrip ss f hss hf) refl
+
+-- Helper to prepend an optional section when a list is non-empty.
+abbrev pub opt_sec : {A : Type 0} → ℕ → (List A → List ℕ) → List A → List (ℕ × List ℕ) → List (ℕ × List ℕ)
+opt_sec id enc [] tail = tail
+opt_sec id enc (x ∷ xs) tail = (id , enc (x ∷ xs)) ∷ tail
+
+abbrev pub module_sections : Module → List (ℕ × List ℕ)
+module_sections m =
+    opt_sec 1 enc_typesec m.types
+      (opt_sec 3 enc_funcsec m.funcs
+        ((5 , enc_memsec m.pages)
+          ∷ opt_sec 6 enc_globalsec m.globals
+              (opt_sec 7 enc_exportsec m.exports
+                (opt_sec 10 enc_codesec m.funcs
+                  (opt_sec 11 enc_datasec m.datas [])))))
+
+abbrev pub enc_module : Module → List ℕ
+enc_module m = magic ++ enc_sections (module_sections m)
+
+-- Well-formedness of a subset module for encoding (`ValidEnc m`).
+-- Every size/count/immediate fits in u32/i32/i64, export names are valid UTF-8,
+-- locals ≤ 50000 per function, and section payloads fit in u32.
+abbrev pub ValidEnc : Module → Type 0
+ValidEnc m =
+    (len m.types < 2 ^ 32) × All ValidFuncType m.types × (length_n (enc_typesec m.types) < 2 ^ 32)
+    × (len m.funcs < 2 ^ 32) × All ValidFunc m.funcs
+    × (length_n (enc_funcsec m.funcs) < 2 ^ 32) × (length_n (enc_codesec m.funcs) < 2 ^ 32)
+    × (m.pages < 2 ^ 32)
+    × (len m.globals < 2 ^ 32) × All (λ g. g < 2 ^ 32) m.globals × (length_n (enc_globalsec m.globals) < 2 ^ 32)
+    × (len m.exports < 2 ^ 32) × All ValidExport m.exports × (length_n (enc_exportsec m.exports) < 2 ^ 32)
+    × (len m.datas < 2 ^ 32) × All ValidData m.datas × (length_n (enc_datasec m.datas) < 2 ^ 32)
+
+-- `in_order` for `module_sections m`.
+in_order_opt11 : (prev : ℕ) (ds : List (ℕ × List ℕ)) → prev < 11 → in_order prev (opt_sec 11 enc_datasec ds []) ≡ true
+in_order_opt11 prev [] hp = refl
+in_order_opt11 prev (d ∷ ds) hp = grind
+
+in_order_opt10 : (prev : ℕ) (fs : List Func) (ds : List (ℕ × List ℕ)) → prev < 10 →
+    in_order prev (opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec ds [])) ≡ true
+in_order_opt10 prev [] ds hp = in_order_opt11 prev ds omega
+in_order_opt10 prev (f ∷ fs) ds hp = grind (in_order_opt11 10 ds omega)
+
+in_order_opt7 : (prev : ℕ) (es : List (List ℕ × ExportDesc)) (fs : List Func) (ds : List (ℕ × List ℕ)) → prev < 7 →
+    in_order prev (opt_sec 7 enc_exportsec es (opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec ds []))) ≡ true
+in_order_opt7 prev [] fs ds hp = in_order_opt10 prev fs ds omega
+in_order_opt7 prev (e ∷ es) fs ds hp = grind (in_order_opt10 7 fs ds omega)
+
+in_order_opt6 : (prev : ℕ) (gs : List ℕ) (es : List (List ℕ × ExportDesc)) (fs : List Func) (ds : List (ℕ × List ℕ)) → prev < 6 →
+    in_order prev (opt_sec 6 enc_globalsec gs (opt_sec 7 enc_exportsec es (opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec ds [])))) ≡ true
+in_order_opt6 prev [] es fs ds hp = in_order_opt7 prev es fs ds omega
+in_order_opt6 prev (g ∷ gs) es fs ds hp = grind (in_order_opt7 6 es fs ds omega)
+
+in_order_module : (m : Module) → in_order 0 (module_sections m) ≡ true
+in_order_module (record { types = ts; funcs = fs; pages = pg; globals = gs; exports = es; datas = ds }) =
+    step1 ts
+  where
+    tail5 : List (ℕ × List ℕ)
+    tail5 = (5 , enc_memsec pg) ∷ opt_sec 6 enc_globalsec gs (opt_sec 7 enc_exportsec es (opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec ds [])))
+
+    step5 : (prev : ℕ) → prev < 5 → in_order prev tail5 ≡ true
+    step5 prev hp = grind (in_order_opt6 5 gs es fs ds omega)
+
+    step3 : (prev : ℕ) → prev < 3 → in_order prev (opt_sec 3 enc_funcsec fs tail5) ≡ true
+    step3 prev hp = elim fs as (λ x. in_order prev (opt_sec 3 enc_funcsec x tail5) ≡ true)
+      [ [] ↦ step5 prev omega | f ∷ fs' ↦ grind (step5 3 omega) ]
+
+    step1 : (xs : List FuncType) → in_order 0 (opt_sec 1 enc_typesec xs (opt_sec 3 enc_funcsec fs tail5)) ≡ true
+    step1 [] = step3 0 omega
+    step1 (t ∷ ts') = grind (step3 1 omega)
+
+-- Prefix helper.
+prefix_magic : (rest : List ℕ) → prefix magic (magic ++ rest) ≡ some rest
+prefix_magic rest = refl
+
+-- `find_section` on `module_sections m` for each of the 7 section ids.
+find_opt_ne : {A : Type 0} (id1 id2 : ℕ) (enc : List A → List ℕ) (xs : List A) (tail : List (ℕ × List ℕ)) →
+    eqb id1 id2 ≡ false → find_section id1 (opt_sec id2 enc xs tail) ≡ find_section id1 tail
+find_opt_ne id1 id2 enc [] tail hne = refl
+find_opt_ne id1 id2 enc (x ∷ xs) tail hne = rw hne refl
+
+-- Note: `optional 1` on `opt_sec 1 ...`: when `m.types = []`, `opt_sec 1` omits it,
+-- and `find_section 1` skips sections 3, 5, 6, 7, 10, 11 (none has id 1) and returns `none`,
+-- so `optional 1 typesec` returns `some []`!
+add_opt_sec : {A : Type 0} (id : ℕ) (enc : List A → List ℕ) (xs : List A) (tail : List (ℕ × List ℕ)) →
+    id < 256 → all_bytes (enc xs) ≡ true → length_n (enc xs) < 2 ^ 32 →
+    All SecOk tail → All SecOk (opt_sec id enc xs tail)
+add_opt_sec id enc [] tail hid hb hsz htail = htail
+add_opt_sec id enc (x ∷ xs) tail hid hb hsz htail = ((hid , hb , hsz) , htail)
+
+leb_uk_bound_lt : (k f n : ℕ) → n < 128 ^ suc k → n ≤ f → length_n (leb_uk f n) ≤ suc k
+leb_uk_bound_lt zero zero n hn hf = omega
+leb_uk_bound_lt zero (suc f) n hn hf = grind
+leb_uk_bound_lt (suc k) zero n hn hf = omega
+leb_uk_bound_lt (suc k) (suc f) n hn hf =
+    grind (leb_uk_bound_lt k f (n / 128))
+
+memsec_len_bound : (pages : ℕ) → pages < 2 ^ 32 → length_n (enc_memsec pages) < 2 ^ 32
+memsec_len_bound pages hp =
+    let h1 : length_n (leb_u 1) ≤ 1 = leb_uk_bound_lt 0 1 1 omega omega in
+    let hp_len : length_n (leb_u pages) ≤ 5 = leb_uk_bound_lt 4 pages pages omega omega in
+    let l1 = length_n_append (leb_u 1) (0x01 ∷ (leb_u pages ++ leb_u pages)) in
+    let l2 = length_n_append (leb_u pages) (leb_u pages) in
+    omega (l1, l2)
+
+find_none_opt : {A : Type 0} (id id2 : ℕ) (enc : List A → List ℕ) (xs : List A) (tail : List (ℕ × List ℕ)) →
+    eqb id id2 ≡ false → find_section id tail ≡ none → find_section id (opt_sec id2 enc xs tail) ≡ none
+find_none_opt id id2 enc [] tail hne htail = htail
+find_none_opt id id2 enc (x ∷ xs) tail hne htail = rw hne htail
+
+abbrev pub find_spec : {A : Type 0} → ℕ → (List A → List ℕ) → List A → List (ℕ × List ℕ) → Type 0
+find_spec id enc [] ss = find_section id ss ≡ none
+find_spec id enc (x ∷ xs) ss = find_section id ss ≡ some (enc (x ∷ xs))
+
+optional_from_find : {A : Type 0} (id : ℕ) (p : List ℕ → Read (List A)) (enc : List A → List ℕ)
+    (xs : List A) (ss : List (ℕ × List ℕ)) →
+    find_spec id enc xs ss →
+    whole p (enc xs) ≡ some xs →
+    optional id p ss ≡ some xs
+optional_from_find id p enc [] ss hf hw = rw hf refl
+optional_from_find id p enc (x ∷ xs) ss hf hw = rw (hf, hw) refl
+
+optional_map_from_find : {A B : Type 0} (id : ℕ) (p : List ℕ → Read (List B)) (enc : List A → List ℕ)
+    (f : List A → List B) (xs : List A) (ss : List (ℕ × List ℕ)) →
+    f [] ≡ [] →
+    find_spec id enc xs ss →
+    whole p (enc xs) ≡ some (f xs) →
+    optional id p ss ≡ some (f xs)
+optional_map_from_find id p enc f [] ss h0 hf hw = rw (hf, h0) refl
+optional_map_from_find id p enc f (x ∷ xs) ss h0 hf hw = rw (hf, hw) refl
+
+add_opt_sec_ok : {A : Type 0} (id : ℕ) (enc : List A → List ℕ) (xs : List A) →
+    id < 256 → all_bytes (enc xs) ≡ true → length_n (enc xs) < 2 ^ 32 →
+    (tail : List (ℕ × List ℕ)) → All SecOk tail →
+    All SecOk (opt_sec id enc xs tail)
+add_opt_sec_ok id enc [] hid hb hsz tail htail = htail
+add_opt_sec_ok id enc (x ∷ xs) hid hb hsz tail htail = ((hid , hb , hsz) , htail)
+
+module_sections_ok : (m : Module) → ValidEnc m → All SecOk (module_sections m)
+module_sections_ok (record { types = ts; funcs = fs; pages = pg; globals = gs; exports = es; datas = ds })
+    (hts_len , hts , hts_sz , hfs_len , hfs , hfs_sz , hcs_sz , hpg , hgs_len , hgs , hgs_sz , hes_len , hes , hes_sz , hds_len , hds , hds_sz) =
+    add_opt_sec_ok 1 enc_typesec ts omega
+      (enc_vec_bytes enc_functype ValidFuncType enc_functype_bytes ts hts) hts_sz _
+      (add_opt_sec_ok 3 enc_funcsec fs omega
+        (enc_vec_bytes leb_u (λ x. x < 2 ^ 32) (λ x _. leb_u_bytes x) (func_types_ix fs) (all_func_types_32 fs hfs)) hfs_sz _
+        ((omega , enc_memsec_bytes pg , memsec_len_bound pg hpg) ,
+          add_opt_sec_ok 6 enc_globalsec gs omega
+            (enc_vec_bytes enc_global (λ g. g < 2 ^ 32) enc_global_bytes gs hgs) hgs_sz _
+            (add_opt_sec_ok 7 enc_exportsec es omega
+              (enc_vec_bytes enc_export ValidExport enc_export_bytes es hes) hes_sz _
+              (add_opt_sec_ok 10 enc_codesec fs omega
+                (all_bytes_append (leb_u (len fs)) (enc_concat enc_code fs) (leb_u_bytes (len fs))
+                  (enc_concat_bytes enc_code ValidFunc enc_code_bytes fs hfs)) hcs_sz _
+                (add_opt_sec_ok 11 enc_datasec ds omega
+                  (enc_vec_bytes enc_data_seg ValidData enc_data_seg_bytes ds hds) hds_sz [] tt)))))
+
+module_of_enc : (m : Module) → ValidEnc m → module_of (module_sections m) ≡ some m
+module_of_enc (record { types = ts; funcs = fs; pages = pg; globals = gs; exports = es; datas = ds })
+    (hts_len , hts , hts_sz , hfs_len , hfs , hfs_sz , hcs_sz , hpg , hgs_len , hgs , hgs_sz , hes_len , hes , hes_sz , hds_len , hds , hds_sz) =
+    let tail5 = (5 , enc_memsec pg) ∷ opt_sec 6 enc_globalsec gs (opt_sec 7 enc_exportsec es (opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec ds []))) in
+    let ss = module_sections (record { types = ts; funcs = fs; pages = pg; globals = gs; exports = es; datas = ds }) in
+    -- find 1 in ss
+    let f1_tail5 : find_section 1 tail5 ≡ none =
+        find_none_opt 1 6 enc_globalsec gs _ refl
+          (find_none_opt 1 7 enc_exportsec es _ refl
+            (find_none_opt 1 10 enc_codesec fs _ refl
+              (find_none_opt 1 11 enc_datasec ds [] refl refl))) in
+    let f1_tail3 : find_section 1 (opt_sec 3 enc_funcsec fs tail5) ≡ none =
+        find_none_opt 1 3 enc_funcsec fs tail5 refl f1_tail5 in
+    let opt1 = optional_from_find 1 typesec enc_typesec ts ss
+        (elim ts as (λ y. find_spec 1 enc_typesec y (opt_sec 1 enc_typesec y (opt_sec 3 enc_funcsec fs tail5)))
+           [ [] ↦ f1_tail3 | t ∷ ts' ↦ refl ])
+        (typesec_roundtrip ts hts_len hts) in
+    -- find 3 in ss
+    let f3_tail5 : find_section 3 tail5 ≡ none =
+        find_none_opt 3 6 enc_globalsec gs _ refl
+          (find_none_opt 3 7 enc_exportsec es _ refl
+            (find_none_opt 3 10 enc_codesec fs _ refl
+              (find_none_opt 3 11 enc_datasec ds [] refl refl))) in
+    let f3_opt1 : find_section 3 ss ≡ find_section 3 (opt_sec 3 enc_funcsec fs tail5) =
+        find_opt_ne 3 1 enc_typesec ts (opt_sec 3 enc_funcsec fs tail5) refl in
+    let opt3 = optional_map_from_find 3 funcsec enc_funcsec func_types_ix fs ss refl
+        (elim fs as (λ y. find_spec 3 enc_funcsec y (opt_sec 1 enc_typesec ts (opt_sec 3 enc_funcsec y tail5)))
+           [ [] ↦ find_opt_ne 3 1 enc_typesec ts (opt_sec 3 enc_funcsec [] tail5) refl ∙ f3_tail5
+           | f ∷ fs' ↦ find_opt_ne 3 1 enc_typesec ts (opt_sec 3 enc_funcsec (f ∷ fs') tail5) refl ])
+        (funcsec_roundtrip fs hfs_len hfs) in
+    -- find 5 in ss
+    let f5 : find_section 5 ss ≡ some (enc_memsec pg) =
+        find_opt_ne 5 1 enc_typesec ts _ refl ∙ find_opt_ne 5 3 enc_funcsec fs tail5 refl in
+    -- find 6 in ss
+    let f6_tail7 = opt_sec 7 enc_exportsec es (opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec ds [])) in
+    let f6_none_tail : find_section 6 f6_tail7 ≡ none =
+        find_none_opt 6 7 enc_exportsec es _ refl
+          (find_none_opt 6 10 enc_codesec fs _ refl
+            (find_none_opt 6 11 enc_datasec ds [] refl refl)) in
+    let opt6 = optional_from_find 6 globalsec enc_globalsec gs ss
+        (elim gs as (λ y. find_spec 6 enc_globalsec y (opt_sec 1 enc_typesec ts (opt_sec 3 enc_funcsec fs ((5 , enc_memsec pg) ∷ opt_sec 6 enc_globalsec y f6_tail7))))
+           [ [] ↦ find_opt_ne 6 1 enc_typesec ts _ refl ∙ find_opt_ne 6 3 enc_funcsec fs _ refl ∙ f6_none_tail
+           | g ∷ gs' ↦ find_opt_ne 6 1 enc_typesec ts _ refl ∙ find_opt_ne 6 3 enc_funcsec fs _ refl ])
+        (globalsec_roundtrip gs hgs_len hgs) in
+    -- find 7 in ss
+    let f7_tail10 = opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec ds []) in
+    let f7_none_tail : find_section 7 f7_tail10 ≡ none =
+        find_none_opt 7 10 enc_codesec fs _ refl (find_none_opt 7 11 enc_datasec ds [] refl refl) in
+    let opt7 = optional_from_find 7 exportsec enc_exportsec es ss
+        (elim es as (λ y. find_spec 7 enc_exportsec y (opt_sec 1 enc_typesec ts (opt_sec 3 enc_funcsec fs ((5 , enc_memsec pg) ∷ opt_sec 6 enc_globalsec gs (opt_sec 7 enc_exportsec y f7_tail10)))))
+           [ [] ↦ find_opt_ne 7 1 enc_typesec ts _ refl ∙ find_opt_ne 7 3 enc_funcsec fs _ refl ∙ find_opt_ne 7 6 enc_globalsec gs _ refl ∙ f7_none_tail
+           | e ∷ es' ↦ find_opt_ne 7 1 enc_typesec ts _ refl ∙ find_opt_ne 7 3 enc_funcsec fs _ refl ∙ find_opt_ne 7 6 enc_globalsec gs _ refl ])
+        (exportsec_roundtrip es hes_len hes) in
+    -- find 10 in ss
+    let f10_tail11 = opt_sec 11 enc_datasec ds [] in
+    let f10_tail10_nil = opt_sec 10 enc_codesec [] f10_tail11 in
+    let f10_tail10_cons = λ (y : List Func). opt_sec 10 enc_codesec y f10_tail11 in
+    let f10_tail7 = λ (y : List Func). opt_sec 7 enc_exportsec es (f10_tail10_cons y) in
+    let f10_tail6 = λ (y : List Func). opt_sec 6 enc_globalsec gs (f10_tail7 y) in
+    let f10_tail5 = λ (y : List Func). (5 , enc_memsec pg) ∷ f10_tail6 y in
+    let f10_none_tail : find_section 10 f10_tail11 ≡ none =
+        find_none_opt 10 11 enc_datasec ds [] refl refl in
+    let opt10 = optional_map_from_find 10 codesec enc_codesec func_bodies fs ss refl
+        (elim fs as (λ y. find_spec 10 enc_codesec y (opt_sec 1 enc_typesec ts (opt_sec 3 enc_funcsec y (f10_tail5 y))))
+           [ [] ↦ find_opt_ne 10 1 enc_typesec ts (opt_sec 3 enc_funcsec [] (f10_tail5 [])) refl
+                  ∙ find_opt_ne 10 3 enc_funcsec [] (f10_tail5 []) refl
+                  ∙ find_opt_ne 10 6 enc_globalsec gs (f10_tail7 []) refl
+                  ∙ find_opt_ne 10 7 enc_exportsec es f10_tail10_nil refl
+                  ∙ f10_none_tail
+           | f ∷ fs' ↦ find_opt_ne 10 1 enc_typesec ts (opt_sec 3 enc_funcsec (f ∷ fs') (f10_tail5 (f ∷ fs'))) refl
+                       ∙ find_opt_ne 10 3 enc_funcsec (f ∷ fs') (f10_tail5 (f ∷ fs')) refl
+                       ∙ find_opt_ne 10 6 enc_globalsec gs (f10_tail7 (f ∷ fs')) refl
+                       ∙ find_opt_ne 10 7 enc_exportsec es (f10_tail10_cons (f ∷ fs')) refl ])
+        (codesec_roundtrip fs hfs_len hfs) in
+    -- find 11 in ss
+    let opt11 = optional_from_find 11 datasec enc_datasec ds ss
+        (elim ds as (λ y. find_spec 11 enc_datasec y (opt_sec 1 enc_typesec ts (opt_sec 3 enc_funcsec fs ((5 , enc_memsec pg) ∷ opt_sec 6 enc_globalsec gs (opt_sec 7 enc_exportsec es (opt_sec 10 enc_codesec fs (opt_sec 11 enc_datasec y [])))))))
+           [ [] ↦ find_opt_ne 11 1 enc_typesec ts _ refl ∙ find_opt_ne 11 3 enc_funcsec fs _ refl ∙ find_opt_ne 11 6 enc_globalsec gs _ refl ∙ find_opt_ne 11 7 enc_exportsec es _ refl ∙ find_opt_ne 11 10 enc_codesec fs _ refl
+           | d ∷ ds' ↦ find_opt_ne 11 1 enc_typesec ts _ refl ∙ find_opt_ne 11 3 enc_funcsec fs _ refl ∙ find_opt_ne 11 6 enc_globalsec gs _ refl ∙ find_opt_ne 11 7 enc_exportsec es _ refl ∙ find_opt_ne 11 10 enc_codesec fs _ refl ])
+        (datasec_roundtrip ds hds_len hds) in
+    rw (opt1, opt3, f5, memsec_roundtrip pg hpg, opt6, opt7, opt10, opt11, zip_funcs_roundtrip fs) refl
+
+-- Full module round-trip theorem (P2 target!).
+pub encode_decodes : (m : Module) → ValidEnc m → Decodes (enc_module m) m
+encode_decodes m hm =
+    let ss = module_sections m in
+    let body = enc_sections ss in
+    let ab : all_bytes (magic ++ body) ≡ true =
+        all_bytes_append magic body refl (enc_sections_bytes ss (module_sections_ok m hm)) in
+    let sr : sections (suc (length_n body)) body ≡ some ss =
+        sections_roundtrip ss (suc (length_n body)) (module_sections_ok m hm) omega in
+    let io : in_order 0 ss ≡ true = in_order_module m in
+    let mo : module_of ss ≡ some m = module_of_enc m hm in
+    rw (ab, sr, io, mo) refl

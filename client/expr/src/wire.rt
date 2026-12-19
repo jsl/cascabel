@@ -1,0 +1,950 @@
+// client_expr::wire: the one value that crosses the client/server boundary
+// (DESIGN-SERVER-CALLS.md §2). A `Shape` is a flat record of at most 32 named
+// fields of the island language's own five types, with bounds; `ProcSig` and
+// `ChanSig` name a procedure or channel together with its shapes and a
+// FNV-1a 64 signature hash.
+//
+// Plain Rattle, every function `#[total]`. Built UNPROVED, plain Rattle has no
+// run-time bounds or overflow checks, so every index below is guarded by an
+// explicit length test and every sum that could overflow is either bounded by
+// the caps or uses `wrapping_mul` on purpose (the hash). The contracts are
+// DRAFTED and UNCHECKED: they name `specs/Lib.antt` (`conforms`), which only
+// the standalone antt has read.
+//
+// Untrusted input never reaches this module as text: JSON is decoded by the
+// server (`cascabel_json`), and `Record::new` only checks values.
+
+use super::{Name, Ty, Value, MAX_INT, push_decimal, bytes_eq, copy_bytes, ty_eq};
+use cascabel_core::push_json_string;
+
+ghost { from native.List use get_elem? };
+
+pub const MAX_FIELDS: usize = 32;
+pub const MAX_STR_BYTES: u32 = 65536;
+pub const MAX_LIST: u32 = 1024;
+pub const ERR_INVALID: i64 = 1;
+pub const ERR_FORBIDDEN: i64 = 2;
+pub const ERR_NOT_FOUND: i64 = 3;
+pub const ERR_CONFLICT: i64 = 4;
+/// Network failure, 5xx, 400, or a reply that fails the client's `dec`.
+pub const ERR_TRANSPORT: i64 = 5;
+
+pub const EVENTS_PATH: &[u8] = b"/_cascabel/events";
+const RPC_PREFIX: &[u8] = b"/_cascabel/rpc/";
+
+/// Bounds are inclusive. Ints lie within ±MAX_INT and min <= max; byte and length caps are <= the constants above.
+#[derive(Clone, Copy)]
+pub enum Bound {
+    Int { min: i64, max: i64 },
+    Bool,
+    Str { max_bytes: u32 },
+    Ints { max_len: u32, min: i64, max: i64 },
+    Strs { max_len: u32, max_bytes: u32 },
+}
+
+#[derive(Drop, Clone)]
+pub struct FieldShape { pub name: Name, pub bound: Bound }
+
+/// At most MAX_FIELDS fields, distinct names, every bound well-formed. Private: only `new`/`empty` build one.
+#[derive(Drop, Clone)]
+pub struct Shape {
+    fields: Vec<FieldShape>,
+    ghost small: { length fields ≤ 32 },
+    ghost bounds_ok: { (i : ℕ) (f : _) → get_elem? fields i ≡ Some f → specs.bound_ok f.bound ≡ true },
+}
+
+#[total]
+fn int_range_ok(min: i64, max: i64) -> bool
+    ensures { result ≡ specs.int_range_ok min max }
+{
+    min >= 0 - MAX_INT && max <= MAX_INT && min <= max
+}
+
+#[total]
+pub(crate) fn bound_ok(b: Bound) -> bool
+    ensures { result ≡ specs.bound_ok b }
+{
+    match b {
+        Bound::Int { min, max } => int_range_ok(min, max),
+        Bound::Bool => true,
+        Bound::Str { max_bytes } => max_bytes <= MAX_STR_BYTES,
+        Bound::Ints { max_len, min, max } => max_len <= MAX_LIST && int_range_ok(min, max),
+        Bound::Strs { max_len, max_bytes } => max_len <= MAX_LIST && max_bytes <= MAX_STR_BYTES,
+    }
+}
+
+#[total]
+pub(crate) fn bound_ty(b: Bound) -> Ty
+    ensures { specs.embed_ty result ≡ specs.bound_ty b }
+{
+    match b {
+        Bound::Int { min: _, max: _ } => Ty::Int,
+        Bound::Bool => Ty::Bool,
+        Bound::Str { max_bytes: _ } => Ty::Str,
+        Bound::Ints { max_len: _, min: _, max: _ } => Ty::Ints,
+        Bound::Strs { max_len: _, max_bytes: _ } => Ty::Strs,
+    }
+}
+
+#[total]
+fn bound_eq(a: Bound, b: Bound) -> bool {
+    match (a, b) {
+        (Bound::Int { min: a1, max: a2 }, Bound::Int { min: b1, max: b2 }) => a1 == b1 && a2 == b2,
+        (Bound::Bool, Bound::Bool) => true,
+        (Bound::Str { max_bytes: a1 }, Bound::Str { max_bytes: b1 }) => a1 == b1,
+        (Bound::Ints { max_len: a0, min: a1, max: a2 }, Bound::Ints { max_len: b0, min: b1, max: b2 }) =>
+            a0 == b0 && a1 == b1 && a2 == b2,
+        (Bound::Strs { max_len: a0, max_bytes: a1 }, Bound::Strs { max_len: b0, max_bytes: b1 }) =>
+            a0 == b0 && a1 == b1,
+        _ => false,
+    }
+}
+
+impl Shape {
+    /// `None` for more than MAX_FIELDS fields, a repeated name, or a bound that is not well-formed.
+    #[total]
+    pub fn new(fields: Vec<FieldShape>) -> Option<Shape> {
+        if fields.len() > MAX_FIELDS {
+            return None;
+        }
+        let mut i = 0;
+        while i < fields.len() {
+            if !bound_ok(fields[i].bound) {
+                return None;
+            }
+            let mut j = i + 1;
+            while j < fields.len() {
+                if bytes_eq(fields[i].name.as_bytes(), fields[j].name.as_bytes()) {
+                    return None;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        Some(Shape { fields })
+    }
+
+    #[total]
+    pub fn empty() -> Shape {
+        Shape { fields: Vec::new() }
+    }
+
+    #[total]
+    pub fn fields(&self) -> &[FieldShape]
+        ensures { result.now ≡ self.now.fields }
+    {
+        self.fields.as_slice()
+    }
+
+    #[total]
+    pub fn index_of(&self, name: &[u8]) -> Option<usize>
+        ensures { result ≡ specs.index_from 0 (specs.shape_of self.now) name.now }
+    {
+        let mut i = 0;
+        while i < self.fields.len() {
+            if bytes_eq(self.fields[i].name.as_bytes(), name) {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[total]
+    pub fn ty(&self, i: usize) -> Option<Ty>
+        ensures { specs.opt_ty result ≡ specs.field_ty_at (specs.shape_of self.now) i }
+    {
+        if i < self.fields.len() {
+            Some(bound_ty(self.fields[i].bound))
+        } else {
+            None
+        }
+    }
+}
+
+/// Names and bounds, in order.
+#[total]
+pub fn shape_eq(a: &Shape, b: &Shape) -> bool {
+    if a.fields.len() != b.fields.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.fields.len() && i < b.fields.len() {
+        if !bytes_eq(a.fields[i].name.as_bytes(), b.fields[i].name.as_bytes()) {
+            return false;
+        }
+        if !bound_eq(a.fields[i].bound, b.fields[i].bound) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[derive(Clone, Copy)]
+pub enum WireCode { Missing, Unknown, WrongType, TooSmall, TooLarge, TooLong, TooMany }
+
+/// db_schema's spellings where they exist.
+#[total]
+pub fn wire_code_name(code: WireCode) -> &'static [u8] {
+    match code {
+        WireCode::Missing => b"required",
+        WireCode::Unknown => b"unknown_field",
+        WireCode::WrongType => b"wrong_type",
+        WireCode::TooSmall => b"too_small",
+        WireCode::TooLarge => b"too_large",
+        WireCode::TooLong => b"too_long",
+        WireCode::TooMany => b"too_many",
+    }
+}
+
+/// `field` "" is the record itself.
+#[derive(Drop, Clone)]
+pub struct WireIssue { pub field: Vec<u8>, pub code: WireCode }
+
+// ---------------------------------------------------------------------------
+// Conformance
+// ---------------------------------------------------------------------------
+
+/// Strict UTF-8: no overlong forms, no surrogates, nothing above U+10FFFF.
+#[total]
+pub(crate) fn is_utf8(s: &[u8]) -> bool
+    ensures { result ≡ specs.utf8_ok s.now }
+{
+    let n = s.len();
+    let mut i = 0;
+    while i < n {
+        let b0 = s[i];
+        if b0 < 128 {
+            i += 1;
+        } else if b0 >= 194 && b0 <= 223 {
+            if i + 1 >= n || !is_cont(s[i + 1]) {
+                return false;
+            }
+            i += 2;
+        } else if b0 >= 224 && b0 <= 239 {
+            if i + 2 >= n || !is_cont(s[i + 1]) || !is_cont(s[i + 2]) {
+                return false;
+            }
+            let b1 = s[i + 1];
+            if b0 == 224 && b1 < 160 {
+                return false;
+            }
+            if b0 == 237 && b1 >= 160 {
+                return false;
+            }
+            i += 3;
+        } else if b0 >= 240 && b0 <= 244 {
+            if i + 3 >= n || !is_cont(s[i + 1]) || !is_cont(s[i + 2]) || !is_cont(s[i + 3]) {
+                return false;
+            }
+            let b1 = s[i + 1];
+            if b0 == 240 && b1 < 144 {
+                return false;
+            }
+            if b0 == 244 && b1 >= 144 {
+                return false;
+            }
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn is_cont(b: u8) -> bool
+    ensures { result ≡ specs.is_cont b }
+{
+    b >= 128 && b <= 191
+}
+
+#[total]
+fn int_issue(n: i64, min: i64, max: i64) -> Option<WireCode>
+    ensures { specs.is_none result ≡ specs.in_bounds min max n }
+{
+    if n < min {
+        Some(WireCode::TooSmall)
+    } else if n > max {
+        Some(WireCode::TooLarge)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn str_issue(s: &[u8], max_bytes: u32) -> Option<WireCode>
+    ensures { specs.is_none result ≡ specs.str_fits max_bytes s.now }
+{
+    if !is_utf8(s) {
+        Some(WireCode::WrongType)
+    } else if (s.len() as u64) > (max_bytes as u64) {
+        Some(WireCode::TooLong)
+    } else {
+        None
+    }
+}
+
+/// The first problem of one value against its bound, or `None` if it conforms.
+#[total]
+pub(crate) fn field_issue(b: Bound, v: &Value) -> Option<WireCode>
+    ensures { specs.is_none result ≡ specs.conforms_field (specs.embed_bound b) (specs.embed_value v.now) }
+{
+    match (b, v) {
+        (Bound::Int { min, max }, Value::Int(n)) => int_issue(*n, min, max),
+        (Bound::Bool, Value::Bool(_)) => None,
+        (Bound::Str { max_bytes }, Value::Str(s)) => str_issue(s.as_slice(), max_bytes),
+        (Bound::Ints { max_len, min, max }, Value::Ints(xs)) => {
+            if (xs.len() as u64) > (max_len as u64) {
+                return Some(WireCode::TooMany);
+            }
+            for &x in xs.iter() {
+                match int_issue(x, min, max) {
+                    Some(c) => return Some(c),
+                    None => {}
+                }
+            }
+            None
+        }
+        (Bound::Strs { max_len, max_bytes }, Value::Strs(xs)) => {
+            if (xs.len() as u64) > (max_len as u64) {
+                return Some(WireCode::TooMany);
+            }
+            for s in xs.iter() {
+                match str_issue(s.as_slice(), max_bytes) {
+                    Some(c) => return Some(c),
+                    None => {}
+                }
+            }
+            None
+        }
+        _ => Some(WireCode::WrongType),
+    }
+}
+
+/// Every issue of `values` against `shape`: a wrong count first (Missing on ""), then one per field.
+#[total]
+pub(crate) fn shape_issues(shape: &Shape, values: &[Value]) -> Vec<WireIssue>
+    ensures { specs.is_empty result ≡ specs.conforms (specs.embed_shape shape.now) (specs.embed_values values.now) }
+{
+    let mut issues: Vec<WireIssue> = Vec::new();
+    if values.len() != shape.fields.len() {
+        issues.push(WireIssue { field: Vec::new(), code: WireCode::Missing });
+    }
+    let mut i = 0;
+    while i < shape.fields.len() && i < values.len() {
+        match field_issue(shape.fields[i].bound, &values[i]) {
+            Some(code) => issues.push(WireIssue { field: copy_bytes(shape.fields[i].name.as_bytes()), code }),
+            None => {}
+        }
+        i += 1;
+    }
+    issues
+}
+
+/// Whether `values` conform to `shape` (the same test as `Record::new`).
+#[total]
+pub fn conforms(shape: &Shape, values: &[Value]) -> bool
+    ensures { result ≡ specs.conforms (specs.embed_shape shape.now) (specs.embed_values values.now) }
+{
+    shape_issues(shape, values).len() == 0
+}
+
+/// Values in shape order, conforming to the shape it was made with. Private: only `new` builds one.
+#[derive(Drop, Clone)]
+pub struct Record {
+    values: Vec<Value>,
+    ghost fits: { specs.blob_values_fit (specs.embed_values values) ≡ true },
+}
+
+impl Record {
+    /// Every issue, not the first: wrong count (Missing on ""), then per field WrongType / bounds.
+    #[total]
+    pub fn new(shape: &Shape, values: Vec<Value>) -> Result<Record, Vec<WireIssue>>
+        ensures { (r : _) → result ≡ Ok r → specs.conforms (specs.embed_shape shape.now) (specs.embed_values r.values) ≡ true × r.values ≡ values }
+    {
+        let issues = shape_issues(shape, values.as_slice());
+        if issues.len() > 0 {
+            return Err(issues);
+        }
+        Ok(Record { values })
+    }
+
+    #[total]
+    pub fn values(&self) -> &[Value]
+        ensures { result.now ≡ self.now.values }
+    {
+        self.values.as_slice()
+    }
+
+    /// 0 for an absent or other-typed field.
+    #[total]
+    pub fn int(&self, i: usize) -> i64 {
+        if i < self.values.len() {
+            match &self.values[i] {
+                Value::Int(n) => *n,
+                _ => 0,
+            }
+        } else {
+            0
+        }
+    }
+
+    #[total]
+    pub fn bool(&self, i: usize) -> bool {
+        if i < self.values.len() {
+            match &self.values[i] {
+                Value::Bool(b) => *b,
+                _ => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    #[total]
+    pub fn str(&self, i: usize) -> &[u8] {
+        if i < self.values.len() {
+            match &self.values[i] {
+                Value::Str(s) => s.as_slice(),
+                _ => &[],
+            }
+        } else {
+            &[]
+        }
+    }
+
+    #[total]
+    pub fn ints(&self, i: usize) -> &[i64] {
+        if i < self.values.len() {
+            match &self.values[i] {
+                Value::Ints(xs) => xs.as_slice(),
+                _ => &[],
+            }
+        } else {
+            &[]
+        }
+    }
+
+    #[total]
+    pub fn strs(&self, i: usize) -> &[Vec<u8>] {
+        if i < self.values.len() {
+            match &self.values[i] {
+                Value::Strs(xs) => xs.as_slice(),
+                _ => &[],
+            }
+        } else {
+            &[]
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------
+
+#[total]
+fn push_all(out: &mut Vec<u8>, text: &[u8]) {
+    for &b in text {
+        out.push(b);
+    }
+}
+
+/// One value as JSON: ints decimal (clamped to ±MAX_INT), strings through `push_json_string`.
+#[total]
+pub(crate) fn push_wire_value(out: &mut Vec<u8>, v: &Value) {
+    match v {
+        Value::Int(n) => push_decimal(out, *n),
+        Value::Bool(b) => {
+            if *b { push_all(out, b"true"); } else { push_all(out, b"false"); }
+        }
+        Value::Str(s) => push_json_string(out, s.as_slice()),
+        Value::Ints(xs) => {
+            out.push(91);
+            let mut first = true;
+            for &x in xs.iter() {
+                if !first { out.push(44); }
+                first = false;
+                push_decimal(out, x);
+            }
+            out.push(93);
+        }
+        Value::Strs(xs) => {
+            out.push(91);
+            let mut first = true;
+            for s in xs.iter() {
+                if !first { out.push(44); }
+                first = false;
+                push_json_string(out, s.as_slice());
+            }
+            out.push(93);
+        }
+    }
+}
+
+/// `{"name":value,…}` over the shape's field names and `values` positionally,
+/// without checking conformance (the client's call arguments are sent as they
+/// are; the server validates them). A missing value is written as its type's default.
+#[total]
+pub(crate) fn push_object(shape: &Shape, values: &[Value], out: &mut Vec<u8>) {
+    out.push(123);
+    let mut i = 0;
+    while i < shape.fields.len() {
+        if i > 0 {
+            out.push(44);
+        }
+        push_json_string(out, shape.fields[i].name.as_bytes());
+        out.push(58);
+        if i < values.len() {
+            push_wire_value(out, &values[i]);
+        } else {
+            push_wire_value(out, &super::default_value(bound_ty(shape.fields[i].bound)));
+        }
+        i += 1;
+    }
+    out.push(125);
+}
+
+/// `{"name":value,…}` in shape order, no spaces; ints decimal; strings through
+/// `cascabel_core::push_json_string` (which escapes every byte below 0x20, so the
+/// output has no line break).
+#[total]
+pub fn record_json(shape: &Shape, record: &Record, out: &mut Vec<u8>) {
+    push_object(shape, record.values.as_slice(), out);
+}
+
+// ---------------------------------------------------------------------------
+// Binary record blob (WASM-DESIGN.md §5.1)
+// ---------------------------------------------------------------------------
+
+#[derive(Drop, Clone)]
+pub enum BlobDecodeError {
+    Malformed,
+    Invalid(Vec<WireIssue>),
+}
+
+#[total]
+fn hex_nibble(n: u8) -> u8
+    requires { n < 16 }
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+/// Appends `bytes` as lowercase hex (`0-9a-f`).
+#[total]
+pub fn push_hex_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        out.push(hex_nibble(b >> 4));
+        out.push(hex_nibble(b & 15));
+    }
+}
+
+#[total]
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.push((v & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+    out.push(((v >> 16) & 255) as u8);
+    out.push(((v >> 24) & 255) as u8);
+}
+
+#[total]
+fn put_i64(out: &mut Vec<u8>, v: i64) {
+    let u = v.cast_unsigned();
+    let mut k = 0;
+    while k < 8 {
+        out.push(((u >> (8 * k)) & 255) as u8);
+        k += 1;
+    }
+}
+
+#[total]
+fn put_str(out: &mut Vec<u8>, s: &[u8])
+    requires { length s.now < 2 ^ 32 }
+{
+    put_u32(out, s.len() as u32);
+    for &b in s {
+        out.push(b);
+    }
+}
+
+#[total]
+fn put_blob_value(out: &mut Vec<u8>, v: &Value)
+    requires { specs.blob_value_fits (specs.embed_value v.now) ≡ true }
+{
+    match v {
+        Value::Int(n) => put_i64(out, *n),
+        Value::Bool(b) => out.push(if *b { 1 } else { 0 }),
+        Value::Str(s) => put_str(out, s.as_slice()),
+        Value::Ints(xs) => {
+            put_u32(out, xs.len() as u32);
+            for &x in xs.iter() {
+                put_i64(out, x);
+            }
+        }
+        Value::Strs(xs) => {
+            put_u32(out, xs.len() as u32);
+            for s in xs.iter() {
+                put_str(out, s.as_slice());
+            }
+        }
+    }
+}
+
+/// Encodes `record.values()` in shape order as a binary record blob (WASM-DESIGN.md §5.1).
+#[total]
+pub fn record_blob(shape: &Shape, record: &Record) -> Vec<u8> {
+    let _ = shape;
+    let mut out = Vec::new();
+    for v in record.values().iter() {
+        put_blob_value(&mut out, v);
+    }
+    out
+}
+
+#[total]
+fn get_u32(b: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length b.now }
+{
+    (b[at] as u32) | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24)
+}
+
+#[total]
+fn get_i64(b: &[u8], at: usize) -> i64
+    requires { at + 8 ≤ length b.now }
+{
+    let mut u: u64 = 0;
+    let mut k = 0;
+    while k < 8 {
+        u = u | ((b[at + k] as u64) << (8 * k));
+        k += 1;
+    }
+    u.cast_signed()
+}
+
+/// Decodes a `Str` at `at` within `b`: `(bytes, next_pos)`, or `None` on truncation / cap exceeded.
+#[total]
+fn get_str(b: &[u8], at: usize) -> Option<(Vec<u8>, usize)>
+    ensures { (p : _) → result ≡ Some p → p.1 ≤ length b.now }
+{
+    if b.len() < 4 || at > b.len() - 4 {
+        return None;
+    }
+    let n = get_u32(b, at) as u64;
+    if n > (MAX_STR_BYTES as u64) || n > ((b.len() - at - 4) as u64) {
+        return None;
+    }
+    let len = n as usize;
+    let mut s: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < len {
+        s.push(b[at + 4 + i]);
+        i += 1;
+    }
+    Some((s, at + 4 + len))
+}
+
+/// Decodes `shape`'s fields in order from `bytes`, returning `None` if malformed
+/// (truncation, trailing bytes, bool byte > 1, length overflow, or cap exceeded).
+#[total]
+pub fn values_from_blob(shape: &Shape, bytes: &[u8]) -> Option<Vec<Value>> {
+    let mut values: Vec<Value> = Vec::new();
+    let mut at: usize = 0;
+    for f in shape.fields().iter() {
+        if at > bytes.len() {
+            return None;
+        }
+        let rest = bytes.len() - at;
+        match bound_ty(f.bound) {
+            Ty::Int => {
+                if rest < 8 {
+                    return None;
+                }
+                values.push(Value::Int(get_i64(bytes, at)));
+                at += 8;
+            }
+            Ty::Bool => {
+                if rest < 1 || bytes[at] > 1 {
+                    return None;
+                }
+                values.push(Value::Bool(bytes[at] == 1));
+                at += 1;
+            }
+            Ty::Str => match get_str(bytes, at) {
+                Some((s, next)) => {
+                    values.push(Value::Str(s));
+                    at = next;
+                }
+                None => return None,
+            },
+            Ty::Ints => {
+                if rest < 4 {
+                    return None;
+                }
+                let n = get_u32(bytes, at) as u64;
+                if n > (MAX_LIST as u64) || n * 8 > (rest as u64) - 4 {
+                    return None;
+                }
+                let count = n as usize;
+                let mut xs: Vec<i64> = Vec::new();
+                let mut i: usize = 0;
+                while i < count {
+                    xs.push(get_i64(bytes, at + 4 + 8 * i));
+                    i += 1;
+                }
+                values.push(Value::Ints(xs));
+                at += 4 + 8 * count;
+            }
+            Ty::Strs => {
+                if rest < 4 {
+                    return None;
+                }
+                let n = get_u32(bytes, at) as u64;
+                if n > (MAX_LIST as u64) || n * 4 > (rest as u64) - 4 {
+                    return None;
+                }
+                at += 4;
+                let mut xs: Vec<Vec<u8>> = Vec::new();
+                let mut i: u64 = 0;
+                while i < n {
+                    match get_str(bytes, at) {
+                        Some((s, next)) => {
+                            xs.push(s);
+                            at = next;
+                        }
+                        None => return None,
+                    }
+                    i += 1;
+                }
+                values.push(Value::Strs(xs));
+            }
+        }
+    }
+    if at != bytes.len() {
+        return None;
+    }
+    Some(values)
+}
+
+/// Decodes and validates a binary record blob against `shape`.
+#[total]
+pub fn record_from_blob(shape: &Shape, bytes: &[u8]) -> Result<Record, BlobDecodeError> {
+    let values = match values_from_blob(shape, bytes) {
+        Some(v) => v,
+        None => return Err(BlobDecodeError::Malformed),
+    };
+    match Record::new(shape, values) {
+        Ok(r) => Ok(r),
+        Err(issues) => Err(BlobDecodeError::Invalid(issues)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Signatures
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub enum ProcKind { Read, Write }
+
+#[derive(Drop, Clone)]
+pub struct ProcSig {
+    name: Name,
+    kind: ProcKind,
+    args: Shape,
+    result: Shape,
+    hash: Vec<u8>,
+}
+
+#[total]
+fn push_u32(out: &mut Vec<u8>, n: u32) {
+    push_decimal(out, n as i64);
+}
+
+/// `int MIN MAX | bool | str MAXBYTES | ints MAXLEN MIN MAX | strs MAXLEN MAXBYTES`
+#[total]
+fn push_bound(out: &mut Vec<u8>, b: Bound) {
+    match b {
+        Bound::Int { min, max } => {
+            push_all(out, b"int ");
+            push_decimal(out, min);
+            out.push(32);
+            push_decimal(out, max);
+        }
+        Bound::Bool => push_all(out, b"bool"),
+        Bound::Str { max_bytes } => {
+            push_all(out, b"str ");
+            push_u32(out, max_bytes);
+        }
+        Bound::Ints { max_len, min, max } => {
+            push_all(out, b"ints ");
+            push_u32(out, max_len);
+            out.push(32);
+            push_decimal(out, min);
+            out.push(32);
+            push_decimal(out, max);
+        }
+        Bound::Strs { max_len, max_bytes } => {
+            push_all(out, b"strs ");
+            push_u32(out, max_len);
+            out.push(32);
+            push_u32(out, max_bytes);
+        }
+    }
+}
+
+/// `P FIELD BOUND\n` per field, `P` the one-letter prefix.
+#[total]
+fn push_fields(out: &mut Vec<u8>, prefix: u8, shape: &Shape) {
+    for f in shape.fields.iter() {
+        out.push(prefix);
+        out.push(32);
+        push_all(out, f.name.as_bytes());
+        out.push(32);
+        push_bound(out, f.bound);
+        out.push(10);
+    }
+}
+
+#[total]
+fn proc_text(name: &Name, kind: ProcKind, args: &Shape, result: &Shape) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_all(&mut out, b"proc 1 ");
+    push_all(&mut out, name.as_bytes());
+    match kind {
+        ProcKind::Read => push_all(&mut out, b" r\n"),
+        ProcKind::Write => push_all(&mut out, b" w\n"),
+    }
+    push_fields(&mut out, 97, args);
+    push_fields(&mut out, 114, result);
+    out
+}
+
+#[total]
+fn channel_text(name: &Name, event: &Shape) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_all(&mut out, b"chan 1 ");
+    push_all(&mut out, name.as_bytes());
+    out.push(10);
+    push_fields(&mut out, 101, event);
+    out
+}
+
+/// FNV-1a 64 (offset 0xcbf29ce484222325, prime 0x100000001b3) as 16 lowercase hex digits.
+#[total]
+pub fn fnv1a_hex(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.hex16 (specs.fnv1a text.now) }
+{
+    let mut h: u64 = 14695981039346656037;
+    for &b in text {
+        h = h ^ (b as u64);
+        h = h.wrapping_mul(1099511628211);
+    }
+    let mut rev: Vec<u8> = Vec::new();
+    let mut k = 0;
+    while k < 16 {
+        let d = (h % 16) as u8;
+        rev.push(if d < 10 { 48 + d } else { 87 + d });
+        h = h / 16;
+        k += 1;
+    }
+    let mut out = Vec::new();
+    let mut i = rev.len();
+    while i > 0 {
+        i -= 1;
+        out.push(rev[i]);
+    }
+    out
+}
+
+impl ProcSig {
+    /// Computes the hash of `sig_text`.
+    #[total]
+    pub fn new(name: Name, kind: ProcKind, args: Shape, result: Shape) -> ProcSig {
+        let hash = fnv1a_hex(proc_text(&name, kind, &args, &result).as_slice());
+        ProcSig { name, kind, args, result, hash }
+    }
+    #[total]
+    pub fn name(&self) -> &Name
+        ensures { result.now ≡ self.now.name }
+    { &self.name }
+    #[total]
+    pub fn kind(&self) -> ProcKind { self.kind }
+    #[total]
+    pub fn args(&self) -> &Shape
+        ensures { result.now ≡ self.now.args }
+    { &self.args }
+    #[total]
+    pub fn result(&self) -> &Shape
+        ensures { result.now ≡ self.now.result }
+    { &self.result }
+    /// 16 lowercase hex digits.
+    #[total]
+    pub fn hash(&self) -> &[u8]
+        ensures { result.now ≡ self.now.hash }
+    { self.hash.as_slice() }
+    /// `/_cascabel/rpc/NAME`: the only place this path is spelled.
+    #[total]
+    pub fn path(&self) -> Vec<u8> {
+        let mut out = copy_bytes(RPC_PREFIX);
+        push_all(&mut out, self.name.as_bytes());
+        out
+    }
+}
+
+#[derive(Drop, Clone)]
+pub struct ChanSig {
+    name: Name,
+    event: Shape,
+    hash: Vec<u8>,
+}
+
+impl ChanSig {
+    #[total]
+    pub fn new(name: Name, event: Shape) -> ChanSig {
+        let hash = fnv1a_hex(channel_text(&name, &event).as_slice());
+        ChanSig { name, event, hash }
+    }
+    #[total]
+    pub fn name(&self) -> &Name
+        ensures { result.now ≡ self.now.name }
+    { &self.name }
+    #[total]
+    pub fn event(&self) -> &Shape
+        ensures { result.now ≡ self.now.event }
+    { &self.event }
+    #[total]
+    pub fn hash(&self) -> &[u8]
+        ensures { result.now ≡ self.now.hash }
+    { self.hash.as_slice() }
+    /// `NAME.HASH`: the `ch` query value and the link key.
+    #[total]
+    pub fn key(&self) -> Vec<u8> {
+        let mut out = copy_bytes(self.name.as_bytes());
+        out.push(46);
+        push_all(&mut out, self.hash.as_slice());
+        out
+    }
+}
+
+/// The text the procedure hash is computed over (§2.3).
+#[total]
+pub fn sig_text(sig: &ProcSig) -> Vec<u8> {
+    proc_text(&sig.name, sig.kind, &sig.args, &sig.result)
+}
+
+/// The text the channel hash is computed over (§2.3).
+#[total]
+pub fn chan_text(sig: &ChanSig) -> Vec<u8> {
+    channel_text(&sig.name, &sig.event)
+}
+
+/// Whether two signatures are the same procedure: same name and same hash.
+#[total]
+pub(crate) fn same_name(a: &Name, b: &Name) -> bool {
+    bytes_eq(a.as_bytes(), b.as_bytes())
+}
+
+#[total]
+pub(crate) fn ty_of_bound_is(b: Bound, t: Ty) -> bool {
+    ty_eq(bound_ty(b), t)
+}

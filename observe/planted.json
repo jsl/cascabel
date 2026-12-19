@@ -1,0 +1,80 @@
+[
+  {
+    "name": "push_text writes the text without escaping it (log injection)",
+    "file": "src/line.rt",
+    "old": "    let clean = ascii_only(text);\n    push_string(out, clean.as_slice());",
+    "new": "    let clean = ascii_only(text);\n    push_all(out, clean.as_slice());"
+  },
+  {
+    "name": "render_log writes a field name raw into the line",
+    "file": "src/line.rt",
+    "old": "        push_key(&mut body, name.as_bytes());",
+    "new": "        push_all(&mut body, name.as_bytes());\n        push_byte(&mut body, 58);"
+  },
+  {
+    "name": "a secret with a prefix redaction shows its first bytes",
+    "file": "src/line.rt",
+    "old": "            if secret {\n                omitted()\n            } else {\n                prefix(bytes, n)\n            }",
+    "new": "            prefix(bytes, n)"
+  },
+  {
+    "name": "a secret with a length redaction shows its length",
+    "file": "src/line.rt",
+    "old": "            if secret {\n                omitted()\n            } else {\n                let mut out",
+    "new": "            if false {\n                omitted()\n            } else {\n                let mut out"
+  },
+  {
+    "name": "prefix forgets the 4-byte cap",
+    "file": "src/line.rt",
+    "old": "    if keep > MAX_PREFIX as usize {\n        keep = MAX_PREFIX as usize;\n    }\n",
+    "new": ""
+  },
+  {
+    "name": "mask lets punctuation through",
+    "file": "src/line.rt",
+    "old": "    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {\n        b",
+    "new": "    if b >= 32 && b < 127 {\n        b"
+  },
+  {
+    "name": "a request id may contain a space",
+    "file": "src/line.rt",
+    "old": "|| (b >= 48 && b <= 57) || b == 45 || b == 95\n}",
+    "new": "|| (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 32\n}"
+  },
+  {
+    "name": "bucket_index puts a value equal to a bound in the next bucket",
+    "file": "src/metric.rt",
+    "old": "while i < bounds.len() && bounds[i] < v {",
+    "new": "while i < bounds.len() && bounds[i] <= v {"
+  },
+  {
+    "name": "observe counts in the bucket but not in the total",
+    "file": "src/metric.rt",
+    "old": "        self.counts[i] += 1;\n        self.total += 1;",
+    "new": "        self.counts[i] += 1;"
+  },
+  {
+    "name": "cumulative counts restart at every bucket",
+    "file": "src/metric.rt",
+    "old": "            acc += c;\n            out.push(acc);",
+    "new": "            acc = c;\n            out.push(acc);"
+  },
+  {
+    "name": "a label set may have 1,000 values",
+    "file": "src/metric.rt",
+    "old": "    if n > MAX_SERIES {",
+    "new": "    if n > 1000 {"
+  },
+  {
+    "name": "health counts a missing check result as passing",
+    "file": "src/health.rt",
+    "old": "if critical[i] && !(i < ok.len() && ok[i]) {",
+    "new": "if critical[i] && i < ok.len() && !ok[i] {"
+  },
+  {
+    "name": "the buffer keeps a line past its capacity",
+    "file": "src/buffer.rt",
+    "old": "        if self.lines.len() < self.capacity {",
+    "new": "        if self.lines.len() <= self.capacity {"
+  }
+]

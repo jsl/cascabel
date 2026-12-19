@@ -1,0 +1,31 @@
+-- Answers for row.rt and changeset.rt goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Rows ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false, Bool
+from Rattle.db_schema.crate.proofs.Sizes use from_some
+from Rattle.db_schema.contracts use value-Value-impl-Clone-members
+from Rattle.core.specs.Traits.Clone use all_equal
+from Rattle.db_schema.crate.needs use row-Row-impl-Clone-clone-invariant_of-result-goal, changeset-ValidRow-impl-Clone-clone-invariant_of-result-goal
+
+pub row-Row-impl-Clone-clone-invariant_of-result {𝓁} : row-Row-impl-Clone-clone-invariant_of-result-goal {𝓁}
+row-Row-impl-Clone-clone-invariant_of-result known =
+  let a = known.clone.ensures.value in
+  let v = known.clone-3.ensures.value in
+  let vex = from_some (value-Value-impl-Clone-members {𝓁}).exact tt in
+  let veq = all_equal {R = (value-Value-impl-Clone-members {𝓁}).is_clone} vex _ _ v in
+  let inv = known.ranges.self-invariant in
+  let deq : known.clone.result ≡ known.args.self.now.def = a in
+  let ieq : known.clone-2.result ≡ known.args.self.now.id = known.clone-2.ensures.value in
+  record { conforms = rw (deq, veq, ieq) inv.conforms }
+
+pub changeset-ValidRow-impl-Clone-clone-invariant_of-result {𝓁} : changeset-ValidRow-impl-Clone-clone-invariant_of-result-goal {𝓁}
+changeset-ValidRow-impl-Clone-clone-invariant_of-result known =
+  let a = known.clone.ensures.value in
+  let v = known.clone-3.ensures.value in
+  let vex = from_some (value-Value-impl-Clone-members {𝓁}).exact tt in
+  let veq = all_equal {R = (value-Value-impl-Clone-members {𝓁}).is_clone} vex _ _ v in
+  let inv = known.ranges.self-invariant in
+  let deq : known.clone.result ≡ known.args.self.now.def = a in
+  record { conforms = rw (deq, veq) inv.conforms }

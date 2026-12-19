@@ -1,0 +1,122 @@
+// One-time passwords: dynamic truncation and HOTP (RFC 4226 §5.3), TOTP (RFC 6238 §4). For
+// SHA-1 every function is proved equal to the RFCs' definitions written in specs/Lib.antt
+// (HMAC-SHA-1 itself is in `hmac_sha1.rt`); SHA-256 and SHA-512 go through cascabel_crypto,
+// whose HMAC contracts state only the tag length, so for them the truncation and the digits
+// are proved and the HMAC rests on RFC 6238 Appendix B's vectors (tests/self_check.rs).
+
+use cascabel_crypto::{hmac_sha256, hmac_sha512};
+
+use crate::hmac_sha1::hmac_sha1;
+use crate::Algorithm;
+
+/// The byte at `i`, or 0 past the end.
+#[total]
+fn byte_at(bytes: &[u8], i: usize) -> u8
+    ensures { result ≡ specs.at0 bytes.now i }
+{
+    if i < bytes.len() {
+        return bytes[i];
+    }
+    0
+}
+
+/// The HMAC of `message` under `key` with `algorithm`.
+#[total]
+pub fn mac(algorithm: Algorithm, key: &[u8], message: &[u8]) -> Vec<u8>
+    ensures sha1 { algorithm ≡ types.Algorithm.Sha1 → result ≡ specs.hmac_sha1 key.now message.now }
+    ensures size { length result ≡ specs.mac_len algorithm }
+{
+    match algorithm {
+        Algorithm::Sha1 => hmac_sha1(key, message),
+        Algorithm::Sha256 => hmac_sha256(key, message),
+        Algorithm::Sha512 => hmac_sha512(key, message),
+    }
+}
+
+/// The counter as eight big-endian bytes.
+#[total]
+fn counter_bytes(counter: u64) -> Vec<u8>
+    ensures { result ≡ specs.be8 counter }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push((counter >> 56) as u8);
+    out.push(((counter >> 48) % 256) as u8);
+    out.push(((counter >> 40) % 256) as u8);
+    out.push(((counter >> 32) % 256) as u8);
+    out.push(((counter >> 24) % 256) as u8);
+    out.push(((counter >> 16) % 256) as u8);
+    out.push(((counter >> 8) % 256) as u8);
+    out.push((counter % 256) as u8);
+    out
+}
+
+/// Dynamic truncation (RFC 4226 §5.3): a 31-bit number read from the tag.
+#[total]
+pub fn truncate(tag: &[u8]) -> u64
+    ensures { result ≡ specs.truncate tag.now }
+    ensures bound { result < 2147483648 }
+{
+    let last = if tag.len() > 0 { tag.len() - 1 } else { 0 };
+    let off = (byte_at(tag, last) % 16) as usize;
+    let b0 = (byte_at(tag, off) % 128) as u64;
+    let b1 = byte_at(tag, off + 1) as u64;
+    let b2 = byte_at(tag, off + 2) as u64;
+    let b3 = byte_at(tag, off + 3) as u64;
+    b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
+}
+
+/// `10 ^ k`, for `k ≤ 9`.
+#[total]
+fn pow10(k: u32) -> u64
+    requires { k ≤ 9 }
+    ensures { result ≡ 10 ^ k }
+{
+    match k {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        3 => 1000,
+        4 => 10000,
+        5 => 100000,
+        6 => 1000000,
+        7 => 10000000,
+        8 => 100000000,
+        _ => 1000000000,
+    }
+}
+
+/// The last `digits` decimal digits of `value`, with leading zeros, as ASCII.
+#[total]
+pub fn decimal(value: u64, digits: u32) -> Vec<u8>
+    requires { digits ≤ 9 }
+    ensures { result ≡ specs.dec_from digits value }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut k: u32 = digits;
+    while k > 0 {
+        k -= 1;
+        out.push((48 + value / pow10(k) % 10) as u8);
+    }
+    out
+}
+
+/// HOTP (RFC 4226): the code for `counter`, `digits` characters long.
+#[total]
+pub fn hotp(algorithm: Algorithm, key: &[u8], counter: u64, digits: u32) -> Vec<u8>
+    requires { digits ≤ 9 }
+    ensures sha1 { algorithm ≡ types.Algorithm.Sha1 → result ≡ specs.hotp_text key.now counter digits }
+    ensures size { length result ≡ digits }
+{
+    let tag = mac(algorithm, key, counter_bytes(counter).as_slice());
+    decimal(truncate(tag.as_slice()) % pow10(digits), digits)
+}
+
+/// TOTP (RFC 6238, T0 = 0): the code at Unix time `now` for steps of `period` seconds.
+#[total]
+pub fn totp(algorithm: Algorithm, key: &[u8], period: u64, now: u64, digits: u32) -> Vec<u8>
+    requires { (1 ≤ period) × (digits ≤ 9) }
+    ensures sha1 { algorithm ≡ types.Algorithm.Sha1 → result ≡ specs.totp_text key.now period now digits }
+    ensures size { length result ≡ digits }
+{
+    hotp(algorithm, key, now / period, digits)
+}

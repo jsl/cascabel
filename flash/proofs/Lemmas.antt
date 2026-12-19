@@ -1,0 +1,54 @@
+-- Lemmas on the specs, for the default tactic: indices below a bound over a concatenation,
+-- hex over a concatenation and its length, and taking or dropping a known prefix.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ⊤, refl,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_flash.specs use all_bytes, be8, below, encode, header_value_ok, hex, hex_ok
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub below-append : (n : ℕ) (xs ys : List ℕ) → below n (xs ++ ys) ≡ (below n xs && below n ys)
+below-append _ [] _ = refl
+below-append n (x ∷ xs) ys = grind (below-append n xs ys)
+
+pub hex-append : (xs ys : List ℕ) → hex (xs ++ ys) ≡ hex xs ++ hex ys
+hex-append [] ys = refl
+hex-append (x ∷ rest) ys = let r = hex-append rest ys in grind (r)
+
+pub hex-length : (xs : List ℕ) → length (hex xs) ≡ 2 * length xs
+hex-length [] = refl
+hex-length (x ∷ rest) = let r = hex-length rest in grind (r)
+
+pub take-length-append : (xs ys : List ℕ) → take (length xs) (xs ++ ys) ≡ xs
+take-length-append [] ys = grind
+take-length-append (x ∷ rest) ys = let r = take-length-append rest ys in grind (r)
+
+pub drop-length-append : (xs ys : List ℕ) → drop (length xs) (xs ++ ys) ≡ ys
+drop-length-append [] ys = grind
+drop-length-append (x ∷ rest) ys = let r = drop-length-append rest ys in grind (r)
+
+pub all_bytes-append : (xs ys : List ℕ) → all_bytes xs ≡ true → all_bytes ys ≡ true → all_bytes (xs ++ ys) ≡ true
+all_bytes-append [] ys hx hy = hy
+all_bytes-append (x ∷ rest) ys hx hy =
+    let ih = all_bytes-append rest ys (grind (hx)) hy in
+    grind (hx, ih)
+
+pub encode-all_bytes : (e : ℕ) (ks : List ℕ) → e < 18446744073709551616 → all_bytes ks ≡ true → all_bytes (encode e ks) ≡ true
+encode-all_bytes e ks he h =
+    let hb : all_bytes (be8 e) ≡ true = grind (he) in
+    let app = all_bytes-append (be8 e) ks hb h in
+    grind (app)
+
+pub header_value_ok-append : (xs ys : List ℕ) → header_value_ok xs ≡ true → header_value_ok ys ≡ true → header_value_ok (xs ++ ys) ≡ true
+header_value_ok-append [] ys hx hy = hy
+header_value_ok-append (x ∷ rest) ys hx hy =
+    let ih = header_value_ok-append rest ys (grind (hx)) hy in
+    grind (hx, ih)
+
+pub hex_ok-header_value_ok : (xs : List ℕ) → hex_ok xs ≡ true → header_value_ok xs ≡ true
+hex_ok-header_value_ok [] h = refl
+hex_ok-header_value_ok (c ∷ []) h = absurd (grind (h))
+hex_ok-header_value_ok (c ∷ d ∷ rest) h =
+    let ih = hex_ok-header_value_ok rest (grind (h)) in
+    grind (h, ih)

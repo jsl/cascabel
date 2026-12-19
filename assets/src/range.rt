@@ -1,0 +1,211 @@
+// RFC 9110 §14.1.2 single HTTP byte range parser and `Content-Range` formatter.
+//
+// `ByteRange` has private fields and a ghost invariant `(start <= end) && (end < total_len)`,
+// making out-of-bounds byte slices unrepresentable.
+
+use crate::http_meta::{find_byte_or_end, trim_ows};
+use crate::mime::eq_ascii_lower;
+use crate::path::push_slice;
+
+/// Maximum accepted byte length for a `Range` request header.
+pub const MAX_RANGE_BYTES: usize = 128;
+
+/// A validated inclusive byte range `[start, end]` within a representation of
+/// length `total_len` (`start <= end < total_len`).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRange {
+    start: u64,
+    end: u64,
+    total_len: u64,
+    ghost ok: { (start ≤ end) × (end < total_len) },
+}
+
+impl ByteRange {
+    #[total]
+    pub fn start(self) -> u64
+        ensures { result ≡ self.start }
+    {
+        self.start
+    }
+
+    #[total]
+    pub fn end(self) -> u64
+        ensures { result ≡ self.end }
+    {
+        self.end
+    }
+
+    #[total]
+    pub fn total_len(self) -> u64
+        ensures { result ≡ self.total_len }
+    {
+        self.total_len
+    }
+
+    /// Inclusive byte count (`end - start + 1`, guaranteed `1 <= len <= total_len`).
+    #[total]
+    pub fn len(self) -> u64
+        ensures { (result ≡ self.end - self.start + 1) × (1 ≤ result) × (result ≤ self.total_len) }
+    {
+        self.end - self.start + 1
+    }
+
+    /// Formats `Content-Range: bytes START-END/TOTAL`.
+    #[total]
+    pub fn format_content_range(self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        push_slice(&mut out, b"bytes ");
+        push_u64_dec(&mut out, self.start);
+        out.push(45);
+        push_u64_dec(&mut out, self.end);
+        out.push(47);
+        push_u64_dec(&mut out, self.total_len);
+        out
+    }
+}
+
+/// Formats `Content-Range: bytes */TOTAL` for `416 Range Not Satisfiable`.
+#[total]
+pub fn format_unsatisfiable_content_range(total_len: u64) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_slice(&mut out, b"bytes */");
+    push_u64_dec(&mut out, total_len);
+    out
+}
+
+#[total]
+fn push_u64_dec(out: &mut Vec<u8>, n: u64) {
+    if n == 0 {
+        out.push(48);
+        return;
+    }
+    let mut digits: Vec<u8> = Vec::new();
+    let mut v = n;
+    while v > 0 {
+        digits.push(48 + ((v % 10) as u8));
+        v /= 10;
+    }
+    let mut i = digits.len();
+    while i > 0 {
+        i -= 1;
+        out.push(digits[i]);
+    }
+}
+
+/// Outcome of parsing an HTTP `Range` header against `total_len`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum RangeOutcome {
+    /// Valid, satisfiable single byte range (`206 Partial Content`).
+    Satisfiable(ByteRange),
+    /// Syntactically valid byte range that cannot be satisfied (`416 Range Not Satisfiable`).
+    Unsatisfiable,
+    /// Missing, malformed, non-`bytes`, or multi-range header (serve full `200 OK`).
+    Ignore,
+}
+
+/// Parses a non-empty decimal `u64` (`1..=20` ASCII digits, no overflow).
+#[total]
+pub fn parse_u64_strict(bytes: &[u8]) -> Option<u64>
+    ensures { result ≡ specs.parse_u64_dec bytes.now }
+{
+    if bytes.len() == 0 || bytes.len() > 20 {
+        return None;
+    }
+    let mut val: u64 = 0;
+    let mut i: usize = 0;
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 48 || b > 57 {
+            return None;
+        }
+        let digit = (b - 48) as u64;
+        if val > (max_u64 - digit) / 10 {
+            return None;
+        }
+        val = val * 10 + digit;
+        i += 1;
+    }
+    Some(val)
+}
+
+/// Parses an RFC 9110 single byte range (`bytes=START-END`, `bytes=START-`, `bytes=-SUFFIX`)
+/// against `total_len`:
+/// - Returns `Satisfiable(ByteRange)` with `start <= end < total_len`.
+/// - Returns `Unsatisfiable` (`416`) when `total_len == 0`, `start >= total_len`, or `suffix == 0`
+///   on syntactically valid range specs.
+/// - Returns `Ignore` (`200`) on missing, malformed, non-`bytes`, `start > end`, or multi-range headers.
+#[total]
+pub fn parse_single_range(header: Option<&[u8]>, total_len: u64) -> RangeOutcome
+    ensures {
+        result ≡ specs.parse_range_header
+            (elim header [ | Some h ↦ Some h.now | None ↦ None ])
+            total_len
+    }
+    ensures satisfiable_bounds {
+        (r : types.range-ByteRange) →
+            result ≡ types.range-RangeOutcome.Satisfiable r →
+                (r.start ≤ r.end) × (r.end < total_len) × (r.total_len ≡ total_len)
+    }
+{
+    let raw = match header {
+        Some(h) => h,
+        None => return RangeOutcome::Ignore,
+    };
+    let trimmed = trim_ows(raw);
+    if trimmed.len() < 7 || trimmed.len() > MAX_RANGE_BYTES {
+        return RangeOutcome::Ignore;
+    }
+    if !eq_ascii_lower(&trimmed[0..5], b"bytes") || trimmed[5] != 61 {
+        return RangeOutcome::Ignore;
+    }
+    let spec = &trimmed[6..trimmed.len()];
+    let dash_pos = find_byte_or_end(spec, 0, 45);
+    if dash_pos >= spec.len() {
+        return RangeOutcome::Ignore;
+    }
+    let left = &spec[0..dash_pos];
+    let right = &spec[dash_pos + 1..spec.len()];
+    if left.len() == 0 && right.len() == 0 {
+        return RangeOutcome::Ignore;
+    }
+    if left.len() == 0 {
+        let suffix = match parse_u64_strict(right) {
+            Some(v) => v,
+            None => return RangeOutcome::Ignore,
+        };
+        if total_len == 0 || suffix == 0 {
+            return RangeOutcome::Unsatisfiable;
+        }
+        let start = if suffix >= total_len { 0 } else { total_len - suffix };
+        let end = total_len - 1;
+        return RangeOutcome::Satisfiable(ByteRange { start, end, total_len });
+    }
+    if right.len() == 0 {
+        let start = match parse_u64_strict(left) {
+            Some(v) => v,
+            None => return RangeOutcome::Ignore,
+        };
+        if total_len == 0 || start >= total_len {
+            return RangeOutcome::Unsatisfiable;
+        }
+        let end = total_len - 1;
+        return RangeOutcome::Satisfiable(ByteRange { start, end, total_len });
+    }
+    let start = match parse_u64_strict(left) {
+        Some(v) => v,
+        None => return RangeOutcome::Ignore,
+    };
+    let end = match parse_u64_strict(right) {
+        Some(v) => v,
+        None => return RangeOutcome::Ignore,
+    };
+    if start > end {
+        return RangeOutcome::Ignore;
+    }
+    if total_len == 0 || start >= total_len {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let clamped_end = if end >= total_len { total_len - 1 } else { end };
+    RangeOutcome::Satisfiable(ByteRange { start, end: clamped_end, total_len })
+}

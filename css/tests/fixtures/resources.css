@@ -1,0 +1,19 @@
+/* A stylesheet with local resources only: every target is a same-origin path, so the
+   resource policy accepts it. This comment mentions url(http://evil.example/x.png) and
+   @import "http://evil.example/a.css"; comments are inert. */
+@charset "utf-8";
+
+@font-face {
+  font-family: "Res Sans";
+  src: url(fonts/res.woff2) format("woff2"), url("/assets/fonts/res.woff") format("woff"), local("Arial");
+}
+
+.res_hero { background-image: url(img/hero.png); }
+.res_logo { background: url( "../img/logo.svg#mark" ) no-repeat; }
+.res_retina { background-image: image-set("img/a.png" 1x, url(img/a@2x.png) 2x); }
+.res_tex { background-image: -webkit-image-set(url(img/t.png) 1x, "img/t2.png" type("image/png") 2x); }
+.res_icon::before { content: "url(http://evil.example/inert.png) @import 'x.css'"; }
+.res_filter { filter: url(#blur); }
+.res_query { background: url(img/sprite.png?v=3&w=10%25); --brand-site: "https://evil.example/"; }
+.res_label[title="@import url(//evil.example/x.css)"] { color: red; }
+.res_sm\:wide { width: 100%; }

@@ -1,0 +1,48 @@
+-- Class naming is injective: distinct (namespace, name) pairs give
+-- distinct emitted names. A namespace holds no `_`, so the first `_` of `ns_name` splits it
+-- back; nothing about the name is needed.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌, ◌∷◌, length, refl
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_css.specs.Model use class_name, ns_bytes, ns_byte, ns_ok, starts_lower
+
+abbrev pub head_or : ℕ → List ℕ → ℕ
+head_or d [] = d
+head_or d (x ∷ xs) = x
+
+abbrev pub tail_of : List ℕ → List ℕ
+tail_of [] = []
+tail_of (x ∷ xs) = xs
+
+pub cons-head : (x y : ℕ) (xs ys : List ℕ) → x ∷ xs ≡ y ∷ ys → x ≡ y
+cons-head x y xs ys e = ap (head_or 0) e
+
+pub cons-tail : (x y : ℕ) (xs ys : List ℕ) → x ∷ xs ≡ y ∷ ys → xs ≡ ys
+cons-tail x y xs ys e = ap tail_of e
+
+pub ns_byte-not-sep : (b : ℕ) → ns_byte b ≡ true → b ≢ 95
+ns_byte-not-sep b h e = grind
+
+-- `a1 _ n1 = a2 _ n2` with `_`-free `a1`, `a2` splits the same way.
+pub split-unique : (a1 a2 n1 n2 : List ℕ) → ns_bytes a1 ≡ true → ns_bytes a2 ≡ true
+    → a1 ++ (95 ∷ n1) ≡ a2 ++ (95 ∷ n2) → (a1 ≡ a2) × (n1 ≡ n2)
+split-unique [] [] n1 n2 h1 h2 e = grind (cons-tail 95 95 n1 n2 e)
+split-unique [] (y ∷ a2) n1 n2 h1 h2 e = grind (cons-head 95 y n1 (a2 ++ (95 ∷ n2)) e)
+split-unique (x ∷ a1) [] n1 n2 h1 h2 e = grind (cons-head x 95 (a1 ++ (95 ∷ n1)) n2 e)
+split-unique (x ∷ a1) (y ∷ a2) n1 n2 h1 h2 e =
+    let hd : x ≡ y = cons-head x y (a1 ++ (95 ∷ n1)) (a2 ++ (95 ∷ n2)) e in
+    let tl : a1 ++ (95 ∷ n1) ≡ a2 ++ (95 ∷ n2) = cons-tail x y (a1 ++ (95 ∷ n1)) (a2 ++ (95 ∷ n2)) e in
+    let t1 : ns_bytes a1 ≡ true = grind only (h1) in
+    let t2 : ns_bytes a2 ≡ true = grind only (h2) in
+    grind (hd, split-unique a1 a2 n1 n2 t1 t2 tl)
+
+-- The theorem for class names.
+pub class_name-injective : (a1 a2 n1 n2 : List ℕ) → ns_ok a1 ≡ true → ns_ok a2 ≡ true
+    → class_name a1 n1 ≡ class_name a2 n2 → (a1 ≡ a2) × (n1 ≡ n2)
+class_name-injective a1 a2 n1 n2 h1 h2 e =
+    let b1 : ns_bytes a1 ≡ true = grind only (h1) in
+    let b2 : ns_bytes a2 ≡ true = grind only (h2) in
+    split-unique a1 a2 n1 n2 b1 b2 e

@@ -1,0 +1,12 @@
+-- db_postgres_wire's proofs, checked by `bazel build //db/postgres:db_postgres_wire`
+-- (PROOF-STATUS.md says how far that build gets). Goal names are the ones the build printed.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Sizes
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.List use append-nil, append_assoc
+from Rattle.db_postgres_wire.crate.proofs.Sizes use cback_sizes
+
+pub ruleset default_tactic = ( auto, append-nil, append_assoc, cback_sizes )

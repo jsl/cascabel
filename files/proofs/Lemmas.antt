@@ -1,0 +1,94 @@
+-- Lemmas about the specs that the code of src/*.rt needs: finding a pattern from an index
+-- on, appending one byte to a safe name, reading a root path from an index on, and the
+-- alphabet of the paths built under the root.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, at_drop
+from native.List use get_elem?, get_or, drop_of_length-le, length-drop
+from Rattle.cascabel_files.specs use
+    is_prefix, is_byte, byte_is, all_safe, safe_byte, first_not_dot, root_chars, root_byte, hex, hexd, hex1,
+    tail_ok, tail_byte, blob_tail
+
+-- A pattern longer than the rest of the input is not found there.
+pub prefix-short : (xs ys : List ℕ) → length ys < length xs → is_prefix xs ys ≡ false
+prefix-short [] ys lt = absurd (grind only lt)
+prefix-short (x ∷ xs) [] lt = refl
+prefix-short (x ∷ xs) (y ∷ ys) lt = let r = prefix-short xs ys (grind only lt) in grind (r)
+
+-- A pattern found past the end is empty.
+pub prefix-nil : (xs : List ℕ) → is_prefix xs [] ≡ eqb (length xs) 0
+prefix-nil [] = refl
+prefix-nil (x ∷ xs) = grind
+
+-- Comparing one byte of the pattern with one byte of the input.
+pub prefix-step : (xs ys : List ℕ) (k j x y : ℕ) → get_elem? xs k ≡ Some x → get_elem? ys j ≡ Some y
+    → is_prefix (drop k xs) (drop j ys) ≡ (eqb x y && is_prefix (drop (k + 1) xs) (drop (j + 1) ys))
+prefix-step xs ys k j x y ex ey =
+    let dx = drop_next xs k ex in
+    let dy = drop_next ys j ey in
+    grind (dx, dy)
+
+-- The pattern is found at an index past the end of the input only when it is empty.
+pub prefix-past : (xs ys : List ℕ) (i : ℕ) → length ys ≤ i → is_prefix xs (drop i ys) ≡ eqb (length xs) 0
+prefix-past xs ys i le = let z : drop i ys ≡ [] = drop_of_length-le ys {i = i} le in grind (z, prefix-nil xs)
+
+-- Not found at an index from which fewer bytes remain than the pattern has.
+pub prefix-short-at : (xs ys : List ℕ) (i : ℕ) → 0 < length xs → length ys < i + length xs
+    → is_prefix xs (drop i ys) ≡ false
+prefix-short-at xs ys i ne lt =
+    let l = length-drop i ys in
+    let split : (length ys ≤ i) ⊎ (i < length ys) = omega in
+    elim split [
+      inl past ↦ let z : drop i ys ≡ [] = drop_of_length-le ys {i = i} past in
+          prefix-short xs (drop i ys) (grind (z, ne))
+    | inr inside ↦ prefix-short xs (drop i ys) (grind (l, lt))
+    ]
+
+pub all_safe-snoc : (xs : List ℕ) (b : ℕ) → all_safe (xs ++ b ∷ []) ≡ (all_safe xs && safe_byte b)
+all_safe-snoc [] b = grind
+all_safe-snoc (x ∷ rest) b = let r = all_safe-snoc rest b in grind (r)
+
+pub first-snoc : (xs : List ℕ) (b : ℕ) → 0 < length xs → first_not_dot (xs ++ b ∷ []) ≡ first_not_dot xs
+first-snoc [] b lt = absurd (grind only lt)
+first-snoc (x ∷ rest) b lt = refl
+
+pub root-cons : (a : ℕ) (rest : List ℕ)
+    → root_chars (a ∷ rest) ≡ (root_byte a && not (eqb a 47 && is_byte (get_elem? rest 0) 46) && root_chars rest)
+root-cons a [] = grind
+root-cons a (b ∷ rest) = grind
+
+-- One step of `root_ok`'s loop.
+pub root-step : (xs : List ℕ) (i a : ℕ) → get_elem? xs i ≡ Some a
+    → root_chars (drop i xs) ≡ (root_byte a && not (eqb a 47 && byte_is xs (i + 1) 46) && root_chars (drop (i + 1) xs))
+root-step xs i a e =
+    let d = drop_next xs i e in
+    let h = at_drop xs (i + 1) in
+    grind (d, h, root-cons a (drop (i + 1) xs))
+
+pub tail-append : (xs ys : List ℕ) → tail_ok (xs ++ ys) ≡ (tail_ok xs && tail_ok ys)
+tail-append [] ys = grind
+tail-append (x ∷ rest) ys = let r = tail-append rest ys in grind (r)
+
+pub hexd-tail : (v : ℕ) → v < 16 → tail_byte (hexd v) ≡ true
+hexd-tail v lt = grind
+
+pub hex-tail : (xs : List ℕ) → tail_ok (hex xs) ≡ true
+hex-tail [] = refl
+hex-tail (b ∷ rest) =
+    let r = hex-tail rest in
+    let h1 = hexd-tail (b / 16 % 16) (grind) in
+    let h2 = hexd-tail (b % 16) (grind) in
+    grind (r, h1, h2)
+
+-- Every path this crate builds under the root continues only with `[0-9a-z/-]`: no `.`.
+pub blob_tail-tail : (bs : List ℕ) → tail_ok (blob_tail bs) ≡ true
+blob_tail-tail bs =
+    let a = hex-tail (get_or bs 0 0 ∷ []) in
+    let b = hex-tail (get_or bs 1 0 ∷ []) in
+    let c = hex-tail bs in
+    grind (a, b, c, tail-append (hex1 (get_or bs 0 0)) (47 ∷ (hex1 (get_or bs 1 0) ++ (47 ∷ hex bs))),
+           tail-append (hex1 (get_or bs 1 0)) (47 ∷ hex bs))

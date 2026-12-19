@@ -1,0 +1,338 @@
+-- The DOM an island has at a model (WASM-DESIGN.md §4.4, View.antt), and the
+-- view-level predicates/specifications shared with lemmas/ViewAgrees.antt.
+--
+-- STATUS: EXECUTABLE SPEC (0 holes). `build`, `Shows`, `view_handlers` and
+-- `view_well_formed` are complete (mirroring src/view.rt and client_expr's
+-- `check_view`). The agreement theorems (`html_agrees` and `handles_agree`) are
+-- proved in `client/wasm/lemmas/ViewAgrees.antt`.
+
+from Prim.Native.Nat use suc, zero
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, not, pos, true, ℕ,
+    ◌&&◌, ◌*◌, ◌+◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+from Rattle.client_expr.specs use
+    SAttr, SChecked, STok, SValue, a_none, as_bool, as_str, body, bytes_eq, each_values,
+    eval_all, is_some, k_close, k_each, k_end_each, k_end_when, k_open, k_slot,
+    k_text, k_textarea, k_select, k_void, k_when, list_len, s_dyn, s_flag, s_on, s_static, s_url, v_int,
+    well_formed
+from Rattle.client_wasm.specs.Stream use
+    Cmd, c_append, c_attr, c_elem, c_flag, c_inst_ins, c_on, c_root, c_text
+from Rattle.client_wasm.specs.Dom use
+    Dom, apply_all, empty, handles, handler_set, html, is_void, map_handlers, tbl_get
+
+-- ---------------------------------------------------------------------------
+-- Attribute and token helpers shared between `build` and `view_handlers`
+-- ---------------------------------------------------------------------------
+
+-- Reference `inst * 4096 + tok`.
+abbrev pub mk_ref : ℕ → ℕ → ℕ
+mk_ref inst tok = inst * 4096 + tok
+
+-- Emit one attribute's build commands for element ref `r` at token `tok`,
+-- attribute index `idx`, with `on_at tok idx = (event, tag, mode)` supplying
+-- the handler metadata erased from `SAttr.s_on`.
+abbrev pub build_attr : (ℕ → ℕ → ℕ × ℕ × ℕ) → List SValue → ℕ → ℕ → ℕ → SAttr → List Cmd
+build_attr on_at vals r tok idx (s_static name val) = c_attr r name val ∷ []
+build_attr on_at vals r tok idx (s_dyn name i) = c_attr r name (as_str (get_or vals i (v_int (pos 0)))) ∷ []
+build_attr on_at vals r tok idx (s_flag name i) =
+    cond (as_bool (get_or vals i (v_int (pos 0)))) (c_flag r name true ∷ []) []
+build_attr on_at vals r tok idx (s_url name href) = c_attr r name href ∷ []
+build_attr on_at vals r tok idx s_on =
+    let h = on_at tok idx in
+    c_on r h.0 h.1 h.2 ∷ []
+
+abbrev pub build_attrs : (ℕ → ℕ → ℕ × ℕ × ℕ) → List SValue → ℕ → ℕ → ℕ → List SAttr → List Cmd
+build_attrs on_at vals r tok idx [] = []
+build_attrs on_at vals r tok idx (a ∷ rest) =
+    build_attr on_at vals r tok idx a ++ build_attrs on_at vals r tok (suc idx) rest
+
+abbrev pub attach_cmd : List ℕ → ℕ → List Cmd
+attach_cmd [] _ = []
+attach_cmd (p ∷ _) r = c_append p r ∷ []
+
+-- Given open block depth `d` and current token index `tok` (right after a
+-- `k_when` or `k_each`), find `(end_tok, rest_after_end)`.
+abbrev pub skip_tok : ℕ → ℕ → List STok → (ℕ × List STok)
+skip_tok d tok [] = (tok, [])
+skip_tok d tok (k_when _ ∷ ts) = skip_tok (suc d) (suc tok) ts
+skip_tok d tok (k_each _ ∷ ts) = skip_tok (suc d) (suc tok) ts
+skip_tok zero tok (k_end_when ∷ ts) = (tok, ts)
+skip_tok zero tok (k_end_each ∷ ts) = (tok, ts)
+skip_tok (suc d) tok (k_end_when ∷ ts) = skip_tok d (suc tok) ts
+skip_tok (suc d) tok (k_end_each ∷ ts) = skip_tok d (suc tok) ts
+skip_tok d tok (_ ∷ ts) = skip_tok d (suc tok) ts
+
+-- Canonical build for an `Each` body (no nested `Each`, no `Slot`), parameterized
+-- by `on_at`. Mirrors `gen_build` inside an `Each` loop.
+abbrev pub build_body : ℕ → (ℕ → ℕ → ℕ × ℕ × ℕ) → List SValue → ℕ → ℕ → List ℕ → List STok → List Cmd
+build_body zero on_at vals tok inst stack ts = []
+build_body (suc f) on_at vals tok inst stack [] = []
+build_body (suc f) on_at vals tok inst stack (k_open tag attrs ∷ ts) =
+    let r = mk_ref inst tok in
+    (c_elem r tag false ∷ build_attrs on_at vals r tok 0 attrs)
+      ++ build_body f on_at vals (suc tok) inst (r ∷ stack) ts
+build_body (suc f) on_at vals tok inst [] (k_close ∷ ts) =
+    build_body f on_at vals (suc tok) inst [] ts
+build_body (suc f) on_at vals tok inst (p ∷ stack) (k_close ∷ ts) =
+    attach_cmd stack p ++ build_body f on_at vals (suc tok) inst stack ts
+build_body (suc f) on_at vals tok inst stack (k_void tag attrs ∷ ts) =
+    let r = mk_ref inst tok in
+    (c_elem r tag false ∷ build_attrs on_at vals r tok 0 attrs)
+      ++ attach_cmd stack r ++ build_body f on_at vals (suc tok) inst stack ts
+build_body (suc f) on_at vals tok inst stack (k_text i ∷ ts) =
+    let r = mk_ref inst tok in
+    (c_text r (as_str (get_or vals i (v_int (pos 0)))) ∷ attach_cmd stack r)
+      ++ build_body f on_at vals (suc tok) inst stack ts
+build_body (suc f) on_at vals tok inst stack (k_when i ∷ ts) =
+    cond (as_bool (get_or vals i (v_int (pos 0))))
+      (build_body f on_at vals (suc tok) inst stack ts)
+      (let res = skip_tok 0 (suc tok) ts in
+       let er = mk_ref inst res.0 in
+       (c_text er [] ∷ attach_cmd stack er) ++ build_body f on_at vals (suc res.0) inst stack res.1)
+build_body (suc f) on_at vals tok inst stack (k_end_when ∷ ts) =
+    let r = mk_ref inst tok in
+    (c_text r [] ∷ attach_cmd stack r) ++ build_body f on_at vals (suc tok) inst stack ts
+build_body (suc f) on_at vals tok inst stack (_ ∷ ts) =
+    build_body f on_at vals (suc tok) inst stack ts
+
+abbrev pub build_items : (ℕ → ℕ → ℕ × ℕ × ℕ) → (ℕ → List SValue) → ℕ → ℕ → List ℕ → List STok → ℕ → ℕ → List Cmd
+build_items on_at item_vals lo hi stack b k zero = []
+build_items on_at item_vals lo hi stack b k (suc n) =
+    (c_inst_ins lo hi k ∷ build_body (length b) on_at (item_vals k) lo (suc k) stack b)
+      ++ build_items on_at item_vals lo hi stack b (suc k) n
+
+-- Canonical build walk over top-level tokens (outside `Each`: `inst = 0`).
+abbrev pub build_from : ℕ → (ℕ → ℕ → ℕ × ℕ × ℕ) → List SValue → (ℕ → ℕ → List SValue) → ℕ → List ℕ → List STok → List Cmd
+build_from zero on_at vals each_vals tok stack ts = []
+build_from (suc f) on_at vals each_vals tok stack [] = []
+build_from (suc f) on_at vals each_vals tok stack (k_open tag attrs ∷ ts) =
+    let r = mk_ref 0 tok in
+    (c_elem r tag false ∷ build_attrs on_at vals r tok 0 attrs)
+      ++ build_from f on_at vals each_vals (suc tok) (r ∷ stack) ts
+build_from (suc f) on_at vals each_vals tok [] (k_close ∷ ts) =
+    build_from f on_at vals each_vals (suc tok) [] ts
+build_from (suc f) on_at vals each_vals tok (p ∷ stack) (k_close ∷ ts) =
+    attach_cmd stack p ++ build_from f on_at vals each_vals (suc tok) stack ts
+build_from (suc f) on_at vals each_vals tok stack (k_void tag attrs ∷ ts) =
+    let r = mk_ref 0 tok in
+    (c_elem r tag false ∷ build_attrs on_at vals r tok 0 attrs)
+      ++ attach_cmd stack r ++ build_from f on_at vals each_vals (suc tok) stack ts
+build_from (suc f) on_at vals each_vals tok stack (k_slot tag attrs ∷ ts) =
+    let r = mk_ref 0 tok in
+    (c_elem r tag true ∷ build_attrs on_at vals r tok 0 attrs)
+      ++ attach_cmd stack r ++ build_from f on_at vals each_vals (suc tok) stack ts
+build_from (suc f) on_at vals each_vals tok stack (k_text i ∷ ts) =
+    let r = mk_ref 0 tok in
+    (c_text r (as_str (get_or vals i (v_int (pos 0)))) ∷ attach_cmd stack r)
+      ++ build_from f on_at vals each_vals (suc tok) stack ts
+build_from (suc f) on_at vals each_vals tok stack (k_when i ∷ ts) =
+    cond (as_bool (get_or vals i (v_int (pos 0))))
+      (build_from f on_at vals each_vals (suc tok) stack ts)
+      (let res = skip_tok 0 (suc tok) ts in
+       let er = mk_ref 0 res.0 in
+       (c_text er [] ∷ attach_cmd stack er) ++ build_from f on_at vals each_vals (suc res.0) stack res.1)
+build_from (suc f) on_at vals each_vals tok stack (k_end_when ∷ ts) =
+    let r = mk_ref 0 tok in
+    (c_text r [] ∷ attach_cmd stack r) ++ build_from f on_at vals each_vals (suc tok) stack ts
+build_from (suc f) on_at vals each_vals tok stack (k_each i ∷ ts) =
+    let res = skip_tok 0 (suc tok) ts in
+    let n = list_len (get_or vals i (v_int (pos 0))) in
+    let er = mk_ref 0 res.0 in
+    build_items on_at (each_vals i) (suc tok) res.0 stack (body ts) 0 n
+      ++ (c_text er [] ∷ attach_cmd stack er)
+      ++ build_from f on_at vals each_vals (suc res.0) stack res.1
+build_from (suc f) on_at vals each_vals tok stack (_ ∷ ts) =
+    build_from f on_at vals each_vals (suc tok) stack ts
+
+unfoldable pub build_with : (ℕ → ℕ → ℕ × ℕ × ℕ) → SChecked → List SValue → List Cmd
+build_with on_at c m =
+    let vals = eval_all c.strs c.ftys m (pos 0) a_none None (v_int (pos 0)) (pos 0) c.nodes in
+    build_from (length c.toks) on_at vals (each_values c.strs c.ftys m c.nodes vals) 0 [] c.toks
+      ++ (c_root 0 ∷ [])
+
+-- The canonical mount stream of island `c` at model `m` (no TIMER / DISPATCH:
+-- those are `start_cmds`, Theorem.antt).
+unfoldable pub build : SChecked → List SValue → List Cmd
+build c m = build_with (λ _ _. (0, 0, 0)) c m
+
+abbrev pub dom_of : SChecked → List SValue → Dom
+dom_of c m = apply_all (build c m) empty
+
+-- The reachable tree (HTML serialisation + event handlers) and its live ref
+-- table match `dom_of c m` (internal node handles may differ: they belong to
+-- the shim, not the theorem).
+pub record Shows (c : SChecked) (m : List SValue) (d : Dom) : Type 0 where
+  pub has_root : is_some d.root ≡ true
+  pub html_eq : html d ≡ html (dom_of c m)
+  pub handles_eq : handles d ≡ handles (dom_of c m)
+  pub refs_eq : (r : ℕ) → is_some (tbl_get d.insts r) ≡ is_some (tbl_get (dom_of c m).insts r)
+
+-- ---------------------------------------------------------------------------
+-- View handlers (`view_handlers_with` and `view_handlers`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub attr_handlers : (ℕ → ℕ → ℕ × ℕ × ℕ) → ℕ → ℕ → List SAttr → List (ℕ × ℕ × ℕ) → List (ℕ × ℕ × ℕ)
+attr_handlers on_at tok idx [] acc = acc
+attr_handlers on_at tok idx (s_on ∷ rest) acc =
+    let h = on_at tok idx in
+    attr_handlers on_at tok (suc idx) rest (handler_set acc h.0 h.1 h.2)
+attr_handlers on_at tok idx (_ ∷ rest) acc =
+    attr_handlers on_at tok (suc idx) rest acc
+
+abbrev pub elem_handlers : (ℕ → ℕ → ℕ × ℕ × ℕ) → ℕ → ℕ → List SAttr → List (ℕ × ℕ × ℕ × ℕ)
+elem_handlers on_at inst tok attrs =
+    map_handlers (mk_ref inst tok) (attr_handlers on_at tok 0 attrs [])
+
+abbrev pub handlers_body : ℕ → (ℕ → ℕ → ℕ × ℕ × ℕ) → List SValue → ℕ → ℕ → List STok → List (ℕ × ℕ × ℕ × ℕ)
+handlers_body zero on_at vals tok inst ts = []
+handlers_body (suc f) on_at vals tok inst [] = []
+handlers_body (suc f) on_at vals tok inst (k_open _ attrs ∷ ts) =
+    elem_handlers on_at inst tok attrs ++ handlers_body f on_at vals (suc tok) inst ts
+handlers_body (suc f) on_at vals tok inst (k_void _ attrs ∷ ts) =
+    elem_handlers on_at inst tok attrs ++ handlers_body f on_at vals (suc tok) inst ts
+handlers_body (suc f) on_at vals tok inst (k_when i ∷ ts) =
+    cond (as_bool (get_or vals i (v_int (pos 0))))
+      (handlers_body f on_at vals (suc tok) inst ts)
+      (let res = skip_tok 0 (suc tok) ts in
+       handlers_body f on_at vals (suc res.0) inst res.1)
+handlers_body (suc f) on_at vals tok inst (_ ∷ ts) =
+    handlers_body f on_at vals (suc tok) inst ts
+
+abbrev pub handlers_items : (ℕ → ℕ → ℕ × ℕ × ℕ) → (ℕ → List SValue) → ℕ → List STok → ℕ → ℕ → List (ℕ × ℕ × ℕ × ℕ)
+handlers_items on_at item_vals lo b k zero = []
+handlers_items on_at item_vals lo b k (suc n) =
+    handlers_body (length b) on_at (item_vals k) lo (suc k) b
+      ++ handlers_items on_at item_vals lo b (suc k) n
+
+abbrev pub handlers_view_from : ℕ → (ℕ → ℕ → ℕ × ℕ × ℕ) → List SValue → (ℕ → ℕ → List SValue) → ℕ → List STok → List (ℕ × ℕ × ℕ × ℕ)
+handlers_view_from zero on_at vals each_vals tok ts = []
+handlers_view_from (suc f) on_at vals each_vals tok [] = []
+handlers_view_from (suc f) on_at vals each_vals tok (k_open _ attrs ∷ ts) =
+    elem_handlers on_at 0 tok attrs ++ handlers_view_from f on_at vals each_vals (suc tok) ts
+handlers_view_from (suc f) on_at vals each_vals tok (k_void _ attrs ∷ ts) =
+    elem_handlers on_at 0 tok attrs ++ handlers_view_from f on_at vals each_vals (suc tok) ts
+handlers_view_from (suc f) on_at vals each_vals tok (k_slot _ attrs ∷ ts) =
+    elem_handlers on_at 0 tok attrs ++ handlers_view_from f on_at vals each_vals (suc tok) ts
+handlers_view_from (suc f) on_at vals each_vals tok (k_when i ∷ ts) =
+    cond (as_bool (get_or vals i (v_int (pos 0))))
+      (handlers_view_from f on_at vals each_vals (suc tok) ts)
+      (let res = skip_tok 0 (suc tok) ts in
+       handlers_view_from f on_at vals each_vals (suc res.0) res.1)
+handlers_view_from (suc f) on_at vals each_vals tok (k_each i ∷ ts) =
+    let res = skip_tok 0 (suc tok) ts in
+    let n = list_len (get_or vals i (v_int (pos 0))) in
+    handlers_items on_at (each_vals i) (suc tok) (body ts) 0 n
+      ++ handlers_view_from f on_at vals each_vals (suc res.0) res.1
+handlers_view_from (suc f) on_at vals each_vals tok (_ ∷ ts) =
+    handlers_view_from f on_at vals each_vals (suc tok) ts
+
+unfoldable pub view_handlers_with : (ℕ → ℕ → ℕ × ℕ × ℕ) → SChecked → List SValue → List (ℕ × ℕ × ℕ × ℕ)
+view_handlers_with on_at c m =
+    let vals = eval_all c.strs c.ftys m (pos 0) a_none None (v_int (pos 0)) (pos 0) c.nodes in
+    handlers_view_from (length c.toks) on_at vals (each_values c.strs c.ftys m c.nodes vals) 0 c.toks
+
+-- Which element (ref) sends which message, from the view's `On` attributes.
+unfoldable pub view_handlers : SChecked → List SValue → List (ℕ × ℕ × ℕ × ℕ)
+view_handlers c m = view_handlers_with (λ _ _. (0, 0, 0)) c m
+
+-- ---------------------------------------------------------------------------
+-- View well-formedness (client_expr's `check_view` + `duplicate_attr_names`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub sattr_name : SAttr → Option (List ℕ)
+sattr_name (s_static nm _) = Some nm
+sattr_name (s_dyn nm _) = Some nm
+sattr_name (s_flag nm _) = Some nm
+sattr_name (s_url nm _) = Some nm
+sattr_name s_on = None
+
+abbrev pub has_attr_name : List ℕ → List SAttr → Bool
+has_attr_name nm [] = false
+has_attr_name nm (a ∷ rest) =
+    elim (sattr_name a)
+      [ None ↦ has_attr_name nm rest
+      | Some n ↦ bytes_eq nm n || has_attr_name nm rest ]
+
+abbrev pub attrs_unique : List SAttr → Bool
+attrs_unique [] = true
+attrs_unique (a ∷ rest) =
+    elim (sattr_name a)
+      [ None ↦ attrs_unique rest
+      | Some nm ↦ not (has_attr_name nm rest) && attrs_unique rest ]
+
+pub data VFrame : Type 0 where
+  vf_elem : VFrame
+  vf_when : VFrame
+  vf_each0 : VFrame
+  vf_each1 : VFrame
+
+abbrev pub vf_has_each : List VFrame → Bool
+vf_has_each [] = false
+vf_has_each (vf_each0 ∷ _) = true
+vf_has_each (vf_each1 ∷ _) = true
+vf_has_each (_ ∷ fs) = vf_has_each fs
+
+abbrev pub vf_blocks : List VFrame → ℕ
+vf_blocks [] = 0
+vf_blocks (vf_elem ∷ fs) = vf_blocks fs
+vf_blocks (_ ∷ fs) = suc (vf_blocks fs)
+
+abbrev pub tok_starts_child : STok → Bool
+tok_starts_child k_close = false
+tok_starts_child k_end_when = false
+tok_starts_child k_end_each = false
+tok_starts_child _ = true
+
+abbrev pub tok_is_elem_start : STok → Bool
+tok_is_elem_start (k_open _ _) = true
+tok_is_elem_start (k_void _ _) = true
+tok_is_elem_start _ = false
+
+abbrev pub vf_step_child : List VFrame → STok → Option (List VFrame)
+vf_step_child (vf_each0 ∷ fs) t =
+    cond (tok_starts_child t) (cond (tok_is_elem_start t) (Some (vf_each1 ∷ fs)) None) (Some (vf_each0 ∷ fs))
+vf_step_child (vf_each1 ∷ fs) t =
+    cond (tok_starts_child t) None (Some (vf_each1 ∷ fs))
+vf_step_child fs t = Some fs
+
+abbrev pub vf_step_main : List VFrame → STok → Option (List VFrame)
+vf_step_main fs (k_open tag attrs) =
+    cond (not (is_void tag) && attrs_unique attrs) (Some (vf_elem ∷ fs)) None
+vf_step_main (vf_elem ∷ fs) k_close = Some fs
+vf_step_main _ k_close = None
+vf_step_main fs (k_void tag attrs) =
+    cond (is_void tag && attrs_unique attrs) (Some fs) None
+vf_step_main fs (k_slot tag attrs) =
+    cond (not (is_void tag) && attrs_unique attrs && eqb (vf_blocks fs) 0) (Some fs) None
+vf_step_main fs (k_text _) = Some fs
+vf_step_main fs (k_when _) = Some (vf_when ∷ fs)
+vf_step_main (vf_when ∷ fs) k_end_when = Some fs
+vf_step_main _ k_end_when = None
+vf_step_main fs (k_each _) = cond (not (vf_has_each fs)) (Some (vf_each0 ∷ fs)) None
+vf_step_main (vf_each1 ∷ fs) k_end_each = Some fs
+vf_step_main _ k_end_each = None
+-- The form controls (client/DESIGN.md §12.1) are not modelled here: the backend builds them from
+-- `Checked::element_tokens()` (tested, not proved), so a view with one is outside this spec.
+vf_step_main _ (k_textarea _ _) = None
+vf_step_main _ (k_select _ _ _ _) = None
+
+abbrev pub vf_step : List VFrame → STok → Option (List VFrame)
+vf_step fs t = elim (vf_step_child fs t) [ None ↦ None | Some fs1 ↦ vf_step_main fs1 t ]
+
+abbrev pub vf_loop : List VFrame → List STok → Bool
+vf_loop [] [] = true
+vf_loop (_ ∷ _) [] = false
+vf_loop [] (_ ∷ _) = false
+vf_loop (f ∷ fs) (t ∷ ts) = elim (vf_step (f ∷ fs) t) [ None ↦ false | Some fs' ↦ vf_loop fs' ts ]
+
+abbrev pub toks_view_ok : List STok → Bool
+toks_view_ok [] = false
+toks_view_ok (k_open tag attrs ∷ ts) = not (is_void tag) && attrs_unique attrs && vf_loop (vf_elem ∷ []) ts
+toks_view_ok (_ ∷ _) = false
+
+-- Strengthening of CExpr.well_formed with the token-level invariants
+-- enforced by `client_expr::check_view`, `view::duplicate_attr_names`, and
+-- `MAX_NODES = 4096` ref addressing.
+abbrev pub view_well_formed : SChecked → Bool
+view_well_formed c = well_formed c && ltb (length c.toks) 4096 && toks_view_ok c.toks

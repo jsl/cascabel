@@ -1,0 +1,355 @@
+//! cascabel_http_body: the decisions of reading a request body of known length
+//! (`Content-Length`) as a bounded stream, with backpressure. Plain Rattle with contracts; no IO.
+//!
+//! The socket shell (the server's reactor or the production listener) owns the bytes and the
+//! socket. It asks this crate three questions and does what the answers say:
+//!
+//! - may this body be read at all (`Pipe::open`: the declared length against the route's limit,
+//!   `BodyLimit`, and the room left in the request-byte budget, `buffered_limit` and
+//!   `stream_capacity`);
+//! - how many bytes may be read from the socket now (`Pipe::credit`): never past the declared
+//!   length, never more than the buffer can hold beside what the handler has not yet taken.
+//!   A credit of 0 before the end is backpressure: the shell stops reading (drops read interest)
+//!   until the handler consumes (`Pipe::consume`);
+//! - is the body complete (`Pipe::is_complete`), and what does an early end of input mean
+//!   (`Pipe::end_of_input`: an error, `Truncated`, never a shorter body accepted silently).
+//!
+//! This crate does not parse a request head or decide framing. The declared length comes from
+//! the server's one header interpretation (`server/src/http.rs` `body_length`).
+//! What a verified build has checked is in ../PROOF-STATUS.md and status.json.
+#![targets("x86_64-linux")]
+
+/// The largest body limit: 2^50 bytes (1 PiB). Larger requests are clamped to this, which keeps
+/// every sum in this crate far below 2^64.
+pub const CEILING: u64 = 1125899906842624;
+/// The largest buffer a `Pipe` holds: 2^30 bytes (1 GiB).
+pub const MAX_CAPACITY: u64 = 1073741824;
+
+/// Why a body is refused, each with a stable code and an HTTP status.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// The declared length is above the limit, or the request-byte budget has no room for a
+    /// body after the head. 413, answered before any body byte is read.
+    TooLarge,
+    /// The shell reported more bytes than its credit. A bug in the shell, not in the client:
+    /// the pipe is unchanged and the connection must be closed. 500.
+    Overrun,
+    /// The input ended before the declared length. 400; the body is never handed on as if it
+    /// were complete.
+    Truncated,
+}
+
+impl Error {
+    /// The stable code of this error, for logs and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::TooLarge => "body.too_large",
+            Error::Overrun => "body.overrun",
+            Error::Truncated => "body.truncated",
+        }
+    }
+
+    /// The HTTP status to answer with.
+    #[total]
+    pub fn status(&self) -> u16
+        ensures { (result ≡ 413) ⊎ ((result ≡ 500) ⊎ (result ≡ 400)) }
+    {
+        match self {
+            Error::TooLarge => 413,
+            Error::Overrun => 500,
+            Error::Truncated => 400,
+        }
+    }
+}
+
+/// The most body bytes a route accepts. Its field is private: a `BodyLimit` is never above
+/// `CEILING`. This is the one definition of a body limit; the chunked framing crate
+/// (`cascabel_http_stream`) takes its limit as a `BodyLimit` too.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct BodyLimit {
+    bytes: u64,
+    ghost bounded: { bytes ≤ types.CEILING },
+}
+
+impl BodyLimit {
+    /// A limit of `bytes`, clamped to `CEILING`.
+    #[total]
+    pub fn new(bytes: u64) -> BodyLimit
+        ensures { result.bytes ≡ specs.min bytes types.CEILING }
+    {
+        if bytes > CEILING {
+            BodyLimit { bytes: CEILING }
+        } else {
+            BodyLimit { bytes }
+        }
+    }
+
+    /// The limit in bytes, never above `CEILING`.
+    #[total]
+    pub fn bytes(&self) -> u64
+        ensures { result ≡ self.now.bytes }
+        ensures bounded { result ≤ types.CEILING }
+    {
+        self.bytes
+    }
+
+    /// The smaller of two limits.
+    #[total]
+    pub fn tighter(self, other: BodyLimit) -> BodyLimit
+        ensures { result.bytes ≡ specs.min self.bytes other.bytes }
+    {
+        if other.bytes < self.bytes {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// The limit for a body the server reads whole into memory (every route today): the route's
+/// limit, and no more than what the request-byte budget (`Budgets::max_request_bytes` in
+/// `runtime/dispatch`) leaves after a head of `head_len` bytes. A head that already fills the
+/// budget leaves 0, so any non-empty body is `TooLarge`.
+#[total]
+pub fn buffered_limit(route: BodyLimit, max_request_bytes: u64, head_len: u64) -> BodyLimit
+    ensures route { result.bytes ≤ route.bytes }
+    ensures budget { (head_len + result.bytes ≤ max_request_bytes) ⊎ (result.bytes ≡ 0) }
+{
+    if head_len >= max_request_bytes {
+        return BodyLimit { bytes: 0 };
+    }
+    let room = max_request_bytes - head_len;
+    if room < route.bytes {
+        BodyLimit { bytes: room }
+    } else {
+        route
+    }
+}
+
+/// The buffer for a streamed body: `wanted` bytes (at least 1), and no more than what the
+/// request-byte budget leaves after a head of `head_len` bytes, nor `MAX_CAPACITY`. `TooLarge`
+/// exactly when the head leaves no room.
+#[total]
+pub fn stream_capacity(wanted: u64, max_request_bytes: u64, head_len: u64) -> Result<u64, Error>
+    ensures refused { result ≡ Err types.Error.TooLarge ↔ max_request_bytes ≤ head_len }
+    ensures room { (c : ℕ) → result ≡ Ok c → (1 ≤ c) × (head_len + c ≤ max_request_bytes) }
+    ensures cap { (c : ℕ) → result ≡ Ok c → (c ≤ types.MAX_CAPACITY) × ((c ≤ wanted) ⊎ (c ≡ 1)) }
+{
+    if head_len >= max_request_bytes {
+        return Err(Error::TooLarge);
+    }
+    let room = max_request_bytes - head_len;
+    let a = if wanted < 1 { 1 } else { wanted };
+    let b = if a > MAX_CAPACITY { MAX_CAPACITY } else { a };
+    let c = if b > room { room } else { b };
+    Ok(c)
+}
+
+/// A body of known length being moved from the socket to the handler through a buffer of
+/// `capacity` bytes. `received` counts bytes taken from the socket, `consumed` those handed to
+/// the handler; the bytes in the buffer are `received - consumed`.
+///
+/// Fields are private and only the methods below change them, so the ghost invariant holds for
+/// every `Pipe`: the handler never takes a byte not received, nothing is received past the
+/// declared length, the declared length is within the limit, and the buffer never holds more
+/// than its capacity.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Pipe {
+    declared: u64,
+    limit: u64,
+    capacity: u64,
+    received: u64,
+    consumed: u64,
+    ghost ok: {
+        (consumed ≤ received) × (received ≤ declared) × (declared ≤ limit) × (limit ≤ types.CEILING)
+        × (received ≤ consumed + capacity) × (1 ≤ capacity) × (capacity ≤ types.MAX_CAPACITY)
+    },
+}
+
+impl Pipe {
+    /// A pipe for a body that declares `declared` bytes, under `limit`, with a buffer of
+    /// `capacity` bytes (clamped to `1..=MAX_CAPACITY`). `TooLarge` exactly when the declared
+    /// length is above the limit: answer 413 before reading any body byte.
+    #[total]
+    pub fn open(declared: u64, limit: BodyLimit, capacity: u64) -> Result<Pipe, Error>
+        ensures refused { result ≡ Err types.Error.TooLarge ↔ limit.bytes < declared }
+        ensures opened {
+            (p : types.Pipe) → result ≡ Ok p
+            → (p.declared ≡ declared) × (p.limit ≡ limit.bytes) × (p.received ≡ 0) × (p.consumed ≡ 0)
+              × (p.capacity ≡ specs.clamp 1 types.MAX_CAPACITY capacity)
+        }
+    {
+        if declared > limit.bytes {
+            return Err(Error::TooLarge);
+        }
+        let c = if capacity < 1 { 1 } else if capacity > MAX_CAPACITY { MAX_CAPACITY } else { capacity };
+        Ok(Pipe { declared, limit: limit.bytes, capacity: c, received: 0, consumed: 0 })
+    }
+
+    /// The declared length.
+    #[total]
+    pub fn declared(&self) -> u64
+        ensures { result ≡ self.now.declared }
+        ensures limit { result ≤ self.now.limit }
+    {
+        self.declared
+    }
+
+    /// The buffer's capacity.
+    #[total]
+    pub fn capacity(&self) -> u64
+        ensures { result ≡ self.now.capacity }
+    {
+        self.capacity
+    }
+
+    /// Bytes taken from the socket so far; never above the declared length.
+    #[total]
+    pub fn received(&self) -> u64
+        ensures { result ≡ self.now.received }
+        ensures declared { result ≤ self.now.declared }
+    {
+        self.received
+    }
+
+    /// Bytes handed to the handler so far; never above `received`.
+    #[total]
+    pub fn consumed(&self) -> u64
+        ensures { result ≡ self.now.consumed }
+        ensures received { result ≤ self.now.received }
+    {
+        self.consumed
+    }
+
+    /// Bytes in the buffer: received, not yet consumed. Never above the capacity.
+    #[total]
+    pub fn buffered(&self) -> u64
+        ensures { result + self.now.consumed ≡ self.now.received }
+        ensures capacity { result ≤ self.now.capacity }
+    {
+        self.received - self.consumed
+    }
+
+    /// How many bytes the shell may read from the socket now: what is left of the declared
+    /// length, and no more than the free room in the buffer. Reading exactly this many keeps
+    /// every bound.
+    #[total]
+    pub fn credit(&self) -> u64
+        ensures declared { self.now.received + result ≤ self.now.declared }
+        ensures buffer { self.now.received + result ≤ self.now.consumed + self.now.capacity }
+        ensures maximal {
+            (self.now.received + result ≡ self.now.declared)
+            ⊎ (self.now.received + result ≡ self.now.consumed + self.now.capacity)
+        }
+    {
+        let left = self.declared - self.received;
+        let room = self.consumed + self.capacity - self.received;
+        if left < room {
+            left
+        } else {
+            room
+        }
+    }
+
+    /// Whether the shell should read from the socket. `false` before the end of the body is
+    /// backpressure: the buffer is full, so the shell stops reading (drops read interest) until
+    /// the handler consumes. `false` at the end means nothing more belongs to this body.
+    #[total]
+    pub fn wants_read(&self) -> bool
+        ensures go { result ≡ true → (self.now.received < self.now.declared) × (self.now.received < self.now.consumed + self.now.capacity) }
+        ensures stop { result ≡ false → (self.now.received ≡ self.now.declared) ⊎ (self.now.received ≡ self.now.consumed + self.now.capacity) }
+    {
+        self.received < self.declared && self.received - self.consumed < self.capacity
+    }
+
+    /// Records `n` bytes read from the socket into the buffer. `Overrun`, with the pipe
+    /// unchanged, when `n` is above the credit; the shell then closes the connection.
+    #[total]
+    pub fn accept(&mut self, n: u64) -> Result<(), Error>
+        ensures took {
+            result ≡ Ok tt
+            → (self.new.received ≡ self.old.received + n) × (self.new.consumed ≡ self.old.consumed)
+              × (self.new.declared ≡ self.old.declared) × (self.new.capacity ≡ self.old.capacity)
+              × (self.new.limit ≡ self.old.limit)
+        }
+        ensures fits { (self.old.received + n ≤ self.old.declared) × (self.old.received + n ≤ self.old.consumed + self.old.capacity) → result ≡ Ok tt }
+        ensures refused { result ≡ Err types.Error.Overrun → self.new ≡ self.old }
+        ensures only { (result ≡ Ok tt) ⊎ (result ≡ Err types.Error.Overrun) }
+    {
+        if n > self.credit() {
+            return Err(Error::Overrun);
+        }
+        self.received = self.received + n;
+        Ok(())
+    }
+
+    /// Hands up to `n` buffered bytes to the handler and returns how many: `n`, or every
+    /// buffered byte if fewer. Consuming frees room, so the credit grows by the same amount
+    /// (up to what is left of the body).
+    #[total]
+    pub fn consume(&mut self, n: u64) -> u64
+        ensures taken { self.new.consumed ≡ self.old.consumed + result }
+        ensures most { (result ≡ n) ⊎ (self.new.consumed ≡ self.old.received) }
+        ensures at_most { result ≤ n }
+        ensures kept {
+            (self.new.received ≡ self.old.received) × (self.new.declared ≡ self.old.declared)
+            × (self.new.capacity ≡ self.old.capacity) × (self.new.limit ≡ self.old.limit)
+        }
+    {
+        let have = self.received - self.consumed;
+        let k = if n < have { n } else { have };
+        self.consumed = self.consumed + k;
+        k
+    }
+
+    /// Every declared byte has been taken from the socket.
+    #[total]
+    pub fn is_complete(&self) -> bool
+        ensures { result ≡ true ↔ self.now.received ≡ self.now.declared }
+    {
+        self.received == self.declared
+    }
+
+    /// Every declared byte has been handed to the handler.
+    #[total]
+    pub fn is_drained(&self) -> bool
+        ensures { result ≡ true ↔ self.now.consumed ≡ self.now.declared }
+    {
+        self.consumed == self.declared
+    }
+
+    /// What an end of input (the peer closed, or the read timed out) means for this body:
+    /// `Ok` only when the body is complete, else `Truncated`.
+    #[total]
+    pub fn end_of_input(&self) -> Result<(), Error>
+        ensures complete { result ≡ Ok tt ↔ self.now.received ≡ self.now.declared }
+        ensures truncated { (self.now.received < self.now.declared) → result ≡ Err types.Error.Truncated }
+    {
+        if self.received == self.declared {
+            Ok(())
+        } else {
+            Err(Error::Truncated)
+        }
+    }
+
+    /// The bytes to reserve in the aggregate request-byte budget for this body: the smaller of
+    /// the declared length and the capacity. The buffer never holds more.
+    #[total]
+    pub fn reservation(&self) -> u64
+        ensures { result ≡ specs.min self.now.declared self.now.capacity }
+        ensures holds { self.now.received ≤ self.now.consumed + result }
+    {
+        if self.declared < self.capacity {
+            self.declared
+        } else {
+            self.capacity
+        }
+    }
+}
+
+/// What this crate is, for `describe` listings and agents.
+#[total]
+pub fn describe() -> &'static str {
+    "cascabel_http_body: the decisions of streaming a request body of known length with backpressure (limit, credit, consume, completion, early close). Plain Rattle, proved; see USAGE.md."
+}

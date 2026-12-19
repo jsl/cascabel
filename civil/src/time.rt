@@ -1,0 +1,603 @@
+//! Times of day, civil date-times, instants, durations and fixed UTC offsets.
+//!
+//! Each type is one number, and contracts see it as that number: a `Time` is nanoseconds since
+//! midnight, a `DateTime` nanoseconds since 0001-01-01T00:00:00 on the wall clock, an `Instant`
+//! nanoseconds since 0001-01-01T00:00:00Z, a `Duration` a length in nanoseconds, an `Offset`
+//! seconds east of UTC plus 86400. So the arithmetic contracts are plain sums.
+//!
+//! A `DateTime` is a reading of a wall clock and names no moment; an `Instant` is a moment and
+//! has no calendar fields. The only ways between them name the offset (here) or the zone
+//! (`cascabel_civil_tz`), so a local time cannot be used where an instant is needed.
+
+use crate::date::Date;
+use crate::error::CivilError;
+use std::marker::Model;
+
+pub const NANOS_PER_SECOND: u64 = 1000000000;
+pub const SECONDS_PER_DAY: u32 = 86400;
+pub const NANOS_PER_DAY: u64 = 86400000000000;
+/// Nanoseconds from 0001-01-01T00:00:00 to 10000-01-01T00:00:00: every `DateTime` and
+/// `Instant` is below this.
+pub const END_NANOS: u128 = 315537897600000000000;
+/// Seconds from 0001-01-01T00:00:00Z to the Unix epoch, 1970-01-01T00:00:00Z.
+pub const UNIX_EPOCH_SECOND: u64 = 62135596800;
+
+/// A time of day, 00:00:00 to 23:59:59.999999999. There is no second 60.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Time {
+    nanos: u64,
+    ghost ok: { nanos < 86400000000000 },
+}
+
+impl Model for Time {
+    ghost Value = { ℕ };
+    ghost Time = { λ nanos. nanos };
+}
+
+/// A date and a time of day on some wall clock. It names no moment until an offset or a zone
+/// is given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DateTime {
+    nanos: u128,
+    ghost ok: { nanos < 315537897600000000000 },
+}
+
+impl Model for DateTime {
+    ghost Value = { ℕ };
+    ghost DateTime = { λ nanos. nanos };
+}
+
+/// A moment, up to 9999-12-31T23:59:59.999999999Z. Leap seconds are not counted (as in POSIX
+/// time).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Instant {
+    nanos: u128,
+    ghost ok: { nanos < 315537897600000000000 },
+}
+
+impl Model for Instant {
+    ghost Value = { ℕ };
+    ghost Instant = { λ nanos. nanos };
+}
+
+/// A length of time, never negative.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Duration {
+    nanos: u128,
+}
+
+impl Model for Duration {
+    ghost Value = { ℕ };
+    ghost Duration = { λ nanos. nanos };
+}
+
+/// A fixed offset from UTC, east positive, under a day in size (-23:59:59 to +23:59:59).
+/// Contracts see the offset plus 86400 (1 to 172799).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Offset {
+    biased: u32,
+    ghost ok: { 0 < biased × biased < 172800 },
+}
+
+impl Model for Offset {
+    ghost Value = { ℕ };
+    ghost Offset = { λ biased. biased };
+}
+
+impl Time {
+    /// `hour`:`minute`:`second`, or which field is out of range. Second 60 is `LeapSecond`.
+    #[total]
+    pub fn new(hour: u32, minute: u32, second: u32) -> Result<Time, CivilError>
+        ensures ok {
+            hour < 24 × minute < 60 × second < 60 → result ≡ Ok ((hour * 3600 + minute * 60 + second) * 1000000000)
+        }
+        ensures hour { 24 ≤ hour → result ≡ Err types.error-CivilError.HourOutOfRange }
+        ensures minute { hour < 24 × 60 ≤ minute → result ≡ Err types.error-CivilError.MinuteOutOfRange }
+        ensures leap { hour < 24 × minute < 60 × second ≡ 60 → result ≡ Err types.error-CivilError.LeapSecond }
+        ensures second { hour < 24 × minute < 60 × 60 < second → result ≡ Err types.error-CivilError.SecondOutOfRange }
+    {
+        if hour >= 24 {
+            return Err(CivilError::HourOutOfRange);
+        }
+        if minute >= 60 {
+            return Err(CivilError::MinuteOutOfRange);
+        }
+        if second == 60 {
+            return Err(CivilError::LeapSecond);
+        }
+        if second > 60 {
+            return Err(CivilError::SecondOutOfRange);
+        }
+        Ok(Time { nanos: (hour as u64 * 3600 + minute as u64 * 60 + second as u64) * NANOS_PER_SECOND })
+    }
+
+    /// The same second with `nanos` nanoseconds.
+    #[total]
+    pub fn with_nanos(self, nanos: u32) -> Result<Time, CivilError>
+        ensures ok { nanos < 1000000000 → result ≡ Ok (self - self % 1000000000 + nanos) }
+        ensures err { 1000000000 ≤ nanos → result ≡ Err types.error-CivilError.FractionOutOfRange }
+    {
+        if nanos as u64 >= NANOS_PER_SECOND {
+            return Err(CivilError::FractionOutOfRange);
+        }
+        Ok(Time { nanos: self.nanos - self.nanos % NANOS_PER_SECOND + nanos as u64 })
+    }
+
+    /// 00:00:00.
+    #[total]
+    pub fn midnight() -> Time
+        ensures { result ≡ 0 }
+    {
+        Time { nanos: 0 }
+    }
+
+    /// The time `nanos` nanoseconds after midnight, if that is within the day.
+    #[total]
+    pub fn from_nanos_of_day(nanos: u64) -> Option<Time>
+        ensures some { nanos < 86400000000000 → result ≡ Some nanos }
+        ensures none { 86400000000000 ≤ nanos → result ≡ None }
+    {
+        if nanos >= NANOS_PER_DAY {
+            return None;
+        }
+        Some(Time { nanos })
+    }
+
+    #[total]
+    pub fn nanos_of_day(self) -> u64
+        ensures { result ≡ self × result < 86400000000000 }
+    {
+        self.nanos
+    }
+
+    #[total]
+    pub fn second_of_day(self) -> u32
+        ensures { result ≡ self / 1000000000 × result < 86400 }
+    {
+        (self.nanos / NANOS_PER_SECOND) as u32
+    }
+
+    #[total]
+    pub fn hour(self) -> u32
+        ensures { result ≡ self / 1000000000 / 3600 × result < 24 }
+    {
+        (self.nanos / NANOS_PER_SECOND / 3600) as u32
+    }
+
+    #[total]
+    pub fn minute(self) -> u32
+        ensures { result ≡ self / 1000000000 % 3600 / 60 × result < 60 }
+    {
+        (self.nanos / NANOS_PER_SECOND % 3600 / 60) as u32
+    }
+
+    #[total]
+    pub fn second(self) -> u32
+        ensures { result ≡ self / 1000000000 % 60 × result < 60 }
+    {
+        (self.nanos / NANOS_PER_SECOND % 60) as u32
+    }
+
+    /// The fraction of the second, in nanoseconds.
+    #[total]
+    pub fn nanos(self) -> u32
+        ensures { result ≡ self % 1000000000 × result < 1000000000 }
+    {
+        (self.nanos % NANOS_PER_SECOND) as u32
+    }
+}
+
+impl DateTime {
+    #[total]
+    pub fn new(date: Date, time: Time) -> DateTime
+        ensures { result ≡ date * 86400000000000 + time }
+    {
+        DateTime { nanos: date.day_number() as u128 * NANOS_PER_DAY as u128 + time.nanos_of_day() as u128 }
+    }
+
+    #[total]
+    pub fn date(self) -> Date
+        ensures { result ≡ self / 86400000000000 }
+    {
+        match Date::from_day_number((self.nanos / NANOS_PER_DAY as u128) as u32) {
+            Some(d) => d,
+            None => Date::max(),
+        }
+    }
+
+    #[total]
+    pub fn time(self) -> Time
+        ensures { result ≡ self % 86400000000000 }
+    {
+        Time { nanos: (self.nanos % NANOS_PER_DAY as u128) as u64 }
+    }
+
+    /// The instant that this wall-clock reading names in UTC.
+    #[total]
+    pub fn at_utc(self) -> Instant
+        ensures { result ≡ self }
+    {
+        Instant { nanos: self.nanos }
+    }
+
+    /// The instant that this wall-clock reading names at a fixed offset (`local - offset`),
+    /// or `OutOfRange` before 0001-01-01T00:00:00Z or after 9999-12-31T23:59:59.999999999Z.
+    #[total]
+    pub fn at_offset(self, offset: Offset) -> Result<Instant, CivilError>
+        ensures ok {
+            offset * 1000000000 ≤ self + 86400000000000 × self + 86400000000000 < 315537897600000000000 + offset * 1000000000 →
+                result ≡ Ok (self + 86400000000000 - offset * 1000000000)
+        }
+        ensures err {
+            (self + 86400000000000 < offset * 1000000000 ⊎ 315537897600000000000 + offset * 1000000000 ≤ self + 86400000000000) →
+                result ≡ Err types.error-CivilError.OutOfRange
+        }
+    {
+        let shifted: u128 = self.nanos + NANOS_PER_DAY as u128;
+        let east: u128 = offset.biased as u128 * NANOS_PER_SECOND as u128;
+        if shifted < east {
+            return Err(CivilError::OutOfRange);
+        }
+        let utc = shifted - east;
+        if utc >= END_NANOS {
+            return Err(CivilError::OutOfRange);
+        }
+        Ok(Instant { nanos: utc })
+    }
+
+    /// Nanoseconds since 0001-01-01T00:00:00 on this wall clock.
+    #[total]
+    pub fn nanos_since_start(self) -> u128
+        ensures { result ≡ self × result < 315537897600000000000 }
+    {
+        self.nanos
+    }
+
+    /// The reading `nanos` nanoseconds after 0001-01-01T00:00:00, if before 10000-01-01.
+    #[total]
+    pub fn from_nanos_since_start(nanos: u128) -> Option<DateTime>
+        ensures some { nanos < 315537897600000000000 → result ≡ Some nanos }
+        ensures none { 315537897600000000000 ≤ nanos → result ≡ None }
+    {
+        if nanos >= END_NANOS {
+            return None;
+        }
+        Some(DateTime { nanos })
+    }
+
+    #[total]
+    pub fn is_before(self, other: DateTime) -> bool
+        ensures { result ≡ ltb self other }
+    {
+        self.nanos < other.nanos
+    }
+}
+
+impl Instant {
+    /// 0001-01-01T00:00:00Z.
+    #[total]
+    pub fn min() -> Instant
+        ensures { result ≡ 0 }
+    {
+        Instant { nanos: 0 }
+    }
+
+    /// 9999-12-31T23:59:59.999999999Z.
+    #[total]
+    pub fn max() -> Instant
+        ensures { result ≡ 315537897599999999999 }
+    {
+        Instant { nanos: END_NANOS - 1 }
+    }
+
+    /// The instant `nanos` nanoseconds after 0001-01-01T00:00:00Z, if before 10000-01-01.
+    #[total]
+    pub fn from_nanos_since_start(nanos: u128) -> Option<Instant>
+        ensures some { nanos < 315537897600000000000 → result ≡ Some nanos }
+        ensures none { 315537897600000000000 ≤ nanos → result ≡ None }
+    {
+        if nanos >= END_NANOS {
+            return None;
+        }
+        Some(Instant { nanos })
+    }
+
+    #[total]
+    pub fn nanos_since_start(self) -> u128
+        ensures { result ≡ self × result < 315537897600000000000 }
+    {
+        self.nanos
+    }
+
+    /// The instant `seconds` (and `nanos`) after the Unix epoch, negative before it, as a system
+    /// clock reports it; `None` outside the supported range or for `nanos` of a second or more.
+    #[total]
+    pub fn from_unix(seconds: i64, nanos: u32) -> Option<Instant>
+        ensures some {
+            (r : ℕ) → result ≡ Some r → (pos (r / 1000000000) ≡ seconds +ℤ pos 62135596800) × (r % 1000000000 ≡ nanos)
+        }
+    {
+        if nanos as u64 >= NANOS_PER_SECOND {
+            return None;
+        }
+        if seconds < 0 - 62135596800 || seconds > 253402300799 {
+            return None;
+        }
+        let shifted: u64 = (seconds + 62135596800) as u64;
+        Some(Instant { nanos: shifted as u128 * NANOS_PER_SECOND as u128 + nanos as u128 })
+    }
+
+    /// Whole seconds since the Unix epoch, rounded toward the past (the rest is `nanos()`).
+    #[total]
+    pub fn unix_seconds(self) -> i64
+        ensures { result ≡ pos (self / 1000000000) -ℤ pos 62135596800 }
+    {
+        (self.nanos / NANOS_PER_SECOND as u128) as i64 - 62135596800
+    }
+
+    /// The fraction of the second, in nanoseconds.
+    #[total]
+    pub fn nanos(self) -> u32
+        ensures { result ≡ self % 1000000000 }
+    {
+        (self.nanos % NANOS_PER_SECOND as u128) as u32
+    }
+
+    /// The UTC date of this instant.
+    #[total]
+    pub fn utc_date(self) -> Date
+        ensures { result ≡ self / 86400000000000 }
+    {
+        DateTime { nanos: self.nanos }.date()
+    }
+
+    /// The UTC wall-clock reading of this instant.
+    #[total]
+    pub fn to_utc(self) -> DateTime
+        ensures { result ≡ self }
+    {
+        DateTime { nanos: self.nanos }
+    }
+
+    /// The wall-clock reading at a fixed offset (`instant + offset`), or `OutOfRange` outside
+    /// 0001-01-01..9999-12-31.
+    #[total]
+    pub fn to_offset(self, offset: Offset) -> Result<DateTime, CivilError>
+        ensures ok {
+            86400000000000 ≤ self + offset * 1000000000 × self + offset * 1000000000 < 315537897600000000000 + 86400000000000 →
+                result ≡ Ok (self + offset * 1000000000 - 86400000000000)
+        }
+        ensures err {
+            (self + offset * 1000000000 < 86400000000000 ⊎ 315537897600000000000 + 86400000000000 ≤ self + offset * 1000000000) →
+                result ≡ Err types.error-CivilError.OutOfRange
+        }
+    {
+        let shifted: u128 = self.nanos + offset.biased as u128 * NANOS_PER_SECOND as u128;
+        if shifted < NANOS_PER_DAY as u128 {
+            return Err(CivilError::OutOfRange);
+        }
+        let local = shifted - NANOS_PER_DAY as u128;
+        if local >= END_NANOS {
+            return Err(CivilError::OutOfRange);
+        }
+        Ok(DateTime { nanos: local })
+    }
+
+    /// The instant `d` later, or `OutOfRange` past 9999-12-31T23:59:59.999999999Z.
+    #[total]
+    pub fn add(self, d: Duration) -> Result<Instant, CivilError>
+        ensures ok { self + d < 315537897600000000000 → result ≡ Ok (self + d) }
+        ensures err { 315537897600000000000 ≤ self + d → result ≡ Err types.error-CivilError.OutOfRange }
+    {
+        if d.nanos >= END_NANOS - self.nanos {
+            return Err(CivilError::OutOfRange);
+        }
+        Ok(Instant { nanos: self.nanos + d.nanos })
+    }
+
+    /// The instant `d` earlier, or `OutOfRange` before 0001-01-01T00:00:00Z.
+    #[total]
+    pub fn sub(self, d: Duration) -> Result<Instant, CivilError>
+        ensures ok { d ≤ self → result ≡ Ok (self - d) }
+        ensures err { self < d → result ≡ Err types.error-CivilError.OutOfRange }
+    {
+        if d.nanos > self.nanos {
+            return Err(CivilError::OutOfRange);
+        }
+        Ok(Instant { nanos: self.nanos - d.nanos })
+    }
+
+    /// The time from `earlier` to `self`, or `None` if `earlier` is later.
+    #[total]
+    pub fn since(self, earlier: Instant) -> Option<Duration>
+        ensures some { earlier ≤ self → result ≡ Some (self - earlier) }
+        ensures none { self < earlier → result ≡ None }
+    {
+        if earlier.nanos > self.nanos {
+            return None;
+        }
+        Some(Duration { nanos: self.nanos - earlier.nanos })
+    }
+
+    #[total]
+    pub fn is_before(self, other: Instant) -> bool
+        ensures { result ≡ ltb self other }
+    {
+        self.nanos < other.nanos
+    }
+}
+
+impl Duration {
+    #[total]
+    pub fn zero() -> Duration
+        ensures { result ≡ 0 }
+    {
+        Duration { nanos: 0 }
+    }
+
+    #[total]
+    pub fn seconds(n: u64) -> Duration
+        ensures { result ≡ n * 1000000000 }
+    {
+        Duration { nanos: n as u128 * NANOS_PER_SECOND as u128 }
+    }
+
+    #[total]
+    pub fn minutes(n: u64) -> Duration
+        ensures { result ≡ n * 60000000000 }
+    {
+        Duration { nanos: n as u128 * 60000000000 }
+    }
+
+    #[total]
+    pub fn hours(n: u64) -> Duration
+        ensures { result ≡ n * 3600000000000 }
+    {
+        Duration { nanos: n as u128 * 3600000000000 }
+    }
+
+    /// `n` days of exactly 86400 seconds. For calendar days in a zone, add to the date instead.
+    #[total]
+    pub fn days(n: u64) -> Duration
+        ensures { result ≡ n * 86400000000000 }
+    {
+        Duration { nanos: n as u128 * NANOS_PER_DAY as u128 }
+    }
+
+    #[total]
+    pub fn millis(n: u64) -> Duration
+        ensures { result ≡ n * 1000000 }
+    {
+        Duration { nanos: n as u128 * 1000000 }
+    }
+
+    #[total]
+    pub fn nanoseconds(n: u64) -> Duration
+        ensures { result ≡ n }
+    {
+        Duration { nanos: n as u128 }
+    }
+
+    #[total]
+    pub fn as_nanos(self) -> u128
+        ensures { result ≡ self }
+    {
+        self.nanos
+    }
+
+    /// Whole seconds (the rest is `subsec_nanos()`), or `None` past 2^64 - 1 seconds.
+    #[total]
+    pub fn whole_seconds(self) -> Option<u64>
+        ensures some { self / 1000000000 < 18446744073709551616 → result ≡ Some (self / 1000000000) }
+    {
+        let s = self.nanos / NANOS_PER_SECOND as u128;
+        if s > 18446744073709551615 {
+            return None;
+        }
+        Some(s as u64)
+    }
+
+    #[total]
+    pub fn subsec_nanos(self) -> u32
+        ensures { result ≡ self % 1000000000 }
+    {
+        (self.nanos % NANOS_PER_SECOND as u128) as u32
+    }
+
+    /// The sum, or `None` past 2^128 - 1 nanoseconds.
+    #[total]
+    pub fn checked_add(self, other: Duration) -> Option<Duration>
+        ensures some { self + other < 340282366920938463463374607431768211456 → result ≡ Some (self + other) }
+        ensures none { 340282366920938463463374607431768211456 ≤ self + other → result ≡ None }
+    {
+        if other.nanos > 340282366920938463463374607431768211455 - self.nanos {
+            return None;
+        }
+        Some(Duration { nanos: self.nanos + other.nanos })
+    }
+
+    #[total]
+    pub fn is_shorter_than(self, other: Duration) -> bool
+        ensures { result ≡ ltb self other }
+    {
+        self.nanos < other.nanos
+    }
+}
+
+impl Offset {
+    /// UTC itself, +00:00.
+    #[total]
+    pub fn utc() -> Offset
+        ensures { result ≡ 86400 }
+    {
+        Offset { biased: 86400 }
+    }
+
+    /// `seconds` east of UTC (ahead of it), or `OffsetOutOfRange` for a day or more.
+    #[total]
+    pub fn east(seconds: u32) -> Result<Offset, CivilError>
+        ensures ok { seconds < 86400 → result ≡ Ok (86400 + seconds) }
+        ensures err { 86400 ≤ seconds → result ≡ Err types.error-CivilError.OffsetOutOfRange }
+    {
+        if seconds >= SECONDS_PER_DAY {
+            return Err(CivilError::OffsetOutOfRange);
+        }
+        Ok(Offset { biased: 86400 + seconds })
+    }
+
+    /// `seconds` west of UTC (behind it), or `OffsetOutOfRange` for a day or more.
+    #[total]
+    pub fn west(seconds: u32) -> Result<Offset, CivilError>
+        ensures ok { seconds < 86400 → result ≡ Ok (86400 - seconds) }
+        ensures err { 86400 ≤ seconds → result ≡ Err types.error-CivilError.OffsetOutOfRange }
+    {
+        if seconds >= SECONDS_PER_DAY {
+            return Err(CivilError::OffsetOutOfRange);
+        }
+        Ok(Offset { biased: 86400 - seconds })
+    }
+
+    /// Seconds east of UTC; negative west of it.
+    #[total]
+    pub fn seconds_east(self) -> i32
+        ensures { result ≡ pos self -ℤ pos 86400 }
+    {
+        self.biased as i32 - 86400
+    }
+
+    /// True west of UTC (a negative offset).
+    #[total]
+    pub fn is_west(self) -> bool
+        ensures { result ≡ ltb self 86400 }
+    {
+        self.biased < 86400
+    }
+
+    /// The size of the offset in seconds, whatever its sign.
+    #[total]
+    pub fn abs_seconds(self) -> u32
+        ensures { (86400 ≤ self → result ≡ self - 86400) × (self < 86400 → result ≡ 86400 - self) × result < 86400 }
+    {
+        if self.biased >= 86400 { self.biased - 86400 } else { 86400 - self.biased }
+    }
+
+    /// Seconds east of UTC plus 86400 (1 to 172799): the offset's model.
+    #[total]
+    pub fn biased_seconds(self) -> u32
+        ensures { result ≡ self × 0 < result × result < 172800 }
+    {
+        self.biased
+    }
+
+    /// The offset with model `biased` (seconds east plus 86400), if it is under a day.
+    #[total]
+    pub fn from_biased_seconds(biased: u32) -> Option<Offset>
+        ensures some { 0 < biased × biased < 172800 → result ≡ Some biased }
+        ensures none { (biased ≡ 0 ⊎ 172800 ≤ biased) → result ≡ None }
+    {
+        if biased == 0 || biased >= 172800 {
+            return None;
+        }
+        Some(Offset { biased })
+    }
+}

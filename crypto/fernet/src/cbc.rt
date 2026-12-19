@@ -1,0 +1,149 @@
+// CBC mode (NIST SP 800-38A §6.2) over AES-128, with PKCS #7 padding (RFC 5652 §6.3).
+//
+// The block functions come from `aes` and share its timing caveat. Padding is checked only
+// after the HMAC (see `token`), so a padding error is never reported for bytes an attacker
+// made: there is no padding oracle to query. `unpad` still visits the whole last block with
+// no early exit, so it does not branch on which padding byte was wrong.
+
+use crate::aes::{decrypt_block, encrypt_block, Schedule, BLOCK};
+
+#[total]
+fn load_block(bytes: &[u8], at: usize) -> [u8; 16]
+    requires { at + 16 ≤ length bytes.now }
+{
+    let mut out: [u8; 16] = [0; 16];
+    let mut i: usize = 0;
+    while i < 16 {
+        out[i] = bytes[at + i];
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn xor_block(a: [u8; 16], b: [u8; 16]) -> [u8; 16] {
+    let mut out = a;
+    let mut i: usize = 0;
+    while i < 16 {
+        out[i] = a[i] ^ b[i];
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn push_block(out: &mut Vec<u8>, b: [u8; 16]) {
+    let mut i: usize = 0;
+    while i < 16 {
+        out.push(b[i]);
+        i += 1;
+    }
+}
+
+/// `data` followed by n copies of the byte n, 1 ≤ n ≤ 16, so the result is a whole number
+/// of blocks (a full block of 16s when `data` already is).
+#[total]
+pub(crate) fn pad(data: &[u8]) -> Vec<u8>
+    ensures { length result % 16 ≡ 0 }
+    ensures { length data.now < length result }
+{
+    let n = BLOCK - data.len() % BLOCK;
+    let mut out: Vec<u8> = Vec::new();
+    for &b in data {
+        out.push(b);
+    }
+    let mut i: usize = 0;
+    while i < n {
+        out.push(n as u8);
+        i += 1;
+    }
+    out
+}
+
+/// `data` without its PKCS #7 padding, or `None` when the last byte n is 0 or above 16, or
+/// any of the last n bytes is not n. `data` must be a non-empty whole number of blocks.
+#[total]
+pub(crate) fn unpad(data: &[u8]) -> Option<Vec<u8>>
+    requires { length data.now % 16 ≡ 0 }
+    requires { 16 ≤ length data.now }
+{
+    let len = data.len();
+    let n = data[len - 1] as usize;
+    // Every byte of the last block is visited: position j (from the end, 1..16) must equal n
+    // when j ≤ n. `bad` counts mismatches with no early exit.
+    let mut bad: usize = 0;
+    if n == 0 || n > BLOCK {
+        bad = 1;
+    }
+    let mut j: usize = 1;
+    while j <= BLOCK {
+        let inside = if j <= n { 1 } else { 0 };
+        let differs = if (data[len - j] as usize) != n { 1 } else { 0 };
+        bad += inside * differs;
+        j += 1;
+    }
+    if bad != 0 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < len - n {
+        out.push(data[i]);
+        i += 1;
+    }
+    Some(out)
+}
+
+/// CBC encryption of whole blocks (SP 800-38A §6.2): C_j = AES(P_j xor C_{j-1}), C_0 = IV.
+#[total]
+pub(crate) fn encrypt_blocks(ks: &Schedule, iv: [u8; 16], plain: &[u8]) -> Vec<u8>
+    requires { length plain.now % 16 ≡ 0 }
+    ensures { length result ≡ length plain.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut prev = iv;
+    let mut at: usize = 0;
+    while at < plain.len() {
+        let c = encrypt_block(ks, xor_block(load_block(plain, at), prev));
+        push_block(&mut out, c);
+        prev = c;
+        at += BLOCK;
+    }
+    out
+}
+
+/// CBC decryption of whole blocks: P_j = AES^-1(C_j) xor C_{j-1}, C_0 = IV.
+#[total]
+pub(crate) fn decrypt_blocks(ks: &Schedule, iv: [u8; 16], cipher: &[u8]) -> Vec<u8>
+    requires { length cipher.now % 16 ≡ 0 }
+    ensures { length result ≡ length cipher.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut prev = iv;
+    let mut at: usize = 0;
+    while at < cipher.len() {
+        let c = load_block(cipher, at);
+        push_block(&mut out, xor_block(decrypt_block(ks, c), prev));
+        prev = c;
+        at += BLOCK;
+    }
+    out
+}
+
+/// Pad, then encrypt.
+#[total]
+pub(crate) fn encrypt(ks: &Schedule, iv: [u8; 16], plaintext: &[u8]) -> Vec<u8> {
+    let padded = pad(plaintext);
+    encrypt_blocks(ks, iv, padded.as_slice())
+}
+
+/// Decrypt, then remove the padding; `None` if the length is not a non-empty whole number
+/// of blocks or the padding is wrong.
+#[total]
+pub(crate) fn decrypt(ks: &Schedule, iv: [u8; 16], ciphertext: &[u8]) -> Option<Vec<u8>> {
+    if ciphertext.len() == 0 || ciphertext.len() % BLOCK != 0 {
+        return None;
+    }
+    let plain = decrypt_blocks(ks, iv, ciphertext);
+    unpad(plain.as_slice())
+}

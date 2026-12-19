@@ -1,0 +1,7 @@
+-- Specs for crate `client_js`. Contracts in src/lib.rt name `specs.NAME`:
+--   js_escape, decimal, js_ident (src/lib.rt helpers), Printed (the ghost field of `Js`),
+--   Agrees (what `compile` ensures; specs/Agrees.antt, needs client_expr's specs).
+pub mod Js
+pub mod Agrees
+pub from Js use *
+pub from Agrees use embed, lower, Agrees

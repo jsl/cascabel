@@ -1,0 +1,377 @@
+//! Declared formatters: how a stored value shows in a table cell and a CSV text cell.
+//!
+//! A `Format` is declared once on a list (`ListBuilder::money`, `fixed`, `date`, `duration`,
+//! `labels`) and checked against the field's kind by `finish`. `format_value` is total: every
+//! value gives a text. Money and fixed text is exact for every i64; a date outside
+//! 0001-01-01..=9999-12-31 or a value of another kind shows as its plain text. The result is text, never markup: the web shell writes it with
+//! `Html::text` (escaped) and `Cell::text` (neutralised), so a formatter cannot inject either.
+//!
+//! The arithmetic is not repeated here: money and fixed-point text come from
+//! `cascabel_money::Decimal::format`, dates from `cascabel_civil::text::format_date`, both proved.
+
+use cascabel_civil::text::format_date;
+use cascabel_civil::Date;
+use cascabel_money::{CurrencyInfo, Decimal};
+use db_schema::{int_text, Value};
+
+/// Day number (days since 0001-01-01) of 1970-01-01.
+pub const UNIX_EPOCH_DAY: i64 = 719162;
+/// Largest civil day number (9999-12-31).
+pub const LAST_CIVIL_DAY: i64 = 3652058;
+/// Largest scale of a `Fixed` format (`cascabel_money::MAX_SCALE`).
+pub const MAX_FIXED_SCALE: u8 = 18;
+
+/// What an Int day column counts from.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Epoch {
+    /// Days since 1970-01-01.
+    Unix,
+    /// Days since 0001-01-01 (`cascabel_civil::Date::day_number`).
+    Civil,
+}
+
+/// What an Int duration column counts.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum DurationUnit {
+    /// Shown `H:MM:SS`.
+    Seconds,
+    /// Shown `H:MM`.
+    Minutes,
+}
+
+/// A date bucket for an aggregate group (`agg::AggBuilder::group_by`).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum Bucket {
+    Day,
+    /// The Monday that starts the ISO week.
+    Week,
+    /// The first day of the month; shown `YYYY-MM`.
+    Month,
+}
+
+/// A declared formatter. `Money` holds a `CurrencyInfo`, which only the ISO table makes, so its
+/// exponent is the published one; `finish` checks the rest against the field.
+#[derive(Drop, Clone)]
+#[total]
+pub enum Format {
+    /// An Int of minor units, shown `150.00 USD`.
+    Money { currency: CurrencyInfo },
+    /// An Int of 10^-scale units, shown with exactly `scale` digits after the point.
+    Fixed { scale: u8 },
+    /// An Int day number, shown `YYYY-MM-DD`.
+    Date { epoch: Epoch },
+    /// An Int count of seconds or minutes, shown `H:MM[:SS]` (`-` in front when negative).
+    Duration { unit: DurationUnit },
+    /// An Enum, each stored name shown as its label (`(name, label)`, in the enum's order).
+    Label { pairs: Vec<(String, String)> },
+}
+
+#[total]
+fn utf8(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => String::new(),
+    }
+}
+
+/// The text of a value with no formatter: an Int's digits, a Text itself, nothing for the rest.
+#[total]
+pub fn plain_text(value: &Value) -> String {
+    match value {
+        Value::Int(v) => int_text(*v),
+        Value::Text(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `coefficient / 10^scale` as decimal text, or `None` for a scale past 18. Up to 18 digits the
+/// text is `cascabel_money::Decimal::format`'s (proved); a 19-digit coefficient, which `Decimal`
+/// does not hold, is written by `wide_text` in the same grammar, so a formatted cell never falls
+/// back to bare minor units.
+#[total]
+fn decimal_text(coefficient: i64, scale: u8) -> Option<String> {
+    if scale > MAX_FIXED_SCALE {
+        return None;
+    }
+    match Decimal::from_i128(i128::from(coefficient), scale) {
+        Ok(d) => Some(utf8(d.format())),
+        Err(_) => wide_text(coefficient, scale),
+    }
+}
+
+/// `10^scale`, or `None` past u64.
+#[total]
+fn pow10(scale: u8) -> Option<u64> {
+    let mut p: u64 = 1;
+    for _ in 0..scale {
+        p = match p.checked_mul(10) {
+            Some(x) => x,
+            None => return None,
+        };
+    }
+    Some(p)
+}
+
+/// `coefficient / 10^scale` as `-?[0-9]+(\.[0-9]{scale})?` for any i64 (the grammar of
+/// `Decimal::format`: `-` only when the value is not zero, exactly `scale` digits after the
+/// point). `None` for a scale past 18.
+#[total]
+pub fn wide_text(coefficient: i64, scale: u8) -> Option<String> {
+    if scale > MAX_FIXED_SCALE {
+        return None;
+    }
+    let p = match pow10(scale) {
+        Some(p) => p,
+        None => return None,
+    };
+    if p == 0 {
+        return None;
+    }
+    let mag = coefficient.unsigned_abs();
+    let mut out = String::new();
+    if coefficient < 0 {
+        out.push('-');
+    }
+    out.push_str(&u64_text(mag / p));
+    if scale > 0 {
+        out.push('.');
+        let frac = u64_text(mag % p);
+        let mut pad = usize::from(scale).saturating_sub(frac.len());
+        for _ in 0..18 {
+            if pad == 0 {
+                break;
+            }
+            out.push('0');
+            pad = pad.saturating_sub(1);
+        }
+        out.push_str(&frac);
+    }
+    Some(out)
+}
+
+/// The civil date of an Int day column, or `None` outside 0001-01-01..=9999-12-31.
+#[total]
+pub fn civil_day(epoch: Epoch, v: i64) -> Option<Date> {
+    let day = match epoch {
+        Epoch::Unix => match v.checked_add(UNIX_EPOCH_DAY) {
+            Some(d) => d,
+            None => return None,
+        },
+        Epoch::Civil => v,
+    };
+    if day < 0 || day > LAST_CIVIL_DAY {
+        return None;
+    }
+    match u32::try_from(day) {
+        Ok(d) => Date::from_day_number(d),
+        Err(_) => None,
+    }
+}
+
+/// The stored value (in `epoch`) of a civil date.
+#[total]
+fn stored_day(epoch: Epoch, date: Date) -> i64 {
+    let n = i64::from(date.day_number());
+    match epoch {
+        Epoch::Unix => n.saturating_sub(UNIX_EPOCH_DAY),
+        Epoch::Civil => n,
+    }
+}
+
+/// The first day of `v`'s bucket, in the same epoch; `v` itself when it is not a date.
+#[total]
+pub fn bucket_start(epoch: Epoch, bucket: Bucket, v: i64) -> i64 {
+    let date = match civil_day(epoch, v) {
+        Some(d) => d,
+        None => return v,
+    };
+    match bucket {
+        Bucket::Day => v,
+        Bucket::Week => {
+            // Day 0 (0001-01-01) is a Monday, so the weekday index counts days since Monday.
+            match date.sub_days(date.weekday_index()) {
+                Some(monday) => stored_day(epoch, monday),
+                None => v,
+            }
+        }
+        Bucket::Month => {
+            let ymd = date.ymd();
+            match Date::new(ymd.year, ymd.month, 1) {
+                Ok(first) => stored_day(epoch, first),
+                Err(_) => v,
+            }
+        }
+    }
+}
+
+/// The text of a bucket's first day: `YYYY-MM-DD`, or `YYYY-MM` for a month.
+#[total]
+pub fn bucket_text(epoch: Epoch, bucket: Bucket, v: &Value) -> String {
+    let n = match v {
+        Value::Int(n) => *n,
+        _ => return plain_text(v),
+    };
+    let date = match civil_day(epoch, n) {
+        Some(d) => d,
+        None => return plain_text(v),
+    };
+    let text = format_date(date);
+    match bucket {
+        Bucket::Month => match text.get(..7) {
+            Some(month) => utf8(month.to_vec()),
+            None => utf8(text),
+        },
+        _ => utf8(text),
+    }
+}
+
+#[total]
+fn push_digit(out: &mut String, n: u64) {
+    let d = u8::try_from(n % 10).unwrap_or(0);
+    out.push(char::from(48u8.saturating_add(d)));
+}
+
+/// Two digits, with a leading zero.
+#[total]
+fn push_two(out: &mut String, n: u64) {
+    push_digit(out, n / 10);
+    push_digit(out, n);
+}
+
+/// `H:MM` (minutes) or `H:MM:SS` (seconds), with `-` in front of a negative count.
+#[total]
+pub fn duration_text(unit: DurationUnit, v: i64) -> String {
+    let mut out = String::new();
+    if v < 0 {
+        out.push('-');
+    }
+    let m = v.unsigned_abs();
+    match unit {
+        DurationUnit::Minutes => {
+            out.push_str(&u64_text(m / 60));
+            out.push(':');
+            push_two(&mut out, m % 60);
+        }
+        DurationUnit::Seconds => {
+            out.push_str(&u64_text(m / 3600));
+            out.push(':');
+            push_two(&mut out, (m / 60) % 60);
+            out.push(':');
+            push_two(&mut out, m % 60);
+        }
+    }
+    out
+}
+
+/// The decimal digits of `n`, for every u64.
+#[total]
+pub fn u64_text(n: u64) -> String {
+    match i64::try_from(n) {
+        Ok(v) => int_text(v),
+        Err(_) => {
+            // n > i64::MAX: the last digit apart, the rest fits in i64.
+            let mut out = int_text(i64::try_from(n / 10).unwrap_or(0));
+            push_digit(&mut out, n);
+            out
+        }
+    }
+}
+
+/// The text of `value` under `format`. Total: Null is empty, and a value the format cannot
+/// read shows as `plain_text`.
+#[total]
+pub fn format_value(format: &Format, value: &Value) -> String {
+    match value {
+        Value::Null => return String::new(),
+        _ => {}
+    }
+    match format {
+        Format::Money { currency } => match value {
+            Value::Int(v) => match decimal_text(*v, currency.exponent()) {
+                Some(mut text) => {
+                    text.push(' ');
+                    let code = currency.code();
+                    for &b in code.iter() {
+                        text.push(char::from(b));
+                    }
+                    text
+                }
+                None => plain_text(value),
+            },
+            _ => plain_text(value),
+        },
+        Format::Fixed { scale } => match value {
+            Value::Int(v) => match decimal_text(*v, *scale) {
+                Some(text) => text,
+                None => plain_text(value),
+            },
+            _ => plain_text(value),
+        },
+        Format::Date { epoch } => match value {
+            Value::Int(v) => match civil_day(*epoch, *v) {
+                Some(d) => utf8(format_date(d)),
+                None => plain_text(value),
+            },
+            _ => plain_text(value),
+        },
+        Format::Duration { unit } => match value {
+            Value::Int(v) => duration_text(*unit, *v),
+            _ => plain_text(value),
+        },
+        Format::Label { pairs } => match value {
+            Value::Text(s) => {
+                for p in pairs.iter() {
+                    if p.0 == *s {
+                        return p.1.clone();
+                    }
+                }
+                s.clone()
+            }
+            _ => plain_text(value),
+        },
+    }
+}
+
+/// The name of a format, for the review table.
+#[total]
+pub fn format_name(format: &Format) -> String {
+    let mut out = String::new();
+    match format {
+        Format::Money { currency } => {
+            out.push_str("money ");
+            let code = currency.code();
+            for &b in code.iter() {
+                out.push(char::from(b));
+            }
+            out.push_str(" (minor units)");
+        }
+        Format::Fixed { scale } => {
+            out.push_str("fixed, ");
+            out.push_str(&u64_text(u64::from(*scale)));
+            out.push_str(" decimals");
+        }
+        Format::Date { epoch } => match epoch {
+            Epoch::Unix => out.push_str("date (days since 1970-01-01)"),
+            Epoch::Civil => out.push_str("date (days since 0001-01-01)"),
+        },
+        Format::Duration { unit } => match unit {
+            DurationUnit::Seconds => out.push_str("duration H:MM:SS (seconds)"),
+            DurationUnit::Minutes => out.push_str("duration H:MM (minutes)"),
+        },
+        Format::Label { pairs } => {
+            out.push_str("labels");
+            let mut first = true;
+            for p in pairs.iter() {
+                out.push_str(if first { " " } else { ", " });
+                first = false;
+                out.push_str(&p.0);
+                out.push_str(" = ");
+                out.push_str(&p.1);
+            }
+        }
+    }
+    out
+}

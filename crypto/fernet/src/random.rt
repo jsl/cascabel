@@ -1,0 +1,32 @@
+#![dialect(Rust)]
+
+// The crate's one IO module (Rust dialect, as cascabel_crypto's `random`): OS randomness
+// for IVs and new keys, through cascabel_crypto's getrandom(2) reader. Trusted, and tested.
+// `Iv` has no other constructor, so a token's IV can only come from here.
+
+use crate::b64;
+use crate::token::{FernetError, Iv};
+
+/// A random IV for one `encrypt`.
+#[unconfined]
+pub fn iv() -> Result<Iv, FernetError> {
+    let mut b = [0u8; 16];
+    match cascabel_crypto::random::fill(&mut b) {
+        Ok(()) => Ok(Iv::new(b)),
+        Err(_) => Err(FernetError::RandomUnavailable),
+    }
+}
+
+/// A new key as the text a setting holds (44 characters of padded base64url). The caller
+/// must not log it.
+#[unconfined]
+pub fn generate_key_text() -> Result<Vec<u8>, FernetError> {
+    let mut b = [0u8; 32];
+    if cascabel_crypto::random::fill(&mut b).is_err() {
+        return Err(FernetError::RandomUnavailable);
+    }
+    let text = b64::encode(&b);
+    b = [0u8; 32];
+    let _ = b;
+    Ok(text)
+}

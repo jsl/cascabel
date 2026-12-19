@@ -1,0 +1,82 @@
+//! The one error type of cascabel_civil and cascabel_civil_tz. Each variant has a stable,
+//! machine-readable code; tools match on `code()`, people read `message()`.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CivilError {
+    /// A year outside 1..=9999.
+    YearOutOfRange,
+    /// A month outside 1..=12.
+    MonthOutOfRange,
+    /// A day outside 1..=the month's length.
+    DayOutOfRange,
+    /// An hour outside 0..=23.
+    HourOutOfRange,
+    /// A minute outside 0..=59.
+    MinuteOutOfRange,
+    /// A second outside 0..=59 (and not 60: see `LeapSecond`).
+    SecondOutOfRange,
+    /// A second of 60. Leap seconds are not represented (as in POSIX time).
+    LeapSecond,
+    /// Nanoseconds outside 0..=999_999_999, or more than nine fraction digits.
+    FractionOutOfRange,
+    /// A UTC offset of a day or more, or with minutes over 59.
+    OffsetOutOfRange,
+    /// A result before 0001-01-01T00:00:00 or after 9999-12-31T23:59:59.999999999.
+    OutOfRange,
+    /// Text that does not have the expected shape; the byte offset of the first problem.
+    Syntax(usize),
+    /// A zone name that is not in the vendored table.
+    UnknownZone,
+    /// A zone that the app's declaration does not list.
+    ZoneNotAllowed,
+    /// A local time that happens twice in its zone (clocks went back), refused by the policy.
+    LocalTimeAmbiguous,
+    /// A local time that never happens in its zone (clocks went forward), refused by the policy.
+    LocalTimeSkipped,
+}
+
+impl CivilError {
+    /// A stable code: never changes meaning, safe to match on and to log.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            CivilError::YearOutOfRange => "civil.year_out_of_range",
+            CivilError::MonthOutOfRange => "civil.month_out_of_range",
+            CivilError::DayOutOfRange => "civil.day_out_of_range",
+            CivilError::HourOutOfRange => "civil.hour_out_of_range",
+            CivilError::MinuteOutOfRange => "civil.minute_out_of_range",
+            CivilError::SecondOutOfRange => "civil.second_out_of_range",
+            CivilError::LeapSecond => "civil.leap_second",
+            CivilError::FractionOutOfRange => "civil.fraction_out_of_range",
+            CivilError::OffsetOutOfRange => "civil.offset_out_of_range",
+            CivilError::OutOfRange => "civil.out_of_range",
+            CivilError::Syntax(_) => "civil.syntax",
+            CivilError::UnknownZone => "civil.unknown_zone",
+            CivilError::ZoneNotAllowed => "civil.zone_not_allowed",
+            CivilError::LocalTimeAmbiguous => "civil.local_time_ambiguous",
+            CivilError::LocalTimeSkipped => "civil.local_time_skipped",
+        }
+    }
+
+    /// A sentence for people. The wording may change; the code does not.
+    #[total]
+    pub fn message(self) -> &'static str {
+        match self {
+            CivilError::YearOutOfRange => "the year is outside 1..9999",
+            CivilError::MonthOutOfRange => "the month is outside 1..12",
+            CivilError::DayOutOfRange => "the day is outside the month",
+            CivilError::HourOutOfRange => "the hour is outside 0..23",
+            CivilError::MinuteOutOfRange => "the minute is outside 0..59",
+            CivilError::SecondOutOfRange => "the second is outside 0..59",
+            CivilError::LeapSecond => "leap seconds (second 60) are not represented",
+            CivilError::FractionOutOfRange => "the fraction of a second has more than nine digits or is too large",
+            CivilError::OffsetOutOfRange => "the UTC offset is a day or more, or its minutes exceed 59",
+            CivilError::OutOfRange => "the result falls outside 0001-01-01..9999-12-31",
+            CivilError::Syntax(_) => "the text does not have the expected shape",
+            CivilError::UnknownZone => "no zone of that name is vendored",
+            CivilError::ZoneNotAllowed => "the app does not declare that zone",
+            CivilError::LocalTimeAmbiguous => "that local time happens twice (clocks went back) and the policy refuses to pick",
+            CivilError::LocalTimeSkipped => "that local time never happens (clocks went forward) and the policy refuses to shift it",
+        }
+    }
+}

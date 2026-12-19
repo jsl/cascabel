@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The socket shell of cascabel_fetch, in the Rust dialect: Client, the Connector and
+# Resolve seams, Inbound/Outbound webhooks, describe(). It carries no contracts; the pure
+# crates it calls (//fetch, //fetch/webhook) are where the proofs are. Not yet run through
+# a verified build (see fetch/PROOF-STATUS.md); if a construct gets no proof, add
+# `proved = False` and say so there.
+rattle_library(
+    name = "cascabel_fetch_shell",
+    deps = [
+        "//authz:cascabel_authz",
+        "//core:cascabel_core",
+        "//fetch:cascabel_fetch",
+        "//fetch/webhook:cascabel_webhook",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

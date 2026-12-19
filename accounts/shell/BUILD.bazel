@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_accounts_shell: the account flows' IO half (Rust dialect): declaration, storage,
+# sealed mail through the jobs outbox, throttles, log, adapters. Tested by
+# ../tests/flows_check.rs (memory) and ../tests/flows_sqlite.rs (real SQLite). A verified
+# build of it waits on //json:cascabel_json (through observe, the mailer and the jobs worker),
+# like every shell on this branch.
+rattle_library(
+    name = "cascabel_accounts_shell",
+    deps = [
+        "//accounts:cascabel_accounts",
+        "//authz:cascabel_authz",
+        "//crypto:cascabel_crypto",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//jobs:cascabel_jobs",
+        "//jobs/worker:cascabel_jobs_worker",
+        "//mail:cascabel_mail",
+        "//mail/mailer:cascabel_mailer",
+        "//mail/queue:cascabel_mail_queue",
+        "//observe:cascabel_observe",
+        "//ratelimit:cascabel_ratelimit",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

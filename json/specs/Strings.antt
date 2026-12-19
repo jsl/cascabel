@@ -1,0 +1,59 @@
+-- What `parse_string` and its helpers (`hex4`, `decode_escape`, `utf8_sequence`) do, in
+-- terms of Grammar.antt's `char_step`, `escape_step`, `unescape`, `utf8_step` and
+-- `valid_utf8`. Only definitions are here; the lemmas are in proofs/StringScan.antt.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌
+from native.List use length, get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from Rattle.cascabel_json.specs.Grammar use unescape, in_range, is_cont, hex_value, hex4
+
+-- The byte at an index, if there is one (`input[i]` in a clause).
+abbrev pub byte_at : List ℕ → ℕ → Option ℕ
+byte_at xs i = get_elem? xs i
+
+-- A string body's decoded bytes, with as much fuel as the body has bytes.
+abbrev pub unescaped : List ℕ → Option (List ℕ)
+unescaped xs = unescape (length xs) xs
+
+-- The four hex digits at the front of a list (`unicode_escape` reads these).
+abbrev pub hex_at : List ℕ → Option ℕ
+hex_at (a ∷ b ∷ c ∷ d ∷ _) = hex4 a b c d
+hex_at _ = none
+
+-- `count` more hex digits, read into `acc` (the loop of `hex4` in src/lib.rt).
+abbrev pub hex_fold : ℕ → ℕ → List ℕ → Option ℕ
+hex_fold zero acc _ = some acc
+hex_fold (suc m) acc [] = none
+hex_fold (suc m) acc (x ∷ rest) =
+    elim (hex_value x) [ none ↦ none | some d ↦ hex_fold m (acc * 16 + d) rest ]
+
+-- `count` continuation bytes, the first between `low` and `high` and the others between
+-- 0x80 and 0xBF (the loop of `utf8_sequence`); gives what is left.
+abbrev pub conts : ℕ → ℕ → ℕ → List ℕ → Option (List ℕ)
+conts zero _ _ xs = some xs
+conts (suc m) _ _ [] = none
+conts (suc m) low high (x ∷ rest) = cond (in_range low high x) (conts m 128 191 rest) none
+
+-- The continuation bytes at the front of a list.
+abbrev pub cont_run : List ℕ → List ℕ
+cont_run [] = []
+cont_run (b ∷ rest) = cond (is_cont b) (b ∷ cont_run rest) []
+
+-- Every byte is at least 0x80.
+abbrev pub all_high : List ℕ → Bool
+all_high [] = true
+all_high (b ∷ rest) = leb 128 b && all_high rest
+
+-- What a lead byte of at least 0x80 asks of the bytes after it (Unicode Table 3-7): how
+-- many continuation bytes, and the range of the first one. `none`: not a lead byte.
+abbrev pub lead_info : ℕ → Option (ℕ × ℕ × ℕ)
+lead_info b =
+    cond (in_range 194 223 b) (some (1, 128, 191))
+      (cond (eqb b 224) (some (2, 160, 191))
+        (cond (in_range 225 236 b || in_range 238 239 b) (some (2, 128, 191))
+          (cond (eqb b 237) (some (2, 128, 159))
+            (cond (eqb b 240) (some (3, 144, 191))
+              (cond (in_range 241 243 b) (some (3, 128, 191))
+                (cond (eqb b 244) (some (3, 128, 143)) none))))))

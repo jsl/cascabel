@@ -1,0 +1,130 @@
+// DELIBERATELY BROKEN. Not built by BUILD.bazel or build.sh, and not part of the crate.
+//
+// expect: a value that can't be dropped is lost here
+// errors: 3
+// This is the V8 `JSON.parse` bug class (December 2026), written against the same linear
+// `Frame`/`Stack` design as ../src/lib.rt: an error path that returns early without
+// restoring or emptying the parser's continuation stack. Each function below is a
+// plausible "small" mistake. Rattle refuses every one of them at type checking (also in
+// `rattle build --unproved`, which skips proofs but not the type checker), because a
+// LINEAR value goes out of scope:
+//
+//   * `Frame` declares no `Drop` and no `Copy`, so it is linear.
+//   * `Stack` holds a `Vec<Frame>`. `Vec<T>` is `Drop` only if `T: Drop`, so `Stack` is
+//     linear too, and it can't derive `Drop` (a type with a linear field can't).
+//   * The only ways to consume them: `Stack::finish` (requires no frames), `Stack::unwind`
+//     (pops and discards each frame), `Stack::push`, and destructuring a `Frame` with a
+//     pattern that names every field (`discard`, or closing it into a value).
+//
+// OBSERVED (2026-12-18, stage-2 compiler, `rattle build --unproved`; ../check-with-rattle.sh
+// asserts it): Rattle refuses this file with exactly three errors, one per function, all
+//   "error: a value that can't be dropped is lost here; pass it on, or give its type `Drop`
+//    by a derive or a bound"
+// at `return Err(..)` in `too_deep` (value: `stack`), at the closing `}` of the match in
+// `close_array` (value: `stack.pop()`, the `Option<Frame>` that `Some(_)` dropped), and at
+// `return Err(..)` in `add_item` (value: `top`). The fixed form of each compiles. The rustc
+// proxy ACCEPTS this file (see ../README.md): rustc lets any value drop, which is exactly
+// the gap that Rattle's linear types close. Full output: ../RATTLE-COMPILE.md.
+//
+// `Stack` is `pub` only because Rattle makes a private type in a public signature a hard
+// error ("`Stack` is less visible than the item that shows it"), which hid the linearity
+// errors on the first try.
+
+#![targets("x86_64-linux")]
+
+#[derive(Drop)]
+pub struct Json;
+
+#[derive(Clone, Copy)]
+pub struct Error {
+    pub offset: usize,
+}
+
+enum Frame {
+    Array { items: Vec<Json> },
+    Object { members: Vec<Json> },
+}
+
+pub struct Stack {
+    frames: Vec<Frame>,
+}
+
+#[total]
+fn discard(frame: Frame) {
+    match frame {
+        Frame::Array { items } => drop(items),
+        Frame::Object { members } => drop(members),
+    }
+}
+
+impl Stack {
+    #[total]
+    fn pop(&mut self) -> Option<Frame> {
+        self.frames.pop()
+    }
+
+    #[total]
+    fn unwind(self) {
+        let mut stack = self;
+        while let Some(frame) = stack.pop() {
+            discard(frame);
+        }
+        let Stack { frames } = stack;
+        frames.destroy_empty();
+    }
+}
+
+// BROKEN 1: the V8 shape. On a too-deep input, return the error and forget the stack.
+// Expected: error, linear value `stack` (type `Stack`) goes out of scope at `return`.
+// Fix: `stack.unwind(); return Err(..)`, which is what `fail` in ../src/lib.rt does.
+#[total]
+pub fn too_deep(depth: usize, limit: usize) -> Result<Json, Error> {
+    let stack = Stack { frames: Vec::new() };
+    if depth > limit {
+        return Err(Error { offset: depth });
+    }
+    stack.unwind();
+    Ok(Json)
+}
+
+// BROKEN 2: a mismatched close bracket. The popped frame is ignored with `_` and the error
+// returned. Expected: error, the `Frame` matched by `Some(_)` is linear and is neither
+// bound nor consumed. Fix: `Some(other) => { discard(other); .. }`.
+#[total]
+pub fn close_array(stack: &mut Stack, pos: usize) -> Result<Json, Error> {
+    match stack.pop() {
+        Some(Frame::Array { items }) => {
+            drop(items);
+            Ok(Json)
+        }
+        Some(_) => Err(Error { offset: pos }),
+        None => Err(Error { offset: pos }),
+    }
+}
+
+// BROKEN 3: a frame is popped "to look at it" and the function returns on an error before
+// pushing it back. Expected: error, linear value `top` goes out of scope at `return`.
+#[total]
+pub fn add_item(stack: &mut Stack, value: Json, limit: usize, pos: usize) -> Result<(), Error> {
+    let top = match stack.pop() {
+        Some(top) => top,
+        None => return Err(Error { offset: pos }),
+    };
+    if limit == 0 {
+        drop(value);
+        return Err(Error { offset: pos });
+    }
+    match top {
+        Frame::Array { items } => {
+            let mut items = items;
+            items.push(value);
+            stack.frames.push(Frame::Array { items });
+            Ok(())
+        }
+        Frame::Object { members } => {
+            drop(value);
+            discard(Frame::Object { members });
+            Err(Error { offset: pos })
+        }
+    }
+}

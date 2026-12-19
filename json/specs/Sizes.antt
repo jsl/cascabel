@@ -1,0 +1,38 @@
+-- Sizes of JSON values, for the measures of the recursive `Drop` of `Json` and of the
+-- iterative work lists (`dispose_all`, `encode`). Each member of an object counts one more
+-- than its value, so that a `Member` is smaller than the object that holds it.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleGenerated.Prelude use ⊤
+from std.List use List, [], ◌∷◌
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, inil, icons, mnil, mcons
+
+abbrev mutual
+  pub nodes : JValue → ℕ
+  nodes jnull = 1
+  nodes (jbool _) = 1
+  nodes (jnum _) = 1
+  nodes (jstr _) = 1
+  nodes (jarr xs) = 1 + items_nodes xs
+  nodes (jobj ms) = 1 + members_nodes ms
+
+  pub items_nodes : JItems → ℕ
+  items_nodes inil = 0
+  items_nodes (icons v rest) = nodes v + items_nodes rest
+
+  pub members_nodes : JMembers → ℕ
+  members_nodes mnil = 0
+  members_nodes (mcons _ v rest) = 1 + nodes v + members_nodes rest
+
+abbrev pub list_nodes : List JValue → ℕ
+list_nodes [] = 0
+list_nodes (v ∷ rest) = nodes v + list_nodes rest
+
+abbrev pub member_list_nodes : List (List ℕ × JValue) → ℕ
+member_list_nodes [] = 0
+member_list_nodes (m ∷ rest) = 1 + nodes m.1 + member_list_nodes rest
+
+-- Every entry of a list of indices is below `n` (for `sorted_by_key`'s `order` and `merged`).
+abbrev pub Below : ℕ → List ℕ → Type 0
+Below _ [] = ⊤
+Below n (x ∷ rest) = (x < n) × Below n rest

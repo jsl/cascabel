@@ -1,0 +1,50 @@
+-- Termination of `dispose_all`: the work list's total size (`list_nodes`) falls at each turn.
+from RattleGenerated.Prelude use ThisTarget
+mod Dispose ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], inl, inr, length, take, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.cascabel_json.specs.Sizes use nodes, items_nodes, members_nodes, list_nodes, member_list_nodes
+from Rattle.cascabel_json.crate.proofs.Sizes use
+    pop_nodes, pop_member_nodes, push_nodes, empty_nodes, empty_member_nodes, items_nodes-of, members_nodes-of
+from Rattle.cascabel_json.crate.proofs.Drops use nodes-positive
+from Rattle.cascabel_json.crate.needs use
+    dispose_all-items-preserved-goal, dispose_all-members-preserved-goal, dispose_all-work-smaller-goal
+
+pub dispose_all-items-preserved {𝓁} : dispose_all-items-preserved-goal {𝓁}
+dispose_all-items-preserved known =
+    let x = known.in-Some-pop.field-0 in
+    let p = pop_nodes known.items.items known.borrow-pop-in-Array.new x
+        (sym known.pop-in-Array.ensures.last ∙ known.in-Some-pop.is) known.pop-in-Array.ensures.rest in
+    let q = push_nodes known.items.work known.borrow-push.new x known.push.ensures.value in
+    omega only (p, q, known.items.invariant)
+
+pub dispose_all-members-preserved {𝓁} : dispose_all-members-preserved-goal {𝓁}
+dispose_all-members-preserved known =
+    let m = known.in-Some-pop-2.field-0 in
+    let p = pop_member_nodes known.members.members known.borrow-pop-in-Object.new m
+        (sym known.pop-in-Object.ensures.last ∙ known.in-Some-pop-2.is) known.pop-in-Object.ensures.rest in
+    let v = ap (λ it. nodes it.1) known.fields_of-member.is in
+    let q = push_nodes known.members.work known.borrow-push-in-Some.new known.fields_of-member.value
+        known.push-in-Some.ensures.value in
+    omega only (p, q, v, known.members.invariant)
+
+pub dispose_all-work-smaller {𝓁} : dispose_all-work-smaller-goal {𝓁}
+dispose_all-work-smaller known =
+    let x = known.in-Some.field-0 in
+    let p = pop_nodes known.work.work known.borrow-pop.new x
+        (sym known.pop.ensures.last ∙ known.in-Some.is) known.pop.ensures.rest in
+    elim known.match-value.branch [
+      inl way ↦
+        let size = ap nodes way.in-Array.is ∙ ap (λ n. 1 + n) (items_nodes-of way.in-Array.field-0) in
+        let empty = empty_nodes way.items.items (way.pop-in-Array.ensures.some way.in-None-pop.is) in
+        omega only (p, size, empty, way.items.invariant, ap list_nodes way.work-is)
+    | inr more ↦ elim more [
+        inl way ↦
+          let size = ap nodes way.in-Object.is ∙ ap (λ n. 1 + n) (members_nodes-of way.in-Object.field-0) in
+          let empty = empty_member_nodes way.members.members (way.pop-in-Object.ensures.some way.in-None-pop-2.is) in
+          omega only (p, size, empty, way.members.invariant, ap list_nodes way.work-is)
+      | inr way ↦
+          let one = nodes-positive x in
+          omega only (p, one, ap list_nodes way.work-is) ] ]

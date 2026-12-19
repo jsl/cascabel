@@ -1,0 +1,104 @@
+[
+  {
+    "name": "CorsPolicy::build allows wildcard with credentials",
+    "file": "src/cors.rt",
+    "old": "        if allow_credentials && allow_any_origin {\n            return Err(ApiError::WildcardWithCredentials);\n        }",
+    "new": ""
+  },
+  {
+    "name": "is_valid_origin allows wildcard *",
+    "file": "src/cors.rt",
+    "old": "        && b != 42\n        && b != 64",
+    "new": "        && b != 64"
+  },
+  {
+    "name": "is_valid_origin allows trailing / path",
+    "file": "src/cors.rt",
+    "old": "    b > 32\n        && b < 127\n        && b != 47",
+    "new": "    b > 32\n        && b < 127"
+  },
+  {
+    "name": "is_valid_origin allows CR/LF and whitespace",
+    "file": "src/cors.rt",
+    "old": "    b > 32\n        && b < 127",
+    "new": "    b >= 10\n        && b < 127"
+  },
+  {
+    "name": "eval_cors reflects untrusted origin",
+    "file": "src/cors.rt",
+    "old": "    let allow_origin = if contains_bytes_exact(policy.allowed_origins.as_slice(), req_origin) {\n        AllowOrigin::Exact(copy_bytes(req_origin))\n    } else if policy.allow_any_origin && !policy.allow_credentials {\n        AllowOrigin::Any\n    } else {\n        if is_preflight {\n            return CorsDecision::PreflightDenied;\n        }\n        return CorsDecision::NoCors { vary_origin };\n    };",
+    "new": "    let allow_origin = if contains_bytes_exact(policy.allowed_origins.as_slice(), req_origin) {\n        AllowOrigin::Exact(copy_bytes(req_origin))\n    } else if policy.allow_any_origin && !policy.allow_credentials {\n        AllowOrigin::Any\n    } else {\n        AllowOrigin::Exact(copy_bytes(req_origin))\n    };"
+  },
+  {
+    "name": "eval_cors omits Vary: Origin when allow_credentials is true",
+    "file": "src/cors.rt",
+    "old": "    let vary_origin = policy.allow_credentials || !policy.allow_any_origin;",
+    "new": "    let vary_origin = false;"
+  },
+  {
+    "name": "eval_cors allows preflight with undeclared method",
+    "file": "src/cors.rt",
+    "old": "        if !contains_bytes_exact(policy.allowed_methods.as_slice(), req_method) {\n            return CorsDecision::PreflightDenied;\n        }",
+    "new": ""
+  },
+  {
+    "name": "eval_cors allows preflight with undeclared header",
+    "file": "src/cors.rt",
+    "old": "                if !all_headers_allowed(policy.allowed_headers.as_slice(), req_hdrs) {\n                    return CorsDecision::PreflightDenied;\n                }",
+    "new": ""
+  },
+  {
+    "name": "eval_cors skips PreflightDenied when Origin is missing",
+    "file": "src/cors.rt",
+    "old": "        None => {\n            if is_preflight {\n                return CorsDecision::PreflightDenied;\n            }\n            return CorsDecision::NoCors { vary_origin };\n        }",
+    "new": "        None => {\n            return CorsDecision::NoCors { vary_origin };\n        }"
+  },
+  {
+    "name": "verify_token_against_digest accepts revoked token",
+    "file": "src/token.rt",
+    "old": "    if record.revoked {\n        return Err(TokenError::Revoked);\n    }",
+    "new": ""
+  },
+  {
+    "name": "verify_token_against_digest accepts token at exact expiry",
+    "file": "src/token.rt",
+    "old": "    if now_ms >= record.expires_at_ms {\n        return Err(TokenError::Expired);\n    }",
+    "new": "    if now_ms > record.expires_at_ms {\n        return Err(TokenError::Expired);\n    }"
+  },
+  {
+    "name": "verify_token_against_digest ignores required_scopes",
+    "file": "src/token.rt",
+    "old": "    if (record.scopes & required_scopes) != required_scopes {\n        return Err(TokenError::InsufficientScope);\n    }",
+    "new": ""
+  },
+  {
+    "name": "verify_token_against_digest skips ct_eq secret hash check",
+    "file": "src/token.rt",
+    "old": "    if !ct_eq(computed_digest, record.secret_hash.as_slice()) {\n        return Err(TokenError::InvalidSecret);\n    }",
+    "new": ""
+  },
+  {
+    "name": "verify_token_against_digest skips prefix check",
+    "file": "src/token.rt",
+    "old": "    if !bytes_eq(parsed.env.as_slice(), record.env.as_slice())\n        || !bytes_eq(parsed.prefix.as_slice(), record.prefix.as_slice())\n    {\n        return Err(TokenError::PrefixMismatch);\n    }",
+    "new": "    if !bytes_eq(parsed.env.as_slice(), record.env.as_slice()) {\n        return Err(TokenError::PrefixMismatch);\n    }"
+  },
+  {
+    "name": "ApiDecl::validate accepts empty title",
+    "file": "src/openapi.rt",
+    "old": "        if self.title.len() == 0 {\n            return Err(ApiError::EmptyTitle);\n        }",
+    "new": ""
+  },
+  {
+    "name": "ApiDecl::validate accepts duplicate (method, path) endpoint",
+    "file": "src/openapi.rt",
+    "old": "        if has_duplicate_endpoint(self.endpoints.as_slice()) {\n            return Err(ApiError::DuplicateEndpoint);\n        }",
+    "new": ""
+  },
+  {
+    "name": "is_valid_api_path accepts path without leading slash",
+    "file": "src/openapi.rt",
+    "old": "    if bytes[0] != 47 {\n        return false;\n    }",
+    "new": ""
+  }
+]

@@ -1,0 +1,386 @@
+//! The JSON codec (DESIGN 4.6): one flat object per row.
+//!
+//! The decoder is a hardening boundary and deliberately tiny: non-recursive (a nested object
+//! or array is Malformed, so there is no depth to exhaust), the size cap is checked first,
+//! every index is `.get`, every addition `checked_add`. Refused as Malformed: input over
+//! MAX_JSON_BYTES, more than MAX_JSON_KEYS members, a fraction or exponent, an integer outside
+//! i64, a leading zero, an invalid escape, a raw control byte or invalid UTF-8 in a string, a
+//! lone surrogate, and trailing bytes. A repeated key is Duplicate. Plain Rattle; contracts
+//! DRAFTED, NOT CHECKED.
+
+use std::sync::Arc;
+
+use crate::changeset::{Changeset, ValidRow};
+use crate::def::{EntityDef, FieldDef, FieldType};
+use crate::row::{IssueCode, Issue, Row};
+use crate::value::{parse_hex, parse_int, push_hex, push_int, Value};
+
+pub const MAX_JSON_BYTES: usize = 1048576;
+/// Most members one object may have (a cap on the quadratic duplicate-key scan).
+pub const MAX_JSON_KEYS: usize = 256;
+
+/// The JSON values that the flat shape admits.
+#[derive(Drop, Clone, PartialEq, Eq)]
+#[total]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Str(String),
+}
+
+#[derive(Drop)]
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    #[total]
+    fn peek(&self) -> Option<u8>
+        ensures { (b : _) → result ≡ Some b → self.now.pos < length self.now.bytes.now }
+    {
+        self.bytes.get(self.pos).copied()
+    }
+
+    #[total]
+    fn bump(&mut self) -> Option<u8>
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+        ensures moved { (b : _) → result ≡ Some b → (self.new.pos ≡ self.old.pos + 1) × (self.old.pos < length self.old.bytes.now) }
+    {
+        let b = self.bytes.get(self.pos).copied()?;
+        self.pos = self.pos.checked_add(1)?;
+        Some(b)
+    }
+
+    #[total]
+    fn skip_ws(&mut self)
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+    {
+        while let Some(b) = self.peek() {
+            if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+                match self.pos.checked_add(1) {
+                    Some(p) => self.pos = p,
+                    None => return,
+                }
+            } else {
+                return;
+            }
+        }
+    }
+
+    #[total]
+    fn expect(&mut self, want: u8) -> Option<()>
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+        ensures moved { result ≡ Some tt → self.old.pos < self.new.pos }
+    {
+        if self.bump()? == want { Some(()) } else { None }
+    }
+
+    #[total]
+    fn literal(&mut self, word: &[u8]) -> Option<()>
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+    {
+        for w in word {
+            self.expect(*w)?;
+        }
+        Some(())
+    }
+
+    #[total]
+    fn hex4(&mut self) -> Option<u32>
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+    {
+        let mut v: u32 = 0;
+        for _ in 0..4 {
+            let b = self.bump()?;
+            let d = if b >= b'0' && b <= b'9' {
+                b.checked_sub(b'0')?
+            } else if b >= b'a' && b <= b'f' {
+                b.checked_sub(b'a')?.checked_add(10)?
+            } else if b >= b'A' && b <= b'F' {
+                b.checked_sub(b'A')?.checked_add(10)?
+            } else {
+                return None;
+            };
+            v = v.checked_mul(16)?.checked_add(u32::from(d))?;
+        }
+        Some(v)
+    }
+
+    /// After the opening quote: the string's bytes up to the closing quote.
+    #[total]
+    fn string(&mut self) -> Option<String>
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+    {
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            let b = self.bump()?;
+            if b == b'"' {
+                break;
+            }
+            if b < 0x20 {
+                return None;
+            }
+            if b != b'\\' {
+                buf.push(b);
+                continue;
+            }
+            let simple = match self.bump()? {
+                b'"' => b'"',
+                b'\\' => b'\\',
+                b'/' => b'/',
+                b'b' => 0x08,
+                b'f' => 0x0c,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'u' => 0,
+                _ => return None,
+            };
+            if simple != 0 {
+                buf.push(simple);
+                continue;
+            }
+            let unit = self.hex4()?;
+            let point = if unit >= 0xD800 && unit <= 0xDBFF {
+                self.expect(b'\\')?;
+                self.expect(b'u')?;
+                let low = self.hex4()?;
+                if low < 0xDC00 || low > 0xDFFF {
+                    return None;
+                }
+                let high_bits = unit.checked_sub(0xD800)?.checked_mul(0x400)?;
+                let low_bits = low.checked_sub(0xDC00)?;
+                high_bits.checked_add(low_bits)?.checked_add(0x10000)?
+            } else if unit >= 0xDC00 && unit <= 0xDFFF {
+                return None;
+            } else {
+                unit
+            };
+            let c = char::from_u32(point)?;
+            let mut tmp = [0u8; 4];
+            for x in c.encode_utf8(&mut tmp).as_bytes() {
+                buf.push(*x);
+            }
+        }
+        String::from_utf8(buf).ok()
+    }
+
+    /// `-?(0|[1-9][0-9]*)` with no fraction or exponent, inside i64.
+    #[total]
+    fn number(&mut self) -> Option<i64>
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+    {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.bump()?;
+        }
+        let first = self.pos;
+        while let Some(b) = self.peek() {
+            if b >= b'0' && b <= b'9' {
+                self.bump()?;
+            } else {
+                break;
+            }
+        }
+        let digits = self.bytes.get(first..self.pos)?;
+        if digits.is_empty() {
+            return None;
+        }
+        if digits.len() > 1 && digits.first() == Some(&b'0') {
+            return None;
+        }
+        match self.peek() {
+            Some(b'.') | Some(b'e') | Some(b'E') => return None,
+            _ => {}
+        }
+        parse_int(self.bytes.get(start..self.pos)?).ok()
+    }
+
+    #[total]
+    fn value(&mut self) -> Option<JsonValue>
+        ensures kept { self.new.bytes ≡ self.old.bytes × self.old.pos ≤ self.new.pos }
+    {
+        match self.peek()? {
+            b'"' => {
+                self.bump()?;
+                Some(JsonValue::Str(self.string()?))
+            }
+            b't' => {
+                self.literal(b"true")?;
+                Some(JsonValue::Bool(true))
+            }
+            b'f' => {
+                self.literal(b"false")?;
+                Some(JsonValue::Bool(false))
+            }
+            b'n' => {
+                self.literal(b"null")?;
+                Some(JsonValue::Null)
+            }
+            b'-' | b'0'..=b'9' => Some(JsonValue::Int(self.number()?)),
+            // '{', '[' (nesting) and anything else.
+            _ => None,
+        }
+    }
+
+    /// The whole document. The bool is true when a key repeats.
+    #[total]
+    fn object(&mut self) -> Option<(Vec<(String, JsonValue)>, bool)>
+    {
+        let mut members: Vec<(String, JsonValue)> = Vec::new();
+        let mut duplicate = false;
+        self.skip_ws();
+        self.expect(b'{')?;
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.bump()?;
+        } else {
+            loop {
+                if members.len() >= MAX_JSON_KEYS {
+                    return None;
+                }
+                self.skip_ws();
+                self.expect(b'"')?;
+                let key = self.string()?;
+                self.skip_ws();
+                self.expect(b':')?;
+                self.skip_ws();
+                let value = self.value()?;
+                for (k, _) in &members {
+                    if k.as_bytes() == key.as_bytes() {
+                        duplicate = true;
+                    }
+                }
+                members.push((key, value));
+                self.skip_ws();
+                match self.bump()? {
+                    b',' => continue,
+                    b'}' => break,
+                    _ => return None,
+                }
+            }
+        }
+        self.skip_ws();
+        if self.pos != self.bytes.len() {
+            return None;
+        }
+        Some((members, duplicate))
+    }
+}
+
+/// One flat JSON object to its members, in document order.
+#[total]
+pub fn parse_object(json: &[u8]) -> Result<Vec<(String, JsonValue)>, IssueCode>
+{
+    if json.len() > MAX_JSON_BYTES {
+        return Err(IssueCode::Malformed);
+    }
+    let mut cursor = Cursor { bytes: json, pos: 0 };
+    match cursor.object() {
+        None => Err(IssueCode::Malformed),
+        Some((_, true)) => Err(IssueCode::Duplicate),
+        Some((members, false)) => Ok(members),
+    }
+}
+
+/// A JSON member to the field's value: Int/Ref from integers, Bool from true/false, Text/Enum
+/// from strings, Blob from a lowercase hex string (else Malformed), null to Null (validation
+/// then decides), Real is Unsupported. Any other pairing is WrongType.
+#[total]
+pub fn json_value_to_value(field: &FieldDef, jv: &JsonValue) -> Result<Value, IssueCode>
+{
+    if let JsonValue::Null = jv {
+        return Ok(Value::Null);
+    }
+    match (&field.ty, jv) {
+        (FieldType::Real, _) => Err(IssueCode::Unsupported),
+        (FieldType::Int { .. }, JsonValue::Int(v)) | (FieldType::Ref { .. }, JsonValue::Int(v)) => Ok(Value::Int(*v)),
+        (FieldType::Bool, JsonValue::Bool(b)) => Ok(Value::Int(if *b { 1 } else { 0 })),
+        (FieldType::Text { .. }, JsonValue::Str(s)) | (FieldType::Enum { .. }, JsonValue::Str(s)) => Ok(Value::Text(s.clone())),
+        (FieldType::Blob { .. }, JsonValue::Str(s)) => match parse_hex(s.as_bytes()) {
+            Some(b) => Ok(Value::Blob(b)),
+            None => Err(IssueCode::Malformed),
+        },
+        _ => Err(IssueCode::WrongType),
+    }
+}
+
+#[total]
+fn push_str_bytes(out: &mut Vec<u8>, s: &str)
+    ensures { out.new ≡ out.old ++ s.now }
+{
+    for b in s.as_bytes() {
+        out.push(*b);
+    }
+}
+
+/// A JSON string literal: `"` and `\` escaped, control bytes as `\u00xx`, the rest raw UTF-8.
+#[total]
+pub fn push_json_string(out: &mut Vec<u8>, s: &str)
+    ensures { out.new ≡ out.old ++ specs.json_string s.now }
+{
+    out.push(b'"');
+    for b in s.as_bytes() {
+        match *b {
+            b'"' => push_str_bytes(out, "\\\""),
+            b'\\' => push_str_bytes(out, "\\\\"),
+            c if c < 0x20 => {
+                push_str_bytes(out, "\\u00");
+                let mut hex = String::new();
+                push_hex(&mut hex, &[c]);
+                push_str_bytes(out, &hex);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(b'"');
+}
+
+/// `{"id":7,"title":"..","pinned":true,"due_day":null,...}`, keys in field order after `id`.
+#[total]
+pub fn row_to_json(row: &Row, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.row_json row.now.id row.now.def row.now.values }
+{
+    push_str_bytes(out, "{\"id\":");
+    let mut id = String::new();
+    push_int(&mut id, row.id());
+    push_str_bytes(out, &id);
+    for (field, value) in row.def().fields.iter().zip(row.values().iter()) {
+        out.push(b',');
+        push_json_string(out, &field.name);
+        out.push(b':');
+        match value {
+            Value::Null | Value::Real(_) => push_str_bytes(out, "null"),
+            Value::Int(v) => match field.ty {
+                FieldType::Bool => push_str_bytes(out, if *v == 0 { "false" } else { "true" }),
+                _ => {
+                    let mut t = String::new();
+                    push_int(&mut t, *v);
+                    push_str_bytes(out, &t);
+                }
+            },
+            Value::Text(s) => push_json_string(out, s),
+            Value::Blob(b) => {
+                let mut hex = String::new();
+                push_hex(&mut hex, b);
+                push_json_string(out, &hex);
+            }
+        }
+    }
+    out.push(b'}');
+}
+
+/// A new row from JSON: every field may be set, an `id` key is ignored, then `validate`.
+#[total]
+pub fn valid_from_json(def: &Arc<EntityDef>, json: &[u8]) -> Result<ValidRow, Vec<Issue>>
+{
+    let mut cs = Changeset::for_insert(def);
+    let mut allowed: Vec<usize> = Vec::new();
+    for (i, _) in def.fields.iter().enumerate() {
+        allowed.push(i);
+    }
+    cs.cast_json(json, &allowed);
+    cs.validate()
+}

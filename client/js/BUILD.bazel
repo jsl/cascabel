@@ -1,0 +1,29 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+# Crate `client_js`: plain Rattle (src/lib.rt) with specs/ and proofs/.
+# NOT YET RUN: no Bazel build of this crate has been attempted. specs/Agrees.antt and
+# proofs/Agreement.antt name client_expr's specs and hold holes, so a proved build is
+# expected to stop there (see README.md, Status).
+rattle_library(
+    name = "client_js",
+    deps = [
+        "//client/expr:client_expr",
+        "//core:cascabel_core",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# `gen_traces OUTDIR`: DESIGN.md §9 traces and compiled files, Rust dialect. NOT YET RUN
+# under Bazel; it ran only as a rustc-proxy build (check-with-rustc.sh).
+rattle_binary(
+    name = "gen_traces",
+    root = "tests/gen_traces.rs",
+    srcs = ["tests/gen_traces.rs"],
+    deps = [
+        ":client_js",
+        "//client/expr:client_expr",
+        "//core:cascabel_core",
+        "@rattle//library/std",
+    ],
+)

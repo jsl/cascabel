@@ -1,0 +1,5 @@
+# The lines the root build.sh needs for http/body/ (NAME PATH DEP...; see tools/agent/README.md).
+# cascabel_http_body is in the root build.sh; the binaries are too, listed here for tools/agent/check.
+bin http_body_check http/body/tests/self_check.rs core std cascabel_http_body
+bin http_body_backpressure http/body/tests/backpressure.rs core std cascabel_core cascabel cascabel_http_body
+#! expect http_body_backpressure http_body_backpressure: 11 passed, 0 failed

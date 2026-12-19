@@ -1,0 +1,197 @@
+-- Answers to the goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_xor, cond, eqb, false, inl, inr, leb, length, ltb,
+    not, refl, true, drop, take, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, ◌∙◌
+from native.List use get_elem?, drop_of_length-le
+from Rattle.cascabel_ws.specs use sha1
+from Rattle.cascabel_mfa.specs use slot, base32, pct, pct_byte, spent_at, fresh_step, at0, pad_from, dec_from, hmac_sha1, key_block, hotp_text, hotp_value, truncate, be8
+from Rattle.cascabel_mfa.crate.proofs.Lemmas use
+    at0-some, at0-past, pad-step, dec-step, dec-length, spent_at-set-other, base32-drop5, base32-safe, pct-safe
+from Rattle.cascabel_mfa.crate.needs use
+    otp-byte_at-returns-then-i-len-goal, otp-byte_at-returns-goal,
+    hmac_sha1-byte_at-returns-then-i-len-goal, hmac_sha1-byte_at-returns-goal,
+    hmac_sha1-padded-loop-i-preserved-goal, hmac_sha1-padded-returns-goal,
+    otp-decimal-loop-k-preserved-goal, otp-decimal-returns-goal,
+    hmac_sha1-hmac_sha1-returns-goal, otp-hotp-returns-clause-sha1-goal, otp-hotp-returns-clause-size-goal,
+    factor-search-returns-then-ct_eq-clause-matches-goal, factor-impl-Factor-verify_pending-returns-clause-matches-goal,
+    factor-impl-Factor-verify-returns-clause-matches-goal, factor-impl-Factor-verify-returns-clause-spent_stays-goal,
+    factor-impl-Factor-verify-returns-clause-monotone-goal, recovery-find_slot-loop-i-preserved-goal,
+    recovery-impl-Recovery-redeem-returns-clause-others-goal, base32-base32-loop-i-preserved-goal,
+    base32-base32-returns-clause-alphabet-goal, uri-percent_encode-returns-clause-safe-goal
+
+pub otp-byte_at-returns-then-i-len {𝓁} : otp-byte_at-returns-then-i-len-goal {𝓁}
+otp-byte_at-returns-then-i-len known =
+    sym (at0-some known.args.bytes.now known.args.i known.element-bytes.value known.element-bytes.is)
+
+pub otp-byte_at-returns {𝓁} : otp-byte_at-returns-goal {𝓁}
+otp-byte_at-returns known =
+    sym (at0-past known.args.bytes.now known.args.i (grind (known.len.ensures.value, known.if-i-len.is)))
+
+pub hmac_sha1-byte_at-returns-then-i-len {𝓁} : hmac_sha1-byte_at-returns-then-i-len-goal {𝓁}
+hmac_sha1-byte_at-returns-then-i-len known =
+    sym (at0-some known.args.bytes.now known.args.i known.element-bytes.value known.element-bytes.is)
+
+pub hmac_sha1-byte_at-returns {𝓁} : hmac_sha1-byte_at-returns-goal {𝓁}
+hmac_sha1-byte_at-returns known =
+    sym (at0-past known.args.bytes.now known.args.i (grind (known.len.ensures.value, known.if-i-len.is)))
+
+pub hmac_sha1-padded-loop-i-preserved {𝓁} : hmac_sha1-padded-loop-i-preserved-goal {𝓁}
+hmac_sha1-padded-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let step = pad-step 64 known.loop-i.i known.args.key.now known.args.pad known.loop-i-test.is in
+    (omega, grind (inv.1, step, known.push.ensures.value, known.byte_at.ensures.value, known.i.is, append_assoc))
+
+pub hmac_sha1-padded-returns {𝓁} : hmac_sha1-padded-returns-goal {𝓁}
+hmac_sha1-padded-returns known =
+    let inv = known.loop-i.invariant in
+    let e : 64 - known.loop-i.i ≡ 0 = grind (inv.0, known.loop-i-test.is) in
+    grind (inv.1, e, append-nil (known.loop-i.out))
+
+pub otp-decimal-loop-k-preserved {𝓁} : otp-decimal-loop-k-preserved-goal {𝓁}
+otp-decimal-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let step = dec-step known.loop-k.k known.args.value (grind (known.loop-k-test.is)) in
+    (omega, inv.1, grind (inv.2, step, known.push.ensures.value, known.pow10.ensures.value, known.k.is, append_assoc))
+
+pub otp-decimal-returns {𝓁} : otp-decimal-returns-goal {𝓁}
+otp-decimal-returns known =
+    let inv = known.loop-k.invariant in
+    grind (inv.2, known.loop-k-test.is, append-nil (known.loop-k.out))
+
+pub hmac_sha1-hmac_sha1-returns {𝓁} : hmac_sha1-hmac_sha1-returns-goal {𝓁}
+hmac_sha1-hmac_sha1-returns known =
+    let msg = known.args.message.now in
+    let kb = key_block known.args.key.now in
+    let k_eq : known.as_slice.result.now ≡ kb = known.as_slice.ensures.value ∙ known.block_key-k.ensures.value in
+    let k3_eq : known.as_slice-3.result.now ≡ kb = known.as_slice-3.ensures.value ∙ known.block_key-k.ensures.value in
+    let pi_eq : known.padded-inner.result ≡ pad_from 64 0 kb 54 =
+        known.padded-inner.ensures.value ∙ ap (λ x. pad_from 64 0 x 54) k_eq in
+    let inner_eq : known.borrow-push_all.new ≡ pad_from 64 0 kb 54 ++ msg =
+        known.push_all.ensures.value ∙ ap (λ x. x ++ msg) pi_eq in
+    let d_eq : known.sha1-digest.result ≡ sha1 (pad_from 64 0 kb 54 ++ msg) =
+        known.sha1-digest.ensures.exact ∙ ap sha1 (known.as_slice-2.ensures.value ∙ inner_eq) in
+    let po_eq : known.padded-outer.result ≡ pad_from 64 0 kb 92 =
+        known.padded-outer.ensures.value ∙ ap (λ x. pad_from 64 0 x 92) k3_eq in
+    let outer_eq : known.borrow-push_all-2.new ≡ pad_from 64 0 kb 92 ++ sha1 (pad_from 64 0 kb 54 ++ msg) =
+        known.push_all-2.ensures.value ∙ ap (λ x. x ++ known.as_slice-4.result.now) po_eq
+          ∙ ap (λ y. pad_from 64 0 kb 92 ++ y) (known.as_slice-4.ensures.value ∙ d_eq) in
+    known.sha1.ensures.exact ∙ ap sha1 (known.as_slice-5.ensures.value ∙ outer_eq)
+
+pub otp-hotp-returns-clause-sha1 {𝓁} : otp-hotp-returns-clause-sha1-goal {𝓁}
+otp-hotp-returns-clause-sha1 known = λ is_sha1.
+    let key = known.args.key.now in
+    let d = known.args.digits in
+    let t = truncate (hmac_sha1 key (be8 known.args.counter)) in
+    let tag_eq : known.as_slice-2.result.now ≡ hmac_sha1 key (be8 known.args.counter) =
+        known.as_slice-2.ensures.value ∙ known.mac-tag.ensures.sha1 is_sha1
+          ∙ ap (hmac_sha1 key) (known.as_slice.ensures.value ∙ known.counter_bytes.ensures.value) in
+    let tr_eq : known.truncate.result ≡ t = known.truncate.ensures.value ∙ ap truncate tag_eq in
+    known.decimal.ensures.value ∙ ap (λ x. dec_from d (x % known.pow10.result)) tr_eq
+      ∙ ap (λ y. dec_from d (t % y)) known.pow10.ensures.value
+
+pub otp-hotp-returns-clause-size {𝓁} : otp-hotp-returns-clause-size-goal {𝓁}
+otp-hotp-returns-clause-size known =
+    grind (known.decimal.ensures.value, dec-length known.args.digits (known.truncate.result % known.pow10.result))
+
+pub factor-search-returns-then-ct_eq-clause-matches {𝓁} : factor-search-returns-then-ct_eq-clause-matches-goal {𝓁}
+factor-search-returns-then-ct_eq-clause-matches known = λ s eq is_sha1.
+    let key = known.args.secret.now.bytes in
+    let d = known.args.totp.now.digits in
+    let same : known.as_slice-then-last-s.result.now ≡ known.args.presented.now =
+        grind only (known.ct_eq.ensures.value, known.if-ct_eq.is) in
+    let code : known.as_slice-then-last-s.result.now ≡ hotp_text key known.loop-s.s d =
+        known.as_slice-then-last-s.ensures.value ∙ known.hotp-code.ensures.sha1 is_sha1
+          ∙ ap (λ k. hotp_text k known.loop-s.s d) known.as_slice.ensures.value in
+    let se : known.loop-s.s ≡ s = grind only (eq) in
+    sym same ∙ code ∙ ap (λ x. hotp_text key x d) se
+
+pub factor-impl-Factor-verify_pending-returns-clause-matches {𝓁} : factor-impl-Factor-verify_pending-returns-clause-matches-goal {𝓁}
+factor-impl-Factor-verify_pending-returns-clause-matches known = λ p eq is_sha1.
+    elim known.match-search.branch [
+      inl way ↦
+        let m = known.search.ensures.matches way.in-Some.field-0 way.in-Some.is is_sha1 in
+        let st : p.step ≡ way.in-Some.field-0 = grind only (eq, way.value-is) in
+        m ∙ ap (λ x. hotp_text known.args.secret.now.bytes x known.args.totp.now.digits) (sym st)
+    | inr way ↦ absurd (grind only (eq, way.value-is))
+    ]
+
+pub factor-impl-Factor-verify-returns-clause-matches {𝓁} : factor-impl-Factor-verify-returns-clause-matches-goal {𝓁}
+factor-impl-Factor-verify-returns-clause-matches known = λ e eq is_sha1.
+    elim known.match-search.branch [
+      inl way ↦
+        let m = known.search.ensures.matches way.in-Some.field-0 way.in-Some.is is_sha1 in
+        let st : known.match-search.value.step ≡ way.in-Some.field-0 = grind only (way.value-is) in
+        m ∙ ap (λ x. hotp_text known.args.secret.now.bytes x known.args.totp.now.digits) (sym st)
+    | inr way ↦ absurd (grind only (eq, way.value-is))
+    ]
+
+pub factor-impl-Factor-verify-returns-clause-spent_stays {𝓁} : factor-impl-Factor-verify-returns-clause-spent_stays-goal {𝓁}
+factor-impl-Factor-verify-returns-clause-spent_stays known = λ s h.
+    elim known.match-search.branch [
+      inl way ↦ grind (h, way.value-is, known.search.ensures.fresh way.in-Some.field-0 way.in-Some.is)
+    | inr way ↦ grind (h, way.value-is)
+    ]
+
+pub factor-impl-Factor-verify-returns-clause-monotone {𝓁} : factor-impl-Factor-verify-returns-clause-monotone-goal {𝓁}
+factor-impl-Factor-verify-returns-clause-monotone known = λ u.
+    elim known.match-search.branch [
+      inl way ↦ grind (u, way.value-is, known.search.ensures.fresh way.in-Some.field-0 way.in-Some.is)
+    | inr way ↦ grind (way.value-is)
+    ]
+
+pub recovery-find_slot-loop-i-preserved {𝓁} : recovery-find_slot-loop-i-preserved-goal {𝓁}
+recovery-find_slot-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    (grind (known.i.is, known.loop-i-test.is), inv.1, λ j h.
+      elim known.match-found.branch [
+        inl way ↦ inv.2 j (grind (h, way.value-is, way.in-Some.is))
+      | inr way ↦
+          elim way.if-same.branch [
+            inl w ↦
+              let sl : known.index.result.now ≡ known.args.presented.now =
+                  grind only (known.ct_eq-same.ensures.value, w.if-same.is) in
+              let ji : j ≡ known.loop-i.i = grind (h, way.value-is, w.value-is) in
+              (grind (ji, known.loop-i-test.is), grind (sl, ji, known.index.ensures.value, known.at.is))
+          | inr w ↦ absurd (grind (h, way.value-is, w.value-is))
+          ]
+      ])
+
+pub recovery-impl-Recovery-redeem-returns-clause-others {𝓁} : recovery-impl-Recovery-redeem-returns-clause-others-goal {𝓁}
+recovery-impl-Recovery-redeem-returns-clause-others known = λ j h.
+    spent_at-set-other known.args.self.now.spent known.args.slot j true h
+
+pub base32-base32-loop-i-preserved {𝓁} : base32-base32-loop-i-preserved-goal {𝓁}
+base32-base32-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let step = base32-drop5 xs i known.element-bytes.value known.element-bytes-2.value known.element-bytes-3.value
+        known.element-bytes-4.value known.element-bytes-5.value known.element-bytes.is known.element-bytes-2.is
+        known.element-bytes-3.is known.element-bytes-4.is known.element-bytes-5.is in
+    (inv.0, grind (inv.0, inv.1, inv.2, known.loop-i-test.is, known.i.is),
+     grind (inv.0, inv.1, inv.2, known.loop-i-test.is, known.i.is),
+     grind (inv.3, step, known.push.ensures.value, known.push-2.ensures.value, known.push-3.ensures.value,
+            known.push-4.ensures.value, known.push-5.ensures.value, known.push-6.ensures.value,
+            known.push-7.ensures.value, known.push-8.ensures.value, known.b32_char.ensures.value,
+            known.b32_char-2.ensures.value, known.b32_char-3.ensures.value, known.b32_char-4.ensures.value,
+            known.b32_char-5.ensures.value, known.b32_char-6.ensures.value, known.b32_char-7.ensures.value,
+            known.b32_char-8.ensures.value, known.i.is, append_assoc))
+
+pub base32-base32-returns-clause-alphabet {𝓁} : base32-base32-returns-clause-alphabet-goal {𝓁}
+base32-base32-returns-clause-alphabet known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let z : drop known.loop-i.i xs ≡ [] = drop_of_length-le xs {i = known.loop-i.i} (grind (inv.0, known.loop-i-test.is)) in
+    let e : known.loop-i.out ≡ base32 xs = grind (inv.3, z, append-nil (known.loop-i.out)) in
+    grind (e, base32-safe xs)
+
+pub uri-percent_encode-returns-clause-safe {𝓁} : uri-percent_encode-returns-clause-safe-goal {𝓁}
+uri-percent_encode-returns-clause-safe known =
+    grind (known.loop-b.invariant, pct-safe known.args.bytes.now, append-nil (known.loop-b.out))

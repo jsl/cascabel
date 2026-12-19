@@ -1,0 +1,135 @@
+-- Loop invariants and measures for crate `cascabel_observe`. What a build checked of them is
+-- in ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, not, take, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_observe.crate.given use
+    line-push_all-given, line-ascii_only-given, line-push_u64-given, line-zero_id-given, line-id_ok-given,
+    line-redacted-given, line-prefix-given, line-code_ok-given, line-push_fields-given, line-render_log-given,
+    event-name_ok-given, event-same-given, metric-zeros-given, metric-zeros_i64-given, metric-push_all_u64-given,
+    metric-increasing-given, metric-bucket_index-given, metric-impl-Buckets-cumulative-given,
+    health-health_status-given
+from Rattle.cascabel_observe.specs use
+    printable, sanitize, all_name, all_id, all_code, masks, increasing, bucket, sum, running, any_down, in_range
+
+abbrev pub line-push_all {𝓁} : line-push_all-given {𝓁, _}
+line-push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub metric-push_all_u64 {𝓁} : metric-push_all_u64-given {𝓁, _}
+metric-push_all_u64 = record {
+  loop-x = λ now. now.out.old ++ now.x-iterator ≡ now.args.out.old ++ now.items.now;
+}
+
+abbrev pub line-ascii_only {𝓁} : line-ascii_only-given {𝓁, _}
+line-ascii_only = record {
+  loop-b = λ now. now.out ++ sanitize now.b-iterator ≡ sanitize now.text.now;
+}
+
+abbrev pub line-push_u64 {𝓁} : line-push_u64-given {𝓁, _}
+line-push_u64 = record {
+  loop-div = λ now. 1 ≤ now.div;
+  loop-div-measure = λ now. now.n - now.div;
+  loop-div-2 = λ now. printable now.args.out.old ≡ true → printable now.out.old ≡ true;
+  loop-div-2-measure = λ now. now.div;
+}
+
+abbrev pub line-zero_id {𝓁} : line-zero_id-given {𝓁, _}
+line-zero_id = record {
+  loop-i = λ now. (now.i ≤ 32) × (length now.out ≡ now.i) × (all_id now.out ≡ true);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub line-id_ok {𝓁} : line-id_ok-given {𝓁, _}
+line-id_ok = record {
+  loop-b = λ now. (8 ≤ length now.text.now) × (length now.text.now ≤ 64)
+    × (all_id now.text.now ≡ all_id now.b-iterator);
+}
+
+abbrev pub line-code_ok {𝓁} : line-code_ok-given {𝓁, _}
+line-code_ok = record {
+  loop-b = λ now. (1 ≤ length now.text.now) × (length now.text.now ≤ 64)
+    × (all_code now.text.now ≡ all_code now.b-iterator);
+}
+
+abbrev pub event-name_ok {𝓁} : event-name_ok-given {𝓁, _}
+event-name_ok = record {
+  loop-b = λ now. (1 ≤ length now.name.now) × (length now.name.now ≤ 48)
+    × (all_name now.name.now ≡ all_name now.b-iterator);
+}
+
+abbrev pub event-same {𝓁} : event-same-given {𝓁, _}
+event-same = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub line-redacted {𝓁} : line-redacted-given {𝓁, _}
+line-redacted = record {
+  loop-i = λ now. (now.i ≤ 6) × (length now.head ≡ now.i) × (length now.tag ≡ 32);
+  loop-i-measure = λ now. 6 - now.i;
+}
+
+abbrev pub line-prefix {𝓁} : line-prefix-given {𝓁, _}
+line-prefix = record {
+  loop-i = λ now. (now.i ≤ now.keep) × (now.keep ≤ length now.bytes.now) × (now.keep ≡ min (min now.n 4) (length now.bytes.now))
+    × (now.out ≡ masks (take now.i now.bytes.now));
+  loop-i-measure = λ now. now.keep - now.i;
+}
+
+abbrev pub line-push_fields {𝓁} : line-push_fields-given {𝓁, _}
+line-push_fields = record {
+  loop-i = λ now. (now.i ≤ length now.fields.now) × (length now.fields.now ≡ length now.args-2.now)
+    × (printable now.args.out.old ≡ true → printable now.out.old ≡ true);
+  loop-i-measure = λ now. length now.fields - now.i;
+}
+
+abbrev pub line-render_log {𝓁} : line-render_log-given {𝓁, _}
+line-render_log = record {
+  loop-i = λ now. (now.i ≤ length now.fields.now) × (printable now.body ≡ true);
+  loop-i-measure = λ now. length now.fields - now.i;
+}
+
+abbrev pub metric-zeros {𝓁} : metric-zeros-given {𝓁, _}
+metric-zeros = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out ≡ now.i) × (sum now.out ≡ 0);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub metric-zeros_i64 {𝓁} : metric-zeros_i64-given {𝓁, _}
+metric-zeros_i64 = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out ≡ now.i);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub metric-increasing {𝓁} : metric-increasing-given {𝓁, _}
+metric-increasing = record {
+  loop-i = λ now. (1 ≤ now.i) × (increasing now.bounds.now ≡ increasing (drop (now.i - 1) now.bounds.now));
+  loop-i-measure = λ now. length now.bounds - now.i;
+}
+
+abbrev pub metric-bucket_index {𝓁} : metric-bucket_index-given {𝓁, _}
+metric-bucket_index = record {
+  loop-i = λ now. (now.i ≤ length now.bounds.now)
+    × (bucket now.bounds.now now.v ≡ now.i + bucket (drop now.i now.bounds.now) now.v);
+  loop-i-measure = λ now. length now.bounds - now.i;
+}
+
+abbrev pub metric-impl-Buckets-cumulative {𝓁} : metric-impl-Buckets-cumulative-given {𝓁, _}
+metric-impl-Buckets-cumulative = record {
+  loop-c = λ now. (now.acc + sum now.c-iterator ≡ sum now.self.now.counts)
+    × (now.out ++ running now.acc now.c-iterator ≡ running 0 now.self.now.counts);
+}
+
+abbrev pub health-health_status {𝓁} : health-health_status-given {𝓁, _}
+health-health_status = record {
+  loop-i = λ now. (now.i ≤ length now.critical.now)
+    × (any_down now.critical.now now.ok.now ≡ any_down (drop now.i now.critical.now) (drop now.i now.ok.now));
+  loop-i-measure = λ now. length now.critical - now.i;
+}

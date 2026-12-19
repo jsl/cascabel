@@ -1,0 +1,44 @@
+[
+  {
+    "name": "reserved_v4 forgets 169.254.0.0/16 (cloud metadata)",
+    "file": "src/lib.rt",
+    "old": "        || within(x, v4(169, 254, 0, 0), 65536)\n",
+    "new": ""
+  },
+  {
+    "name": "public_v6 judges ::ffff:a.b.c.d as IPv6 (mapped loopback passes)",
+    "file": "src/lib.rt",
+    "old": "    if ip / 4294967296 == 65535 {\n        return !reserved_v4((ip % 4294967296) as u32);\n    }\n",
+    "new": ""
+  },
+  {
+    "name": "address_allowed lets every IPv6 address through",
+    "file": "src/lib.rt",
+    "old": "    if internal {\n        return true;\n    }\n    if is_v6 {",
+    "new": "    if internal || is_v6 {\n        return true;\n    }\n    if is_v6 {"
+  },
+  {
+    "name": "push_encoded passes '#' through into the request target",
+    "file": "src/lib.rt",
+    "old": "b == 95 || b == 126 {\n            out.push(b);",
+    "new": "b == 95 || b == 126 || b == 35 {\n            out.push(b);"
+  },
+  {
+    "name": "close-delimited body drops its size limit",
+    "file": "src/lib.rt",
+    "old": "            if (input.len() as u64) > self.max - self.total {\n                self.failed = true;\n                return Err(FetchError::ResponseTooLarge);\n            }\n            push_all(out, input);",
+    "new": "            push_all(out, input);"
+  },
+  {
+    "name": "header values may contain CR LF",
+    "file": "src/lib.rt",
+    "old": "        if !is_value(value) {",
+    "new": "        if value.len() > 8192 {"
+  },
+  {
+    "name": "find returns an index past the declared endpoints",
+    "file": "src/lib.rt",
+    "old": "                return Some(EndpointId { index: i });",
+    "new": "                return Some(EndpointId { index: n });"
+  }
+]

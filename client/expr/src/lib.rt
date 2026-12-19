@@ -1,0 +1,3469 @@
+// client_expr: Cascabel islands as checked values (see ../../DESIGN.md §4).
+//
+// An island is a model, messages, an update and a view, built as a *value*
+// through `Builder` and checked once by `finish`. The same `Checked` value is
+// evaluated here (first render on the server, `step` for the differential
+// test) and compiled to JavaScript by `client_js`.
+//
+// Everything is a flat arena: expression nodes name earlier nodes by index,
+// and a view is a balanced token stream. Checking, evaluation and rendering
+// are forward loops with explicit stacks bounded by `MAX_DEPTH`; nothing here
+// recurses, so untrusted models cannot overflow the stack.
+//
+// Plain Rattle. Contracts name `specs/Lib.antt` (the twins, type-checked with
+// the standalone antt) and `specs/Embed.antt` (Rust value -> spec data;
+// DRAFTED, never checked: it needs the generated `types` module). STATUS: no
+// Rattle compiler has read this file. It compiles and passes its self-check
+// under the rustc PROXY (../check-with-rustc.sh). No contract is proved.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+ghost { from RattleIntegers.Integer use negsuc };
+
+use cascabel_core::{AttrName, Attrs, Flag, Href, Html, InForm, InSelect, Tag, UrlAttr, VoidTag, push_json_string};
+use wire::{ChanSig, ProcSig, Shape};
+use hole::{IntPath, PathHole, TextPath};
+
+pub mod examples;
+pub mod hole;
+pub mod wire;
+
+// ===========================================================================
+// §4.1 Stored form
+// ===========================================================================
+
+pub const MAX_INT: i64 = 9007199254740991;
+pub const MAX_NODES: usize = 4096;
+pub const MAX_DEPTH: usize = 64;
+pub const MIN_INTERVAL_MS: u32 = 50;
+pub const NEED_MSG: u8 = 1;
+pub const NEED_ITEM_INT: u8 = 2;
+pub const NEED_ITEM_STR: u8 = 4;
+pub const NEED_INDEX: u8 = 8;
+/// Typed procedures and push (DESIGN-SERVER-CALLS.md §3.1).
+pub const MAX_CALLS: usize = 32;
+pub const MAX_LISTENS: usize = 16;
+pub const MAX_INT_DIGITS: usize = 15;
+
+#[derive(Clone, Copy)]
+pub enum Ty { Int, Bool, Str, Ints, Strs }
+
+#[derive(Clone, Copy)]
+pub enum Payload { None, Int, Str, Rec(u32), Err }   // Rec: index into shapes()
+
+#[derive(Clone, Copy)]
+pub enum UnOp { Not, Neg, Show, Pad2, IsEmpty, Len, Utf8Len, IsInt, ToInt }
+
+#[derive(Clone, Copy)]
+pub enum BinOp {
+    Add, Sub, Mul, Div, Rem, Min, Max,
+    Lt, Le, Gt, Ge,
+    Eq, Ne,
+    And, Or,
+    Concat,
+    Push,
+    RemoveAt,
+    Nth,
+}
+
+/// Operands are indices of earlier nodes. `Str(i)` indexes `strings()`, `Field(i)` indexes `fields()`.
+#[derive(Clone, Copy)]
+pub enum Node {
+    Int(i64), Bool(bool), Str(u32), EmptyInts, EmptyStrs,
+    Field(u32),
+    Now, ArgInt, ArgStr,
+    ItemInt, ItemStr, Index,
+    Un(UnOp, u32), Bin(BinOp, u32, u32), If(u32, u32, u32),
+    // strings() index of the field name; NEED_MSG
+    RecInt(u32), RecBool(u32), RecStr(u32), RecInts(u32), RecStrs(u32),
+    // ErrIssue: strings() index of the field name; NEED_MSG
+    ErrCode, ErrIssue(u32),
+}
+
+#[derive(Clone, Copy)]
+pub enum Event { Click, Input, Submit }
+
+#[derive(Clone, Copy)]
+pub enum Key { Index, Item }
+
+/// `start`, `count` index `attrs()`. Expression operands index `nodes()`.
+#[derive(Clone, Copy)]
+pub enum Token {
+    Open(Tag, u32, u32), Close,
+    Void(VoidTag, u32, u32),
+    Slot(Tag, u32, u32),
+    Text(u32),
+    When(u32), EndWhen,
+    Each(u32, Key), EndEach,
+    // Form controls (client/DESIGN.md §12.1), each one whole element, like `Void`:
+    //   Textarea(s, n, value): `<textarea attrs>value</textarea>`.
+    //   Select(s, n, values, labels, selected, option_attrs, label): `<select attrs>` with one
+    //   `<option>` per element of `values`. `option_attrs` (2 attrs: `Dyn(Value, item)`,
+    //   `Flag(Selected, item == selected)`) and `label` (`nth(labels, index)`) are what the
+    //   client backends render per option; `finish` checks their exact shape.
+    Textarea(u32, u32, u32),
+    Select(u32, u32, u32, u32, u32, u32, u32),
+    // Only in `Checked::element_tokens()`, the controls expanded into elements for the client
+    // backends; a view holding one is `BadView`.
+    Control(ControlTag, u32, u32),
+}
+
+/// The elements of a form control, for the client backends (`Checked::element_tokens`).
+#[derive(Clone, Copy)]
+pub enum ControlTag { Textarea, Select, Option }
+
+/// The element name of a `ControlTag`.
+#[total]
+pub fn control_tag_name(t: ControlTag) -> &'static [u8] {
+    match t {
+        ControlTag::Textarea => b"textarea",
+        ControlTag::Select => b"select",
+        ControlTag::Option => b"option",
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum AttrSpec {
+    Static(AttrName, u32),
+    Dyn(AttrName, u32),
+    Flag(Flag, u32),
+    Url(UrlAttr, u32),
+    Id(u32),
+    On(Event, u32),
+}
+
+#[derive(Clone, Copy)]
+pub struct SetSpec { pub field: u32, pub value: u32 }
+
+/// `Refresh`: POST the form with id `ids()[form]`, put the response into the slot `ids()[target]`,
+/// then dispatch `ok` or `fail` (a message tag, or -1 for none).
+/// `Call`: `calls()` index; `ok`/`fail` are message tags, never -1.
+/// `Reload`: GET `hrefs()[href]` as a fragment into the slot `ids()[target]`; `ok`/`fail` tags or -1.
+/// `ReloadAt`: as `Reload`, with the path `hole::fill(holes()[hole], value of node value)`; a value
+/// with no path dispatches `fail` without a request (client/DESIGN.md §12.2).
+#[derive(Clone, Copy)]
+pub enum EffectSpec {
+    Refresh { form: u32, target: u32, ok: i32, fail: i32 },
+    Call { call: u32, ok: i32, fail: i32 },
+    Reload { target: u32, href: u32, ok: i32, fail: i32 },
+    ReloadAt { target: u32, hole: u32, value: u32, ok: i32, fail: i32 },
+}
+
+/// `proc`: `procs()` index; `when`: a Bool node; the arguments are
+/// `call_args()[args_start .. args_start + procs()[proc].args().fields().len()]`, in shape order.
+#[derive(Clone, Copy)]
+pub struct CallSpec { pub proc: u32, pub when: u32, pub args_start: u32 }
+
+/// `chan`: `chans()` index; `active`: a Bool node needing nothing; `msg`: a `Rec` message tag; `resync`: a tag or -1.
+#[derive(Clone, Copy)]
+pub struct ListenSpec { pub chan: u32, pub active: u32, pub msg: u32, pub resync: i32 }
+
+#[derive(Clone, Copy)]
+pub struct Arm { pub sets_start: u32, pub sets_count: u32, pub effects_start: u32, pub effects_count: u32 }
+
+#[derive(Clone, Copy)]
+pub struct SubSpec { pub interval_ms: u32, pub active: u32, pub msg: u32 }
+
+// Equality on the stored enums (only the three derive spellings are allowed,
+// so no `PartialEq`).
+#[total]
+pub(crate) fn ty_eq(a: Ty, b: Ty) -> bool
+    ensures { result ≡ specs.ty_eq (specs.embed_ty a) (specs.embed_ty b) }
+{
+    match (a, b) {
+        (Ty::Int, Ty::Int) => true,
+        (Ty::Bool, Ty::Bool) => true,
+        (Ty::Str, Ty::Str) => true,
+        (Ty::Ints, Ty::Ints) => true,
+        (Ty::Strs, Ty::Strs) => true,
+        _ => false,
+    }
+}
+
+// ===========================================================================
+// §4.2 Names, values, handles
+// ===========================================================================
+
+/// 1 to 32 bytes, first `a-z`, then `a-z 0-9 _`. Safe as a JS property name, an HTML id and a URL segment.
+#[derive(Drop, Clone)]
+pub struct Name {
+    bytes: Vec<u8>,
+    ghost ok: { specs.name_ok bytes ≡ true },
+}
+
+#[total]
+fn is_name(text: &[u8]) -> bool
+    ensures { result ≡ specs.name_ok text.now }
+{
+    if text.len() == 0 || text.len() > 32 {
+        return false;
+    }
+    if !(text[0] >= 97 && text[0] <= 122) {
+        return false;
+    }
+    let mut ok = true;
+    for &b in text {
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+impl Name {
+    #[total]
+    pub fn new(text: &[u8]) -> Option<Name> {
+        if !is_name(text) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        for &b in text {
+            bytes.push(b);
+        }
+        Some(Name { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+#[derive(Drop, Clone)]
+pub enum Value { Int(i64), Bool(bool), Str(Vec<u8>), Ints(Vec<i64>), Strs(Vec<Vec<u8>>) }
+
+/// `Rec`: positional, in the message's shape order. `Err`: a procedure error.
+#[derive(Drop, Clone)]
+pub enum Arg { None, Int(i64), Str(Vec<u8>), Rec(Vec<Value>), Err(ErrArg) }
+
+#[derive(Drop, Clone)]
+pub struct ErrArg { pub code: i64, pub issues: Vec<IssueText> }
+
+#[derive(Drop, Clone)]
+pub struct IssueText { pub field: Vec<u8>, pub code: Vec<u8>, pub message: Vec<u8> }
+
+#[derive(Drop, Clone)]
+pub struct Message { pub tag: u32, pub arg: Arg, pub now: i64 }
+
+#[derive(Drop, Clone)]
+pub struct FieldDecl { pub name: Name, pub ty: Ty }
+
+#[derive(Drop, Clone)]
+pub struct MsgDecl { pub name: Name, pub payload: Payload }
+
+#[derive(Clone, Copy)]
+pub struct EInt { id: u32 }
+#[derive(Clone, Copy)]
+pub struct EBool { id: u32 }
+#[derive(Clone, Copy)]
+pub struct EStr { id: u32 }
+#[derive(Clone, Copy)]
+pub struct EInts { id: u32 }
+#[derive(Clone, Copy)]
+pub struct EStrs { id: u32 }
+
+#[derive(Clone, Copy)]
+pub struct FInt { ix: u32 }
+#[derive(Clone, Copy)]
+pub struct FBool { ix: u32 }
+#[derive(Clone, Copy)]
+pub struct FStr { ix: u32 }
+#[derive(Clone, Copy)]
+pub struct FInts { ix: u32 }
+#[derive(Clone, Copy)]
+pub struct FStrs { ix: u32 }
+
+#[derive(Clone, Copy)]
+pub struct Msg { tag: u32, ghost small: { tag ≤ 4096 } }
+#[derive(Clone, Copy)]
+pub struct MsgInt { tag: u32, ghost small: { tag ≤ 4096 } }
+#[derive(Clone, Copy)]
+pub struct MsgStr { tag: u32, ghost small: { tag ≤ 4096 } }
+#[derive(Clone, Copy)]
+pub struct MsgTag { tag: u32, ghost small: { tag ≤ 4096 } }
+
+impl Msg {
+    #[total]
+    pub fn tag(self) -> MsgTag {
+        MsgTag { tag: self.tag }
+    }
+}
+impl MsgInt {
+    #[total]
+    pub fn tag(self) -> MsgTag {
+        MsgTag { tag: self.tag }
+    }
+}
+impl MsgStr {
+    #[total]
+    pub fn tag(self) -> MsgTag {
+        MsgTag { tag: self.tag }
+    }
+}
+
+/// A message whose payload is a record of one `Shape` (`shape` indexes the builder's shapes).
+#[derive(Clone, Copy)]
+pub struct MsgRec { tag: u32, shape: u32, ghost small: { tag ≤ 4096 } }
+/// A message whose payload is a procedure error.
+#[derive(Clone, Copy)]
+pub struct MsgErr { tag: u32, ghost small: { tag ≤ 4096 } }
+/// One named argument of a `call`: `name` indexes strings(), `value` nodes().
+#[derive(Clone, Copy)]
+pub struct CallArg { name: u32, value: u32, ty: Ty }
+
+impl MsgRec {
+    #[total]
+    pub fn tag(self) -> MsgTag {
+        MsgTag { tag: self.tag }
+    }
+}
+impl MsgErr {
+    #[total]
+    pub fn tag(self) -> MsgTag {
+        MsgTag { tag: self.tag }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Set { spec: SetSpec }
+#[derive(Clone, Copy)]
+pub struct Effect { spec: EffectSpec }
+#[derive(Clone, Copy)]
+pub struct Attr { spec: AttrSpec }
+
+/// A balanced run of tokens. Private, so every `View` is balanced by construction.
+#[derive(Drop)]
+pub struct View {
+    tokens: Vec<Token>,
+}
+
+// ===========================================================================
+// §6.2 Integer primitives: the server's meaning of each operator.
+// Every operand is clamped first, so nothing below can overflow `i64`.
+// ===========================================================================
+
+#[total]
+fn clamp(x: i64) -> i64
+    ensures { result ≡ specs.clamp x }
+{
+    if x > MAX_INT {
+        MAX_INT
+    } else if x < 0 - MAX_INT {
+        0 - MAX_INT
+    } else {
+        x
+    }
+}
+
+#[total]
+fn int_add(a: i64, b: i64) -> i64
+    ensures { result ≡ specs.op_add a b }
+{
+    clamp(clamp(a) + clamp(b))
+}
+
+#[total]
+fn int_sub(a: i64, b: i64) -> i64
+    ensures { result ≡ specs.op_sub a b }
+{
+    clamp(clamp(a) - clamp(b))
+}
+
+#[total]
+fn int_abs(a: i64) -> i64
+    requires { specs.in_range a ≡ true }
+    ensures { result ≡ pos (specs.magnitude a) }
+{
+    if a < 0 { 0 - a } else { a }
+}
+
+/// Never forms a product above `MAX_INT`: `|a| > MAX_INT / |b|` exactly when
+/// `|a| * |b| > MAX_INT`.
+#[total]
+fn int_mul(a: i64, b: i64) -> i64
+    ensures { result ≡ specs.op_mul a b }
+{
+    let x = clamp(a);
+    let y = clamp(b);
+    if x == 0 || y == 0 {
+        return 0;
+    }
+    let ax = int_abs(x);
+    let ay = int_abs(y);
+    let negative = (x < 0) != (y < 0);
+    if ax > MAX_INT / ay {
+        if negative { 0 - MAX_INT } else { MAX_INT }
+    } else {
+        x * y
+    }
+}
+
+#[total]
+fn int_div(a: i64, b: i64) -> i64
+    ensures { result ≡ specs.op_div a b }
+{
+    let x = clamp(a);
+    let y = clamp(b);
+    if y == 0 { 0 } else { x / y }
+}
+
+#[total]
+fn int_rem(a: i64, b: i64) -> i64
+    ensures { result ≡ specs.op_rem a b }
+{
+    let x = clamp(a);
+    let y = clamp(b);
+    if y == 0 { 0 } else { x % y }
+}
+
+#[total]
+fn int_neg(a: i64) -> i64
+    ensures { result ≡ specs.op_neg a }
+{
+    0 - clamp(a)
+}
+
+/// The decimal digits of `n`, most significant first (`specs.digits n`).
+/// The first loop follows `specs.digits_fuel`: least significant digit first,
+/// at most 20 steps (every `u64` has at most 20 digits).
+#[total]
+fn push_digits(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.digits n }
+{
+    let mut rev: Vec<u8> = Vec::new();
+    let mut v = n;
+    let mut fuel: u32 = 20;
+    while fuel > 0 {
+        if v < 10 {
+            rev.push(48 + v as u8);
+            fuel = 0;
+        } else {
+            rev.push(48 + (v % 10) as u8);
+            v = v / 10;
+            fuel -= 1;
+        }
+    }
+    let mut i = rev.len();
+    while i > 0 {
+        i -= 1;
+        out.push(rev[i]);
+    }
+}
+
+/// Decimal digits, `-` for negatives (as JavaScript's `String(n)` for a safe integer).
+#[total]
+fn push_decimal(out: &mut Vec<u8>, n: i64)
+    ensures { out.new ≡ out.old ++ specs.show n }
+{
+    let x = clamp(n);
+    if x < 0 {
+        out.push(45);
+    }
+    push_digits(out, int_abs(x) as u64);
+}
+
+#[total]
+fn show_int(n: i64) -> Vec<u8>
+    ensures { result ≡ specs.show n }
+{
+    let mut out = Vec::new();
+    push_decimal(&mut out, n);
+    out
+}
+
+/// At least two digits: `pad2(-5) = "-05"`, `pad2(7) = "07"`, `pad2(123) = "123"`.
+#[total]
+fn pad2_int(n: i64) -> Vec<u8>
+    ensures { result ≡ specs.pad2 n }
+{
+    let x = clamp(n);
+    let mut out = Vec::new();
+    if x < 0 {
+        out.push(45);
+    }
+    let v = int_abs(x);
+    if v < 10 {
+        out.push(48);
+    }
+    push_digits(&mut out, v as u64);
+    out
+}
+
+#[total]
+fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.bytes_eq a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn copy_bytes(a: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now }
+{
+    let mut out = Vec::new();
+    for &b in a {
+        out.push(b);
+    }
+    out
+}
+
+// Typed reads of a value: the wrong variant reads as the type's default.
+#[total]
+fn as_int(v: &Value) -> i64
+    ensures { result ≡ specs.as_int (specs.embed_value v.now) }
+{
+    match v {
+        Value::Int(n) => clamp(*n),
+        _ => 0,
+    }
+}
+
+#[total]
+fn as_bool(v: &Value) -> bool
+    ensures { result ≡ specs.as_bool (specs.embed_value v.now) }
+{
+    match v {
+        Value::Bool(b) => *b,
+        _ => false,
+    }
+}
+
+#[total]
+fn as_str(v: &Value) -> &[u8]
+    ensures { result.now ≡ specs.as_str (specs.embed_value v.now) }
+{
+    match v {
+        Value::Str(s) => s.as_slice(),
+        _ => &[],
+    }
+}
+
+#[total]
+fn value_ty(v: &Value) -> Ty
+    ensures { specs.embed_ty result ≡ specs.value_ty (specs.embed_value v.now) }
+{
+    match v {
+        Value::Int(_) => Ty::Int,
+        Value::Bool(_) => Ty::Bool,
+        Value::Str(_) => Ty::Str,
+        Value::Ints(_) => Ty::Ints,
+        Value::Strs(_) => Ty::Strs,
+    }
+}
+
+#[total]
+fn default_value(ty: Ty) -> Value
+    ensures { specs.embed_value result ≡ specs.default_value (specs.embed_ty ty) }
+{
+    match ty {
+        Ty::Int => Value::Int(0),
+        Ty::Bool => Value::Bool(false),
+        Ty::Str => Value::Str(Vec::new()),
+        Ty::Ints => Value::Ints(Vec::new()),
+        Ty::Strs => Value::Strs(Vec::new()),
+    }
+}
+
+#[total]
+fn list_len(v: &Value) -> usize
+    ensures { (result ≡ specs.list_len (specs.embed_value v.now)) × (result < 2 ^ 63) }
+{
+    match v {
+        Value::Ints(xs) => xs.as_slice().len(),
+        Value::Strs(xs) => xs.as_slice().len(),
+        _ => 0,
+    }
+}
+
+/// The `k`-th element of a list as a scalar value (`Int(0)` if out of range or not a list).
+#[total]
+fn list_item(v: &Value, k: usize) -> Value
+    ensures { specs.embed_value result ≡ specs.list_item (specs.embed_value v.now) k }
+{
+    match v {
+        Value::Ints(xs) => {
+            if k < xs.len() { Value::Int(clamp(xs[k])) } else { Value::Int(0) }
+        }
+        Value::Strs(xs) => {
+            if k < xs.len() { Value::Str(copy_bytes(xs[k].as_slice())) } else { Value::Str(Vec::new()) }
+        }
+        _ => Value::Int(0),
+    }
+}
+
+/// `Eq` on same-typed scalars. Lists never reach here in a checked island.
+#[total]
+fn value_eq(a: &Value, b: &Value) -> bool
+    ensures { result ≡ specs.value_eq (specs.embed_value a.now) (specs.embed_value b.now) }
+{
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => clamp(*x) == clamp(*y),
+        (Value::Bool(x), Value::Bool(y)) => *x == *y,
+        (Value::Str(x), Value::Str(y)) => bytes_eq(x.as_slice(), y.as_slice()),
+        _ => false,
+    }
+}
+
+/// `Push`: append, never mutating the operand.
+#[total]
+fn list_push(list: &Value, x: &Value) -> Value
+    ensures { specs.embed_value result ≡ specs.list_push (specs.embed_value list.now) (specs.embed_value x.now) }
+{
+    match list {
+        Value::Ints(xs) => {
+            let mut out = Vec::new();
+            for &v in xs.iter() {
+                out.push(v);
+            }
+            out.push(as_int(x));
+            Value::Ints(out)
+        }
+        Value::Strs(xs) => {
+            let mut out = Vec::new();
+            for s in xs.iter() {
+                out.push(copy_bytes(s.as_slice()));
+            }
+            out.push(copy_bytes(as_str(x)));
+            Value::Strs(out)
+        }
+        _ => list.clone(),
+    }
+}
+
+/// `RemoveAt`: unchanged if `i` is out of range.
+#[total]
+fn list_remove(list: &Value, i: i64) -> Value
+    ensures { specs.embed_value result ≡ specs.list_remove_z (specs.embed_value list.now) i }
+{
+    match list {
+        Value::Ints(xs) => {
+            let mut out = Vec::new();
+            let mut j = 0;
+            while j < xs.len() {
+                if i < 0 || (i as u64) != (j as u64) {
+                    out.push(xs[j]);
+                }
+                j += 1;
+            }
+            Value::Ints(out)
+        }
+        Value::Strs(xs) => {
+            let mut out = Vec::new();
+            let mut j = 0;
+            while j < xs.len() {
+                if i < 0 || (i as u64) != (j as u64) {
+                    out.push(copy_bytes(xs[j].as_slice()));
+                }
+                j += 1;
+            }
+            Value::Strs(out)
+        }
+        _ => list.clone(),
+    }
+}
+
+/// `Nth`: the element, or 0 / "" out of range.
+#[total]
+fn list_nth(list: &Value, i: i64) -> Value
+    ensures { specs.embed_value result ≡ specs.list_nth_z (specs.embed_value list.now) i }
+{
+    if i < 0 || (i as u64) >= (list_len(list) as u64) {
+        return match list {
+            Value::Strs(_) => Value::Str(Vec::new()),
+            _ => Value::Int(0),
+        };
+    }
+    list_item(list, i as usize)
+}
+
+// ===========================================================================
+// §4.3 Builder
+// ===========================================================================
+
+#[derive(Drop)]
+pub struct Builder {
+    name: Name,
+    fields: Vec<FieldDecl>,
+    msgs: Vec<MsgDecl>,
+    nodes: Vec<Node>,
+    strings: Vec<Vec<u8>>,
+    hrefs: Vec<Href>,
+    ids: Vec<Name>,
+    attrs: Vec<AttrSpec>,
+    /// The tag of each `on` call, beside its `Arm` (ranges into `sets`/`effects`).
+    arm_tags: Vec<u32>,
+    arm_list: Vec<Arm>,
+    sets: Vec<SetSpec>,
+    effects: Vec<EffectSpec>,
+    subs: Vec<SubSpec>,
+    mount: i32,
+    mount_calls: u32,
+    too_large: bool,
+    error: Option<CheckError>,
+    shapes: Vec<Shape>,
+    procs: Vec<ProcSig>,
+    chans: Vec<ChanSig>,
+    calls: Vec<CallSpec>,
+    call_args: Vec<u32>,
+    listens: Vec<ListenSpec>,
+    /// Paths with one hole, for `ReloadAt` (§12.2).
+    holes: Vec<PathHole>,
+    /// The `ids()` index named by each `label_for`; each must be on a control (§12.1).
+    label_ids: Vec<u32>,
+    // Every table that hands out a u32 index stays within MAX_NODES (`room`).
+    ghost small: { length msgs ≤ 4096 × length ids ≤ 4096 × length shapes ≤ 4096 × length procs ≤ 4096 },
+}
+
+/// Keeps the first error the builder records. (A free function over the one
+/// field it changes, so proofs see that the builder's tables are untouched.)
+#[total]
+fn record(error: &mut Option<CheckError>, e: CheckError) {
+    if error.is_none() {
+        *error = Some(e);
+    }
+}
+
+/// Whether a table of length `len` may grow; past the cap, the builder stops
+/// recording (sets `too_large`).
+#[total]
+fn room(too_large: &mut bool, len: usize) -> bool
+    ensures { result ≡ true → len < 4096 }
+{
+    if len >= MAX_NODES {
+        *too_large = true;
+        return false;
+    }
+    true
+}
+
+/// The index a handle gets once the builder has stopped recording; never valid.
+const FULL: u32 = 4096;
+
+impl Builder {
+    pub fn new(name: Name) -> Builder {
+        Builder {
+            name,
+            fields: Vec::new(),
+            msgs: Vec::new(),
+            nodes: Vec::new(),
+            strings: Vec::new(),
+            hrefs: Vec::new(),
+            ids: Vec::new(),
+            attrs: Vec::new(),
+            arm_tags: Vec::new(),
+            arm_list: Vec::new(),
+            sets: Vec::new(),
+            effects: Vec::new(),
+            subs: Vec::new(),
+            mount: -1,
+            mount_calls: 0,
+            too_large: false,
+            error: None,
+            shapes: Vec::new(),
+            procs: Vec::new(),
+            chans: Vec::new(),
+            calls: Vec::new(),
+            call_args: Vec::new(),
+            listens: Vec::new(),
+            holes: Vec::new(),
+            label_ids: Vec::new(),
+        }
+    }
+
+    #[total]
+    fn node(&mut self, n: Node) -> u32 {
+        if !room(&mut self.too_large, self.nodes.len()) {
+            return FULL;
+        }
+        self.nodes.push(n);
+        (self.nodes.len() - 1) as u32
+    }
+
+    #[total]
+    fn string(&mut self, text: &[u8]) -> u32 {
+        if !room(&mut self.too_large, self.strings.len()) {
+            return FULL;
+        }
+        self.strings.push(copy_bytes(text));
+        (self.strings.len() - 1) as u32
+    }
+
+    #[total]
+    fn field(&mut self, name: Name, ty: Ty) -> u32 {
+        if !room(&mut self.too_large, self.fields.len()) {
+            return FULL;
+        }
+        self.fields.push(FieldDecl { name, ty });
+        (self.fields.len() - 1) as u32
+    }
+
+    #[total]
+    fn message(&mut self, name: Name, payload: Payload) -> u32
+        ensures { result ≤ 4096 }
+    {
+        if !room(&mut self.too_large, self.msgs.len()) {
+            return FULL;
+        }
+        self.msgs.push(MsgDecl { name, payload });
+        (self.msgs.len() - 1) as u32
+    }
+
+    /// Interns an id: the same `Name` always gets the same `ids()` index.
+    #[total]
+    fn intern_id(&mut self, id: &Name) -> u32 {
+        let mut i = 0;
+        while i < self.ids.len() {
+            if bytes_eq(self.ids[i].as_bytes(), id.as_bytes()) {
+                return i as u32;
+            }
+            i += 1;
+        }
+        if !room(&mut self.too_large, self.ids.len()) {
+            return FULL;
+        }
+        self.ids.push(id.clone());
+        (self.ids.len() - 1) as u32
+    }
+
+    /// A message handle's payload, checked when it is used for an argument read.
+    #[total]
+    fn check_msg(&mut self, tag: u32, want: Payload) {
+        let t = tag as usize;
+        if t >= self.msgs.len() {
+            record(&mut self.error, CheckError::BadHandle);
+            return;
+        }
+        let ok = payload_eq(self.msgs[t].payload, want);
+        if !ok {
+            record(&mut self.error, CheckError::BadHandle);
+        }
+    }
+
+    // --- model and messages --------------------------------------------------
+
+    #[total]
+    pub fn field_int(&mut self, name: Name) -> FInt { FInt { ix: self.field(name, Ty::Int) } }
+    #[total]
+    pub fn field_bool(&mut self, name: Name) -> FBool { FBool { ix: self.field(name, Ty::Bool) } }
+    #[total]
+    pub fn field_str(&mut self, name: Name) -> FStr { FStr { ix: self.field(name, Ty::Str) } }
+    #[total]
+    pub fn field_ints(&mut self, name: Name) -> FInts { FInts { ix: self.field(name, Ty::Ints) } }
+    #[total]
+    pub fn field_strs(&mut self, name: Name) -> FStrs { FStrs { ix: self.field(name, Ty::Strs) } }
+
+    #[total]
+    pub fn msg(&mut self, name: Name) -> Msg { Msg { tag: self.message(name, Payload::None) } }
+    #[total]
+    pub fn msg_int(&mut self, name: Name) -> MsgInt { MsgInt { tag: self.message(name, Payload::Int) } }
+    #[total]
+    pub fn msg_str(&mut self, name: Name) -> MsgStr { MsgStr { tag: self.message(name, Payload::Str) } }
+
+    /// A message whose payload is a record of `shape` (a reply or a channel event).
+    #[total]
+    pub fn msg_rec(&mut self, name: Name, shape: &Shape) -> MsgRec {
+        let k = self.intern_shape(shape);
+        let tag = self.message(name, Payload::Rec(k));
+        MsgRec { tag, shape: k }
+    }
+    /// A message whose payload is a procedure error.
+    #[total]
+    pub fn msg_err(&mut self, name: Name) -> MsgErr { MsgErr { tag: self.message(name, Payload::Err) } }
+
+    /// Interns a message shape: equal shapes (`shape_eq`) share one `shapes()` index.
+    #[total]
+    fn intern_shape(&mut self, shape: &Shape) -> u32 {
+        let mut i = 0;
+        while i < self.shapes.len() {
+            if wire::shape_eq(&self.shapes[i], shape) {
+                return i as u32;
+            }
+            i += 1;
+        }
+        if !room(&mut self.too_large, self.shapes.len()) {
+            return FULL;
+        }
+        self.shapes.push(shape.clone());
+        (self.shapes.len() - 1) as u32
+    }
+
+    /// Records `BadHandle` unless `m` is a record message whose shape has `field` at type `want`.
+    #[total]
+    fn check_rec_field(&mut self, m: MsgRec, field: &[u8], want: Ty) {
+        self.check_msg(m.tag, Payload::Rec(m.shape));
+        let k = m.shape as usize;
+        let ok = if k < self.shapes.len() {
+            match self.shapes[k].index_of(field) {
+                Some(i) => match self.shapes[k].ty(i) {
+                    Some(t) => ty_eq(t, want),
+                    None => false,
+                },
+                None => false,
+            }
+        } else {
+            false
+        };
+        if !ok {
+            record(&mut self.error, CheckError::BadHandle);
+        }
+    }
+
+    // --- leaves ---------------------------------------------------------------
+
+    #[total]
+    pub fn int(&mut self, n: i64) -> EInt { EInt { id: self.node(Node::Int(n)) } }
+    #[total]
+    pub fn bool(&mut self, b: bool) -> EBool { EBool { id: self.node(Node::Bool(b)) } }
+    #[total]
+    pub fn str(&mut self, text: &[u8]) -> EStr {
+        let s = self.string(text);
+        EStr { id: self.node(Node::Str(s)) }
+    }
+    #[total]
+    pub fn empty_ints(&mut self) -> EInts { EInts { id: self.node(Node::EmptyInts) } }
+    #[total]
+    pub fn empty_strs(&mut self) -> EStrs { EStrs { id: self.node(Node::EmptyStrs) } }
+
+    #[total]
+    pub fn get_int(&mut self, f: FInt) -> EInt { EInt { id: self.node(Node::Field(f.ix)) } }
+    #[total]
+    pub fn get_bool(&mut self, f: FBool) -> EBool { EBool { id: self.node(Node::Field(f.ix)) } }
+    #[total]
+    pub fn get_str(&mut self, f: FStr) -> EStr { EStr { id: self.node(Node::Field(f.ix)) } }
+    #[total]
+    pub fn get_ints(&mut self, f: FInts) -> EInts { EInts { id: self.node(Node::Field(f.ix)) } }
+    #[total]
+    pub fn get_strs(&mut self, f: FStrs) -> EStrs { EStrs { id: self.node(Node::Field(f.ix)) } }
+
+    #[total]
+    pub fn now(&mut self) -> EInt { EInt { id: self.node(Node::Now) } }
+    #[total]
+    pub fn arg_int(&mut self, m: MsgInt) -> EInt {
+        self.check_msg(m.tag, Payload::Int);
+        EInt { id: self.node(Node::ArgInt) }
+    }
+    #[total]
+    pub fn arg_str(&mut self, m: MsgStr) -> EStr {
+        self.check_msg(m.tag, Payload::Str);
+        EStr { id: self.node(Node::ArgStr) }
+    }
+    /// Field `field` of a record message's payload (0, false or empty for another payload).
+    #[total]
+    pub fn rec_int(&mut self, m: MsgRec, field: &[u8]) -> EInt {
+        self.check_rec_field(m, field, Ty::Int);
+        let s = self.string(field);
+        EInt { id: self.node(Node::RecInt(s)) }
+    }
+    #[total]
+    pub fn rec_bool(&mut self, m: MsgRec, field: &[u8]) -> EBool {
+        self.check_rec_field(m, field, Ty::Bool);
+        let s = self.string(field);
+        EBool { id: self.node(Node::RecBool(s)) }
+    }
+    #[total]
+    pub fn rec_str(&mut self, m: MsgRec, field: &[u8]) -> EStr {
+        self.check_rec_field(m, field, Ty::Str);
+        let s = self.string(field);
+        EStr { id: self.node(Node::RecStr(s)) }
+    }
+    #[total]
+    pub fn rec_ints(&mut self, m: MsgRec, field: &[u8]) -> EInts {
+        self.check_rec_field(m, field, Ty::Ints);
+        let s = self.string(field);
+        EInts { id: self.node(Node::RecInts(s)) }
+    }
+    #[total]
+    pub fn rec_strs(&mut self, m: MsgRec, field: &[u8]) -> EStrs {
+        self.check_rec_field(m, field, Ty::Strs);
+        let s = self.string(field);
+        EStrs { id: self.node(Node::RecStrs(s)) }
+    }
+    /// The `ERR_*` code of an error payload; 0 for any other payload.
+    #[total]
+    pub fn err_code(&mut self, m: MsgErr) -> EInt {
+        self.check_msg(m.tag, Payload::Err);
+        EInt { id: self.node(Node::ErrCode) }
+    }
+    /// The message of the first issue on `field` ("" = base) of an error payload, else "".
+    #[total]
+    pub fn err_issue(&mut self, m: MsgErr, field: &[u8]) -> EStr {
+        self.check_msg(m.tag, Payload::Err);
+        let s = self.string(field);
+        EStr { id: self.node(Node::ErrIssue(s)) }
+    }
+    #[total]
+    pub fn item_int(&mut self) -> EInt { EInt { id: self.node(Node::ItemInt) } }
+    #[total]
+    pub fn item_str(&mut self) -> EStr { EStr { id: self.node(Node::ItemStr) } }
+    #[total]
+    pub fn index(&mut self) -> EInt { EInt { id: self.node(Node::Index) } }
+
+    // --- operators --------------------------------------------------------------
+
+    #[total]
+    fn bin(&mut self, op: BinOp, a: u32, b: u32) -> u32 { self.node(Node::Bin(op, a, b)) }
+    #[total]
+    fn un(&mut self, op: UnOp, a: u32) -> u32 { self.node(Node::Un(op, a)) }
+
+    #[total]
+    pub fn add(&mut self, a: EInt, b: EInt) -> EInt { EInt { id: self.bin(BinOp::Add, a.id, b.id) } }
+    #[total]
+    pub fn sub(&mut self, a: EInt, b: EInt) -> EInt { EInt { id: self.bin(BinOp::Sub, a.id, b.id) } }
+    #[total]
+    pub fn mul(&mut self, a: EInt, b: EInt) -> EInt { EInt { id: self.bin(BinOp::Mul, a.id, b.id) } }
+    #[total]
+    pub fn div(&mut self, a: EInt, b: EInt) -> EInt { EInt { id: self.bin(BinOp::Div, a.id, b.id) } }
+    #[total]
+    pub fn rem(&mut self, a: EInt, b: EInt) -> EInt { EInt { id: self.bin(BinOp::Rem, a.id, b.id) } }
+    #[total]
+    pub fn min(&mut self, a: EInt, b: EInt) -> EInt { EInt { id: self.bin(BinOp::Min, a.id, b.id) } }
+    #[total]
+    pub fn max(&mut self, a: EInt, b: EInt) -> EInt { EInt { id: self.bin(BinOp::Max, a.id, b.id) } }
+    #[total]
+    pub fn neg(&mut self, a: EInt) -> EInt { EInt { id: self.un(UnOp::Neg, a.id) } }
+
+    #[total]
+    pub fn lt(&mut self, a: EInt, b: EInt) -> EBool { EBool { id: self.bin(BinOp::Lt, a.id, b.id) } }
+    #[total]
+    pub fn le(&mut self, a: EInt, b: EInt) -> EBool { EBool { id: self.bin(BinOp::Le, a.id, b.id) } }
+    #[total]
+    pub fn gt(&mut self, a: EInt, b: EInt) -> EBool { EBool { id: self.bin(BinOp::Gt, a.id, b.id) } }
+    #[total]
+    pub fn ge(&mut self, a: EInt, b: EInt) -> EBool { EBool { id: self.bin(BinOp::Ge, a.id, b.id) } }
+    #[total]
+    pub fn eq_int(&mut self, a: EInt, b: EInt) -> EBool { EBool { id: self.bin(BinOp::Eq, a.id, b.id) } }
+    #[total]
+    pub fn ne_int(&mut self, a: EInt, b: EInt) -> EBool { EBool { id: self.bin(BinOp::Ne, a.id, b.id) } }
+    #[total]
+    pub fn eq_str(&mut self, a: EStr, b: EStr) -> EBool { EBool { id: self.bin(BinOp::Eq, a.id, b.id) } }
+    #[total]
+    pub fn ne_str(&mut self, a: EStr, b: EStr) -> EBool { EBool { id: self.bin(BinOp::Ne, a.id, b.id) } }
+    #[total]
+    pub fn eq_bool(&mut self, a: EBool, b: EBool) -> EBool { EBool { id: self.bin(BinOp::Eq, a.id, b.id) } }
+    #[total]
+    pub fn ne_bool(&mut self, a: EBool, b: EBool) -> EBool { EBool { id: self.bin(BinOp::Ne, a.id, b.id) } }
+
+    #[total]
+    pub fn not(&mut self, a: EBool) -> EBool { EBool { id: self.un(UnOp::Not, a.id) } }
+    #[total]
+    pub fn and(&mut self, a: EBool, b: EBool) -> EBool { EBool { id: self.bin(BinOp::And, a.id, b.id) } }
+    #[total]
+    pub fn or(&mut self, a: EBool, b: EBool) -> EBool { EBool { id: self.bin(BinOp::Or, a.id, b.id) } }
+
+    #[total]
+    pub fn if_int(&mut self, c: EBool, a: EInt, b: EInt) -> EInt { EInt { id: self.node(Node::If(c.id, a.id, b.id)) } }
+    #[total]
+    pub fn if_bool(&mut self, c: EBool, a: EBool, b: EBool) -> EBool { EBool { id: self.node(Node::If(c.id, a.id, b.id)) } }
+    #[total]
+    pub fn if_str(&mut self, c: EBool, a: EStr, b: EStr) -> EStr { EStr { id: self.node(Node::If(c.id, a.id, b.id)) } }
+    #[total]
+    pub fn if_ints(&mut self, c: EBool, a: EInts, b: EInts) -> EInts { EInts { id: self.node(Node::If(c.id, a.id, b.id)) } }
+    #[total]
+    pub fn if_strs(&mut self, c: EBool, a: EStrs, b: EStrs) -> EStrs { EStrs { id: self.node(Node::If(c.id, a.id, b.id)) } }
+
+    #[total]
+    pub fn show(&mut self, a: EInt) -> EStr { EStr { id: self.un(UnOp::Show, a.id) } }
+    #[total]
+    pub fn pad2(&mut self, a: EInt) -> EStr { EStr { id: self.un(UnOp::Pad2, a.id) } }
+    #[total]
+    pub fn concat(&mut self, a: EStr, b: EStr) -> EStr { EStr { id: self.bin(BinOp::Concat, a.id, b.id) } }
+    #[total]
+    pub fn is_empty(&mut self, a: EStr) -> EBool { EBool { id: self.un(UnOp::IsEmpty, a.id) } }
+    /// The UTF-8 byte count.
+    #[total]
+    pub fn utf8_len(&mut self, a: EStr) -> EInt { EInt { id: self.un(UnOp::Utf8Len, a.id) } }
+    /// Exactly `-?[0-9]{1,15}`.
+    #[total]
+    pub fn is_int(&mut self, a: EStr) -> EBool { EBool { id: self.un(UnOp::IsInt, a.id) } }
+    /// The decimal value if `is_int`, else 0.
+    #[total]
+    pub fn to_int(&mut self, a: EStr) -> EInt { EInt { id: self.un(UnOp::ToInt, a.id) } }
+    #[total]
+    pub fn len_ints(&mut self, a: EInts) -> EInt { EInt { id: self.un(UnOp::Len, a.id) } }
+    #[total]
+    pub fn len_strs(&mut self, a: EStrs) -> EInt { EInt { id: self.un(UnOp::Len, a.id) } }
+    #[total]
+    pub fn push_int(&mut self, a: EInts, x: EInt) -> EInts { EInts { id: self.bin(BinOp::Push, a.id, x.id) } }
+    #[total]
+    pub fn push_str(&mut self, a: EStrs, x: EStr) -> EStrs { EStrs { id: self.bin(BinOp::Push, a.id, x.id) } }
+    #[total]
+    pub fn remove_int(&mut self, a: EInts, i: EInt) -> EInts { EInts { id: self.bin(BinOp::RemoveAt, a.id, i.id) } }
+    #[total]
+    pub fn remove_str(&mut self, a: EStrs, i: EInt) -> EStrs { EStrs { id: self.bin(BinOp::RemoveAt, a.id, i.id) } }
+    #[total]
+    pub fn nth_int(&mut self, a: EInts, i: EInt) -> EInt { EInt { id: self.bin(BinOp::Nth, a.id, i.id) } }
+    #[total]
+    pub fn nth_str(&mut self, a: EStrs, i: EInt) -> EStr { EStr { id: self.bin(BinOp::Nth, a.id, i.id) } }
+
+    // --- update -------------------------------------------------------------------
+
+    #[total]
+    pub fn set_int(&mut self, f: FInt, v: EInt) -> Set { Set { spec: SetSpec { field: f.ix, value: v.id } } }
+    #[total]
+    pub fn set_bool(&mut self, f: FBool, v: EBool) -> Set { Set { spec: SetSpec { field: f.ix, value: v.id } } }
+    #[total]
+    pub fn set_str(&mut self, f: FStr, v: EStr) -> Set { Set { spec: SetSpec { field: f.ix, value: v.id } } }
+    #[total]
+    pub fn set_ints(&mut self, f: FInts, v: EInts) -> Set { Set { spec: SetSpec { field: f.ix, value: v.id } } }
+    #[total]
+    pub fn set_strs(&mut self, f: FStrs, v: EStrs) -> Set { Set { spec: SetSpec { field: f.ix, value: v.id } } }
+
+    #[total]
+    fn opt_tag(&mut self, m: Option<MsgTag>) -> i32 {
+        match m {
+            None => -1,
+            Some(t) => {
+                if (t.tag as usize) < MAX_NODES {
+                    t.tag as i32
+                } else {
+                    record(&mut self.error, CheckError::BadHandle);
+                    -1
+                }
+            }
+        }
+    }
+
+    #[total]
+    pub fn refresh(&mut self, form: &Name, target: &Name, ok: Option<MsgTag>, fail: Option<MsgTag>) -> Effect {
+        let f = self.intern_id(form);
+        let t = self.intern_id(target);
+        let ok = self.opt_tag(ok);
+        let fail = self.opt_tag(fail);
+        Effect { spec: EffectSpec::Refresh { form: f, target: t, ok, fail } }
+    }
+
+    // --- procedures and channels ------------------------------------------------
+
+    #[total]
+    pub fn with_int(&mut self, name: &[u8], v: EInt) -> CallArg { CallArg { name: self.string(name), value: v.id, ty: Ty::Int } }
+    #[total]
+    pub fn with_bool(&mut self, name: &[u8], v: EBool) -> CallArg { CallArg { name: self.string(name), value: v.id, ty: Ty::Bool } }
+    #[total]
+    pub fn with_str(&mut self, name: &[u8], v: EStr) -> CallArg { CallArg { name: self.string(name), value: v.id, ty: Ty::Str } }
+    #[total]
+    pub fn with_ints(&mut self, name: &[u8], v: EInts) -> CallArg { CallArg { name: self.string(name), value: v.id, ty: Ty::Ints } }
+    #[total]
+    pub fn with_strs(&mut self, name: &[u8], v: EStrs) -> CallArg { CallArg { name: self.string(name), value: v.id, ty: Ty::Strs } }
+
+    /// `procs()` holds each signature once, in first-use order; the same name with another hash is `BadCall`.
+    #[total]
+    fn intern_proc(&mut self, proc: &ProcSig) -> u32 {
+        let mut i = 0;
+        while i < self.procs.len() {
+            if wire::same_name(self.procs[i].name(), proc.name()) {
+                if !bytes_eq(self.procs[i].hash(), proc.hash()) {
+                    record(&mut self.error, CheckError::BadCall);
+                }
+                return i as u32;
+            }
+            i += 1;
+        }
+        if !room(&mut self.too_large, self.procs.len()) {
+            return FULL;
+        }
+        self.procs.push(proc.clone());
+        (self.procs.len() - 1) as u32
+    }
+
+    /// The arguments in `proc.args()` order, or `None` unless every field is named exactly once at its type.
+    #[total]
+    fn order_call_args(&self, proc: &ProcSig, args: &[CallArg]) -> Option<Vec<u32>> {
+        let fields = proc.args().fields();
+        let mut used: Vec<bool> = Vec::new();
+        let mut a = 0;
+        while a < args.len() {
+            used.push(false);
+            a += 1;
+        }
+        let mut out: Vec<u32> = Vec::new();
+        for f in fields.iter() {
+            let mut found: Option<u32> = None;
+            let mut a = 0;
+            while a < args.len() && a < used.len() {
+                let si = args[a].name as usize;
+                if si < self.strings.len() && bytes_eq(self.strings[si].as_slice(), f.name.as_bytes()) {
+                    if used[a] || found.is_some() {
+                        return None;
+                    }
+                    if !wire::ty_of_bound_is(f.bound, args[a].ty) {
+                        return None;
+                    }
+                    used[a] = true;
+                    found = Some(args[a].value);
+                }
+                a += 1;
+            }
+            match found {
+                Some(v) => out.push(v),
+                None => return None,
+            }
+        }
+        for &u in used.iter() {
+            if !u {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    /// Call `proc` with `args` when `when` is true at dispatch; the reply dispatches `ok`
+    /// (a record of `proc.result()`), an error `fail`. A false `when` omits the effect.
+    #[total]
+    pub fn call(&mut self, proc: &ProcSig, when: EBool, args: Vec<CallArg>, ok: MsgRec, fail: MsgErr) -> Effect {
+        let p = self.intern_proc(proc);
+        let ordered = self.order_call_args(proc, args.as_slice());
+        // ok: a record message of the result shape.
+        self.check_msg(ok.tag, Payload::Rec(ok.shape));
+        let k = ok.shape as usize;
+        if k >= self.shapes.len() || !wire::shape_eq(&self.shapes[k], proc.result()) {
+            record(&mut self.error, CheckError::BadCall);
+        }
+        // fail: an error message.
+        let ft = fail.tag as usize;
+        if ft >= self.msgs.len() {
+            record(&mut self.error, CheckError::BadHandle);
+        } else if !payload_eq(self.msgs[ft].payload, Payload::Err) {
+            record(&mut self.error, CheckError::BadCall);
+        }
+        let bad = Effect { spec: EffectSpec::Call { call: FULL, ok: ok.tag as i32, fail: fail.tag as i32 } };
+        if self.calls.len() >= MAX_CALLS {
+            record(&mut self.error, CheckError::BadCall);
+            return bad;
+        }
+        let values = match ordered {
+            Some(v) => v,
+            None => {
+                record(&mut self.error, CheckError::BadCall);
+                return bad;
+            }
+        };
+        if !room(&mut self.too_large, self.call_args.len() + values.len()) {
+            return bad;
+        }
+        let args_start = self.call_args.len() as u32;
+        for v in values {
+            self.call_args.push(v);
+        }
+        self.calls.push(CallSpec { proc: p, when: when.id, args_start });
+        Effect { spec: EffectSpec::Call { call: (self.calls.len() - 1) as u32, ok: ok.tag as i32, fail: fail.tag as i32 } }
+    }
+
+    /// GET `href` as a fragment into the slot `target`, then dispatch `ok` or `fail`.
+    #[total]
+    pub fn reload(&mut self, target: &Name, href: &Href, ok: Option<MsgTag>, fail: Option<MsgTag>) -> Effect {
+        let t = self.intern_id(target);
+        let h = if room(&mut self.too_large, self.hrefs.len()) {
+            self.hrefs.push(href.clone());
+            (self.hrefs.len() - 1) as u32
+        } else {
+            FULL
+        };
+        let ok = self.opt_tag(ok);
+        let fail = self.opt_tag(fail);
+        Effect { spec: EffectSpec::Reload { target: t, href: h, ok, fail } }
+    }
+
+    #[total]
+    fn intern_hole(&mut self, hole: &PathHole) -> u32 {
+        if !room(&mut self.too_large, self.holes.len()) {
+            return FULL;
+        }
+        self.holes.push(hole.clone());
+        (self.holes.len() - 1) as u32
+    }
+
+    /// GET `path` with its hole filled by `value` (evaluated with the arm, so it may read the
+    /// message) into the slot `target`, then dispatch `ok` or `fail`. A negative `value` has no
+    /// path: `fail` is dispatched and nothing is fetched (client/DESIGN.md §12.2).
+    #[total]
+    pub fn reload_int(&mut self, target: &Name, path: &IntPath, value: EInt, ok: Option<MsgTag>, fail: Option<MsgTag>) -> Effect {
+        let t = self.intern_id(target);
+        let h = self.intern_hole(path.hole());
+        let ok = self.opt_tag(ok);
+        let fail = self.opt_tag(fail);
+        Effect { spec: EffectSpec::ReloadAt { target: t, hole: h, value: value.id, ok, fail } }
+    }
+
+    /// As `reload_int`, for a text hole: a value that is not a path segment (empty, `.`, `..`,
+    /// holding `/` or a backslash) has no path.
+    #[total]
+    pub fn reload_text(&mut self, target: &Name, path: &TextPath, value: EStr, ok: Option<MsgTag>, fail: Option<MsgTag>) -> Effect {
+        let t = self.intern_id(target);
+        let h = self.intern_hole(path.hole());
+        let ok = self.opt_tag(ok);
+        let fail = self.opt_tag(fail);
+        Effect { spec: EffectSpec::ReloadAt { target: t, hole: h, value: value.id, ok, fail } }
+    }
+
+    /// While `active` is true, dispatch `msg` with each event of `chan`, and `resync` (if any) when events were missed.
+    #[total]
+    pub fn listen(&mut self, chan: &ChanSig, active: EBool, msg: MsgRec, resync: Option<Msg>) {
+        if self.listens.len() >= MAX_LISTENS {
+            record(&mut self.error, CheckError::BadListen);
+            return;
+        }
+        let mut i = 0;
+        while i < self.chans.len() {
+            if wire::same_name(self.chans[i].name(), chan.name()) {
+                // The same channel twice, or one name with two hashes.
+                record(&mut self.error, CheckError::BadListen);
+                return;
+            }
+            i += 1;
+        }
+        self.check_msg(msg.tag, Payload::Rec(msg.shape));
+        let k = msg.shape as usize;
+        if k >= self.shapes.len() || !wire::shape_eq(&self.shapes[k], chan.event()) {
+            record(&mut self.error, CheckError::BadListen);
+        }
+        let resync_tag = match resync {
+            None => -1,
+            Some(m) => self.opt_tag(Some(m.tag())),
+        };
+        if !room(&mut self.too_large, self.chans.len()) {
+            return;
+        }
+        self.chans.push(chan.clone());
+        self.listens.push(ListenSpec { chan: (self.chans.len() - 1) as u32, active: active.id, msg: msg.tag, resync: resync_tag });
+    }
+
+    /// The arm of `msg`: its sets (all read the old model; the last set of a field wins) and effects.
+    #[total]
+    pub fn on(&mut self, msg: MsgTag, sets: Vec<Set>, effects: Vec<Effect>) {
+        if !room(&mut self.too_large, self.arm_tags.len()) || !room(&mut self.too_large, self.sets.len() + sets.len()) || !room(&mut self.too_large, self.effects.len() + effects.len()) {
+            return;
+        }
+        let sets_start = self.sets.len() as u32;
+        let effects_start = self.effects.len() as u32;
+        for s in sets {
+            self.sets.push(s.spec);
+        }
+        for e in effects {
+            self.effects.push(e.spec);
+        }
+        let arm = Arm {
+            sets_start,
+            sets_count: (self.sets.len() as u32) - sets_start,
+            effects_start,
+            effects_count: (self.effects.len() as u32) - effects_start,
+        };
+        self.arm_tags.push(msg.tag);
+        self.arm_list.push(arm);
+    }
+
+    /// Dispatch `msg` every `interval_ms` while `active` is true.
+    #[total]
+    pub fn every(&mut self, interval_ms: u32, active: EBool, msg: Msg) {
+        if !room(&mut self.too_large, self.subs.len()) {
+            return;
+        }
+        self.subs.push(SubSpec { interval_ms, active: active.id, msg: msg.tag });
+    }
+
+    /// Dispatched once after mounting. A second call is recorded as `DuplicateArm`.
+    #[total]
+    pub fn on_mount(&mut self, msg: Msg) {
+        self.mount_calls = if self.mount_calls < 2 { self.mount_calls + 1 } else { 2 };
+        if self.mount_calls > 1 {
+            record(&mut self.error, CheckError::DuplicateArm);
+        }
+        if (msg.tag as usize) < MAX_NODES {
+            self.mount = msg.tag as i32;
+        } else {
+            record(&mut self.error, CheckError::BadHandle);
+        }
+    }
+
+    // --- view -------------------------------------------------------------------------
+
+    /// `AttrName::For` is refused (`BadView`): use `label_for`, which `finish` checks.
+    #[total]
+    pub fn attr(&mut self, name: AttrName, value: &[u8]) -> Attr {
+        if is_for_name(name) {
+            record(&mut self.error, CheckError::BadView);
+        }
+        let s = self.string(value);
+        Attr { spec: AttrSpec::Static(name, s) }
+    }
+    /// `AttrName::For` is refused (`BadView`), as for `attr`.
+    #[total]
+    pub fn attr_dyn(&mut self, name: AttrName, value: EStr) -> Attr {
+        if is_for_name(name) {
+            record(&mut self.error, CheckError::BadView);
+        }
+        Attr { spec: AttrSpec::Dyn(name, value.id) }
+    }
+    /// `for="ID"`, for a `Tag::Label` element only. `finish` checks that `control` is the id of
+    /// an `input`, `textarea` or `select` in this view (`BadView` otherwise; client/DESIGN.md §12.1).
+    #[total]
+    pub fn label_for(&mut self, control: &Name) -> Attr {
+        let i = self.intern_id(control);
+        if room(&mut self.too_large, self.label_ids.len()) {
+            self.label_ids.push(i);
+        }
+        let s = self.string(control.as_bytes());
+        Attr { spec: AttrSpec::Static(AttrName::For, s) }
+    }
+    #[total]
+    pub fn flag(&mut self, flag: Flag, on: EBool) -> Attr { Attr { spec: AttrSpec::Flag(flag, on.id) } }
+    #[total]
+    pub fn url(&mut self, name: UrlAttr, href: &Href) -> Attr {
+        if !room(&mut self.too_large, self.hrefs.len()) {
+            return Attr { spec: AttrSpec::Url(name, FULL) };
+        }
+        self.hrefs.push(href.clone());
+        Attr { spec: AttrSpec::Url(name, (self.hrefs.len() - 1) as u32) }
+    }
+    #[total]
+    pub fn id(&mut self, id: &Name) -> Attr {
+        let i = self.intern_id(id);
+        Attr { spec: AttrSpec::Id(i) }
+    }
+    #[total]
+    pub fn on_click(&mut self, msg: Msg) -> Attr { Attr { spec: AttrSpec::On(Event::Click, msg.tag) } }
+    #[total]
+    pub fn on_submit(&mut self, msg: Msg) -> Attr { Attr { spec: AttrSpec::On(Event::Submit, msg.tag) } }
+    #[total]
+    pub fn on_input(&mut self, msg: MsgStr) -> Attr { Attr { spec: AttrSpec::On(Event::Input, msg.tag) } }
+
+    /// Stores the attributes contiguously and gives `(start, count)`.
+    #[total]
+    fn store_attrs(&mut self, attrs: Vec<Attr>) -> (u32, u32) {
+        if !room(&mut self.too_large, self.attrs.len() + attrs.len()) {
+            return (FULL, 0);
+        }
+        let start = self.attrs.len();
+        for a in attrs {
+            self.attrs.push(a.spec);
+        }
+        (start as u32, (self.attrs.len() - start) as u32)
+    }
+
+    /// `open`, the children's tokens in order, then `close` (if any).
+    #[total]
+    fn wrap(&mut self, open: Token, children: Vec<View>, close: Option<Token>) -> View {
+        let mut tokens = Vec::new();
+        tokens.push(open);
+        for child in children {
+            for t in child.tokens {
+                tokens.push(t);
+            }
+        }
+        match close {
+            Some(t) => tokens.push(t),
+            None => {}
+        }
+        if !room(&mut self.too_large, tokens.len()) {
+            return View { tokens: Vec::new() };
+        }
+        View { tokens }
+    }
+
+    #[total]
+    pub fn el(&mut self, tag: Tag, attrs: Vec<Attr>, children: Vec<View>) -> View {
+        let (s, c) = self.store_attrs(attrs);
+        self.wrap(Token::Open(tag, s, c), children, Some(Token::Close))
+    }
+    #[total]
+    pub fn void(&mut self, tag: VoidTag, attrs: Vec<Attr>) -> View {
+        let (s, c) = self.store_attrs(attrs);
+        self.wrap(Token::Void(tag, s, c), Vec::new(), None)
+    }
+    #[total]
+    pub fn slot(&mut self, tag: Tag, attrs: Vec<Attr>) -> View {
+        let (s, c) = self.store_attrs(attrs);
+        self.wrap(Token::Slot(tag, s, c), Vec::new(), None)
+    }
+    #[total]
+    pub fn text(&mut self, value: EStr) -> View {
+        self.wrap(Token::Text(value.id), Vec::new(), None)
+    }
+    #[total]
+    pub fn when(&mut self, cond: EBool, children: Vec<View>) -> View {
+        self.wrap(Token::When(cond.id), children, Some(Token::EndWhen))
+    }
+    #[total]
+    pub fn each_int(&mut self, list: EInts, key: Key, body: View) -> View {
+        let mut children = Vec::new();
+        children.push(body);
+        self.wrap(Token::Each(list.id, key), children, Some(Token::EndEach))
+    }
+    #[total]
+    pub fn each_str(&mut self, list: EStrs, key: Key, body: View) -> View {
+        let mut children = Vec::new();
+        children.push(body);
+        self.wrap(Token::Each(list.id, key), children, Some(Token::EndEach))
+    }
+
+    /// A fixed run of tokens as one view.
+    #[total]
+    fn run(&mut self, tokens: Vec<Token>) -> View {
+        if !room(&mut self.too_large, tokens.len()) {
+            return View { tokens: Vec::new() };
+        }
+        View { tokens }
+    }
+
+    /// `<textarea attrs>value</textarea>`: the value is the element's text. Bind it with
+    /// `on_input`, as an input. A `Value` attribute on it is `BadView` (client/DESIGN.md §12.1).
+    #[total]
+    pub fn textarea(&mut self, attrs: Vec<Attr>, value: EStr) -> View {
+        let (s, c) = self.store_attrs(attrs);
+        let mut tokens = Vec::new();
+        tokens.push(Token::Textarea(s, c, value.id));
+        self.run(tokens)
+    }
+
+    /// `<select attrs>` with one `<option value="v">label</option>` per element `v` of
+    /// `values` (label: the element of `labels` at the same index, `""` past its end), the
+    /// option whose value is `selected` marked `selected`. Bind it with `on_input`: the argument
+    /// is the chosen value. Inside an `each_*` it is `BadView` (client/DESIGN.md §12.1).
+    #[total]
+    pub fn select(&mut self, attrs: Vec<Attr>, values: EStrs, labels: EStrs, selected: EStr) -> View {
+        let (s, c) = self.store_attrs(attrs);
+        let item = self.item_str();
+        let index = self.index();
+        let label = self.nth_str(labels, index);
+        let chosen = self.eq_str(item, selected);
+        let mut option_attrs = Vec::new();
+        option_attrs.push(Attr { spec: AttrSpec::Dyn(AttrName::Value, item.id) });
+        option_attrs.push(Attr { spec: AttrSpec::Flag(Flag::Selected, chosen.id) });
+        let (os, _) = self.store_attrs(option_attrs);
+        let mut tokens = Vec::new();
+        tokens.push(Token::Select(s, c, values.id, labels.id, selected.id, os, label.id));
+        self.run(tokens)
+    }
+
+    // --- done ---------------------------------------------------------------------------
+
+    /// Checks everything on the stored form; the only way to get a `Checked`.
+    pub fn finish(self, view: View) -> Result<Checked, CheckError>
+        ensures { (c : _) → result ≡ Ok c → specs.well_formed_tables (specs.c_strs c) (specs.c_tys c) (specs.c_nodes c) ≡ true }
+    {
+        if self.too_large || view.tokens.len() > MAX_NODES {
+            return Err(CheckError::TooLarge);
+        }
+        match self.error {
+            Some(e) => return Err(e),
+            None => {}
+        }
+        // Names.
+        if has_duplicate_field(self.fields.as_slice()) || has_duplicate_msg(self.msgs.as_slice()) {
+            return Err(CheckError::DuplicateName);
+        }
+        // Nodes: one forward pass computing types and needs.
+        let (types, needs) = match type_nodes(self.nodes.as_slice(), self.fields.as_slice(), self.strings.len()) {
+            Ok(tn) => tn,
+            Err(e) => return Err(e),
+        };
+        // Arms, in tag order.
+        let arms = match order_arms(&self, types.as_slice(), needs.as_slice()) {
+            Ok(a) => a,
+            Err(e) => return Err(e),
+        };
+        // Subscriptions and mount.
+        match check_subs(&self, types.as_slice(), needs.as_slice()) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // Procedure calls and channel listens.
+        match check_calls(&self, types.as_slice(), needs.as_slice()) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match check_listens(&self, types.as_slice(), needs.as_slice()) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // The view, then the effects' ids against it.
+        let places = match check_view(&self, view.tokens.as_slice(), types.as_slice(), needs.as_slice()) {
+            Ok(p) => p,
+            Err(e) => return Err(e),
+        };
+        match check_selects(&self, view.tokens.as_slice()) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match check_labels(&self, places.as_slice()) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match check_effects(&self, places.as_slice(), types.as_slice(), needs.as_slice()) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(Checked {
+            name: self.name,
+            fields: self.fields,
+            msgs: self.msgs,
+            nodes: self.nodes,
+            types,
+            needs,
+            strings: self.strings,
+            hrefs: self.hrefs,
+            ids: self.ids,
+            arms,
+            sets: self.sets,
+            effects: self.effects,
+            subs: self.subs,
+            mount: self.mount,
+            tokens: view.tokens,
+            attrs: self.attrs,
+            shapes: self.shapes,
+            procs: self.procs,
+            chans: self.chans,
+            calls: self.calls,
+            call_args: self.call_args,
+            listens: self.listens,
+            holes: self.holes,
+        })
+    }
+}
+
+// ===========================================================================
+// §4.4 The checker
+// ===========================================================================
+
+#[derive(Clone, Copy)]
+pub enum CheckError {
+    TooLarge, BadHandle, IntOutOfRange, DuplicateName, DuplicateArm, DuplicateId, IllTyped,
+    NeedNotMet,
+    BadView,
+    BadEvent,
+    BadInterval,
+    BadEffect,
+    BadCall,
+    BadListen,
+}
+
+#[total]
+fn payload_eq(a: Payload, b: Payload) -> bool {
+    match (a, b) {
+        (Payload::None, Payload::None) => true,
+        (Payload::Int, Payload::Int) => true,
+        (Payload::Str, Payload::Str) => true,
+        (Payload::Rec(x), Payload::Rec(y)) => x == y,
+        (Payload::Err, Payload::Err) => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn has_duplicate_field(fields: &[FieldDecl]) -> bool {
+    let mut i = 0;
+    while i < fields.len() {
+        let mut j = i + 1;
+        while j < fields.len() {
+            if bytes_eq(fields[i].name.as_bytes(), fields[j].name.as_bytes()) {
+                return true;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[total]
+fn has_duplicate_msg(msgs: &[MsgDecl]) -> bool {
+    let mut i = 0;
+    while i < msgs.len() {
+        let mut j = i + 1;
+        while j < msgs.len() {
+            if bytes_eq(msgs[i].name.as_bytes(), msgs[j].name.as_bytes()) {
+                return true;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// An earlier node's type and need, or `BadHandle` if `j` is not below `i`.
+#[total]
+fn operand(types: &[Ty], needs: &[u8], i: usize, j: u32) -> Result<(Ty, u8), CheckError>
+    ensures { (r : _) → result ≡ Ok r → j < i × get_elem? types.now j ≡ Some r.0 }
+{
+    let j = j as usize;
+    if j >= i || j >= types.len() || j >= needs.len() {
+        return Err(CheckError::BadHandle);
+    }
+    Ok((types[j], needs[j]))
+}
+
+#[total]
+fn is_int(t: Ty) -> bool
+    ensures { result ≡ specs.ty_eq (specs.embed_ty t) specs.t_int }
+{ ty_eq(t, Ty::Int) }
+#[total]
+fn is_bool(t: Ty) -> bool
+    ensures { result ≡ specs.ty_eq (specs.embed_ty t) specs.t_bool }
+{ ty_eq(t, Ty::Bool) }
+#[total]
+fn is_str(t: Ty) -> bool
+    ensures { result ≡ specs.ty_eq (specs.embed_ty t) specs.t_str }
+{ ty_eq(t, Ty::Str) }
+
+/// The result type of a unary operator on an operand of type `ta`, if it is well typed.
+#[total]
+fn un_type(op: UnOp, ta: Ty) -> Option<Ty>
+    ensures { specs.opt_ty result ≡ specs.un_type (specs.embed_un op) (specs.embed_ty ta) }
+{
+    match op {
+        UnOp::Not => if is_bool(ta) { Some(Ty::Bool) } else { None },
+        UnOp::Neg => if is_int(ta) { Some(Ty::Int) } else { None },
+        UnOp::Show => if is_int(ta) { Some(Ty::Str) } else { None },
+        UnOp::Pad2 => if is_int(ta) { Some(Ty::Str) } else { None },
+        UnOp::IsEmpty => if is_str(ta) { Some(Ty::Bool) } else { None },
+        UnOp::Len => match ta { Ty::Ints => Some(Ty::Int), Ty::Strs => Some(Ty::Int), _ => None },
+        UnOp::Utf8Len => if is_str(ta) { Some(Ty::Int) } else { None },
+        UnOp::IsInt => if is_str(ta) { Some(Ty::Bool) } else { None },
+        UnOp::ToInt => if is_str(ta) { Some(Ty::Int) } else { None },
+}
+}
+
+/// The result type of a binary operator on operands of types `ta`, `tb`, if it is well typed.
+#[total]
+fn bin_type(op: BinOp, ta: Ty, tb: Ty) -> Option<Ty>
+    ensures { specs.opt_ty result ≡ specs.bin_type (specs.embed_bin op) (specs.embed_ty ta) (specs.embed_ty tb) }
+{
+    let ints = is_int(ta) && is_int(tb);
+    match op {
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Min | BinOp::Max =>
+            if ints { Some(Ty::Int) } else { None },
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge =>
+            if ints { Some(Ty::Bool) } else { None },
+        BinOp::Eq | BinOp::Ne =>
+            if ty_eq(ta, tb) && (is_int(ta) || is_bool(ta) || is_str(ta)) { Some(Ty::Bool) } else { None },
+        BinOp::And | BinOp::Or =>
+            if is_bool(ta) && is_bool(tb) { Some(Ty::Bool) } else { None },
+        BinOp::Concat =>
+            if is_str(ta) && is_str(tb) { Some(Ty::Str) } else { None },
+        BinOp::Push => match (ta, tb) {
+            (Ty::Ints, Ty::Int) => Some(Ty::Ints),
+            (Ty::Strs, Ty::Str) => Some(Ty::Strs),
+            _ => None,
+        },
+        BinOp::RemoveAt => match (ta, tb) {
+            (Ty::Ints, Ty::Int) => Some(Ty::Ints),
+            (Ty::Strs, Ty::Int) => Some(Ty::Strs),
+            _ => None,
+        },
+        BinOp::Nth => match (ta, tb) {
+            (Ty::Ints, Ty::Int) => Some(Ty::Int),
+            (Ty::Strs, Ty::Int) => Some(Ty::Str),
+            _ => None,
+        },
+}
+}
+
+/// The type and need of node `i`, given those of the nodes before it.
+#[total]
+fn type_node(node: Node, i: usize, types: &[Ty], needs: &[u8], fields: &[FieldDecl], strings: usize) -> Result<(Ty, u8), CheckError>
+    ensures { (t : _) → result ≡ Ok t → specs.node_type (specs.field_tys fields.now) (specs.embed_tys types.now) strings (specs.embed_node node) ≡ Some (specs.embed_ty t.0) }
+    ensures refs { (t : _) → result ≡ Ok t → specs.node_refs_ok i strings (specs.embed_node node) ≡ true }
+{
+    match node {
+        Node::Int(n) => {
+            if n > MAX_INT || n < 0 - MAX_INT { Err(CheckError::IntOutOfRange) } else { Ok((Ty::Int, 0)) }
+        }
+        Node::Bool(_) => Ok((Ty::Bool, 0)),
+        Node::Str(s) => {
+            if (s as usize) < strings { Ok((Ty::Str, 0)) } else { Err(CheckError::BadHandle) }
+        }
+        Node::EmptyInts => Ok((Ty::Ints, 0)),
+        Node::EmptyStrs => Ok((Ty::Strs, 0)),
+        Node::Field(f) => {
+            if (f as usize) < fields.len() { Ok((fields[f as usize].ty, 0)) } else { Err(CheckError::BadHandle) }
+        }
+        Node::Now => Ok((Ty::Int, NEED_MSG)),
+        Node::ArgInt => Ok((Ty::Int, NEED_MSG)),
+        Node::ArgStr => Ok((Ty::Str, NEED_MSG)),
+        Node::ItemInt => Ok((Ty::Int, NEED_ITEM_INT)),
+        Node::ItemStr => Ok((Ty::Str, NEED_ITEM_STR)),
+        Node::Index => Ok((Ty::Int, NEED_INDEX)),
+        Node::RecInt(s) => if (s as usize) < strings { Ok((Ty::Int, NEED_MSG)) } else { Err(CheckError::BadHandle) },
+        Node::RecBool(s) => if (s as usize) < strings { Ok((Ty::Bool, NEED_MSG)) } else { Err(CheckError::BadHandle) },
+        Node::RecStr(s) => if (s as usize) < strings { Ok((Ty::Str, NEED_MSG)) } else { Err(CheckError::BadHandle) },
+        Node::RecInts(s) => if (s as usize) < strings { Ok((Ty::Ints, NEED_MSG)) } else { Err(CheckError::BadHandle) },
+        Node::RecStrs(s) => if (s as usize) < strings { Ok((Ty::Strs, NEED_MSG)) } else { Err(CheckError::BadHandle) },
+        Node::ErrCode => Ok((Ty::Int, NEED_MSG)),
+        Node::ErrIssue(s) => if (s as usize) < strings { Ok((Ty::Str, NEED_MSG)) } else { Err(CheckError::BadHandle) },
+        Node::Un(op, a) => {
+            let (ta, na) = match operand(types, needs, i, a) { Ok(x) => x, Err(e) => return Err(e) };
+            match un_type(op, ta) { Some(t) => Ok((t, na)), None => Err(CheckError::IllTyped) }
+        }
+        Node::Bin(op, a, b) => {
+            let (ta, na) = match operand(types, needs, i, a) { Ok(x) => x, Err(e) => return Err(e) };
+            let (tb, nb) = match operand(types, needs, i, b) { Ok(x) => x, Err(e) => return Err(e) };
+            match bin_type(op, ta, tb) { Some(t) => Ok((t, na | nb)), None => Err(CheckError::IllTyped) }
+        }
+        Node::If(c, a, b) => {
+            let (tc, nc) = match operand(types, needs, i, c) { Ok(x) => x, Err(e) => return Err(e) };
+            let (ta, na) = match operand(types, needs, i, a) { Ok(x) => x, Err(e) => return Err(e) };
+            let (tb, nb) = match operand(types, needs, i, b) { Ok(x) => x, Err(e) => return Err(e) };
+            if is_bool(tc) && ty_eq(ta, tb) { Ok((ta, nc | na | nb)) } else { Err(CheckError::IllTyped) }
+        }
+    }
+}
+
+#[total]
+fn type_nodes(nodes: &[Node], fields: &[FieldDecl], strings: usize) -> Result<(Vec<Ty>, Vec<u8>), CheckError>
+    ensures { (r : _) → result ≡ Ok r → specs.typed_from (specs.field_tys fields.now) strings [] true (specs.embed_nodes nodes.now) ≡ true }
+    ensures lengths { (r : _) → result ≡ Ok r → length r.0 ≡ length nodes.now × length r.1 ≡ length nodes.now }
+    ensures refs { (r : _) → result ≡ Ok r → (j : ℕ) (n : _) → get_elem? nodes.now j ≡ Some n → specs.node_refs_ok j strings (specs.embed_node n) ≡ true }
+{
+    let mut types: Vec<Ty> = Vec::new();
+    let mut needs: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < nodes.len() {
+        match type_node(nodes[i], i, types.as_slice(), needs.as_slice(), fields, strings) {
+            Ok((t, n)) => {
+                types.push(t);
+                needs.push(n);
+            }
+            Err(e) => return Err(e),
+        }
+        i += 1;
+    }
+    Ok((types, needs))
+}
+
+/// A node used where `allowed` needs are available: in range, of type `want`, needing nothing else.
+#[total]
+fn check_use(types: &[Ty], needs: &[u8], node: u32, want: Ty, allowed: u8) -> Result<(), CheckError>
+    ensures { (u : _) → result ≡ Ok u → node < length types.now }
+{
+    let n = node as usize;
+    if n >= types.len() || n >= needs.len() {
+        return Err(CheckError::BadHandle);
+    }
+    if !ty_eq(types[n], want) {
+        return Err(CheckError::IllTyped);
+    }
+    if needs[n] & !allowed != 0 {
+        return Err(CheckError::NeedNotMet);
+    }
+    Ok(())
+}
+
+#[total]
+fn payload_fits(p: Payload, e: Event) -> bool {
+    match (e, p) {
+        (Event::Click, Payload::None) => true,
+        (Event::Submit, Payload::None) => true,
+        (Event::Input, Payload::Str) => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn tag_ok(tag: i32, msgs: usize) -> bool
+    ensures { result ≡ true → tag ≡ negsuc 0 ⊎ (pos 0 ≤ℤ tag × tag <ℤ pos msgs) }
+{
+    tag == -1 || (tag >= 0 && (tag as usize) < msgs)
+}
+
+/// One `Arm` per message, in tag order; empty for a message without `on`.
+#[total]
+fn order_arms(b: &Builder, types: &[Ty], needs: &[u8]) -> Result<Vec<Arm>, CheckError> {
+    let mut arms: Vec<Arm> = Vec::new();
+    let mut seen: Vec<bool> = Vec::new();
+    let mut t = 0;
+    while t < b.msgs.len() {
+        arms.push(Arm { sets_start: 0, sets_count: 0, effects_start: 0, effects_count: 0 });
+        seen.push(false);
+        t += 1;
+    }
+    let mut k = 0;
+    while k < b.arm_tags.len() && k < b.arm_list.len() {
+        let tag = b.arm_tags[k] as usize;
+        if tag >= arms.len() {
+            return Err(CheckError::BadHandle);
+        }
+        if seen[tag] {
+            return Err(CheckError::DuplicateArm);
+        }
+        seen[tag] = true;
+        let arm = b.arm_list[k];
+        let mut s = arm.sets_start as usize;
+        let end = s + arm.sets_count as usize;
+        while s < end && s < b.sets.len() {
+            let spec = b.sets[s];
+            let f = spec.field as usize;
+            if f >= b.fields.len() {
+                return Err(CheckError::BadHandle);
+            }
+            match check_use(types, needs, spec.value, b.fields[f].ty, NEED_MSG) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            s += 1;
+        }
+        arms[tag] = arm;
+        k += 1;
+    }
+    Ok(arms)
+}
+
+#[total]
+fn check_subs(b: &Builder, types: &[Ty], needs: &[u8]) -> Result<(), CheckError> {
+    for sub in b.subs.iter() {
+        if sub.interval_ms < MIN_INTERVAL_MS {
+            return Err(CheckError::BadInterval);
+        }
+        match check_use(types, needs, sub.active, Ty::Bool, 0) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let m = sub.msg as usize;
+        if m >= b.msgs.len() {
+            return Err(CheckError::BadHandle);
+        }
+        if !payload_fits(b.msgs[m].payload, Event::Click) {
+            return Err(CheckError::BadEvent);
+        }
+    }
+    if b.mount != -1 {
+        if !tag_ok(b.mount, b.msgs.len()) {
+            return Err(CheckError::BadHandle);
+        }
+        if !payload_fits(b.msgs[b.mount as usize].payload, Event::Click) {
+            return Err(CheckError::BadEvent);
+        }
+    }
+    Ok(())
+}
+
+/// Where each id is placed in the view.
+#[derive(Clone, Copy)]
+pub(crate) struct IdPlace { uses: u32, on_form: bool, on_slot: bool, on_control: bool }
+
+#[derive(Clone, Copy)]
+enum Frame { Elem, When, Each(u8, u32) }
+
+#[total]
+fn is_form(tag: Tag) -> bool {
+    match tag {
+        Tag::Form => true,
+        _ => false,
+    }
+}
+
+/// What kind of element some attributes are on (the `for` and form-control rules, §12.1).
+#[derive(Clone, Copy)]
+pub(crate) struct Place { form: bool, slot: bool, control: bool, label: bool, no_value: bool }
+
+#[total]
+fn place_of(form: bool, slot: bool) -> Place {
+    Place { form, slot, control: false, label: false, no_value: false }
+}
+
+/// Checks the attributes `start .. start + count` of one element.
+#[total]
+fn check_attrs(b: &Builder, types: &[Ty], needs: &[u8], start: u32, count: u32, allowed: u8,
+               in_each: bool, at: Place, places: &mut Vec<IdPlace>) -> Result<bool, CheckError>
+    ensures { length places.new ≡ length places.old }
+    ensures refs { (r : _) → result ≡ Ok r → specs.attrs_range_ok (length types.now) (length b.now.strings) (length b.now.hrefs) (length places.old) b.now.attrs start count }
+{
+    let s = start as usize;
+    let e = s + count as usize;
+    if e > b.attrs.len() {
+        return Err(CheckError::BadHandle);
+    }
+    let mut has_id = false;
+    let mut k = s;
+    while k < e {
+        let r = match b.attrs[k] {
+            AttrSpec::Static(name, si) => {
+                if is_id_name(name) { Err(CheckError::BadView) }
+                else if is_for_name(name) && !at.label { Err(CheckError::BadView) }
+                else if is_value_name(name) && at.no_value { Err(CheckError::BadView) }
+                else if (si as usize) >= b.strings.len() { Err(CheckError::BadHandle) }
+                else { Ok(()) }
+            }
+            AttrSpec::Dyn(name, n) => {
+                if is_id_name(name) || is_for_name(name) { Err(CheckError::BadView) }
+                else if is_value_name(name) && at.no_value { Err(CheckError::BadView) }
+                else { check_use(types, needs, n, Ty::Str, allowed) }
+            }
+            AttrSpec::Flag(_, n) => check_use(types, needs, n, Ty::Bool, allowed),
+            AttrSpec::Url(_, h) => if (h as usize) < b.hrefs.len() { Ok(()) } else { Err(CheckError::BadHandle) },
+            AttrSpec::Id(ix) => {
+                let i = ix as usize;
+                if i >= places.len() {
+                    Err(CheckError::BadHandle)
+                } else if places[i].uses > 0 || in_each || has_id {
+                    Err(CheckError::DuplicateId)
+                } else {
+                    has_id = true;
+                    places[i] = IdPlace { uses: 1, on_form: at.form, on_slot: at.slot, on_control: at.control };
+                    Ok(())
+                }
+            }
+            AttrSpec::On(ev, tag) => {
+                let t = tag as usize;
+                if t >= b.msgs.len() || !payload_fits(b.msgs[t].payload, ev) { Err(CheckError::BadEvent) } else { Ok(()) }
+            }
+        };
+        match r {
+            Ok(()) => {}
+            Err(err) => return Err(err),
+        }
+        k += 1;
+    }
+    Ok(has_id)
+}
+
+#[total]
+fn is_id_name(name: AttrName) -> bool {
+    match name {
+        AttrName::Id => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn is_for_name(name: AttrName) -> bool {
+    match name {
+        AttrName::For => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn is_value_name(name: AttrName) -> bool {
+    match name {
+        AttrName::Value => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn is_label(tag: Tag) -> bool {
+    match tag {
+        Tag::Label => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn is_input(tag: VoidTag) -> bool {
+    match tag {
+        VoidTag::Input => true,
+        _ => false,
+    }
+}
+
+/// A form control (`textarea`, `select`): an id on it may be named by `label_for`, and its
+/// value is bound by the control, never by a `Value` attribute.
+#[total]
+fn control_place() -> Place {
+    Place { form: false, slot: false, control: true, label: false, no_value: true }
+}
+
+/// The view rules of §4.4: balanced within `MAX_DEPTH`, one root element,
+/// no nested `Each`, an `Each` body is one element, slots outside `When`/`Each`
+/// and with an id, needs met. Gives where each id was placed.
+#[total]
+fn check_view(b: &Builder, tokens: &[Token], types: &[Ty], needs: &[u8]) -> Result<Vec<IdPlace>, CheckError>
+    requires { length types.now ≡ length needs.now }
+    ensures ok { (r : _) → result ≡ Ok r → specs.view_ok_from [] tokens.now ≡ true }
+    ensures refs { (r : _) → result ≡ Ok r → (j : ℕ) (t : _) → get_elem? tokens.now j ≡ Some t → specs.token_refs_ok (length types.now) (length b.now.strings) (length b.now.hrefs) (length b.now.ids) b.now.attrs t }
+{
+    let mut places: Vec<IdPlace> = Vec::new();
+    let mut p = 0;
+    while p < b.ids.len() {
+        places.push(IdPlace { uses: 0, on_form: false, on_slot: false, on_control: false });
+        p += 1;
+    }
+    if tokens.len() == 0 {
+        return Err(CheckError::BadView);
+    }
+    match tokens[0] {
+        Token::Open(_, _, _) => {}
+        _ => return Err(CheckError::BadView),
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    // Needs available here, whether inside an Each, and how many When/Each are open.
+    let mut allowed: u8 = 0;
+    let mut in_each = false;
+    let mut blocks: usize = 0;
+    let mut i = 0;
+    while i < tokens.len() {
+        if i > 0 && stack.len() == 0 {
+            return Err(CheckError::BadView);
+        }
+        // A token directly inside an Each is its body: exactly one element.
+        let starts_child = match tokens[i] {
+            Token::Close => false,
+            Token::EndWhen => false,
+            Token::EndEach => false,
+            _ => true,
+        };
+        if starts_child {
+            let top = stack.len();
+            if top > 0 {
+                match stack[top - 1] {
+                    Frame::Each(mask, count) => {
+                        let element = match tokens[i] {
+                            Token::Open(_, _, _) => true,
+                            Token::Void(_, _, _) => true,
+                            Token::Textarea(_, _, _) => true,
+                            _ => false,
+                        };
+                        if !element || count > 0 {
+                            return Err(CheckError::BadView);
+                        }
+                        stack[top - 1] = Frame::Each(mask, 1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let r: Result<(), CheckError> = match tokens[i] {
+            Token::Open(tag, s, c) => {
+                let at = Place { form: is_form(tag), slot: false, control: false, label: is_label(tag), no_value: false };
+                match check_attrs(b, types, needs, s, c, allowed, in_each, at, &mut places) {
+                    Ok(_) => { stack.push(Frame::Elem); Ok(()) }
+                    Err(e) => Err(e),
+                }
+            }
+            Token::Close => {
+                match stack.pop() {
+                    Some(Frame::Elem) => Ok(()),
+                    _ => Err(CheckError::BadView),
+                }
+            }
+            Token::Void(tag, s, c) => {
+                let at = Place { form: false, slot: false, control: is_input(tag), label: false, no_value: false };
+                match check_attrs(b, types, needs, s, c, allowed, in_each, at, &mut places) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e),
+                }
+            }
+            Token::Slot(_, s, c) => {
+                if blocks > 0 {
+                    Err(CheckError::BadView)
+                } else {
+                    match check_attrs(b, types, needs, s, c, allowed, in_each, place_of(false, true), &mut places) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(CheckError::BadView),
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            Token::Text(n) => check_use(types, needs, n, Ty::Str, allowed),
+            Token::When(n) => {
+                match check_use(types, needs, n, Ty::Bool, allowed) {
+                    Ok(()) => { stack.push(Frame::When); blocks += 1; Ok(()) }
+                    Err(e) => Err(e),
+                }
+            }
+            Token::EndWhen => {
+                match stack.pop() {
+                    Some(Frame::When) => { blocks -= 1; Ok(()) }
+                    _ => Err(CheckError::BadView),
+                }
+            }
+            Token::Each(n, _) => {
+                if in_each {
+                    Err(CheckError::BadView)
+                } else {
+                    let ni = n as usize;
+                    if ni >= types.len() {
+                        Err(CheckError::BadHandle)
+                    } else {
+                        let mask = match types[ni] {
+                            Ty::Ints => Some(NEED_ITEM_INT | NEED_INDEX),
+                            Ty::Strs => Some(NEED_ITEM_STR | NEED_INDEX),
+                            _ => None,
+                        };
+                        match mask {
+                            None => Err(CheckError::IllTyped),
+                            Some(m) => {
+                                if needs[ni] & !allowed != 0 {
+                                    Err(CheckError::NeedNotMet)
+                                } else {
+                                    stack.push(Frame::Each(m, 0));
+                                    blocks += 1;
+                                    in_each = true;
+                                    allowed = m;
+                                    Ok(())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Token::EndEach => {
+                match stack.pop() {
+                    Some(Frame::Each(_, 1)) => { blocks -= 1; in_each = false; allowed = 0; Ok(()) }
+                    _ => Err(CheckError::BadView),
+                }
+            }
+            // A form control is one element, like `Void` (client/DESIGN.md §12.1).
+            Token::Textarea(s, c, v) => {
+                match check_attrs(b, types, needs, s, c, allowed, in_each, control_place(), &mut places) {
+                    Ok(_) => check_use(types, needs, v, Ty::Str, allowed),
+                    Err(e) => Err(e),
+                }
+            }
+            // Not inside an `Each`: the backends render its options with one.
+            Token::Select(s, c, vs, ls, sel, _, _) => {
+                if in_each {
+                    Err(CheckError::BadView)
+                } else {
+                    match check_attrs(b, types, needs, s, c, allowed, in_each, control_place(), &mut places) {
+                        Ok(_) => check_select_nodes(types, needs, vs, ls, sel, allowed),
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            Token::Control(_, _, _) => Err(CheckError::BadView),
+        };
+        match r {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        if stack.len() > MAX_DEPTH {
+            return Err(CheckError::BadView);
+        }
+        i += 1;
+    }
+    if stack.len() != 0 {
+        return Err(CheckError::BadView);
+    }
+    Ok(places)
+}
+
+/// A `Select`'s nodes: the values and labels are lists of strings, the selection a string.
+#[total]
+fn check_select_nodes(types: &[Ty], needs: &[u8], vs: u32, ls: u32, sel: u32, allowed: u8) -> Result<(), CheckError>
+    ensures { (u : _) → result ≡ Ok u → (vs < length types.now) × (ls < length types.now) × (sel < length types.now) }
+{
+    match check_use(types, needs, vs, Ty::Strs, allowed) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match check_use(types, needs, ls, Ty::Strs, allowed) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    check_use(types, needs, sel, Ty::Str, allowed)
+}
+
+#[total]
+fn node_at(b: &Builder, n: u32) -> Option<Node> {
+    let k = n as usize;
+    if k < b.nodes.len() { Some(b.nodes[k]) } else { None }
+}
+
+#[total]
+fn is_item_str(b: &Builder, n: u32) -> bool {
+    match node_at(b, n) {
+        Some(Node::ItemStr) => true,
+        _ => false,
+    }
+}
+
+/// The `Choice` attributes `Builder::select` writes: `[Dyn(Value, item), Flag(Selected, item == sel)]`.
+#[total]
+fn choice_attrs_ok(b: &Builder, start: u32, count: u32, sel: u32) -> bool {
+    let s = start as usize;
+    if count != 2 || s + 2 > b.attrs.len() {
+        return false;
+    }
+    let value_ok = match b.attrs[s] {
+        AttrSpec::Dyn(AttrName::Value, x) => is_item_str(b, x),
+        _ => false,
+    };
+    let flag_ok = match b.attrs[s + 1] {
+        AttrSpec::Flag(Flag::Selected, y) => {
+            match node_at(b, y) {
+                Some(Node::Bin(BinOp::Eq, x, z)) => is_item_str(b, x) && z == sel,
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    value_ok && flag_ok
+}
+
+/// The option label `Builder::select` writes: `nth(labels, index)`.
+#[total]
+fn label_node_ok(b: &Builder, t: u32, labels: u32) -> bool {
+    match node_at(b, t) {
+        Some(Node::Bin(BinOp::Nth, l, ix)) => {
+            l == labels && match node_at(b, ix) {
+                Some(Node::Index) => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Each `Select`'s option attributes and label are the ones `Builder::select` writes
+/// (client/DESIGN.md §12.1), so the backends' options show what `render` shows (`BadView`).
+#[total]
+fn check_selects(b: &Builder, tokens: &[Token]) -> Result<(), CheckError> {
+    for &t in tokens.iter() {
+        match t {
+            Token::Select(_, _, _, ls, sel, os, label) => {
+                if !choice_attrs_ok(b, os, 2, sel) || !label_node_ok(b, label, ls) {
+                    return Err(CheckError::BadView);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Every `label_for` names an id placed on an `input`, `textarea` or `select` (`BadView`).
+#[total]
+fn check_labels(b: &Builder, places: &[IdPlace]) -> Result<(), CheckError> {
+    for &id in b.label_ids.iter() {
+        let k = id as usize;
+        if k >= places.len() || places[k].uses == 0 || !places[k].on_control {
+            return Err(CheckError::BadView);
+        }
+    }
+    Ok(())
+}
+
+/// `check_use`, with `NeedNotMet` reported as `instead`.
+#[total]
+fn check_use_as(types: &[Ty], needs: &[u8], node: u32, want: Ty, allowed: u8, instead: CheckError) -> Result<(), CheckError> {
+    match check_use(types, needs, node, want, allowed) {
+        Ok(()) => Ok(()),
+        Err(CheckError::NeedNotMet) => Err(instead),
+        Err(e) => Err(e),
+    }
+}
+
+/// `BadCall`: `when` and every argument are of their type and need at most `NEED_MSG`.
+#[total]
+fn check_calls(b: &Builder, types: &[Ty], needs: &[u8]) -> Result<(), CheckError> {
+    if b.calls.len() > MAX_CALLS {
+        return Err(CheckError::BadCall);
+    }
+    for cs in b.calls.iter() {
+        let p = cs.proc as usize;
+        if p >= b.procs.len() {
+            return Err(CheckError::BadHandle);
+        }
+        match check_use_as(types, needs, cs.when, Ty::Bool, NEED_MSG, CheckError::BadCall) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let fields = b.procs[p].args().fields();
+        let mut j = 0;
+        while j < fields.len() {
+            let k = (cs.args_start as usize) + j;
+            if k >= b.call_args.len() {
+                return Err(CheckError::BadHandle);
+            }
+            match check_use_as(types, needs, b.call_args[k], wire::bound_ty(fields[j].bound), NEED_MSG, CheckError::BadCall) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            j += 1;
+        }
+    }
+    Ok(())
+}
+
+/// `BadListen`: `active` needs nothing, the message is a record of the channel's event shape.
+#[total]
+fn check_listens(b: &Builder, types: &[Ty], needs: &[u8]) -> Result<(), CheckError> {
+    if b.listens.len() > MAX_LISTENS {
+        return Err(CheckError::BadListen);
+    }
+    for l in b.listens.iter() {
+        let ch = l.chan as usize;
+        if ch >= b.chans.len() {
+            return Err(CheckError::BadHandle);
+        }
+        match check_use_as(types, needs, l.active, Ty::Bool, 0, CheckError::BadListen) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let m = l.msg as usize;
+        if m >= b.msgs.len() {
+            return Err(CheckError::BadHandle);
+        }
+        let fits = match b.msgs[m].payload {
+            Payload::Rec(k) => (k as usize) < b.shapes.len() && wire::shape_eq(&b.shapes[k as usize], b.chans[ch].event()),
+            _ => false,
+        };
+        if !fits {
+            return Err(CheckError::BadListen);
+        }
+        if !tag_ok(l.resync, b.msgs.len()) {
+            return Err(CheckError::BadHandle);
+        }
+        if l.resync != -1 && !payload_fits(b.msgs[l.resync as usize].payload, Event::Click) {
+            return Err(CheckError::BadEvent);
+        }
+    }
+    Ok(())
+}
+
+#[total]
+fn check_effects(b: &Builder, places: &[IdPlace], types: &[Ty], needs: &[u8]) -> Result<(), CheckError> {
+    let msgs = b.msgs.len();
+    for e in b.effects.iter() {
+        match *e {
+            EffectSpec::Refresh { form, target, ok, fail } => {
+                if !tag_ok(ok, msgs) || !tag_ok(fail, msgs) {
+                    return Err(CheckError::BadHandle);
+                }
+                let f = form as usize;
+                let t = target as usize;
+                if f >= places.len() || t >= places.len() {
+                    return Err(CheckError::BadHandle);
+                }
+                if !places[f].on_form || !places[t].on_slot {
+                    return Err(CheckError::BadEffect);
+                }
+            }
+            EffectSpec::Call { call, ok, fail } => {
+                if (call as usize) >= b.calls.len() {
+                    return Err(CheckError::BadHandle);
+                }
+                if ok < 0 || fail < 0 || !tag_ok(ok, msgs) || !tag_ok(fail, msgs) {
+                    return Err(CheckError::BadHandle);
+                }
+            }
+            EffectSpec::Reload { target, href, ok, fail } => {
+                if !tag_ok(ok, msgs) || !tag_ok(fail, msgs) {
+                    return Err(CheckError::BadHandle);
+                }
+                let t = target as usize;
+                if t >= places.len() || (href as usize) >= b.hrefs.len() {
+                    return Err(CheckError::BadHandle);
+                }
+                if !places[t].on_slot {
+                    return Err(CheckError::BadEffect);
+                }
+            }
+            EffectSpec::ReloadAt { target, hole, value, ok, fail } => {
+                if !tag_ok(ok, msgs) || !tag_ok(fail, msgs) {
+                    return Err(CheckError::BadHandle);
+                }
+                let t = target as usize;
+                let h = hole as usize;
+                if t >= places.len() || h >= b.holes.len() {
+                    return Err(CheckError::BadHandle);
+                }
+                if !places[t].on_slot {
+                    return Err(CheckError::BadEffect);
+                }
+                let want = if b.holes[h].is_text() { Ty::Str } else { Ty::Int };
+                match check_use_as(types, needs, value, want, NEED_MSG, CheckError::BadEffect) {
+                    Ok(()) => {}
+                    Err(CheckError::IllTyped) => return Err(CheckError::BadEffect),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Drop)]
+pub struct Checked {
+    name: Name,
+    fields: Vec<FieldDecl>,
+    msgs: Vec<MsgDecl>,
+    nodes: Vec<Node>,
+    types: Vec<Ty>,
+    needs: Vec<u8>,
+    strings: Vec<Vec<u8>>,
+    hrefs: Vec<Href>,
+    ids: Vec<Name>,
+    arms: Vec<Arm>,
+    sets: Vec<SetSpec>,
+    effects: Vec<EffectSpec>,
+    subs: Vec<SubSpec>,
+    mount: i32,
+    tokens: Vec<Token>,
+    attrs: Vec<AttrSpec>,
+    shapes: Vec<Shape>,
+    procs: Vec<ProcSig>,
+    chans: Vec<ChanSig>,
+    calls: Vec<CallSpec>,
+    call_args: Vec<u32>,
+    listens: Vec<ListenSpec>,
+    holes: Vec<PathHole>,
+    // What the evaluator relies on (finish checks it): operands name earlier
+    // nodes, strings are in the table, and every set's value is a node.
+    ghost nodes_ok: { (j : ℕ) (n : _) → get_elem? nodes j ≡ Some n → specs.node_refs_ok j (length strings) (specs.embed_node n) ≡ true },
+    // The node part of well-formedness (`specs.well_formed_tables`): every node is well typed.
+    ghost typed: { specs.typed_from (specs.field_tys fields) (length strings) [] true (specs.embed_nodes nodes) ≡ true },
+    ghost lengths: { length types ≡ length nodes × length needs ≡ length nodes },
+    ghost view_refs: { (j : ℕ) (t : _) → get_elem? tokens j ≡ Some t → specs.token_refs_ok (length nodes) (length strings) (length hrefs) (length ids) attrs t },
+    ghost view_ok: { specs.view_ok_from [] tokens ≡ true },
+}
+
+impl Checked {
+    #[total]
+    pub fn name(&self) -> &Name { &self.name }
+    pub fn fields(&self) -> &[FieldDecl] { self.fields.as_slice() }
+    pub fn msgs(&self) -> &[MsgDecl] { self.msgs.as_slice() }
+    pub fn nodes(&self) -> &[Node] { self.nodes.as_slice() }
+    pub fn types(&self) -> &[Ty] { self.types.as_slice() }
+    pub fn needs(&self) -> &[u8] { self.needs.as_slice() }
+    pub fn strings(&self) -> &[Vec<u8>] { self.strings.as_slice() }
+    pub fn hrefs(&self) -> &[Href] { self.hrefs.as_slice() }
+    pub fn ids(&self) -> &[Name] { self.ids.as_slice() }
+    pub fn arms(&self) -> &[Arm] { self.arms.as_slice() }
+    pub fn sets(&self) -> &[SetSpec] { self.sets.as_slice() }
+    pub fn effects(&self) -> &[EffectSpec] { self.effects.as_slice() }
+    pub fn subs(&self) -> &[SubSpec] { self.subs.as_slice() }
+    pub fn mount(&self) -> i32 { self.mount }
+    pub fn tokens(&self) -> &[Token] { self.tokens.as_slice() }
+    /// The tokens with each form control expanded into its elements, for the client backends
+    /// (client/DESIGN.md §12.1), which build every element from its own token:
+    ///   Textarea(s, n, v) -> Control(Textarea, s, n) Text(v) Close
+    ///   Select(s, n, vs, _, _, os, label) -> Control(Select, s, n) Each(vs, Index)
+    ///       Control(Option, os, 2) Text(label) Close EndEach Close
+    /// `finish` checked the option attributes and label (`check_selects`) and that no select is
+    /// inside an `Each`, so this is a balanced view with no nested `Each`. It shows what `render`
+    /// shows (tested: client/expr self-check, the client_js and client_wasm traces).
+    pub fn element_tokens(&self) -> Vec<Token> {
+        let mut out = Vec::new();
+        for &t in self.tokens.iter() {
+            match t {
+                Token::Textarea(s, n, v) => {
+                    out.push(Token::Control(ControlTag::Textarea, s, n));
+                    out.push(Token::Text(v));
+                    out.push(Token::Close);
+                }
+                Token::Select(s, n, vs, _, _, os, label) => {
+                    out.push(Token::Control(ControlTag::Select, s, n));
+                    out.push(Token::Each(vs, Key::Index));
+                    out.push(Token::Control(ControlTag::Option, os, 2));
+                    out.push(Token::Text(label));
+                    out.push(Token::Close);
+                    out.push(Token::EndEach);
+                    out.push(Token::Close);
+                }
+                _ => out.push(t),
+            }
+        }
+        out
+    }
+    pub fn attrs(&self) -> &[AttrSpec] { self.attrs.as_slice() }
+    /// Each distinct message shape; `Payload::Rec(k)` indexes this.
+    pub fn shapes(&self) -> &[Shape] { self.shapes.as_slice() }
+    /// Each distinct procedure signature, in first-use order.
+    pub fn procs(&self) -> &[ProcSig] { self.procs.as_slice() }
+    /// Each listened channel, in `listen` order.
+    pub fn chans(&self) -> &[ChanSig] { self.chans.as_slice() }
+    pub fn calls(&self) -> &[CallSpec] { self.calls.as_slice() }
+    pub fn call_args(&self) -> &[u32] { self.call_args.as_slice() }
+    pub fn listens(&self) -> &[ListenSpec] { self.listens.as_slice() }
+    /// The paths of `ReloadAt` effects (client/DESIGN.md §12.2).
+    pub fn holes(&self) -> &[PathHole] { self.holes.as_slice() }
+
+    /// A model for this island: one value per field, of its type. Ints are clamped to ±`MAX_INT`.
+    #[total]
+    pub fn model(&self, values: Vec<Value>) -> Option<Model> {
+        if values.len() != self.fields.len() {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut i = 0;
+        for v in values {
+            if i >= self.fields.len() || !ty_eq(value_ty(&v), self.fields[i].ty) {
+                return None;
+            }
+            out.push(clamp_value(v));
+            i += 1;
+        }
+        Some(Model { values: out })
+    }
+}
+
+#[total]
+fn clamp_value(v: Value) -> Value
+    ensures { specs.embed_value result ≡ specs.clamp_value (specs.embed_value v) }
+{
+    match v {
+        Value::Int(n) => Value::Int(clamp(n)),
+        Value::Ints(xs) => {
+            let mut out = Vec::new();
+            for x in xs {
+                out.push(clamp(x));
+            }
+            Value::Ints(out)
+        }
+        other => other,
+    }
+}
+
+#[derive(Drop, Clone)]
+pub struct Model {
+    values: Vec<Value>,
+}
+
+impl Model {
+    pub fn values(&self) -> &[Value] { self.values.as_slice() }
+}
+
+// ===========================================================================
+// §4.5 The evaluator
+// ===========================================================================
+
+/// `call_args[k]` holds the evaluated arguments of the k-th `Call` in `effects`, in shape order.
+#[derive(Drop)]
+pub struct Step { pub model: Model, pub effects: Vec<EffectSpec>, pub call_args: Vec<Vec<Value>> }
+
+/// Exactly `-?[0-9]{1,15}` (`MAX_INT_DIGITS`), so the value is below 2^53.
+#[total]
+fn int_text_ok(s: &[u8]) -> bool
+    ensures { result ≡ specs.is_int_text s.now }
+{
+    let mut i = 0;
+    if s.len() > 0 && s[0] == 45 {
+        i = 1;
+    }
+    let digits = s.len() - i;
+    if digits < 1 || digits > MAX_INT_DIGITS {
+        return false;
+    }
+    while i < s.len() {
+        if s[i] < 48 || s[i] > 57 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The decimal value of `s` if `int_text_ok(s)` (`-0` is 0, leading zeros allowed), else 0.
+#[total]
+fn int_text_value(s: &[u8]) -> i64
+    ensures { result ≡ specs.to_int_text s.now }
+{
+    if !int_text_ok(s) {
+        return 0;
+    }
+    let negative = s.len() > 0 && s[0] == 45;
+    let mut i = if negative { 1 } else { 0 };
+    let mut v: i64 = 0;
+    while i < s.len() {
+        v = v * 10 + ((s[i] - 48) as i64);
+        i += 1;
+    }
+    if negative { 0 - v } else { v }
+}
+
+/// The byte count, clamped to `MAX_INT`.
+#[total]
+fn utf8_len_of(s: &[u8]) -> i64
+    ensures { result ≡ specs.utf8_len s.now }
+{
+    clamp(s.len() as i64)
+}
+
+/// The record message shape of tag `tag`, as a `shapes()` index, or `FULL`.
+#[total]
+fn msg_shape(c: &Checked, tag: u32) -> u32
+    ensures { result ≡ specs.msg_shape_at c.now.msgs tag }
+{
+    let t = tag as usize;
+    if t < c.msgs.len() {
+        match c.msgs[t].payload {
+            Payload::Rec(k) => k,
+            _ => FULL,
+        }
+    } else {
+        FULL
+    }
+}
+
+/// `Rec*` reads: field `strings()[name]` of a record payload, when the message's shape has
+/// it at type `want` and the value there is of that type (ints clamped). Otherwise the default.
+#[total]
+fn rec_value(c: &Checked, rec: u32, arg: &Arg, name: u32, want: Ty) -> Value
+    ensures { specs.embed_value result ≡ specs.rec_value (specs.c_shape c.now rec) (specs.c_strs c.now) (specs.embed_arg arg.now) name (specs.embed_ty want) }
+{
+    let k = rec as usize;
+    let ni = name as usize;
+    if k >= c.shapes.len() || ni >= c.strings.len() {
+        return default_value(want);
+    }
+    match arg {
+        Arg::Rec(values) => {
+            match c.shapes[k].index_of(c.strings[ni].as_slice()) {
+                Some(i) => {
+                    let typed = match c.shapes[k].ty(i) {
+                        Some(t) => ty_eq(t, want),
+                        None => false,
+                    };
+                    if typed && i < values.len() && ty_eq(value_ty(&values[i]), want) {
+                        clamp_value(values[i].clone())
+                    } else {
+                        default_value(want)
+                    }
+                }
+                None => default_value(want),
+            }
+        }
+        _ => default_value(want),
+    }
+}
+
+/// `ErrIssue`: the message of the first issue on `strings()[name]` of an error payload, else empty.
+#[total]
+fn err_issue_value(c: &Checked, arg: &Arg, name: u32) -> Vec<u8>
+    ensures { result ≡ specs.err_issue (specs.c_strs c.now) (specs.embed_arg arg.now) name }
+{
+    let ni = name as usize;
+    if ni >= c.strings.len() {
+        return Vec::new();
+    }
+    match arg {
+        Arg::Err(e) => {
+            for issue in e.issues.iter() {
+                if bytes_eq(issue.field.as_slice(), c.strings[ni].as_slice()) {
+                    return copy_bytes(issue.message.as_slice());
+                }
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Field `f` of the model, as the field's declared type (a mistyped or missing value reads as the default).
+#[total]
+fn read_field(c: &Checked, model: &[Value], f: usize) -> Value
+    ensures { specs.embed_value result ≡ specs.read_field (specs.c_tys c.now) (specs.embed_values model.now) f }
+{
+    let i = f;
+    if i >= c.fields.len() {
+        return Value::Int(0);
+    }
+    let ty = c.fields[i].ty;
+    if i < model.len() && ty_eq(value_ty(&model[i]), ty) {
+        return clamp_value(model[i].clone());
+    }
+    default_value(ty)
+}
+
+/// `Len`'s result: a length, clamped (a `usize` is not provably below 2^63).
+#[total]
+fn len_int(n: usize) -> i64
+    ensures { result ≡ specs.clamp (pos n) }
+{
+    if n > 9007199254740991 { MAX_INT } else { n as i64 }
+}
+
+/// `a ++ b`.
+#[total]
+fn concat_bytes(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out = copy_bytes(a);
+    for &byte in b {
+        out.push(byte);
+    }
+    out
+}
+
+/// A unary operator on its operand's value.
+#[total]
+fn eval_un(op: UnOp, x: &Value) -> Value
+    ensures { specs.embed_value result ≡ specs.eval_un (specs.embed_un op) (specs.embed_value x.now) }
+{
+    match op {
+        UnOp::Not => return Value::Bool(!as_bool(x)),
+        UnOp::Neg => return Value::Int(int_neg(as_int(x))),
+        UnOp::Show => return Value::Str(show_int(as_int(x))),
+        UnOp::Pad2 => return Value::Str(pad2_int(as_int(x))),
+        UnOp::IsEmpty => return Value::Bool(as_str(x).len() == 0),
+        UnOp::Len => return Value::Int(len_int(list_len(x))),
+        UnOp::Utf8Len => return Value::Int(utf8_len_of(as_str(x))),
+        UnOp::IsInt => return Value::Bool(int_text_ok(as_str(x))),
+        UnOp::ToInt => return Value::Int(int_text_value(as_str(x))),
+    }
+}
+
+/// A binary operator on its operands' values.
+#[total]
+fn eval_bin(op: BinOp, x: &Value, y: &Value) -> Value
+    ensures { specs.embed_value result ≡ specs.eval_bin (specs.embed_bin op) (specs.embed_value x.now) (specs.embed_value y.now) }
+{
+    match op {
+        BinOp::Add => return Value::Int(int_add(as_int(x), as_int(y))),
+        BinOp::Sub => return Value::Int(int_sub(as_int(x), as_int(y))),
+        BinOp::Mul => return Value::Int(int_mul(as_int(x), as_int(y))),
+        BinOp::Div => return Value::Int(int_div(as_int(x), as_int(y))),
+        BinOp::Rem => return Value::Int(int_rem(as_int(x), as_int(y))),
+        BinOp::Min => {
+            let p = as_int(x);
+            let q = as_int(y);
+            return Value::Int(if p < q { p } else { q });
+        }
+        BinOp::Max => {
+            let p = as_int(x);
+            let q = as_int(y);
+            return Value::Int(if p > q { p } else { q });
+        }
+        BinOp::Lt => return Value::Bool(as_int(x) < as_int(y)),
+        BinOp::Le => return Value::Bool(as_int(x) <= as_int(y)),
+        BinOp::Gt => return Value::Bool(as_int(x) > as_int(y)),
+        BinOp::Ge => return Value::Bool(as_int(x) >= as_int(y)),
+        BinOp::Eq => return Value::Bool(value_eq(x, y)),
+        BinOp::Ne => return Value::Bool(!value_eq(x, y)),
+        BinOp::And => return Value::Bool(as_bool(x) && as_bool(y)),
+        BinOp::Or => return Value::Bool(as_bool(x) || as_bool(y)),
+        BinOp::Concat => return Value::Str(concat_bytes(as_str(x), as_str(y))),
+        BinOp::Push => return list_push(x, y),
+        BinOp::RemoveAt => return list_remove(x, as_int(y)),
+        BinOp::Nth => return list_nth(x, as_int(y)),
+    }
+}
+
+/// Node `i`'s value, given the values of the nodes before it.
+#[total]
+fn eval_node(c: &Checked, model: &[Value], vals: &[Value], i: usize, now: i64, arg: &Arg, rec: u32, item: &Value, index: i64) -> Value
+    requires { i < length c.now.nodes }
+    requires { length vals.now ≡ i }
+    ensures { specs.embed_value result ≡ specs.eval_node (specs.c_strs c.now) (specs.c_tys c.now) (specs.embed_values model.now) now (specs.embed_arg arg.now) (specs.c_shape c.now rec) (specs.embed_value item.now) index (specs.embed_values vals.now) (specs.c_node c.now i) }
+{
+    match c.nodes[i] {
+        Node::Int(n) => return Value::Int(clamp(n)),
+        Node::Bool(b) => return Value::Bool(b),
+        Node::Str(s) => return Value::Str(copy_bytes(c.strings[s as usize].as_slice())),
+        Node::EmptyInts => return Value::Ints(Vec::new()),
+        Node::EmptyStrs => return Value::Strs(Vec::new()),
+        Node::Field(f) => return read_field(c, model, f as usize),
+        Node::Now => return Value::Int(clamp(now)),
+        Node::ArgInt => match arg {
+            Arg::Int(n) => return Value::Int(clamp(*n)),
+            _ => return Value::Int(0),
+        },
+        Node::ArgStr => match arg {
+            Arg::Str(s) => return Value::Str(copy_bytes(s.as_slice())),
+            _ => return Value::Str(Vec::new()),
+        },
+        Node::ItemInt => return Value::Int(as_int(item)),
+        Node::ItemStr => return Value::Str(copy_bytes(as_str(item))),
+        Node::Index => return Value::Int(clamp(index)),
+        Node::RecInt(f) => return rec_value(c, rec, arg, f, Ty::Int),
+        Node::RecBool(f) => return rec_value(c, rec, arg, f, Ty::Bool),
+        Node::RecStr(f) => return rec_value(c, rec, arg, f, Ty::Str),
+        Node::RecInts(f) => return rec_value(c, rec, arg, f, Ty::Ints),
+        Node::RecStrs(f) => return rec_value(c, rec, arg, f, Ty::Strs),
+        Node::ErrCode => match arg {
+            Arg::Err(e) => return Value::Int(clamp(e.code)),
+            _ => return Value::Int(0),
+        },
+        Node::ErrIssue(f) => return Value::Str(err_issue_value(c, arg, f)),
+        Node::Un(op, a) => return eval_un(op, &vals[a as usize]),
+        Node::Bin(op, a, b) => return eval_bin(op, &vals[a as usize], &vals[b as usize]),
+        Node::If(cn, a, b) => {
+            if as_bool(&vals[cn as usize]) {
+                return vals[a as usize].clone();
+            }
+            return vals[b as usize].clone();
+        }
+    }
+}
+
+/// Every node, forward. Every operator is total, so eager `If` is unobservable.
+#[total]
+fn eval_all(c: &Checked, model: &[Value], now: i64, arg: &Arg, rec: u32, item: &Value, index: i64) -> Vec<Value>
+    ensures length { length result ≡ length c.now.nodes }
+    ensures { specs.embed_values result ≡ specs.eval_all (specs.c_strs c.now) (specs.c_tys c.now) (specs.embed_values model.now) now (specs.embed_arg arg.now) (specs.c_shape c.now rec) (specs.embed_value item.now) index (specs.c_nodes c.now) }
+{
+    let mut vals: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < c.nodes.len() {
+        let v = eval_node(c, model, vals.as_slice(), i, now, arg, rec, item, index);
+        vals.push(v);
+        i += 1;
+    }
+    vals
+}
+
+/// One message. An unknown tag leaves the model unchanged with no effects.
+#[total]
+pub fn step(c: &Checked, m: &Model, msg: &Message) -> Step
+    ensures model { specs.embed_values result.model.values ≡ specs.step_values c.now m.now.values msg.now }
+    ensures effects { result.effects ≡ specs.step_effects c.now m.now.values msg.now }
+    ensures call_args { specs.embed_valss result.call_args ≡ specs.step_call_args c.now m.now.values msg.now }
+{
+    let tag = msg.tag as usize;
+    if tag >= c.msgs.len() || tag >= c.arms.len() {
+        return Step { model: m.clone(), effects: Vec::new(), call_args: Vec::new() };
+    }
+    let vals = eval_all(c, m.values.as_slice(), msg.now, &msg.arg, msg_shape(c, msg.tag), &Value::Int(0), 0);
+    let mut next: Vec<Value> = Vec::new();
+    let mut f = 0;
+    while f < c.fields.len() {
+        next.push(read_field(c, m.values.as_slice(), f));
+        f += 1;
+    }
+    let arm = c.arms[tag];
+    let mut s = arm.sets_start as usize;
+    let end = s + arm.sets_count as usize;
+    while s < end && s < c.sets.len() {
+        let spec = c.sets[s];
+        let fi = spec.field as usize;
+        let vi = spec.value as usize;
+        if fi < next.len() && vi < vals.len() {
+            next[fi] = vals[vi].clone();
+        }
+        s += 1;
+    }
+    let mut effects = Vec::new();
+    let mut call_args: Vec<Vec<Value>> = Vec::new();
+    let mut e = arm.effects_start as usize;
+    let eend = e + arm.effects_count as usize;
+    while e < eend && e < c.effects.len() {
+        match c.effects[e] {
+            EffectSpec::Call { call, ok: _, fail: _ } => {
+                // A call whose `when` is false is omitted.
+                match call_values(c, vals.as_slice(), call) {
+                    Some(args) => {
+                        effects.push(c.effects[e]);
+                        call_args.push(args);
+                    }
+                    None => {}
+                }
+            }
+            _ => effects.push(c.effects[e]),
+        }
+        e += 1;
+    }
+    Step { model: Model { values: next }, effects, call_args }
+}
+
+/// The arguments of call `call` in shape order, or `None` if its `when` is false.
+#[total]
+fn call_values(c: &Checked, vals: &[Value], call: u32) -> Option<Vec<Value>>
+    ensures { specs.embed_opt_values result ≡ specs.call_vals c.now (specs.embed_values vals.now) call }
+{
+    let k = call as usize;
+    if k >= c.calls.len() {
+        return None;
+    }
+    let cs = c.calls[k];
+    let w = cs.when as usize;
+    if w >= vals.len() || !as_bool(&vals[w]) {
+        return None;
+    }
+    let p = cs.proc as usize;
+    if p >= c.procs.len() {
+        return None;
+    }
+    let n = c.procs[p].args().fields().len();
+    let mut out = Vec::new();
+    let mut j = 0;
+    while j < n {
+        let a = (cs.args_start as usize) + j;
+        if a < c.call_args.len() && (c.call_args[a] as usize) < vals.len() {
+            out.push(vals[c.call_args[a] as usize].clone());
+        } else {
+            out.push(Value::Int(0));
+        }
+        j += 1;
+    }
+    Some(out)
+}
+
+/// Whether each channel listen is active, in `listens()` order.
+#[total]
+pub fn active_listens(c: &Checked, m: &Model) -> Vec<bool>
+    ensures { result ≡ specs.active_from (specs.idle_vals c.now m.now.values) (specs.listen_actives c.now.listens) }
+{
+    let vals = eval_all(c, m.values.as_slice(), 0, &Arg::None, FULL, &Value::Int(0), 0);
+    let mut out = Vec::new();
+    for l in c.listens.iter() {
+        let a = l.active as usize;
+        out.push(a < vals.len() && as_bool(&vals[a]));
+    }
+    out
+}
+
+/// Whether each subscription is active, in declaration order.
+#[total]
+pub fn active_subs(c: &Checked, m: &Model) -> Vec<bool>
+    ensures { result ≡ specs.active_from (specs.idle_vals c.now m.now.values) (specs.sub_actives c.now.subs) }
+{
+    let vals = eval_all(c, m.values.as_slice(), 0, &Arg::None, FULL, &Value::Int(0), 0);
+    let mut out = Vec::new();
+    for sub in c.subs.iter() {
+        let a = sub.active as usize;
+        out.push(a < vals.len() && as_bool(&vals[a]));
+    }
+    out
+}
+
+// --- render ---------------------------------------------------------------------
+
+/// An element being rendered: its tag, its attributes and the children so far.
+#[derive(Drop)]
+struct OpenElem {
+    tag: Tag,
+    attrs: Attrs,
+    children: Html,
+}
+
+#[total]
+fn build_attrs(c: &Checked, vals: &[Value], start: u32, count: u32) -> Attrs
+    requires { specs.attrs_range_ok (length vals.now) (length c.now.strings) (length c.now.hrefs) (length c.now.ids) c.now.attrs start count }
+    ensures { result ≡ specs.attrs_bytes (specs.embed_values vals.now) (specs.embed_attrs c.now (take count (drop start c.now.attrs))) }
+{
+    let mut a = Attrs::new();
+    let mut k = start as usize;
+    let end = k + count as usize;
+    while k < end && k < c.attrs.len() {
+        a = match c.attrs[k] {
+            AttrSpec::Static(name, s) => a.set(name, c.strings[s as usize].as_slice()),
+            AttrSpec::Dyn(name, n) => a.set(name, as_str(&vals[n as usize])),
+            AttrSpec::Flag(f, n) => a.flag(f, as_bool(&vals[n as usize])),
+            AttrSpec::Url(u, h) => a.url(u, &c.hrefs[h as usize]),
+            AttrSpec::Id(i) => a.set(AttrName::Id, c.ids[i as usize].as_bytes()),
+            AttrSpec::On(_, _) => a,
+        };
+        k += 1;
+    }
+    a
+}
+
+/// Appends `h` to the innermost open element, or to the result at the top.
+#[total]
+fn append(stack: &mut Vec<OpenElem>, out: &mut Html, h: Html)
+    ensures { out.new ++ specs.stack_bytes stack.new ≡ (out.old ++ specs.stack_bytes stack.old) ++ h }
+    ensures tags { specs.stack_tags stack.new ≡ specs.stack_tags stack.old }
+    ensures len { length stack.new ≡ length stack.old }
+{
+    let n = stack.len();
+    if n > 0 {
+        stack[n - 1].children.push(h);
+    } else {
+        out.push(h);
+    }
+}
+
+/// `<select attrs>` with one option per element of `values` (client/DESIGN.md §12.1), built only
+/// through the core's typed form builders: `Node<InSelect>::option` (label escaped) and
+/// `Node<InForm>::select`.
+#[total]
+fn select_html(attrs: Attrs, values: &Value, labels: &Value, selected: &[u8]) -> Html
+    ensures { result ≡ specs.select_bytes attrs (specs.embed_value values.now) (specs.embed_value labels.now) selected.now }
+{
+    let mut options = cascabel_core::Node::<InSelect>::empty();
+    let n = list_len(values);
+    let mut k = 0;
+    while k < n {
+        let v = list_item(values, k);
+        let l = list_nth(labels, k as i64);
+        let on = bytes_eq(as_str(&v), selected);
+        let a = Attrs::new().set(AttrName::Value, as_str(&v)).flag(Flag::Selected, on);
+        options.push(cascabel_core::Node::<InSelect>::option(a, as_str(&l)));
+        k += 1;
+    }
+    cascabel_core::Node::<InForm>::select(attrs, options).into_flow()
+}
+
+/// For each `When` and `Each` token, the index of its `EndWhen`/`EndEach`.
+#[total]
+fn block_ends(tokens: &[Token]) -> Vec<usize>
+    ensures len { length result ≡ length tokens.now }
+    ensures lt { (j e : ℕ) → get_elem? result j ≡ Some e → e < length tokens.now }
+    ensures match_ends { specs.open_count 0 tokens.now ≡ Some 0 → (j : ℕ) (t : _) (e : ℕ) → get_elem? tokens.now j ≡ Some t → specs.is_block_open t ≡ true → get_elem? result j ≡ Some e → (j < e) × (e < length tokens.now) × (drop (e + 1) tokens.now ≡ specs.tok_skip 0 (drop (j + 1) tokens.now)) }
+{
+    let mut ends: Vec<usize> = Vec::new();
+    let last = if tokens.len() > 0 { tokens.len() - 1 } else { 0 };
+    let mut open: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        ends.push(last);
+        match tokens[i] {
+            Token::When(_) | Token::Each(_, _) => open.push(i),
+            Token::EndWhen | Token::EndEach => {
+                match open.pop() {
+                    Some(j) => ends[j] = i,
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    ends
+}
+
+/// The server's first render: built only through `Html`/`Attrs` constructors,
+/// so every dynamic string is escaped by `cascabel_core`. One loop with an
+/// explicit stack; an `Each` re-runs its body's token range once per element.
+#[total]
+pub fn render(c: &Checked, m: &Model, slots: Vec<Html>) -> Html
+    ensures { result ≡ specs.render_checked (specs.embed_checked c.now) (specs.embed_values m.now.values) slots }
+{
+    let tokens = c.tokens.as_slice();
+    let outer = eval_all(c, m.values.as_slice(), 0, &Arg::None, FULL, &Value::Int(0), 0);
+    let ends = block_ends(tokens);
+    let mut slots = slots;
+    slots.reverse();
+    let mut stack: Vec<OpenElem> = Vec::new();
+    let mut out = Html::empty();
+    // The Each being rendered: its token, list, element count, current element and values.
+    let mut in_each = false;
+    let mut each_at: usize = 0;
+    let mut each_len: usize = 0;
+    let mut each_k: usize = 0;
+    let mut inner: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let vals: &[Value] = if in_each { inner.as_slice() } else { outer.as_slice() };
+        match tokens[i] {
+            Token::Open(tag, s, n) => {
+                let attrs = build_attrs(c, vals, s, n);
+                stack.push(OpenElem { tag, attrs, children: Html::empty() });
+                i += 1;
+            }
+            Token::Close => {
+                match stack.pop() {
+                    Some(o) => {
+                        let h = Html::element(o.tag, o.attrs, o.children);
+                        append(&mut stack, &mut out, h);
+                    }
+                    None => {}
+                }
+                i += 1;
+            }
+            Token::Void(tag, s, n) => {
+                let h = Html::void_element(tag, build_attrs(c, vals, s, n));
+                append(&mut stack, &mut out, h);
+                i += 1;
+            }
+            Token::Slot(tag, s, n) => {
+                let kids = match slots.pop() {
+                    Some(h) => h,
+                    None => Html::empty(),
+                };
+                let h = Html::element(tag, build_attrs(c, vals, s, n), kids);
+                append(&mut stack, &mut out, h);
+                i += 1;
+            }
+            Token::Text(n) => {
+                let h = Html::text(as_str(&vals[n as usize]));
+                append(&mut stack, &mut out, h);
+                i += 1;
+            }
+            Token::When(n) => {
+                if as_bool(&vals[n as usize]) {
+                    i += 1;
+                } else {
+                    i = ends[i] + 1;
+                }
+            }
+            Token::EndWhen => {
+                i += 1;
+            }
+            Token::Each(n, _) => {
+                let list = &outer[n as usize];
+                each_len = list_len(list);
+                if each_len == 0 {
+                    i = ends[i] + 1;
+                } else {
+                    in_each = true;
+                    each_at = i;
+                    each_k = 0;
+                    inner = eval_all(c, m.values.as_slice(), 0, &Arg::None, FULL, &list_item(list, 0), 0);
+                    i += 1;
+                }
+            }
+            Token::EndEach => {
+                each_k += 1;
+                if in_each && each_k < each_len {
+                    let list = match tokens[each_at] {
+                        Token::Each(n, _) => &outer[n as usize],
+                        _ => &outer[0],
+                    };
+                    inner = eval_all(c, m.values.as_slice(), 0, &Arg::None, FULL, &list_item(list, each_k), each_k as i64);
+                    i = each_at + 1;
+                } else {
+                    in_each = false;
+                    i += 1;
+                }
+            }
+            // A form control is one element, built by the core's typed form builders.
+            Token::Textarea(s, n, v) => {
+                let attrs = build_attrs(c, vals, s, n);
+                let h = cascabel_core::Node::<InForm>::textarea(attrs, as_str(&vals[v as usize])).into_flow();
+                append(&mut stack, &mut out, h);
+                i += 1;
+            }
+            Token::Select(s, n, vs, ls, sel, _, _) => {
+                let attrs = build_attrs(c, vals, s, n);
+                let h = select_html(attrs, &vals[vs as usize], &vals[ls as usize], as_str(&vals[sel as usize]));
+                append(&mut stack, &mut out, h);
+                i += 1;
+            }
+            // Never in a `Checked` (`view_ok` refuses it).
+            Token::Control(_, _, _) => {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+// --- JSON ---------------------------------------------------------------------------
+
+#[total]
+fn push_value_json(out: &mut Vec<u8>, v: &Value) {
+    match v {
+        Value::Int(n) => push_decimal(out, *n),
+        Value::Bool(b) => {
+            if *b {
+                for &x in b"true" { out.push(x); }
+            } else {
+                for &x in b"false" { out.push(x); }
+            }
+        }
+        Value::Str(s) => push_json_string(out, s.as_slice()),
+        Value::Ints(xs) => {
+            out.push(91);
+            let mut first = true;
+            for &x in xs.iter() {
+                if !first { out.push(44); }
+                first = false;
+                push_decimal(out, x);
+            }
+            out.push(93);
+        }
+        Value::Strs(xs) => {
+            out.push(91);
+            let mut first = true;
+            for s in xs.iter() {
+                if !first { out.push(44); }
+                first = false;
+                push_json_string(out, s.as_slice());
+            }
+            out.push(93);
+        }
+    }
+}
+
+/// `{"field":value,…}` in field order, no spaces.
+#[total]
+pub fn model_json(c: &Checked, m: &Model) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(123);
+    let mut i = 0;
+    while i < c.fields.len() {
+        if i > 0 {
+            out.push(44);
+        }
+        push_json_string(&mut out, c.fields[i].name.as_bytes());
+        out.push(58);
+        let v = read_field(c, m.values.as_slice(), i);
+        push_value_json(&mut out, &v);
+        i += 1;
+    }
+    out.push(125);
+    out
+}
+
+/// `["refresh","FORM_ID","TARGET_ID",OK,FAIL]`, `["reload","TARGET_ID","/href",OK,FAIL]`.
+/// A `Call` has no arguments here: `["call",K,null,OK,FAIL]` (use `effects_json` for a step's calls).
+#[total]
+pub fn effect_json(c: &Checked, e: EffectSpec) -> Vec<u8> {
+    let mut out = Vec::new();
+    match e {
+        EffectSpec::Call { call, ok, fail } => push_call_json(c, &mut out, call, None, ok, fail),
+        EffectSpec::Reload { target, href, ok, fail } => {
+            out.push(91);
+            push_json_string(&mut out, b"reload");
+            out.push(44);
+            push_json_string(&mut out, id_bytes(c, target));
+            out.push(44);
+            let h = href as usize;
+            if h < c.hrefs.len() {
+                push_json_string(&mut out, c.hrefs[h].as_bytes());
+            } else {
+                push_json_string(&mut out, b"");
+            }
+            out.push(44);
+            push_decimal(&mut out, ok as i64);
+            out.push(44);
+            push_decimal(&mut out, fail as i64);
+            out.push(93);
+        }
+        EffectSpec::ReloadAt { target, hole: _, value: _, ok, fail } => push_reload_json(c, &mut out, target, None, ok, fail),
+        EffectSpec::Refresh { form, target, ok, fail } => {
+            out.push(91);
+            push_json_string(&mut out, b"refresh");
+            out.push(44);
+            push_json_string(&mut out, id_bytes(c, form));
+            out.push(44);
+            push_json_string(&mut out, id_bytes(c, target));
+            out.push(44);
+            push_decimal(&mut out, ok as i64);
+            out.push(44);
+            push_decimal(&mut out, fail as i64);
+            out.push(93);
+        }
+    }
+    out
+}
+
+/// `["call",K,{"field":value,…},OK,FAIL]`, `K` the `procs()` index; `null` without arguments.
+#[total]
+fn push_call_json(c: &Checked, out: &mut Vec<u8>, call: u32, args: Option<&[Value]>, ok: i32, fail: i32) {
+    out.push(91);
+    push_json_string(out, b"call");
+    out.push(44);
+    let k = call as usize;
+    let p = if k < c.calls.len() { c.calls[k].proc as usize } else { c.procs.len() };
+    push_decimal(out, if p < c.procs.len() { p as i64 } else { -1 });
+    out.push(44);
+    match args {
+        Some(values) => {
+            if p < c.procs.len() {
+                wire::push_object(c.procs[p].args(), values, out);
+            } else {
+                for &b in b"{}" { out.push(b); }
+            }
+        }
+        None => {
+            for &b in b"null" { out.push(b); }
+        }
+    }
+    out.push(44);
+    push_decimal(out, ok as i64);
+    out.push(44);
+    push_decimal(out, fail as i64);
+    out.push(93);
+}
+
+/// `["reload","TARGET","/path",OK,FAIL]`, the path `null` when there is none.
+#[total]
+fn push_reload_json(c: &Checked, out: &mut Vec<u8>, target: u32, path: Option<&Href>, ok: i32, fail: i32) {
+    out.push(91);
+    push_json_string(out, b"reload");
+    out.push(44);
+    push_json_string(out, id_bytes(c, target));
+    out.push(44);
+    match path {
+        Some(h) => push_json_string(out, h.as_bytes()),
+        None => {
+            for &x in b"null" { out.push(x); }
+        }
+    }
+    out.push(44);
+    push_decimal(out, ok as i64);
+    out.push(44);
+    push_decimal(out, fail as i64);
+    out.push(93);
+}
+
+/// The path a `ReloadAt` or `Reload` effect fetches when message `msg` is applied to model
+/// `m`: the fixed href, or `hole::fill` of the hole with the value node evaluated as `step`
+/// evaluates it. `None` for other effects and for a value with no path (client/DESIGN.md §12.2).
+#[total]
+pub fn effect_href(c: &Checked, m: &Model, msg: &Message, e: EffectSpec) -> Option<Href> {
+    match e {
+        EffectSpec::Reload { target: _, href, ok: _, fail: _ } => {
+            let h = href as usize;
+            if h < c.hrefs.len() { Some(c.hrefs[h].clone()) } else { None }
+        }
+        EffectSpec::ReloadAt { target: _, hole, value, ok: _, fail: _ } => {
+            let h = hole as usize;
+            if h >= c.holes.len() {
+                return None;
+            }
+            let vals = eval_all(c, m.values.as_slice(), msg.now, &msg.arg, msg_shape(c, msg.tag), &Value::Int(0), 0);
+            let k = value as usize;
+            if k >= vals.len() {
+                return None;
+            }
+            hole::fill(&c.holes[h], &vals[k])
+        }
+        _ => None,
+    }
+}
+
+/// As `effects_json`, with each `ReloadAt` path filled from model `m` and message `msg` (the
+/// ones `s` came from), as the browser fills it (client/DESIGN.md §12.2).
+#[total]
+pub fn effects_json_at(c: &Checked, m: &Model, msg: &Message, s: &Step) -> Vec<Vec<u8>> {
+    let plain = effects_json(c, s);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut k = 0;
+    for e in s.effects.iter() {
+        match *e {
+            EffectSpec::ReloadAt { target, hole: _, value: _, ok, fail } => {
+                let mut one = Vec::new();
+                let path = effect_href(c, m, msg, *e);
+                match path {
+                    Some(h) => push_reload_json(c, &mut one, target, Some(&h), ok, fail),
+                    None => push_reload_json(c, &mut one, target, None, ok, fail),
+                }
+                out.push(one);
+            }
+            _ => {
+                if k < plain.len() {
+                    out.push(copy_bytes(plain[k].as_slice()));
+                }
+            }
+        }
+        k += 1;
+    }
+    out
+}
+
+/// One JSON array per fired effect of a step, in order; a call carries its evaluated arguments.
+#[total]
+pub fn effects_json(c: &Checked, s: &Step) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut k = 0;
+    for e in s.effects.iter() {
+        match *e {
+            EffectSpec::Call { call, ok, fail } => {
+                let mut one = Vec::new();
+                if k < s.call_args.len() {
+                    push_call_json(c, &mut one, call, Some(s.call_args[k].as_slice()), ok, fail);
+                } else {
+                    push_call_json(c, &mut one, call, None, ok, fail);
+                }
+                k += 1;
+                out.push(one);
+            }
+            other => out.push(effect_json(c, other)),
+        }
+    }
+    out
+}
+
+#[total]
+fn id_bytes(c: &Checked, i: u32) -> &[u8] {
+    let k = i as usize;
+    if k < c.ids.len() { c.ids[k].as_bytes() } else { &[] }
+}

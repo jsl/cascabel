@@ -1,0 +1,732 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "json",
+  "root": "/workspace/cascabel",
+  "commit": "ea7ce0d",
+  "started": "2026-12-18T22:29:36Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 0.26,
+      "summary": "1 crates stepped, 3 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_json"
+      ],
+      "own_crates": [
+        "cascabel_json"
+      ],
+      "binaries": [
+        "json_selfcheck",
+        "json_demo",
+        "json_bench"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.14
+        },
+        {
+          "what": "interface cascabel_json",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_json",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_json",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "link json_selfcheck",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "link json_demo",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "link json_bench",
+          "exit": 0,
+          "seconds": 0.01
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 0.25,
+      "summary": "1 self-check binaries, 281036 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "json_selfcheck",
+          "args": [],
+          "exit": 0,
+          "seconds": 0.25,
+          "passed": true,
+          "checks": 281036,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "cascabel_json self-check: all 281036 checks passed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/selfcheck-json_selfcheck.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "no must-not-compile demo with `// expect:` (1 unchecked)",
+      "diagnostics": [],
+      "results": [
+        {
+          "file": "json/broken/early_return.rt",
+          "status": "unchecked",
+          "reason": "no `// expect:` line: nothing says which error must refuse it"
+        }
+      ]
+    },
+    {
+      "name": "verify",
+      "status": "failed",
+      "seconds": 5.11,
+      "summary": "0 of 1 targets proved",
+      "diagnostics": [
+        {
+          "tool": "rattle",
+          "severity": "error",
+          "file": "json/src/lib.rt",
+          "line": 1006,
+          "column": 1,
+          "code": null,
+          "kind": "open-goals",
+          "message": "`decode` has goals that its tactic doesn't prove",
+          "hint": "Read each goal: if the checker shows values that break it, the goal is false (fix the code, its contract or an invariant; never weaken the contract). Otherwise give the loop an invariant, strengthen a callee's ensures, or answer the goal in proofs/ with the text printed in the log.",
+          "step": "theorem",
+          "target": "//json:cascabel_json",
+          "function": "decode",
+          "goals": [
+            {
+              "name": "returns-clause-accepted",
+              "line": 1011,
+              "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts default_limits input.now v⟧ where input = args.input, result = decode_with.result",
+              "advice": null,
+              "counterexample": false
+            },
+            {
+              "name": "returns-clause-rejected",
+              "line": 1011,
+              "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects default_limits input.now⟧ where input = args.input, result = decode_with.result",
+              "advice": null,
+              "counterexample": false
+            }
+          ]
+        },
+        {
+          "tool": "rattle",
+          "severity": "error",
+          "file": "json/src/lib.rt",
+          "line": 1022,
+          "column": 1,
+          "code": null,
+          "kind": "open-goals",
+          "message": "`decode_with` has goals that its tactic doesn't prove",
+          "hint": "Read each goal: if the checker shows values that break it, the goal is false (fix the code, its contract or an invariant; never weaken the contract). Otherwise give the loop an invariant, strengthen a callee's ensures, or answer the goal in proofs/ with the text printed in the log.",
+          "step": "theorem",
+          "target": "//json:cascabel_json",
+          "function": "decode_with",
+          "goals": [
+            {
+              "name": "returns-then-pos-len-clause-rejected",
+              "line": 1037,
+              "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail.result",
+              "advice": "no longer known: if-pos-len, fail",
+              "counterexample": false
+            },
+            {
+              "name": "returns-in-Fail-clause-rejected",
+              "line": 1044,
+              "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Fail.result",
+              "advice": "no longer known: in-Fail, ranges-offset, fail-in-Fail",
+              "counterexample": false
+            },
+            {
+              "name": "returns-in-Refused-clause-rejected",
+              "line": 1050,
+              "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Refused.result",
+              "advice": "no longer known: in-Refused, fail-in-Refused",
+              "counterexample": false
+            },
+            {
+              "name": "returns-then-end-len-clause-rejected",
+              "line": 1055,
+              "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-then-end-len.result",
+              "advice": "no longer known: if-end-len, drop, fail-then-end-len",
+              "counterexample": false
+            },
+            {
+              "name": "returns-in-Root-clause-accepted",
+              "line": 1058,
+              "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts limits input.now v⟧ where input = args.input, limits = args.limits, result = result-Result-make-Ok Json-Value Error-Value in-Root.field-0",
+              "advice": null,
+              "counterexample": false
+            }
+          ]
+        }
+      ],
+      "command": [
+        "verify.sh",
+        "//json:cascabel_json"
+      ],
+      "crates": [
+        {
+          "target": "//json:cascabel_json",
+          "verdict": "fails",
+          "failed_step": "theorem",
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 5,
+          "crate": "cascabel_json",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/verify/json_cascabel_json.log",
+          "open_goals": {
+            "decode": [
+              {
+                "name": "returns-clause-accepted",
+                "line": 1011,
+                "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts default_limits input.now v⟧ where input = args.input, result = decode_with.result",
+                "advice": null,
+                "counterexample": false
+              },
+              {
+                "name": "returns-clause-rejected",
+                "line": 1011,
+                "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects default_limits input.now⟧ where input = args.input, result = decode_with.result",
+                "advice": null,
+                "counterexample": false
+              }
+            ],
+            "decode_with": [
+              {
+                "name": "returns-then-pos-len-clause-rejected",
+                "line": 1037,
+                "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail.result",
+                "advice": "no longer known: if-pos-len, fail",
+                "counterexample": false
+              },
+              {
+                "name": "returns-in-Fail-clause-rejected",
+                "line": 1044,
+                "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Fail.result",
+                "advice": "no longer known: in-Fail, ranges-offset, fail-in-Fail",
+                "counterexample": false
+              },
+              {
+                "name": "returns-in-Refused-clause-rejected",
+                "line": 1050,
+                "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Refused.result",
+                "advice": "no longer known: in-Refused, fail-in-Refused",
+                "counterexample": false
+              },
+              {
+                "name": "returns-then-end-len-clause-rejected",
+                "line": 1055,
+                "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-then-end-len.result",
+                "advice": "no longer known: if-end-len, drop, fail-then-end-len",
+                "counterexample": false
+              },
+              {
+                "name": "returns-in-Root-clause-accepted",
+                "line": 1058,
+                "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts limits input.now v⟧ where input = args.input, limits = args.limits, result = result-Result-make-Ok Json-Value Error-Value in-Root.field-0",
+                "advice": null,
+                "counterexample": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.06,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "json",
+          "surface": {
+            "public_functions": 18,
+            "with_ensures": 7,
+            "with_requires": 0,
+            "total": 18,
+            "ghost_invariants": 2,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 104,
+              "item": "Limits::new",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Limits`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 115,
+              "item": "Limits::with_max_depth",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Limits`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 122,
+              "item": "Limits::with_max_input",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Limits`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 129,
+              "item": "Limits::with_max_number_len",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Limits`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 136,
+              "item": "Limits::with_max_container_len",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Limits`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 143,
+              "item": "Limits::with_duplicate_keys",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Limits`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 250,
+              "item": "ErrorKind::name",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `&'static str`"
+            },
+            {
+              "level": "info",
+              "check": "caret",
+              "file": "json/src/lib.rt",
+              "line": 1180,
+              "item": "open",
+              "message": "`^` in `requires` is a power"
+            },
+            {
+              "level": "info",
+              "check": "caret",
+              "file": "json/src/lib.rt",
+              "line": 1199,
+              "item": "close_array",
+              "message": "`^` in `requires` is a power"
+            },
+            {
+              "level": "info",
+              "check": "caret",
+              "file": "json/src/lib.rt",
+              "line": 1219,
+              "item": "close_object",
+              "message": "`^` in `requires` is a power"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "json/src/lib.rt",
+              "line": 1540,
+              "item": "Number::as_i64",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Option<i64>`"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "json/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_json",
+      "dir": "json",
+      "verdict": "fails",
+      "failed_step": "theorem",
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {
+        "decode": [
+          {
+            "name": "returns-clause-accepted",
+            "line": 1011,
+            "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts default_limits input.now v⟧ where input = args.input, result = decode_with.result",
+            "advice": null,
+            "counterexample": false
+          },
+          {
+            "name": "returns-clause-rejected",
+            "line": 1011,
+            "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects default_limits input.now⟧ where input = args.input, result = decode_with.result",
+            "advice": null,
+            "counterexample": false
+          }
+        ],
+        "decode_with": [
+          {
+            "name": "returns-then-pos-len-clause-rejected",
+            "line": 1037,
+            "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail.result",
+            "advice": "no longer known: if-pos-len, fail",
+            "counterexample": false
+          },
+          {
+            "name": "returns-in-Fail-clause-rejected",
+            "line": 1044,
+            "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Fail.result",
+            "advice": "no longer known: in-Fail, ranges-offset, fail-in-Fail",
+            "counterexample": false
+          },
+          {
+            "name": "returns-in-Refused-clause-rejected",
+            "line": 1050,
+            "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Refused.result",
+            "advice": "no longer known: in-Refused, fail-in-Refused",
+            "counterexample": false
+          },
+          {
+            "name": "returns-then-end-len-clause-rejected",
+            "line": 1055,
+            "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-then-end-len.result",
+            "advice": "no longer known: if-end-len, drop, fail-then-end-len",
+            "counterexample": false
+          },
+          {
+            "name": "returns-in-Root-clause-accepted",
+            "line": 1058,
+            "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts limits input.now v⟧ where input = args.input, limits = args.limits, result = result-Result-make-Ok Json-Value Error-Value in-Root.field-0",
+            "advice": null,
+            "counterexample": false
+          }
+        ]
+      },
+      "proved": [
+        "Limits::new",
+        "Limits::with_max_depth",
+        "Limits::with_max_input",
+        "Limits::with_max_number_len",
+        "Limits::with_max_container_len",
+        "Limits::with_duplicate_keys",
+        "Number",
+        "ErrorKind::name",
+        "is_ws",
+        "is_digit",
+        "skip_ws",
+        "push_all",
+        "bytes_equal",
+        "frame_kind",
+        "discard",
+        "Stack",
+        "Stack::new",
+        "Stack::depth",
+        "Stack::push",
+        "Stack::pop",
+        "Stack::top",
+        "Stack::finish",
+        "Stack::unwind",
+        "fail",
+        "literal",
+        "skip_digits",
+        "scan_number",
+        "number_step",
+        "number_int_start",
+        "number_after_int",
+        "number_text_ok",
+        "hex_value",
+        "hex4",
+        "is_high_surrogate",
+        "is_low_surrogate",
+        "push_utf8",
+        "decode_escape",
+        "simple_escape_byte",
+        "utf8_lead",
+        "utf8_sequence",
+        "parse_string",
+        "step",
+        "value_start",
+        "open",
+        "close_array",
+        "close_object",
+        "key",
+        "key_le",
+        "sorted_by_key",
+        "find_duplicate",
+        "place",
+        "push_decimal",
+        "digits_value",
+        "Number::parse",
+        "Number::from_u64",
+        "Number::from_i64",
+        "Number::text",
+        "Number::as_u64",
+        "Number::as_i64",
+        "push_string",
+        "hex_digit",
+        "encode",
+        "dispose",
+        "dispose_all",
+        "dispose_members"
+      ],
+      "open": [
+        "decode: returns-clause-accepted, returns-clause-rejected",
+        "decode_with: returns-then-pos-len-clause-rejected, returns-in-Fail-clause-rejected, returns-in-Refused-clause-rejected, returns-then-end-len-clause-rejected, returns-in-Root-clause-accepted"
+      ],
+      "contracted": [
+        "Limits::new",
+        "Limits::with_max_depth",
+        "Limits::with_max_input",
+        "Limits::with_max_number_len",
+        "Limits::with_max_container_len",
+        "Limits::with_duplicate_keys",
+        "Number",
+        "ErrorKind::name",
+        "is_ws",
+        "is_digit",
+        "skip_ws",
+        "push_all",
+        "bytes_equal",
+        "frame_kind",
+        "discard",
+        "Stack",
+        "Stack::new",
+        "Stack::depth",
+        "Stack::push",
+        "Stack::pop",
+        "Stack::top",
+        "Stack::finish",
+        "Stack::unwind",
+        "fail",
+        "literal",
+        "skip_digits",
+        "scan_number",
+        "number_step",
+        "number_int_start",
+        "number_after_int",
+        "number_text_ok",
+        "hex_value",
+        "hex4",
+        "is_high_surrogate",
+        "is_low_surrogate",
+        "push_utf8",
+        "decode_escape",
+        "simple_escape_byte",
+        "utf8_lead",
+        "utf8_sequence",
+        "parse_string",
+        "decode",
+        "decode_with",
+        "step",
+        "value_start",
+        "open",
+        "close_array",
+        "close_object",
+        "key",
+        "key_le",
+        "sorted_by_key",
+        "find_duplicate",
+        "place",
+        "push_decimal",
+        "digits_value",
+        "Number::parse",
+        "Number::from_u64",
+        "Number::from_i64",
+        "Number::text",
+        "Number::as_u64",
+        "Number::as_i64",
+        "push_string",
+        "hex_digit",
+        "encode",
+        "dispose",
+        "dispose_all",
+        "dispose_members"
+      ],
+      "target": "//json:cascabel_json"
+    }
+  ],
+  "diagnostics": [
+    {
+      "tool": "rattle",
+      "severity": "error",
+      "file": "json/src/lib.rt",
+      "line": 1006,
+      "column": 1,
+      "code": null,
+      "kind": "open-goals",
+      "message": "`decode` has goals that its tactic doesn't prove",
+      "hint": "Read each goal: if the checker shows values that break it, the goal is false (fix the code, its contract or an invariant; never weaken the contract). Otherwise give the loop an invariant, strengthen a callee's ensures, or answer the goal in proofs/ with the text printed in the log.",
+      "step": "theorem",
+      "target": "//json:cascabel_json",
+      "function": "decode",
+      "goals": [
+        {
+          "name": "returns-clause-accepted",
+          "line": 1011,
+          "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts default_limits input.now v⟧ where input = args.input, result = decode_with.result",
+          "advice": null,
+          "counterexample": false
+        },
+        {
+          "name": "returns-clause-rejected",
+          "line": 1011,
+          "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects default_limits input.now⟧ where input = args.input, result = decode_with.result",
+          "advice": null,
+          "counterexample": false
+        }
+      ],
+      "phase": "verify"
+    },
+    {
+      "tool": "rattle",
+      "severity": "error",
+      "file": "json/src/lib.rt",
+      "line": 1022,
+      "column": 1,
+      "code": null,
+      "kind": "open-goals",
+      "message": "`decode_with` has goals that its tactic doesn't prove",
+      "hint": "Read each goal: if the checker shows values that break it, the goal is false (fix the code, its contract or an invariant; never weaken the contract). Otherwise give the loop an invariant, strengthen a callee's ensures, or answer the goal in proofs/ with the text printed in the log.",
+      "step": "theorem",
+      "target": "//json:cascabel_json",
+      "function": "decode_with",
+      "goals": [
+        {
+          "name": "returns-then-pos-len-clause-rejected",
+          "line": 1037,
+          "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail.result",
+          "advice": "no longer known: if-pos-len, fail",
+          "counterexample": false
+        },
+        {
+          "name": "returns-in-Fail-clause-rejected",
+          "line": 1044,
+          "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Fail.result",
+          "advice": "no longer known: in-Fail, ranges-offset, fail-in-Fail",
+          "counterexample": false
+        },
+        {
+          "name": "returns-in-Refused-clause-rejected",
+          "line": 1050,
+          "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-in-Refused.result",
+          "advice": "no longer known: in-Refused, fail-in-Refused",
+          "counterexample": false
+        },
+        {
+          "name": "returns-then-end-len-clause-rejected",
+          "line": 1055,
+          "statement": "⟦(e : types.Error) → result ≡ Err e → Rejects limits input.now⟧ where input = args.input, limits = args.limits, result = fail-then-end-len.result",
+          "advice": "no longer known: if-end-len, drop, fail-then-end-len",
+          "counterexample": false
+        },
+        {
+          "name": "returns-in-Root-clause-accepted",
+          "line": 1058,
+          "statement": "⟦(v : JValue) → result ≡ Ok v → Accepts limits input.now v⟧ where input = args.input, limits = args.limits, result = result-Result-make-Ok Json-Value Error-Value in-Root.field-0",
+          "advice": null,
+          "counterexample": false
+        }
+      ],
+      "phase": "verify"
+    }
+  ],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 11
+  },
+  "next_actions": [
+    {
+      "action": "open-goals",
+      "text": "function decode has 2 open goal(s): returns-clause-accepted (line 1011), returns-clause-rejected (line 1011); add a loop invariant, strengthen a callee's ensures, or answer it in proofs/",
+      "function": "decode",
+      "goals": [
+        "returns-clause-accepted",
+        "returns-clause-rejected"
+      ],
+      "file": "json/src/lib.rt",
+      "line": 1006
+    },
+    {
+      "action": "open-goals",
+      "text": "function decode_with has 5 open goal(s): returns-then-pos-len-clause-rejected (line 1037), returns-in-Fail-clause-rejected (line 1044), returns-in-Refused-clause-rejected (line 1050), returns-then-end-len-clause-rejected (line 1055), returns-in-Root-clause-accepted (line 1058); add a loop invariant, strengthen a callee's ensures, or answer it in proofs/",
+      "function": "decode_with",
+      "goals": [
+        "returns-then-pos-len-clause-rejected",
+        "returns-in-Fail-clause-rejected",
+        "returns-in-Refused-clause-rejected",
+        "returns-then-end-len-clause-rejected",
+        "returns-in-Root-clause-accepted"
+      ],
+      "file": "json/src/lib.rt",
+      "line": 1022
+    },
+    {
+      "action": "adopt-lock",
+      "text": "json has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py json"
+    }
+  ],
+  "gate": {
+    "passed": false,
+    "failed_steps": [
+      "verify"
+    ],
+    "proved_only_if_verify_ran": true,
+    "meaning": "a step failed: see next_actions"
+  },
+  "seconds": 5.7
+}

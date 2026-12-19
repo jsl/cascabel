@@ -1,0 +1,130 @@
+// Class attribute values: `Classes<S>` (classes of one finalized stylesheet, with
+// conditional composition) and `ClassAttr` (classes of one or more, for one element). Both
+// take class handles only. Their bytes are `[a-z0-9_-]` and spaces (`specs.class_list_ok`),
+// and more than `MAX_ATTR_CLASSES` classes is refused with `class_list_full`, never truncated.
+
+use core::marker::PhantomData;
+use crate::name::push_slice;
+use crate::{Class, ClassAttr, Classes, CssError, MAX_ATTR_CLASSES};
+
+impl<S> Classes<S> {
+    /// No class.
+    #[total]
+    pub fn new() -> Classes<S> {
+        Classes { bytes: Vec::new(), count: 0, full: false, marker: PhantomData }
+    }
+
+    /// Just `c`.
+    #[total]
+    pub fn of(c: &Class<S>) -> Classes<S> {
+        Classes::new().with(c)
+    }
+
+    /// Adds `c`. Past `MAX_ATTR_CLASSES` classes it adds nothing and marks the list full, so
+    /// `attr` refuses it.
+    #[total]
+    pub fn with(mut self, c: &Class<S>) -> Classes<S>
+        ensures over { self.count ≥ 32 → (result.full ≡ true) × (result.bytes ≡ self.bytes) }
+        ensures added {
+            self.count < 32 → result.bytes ≡ cond (eqb self.count 0) c.now.emitted (self.bytes ++ (32 ∷ c.now.emitted))
+        }
+        ensures kept_full { self.full ≡ true → result.full ≡ true }
+    {
+        if self.count >= MAX_ATTR_CLASSES {
+            self.full = true;
+            return self;
+        }
+        if self.count > 0 {
+            self.bytes.push(32);
+        }
+        push_slice(&mut self.bytes, c.emitted.as_slice());
+        self.count = self.count + 1;
+        self
+    }
+
+    /// Adds `c` when `on`: how server-rendered markup toggles a class from data.
+    #[total]
+    pub fn with_if(self, c: &Class<S>, on: bool) -> Classes<S> {
+        if on { self.with(c) } else { self }
+    }
+
+    /// How many classes were added (at most `MAX_ATTR_CLASSES`).
+    #[total]
+    pub fn count(&self) -> usize
+        ensures { result ≡ self.now.count }
+        ensures bound { result ≤ 32 }
+    {
+        self.count
+    }
+
+    /// Whether a class was refused for lack of room.
+    #[total]
+    pub fn is_full(&self) -> bool
+        ensures { result ≡ self.now.full }
+    {
+        self.full
+    }
+
+    /// The bytes: emitted class names and spaces.
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { specs.class_list_ok result.now ≡ true }
+        ensures shape { specs.words_ok result.now ≡ true }
+    {
+        self.bytes.as_slice()
+    }
+
+    /// The class attribute value for these classes; `class_list_full` when more than
+    /// `MAX_ATTR_CLASSES` were added.
+    #[total]
+    pub fn attr(&self) -> Result<ClassAttr, CssError>
+        ensures full { self.now.full ≡ true → result ≡ Err types.CssError.ClassListFull }
+    {
+        ClassAttr::new().with(self)
+    }
+}
+
+impl ClassAttr {
+    /// No class.
+    #[total]
+    pub fn new() -> ClassAttr {
+        ClassAttr { bytes: Vec::new(), count: 0 }
+    }
+
+    /// Adds the classes of one finalized stylesheet. Refused with `class_list_full`: `classes`
+    /// itself overflowed, or the total would pass `MAX_ATTR_CLASSES`.
+    #[total]
+    pub fn with<S>(mut self, classes: &Classes<S>) -> Result<ClassAttr, CssError>
+        ensures full { classes.now.full ≡ true → result ≡ Err types.CssError.ClassListFull }
+    {
+        if classes.full || classes.count > MAX_ATTR_CLASSES - self.count {
+            return Err(CssError::ClassListFull);
+        }
+        if classes.count == 0 {
+            return Ok(self);
+        }
+        if self.count > 0 {
+            self.bytes.push(32);
+        }
+        push_slice(&mut self.bytes, classes.bytes.as_slice());
+        self.count = self.count + classes.count;
+        Ok(self)
+    }
+
+    /// The attribute value: `[a-z0-9_-]` and spaces only, so attribute escaping leaves it
+    /// unchanged. Give it to `cascabel_css_html::with_classes`.
+    #[total]
+    pub fn value(&self) -> &[u8]
+        ensures { result.now ≡ self.now }
+        ensures clean { specs.class_list_ok result.now ≡ true }
+        ensures shape { specs.words_ok result.now ≡ true }
+    {
+        self.bytes.as_slice()
+    }
+
+    /// How many classes.
+    #[total]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+}

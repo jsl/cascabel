@@ -1,0 +1,579 @@
+// A reader for the messages this crate writes: header fields with folding, RFC 2047 B
+// encoded words, the `<address>` forms, multipart/mixed and multipart/alternative with
+// `=_` boundaries, base64 bodies and RFC 2231 file names. It is total: on anything outside
+// that subset it returns `None`, and it never reads out of bounds or loops forever.
+//
+// It exists to check the writer: `read(render(m))` gives back m's parts (tested over every
+// field, injection attempts and a large attachment in tests/self_check.rs), and a server
+// test sink uses it to show what it captured.
+
+use crate::wire::{base64_decode, push_all};
+
+/// A header field with its folds undone (CR LF removed, the space kept).
+#[derive(Clone, Drop)]
+pub struct Field {
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+/// A header block: its fields, and where the body starts.
+#[derive(Drop)]
+pub struct Fields {
+    pub list: Vec<Field>,
+    pub body: usize,
+}
+
+/// A mailbox as read back: the decoded display name (empty when none) and the address.
+#[derive(Clone, Drop)]
+pub struct ReadMailbox {
+    pub name: Vec<u8>,
+    pub address: Vec<u8>,
+}
+
+/// An attachment as read back.
+#[derive(Drop)]
+pub struct ReadAttachment {
+    pub name: Vec<u8>,
+    pub media: Vec<u8>,
+    pub bytes: Vec<u8>,
+}
+
+/// A message as read back.
+#[derive(Drop)]
+pub struct ReadMessage {
+    pub fields: Vec<Field>,
+    pub from: ReadMailbox,
+    pub to: Vec<ReadMailbox>,
+    pub cc: Vec<ReadMailbox>,
+    pub reply_to: Vec<ReadMailbox>,
+    pub subject: Vec<u8>,
+    pub text: Vec<u8>,
+    pub html: Option<Vec<u8>>,
+    pub attachments: Vec<ReadAttachment>,
+}
+
+/// ASCII lower case.
+#[total]
+fn lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// Whether two names are equal ignoring ASCII case.
+#[total]
+pub fn same_name(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let n = a.len();
+    let mut i: usize = 0;
+    while i < n {
+        if lower(a[i]) != lower(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `msg[at..to]` starts with `pat`.
+#[total]
+fn starts(msg: &[u8], at: usize, to: usize, pat: &[u8]) -> bool
+    requires { to ≤ length msg.now }
+    ensures fits { result ≡ true → at + length pat.now ≤ to }
+{
+    let w = pat.len();
+    if at > to || to - at < w {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < w {
+        if msg[at + i] != pat[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Copies `msg[from..to]`.
+#[total]
+fn copy(msg: &[u8], from: usize, to: usize) -> Vec<u8>
+    requires { to ≤ length msg.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = from;
+    while i < to {
+        out.push(msg[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The header fields of `msg[from..to]`, up to and including the blank line.
+#[total]
+pub(crate) fn read_fields(msg: &[u8], from: usize, to: usize) -> Option<Fields>
+    requires { to ≤ length msg.now }
+{
+    let mut list: Vec<Field> = Vec::new();
+    let mut i = from;
+    while i < to {
+        if msg[i] == 13 {
+            if i + 1 < to && msg[i + 1] == 10 {
+                return Some(Fields { list, body: i + 2 });
+            }
+            return None;
+        }
+        let mut j = i;
+        while j < to && msg[j] != 58 && msg[j] >= 33 && msg[j] <= 126 {
+            j += 1;
+        }
+        if j >= to || j == i || msg[j] != 58 {
+            return None;
+        }
+        let name = copy(msg, i, j);
+        j += 1;
+        if j < to && msg[j] == 32 {
+            j += 1;
+        }
+        let mut value: Vec<u8> = Vec::new();
+        let mut done = false;
+        while j < to && !done {
+            let b = msg[j];
+            if b == 13 {
+                if j + 1 >= to || msg[j + 1] != 10 {
+                    return None;
+                }
+                if j + 2 < to && (msg[j + 2] == 32 || msg[j + 2] == 9) {
+                    j += 2;
+                } else {
+                    j += 2;
+                    done = true;
+                }
+            } else if b == 10 {
+                return None;
+            } else {
+                value.push(b);
+                j += 1;
+            }
+        }
+        if !done {
+            return None;
+        }
+        list.push(Field { name, value });
+        i = j;
+    }
+    None
+}
+
+/// The value of the first field named `name`.
+#[total]
+pub fn field<'a>(fields: &'a [Field], name: &[u8]) -> Option<&'a [u8]> {
+    for f in fields {
+        if same_name(f.name.as_slice(), name) {
+            return Some(f.value.as_slice());
+        }
+    }
+    None
+}
+
+/// Header text: raw, or RFC 2047 `=?UTF-8?B?...?=` words separated by spaces.
+#[total]
+pub fn decode_text(v: &[u8]) -> Option<Vec<u8>> {
+    let n = v.len();
+    if !starts(v, 0, n, b"=?UTF-8?B?") {
+        return Some(copy(v, 0, n));
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        if v[i] == 32 {
+            i += 1;
+        } else {
+            if !starts(v, i, n, b"=?UTF-8?B?") {
+                return None;
+            }
+            let mut j = i + 10;
+            while j < n && v[j] != 63 {
+                j += 1;
+            }
+            if !starts(v, j, n, b"?=") {
+                return None;
+            }
+            match base64_decode(&v[i + 10..j]) {
+                Some(bytes) => push_all(&mut out, bytes.as_slice()),
+                None => return None,
+            }
+            i = j + 2;
+        }
+    }
+    Some(out)
+}
+
+/// One mailbox, `name <address>` or `<address>`.
+#[total]
+fn read_mailbox(v: &[u8]) -> Option<ReadMailbox> {
+    let n = v.len();
+    if n < 3 || v[n - 1] != 62 {
+        return None;
+    }
+    let mut lt = n;
+    let mut i: usize = 0;
+    while i < n {
+        if v[i] == 60 {
+            lt = i;
+        }
+        i += 1;
+    }
+    if lt >= n - 1 {
+        return None;
+    }
+    let address = copy(v, lt + 1, n - 1);
+    let mut end = lt;
+    while end > 0 && v[end - 1] == 32 {
+        end -= 1;
+    }
+    match decode_text(&v[0..end]) {
+        Some(name) => Some(ReadMailbox { name, address }),
+        None => None,
+    }
+}
+
+/// A list of mailboxes separated by `,` (and the space a fold leaves).
+#[total]
+pub fn read_list(v: &[u8]) -> Option<Vec<ReadMailbox>> {
+    let mut out: Vec<ReadMailbox> = Vec::new();
+    let n = v.len();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i <= n {
+        if i == n || v[i] == 44 {
+            let mut s = start;
+            while s < i && v[s] == 32 {
+                s += 1;
+            }
+            match read_mailbox(&v[s..i]) {
+                Some(m) => out.push(m),
+                None => return None,
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The value of `boundary="..."` in a Content-Type value.
+#[total]
+fn boundary(v: &[u8]) -> Option<Vec<u8>> {
+    let n = v.len();
+    let mut i: usize = 0;
+    while i < n {
+        if starts(v, i, n, b"boundary=\"") {
+            let s = i + 10;
+            let mut j = s;
+            while j < n && v[j] != 34 {
+                j += 1;
+            }
+            if j >= n || j == s {
+                return None;
+            }
+            return Some(copy(v, s, j));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Whether a Content-Type value starts with `mime` (ignoring case).
+#[total]
+fn is_type(v: &[u8], mime: &[u8]) -> bool {
+    let w = mime.len();
+    if v.len() < w {
+        return false;
+    }
+    same_name(&v[0..w], mime)
+}
+
+/// Where the next line starting `--boundary` is, in `msg[from..to]`; `to` when there is none.
+#[total]
+fn next_delimiter(msg: &[u8], from: usize, to: usize, b: &[u8]) -> usize
+    requires { to ≤ length msg.now }
+    ensures within { result ≤ to }
+    ensures after { (from ≤ result) ⊎ (result ≡ to) }
+{
+    let mut i = from;
+    while i < to {
+        if (i == 0 || msg[i - 1] == 10) && starts(msg, i, to, b"--") && starts(msg, i + 2, to, b) {
+            return i;
+        }
+        i += 1;
+    }
+    to
+}
+
+/// The parts of a multipart body `msg[from..to]` with boundary `b`, as (start, end) pairs
+/// flattened into one list: each part's bytes, its fields included.
+#[total]
+fn split_parts(msg: &[u8], from: usize, to: usize, b: &[u8]) -> Option<Vec<usize>>
+    requires { to ≤ length msg.now }
+{
+    let mut spans: Vec<usize> = Vec::new();
+    let w = b.len();
+    let mut at = next_delimiter(msg, from, to, b);
+    while at < to {
+        // `at` is at `--b`; a close is `--b--`.
+        if to - at < w || to - at - w < 2 {
+            return None;
+        }
+        let after = at + 2 + w;
+        if starts(msg, after, to, b"--") {
+            return Some(spans);
+        }
+        if !starts(msg, after, to, b"\r\n") {
+            return None;
+        }
+        let start = after + 2;
+        let end = next_delimiter(msg, start, to, b);
+        spans.push(start);
+        spans.push(end);
+        at = end;
+    }
+    None
+}
+
+/// The base64 body of a single part `msg[from..to]`: its fields and its decoded bytes.
+#[total]
+fn leaf(msg: &[u8], from: usize, to: usize) -> Option<(Fields, Vec<u8>)>
+    requires { to ≤ length msg.now }
+{
+    let fields = match read_fields(msg, from, to) {
+        Some(f) => f,
+        None => return None,
+    };
+    if fields.body > to {
+        return None;
+    }
+    match field(fields.list.as_slice(), b"Content-Transfer-Encoding") {
+        Some(te) => {
+            if !same_name(te, b"base64") {
+                return None;
+            }
+        }
+        None => return None,
+    }
+    match base64_decode(&msg[fields.body..to]) {
+        Some(bytes) => Some((fields, bytes)),
+        None => None,
+    }
+}
+
+/// The text and HTML of a body part (`text/plain` or `multipart/alternative`).
+#[total]
+fn read_body(msg: &[u8], from: usize, to: usize, out: &mut ReadMessage) -> bool
+    requires { to ≤ length msg.now }
+{
+    let fields = match read_fields(msg, from, to) {
+        Some(f) => f,
+        None => return false,
+    };
+    let ct = match field(fields.list.as_slice(), b"Content-Type") {
+        Some(v) => copy(v, 0, v.len()),
+        None => return false,
+    };
+    if is_type(ct.as_slice(), b"text/plain") {
+        return match leaf(msg, from, to) {
+            Some((_f, bytes)) => {
+                out.text = bytes;
+                true
+            }
+            None => false,
+        };
+    }
+    if !is_type(ct.as_slice(), b"multipart/alternative") || fields.body > to {
+        return false;
+    }
+    let b = match boundary(ct.as_slice()) {
+        Some(b) => b,
+        None => return false,
+    };
+    let spans = match split_parts(msg, fields.body, to, b.as_slice()) {
+        Some(s) => s,
+        None => return false,
+    };
+    if spans.len() != 4 || spans[1] > to || spans[3] > to {
+        return false;
+    }
+    match leaf(msg, spans[0], spans[1]) {
+        Some((_f, bytes)) => out.text = bytes,
+        None => return false,
+    }
+    match leaf(msg, spans[2], spans[3]) {
+        Some((_f, bytes)) => out.html = Some(bytes),
+        None => return false,
+    }
+    true
+}
+
+/// A hex digit's value, or 16.
+#[total]
+fn hex_value(c: u8) -> u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 65 && c <= 70 {
+        c - 55
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else {
+        16
+    }
+}
+
+/// The file name of `attachment; filename*=utf-8''...`, percent-decoded.
+#[total]
+fn file_name(v: &[u8]) -> Option<Vec<u8>> {
+    let pre: &[u8] = b"attachment; filename*=utf-8''";
+    let n = v.len();
+    if !starts(v, 0, n, pre) {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = pre.len();
+    while i < n {
+        if v[i] == 37 {
+            if n - i < 3 {
+                return None;
+            }
+            let h = hex_value(v[i + 1]);
+            let l = hex_value(v[i + 2]);
+            if h > 15 || l > 15 {
+                return None;
+            }
+            out.push(h * 16 + l);
+            i += 3;
+        } else {
+            out.push(v[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Reads a message this crate wrote; `None` for anything outside that subset.
+#[total]
+pub fn read(msg: &[u8]) -> Option<ReadMessage> {
+    let n = msg.len();
+    let head = match read_fields(msg, 0, n) {
+        Some(h) => h,
+        None => return None,
+    };
+    let fields = head.list;
+    let body = head.body;
+    if body > n {
+        return None;
+    }
+    let mut out = ReadMessage {
+        fields: Vec::new(),
+        from: ReadMailbox { name: Vec::new(), address: Vec::new() },
+        to: Vec::new(),
+        cc: Vec::new(),
+        reply_to: Vec::new(),
+        subject: Vec::new(),
+        text: Vec::new(),
+        html: None,
+        attachments: Vec::new(),
+    };
+    match field(fields.as_slice(), b"From") {
+        Some(v) => match read_mailbox(v) {
+            Some(m) => out.from = m,
+            None => return None,
+        },
+        None => return None,
+    }
+    match field(fields.as_slice(), b"To") {
+        Some(v) => match read_list(v) {
+            Some(l) => out.to = l,
+            None => return None,
+        },
+        None => return None,
+    }
+    match field(fields.as_slice(), b"Cc") {
+        Some(v) => match read_list(v) {
+            Some(l) => out.cc = l,
+            None => return None,
+        },
+        None => {}
+    }
+    match field(fields.as_slice(), b"Reply-To") {
+        Some(v) => match read_list(v) {
+            Some(l) => out.reply_to = l,
+            None => return None,
+        },
+        None => {}
+    }
+    match field(fields.as_slice(), b"Subject") {
+        Some(v) => match decode_text(v) {
+            Some(s) => out.subject = s,
+            None => return None,
+        },
+        None => return None,
+    }
+    let ct = match field(fields.as_slice(), b"Content-Type") {
+        Some(v) => copy(v, 0, v.len()),
+        None => return None,
+    };
+    if !is_type(ct.as_slice(), b"multipart/mixed") {
+        if !read_body(msg, 0, n, &mut out) {
+            return None;
+        }
+        out.fields = fields;
+        return Some(out);
+    }
+    let b = match boundary(ct.as_slice()) {
+        Some(b) => b,
+        None => return None,
+    };
+    let spans = match split_parts(msg, body, n, b.as_slice()) {
+        Some(s) => s,
+        None => return None,
+    };
+    let count = spans.len() / 2;
+    if count == 0 {
+        return None;
+    }
+    let mut k: usize = 0;
+    while k < count {
+        if 2 * k + 1 >= spans.len() {
+            return None;
+        }
+        let s = spans[2 * k];
+        let e = spans[2 * k + 1];
+        if e > n {
+            return None;
+        }
+        if k == 0 {
+            if !read_body(msg, s, e, &mut out) {
+                return None;
+            }
+        } else {
+            let (pf, bytes) = match leaf(msg, s, e) {
+                Some(p) => p,
+                None => return None,
+            };
+            let media = match field(pf.list.as_slice(), b"Content-Type") {
+                Some(v) => copy(v, 0, v.len()),
+                None => return None,
+            };
+            let name = match field(pf.list.as_slice(), b"Content-Disposition") {
+                Some(v) => match file_name(v) {
+                    Some(f) => f,
+                    None => return None,
+                },
+                None => return None,
+            };
+            out.attachments.push(ReadAttachment { name, media, bytes });
+        }
+        k += 1;
+    }
+    out.fields = fields;
+    Some(out)
+}

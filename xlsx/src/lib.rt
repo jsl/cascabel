@@ -1,0 +1,101 @@
+// cascabel_xlsx: spreadsheet export as plain Rattle. An app declares a sheet (its typed
+// columns, header names and widths) and adds rows of typed cells; this crate writes a valid
+// Office Open XML workbook (.xlsx): SpreadsheetML parts in a ZIP container, stored without
+// compression, with correct CRC-32 and sizes.
+//
+// What the declaration fixes, so it cannot go wrong in a row:
+//   - every cell is one of the column's kind (text, integer, exact decimal, date, boolean)
+//     or empty; a row with the wrong number of cells or a cell of another kind is refused;
+//   - exact decimals (cascabel_money::Decimal) are written as their canonical decimal text,
+//     never through a float, with a number format showing the column's declared places;
+//   - dates (cascabel_civil::Date) are serial numbers with a `yyyy-mm-dd` date style;
+//   - text is always an inline string, XML-escaped and ST_Xstring-protected (any text,
+//     control characters included, reads back exactly); no cell is ever a formula
+//     (the writer has no way to emit `<f>`), and text that starts with `=`, `+`, `-` or `@`
+//     also gets a quote-prefix style, so editing the cell in a spreadsheet keeps it text;
+//   - the header row is bold and frozen; column widths are declared.
+//
+// The output is deterministic: same declaration and rows, same bytes (fixed part order,
+// fixed ZIP timestamps, no randomness, no clock).
+//
+// Modules:
+//   crc.rt      CRC-32 (IEEE 802.3, the ZIP checksum)
+//   zip.rt      the stored ZIP container: local headers, central directory, end record
+//   xml.rt      XML escaping, text validity, decimal digits
+//   cellref.rt  A1 cell references (column letters, row numbers)
+//   sheet.rt    the sheet declaration, typed cells and rows
+//   write.rt    the workbook and its SpreadsheetML parts
+//
+// Every public function is `#[total]`. Contracts refer to specs/Lib.antt; what a verified
+// build has checked is in ../PROOF-STATUS.md. An unproved build skips all of it and has no
+// run-time bounds or overflow checks here.
+
+#![targets("x86_64-linux")]
+
+pub mod crc;
+pub mod zip;
+pub mod xml;
+pub mod cellref;
+pub mod sheet;
+pub mod write;
+
+pub use crc::{crc32, crc32_update};
+pub use zip::{push_u16, push_u32, safe_entry_name, Zip};
+pub use xml::{escape, holds_escape_like, is_formula_start, protect, push_escaped, push_u64, utf16_len, valid_text};
+pub use cellref::{column_letters, push_cell_ref, MAX_COLUMNS, MAX_ROWS};
+pub use sheet::{
+    sheet, valid_sheet_name, Cell, CellKind, Column, DeclCode, DeclIssue, Sheet, SheetBuilder, SheetDecl, MAX_DATA_ROWS, MAX_INTEGER,
+    MAX_PLACES, MAX_TEXT_UNITS,
+};
+pub use write::{Workbook, MAX_SHEETS};
+
+/// What can go wrong when building cells, rows and workbooks, each with a stable code.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Text longer than 32767 UTF-16 units, the most a spreadsheet cell holds.
+    TextTooLong,
+    /// An integer beyond ±999 999 999 999 999 (15 digits): a spreadsheet reader would not
+    /// keep every digit.
+    IntegerTooLarge,
+    /// A decimal with more than 15 significant digits, for the same reason.
+    DecimalTooLarge,
+    /// A date before 1900-03-01, where spreadsheet serial numbers are not a day count.
+    DateTooEarly,
+    /// A row whose number of cells is not the number of declared columns.
+    RowLength,
+    /// A cell whose kind is not its column's.
+    CellKind,
+    /// A decimal with more places than its column declares (the format would hide digits).
+    DecimalPlaces,
+    /// A sheet already holds the most rows a spreadsheet allows.
+    TooManyRows,
+    /// Two sheets of a workbook share a name, ignoring case (see `sheet::fold_name`).
+    DuplicateSheet,
+    /// The workbook already holds `MAX_SHEETS` sheets.
+    TooManySheets,
+    /// The container would pass a 32-bit ZIP limit (4 GiB, 65535 entries).
+    TooLarge,
+    /// A ZIP entry name that is not a safe relative path (`zip::safe_entry_name`).
+    BadEntryName,
+}
+
+impl Error {
+    /// The stable code of this error, for reports and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::TextTooLong => "xlsx.text_too_long",
+            Error::IntegerTooLarge => "xlsx.integer_too_large",
+            Error::DecimalTooLarge => "xlsx.decimal_too_large",
+            Error::DateTooEarly => "xlsx.date_too_early",
+            Error::RowLength => "xlsx.row_length",
+            Error::CellKind => "xlsx.cell_kind",
+            Error::DecimalPlaces => "xlsx.decimal_places",
+            Error::TooManyRows => "xlsx.too_many_rows",
+            Error::DuplicateSheet => "xlsx.duplicate_sheet",
+            Error::TooManySheets => "xlsx.too_many_sheets",
+            Error::TooLarge => "xlsx.too_large",
+            Error::BadEntryName => "xlsx.bad_entry_name",
+        }
+    }
+}

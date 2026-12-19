@@ -1,0 +1,29 @@
+// cascabel_observe: the pure half of observability, as plain Rattle.
+//
+// Declared events and typed values become one printable-ASCII JSON object per line;
+// personal and secret values reach a line only through the redaction their field declares;
+// metrics have a fixed set of series per metric, fixed at declaration; histograms keep
+// exact bucket counts; health checks give a typed response; a bounded buffer drops the
+// newest line when full and counts it. The IO shell (sinks, clock, random request ids, the
+// metrics registry, `describe`) is the Rust-dialect crate in ../shell.
+//
+// What a verified build has checked is in ../PROOF-STATUS.md. An unproved build skips all
+// contracts and has no run-time bounds checks here.
+
+#![targets("x86_64-linux")]
+
+pub mod buffer;
+pub mod error;
+pub mod event;
+pub mod health;
+pub mod line;
+pub mod log;
+pub mod metric;
+
+pub use buffer::Buffer;
+pub use error::ObserveError;
+pub use event::{code, flag, int, personal, secret, uint, Arg, Event, Field, Hidden, Kind, Redaction};
+pub use health::{health, health_status, Check, HealthDecl, HealthResponse};
+pub use line::{redacted, render, render_dropped, render_error, render_log, ErrorDecl, Line, RequestId};
+pub use log::{Discard, Level, Log, LogValue};
+pub use metric::{bucket_index, Bounds, Buckets, Counter, Gauge, Histogram, Label, Meta, NoLabel};

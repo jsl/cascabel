@@ -1,0 +1,63 @@
+this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom cascabel_tls_ffi::ServerConfig::impl-Drop::drop, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3aServerConfig_3a_3aimpl_2dDrop_3a_3adrop_5870b1d4ec309f47`
+    // Its type is `fn(&'0 own cascabel_tls_ffi::ServerConfig) -> ()`.
+    // `cascabel_tls_ffi::ServerConfig` is a handle to a `cascabel_tls_rs::ServerConfig`, and the axiom doesn't ask that its address be valid.
+    // Drops a `cascabel_tls_rs::ServerConfig`.
+    pub type ServerConfig: Drop + Send + Sync;
+
+axiom cascabel_tls_ffi::ClientConfig::impl-Drop::drop, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3aClientConfig_3a_3aimpl_2dDrop_3a_3adrop_71f9b3f5bd0bca3f`
+    // Its type is `fn(&'0 own cascabel_tls_ffi::ClientConfig) -> ()`.
+    // `cascabel_tls_ffi::ClientConfig` is a handle to a `cascabel_tls_rs::ClientConfig`, and the axiom doesn't ask that its address be valid.
+    // Drops a `cascabel_tls_rs::ClientConfig`.
+    pub type ClientConfig: Drop + Send + Sync;
+
+axiom cascabel_tls_ffi::Session::impl-Drop::drop, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3aSession_3a_3aimpl_2dDrop_3a_3adrop_e4b2be94ff192153`
+    // Its type is `fn(&'0 own cascabel_tls_ffi::Session) -> ()`.
+    // `cascabel_tls_ffi::Session` is a handle to a `cascabel_tls_rs::Session`, and the axiom doesn't ask that its address be valid.
+    // Drops a `cascabel_tls_rs::Session`.
+    pub type Session: Drop + Send;
+
+axiom cascabel_tls_ffi::server_config_new, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3aserver_5fconfig_5fnew_40ce0c87554971e7`
+    // Its type is `fn(core::slice::RefSlice<'0, u8>, core::slice::RefSlice<'1, u8>) -> cascabel_tls_ffi::ServerConfig`.
+    // `cascabel_tls_ffi::ServerConfig` is a handle to a `cascabel_tls_rs::ServerConfig`, and the axiom doesn't ask that its address be valid.
+    // Calls `cascabel_tls_rs::server_config_new`.
+    pub safe fn server_config_new(cert_chain_pem: &[u8], key_pem: &[u8]) -> ServerConfig;
+
+axiom cascabel_tls_ffi::server_config_error, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3aserver_5fconfig_5ferror_0e37eb9bf6dd93e8`
+    // Its type is `fn(&'0 cascabel_tls_ffi::ServerConfig) -> u32`.
+    // `cascabel_tls_ffi::ServerConfig` is a handle to a `cascabel_tls_rs::ServerConfig`, and the axiom doesn't ask that its address be valid.
+    // Calls `cascabel_tls_rs::server_config_error`.
+    pub safe fn server_config_error(config: &ServerConfig) -> u32;
+
+axiom cascabel_tls_ffi::session_new_server, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3asession_5fnew_5fserver_45a70d78f33adce1`
+    // Its type is `fn(&'0 cascabel_tls_ffi::ServerConfig) -> cascabel_tls_ffi::Session`.
+    // `cascabel_tls_ffi::ServerConfig` is a handle to a `cascabel_tls_rs::ServerConfig`, and the axiom doesn't ask that its address be valid.
+    // `cascabel_tls_ffi::Session` is a handle to a `cascabel_tls_rs::Session`, and the axiom doesn't ask that its address be valid.
+    // Calls `cascabel_tls_rs::session_new_server`.
+    pub safe fn session_new_server(config: &ServerConfig) -> Session;
+
+axiom cascabel_tls_ffi::session_feed, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3asession_5ffeed_ea4d2881faf9a24c`
+    // Its type is `fn(&'0 mut cascabel_tls_ffi::Session, core::slice::RefSlice<'1, u8>) -> usize`.
+    // `cascabel_tls_ffi::Session` is a handle to a `cascabel_tls_rs::Session`, and the axiom doesn't ask that its address be valid.
+    // Calls `cascabel_tls_rs::session_feed`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub safe fn session_feed(session: &mut Session, input: &[u8]) -> usize
+        ensures { result ≤ length input.now };
+
+axiom cascabel_tls_ffi::session_take_tls, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3asession_5ftake_5ftls_b8b028ada569b4a9`
+    // Its type is `fn(&'0 mut cascabel_tls_ffi::Session, core::slice::MutSlice<'1, u8>) -> usize`.
+    // `cascabel_tls_ffi::Session` is a handle to a `cascabel_tls_rs::Session`, and the axiom doesn't ask that its address be valid.
+    // Calls `cascabel_tls_rs::session_take_tls`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    pub safe fn session_take_tls(session: &mut Session, out: &mut [u8]) -> usize
+        ensures { result ≤ length out.old };
+
+axiom cascabel_tls_ffi::session_error, of the symbol `rattle_shim_cascabel_5ftls_5fffi_3a_3asession_5ferror_44aacf745867d7eb`
+    // Its type is `fn(&'0 cascabel_tls_ffi::Session) -> u32`.
+    // `cascabel_tls_ffi::Session` is a handle to a `cascabel_tls_rs::Session`, and the axiom doesn't ask that its address be valid.
+    // Calls `cascabel_tls_rs::session_error`.
+    pub safe fn session_error(session: &Session) -> u32;
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.

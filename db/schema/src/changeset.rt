@@ -1,0 +1,250 @@
+//! Ecto-style changesets and the `ValidRow` witness (DESIGN 4.4).
+//!
+//! `Changeset::validate` is the only constructor of `ValidRow`, and it builds one only after
+//! `conforms` returned true for exactly the values it stores (S1). Plain Rattle; contracts
+//! DRAFTED, NOT CHECKED.
+
+use std::sync::Arc;
+
+use crate::check::conforms;
+use crate::def::{field_index, EntityDef};
+use crate::form::parse_field;
+use crate::json::{json_value_to_value, parse_object};
+use crate::row::{new_issue, value_issues, Issue, IssueCode, Row, Target};
+use crate::value::Value;
+
+#[derive(Drop, Clone)]
+pub enum Change {
+    Keep,
+    Set(Value),
+}
+
+/// An Ecto-style changeset: pending changes plus the issues found so far.
+#[derive(Drop, Clone)]
+pub struct Changeset {
+    def: Arc<EntityDef>,
+    base: Option<Row>,
+    changes: Vec<Change>,
+    issues: Vec<Issue>,
+}
+
+/// The witness that a write is valid. Only `Changeset::validate` makes one.
+#[derive(Drop, Clone)]
+pub struct ValidRow {
+    def: Arc<EntityDef>,
+    /// None: insert. Some: update of that row.
+    id: Option<i64>,
+    values: Vec<Value>,
+    ghost conforms: { specs.conforms def values },
+}
+
+#[total]
+fn keep_all(n: usize) -> Vec<Change>
+{
+    let mut changes: Vec<Change> = Vec::new();
+    for _ in 0..n {
+        changes.push(Change::Keep);
+    }
+    changes
+}
+
+#[total]
+fn has_field_issue(issues: &[Issue], field: usize) -> bool
+{
+    for i in issues {
+        if i.target == Target::Field(field) {
+            return true;
+        }
+    }
+    false
+}
+
+impl Changeset {
+    #[total]
+    pub fn for_insert(def: &Arc<EntityDef>) -> Changeset
+    {
+        Changeset { def: Arc::clone(def), base: None, changes: keep_all(def.fields.len()), issues: Vec::new() }
+    }
+
+    #[total]
+    pub fn for_update(row: &Row) -> Changeset
+    {
+        Changeset {
+            def: Arc::clone(row.def()),
+            base: Some(row.clone()),
+            changes: keep_all(row.def().fields.len()),
+            issues: Vec::new(),
+        }
+    }
+
+    /// Trusted, internal data (Ecto's `change`). An out-of-range field adds an UnknownField issue.
+    #[total]
+    pub fn put(&mut self, field: usize, value: Value)
+    {
+        match self.changes.get_mut(field) {
+            Some(slot) => *slot = Change::Set(value),
+            None => self.issues.push(new_issue(Target::Field(field), IssueCode::UnknownField, "")),
+        }
+    }
+
+    /// Records a cast value for field `i`: a field read twice is `Duplicate`.
+    #[total]
+    fn cast_one(&mut self, i: usize, parsed: Result<Value, IssueCode>, seen: &mut Vec<usize>)
+    {
+        if seen.contains(&i) {
+            self.issues.push(new_issue(Target::Field(i), IssueCode::Duplicate, ""));
+            return;
+        }
+        seen.push(i);
+        match parsed {
+            Ok(v) => self.put(i, v),
+            Err(code) => self.issues.push(new_issue(Target::Field(i), code, "")),
+        }
+    }
+
+    /// External text input (Ecto's `cast`): only `allowed` fields are read, each parsed with
+    /// `parse_field`. A pair naming a field outside `allowed` adds NotAllowed; an unknown name
+    /// adds UnknownField on Base with the name in `detail`; a repeated name adds Duplicate.
+    #[total]
+    pub fn cast_form(&mut self, pairs: &[(String, String)], allowed: &[usize])
+    {
+        let mut seen: Vec<usize> = Vec::new();
+        for (key, text) in pairs {
+            match field_index(&self.def, key) {
+                None => self.issues.push(new_issue(Target::Base, IssueCode::UnknownField, key)),
+                Some(i) => {
+                    if !allowed.contains(&i) {
+                        self.issues.push(new_issue(Target::Field(i), IssueCode::NotAllowed, ""));
+                    } else {
+                        let parsed = match self.def.fields.get(i) {
+                            Some(f) => parse_field(f, text),
+                            None => Err(IssueCode::UnknownField),
+                        };
+                        self.cast_one(i, parsed, &mut seen);
+                    }
+                }
+            }
+        }
+    }
+
+    /// External JSON input: one flat object (DESIGN 4.6). A malformed document adds one issue on
+    /// Base (Malformed, or Duplicate for a repeated key) and changes nothing. An `id` key is
+    /// ignored; other keys follow the rules of `cast_form`.
+    #[total]
+    pub fn cast_json(&mut self, json: &[u8], allowed: &[usize])
+    {
+        let members = match parse_object(json) {
+            Ok(m) => m,
+            Err(code) => {
+                self.issues.push(new_issue(Target::Base, code, ""));
+                return;
+            }
+        };
+        let mut seen: Vec<usize> = Vec::new();
+        for (key, jv) in &members {
+            if key == "id" {
+                continue;
+            }
+            match field_index(&self.def, key) {
+                None => self.issues.push(new_issue(Target::Base, IssueCode::UnknownField, key)),
+                Some(i) => {
+                    if !allowed.contains(&i) {
+                        self.issues.push(new_issue(Target::Field(i), IssueCode::NotAllowed, ""));
+                    } else {
+                        let parsed = match self.def.fields.get(i) {
+                            Some(f) => json_value_to_value(f, jv),
+                            None => Err(IssueCode::UnknownField),
+                        };
+                        self.cast_one(i, parsed, &mut seen);
+                    }
+                }
+            }
+        }
+    }
+
+    #[total]
+    pub fn issues(&self) -> &[Issue]
+    {
+        &self.issues
+    }
+
+    /// The values that `validate` checks: each `Set`, else the base row's value (update), else
+    /// the field's default or Null (insert).
+    #[total]
+    pub fn values(&self) -> Vec<Value>
+    {
+        let mut values: Vec<Value> = Vec::new();
+        for (i, (field, change)) in self.def.fields.iter().zip(self.changes.iter()).enumerate() {
+            let v = match change {
+                Change::Set(v) => v.clone(),
+                Change::Keep => match &self.base {
+                    Some(row) => match row.get(i) {
+                        Some(v) => v.clone(),
+                        None => Value::Null,
+                    },
+                    None => match &field.default {
+                        Some(d) => d.clone(),
+                        None => Value::Null,
+                    },
+                },
+            };
+            values.push(v);
+        }
+        values
+    }
+
+    /// Applies defaults (insert) or the base row (update), then checks every field and every
+    /// entity check. All issues are reported, not just the first: the cast issues so far, then
+    /// one per non-conforming field that has none yet, then one per failing entity check.
+    #[total]
+    pub fn validate(self) -> Result<ValidRow, Vec<Issue>>
+        ensures { (v : _) → result ≡ Ok v → specs.conforms v.def v.values }
+    {
+        let values = self.values();
+        let mut issues = self.issues;
+        let mut skip: Vec<usize> = Vec::new();
+        for (i, _) in self.def.fields.iter().enumerate() {
+            if has_field_issue(&issues, i) {
+                skip.push(i);
+            }
+        }
+        let found = value_issues(&self.def, &values, &skip);
+        for i in found {
+            issues.push(i);
+        }
+        if !issues.is_empty() {
+            return Err(issues);
+        }
+        if !conforms(&self.def, &values) {
+            // Unreachable (value_issues is empty exactly when conforms holds); the witness
+            // rests on `conforms` alone.
+            issues.push(new_issue(Target::Base, IssueCode::Malformed, "does not conform"));
+            return Err(issues);
+        }
+        let id = match &self.base {
+            Some(row) => Some(row.id()),
+            None => None,
+        };
+        Ok(ValidRow { def: self.def, id, values })
+    }
+}
+
+impl ValidRow {
+    #[total]
+    pub fn def(&self) -> &Arc<EntityDef>
+    {
+        &self.def
+    }
+
+    #[total]
+    pub fn id(&self) -> Option<i64>
+    {
+        self.id
+    }
+
+    #[total]
+    pub fn values(&self) -> &[Value]
+    {
+        &self.values
+    }
+}

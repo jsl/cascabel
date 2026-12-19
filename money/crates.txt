@@ -1,0 +1,8 @@
+# Entries root build.sh needs (name path deps...), with $here = the repo root.
+# Crates:
+cascabel_money $here/money/src/lib.rt core std
+cascabel_money_decl $here/money/decl/src/lib.rs core std cascabel_money cascabel_json db_schema
+# Binaries:
+money_check $here/money/tests/self_check.rs core std cascabel_money cascabel_money_decl cascabel_json db_schema
+money_invoice $here/money/examples/invoice.rs core std cascabel_money cascabel_money_decl
+money_billing $here/money/examples/billing.rs core std cascabel_money cascabel_money_decl cascabel_json db_schema

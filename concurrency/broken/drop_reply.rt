@@ -1,0 +1,16 @@
+// DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
+// Bug: forgetting to reply on an early error return drops `ReplyToken`.
+
+#![targets("x86_64-linux")]
+
+use cascabel_concurrency::{begin_request, send_reply, ReplyReceipt};
+
+pub fn handle(req_id: u64, ok: bool) -> Option<ReplyReceipt> {
+    let tok = begin_request(req_id);
+    if !ok {
+        return None;
+    }
+    Some(send_reply(tok, 200))
+}
+
+fn main() {}

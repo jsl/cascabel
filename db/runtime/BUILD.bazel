@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The concurrent runtime, in the Rust dialect (all files are .rs): pool, queues, tickets,
+# transactions. No contracts of its own. Compiled with real Rattle in --unproved mode
+# (scripts/build-unproved.sh, 2026-12-18); not built with Bazel yet. If a dialect construct gets
+# no proof, add `proved = False`.
+rattle_library(
+    name = "db_runtime",
+    deps = [
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

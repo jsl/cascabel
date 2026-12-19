@@ -1,0 +1,19 @@
+-- Proofs for crate `cascabel_ws`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //ws:cascabel_ws.dev` and `bazel build //ws:cascabel_ws` (see
+-- ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_ws.crate.proofs.Lemmas use
+    b64_char-safe, base64-safe, base64-length, base64-drop3, base64-drop2, base64-drop1, base64-drop0, run-append, b64-take-step
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc,
+     base64-safe, base64-length, run-append, b64-take-step)

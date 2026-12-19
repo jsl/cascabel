@@ -1,0 +1,80 @@
+[
+  {
+    "name": "Text::new lets control bytes (CR, LF) through",
+    "file": "src/text.rt",
+    "old": "if bytes.len() > MAX_TEXT || !all_clean(bytes) || !is_utf8(bytes) {",
+    "new": "if bytes.len() > MAX_TEXT || !is_utf8(bytes) {"
+  },
+  {
+    "name": "Folded::fold writes CR LF without the space (a new header line)",
+    "file": "src/text.rt",
+    "old": "        self.bytes.push(10);\n        self.bytes.push(32);\n",
+    "new": "        self.bytes.push(10);\n"
+  },
+  {
+    "name": "Address::parse skips the byte check of the local part",
+    "file": "src/text.rt",
+    "old": "if !local_syntax(local_part) || !all_addr_safe(local_part) {",
+    "new": "if !local_syntax(local_part) {"
+  },
+  {
+    "name": "a header name with a space (Message ID)",
+    "file": "src/message.rt",
+    "old": "push_field(&mut out, b\"Message-ID\", &id);",
+    "new": "push_field(&mut out, b\"Message ID\", &id);"
+  },
+  {
+    "name": "dot_stuff forgets to double a leading dot",
+    "file": "src/wire.rt",
+    "old": "        if start && b == 46 {\n            out.push(46);\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "dot_unstuff keeps the stuffed dot",
+    "file": "src/wire.rt",
+    "old": "        if start && b == 46 {\n            start = false;\n        } else {",
+    "new": "        if start && b == 46 {\n            out.push(b);\n            start = false;\n        } else {"
+  },
+  {
+    "name": "wrap76 wraps at 77 columns",
+    "file": "src/wire.rt",
+    "old": "        if col == LINE {",
+    "new": "        if col == LINE + 1 {"
+  },
+  {
+    "name": "base64_char maps 62 to '-' (the URL alphabet)",
+    "file": "src/wire.rt",
+    "old": "    } else if v == 62 {\n        43",
+    "new": "    } else if v == 62 {\n        45"
+  },
+  {
+    "name": "parse_reply reports a reply that is not all there",
+    "file": "src/reply.rt",
+    "old": "        if j >= n {\n            return Reply::Incomplete;\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "code_at accepts a first digit of 6",
+    "file": "src/reply.rt",
+    "old": "if a < 50 || a > 53 ||",
+    "new": "if a < 50 || a > 54 ||"
+  },
+  {
+    "name": "plain-text MAIL when the server offers no STARTTLS",
+    "file": "src/smtp.rt",
+    "old": "                return Step::Send(command(b\"STARTTLS\"));\n            }\n            return self.fail(MailError::TlsUnavailable);\n",
+    "new": "                return Step::Send(command(b\"STARTTLS\"));\n            }\n"
+  },
+  {
+    "name": "AUTH on a transport that is not encrypted",
+    "file": "src/smtp.rt",
+    "old": "                return Step::Send(command(b\"STARTTLS\"));\n            }\n            return self.fail(MailError::TlsUnavailable);\n        }",
+    "new": "                return Step::Send(command(b\"STARTTLS\"));\n            }\n        }"
+  },
+  {
+    "name": "Session::new marks every session a local relay",
+    "file": "src/smtp.rt",
+    "old": "            Security::Tls(_) => false,",
+    "new": "            Security::Tls(_) => true,"
+  }
+]

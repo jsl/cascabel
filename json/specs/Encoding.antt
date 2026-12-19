@@ -1,0 +1,54 @@
+-- The encoder's work list (`Task` in src/lib.rt), read as the text it still has to write
+-- (`pending`, last pushed first) and as a measure that falls at each turn (`tasks_weight`).
+from Prim.Native.Nat use ℕ, ◌+◌, suc, zero
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.List use drop
+from Rattle.cascabel_json.types use Task
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, inil, icons, mnil, mcons,
+    encode, encode_string, encode_items, items_tail, encode_members, members_tail, items_of, members_of
+
+abbrev pub task_text : Task JValue → List ℕ
+task_text (Task.Value v) = encode v.now
+task_text (Task.Byte b) = b ∷ []
+task_text (Task.Key k) = encode_string k.now ++ (58 ∷ [])
+
+-- The text still to write: the last task pushed is written first.
+abbrev pub pending : List (Task JValue) → List ℕ
+pending [] = []
+pending (t ∷ rest) = pending rest ++ task_text t
+
+abbrev mutual
+  pub weight : JValue → ℕ
+  weight jnull = 1
+  weight (jbool _) = 1
+  weight (jnum _) = 1
+  weight (jstr _) = 1
+  weight (jarr xs) = 2 + items_weight xs
+  weight (jobj ms) = 2 + members_weight ms
+
+  pub items_weight : JItems → ℕ
+  items_weight inil = 0
+  items_weight (icons v rest) = weight v + 1 + items_weight rest
+
+  pub members_weight : JMembers → ℕ
+  members_weight mnil = 0
+  members_weight (mcons _ v rest) = weight v + 2 + members_weight rest
+
+abbrev pub task_weight : Task JValue → ℕ
+task_weight (Task.Value v) = weight v.now
+task_weight (Task.Byte _) = 1
+task_weight (Task.Key _) = 1
+
+abbrev pub tasks_weight : List (Task JValue) → ℕ
+tasks_weight [] = 0
+tasks_weight (t ∷ rest) = task_weight t + tasks_weight rest
+
+-- What the items from `i` on add to the text, with the `,` before item `i` once `i > 0`.
+abbrev pub items_part : ℕ → List JValue → List ℕ
+items_part zero xs = encode_items (items_of xs)
+items_part (suc k) xs = items_tail (items_of (drop (suc k) xs))
+
+abbrev pub members_part : ℕ → List (List ℕ × JValue) → List ℕ
+members_part zero ms = encode_members (members_of ms)
+members_part (suc k) ms = members_tail (members_of (drop (suc k) ms))

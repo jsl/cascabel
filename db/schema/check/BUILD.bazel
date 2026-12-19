@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Runs db_schema's self-check: one line per failure, then the result line; exit status 1 on failure.
+rattle_binary(
+    name = "check",
+    deps = [
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+)

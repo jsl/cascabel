@@ -1,0 +1,283 @@
+//! A Board command run against both database backends.
+use cascabel_authz::{authorize, issue_session, open_session, own_collection, Allowed, Hmac, Policy, Rule};
+use cascabel_command::{CommandError, ScopedDb, ScopedWrite, Table};
+use db_query::{describe, Backend, Col, Connection, DbError, Dir, Filter, MigratePolicy, Select};
+use db_runtime::{default_config, Db};
+use db_schema::{EntityDef, FieldDef, FieldType, OnDelete, Schema, UniqueDef, Value};
+use db_sqlite::{MemBackend, SqliteBackend};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const CARD: usize = 0;
+const HISTORY: usize = 1;
+const ACCOUNT: usize = 0;
+const OWNER: usize = 1;
+const LANE: usize = 2;
+const LINK: usize = 3;
+
+fn field(name: &str, ty: FieldType) -> FieldDef {
+    FieldDef { name: name.to_string(), ty, nullable: false, default: None }
+}
+
+fn number(name: &str) -> FieldDef {
+    field(name, FieldType::Int { min: 1, max: 10000 })
+}
+
+fn schema(on_delete: OnDelete, unique: Vec<usize>) -> Schema {
+    let card = EntityDef {
+        name: "card".to_string(),
+        fields: vec![number("account"), number("owner"), number("lane"), number("serial")],
+        uniques: vec![UniqueDef { name: "by_serial".to_string(), fields: unique }],
+        checks: Vec::new(),
+    };
+    let history = EntityDef {
+        name: "history".to_string(),
+        fields: vec![number("account"), number("owner"), number("lane"),
+                     field("card", FieldType::Ref { entity: "card".to_string(), on_delete })],
+        uniques: Vec::new(),
+        checks: Vec::new(),
+    };
+    match Schema::new(vec![card, history]) {
+        Ok(schema) => schema,
+        Err(_) => panic!("invalid fixture schema"),
+    }
+}
+
+fn table(entity: &'static str, resource: u8) -> Table {
+    Table { entity, account: "account", owner: Some("owner"), resource,
+            read: 1, create: 2, update: 3, delete: 4 }
+}
+
+fn policy() -> Policy {
+    let mut rules = Vec::new();
+    for resource in [1, 2] {
+        for action in [1, 2, 3, 4] {
+            rules.push(Rule { resource, action, role: 1, owner_only: action >= 3 });
+        }
+        rules.push(Rule { resource, action: 1, role: 2, owner_only: true });
+    }
+    Policy::new(rules)
+}
+
+fn grant(account: u64, principal: u64, role: u8) -> Allowed {
+    let key = Hmac::new(b"fixture only");
+    let cookie = issue_session(&key, &[0; 16], principal, account, role, 100);
+    let who = open_session(&key, &cookie, 1).unwrap().subject();
+    let entry = Policy::new(vec![Rule { resource: 9, action: 1, role, owner_only: false }]);
+    authorize(&entry, who, own_collection(&who, 9, 1)).unwrap()
+}
+
+enum Refusal { Locked }
+type Outcome<T> = Result<T, CommandError<Refusal>>;
+
+fn success<T>(result: Outcome<T>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(CommandError::Database(e)) => panic!("database: {}", describe(&e)),
+        Err(CommandError::Refused(_)) => panic!("unexpected refusal"),
+    }
+}
+
+fn create<B: Backend>(db: &mut ScopedDb<B>, who: &Allowed) -> i64 {
+    success(db.command(who, |tx| Ok(tx.insert(CARD, &[(LANE, Value::Int(1)), (3, Value::Int(7))])?)))
+}
+
+fn move_card<C: Connection>(tx: &mut ScopedWrite<C>, card: i64, lane: i64) -> Outcome<i64> {
+    tx.update(CARD, card, &[(LANE, Value::Int(lane))])?;
+    let id = tx.insert(HISTORY, &[(LINK, Value::Int(card)), (LANE, Value::Int(lane))])?;
+    assert!(tx.read().get(HISTORY, id)?.is_some());
+    Ok(id)
+}
+
+fn check_state<B: Backend>(db: &ScopedDb<B>, who: &Allowed, card: i64, lane: i64, count: u64) {
+    let result = db.read(who, move |tx| {
+        let row = tx.get(CARD, card)?.unwrap();
+        assert!(row.int(LANE) == lane);
+        assert!(tx.count(HISTORY, Filter::All)? == count);
+        assert!(tx.referencing(HISTORY, LINK, card)?.len() as u64 == count);
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("read: {}", describe(&e));
+    }
+}
+
+fn invalid_schema(on_delete: OnDelete, unique: Vec<usize>) {
+    let schema = schema(on_delete, unique);
+    let raw = match Db::open(MemBackend::new(), schema, Vec::new(), default_config()) {
+        Ok(db) => db,
+        Err(e) => panic!("open: {}", describe(&e)),
+    };
+    assert!(ScopedDb::new(raw, policy(), vec![table("card", 1), table("history", 2)]).is_err());
+}
+
+fn suite<B: Backend>(backend: B) {
+    let mut raw = match Db::open(backend, schema(OnDelete::Restrict, vec![ACCOUNT, 3]), Vec::new(), default_config()) {
+        Ok(db) => db,
+        Err(e) => panic!("open: {}", describe(&e)),
+    };
+    if let Err(e) = raw.migrate(MigratePolicy::Safe) {
+        panic!("migrate: {}", describe(&e));
+    }
+    assert!(ScopedDb::new(raw.split(), policy(), vec![table("card", 1)]).is_err());
+    let mut bad = table("card", 1);
+    bad.owner = Some("account");
+    assert!(ScopedDb::new(raw.split(), policy(), vec![bad, table("history", 2)]).is_err());
+    let mut db = ScopedDb::new(raw, policy(), vec![table("card", 1), table("history", 2)]).unwrap();
+    let alice = grant(1, 10, 1);
+    let bob = grant(2, 20, 1);
+    let colleague = grant(1, 30, 1);
+    let reader = grant(1, 30, 2);
+    let invalid = grant(0, 10, 1);
+    assert!(matches!(db.read(&invalid, |_| Ok(())), Err(DbError::Misuse(_))));
+    let first = create(&mut db, &alice);
+    let second = create(&mut db, &bob);
+    assert!(first != second);
+    let denied: Outcome<()> = db.command(&alice, move |tx| {
+        move_card(tx, first, 2)?;
+        Err(CommandError::Refused(Refusal::Locked))
+    });
+    assert!(matches!(denied, Err(CommandError::Refused(Refusal::Locked))));
+    check_state(&db, &alice, first, 1, 0);
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    let history = success(db.command(&alice, move |tx| {
+        let id = move_card(tx, first, 3)?;
+        if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(CommandError::Database(DbError::Busy));
+        }
+        Ok(id)
+    }));
+    assert!(attempts.load(Ordering::Relaxed) == 2);
+    check_state(&db, &alice, first, 3, 1);
+    check_state(&db, &bob, second, 1, 0);
+    assert!(db.read(&bob, move |tx| {
+        assert!(tx.get(CARD, first)?.is_none());
+        assert!(tx.get_by(CARD, 0, &[Value::Int(1), Value::Int(7)])?.is_none());
+        assert!(tx.get_by(CARD, 0, &[Value::Int(2), Value::Int(7)])?.is_some());
+        assert!(tx.referencing(HISTORY, LINK, first)?.is_empty());
+        let rows = tx.select(Select { entity: CARD, filter: Filter::Or(vec![Filter::All, Filter::All]),
+                                      order: vec![(Col::Id, Dir::Asc)], limit: Some(1), offset: 0 })?;
+        assert!(rows.len() == 1 && rows[0].id() == second);
+        assert!(rows[0].int(ACCOUNT) == 2 && rows[0].int(OWNER) == 20);
+        Ok(())
+    }).is_ok());
+    assert!(db.read(&reader, |tx| tx.count(CARD, Filter::All)).ok() == Some(0));
+    assert!(db.read(&colleague, |tx| tx.count(CARD, Filter::All)).ok() == Some(1));
+    let denied_create: Outcome<i64> = db.command(&reader, |tx| Ok(tx.insert(CARD, &[])?));
+    assert!(matches!(denied_create, Err(CommandError::Database(DbError::NotFound))));
+    let refused: Outcome<()> = db.command(&colleague, move |tx| Ok(tx.update(CARD, first, &[])?));
+    assert!(matches!(refused, Err(CommandError::Database(DbError::NotFound))));
+    let result: Outcome<()> = db.command(&bob, move |tx| {
+        assert!(matches!(tx.update(CARD, first, &[]), Err(DbError::NotFound)));
+        assert!(matches!(tx.delete(HISTORY, history), Err(DbError::NotFound)));
+        assert!(matches!(tx.insert(HISTORY, &[(LINK, Value::Int(first)), (LANE, Value::Int(1))]), Err(DbError::NotFound)));
+        assert!(matches!(tx.update(CARD, second, &[(OWNER, Value::Int(22))]), Err(DbError::Misuse(_))));
+        assert!(matches!(tx.insert(CARD, &[(ACCOUNT, Value::Int(1))]), Err(DbError::Misuse(_))));
+        Ok(())
+    });
+    success(result);
+    let failed: Outcome<()> = db.command(&alice, move |tx| {
+        tx.update(CARD, first, &[(LANE, Value::Int(4))])?;
+        tx.update(HISTORY, history, &[(LINK, Value::Int(second))])?;
+        Ok(())
+    });
+    assert!(matches!(failed, Err(CommandError::Database(DbError::NotFound))));
+    check_state(&db, &alice, first, 3, 1);
+    success(db.command(&alice, move |tx| {
+        assert!(tx.delete(HISTORY, history)?);
+        assert!(tx.delete(CARD, first)?);
+        Ok(())
+    }));
+    check_state(&db, &bob, second, 1, 0);
+}
+
+fn strict_suite<B: Backend>(backend: B) {
+    let country = EntityDef {
+        name: "country".to_string(),
+        fields: vec![field("code", text())],
+        uniques: Vec::new(),
+        checks: Vec::new(),
+    };
+    let sys = EntityDef {
+        name: "sys".to_string(),
+        fields: vec![field("note", text())],
+        uniques: Vec::new(),
+        checks: Vec::new(),
+    };
+    let card = EntityDef {
+        name: "card".to_string(),
+        fields: vec![number("account"), number("owner"), number("lane")],
+        uniques: Vec::new(),
+        checks: Vec::new(),
+    };
+    let schema = Schema::new(vec![card, country, sys]).ok().unwrap();
+    let mut raw = Db::open(backend, schema, Vec::new(), default_config()).ok().unwrap();
+    assert!(raw.migrate(MigratePolicy::Safe).is_ok());
+
+    // Unclassified refused
+    assert!(ScopedDb::strict(raw.split(), policy())
+        .owned(table("card", 1))
+        .global("country")
+        .finish()
+        .is_err());
+    // Conflicting refused
+    assert!(ScopedDb::strict(raw.split(), policy())
+        .owned(table("card", 1))
+        .global("country")
+        .system("country")
+        .system("sys")
+        .finish()
+        .is_err());
+
+    let (cid, sid) = raw
+        .transaction(|tx| {
+            let cd = Arc::clone(tx.schema().entity(1).unwrap());
+            let mut cs = db_schema::Changeset::for_insert(&cd);
+            cs.put(0, Value::Text("DE".to_string()));
+            let cid = tx.insert(&cs.validate().map_err(DbError::Invalid)?)?;
+            let sd = Arc::clone(tx.schema().entity(2).unwrap());
+            let mut ss = db_schema::Changeset::for_insert(&sd);
+            ss.put(0, Value::Text("internal".to_string()));
+            let sid = tx.insert(&ss.validate().map_err(DbError::Invalid)?)?;
+            Ok((cid, sid))
+        })
+        .ok()
+        .unwrap();
+
+    let mut db = ScopedDb::strict(raw, policy())
+        .owned(table("card", 1))
+        .global("country")
+        .system("sys")
+        .finish()
+        .unwrap();
+    let alice = grant(1, 10, 1);
+    let r = db.read(&alice, move |tx| {
+        assert!(tx.global_get(1, cid)?.is_some());
+        assert!(tx.global_count(1, Filter::All)? == 1);
+        assert!(matches!(tx.global_get(0, 1), Err(DbError::NotFound)));
+        assert!(matches!(tx.global_get(2, sid), Err(DbError::Misuse(_))));
+        assert!(matches!(tx.get(1, cid), Err(DbError::Misuse(_))));
+        assert!(matches!(tx.get(2, sid), Err(DbError::Misuse(_))));
+        Ok(())
+    });
+    assert!(r.is_ok());
+    let w: Outcome<i64> = db.command(&alice, |tx| Ok(tx.insert(1, &[(0, Value::Text("FR".to_string()))])?));
+    assert!(matches!(w, Err(CommandError::Database(DbError::Misuse(_)))));
+}
+
+fn text() -> FieldType {
+    FieldType::Text { min_len: 1, max_len: 100 }
+}
+
+fn main() {
+    invalid_schema(OnDelete::Cascade, vec![ACCOUNT, 3]);
+    invalid_schema(OnDelete::Restrict, vec![3]);
+    suite(MemBackend::new());
+    strict_suite(MemBackend::new());
+    println!("scoped command: memory passed");
+    suite(SqliteBackend::file("board.sqlite3"));
+    strict_suite(SqliteBackend::file("strict.sqlite3"));
+    println!("scoped command: SQLite passed");
+}

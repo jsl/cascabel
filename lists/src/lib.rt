@@ -1,0 +1,42 @@
+//! cascabel_lists: list views derived from a schema entity (pure half, plain Rattle, no IO).
+//!
+//! An app declares a `ListDecl` (which fields may be filtered, sorted, searched, shown, the
+//! page-size bounds and the tenant column). From it this crate derives:
+//! - `query`: the typed query-string codec. `parse` refuses unknown or malformed parameters
+//!   with typed issues; `print` is its inverse on canonical queries.
+//! - `plan`: the `db_query::Select` of one page (keyset pagination by default, offset as a
+//!   bounded alternative), with the tenant filter first in every statement when the
+//!   declaration names a tenant column, and the opaque, HMAC-sealed cursor.
+//! - `csv`: an RFC 4180 encoder with formula-injection neutralisation and a total parser.
+//! - `text`: prefix bounds for text search, and LIKE-pattern escaping.
+//! - `format`: declared formatters (money, fixed-point, date, duration, enum labels), total,
+//!   producing text only (the shell escapes and neutralises it).
+//! - joined columns (`ListBuilder::join`, `plan::lookup_statement`): a Ref's row read through
+//!   the referenced entity's own list, with that list's tenant comparison first.
+//! - `agg`: aggregate lists over a list (group by declared fields or date buckets, count and
+//!   checked sums), with the same query codec and the base list's statement.
+//!
+//! No function here takes SQL text or produces it: statements are `db_query` values, and
+//! `db_query::render` binds every value as a parameter. What a verified build has checked
+//! is in ../PROOF-STATUS.md. The IO shell (HTML tables, pager, CSV download, describe) is
+//! the Rust-dialect crate in ../web.
+
+#![targets("x86_64-linux")]
+
+pub mod agg;
+pub mod csv;
+pub mod decl;
+pub mod error;
+pub mod format;
+pub mod plan;
+pub mod query;
+pub mod text;
+
+pub use csv::{encode, is_formula_start, needs_quotes, neutralise, parse_csv, push_cell, push_field, push_record, Cell, CsvError, CsvRows};
+pub use agg::{aggregate, group_key, grouping, key_cmp, parse_agg, print_agg, value_cmp, AggBuilder, AggDecl, AggQuery, Group, GroupRow, Grouping, Groups, FRESH_GROUPS, MAX_GROUPS, MAX_SUMS};
+pub use decl::{list, Column, Join, Kind, ListBuilder, ListDecl, SortKey, MAX_IN, MAX_JOINS, MAX_PAGE_NUMBER, MAX_PAGE_SIZE, MAX_SEARCH, MAX_TERM};
+pub use format::{bucket_start, bucket_text, civil_day, duration_text, format_name, wide_text, format_value, plain_text, Bucket, DurationUnit, Epoch, Format};
+pub use error::{DeclCode, DeclIssue, ListError, QueryCode, QueryIssue};
+pub use plan::{after_filter, base_filter, count_filter, lookup_ids, lookup_statement, next_cursor, next_query, open_cursor, prefix_filter, statement, tenant_filter, Key, MAX_CURSOR, MAX_LOOKUP};
+pub use query::{empty, parse, print, query_eq, Cond, ListQuery, Page, MAX_CURSOR_TEXT};
+pub use text::{like_escape, prefix_upper};

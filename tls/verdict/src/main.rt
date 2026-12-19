@@ -1,0 +1,30 @@
+// tls_verdict: a small proved program over the foreign surface, to get a verdict with axioms.
+//
+// It makes a server configuration from empty PEM (which rustls refuses), a session from it, offers
+// the session eight bytes of plain HTTP, and drains what the session has to send. Its theorem says
+// the program is memory safe and does not overflow, GIVEN the axioms of cascabel_tls_ffi: the
+// arithmetic `8 - took` is safe only because the import says `took ≤ 8`. The verdict prints those
+// axioms (tls_verdict.verdict.axioms). Nothing is proved about rustls.
+//
+// Exit 0: the error codes are as expected. 1: they are not.
+
+use cascabel_tls_ffi as ffi;
+use cascabel_tls_pure as pure;
+
+fn main() -> u8 {
+    let config = ffi::server_config_new(b"", b"");
+    let code = ffi::server_config_error(&config);
+    let mut session = ffi::session_new_server(&config);
+    let input: [u8; 8] = [71, 69, 84, 32, 47, 32, 72, 84];
+    let took = ffi::session_feed(&mut session, &input);
+    // Safe by the axiom `result ≤ length input.now`; no clamp here, on purpose.
+    let left = 8 - took;
+    let mut out: [u8; 64] = [0; 64];
+    let sent = pure::clamp(ffi::session_take_tls(&mut session, &mut out), 64);
+    let session_code = ffi::session_error(&session);
+    let config_is_config = match pure::classify(code) {
+        pure::Kind::Config => true,
+        _ => false,
+    };
+    if config_is_config && session_code == pure::CONFIG_FAILED && left == 8 && sent == 0 { 0 } else { 1 }
+}

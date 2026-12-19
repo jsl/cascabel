@@ -1,0 +1,296 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "gauge",
+  "root": "/workspace/scratch/lanes/lib-agentkit/mod",
+  "commit": null,
+  "started": "2026-12-18T22:30:11Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 0.21,
+      "summary": "1 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_gauge"
+      ],
+      "own_crates": [
+        "cascabel_gauge"
+      ],
+      "binaries": [
+        "gauge_check"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.18
+        },
+        {
+          "what": "interface cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "bodies cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "object cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "link gauge_check",
+          "exit": 0,
+          "seconds": 0.02
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 self-check binaries, 212 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "gauge_check",
+          "args": [],
+          "exit": 0,
+          "seconds": 0.0,
+          "passed": true,
+          "checks": 212,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "cascabel_gauge self-check: 212 checks, 0 failed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/selfcheck-gauge_check.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 of 1 must-not-compile demos refused with the expected error",
+      "diagnostics": [],
+      "results": [
+        {
+          "file": "gauge/broken/forge_level.rs",
+          "status": "refused",
+          "expect": [
+            "has no visible field `value`"
+          ],
+          "missing": [],
+          "errors": 1,
+          "errors_expected": 1,
+          "first_error": "error: `Level` has no visible field `value`",
+          "diagnostics": []
+        }
+      ]
+    },
+    {
+      "name": "verify",
+      "status": "passed",
+      "seconds": 0.41,
+      "summary": "1 of 1 targets proved",
+      "diagnostics": [],
+      "command": [
+        "verify.sh",
+        "//gauge:cascabel_gauge"
+      ],
+      "crates": [
+        {
+          "target": "//gauge:cascabel_gauge",
+          "verdict": "proved",
+          "failed_step": null,
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 0,
+          "crate": "cascabel_gauge",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/verify/gauge_cascabel_gauge.log",
+          "open_goals": {}
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "failed",
+      "seconds": 0.01,
+      "summary": "1 crates: 0 lint warnings, 1 with CONTRACTS.lock, 5 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "gauge",
+          "surface": {
+            "public_functions": 4,
+            "with_ensures": 3,
+            "with_requires": 1,
+            "total": 4,
+            "ghost_invariants": 1,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "gauge/src/lib.rt",
+              "line": 20,
+              "item": "Error::code",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `&'static str`"
+            }
+          ],
+          "lock": {
+            "lock": "present",
+            "path": "gauge/CONTRACTS.lock",
+            "changed": [
+              {
+                "class": "changed",
+                "key": "item Level",
+                "reason": "cited type:MAX_LEVEL changed"
+              },
+              {
+                "class": "changed",
+                "key": "item Level::get",
+                "reason": "cited type:MAX_LEVEL changed"
+              },
+              {
+                "class": "changed",
+                "key": "item Level::new",
+                "reason": "cited type:MAX_LEVEL changed"
+              },
+              {
+                "class": "changed",
+                "key": "item MAX_LEVEL",
+                "reason": "its own text changed"
+              },
+              {
+                "class": "changed",
+                "key": "type MAX_LEVEL",
+                "reason": ""
+              }
+            ]
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_gauge",
+      "dir": "gauge",
+      "verdict": "proved",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [
+        "Error::code",
+        "Level",
+        "Level::new",
+        "Level::get",
+        "clamp"
+      ],
+      "open": [],
+      "contracted": [
+        "Error::code",
+        "Level",
+        "Level::new",
+        "Level::get",
+        "clamp"
+      ],
+      "target": "//gauge:cascabel_gauge"
+    }
+  ],
+  "diagnostics": [],
+  "changed_contracts": [
+    {
+      "class": "changed",
+      "key": "item Level",
+      "reason": "cited type:MAX_LEVEL changed",
+      "dir": "gauge"
+    },
+    {
+      "class": "changed",
+      "key": "item Level::get",
+      "reason": "cited type:MAX_LEVEL changed",
+      "dir": "gauge"
+    },
+    {
+      "class": "changed",
+      "key": "item Level::new",
+      "reason": "cited type:MAX_LEVEL changed",
+      "dir": "gauge"
+    },
+    {
+      "class": "changed",
+      "key": "item MAX_LEVEL",
+      "reason": "its own text changed",
+      "dir": "gauge"
+    },
+    {
+      "class": "changed",
+      "key": "type MAX_LEVEL",
+      "reason": "",
+      "dir": "gauge"
+    }
+  ],
+  "lint": {
+    "warn": 0,
+    "info": 1
+  },
+  "next_actions": [
+    {
+      "action": "review-contract-change",
+      "text": "contract of item Level changed (cited type:MAX_LEVEL changed): needs review by a person; after approval run python3 tools/contracts/lock.py gauge"
+    },
+    {
+      "action": "review-contract-change",
+      "text": "contract of item Level::get changed (cited type:MAX_LEVEL changed): needs review by a person; after approval run python3 tools/contracts/lock.py gauge"
+    },
+    {
+      "action": "review-contract-change",
+      "text": "contract of item Level::new changed (cited type:MAX_LEVEL changed): needs review by a person; after approval run python3 tools/contracts/lock.py gauge"
+    },
+    {
+      "action": "review-contract-change",
+      "text": "contract of item MAX_LEVEL changed (its own text changed): needs review by a person; after approval run python3 tools/contracts/lock.py gauge"
+    },
+    {
+      "action": "review-contract-change",
+      "text": "contract of type MAX_LEVEL changed: needs review by a person; after approval run python3 tools/contracts/lock.py gauge"
+    }
+  ],
+  "gate": {
+    "passed": false,
+    "failed_steps": [
+      "contracts"
+    ],
+    "proved_only_if_verify_ran": true,
+    "meaning": "a step failed: see next_actions"
+  },
+  "seconds": 0.63
+}

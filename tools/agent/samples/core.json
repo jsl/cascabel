@@ -1,0 +1,666 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "core",
+  "root": "/workspace/cascabel",
+  "commit": "ea7ce0d",
+  "started": "2026-12-18T22:29:32Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 0.28,
+      "summary": "1 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_core"
+      ],
+      "own_crates": [
+        "cascabel_core"
+      ],
+      "binaries": [
+        "core_check"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.22
+        },
+        {
+          "what": "interface cascabel_core",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_core",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "object cascabel_core",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "link core_check",
+          "exit": 0,
+          "seconds": 0.02
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 self-check binaries, 58 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "core_check",
+          "args": [],
+          "exit": 0,
+          "seconds": 0.0,
+          "passed": true,
+          "checks": 58,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "cascabel_core self-check: 58 checks, 0 failed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/selfcheck-core_check.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "no must-not-compile demo with `// expect:`",
+      "diagnostics": [],
+      "results": []
+    },
+    {
+      "name": "verify",
+      "status": "passed",
+      "seconds": 0.46,
+      "summary": "1 of 1 targets proved",
+      "diagnostics": [],
+      "command": [
+        "verify.sh",
+        "//core:cascabel_core"
+      ],
+      "crates": [
+        {
+          "target": "//core:cascabel_core",
+          "verdict": "proved",
+          "failed_step": null,
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 0,
+          "crate": "cascabel_core",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/verify/core_cascabel_core.log",
+          "open_goals": {}
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.04,
+      "summary": "1 crates: 5 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "core",
+          "surface": {
+            "public_functions": 105,
+            "with_ensures": 48,
+            "with_requires": 2,
+            "total": 100,
+            "ghost_invariants": 6,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 254,
+              "item": "span_equals_ignore_case",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `bool`"
+            },
+            {
+              "level": "warn",
+              "check": "bounds-only-ensures",
+              "file": "core/src/lib.rt",
+              "line": 367,
+              "item": "split_urlencoded",
+              "message": "every `ensures` only bounds the output (lengths, offsets, limits); none says what was parsed"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 522,
+              "item": "is_token_span",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `bool`"
+            },
+            {
+              "level": "warn",
+              "check": "bounds-only-ensures",
+              "file": "core/src/lib.rt",
+              "line": 539,
+              "item": "split_lines",
+              "message": "every `ensures` only bounds the output (lengths, offsets, limits); none says what was parsed"
+            },
+            {
+              "level": "warn",
+              "check": "bounds-only-ensures",
+              "file": "core/src/lib.rt",
+              "line": 571,
+              "item": "parse_request_line",
+              "message": "every `ensures` only bounds the output (lengths, offsets, limits); none says what was parsed"
+            },
+            {
+              "level": "warn",
+              "check": "bounds-only-ensures",
+              "file": "core/src/lib.rt",
+              "line": 627,
+              "item": "parse_header_line",
+              "message": "every `ensures` only bounds the output (lengths, offsets, limits); none says what was parsed"
+            },
+            {
+              "level": "warn",
+              "check": "bounds-only-ensures",
+              "file": "core/src/lib.rt",
+              "line": 674,
+              "item": "parse_head",
+              "message": "every `ensures` only bounds the output (lengths, offsets, limits); none says what was parsed"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 904,
+              "item": "span_equals",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `bool`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 925,
+              "item": "is_pattern_prefix",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `bool`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1151,
+              "item": "Href::as_bytes",
+              "message": "no `requires`/`ensures`; returns `&[u8]`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1443,
+              "item": "Html::as_bytes",
+              "message": "no `requires`/`ensures`; returns `&[u8]`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1447,
+              "item": "Html::into_bytes",
+              "message": "no `requires`/`ensures`; returns `Vec<u8>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1522,
+              "item": "Node<C>::empty",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<C>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1540,
+              "item": "Node<C>::as_bytes",
+              "message": "no `requires`/`ensures`; returns `&[u8]`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1546,
+              "item": "Node<InTable>::caption",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InTable>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1551,
+              "item": "Node<InTable>::thead",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InTable>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1556,
+              "item": "Node<InTable>::tbody",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InTable>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1561,
+              "item": "Node<InTable>::tfoot",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InTable>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1568,
+              "item": "Node<InRowGroup>::tr",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InRowGroup>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1575,
+              "item": "Node<InRow>::th",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InRow>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1580,
+              "item": "Node<InRow>::td",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InRow>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1587,
+              "item": "Node<InForm>::label",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1593,
+              "item": "Node<InForm>::input",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1604,
+              "item": "Node<InForm>::textarea",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1610,
+              "item": "Node<InForm>::button",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1615,
+              "item": "Node<InForm>::select",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1621,
+              "item": "Node<InForm>::fieldset",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1629,
+              "item": "Node<InForm>::group",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1635,
+              "item": "Node<InForm>::flow",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InForm>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1650,
+              "item": "Node<InSelect>::option",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `Node<InSelect>`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1670,
+              "item": "header_name",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `&'static [u8]`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "core/src/lib.rt",
+              "line": 1727,
+              "item": "HeaderValue::as_bytes",
+              "message": "no `requires`/`ensures`; returns `&[u8]`"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "core/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_core",
+      "dir": "core",
+      "verdict": "proved",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [
+        "push_all",
+        "push_text_escaped",
+        "push_attribute_escaped",
+        "escape_text",
+        "escape_attribute",
+        "is_name_byte",
+        "is_valid_name",
+        "push_start_tag_open",
+        "push_attribute",
+        "push_flag",
+        "push_end_tag",
+        "bytes_equal",
+        "lower",
+        "span_equals_ignore_case",
+        "is_hex",
+        "hex_value",
+        "percent_decode",
+        "hex_digit",
+        "is_unreserved",
+        "percent_encode",
+        "split_urlencoded",
+        "push_json_string",
+        "find_head_end",
+        "parse_decimal",
+        "parse_u64",
+        "is_token_byte",
+        "is_token_span",
+        "split_lines",
+        "parse_request_line",
+        "parse_header_line",
+        "parse_head",
+        "is_dot_segment",
+        "is_clean_segment",
+        "is_segment_value",
+        "is_literal_segment",
+        "is_clean_path",
+        "decoded_span_equals",
+        "split_path",
+        "match_path",
+        "span_equals",
+        "is_pattern_prefix",
+        "tag_name",
+        "void_tag_name",
+        "attr_name",
+        "flag_name",
+        "url_attr_name",
+        "Href",
+        "is_href_byte",
+        "is_href",
+        "Href::root",
+        "Href::from_static",
+        "Href::parse",
+        "path_part",
+        "PathBuilder",
+        "PathBuilder::root",
+        "PathBuilder::from_static",
+        "PathBuilder::push_segment",
+        "PathBuilder::query",
+        "PathBuilder::finish",
+        "QueryBuilder",
+        "QueryBuilder::push",
+        "QueryBuilder::finish",
+        "Attrs",
+        "Attrs::new",
+        "Attrs::set",
+        "Attrs::set_opt",
+        "Attrs::flag",
+        "Attrs::url",
+        "Attrs::data",
+        "is_data_name",
+        "Html",
+        "Html::empty",
+        "Html::doctype",
+        "Html::text",
+        "Html::element",
+        "Html::script_src",
+        "Html::table",
+        "Html::form",
+        "Html::void_element",
+        "Html::push",
+        "Html::dangerous_raw_html",
+        "element_bytes",
+        "Node<C>::empty",
+        "Node<C>::push",
+        "Node<C>::of",
+        "Node<InTable>::caption",
+        "Node<InTable>::thead",
+        "Node<InTable>::tbody",
+        "Node<InTable>::tfoot",
+        "Node<InRowGroup>::tr",
+        "Node<InRow>::th",
+        "Node<InRow>::td",
+        "Node<InForm>::label",
+        "Node<InForm>::input",
+        "Node<InForm>::textarea",
+        "Node<InForm>::button",
+        "Node<InForm>::select",
+        "Node<InForm>::fieldset",
+        "Node<InForm>::group",
+        "Node<InForm>::flow",
+        "Node<InForm>::into_flow",
+        "Node<InSelect>::option",
+        "header_name",
+        "HeaderValue",
+        "is_header_value",
+        "HeaderValue::new",
+        "HeaderValue::from_href",
+        "push_header"
+      ],
+      "open": [],
+      "contracted": [
+        "push_all",
+        "push_text_escaped",
+        "push_attribute_escaped",
+        "escape_text",
+        "escape_attribute",
+        "is_name_byte",
+        "is_valid_name",
+        "push_start_tag_open",
+        "push_attribute",
+        "push_flag",
+        "push_end_tag",
+        "bytes_equal",
+        "lower",
+        "span_equals_ignore_case",
+        "is_hex",
+        "hex_value",
+        "percent_decode",
+        "hex_digit",
+        "is_unreserved",
+        "percent_encode",
+        "split_urlencoded",
+        "push_json_string",
+        "find_head_end",
+        "parse_decimal",
+        "parse_u64",
+        "is_token_byte",
+        "is_token_span",
+        "split_lines",
+        "parse_request_line",
+        "parse_header_line",
+        "parse_head",
+        "is_dot_segment",
+        "is_clean_segment",
+        "is_segment_value",
+        "is_literal_segment",
+        "is_clean_path",
+        "decoded_span_equals",
+        "split_path",
+        "match_path",
+        "span_equals",
+        "is_pattern_prefix",
+        "tag_name",
+        "void_tag_name",
+        "attr_name",
+        "flag_name",
+        "url_attr_name",
+        "Href",
+        "is_href_byte",
+        "is_href",
+        "Href::root",
+        "Href::from_static",
+        "Href::parse",
+        "path_part",
+        "PathBuilder",
+        "PathBuilder::root",
+        "PathBuilder::from_static",
+        "PathBuilder::push_segment",
+        "PathBuilder::query",
+        "PathBuilder::finish",
+        "QueryBuilder",
+        "QueryBuilder::push",
+        "QueryBuilder::finish",
+        "Attrs",
+        "Attrs::new",
+        "Attrs::set",
+        "Attrs::set_opt",
+        "Attrs::flag",
+        "Attrs::url",
+        "Attrs::data",
+        "is_data_name",
+        "Html",
+        "Html::empty",
+        "Html::doctype",
+        "Html::text",
+        "Html::element",
+        "Html::script_src",
+        "Html::table",
+        "Html::form",
+        "Html::void_element",
+        "Html::push",
+        "Html::dangerous_raw_html",
+        "element_bytes",
+        "Node<C>::empty",
+        "Node<C>::push",
+        "Node<C>::of",
+        "Node<InTable>::caption",
+        "Node<InTable>::thead",
+        "Node<InTable>::tbody",
+        "Node<InTable>::tfoot",
+        "Node<InRowGroup>::tr",
+        "Node<InRow>::th",
+        "Node<InRow>::td",
+        "Node<InForm>::label",
+        "Node<InForm>::input",
+        "Node<InForm>::textarea",
+        "Node<InForm>::button",
+        "Node<InForm>::select",
+        "Node<InForm>::fieldset",
+        "Node<InForm>::group",
+        "Node<InForm>::flow",
+        "Node<InForm>::into_flow",
+        "Node<InSelect>::option",
+        "header_name",
+        "HeaderValue",
+        "is_header_value",
+        "HeaderValue::new",
+        "HeaderValue::from_href",
+        "push_header"
+      ],
+      "target": "//core:cascabel_core"
+    }
+  ],
+  "diagnostics": [],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 5,
+    "info": 27
+  },
+  "next_actions": [
+    {
+      "action": "lint-warning",
+      "text": "lint: 5 warning(s) in core; first: core/src/lib.rt:367 bounds-only-ensures split_urlencoded: every `ensures` only bounds the output (lengths, offsets, limits); none says what was parsed"
+    },
+    {
+      "action": "adopt-lock",
+      "text": "core has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py core"
+    }
+  ],
+  "gate": {
+    "passed": true,
+    "failed_steps": [],
+    "proved_only_if_verify_ran": true,
+    "meaning": "every step that ran passed"
+  },
+  "seconds": 0.79
+}

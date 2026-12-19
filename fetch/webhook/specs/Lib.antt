@@ -1,0 +1,14 @@
+-- Specs for crate `cascabel_webhook`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the proved build checks against
+-- these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+pub from Rattle.cascabel_authz.specs use hex
+
+-- The signed string: `[id "."] timestamp "." body` (46 is ".").
+abbrev pub canonical : Bool → List ℕ → List ℕ → List ℕ → List ℕ
+canonical with_id id ts body = cond with_id (id ++ (46 ∷ [])) [] ++ (ts ++ (46 ∷ body))

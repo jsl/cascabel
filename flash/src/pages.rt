@@ -1,0 +1,279 @@
+// Typed error pages. An app declares nothing to get secure defaults: `ErrorPages::defaults()`
+// has a page for every `ErrorKind`. It may override any page with its own `Html`. At request
+// time the server passes only an `ErrorKind` (a fieldless enum): no request data and no
+// internal error detail can reach a page, and the status is computed from the kind, never
+// passed in, so a page and its status cannot disagree.
+
+use cascabel_core::{push_all, push_json_string, AttrName, Attrs, Html, Tag, VoidTag};
+use crate::text::push_decimal;
+use crate::{ErrorKind, ErrorResponse};
+
+/// Every kind, in table order.
+pub const ALL_KINDS: [ErrorKind; 8] = [
+    ErrorKind::NotFound,
+    ErrorKind::Forbidden,
+    ErrorKind::MethodNotAllowed,
+    ErrorKind::PayloadTooLarge,
+    ErrorKind::Unprocessable,
+    ErrorKind::TooManyRequests,
+    ErrorKind::Internal,
+    ErrorKind::Unavailable,
+];
+
+/// The HTTP status of `kind`. Total: every kind has exactly one.
+#[total]
+pub fn status_of(kind: ErrorKind) -> u16
+    ensures { result ≡ specs.status kind }
+    ensures range { (400 ≤ result) × (result ≤ 599) }
+{
+    match kind {
+        ErrorKind::NotFound => 404,
+        ErrorKind::Forbidden => 403,
+        ErrorKind::MethodNotAllowed => 405,
+        ErrorKind::PayloadTooLarge => 413,
+        ErrorKind::Unprocessable => 422,
+        ErrorKind::TooManyRequests => 429,
+        ErrorKind::Internal => 500,
+        ErrorKind::Unavailable => 503,
+    }
+}
+
+/// The kind whose status is `status`, if it is one of the eight.
+#[total]
+pub fn kind_of_status(status: u16) -> Option<ErrorKind>
+    ensures inverse { (k : types.ErrorKind) → result ≡ Some k → specs.status k ≡ status }
+    ensures complete { (k : types.ErrorKind) → specs.status k ≡ status → result ≡ Some k }
+{
+    match status {
+        404 => Some(ErrorKind::NotFound),
+        403 => Some(ErrorKind::Forbidden),
+        405 => Some(ErrorKind::MethodNotAllowed),
+        413 => Some(ErrorKind::PayloadTooLarge),
+        422 => Some(ErrorKind::Unprocessable),
+        429 => Some(ErrorKind::TooManyRequests),
+        500 => Some(ErrorKind::Internal),
+        503 => Some(ErrorKind::Unavailable),
+        _ => None,
+    }
+}
+
+impl ErrorKind {
+    /// The stable code: `not_found`, `forbidden`, `method_not_allowed`, `payload_too_large`,
+    /// `unprocessable`, `too_many_requests`, `internal`, `unavailable`.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            ErrorKind::NotFound => "not_found",
+            ErrorKind::Forbidden => "forbidden",
+            ErrorKind::MethodNotAllowed => "method_not_allowed",
+            ErrorKind::PayloadTooLarge => "payload_too_large",
+            ErrorKind::Unprocessable => "unprocessable",
+            ErrorKind::TooManyRequests => "too_many_requests",
+            ErrorKind::Internal => "internal",
+            ErrorKind::Unavailable => "unavailable",
+        }
+    }
+
+    /// The default page's heading.
+    #[total]
+    pub fn title(self) -> &'static str {
+        match self {
+            ErrorKind::NotFound => "Page not found",
+            ErrorKind::Forbidden => "Not allowed",
+            ErrorKind::MethodNotAllowed => "Method not allowed",
+            ErrorKind::PayloadTooLarge => "Too large",
+            ErrorKind::Unprocessable => "Could not process this request",
+            ErrorKind::TooManyRequests => "Too many requests",
+            ErrorKind::Internal => "Something went wrong",
+            ErrorKind::Unavailable => "Temporarily unavailable",
+        }
+    }
+
+    /// The default page's sentence. Fixed text: nothing from the request or the error.
+    #[total]
+    pub fn explanation(self) -> &'static str {
+        match self {
+            ErrorKind::NotFound => "There is no page at this address.",
+            ErrorKind::Forbidden => "You do not have access to this page.",
+            ErrorKind::MethodNotAllowed => "This address does not accept that kind of request.",
+            ErrorKind::PayloadTooLarge => "What was sent is larger than this site accepts.",
+            ErrorKind::Unprocessable => "What was sent could not be used. Check it and try again.",
+            ErrorKind::TooManyRequests => "Please wait a moment and try again.",
+            ErrorKind::Internal => "The error has been recorded. Please try again later.",
+            ErrorKind::Unavailable => "The site is down for a moment. Please try again shortly.",
+        }
+    }
+}
+
+/// The default page of `kind`: a whole document built from core's typed `Html`.
+#[total]
+pub fn default_page(kind: ErrorKind) -> Html {
+    let mut head = Html::void_element(VoidTag::Meta, Attrs::new().set(AttrName::Charset, b"utf-8"));
+    head.push(Html::void_element(
+        VoidTag::Meta,
+        Attrs::new().set(AttrName::Name, b"viewport").set(AttrName::Content, b"width=device-width, initial-scale=1"),
+    ));
+    head.push(Html::element(Tag::Title, Attrs::new(), Html::text(kind.title().as_bytes())));
+    let mut main = Html::element(Tag::H1, Attrs::new(), Html::text(kind.title().as_bytes()));
+    main.push(Html::element(Tag::P, Attrs::new(), Html::text(kind.explanation().as_bytes())));
+    let body = Html::element(Tag::Body, Attrs::new(), Html::element(Tag::Main, Attrs::new().set(AttrName::Class, b"error-page"), main));
+    let mut root = Html::element(Tag::Head, Attrs::new(), head);
+    root.push(body);
+    let mut doc = Html::doctype();
+    doc.push(Html::element(Tag::HtmlRoot, Attrs::new().set(AttrName::Lang, b"en"), root));
+    doc
+}
+
+/// One page for every kind. The fields are private and named after the kinds, so `page` is a
+/// `match` the compiler checks to be exhaustive, and there is no way to leave a kind out.
+#[derive(Drop)]
+pub struct ErrorPages {
+    not_found: Html,
+    forbidden: Html,
+    method_not_allowed: Html,
+    payload_too_large: Html,
+    unprocessable: Html,
+    too_many_requests: Html,
+    internal: Html,
+    unavailable: Html,
+    custom: [bool; 8],
+}
+
+/// The position of `kind` in `ALL_KINDS`.
+#[total]
+pub fn kind_index(kind: ErrorKind) -> usize
+    ensures { result < 8 }
+{
+    match kind {
+        ErrorKind::NotFound => 0,
+        ErrorKind::Forbidden => 1,
+        ErrorKind::MethodNotAllowed => 2,
+        ErrorKind::PayloadTooLarge => 3,
+        ErrorKind::Unprocessable => 4,
+        ErrorKind::TooManyRequests => 5,
+        ErrorKind::Internal => 6,
+        ErrorKind::Unavailable => 7,
+    }
+}
+
+impl ErrorPages {
+    /// The shipped pages: fixed text, no detail, a whole document each.
+    #[total]
+    pub fn defaults() -> ErrorPages {
+        ErrorPages {
+            not_found: default_page(ErrorKind::NotFound),
+            forbidden: default_page(ErrorKind::Forbidden),
+            method_not_allowed: default_page(ErrorKind::MethodNotAllowed),
+            payload_too_large: default_page(ErrorKind::PayloadTooLarge),
+            unprocessable: default_page(ErrorKind::Unprocessable),
+            too_many_requests: default_page(ErrorKind::TooManyRequests),
+            internal: default_page(ErrorKind::Internal),
+            unavailable: default_page(ErrorKind::Unavailable),
+            custom: [false; 8],
+        }
+    }
+
+    /// The same pages with `kind`'s replaced by the app's own `page` (a whole document).
+    #[total]
+    pub fn with(mut self, kind: ErrorKind, page: Html) -> ErrorPages {
+        match kind {
+            ErrorKind::NotFound => self.not_found = page,
+            ErrorKind::Forbidden => self.forbidden = page,
+            ErrorKind::MethodNotAllowed => self.method_not_allowed = page,
+            ErrorKind::PayloadTooLarge => self.payload_too_large = page,
+            ErrorKind::Unprocessable => self.unprocessable = page,
+            ErrorKind::TooManyRequests => self.too_many_requests = page,
+            ErrorKind::Internal => self.internal = page,
+            ErrorKind::Unavailable => self.unavailable = page,
+        }
+        self.custom[kind_index(kind)] = true;
+        self
+    }
+
+    /// The page of `kind`: exactly one for every kind.
+    #[total]
+    pub fn page(&self, kind: ErrorKind) -> &Html {
+        match kind {
+            ErrorKind::NotFound => &self.not_found,
+            ErrorKind::Forbidden => &self.forbidden,
+            ErrorKind::MethodNotAllowed => &self.method_not_allowed,
+            ErrorKind::PayloadTooLarge => &self.payload_too_large,
+            ErrorKind::Unprocessable => &self.unprocessable,
+            ErrorKind::TooManyRequests => &self.too_many_requests,
+            ErrorKind::Internal => &self.internal,
+            ErrorKind::Unavailable => &self.unavailable,
+        }
+    }
+
+    /// Whether the app replaced `kind`'s page.
+    #[total]
+    pub fn is_custom(&self, kind: ErrorKind) -> bool {
+        self.custom[kind_index(kind)]
+    }
+
+    /// The HTML response for `kind`: its status, `text/html`, the page. (Not `#[total]` only
+    /// because core's `Html::as_bytes` is not marked total; it has no loop and cannot panic.)
+    pub fn respond(&self, kind: ErrorKind) -> ErrorResponse
+        ensures { result.kind ≡ kind }
+        ensures json { result.json ≡ false }
+    {
+        let mut body: Vec<u8> = Vec::new();
+        push_all(&mut body, self.page(kind).as_bytes());
+        ErrorResponse { kind, json: false, body }
+    }
+}
+
+/// The JSON response for `kind`, for API routes:
+/// `{"error":{"status":404,"code":"not_found","message":"There is no page at this address."}}`.
+#[total]
+pub fn respond_json(kind: ErrorKind) -> ErrorResponse
+    ensures { result.kind ≡ kind }
+    ensures json { result.json ≡ true }
+{
+    let mut body: Vec<u8> = Vec::new();
+    push_all(&mut body, b"{\"error\":{\"status\":");
+    push_decimal(&mut body, status_of(kind) as u64);
+    push_all(&mut body, b",\"code\":");
+    push_json_string(&mut body, kind.code().as_bytes());
+    push_all(&mut body, b",\"message\":");
+    push_json_string(&mut body, kind.explanation().as_bytes());
+    push_all(&mut body, b"}}");
+    ErrorResponse { kind, json: true, body }
+}
+
+/// An internal failure, for the log. It is not `Html`, not bytes and not an `ErrorKind`: no
+/// function turns it into page content. `respond` maps it to the fixed 500 page.
+#[derive(Drop)]
+pub struct InternalError {
+    code: &'static str,
+    detail: Vec<u8>,
+}
+
+impl InternalError {
+    /// `code` is a stable name for the failure (for counting); `detail` is what happened.
+    #[total]
+    pub fn new(code: &'static str, detail: &[u8]) -> InternalError {
+        let mut kept: Vec<u8> = Vec::new();
+        push_all(&mut kept, detail);
+        InternalError { code, detail: kept }
+    }
+
+    #[total]
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// The detail, for the server log only. The page never sees it: `respond` takes the error
+    /// by value and reads only its kind.
+    #[total]
+    pub fn detail_for_log(&self) -> &[u8] {
+        self.detail.as_slice()
+    }
+
+    /// The 500 response. The detail is not read.
+    pub fn respond(&self, pages: &ErrorPages) -> ErrorResponse
+        ensures { result.kind ≡ types.ErrorKind.Internal }
+    {
+        pages.respond(ErrorKind::Internal)
+    }
+}

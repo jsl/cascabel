@@ -1,0 +1,21 @@
+# The lines the root build.sh needs for mfa/ (NAME PATH DEP...; see tools/agent/README.md).
+# The pure crate (proved) and its self-check (RFC 2202, 4226, 6238, 4648 vectors; the state machine):
+crate cascabel_mfa $here/mfa/src/lib.rt core std cascabel_crypto cascabel_ws cascabel_accounts
+bin mfa_check $here/mfa/tests/self_check.rs core std cascabel_crypto cascabel_accounts cascabel_mfa
+# The shell (Rust dialect, tested):
+crate cascabel_mfa_shell $here/mfa/shell/src/lib.rs core std cascabel_accounts cascabel_crypto cascabel_ratelimit cascabel_observe db_schema db_query db_runtime cascabel_mfa
+bin mfa_shell_check $here/mfa/tests/shell_check.rs core std cascabel_accounts cascabel_crypto cascabel_mfa cascabel_mfa_shell db_schema db_query db_runtime db_sqlite
+#! selfcheck mfa_shell_check
+bin mfa_example $here/mfa/examples/end_to_end.rs core std cascabel_accounts cascabel_crypto cascabel_mfa cascabel_mfa_shell db_schema db_query db_runtime db_sqlite
+#! selfcheck mfa_example
+#! expect mfa_example mfa example: enrol, confirm, sign-in, replay refused, recovery, disable
+bin mfa_minimal $here/mfa/examples/minimal.rs core std cascabel_accounts cascabel_crypto cascabel_mfa cascabel_mfa_shell db_schema db_query db_runtime db_sqlite
+#! selfcheck mfa_minimal
+#! expect mfa_minimal asks for a code
+# The session adapter (needs the server crate; not in the root build.sh, like accounts_web):
+crate cascabel_mfa_web $here/mfa/web/src/lib.rs core std cascabel cascabel_mfa
+# A copy of accounts/crates.txt's line (accounts_web is not in the root build.sh either), for
+# the adapter's check on main's router beside main's account flows:
+crate cascabel_accounts_web $here/accounts/web/src/lib.rs core std cascabel cascabel_accounts cascabel_accounts_shell db_query db_runtime
+bin mfa_web_check $here/mfa/tests/web_check.rs core std cascabel cascabel_accounts cascabel_accounts_shell cascabel_accounts_web cascabel_crypto cascabel_mailer cascabel_mail_queue cascabel_jobs_worker db_schema db_query db_runtime db_sqlite cascabel_mfa cascabel_mfa_shell cascabel_mfa_web
+#! selfcheck mfa_web_check

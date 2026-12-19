@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "cascabel_delivery",
+    deps = [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//scope/command:cascabel_command",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

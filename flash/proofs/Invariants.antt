@@ -1,0 +1,48 @@
+-- Loop invariants for crate `cascabel_flash`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_flash.crate.given use
+    codec-encode_payload-given, codec-decode_payload-given, text-push_decimal-given, cookie-value_in-given,
+    catalogue-impl-Catalogue-key-given, catalogue-impl-Catalogue-new-given
+from Rattle.cascabel_flash.specs use encode, below, be8
+
+abbrev pub codec-encode_payload {𝓁} : codec-encode_payload-given {𝓁, _}
+codec-encode_payload = record {
+  loop-k = λ now. now.out ++ now.k-iterator ≡ encode now.flash.now.expires now.flash.now.keys;
+}
+
+abbrev pub codec-decode_payload {𝓁} : codec-decode_payload-given {𝓁, _}
+codec-decode_payload = record {
+  loop-k = λ now. (now.keys ++ now.k-iterator ≡ now.rest.now) × (below now.catalogue_len now.keys ≡ true);
+}
+
+abbrev pub text-push_decimal {𝓁} : text-push_decimal-given {𝓁, _}
+text-push_decimal = record {
+  loop-count = λ now. (now.count ≤ 20) × (length now.digits ≡ now.count);
+  loop-count-measure = λ now. 20 - now.count;
+  loop-i = λ now. now.i ≤ length now.digits;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub cookie-value_in {𝓁} : cookie-value_in-given {𝓁, _}
+cookie-value_in = record {
+  loop-b = λ now. now.matched ≤ 13;
+}
+
+abbrev pub catalogue-impl-Catalogue-key {𝓁} : catalogue-impl-Catalogue-key-given {𝓁, _}
+catalogue-impl-Catalogue-key = record {
+  loop-i = λ now. (now.i ≤ length now.self.now.entries) × (length now.self.now.entries ≤ 256);
+  loop-i-measure = λ now. length now.self.entries - now.i;
+}
+
+abbrev pub catalogue-impl-Catalogue-new {𝓁} : catalogue-impl-Catalogue-new-given {𝓁, _}
+catalogue-impl-Catalogue-new = record {
+  loop-entry = λ now. (length now.kept + length now.entry-iterator ≡ length now.entries.now)
+    × (0 < length now.entries.now) × (length now.entries.now ≤ 256);
+}

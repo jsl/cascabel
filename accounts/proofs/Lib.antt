@@ -1,0 +1,9 @@
+-- Proofs for crate `cascabel_accounts`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //accounts:cascabel_accounts` (tools/agent/check accounts runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

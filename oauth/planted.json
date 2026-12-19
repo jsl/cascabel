@@ -1,0 +1,38 @@
+[
+ {
+  "name": "take removes only the first flow with the state (a duplicate stays usable)",
+  "file": "src/flow.rt",
+  "old": "            if ct_eq(p.state.as_slice(), state) {",
+  "new": "            if ct_eq(p.state.as_slice(), state) && found.is_none() {"
+ },
+ {
+  "name": "check_flow skips the browser binding",
+  "file": "src/flow.rt",
+  "old": "    if !ct_eq(p.binding.as_slice(), binding.digest.as_slice()) {\n        return Err(OAuthError::WrongBrowser);\n    }\n",
+  "new": ""
+ },
+ {
+  "name": "check_flow accepts a flow at the second it expires",
+  "file": "src/flow.rt",
+  "old": "    if now >= p.expires {",
+  "new": "    if now > p.expires {"
+ },
+ {
+  "name": "needs_refresh is one second late",
+  "file": "src/token.rt",
+  "old": "    expires_at - REFRESH_SKEW <= now\n",
+  "new": "    expires_at - REFRESH_SKEW < now\n"
+ },
+ {
+  "name": "is_expired accepts a token at its expiry second",
+  "file": "src/token.rt",
+  "old": "    expires_at <= now\n",
+  "new": "    expires_at < now\n"
+ },
+ {
+  "name": "is_random_text accepts 42 bytes",
+  "file": "src/flow.rt",
+  "old": "    text.len() == RANDOM_TEXT && all_unreserved(text)",
+  "new": "    text.len() + 1 >= RANDOM_TEXT && all_unreserved(text)"
+ }
+]

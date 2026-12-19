@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Production deployment & operational readiness primitives, pure half: plain Rattle with
+# contracts (crate root src/lib.rt, specs in specs/, proofs in proofs/). A verified build
+# proves it; what is proved is in PROOF-STATUS.md. shell/ (Rust dialect: HTTP request/response
+# wiring, DrainCoordinator, SQLite backup + fsync/rename), tests/, examples/, and broken/
+# are not part of this crate.
+rattle_library(
+    name = "cascabel_deploy",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,25 @@
+INFO: Invocation ID: 91df41c4-7c37-4e93-8a64-44ffa4baee9d
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //ws:cascabel_ws (0 packages loaded, 0 targets configured)
+Analyzing: target //ws:cascabel_ws (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //ws:cascabel_ws (0 packages loaded, 0 targets configured).
+[7 / 9] Checking the theorem of //ws:cascabel_ws; 1s disk-cache, linux-sandbox
+ERROR: /workspace/scratch/lanes/lib-agentkit/mod/ws/BUILD.bazel:6:15: Checking the theorem of //ws:cascabel_ws failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //ws:cascabel_ws) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ws --output bazel-out/k8-fastbuild/bin/ws/cascabel_ws.theorem --threads 12 --logic-hashes ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `base64-lenth` is not in scope; did you mean `base64-length`?
+  --> ws/proofs/Lib.antt:19:19
+   |
+19 |      base64-safe, base64-lenth, run-append, b64-take-step)
+   |                   ^^^^^^^^^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //ws:cascabel_ws failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 4.934s, Critical Path: 4.79s
+INFO: 8 processes: 5 disk cache hit, 2 internal, 1 linux-sandbox.
+ERROR: Build did NOT complete successfully

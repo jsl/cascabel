@@ -1,0 +1,493 @@
+// The linked-stylesheet resource policy: `resource_policy` refuses a `.css` file that would
+// make the browser load another stylesheet (`@import`) or a resource from another origin.
+// `finalize` runs it, after the byte check and before the class scan, so no `Linked` and no
+// class handle exists for a refused file. It applies only to files linked through this
+// helper; a `.css` file served through assets/ without it is not checked.
+//
+// It is one pass over the bytes, position-independent (it does not parse rules): it reads the
+// file as CSS tokenization does as far as resources are concerned, and refuses what it cannot
+// classify.
+//
+//   - Comments `/* */` and strings outside a resource position are inert. A string ends at
+//     its quote; `\` escapes the next byte (a `\` + CR LF continuation counts as one). An
+//     unescaped line feed, carriage return or form feed in a string (a "bad string": the
+//     browser resumes parsing after it), an unterminated comment or string, or a `\` before a
+//     newline or at the end outside a string: `unsupported_syntax`.
+//   - At-keywords: `@import` in any letter case: `import_refused`. `@namespace`:
+//     `unsupported_syntax` (this library has no use for namespaced selectors). An escape in an
+//     at-keyword (`@\69mport`): `unsupported_syntax`.
+//   - Functions: an identifier immediately followed by `(`. Its name is matched ASCII
+//     case-insensitively; a name holding an escape (`u\72l(`, `\75 rl(`; hex escapes are read
+//     as CSS reads them, with one white space after) followed by `(`: `unsupported_syntax`.
+//       `url(`: the target is the unquoted URL up to `)` (no comment is recognised inside, as
+//          in CSS), or one string, white space around it allowed, then `)`. A quote, `(` or
+//          `\` in an unquoted URL, white space inside it, anything but white space between the
+//          string and `)`, or the end of the file: `unsupported_syntax`.
+//       resource functions, the names `src`, `image`, `image-set`, `cross-fade`, or any name
+//          ending with `-` and one of them (`-webkit-image-set`): every string inside is a
+//          target. Inside one only `url(`, `type(` (whose strings are MIME types, inert) and
+//          resource functions may open; any other function (`var(`, `attr(`, gradients), a
+//          bare `(`, `[` or `{`, or the end of the file inside one: `unsupported_syntax`.
+//       `expression(`: `unsupported_syntax`. Any other function: its strings are inert.
+//   - Targets (`url(` and strings of resource functions): accepted only when
+//     `specs.local_target` holds: 1..2048 bytes of `[A-Za-z0-9-._~/%?=&#+,@]`, not starting
+//     with `//`. So a relative path (`img/a.png`, `../a.png`, `a.png?v=1`), a root-relative
+//     path (`/assets/a.png`) or a fragment (`#f`). A target with a `:` anywhere (a scheme:
+//     `http:`, `data:`, `javascript:`) or starting with `//`: `off_origin_resource`; any other
+//     target outside the grammar (empty, a `\`, white space, `@`, ...): `unsupported_syntax`.
+//   - A UTF-16 byte-order mark (the browser would not read the file as UTF-8):
+//     `unsupported_syntax`; a UTF-8 byte-order mark is skipped, as the browser skips it.
+//   - Nesting of `(`, `[`, `{` deeper than `MAX_DEPTH`, or a file over `MAX_CSS_BYTES`:
+//     `css_too_large`.
+// The `@font-face` `src:` descriptor needs no rule of its own: its `url(...)` are targets and
+// its `local(...)`/`format(...)` strings are inert; a bare string there is not a resource.
+// What the browser does with an accepted file is tested (tests/browser_check.sh), not proved.
+
+use crate::name::bytes_equal;
+use crate::scan::{is_ident_like, is_space, MAX_DEPTH};
+use crate::selector::word_is;
+use crate::{CssError, MAX_CSS_BYTES};
+
+/// The longest resource target accepted, in bytes.
+pub const MAX_TARGET_BYTES: usize = 2048;
+/// The longest function or at-keyword name kept for matching (longer names match nothing).
+const MAX_KEPT_NAME: usize = 32;
+
+// Modes of the pass.
+const NORMAL: u8 = 0;
+const COMMENT: u8 = 1;
+const INERT_STR: u8 = 2;
+const RES_STR: u8 = 3;
+const URL_START: u8 = 4;
+const URL_RAW: u8 = 5;
+const URL_RAW_END: u8 = 6;
+const URL_STR: u8 = 7;
+const URL_STR_END: u8 = 8;
+
+// Open blocks.
+const F_OTHER: u8 = 1;
+const F_RES: u8 = 2;
+const F_TYPE: u8 = 3;
+const F_BRACKET: u8 = 4;
+const F_BRACE: u8 = 5;
+
+/// Evidence that `resource_policy` accepted a file. Its field is private to this module, so
+/// only `resource_policy` makes one; `Linked` holds one, so `finalize` cannot make a `Linked`
+/// without running the policy.
+#[derive(Drop)]
+pub struct PolicyChecked {
+    accepted: bool,
+}
+
+/// ASCII lower-casing.
+#[total]
+pub fn ascii_lower(b: u8) -> u8
+    ensures { result ≡ specs.ascii_lower b }
+{
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// A byte an accepted target may hold: `[A-Za-z0-9]` and `- . _ ~ / % ? = & # + , @`.
+#[total]
+fn is_target_byte(b: u8) -> bool
+    ensures { result ≡ specs.target_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95
+        || b == 126 || b == 47 || b == 37 || b == 63 || b == 61 || b == 38 || b == 35
+        || b == 43 || b == 44 || b == 64
+}
+
+#[total]
+fn all_target_bytes(t: &[u8]) -> bool
+    ensures { result ≡ specs.all_target t.now }
+{
+    for &b in t {
+        if !is_target_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn has_colon(t: &[u8]) -> bool
+    ensures { result ≡ specs.has_colon t.now }
+{
+    for &b in t {
+        if b == 58 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `t` starts with `//`.
+#[total]
+fn starts_two_slashes(t: &[u8]) -> bool
+    ensures { result ≡ specs.two_slashes t.now }
+{
+    t.len() >= 2 && t[0] == 47 && t[1] == 47
+}
+
+/// Whether `t` is an accepted resource target (`specs.local_target`): 1..2048 bytes of
+/// `[A-Za-z0-9-._~/%?=&#+,@]`, not starting with `//`.
+#[total]
+pub fn is_local_target(t: &[u8]) -> bool
+    ensures { result ≡ specs.local_target t.now }
+{
+    t.len() >= 1 && t.len() <= MAX_TARGET_BYTES && !starts_two_slashes(t) && all_target_bytes(t)
+}
+
+/// The verdict on one resource target.
+#[total]
+fn target_verdict(t: &[u8]) -> Result<(), CssError>
+    ensures accepted { (u : _) → result ≡ Ok u → specs.local_target t.now ≡ true }
+    ensures off { specs.leaves_origin t.now ≡ true → result ≡ Err types.CssError.OffOriginResource }
+{
+    if has_colon(t) || starts_two_slashes(t) {
+        return Err(CssError::OffOriginResource);
+    }
+    if !is_local_target(t) {
+        return Err(CssError::UnsupportedSyntax);
+    }
+    Ok(())
+}
+
+/// Whether `t` ends with `s`.
+#[total]
+fn ends_with(t: &[u8], s: &[u8]) -> bool {
+    t.len() >= s.len() && word_is(t, t.len() - s.len(), t.len(), s)
+}
+
+/// Whether the (lower-cased) function name `n` takes strings as resource targets: `src`,
+/// `image`, `image-set`, `cross-fade`, or `-` and one of them at its end.
+#[total]
+pub fn is_resource_function(n: &[u8]) -> bool {
+    bytes_equal(n, b"src") || bytes_equal(n, b"image") || bytes_equal(n, b"image-set") || bytes_equal(n, b"cross-fade")
+        || ends_with(n, b"-src") || ends_with(n, b"-image") || ends_with(n, b"-image-set") || ends_with(n, b"-cross-fade")
+}
+
+#[total]
+fn is_newline(b: u8) -> bool {
+    b == 10 || b == 12 || b == 13
+}
+
+#[total]
+fn is_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+#[total]
+fn push_capped(v: &mut Vec<u8>, b: u8, cap: usize) {
+    if v.len() <= cap {
+        v.push(b);
+    }
+}
+
+/// The refusal of an at-keyword named `name` (lower-cased), if any.
+#[total]
+fn at_keyword_verdict(name: &[u8]) -> Result<(), CssError> {
+    if bytes_equal(name, b"import") {
+        return Err(CssError::ImportRefused);
+    }
+    if bytes_equal(name, b"namespace") {
+        return Err(CssError::UnsupportedSyntax);
+    }
+    Ok(())
+}
+
+/// Checks `css` against the linked-stylesheet resource policy (the contract at the top of
+/// this file). `Ok` carries the evidence `finalize` needs to make a `Linked`. Total: any
+/// bytes give a result, with no panic.
+#[total]
+pub fn resource_policy(css: &[u8]) -> Result<PolicyChecked, CssError>
+    ensures too_large { length css.now > 2097152 → result ≡ Err types.CssError.CssTooLarge }
+{
+    if css.len() > MAX_CSS_BYTES {
+        return Err(CssError::CssTooLarge);
+    }
+    if css.len() >= 2 && ((css[0] == 254 && css[1] == 255) || (css[0] == 255 && css[1] == 254)) {
+        return Err(CssError::UnsupportedSyntax);
+    }
+    let mut i: usize = 0;
+    if css.len() >= 3 && css[0] == 239 && css[1] == 187 && css[2] == 191 {
+        i = 3;
+    }
+    let mut mode: u8 = NORMAL;
+    let mut star = false;
+    let mut quote: u8 = 0;
+    // In an inert string: 1 after `\`, 2 after `\` and CR.
+    let mut str_esc: u8 = 0;
+    let mut target: Vec<u8> = Vec::new();
+    // An identifier (or at-keyword, `at_run`) being read; its lower-cased name; whether it holds
+    // an escape. `esc`: 1 after `\`, 2 in hex digits (`hex` of them), 3 after the hex digits
+    // (one white space belongs to the escape), 4 after that white space was a CR (an LF next
+    // belongs to it too).
+    let mut in_run = false;
+    let mut at_run = false;
+    let mut run_escaped = false;
+    let mut esc: u8 = 0;
+    let mut hex: usize = 0;
+    let mut name: Vec<u8> = Vec::new();
+    let mut stack: Vec<u8> = Vec::new();
+    while i < css.len() {
+        let b = css[i];
+        i += 1;
+        let top: u8 = if stack.len() > 0 { stack[stack.len() - 1] } else { 0 };
+        if mode == COMMENT {
+            if star && b == 47 {
+                mode = NORMAL;
+            }
+            star = b == 42;
+            continue;
+        }
+        if mode == INERT_STR {
+            if str_esc == 2 {
+                str_esc = 0;
+                if b == 10 {
+                    continue;
+                }
+            }
+            if str_esc == 1 {
+                str_esc = if b == 13 { 2 } else { 0 };
+                continue;
+            }
+            if b == 92 {
+                str_esc = 1;
+            } else if b == quote {
+                mode = NORMAL;
+            } else if is_newline(b) {
+                return Err(CssError::UnsupportedSyntax);
+            }
+            continue;
+        }
+        if mode == RES_STR || mode == URL_STR {
+            if b == quote {
+                match target_verdict(target.as_slice()) {
+                    Ok(()) => {}
+                    Err(e) => return Err(e),
+                }
+                mode = if mode == URL_STR { URL_STR_END } else { NORMAL };
+            } else if b == 92 || is_newline(b) {
+                return Err(CssError::UnsupportedSyntax);
+            } else {
+                push_capped(&mut target, b, MAX_TARGET_BYTES);
+            }
+            continue;
+        }
+        if mode == URL_START {
+            if is_space(b) {
+                continue;
+            }
+            target = Vec::new();
+            if b == 34 || b == 39 {
+                quote = b;
+                mode = URL_STR;
+                continue;
+            }
+            mode = URL_RAW;
+        }
+        if mode == URL_RAW {
+            if b == 41 {
+                match target_verdict(target.as_slice()) {
+                    Ok(()) => {}
+                    Err(e) => return Err(e),
+                }
+                mode = NORMAL;
+            } else if is_space(b) {
+                mode = URL_RAW_END;
+            } else if b == 34 || b == 39 || b == 40 || b == 92 {
+                return Err(CssError::UnsupportedSyntax);
+            } else {
+                push_capped(&mut target, b, MAX_TARGET_BYTES);
+            }
+            continue;
+        }
+        if mode == URL_RAW_END {
+            if is_space(b) {
+                continue;
+            }
+            if b != 41 {
+                return Err(CssError::UnsupportedSyntax);
+            }
+            match target_verdict(target.as_slice()) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            mode = NORMAL;
+            continue;
+        }
+        if mode == URL_STR_END {
+            if is_space(b) {
+                continue;
+            }
+            if b != 41 {
+                return Err(CssError::UnsupportedSyntax);
+            }
+            mode = NORMAL;
+            continue;
+        }
+        // NORMAL. First, an identifier or at-keyword being read.
+        if in_run {
+            if esc == 1 {
+                if is_newline(b) {
+                    return Err(CssError::UnsupportedSyntax);
+                }
+                if is_hex(b) {
+                    esc = 2;
+                    hex = 1;
+                } else {
+                    esc = 0;
+                }
+                continue;
+            }
+            if esc == 2 {
+                if is_hex(b) && hex < 6 {
+                    hex += 1;
+                    continue;
+                }
+                esc = 3;
+            }
+            if esc == 3 {
+                esc = 0;
+                if is_space(b) {
+                    if b == 13 {
+                        esc = 4;
+                    }
+                    continue;
+                }
+            } else if esc == 4 {
+                esc = 0;
+                if b == 10 {
+                    continue;
+                }
+            }
+            if is_ident_like(b) {
+                push_capped(&mut name, ascii_lower(b), MAX_KEPT_NAME);
+                continue;
+            }
+            if b == 92 {
+                if at_run {
+                    return Err(CssError::UnsupportedSyntax);
+                }
+                run_escaped = true;
+                esc = 1;
+                continue;
+            }
+            in_run = false;
+            if at_run {
+                match at_keyword_verdict(name.as_slice()) {
+                    Ok(()) => {}
+                    Err(e) => return Err(e),
+                }
+            } else if b == 40 {
+                // A function.
+                if run_escaped {
+                    return Err(CssError::UnsupportedSyntax);
+                }
+                if bytes_equal(name.as_slice(), b"url") {
+                    mode = URL_START;
+                    continue;
+                }
+                if bytes_equal(name.as_slice(), b"expression") || top == F_TYPE {
+                    return Err(CssError::UnsupportedSyntax);
+                }
+                if stack.len() >= MAX_DEPTH {
+                    return Err(CssError::CssTooLarge);
+                }
+                if is_resource_function(name.as_slice()) {
+                    stack.push(F_RES);
+                } else if top == F_RES && bytes_equal(name.as_slice(), b"type") {
+                    stack.push(F_TYPE);
+                } else if top == F_RES {
+                    return Err(CssError::UnsupportedSyntax);
+                } else {
+                    stack.push(F_OTHER);
+                }
+                continue;
+            }
+            // Otherwise `b` is read below.
+        }
+        if b == 47 && i < css.len() && css[i] == 42 {
+            mode = COMMENT;
+            star = false;
+            i += 1;
+            continue;
+        }
+        if b == 34 || b == 39 {
+            quote = b;
+            if top == F_RES {
+                mode = RES_STR;
+                target = Vec::new();
+            } else {
+                mode = INERT_STR;
+                str_esc = 0;
+            }
+            continue;
+        }
+        if b == 64 {
+            if i < css.len() && css[i] == 92 {
+                return Err(CssError::UnsupportedSyntax);
+            }
+            if i < css.len() && is_ident_like(css[i]) {
+                in_run = true;
+                at_run = true;
+                run_escaped = false;
+                esc = 0;
+                name = Vec::new();
+            }
+            continue;
+        }
+        if is_ident_like(b) || b == 92 {
+            in_run = true;
+            at_run = false;
+            run_escaped = false;
+            esc = 0;
+            name = Vec::new();
+            if b == 92 {
+                run_escaped = true;
+                esc = 1;
+            } else {
+                push_capped(&mut name, ascii_lower(b), MAX_KEPT_NAME);
+            }
+            continue;
+        }
+        if b == 40 || b == 91 || b == 123 {
+            if top == F_RES || top == F_TYPE {
+                return Err(CssError::UnsupportedSyntax);
+            }
+            if stack.len() >= MAX_DEPTH {
+                return Err(CssError::CssTooLarge);
+            }
+            stack.push(if b == 40 { F_OTHER } else if b == 91 { F_BRACKET } else { F_BRACE });
+            continue;
+        }
+        if (b == 41 && (top == F_OTHER || top == F_RES || top == F_TYPE)) || (b == 93 && top == F_BRACKET)
+            || (b == 125 && top == F_BRACE)
+        {
+            stack.truncate(stack.len() - 1);
+        }
+    }
+    // The end of the file.
+    if mode != NORMAL {
+        // An unterminated comment, string or `url(`.
+        return Err(CssError::UnsupportedSyntax);
+    }
+    if in_run {
+        if esc == 1 {
+            return Err(CssError::UnsupportedSyntax);
+        }
+        if at_run {
+            match at_keyword_verdict(name.as_slice()) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    for &f in stack.as_slice() {
+        if f == F_RES || f == F_TYPE {
+            return Err(CssError::UnsupportedSyntax);
+        }
+    }
+    Ok(PolicyChecked { accepted: true })
+}

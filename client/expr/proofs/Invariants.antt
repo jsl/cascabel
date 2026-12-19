@@ -1,0 +1,532 @@
+-- Loop invariants and measures for src/lib.rt (proof lane, 2026-12-18).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use elements, get_elem?, get_or, lengths
+from Rattle.client_expr.crate.given use copy_bytes-given, concat_bytes-given, list_push-given, clamp_value-given
+from Rattle.client_expr.specs use clamp_all
+from Rattle.client_expr.specs use eval_all as eval_all_spec
+from Rattle.client_expr.crate.given use eval_all-given
+from Rattle.client_expr.specs use eval_from, embed_values, embed_nodes, embed_arg, embed_value, c_strs, c_tys, c_nodes, c_shape
+from Rattle.client_expr.crate.given use bytes_eq-given, list_remove-given, push_digits-given
+from Rattle.client_expr.specs use rm_from, digits_fuel, digits
+from std.List use reverse
+from Rattle.client_expr.crate.given use step-given
+from Rattle.client_expr.specs use read_all_from, apply_sets, set_pairs, arm_sets, field_tys, fire, fire_args, embed_valss
+from Rattle.client_expr.crate.given use active_subs-given
+from Rattle.client_expr.specs use active_from, sub_actives
+
+from Rattle.client_expr.crate.given use active_listens-given, err_issue_value-given, wire-impl-Shape-index_of-given,
+    call_values-given, is_name-given, impl-Name-new-given, type_nodes-given
+from Rattle.client_expr.specs use listen_actives, issue_on, embed_issues, index_from, shape_of, shape_fields,
+    call_arg_vals, name_rest_ok, typed_from, embed_tys, node_refs_ok, embed_node
+from Rattle.client_expr.types use Node
+
+from Rattle.client_expr.crate.given use int_text_ok-given, int_text_value-given, has_duplicate_field-given,
+    has_duplicate_msg-given, wire-impl-Shape-new-given, wire-shape_eq-given, impl-Builder-intern_id-given,
+    impl-Builder-intern_shape-given, impl-Builder-intern_proc-given, impl-Builder-listen-given, impl-Builder-on-given,
+    impl-Builder-store_attrs-given, impl-Builder-call-given, effects_json-given, order_arms-given, check_calls-given,
+    check_attrs-given, check_view-given, impl-Builder-order_call_args-given, wire-is_utf8-given,
+    wire-field_issue-given, wire-put_i64-given, wire-put_blob_value-given, wire-record_blob-given,
+    wire-get_i64-given, wire-get_str-given, wire-values_from_blob-given, build_attrs-given,
+    wire-push_object-given, wire-fnv1a_hex-given, wire-shape_issues-given, block_ends-given, model_json-given, render-given
+from Rattle.client_expr.specs use fnv_from, fnv1a, hex_fuel, hex16, rev_onto, utf8_go, utf8_ok,
+    ints_in, strs_fit, conforms, embed_shape, embed_field_bounds, blob_values_fit, blob_value_fits, strs_small, bound_ok,
+    attr_refs_ok, token_refs_ok, embed_frames, sf_has_each, sf_each_count, view_ok_from, attrs_bytes, embed_attrs,
+    open_count, is_block_open, tok_skip, in_list, strict_inc,
+    SFrame, sf_each0, sf_each1, sf_blocks, sf_elems, list_len, stack_bytes, stack_tags,
+    embed_toks, each_values, render_body, render_items, render_from, render_checked, embed_checked, body, toks_work, is_each_tok, a_none, v_int
+from Rattle.client_expr.specs.Facts use all_below, tok_each_n
+from Rattle.client_expr.types use Value
+from RattleIntegers.Integer use magnitude
+from Rattle.client_expr.specs use frame_blocks
+from Rattle.client_expr.specs use sign_len, all_digits, digits_value
+from RattleIntegers.Integer use positive_part
+from Rattle.client_expr.crate.given use select_html-given, effects_json_at-given, hole-is_param-given, hole-parse-given
+from Rattle.client_expr.specs use options_upto
+
+abbrev pub copy_bytes {𝓁} : copy_bytes-given {𝓁, _}
+copy_bytes = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ now.a.now;
+}
+
+abbrev pub concat_bytes {𝓁} : concat_bytes-given {𝓁, _}
+concat_bytes = record {
+  loop-byte = λ now. now.out ++ now.byte-iterator ≡ now.a.now ++ now.b.now;
+}
+
+abbrev pub list_push {𝓁} : list_push-given {𝓁, _}
+list_push = record {
+  loop-v = λ now. now.out ++ now.v-iterator ≡ now.xs.now;
+  loop-s = λ now. now.out ++ now.s-iterator ≡ now.xs.now;
+}
+
+abbrev pub clamp_value {𝓁} : clamp_value-given {𝓁, _}
+clamp_value = record {
+  loop-x = λ now. now.out ++ clamp_all now.x-iterator ≡ clamp_all now.x-iterator-initial;
+}
+
+abbrev pub eval_all {𝓁} : eval_all-given {𝓁, _}
+eval_all = record {
+  loop-i = λ now.
+      (eval_all_spec (c_strs now.c.now) (c_tys now.c.now) (embed_values now.model.now) now.now (embed_arg now.arg.now) (c_shape now.c.now now.rec)
+          (embed_value now.item.now) now.index (c_nodes now.c.now)
+        ≡ eval_from (c_strs now.c.now) (c_tys now.c.now) (embed_values now.model.now) now.now (embed_arg now.arg.now) (c_shape now.c.now now.rec)
+          (embed_value now.item.now) now.index (embed_values now.vals) (embed_nodes (drop now.i now.c.now.nodes)))
+      × (length now.vals ≡ now.i) × (now.i ≤ length now.c.now.nodes);
+  loop-i-measure = λ now. length now.c.nodes - now.i;
+}
+
+abbrev pub bytes_eq {𝓁} : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now)
+      × (take now.i now.a.now ≡ take now.i now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub list_remove {𝓁} : list_remove-given {𝓁, _}
+list_remove = record {
+  loop-j = λ now. (now.out ++ rm_from now.j now.i (drop now.j now.xs.now) ≡ rm_from 0 now.i now.xs.now)
+      × (now.j ≤ length now.xs.now);
+  loop-j-measure = λ now. length now.xs - now.j;
+  loop-j-in-Strs = λ now. (now.out ++ rm_from now.j now.i (drop now.j now.xs.now) ≡ rm_from 0 now.i now.xs.now)
+      × (now.j ≤ length now.xs.now);
+  loop-j-in-Strs-measure = λ now. length now.xs - now.j;
+}
+
+abbrev pub push_digits {𝓁} : push_digits-given {𝓁, _}
+push_digits = record {
+  loop-fuel = λ now. digits_fuel now.fuel now.v (reverse now.rev) ≡ digits now.n;
+  loop-fuel-measure = λ now. now.fuel;
+  loop-i = λ now. (now.out.old ≡ now.args.out.old ++ reverse (drop now.i now.rev)) × (now.i ≤ length now.rev)
+      × (reverse now.rev ≡ digits now.n);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub step {𝓁} : step-given {𝓁, _}
+step = record {
+  loop-f = λ now.
+      (embed_values now.next ++ read_all_from (c_tys now.c.now) (embed_values now.m.now.values) (length now.c.now.fields - now.f) now.f
+        ≡ read_all_from (c_tys now.c.now) (embed_values now.m.now.values) (length (c_tys now.c.now)) 0)
+      × (now.f ≤ length now.c.now.fields) × (length now.next ≡ now.f);
+  loop-f-measure = λ now. length now.c.fields - now.f;
+  loop-s = λ now.
+      (apply_sets (embed_values now.vals) (set_pairs (take (now.end - now.s) (drop now.s now.c.now.sets))) (embed_values now.next)
+        ≡ apply_sets (embed_values now.vals) (arm_sets now.c.now.sets now.arm) (embed_values now.next-initial))
+      × (length now.next ≡ length now.c.now.fields);
+  loop-s-measure = λ now. now.end - now.s;
+  loop-e = λ now.
+      (now.effects ++ fire now.c.now (embed_values now.vals) (take (now.eend - now.e) (drop now.e now.c.now.effects))
+        ≡ fire now.c.now (embed_values now.vals) (take now.arm.effects_count (drop now.arm.effects_start now.c.now.effects)))
+      × (embed_valss now.call_args ++ fire_args now.c.now (embed_values now.vals) (take (now.eend - now.e) (drop now.e now.c.now.effects))
+        ≡ fire_args now.c.now (embed_values now.vals) (take now.arm.effects_count (drop now.arm.effects_start now.c.now.effects)));
+  loop-e-measure = λ now. now.eend - now.e;
+}
+
+abbrev pub active_subs {𝓁} : active_subs-given {𝓁, _}
+active_subs = record {
+  loop-sub = λ now. now.out ++ active_from (embed_values now.vals) (sub_actives now.sub-iterator)
+      ≡ active_from (embed_values now.vals) (sub_actives now.c.now.subs);
+}
+
+abbrev pub active_listens {𝓁} : active_listens-given {𝓁, _}
+active_listens = record {
+  loop-l = λ now. now.out ++ active_from (embed_values now.vals) (listen_actives now.l-iterator)
+      ≡ active_from (embed_values now.vals) (listen_actives now.c.now.listens);
+}
+
+abbrev pub err_issue_value {𝓁} : err_issue_value-given {𝓁, _}
+err_issue_value = record {
+  loop-issue = λ now. issue_on (embed_issues now.issue-iterator) (get_or now.c.now.strings now.ni [])
+      ≡ issue_on (embed_issues now.e.now.issues) (get_or now.c.now.strings now.ni []);
+}
+
+abbrev pub wire-impl-Shape-index_of {𝓁} : wire-impl-Shape-index_of-given {𝓁, _}
+wire-impl-Shape-index_of = record {
+  loop-i = λ now. (index_from 0 (shape_of now.self.now) now.name.now
+        ≡ index_from now.i (shape_fields (drop now.i now.self.now.fields)) now.name.now)
+      × (now.i ≤ length now.self.now.fields);
+  loop-i-measure = λ now. length now.self.fields - now.i;
+}
+
+abbrev pub call_values {𝓁} : call_values-given {𝓁, _}
+call_values = record {
+  loop-j = λ now. (embed_values now.out ++ call_arg_vals (embed_values now.vals.now) now.c.now.call_args (now.cs.args_start + now.j) (now.n - now.j)
+        ≡ call_arg_vals (embed_values now.vals.now) now.c.now.call_args now.cs.args_start now.n)
+      × (now.j ≤ now.n) × (now.n ≤ 32);
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub is_name {𝓁} : is_name-given {𝓁, _}
+is_name = record {
+  loop-b = λ now. name_rest_ok now.text.now ≡ (now.ok && name_rest_ok now.b-iterator);
+}
+
+abbrev pub impl-Name-new {𝓁} : impl-Name-new-given {𝓁, _}
+impl-Name-new = record {
+  loop-b = λ now. now.bytes ++ now.b-iterator ≡ now.text.now;
+}
+
+abbrev pub type_nodes {𝓁} : type_nodes-given {𝓁, _}
+type_nodes = record {
+  loop-i = λ now.
+      (typed_from (field_tys now.fields.now) now.strings [] true (embed_nodes now.nodes.now)
+        ≡ typed_from (field_tys now.fields.now) now.strings (embed_tys now.types) true (embed_nodes (drop now.i now.nodes.now)))
+      × (length now.types ≡ now.i) × (length now.needs ≡ now.i) × (now.i ≤ length now.nodes.now)
+      × ((j : ℕ) (n : Node) → j < now.i → get_elem? now.nodes.now j ≡ Some n → node_refs_ok j now.strings (embed_node n) ≡ true);
+  loop-i-measure = λ now. length now.nodes - now.i;
+}
+
+abbrev pub int_text_ok {𝓁} : int_text_ok-given {𝓁, _}
+int_text_ok = record {
+  loop-i = λ now. (now.i-initial ≡ sign_len now.s.now) × (now.i-initial ≤ now.i) × (now.i ≤ length now.s.now)
+      × (all_digits (drop now.i-initial now.s.now) ≡ all_digits (drop now.i now.s.now))
+      × (now.digits ≡ length now.s.now - now.i-initial) × (leb 1 now.digits ≡ true) × (leb now.digits 15 ≡ true);
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub int_text_value {𝓁} : int_text_value-given {𝓁, _}
+int_text_value = record {
+  loop-i = λ now. (now.i-initial ≡ sign_len now.s.now) × (now.i-initial ≤ now.i) × (now.i ≤ length now.s.now)
+      × (all_digits (drop now.i now.s.now) ≡ true)
+      × (digits_value 0 (drop now.i-initial now.s.now) ≡ digits_value (positive_part now.v) (drop now.i now.s.now))
+      × (pos (positive_part now.v) ≡ now.v)
+      × (digits_value 0 (drop now.i-initial now.s.now) < 10 ^ 15)
+      × (now.negative ≡ eqb (sign_len now.s.now) 1);
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub has_duplicate_field {𝓁} : has_duplicate_field-given {𝓁, _}
+has_duplicate_field = record {
+  loop-i = λ now. now.i ≤ length now.fields.now;
+  loop-i-measure = λ now. length now.fields - now.i;
+  loop-j = λ now. (now.i < length now.fields.now) × (now.j ≤ length now.fields.now);
+  loop-j-measure = λ now. length now.fields - now.j;
+}
+
+abbrev pub has_duplicate_msg {𝓁} : has_duplicate_msg-given {𝓁, _}
+has_duplicate_msg = record {
+  loop-i = λ now. now.i ≤ length now.msgs.now;
+  loop-i-measure = λ now. length now.msgs - now.i;
+  loop-j = λ now. (now.i < length now.msgs.now) × (now.j ≤ length now.msgs.now);
+  loop-j-measure = λ now. length now.msgs - now.j;
+}
+
+abbrev pub wire-impl-Shape-new {𝓁} : wire-impl-Shape-new-given {𝓁, _}
+wire-impl-Shape-new = record {
+  loop-i = λ now. (now.i ≤ length now.fields) × (length now.fields ≤ 32)
+      × ((k : ℕ) (f : _) → k < now.i → get_elem? now.fields k ≡ Some f → bound_ok f.bound ≡ true);
+  loop-i-measure = λ now. length now.fields - now.i;
+  loop-j = λ now. (now.i < length now.fields) × (now.j ≤ length now.fields) × (length now.fields ≤ 32)
+      × ((k : ℕ) (f : _) → k < now.i → get_elem? now.fields k ≡ Some f → bound_ok f.bound ≡ true);
+  loop-j-measure = λ now. length now.fields - now.j;
+}
+
+abbrev pub wire-shape_eq {𝓁} : wire-shape_eq-given {𝓁, _}
+wire-shape_eq = record {
+  loop-i = λ now. now.i ≤ length now.a.now.fields;
+  loop-i-measure = λ now. length now.a.fields - now.i;
+}
+
+abbrev pub impl-Builder-intern_id {𝓁} : impl-Builder-intern_id-given {𝓁, _}
+impl-Builder-intern_id = record {
+  loop-i = λ now. now.i ≤ length now.self.old.ids;
+  loop-i-measure = λ now. length now.self.ids - now.i;
+}
+
+abbrev pub impl-Builder-intern_shape {𝓁} : impl-Builder-intern_shape-given {𝓁, _}
+impl-Builder-intern_shape = record {
+  loop-i = λ now. now.i ≤ length now.self.old.shapes;
+  loop-i-measure = λ now. length now.self.shapes - now.i;
+}
+
+abbrev pub impl-Builder-intern_proc {𝓁} : impl-Builder-intern_proc-given {𝓁, _}
+impl-Builder-intern_proc = record {
+  loop-i = λ now. now.i ≤ length now.self.old.procs;
+  loop-i-measure = λ now. length now.self.procs - now.i;
+}
+
+abbrev pub impl-Builder-listen {𝓁} : impl-Builder-listen-given {𝓁, _}
+impl-Builder-listen = record {
+  loop-i = λ now. now.i ≤ length now.self.old.chans;
+  loop-i-measure = λ now. length now.self.chans - now.i;
+}
+
+abbrev pub impl-Builder-on {𝓁} : impl-Builder-on-given {𝓁, _}
+impl-Builder-on = record {
+  loop-s = λ now. (length now.self.old.sets + length now.s-iterator ≡ now.sets_start + length now.args.sets)
+      × (now.sets_start + length now.args.sets < 4096) × (now.effects_start + length now.args.effects < 4096)
+      × (length now.self.old.effects ≡ now.effects_start);
+  loop-e = λ now. (length now.self.old.effects + length now.e-iterator ≡ now.effects_start + length now.args.effects)
+      × (now.sets_start + length now.args.sets < 4096) × (now.effects_start + length now.args.effects < 4096)
+      × (length now.self.old.sets ≡ now.sets_start + length now.args.sets);
+}
+
+abbrev pub impl-Builder-store_attrs {𝓁} : impl-Builder-store_attrs-given {𝓁, _}
+impl-Builder-store_attrs = record {
+  loop-a = λ now. (length now.self.old.attrs + length now.a-iterator ≡ now.start + length now.args.attrs)
+      × (now.start + length now.args.attrs < 4096);
+}
+
+abbrev pub impl-Builder-call {𝓁} : impl-Builder-call-given {𝓁, _}
+impl-Builder-call = record {
+  loop-v = λ now. length now.self.old.calls < 32;
+}
+
+abbrev pub effects_json {𝓁} : effects_json-given {𝓁, _}
+effects_json = record {
+  loop-e = λ now. now.k + length now.e-iterator ≤ length now.s.now.effects;
+}
+
+abbrev pub order_arms {𝓁} : order_arms-given {𝓁, _}
+order_arms = record {
+  loop-t = λ now. (length now.arms ≡ now.t) × (length now.seen ≡ now.t) × (now.t ≤ length now.b.now.msgs);
+  loop-t-measure = λ now. length now.b.msgs - now.t;
+  loop-k = λ now. (length now.arms ≡ length now.b.now.msgs) × (length now.seen ≡ length now.b.now.msgs)
+      × (now.k ≤ length now.b.now.arm_tags);
+  loop-k-measure = λ now. length now.b.arm_tags - now.k;
+  loop-s = λ now. (length now.arms ≡ length now.b.now.msgs) × (length now.seen ≡ length now.b.now.msgs)
+      × (now.k < length now.b.now.arm_tags) × (now.tag < length now.b.now.msgs);
+  loop-s-measure = λ now. now.end - now.s;
+}
+
+abbrev pub check_calls {𝓁} : check_calls-given {𝓁, _}
+check_calls = record {
+  loop-cs = λ now. ⊤;
+  loop-j = λ now. (now.j ≤ length now.fields.now) × (length now.fields.now ≤ 32);
+  loop-j-measure = λ now. length now.fields - now.j;
+}
+
+abbrev pub check_attrs {𝓁} : check_attrs-given {𝓁, _}
+check_attrs = record {
+  loop-k = λ now. (now.k ≤ now.e) × (now.e ≤ length now.b.now.attrs) × (now.e ≡ now.start + now.count)
+      × (now.start ≤ now.k)
+      × (length now.places.old ≡ length now.places-initial.old)
+      × ((j : ℕ) (a : _) → now.start ≤ j → j < now.k → get_elem? now.b.now.attrs j ≡ Some a
+          → attr_refs_ok (length now.types.now) (length now.b.now.strings) (length now.b.now.hrefs) (length now.places.old) a ≡ true);
+  loop-k-measure = λ now. now.e - now.k;
+}
+
+abbrev pub check_view {𝓁} : check_view-given {𝓁, _}
+check_view = record {
+  loop-p = λ now. (length now.places ≡ now.p) × (now.p ≤ length now.b.now.ids);
+  loop-p-measure = λ now. length now.b.ids - now.p;
+  loop-i = λ now. (now.i ≤ length now.tokens.now) × (now.blocks ≡ frame_blocks now.stack) × (length now.stack ≤ 64)
+      × (length now.types.now ≡ length now.needs.now)
+      × (length now.places ≡ length now.b.now.ids)
+      × (now.in_each ≡ sf_has_each (embed_frames now.stack))
+      × (sf_each_count (embed_frames now.stack) ≤ 1)
+      × (view_ok_from [] now.tokens.now ≡ view_ok_from (embed_frames now.stack) (drop now.i now.tokens.now))
+      × ((j : ℕ) (t : _) → j < now.i → get_elem? now.tokens.now j ≡ Some t
+          → token_refs_ok (length now.types.now) (length now.b.now.strings) (length now.b.now.hrefs) (length now.b.now.ids) now.b.now.attrs t);
+  loop-i-measure = λ now. length now.tokens - now.i;
+}
+
+abbrev pub build_attrs {𝓁} : build_attrs-given {𝓁, _}
+build_attrs = record {
+  loop-k = λ now. (now.start ≤ now.k) × (now.k ≤ now.end) × (now.end ≡ now.start + now.count) × (now.end ≤ length now.c.now.attrs)
+      × (now.a ++ attrs_bytes (embed_values now.vals.now) (embed_attrs now.c.now (take (now.end - now.k) (drop now.k now.c.now.attrs)))
+          ≡ attrs_bytes (embed_values now.vals.now) (embed_attrs now.c.now (take now.count (drop now.start now.c.now.attrs))));
+  loop-k-measure = λ now. now.end - now.k;
+}
+
+abbrev pub impl-Builder-order_call_args {𝓁} : impl-Builder-order_call_args-given {𝓁, _}
+impl-Builder-order_call_args = record {
+  loop-a = λ now. (length now.used ≡ now.a) × (now.a ≤ length now.args-2.now);
+  loop-a-measure = λ now. length now.args-2 - now.a;
+  loop-f = λ now. length now.used ≡ length now.args-2.now;
+  loop-a-2 = λ now. (length now.used ≡ length now.args-2.now) × (now.a ≤ length now.args-2.now);
+  loop-a-2-measure = λ now. length now.args-2 - now.a;
+  loop-u = λ now. ⊤;
+}
+
+abbrev pub wire-is_utf8 {𝓁} : wire-is_utf8-given {𝓁, _}
+wire-is_utf8 = record {
+  loop-i = λ now. (now.n ≡ length now.s.now) × (now.i ≤ now.n)
+      × (utf8_go 0 0 0 (drop now.i now.s.now) ≡ utf8_ok now.s.now);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub wire-field_issue {𝓁} : wire-field_issue-given {𝓁, _}
+wire-field_issue = record {
+  loop-x = λ now. ints_in now.min now.max now.x-iterator ≡ ints_in now.min now.max now.xs.now;
+  loop-s = λ now. strs_fit now.max_bytes now.s-iterator ≡ strs_fit now.max_bytes now.xs.now;
+}
+
+abbrev pub wire-push_object {𝓁} : wire-push_object-given {𝓁, _}
+wire-push_object = record {
+  loop-i = λ now. now.i ≤ length now.shape.now.fields;
+  loop-i-measure = λ now. length now.shape.fields - now.i;
+}
+
+abbrev pub wire-shape_issues {𝓁} : wire-shape_issues-given {𝓁, _}
+wire-shape_issues = record {
+  loop-i = λ now. (now.i ≤ length now.shape.now.fields) × (now.i ≤ length now.values.now)
+      × (length now.values.now ≢ length now.shape.now.fields → 0 < length now.issues)
+      × ((eqb (length now.issues) 0 && conforms (embed_field_bounds (drop now.i now.shape.now.fields)) (embed_values (drop now.i now.values.now)))
+          ≡ conforms (embed_shape now.shape.now) (embed_values now.values.now));
+  loop-i-measure = λ now. length now.shape.fields - now.i;
+}
+
+abbrev pub wire-put_i64 {𝓁} : wire-put_i64-given {𝓁, _}
+wire-put_i64 = record {
+  loop-k = λ now. (pos 0 ≤ℤ now.k) × (now.k ≤ℤ pos 8);
+  loop-k-measure = λ now. 8 - positive_part now.k;
+}
+
+abbrev pub wire-put_blob_value {𝓁} : wire-put_blob_value-given {𝓁, _}
+wire-put_blob_value = record {
+  loop-x = λ now. ⊤;
+  loop-s = λ now. strs_small now.s-iterator ≡ true;
+}
+
+abbrev pub wire-record_blob {𝓁} : wire-record_blob-given {𝓁, _}
+wire-record_blob = record {
+  loop-v = λ now. blob_values_fit (embed_values now.v-iterator) ≡ true;
+}
+
+abbrev pub wire-get_i64 {𝓁} : wire-get_i64-given {𝓁, _}
+wire-get_i64 = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-k-measure = λ now. 8 - now.k;
+}
+
+abbrev pub wire-get_str {𝓁} : wire-get_str-given {𝓁, _}
+wire-get_str = record {
+  loop-i = λ now. now.i ≤ now.len;
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub wire-values_from_blob {𝓁} : wire-values_from_blob-given {𝓁, _}
+wire-values_from_blob = record {
+  loop-f = λ now. ⊤;
+  loop-i = λ now. now.i ≤ now.count;
+  loop-i-measure = λ now. now.count - now.i;
+  loop-i-in-Strs = λ now. now.i ≤ now.n;
+  loop-i-in-Strs-measure = λ now. now.n - now.i;
+}
+
+abbrev pub wire-fnv1a_hex {𝓁} : wire-fnv1a_hex-given {𝓁, _}
+wire-fnv1a_hex = record {
+  loop-b = λ now. (fnv_from now.h now.b-iterator ≡ fnv1a now.text.now)
+      × ((j x : ℕ) → get_elem? now.b-iterator j ≡ Some x → x < 256);
+  loop-k = λ now. (pos 0 ≤ℤ now.k) × (now.k ≤ℤ pos 16) × (length now.rev ≡ magnitude now.k)
+      × (hex_fuel (16 - magnitude now.k) now.h (rev_onto now.rev []) ≡ hex16 (fnv1a now.text.now));
+  loop-k-measure = λ now. 16 - magnitude now.k;
+  loop-i = λ now. (now.i ≤ length now.rev) × (length now.rev ≡ 16)
+      × (now.out ++ rev_onto (take now.i now.rev) [] ≡ hex16 (fnv1a now.text.now));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub block_ends {𝓁} : block_ends-given {𝓁, _}
+block_ends = record {
+  loop-i = λ now. (now.i ≤ length now.tokens.now) × (length now.ends ≡ now.i)
+      × (all_below now.i now.open ≡ true)
+      × (strict_inc now.open ≡ true)
+      × ((j e : ℕ) → get_elem? now.ends j ≡ Some e → e < length now.tokens.now)
+      × (open_count 0 now.tokens.now ≡ Some 0 → open_count (length now.open) (drop now.i now.tokens.now) ≡ Some 0)
+      × ((p j : ℕ) → get_elem? now.open p ≡ Some j
+          → tok_skip 0 (drop (suc j) now.tokens.now) ≡ tok_skip (length now.open - suc p) (drop now.i now.tokens.now))
+      × ((j : ℕ) (t : _) (e : ℕ) → j < now.i → get_elem? now.tokens.now j ≡ Some t → is_block_open t ≡ true
+          → in_list j now.open ≡ false → get_elem? now.ends j ≡ Some e
+          → (j < e) × (e < now.i) × (drop (suc e) now.tokens.now ≡ tok_skip 0 (drop (suc j) now.tokens.now)));
+  loop-i-measure = λ now. length now.tokens - now.i;
+}
+
+abbrev pub model_json {𝓁} : model_json-given {𝓁, _}
+model_json = record {
+  loop-i = λ now. now.i ≤ length now.c.now.fields;
+  loop-i-measure = λ now. length now.c.fields - now.i;
+}
+
+abbrev pub render {𝓁} : render-given {𝓁, _}
+render = record {
+  loop-i = λ now.
+    let ts = embed_toks now.c.now now.tokens.now in
+    let outer_s = eval_all_spec (c_strs now.c.now) (c_tys now.c.now) (embed_values now.m.now.values) (pos 0) a_none None (v_int (pos 0)) (pos 0) (c_nodes now.c.now) in
+    let each_fn = each_values (c_strs now.c.now) (c_tys now.c.now) (embed_values now.m.now.values) (c_nodes now.c.now) outer_s in
+    let target_html = render_checked (embed_checked now.c.now) (embed_values now.m.now.values) now.args.slots in
+    (now.i ≤ length now.tokens.now)
+    × (now.tokens.now ≡ now.c.now.tokens)
+    × (length now.ends ≡ length now.tokens.now)
+    × (length now.outer ≡ length now.c.now.nodes)
+    × (embed_values now.outer ≡ outer_s)
+    × ( ((now.in_each ≡ false)
+         × ((fs : List SFrame)
+            × (sf_has_each fs ≡ false)
+            × (length (stack_tags now.stack) ≡ sf_elems fs)
+            × (view_ok_from fs (drop now.i now.tokens.now) ≡ true)
+            × ((now.out ++ stack_bytes now.stack)
+               ++ render_from (length ts - now.i) outer_s each_fn (reverse now.slots) (stack_tags now.stack) (drop now.i ts)
+               ≡ target_html)))
+      ⊎ ((now.in_each ≡ true)
+         × (now.each_at < now.i)
+         × (let ends_at = get_or now.ends now.each_at 0 in
+            let each_n = tok_each_n (get_elem? now.tokens.now now.each_at) in
+            let b = body (drop (now.each_at + 1) ts) in
+            let rem = body (drop now.i ts) in
+            (now.i ≤ ends_at)
+            × (ends_at < length now.tokens.now)
+            × (get_elem? now.ends now.each_at ≡ Some ends_at)
+            × (is_each_tok (get_elem? now.tokens.now now.each_at) ≡ true)
+            × (now.each_k < now.each_len)
+            × (now.each_len < 2 ^ 63)
+            × (now.each_len ≡ list_len (embed_value (get_or now.outer each_n (Value.Int (pos 0)))))
+            × (length now.inner ≡ length now.c.now.nodes)
+            × (embed_values now.inner ≡ each_fn each_n now.each_k)
+            × ((fs_out : List SFrame) × (bf : SFrame) × (fs_in : List SFrame)
+               × (sf_has_each fs_out ≡ false)
+               × (sf_has_each fs_in ≡ false)
+               × ((bf ≡ sf_each0) ⊎ (bf ≡ sf_each1))
+               × (view_ok_from (fs_out ++ (sf_each0 ∷ [])) (drop (now.each_at + 1) now.tokens.now) ≡ true)
+               × (view_ok_from (fs_out ++ (bf ∷ fs_in)) (drop now.i now.tokens.now) ≡ true)
+               × (tok_skip (sf_blocks fs_in) (drop now.i now.tokens.now) ≡ drop (ends_at + 1) now.tokens.now)
+               × (length (stack_tags now.stack) ≡ sf_elems fs_in + sf_elems fs_out)
+               × (let d_in = sf_elems fs_in in
+                  let tags_in = take d_in (stack_tags now.stack) in
+                  let tags_out = drop d_in (stack_tags now.stack) in
+                  (now.out ++ stack_bytes now.stack)
+                  ++ render_body (length rem) (embed_values now.inner) tags_in rem
+                  ++ render_items (each_fn each_n) b (suc now.each_k) (now.each_len - suc now.each_k)
+                  ++ render_from (length ts - (ends_at + 1)) outer_s each_fn (reverse now.slots) tags_out (drop (ends_at + 1) ts)
+                  ≡ target_html)))) );
+  loop-i-measure = λ now.
+    cond now.in_each
+      ((now.each_len - now.each_k - 1) * (length now.tokens - now.each_at)
+         + (get_or now.ends now.each_at 0 - now.i) + 1
+         + toks_work now.outer (drop (get_or now.ends now.each_at 0 + 1) now.tokens))
+      (toks_work now.outer (drop now.i now.tokens));
+}
+
+
+abbrev pub select_html {𝓁} : select_html-given {𝓁, _}
+select_html = record {
+  loop-k = λ now. (now.k ≤ now.n) × (now.n ≡ list_len (embed_value now.values.now))
+      × (now.options ≡ options_upto (embed_value now.values.now) (embed_value now.labels.now) now.selected.now now.k);
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub effects_json_at {𝓁} : effects_json_at-given {𝓁, _}
+effects_json_at = record {
+  loop-e = λ now. now.k + length now.e-iterator ≤ length now.s.now.effects;
+}
+
+abbrev pub hole-is_param {𝓁} : hole-is_param-given {𝓁, _}
+hole-is_param = record {
+  loop-k = λ now. (1 ≤ now.k) × (now.k < length now.seg.now);
+  loop-k-measure = λ now. length now.seg - now.k;
+}
+
+abbrev pub hole-parse {𝓁} : hole-parse-given {𝓁, _}
+hole-parse = record {
+  loop-i = λ now. (now.start ≤ now.i) × (1 ≤ now.i);
+  loop-i-measure = λ now. length now.pattern + 1 - now.i;
+  loop-k = λ now. (now.start ≤ now.k) × (now.k ≤ now.i) × (now.i ≤ length now.pattern.now);
+  loop-k-measure = λ now. now.i - now.k;
+}

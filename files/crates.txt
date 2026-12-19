@@ -1,0 +1,10 @@
+# What the root build.sh would need for files/ (this lane does not edit build.sh).
+# CRATES entries ("name root deps..."), in CRATES order: after cascabel_scope.
+cascabel_files $here/files/src/lib.rt core std cascabel_authz cascabel_ws
+cascabel_files_store $here/files/store/src/lib.rs core std cascabel_authz cascabel_files cascabel_json cascabel_scope db_schema db_query db_runtime
+# binary_line entries ("name) echo root deps..."):
+files_check $here/files/tests/self_check.rs core std cascabel_files
+files_store_check $here/files/store/tests/store_check.rs core std cascabel_authz cascabel_files cascabel_files_store cascabel_json db_schema db_query db_runtime db_sqlite
+files_example $here/files/examples/receipts/main.rs core std cascabel_authz cascabel_files cascabel_files_store db_schema db_query db_runtime db_sqlite
+# Bazel: //files:cascabel_files builds and proves today. //files/store:cascabel_files_store
+# needs a //scope:cascabel_scope target (scope/ has no BUILD.bazel yet).

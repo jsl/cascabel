@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# db_query: plain Rattle with contracts (src/{error,ast,render,ddl,migrate,evolve}.rt) plus Rust-dialect
+# modules (src/{backend,store,selfcheck}.rs). `bazel build //db/query:db_query` checks the theorem of
+# every module, the Rust-dialect ones included (memory safety for those). PROOF-STATUS.md has the table.
+rattle_library(
+    name = "db_query",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//db/schema:db_schema",
+        "@rattle//library/std",
+    ],
+)

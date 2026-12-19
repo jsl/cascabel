@@ -1,0 +1,9 @@
+-- The Rust-dialect shell is proved safe by the dialect's own rules; the default tactic closes
+-- the few goals it leaves (getrandom's non-empty buffer).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+
+pub ruleset default_tactic = (auto, with_lists, with_elements)

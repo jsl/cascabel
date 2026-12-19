@@ -1,0 +1,33 @@
+-- db_schema's proofs, checked by `bazel build //schema:db_schema` (PROOF-STATUS.md). Goal names
+-- are the ones `bazel run //schema:db_schema.dev` printed.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod SpecFacts
+pub mod Sizes
+pub mod Derived
+pub mod Check
+pub mod Rows
+pub mod Text
+pub mod Defs
+pub mod Notes
+pub mod Example
+pub mod Forms
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.db_schema.crate.proofs.SpecFacts use
+    conforming_has_class, body_at, body_holds, enum_body_holds, fields_bodies_hold, conforms_bodies_hold,
+    safe_text_has_no_quote, identifier_has_no_dquote
+from std.List use append-nil, append_assoc, reverse-append, reverse-cons
+from Rattle.db_schema.crate.proofs.Text use ascii_append, dec_last
+from Rattle.db_schema.crate.proofs.Sizes use back_text, back_count, back_sizes, back_and, back_or, elem_smaller, at_vals_some, at_vals_none, bytes_eq_self, bytes_eq_same,
+    fields_ok_length, fields_ok_unequal
+
+pub ruleset default_tactic = (
+  auto, back_text, back_count, append-nil, append_assoc, reverse-append, reverse-cons, ascii_append, dec_last, back_sizes, back_and, back_or, at_vals_some, at_vals_none, bytes_eq_self, bytes_eq_same, fields_ok_length, fields_ok_unequal,
+  conforming_has_class, body_at, body_holds, enum_body_holds, fields_bodies_hold, conforms_bodies_hold,
+  safe_text_has_no_quote, identifier_has_no_dquote
+)
+
+-- Every module but `selfcheck` is in the theorem; PROOF-STATUS.md lists what each contract says
+-- and what is still open.

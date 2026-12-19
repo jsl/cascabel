@@ -1,0 +1,16 @@
+-- Answers to the goals that the default tactic leaves: the canonical text reads back,
+-- from the spec-level theorem in specs/RoundTrip.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, ◌<◌, ◌^◌, ◌≡◌
+from Rattle.cascabel_money.specs use format-reads-back
+from Rattle.cascabel_money.crate.needs use text-impl-Decimal-format-returns-clause-reads_back-goal
+
+pub text-impl-Decimal-format-returns-clause-reads_back {𝓁} : text-impl-Decimal-format-returns-clause-reads_back-goal {𝓁}
+text-impl-Decimal-format-returns-clause-reads_back known =
+    let d = known.args.self in
+    let small : d.mag < 10 ^ 18 = grind (known.ranges.self-invariant) in
+    let r = format-reads-back d.neg d.mag d.scale small in
+    grind (r, known.format_text.ensures.value)

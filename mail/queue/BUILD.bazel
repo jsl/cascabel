@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Outbound email through the jobs library's durable outbox (Rust dialect): the `Rendered`
+# parcel, the default outbox kind and the sender a jobs worker runs. Tested by
+# ../tests/queue_check.rs; a build of it waits on //json:cascabel_json (through the mailer
+# and the jobs worker), like every shell here.
+rattle_library(
+    name = "cascabel_mail_queue",
+    deps = [
+        "//jobs:cascabel_jobs",
+        "//jobs/worker:cascabel_jobs_worker",
+        "//mail:cascabel_mail",
+        "//mail/mailer:cascabel_mailer",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

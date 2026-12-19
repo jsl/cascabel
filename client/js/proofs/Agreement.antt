@@ -1,0 +1,70 @@
+-- DESIGN.md §5.1: the compiled JavaScript agrees with the server's evaluator.
+-- DRAFTED, NOT CHECKED: every statement names client_expr's specs (`well_formed`,
+-- `eval_node`, `step`, `render`, `active_subs`), which did not exist when this was written.
+-- All of them are named holes (the first four, plus `agree_calls`, `agree_listens` and
+-- `lower_listens` of DESIGN-SERVER-CALLS.md §4; `compile_agrees` is by definition). What IS checked about this pipeline today:
+--   * proofs/Safety.antt: string literals cannot end early (proved, standalone antt);
+--   * proofs/PrintCounter.antt: `print` of the hand-lowered counter ≡ `compile`'s bytes (refl);
+--   * proofs/Examples.antt: the §6.2 integer meanings on concrete inputs (refl);
+--   * the differential traces (README.md), under Node, for three islands.
+
+from Rattle.client_js.specs.Js use
+    JProg, JVal, JVals, JEnv, JListens, temp, js_eval, js_update, js_view, js_subs, vnodes_html, print,
+    js_listens, active_column, fired_effects
+from Rattle.client_js.specs.Agrees use embed, lower, Agrees
+from Rattle.client_expr.specs use
+    Checked, Model, Message, Env, well_formed, eval_node, step, render, active_subs,
+    embed_model, embed_arg, embed_step, embed_subs, jenv, nodes, msg_tag, msg_arg, msg_now,
+    active_listens, effects_json, embed_bools, parse_effects
+from native.List use length
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.List use List, []
+from std.Path use ◌≡◌
+
+-- Every declared temp holds the embedding of the server's node value.
+pub agree_node : (c : Checked) (env : Env) (i : ℕ) → well_formed c → i < length (nodes c)
+    → js_eval (jenv c env) (temp i) ≡ embed (eval_node c env i)
+agree_node c env i wf lt = ?agree_node
+
+-- `update` returns `[newModel, effects]` equal to the embedding of `step`.
+pub agree_step : (c : Checked) (m : Model) (msg : Message) → well_formed c
+    → js_update (lower c) (embed_model m) (msg_tag msg) (embed_arg (msg_arg msg)) (msg_now msg) ≡ embed_step (step c m msg)
+agree_step c m msg wf = ?agree_step
+
+-- The view, flattened and serialised by the runtime's `html`, is the server's render (no slots).
+pub agree_view : (c : Checked) (m : Model) → well_formed c
+    → vnodes_html (js_view (lower c) (embed_model m)) ≡ render c m []
+agree_view c m wf = ?agree_view
+
+-- `subs(m)`'s active column is `active_subs`.
+pub agree_subs : (c : Checked) (m : Model) → well_formed c
+    → js_subs (lower c) (embed_model m) ≡ embed_subs c (active_subs c m)
+agree_subs c m wf = ?agree_subs
+
+-- DESIGN-SERVER-CALLS.md §4. Stated holes, NOT CHECKED (they name client_expr specs of the
+-- new surface — `active_listens`, `effects_json` — and two helpers that do not exist yet:
+-- `embed_bools`, and `parse_effects`, the JSON text of `effects_json` read as `JVal`s; and
+-- `lower_listens`, the `listens` function `compile` emits, as a `JListens`).
+-- What IS checked today: the `Prim` meanings and `fired_effects` in specs/Js.antt and 20
+-- `refl` facts about them in proofs/Examples.antt; and the Node differential traces
+-- (`listens` column, effects with nulls dropped, `dec` against `wire::Record::new`).
+
+pub lower_listens : Checked → JListens
+lower_listens c = ?lower_listens
+
+-- The effects `update` returns, with the `null` of every guarded call whose `when` is false
+-- dropped, are `effects_json` of `step`: the same calls (`procs()` index, the argument object
+-- in shape order, ok/fail tags), the same refreshes and reloads, in order.
+pub agree_calls : (c : Checked) (m : Model) (msg : Message) → well_formed c
+    → fired_effects (js_update (lower c) (embed_model m) (msg_tag msg) (embed_arg (msg_arg msg)) (msg_now msg))
+      ≡ parse_effects (effects_json c (step c m msg))
+agree_calls c m msg wf = ?agree_calls
+
+-- `listens(m)`'s active column is `active_listens`.
+pub agree_listens : (c : Checked) (m : Model) → well_formed c
+    → active_column (js_listens (lower_listens c) (embed_model m)) ≡ embed_bools (active_listens c m)
+agree_listens c m wf = ?agree_listens
+
+-- What `compile` ensures (`src/lib.rt`): its bytes are `print (lower c)`.
+pub compile_agrees : (c : Checked) (bytes : List ℕ) → Agrees c bytes → bytes ≡ print (lower c)
+compile_agrees c bytes a = a

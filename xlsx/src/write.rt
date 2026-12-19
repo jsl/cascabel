@@ -1,0 +1,350 @@
+//! The workbook and its SpreadsheetML parts (ECMA-376 Part 1, transitional), in a stored ZIP.
+//!
+//! Parts, always in this order: `[Content_Types].xml`, `_rels/.rels`, `xl/workbook.xml`,
+//! `xl/_rels/workbook.xml.rels`, `xl/styles.xml`, then `xl/worksheets/sheetN.xml` for each
+//! sheet. The style sheet is fixed (cell formats by index):
+//!   0  default                      1  header: bold, quote prefix
+//!   2  date, `yyyy-mm-dd`           3  text that starts like a formula: quote prefix
+//!   4 + p  decimal with p places (`0`, `0.0`, ..., p = 0..=15)
+//! Every sheet has a frozen, bold header row and its declared column widths. A cell is written
+//! as an inline string (`t="inlineStr"`), a number (`<v>`), or a boolean (`t="b"`); there is
+//! no formula element anywhere in this module.
+
+use crate::cellref::{column_letters, push_cell_ref};
+use crate::sheet::{ascii_equal_folded, fold_name, CellKind, Sheet, MAX_PLACES};
+use crate::xml::{protect, push_escaped, push_u64};
+use crate::zip::Zip;
+use crate::Error;
+
+/// Most sheets a workbook holds.
+pub const MAX_SHEETS: usize = 1024;
+
+const XML_DECL: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+const NS_MAIN: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const NS_REL: &[u8] = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const STYLE_HEADER: u32 = 1;
+const STYLE_DATE: u32 = 2;
+const STYLE_QUOTED: u32 = 3;
+const STYLE_DECIMAL: u32 = 4;
+/// The first custom number format id (164 is the date format, 165 + p the decimals).
+const FMT_DATE: u32 = 164;
+
+/// A workbook: one or more sheets with distinct names. Private fields: it starts from one
+/// sheet and grows only through `add`.
+#[derive(Drop, Clone)]
+pub struct Workbook {
+    sheets: Vec<Sheet>,
+}
+
+impl Workbook {
+    /// A workbook of one sheet (a workbook with no sheet is not a valid file).
+    #[total]
+    pub fn new(first: Sheet) -> Workbook {
+        let mut sheets: Vec<Sheet> = Vec::new();
+        sheets.push(first);
+        Workbook { sheets }
+    }
+
+    /// Adds a sheet after the others. Refused, with the workbook unchanged, when a sheet of
+    /// the same name ignoring case is there (`DuplicateSheet`; case is folded for ASCII,
+    /// Latin-1, Latin Extended-A, Greek and Cyrillic, see `sheet::fold_name`) or the workbook
+    /// is full (`TooManySheets`).
+    #[total]
+    pub fn add(&mut self, sheet: Sheet) -> Result<(), Error> {
+        if self.sheets.len() >= MAX_SHEETS {
+            return Err(Error::TooManySheets);
+        }
+        let folded = fold_name(sheet.decl().name());
+        for s in self.sheets.iter() {
+            if ascii_equal_folded(&fold_name(s.decl().name()), &folded) {
+                return Err(Error::DuplicateSheet);
+            }
+        }
+        self.sheets.push(sheet);
+        Ok(())
+    }
+
+    #[total]
+    pub fn sheets(&self) -> &[Sheet] {
+        &self.sheets
+    }
+
+    /// The .xlsx file. `TooLarge` only past the 32-bit ZIP limits (4 GiB).
+    #[total]
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        let mut zip = Zip::new();
+        let n = self.sheets.len();
+        zip.add(b"[Content_Types].xml", &content_types(n))?;
+        zip.add(b"_rels/.rels", &root_rels())?;
+        zip.add(b"xl/workbook.xml", &workbook_xml(&self.sheets))?;
+        zip.add(b"xl/_rels/workbook.xml.rels", &workbook_rels(n))?;
+        zip.add(b"xl/styles.xml", &styles_xml())?;
+        let mut i: usize = 0;
+        while i < n {
+            let mut name: Vec<u8> = Vec::new();
+            name.extend_from_slice(b"xl/worksheets/sheet");
+            push_n(&mut name, i + 1);
+            name.extend_from_slice(b".xml");
+            zip.add(&name, &sheet_xml(&self.sheets[i]))?;
+            i += 1;
+        }
+        zip.finish()
+    }
+}
+
+/// Appends `n` in decimal (`n` is a count, an index or a style number, far below 10^18).
+#[total]
+fn push_n(out: &mut Vec<u8>, n: usize) {
+    if n <= 999999999999999999 {
+        push_u64(out, n as u64);
+    }
+}
+
+#[total]
+fn content_types(n: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(XML_DECL);
+    out.extend_from_slice(b"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">");
+    out.extend_from_slice(b"<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>");
+    out.extend_from_slice(b"<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
+    out.extend_from_slice(b"<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>");
+    out.extend_from_slice(b"<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
+    let mut i: usize = 0;
+    while i < n {
+        out.extend_from_slice(b"<Override PartName=\"/xl/worksheets/sheet");
+        push_n(&mut out, i + 1);
+        out.extend_from_slice(b".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
+        i += 1;
+    }
+    out.extend_from_slice(b"</Types>");
+    out
+}
+
+#[total]
+fn root_rels() -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(XML_DECL);
+    out.extend_from_slice(b"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+    out.extend_from_slice(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>");
+    out.extend_from_slice(b"</Relationships>");
+    out
+}
+
+#[total]
+fn workbook_xml(sheets: &[Sheet]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(XML_DECL);
+    out.extend_from_slice(b"<workbook xmlns=\"");
+    out.extend_from_slice(NS_MAIN);
+    out.extend_from_slice(b"\" xmlns:r=\"");
+    out.extend_from_slice(NS_REL);
+    out.extend_from_slice(b"\"><bookViews><workbookView activeTab=\"0\"/></bookViews><sheets>");
+    let mut i: usize = 0;
+    while i < sheets.len() {
+        out.extend_from_slice(b"<sheet name=\"");
+        push_escaped(&mut out, sheets[i].decl().name());
+        out.extend_from_slice(b"\" sheetId=\"");
+        push_n(&mut out, i + 1);
+        out.extend_from_slice(b"\" r:id=\"rId");
+        push_n(&mut out, i + 1);
+        out.extend_from_slice(b"\"/>");
+        i += 1;
+    }
+    out.extend_from_slice(b"</sheets></workbook>");
+    out
+}
+
+#[total]
+fn workbook_rels(n: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(XML_DECL);
+    out.extend_from_slice(b"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+    let mut i: usize = 0;
+    while i < n {
+        out.extend_from_slice(b"<Relationship Id=\"rId");
+        push_n(&mut out, i + 1);
+        out.extend_from_slice(b"\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet");
+        push_n(&mut out, i + 1);
+        out.extend_from_slice(b".xml\"/>");
+        i += 1;
+    }
+    out.extend_from_slice(b"<Relationship Id=\"rIdStyles\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>");
+    out.extend_from_slice(b"</Relationships>");
+    out
+}
+
+/// The fixed style sheet (see the module comment for the cell format indexes).
+#[total]
+fn styles_xml() -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(XML_DECL);
+    out.extend_from_slice(b"<styleSheet xmlns=\"");
+    out.extend_from_slice(NS_MAIN);
+    out.extend_from_slice(b"\"><numFmts count=\"");
+    push_n(&mut out, MAX_PLACES as usize + 2);
+    out.extend_from_slice(b"\"><numFmt numFmtId=\"");
+    push_n(&mut out, FMT_DATE as usize);
+    out.extend_from_slice(b"\" formatCode=\"yyyy-mm-dd\"/>");
+    let mut p: u8 = 0;
+    while p <= MAX_PLACES {
+        out.extend_from_slice(b"<numFmt numFmtId=\"");
+        push_n(&mut out, FMT_DATE as usize + 1 + p as usize);
+        out.extend_from_slice(b"\" formatCode=\"0");
+        if p > 0 {
+            out.push(46);
+            let mut k: u8 = 0;
+            while k < p {
+                out.push(48);
+                k += 1;
+            }
+        }
+        out.extend_from_slice(b"\"/>");
+        p += 1;
+    }
+    out.extend_from_slice(b"</numFmts>");
+    out.extend_from_slice(b"<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font>");
+    out.extend_from_slice(b"<font><b/><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font></fonts>");
+    out.extend_from_slice(b"<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>");
+    out.extend_from_slice(b"<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>");
+    out.extend_from_slice(b"<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+    out.extend_from_slice(b"<cellXfs count=\"");
+    push_n(&mut out, STYLE_DECIMAL as usize + MAX_PLACES as usize + 1);
+    out.extend_from_slice(b"\">");
+    out.extend_from_slice(b"<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>");
+    out.extend_from_slice(b"<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" quotePrefix=\"1\"/>");
+    out.extend_from_slice(b"<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>");
+    out.extend_from_slice(b"<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" quotePrefix=\"1\"/>");
+    let mut q: u8 = 0;
+    while q <= MAX_PLACES {
+        out.extend_from_slice(b"<xf numFmtId=\"");
+        push_n(&mut out, FMT_DATE as usize + 1 + q as usize);
+        out.extend_from_slice(b"\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>");
+        q += 1;
+    }
+    out.extend_from_slice(b"</cellXfs>");
+    out.extend_from_slice(b"<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>");
+    out.extend_from_slice(b"</styleSheet>");
+    out
+}
+
+/// Appends ` s="N"`.
+#[total]
+fn push_style(out: &mut Vec<u8>, style: u32) {
+    out.extend_from_slice(b" s=\"");
+    push_n(out, style as usize);
+    out.push(34);
+}
+
+/// Appends an inline-string cell at (`column`, `row`) holding `text` (already protected).
+#[total]
+fn push_text_cell(out: &mut Vec<u8>, column: u32, row: u32, style: u32, text: &[u8]) {
+    out.extend_from_slice(b"<c r=\"");
+    if column < 16384 && row >= 1 && row <= 1048576 {
+        push_cell_ref(out, column, row);
+    }
+    out.push(34);
+    if style != 0 {
+        push_style(out, style);
+    }
+    out.extend_from_slice(b" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+    push_escaped(out, text);
+    out.extend_from_slice(b"</t></is></c>");
+}
+
+/// The worksheet part of `sheet`.
+#[total]
+fn sheet_xml(sheet: &Sheet) -> Vec<u8> {
+    let columns = sheet.decl().columns();
+    let rows = sheet.rows();
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(XML_DECL);
+    out.extend_from_slice(b"<worksheet xmlns=\"");
+    out.extend_from_slice(NS_MAIN);
+    out.extend_from_slice(b"\" xmlns:r=\"");
+    out.extend_from_slice(NS_REL);
+    out.extend_from_slice(b"\">");
+    // The used range: A1 to the last column of the last row.
+    let ncols = columns.len();
+    let nrows = rows.len();
+    if ncols >= 1 && ncols <= 16384 && nrows <= 1048575 {
+        out.extend_from_slice(b"<dimension ref=\"A1:");
+        push_cell_ref(&mut out, (ncols - 1) as u32, (nrows + 1) as u32);
+        out.extend_from_slice(b"\"/>");
+    }
+    out.extend_from_slice(b"<sheetViews><sheetView workbookViewId=\"0\">");
+    out.extend_from_slice(b"<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>");
+    out.extend_from_slice(b"<selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/>");
+    out.extend_from_slice(b"</sheetView></sheetViews>");
+    out.extend_from_slice(b"<sheetFormatPr defaultRowHeight=\"15\"/>");
+    out.extend_from_slice(b"<cols>");
+    let mut c: usize = 0;
+    while c < ncols {
+        out.extend_from_slice(b"<col min=\"");
+        push_n(&mut out, c + 1);
+        out.extend_from_slice(b"\" max=\"");
+        push_n(&mut out, c + 1);
+        out.extend_from_slice(b"\" width=\"");
+        push_n(&mut out, columns[c].width() as usize);
+        out.extend_from_slice(b"\" customWidth=\"1\"/>");
+        c += 1;
+    }
+    out.extend_from_slice(b"</cols><sheetData>");
+    // The header row.
+    out.extend_from_slice(b"<row r=\"1\">");
+    let mut h: usize = 0;
+    while h < ncols && h < 16384 {
+        push_text_cell(&mut out, h as u32, 1, STYLE_HEADER, &protect(columns[h].header()));
+        h += 1;
+    }
+    out.extend_from_slice(b"</row>");
+    // The data rows, from row 2.
+    let mut r: usize = 0;
+    while r < nrows && r < 1048575 {
+        let row_number = (r + 2) as u32;
+        out.extend_from_slice(b"<row r=\"");
+        push_n(&mut out, r + 2);
+        out.extend_from_slice(b"\">");
+        let cells = &rows[r];
+        let mut k: usize = 0;
+        while k < cells.len() && k < ncols && k < 16384 {
+            let cell = &cells[k];
+            match cell.kind() {
+                None => {}
+                Some(CellKind::Text) => {
+                    let style = if cell.formula_like() { STYLE_QUOTED } else { 0 };
+                    push_text_cell(&mut out, k as u32, row_number, style, cell.value());
+                }
+                Some(kind) => {
+                    out.extend_from_slice(b"<c r=\"");
+                    push_cell_ref(&mut out, k as u32, row_number);
+                    out.push(34);
+                    match kind {
+                        CellKind::Boolean => out.extend_from_slice(b" t=\"b\""),
+                        CellKind::Date => push_style(&mut out, STYLE_DATE),
+                        CellKind::Decimal => push_style(&mut out, STYLE_DECIMAL + columns[k].places() as u32),
+                        _ => {}
+                    }
+                    out.extend_from_slice(b"><v>");
+                    push_escaped(&mut out, cell.value());
+                    out.extend_from_slice(b"</v></c>");
+                }
+            }
+            k += 1;
+        }
+        out.extend_from_slice(b"</row>");
+        r += 1;
+    }
+    out.extend_from_slice(b"</sheetData></worksheet>");
+    out
+}
+
+/// The letters of the last column of `sheet`, for reviews (`A` for one column).
+#[total]
+pub fn last_column(sheet: &Sheet) -> Vec<u8> {
+    let n = sheet.decl().columns().len();
+    if n >= 1 && n <= 16384 {
+        column_letters((n - 1) as u32)
+    } else {
+        Vec::new()
+    }
+}

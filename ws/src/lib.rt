@@ -1,0 +1,743 @@
+// cascabel_ws: the untrusted-byte half of WebSockets (RFC 6455), as plain Rattle.
+//
+// Everything that reads bytes a client sent lives here: the opening handshake's accept key
+// (SHA-1 and base64, implemented here), frame headers (parse and encode), unmasking, close
+// payloads, a UTF-8 automaton and the total state machine that reassembles fragmented
+// messages. The socket shell (`server/src/ws.rs`, Rust dialect) only moves bytes between a
+// socket and these functions; it decides nothing about their meaning.
+//
+// Every public function is `#[total]` and has `ensures` clauses against `specs/Lib.antt`.
+// What a verified build has checked is in ../PROOF-STATUS.md; an unproved build
+// (`rattle build --unproved`) skips all of it and has no run-time bounds checks here.
+
+#![targets("x86_64-linux")]
+
+// ---------------------------------------------------------------------------
+// Opcodes and close codes (RFC 6455 §5.2, §7.4)
+// ---------------------------------------------------------------------------
+
+pub const OP_CONTINUATION: u8 = 0;
+pub const OP_TEXT: u8 = 1;
+pub const OP_BINARY: u8 = 2;
+pub const OP_CLOSE: u8 = 8;
+pub const OP_PING: u8 = 9;
+pub const OP_PONG: u8 = 10;
+
+pub const CLOSE_NORMAL: u16 = 1000;
+pub const CLOSE_GOING_AWAY: u16 = 1001;
+pub const CLOSE_PROTOCOL: u16 = 1002;
+pub const CLOSE_BAD_DATA: u16 = 1007;
+pub const CLOSE_POLICY: u16 = 1008;
+pub const CLOSE_TOO_BIG: u16 = 1009;
+
+/// The most payload bytes a control frame may carry.
+pub const MAX_CONTROL: u64 = 125;
+
+// ---------------------------------------------------------------------------
+// Appending bytes
+// ---------------------------------------------------------------------------
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SHA-1 (FIPS 180-4 §6.1). Used only for the handshake's accept key, which RFC 6455
+// fixes; it is not used for anything that needs collision resistance.
+// ---------------------------------------------------------------------------
+
+/// One 64-byte block at `at`, folded into the state `h`.
+#[total]
+fn sha1_block(h: [u32; 5], bytes: &[u8], at: usize) -> [u32; 5]
+    requires { at + 64 ≤ length bytes.now }
+    ensures { result ≡ specs.sha1_block h bytes.now at }
+{
+    let mut w: [u32; 80] = [0; 80];
+    let mut t: usize = 0;
+    while t < 16 {
+        let i = at + 4 * t;
+        w[t] = ((bytes[i] as u32) << 24) | ((bytes[i + 1] as u32) << 16) | ((bytes[i + 2] as u32) << 8)
+            | (bytes[i + 3] as u32);
+        t += 1;
+    }
+    while t < 80 {
+        w[t] = (w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]).rotate_left(1);
+        t += 1;
+    }
+    let mut a = h[0];
+    let mut b = h[1];
+    let mut c = h[2];
+    let mut d = h[3];
+    let mut e = h[4];
+    let mut r: usize = 0;
+    while r < 80 {
+        let mut f: u32 = b ^ c ^ d;
+        let mut k: u32 = 3395469782;
+        if r < 20 {
+            f = (b & c) | (!b & d);
+            k = 1518500249;
+        } else if r < 40 {
+            k = 1859775393;
+        } else if r < 60 {
+            f = (b & c) | (b & d) | (c & d);
+            k = 2400959708;
+        }
+        let next = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[r]);
+        e = d;
+        d = c;
+        c = b.rotate_left(30);
+        b = a;
+        a = next;
+        r += 1;
+    }
+    [h[0].wrapping_add(a), h[1].wrapping_add(b), h[2].wrapping_add(c), h[3].wrapping_add(d), h[4].wrapping_add(e)]
+}
+
+/// Appends `word` as four big-endian bytes.
+#[total]
+fn push_be32(out: &mut Vec<u8>, word: u32)
+    ensures { out.new ≡ out.old ++ specs.be4 word }
+{
+    out.push((word >> 24) as u8);
+    out.push(((word >> 16) % 256) as u8);
+    out.push(((word >> 8) % 256) as u8);
+    out.push((word % 256) as u8);
+}
+
+/// The SHA-1 digest of `message`: 20 bytes.
+#[total]
+pub fn sha1(message: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 20 }
+    ensures exact { result ≡ specs.sha1 message.now }
+{
+    let mut data: Vec<u8> = Vec::new();
+    push_all(&mut data, message);
+    data.push(128);
+    let rest = data.len() % 64;
+    let zeros = if rest <= 56 { 56 - rest } else { 120 - rest };
+    let mut z: usize = 0;
+    while z < zeros {
+        data.push(0);
+        z += 1;
+    }
+    let bits: u64 = (message.len() as u64).wrapping_mul(8);
+    let mut shift: u32 = 64;
+    while shift > 0 {
+        shift -= 8;
+        data.push(((bits >> shift) % 256) as u8);
+    }
+    let mut h: [u32; 5] = [1732584193, 4023233417, 2562383102, 271733878, 3285377520];
+    let padded = data.as_slice();
+    let mut at: usize = 0;
+    while padded.len() - at >= 64 {
+        h = sha1_block(h, padded, at);
+        at += 64;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_be32(&mut out, h[0]);
+    push_be32(&mut out, h[1]);
+    push_be32(&mut out, h[2]);
+    push_be32(&mut out, h[3]);
+    push_be32(&mut out, h[4]);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Base64 (RFC 4648 §4, with padding)
+// ---------------------------------------------------------------------------
+
+/// The alphabet's character for a six-bit value.
+#[total]
+pub fn base64_char(v: u8) -> u8
+    requires { v < 64 }
+    ensures { result ≡ specs.b64_char v }
+    ensures alphabet { specs.is_b64_char result ≡ true }
+{
+    if v < 26 {
+        65 + v
+    } else if v < 52 {
+        71 + v
+    } else if v < 62 {
+        v - 4
+    } else if v == 62 {
+        43
+    } else {
+        47
+    }
+}
+
+/// `input` in base64, padded with `=`.
+#[total]
+pub fn base64_encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.base64 input.now }
+    ensures size { length result ≡ 4 * ((length input.now + 2) / 3) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let n = input.len();
+    let mut i: usize = 0;
+    while i + 3 <= n {
+        let a = input[i];
+        let b = input[i + 1];
+        let c = input[i + 2];
+        out.push(base64_char(a / 4));
+        out.push(base64_char((a % 4) * 16 + b / 16));
+        out.push(base64_char((b % 16) * 4 + c / 64));
+        out.push(base64_char(c % 64));
+        i += 3;
+    }
+    if i + 2 == n {
+        let a = input[i];
+        let b = input[i + 1];
+        out.push(base64_char(a / 4));
+        out.push(base64_char((a % 4) * 16 + b / 16));
+        out.push(base64_char((b % 16) * 4));
+        out.push(61);
+    } else if i + 1 == n {
+        let a = input[i];
+        out.push(base64_char(a / 4));
+        out.push(base64_char((a % 4) * 16));
+        out.push(61);
+        out.push(61);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The opening handshake (RFC 6455 §4.2.1, §4.2.2)
+// ---------------------------------------------------------------------------
+
+/// The GUID that RFC 6455 appends to the client's key.
+pub const GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// A byte of the base64 alphabet (not `=`).
+#[total]
+pub fn is_b64_char(b: u8) -> bool
+    ensures { result ≡ specs.is_b64_char b }
+{
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 47
+}
+
+/// Whether `key` is a `Sec-WebSocket-Key` value: the base64 text of 16 bytes, which is 22
+/// alphabet bytes then `==`. Spaces around it are the caller's to trim.
+#[total]
+pub fn is_valid_key(key: &[u8]) -> bool
+    ensures { result ≡ specs.valid_key key.now }
+{
+    if key.len() != 24 || key[22] != 61 || key[23] != 61 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 22 {
+        if !is_b64_char(key[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The `Sec-WebSocket-Accept` value for a client's key: base64 of SHA-1 of key ++ GUID.
+/// `None` for a key that is not 16 bytes of base64. The value is 28 bytes of the base64
+/// alphabet and `=`, so it is safe in a header.
+#[total]
+pub fn accept_key(key: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ None ↔ specs.valid_key key.now ≡ false }
+    ensures size { (r : List ℕ) → result ≡ Some r → length r ≡ 28 }
+    ensures safe { (r : List ℕ) → result ≡ Some r → specs.header_safe r ≡ true }
+    ensures exact { (r : List ℕ) → result ≡ Some r → r ≡ specs.base64 (specs.sha1 (key.now ++ specs.guid)) }
+{
+    if !is_valid_key(key) {
+        return None;
+    }
+    let mut joined: Vec<u8> = Vec::new();
+    push_all(&mut joined, key);
+    push_all(&mut joined, GUID);
+    let digest = sha1(joined.as_slice());
+    Some(base64_encode(digest.as_slice()))
+}
+
+// ---------------------------------------------------------------------------
+// Frame headers (RFC 6455 §5.2)
+// ---------------------------------------------------------------------------
+
+/// The four masking-key bytes, in wire order.
+#[derive(Clone, Copy)]
+pub struct Mask {
+    pub b0: u8,
+    pub b1: u8,
+    pub b2: u8,
+    pub b3: u8,
+}
+
+/// A parsed frame header. `size` is the header's own length in bytes (2 to 14); the
+/// payload of `len` bytes follows it.
+#[derive(Clone, Copy)]
+pub struct Header {
+    pub fin: bool,
+    pub opcode: u8,
+    pub masked: bool,
+    pub mask: Mask,
+    pub len: u64,
+    pub size: usize,
+}
+
+/// What the bytes at the start of a buffer are.
+#[derive(Clone, Copy)]
+pub enum Parsed {
+    /// Not enough bytes yet to know.
+    Incomplete,
+    /// A whole header that obeys every rule below.
+    Frame(Header),
+    /// A broken rule: close the connection with this code (1002 or 1009).
+    Refused(u16),
+}
+
+/// The opcodes RFC 6455 defines.
+#[total]
+pub fn is_known_opcode(op: u8) -> bool
+    ensures { result ≡ specs.known_opcode op }
+{
+    op == 0 || op == 1 || op == 2 || op == 8 || op == 9 || op == 10
+}
+
+/// Parses the header at the start of `buf`. Refused with 1002: a reserved bit set (no
+/// extension is negotiated), an unknown opcode, a control frame that is fragmented or
+/// longer than 125 bytes, a length not in its shortest form or with the top bit set, an
+/// unmasked frame from a client or a masked one from a server. Refused with 1009: a
+/// payload longer than `max_payload`.
+#[total]
+pub fn parse_header(buf: &[u8], max_payload: u64, from_client: bool) -> Parsed
+    ensures bounds { (h : types.Header) → result ≡ types.Parsed.Frame h → (2 ≤ h.size) × (h.size ≤ length buf.now) }
+    ensures limit { (h : types.Header) → result ≡ types.Parsed.Frame h → h.len ≤ max_payload }
+    ensures rules { (h : types.Header) → result ≡ types.Parsed.Frame h → specs.header_ok h ≡ true }
+    ensures mask { (h : types.Header) → result ≡ types.Parsed.Frame h → h.masked ≡ from_client }
+    ensures exact { (h : types.Header) → result ≡ types.Parsed.Frame h → take h.size buf.now ≡ specs.header_bytes h }
+    ensures codes { (c : ℕ) → result ≡ types.Parsed.Refused c → (c ≡ 1002) ⊎ (c ≡ 1009) }
+    ensures complete {
+        (h : types.Header) (rest : List ℕ) → specs.header_ok h ≡ true → h.masked ≡ from_client
+        → h.len ≤ max_payload → buf.now ≡ specs.header_bytes h ++ rest → result ≡ types.Parsed.Frame h
+    }
+{
+    if buf.len() < 2 {
+        return Parsed::Incomplete;
+    }
+    let b0 = buf[0];
+    let b1 = buf[1];
+    if (b0 / 16) % 8 != 0 {
+        return Parsed::Refused(CLOSE_PROTOCOL);
+    }
+    let fin = b0 >= 128;
+    let opcode = b0 % 16;
+    if !is_known_opcode(opcode) {
+        return Parsed::Refused(CLOSE_PROTOCOL);
+    }
+    let masked = b1 >= 128;
+    if masked != from_client {
+        return Parsed::Refused(CLOSE_PROTOCOL);
+    }
+    let short = b1 % 128;
+    if opcode >= 8 && (!fin || short > 125) {
+        return Parsed::Refused(CLOSE_PROTOCOL);
+    }
+    let mut size: usize = 2;
+    let mut len: u64 = short as u64;
+    if short == 126 {
+        if buf.len() < 4 {
+            return Parsed::Incomplete;
+        }
+        len = (buf[2] as u64) * 256 + (buf[3] as u64);
+        if len < 126 {
+            return Parsed::Refused(CLOSE_PROTOCOL);
+        }
+        size = 4;
+    } else if short == 127 {
+        if buf.len() < 10 {
+            return Parsed::Incomplete;
+        }
+        if buf[2] >= 128 {
+            return Parsed::Refused(CLOSE_PROTOCOL);
+        }
+        len = (buf[2] as u64) * 72057594037927936 + (buf[3] as u64) * 281474976710656
+            + (buf[4] as u64) * 1099511627776 + (buf[5] as u64) * 4294967296 + (buf[6] as u64) * 16777216
+            + (buf[7] as u64) * 65536 + (buf[8] as u64) * 256 + (buf[9] as u64);
+        if len < 65536 {
+            return Parsed::Refused(CLOSE_PROTOCOL);
+        }
+        size = 10;
+    }
+    if len > max_payload {
+        return Parsed::Refused(CLOSE_TOO_BIG);
+    }
+    let mut mask = Mask { b0: 0, b1: 0, b2: 0, b3: 0 };
+    if masked {
+        if buf.len() < size + 4 {
+            return Parsed::Incomplete;
+        }
+        mask = Mask { b0: buf[size], b1: buf[size + 1], b2: buf[size + 2], b3: buf[size + 3] };
+        size += 4;
+    }
+    Parsed::Frame(Header { fin, opcode, masked, mask, len, size })
+}
+
+/// The header's bytes on the wire, with the length in its shortest form. An unmasked
+/// header's `mask` is not written.
+#[total]
+pub fn encode_header(h: &Header) -> Vec<u8>
+    requires { h.now.len < 2 ^ 63 }
+    requires { h.now.opcode < 16 }
+    ensures { result ≡ specs.header_bytes h.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut first = h.opcode;
+    if h.fin {
+        first = first + 128;
+    }
+    out.push(first);
+    let bit: u8 = if h.masked { 128 } else { 0 };
+    if h.len < 126 {
+        out.push(bit + (h.len as u8));
+    } else if h.len < 65536 {
+        out.push(bit + 126);
+        out.push((h.len / 256) as u8);
+        out.push((h.len % 256) as u8);
+    } else {
+        out.push(bit + 127);
+        out.push((h.len / 72057594037927936) as u8);
+        out.push((h.len / 281474976710656 % 256) as u8);
+        out.push((h.len / 1099511627776 % 256) as u8);
+        out.push((h.len / 4294967296 % 256) as u8);
+        out.push((h.len / 16777216 % 256) as u8);
+        out.push((h.len / 65536 % 256) as u8);
+        out.push((h.len / 256 % 256) as u8);
+        out.push((h.len % 256) as u8);
+    }
+    if h.masked {
+        out.push(h.mask.b0);
+        out.push(h.mask.b1);
+        out.push(h.mask.b2);
+        out.push(h.mask.b3);
+    }
+    out
+}
+
+/// The size of the header `encode_header` writes for these fields.
+#[total]
+pub fn header_size(len: u64, masked: bool) -> usize
+    ensures { result ≡ specs.size_for len masked }
+{
+    let base: usize = if len < 126 { 2 } else if len < 65536 { 4 } else { 10 };
+    if masked { base + 4 } else { base }
+}
+
+/// A whole unmasked frame, as a server sends one: FIN set, `opcode`, then `payload`.
+#[total]
+pub fn server_frame(opcode: u8, payload: &[u8]) -> Vec<u8>
+    requires { opcode < 16 }
+    ensures { result ≡ (128 + opcode) ∷ (specs.len_bytes (length payload.now) false ++ payload.now) }
+{
+    let len = payload.len() as u64;
+    let h = Header {
+        fin: true,
+        opcode,
+        masked: false,
+        mask: Mask { b0: 0, b1: 0, b2: 0, b3: 0 },
+        len,
+        size: header_size(len, false),
+    };
+    let mut out = encode_header(&h);
+    push_all(&mut out, payload);
+    out
+}
+
+/// The mask's byte `i` (0 to 3; 3 for anything larger).
+#[total]
+pub fn key_byte(mask: Mask, i: usize) -> u8
+    ensures { result ≡ specs.key_at mask i }
+{
+    if i == 0 { mask.b0 } else if i == 1 { mask.b1 } else if i == 2 { mask.b2 } else { mask.b3 }
+}
+
+/// `payload` XOR the mask, starting at key byte `offset % 4` (RFC 6455 §5.3). The same
+/// function masks and unmasks.
+#[total]
+pub fn unmask(payload: &[u8], mask: Mask, offset: usize) -> Vec<u8>
+    ensures { result ≡ specs.unmask mask offset payload.now }
+    ensures size { length result ≡ length payload.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = offset % 4;
+    for &b in payload {
+        out.push(b ^ key_byte(mask, i));
+        i = if i == 3 { 0 } else { i + 1 };
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Close frames (RFC 6455 §5.5.1, §7.4)
+// ---------------------------------------------------------------------------
+
+/// A code an endpoint may send in a close frame: 1000-1003, 1007-1011, or 3000-4999.
+/// 1004-1006 and 1015 are reserved for reporting and never sent.
+#[total]
+pub fn close_code_ok(code: u16) -> bool
+    ensures { result ≡ specs.close_code_ok code }
+{
+    (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) || (code >= 3000 && code <= 4999)
+}
+
+/// What a received close frame's payload says.
+#[derive(Clone, Copy)]
+pub enum Close {
+    /// An empty payload: no code.
+    NoCode,
+    /// A valid code and a UTF-8 reason.
+    Code(u16),
+    /// A broken payload: answer with this code (1002 or 1007) and close.
+    Bad(u16),
+}
+
+/// Reads a close payload: empty, or a two-byte code that `close_code_ok` accepts and a
+/// reason that is UTF-8.
+#[total]
+pub fn parse_close(payload: &[u8]) -> Close
+    ensures nocode { result ≡ types.Close.NoCode ↔ length payload.now ≡ 0 }
+    ensures valid { (c : ℕ) → result ≡ types.Close.Code c → specs.close_code_ok c ≡ true }
+    ensures bad { (c : ℕ) → result ≡ types.Close.Bad c → (c ≡ 1002) ⊎ (c ≡ 1007) }
+    ensures exact { result ≡ specs.parse_close payload.now }
+{
+    let n = payload.len();
+    if n == 0 {
+        return Close::NoCode;
+    }
+    if n == 1 {
+        return Close::Bad(CLOSE_PROTOCOL);
+    }
+    let code = (payload[0] as u16) * 256 + (payload[1] as u16);
+    if !close_code_ok(code) {
+        return Close::Bad(CLOSE_PROTOCOL);
+    }
+    if !is_utf8(&payload[2..n]) {
+        return Close::Bad(CLOSE_BAD_DATA);
+    }
+    Close::Code(code)
+}
+
+/// The payload of a close frame that carries `code` and no reason.
+#[total]
+pub fn close_payload(code: u16) -> Vec<u8>
+    ensures { result ≡ (code / 256) ∷ (code % 256) ∷ [] }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push((code / 256) as u8);
+    out.push((code % 256) as u8);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// UTF-8 (Unicode Table 3-7, as a nine-state automaton)
+// ---------------------------------------------------------------------------
+
+/// The automaton's start and accepting state: between characters.
+pub const UTF8_ACCEPT: u8 = 0;
+/// The absorbing state: the bytes so far are no prefix of any UTF-8 text.
+pub const UTF8_REJECT: u8 = 8;
+
+/// One byte. States: 0 between characters; 1, 2, 3 that many continuation bytes still due
+/// (80-BF); 4 after E0 (A0-BF, then 1); 5 after ED (80-9F, then 1); 6 after F0 (90-BF, then
+/// 2); 7 after F4 (80-8F, then 2); 8 rejected.
+#[total]
+pub fn utf8_step(state: u8, b: u8) -> u8
+    ensures { result ≡ specs.utf8_step state b }
+    ensures range { result ≤ 8 }
+{
+    if state == 0 {
+        if b < 128 {
+            0
+        } else if b >= 194 && b <= 223 {
+            1
+        } else if b == 224 {
+            4
+        } else if (b >= 225 && b <= 236) || b == 238 || b == 239 {
+            2
+        } else if b == 237 {
+            5
+        } else if b == 240 {
+            6
+        } else if b >= 241 && b <= 243 {
+            3
+        } else if b == 244 {
+            7
+        } else {
+            8
+        }
+    } else if state >= 1 && state <= 3 {
+        if b >= 128 && b <= 191 { state - 1 } else { 8 }
+    } else if state == 4 {
+        if b >= 160 && b <= 191 { 1 } else { 8 }
+    } else if state == 5 {
+        if b >= 128 && b <= 159 { 1 } else { 8 }
+    } else if state == 6 {
+        if b >= 144 && b <= 191 { 2 } else { 8 }
+    } else if state == 7 {
+        if b >= 128 && b <= 143 { 2 } else { 8 }
+    } else {
+        8
+    }
+}
+
+/// The state after every byte of `bytes`, from `state`.
+#[total]
+pub fn utf8_feed(state: u8, bytes: &[u8]) -> u8
+    ensures { result ≡ specs.utf8_run state bytes.now }
+{
+    let mut s = state;
+    for &b in bytes {
+        s = utf8_step(s, b);
+    }
+    s
+}
+
+/// Whether `bytes` is UTF-8 text.
+#[total]
+pub fn is_utf8(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.utf8_ok bytes.now }
+{
+    utf8_feed(UTF8_ACCEPT, bytes) == UTF8_ACCEPT
+}
+
+// ---------------------------------------------------------------------------
+// Reassembly (RFC 6455 §5.4, §5.6, §8.1): a total state machine over frames
+// ---------------------------------------------------------------------------
+
+/// What one frame did to the message in progress.
+#[derive(Drop)]
+pub enum Event {
+    /// A whole data message: its opcode (1 text, 2 binary) and its bytes. Text is UTF-8.
+    Message(u8, Vec<u8>),
+    /// A control frame (8 close, 9 ping, 10 pong) and its payload, at most 125 bytes. It
+    /// may arrive between the fragments of a message, which stays in progress.
+    Control(u8, Vec<u8>),
+    /// A fragment was taken; the message is not finished.
+    Partial,
+    /// A broken rule: close with this code (1002, 1007 or 1009). The assembler stays
+    /// failed and refuses every later frame with 1002.
+    Fail(u16),
+}
+
+/// The message in progress. `kind` is 0 (none), 1 (text), 2 (binary) or 3 (failed);
+/// `utf8` is the automaton's state over `buf` when it is text.
+#[derive(Drop)]
+pub struct Assembler {
+    kind: u8,
+    buf: Vec<u8>,
+    utf8: u8,
+    max_message: usize,
+    ghost text: { kind ≡ 1 → utf8 ≡ specs.utf8_run 0 buf },
+    ghost bounded: { length buf ≤ max_message },
+    ghost idle: { (kind ≤ 3) × ((kind ≡ 0 ⊎ kind ≡ 3) → buf ≡ []) },
+}
+
+impl Assembler {
+    /// An idle assembler that refuses messages longer than `max_message` bytes (1009).
+    #[total]
+    pub fn new(max_message: usize) -> Assembler {
+        Assembler { kind: 0, buf: Vec::new(), utf8: UTF8_ACCEPT, max_message }
+    }
+
+    /// Whether a message is in progress (some fragments taken, the final one not yet).
+    #[total]
+    pub fn in_progress(&self) -> bool {
+        self.kind == 1 || self.kind == 2
+    }
+
+    /// Whether the assembler has failed.
+    #[total]
+    pub fn failed(&self) -> bool {
+        self.kind == 3
+    }
+
+    /// Takes one frame: its header (as `parse_header` returned it) and its unmasked
+    /// payload. 1002: a continuation with no message in progress, a new data frame while
+    /// one is, a payload whose length is not `h.len`, a control frame over 125 bytes or
+    /// fragmented, an unknown opcode, or any frame after a failure. 1009: the message would
+    /// pass `max_message`. 1007: text that is not UTF-8 (refused at the first byte that no
+    /// UTF-8 text can continue, or at the final fragment).
+    #[total]
+    pub fn push(&mut self, h: &Header, payload: Vec<u8>) -> Event
+        ensures message {
+            (op : ℕ) (m : List ℕ) → result ≡ types.Event.Message op m
+            → ((op ≡ 1) ⊎ (op ≡ 2)) × (length m ≤ self.old.max_message) × (op ≡ 1 → specs.utf8_ok m ≡ true)
+        }
+        ensures control {
+            (op : ℕ) (m : List ℕ) → result ≡ types.Event.Control op m
+            → ((op ≡ 8) ⊎ (op ≡ 9) ⊎ (op ≡ 10)) × (length m ≤ 125)
+        }
+        ensures fail { (c : ℕ) → result ≡ types.Event.Fail c → (c ≡ 1002) ⊎ (c ≡ 1007) ⊎ (c ≡ 1009) }
+    {
+        if self.kind == 3 || (payload.len() as u64) != h.len {
+            self.fail();
+            return Event::Fail(CLOSE_PROTOCOL);
+        }
+        let op = h.opcode;
+        if op == OP_CLOSE || op == OP_PING || op == OP_PONG {
+            if !h.fin || payload.len() > 125 {
+                self.fail();
+                return Event::Fail(CLOSE_PROTOCOL);
+            }
+            return Event::Control(op, payload);
+        }
+        if op == OP_CONTINUATION {
+            if self.kind == 0 {
+                self.fail();
+                return Event::Fail(CLOSE_PROTOCOL);
+            }
+        } else if op == OP_TEXT || op == OP_BINARY {
+            if self.kind != 0 {
+                self.fail();
+                return Event::Fail(CLOSE_PROTOCOL);
+            }
+            self.kind = op;
+            self.utf8 = UTF8_ACCEPT;
+        } else {
+            self.fail();
+            return Event::Fail(CLOSE_PROTOCOL);
+        }
+        if payload.len() > self.max_message - self.buf.len() {
+            self.fail();
+            return Event::Fail(CLOSE_TOO_BIG);
+        }
+        if self.kind == 1 {
+            let s = utf8_feed(self.utf8, payload.as_slice());
+            if s == UTF8_REJECT || (h.fin && s != UTF8_ACCEPT) {
+                self.fail();
+                return Event::Fail(CLOSE_BAD_DATA);
+            }
+            self.utf8 = s;
+        }
+        push_all(&mut self.buf, payload.as_slice());
+        if !h.fin {
+            return Event::Partial;
+        }
+        let kind = self.kind;
+        let mut done: Vec<u8> = Vec::new();
+        core::mem::swap(&mut done, &mut self.buf);
+        self.kind = 0;
+        self.utf8 = UTF8_ACCEPT;
+        Event::Message(kind, done)
+    }
+
+    /// Fails: drops the message in progress.
+    #[total]
+    fn fail(&mut self) {
+        self.kind = 3;
+        self.buf = Vec::new();
+        self.utf8 = UTF8_ACCEPT;
+    }
+}

@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The seam between cascabel_lists and cascabel_xlsx, in the Rust dialect: a declared list as a
+# spreadsheet (sheet derived from the ListDecl, paged export, the .xlsx response). Tested by
+# tests/self_check.rs (xlsx_lists_check); nothing here is proved. It depends on
+# //lists/web:cascabel_lists_web, so it is analysed only when that is (see its BUILD.bazel).
+rattle_library(
+    name = "cascabel_xlsx_lists",
+    deps = [
+        "//authz:cascabel_authz",
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "//json:cascabel_json",
+        "//lists:cascabel_lists",
+        "//lists/web:cascabel_lists_web",
+        "//server:cascabel",
+        "//xlsx:cascabel_xlsx",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

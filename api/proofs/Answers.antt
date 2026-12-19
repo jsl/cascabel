@@ -1,0 +1,99 @@
+-- Answers to goals that `default_tactic` leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, min, not, refl,
+    take, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use append_assoc
+from native.List use get_elem?, length-take, take_of_length-le
+from Rattle.cascabel_api.crate.needs use
+    token-parse_bearer-copy_range-prefix-requires-goal,
+    token-parse_bearer-copy_from-secret-requires-goal,
+    token-parse_bearer-invariant_of-result-goal,
+    token-parse_bearer-returns-clause-ok-goal
+from Rattle.cascabel_api.crate.proofs.Lemmas use
+    all_lower_hex-end, byte_at_eq-some, csk-reassemble, eq_bytes-refl, len-drop, len-take-drop
+
+pub token-parse_bearer-copy_range-prefix-requires {𝓁} : token-parse_bearer-copy_range-prefix-requires-goal {𝓁}
+token-parse_bearer-copy_range-prefix-requires known =
+    let s2 = known.scan_lower_alnum_segment-2.ensures.ok
+        known.in-Some-scan_lower_alnum_segment.field-0
+        known.in-Some-scan_lower_alnum_segment.is in
+    omega only (s2.0, s2.2)
+
+pub token-parse_bearer-copy_from-secret-requires {𝓁} : token-parse_bearer-copy_from-secret-requires-goal {𝓁}
+token-parse_bearer-copy_from-secret-requires known =
+    let s2 = known.scan_lower_alnum_segment-2.ensures.ok
+        known.in-Some-scan_lower_alnum_segment.field-0
+        known.in-Some-scan_lower_alnum_segment.is in
+    omega only (s2.2, known.secret_start.is)
+
+pub token-parse_bearer-invariant_of-result {𝓁} : token-parse_bearer-invariant_of-result-goal {𝓁}
+token-parse_bearer-invariant_of-result known =
+    let s1 = known.scan_lower_alnum_segment.ensures.ok
+        known.in-Some.field-0 known.in-Some.is in
+    let s2 = known.scan_lower_alnum_segment-2.ensures.ok
+        known.in-Some-scan_lower_alnum_segment.field-0
+        known.in-Some-scan_lower_alnum_segment.is in
+    let lenv = len-take-drop known.args.auth_header.now 11 known.in-Some.field-0
+        (omega only (s1.0)) (omega only (s1.2)) in
+    let lpre = len-take-drop known.args.auth_header.now known.prefix_start.result
+        known.in-Some-scan_lower_alnum_segment.field-0
+        (omega only (s2.0)) (omega only (s2.2)) in
+    let lsec = len-drop known.args.auth_header.now known.secret_start.result in
+    let inv = known.loop-i.invariant in
+    let eq_env = known.copy_range-env.ensures.value in
+    let eq_pre = known.copy_range-prefix.ensures.value in
+    let eq_sec = known.copy_from-secret.ensures.value in
+    let hex_end = all_lower_hex-end known.args.auth_header.now known.loop-i.i
+        (omega only (known.loop-i-test.is, known.len-5.ensures.value)) in
+    grind (s1, s2, lenv, lpre, lsec, inv, eq_env, eq_pre, eq_sec, hex_end,
+           known.prefix_start.is, known.secret_start.is, known.len-4.ensures.value,
+           known.len-5.ensures.value, known.loop-i-test.is, known.secret_len.is,
+           known.if-secret_len-lt32.is, known.if-secret_len-gt128.is)
+
+pub token-parse_bearer-returns-clause-ok {𝓁} : token-parse_bearer-returns-clause-ok-goal {𝓁}
+token-parse_bearer-returns-clause-ok known =
+    let s1 = known.scan_lower_alnum_segment.ensures.ok
+        known.in-Some.field-0 known.in-Some.is in
+    let s2 = known.scan_lower_alnum_segment-2.ensures.ok
+        known.in-Some-scan_lower_alnum_segment.field-0
+        known.in-Some-scan_lower_alnum_segment.is in
+    let lenv = len-take-drop known.args.auth_header.now 11 known.in-Some.field-0
+        (omega only (s1.0)) (omega only (s1.2)) in
+    let lpre = len-take-drop known.args.auth_header.now known.prefix_start.result
+        known.in-Some-scan_lower_alnum_segment.field-0
+        (omega only (s2.0)) (omega only (s2.2)) in
+    let lsec = len-drop known.args.auth_header.now known.secret_start.result in
+    let inv = known.loop-i.invariant in
+    let eq_env = known.copy_range-env.ensures.value in
+    let eq_pre = known.copy_range-prefix.ensures.value in
+    let eq_sec = known.copy_from-secret.ensures.value in
+    let hex_end = all_lower_hex-end known.args.auth_header.now known.loop-i.i
+        (omega only (known.loop-i-test.is, known.len-5.ensures.value)) in
+    let ge_env = byte_at_eq-some known.args.auth_header.now known.in-Some.field-0 95 s1.3 in
+    let ge_pre = byte_at_eq-some known.args.auth_header.now known.in-Some-scan_lower_alnum_segment.field-0 95 s2.3 in
+    let re = csk-reassemble known.args.auth_header.now known.in-Some.field-0
+        known.in-Some-scan_lower_alnum_segment.field-0
+        (omega only (s1.0))
+        (omega only (s2.0, known.prefix_start.is))
+        (omega only (s2.2))
+        (grind (known.element-auth_header.is, known.if-auth_header-ne99.is))
+        (grind (known.element-auth_header-2.is, known.if-auth_header-ne115.is))
+        (grind (known.element-auth_header-3.is, known.if-auth_header-ne107.is))
+        (grind (known.element-auth_header-4.is, known.if-auth_header-ne95.is))
+        ge_env ge_pre in
+    let eq_tok = eq_bytes-refl (drop 7 known.args.auth_header.now) in
+    grind (s1, s2, lenv, lpre, lsec, inv, eq_env, eq_pre, eq_sec, hex_end, re, eq_tok,
+           known.prefix_start.is, known.secret_start.is, known.len-2.ensures.value,
+           known.if-len-gt256.is, known.is_bearer_prefix.ensures.value,
+           known.if-not-is_bearer_prefix.is, known.len-4.ensures.value,
+           known.len-5.ensures.value, known.loop-i-test.is, known.secret_len.is,
+           known.if-secret_len-lt32.is, known.if-secret_len-gt128.is,
+           known.element-auth_header.is, known.element-auth_header-2.is,
+           known.element-auth_header-3.is, known.element-auth_header-4.is,
+           known.if-auth_header-ne99.is, known.if-auth_header-ne115.is,
+           known.if-auth_header-ne107.is, known.if-auth_header-ne95.is,
+           append_assoc)

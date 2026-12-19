@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "cascabel_endpoints",
+    deps = ["//server:cascabel", "//link/routes/web:cascabel_link", "@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

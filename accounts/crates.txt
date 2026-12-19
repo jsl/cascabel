@@ -1,0 +1,20 @@
+# The lines the root build.sh needs for accounts/ (NAME PATH DEP...; see tools/agent/README.md).
+# The pure crate (proved) and its self-check:
+bin accounts_check $here/accounts/tests/self_check.rs core std cascabel_crypto cascabel_accounts
+# Copies of mail/crates.txt and libs-next's lines (not yet in the root build.sh): the mailer
+# logs through observe, and the mail queue crate.
+crate cascabel_mailer $here/mail/mailer/src/lib.rs core std cascabel_json cascabel_mail cascabel_observe
+crate cascabel_mail_queue $here/mail/queue/src/lib.rs core std cascabel_mail cascabel_mailer cascabel_jobs cascabel_jobs_worker
+# The shell (Rust dialect, tested):
+crate cascabel_accounts_shell $here/accounts/shell/src/lib.rs core std cascabel_accounts cascabel_crypto cascabel_authz cascabel_ratelimit cascabel_observe cascabel_mail cascabel_mailer cascabel_mail_queue cascabel_jobs cascabel_jobs_worker db_schema db_query db_runtime
+bin accounts_flows_check $here/accounts/tests/flows_check.rs core std cascabel_accounts cascabel_accounts_shell cascabel_crypto cascabel_observe cascabel_mailer cascabel_mail_queue cascabel_jobs cascabel_jobs_worker db_schema db_query db_runtime db_sqlite
+bin accounts_example_memory $here/accounts/examples/flows_memory.rs core std cascabel_accounts_shell cascabel_crypto cascabel_mailer cascabel_mail_queue cascabel_jobs_worker db_schema db_query db_runtime db_sqlite
+#! selfcheck accounts_example_memory
+#! expect accounts_example_memory accounts example: all three flows end to end
+bin accounts_minimal $here/accounts/examples/minimal.rs core std cascabel_accounts_shell cascabel_crypto cascabel_mail_queue cascabel_jobs_worker db_schema db_query db_runtime db_sqlite
+#! selfcheck accounts_minimal
+#! expect accounts_minimal 202 {"ok":true,"next":"check_mail"}
+# The routes on a secure router, with one declaration (`.account_flows()`), and its check:
+crate cascabel_accounts_web $here/accounts/web/src/lib.rs core std cascabel cascabel_accounts cascabel_accounts_shell db_query db_runtime
+bin accounts_web_check $here/accounts/web/tests/e2e_check.rs core std cascabel cascabel_accounts cascabel_accounts_shell cascabel_accounts_web cascabel_crypto cascabel_mailer cascabel_mail_queue cascabel_jobs_worker db_schema db_query db_runtime db_sqlite
+#! selfcheck accounts_web_check

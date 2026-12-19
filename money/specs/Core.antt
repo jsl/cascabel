@@ -1,0 +1,37 @@
+-- The arithmetic core of the specs: rounding on magnitudes and sums of signed magnitudes.
+-- Lib.antt re-exports these (`specs.round`, `specs.sum_mag`, ...); Facts.antt proves what
+-- they mean.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, ltb, not, true, ℕ, ℤ, pos, ◌%◌, ◌&&◌, ◌*◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ
+pub from RattleIntegers.Integer use magnitude
+from Rattle.cascabel_money.types use Rounding, HalfEven, HalfUp, Down, Up
+
+abbrev pub round : Rounding → ℕ → ℕ → ℕ
+round Down n d = n / d
+round Up n d = cond (ltb 0 (n % d)) (n / d + 1) (n / d)
+round HalfUp n d = cond (leb (d - n % d) (n % d)) (n / d + 1) (n / d)
+round HalfEven n d =
+    cond (ltb (d - n % d) (n % d) || (eqb (n % d) (d - n % d) && eqb (n / d % 2) 1)) (n / d + 1) (n / d)
+
+abbrev pub same : Bool → Bool → Bool
+same a b = cond a b (not b)
+
+abbrev pub differ : Bool → Bool → Bool
+differ a b = cond a (not b) b
+
+-- The sum of two signed magnitudes (an, am) + (bn, bm), as a magnitude and a sign; zero is
+-- not negative.
+abbrev pub sum_mag : Bool → ℕ → Bool → ℕ → ℕ
+sum_mag an am bn bm = cond (same an bn) (am + bm) (cond (leb bm am) (am - bm) (bm - am))
+
+abbrev pub sum_neg : Bool → ℕ → Bool → ℕ → Bool
+sum_neg an am bn bm =
+    cond (same an bn) (an && ltb 0 (am + bm)) (cond (leb bm am) (an && ltb 0 (am - bm)) (bn && ltb 0 (bm - am)))
+
+-- A signed magnitude as an integer.
+abbrev pub signed : Bool → ℕ → ℤ
+signed neg m = cond neg (neg_ℤ (pos m)) (pos m)

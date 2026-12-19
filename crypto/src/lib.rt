@@ -1,0 +1,43 @@
+// cascabel_crypto: symmetric cryptography for web apps, as plain Rattle.
+//
+// What it is for: signing tokens and webhooks (HMAC-SHA-256/512), deriving keys (HKDF),
+// encrypting cookies and data at rest (XChaCha20-Poly1305 with random nonces, or
+// ChaCha20-Poly1305 with a counter for keys made in this process), password hashing
+// (PBKDF2-HMAC-SHA-256), and the codecs these values travel in (hex, base64, base64url,
+// each with exactly one accepted spelling per value). What it is not: TLS, public-key
+// cryptography, or a general-purpose toolkit. USAGE.md is the guide for app authors;
+// PROOF-STATUS.md says what a verified build has checked and what rests on test vectors.
+//
+// Modules:
+//   ct       constant-time comparison and selection
+//   codec    hex, base64, base64url (canonical decoders)
+//   sha2     SHA-256 and SHA-512 (FIPS 180-4)
+//   mac      HMAC-SHA-256/512 (RFC 2104), HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA-256 (RFC 8018)
+//   chacha   ChaCha20 and HChaCha20 (RFC 8439 §2.3, draft-irtf-cfrg-xchacha §2.2)
+//   poly     Poly1305 (RFC 8439 §2.5)
+//   aead     ChaCha20-Poly1305 and XChaCha20-Poly1305 (RFC 8439 §2.8)
+//   keys     key, nonce and tag types; SealingKey/OpeningKey; the error type
+//   declare  the declaration an app writes: which keys, for what, from where
+//   random   OS randomness and reading declared settings (Rust dialect: the one IO module)
+//   vectors  the published test vectors, run by the self-check (Rust dialect)
+
+#![targets("x86_64-linux")]
+
+pub mod ct;
+pub mod codec;
+pub mod sha2;
+pub mod mac;
+pub mod chacha;
+pub mod poly;
+pub mod aead;
+pub mod keys;
+pub mod declare;
+pub mod random;
+pub mod vectors;
+
+pub use ct::ct_eq;
+pub use codec::{base64_decode, base64_encode, base64url_decode, base64url_encode, hex_decode, hex_encode};
+pub use sha2::{sha256, sha512};
+pub use mac::{hkdf_sha256, hmac_sha256, hmac_sha512, pbkdf2_sha256, HmacKey, HmacKey512, PasswordHash, Prk};
+pub use keys::{CryptoError, FreshKey, Key, Nonce, OpeningKey, Salt, SealingKey, Tag, XKey};
+pub use declare::{check, describe_markdown, KeyDecl, KeyRow, Purpose, Source};

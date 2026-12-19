@@ -1,0 +1,18 @@
+-- Specs for crate `wasm_spec` (WASM-DESIGN.md §4.1 – §4.3): the Wasm 1.0 subset of §3, as
+-- data (Syntax), its binary format (Binary: `decode`, `Decodes`), its validation (Valid:
+-- `valid`), its execution (Exec: `exec`, `instantiate`, `invoke`), a program logic (Logic:
+-- `Runs`, `Triple`) and the host model (Host: `Import`, `HostMove`, `Respects`).
+-- Knows nothing about Cascabel. Type-checked standalone by ../check-specs.sh.
+pub mod Syntax
+pub mod Binary
+pub mod Valid
+pub mod Exec
+pub mod Logic
+pub mod Host
+pub mod Lemmas
+pub from Syntax use *
+pub from Binary use decode, Decodes
+pub from Valid use valid
+pub from Exec use Val, v32, v64, Store, Machine, Res, exec, instantiate, Outcome, invoke
+pub from Logic use Runs, Triple, Settled
+pub from Host use Import, HostMove, Respects

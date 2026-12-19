@@ -1,0 +1,451 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "examples/board",
+  "root": "/workspace/cascabel",
+  "commit": "ea7ce0d",
+  "started": "2026-12-18T22:29:41Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 1.43,
+      "summary": "15 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_core",
+        "cascabel_json",
+        "cascabel_ws",
+        "cascabel_authz",
+        "cascabel_config",
+        "client_expr",
+        "cascabel",
+        "client_js",
+        "client_runtime",
+        "db_schema",
+        "db_query",
+        "db_sqlite",
+        "db_runtime",
+        "cascabel_forms",
+        "cascabel_scope"
+      ],
+      "own_crates": [],
+      "binaries": [
+        "board"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.2
+        },
+        {
+          "what": "interface cascabel_core",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_core",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "object cascabel_core",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_json",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_json",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_json",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_authz",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_config",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_config",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "object cascabel_config",
+          "exit": 0,
+          "seconds": 0.04
+        },
+        {
+          "what": "interface client_expr",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "bodies client_expr",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "object client_expr",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "interface cascabel",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "bodies cascabel",
+          "exit": 0,
+          "seconds": 0.08
+        },
+        {
+          "what": "object cascabel",
+          "exit": 0,
+          "seconds": 0.07
+        },
+        {
+          "what": "interface client_js",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies client_js",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "object client_js",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface client_runtime",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies client_runtime",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "object client_runtime",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "interface db_schema",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "bodies db_schema",
+          "exit": 0,
+          "seconds": 0.1
+        },
+        {
+          "what": "object db_schema",
+          "exit": 0,
+          "seconds": 0.04
+        },
+        {
+          "what": "interface db_query",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies db_query",
+          "exit": 0,
+          "seconds": 0.06
+        },
+        {
+          "what": "object db_query",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "interface db_sqlite",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies db_sqlite",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "object db_sqlite",
+          "exit": 0,
+          "seconds": 0.07
+        },
+        {
+          "what": "interface db_runtime",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies db_runtime",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "object db_runtime",
+          "exit": 0,
+          "seconds": 0.05
+        },
+        {
+          "what": "interface cascabel_forms",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "bodies cascabel_forms",
+          "exit": 0,
+          "seconds": 0.03
+        },
+        {
+          "what": "object cascabel_forms",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "interface cascabel_scope",
+          "exit": 0,
+          "seconds": 0.04
+        },
+        {
+          "what": "bodies cascabel_scope",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "object cascabel_scope",
+          "exit": 0,
+          "seconds": 0.02
+        },
+        {
+          "what": "link board",
+          "exit": 0,
+          "seconds": 0.07
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 4.18,
+      "summary": "1 self-check binaries, 0 counted checks, 0 failed checks, 0 binaries failed; board printed no `N checks, M failed` line (judged by exit status)",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "board",
+          "args": [
+            "--self-check"
+          ],
+          "exit": 0,
+          "seconds": 4.18,
+          "passed": true,
+          "checks": null,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "board self-check: all passed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/selfcheck-board.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "no must-not-compile demo with `// expect:`",
+      "diagnostics": [],
+      "results": []
+    },
+    {
+      "name": "verify",
+      "status": "failed",
+      "seconds": 0.4,
+      "summary": "0 of 1 targets proved",
+      "diagnostics": [
+        {
+          "tool": "bazel",
+          "severity": "error",
+          "file": null,
+          "line": null,
+          "column": null,
+          "code": null,
+          "kind": "not-analysed",
+          "message": "/workspace/cascabel/examples/board/BUILD.bazel:6:14: in rust_library rule //examples/board:board_shims_crate: Visibility error:",
+          "hint": "Bazel could not analyse the target: check its BUILD.bazel labels.",
+          "target": "//examples/board:board",
+          "step": "analysis"
+        }
+      ],
+      "command": [
+        "verify.sh",
+        "//examples/board:board"
+      ],
+      "crates": [
+        {
+          "target": "//examples/board:board",
+          "verdict": "not_analysed",
+          "failed_step": null,
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 0,
+          "crate": "board",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/verify/examples_board_board.log",
+          "open_goals": {}
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.02,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "examples/board",
+          "surface": {
+            "public_functions": 0,
+            "with_ensures": 0,
+            "with_requires": 0,
+            "total": 0,
+            "ghost_invariants": 0,
+            "dialects": [
+              "rs"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "build-trust",
+              "file": "examples/board/BUILD.bazel",
+              "line": 1,
+              "item": "board",
+              "message": "proved = False: contracts in unproved modules are not checked by `bazel build`"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "examples/board/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": true
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "board",
+      "dir": "examples/board",
+      "verdict": "not_analysed",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [],
+      "open": [],
+      "contracted": [],
+      "target": "//examples/board:board"
+    }
+  ],
+  "diagnostics": [
+    {
+      "tool": "bazel",
+      "severity": "error",
+      "file": null,
+      "line": null,
+      "column": null,
+      "code": null,
+      "kind": "not-analysed",
+      "message": "/workspace/cascabel/examples/board/BUILD.bazel:6:14: in rust_library rule //examples/board:board_shims_crate: Visibility error:",
+      "hint": "Bazel could not analyse the target: check its BUILD.bazel labels.",
+      "target": "//examples/board:board",
+      "step": "analysis",
+      "phase": "verify"
+    }
+  ],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 1
+  },
+  "next_actions": [
+    {
+      "action": "not-analysed",
+      "text": "//examples/board:board is not analysed by Bazel: fix its BUILD.bazel labels (log: /workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/verify/examples_board_board.log)"
+    }
+  ],
+  "gate": {
+    "passed": false,
+    "failed_steps": [
+      "verify"
+    ],
+    "proved_only_if_verify_ran": true,
+    "meaning": "a step failed: see next_actions"
+  },
+  "seconds": 6.06
+}

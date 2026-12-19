@@ -1,0 +1,483 @@
+//! From a declaration and a parsed query to the `db_query::Select` of one page.
+//!
+//! - **Tenant.** When the declaration names a tenant column, a `Tenant` (which only
+//!   `cascabel_authz::authorize` makes) is required, and the statement's filter is
+//!   `And [tenant = account, ...]` with the tenant comparison first. A tenant given to a list
+//!   without a tenant column is refused rather than ignored.
+//! - **Keyset pages** (the default). Rows are ordered by the sort key, then by id ascending
+//!   (db_query always appends `"id" ASC`), which is a strict total order because ids are
+//!   unique and sortable fields are non-null. The next page is "after the last row shown":
+//!   `key > k OR (key = k AND id > i)` (`<` for a descending key). The cursor carries `k` and
+//!   `i`, sealed with HMAC-SHA-256 (`cascabel_authz::seal`), so a changed cursor is refused.
+//!   specs/Keyset.antt states and proves that such pages never overlap and skip no row of a
+//!   fixed snapshot.
+//! - **Offset pages** (`page=n`): `LIMIT size+1 OFFSET (n-1)*size`, n at most MAX_PAGE_NUMBER.
+//!
+//! The limit is always `size + 1`: the extra row only tells the shell that a next page exists.
+
+use cascabel_authz::{seal, unseal, Hmac, Tenant};
+use db_query::{Col, Dir, Filter, Select};
+use db_schema::{CmpOp, Row, Value};
+
+use crate::decl::{Join, Kind, ListDecl, SortKey};
+use crate::error::ListError;
+use crate::query::{Cond, ListQuery, Page};
+use crate::text::prefix_upper;
+
+/// Most ids one lookup statement may name (db_query's `MAX_IN_VALUES`; a page holds at most
+/// `MAX_PAGE_SIZE` rows, so a page's ids always fit).
+pub const MAX_LOOKUP: usize = 500;
+
+/// Longest cursor payload in bytes (its sealed hex is 2 * (payload + 32) characters).
+pub const MAX_CURSOR: usize = 400;
+const CURSOR_VERSION: u8 = 1;
+
+/// The position after which the next page starts: the sort key's value in the last row
+/// shown, and that row's id.
+#[derive(Drop, Clone)]
+pub struct Key {
+    pub value: Value,
+    pub id: i64,
+}
+
+#[total]
+fn col_of(key: SortKey) -> Col {
+    match key {
+        SortKey::Id => Col::Id,
+        SortKey::Field(f) => Col::Field(f),
+    }
+}
+
+#[total]
+fn cmp(col: Col, op: CmpOp, value: Value) -> Filter {
+    Filter::Cmp { col, op, value }
+}
+
+/// The tenant comparison `field = account`; `None` for an account no i64 column can hold.
+#[total]
+pub fn tenant_filter(field: usize, account: u64) -> Option<Filter>
+    ensures { (g : _) → result ≡ Some g → specs.is_tenant_cmp g field account ≡ true }
+{
+    if account > 9223372036854775807 {
+        return None;
+    }
+    Some(Filter::Cmp { col: Col::Field(field), op: CmpOp::Eq, value: Value::Int(account as i64) })
+}
+
+/// `field` starts with `text`: `field >= text AND field < prefix_upper(text)`.
+#[total]
+pub fn prefix_filter(field: usize, text: &str) -> Filter {
+    let low = cmp(Col::Field(field), CmpOp::Ge, Value::Text(String::from(text)));
+    match prefix_upper(text) {
+        Some(high) => Filter::And(vec![low, cmp(Col::Field(field), CmpOp::Lt, Value::Text(high))]),
+        None => low,
+    }
+}
+
+#[total]
+fn cond_filter(cond: &Cond) -> Filter {
+    match cond {
+        Cond::Eq { field, value } => cmp(Col::Field(*field), CmpOp::Eq, value.clone()),
+        Cond::In { field, values } => Filter::In { col: Col::Field(*field), values: values.clone() },
+        Cond::Range { field, min, max } => {
+            let mut parts: Vec<Filter> = Vec::new();
+            match min {
+                Some(v) => parts.push(cmp(Col::Field(*field), CmpOp::Ge, Value::Int(*v))),
+                None => {}
+            }
+            match max {
+                Some(v) => parts.push(cmp(Col::Field(*field), CmpOp::Le, Value::Int(*v))),
+                None => {}
+            }
+            Filter::And(parts)
+        }
+        Cond::Prefix { field, text } => prefix_filter(*field, text),
+    }
+}
+
+/// The keyset condition "after `key`" for this order (ids ascending break ties).
+#[total]
+pub fn after_filter(sort: SortKey, desc: bool, key: &Key) -> Filter {
+    match sort {
+        SortKey::Id => cmp(Col::Id, if desc { CmpOp::Lt } else { CmpOp::Gt }, Value::Int(key.id)),
+        SortKey::Field(f) => Filter::Or(vec![
+            cmp(Col::Field(f), if desc { CmpOp::Lt } else { CmpOp::Gt }, key.value.clone()),
+            Filter::And(vec![
+                cmp(Col::Field(f), CmpOp::Eq, key.value.clone()),
+                cmp(Col::Id, CmpOp::Gt, Value::Int(key.id)),
+            ]),
+        ]),
+    }
+}
+
+/// The conditions every page of the query shares: the tenant first (when the declaration has
+/// a tenant column), then each condition, then the search.
+#[total]
+pub fn base_filter(decl: &ListDecl, q: &ListQuery, tenant: Option<&Tenant>) -> Result<Vec<Filter>, ListError>
+    ensures scoped {
+        (ps : _) (f : ℕ) (t : _) → result ≡ Ok ps → decl.now.tenant ≡ Some f → tenant ≡ Some t
+          → specs.head_scoped ps f t.now.account ≡ true
+    }
+{
+    if decl.name() != q.list() {
+        return Err(ListError::Mismatch);
+    }
+    let mut parts: Vec<Filter> = Vec::new();
+    match (decl.tenant(), tenant) {
+        (Some(field), Some(t)) => match tenant_filter(field, t.account()) {
+            Some(g) => parts.push(g),
+            None => return Err(ListError::TenantOutOfRange),
+        },
+        (Some(_), None) => return Err(ListError::TenantRequired),
+        (None, Some(_)) => return Err(ListError::TenantUnsupported),
+        (None, None) => {}
+    }
+    for cond in q.conds().iter() {
+        parts.push(cond_filter(cond));
+    }
+    match q.search() {
+        Some(term) => {
+            let mut any: Vec<Filter> = Vec::new();
+            for c in decl.columns().iter() {
+                if c.search {
+                    any.push(prefix_filter(c.field, term));
+                }
+            }
+            parts.push(Filter::Or(any));
+        }
+        None => {}
+    }
+    Ok(parts)
+}
+
+/// The statement of the query's page. `key` verifies the cursor of an `after` page.
+#[total]
+pub fn statement(decl: &ListDecl, q: &ListQuery, tenant: Option<&Tenant>, key: &Hmac) -> Result<Select, ListError>
+    ensures scoped {
+        (s : _) (f : ℕ) (t : _) → result ≡ Ok s → decl.now.tenant ≡ Some f → tenant ≡ Some t
+          → specs.scoped_by s.filter f t.now.account ≡ true
+    }
+{
+    // The cursor is opened before any filter exists, so a refused one drops nothing.
+    let after = match q.page() {
+        Page::After(token) => Some(open_cursor(key, decl, q, token)?),
+        _ => None,
+    };
+    let offset = match q.page() {
+        Page::Number(n) => (*n).saturating_sub(1).saturating_mul(u64::from(q.size())),
+        _ => 0,
+    };
+    let mut parts = base_filter(decl, q, tenant)?;
+    match after {
+        Some(k) => parts.push(after_filter(q.sort(), q.desc(), &k)),
+        None => {}
+    }
+    let dir = if q.desc() { Dir::Desc } else { Dir::Asc };
+    Ok(Select {
+        entity: decl.entity(),
+        filter: Filter::And(parts),
+        order: vec![(col_of(q.sort()), dir)],
+        limit: Some(u64::from(q.size()).saturating_add(1)),
+        offset,
+    })
+}
+
+/// The filter that counts every row of the query (all pages): for `Statement::Count`.
+#[total]
+pub fn count_filter(decl: &ListDecl, q: &ListQuery, tenant: Option<&Tenant>) -> Result<Filter, ListError> {
+    Ok(Filter::And(base_filter(decl, q, tenant)?))
+}
+
+// ---- joined columns -----------------------------------------------------------------------
+
+/// The distinct ids (in first-seen order) that the rows' Ref field `field` points to: what a
+/// lookup statement asks for. Null and non-positive values are skipped; at most `MAX_LOOKUP`.
+#[total]
+pub fn lookup_ids(rows: &[Row], field: usize) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    for row in rows.iter() {
+        if out.len() >= MAX_LOOKUP {
+            break;
+        }
+        match row.get(field) {
+            Some(Value::Int(v)) => {
+                if *v > 0 {
+                    let mut seen = false;
+                    for x in out.iter() {
+                        if *x == *v {
+                            seen = true;
+                        }
+                    }
+                    if !seen {
+                        out.push(*v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The statement that reads the joined rows: `id IN ids` in the referenced entity, with the
+/// tenant comparison of the list the join reads through first. The tenant rule is that list's:
+/// a join through a scoped list needs the `Tenant` (and `finish` made this list scoped too), a
+/// join through an unscoped list refuses one. So a joined cell is never read from a row the
+/// caller could not read through that list directly.
+#[total]
+pub fn lookup_statement(join: &Join, ids: &[i64], tenant: Option<&Tenant>) -> Result<Select, ListError>
+    ensures scoped {
+        (s : _) (f : ℕ) (t : _) → result ≡ Ok s → join.now.tenant ≡ Some f → tenant ≡ Some t
+          → specs.scoped_by s.filter f t.now.account ≡ true
+    }
+    ensures required { (s : _) (f : ℕ) → result ≡ Ok s → join.now.tenant ≡ Some f → tenant ≢ None }
+{
+    if ids.is_empty() || ids.len() > MAX_LOOKUP {
+        return Err(ListError::BadLookup);
+    }
+    let mut parts: Vec<Filter> = Vec::new();
+    match (join.tenant(), tenant) {
+        (Some(field), Some(t)) => match tenant_filter(field, t.account()) {
+            Some(scope) => parts.push(scope),
+            None => return Err(ListError::TenantOutOfRange),
+        },
+        (Some(_), None) => {
+            return Err(ListError::TenantRequired);
+        }
+        (None, Some(_)) => return Err(ListError::TenantUnsupported),
+        (None, None) => {}
+    }
+    let mut values: Vec<Value> = Vec::new();
+    for id in ids.iter() {
+        values.push(Value::Int(*id));
+    }
+    parts.push(Filter::In { col: Col::Id, values });
+    let lookup = Filter::And(parts);
+    Ok(Select {
+        entity: join.entity(),
+        filter: lookup,
+        order: vec![(Col::Id, Dir::Asc)],
+        limit: Some(500),
+        offset: 0,
+    })
+}
+
+// ---- the cursor ------------------------------------------------------------------------------
+
+#[total]
+fn push_u64(out: &mut Vec<u8>, v: u64) {
+    out.push((v >> 56) as u8);
+    out.push(((v >> 48) % 256) as u8);
+    out.push(((v >> 40) % 256) as u8);
+    out.push(((v >> 32) % 256) as u8);
+    out.push(((v >> 24) % 256) as u8);
+    out.push(((v >> 16) % 256) as u8);
+    out.push(((v >> 8) % 256) as u8);
+    out.push((v % 256) as u8);
+}
+
+/// Eight big-endian bytes at `at`.
+#[total]
+fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    let end = match at.checked_add(8) {
+        Some(e) => e,
+        None => return None,
+    };
+    let s = match bytes.get(at..end) {
+        Some(s) => s,
+        None => return None,
+    };
+    match s {
+        [a, b, c, d, e, f, g, h] => Some(
+            u64::from(*a) * 72057594037927936
+                + u64::from(*b) * 281474976710656
+                + u64::from(*c) * 1099511627776
+                + u64::from(*d) * 4294967296
+                + u64::from(*e) * 16777216
+                + u64::from(*f) * 65536
+                + u64::from(*g) * 256
+                + u64::from(*h),
+        ),
+        _ => None,
+    }
+}
+
+/// A sign byte (0 or 1) and the magnitude.
+#[total]
+fn push_i64(out: &mut Vec<u8>, v: i64) {
+    out.push(if v < 0 { 1 } else { 0 });
+    push_u64(out, v.unsigned_abs());
+}
+
+/// What `push_i64` wrote at `at` (9 bytes).
+#[total]
+fn read_i64(bytes: &[u8], at: usize) -> Option<i64> {
+    let sign = match bytes.get(at) {
+        Some(b) => *b,
+        None => return None,
+    };
+    let m = read_u64(bytes, at.checked_add(1)?)?;
+    if sign == 0 {
+        i64::try_from(m).ok()
+    } else if sign == 1 {
+        if m == 9223372036854775808 {
+            Some(i64::MIN)
+        } else {
+            match i64::try_from(m) {
+                Ok(x) => 0i64.checked_sub(x),
+                Err(_) => None,
+            }
+        }
+    } else {
+        None
+    }
+}
+
+/// The bytes that identify a list and an order: version, list name, sort key, direction.
+#[total]
+fn cursor_header(decl: &ListDecl, sort: SortKey, desc: bool) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.push(CURSOR_VERSION);
+    let name = decl.name().as_bytes();
+    out.push(u8::try_from(name.len()).unwrap_or(255));
+    for &b in name {
+        out.push(b);
+    }
+    match sort {
+        SortKey::Id => {
+            out.push(0);
+            out.push(0);
+        }
+        SortKey::Field(f) => {
+            out.push(1);
+            out.push(u8::try_from(f).unwrap_or(255));
+        }
+    }
+    out.push(if desc { 1 } else { 0 });
+    out
+}
+
+/// The cursor payload of `key` for this list and order.
+#[total]
+fn cursor_payload(decl: &ListDecl, sort: SortKey, desc: bool, key: &Key) -> Option<Vec<u8>> {
+    let mut out = cursor_header(decl, sort, desc);
+    push_i64(&mut out, key.id);
+    match &key.value {
+        Value::Int(v) => {
+            out.push(0);
+            push_i64(&mut out, *v);
+        }
+        Value::Text(s) => {
+            out.push(1);
+            for &b in s.as_bytes() {
+                out.push(b);
+            }
+        }
+        _ => return None,
+    }
+    if out.len() > MAX_CURSOR {
+        return None;
+    }
+    Some(out)
+}
+
+/// The next page's query after `last` (the last row shown), with a sealed cursor. `None` if
+/// the row's sort value cannot be carried (longer than the cursor allows): the caller then
+/// offers no next link.
+#[total]
+pub fn next_query(key: &Hmac, decl: &ListDecl, q: &ListQuery, last: &Row) -> Option<ListQuery> {
+    let value = match q.sort() {
+        SortKey::Id => Value::Int(last.id()),
+        SortKey::Field(f) => match last.get(f) {
+            Some(v) => v.clone(),
+            None => return None,
+        },
+    };
+    let payload = cursor_payload(decl, q.sort(), q.desc(), &Key { value, id: last.id() })?;
+    let token = seal(key, &payload);
+    let mut text = String::new();
+    for &b in token.as_slice() {
+        text.push(char::from(b));
+    }
+    Some(q.with_cursor(text))
+}
+
+/// The cursor token's own text (used by `print` and links).
+#[total]
+pub fn next_cursor(key: &Hmac, decl: &ListDecl, q: &ListQuery, last: &Row) -> Option<String> {
+    match next_query(key, decl, q, last) {
+        Some(n) => match n.page() {
+            Page::After(t) => Some(t.clone()),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+/// The position a cursor token stands for, if `key` sealed it for this list and this order
+/// and its value has the sort column's kind.
+#[total]
+pub fn open_cursor(key: &Hmac, decl: &ListDecl, q: &ListQuery, token: &str) -> Result<Key, ListError> {
+    let payload = match unseal(key, token.as_bytes()) {
+        Some(p) => p,
+        None => return Err(ListError::BadCursor),
+    };
+    let header = cursor_header(decl, q.sort(), q.desc());
+    let h = header.len();
+    match payload.get(..h) {
+        Some(p) => {
+            if p != header.as_slice() {
+                return Err(ListError::BadCursor);
+            }
+        }
+        None => return Err(ListError::BadCursor),
+    }
+    let id = match read_i64(&payload, h) {
+        Some(v) => v,
+        None => return Err(ListError::BadCursor),
+    };
+    let (tag, rest) = match payload.get(h.saturating_add(9)..) {
+        Some(r) => match r.split_first() {
+            Some((t, rest)) => (*t, rest),
+            None => return Err(ListError::BadCursor),
+        },
+        None => return Err(ListError::BadCursor),
+    };
+    let value = if tag == 0 {
+        if rest.len() != 9 {
+            return Err(ListError::BadCursor);
+        }
+        match read_i64(rest, 0) {
+            Some(v) => Value::Int(v),
+            None => return Err(ListError::BadCursor),
+        }
+    } else if tag == 1 {
+        match String::from_utf8(rest.to_vec()) {
+            Ok(s) => Value::Text(s),
+            Err(_) => return Err(ListError::BadCursor),
+        }
+    } else {
+        return Err(ListError::BadCursor);
+    };
+    let fits = match q.sort() {
+        SortKey::Id => match &value {
+            Value::Int(v) => *v == id,
+            _ => false,
+        },
+        SortKey::Field(f) => match decl.column(f) {
+            Some(c) => match (&c.kind, &value) {
+                (Kind::Int { .. }, Value::Int(_)) => true,
+                (Kind::Ref, Value::Int(_)) => true,
+                (Kind::Bool, Value::Int(_)) => true,
+                (Kind::Text { .. }, Value::Text(_)) => true,
+                (Kind::Enum { .. }, Value::Text(_)) => true,
+                _ => false,
+            },
+            None => false,
+        },
+    };
+    if !fits {
+        return Err(ListError::BadCursor);
+    }
+    Ok(Key { value, id })
+}

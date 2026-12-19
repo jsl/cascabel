@@ -1,0 +1,23 @@
+-- Proofs for crate `cascabel_deploy`: the default tactic and answers.
+-- Checked by `bazel run //deploy:cascabel_deploy.dev` and `bazel build //deploy:cascabel_deploy`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_deploy.crate.proofs.Lemmas use
+    drop-step, eq_bytes-refl, all_ipv4_chars-step, all_ipv4_chars-end,
+    all_host_bytes-step, all_host_bytes-end, is_trusted-step, is_trusted-end,
+    first_untrusted-step, first_untrusted-end, sorted_asc-step, sorted_asc-end,
+    iota_range-snoc, length-iota, contains-iota, iota-not-past
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc,
+     drop-step, eq_bytes-refl, all_ipv4_chars-step, all_ipv4_chars-end,
+     all_host_bytes-step, all_host_bytes-end, is_trusted-step, is_trusted-end,
+     first_untrusted-step, first_untrusted-end, sorted_asc-step, sorted_asc-end,
+     iota_range-snoc, length-iota, contains-iota, iota-not-past)

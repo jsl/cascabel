@@ -1,0 +1,40 @@
+// cascabel_assets: pure plain-Rattle static asset fingerprinting, MIME classification,
+// cache-control & ETag conditional GET, Accept-Encoding negotiation, and RFC 9110
+// HTTP byte range parsing.
+//
+// - `path`: `AssetPath`, `is_clean_asset_path`, `is_valid_asset_url`, `fingerprint_path`.
+// - `mime`: closed safe MIME table (`mime_for_ext`, `mime_for_path`, `is_compressible`).
+// - `http_meta`: `select_cache_control`, `format_etag`, `etag_matches`, `select_encoding`.
+// - `range`: `ByteRange`, `RangeOutcome`, `parse_single_range`, `Content-Range` formatters.
+// - `manifest`: `AssetEntry`, `AssetManifest`.
+//
+// What a verified build proves is in ../PROOF-STATUS.md. The Rust-dialect HTTP/disk
+// shell (`AssetBundle`) is in ../shell/.
+
+#![targets("x86_64-linux")]
+
+pub mod error;
+pub mod http_meta;
+pub mod manifest;
+pub mod mime;
+pub mod path;
+pub mod range;
+
+pub use error::AssetError;
+pub use http_meta::{
+    accepts_gzip, etag_matches, format_etag, format_etag_from_sha256, is_hex16,
+    is_valid_strong_etag, select_cache_control, select_encoding, Encoding,
+    CACHE_CONTROL_IMMUTABLE, CACHE_CONTROL_REVALIDATE, MAX_ACCEPT_ENCODING_BYTES,
+    MAX_ETAG_BYTES, MAX_IF_NONE_MATCH_BYTES,
+};
+pub use manifest::{AssetEntry, AssetManifest, MAX_MANIFEST_ENTRIES};
+pub use mime::{is_compressible, mime_for_ext, mime_for_path};
+pub use path::{
+    fingerprint_path, has_asset_prefix, is_clean_asset_path, is_safe_path_byte,
+    is_valid_asset_url, is_valid_prefix, AssetPath, FINGERPRINT_DIGEST_BYTES,
+    FINGERPRINT_HEX_LEN, MAX_PATH_BYTES, MAX_PREFIX_BYTES, SHA256_BYTES,
+};
+pub use range::{
+    format_unsatisfiable_content_range, parse_single_range, parse_u64_strict, ByteRange,
+    RangeOutcome, MAX_RANGE_BYTES,
+};

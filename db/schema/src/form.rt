@@ -1,0 +1,134 @@
+//! The HTML-form codec (DESIGN 4.6): field metadata for rendering a form, text to value and
+//! back. Plain Rattle; contracts proved (PROOF-STATUS.md).
+
+use crate::def::{EntityDef, FieldDef, FieldType};
+use crate::row::{IssueCode, Row};
+use crate::value::{hex_text, int_text, parse_hex, parse_int, IntError, Value};
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum InputKind {
+    Number,
+    Checkbox,
+    Text,
+    Select,
+    Hex,
+    Unsupported,
+}
+
+#[derive(Drop, Clone)]
+pub struct FormField {
+    pub name: String,
+    pub kind: InputKind,
+    pub required: bool,
+    /// Numeric bounds (Int, Ref) or byte-length bounds (Text, Blob).
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    /// Enum names.
+    pub options: Vec<String>,
+}
+
+#[total]
+fn len_bound(n: usize) -> Option<i64>
+{
+    i64::try_from(n).ok()
+}
+
+#[total]
+pub fn form_fields(def: &EntityDef) -> Vec<FormField>
+{
+    let mut out: Vec<FormField> = Vec::new();
+    for field in &def.fields {
+        let (kind, min, max, options) = match &field.ty {
+            FieldType::Int { min, max } => (InputKind::Number, Some(*min), Some(*max), Vec::new()),
+            FieldType::Bool => (InputKind::Checkbox, None, None, Vec::new()),
+            FieldType::Real => (InputKind::Unsupported, None, None, Vec::new()),
+            FieldType::Text { min_len, max_len } => (InputKind::Text, len_bound(*min_len), len_bound(*max_len), Vec::new()),
+            FieldType::Blob { max_len } => (InputKind::Hex, Some(0), len_bound(*max_len), Vec::new()),
+            FieldType::Enum { names } => (InputKind::Select, None, None, names.clone()),
+            FieldType::Ref { .. } => (InputKind::Number, Some(1), None, Vec::new()),
+        };
+        out.push(FormField { name: field.name.clone(), kind, required: !field.nullable, min, max, options });
+    }
+    out
+}
+
+#[total]
+fn int_issue(e: IntError) -> IssueCode
+{
+    match e {
+        IntError::Malformed => IssueCode::WrongType,
+        IntError::TooLarge => IssueCode::TooLarge,
+        IntError::TooSmall => IssueCode::TooSmall,
+    }
+}
+
+/// Text to value. "" is Null for a nullable field. Int/Ref: optional '-', digits, no overflow
+/// (TooLarge/TooSmall past i64, WrongType when not a number). Bool: "true"/"on"/"1" and
+/// "false"/"off"/"0", else WrongType. Blob: lowercase hex, else Malformed. Real: Unsupported.
+/// Text and Enum keep the text as is; bounds and enum membership are `validate`'s job.
+/// "" in a non-null Int, Ref or Bool field is Required. "" in a non-null Blob field is the
+/// empty byte string, as "" in a non-null Text field is the empty text.
+#[total]
+pub fn parse_field(field: &FieldDef, text: &str) -> Result<Value, IssueCode>
+    ensures reads { (v : _) → specs.parses_back field.now text.now v → result ≡ Ok v }
+{
+    if text.is_empty() {
+        if field.nullable {
+            return Ok(Value::Null);
+        }
+        match field.ty {
+            FieldType::Text { .. } | FieldType::Enum { .. } | FieldType::Blob { .. } => {}
+            FieldType::Real => return Err(IssueCode::Unsupported),
+            _ => return Err(IssueCode::Required),
+        }
+    }
+    match &field.ty {
+        FieldType::Int { .. } | FieldType::Ref { .. } => match parse_int(text.as_bytes()) {
+            Ok(v) => Ok(Value::Int(v)),
+            Err(e) => Err(int_issue(e)),
+        },
+        FieldType::Bool => match text {
+            "true" | "on" | "1" => Ok(Value::Int(1)),
+            "false" | "off" | "0" => Ok(Value::Int(0)),
+            _ => Err(IssueCode::WrongType),
+        },
+        FieldType::Real => Err(IssueCode::Unsupported),
+        FieldType::Text { .. } | FieldType::Enum { .. } => Ok(Value::Text(String::from(text))),
+        FieldType::Blob { .. } => match parse_hex(text.as_bytes()) {
+            Some(b) => Ok(Value::Blob(b)),
+            None => Err(IssueCode::Malformed),
+        },
+    }
+}
+
+/// The inverse of `parse_field` (S5): Null is "", Int decimal, Bool "true"/"false", Text and
+/// Enum as is, Blob lowercase hex. A Real (unsupported) shows as "". The one exception to the
+/// inverse is an empty Text in a nullable field: it shows as "", which parses as Null.
+#[total]
+pub fn show_field(field: &FieldDef, value: &Value) -> String
+    ensures { specs.field_ok (specs.ty_of field.now.ty) field.now.nullable (specs.val_of value.now) ≡ true → specs.not_real field.now.ty → specs.not_empty_nullable_text field.now value.now → specs.parses_back field.now result value.now }
+{
+    match value {
+        Value::Null => String::new(),
+        Value::Int(v) => match field.ty {
+            FieldType::Bool => String::from(if *v == 0 { "false" } else { "true" }),
+            _ => int_text(*v),
+        },
+        Value::Real(_) => String::new(),
+        Value::Text(s) => s.clone(),
+        Value::Blob(b) => hex_text(b),
+    }
+}
+
+/// `(field name, show_field)` per field, in field order. The id is not included: it is not a
+/// field, and `cast_form` reports a key named `id` as UnknownField.
+#[total]
+pub fn row_to_form(row: &Row) -> Vec<(String, String)>
+{
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (field, value) in row.def().fields.iter().zip(row.values().iter()) {
+        out.push((field.name.clone(), show_field(field, value)));
+    }
+    out
+}

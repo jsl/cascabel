@@ -1,0 +1,101 @@
+// What a reviewer reads: the catalogue, the cookie and the error pages, as a Markdown table
+// and as JSON. Nothing secret is in either (the key is not readable).
+
+use cascabel_core::push_json_string;
+use crate::catalogue::Catalogue;
+use crate::pages::{status_of, ErrorPages};
+use crate::text::{push, push_cell, push_decimal, push_json_field};
+use crate::{ALL_KINDS, FLASH_TTL_SECONDS, MAX_MESSAGES, MAX_SET_COOKIE};
+
+/// The review tables in Markdown: messages, then the cookie, then the error pages.
+#[total]
+pub fn describe_markdown(catalogue: &Catalogue, pages: &ErrorPages) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push(&mut out, b"| message | level | text |\n|---|---|---|\n");
+    for entry in catalogue.entries() {
+        push(&mut out, b"| ");
+        push_cell(&mut out, entry.name().as_bytes());
+        push(&mut out, b" | ");
+        push_cell(&mut out, entry.level().name().as_bytes());
+        push(&mut out, b" | ");
+        push_cell(&mut out, entry.text().as_bytes());
+        push(&mut out, b" |\n");
+    }
+    push(&mut out, b"\n| flash cookie | value |\n|---|---|\n| name | `__Host-flash` |\n");
+    push(&mut out, b"| attributes | `Max-Age=");
+    push_decimal(&mut out, FLASH_TTL_SECONDS);
+    push(&mut out, b"; Path=/; Secure; HttpOnly; SameSite=Lax` (fixed) |\n");
+    push(&mut out, b"| carries | catalogue indices and an expiry, no text |\n");
+    push(&mut out, b"| signed | HMAC-SHA-256 over the payload and the reader's session |\n");
+    push(&mut out, b"| messages per flash | at most ");
+    push_decimal(&mut out, MAX_MESSAGES as u64);
+    push(&mut out, b" |\n| Set-Cookie size | at most ");
+    push_decimal(&mut out, MAX_SET_COOKIE as u64);
+    push(&mut out, b" bytes |\n");
+    push(&mut out, b"\n| error | status | code | page |\n|---|---|---|---|\n");
+    for &kind in ALL_KINDS.as_slice() {
+        push(&mut out, b"| ");
+        push_cell(&mut out, kind.title().as_bytes());
+        push(&mut out, b" | ");
+        push_decimal(&mut out, status_of(kind) as u64);
+        push(&mut out, b" | ");
+        push_cell(&mut out, kind.code().as_bytes());
+        if pages.is_custom(kind) {
+            push(&mut out, b" | the app's own |\n");
+        } else {
+            push(&mut out, b" | default |\n");
+        }
+    }
+    out
+}
+
+/// The same as JSON:
+/// `{"messages":[{"name":..,"level":..,"text":..}],"cookie":{..},"errors":[{"status":..,"code":..,"page":..}]}`.
+#[total]
+pub fn describe_json(catalogue: &Catalogue, pages: &ErrorPages) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push(&mut out, b"{\"messages\":[");
+    let mut first = true;
+    for entry in catalogue.entries() {
+        if !first {
+            out.push(44);
+        }
+        first = false;
+        out.push(123);
+        push_json_field(&mut out, b"name", entry.name().as_bytes());
+        out.push(44);
+        push_json_field(&mut out, b"level", entry.level().name().as_bytes());
+        out.push(44);
+        push_json_field(&mut out, b"text", entry.text().as_bytes());
+        out.push(125);
+    }
+    push(&mut out, b"],\"cookie\":{\"name\":\"__Host-flash\",\"max_age\":");
+    push_decimal(&mut out, FLASH_TTL_SECONDS);
+    push(&mut out, b",\"attributes\":[\"Path=/\",\"Secure\",\"HttpOnly\",\"SameSite=Lax\"],\"max_messages\":");
+    push_decimal(&mut out, MAX_MESSAGES as u64);
+    push(&mut out, b",\"max_set_cookie\":");
+    push_decimal(&mut out, MAX_SET_COOKIE as u64);
+    push(&mut out, b",\"signed\":\"HMAC-SHA-256\",\"bound_to\":\"session\"},\"errors\":[");
+    let mut first_kind = true;
+    for &kind in ALL_KINDS.as_slice() {
+        if !first_kind {
+            out.push(44);
+        }
+        first_kind = false;
+        push(&mut out, b"{\"status\":");
+        push_decimal(&mut out, status_of(kind) as u64);
+        out.push(44);
+        push_json_field(&mut out, b"code", kind.code().as_bytes());
+        out.push(44);
+        push_json_string(&mut out, b"page");
+        out.push(58);
+        if pages.is_custom(kind) {
+            push_json_string(&mut out, b"custom");
+        } else {
+            push_json_string(&mut out, b"default");
+        }
+        out.push(125);
+    }
+    push(&mut out, b"]}");
+    out
+}

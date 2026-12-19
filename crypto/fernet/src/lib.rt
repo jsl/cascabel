@@ -1,0 +1,31 @@
+// cascabel_fernet: read and write tokens in the Fernet format, for data other stacks
+// stored that way (https://github.com/fernet/spec).
+//
+// What it is for: an app taking over data that another stack encrypted with Fernet (fields
+// in a database, values in files) reads it here, and can write it back in the same format
+// while it migrates (or round-trip it in tests). New data should be sealed with
+// cascabel_crypto's `XKey` instead: the AES in this crate is table-based and NOT constant
+// time (see `aes`), which is acceptable for reading stored data and not for a primary cipher.
+// USAGE.md is the guide; PROOF-STATUS.md says what is proved, tested and drafted.
+//
+// Modules:
+//   aes      AES-128 key schedule and block cipher, both directions (FIPS-197)
+//   cbc      CBC mode (NIST SP 800-38A) with PKCS #7 padding
+//   b64      padded base64url over cascabel_crypto's canonical decoder
+//   token    FernetKey, FernetKeys (rotation), Freshness, Iv, Opened, FernetError
+//   declare  FernetKeyDecl: the declaration of a key list and its review row
+//   random   OS randomness for IVs and new keys (Rust dialect: the one IO module)
+//   vectors  the published and derived test vectors, run by the self-check (Rust dialect)
+
+#![targets("x86_64-linux")]
+
+mod aes;
+mod cbc;
+mod b64;
+pub mod token;
+pub mod declare;
+pub mod random;
+pub mod vectors;
+
+pub use token::{FernetError, FernetKey, FernetKeys, Freshness, Iv, Opened, UnixTime, MAX_CLOCK_SKEW};
+pub use declare::{check, describe_rows, load_list, FernetKeyDecl, FernetRow};

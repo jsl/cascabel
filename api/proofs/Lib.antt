@@ -1,0 +1,52 @@
+-- Proofs for crate `cascabel_api`: default tactic.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Answers
+pub mod Lemmas
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_api.crate.proofs.Lemmas use
+    drop-step, eq_bytes-refl, eq_bytes-step, eq_bytes-end, eq_bytes-len,
+    eq_bytes_ci-step, eq_bytes_ci-end, eq_bytes_ci-len,
+    all_origin_auth_bytes-step, all_origin_auth_bytes-end,
+    all_upper_alpha-step, all_upper_alpha-end,
+    all_header_name_bytes-step, all_header_name_bytes-end,
+    contains_bytes-step, contains_bytes-end,
+    contains_bytes_ci-step, contains_bytes_ci-end,
+    all_headers_allowed-step, all_headers_allowed-end,
+    all_valid_origins-snoc, all_valid_methods-snoc, all_valid_headers-snoc,
+    all_lower_hex-step, all_lower_hex-end, all_lower_alnum-snoc, take-drop-snoc,
+    len-drop, len-take-drop, take_drop_all, csk-reassemble,
+    all_text_bytes-step, all_text_bytes-end,
+    all_api_path_bytes-step, all_api_path_bytes-end,
+    field_name_unique-step, field_name_unique-end,
+    all_fields_valid-step, all_fields_valid-end,
+    endpoint_matches-step, endpoint_matches-end,
+    has_dup_endpoint-step, has_dup_endpoint-end,
+    all_endpoints_valid-step, all_endpoints_valid-end
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc,
+     drop-step, eq_bytes-refl, eq_bytes-step, eq_bytes-end, eq_bytes-len,
+     eq_bytes_ci-step, eq_bytes_ci-end, eq_bytes_ci-len,
+     all_origin_auth_bytes-step, all_origin_auth_bytes-end,
+     all_upper_alpha-step, all_upper_alpha-end,
+     all_header_name_bytes-step, all_header_name_bytes-end,
+     contains_bytes-step, contains_bytes-end,
+     contains_bytes_ci-step, contains_bytes_ci-end,
+     all_headers_allowed-step, all_headers_allowed-end,
+     all_valid_origins-snoc, all_valid_methods-snoc, all_valid_headers-snoc,
+     all_lower_hex-step, all_lower_hex-end, all_lower_alnum-snoc, take-drop-snoc,
+     len-drop, len-take-drop, take_drop_all, csk-reassemble,
+    len-drop, len-take-drop, take_drop_all, csk-reassemble,
+     all_text_bytes-step, all_text_bytes-end,
+     all_api_path_bytes-step, all_api_path_bytes-end,
+     field_name_unique-step, field_name_unique-end,
+     all_fields_valid-step, all_fields_valid-end,
+     endpoint_matches-step, endpoint_matches-end,
+     has_dup_endpoint-step, has_dup_endpoint-end,
+     all_endpoints_valid-step, all_endpoints_valid-end)

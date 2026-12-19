@@ -1,0 +1,584 @@
+// cascabel_webhook: signed webhooks, both directions, as plain Rattle.
+//
+// Inbound: an app declares each webhook it accepts as a `WebhookDecl` (the signature,
+// timestamp and optional message-id header names, and how many seconds a timestamp may be off).
+// The request body arrives as a `Body`, which has no accessor at all. The only way to its
+// bytes is `verify`, which hashes the raw bytes (before anything parses them), compares the
+// HMAC-SHA-256 signature in constant time, checks the timestamp window and refuses a replay,
+// and only then builds a `Verified`. So "parsed the body before checking the signature" does
+// not compile, and neither does handing a handler a body that was not checked.
+//
+// Outbound: `sign` makes the same headers for a body the app sends, and `retry_delay` and
+// `delivery_key` give the retry schedule and the idempotency key of a delivery. Moving the
+// bytes (HTTP, the queue) is the shell's job (`fetch/shell/`).
+//
+// HMAC-SHA-256, hex and the constant-time comparison come from `cascabel_authz` (proved there
+// for lengths and `ct_eq ↔ equality`; that SHA-256 is SHA-256 is tested there). What a
+// verified build has checked here is in ../PROOF-STATUS.md.
+
+#![targets("x86_64-linux")]
+
+use cascabel_authz::{ct_eq, hex_encode, Hmac};
+use cascabel_core::{is_token_byte, parse_u64};
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Drop, Clone, Copy)]
+pub enum WebhookError {
+    BadName,
+    BadHeaderName,
+    BadTolerance,
+    BadLimit,
+    MissingSignature,
+    MissingTimestamp,
+    MissingId,
+    BadId,
+    BadTimestamp,
+    Stale,
+    BodyTooLarge,
+    BadSignature,
+    Replayed,
+    ReplayCacheFull,
+}
+
+impl WebhookError {
+    /// The stable code: `webhook.<area>.<reason>`.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            WebhookError::BadName => "webhook.decl.bad_name",
+            WebhookError::BadHeaderName => "webhook.decl.bad_header_name",
+            WebhookError::BadTolerance => "webhook.decl.bad_tolerance",
+            WebhookError::BadLimit => "webhook.decl.bad_limit",
+            WebhookError::MissingSignature => "webhook.verify.missing_signature",
+            WebhookError::MissingTimestamp => "webhook.verify.missing_timestamp",
+            WebhookError::MissingId => "webhook.verify.missing_id",
+            WebhookError::BadId => "webhook.verify.bad_id",
+            WebhookError::BadTimestamp => "webhook.verify.bad_timestamp",
+            WebhookError::Stale => "webhook.verify.stale",
+            WebhookError::BodyTooLarge => "webhook.verify.body_too_large",
+            WebhookError::BadSignature => "webhook.verify.bad_signature",
+            WebhookError::Replayed => "webhook.verify.replayed",
+            WebhookError::ReplayCacheFull => "webhook.verify.replay_cache_full",
+        }
+    }
+
+    /// The HTTP status the shell answers with: 413 for a body over the limit, 401 for a
+    /// signature or timestamp problem, 409 for a replay, 503 when the replay cache is full.
+    #[total]
+    pub fn status(self) -> u16 {
+        match self {
+            WebhookError::BodyTooLarge => 413,
+            WebhookError::Replayed => 409,
+            WebhookError::ReplayCacheFull => 503,
+            _ => 401,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The declaration
+// ---------------------------------------------------------------------------
+
+/// The most a timestamp may be off, in seconds: 1 to 900 (15 minutes).
+pub const MAX_TOLERANCE: u64 = 900;
+pub const DEFAULT_MAX_BODY: usize = 1048576;
+pub const MAX_BODY_CAP: usize = 16777216;
+/// The most bytes of a message id.
+pub const MAX_ID: usize = 128;
+
+/// Lowercases ASCII letters.
+#[total]
+pub fn lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// A header name for a declaration: 1 to 64 token bytes, stored lowercase.
+#[total]
+pub fn header_name(name: &[u8]) -> Option<Vec<u8>> {
+    if name.len() == 0 || name.len() > 64 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    for &b in name {
+        if !is_token_byte(b) {
+            return None;
+        }
+        out.push(lower(b));
+    }
+    Some(out)
+}
+
+/// One webhook an app accepts (and the scheme it signs its own deliveries with). The signed
+/// string is `timestamp "." body`, or `id "." timestamp "." body` when an id header is
+/// declared; the signature is the lowercase hex of its HMAC-SHA-256.
+#[derive(Drop, Clone)]
+pub struct WebhookDecl {
+    name: Vec<u8>,
+    signature_header: Vec<u8>,
+    timestamp_header: Vec<u8>,
+    id_header: Vec<u8>,
+    with_id: bool,
+    tolerance: u64,
+    max_body: usize,
+    ghost window: { (0 < tolerance) × (tolerance ≤ 900) },
+}
+
+impl WebhookDecl {
+    /// `name` is 1 to 40 bytes of `a-z`, `0-9`, `_`; the header names are tokens; the
+    /// tolerance is 1 to 900 seconds. The body limit starts at 1 MiB.
+    #[total]
+    pub fn new(name: &[u8], signature_header: &[u8], timestamp_header: &[u8], tolerance_secs: u64)
+        -> Result<WebhookDecl, WebhookError>
+    {
+        if name.len() == 0 || name.len() > 40 {
+            return Err(WebhookError::BadName);
+        }
+        for &b in name {
+            if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+                return Err(WebhookError::BadName);
+            }
+        }
+        if tolerance_secs == 0 || tolerance_secs > MAX_TOLERANCE {
+            return Err(WebhookError::BadTolerance);
+        }
+        let sig = match header_name(signature_header) {
+            Some(h) => h,
+            None => return Err(WebhookError::BadHeaderName),
+        };
+        let ts = match header_name(timestamp_header) {
+            Some(h) => h,
+            None => return Err(WebhookError::BadHeaderName),
+        };
+        let mut n: Vec<u8> = Vec::new();
+        push_all(&mut n, name);
+        Ok(WebhookDecl {
+            name: n,
+            signature_header: sig,
+            timestamp_header: ts,
+            id_header: Vec::new(),
+            with_id: false,
+            tolerance: tolerance_secs,
+            max_body: DEFAULT_MAX_BODY,
+        })
+    }
+
+    /// Declares a message-id header: the id is signed too (`id "." timestamp "." body`).
+    #[total]
+    pub fn with_id_header(mut self, id_header: &[u8]) -> Result<WebhookDecl, WebhookError> {
+        let h = match header_name(id_header) {
+            Some(h) => h,
+            None => return Err(WebhookError::BadHeaderName),
+        };
+        self.id_header = h;
+        self.with_id = true;
+        Ok(self)
+    }
+
+    /// The most body bytes accepted (1 byte to 16 MiB).
+    #[total]
+    pub fn max_body(mut self, bytes: usize) -> Result<WebhookDecl, WebhookError> {
+        if bytes == 0 || bytes > MAX_BODY_CAP {
+            return Err(WebhookError::BadLimit);
+        }
+        self.max_body = bytes;
+        Ok(self)
+    }
+
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn signature_header(&self) -> &[u8] {
+        self.signature_header.as_slice()
+    }
+
+    #[total]
+    pub fn timestamp_header(&self) -> &[u8] {
+        self.timestamp_header.as_slice()
+    }
+
+    /// The id header, if one is declared.
+    #[total]
+    pub fn id_header(&self) -> Option<&[u8]> {
+        if self.with_id { Some(self.id_header.as_slice()) } else { None }
+    }
+
+    #[total]
+    pub fn tolerance(&self) -> u64
+        ensures { (0 < result) × (result ≤ 900) }
+    {
+        self.tolerance
+    }
+
+    #[total]
+    pub fn body_limit(&self) -> usize {
+        self.max_body
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The signed string
+// ---------------------------------------------------------------------------
+
+/// The bytes that are signed: `[id "."] timestamp "." body`, built from the raw body bytes.
+#[total]
+pub fn canonical(with_id: bool, id: &[u8], timestamp: &[u8], body: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.canonical with_id id.now timestamp.now body.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if with_id {
+        push_all(&mut out, id);
+        out.push(46);
+    }
+    push_all(&mut out, timestamp);
+    out.push(46);
+    push_all(&mut out, body);
+    out
+}
+
+/// The decimal digits of `n`.
+#[total]
+pub fn decimal(n: u64) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut div: u64 = 10000000000000000000;
+    let mut started = false;
+    while div > 0 {
+        let d = (n / div) % 10;
+        if d != 0 || started || div == 1 {
+            out.push(48 + (d as u8));
+            started = true;
+        }
+        div = div / 10;
+    }
+    out
+}
+
+/// Whether `id` is a message id: 1 to 128 token bytes.
+#[total]
+pub fn is_id(id: &[u8]) -> bool {
+    if id.len() == 0 || id.len() > MAX_ID {
+        return false;
+    }
+    for &b in id {
+        if !is_token_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Inbound: the body is opaque until verified
+// ---------------------------------------------------------------------------
+
+/// The raw body of an inbound webhook request, exactly as it arrived. It has no accessor, no
+/// `Clone` and no field anyone else can read: the only way to its bytes is `verify`.
+#[derive(Drop)]
+pub struct Body {
+    bytes: Vec<u8>,
+}
+
+impl Body {
+    #[total]
+    pub fn new(bytes: Vec<u8>) -> Body
+        ensures { result.bytes ≡ bytes }
+    {
+        Body { bytes }
+    }
+
+    /// How many bytes it has (to refuse an oversized body early; the length is not secret).
+    #[total]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+/// A webhook body whose signature, timestamp and freshness were checked: the `Verified<Body>`
+/// a handler receives. Only `verify` constructs one, and its invariants say what was checked.
+#[derive(Drop)]
+pub struct Verified {
+    webhook: Vec<u8>,
+    id: Vec<u8>,
+    timestamp: u64,
+    received_at: u64,
+    tolerance: u64,
+    tag: Vec<u8>,
+    signature: Vec<u8>,
+    body: Vec<u8>,
+    ghost fresh: { (timestamp ≤ received_at + tolerance) × (received_at ≤ timestamp + tolerance) },
+    ghost signed: { specs.hex tag ≡ signature },
+    ghost tagged: { length tag ≡ 32 },
+}
+
+impl Verified {
+    /// The raw bytes, now safe to parse.
+    #[total]
+    pub fn body(&self) -> &[u8]
+        ensures { result.now ≡ self.now.body }
+    {
+        self.body.as_slice()
+    }
+
+    #[total]
+    pub fn into_body(self) -> Vec<u8> {
+        let Verified { webhook: _, id: _, timestamp: _, received_at: _, tolerance: _, tag: _, signature: _, body } = self;
+        body
+    }
+
+    /// The webhook's declared name.
+    #[total]
+    pub fn webhook(&self) -> &[u8] {
+        self.webhook.as_slice()
+    }
+
+    /// The signed message id (empty when the webhook declares no id header).
+    #[total]
+    pub fn id(&self) -> &[u8] {
+        self.id.as_slice()
+    }
+
+    /// The signed timestamp (Unix seconds).
+    #[total]
+    pub fn timestamp(&self) -> u64 {
+        self.timestamp
+    }
+}
+
+/// One accepted signature, kept until its timestamp leaves the window.
+#[derive(Drop, Clone)]
+pub struct Seen {
+    tag: Vec<u8>,
+    timestamp: u64,
+}
+
+/// The signatures accepted within the window, so the same delivery is accepted once. When it
+/// is full of live entries it refuses (`ReplayCacheFull`), never forgets early.
+#[derive(Drop)]
+pub struct ReplayGuard {
+    seen: Vec<Seen>,
+    capacity: usize,
+    ghost bounded: { length seen ≤ capacity },
+}
+
+impl ReplayGuard {
+    /// A guard for at most `capacity` live deliveries (clamped to 1 to 100,000).
+    #[total]
+    pub fn new(capacity: usize) -> ReplayGuard {
+        let c = if capacity == 0 { 1 } else if capacity > 100000 { 100000 } else { capacity };
+        ReplayGuard { seen: Vec::new(), capacity: c }
+    }
+
+    #[total]
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    /// Records `tag` (seen at `timestamp`) unless it is already recorded. Entries whose
+    /// timestamp is more than `tolerance` before `now` are dropped first: they can no longer
+    /// pass the window, so they cannot be replayed.
+    #[total]
+    pub fn admit(&mut self, tag: &[u8], timestamp: u64, now: u64, tolerance: u64) -> Result<(), WebhookError>
+        ensures bounded { length self.new.seen ≤ self.new.capacity }
+    {
+        let mut kept: Vec<Seen> = Vec::new();
+        let mut found = false;
+        let prior = self.seen.as_slice();
+        let mut i: usize = 0;
+        while i < prior.len() {
+            let e = &prior[i];
+            let live = !(now > e.timestamp && now - e.timestamp > tolerance);
+            if live {
+                if cascabel_authz::ct_eq(e.tag.as_slice(), tag) {
+                    found = true;
+                }
+                if kept.len() < self.capacity {
+                    kept.push(e.clone());
+                }
+            }
+            i += 1;
+        }
+        self.seen = kept;
+        if found {
+            return Err(WebhookError::Replayed);
+        }
+        if self.seen.len() >= self.capacity {
+            return Err(WebhookError::ReplayCacheFull);
+        }
+        let mut copy: Vec<u8> = Vec::new();
+        push_all(&mut copy, tag);
+        self.seen.push(Seen { tag: copy, timestamp });
+        Ok(())
+    }
+}
+
+/// Checks an inbound webhook and gives its body. `signature`, `timestamp` and `id` are the
+/// values of the declared headers (empty when absent); `now` is Unix seconds.
+///
+/// In order: the headers are present and well formed; the body is within the limit; the
+/// timestamp is within the tolerance of `now` either way; the HMAC-SHA-256 of the signed
+/// string (built from the raw body bytes) equals the signature, compared in constant time;
+/// and the guard has not seen this signature. Only then is there a `Verified`.
+#[total]
+pub fn verify(decl: &WebhookDecl, key: &Hmac, guard: &mut ReplayGuard, signature: &[u8], timestamp: &[u8], id: &[u8],
+    body: Body, now: u64) -> Result<Verified, WebhookError>
+    ensures fresh {
+        (v : types.Verified) → result ≡ Ok v
+        → (v.timestamp ≤ now + decl.now.tolerance) × (now ≤ v.timestamp + decl.now.tolerance) × (v.received_at ≡ now)
+    }
+    ensures signed { (v : types.Verified) → result ≡ Ok v → specs.hex v.tag ≡ signature.now }
+{
+    let Body { bytes } = body;
+    if signature.len() == 0 {
+        return Err(WebhookError::MissingSignature);
+    }
+    if timestamp.len() == 0 {
+        return Err(WebhookError::MissingTimestamp);
+    }
+    if decl.with_id {
+        if id.len() == 0 {
+            return Err(WebhookError::MissingId);
+        }
+        if !is_id(id) {
+            return Err(WebhookError::BadId);
+        }
+    }
+    if bytes.len() > decl.max_body {
+        return Err(WebhookError::BodyTooLarge);
+    }
+    let ts = match parse_u64(timestamp) {
+        Some(t) => t,
+        None => return Err(WebhookError::BadTimestamp),
+    };
+    let tol = decl.tolerance;
+    if ts > now && ts - now > tol {
+        return Err(WebhookError::Stale);
+    }
+    if now > ts && now - ts > tol {
+        return Err(WebhookError::Stale);
+    }
+    let signed = canonical(decl.with_id, id, timestamp, bytes.as_slice());
+    let tag = key.tag(signed.as_slice());
+    let expected = hex_encode(tag.as_slice());
+    if !ct_eq(expected.as_slice(), signature) {
+        return Err(WebhookError::BadSignature);
+    }
+    match guard.admit(tag.as_slice(), ts, now, tol) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut sig: Vec<u8> = Vec::new();
+    push_all(&mut sig, signature);
+    let mut idv: Vec<u8> = Vec::new();
+    if decl.with_id {
+        push_all(&mut idv, id);
+    }
+    let mut name: Vec<u8> = Vec::new();
+    push_all(&mut name, decl.name.as_slice());
+    Ok(Verified {
+        webhook: name,
+        id: idv,
+        timestamp: ts,
+        received_at: now,
+        tolerance: tol,
+        tag,
+        signature: sig,
+        body: bytes,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Outbound: signing, retry schedule, idempotency keys
+// ---------------------------------------------------------------------------
+
+/// The headers of a signed delivery: the signature (64 hex bytes) and the timestamp text.
+#[derive(Drop, Clone)]
+pub struct Signed {
+    signature: Vec<u8>,
+    timestamp: Vec<u8>,
+}
+
+impl Signed {
+    #[total]
+    pub fn signature(&self) -> &[u8] {
+        self.signature.as_slice()
+    }
+
+    #[total]
+    pub fn timestamp(&self) -> &[u8] {
+        self.timestamp.as_slice()
+    }
+}
+
+/// Signs `body` as `decl` declares, at `timestamp` (Unix seconds), with message id `id` (used
+/// only when the declaration has an id header).
+#[total]
+pub fn sign(decl: &WebhookDecl, key: &Hmac, id: &[u8], timestamp: u64, body: &[u8]) -> Signed {
+    let ts = decimal(timestamp);
+    let signed = canonical(decl.with_id, id, ts.as_slice(), body);
+    let tag = key.tag(signed.as_slice());
+    Signed { signature: hex_encode(tag.as_slice()), timestamp: ts }
+}
+
+/// The most attempts of one delivery.
+pub const MAX_DELIVERY_ATTEMPTS: u32 = 8;
+
+/// How long to wait before attempt `attempt + 1` after attempt `attempt` (1-based) failed:
+/// 10 s, 1 min, 5 min, 30 min, 2 h, 6 h, 12 h; `None` after the 8th attempt (give up).
+#[total]
+pub fn retry_delay(attempt: u32) -> Option<u64>
+    ensures { (d : ℕ) → result ≡ Some d → (10 ≤ d) × (d ≤ 43200) }
+    ensures stops { 8 ≤ attempt → result ≡ None }
+{
+    if attempt == 0 || attempt >= MAX_DELIVERY_ATTEMPTS {
+        if attempt == 0 {
+            return Some(10);
+        }
+        return None;
+    }
+    if attempt == 1 {
+        Some(10)
+    } else if attempt == 2 {
+        Some(60)
+    } else if attempt == 3 {
+        Some(300)
+    } else if attempt == 4 {
+        Some(1800)
+    } else if attempt == 5 {
+        Some(7200)
+    } else if attempt == 6 {
+        Some(21600)
+    } else {
+        Some(43200)
+    }
+}
+
+/// Whether a delivery's answer means "try again later": no answer, 408, 425, 429 or 5xx.
+/// Any other 4xx is permanent; 2xx is delivered.
+#[total]
+pub fn delivery_retryable(status: u16) -> bool {
+    status == 408 || status == 425 || status == 429 || (status >= 500 && status <= 599)
+}
+
+/// A delivery's idempotency key and message id: the lowercase hex of 16 random bytes.
+#[total]
+pub fn delivery_key(random: &[u8]) -> Vec<u8>
+    requires { length random.now ≡ 16 }
+    ensures { length result ≡ 32 }
+{
+    hex_encode(random)
+}

@@ -1,0 +1,70 @@
+//! Field names and display names: what a client's name may become.
+
+use crate::*;
+
+// ---------------------------------------------------------------------------
+// Names: form field names and the display names of uploaded files
+// ---------------------------------------------------------------------------
+
+/// A byte a field name or display name may hold: `[A-Za-z0-9_.-]`.
+#[total]
+pub fn is_name_byte(b: u8) -> bool
+    ensures { result ≡ specs.safe_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45 || b == 46
+}
+
+/// Whether `name` is a field name this framework accepts: 1 to 64 bytes of `[A-Za-z0-9_.-]`.
+#[total]
+pub fn is_field_name(name: &[u8]) -> bool
+    ensures { result ≡ specs.name_ok name.now }
+{
+    let n = name.len();
+    if n == 0 || n > MAX_FIELD_NAME {
+        return false;
+    }
+    for &b in name {
+        if !is_name_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The name a file is shown and downloaded as, made from whatever the client sent: only
+/// the part after the last `/` or `\`; each byte outside `[A-Za-z0-9_.-]` becomes `_` (a
+/// UTF-8 character becomes one `_`); leading dots dropped; at most 100 bytes; `file` if
+/// nothing is left. It never names anything on disk.
+#[total]
+pub fn display_name(client: &[u8]) -> Vec<u8>
+    ensures safe { specs.safe_name result ≡ true }
+{
+    let n = client.len();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if client[i] == 47 || client[i] == 92 {
+            start = i + 1;
+        }
+        i += 1;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut j = start;
+    while j < n && out.len() < MAX_DISPLAY_NAME {
+        let c = client[j];
+        if c < 128 || c >= 192 {
+            let m = if is_name_byte(c) { c } else { 95 };
+            if out.len() > 0 || m != 46 {
+                out.push(m);
+            }
+        }
+        j += 1;
+    }
+    if out.len() == 0 {
+        out.push(102);
+        out.push(105);
+        out.push(108);
+        out.push(101);
+    }
+    out
+}

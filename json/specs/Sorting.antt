@@ -1,0 +1,39 @@
+-- Specs for `bytes_equal`, `key_le`, `sorted_by_key`, and `find_duplicate`.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_elem?, drop, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use ⊤
+from Rattle.cascabel_json.specs.Grammar use JValue
+
+abbrev pub list_le : List ℕ → List ℕ → Bool
+list_le [] _ = true
+list_le (_ ∷ _) [] = false
+list_le (a ∷ xs) (b ∷ ys) = cond (eqb a b) (list_le xs ys) (ltb a b)
+
+abbrev pub count_in : ℕ → List ℕ → ℕ
+count_in _ [] = 0
+count_in x (y ∷ rest) = cond (eqb x y) (suc (count_in x rest)) (count_in x rest)
+
+abbrev pub count_slice : ℕ → List ℕ → ℕ → ℕ → ℕ
+count_slice x l lo hi = count_in x (take (hi - lo) (drop lo l))
+
+abbrev pub Perm : ℕ → List ℕ → Type 0
+Perm n order = (x : ℕ) → x < n → count_in x order ≡ 1
+
+abbrev pub key_of : List (List ℕ × JValue) → ℕ → List ℕ
+key_of ms idx = elim (get_elem? ms idx) [ none ↦ [] | some m ↦ m.0 ]
+
+abbrev pub SortedSlice : List (List ℕ × JValue) → List ℕ → ℕ → ℕ → Type 0
+SortedSlice ms order lo hi =
+    (p q : ℕ) → lo ≤ p → p ≤ q → q < hi
+    → (a b : ℕ) → get_elem? order p ≡ some a → get_elem? order q ≡ some b
+    → list_le (key_of ms a) (key_of ms b) ≡ true
+
+abbrev pub BlocksSorted : List (List ℕ × JValue) → List ℕ → ℕ → ℕ → Type 0
+BlocksSorted ms order width bound =
+    (r : ℕ) → r * width < bound
+    → SortedSlice ms order (r * width) (cond (ltb (r * width + width) bound) (r * width + width) bound)

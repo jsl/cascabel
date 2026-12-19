@@ -1,0 +1,15 @@
+-- Lemmas about the specs that the proofs of src/*.rt need.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.db_query.types use ast-Filter
+from Rattle.cascabel_lists.specs use head_scoped
+
+-- Appending to a list whose head is the tenant comparison keeps it first.
+pub head-push : (xs : List ast-Filter) (y : ast-Filter) (f a : ℕ) → head_scoped xs f a ≡ true
+    → head_scoped (xs ++ (y ∷ [])) f a ≡ true
+head-push [] y f a h = grind (h)
+head-push (x ∷ rest) y f a h = grind (h)

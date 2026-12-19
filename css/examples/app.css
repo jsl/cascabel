@@ -1,0 +1,23 @@
+/* An ordinary stylesheet, written by hand. cascabel_css never rewrites it: assets/ serves
+   these bytes under their fingerprinted name. Classes the app uses from Rattle are declared
+   in minimal.rs under the namespace `card`. */
+
+.card_root {
+  display: flex;
+  gap: 1rem;
+  padding: 1rem;
+  border: 1px solid #2255aa;
+}
+
+.card_root:hover { border-color: #000; }
+
+.card_title { font-weight: bold; margin: 0; }
+
+.card_selected { background: rgb(0, 128, 0); }
+
+@media (max-width: 480px) {
+  .card_root { display: block; }
+}
+
+/* Not used from Rattle: reported by `unused()`, not refused. */
+.card_legacy { color: gray; }

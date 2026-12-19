@@ -1,0 +1,108 @@
+-- Specs for crate `cascabel_fetch`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`, addresses are natural numbers
+-- (IPv4 below 2^32, IPv6 below 2^128). What the proved build checks against these is
+-- listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_core.specs use header_value_ok, is_token_byte
+
+-- ---------------------------------------------------------------------------
+-- Address ranges: the table a reviewer reads
+-- ---------------------------------------------------------------------------
+
+-- `ip` is in the block of `size` addresses that holds `base`: with size = 2^(bits - n),
+-- this is "ip ∈ base/n".
+abbrev pub within : ℕ → ℕ → ℕ → Bool
+within ip base size = eqb (ip / size) (base / size)
+
+abbrev pub v4 : ℕ → ℕ → ℕ → ℕ → ℕ
+v4 a b c d = a * 16777216 + b * 65536 + c * 256 + d
+
+-- RFC 6890 and the IANA IPv4 special-purpose registry, plus multicast and reserved.
+abbrev pub reserved_v4 : ℕ → Bool
+reserved_v4 ip =
+    within ip (v4 0 0 0 0) (2 ^ 24)               -- 0.0.0.0/8        this network
+    || within ip (v4 10 0 0 0) (2 ^ 24)           -- 10.0.0.0/8       private
+    || within ip (v4 100 64 0 0) (2 ^ 22)         -- 100.64.0.0/10    shared address space (CGNAT)
+    || within ip (v4 127 0 0 0) (2 ^ 24)          -- 127.0.0.0/8      loopback
+    || within ip (v4 169 254 0 0) (2 ^ 16)        -- 169.254.0.0/16   link-local (cloud metadata)
+    || within ip (v4 172 16 0 0) (2 ^ 20)         -- 172.16.0.0/12    private
+    || within ip (v4 192 0 0 0) (2 ^ 8)           -- 192.0.0.0/24     IETF protocol assignments
+    || within ip (v4 192 0 2 0) (2 ^ 8)           -- 192.0.2.0/24     documentation (TEST-NET-1)
+    || within ip (v4 192 31 196 0) (2 ^ 8)        -- 192.31.196.0/24  AS112-v4
+    || within ip (v4 192 52 193 0) (2 ^ 8)        -- 192.52.193.0/24  AMT
+    || within ip (v4 192 88 99 0) (2 ^ 8)         -- 192.88.99.0/24   6to4 relay anycast
+    || within ip (v4 192 168 0 0) (2 ^ 16)        -- 192.168.0.0/16   private
+    || within ip (v4 192 175 48 0) (2 ^ 8)        -- 192.175.48.0/24  direct delegation AS112
+    || within ip (v4 198 18 0 0) (2 ^ 17)         -- 198.18.0.0/15    benchmarking
+    || within ip (v4 198 51 100 0) (2 ^ 8)        -- 198.51.100.0/24  documentation (TEST-NET-2)
+    || within ip (v4 203 0 113 0) (2 ^ 8)         -- 203.0.113.0/24   documentation (TEST-NET-3)
+    || within ip (v4 224 0 0 0) (2 ^ 28)          -- 224.0.0.0/4      multicast
+    || within ip (v4 240 0 0 0) (2 ^ 28)          -- 240.0.0.0/4      reserved, and broadcast
+
+-- `a:b::` as a number.
+abbrev pub v6 : ℕ → ℕ → ℕ
+v6 a b = a * 2 ^ 112 + b * 2 ^ 96
+
+-- An allow-list: an IPv4-mapped address (::ffff:0:0/96) is judged as its IPv4 address;
+-- otherwise only global unicast outside the special-purpose blocks inside it is public.
+abbrev pub public_v6 : ℕ → Bool
+public_v6 ip =
+    cond (eqb (ip / 2 ^ 32) 65535)
+      (not (reserved_v4 (ip % 2 ^ 32)))                    -- ::ffff:a.b.c.d
+      (within ip (v6 8192 0) (2 ^ 125)                     -- 2000::/3       global unicast
+        && not (within ip (v6 8193 0) (2 ^ 105))           -- 2001::/23      IETF protocol assignments
+        && not (within ip (v6 8193 3512) (2 ^ 96))         -- 2001:db8::/32  documentation
+        && not (within ip (v6 8194 0) (2 ^ 112))           -- 2002::/16      6to4
+        && not (within ip (v6 16383 0) (2 ^ 108)))         -- 3fff::/20      documentation
+
+-- An endpoint declared internal may reach any address; a public one only a public address.
+abbrev pub address_allowed : Bool → Bool → ℕ → Bool
+address_allowed internal is_v6 ip =
+    internal || cond is_v6 (public_v6 ip) (ltb ip (2 ^ 32) && not (reserved_v4 ip))
+
+-- ---------------------------------------------------------------------------
+-- Byte classes
+-- ---------------------------------------------------------------------------
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+-- A byte of a declared host: a-z 0-9 - .
+abbrev pub is_host_byte : ℕ → Bool
+is_host_byte b = in_range 97 122 b || in_range 48 57 b || eqb b 45 || eqb b 46
+
+abbrev pub all_host : List ℕ → Bool
+all_host [] = true
+all_host (b ∷ rest) = is_host_byte b && all_host rest
+
+-- A byte of a declared path prefix: letters, digits, - . _ ~ /
+abbrev pub is_prefix_byte : ℕ → Bool
+is_prefix_byte b =
+    in_range 97 122 b || in_range 65 90 b || in_range 48 57 b || eqb b 45 || eqb b 46 || eqb b 95
+      || eqb b 126 || eqb b 47
+
+abbrev pub all_prefix : List ℕ → Bool
+all_prefix [] = true
+all_prefix (b ∷ rest) = is_prefix_byte b && all_prefix rest
+
+-- A byte of a request target: unreserved, % / ? = &. Never a space, a control byte or #.
+abbrev pub is_target_byte : ℕ → Bool
+is_target_byte b =
+    in_range 97 122 b || in_range 65 90 b || in_range 48 57 b || eqb b 45 || eqb b 46 || eqb b 95
+      || eqb b 126 || eqb b 37 || eqb b 47 || eqb b 63 || eqb b 61 || eqb b 38
+
+abbrev pub all_target : List ℕ → Bool
+all_target [] = true
+all_target (b ∷ rest) = is_target_byte b && all_target rest
+
+abbrev pub all_token : List ℕ → Bool
+all_token [] = true
+all_token (b ∷ rest) = is_token_byte b && all_token rest
+
+abbrev pub value_ok : List ℕ → Bool
+value_ok v = header_value_ok v

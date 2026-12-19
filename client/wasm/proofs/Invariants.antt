@@ -1,0 +1,170 @@
+-- Loop invariants and termination measures for client_wasm (Bazel verification).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, length, ltb, pos, true, ℕ, ℤ, ⊤,
+    ◌%◌, ◌&&◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌, ◌<◌, ◌<ℤ◌, ◌≤◌, ◌≤ℤ◌, ◌≡◌, ◌++◌, ◌∷◌
+from RattleIntegers.Integer use positive_part
+from Rattle.client_wasm.specs.Encode use leb_u, leb_s_z, leb_s_comp
+from Rattle.client_wasm.crate.given use
+    encode-leb_u32-given, encode-leb_s64-given, encode-push_bytes-given, encode-code_entry-given,
+    put_i64-given, put_str-given, put_value-given, get_i64-given, get_str-given, get_str_bounded-given,
+    lib_wasm-same-given, lib_wasm-impl-Types-sig-given, lib_wasm-h_emit-given,
+    view-matching-given, view-gen_remove-given,
+    link-push_i64-given, link-bytes_same-given, link-impl-Statics-intern-given, link-impl-Statics-lookup-given,
+    stream-string_at-given, stream-zeros-given, stream-read_stream-given
+
+abbrev pub encode-leb_u32 {𝓁} : encode-leb_u32-given {𝓁, _}
+encode-leb_u32 = record {
+  loop-more = λ now.
+    ((now.more ≡ true) → now.out.old ++ leb_u now.x ≡ now.out-initial.old ++ leb_u now.v)
+    × ((now.more ≡ false) → now.out.old ≡ now.out-initial.old ++ leb_u now.v);
+  loop-more-measure = λ now. cond now.more (now.x + 1) 0;
+}
+
+abbrev pub encode-leb_s64 {𝓁} : encode-leb_s64-given {𝓁, _}
+encode-leb_s64 = record {
+  loop-more = λ now.
+    ((now.more ≡ true) →
+      ((pos 0 ≤ℤ now.guard) × (now.guard <ℤ pos 10))
+      × ((leb_s_comp now.x < 2 ^ (63 - 7 * positive_part now.guard))
+         × (now.out.old ++ leb_s_z now.x ≡ now.out-initial.old ++ leb_s_z now.v)))
+    × ((now.more ≡ false) → now.out.old ≡ now.out-initial.old ++ leb_s_z now.v);
+  loop-more-measure = λ now. cond now.more (10 - positive_part now.guard) 0;
+}
+
+abbrev pub encode-push_bytes {𝓁} : encode-push_bytes-given {𝓁, _}
+encode-push_bytes = record {
+  loop-b = λ now. length now.out.old + length now.b-iterator ≡ length now.out-initial.old + length now.bytes.now;
+}
+
+abbrev pub encode-code_entry {𝓁} : encode-code_entry-given {𝓁, _}
+encode-code_entry = record {
+  loop-i = λ now. (now.i ≤ length now.f.now.locals) × (now.runs ≤ now.i);
+  loop-i-measure = λ now. length now.f.locals - now.i;
+  loop-j = λ now. (now.i < now.j) × (now.j ≤ length now.f.now.locals);
+  loop-j-measure = λ now. length now.f.locals - now.j;
+  loop-i-2 = λ now. now.i ≤ length now.f.now.locals;
+  loop-i-2-measure = λ now. length now.f.locals - now.i;
+  loop-j-2 = λ now. (now.i < now.j) × (now.j ≤ length now.f.now.locals);
+  loop-j-2-measure = λ now. length now.f.locals - now.j;
+  loop-ins = λ now. ⊤;
+}
+
+abbrev pub put_i64 {𝓁} : put_i64-given {𝓁, _}
+put_i64 = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-k-measure = λ now. 8 - now.k;
+}
+
+abbrev pub put_str {𝓁} : put_str-given {𝓁, _}
+put_str = record {
+  loop-i = λ now. (now.i ≤ now.n) × (now.n ≤ length now.s.now);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub put_value {𝓁} : put_value-given {𝓁, _}
+put_value = record {
+  loop-i = λ now. (now.i ≤ now.n) × (now.n ≤ length now.xs.now);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i-in-Strs = λ now. (now.i ≤ now.n) × (now.n ≤ length now.xs.now);
+  loop-i-in-Strs-measure = λ now. now.n - now.i;
+}
+
+abbrev pub get_i64 {𝓁} : get_i64-given {𝓁, _}
+get_i64 = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-k-measure = λ now. 8 - now.k;
+}
+
+abbrev pub get_str {𝓁} : get_str-given {𝓁, _}
+get_str = record {
+  loop-i = λ now. now.i ≤ now.len;
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub get_str_bounded {𝓁} : get_str_bounded-given {𝓁, _}
+get_str_bounded = record {
+  loop-i = λ now. now.i ≤ now.len;
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub lib_wasm-same {𝓁} : lib_wasm-same-given {𝓁, _}
+lib_wasm-same = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub lib_wasm-impl-Types-sig {𝓁} : lib_wasm-impl-Types-sig-given {𝓁, _}
+lib_wasm-impl-Types-sig = record {
+  loop-b = λ now. ⊤;
+  loop-b-2 = λ now. ⊤;
+  loop-i = λ now. (now.i ≤ now.n) × (now.n ≤ length now.self.old.spelled) × (now.n < 4294967296);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-b-3 = λ now. ⊤;
+  loop-b-4 = λ now. ⊤;
+}
+
+abbrev pub lib_wasm-h_emit {𝓁} : lib_wasm-h_emit-given {𝓁, _}
+lib_wasm-h_emit = record {
+  loop-k = λ now. now.k ≤ 6;
+  loop-k-measure = λ now. 6 - now.k;
+}
+
+abbrev pub view-matching {𝓁} : view-matching-given {𝓁, _}
+view-matching = record {
+  loop-i = λ now. (now.i ≤ length now.tokens.now) × (length now.ends ≡ now.i);
+  loop-i-measure = λ now. length now.tokens - now.i;
+}
+
+abbrev pub view-gen_remove {𝓁} : view-gen_remove-given {𝓁, _}
+view-gen_remove = record {
+  loop-i = λ now. (now.depth ≤ now.i) × (now.hi_bound ≤ 268435455);
+  loop-i-2 = λ now. ⊤;
+}
+
+abbrev pub link-push_i64 {𝓁} : link-push_i64-given {𝓁, _}
+link-push_i64 = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-k-measure = λ now. 8 - now.k;
+}
+
+abbrev pub link-bytes_same {𝓁} : link-bytes_same-given {𝓁, _}
+link-bytes_same = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub link-impl-Statics-intern {𝓁} : link-impl-Statics-intern-given {𝓁, _}
+link-impl-Statics-intern = record {
+  loop-b = λ now. (now.self.old.base ≡ now.args.self.old.base)
+      × (now.self.old.base + length now.self.old.bytes + length now.b-iterator ≤ 1073741824);
+  loop-b-2 = λ now. ⊤;
+}
+
+abbrev pub link-impl-Statics-lookup {𝓁} : link-impl-Statics-lookup-given {𝓁, _}
+link-impl-Statics-lookup = record {
+  loop-i = λ now. (now.i ≤ length now.self.now.keys) × (now.i ≤ length now.self.now.addrs);
+  loop-i-measure = λ now. length now.self.keys - now.i;
+}
+
+abbrev pub stream-string_at {𝓁} : stream-string_at-given {𝓁, _}
+stream-string_at = record {
+  loop-i = λ now. (now.i ≤ now.n) × (now.a + 4 + now.n ≤ length now.m.now);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub stream-zeros {𝓁} : stream-zeros-given {𝓁, _}
+stream-zeros = record {
+  loop-k = λ now. now.k ≤ 6;
+  loop-k-measure = λ now. 6 - now.k;
+}
+
+abbrev pub stream-read_stream {𝓁} : stream-read_stream-given {𝓁, _}
+stream-read_stream = record {
+  loop-i = λ now. (now.i ≤ now.count) × (now.out_ptr + 24 * now.count ≤ length now.memory.now);
+  loop-i-measure = λ now. now.count - now.i;
+}

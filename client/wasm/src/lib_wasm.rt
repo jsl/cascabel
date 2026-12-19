@@ -1,0 +1,989 @@
+// The fixed helper functions every island module carries (WASM-DESIGN.md
+// §9.2), each a constant instruction list over the layout's addresses, plus
+// the small code builder the other emitters use.
+//
+// Conventions (recorded in specs/Layout.antt):
+// - Int and Bool values are i64; Str, Ints and Strs values are i64 holding a
+//   u32 address of a heap object ([len: u32][bytes], [n: u32][n x i64],
+//   [n: u32][n x u32 address]).
+// - Globals: 0 $bump (arena pointer), 1 $cur (active model region, 0 before
+//   mount), 2 $nout (entries in this call's stream), 3 $mp / 4 $mend (write
+//   pointer and limit while filling a model region or the snapshot blob),
+//   5 $tmp (the address a decoder just produced).
+// - Exhaustion executes `unreachable`; nothing else in a helper can trap
+//   (no load or store leaves memory when the invariants of Layout.antt hold,
+//   no division by zero, no i64 overflow).
+//
+// Each helper's contract is a `Triple` in specs/Layout.antt (named holes).
+
+use crate::ast::{Bin32, Bin64, Func, FuncType, Instr, Rel32, Rel64, ValType};
+
+pub const G_BUMP: u32 = 0;
+pub const G_CUR: u32 = 1;
+pub const G_NOUT: u32 = 2;
+pub const G_MP: u32 = 3;
+pub const G_MEND: u32 = 4;
+pub const G_TMP: u32 = 5;
+pub const GLOBALS: u32 = 6;
+
+pub const F_ALLOC: u32 = 0;
+pub const F_CLAMP: u32 = 1;
+pub const F_MUL: u32 = 2;
+pub const F_DIV: u32 = 3;
+pub const F_REM: u32 = 4;
+pub const F_NUM: u32 = 5;
+pub const F_STREQ: u32 = 6;
+pub const F_CONCAT: u32 = 7;
+pub const F_PUSHI: u32 = 8;
+pub const F_PUSHS: u32 = 9;
+pub const F_REMOVE: u32 = 10;
+pub const F_NTHI: u32 = 11;
+pub const F_NTHS: u32 = 12;
+pub const F_EMIT: u32 = 13;
+pub const F_COPY: u32 = 14;
+pub const F_MRES: u32 = 15;
+pub const F_CPSTR: u32 = 16;
+pub const F_CPINTS: u32 = 17;
+pub const F_CPSTRS: u32 = 18;
+pub const F_DINT: u32 = 19;
+pub const F_DBOOL: u32 = 20;
+pub const F_DSTR: u32 = 21;
+pub const F_DINTS: u32 = 22;
+pub const F_DSTRS: u32 = 23;
+pub const F_EPUT: u32 = 24;
+pub const F_ESTR: u32 = 25;
+pub const F_EINTS: u32 = 26;
+pub const F_ESTRS: u32 = 27;
+pub const F_ISUTF8: u32 = 28;
+pub const F_DREC: u32 = 29;
+pub const F_VALERR: u32 = 30;
+pub const F_ERRISSUE: u32 = 31;
+pub const HELPERS: u32 = 32;
+// Island functions, after the helpers.
+pub const F_EVAL: u32 = 32;
+pub const F_BUILD: u32 = 33;
+pub const F_PATCH: u32 = 34;
+pub const F_COMMIT: u32 = 35;
+pub const F_MOUNT: u32 = 36;
+pub const F_STEP: u32 = 37;
+pub const F_SNAPSHOT: u32 = 38;
+
+pub const MAX_I: i64 = 9007199254740991;
+/// The bound on `Each` instances (§2.4): refs `inst * 4096 + tok` stay below 2^32.
+pub const MAX_INSTANCES: u32 = 1048575;
+
+/// Every address the emitted code uses. Built by `link::layout`.
+#[derive(Clone, Copy)]
+pub struct Lay {
+    pub pages: u32,
+    pub empty: u32,
+    pub payloads: u32,
+    pub in_ptr: u32,
+    pub in_cap: u32,
+    pub out_ptr: u32,
+    pub out_cap: u32,
+    pub region_a: u32,
+    pub region_b: u32,
+    pub model_cap: u32,
+    pub arena: u32,
+    pub arena_end: u32,
+    pub fields: u32,
+    pub msgs: u32,
+    pub nodes: u32,
+    ghost bounds: {
+        pages ≤ 16384
+        × in_ptr + in_cap ≤ 1073741824
+        × out_ptr + out_cap ≤ 1073741824
+        × region_a + model_cap ≤ 1073741824
+        × region_b + model_cap ≤ 1073741824
+        × arena_end ≤ 1073741824
+        × 8 * fields ≤ model_cap
+        × model_cap ≤ 268435456
+        × 24 ≤ in_cap
+        × 24 ≤ out_cap
+        × 8 * nodes < 2 ^ 32
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Code builder
+// ---------------------------------------------------------------------------
+
+#[derive(Drop)]
+pub struct Code {
+    pub params: u32,
+    pub locals: Vec<ValType>,
+    pub body: Vec<Instr>,
+}
+
+impl Code {
+    #[total]
+    pub fn new(params: u32) -> Code {
+        Code { params, locals: Vec::new(), body: Vec::new() }
+    }
+    /// A new local; its index.
+    #[total]
+    pub fn local(&mut self, t: ValType) -> u32 {
+        self.locals.push(t);
+        let idx = self.locals.len() - 1;
+        let total = (self.params as u64) + (idx as u64);
+        if total > 0xFFFF_FFFF { 0xFFFF_FFFF } else { total as u32 }
+    }
+    #[total]
+    pub fn i(&mut self, x: Instr) { self.body.push(x); }
+    #[total]
+    pub fn lg(&mut self, x: u32) { self.body.push(Instr::LocalGet(x)); }
+    #[total]
+    pub fn ls(&mut self, x: u32) { self.body.push(Instr::LocalSet(x)); }
+    #[total]
+    pub fn gg(&mut self, x: u32) { self.body.push(Instr::GlobalGet(x)); }
+    #[total]
+    pub fn gs(&mut self, x: u32) { self.body.push(Instr::GlobalSet(x)); }
+    #[total]
+    pub fn k32(&mut self, v: u32) { self.body.push(Instr::I32Const(v)); }
+    #[total]
+    pub fn k64(&mut self, v: i64) { self.body.push(Instr::I64Const(v.cast_unsigned())); }
+    #[total]
+    pub fn ld32(&mut self, o: u32) { self.body.push(Instr::I32Load(o)); }
+    #[total]
+    pub fn ld64(&mut self, o: u32) { self.body.push(Instr::I64Load(o)); }
+    #[total]
+    pub fn ld8(&mut self, o: u32) { self.body.push(Instr::I32Load8U(o)); }
+    #[total]
+    pub fn st32(&mut self, o: u32) { self.body.push(Instr::I32Store(o)); }
+    #[total]
+    pub fn st64(&mut self, o: u32) { self.body.push(Instr::I64Store(o)); }
+    #[total]
+    pub fn st8(&mut self, o: u32) { self.body.push(Instr::I32Store8(o)); }
+    #[total]
+    pub fn call(&mut self, f: u32) { self.body.push(Instr::Call(f)); }
+    #[total]
+    pub fn if_(&mut self) { self.body.push(Instr::If); }
+    #[total]
+    pub fn else_(&mut self) { self.body.push(Instr::Else); }
+    #[total]
+    pub fn end(&mut self) { self.body.push(Instr::End); }
+    #[total]
+    pub fn block(&mut self) { self.body.push(Instr::Block); }
+    #[total]
+    pub fn loop_(&mut self) { self.body.push(Instr::Loop); }
+    #[total]
+    pub fn br(&mut self, l: u32) { self.body.push(Instr::Br(l)); }
+    #[total]
+    pub fn br_if(&mut self, l: u32) { self.body.push(Instr::BrIf(l)); }
+    #[total]
+    pub fn ret(&mut self) { self.body.push(Instr::Return); }
+    #[total]
+    pub fn trap(&mut self) { self.body.push(Instr::Unreachable); }
+    #[total]
+    pub fn add32(&mut self) { self.body.push(Instr::I32Bin(Bin32::Add)); }
+    #[total]
+    pub fn sub32(&mut self) { self.body.push(Instr::I32Bin(Bin32::Sub)); }
+    #[total]
+    pub fn mul32(&mut self) { self.body.push(Instr::I32Bin(Bin32::Mul)); }
+    #[total]
+    pub fn and32(&mut self) { self.body.push(Instr::I32Bin(Bin32::And)); }
+    #[total]
+    pub fn or32(&mut self) { self.body.push(Instr::I32Bin(Bin32::Or)); }
+    #[total]
+    pub fn rel32(&mut self, r: Rel32) { self.body.push(Instr::I32Rel(r)); }
+    #[total]
+    pub fn rel64(&mut self, r: Rel64) { self.body.push(Instr::I64Rel(r)); }
+    #[total]
+    pub fn bin64(&mut self, b: Bin64) { self.body.push(Instr::I64Bin(b)); }
+    #[total]
+    pub fn eqz32(&mut self) { self.body.push(Instr::I32Eqz); }
+    #[total]
+    pub fn eqz64(&mut self) { self.body.push(Instr::I64Eqz); }
+    #[total]
+    pub fn wrap(&mut self) { self.body.push(Instr::I32WrapI64); }
+    #[total]
+    pub fn ext(&mut self) { self.body.push(Instr::I64ExtendI32U); }
+    /// An i64 truth value (0 / non-zero) to an i32 0 / 1.
+    #[total]
+    pub fn truth(&mut self) { self.eqz64(); self.eqz32(); }
+    /// `local += k` for an i32 local.
+    #[total]
+    pub fn inc(&mut self, x: u32, k: u32) { self.lg(x); self.k32(k); self.add32(); self.ls(x); }
+    /// `if <i32 on the stack> { unreachable }`
+    #[total]
+    pub fn trap_if(&mut self) { self.if_(); self.trap(); self.end(); }
+    /// `if <i32 on the stack> { return k }`
+    #[total]
+    pub fn ret_if(&mut self, k: u32) { self.if_(); self.k32(k); self.ret(); self.end(); }
+
+    #[total]
+    pub fn finish(self, type_ix: u32) -> Func {
+        Func { type_ix, locals: self.locals, body: self.body }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Function types, deduplicated. A signature is spelled with `i` (i32) and
+// `l` (i64): `sig(b"il", b"i")` is (i32, i64) -> i32.
+// ---------------------------------------------------------------------------
+
+#[derive(Drop)]
+pub struct Types {
+    pub list: Vec<FuncType>,
+    spelled: Vec<Vec<u8>>,
+}
+
+#[total]
+fn vt(b: u8) -> ValType {
+    if b == 108 { ValType::I64 } else { ValType::I32 }
+}
+
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+impl Types {
+    #[total]
+    pub fn new() -> Types {
+        Types { list: Vec::new(), spelled: Vec::new() }
+    }
+    #[total]
+    pub fn into_list(self) -> Vec<FuncType> {
+        self.list
+    }
+    #[total]
+    pub fn sig(&mut self, params: &[u8], results: &[u8]) -> u32 {
+        let mut key: Vec<u8> = Vec::new();
+        for &b in params {
+            key.push(b);
+        }
+        key.push(62);
+        for &b in results {
+            key.push(b);
+        }
+        let mut n = self.spelled.len();
+        if n > 0xFFFF_FFFF {
+            n = 0xFFFF_FFFF;
+        }
+        let mut i = 0;
+        while i < n {
+            if same(self.spelled[i].as_slice(), key.as_slice()) {
+                return i as u32;
+            }
+            i += 1;
+        }
+        if self.list.len() >= 0xFFFF_FFFF {
+            return 0xFFFF_FFFF;
+        }
+        let mut ps: Vec<ValType> = Vec::new();
+        for &b in params {
+            ps.push(vt(b));
+        }
+        let mut rs: Vec<ValType> = Vec::new();
+        for &b in results {
+            rs.push(vt(b));
+        }
+        self.list.push(FuncType { params: ps, results: rs });
+        self.spelled.push(key);
+        (self.list.len() - 1) as u32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The helpers, in function-index order.
+// ---------------------------------------------------------------------------
+
+/// alloc(n: i32) -> i32: `n` bytes of the arena; traps when the arena is full.
+#[total]
+fn h_alloc(t: &mut Types, l: &Lay) -> Func {
+    let mut c = Code::new(1);
+    let p = c.local(ValType::I32);
+    c.gg(G_BUMP); c.ls(p);
+    c.lg(0); c.k32(l.arena_end); c.lg(p); c.sub32(); c.rel32(Rel32::GtU); c.trap_if();
+    c.lg(p); c.lg(0); c.add32(); c.gs(G_BUMP);
+    c.lg(p);
+    c.finish(t.sig(b"i", b"i"))
+}
+
+/// clamp(x: i64) -> i64 into ±MAX_INT.
+#[total]
+fn h_clamp(t: &mut Types) -> Func {
+    let mut c = Code::new(1);
+    c.k64(MAX_I); c.lg(0); c.lg(0); c.k64(MAX_I); c.rel64(Rel64::GtS); c.i(Instr::Select); c.ls(0);
+    c.k64(0 - MAX_I); c.lg(0); c.lg(0); c.k64(0 - MAX_I); c.rel64(Rel64::LtS); c.i(Instr::Select);
+    c.finish(t.sig(b"l", b"l"))
+}
+
+/// |x| of local `x` (an in-range i64) onto the stack.
+#[total]
+fn abs_of(c: &mut Code, x: u32) {
+    c.k64(0); c.lg(x); c.bin64(Bin64::Sub); c.lg(x); c.lg(x); c.k64(0); c.rel64(Rel64::LtS); c.i(Instr::Select);
+}
+
+/// mul(a, b) -> i64, saturating, never forming a product above MAX_INT.
+#[total]
+fn h_mul(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let aa = c.local(ValType::I64);
+    let ab = c.local(ValType::I64);
+    c.lg(0); c.eqz64(); c.lg(1); c.eqz64(); c.or32(); c.if_(); c.k64(0); c.ret(); c.end();
+    abs_of(&mut c, 0); c.ls(aa);
+    abs_of(&mut c, 1); c.ls(ab);
+    c.lg(aa); c.k64(MAX_I); c.lg(ab); c.bin64(Bin64::DivS); c.rel64(Rel64::GtS); c.if_();
+    c.lg(0); c.k64(0); c.rel64(Rel64::LtS); c.lg(1); c.k64(0); c.rel64(Rel64::LtS); c.rel32(Rel32::Ne);
+    c.if_(); c.k64(0 - MAX_I); c.ret(); c.end();
+    c.k64(MAX_I); c.ret();
+    c.end();
+    c.lg(0); c.lg(1); c.bin64(Bin64::Mul);
+    c.finish(t.sig(b"ll", b"l"))
+}
+
+/// div / rem: 0 when the divisor is 0, else truncating i64 division.
+#[total]
+fn h_divrem(t: &mut Types, op: Bin64) -> Func {
+    let mut c = Code::new(2);
+    c.lg(1); c.eqz64(); c.if_(); c.k64(0); c.ret(); c.end();
+    c.lg(0); c.lg(1); c.bin64(op);
+    c.finish(t.sig(b"ll", b"l"))
+}
+
+/// num(x: i64, pad: i32) -> Str: decimal of x; with pad = 1, at least two
+/// digits after the sign (`Pad2`), with pad = 0 `Show`.
+#[total]
+fn h_num(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let neg = c.local(ValType::I32);
+    let v = c.local(ValType::I64);
+    let n = c.local(ValType::I32);
+    let len = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    let w = c.local(ValType::I64);
+    let q = c.local(ValType::I32);
+    let z = c.local(ValType::I32);
+    c.lg(0); c.k64(0); c.rel64(Rel64::LtS); c.ls(neg);
+    abs_of(&mut c, 0); c.ls(v);
+    // digit count
+    c.k32(1); c.ls(n); c.lg(v); c.ls(w);
+    c.block(); c.loop_();
+    c.lg(w); c.k64(10); c.rel64(Rel64::LtS); c.br_if(1);
+    c.lg(w); c.k64(10); c.bin64(Bin64::DivS); c.ls(w);
+    c.inc(n, 1);
+    c.br(0);
+    c.end(); c.end();
+    // z = pad && v < 10
+    c.lg(1); c.lg(v); c.k64(10); c.rel64(Rel64::LtS); c.and32(); c.ls(z);
+    c.lg(n); c.lg(neg); c.add32(); c.lg(z); c.add32(); c.ls(len);
+    c.lg(len); c.k32(4); c.add32(); c.call(F_ALLOC); c.ls(p);
+    c.lg(p); c.lg(len); c.st32(0);
+    c.lg(p); c.k32(4); c.add32(); c.lg(len); c.add32(); c.ls(q);
+    // digits, backwards (do-while, so 0 writes one digit)
+    c.lg(v); c.ls(w);
+    c.loop_();
+    c.lg(q); c.k32(1); c.sub32(); c.ls(q);
+    c.lg(q); c.lg(w); c.k64(10); c.bin64(Bin64::RemS); c.wrap(); c.k32(48); c.add32(); c.st8(0);
+    c.lg(w); c.k64(10); c.bin64(Bin64::DivS); c.ls(w);
+    c.lg(w); c.eqz64(); c.eqz32(); c.br_if(0);
+    c.end();
+    c.lg(z); c.if_(); c.lg(q); c.k32(1); c.sub32(); c.ls(q); c.lg(q); c.k32(48); c.st8(0); c.end();
+    c.lg(neg); c.if_(); c.lg(q); c.k32(1); c.sub32(); c.ls(q); c.lg(q); c.k32(45); c.st8(0); c.end();
+    c.lg(p);
+    c.finish(t.sig(b"li", b"i"))
+}
+
+/// str_eq(a, b) -> i32: byte equality of two Str objects.
+#[total]
+fn h_streq(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let n = c.local(ValType::I32);
+    let i = c.local(ValType::I32);
+    c.lg(0); c.lg(1); c.rel32(Rel32::Eq); c.ret_if(1);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.lg(1); c.ld32(0); c.rel32(Rel32::Ne); c.ret_if(0);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(n); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(4); c.lg(1); c.lg(i); c.add32(); c.ld8(4); c.rel32(Rel32::Ne); c.ret_if(0);
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.k32(1);
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// copy(dst, src, n): n bytes, forwards (regions never overlap).
+#[total]
+fn h_copy(t: &mut Types) -> Func {
+    let mut c = Code::new(3);
+    let i = c.local(ValType::I32);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(2); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(0); c.lg(i); c.add32(); c.lg(1); c.lg(i); c.add32(); c.ld8(0); c.st8(0);
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.finish(t.sig(b"iii", b""))
+}
+
+/// concat(a, b) -> Str.
+#[total]
+fn h_concat(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let na = c.local(ValType::I32);
+    let nb = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    c.lg(0); c.ld32(0); c.ls(na);
+    c.lg(1); c.ld32(0); c.ls(nb);
+    c.lg(na); c.lg(nb); c.add32(); c.k32(4); c.add32(); c.call(F_ALLOC); c.ls(p);
+    c.lg(p); c.lg(na); c.lg(nb); c.add32(); c.st32(0);
+    c.lg(p); c.k32(4); c.add32(); c.lg(0); c.k32(4); c.add32(); c.lg(na); c.call(F_COPY);
+    c.lg(p); c.k32(4); c.add32(); c.lg(na); c.add32(); c.lg(1); c.k32(4); c.add32(); c.lg(nb); c.call(F_COPY);
+    c.lg(p);
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// push_i(list, x: i64) / push_s(list, s): a new list with one more element.
+#[total]
+fn h_push(t: &mut Types, wide: bool) -> Func {
+    let w: u32 = if wide { 8 } else { 4 };
+    let mut c = Code::new(2);
+    let n = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.k32(1); c.add32(); c.k32(w); c.mul32(); c.k32(4); c.add32(); c.call(F_ALLOC); c.ls(p);
+    c.lg(p); c.lg(n); c.k32(1); c.add32(); c.st32(0);
+    c.lg(p); c.k32(4); c.add32(); c.lg(0); c.k32(4); c.add32(); c.lg(n); c.k32(w); c.mul32(); c.call(F_COPY);
+    c.lg(p); c.lg(n); c.k32(w); c.mul32(); c.add32(); c.lg(1);
+    if wide { c.st64(4); } else { c.st32(4); }
+    c.lg(p);
+    if wide { c.finish(t.sig(b"il", b"i")) } else { c.finish(t.sig(b"ii", b"i")) }
+}
+
+/// remove(list, i: i64, w: i32) -> list: element `i` dropped; the same list
+/// when `i` is out of range (values are immutable, so sharing is a copy).
+#[total]
+fn h_remove(t: &mut Types) -> Func {
+    let mut c = Code::new(3);
+    let n = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    let ii = c.local(ValType::I32);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(1); c.k64(0); c.rel64(Rel64::LtS); c.lg(1); c.lg(n); c.ext(); c.rel64(Rel64::GeS); c.or32();
+    c.if_(); c.lg(0); c.ret(); c.end();
+    c.lg(1); c.wrap(); c.ls(ii);
+    c.lg(n); c.k32(1); c.sub32(); c.lg(2); c.mul32(); c.k32(4); c.add32(); c.call(F_ALLOC); c.ls(p);
+    c.lg(p); c.lg(n); c.k32(1); c.sub32(); c.st32(0);
+    c.lg(p); c.k32(4); c.add32(); c.lg(0); c.k32(4); c.add32(); c.lg(ii); c.lg(2); c.mul32(); c.call(F_COPY);
+    c.lg(p); c.k32(4); c.add32(); c.lg(ii); c.lg(2); c.mul32(); c.add32();
+    c.lg(0); c.k32(4); c.add32(); c.lg(ii); c.k32(1); c.add32(); c.lg(2); c.mul32(); c.add32();
+    c.lg(n); c.lg(ii); c.sub32(); c.k32(1); c.sub32(); c.lg(2); c.mul32();
+    c.call(F_COPY);
+    c.lg(p);
+    c.finish(t.sig(b"ili", b"i"))
+}
+
+/// nth_i(list, i: i64) -> i64 (0 out of range); nth_s -> Str (EMPTY out of range).
+#[total]
+fn h_nth(t: &mut Types, l: &Lay, wide: bool) -> Func {
+    let mut c = Code::new(2);
+    c.lg(1); c.k64(0); c.rel64(Rel64::LtS); c.lg(1); c.lg(0); c.ld32(0); c.ext(); c.rel64(Rel64::GeS); c.or32();
+    c.if_();
+    if wide { c.k64(0); } else { c.k32(l.empty); }
+    c.ret();
+    c.end();
+    if wide {
+        c.lg(0); c.lg(1); c.wrap(); c.k32(8); c.mul32(); c.add32(); c.ld64(4);
+        c.finish(t.sig(b"il", b"l"))
+    } else {
+        c.lg(0); c.lg(1); c.wrap(); c.k32(4); c.mul32(); c.add32(); c.ld32(4);
+        c.finish(t.sig(b"il", b"i"))
+    }
+}
+
+/// emit(op, a, b, c, d, e): one 24-byte stream entry; traps when OUT is full.
+#[total]
+fn h_emit(t: &mut Types, l: &Lay) -> Func {
+    let mut c = Code::new(6);
+    let p = c.local(ValType::I32);
+    c.gg(G_NOUT); c.k32(l.out_cap / 24); c.rel32(Rel32::GeU); c.trap_if();
+    c.gg(G_NOUT); c.k32(24); c.mul32(); c.k32(l.out_ptr); c.add32(); c.ls(p);
+    let mut k = 0;
+    while k < 6 {
+        c.lg(p); c.lg(k); c.st32(4 * k);
+        k += 1;
+    }
+    c.gg(G_NOUT); c.k32(1); c.add32(); c.gs(G_NOUT);
+    c.finish(t.sig(b"iiiiii", b""))
+}
+
+/// mres(n: i64) -> i32: `n` bytes at $mp; traps past $mend.
+#[total]
+fn h_mres(t: &mut Types) -> Func {
+    let mut c = Code::new(1);
+    let p = c.local(ValType::I32);
+    c.lg(0); c.gg(G_MEND); c.gg(G_MP); c.sub32(); c.ext(); c.rel64(Rel64::GtS); c.trap_if();
+    c.gg(G_MP); c.ls(p);
+    c.gg(G_MP); c.lg(0); c.wrap(); c.add32(); c.gs(G_MP);
+    c.lg(p);
+    c.finish(t.sig(b"l", b"i"))
+}
+
+/// cpstr(s) / cpints(l): the object copied to $mp.
+#[total]
+fn h_cpflat(t: &mut Types, w: u32) -> Func {
+    let mut c = Code::new(1);
+    let n = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    c.lg(0); c.ld32(0); c.k32(w); c.mul32(); c.k32(4); c.add32(); c.ls(n);
+    c.lg(n); c.ext(); c.call(F_MRES); c.ls(p);
+    c.lg(p); c.lg(0); c.lg(n); c.call(F_COPY);
+    c.lg(p);
+    c.finish(t.sig(b"i", b"i"))
+}
+
+/// cpstrs(l): the list and every string copied to $mp.
+#[total]
+fn h_cpstrs(t: &mut Types) -> Func {
+    let mut c = Code::new(1);
+    let n = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    let i = c.local(ValType::I32);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.ext(); c.k64(4); c.bin64(Bin64::Mul); c.k64(4); c.bin64(Bin64::Add); c.call(F_MRES); c.ls(p);
+    c.lg(p); c.lg(n); c.st32(0);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(n); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(p); c.lg(i); c.k32(4); c.mul32(); c.add32();
+    c.lg(0); c.lg(i); c.k32(4); c.mul32(); c.add32(); c.ld32(4); c.call(F_CPSTR);
+    c.st32(4);
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.lg(p);
+    c.finish(t.sig(b"i", b"i"))
+}
+
+/// `end - pos < k` (unsigned) onto the stack, for params pos = 0, end = 1.
+#[total]
+fn short(c: &mut Code, k: u32) {
+    c.lg(1); c.lg(0); c.sub32(); c.k32(k); c.rel32(Rel32::LtU);
+}
+
+/// dint(pos, end, slot) -> pos': an Int (clamped) into slot, or NONE.
+#[total]
+fn h_dint(t: &mut Types) -> Func {
+    let mut c = Code::new(3);
+    short(&mut c, 8); c.ret_if(0xFFFF_FFFF);
+    c.lg(2); c.lg(0); c.ld64(0); c.call(F_CLAMP); c.st64(0);
+    c.lg(0); c.k32(8); c.add32();
+    c.finish(t.sig(b"iii", b"i"))
+}
+
+/// dbool(pos, end, slot) -> pos': one byte, 0 or 1, or NONE.
+#[total]
+fn h_dbool(t: &mut Types) -> Func {
+    let mut c = Code::new(3);
+    let b = c.local(ValType::I32);
+    short(&mut c, 1); c.ret_if(0xFFFF_FFFF);
+    c.lg(0); c.ld8(0); c.ls(b);
+    c.lg(b); c.k32(1); c.rel32(Rel32::GtU); c.ret_if(0xFFFF_FFFF);
+    c.lg(2); c.lg(b); c.ext(); c.st64(0);
+    c.lg(0); c.k32(1); c.add32();
+    c.finish(t.sig(b"iii", b"i"))
+}
+
+/// dstr(pos, end) -> pos': a Str copied to $mp, its address in $tmp; or NONE.
+#[total]
+fn h_dstr(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let n = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    short(&mut c, 4); c.ret_if(0xFFFF_FFFF);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.lg(1); c.lg(0); c.sub32(); c.k32(4); c.sub32(); c.rel32(Rel32::GtU); c.ret_if(0xFFFF_FFFF);
+    c.lg(n); c.ext(); c.k64(4); c.bin64(Bin64::Add); c.call(F_MRES); c.ls(p);
+    c.lg(p); c.lg(0); c.lg(n); c.k32(4); c.add32(); c.call(F_COPY);
+    c.lg(p); c.gs(G_TMP);
+    c.lg(0); c.k32(4); c.add32(); c.lg(n); c.add32();
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// dints(pos, end) -> pos': an Ints (each clamped) to $mp, address in $tmp; or NONE.
+#[total]
+fn h_dints(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let n = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    let i = c.local(ValType::I32);
+    short(&mut c, 4); c.ret_if(0xFFFF_FFFF);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.ext(); c.k64(8); c.bin64(Bin64::Mul);
+    c.lg(1); c.lg(0); c.sub32(); c.k32(4); c.sub32(); c.ext(); c.rel64(Rel64::GtS); c.ret_if(0xFFFF_FFFF);
+    c.lg(n); c.ext(); c.k64(8); c.bin64(Bin64::Mul); c.k64(4); c.bin64(Bin64::Add); c.call(F_MRES); c.ls(p);
+    c.lg(p); c.lg(n); c.st32(0);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(n); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(p); c.lg(i); c.k32(8); c.mul32(); c.add32();
+    c.lg(0); c.lg(i); c.k32(8); c.mul32(); c.add32(); c.ld64(4); c.call(F_CLAMP);
+    c.st64(4);
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.lg(p); c.gs(G_TMP);
+    c.lg(0); c.k32(4); c.add32(); c.lg(n); c.k32(8); c.mul32(); c.add32();
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// dstrs(pos, end) -> pos': a Strs to $mp, address in $tmp; or NONE.
+#[total]
+fn h_dstrs(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let n = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    let i = c.local(ValType::I32);
+    let q = c.local(ValType::I32);
+    short(&mut c, 4); c.ret_if(0xFFFF_FFFF);
+    c.lg(0); c.ld32(0); c.ls(n);
+    // every element takes at least 4 bytes
+    c.lg(n); c.ext(); c.k64(4); c.bin64(Bin64::Mul);
+    c.lg(1); c.lg(0); c.sub32(); c.k32(4); c.sub32(); c.ext(); c.rel64(Rel64::GtS); c.ret_if(0xFFFF_FFFF);
+    c.lg(n); c.ext(); c.k64(4); c.bin64(Bin64::Mul); c.k64(4); c.bin64(Bin64::Add); c.call(F_MRES); c.ls(p);
+    c.lg(p); c.lg(n); c.st32(0);
+    c.lg(0); c.k32(4); c.add32(); c.ls(q);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(n); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(q); c.lg(1); c.call(F_DSTR); c.ls(q);
+    c.lg(q); c.k32(0xFFFF_FFFF); c.rel32(Rel32::Eq); c.ret_if(0xFFFF_FFFF);
+    c.lg(p); c.lg(i); c.k32(4); c.mul32(); c.add32(); c.gg(G_TMP); c.st32(4);
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.lg(p); c.gs(G_TMP);
+    c.lg(q);
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// eput(src, n): n bytes appended at $mp (the snapshot blob); traps past $mend.
+#[total]
+fn h_eput(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    c.lg(1); c.gg(G_MEND); c.gg(G_MP); c.sub32(); c.rel32(Rel32::GtU); c.trap_if();
+    c.gg(G_MP); c.lg(0); c.lg(1); c.call(F_COPY);
+    c.gg(G_MP); c.lg(1); c.add32(); c.gs(G_MP);
+    c.finish(t.sig(b"ii", b""))
+}
+
+/// estr(s) / eints(l): the object as blob bytes.
+#[total]
+fn h_eflat(t: &mut Types, w: u32) -> Func {
+    let mut c = Code::new(1);
+    c.lg(0); c.lg(0); c.ld32(0); c.k32(w); c.mul32(); c.k32(4); c.add32(); c.call(F_EPUT);
+    c.finish(t.sig(b"i", b""))
+}
+
+/// estrs(l): count, then each string.
+#[total]
+fn h_estrs(t: &mut Types) -> Func {
+    let mut c = Code::new(1);
+    let i = c.local(ValType::I32);
+    c.lg(0); c.k32(4); c.call(F_EPUT);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(0); c.ld32(0); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(0); c.lg(i); c.k32(4); c.mul32(); c.add32(); c.ld32(4); c.call(F_ESTR);
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.finish(t.sig(b"i", b""))
+}
+
+#[total]
+fn bad_cont(c: &mut Code, b: u32) {
+    c.lg(b); c.k32(128); c.rel32(Rel32::LtU);
+    c.lg(b); c.k32(191); c.rel32(Rel32::GtU);
+    c.or32();
+}
+
+/// is_utf8(ptr, len) -> i32 (1 if strict UTF-8, 0 otherwise; matches client_expr::wire::is_utf8).
+#[total]
+fn h_isutf8(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let i = c.local(ValType::I32);
+    let b0 = c.local(ValType::I32);
+    let b1 = c.local(ValType::I32);
+    let b2 = c.local(ValType::I32);
+    let b3 = c.local(ValType::I32);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(1); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(0); c.ls(b0);
+    c.lg(b0); c.k32(128); c.rel32(Rel32::LtU); c.if_();
+    c.inc(i, 1);
+    c.else_();
+    // 2-byte: 194..=223
+    c.lg(b0); c.k32(194); c.rel32(Rel32::GeU); c.lg(b0); c.k32(223); c.rel32(Rel32::LeU); c.and32(); c.if_();
+    c.lg(1); c.lg(i); c.sub32(); c.k32(2); c.rel32(Rel32::LtU); c.ret_if(0);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(1); c.ls(b1);
+    bad_cont(&mut c, b1); c.ret_if(0);
+    c.inc(i, 2);
+    c.else_();
+    // 3-byte: 224..=239
+    c.lg(b0); c.k32(224); c.rel32(Rel32::GeU); c.lg(b0); c.k32(239); c.rel32(Rel32::LeU); c.and32(); c.if_();
+    c.lg(1); c.lg(i); c.sub32(); c.k32(3); c.rel32(Rel32::LtU); c.ret_if(0);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(1); c.ls(b1);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(2); c.ls(b2);
+    bad_cont(&mut c, b1); bad_cont(&mut c, b2); c.or32(); c.ret_if(0);
+    c.lg(b0); c.k32(224); c.rel32(Rel32::Eq); c.lg(b1); c.k32(160); c.rel32(Rel32::LtU); c.and32(); c.ret_if(0);
+    c.lg(b0); c.k32(237); c.rel32(Rel32::Eq); c.lg(b1); c.k32(160); c.rel32(Rel32::GeU); c.and32(); c.ret_if(0);
+    c.inc(i, 3);
+    c.else_();
+    // 4-byte: 240..=244
+    c.lg(b0); c.k32(240); c.rel32(Rel32::GeU); c.lg(b0); c.k32(244); c.rel32(Rel32::LeU); c.and32(); c.if_();
+    c.lg(1); c.lg(i); c.sub32(); c.k32(4); c.rel32(Rel32::LtU); c.ret_if(0);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(1); c.ls(b1);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(2); c.ls(b2);
+    c.lg(0); c.lg(i); c.add32(); c.ld8(3); c.ls(b3);
+    bad_cont(&mut c, b1); bad_cont(&mut c, b2); c.or32(); bad_cont(&mut c, b3); c.or32(); c.ret_if(0);
+    c.lg(b0); c.k32(240); c.rel32(Rel32::Eq); c.lg(b1); c.k32(144); c.rel32(Rel32::LtU); c.and32(); c.ret_if(0);
+    c.lg(b0); c.k32(244); c.rel32(Rel32::Eq); c.lg(b1); c.k32(144); c.rel32(Rel32::GeU); c.and32(); c.ret_if(0);
+    c.inc(i, 4);
+    c.else_();
+    c.k32(0); c.ret();
+    c.end();
+    c.end();
+    c.end();
+    c.end();
+    c.br(0);
+    c.end(); c.end();
+    c.k32(1);
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// decode_rec(pos, end, shape_addr) -> rec_slots | 0.
+/// Validates the record blob at [pos, end) against the static shape descriptor
+/// and writes 8-byte field slots in the scratch arena; returns 0 on any failure.
+#[total]
+fn h_drec(t: &mut Types) -> Func {
+    let mut c = Code::new(3);
+    let nf = c.local(ValType::I32);
+    let slots = c.local(ValType::I32);
+    let fi = c.local(ValType::I32);
+    let fd = c.local(ValType::I32);
+    let fk = c.local(ValType::I32);
+    let cap1 = c.local(ValType::I32);
+    let min = c.local(ValType::I64);
+    let max = c.local(ValType::I64);
+    let v64 = c.local(ValType::I64);
+    let n = c.local(ValType::I32);
+    let j = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    let slen = c.local(ValType::I32);
+    let cap2 = c.local(ValType::I32);
+
+    c.lg(2); c.ld32(4); c.ls(nf);
+    c.lg(nf); c.k32(8); c.mul32(); c.call(F_ALLOC); c.ls(slots);
+    c.k32(0); c.ls(fi);
+    c.block(); c.loop_();
+    c.lg(fi); c.lg(nf); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(2); c.k32(8); c.add32(); c.lg(fi); c.k32(24); c.mul32(); c.add32(); c.ls(fd);
+    c.lg(fd); c.ld32(0); c.ls(fk);
+    c.lg(fd); c.ld32(4); c.ls(cap1);
+    c.lg(fd); c.ld64(8); c.ls(min);
+    c.lg(fd); c.ld64(16); c.ls(max);
+    // fk == 0: Int
+    c.lg(fk); c.eqz32(); c.if_();
+    short(&mut c, 8); c.ret_if(0);
+    c.lg(0); c.ld64(0); c.ls(v64);
+    c.lg(v64); c.lg(min); c.rel64(Rel64::LtS); c.lg(v64); c.lg(max); c.rel64(Rel64::GtS); c.or32(); c.ret_if(0);
+    c.lg(slots); c.lg(fi); c.k32(8); c.mul32(); c.add32(); c.lg(v64); c.st64(0);
+    c.inc(0, 8);
+    c.else_();
+    // fk == 1: Bool
+    c.lg(fk); c.k32(1); c.rel32(Rel32::Eq); c.if_();
+    short(&mut c, 1); c.ret_if(0);
+    c.lg(0); c.ld8(0); c.ls(n);
+    c.lg(n); c.k32(1); c.rel32(Rel32::GtU); c.ret_if(0);
+    c.lg(slots); c.lg(fi); c.k32(8); c.mul32(); c.add32(); c.lg(n); c.ext(); c.st64(0);
+    c.inc(0, 1);
+    c.else_();
+    // fk == 2: Str
+    c.lg(fk); c.k32(2); c.rel32(Rel32::Eq); c.if_();
+    short(&mut c, 4); c.ret_if(0);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.lg(cap1); c.rel32(Rel32::GtU);
+    c.lg(n); c.lg(1); c.lg(0); c.sub32(); c.k32(4); c.sub32(); c.rel32(Rel32::GtU);
+    c.or32(); c.ret_if(0);
+    c.lg(0); c.k32(4); c.add32(); c.lg(n); c.call(F_ISUTF8); c.eqz32(); c.ret_if(0);
+    c.lg(slots); c.lg(fi); c.k32(8); c.mul32(); c.add32(); c.lg(0); c.ext(); c.st64(0);
+    c.lg(0); c.k32(4); c.add32(); c.lg(n); c.add32(); c.ls(0);
+    c.else_();
+    // fk == 3: Ints
+    c.lg(fk); c.k32(3); c.rel32(Rel32::Eq); c.if_();
+    short(&mut c, 4); c.ret_if(0);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.lg(cap1); c.rel32(Rel32::GtU); c.ret_if(0);
+    c.lg(n); c.k32(8); c.mul32(); c.lg(1); c.lg(0); c.sub32(); c.k32(4); c.sub32(); c.rel32(Rel32::GtU); c.ret_if(0);
+    c.k32(0); c.ls(j);
+    c.block(); c.loop_();
+    c.lg(j); c.lg(n); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(0); c.lg(j); c.k32(8); c.mul32(); c.add32(); c.ld64(4); c.ls(v64);
+    c.lg(v64); c.lg(min); c.rel64(Rel64::LtS); c.lg(v64); c.lg(max); c.rel64(Rel64::GtS); c.or32(); c.ret_if(0);
+    c.inc(j, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.lg(slots); c.lg(fi); c.k32(8); c.mul32(); c.add32(); c.lg(0); c.ext(); c.st64(0);
+    c.lg(0); c.k32(4); c.add32(); c.lg(n); c.k32(8); c.mul32(); c.add32(); c.ls(0);
+    c.else_();
+    // fk == 4: Strs
+    short(&mut c, 4); c.ret_if(0);
+    c.lg(0); c.ld32(0); c.ls(n);
+    c.lg(n); c.lg(cap1); c.rel32(Rel32::GtU); c.ret_if(0);
+    c.lg(n); c.k32(4); c.mul32(); c.lg(1); c.lg(0); c.sub32(); c.k32(4); c.sub32(); c.rel32(Rel32::GtU); c.ret_if(0);
+    c.lg(fd); c.ld32(8); c.ls(cap2);
+    c.lg(n); c.k32(4); c.mul32(); c.k32(4); c.add32(); c.call(F_ALLOC); c.ls(p);
+    c.lg(p); c.lg(n); c.st32(0);
+    c.inc(0, 4);
+    c.k32(0); c.ls(j);
+    c.block(); c.loop_();
+    c.lg(j); c.lg(n); c.rel32(Rel32::GeU); c.br_if(1);
+    short(&mut c, 4); c.ret_if(0);
+    c.lg(0); c.ld32(0); c.ls(slen);
+    c.lg(slen); c.lg(cap2); c.rel32(Rel32::GtU);
+    c.lg(slen); c.lg(1); c.lg(0); c.sub32(); c.k32(4); c.sub32(); c.rel32(Rel32::GtU);
+    c.or32(); c.ret_if(0);
+    c.lg(0); c.k32(4); c.add32(); c.lg(slen); c.call(F_ISUTF8); c.eqz32(); c.ret_if(0);
+    c.lg(p); c.lg(j); c.k32(4); c.mul32(); c.add32(); c.lg(0); c.st32(4);
+    c.lg(0); c.k32(4); c.add32(); c.lg(slen); c.add32(); c.ls(0);
+    c.inc(j, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.lg(slots); c.lg(fi); c.k32(8); c.mul32(); c.add32(); c.lg(p); c.ext(); c.st64(0);
+    c.end();
+    c.end();
+    c.end();
+    c.end();
+    c.inc(fi, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.lg(0); c.lg(1); c.rel32(Rel32::Ne); c.ret_if(0);
+    c.lg(slots);
+    c.finish(t.sig(b"iii", b"i"))
+}
+
+/// val_err(in_ptr, len) -> in_ptr + 24 | 0.
+/// Validates kind-4 error payload [code: i64][count: u32][count * 3 Strs] with exact length.
+#[total]
+fn h_valerr(t: &mut Types) -> Func {
+    let mut c = Code::new(2);
+    let pos = c.local(ValType::I32);
+    let end = c.local(ValType::I32);
+    let count = c.local(ValType::I32);
+    let i = c.local(ValType::I32);
+    let k = c.local(ValType::I32);
+    let slen = c.local(ValType::I32);
+
+    c.lg(1); c.k32(28); c.rel32(Rel32::LtU); c.ret_if(0);
+    c.lg(0); c.lg(1); c.add32(); c.ls(end);
+    c.lg(0); c.ld32(24); c.ls(count);
+    c.lg(0); c.k32(28); c.add32(); c.ls(pos);
+    // count * 12 > end - pos (in i64 to avoid u32 overflow)
+    c.lg(count); c.ext(); c.k64(12); c.bin64(Bin64::Mul);
+    c.lg(end); c.lg(pos); c.sub32(); c.ext();
+    c.rel64(Rel64::GtS); c.ret_if(0);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(count); c.rel32(Rel32::GeU); c.br_if(1);
+    c.k32(0); c.ls(k);
+    c.block(); c.loop_();
+    c.lg(k); c.k32(3); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(end); c.lg(pos); c.sub32(); c.k32(4); c.rel32(Rel32::LtU); c.ret_if(0);
+    c.lg(pos); c.ld32(0); c.ls(slen);
+    c.lg(slen); c.k32(65536); c.rel32(Rel32::GtU);
+    c.lg(slen); c.lg(end); c.lg(pos); c.sub32(); c.k32(4); c.sub32(); c.rel32(Rel32::GtU);
+    c.or32(); c.ret_if(0);
+    c.lg(pos); c.k32(4); c.add32(); c.lg(slen); c.add32(); c.ls(pos);
+    c.inc(k, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.lg(pos); c.lg(end); c.rel32(Rel32::Ne); c.ret_if(0);
+    c.lg(0); c.k32(24); c.add32();
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// err_issue(err_ptr, target_str) -> Str addr (first matching issue's message, or EMPTY).
+#[total]
+fn h_errissue(t: &mut Types, l: &Lay) -> Func {
+    let mut c = Code::new(2);
+    let count = c.local(ValType::I32);
+    let i = c.local(ValType::I32);
+    let p = c.local(ValType::I32);
+    let p_msg = c.local(ValType::I32);
+
+    c.lg(0); c.eqz32(); c.ret_if(l.empty);
+    c.lg(0); c.ld32(0); c.ls(count);
+    c.lg(0); c.k32(4); c.add32(); c.ls(p);
+    c.k32(0); c.ls(i);
+    c.block(); c.loop_();
+    c.lg(i); c.lg(count); c.rel32(Rel32::GeU); c.br_if(1);
+    c.lg(p); c.k32(4); c.add32(); c.lg(p); c.ld32(0); c.add32(); c.ls(p_msg);
+    c.lg(p_msg); c.k32(4); c.add32(); c.lg(p_msg); c.ld32(0); c.add32(); c.ls(p_msg);
+    c.lg(p); c.lg(1); c.call(F_STREQ); c.if_(); c.lg(p_msg); c.ret(); c.end();
+    c.lg(p_msg); c.k32(4); c.add32(); c.lg(p_msg); c.ld32(0); c.add32(); c.ls(p);
+    c.inc(i, 1);
+    c.br(0);
+    c.end(); c.end();
+    c.k32(l.empty);
+    c.finish(t.sig(b"ii", b"i"))
+}
+
+/// Every helper, in index order (F_ALLOC .. F_ERRISSUE).
+#[total]
+pub fn helpers(t: &mut Types, l: &Lay) -> Vec<Func> {
+    let mut v: Vec<Func> = Vec::new();
+    v.push(h_alloc(t, l));
+    v.push(h_clamp(t));
+    v.push(h_mul(t));
+    v.push(h_divrem(t, Bin64::DivS));
+    v.push(h_divrem(t, Bin64::RemS));
+    v.push(h_num(t));
+    v.push(h_streq(t));
+    v.push(h_concat(t));
+    v.push(h_push(t, true));
+    v.push(h_push(t, false));
+    v.push(h_remove(t));
+    v.push(h_nth(t, l, true));
+    v.push(h_nth(t, l, false));
+    v.push(h_emit(t, l));
+    v.push(h_copy(t));
+    v.push(h_mres(t));
+    v.push(h_cpflat(t, 1));
+    v.push(h_cpflat(t, 8));
+    v.push(h_cpstrs(t));
+    v.push(h_dint(t));
+    v.push(h_dbool(t));
+    v.push(h_dstr(t));
+    v.push(h_dints(t));
+    v.push(h_dstrs(t));
+    v.push(h_eput(t));
+    v.push(h_eflat(t, 1));
+    v.push(h_eflat(t, 8));
+    v.push(h_estrs(t));
+    v.push(h_isutf8(t));
+    v.push(h_drec(t));
+    v.push(h_valerr(t));
+    v.push(h_errissue(t, l));
+    v
+}

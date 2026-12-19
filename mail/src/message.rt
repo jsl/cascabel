@@ -1,0 +1,632 @@
+// The message: typed parts in, RFC 5322 + MIME bytes out.
+//
+// Every header value is written through a `Folded` (see text.rt), so no part of a message,
+// whoever chose it, can add a header line. Every body and attachment is base64 in lines of
+// at most 76 characters, so the message is 7-bit, no body line can be a lone `.`, and no
+// boundary can occur inside a part: boundaries start `=_`, which base64 never writes.
+// Date and Message-ID come from a `Stamp` the caller supplies (a clock and 16 random bytes),
+// so rendering is a pure function and a retry can resend the very same bytes.
+
+use cascabel_core::Html;
+use crate::smtp::{Envelope, MAX_RECIPIENTS};
+use crate::text::{Address, ExtName, Folded, Text, hex_digit, is_utf8};
+use crate::wire::{base64_lines, push_all};
+
+/// The largest attachment, in bytes.
+pub const MAX_ATTACHMENT: usize = 20971520;
+/// The most attachments.
+pub const MAX_ATTACHMENTS: usize = 32;
+/// The most extension headers.
+pub const MAX_EXTRA: usize = 16;
+/// The largest text or HTML body, in bytes.
+pub const MAX_BODY: usize = 4194304;
+/// The latest time a Date can show: 9999-12-31 23:59:59 UTC.
+pub const MAX_UNIX: u64 = 253402300799;
+
+/// A display name (optional) and an address.
+#[derive(Clone, Drop)]
+pub struct Mailbox {
+    name: Option<Text>,
+    address: Address,
+}
+
+impl Mailbox {
+    #[total]
+    pub fn new(address: Address) -> Mailbox {
+        Mailbox { name: None, address }
+    }
+
+    #[total]
+    pub fn named(name: Text, address: Address) -> Mailbox {
+        Mailbox { name: Some(name), address }
+    }
+
+    #[total]
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    #[total]
+    pub fn name(&self) -> Option<&Text> {
+        match &self.name {
+            Some(t) => Some(t),
+            None => None,
+        }
+    }
+}
+
+/// An attachment's media type. The list is closed on purpose; `Octet` is the fallback.
+#[derive(Clone, Copy, Drop)]
+pub enum Media {
+    Pdf,
+    Png,
+    Jpeg,
+    Gif,
+    Csv,
+    PlainText,
+    Calendar,
+    Json,
+    Zip,
+    Octet,
+}
+
+impl Media {
+    /// The MIME type, as written in Content-Type.
+    #[total]
+    pub fn mime(self) -> &'static [u8]
+        ensures clean { specs.no_ctl result.now ≡ true }
+    {
+        match self {
+            Media::Pdf => b"application/pdf",
+            Media::Png => b"image/png",
+            Media::Jpeg => b"image/jpeg",
+            Media::Gif => b"image/gif",
+            Media::Csv => b"text/csv",
+            Media::PlainText => b"text/plain",
+            Media::Calendar => b"text/calendar",
+            Media::Json => b"application/json",
+            Media::Zip => b"application/zip",
+            Media::Octet => b"application/octet-stream",
+        }
+    }
+}
+
+/// A file to attach: its name (a `Text`), its media type and its bytes.
+#[derive(Clone, Drop)]
+pub struct Attachment {
+    name: Text,
+    media: Media,
+    bytes: Vec<u8>,
+}
+
+impl Attachment {
+    /// `None` for more than `MAX_ATTACHMENT` bytes.
+    #[total]
+    pub fn new(name: Text, media: Media, bytes: Vec<u8>) -> Option<Attachment> {
+        if bytes.len() > MAX_ATTACHMENT {
+            return None;
+        }
+        Some(Attachment { name, media, bytes })
+    }
+
+    #[total]
+    pub fn name(&self) -> &Text {
+        &self.name
+    }
+
+    #[total]
+    pub fn media(&self) -> Media {
+        self.media
+    }
+
+    #[total]
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+}
+
+/// A plain-text body: UTF-8 with every line break made CR LF.
+#[derive(Clone, Drop)]
+pub struct PlainBody {
+    bytes: Vec<u8>,
+}
+
+impl PlainBody {
+    /// `None` for bytes that are not UTF-8, or more than `MAX_BODY`. A lone CR or LF becomes
+    /// CR LF.
+    #[total]
+    pub fn new(text: &[u8]) -> Option<PlainBody> {
+        if text.len() > MAX_BODY || !is_utf8(text) {
+            return None;
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        let n = text.len();
+        let mut i: usize = 0;
+        while i < n {
+            let b = text[i];
+            if b == 13 {
+                bytes.push(13);
+                bytes.push(10);
+                if i + 1 < n && text[i + 1] == 10 {
+                    i += 1;
+                }
+            } else if b == 10 {
+                bytes.push(13);
+                bytes.push(10);
+            } else {
+                bytes.push(b);
+            }
+            i += 1;
+        }
+        Some(PlainBody { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+}
+
+/// The body: plain text, or plain text with an HTML alternative. HTML comes only as
+/// cascabel's `Html`, so it was built from typed, escaped parts; an HTML-only message is not
+/// offered. The fields are private, so no raw bytes can pose as HTML.
+#[derive(Drop)]
+pub struct Body {
+    text: PlainBody,
+    html: Option<Vec<u8>>,
+}
+
+impl Body {
+    #[total]
+    pub fn text(t: PlainBody) -> Body {
+        Body { text: t, html: None }
+    }
+
+    /// Not `#[total]`: cascabel_core's `Html::into_bytes` is not marked total (a change
+    /// requested of core).
+    pub fn alternative(t: PlainBody, html: Html) -> Body {
+        Body { text: t, html: Some(html.into_bytes()) }
+    }
+
+    /// The plain-text part.
+    #[total]
+    pub fn plain(&self) -> &PlainBody {
+        &self.text
+    }
+
+    /// Whether there is an HTML alternative.
+    #[total]
+    pub fn has_html(&self) -> bool {
+        match &self.html {
+            Some(_) => true,
+            None => false,
+        }
+    }
+}
+
+/// An extension header.
+#[derive(Clone, Drop)]
+pub struct Extra {
+    name: ExtName,
+    value: Text,
+}
+
+/// What rendering needs from outside: the time (Unix seconds) and 16 random bytes.
+#[derive(Clone, Copy, Drop)]
+pub struct Stamp {
+    pub unix: u64,
+    pub random: [u8; 16],
+}
+
+/// An email message. `Message::new` takes what every message needs; the other parts are
+/// added by consuming builders that refuse (return `None`) past a limit.
+#[derive(Drop)]
+pub struct Message {
+    from: Mailbox,
+    to: Vec<Mailbox>,
+    cc: Vec<Mailbox>,
+    bcc: Vec<Address>,
+    reply_to: Option<Mailbox>,
+    subject: Text,
+    body: Body,
+    attachments: Vec<Attachment>,
+    extra: Vec<Extra>,
+}
+
+impl Message {
+    #[total]
+    pub fn new(from: Mailbox, to: Mailbox, subject: Text, body: Body) -> Message {
+        let mut first: Vec<Mailbox> = Vec::new();
+        first.push(to);
+        Message {
+            from,
+            to: first,
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            reply_to: None,
+            subject,
+            body,
+            attachments: Vec::new(),
+            extra: Vec::new(),
+        }
+    }
+
+    #[total]
+    fn recipients(&self) -> usize {
+        self.to.len().saturating_add(self.cc.len()).saturating_add(self.bcc.len())
+    }
+
+    #[total]
+    pub fn to(self, m: Mailbox) -> Option<Message> {
+        if self.recipients() >= MAX_RECIPIENTS {
+            return None;
+        }
+        let mut s = self;
+        s.to.push(m);
+        Some(s)
+    }
+
+    #[total]
+    pub fn cc(self, m: Mailbox) -> Option<Message> {
+        if self.recipients() >= MAX_RECIPIENTS {
+            return None;
+        }
+        let mut s = self;
+        s.cc.push(m);
+        Some(s)
+    }
+
+    /// A recipient who is in the envelope and in no header.
+    #[total]
+    pub fn bcc(self, a: Address) -> Option<Message> {
+        if self.recipients() >= MAX_RECIPIENTS {
+            return None;
+        }
+        let mut s = self;
+        s.bcc.push(a);
+        Some(s)
+    }
+
+    #[total]
+    pub fn reply_to(self, m: Mailbox) -> Message {
+        let mut s = self;
+        s.reply_to = Some(m);
+        s
+    }
+
+    #[total]
+    pub fn attach(self, a: Attachment) -> Option<Message> {
+        if self.attachments.len() >= MAX_ATTACHMENTS {
+            return None;
+        }
+        let mut s = self;
+        s.attachments.push(a);
+        Some(s)
+    }
+
+    /// An extension header (`X-...`). Standard headers cannot be set this way.
+    #[total]
+    pub fn header(self, name: ExtName, value: Text) -> Option<Message> {
+        if self.extra.len() >= MAX_EXTRA {
+            return None;
+        }
+        let mut s = self;
+        s.extra.push(Extra { name, value });
+        Some(s)
+    }
+
+    #[total]
+    pub fn subject(&self) -> &Text {
+        &self.subject
+    }
+
+    #[total]
+    pub fn from_mailbox(&self) -> &Mailbox {
+        &self.from
+    }
+
+    /// The SMTP envelope: the From address, and every To, Cc and Bcc address.
+    #[total]
+    pub fn envelope(&self) -> Option<Envelope> {
+        let mut all: Vec<Address> = Vec::new();
+        for m in self.to.as_slice() {
+            all.push(m.address.clone());
+        }
+        for m in self.cc.as_slice() {
+            all.push(m.address.clone());
+        }
+        for a in self.bcc.as_slice() {
+            all.push(a.clone());
+        }
+        Envelope::new(self.from.address.clone(), all)
+    }
+
+    /// The message's bytes: headers, a blank line, the MIME body.
+    #[total]
+    pub fn render(&self, stamp: &Stamp) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+
+        let mut date = Folded::new();
+        push_date(&mut date, stamp.unix);
+        push_field(&mut out, b"Date", &date);
+
+        let mut id = Folded::new();
+        id.push_byte(60);
+        id.push_hex(&stamp.random);
+        id.push_byte(46);
+        id.push_decimal(stamp.unix);
+        id.push_byte(64);
+        id.push_domain(self.from.address.domain());
+        id.push_byte(62);
+        push_field(&mut out, b"Message-ID", &id);
+
+        let mut from = Folded::new();
+        push_mailbox(&mut from, &self.from);
+        push_field(&mut out, b"From", &from);
+
+        let mut to = Folded::new();
+        push_list(&mut to, self.to.as_slice());
+        push_field(&mut out, b"To", &to);
+
+        if self.cc.len() > 0 {
+            let mut cc = Folded::new();
+            push_list(&mut cc, self.cc.as_slice());
+            push_field(&mut out, b"Cc", &cc);
+        }
+        match &self.reply_to {
+            Some(m) => {
+                let mut r = Folded::new();
+                push_mailbox(&mut r, m);
+                push_field(&mut out, b"Reply-To", &r);
+            }
+            None => {}
+        }
+
+        let mut subject = Folded::new();
+        subject.push_text(&self.subject, false);
+        push_field(&mut out, b"Subject", &subject);
+
+        for e in self.extra.as_slice() {
+            let mut v = Folded::new();
+            v.push_text(&e.value, false);
+            push_field(&mut out, e.name.as_bytes(), &v);
+        }
+
+        let mut mime = Folded::new();
+        mime.push_clean(b"1.0");
+        push_field(&mut out, b"MIME-Version", &mime);
+
+        if self.attachments.len() == 0 {
+            push_body(&mut out, &self.body, &stamp.random);
+            return out;
+        }
+        let mut ct = Folded::new();
+        ct.push_clean(b"multipart/mixed; boundary=\"");
+        push_boundary(&mut ct, b"=_m_", &stamp.random);
+        ct.push_byte(34);
+        push_field(&mut out, b"Content-Type", &ct);
+        push_all(&mut out, b"\r\n");
+        push_delimiter(&mut out, b"=_m_", &stamp.random, false);
+        push_body(&mut out, &self.body, &stamp.random);
+        for a in self.attachments.as_slice() {
+            push_delimiter(&mut out, b"=_m_", &stamp.random, false);
+            push_attachment(&mut out, a);
+        }
+        push_delimiter(&mut out, b"=_m_", &stamp.random, true);
+        out
+    }
+}
+
+/// `name: value` CR LF.
+#[total]
+fn push_field(out: &mut Vec<u8>, name: &[u8], value: &Folded)
+    requires { specs.all_name name.now ≡ true }
+{
+    push_all(out, name);
+    push_all(out, b": ");
+    push_all(out, value.as_bytes());
+    push_all(out, b"\r\n");
+}
+
+/// `name <address>` or `address`.
+#[total]
+fn push_mailbox(v: &mut Folded, m: &Mailbox) {
+    match &m.name {
+        Some(name) => {
+            v.push_text(name, true);
+            v.push_byte(32);
+            v.push_angle_address(&m.address);
+        }
+        None => v.push_angle_address(&m.address),
+    }
+}
+
+/// Mailboxes separated by `,` and a fold.
+#[total]
+fn push_list(v: &mut Folded, list: &[Mailbox]) {
+    let mut first = true;
+    for m in list {
+        if !first {
+            v.push_byte(44);
+            v.fold();
+        }
+        push_mailbox(v, m);
+        first = false;
+    }
+}
+
+/// A boundary: `prefix` then the hex of the random bytes.
+#[total]
+fn push_boundary(v: &mut Folded, prefix: &[u8], random: &[u8; 16])
+    requires { specs.no_ctl prefix.now ≡ true }
+{
+    v.push_clean(prefix);
+    v.push_hex(random);
+}
+
+/// `--boundary` CR LF, or `--boundary--` CR LF for the close.
+#[total]
+fn push_delimiter(out: &mut Vec<u8>, prefix: &[u8], random: &[u8; 16], close: bool) {
+    push_all(out, b"--");
+    push_all(out, prefix);
+    for &b in random {
+        out.push(hex_digit(b / 16));
+        out.push(hex_digit(b % 16));
+    }
+    if close {
+        push_all(out, b"--");
+    }
+    push_all(out, b"\r\n");
+}
+
+/// The Content-Type and transfer encoding fields, a blank line and the base64 of `bytes`.
+#[total]
+fn push_leaf(out: &mut Vec<u8>, content_type: &[u8], bytes: &[u8])
+    requires { specs.no_ctl content_type.now ≡ true }
+{
+    let mut ct = Folded::new();
+    ct.push_clean(content_type);
+    push_field(out, b"Content-Type", &ct);
+    let mut te = Folded::new();
+    te.push_clean(b"base64");
+    push_field(out, b"Content-Transfer-Encoding", &te);
+    push_all(out, b"\r\n");
+    let encoded = base64_lines(bytes);
+    push_all(out, encoded.as_slice());
+}
+
+/// The body as one part (text) or a multipart/alternative of text and HTML.
+#[total]
+fn push_body(out: &mut Vec<u8>, body: &Body, random: &[u8; 16]) {
+    match &body.html {
+        None => push_leaf(out, b"text/plain; charset=utf-8", body.text.as_bytes()),
+        Some(html) => {
+            let mut ct = Folded::new();
+            ct.push_clean(b"multipart/alternative; boundary=\"");
+            push_boundary(&mut ct, b"=_a_", random);
+            ct.push_byte(34);
+            push_field(out, b"Content-Type", &ct);
+            push_all(out, b"\r\n");
+            push_delimiter(out, b"=_a_", random, false);
+            push_leaf(out, b"text/plain; charset=utf-8", body.text.as_bytes());
+            push_delimiter(out, b"=_a_", random, false);
+            push_leaf(out, b"text/html; charset=utf-8", html.as_slice());
+            push_delimiter(out, b"=_a_", random, true);
+        }
+    }
+}
+
+/// An attachment part. The file name goes in RFC 2231 form (`filename*=utf-8''...`, every
+/// byte outside letters, digits and `.-_` percent-encoded).
+#[total]
+fn push_attachment(out: &mut Vec<u8>, a: &Attachment) {
+    let mut ct = Folded::new();
+    ct.push_clean(a.media.mime());
+    push_field(out, b"Content-Type", &ct);
+    let mut cd = Folded::new();
+    cd.push_clean(b"attachment; filename*=utf-8''");
+    for &b in a.name.as_bytes() {
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 46 || b == 45 || b == 95 {
+            cd.push_byte(b);
+        } else {
+            cd.push_byte(37);
+            cd.push_byte(upper_hex(b / 16));
+            cd.push_byte(upper_hex(b % 16));
+        }
+    }
+    push_field(out, b"Content-Disposition", &cd);
+    let mut te = Folded::new();
+    te.push_clean(b"base64");
+    push_field(out, b"Content-Transfer-Encoding", &te);
+    push_all(out, b"\r\n");
+    let encoded = base64_lines(a.bytes.as_slice());
+    push_all(out, encoded.as_slice());
+}
+
+/// An uppercase hex digit.
+#[total]
+fn upper_hex(v: u8) -> u8
+    requires { v < 16 }
+    ensures { specs.ctl result ≡ false }
+{
+    if v < 10 { 48 + v } else { 55 + v }
+}
+
+/// Whether `y` is a leap year.
+#[total]
+fn leap(y: u64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+/// The days of month `m` (0 = January) of year `y`.
+#[total]
+fn month_days(y: u64, m: usize) -> u64 {
+    if m == 1 {
+        if leap(y) { 29 } else { 28 }
+    } else if m == 3 || m == 5 || m == 8 || m == 10 {
+        30
+    } else {
+        31
+    }
+}
+
+/// RFC 5322 §3.3 date-time in UTC: `Fri, 18 Dec 2026 12:00:00 +0000`. Times after
+/// `MAX_UNIX` show as `MAX_UNIX`.
+#[total]
+pub fn push_date(v: &mut Folded, unix: u64) {
+    let t = if unix > MAX_UNIX { MAX_UNIX } else { unix };
+    let mut days = t / 86400;
+    let secs = t % 86400;
+    let weekday = ((days + 4) % 7) as usize;
+    let mut y: u64 = 1970;
+    while y < 9999 {
+        let year: u64 = if leap(y) { 366 } else { 365 };
+        if days < year {
+            break;
+        }
+        days -= year;
+        y += 1;
+    }
+    let mut m: usize = 0;
+    while m < 11 {
+        let month = month_days(y, m);
+        if days < month {
+            break;
+        }
+        days -= month;
+        m += 1;
+    }
+    v.push_clean(day_name(weekday));
+    v.push_clean(b", ");
+    v.push_decimal(days + 1);
+    v.push_byte(32);
+    v.push_clean(month_name(m));
+    v.push_byte(32);
+    v.push_padded(y, 4);
+    v.push_byte(32);
+    v.push_padded(secs / 3600, 2);
+    v.push_byte(58);
+    v.push_padded(secs / 60 % 60, 2);
+    v.push_byte(58);
+    v.push_padded(secs % 60, 2);
+    v.push_clean(b" +0000");
+}
+
+/// A day's three-letter name (0 = Sunday).
+#[total]
+fn day_name(w: usize) -> &'static [u8]
+    ensures clean { specs.no_ctl result.now ≡ true }
+{
+    if w == 0 { b"Sun" } else if w == 1 { b"Mon" } else if w == 2 { b"Tue" } else if w == 3 { b"Wed" }
+    else if w == 4 { b"Thu" } else if w == 5 { b"Fri" } else { b"Sat" }
+}
+
+/// A month's three-letter name (0 = January).
+#[total]
+fn month_name(m: usize) -> &'static [u8]
+    ensures clean { specs.no_ctl result.now ≡ true }
+{
+    if m == 0 { b"Jan" } else if m == 1 { b"Feb" } else if m == 2 { b"Mar" } else if m == 3 { b"Apr" }
+    else if m == 4 { b"May" } else if m == 5 { b"Jun" } else if m == 6 { b"Jul" } else if m == 7 { b"Aug" }
+    else if m == 8 { b"Sep" } else if m == 9 { b"Oct" } else if m == 10 { b"Nov" } else { b"Dec" }
+}

@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The foreign surface of cascabel_tls: an extern "Rust" block over //tls/rust. Its contracts are
+# axioms; a proved binary above it lists "cascabel_tls_ffi" in `axioms` (tls/AXIOMS.md).
+rattle_library(
+    name = "cascabel_tls_ffi",
+    rust_deps = ["//tls/rust:cascabel_tls_rs"],
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,63 @@
+-- Specs for crate `cascabel_scope_rule`. Contracts in src/lib.rt name these as `specs.NAME`.
+--
+-- The vocabulary is db_query's statement model (its generated types): a scoped filter is the
+-- db_query `Filter` value `And[Cmp(Field account, Eq, Int tenant), caller's filter]`, so what
+-- db_query has proved about rendering (the value is a bound parameter, never SQL text) applies.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleGenerated.Prelude use ℤ, Option, None, Some, Bool, true, false, eqb, ◌&&◌
+from std.List use List, [], ◌∷◌
+from native.List use get_elem?
+from Rattle.db_query.types use ast-Col, ast-Filter, ast-Filter-list-back
+from Rattle.db_schema.types use value-Value, check-CmpOp
+from Rattle.cascabel_scope_rule.types use Mark, EntityClass, ClassSlot
+
+-- The mark of entity `i`; None outside the declaration.
+abbrev pub mark_at : List Mark → ℕ → Option Mark
+mark_at ms i = get_elem? ms i
+
+-- The value of field `i` of a row; None outside the row.
+abbrev pub value_at : List value-Value → ℕ → Option value-Value
+value_at vs i = get_elem? vs i
+
+abbrev pub int : ℤ → value-Value
+int z = value-Value.Int z
+
+-- The tenant predicate: `account_field = ?` with the account as the bound value.
+abbrev pub pred : ℕ → ℤ → ast-Filter
+pred field account = ast-Filter.Cmp (ast-Col.Field field) check-CmpOp.Eq (value-Value.Int account)
+
+-- The guarded filter: the tenant predicate and'ed onto the caller's filter, in that order.
+abbrev pub guarded : ℕ → ℤ → ast-Filter → ast-Filter
+guarded field account f = ast-Filter.And (ast-Filter-list-back (pred field account ∷ f ∷ []))
+
+-- `id = ?`.
+abbrev pub id_is : ℤ → ast-Filter
+id_is id = ast-Filter.Cmp ast-Col.Id check-CmpOp.Eq (value-Value.Int id)
+
+abbrev pub same_class : EntityClass → EntityClass → Bool
+same_class (EntityClass.Owned x) (EntityClass.Owned y) = eqb x y
+same_class EntityClass.Global EntityClass.Global = true
+same_class EntityClass.System EntityClass.System = true
+same_class _ _ = false
+
+abbrev pub class_mark : EntityClass → Mark
+class_mark (EntityClass.Owned a) = Mark.Owned a
+class_mark EntityClass.Global = Mark.Global
+class_mark EntityClass.System = Mark.Global
+
+abbrev pub slot_at : List ClassSlot → ℕ → Option ClassSlot
+slot_at ss i = get_elem? ss i
+
+abbrev pub class_at : List EntityClass → ℕ → Option EntityClass
+class_at cs i = get_elem? cs i
+
+abbrev pub slots_ok : List ClassSlot → Bool
+slots_ok [] = true
+slots_ok (ClassSlot.Assigned _ ∷ rest) = slots_ok rest
+slots_ok (_ ∷ _) = false
+
+abbrev pub marks_list : List ClassSlot → List Mark
+marks_list [] = []
+marks_list (ClassSlot.Assigned c ∷ rest) = class_mark c ∷ marks_list rest
+marks_list (_ ∷ rest) = marks_list rest

@@ -1,0 +1,20 @@
+//! cascabel_civil: dates, times, instants, durations and fixed UTC offsets, with ISO 8601 and
+//! RFC 3339 text, as plain Rattle with contracts. Time zones with transitions are the sibling
+//! crate `cascabel_civil_tz` (civil/tz/); the clock and `describe` are in `cascabel_civil_shell`
+//! (civil/shell/).
+//!
+//! Dates are proleptic Gregorian, 0001-01-01 to 9999-12-31; there are no leap seconds. Every
+//! value of every type here is valid: the fields are private and each constructor checks. What
+//! a verified build proves is listed in ../PROOF-STATUS.md; an unproved build skips all of it
+//! and has no run-time bounds or overflow checks in this crate.
+
+#![targets("x86_64-linux")]
+
+pub mod error;
+pub mod date;
+pub mod time;
+pub mod text;
+
+pub use error::CivilError;
+pub use date::{Date, Weekday, Ymd, IsoWeek};
+pub use time::{Time, DateTime, Instant, Duration, Offset};

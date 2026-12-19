@@ -1,0 +1,581 @@
+//! One connection to the server: TLS negotiation (when configured), the bounded message reader,
+//! start-up and authentication, and the pipeline runner (Parse/Bind/Describe/Execute per step,
+//! one Sync).
+//!
+//! TLS: with `PgConfig::with_tls`, the first bytes sent are SSLRequest and exactly ONE byte of
+//! answer is read (so nothing a man in the middle appends after it can be taken as a
+//! plaintext reply: it reaches the TLS handshake and fails it). `S` runs the handshake through
+//! the configured `PgTls` with the configured server name, and the stream must then report
+//! itself encrypted. `N` is refused unless `dangerously_plaintext` was set as well; any other
+//! answer is refused.
+//!
+//! After any transport or protocol error the connection is marked broken and every later call
+//! is `Io`: a half-read reply can never be mistaken for the answer to the next request.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use db_query::DbError;
+use db_schema::Value;
+use db_postgres_wire::frame::{self, Auth, Column, ErrorFields, Split, SslAnswer};
+use db_postgres_wire::scram::client_first;
+use db_postgres_wire::value::{decode_value, encode_param};
+
+use crate::config::PgConfig;
+use crate::stream::{PgStream, PlainStream};
+
+/// One statement of a pipeline: its text (rendered from a `Statement`, or one of the fixed
+/// texts), its parameters, and each parameter's type OID.
+pub(crate) struct Step {
+    pub sql: String,
+    pub params: Vec<Value>,
+    pub types: Vec<u32>,
+}
+
+impl Step {
+    /// A fixed text without parameters.
+    pub fn fixed(sql: &str) -> Step {
+        Step { sql: sql.to_string(), params: Vec::new(), types: Vec::new() }
+    }
+    pub fn with(sql: &str, params: Vec<Value>, types: Vec<u32>) -> Step {
+        Step { sql: sql.to_string(), params, types }
+    }
+}
+
+/// What one step returned.
+pub(crate) struct StepOut {
+    pub rows: Vec<Vec<Value>>,
+    pub changed: u64,
+}
+
+/// Where start-up authentication stands. Each server request is accepted only in the state
+/// that expects it, so a server cannot skip a step or restart the exchange.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthState {
+    /// Nothing sent yet beyond the StartupMessage.
+    Start,
+    /// SASLInitialResponse sent; waiting for SASLContinue.
+    ScramFirstSent,
+    /// SASLResponse (client-final) sent; waiting for SASLFinal with the server signature.
+    ScramFinalSent,
+    /// The server signature was verified: the server knows the password.
+    ScramVerified,
+    /// A cleartext password was sent (only when explicitly allowed): the server proved nothing.
+    CleartextSent,
+    /// AuthenticationOk accepted.
+    Done,
+}
+
+/// Why a pipeline failed.
+pub(crate) enum PipeError {
+    /// The server refused step `step` with an ErrorResponse; the connection is fine.
+    Server { step: usize, fields: ErrorFields },
+    /// Transport, protocol or decoding failure (the connection may be broken).
+    Db(DbError),
+}
+
+pub(crate) struct Wire {
+    stream: Box<dyn PgStream>,
+    /// The TLS handshake completed and the stream reports itself encrypted.
+    encrypted: bool,
+    buf: Vec<u8>,
+    max_body: usize,
+    /// Set by any transport or protocol error; then every call is refused.
+    broken: bool,
+    /// The last ReadyForQuery status: `I`, `T` or `E`.
+    pub status: u8,
+    /// `read_timeout`: the most one call (start-up, a pipeline, a simple query) may wait for
+    /// its whole reply, not just for each socket read.
+    read_timeout: Duration,
+    /// When the current call's reply must be complete; set by `arm`.
+    deadline: Instant,
+}
+
+fn io(text: &str) -> DbError {
+    DbError::Io(text.to_string())
+}
+
+impl Wire {
+    /// Connects, authenticates and waits for the first ReadyForQuery.
+    pub fn open(config: &PgConfig, addrs: &[SocketAddr]) -> Result<Wire, DbError> {
+        let timeout = Duration::from_millis(u64::from(config.connect_timeout_ms));
+        let mut last = String::from("no address");
+        let mut stream: Option<TcpStream> = None;
+        for a in addrs.iter() {
+            match TcpStream::connect_timeout(a, timeout) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(e) => last = format!("cannot connect to the database server: {}", e),
+            }
+        }
+        let tcp = match stream {
+            Some(s) => s,
+            None => return Err(DbError::Io(last)),
+        };
+        let _ = tcp.set_nodelay(true);
+        let read = Duration::from_millis(u64::from(config.read_timeout_ms));
+        if tcp.set_read_timeout(Some(read)).is_err() || tcp.set_write_timeout(Some(read)).is_err() {
+            return Err(io("cannot set socket timeouts"));
+        }
+        let (stream, encrypted) = Wire::negotiate(config, tcp, read)?;
+        let mut wire = Wire {
+            stream,
+            encrypted,
+            buf: Vec::new(),
+            max_body: config.max_message_bytes,
+            broken: false,
+            status: b'I',
+            read_timeout: read,
+            deadline: Instant::now() + read,
+        };
+        wire.start(config)?;
+        Ok(wire)
+    }
+
+    /// SSLRequest and the handshake when TLS is configured; otherwise the TCP stream as is.
+    fn negotiate(config: &PgConfig, mut tcp: TcpStream, read: Duration) -> Result<(Box<dyn PgStream>, bool), DbError> {
+        let tls = match &config.tls {
+            Some(t) => t.clone(),
+            None => return Ok((Box::new(PlainStream::new(tcp)), false)),
+        };
+        if let Err(e) = tcp.write_all(&frame::ssl_request()) {
+            return Err(DbError::Io(format!("write to the database server: {}", e)));
+        }
+        // Exactly one byte: anything after it belongs to the TLS handshake.
+        let mut answer = [0u8; 1];
+        match tcp.read(&mut answer) {
+            Ok(1) => {}
+            Ok(_) => return Err(io("the database server closed the connection at SSLRequest")),
+            Err(e) => return Err(DbError::Io(format!("no answer to SSLRequest: {}", e))),
+        }
+        match frame::ssl_answer(answer[0]) {
+            SslAnswer::Accept => {}
+            SslAnswer::Refuse => {
+                if config.dangerously_plaintext {
+                    return Ok((Box::new(PlainStream::new(tcp)), false));
+                }
+                return Err(io("the database server refused TLS (answered N to SSLRequest); refused, no downgrade to plaintext (see dangerously_plaintext)"));
+            }
+            SslAnswer::Bad => return Err(io("the database server gave no valid answer to SSLRequest; refused")),
+        }
+        let stream = match tls.handshake(tcp, config.tls_server_name(), read) {
+            Ok(s) => s,
+            Err(e) => return Err(DbError::Io(format!("TLS handshake with the database server failed: {}", e))),
+        };
+        if !stream.encrypted() {
+            return Err(io("the TLS layer returned a stream that is not encrypted; refused"));
+        }
+        Ok((stream, true))
+    }
+
+    /// Whether the connection is encrypted (TLS handshake completed and verified).
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    /// Starts the clock for one call: its whole reply must arrive within `read_timeout`.
+    fn arm(&mut self) {
+        self.deadline = Instant::now() + self.read_timeout;
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    fn fail(&mut self, e: DbError) -> DbError {
+        self.broken = true;
+        e
+    }
+
+    pub fn send(&mut self, bytes: &[u8]) -> Result<(), DbError> {
+        if self.broken {
+            return Err(io("the database connection is broken"));
+        }
+        match self.stream.send_all(bytes) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.fail(DbError::Io(format!("write to the database server: {}", e)))),
+        }
+    }
+
+    /// The next backend message: its type byte and body.
+    pub fn recv(&mut self) -> Result<(u8, Vec<u8>), DbError> {
+        if self.broken {
+            return Err(io("the database connection is broken"));
+        }
+        loop {
+            match frame::split(&self.buf, self.max_body) {
+                Split::Frame { tag, start, end } => {
+                    let body = self.buf[start..end].to_vec();
+                    self.buf.drain(..end);
+                    return Ok((tag, body));
+                }
+                Split::TooLarge => return Err(self.fail(io("a server message is larger than max_message_bytes"))),
+                Split::Bad => return Err(self.fail(io("malformed server message length"))),
+                Split::Need => {}
+            }
+            // The socket timeout is what is left of the call's deadline, so a server that
+            // trickles bytes or sends endless notices cannot hold the call past it.
+            let now = Instant::now();
+            if now >= self.deadline {
+                return Err(self.fail(io("timed out waiting for the database server")));
+            }
+            let left = self.deadline - now;
+            let left = if left < Duration::from_millis(1) { Duration::from_millis(1) } else { left };
+            if self.stream.set_read_timeout(left).is_err() {
+                return Err(self.fail(io("cannot set socket timeouts")));
+            }
+            let mut chunk = [0u8; 16384];
+            match self.stream.recv(&mut chunk) {
+                Ok(0) => return Err(self.fail(io("the database server closed the connection"))),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(e) => {
+                    let k = e.kind();
+                    let what = if k == std::io::ErrorKind::WouldBlock || k == std::io::ErrorKind::TimedOut {
+                        "timed out waiting for the database server".to_string()
+                    } else {
+                        format!("read from the database server: {}", e)
+                    };
+                    return Err(self.fail(DbError::Io(what)));
+                }
+            }
+        }
+    }
+
+    fn send_frame(&mut self, built: Result<Vec<u8>, frame::WireError>) -> Result<(), DbError> {
+        match built {
+            Ok(bytes) => self.send(&bytes),
+            Err(e) => Err(DbError::Misuse(format!("cannot encode a message: {}", e.code()))),
+        }
+    }
+
+    /// StartupMessage, authentication, then ParameterStatus/BackendKeyData up to ReadyForQuery.
+    fn start(&mut self, config: &PgConfig) -> Result<(), DbError> {
+        let params = vec![
+            ("user".to_string(), config.user.clone()),
+            ("database".to_string(), config.database.clone()),
+            ("client_encoding".to_string(), "UTF8".to_string()),
+            ("application_name".to_string(), "cascabel-db".to_string()),
+        ];
+        self.arm();
+        self.send_frame(frame::startup(&params))?;
+        // With a password configured the server must PROVE it knows the password (the SCRAM
+        // server signature) before AuthenticationOk is accepted: without TLS that signature is
+        // the only evidence that this is the real server. A server that answers "trust" (or an
+        // impostor on the port) is refused. The one opt-out is `allow_cleartext_password`,
+        // which by its nature proves nothing. Without a password, AuthenticationOk at once
+        // (trust) is accepted: the caller chose not to authenticate.
+        let mut state = AuthState::Start;
+        let mut scram_client = None;
+        let mut scram_verifier = None;
+        // The server must report client_encoding UTF8 (PostgreSQL always reports it at
+        // start-up): text is decoded as UTF-8.
+        let mut utf8 = false;
+        loop {
+            let (tag, body) = self.recv()?;
+            match tag {
+                b'R' => {
+                    let auth = match frame::decode_auth(&body) {
+                        Some(a) => a,
+                        None => return Err(self.fail(io("malformed authentication request"))),
+                    };
+                    match auth {
+                        Auth::Ok => {
+                            let proven = match state {
+                                AuthState::ScramVerified | AuthState::CleartextSent => true,
+                                AuthState::Start => config.password.is_none(),
+                                _ => false,
+                            };
+                            if !proven {
+                                return Err(self.fail(io(if state == AuthState::Start {
+                                    "server accepted the connection without SCRAM authentication although a password is configured (a server set to trust, or not the real server); refused"
+                                } else {
+                                    "server skipped the SCRAM server signature; refused"
+                                })));
+                            }
+                            state = AuthState::Done;
+                        }
+                        Auth::Cleartext => {
+                            if state != AuthState::Start {
+                                return Err(self.fail(io("unexpected cleartext password request")));
+                            }
+                            if !config.allow_cleartext_password {
+                                return Err(self.fail(io("server asked for a cleartext password; refused (see allow_cleartext_password)")));
+                            }
+                            let built = match &config.password {
+                                Some(p) => frame::password(p.bytes()),
+                                None => return Err(self.fail(io("server asked for a password and none is configured"))),
+                            };
+                            self.send_frame(built)?;
+                            state = AuthState::CleartextSent;
+                        }
+                        Auth::Md5 => return Err(self.fail(io("server asked for MD5 password authentication; refused (use scram-sha-256)"))),
+                        Auth::Sasl(mechanisms) => {
+                            if state != AuthState::Start {
+                                return Err(self.fail(io("unexpected SASL request")));
+                            }
+                            let offered = mechanisms.iter().any(|m| m.as_slice() == b"SCRAM-SHA-256");
+                            if !offered {
+                                return Err(self.fail(io("server offers no SASL mechanism this client supports (SCRAM-SHA-256 without channel binding)")));
+                            }
+                            if config.password.is_none() {
+                                return Err(self.fail(io("server asked for a password and none is configured")));
+                            }
+                            let mut raw = [0u8; 18];
+                            if cascabel_crypto::random::fill(&mut raw).is_err() {
+                                return Err(self.fail(io("no OS randomness for the SCRAM nonce")));
+                            }
+                            let nonce = cascabel_crypto::base64_encode(&raw);
+                            let (client, message) = match client_first(b"", &nonce) {
+                                Ok(x) => x,
+                                Err(e) => return Err(self.fail(DbError::Io(format!("SCRAM: {}", e.code())))),
+                            };
+                            scram_client = Some(client);
+                            state = AuthState::ScramFirstSent;
+                            self.send_frame(frame::sasl_initial(b"SCRAM-SHA-256", &message))?;
+                        }
+                        Auth::SaslContinue(data) => {
+                            if state != AuthState::ScramFirstSent {
+                                return Err(self.fail(io("unexpected SASL continue")));
+                            }
+                            let client = match scram_client.take() {
+                                Some(c) => c,
+                                None => return Err(self.fail(io("unexpected SASL continue"))),
+                            };
+                            let password = match &config.password {
+                                Some(p) => p.bytes(),
+                                None => return Err(self.fail(io("no password configured"))),
+                            };
+                            let (verifier, message) = match client.client_final(&data, password) {
+                                Ok(x) => x,
+                                Err(e) => return Err(self.fail(DbError::Io(format!("SCRAM: {}", e.code())))),
+                            };
+                            scram_verifier = Some(verifier);
+                            state = AuthState::ScramFinalSent;
+                            self.send_frame(frame::sasl_response(&message))?;
+                        }
+                        Auth::SaslFinal(data) => {
+                            if state != AuthState::ScramFinalSent {
+                                return Err(self.fail(io("unexpected SASL final")));
+                            }
+                            let verifier = match scram_verifier.take() {
+                                Some(v) => v,
+                                None => return Err(self.fail(io("unexpected SASL final"))),
+                            };
+                            if let Err(e) = verifier.verify(&data) {
+                                return Err(self.fail(DbError::Io(format!("SCRAM: {}", e.code()))));
+                            }
+                            state = AuthState::ScramVerified;
+                        }
+                        Auth::Other(code) => {
+                            return Err(self.fail(DbError::Io(format!("unsupported authentication request {}", code))));
+                        }
+                    }
+                }
+                b'E' => {
+                    let text = match frame::decode_error(&body) {
+                        Some(f) => format!("postgres {}: {}", f.code, f.message),
+                        None => "malformed error response during start-up".to_string(),
+                    };
+                    return Err(self.fail(DbError::Io(text)));
+                }
+                b'S' => {
+                    if let Some((name, value)) = frame::decode_parameter_status(&body) {
+                        if name.as_slice() == b"client_encoding" {
+                            if value.as_slice() != b"UTF8" {
+                                return Err(self.fail(io("server did not accept client_encoding UTF8")));
+                            }
+                            utf8 = true;
+                        }
+                    }
+                }
+                b'K' | b'N' | b'v' => {}
+                b'Z' => {
+                    if state != AuthState::Done {
+                        return Err(self.fail(io("ready before authentication")));
+                    }
+                    if !utf8 {
+                        return Err(self.fail(io("server did not report client_encoding UTF8")));
+                    }
+                    self.status = match frame::decode_ready(&body) {
+                        Some(s) => s,
+                        None => return Err(self.fail(io("malformed ReadyForQuery"))),
+                    };
+                    return Ok(());
+                }
+                _ => return Err(self.fail(io("unexpected message during start-up"))),
+            }
+        }
+    }
+
+    /// Sends every step (Parse, Bind, Describe portal, Execute) and one Sync, then reads to
+    /// ReadyForQuery. Outside BEGIN the steps form one implicit transaction that commits at the
+    /// Sync, or rolls back if a step failed; after a failed step the server skips the rest.
+    pub fn pipeline(&mut self, steps: &[Step]) -> Result<Vec<StepOut>, PipeError> {
+        let mut out: Vec<u8> = Vec::new();
+        for s in steps.iter() {
+            let parse = match frame::parse(&s.sql, &s.types) {
+                Ok(b) => b,
+                Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Parse: {}", e.code())))),
+            };
+            let params: Vec<Option<Vec<u8>>> = s.params.iter().map(encode_param).collect();
+            let bind = match frame::bind(&params) {
+                Ok(b) => b,
+                Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Bind: {}", e.code())))),
+            };
+            out.extend_from_slice(&parse);
+            out.extend_from_slice(&bind);
+            out.extend_from_slice(&frame::describe_portal());
+            out.extend_from_slice(&frame::execute());
+        }
+        out.extend_from_slice(&frame::sync());
+        self.arm();
+        if let Err(e) = self.send(&out) {
+            return Err(PipeError::Db(e));
+        }
+        self.read_results(steps.len())
+    }
+
+    fn read_results(&mut self, expected: usize) -> Result<Vec<StepOut>, PipeError> {
+        let mut outs: Vec<StepOut> = Vec::new();
+        let mut columns: Vec<Column> = Vec::new();
+        let mut rows: Vec<Vec<Value>> = Vec::new();
+        let mut failed: Option<(usize, ErrorFields)> = None;
+        let mut decode_failure: Option<DbError> = None;
+        loop {
+            let (tag, body) = match self.recv() {
+                Ok(m) => m,
+                Err(e) => return Err(PipeError::Db(e)),
+            };
+            match tag {
+                b'1' | b'2' | b'3' | b'N' | b'S' | b'A' => {}
+                b'T' => match frame::decode_row_description(&body) {
+                    Some(cols) => {
+                        if cols.iter().any(|c| c.format != 1) {
+                            decode_failure = Some(io("server sent a result column in text format"));
+                        }
+                        columns = cols;
+                    }
+                    None => return Err(PipeError::Db(self.fail(io("malformed RowDescription")))),
+                },
+                b'n' => columns = Vec::new(),
+                b'D' => {
+                    let cells = match frame::decode_data_row(&body) {
+                        Some(c) => c,
+                        None => return Err(PipeError::Db(self.fail(io("malformed DataRow")))),
+                    };
+                    if cells.len() != columns.len() {
+                        return Err(PipeError::Db(self.fail(io("DataRow width differs from RowDescription"))));
+                    }
+                    let mut row: Vec<Value> = Vec::new();
+                    for (cell, col) in cells.iter().zip(columns.iter()) {
+                        match decode_value(col.type_oid, cell) {
+                            Ok(v) => row.push(v),
+                            Err(why) => {
+                                decode_failure = Some(DbError::Corrupt(why.to_string()));
+                                row.push(Value::Null);
+                            }
+                        }
+                    }
+                    rows.push(row);
+                }
+                b'C' | b'I' => {
+                    let changed = if tag == b'C' {
+                        match frame::tag_changed(&body) {
+                            Some(n) => n,
+                            None => return Err(PipeError::Db(self.fail(io("malformed CommandComplete")))),
+                        }
+                    } else {
+                        0
+                    };
+                    outs.push(StepOut { rows: std::mem::take(&mut rows), changed });
+                    columns = Vec::new();
+                }
+                b'E' => {
+                    let fields = match frame::decode_error(&body) {
+                        Some(f) => f,
+                        None => return Err(PipeError::Db(self.fail(io("malformed ErrorResponse")))),
+                    };
+                    if failed.is_none() {
+                        failed = Some((outs.len(), fields));
+                    }
+                }
+                b'Z' => {
+                    self.status = match frame::decode_ready(&body) {
+                        Some(s) => s,
+                        None => return Err(PipeError::Db(self.fail(io("malformed ReadyForQuery")))),
+                    };
+                    if let Some((step, fields)) = failed {
+                        return Err(PipeError::Server { step, fields });
+                    }
+                    if let Some(e) = decode_failure {
+                        return Err(PipeError::Db(e));
+                    }
+                    if outs.len() != expected {
+                        return Err(PipeError::Db(self.fail(io("server answered a different number of statements"))));
+                    }
+                    return Ok(outs);
+                }
+                _ => return Err(PipeError::Db(self.fail(io("unexpected message from the database server")))),
+            }
+        }
+    }
+
+    /// One fixed transaction-control text through the simple Query protocol; the command tags.
+    pub fn simple(&mut self, sql: &str) -> Result<Vec<String>, PipeError> {
+        let msg = match frame::query(sql) {
+            Ok(b) => b,
+            Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Query: {}", e.code())))),
+        };
+        self.arm();
+        if let Err(e) = self.send(&msg) {
+            return Err(PipeError::Db(e));
+        }
+        let mut tags: Vec<String> = Vec::new();
+        let mut failed: Option<(usize, ErrorFields)> = None;
+        loop {
+            let (tag, body) = match self.recv() {
+                Ok(m) => m,
+                Err(e) => return Err(PipeError::Db(e)),
+            };
+            match tag {
+                b'C' => {
+                    let text = match frame::read_cstr(&body, 0) {
+                        Some((t, _)) => String::from_utf8(t).unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    tags.push(text);
+                }
+                b'T' | b'D' | b'I' | b'N' | b'S' | b'A' => {}
+                b'E' => {
+                    if failed.is_none() {
+                        if let Some(f) = frame::decode_error(&body) {
+                            failed = Some((tags.len(), f));
+                        }
+                    }
+                }
+                b'Z' => {
+                    self.status = match frame::decode_ready(&body) {
+                        Some(s) => s,
+                        None => return Err(PipeError::Db(self.fail(io("malformed ReadyForQuery")))),
+                    };
+                    if let Some((step, fields)) = failed {
+                        return Err(PipeError::Server { step, fields });
+                    }
+                    return Ok(tags);
+                }
+                _ => return Err(PipeError::Db(self.fail(io("unexpected message from the database server")))),
+            }
+        }
+    }
+
+    /// Terminate (best effort).
+    pub fn close(&mut self) {
+        if !self.broken {
+            let _ = self.stream.send_all(&frame::terminate());
+        }
+        self.broken = true;
+    }
+}

@@ -1,0 +1,24 @@
+INFO: Invocation ID: bf07db45-30d3-4890-bd72-9dcdae43016e
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //ws:cascabel_ws (0 packages loaded, 0 targets configured)
+Analyzing: target //ws:cascabel_ws (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //ws:cascabel_ws (0 packages loaded, 0 targets configured).
+ERROR: /workspace/scratch/lanes/lib-agentkit/mod/ws/BUILD.bazel:6:15: Checking the contracts of //ws:cascabel_ws failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //ws:cascabel_ws) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ws --library-crates core,os,access,global,alloc,heap,std --output bazel-out/k8-fastbuild/bin/ws/cascabel_ws.contracts ... (remaining 110 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `specs.b64_chr`: module `Rattle.cascabel_ws.specs` has no `b64_chr` that can be named from here (did you mean `b64_char`?)
+   --> ws/src/lib.rt:157:24
+    |
+157 |     ensures { result ≡ specs.b64_chr v }
+    |                        ^^^^^^^^^^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //ws:cascabel_ws failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.435s, Critical Path: 1.29s
+INFO: 7 processes: 61 action cache hit, 1 disk cache hit, 2 internal, 4 linux-sandbox.
+ERROR: Build did NOT complete successfully

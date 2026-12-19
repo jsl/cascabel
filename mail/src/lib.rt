@@ -1,0 +1,27 @@
+// cascabel_mail: outbound email's pure half, as plain Rattle.
+//
+// Everything that turns an app's values into bytes on the wire, and everything that reads a
+// byte a mail server chose, lives here: checked addresses and header text (`text`), the
+// message writer (`message`) and a reader of what it writes (`read`), base64 with MIME line
+// lengths and dot-stuffing (`wire`), SMTP replies (`reply`) and the SMTP client as a state
+// machine with no IO (`smtp`). The shell (`mailer/`, Rust dialect) moves bytes between a
+// socket and these functions, and holds the declarations and the queue seam.
+//
+// Every function is `#[total]`. What a verified build has checked is in ../PROOF-STATUS.md;
+// an unproved build skips all of it and has no run-time bounds checks here.
+
+#![targets("x86_64-linux")]
+
+pub mod wire;
+pub mod text;
+pub mod reply;
+pub mod smtp;
+pub mod message;
+pub mod read;
+
+pub use message::{Attachment, Body, Mailbox, Media, Message, PlainBody, Stamp};
+pub use read::{read, ReadAttachment, ReadMailbox, ReadMessage};
+pub use reply::{parse_reply, Caps, Fault, Head, Reply};
+pub use smtp::{Credentials, Envelope, Io, MailError, Security, Session, Stage, Step};
+pub use text::{Address, Domain, ExtName, Folded, Text};
+pub use wire::{base64_decode, base64_encode, base64_lines, data_block, dot_stuff, dot_unstuff, wrap76};

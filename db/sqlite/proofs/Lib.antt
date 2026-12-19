@@ -1,0 +1,11 @@
+-- Proofs for crate `db_sqlite` (Rust dialect, apart from src/ffi.rt). The crate states no
+-- contracts of its own; the goals here are the call-site `requires` of the SQLite imports in
+-- src/ffi.rt (a non-zero handle id, a non-negative column, the open flags), which conn.rs
+-- meets by checks that it makes before each call.
+-- The default tactic answers them from those checks. No axiom, no hole.
+-- Checked by `bazel build //db/sqlite:db_sqlite` (see ../PROOF-STATUS.md).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

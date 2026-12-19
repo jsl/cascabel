@@ -1,0 +1,259 @@
+// cascabel_tls_pure: the part of the TLS building block that is ours and pure, as plain Rattle.
+//
+// The socket shell (`tls/src/lib.rs`, Rust dialect) moves bytes between a TCP socket and a rustls
+// session (foreign code, `tls/src/ffi.rt`). Every decision it makes about those bytes is a function
+// here: what to do next during the handshake, how much to read or write, how long to wait, and
+// what an error code means. Nothing here touches a socket or foreign code.
+//
+// Every public function is `#[total]` with `ensures` clauses. What a verified build has checked is
+// in ../PROOF-STATUS.md; an unproved build skips all of it.
+
+#![targets("x86_64-linux")]
+
+// ---------------------------------------------------------------------------
+// Error codes: the same numbers as tls/rust/src/lib.rs, which returns them.
+// ---------------------------------------------------------------------------
+
+pub const OK: u32 = 0;
+pub const BAD_CERTIFICATE_PEM: u32 = 1;
+pub const BAD_KEY_PEM: u32 = 2;
+pub const BAD_CONFIG: u32 = 3;
+pub const BAD_ROOTS: u32 = 4;
+pub const BAD_SERVER_NAME: u32 = 5;
+pub const CONFIG_FAILED: u32 = 6;
+pub const PROTOCOL: u32 = 10;
+pub const INCOMPATIBLE: u32 = 11;
+pub const ALERT_RECEIVED: u32 = 12;
+pub const UNKNOWN_ISSUER: u32 = 20;
+pub const NAME_MISMATCH: u32 = 21;
+pub const EXPIRED: u32 = 22;
+pub const BAD_PEER_CERTIFICATE: u32 = 23;
+pub const OTHER: u32 = 30;
+pub const PANICKED: u32 = 31;
+
+// The shell's own codes (never returned by the foreign side).
+/// The socket failed or timed out.
+pub const IO: u32 = 40;
+/// The peer closed the TCP connection before the handshake finished, or without close_notify.
+pub const TRUNCATED: u32 = 41;
+/// The handshake took longer than its limit.
+pub const HANDSHAKE_TIMEOUT: u32 = 42;
+/// The session took no bytes and made no progress (a bug guard; it should not happen).
+pub const STALLED: u32 = 43;
+
+/// What an error code is about.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// No error.
+    None,
+    /// Our own configuration: PEM, key, roots or server name.
+    Config,
+    /// The peer is not speaking TLS correctly, or we have nothing in common.
+    Protocol,
+    /// The peer's certificate was refused.
+    Certificate,
+    /// The connection itself: IO, truncation, a timeout.
+    Transport,
+    /// rustls failed in a way it does not classify, or panicked.
+    Internal,
+}
+
+/// The kind of an error code. Total: an unknown code is `Internal`.
+#[total]
+pub fn classify(code: u32) -> Kind
+    ensures none { result ≡ types.Kind.None ↔ code ≡ 0 }
+    ensures certificate { result ≡ types.Kind.Certificate ↔ (20 ≤ code) × (code ≤ 23) }
+{
+    if code == OK {
+        Kind::None
+    } else if code <= CONFIG_FAILED {
+        Kind::Config
+    } else if code >= PROTOCOL && code <= ALERT_RECEIVED {
+        Kind::Protocol
+    } else if code >= UNKNOWN_ISSUER && code <= BAD_PEER_CERTIFICATE {
+        Kind::Certificate
+    } else if code >= IO && code <= HANDSHAKE_TIMEOUT {
+        Kind::Transport
+    } else {
+        Kind::Internal
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The handshake driver's next step
+// ---------------------------------------------------------------------------
+
+/// What the shell does next while it drives a handshake.
+#[derive(Clone, Copy)]
+pub enum Step {
+    /// Take ciphertext out of the session and write it to the socket.
+    Send,
+    /// Read ciphertext from the socket and feed it to the session.
+    Receive,
+    /// The handshake is complete and everything it produced has been sent.
+    Done,
+    /// The handshake failed, and any alert has been sent.
+    Fail,
+}
+
+/// The next step, from the session's error code and two of its flags.
+///
+/// The point of this function is what it never does: it never says `Done` while the session has
+/// an error, is still handshaking, or has unsent bytes, so the shell cannot hand out a stream whose
+/// handshake did not finish; and it always says `Send` while there is something to send, so a
+/// failure's alert reaches the peer before the connection is dropped.
+#[total]
+pub fn handshake_step(error: u32, wants_write: bool, handshaking: bool) -> Step
+    ensures send_first { wants_write ≡ true → result ≡ types.Step.Send }
+    ensures done { result ≡ types.Step.Done → (error ≡ 0) × (handshaking ≡ false) × (wants_write ≡ false) }
+    ensures receive { result ≡ types.Step.Receive → (error ≡ 0) × (handshaking ≡ true) }
+    ensures fail { result ≡ types.Step.Fail ↔ (error ≢ 0) × (wants_write ≡ false) }
+{
+    if wants_write {
+        Step::Send
+    } else if error != OK {
+        Step::Fail
+    } else if handshaking {
+        Step::Receive
+    } else {
+        Step::Done
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Client transport phase gate
+// ---------------------------------------------------------------------------
+
+/// The phase of a client transport (plain TCP, handshaking, established TLS, closed, or failed).
+/// `phase_encrypted` and `phase_can_write` are true ONLY in `Encrypted`, which is reached ONLY
+/// when `handshake_step` returns `Step::Done` from `Plain` or `Handshaking`.
+#[derive(Clone, Copy)]
+pub enum ClientPhase {
+    Plain,
+    Handshaking,
+    Encrypted,
+    Closed,
+    Failed,
+}
+
+/// Whether the connection is currently encrypted and verified.
+#[total]
+pub fn phase_encrypted(phase: ClientPhase) -> bool
+    ensures only_encrypted { result ≡ true ↔ phase ≡ types.ClientPhase.Encrypted }
+{
+    match phase {
+        ClientPhase::Encrypted => true,
+        _ => false,
+    }
+}
+
+/// Whether application plaintext may be written to the TLS stream.
+#[total]
+pub fn phase_can_write(phase: ClientPhase) -> bool
+    ensures only_encrypted { result ≡ true ↔ phase ≡ types.ClientPhase.Encrypted }
+{
+    match phase {
+        ClientPhase::Encrypted => true,
+        _ => false,
+    }
+}
+
+/// Transitions a client phase according to the handshake driver's next `Step`.
+/// Never enters `Encrypted` unless `step` is `Step::Done` from `Plain` or `Handshaking`;
+/// `Closed` and `Failed` stay non-encrypted.
+#[total]
+pub fn phase_after_handshake(phase: ClientPhase, step: Step) -> ClientPhase
+    ensures encrypted_requires_done { result ≡ types.ClientPhase.Encrypted → step ≡ types.Step.Done ⊎ phase ≡ types.ClientPhase.Encrypted }
+    ensures terminal_never_encrypts {
+        (phase ≡ types.ClientPhase.Closed ⊎ phase ≡ types.ClientPhase.Failed)
+            → result ≢ types.ClientPhase.Encrypted
+    }
+    ensures fail_is_not_encrypted { step ≡ types.Step.Fail → result ≢ types.ClientPhase.Encrypted }
+{
+    match phase {
+        ClientPhase::Closed => ClientPhase::Closed,
+        ClientPhase::Failed => ClientPhase::Failed,
+        ClientPhase::Encrypted => match step {
+            Step::Fail => ClientPhase::Failed,
+            _ => ClientPhase::Encrypted,
+        },
+        ClientPhase::Plain => match step {
+            Step::Done => ClientPhase::Encrypted,
+            Step::Fail => ClientPhase::Failed,
+            Step::Send => ClientPhase::Handshaking,
+            Step::Receive => ClientPhase::Handshaking,
+        },
+        ClientPhase::Handshaking => match step {
+            Step::Done => ClientPhase::Encrypted,
+            Step::Fail => ClientPhase::Failed,
+            Step::Send => ClientPhase::Handshaking,
+            Step::Receive => ClientPhase::Handshaking,
+        },
+    }
+}
+
+/// Transitions `phase` on clean close: never encrypted.
+#[total]
+pub fn phase_on_close(phase: ClientPhase) -> ClientPhase
+    ensures not_encrypted { result ≢ types.ClientPhase.Encrypted }
+{
+    match phase {
+        ClientPhase::Failed => ClientPhase::Failed,
+        _ => ClientPhase::Closed,
+    }
+}
+
+/// Transitions to `Failed` on TLS error: never encrypted.
+#[total]
+pub fn phase_on_error() -> ClientPhase
+    ensures not_encrypted { result ≢ types.ClientPhase.Encrypted }
+{
+    ClientPhase::Failed
+}
+
+// ---------------------------------------------------------------------------
+// Counts and buffers
+// ---------------------------------------------------------------------------
+
+/// A count reported by foreign code, cut to the size of the buffer it describes. The shell passes
+/// every length that comes back from rustls through this, so its slicing is in bounds even if an
+/// axiom about those lengths were false.
+#[total]
+pub fn clamp(reported: usize, limit: usize) -> usize
+    ensures bound { result ≤ limit }
+    ensures exact { reported ≤ limit → result ≡ reported }
+{
+    if reported <= limit { reported } else { limit }
+}
+
+/// How many more bytes a buffer that holds `held` may take before it reaches `cap`.
+#[total]
+pub fn room(held: usize, cap: usize) -> usize
+    ensures bound { held + result ≤ cap ⊎ (cap < held) × (result ≡ 0) }
+    ensures exact { held ≤ cap → held + result ≡ cap }
+{
+    if held < cap { cap - held } else { 0 }
+}
+
+/// The size of the next piece of a write: at most `max_piece`, at most what remains, and not zero
+/// while something remains and pieces may be non-empty (so a write loop makes progress).
+#[total]
+pub fn next_piece(remaining: usize, max_piece: usize) -> usize
+    ensures within { (result ≤ remaining) × (result ≤ max_piece) }
+    ensures progress { (0 < remaining) × (0 < max_piece) → 0 < result }
+{
+    if remaining < max_piece { remaining } else { max_piece }
+}
+
+// ---------------------------------------------------------------------------
+// Time
+// ---------------------------------------------------------------------------
+
+/// Milliseconds left before a deadline, 0 once it has passed.
+#[total]
+pub fn time_left(deadline_ms: u64, now_ms: u64) -> u64
+    ensures passed { deadline_ms ≤ now_ms → result ≡ 0 }
+    ensures left { now_ms < deadline_ms → result + now_ms ≡ deadline_ms }
+{
+    if now_ms < deadline_ms { deadline_ms - now_ms } else { 0 }
+}

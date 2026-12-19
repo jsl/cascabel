@@ -1,0 +1,132 @@
+// What a reviewer reads: a policy as a Markdown table and as JSON, with the fixed allow-list
+// (elements, attributes, link rule) that the renderer's proof covers.
+
+use cascabel_core::{push_all, push_json_string};
+use crate::{Policy, LINK_REL, MAX_DEPTH, HARD_MAX_INPUT, HARD_MAX_NODES};
+
+/// The element names any output may hold (the `specs.IsRich` grammar).
+pub const ELEMENTS: &[u8] = b"p h2 h3 h4 em strong code pre ul ol li div a br hr";
+/// The attribute names any output may hold.
+pub const ATTRIBUTES: &[u8] = b"href rel class";
+
+#[total]
+fn push_decimal(out: &mut Vec<u8>, value: usize) {
+    let mut digits: Vec<u8> = Vec::new();
+    let mut v = value;
+    for _k in 0..20 {
+        digits.push(48 + (v % 10) as u8);
+        v = v / 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let n = digits.len();
+    for k in 0..n {
+        let i = n - 1 - k;
+        if i < digits.len() {
+            out.push(digits[i]);
+        }
+    }
+}
+
+#[total]
+fn on_off(on: bool) -> &'static [u8] {
+    if on { b"on" } else { b"off" }
+}
+
+#[total]
+fn row(out: &mut Vec<u8>, name: &[u8], value: &[u8]) {
+    push_all(out, b"| ");
+    push_all(out, name);
+    push_all(out, b" | ");
+    push_all(out, value);
+    push_all(out, b" |\n");
+}
+
+#[total]
+fn row_number(out: &mut Vec<u8>, name: &[u8], value: usize) {
+    push_all(out, b"| ");
+    push_all(out, name);
+    push_all(out, b" | ");
+    push_decimal(out, value);
+    push_all(out, b" |\n");
+}
+
+/// The policy as a Markdown table.
+#[total]
+pub fn describe_markdown(policy: &Policy) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"| richtext policy | value |\n|---|---|\n");
+    row(&mut out, b"paragraphs, emphasis, strong, line breaks", b"on (always)");
+    row(&mut out, b"links", on_off(policy.links()));
+    row(&mut out, b"headings", on_off(policy.headings()));
+    if policy.headings() {
+        push_all(&mut out, b"| heading floor | h");
+        push_decimal(&mut out, policy.heading_floor());
+        push_all(&mut out, b" (`#` gives it, never h1) |\n");
+    }
+    row(&mut out, b"lists", on_off(policy.lists()));
+    row(&mut out, b"block quotes", on_off(policy.quotes()));
+    row(&mut out, b"code spans and blocks", on_off(policy.code()));
+    row(&mut out, b"horizontal rules", on_off(policy.rules()));
+    row(&mut out, b"images", b"off (always: an image is its alt text)");
+    row(&mut out, b"raw HTML", b"never (rendered as text)");
+    row_number(&mut out, b"max input bytes", policy.max_input());
+    row_number(&mut out, b"max events", policy.max_nodes());
+    row_number(&mut out, b"max nesting depth", policy.max_depth());
+    push_all(&mut out, b"| link targets | same-origin paths only (core `Href`: starts with one `/`) |\n");
+    push_all(&mut out, b"| link rel | `");
+    push_all(&mut out, LINK_REL);
+    push_all(&mut out, b"` |\n| elements (proved allow-list) | `");
+    push_all(&mut out, ELEMENTS);
+    push_all(&mut out, b"` |\n| attributes (proved allow-list) | `");
+    push_all(&mut out, ATTRIBUTES);
+    push_all(&mut out, b"` |\n");
+    out
+}
+
+#[total]
+fn json_bool(out: &mut Vec<u8>, name: &[u8], on: bool) {
+    push_json_string(out, name);
+    push_all(out, b":");
+    push_all(out, if on { b"true" } else { b"false" });
+    push_all(out, b",");
+}
+
+#[total]
+fn json_number(out: &mut Vec<u8>, name: &[u8], value: usize) {
+    push_json_string(out, name);
+    push_all(out, b":");
+    push_decimal(out, value);
+    push_all(out, b",");
+}
+
+/// The policy as JSON: `{"links":..,"headings":..,"heading_floor":..,...,"elements":[..],
+/// "attributes":[..],"link_rel":".."}`.
+#[total]
+pub fn describe_json(policy: &Policy) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"{");
+    json_bool(&mut out, b"links", policy.links());
+    json_bool(&mut out, b"headings", policy.headings());
+    json_number(&mut out, b"heading_floor", policy.heading_floor());
+    json_bool(&mut out, b"lists", policy.lists());
+    json_bool(&mut out, b"quotes", policy.quotes());
+    json_bool(&mut out, b"code", policy.code());
+    json_bool(&mut out, b"rules", policy.rules());
+    json_bool(&mut out, b"images", false);
+    json_bool(&mut out, b"raw_html", false);
+    json_number(&mut out, b"max_input", policy.max_input());
+    json_number(&mut out, b"max_nodes", policy.max_nodes());
+    json_number(&mut out, b"max_depth", policy.max_depth());
+    json_number(&mut out, b"hard_max_input", HARD_MAX_INPUT);
+    json_number(&mut out, b"hard_max_nodes", HARD_MAX_NODES);
+    json_number(&mut out, b"hard_max_depth", MAX_DEPTH);
+    push_all(&mut out, b"\"elements\":[\"p\",\"h2\",\"h3\",\"h4\",\"em\",\"strong\",\"code\",\"pre\",\"ul\",\"ol\",\"li\",\"div\",\"a\",\"br\",\"hr\"],");
+    push_all(&mut out, b"\"attributes\":[\"href\",\"rel\",\"class\"],\"link_targets\":\"same-origin\",");
+    push_json_string(&mut out, b"link_rel");
+    push_all(&mut out, b":");
+    push_json_string(&mut out, LINK_REL);
+    push_all(&mut out, b"}");
+    out
+}

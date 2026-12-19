@@ -1,0 +1,1392 @@
+// Crate `client_js`: compiles a checked island (`client_expr::Checked`) to the
+// JavaScript file of DESIGN.md §6.1, one `/_cascabel/islands/NAME.js` per island.
+//
+// Plain Rattle. No recursion anywhere: every pass is a forward loop over the
+// island's node or token arrays, the view uses an explicit stack, and the
+// reachability pass is one backward loop (operands have smaller indices).
+//
+// Output is built only through `Js`'s structured constructors below. There is
+// no constructor from arbitrary bytes: text from the island (strings, ids,
+// hrefs, and also tag/attribute/flag names) reaches the output only through
+// `push_js_string`, i.e. inside a double-quoted literal escaped by `js_escape`.
+// The only bytes appended verbatim are `&'static` fixed fragments chosen by
+// this crate and identifiers that pass `is_js_ident` (field names).
+//
+// Status: contracts and the ghost invariant are DRAFTED and unchecked. The
+// logic was compiled and run only through the rustc proxy (see README.md).
+
+#![targets("x86_64-linux")]
+
+use cascabel_core::{attr_name, flag_name, hex_digit, tag_name, url_attr_name, void_tag_name, Tag};
+use client_expr::{
+    control_tag_name, AttrSpec, BinOp, Checked, EffectSpec, Event, Key, Name, Node, Token, Ty, UnOp, NEED_INDEX,
+    NEED_ITEM_INT, NEED_ITEM_STR,
+};
+use client_expr::wire::{Bound, ProcKind, Shape};
+
+/// The need bits that only an `Each` callback provides.
+const ITEM_BITS: u8 = NEED_ITEM_INT | NEED_ITEM_STR | NEED_INDEX;
+
+// ---------------------------------------------------------------------------
+// String literals
+// ---------------------------------------------------------------------------
+
+/// Appends `text` as a double-quoted JavaScript string literal.
+/// `"` → `\"`, `\` → `\\`, bytes below 0x20 and 0x7F → `\u00XX` (upper-case
+/// hex), `<` `>` `&` → `\u003C` `\u003E` `\u0026`; every other byte, also
+/// ≥ 0x80, unchanged. So the literal cannot end early and holds no line break
+/// and no `</script`, whatever `text` is (proofs/Safety.antt, drafted).
+#[total]
+pub fn push_js_string(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ (34 ∷ specs.js_escape text.now ++ (34 ∷ [])) }
+{
+    out.push(34);
+    for &b in text {
+        if b == 34 {
+            out.push(92);
+            out.push(34);
+        } else if b == 92 {
+            out.push(92);
+            out.push(92);
+        } else if b < 32 || b == 127 || b == 60 || b == 62 || b == 38 {
+            out.push(92);
+            out.push(117);
+            out.push(48);
+            out.push(48);
+            out.push(hex_digit(b / 16));
+            out.push(hex_digit(b % 16));
+        } else {
+            out.push(b);
+        }
+    }
+    out.push(34);
+}
+
+/// Appends a fixed fragment written in this crate.
+#[total]
+fn push_fixed(out: &mut Vec<u8>, text: &'static [u8])
+    ensures { out.new ≡ out.old ++ text.now }
+{
+    for &b in text {
+        out.push(b);
+    }
+}
+
+/// Appends `n` in decimal, with a leading `-` when negative.
+#[total]
+fn push_decimal(out: &mut Vec<u8>, n: i64)
+    ensures { out.new ≡ out.old ++ specs.decimal n }
+{
+    if n < 0 {
+        out.push(45);
+    }
+    let mut v: u64 = n.unsigned_abs();
+    let mut digits: Vec<u8> = Vec::new();
+    if v == 0 {
+        digits.push(48);
+    }
+    while v > 0 {
+        digits.push(48 + (v % 10) as u8);
+        v = v / 10;
+    }
+    let mut i = digits.len();
+    while i > 0 {
+        i -= 1;
+        out.push(digits[i]);
+    }
+}
+
+/// Whether `bytes` may be written bare as a property name: first byte
+/// `a-z`, then `a-z 0-9 _`. This is `Name`'s own rule (§4.2), re-checked
+/// here so this crate does not lean on another crate's invariant. Leading
+/// `_` is excluded, so `__proto__` can never be a bare key.
+#[total]
+fn is_js_ident(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.js_ident bytes.now }
+{
+    if bytes.len() == 0 || bytes.len() > 32 {
+        return false;
+    }
+    let mut ok = bytes[0] >= 97 && bytes[0] <= 122;
+    for &b in bytes {
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Appends an identifier, which the caller has checked with `is_js_ident`.
+#[total]
+fn push_ident(out: &mut Vec<u8>, bytes: &[u8])
+    requires { specs.js_ident bytes.now ≡ true }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Js: JavaScript text built only from structure
+// ---------------------------------------------------------------------------
+
+/// JavaScript source text. The field is private and this crate builds it only
+/// through the constructors below, so a string from the island can reach the
+/// output only inside a literal.
+#[derive(Drop)]
+pub struct Js {
+    bytes: Vec<u8>,
+    ghost printed: { specs.Printed bytes },
+}
+
+/// Fixed words.
+#[derive(Clone, Copy)]
+pub(crate) enum Keyword {
+    Null, Now, Item, Index, EmptyArray,
+    /// `p`: the message payload, a parameter of `update`.
+    Payload,
+    /// `v`: the untrusted reply or event, the parameter of a `dec` validator.
+    Reply,
+}
+
+/// The runtime primitives of §6.2, called as `P.NAME(...)`.
+#[derive(Clone, Copy)]
+pub(crate) enum Prim {
+    Add, Sub, Mul, Div, Rem, Neg, Min, Max, Show, Pad2, Len, Push, RemoveAt, Nth,
+    // DESIGN-SERVER-CALLS.md §4: operators, total payload reads, reply validators.
+    Utf8Len, IsInt, ToInt,
+    FInt, FBool, FStr, FInts, FStrs, ECode, EIssue,
+    VRec, VInt, VBool, VStr, VInts, VStrs,
+    // client/DESIGN.md §12.2: a typed path with one hole, filled (or null).
+    Path,
+}
+
+/// Infix operators, always emitted parenthesised: `(a OP b)`.
+#[derive(Clone, Copy)]
+pub(crate) enum Infix {
+    Lt, Le, Gt, Ge, StrictEq, StrictNe, And, Or, Plus,
+}
+
+/// The fixed keys of the objects this crate emits.
+#[derive(Clone, Copy)]
+pub(crate) enum PropKey {
+    T, A, C, K, N, S, Fields, Mount, Update, View, Subs,
+    U, W, Dec, Procs, Chans, Listens,
+}
+
+/// The four function heads.
+#[derive(Clone, Copy)]
+pub(crate) enum FnKind {
+    Update, View, Subs, Each, Listens, Dec,
+}
+
+#[total]
+fn keyword_text(k: Keyword) -> &'static [u8] {
+    match k {
+        Keyword::Null => b"null", Keyword::Now => b"now", Keyword::Item => b"item",
+        Keyword::Index => b"index", Keyword::EmptyArray => b"[]",
+        Keyword::Payload => b"p", Keyword::Reply => b"v",
+    }
+}
+
+#[total]
+fn prim_text(p: Prim) -> &'static [u8] {
+    match p {
+        Prim::Add => b"P.add(", Prim::Sub => b"P.sub(", Prim::Mul => b"P.mul(", Prim::Div => b"P.div(",
+        Prim::Rem => b"P.rem(", Prim::Neg => b"P.neg(", Prim::Min => b"P.min(", Prim::Max => b"P.max(",
+        Prim::Show => b"P.show(", Prim::Pad2 => b"P.pad2(", Prim::Len => b"P.len(", Prim::Push => b"P.push(",
+        Prim::RemoveAt => b"P.removeAt(", Prim::Nth => b"P.nth(",
+        Prim::Utf8Len => b"P.utf8len(", Prim::IsInt => b"P.isInt(", Prim::ToInt => b"P.toInt(",
+        Prim::FInt => b"P.fint(", Prim::FBool => b"P.fbool(", Prim::FStr => b"P.fstr(",
+        Prim::FInts => b"P.fints(", Prim::FStrs => b"P.fstrs(", Prim::ECode => b"P.ecode(",
+        Prim::EIssue => b"P.eissue(",
+        Prim::VRec => b"P.vRec(", Prim::VInt => b"P.vInt(", Prim::VBool => b"P.vBool(", Prim::VStr => b"P.vStr(",
+        Prim::VInts => b"P.vInts(", Prim::VStrs => b"P.vStrs(",
+        Prim::Path => b"P.path(",
+    }
+}
+
+#[total]
+fn infix_text(op: Infix) -> &'static [u8] {
+    match op {
+        Infix::Lt => b" < ", Infix::Le => b" <= ", Infix::Gt => b" > ", Infix::Ge => b" >= ",
+        Infix::StrictEq => b" === ", Infix::StrictNe => b" !== ", Infix::And => b" && ",
+        Infix::Or => b" || ", Infix::Plus => b" + ",
+    }
+}
+
+#[total]
+fn prop_key_text(k: PropKey) -> &'static [u8] {
+    match k {
+        PropKey::T => b"t: ", PropKey::A => b"a: ", PropKey::C => b"c: ", PropKey::K => b"k: ",
+        PropKey::N => b"n: ", PropKey::S => b"s: ", PropKey::Fields => b"fields: ",
+        PropKey::Mount => b"mount: ", PropKey::Update => b"update: ", PropKey::View => b"view: ",
+        PropKey::Subs => b"subs: ",
+        PropKey::U => b"u: ", PropKey::W => b"w: ", PropKey::Dec => b"dec: ",
+        PropKey::Procs => b"procs: ", PropKey::Chans => b"chans: ", PropKey::Listens => b"listens: ",
+    }
+}
+
+#[total]
+fn fn_head_text(k: FnKind) -> &'static [u8] {
+    match k {
+        FnKind::Update => b"function (m, tag, p, now) {\n",
+        FnKind::View => b"function (m) {\n",
+        FnKind::Subs => b"function (m) {\n",
+        FnKind::Each => b"function (item, index) {\n",
+        FnKind::Listens => b"function (m) {\n",
+        FnKind::Dec => b"function (v) {\n",
+    }
+}
+
+impl Js {
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    /// Nothing.
+    #[total]
+    pub(crate) fn empty() -> Js {
+        Js { bytes: Vec::new() }
+    }
+
+    /// `self` then `next`.
+    #[total]
+    pub(crate) fn append(mut self, next: Js) -> Js {
+        for &b in next.bytes.as_slice() {
+            self.bytes.push(b);
+        }
+        self
+    }
+
+    /// All of `parts`, in order.
+    #[total]
+    pub(crate) fn seq(parts: Vec<Js>) -> Js {
+        let mut out = Js::empty();
+        for p in parts {
+            out = out.append(p);
+        }
+        out
+    }
+
+    /// A decimal integer literal.
+    #[total]
+    pub(crate) fn int(n: i64) -> Js {
+        let mut bytes = Vec::new();
+        push_decimal(&mut bytes, n);
+        Js { bytes }
+    }
+
+    #[total]
+    pub(crate) fn bool(b: bool) -> Js {
+        let mut bytes = Vec::new();
+        if b {
+            push_fixed(&mut bytes, b"true");
+        } else {
+            push_fixed(&mut bytes, b"false");
+        }
+        Js { bytes }
+    }
+
+    /// A string literal, escaped by `js_escape`.
+    #[total]
+    pub(crate) fn string(text: &[u8]) -> Js {
+        let mut bytes = Vec::new();
+        push_js_string(&mut bytes, text);
+        Js { bytes }
+    }
+
+    /// `tN`.
+    #[total]
+    pub(crate) fn temp(i: u32) -> Js {
+        let mut bytes = Vec::new();
+        bytes.push(116);
+        push_decimal(&mut bytes, i as i64);
+        Js { bytes }
+    }
+
+    #[total]
+    pub(crate) fn keyword(k: Keyword) -> Js {
+        let mut bytes = Vec::new();
+        push_fixed(&mut bytes, keyword_text(k));
+        Js { bytes }
+    }
+
+    /// `m.NAME`, or `m["NAME"]` if the name is not a plain identifier.
+    #[total]
+    pub(crate) fn member(name: &Name) -> Js {
+        Js::member_bytes(109, name.as_bytes())
+    }
+
+    /// `v.NAME` or `v["NAME"]`: a field of a reply in `dec` (same member rule as `m`).
+    #[total]
+    pub(crate) fn reply_member(name: &Name) -> Js {
+        Js::member_bytes(118, name.as_bytes())
+    }
+
+    /// `X.NAME` or `X["NAME"]` for the one-letter object `X` (`m` or `v`, fixed by the two callers above).
+    #[total]
+    fn member_bytes(object: u8, text: &[u8]) -> Js {
+        let mut bytes = Vec::new();
+        bytes.push(object);
+        if is_js_ident(text) {
+            bytes.push(46);
+            push_ident(&mut bytes, text);
+        } else {
+            bytes.push(91);
+            push_js_string(&mut bytes, text);
+            bytes.push(93);
+        }
+        Js { bytes }
+    }
+
+    /// `(typeof p === "number" ? p : 0)`.
+    #[total]
+    pub(crate) fn arg_int() -> Js {
+        let mut bytes = Vec::new();
+        push_fixed(&mut bytes, b"(typeof p === \"number\" ? p : 0)");
+        Js { bytes }
+    }
+
+    /// `(typeof p === "string" ? p : "")`.
+    #[total]
+    pub(crate) fn arg_str() -> Js {
+        let mut bytes = Vec::new();
+        push_fixed(&mut bytes, b"(typeof p === \"string\" ? p : \"\")");
+        Js { bytes }
+    }
+
+    /// `P.NAME(a, b, ...)`.
+    #[total]
+    pub(crate) fn prim(p: Prim, args: Vec<Js>) -> Js {
+        let mut bytes = Vec::new();
+        push_fixed(&mut bytes, prim_text(p));
+        let mut first = true;
+        for a in args {
+            if !first {
+                push_fixed(&mut bytes, b", ");
+            }
+            first = false;
+            for &b in a.bytes.as_slice() {
+                bytes.push(b);
+            }
+        }
+        bytes.push(41);
+        Js { bytes }
+    }
+
+    /// `(a OP b)`.
+    #[total]
+    pub(crate) fn infix(op: Infix, a: Js, b: Js) -> Js {
+        let mut out = Js::empty();
+        out.bytes.push(40);
+        out = out.append(a);
+        push_fixed(&mut out.bytes, infix_text(op));
+        out = out.append(b);
+        out.bytes.push(41);
+        out
+    }
+
+    /// `(!a)`.
+    #[total]
+    pub(crate) fn not(a: Js) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, b"(!");
+        out = out.append(a);
+        out.bytes.push(41);
+        out
+    }
+
+    /// `(c ? a : b)`.
+    #[total]
+    pub(crate) fn cond(c: Js, a: Js, b: Js) -> Js {
+        let mut out = Js::empty();
+        out.bytes.push(40);
+        out = out.append(c);
+        push_fixed(&mut out.bytes, b" ? ");
+        out = out.append(a);
+        push_fixed(&mut out.bytes, b" : ");
+        out = out.append(b);
+        out.bytes.push(41);
+        out
+    }
+
+    /// `(tW ? EFFECT : null)`: an effect that fires only when node `when` is true.
+    /// The runtime and the replay drop `null` effects.
+    #[total]
+    pub(crate) fn guarded(when: u32, effect: Js) -> Js {
+        Js::cond(Js::temp(when), effect, Js::keyword(Keyword::Null))
+    }
+
+    /// `P.vKIND(v, "NAME", NUMS...)`: one field test of a reply validator.
+    #[total]
+    pub(crate) fn field_test(p: Prim, name: &Name, nums: Vec<i64>) -> Js {
+        let mut args = vec![Js::keyword(Keyword::Reply), Js::string(name.as_bytes())];
+        for n in nums {
+            args.push(Js::int(n));
+        }
+        Js::prim(p, args)
+    }
+
+    /// `[a, b, ...]`.
+    #[total]
+    pub(crate) fn array(items: Vec<Js>) -> Js {
+        let mut out = Js::empty();
+        out.bytes.push(91);
+        let mut first = true;
+        for it in items {
+            if !first {
+                push_fixed(&mut out.bytes, b", ");
+            }
+            first = false;
+            out = out.append(it);
+        }
+        out.bytes.push(93);
+        out
+    }
+
+    /// `KEY: value`, one entry of `object`, with a fixed key.
+    #[total]
+    pub(crate) fn prop(key: PropKey, value: Js) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, prop_key_text(key));
+        out.append(value)
+    }
+
+    /// `NAME: value` for a model field, or `["NAME"]: value` (a computed key,
+    /// which never sets the prototype) if the name is not a plain identifier.
+    #[total]
+    pub(crate) fn field_prop(name: &Name, value: Js) -> Js {
+        let text = name.as_bytes();
+        let mut out = Js::empty();
+        if is_js_ident(text) {
+            push_ident(&mut out.bytes, text);
+        } else {
+            out.bytes.push(91);
+            push_js_string(&mut out.bytes, text);
+            out.bytes.push(93);
+        }
+        push_fixed(&mut out.bytes, b": ");
+        out.append(value)
+    }
+
+    /// `{entry, entry, ...}`, entries built by `prop` or `field_prop`.
+    #[total]
+    pub(crate) fn object(entries: Vec<Js>) -> Js {
+        let mut out = Js::empty();
+        out.bytes.push(123);
+        let mut first = true;
+        for e in entries {
+            if !first {
+                push_fixed(&mut out.bytes, b", ");
+            }
+            first = false;
+            out = out.append(e);
+        }
+        out.bytes.push(125);
+        out
+    }
+
+    /// `const tI = RHS;` and a line break.
+    #[total]
+    pub(crate) fn const_decl(i: u32, rhs: Js) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, b"const ");
+        out = out.append(Js::temp(i));
+        push_fixed(&mut out.bytes, b" = ");
+        out = out.append(rhs);
+        push_fixed(&mut out.bytes, b";\n");
+        out
+    }
+
+    /// `return VALUE;` and a line break.
+    #[total]
+    pub(crate) fn ret(value: Js) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, b"return ");
+        out = out.append(value);
+        push_fixed(&mut out.bytes, b";\n");
+        out
+    }
+
+    /// `case TAG: BODY`.
+    #[total]
+    pub(crate) fn case(tag: u32, body: Js) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, b"case ");
+        out = out.append(Js::int(tag as i64));
+        push_fixed(&mut out.bytes, b": ");
+        out.append(body)
+    }
+
+    /// `switch (tag) { CASES default: return [m, []]; }`.
+    #[total]
+    pub(crate) fn switch_on_tag(cases: Vec<Js>) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, b"switch (tag) {\n");
+        out = out.append(Js::seq(cases));
+        push_fixed(&mut out.bytes, b"default: return [m, []];\n}\n");
+        out
+    }
+
+    /// `function (PARAMS) { BODY }`.
+    #[total]
+    pub(crate) fn function(kind: FnKind, body: Js) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, fn_head_text(kind));
+        out = out.append(body);
+        out.bytes.push(125);
+        out
+    }
+
+    /// `LIST.map(F)`; `f` is a `function(FnKind::Each, ..)`.
+    #[total]
+    pub(crate) fn map(list: Js, f: Js) -> Js {
+        let mut out = list;
+        push_fixed(&mut out.bytes, b".map(");
+        out = out.append(f);
+        out.bytes.push(41);
+        out
+    }
+
+    /// The whole file of §6.1: `"use strict";`, then the wrapper function
+    /// (so two island files never both declare a global `const`).
+    #[total]
+    pub(crate) fn program(name: &Name, def: Js) -> Js {
+        let mut out = Js::empty();
+        push_fixed(&mut out.bytes, b"\"use strict\";\n(function (C) {\nconst P = C.prim;\nC.define(");
+        push_js_string(&mut out.bytes, name.as_bytes());
+        push_fixed(&mut out.bytes, b", ");
+        out = out.append(def);
+        push_fixed(&mut out.bytes, b");\n})(Cascabel);\n");
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small total helpers over the checked tables
+// ---------------------------------------------------------------------------
+
+/// `start + count`, cut to `len`, without overflow.
+#[total]
+fn range_end(start: u32, count: u32, len: usize) -> usize
+    ensures { result ≤ len }
+{
+    let s = start as usize;
+    let n = count as usize;
+    if s >= len {
+        len
+    } else if n > len - s {
+        len
+    } else {
+        s + n
+    }
+}
+
+/// A string-literal for `strings()[s]`, or `""` if out of range.
+#[total]
+fn string_lit(c: &Checked, s: u32) -> Js {
+    let strings = c.strings();
+    let i = s as usize;
+    if i < strings.len() {
+        Js::string(strings[i].as_slice())
+    } else {
+        Js::string(b"")
+    }
+}
+
+/// A string-literal for `ids()[i]`, or `""` if out of range.
+#[total]
+fn id_lit(c: &Checked, i: u32) -> Js {
+    let ids = c.ids();
+    let k = i as usize;
+    if k < ids.len() {
+        Js::string(ids[k].as_bytes())
+    } else {
+        Js::string(b"")
+    }
+}
+
+/// The need bits of node `i` (0 if out of range).
+#[total]
+fn need_of(c: &Checked, i: usize) -> u8 {
+    let needs = c.needs();
+    if i < needs.len() { needs[i] } else { 0 }
+}
+
+/// Up to three operand indices of a node.
+#[derive(Clone, Copy)]
+struct Operands {
+    a: u32,
+    b: u32,
+    c: u32,
+    count: u32,
+}
+
+#[total]
+fn operands(n: Node) -> Operands {
+    match n {
+        Node::Un(_, a) => Operands { a, b: 0, c: 0, count: 1 },
+        Node::Bin(_, a, b) => Operands { a, b, c: 0, count: 2 },
+        Node::If(x, a, b) => Operands { a: x, b: a, c: b, count: 3 },
+        _ => Operands { a: 0, b: 0, c: 0, count: 0 },
+    }
+}
+
+/// `n` falses.
+#[total]
+fn no_marks(n: usize) -> Vec<bool> {
+    let mut marks = Vec::new();
+    let mut i = 0;
+    while i < n {
+        marks.push(false);
+        i += 1;
+    }
+    marks
+}
+
+/// Marks node `i` if it is in range.
+#[total]
+fn mark(marks: &mut Vec<bool>, i: u32) {
+    let k = i as usize;
+    if k < marks.len() {
+        marks[k] = true;
+    }
+}
+
+/// The backward marking loop: every operand of a marked node gets marked.
+/// Operands have smaller indices than their node (`well_formed`), so one
+/// pass from the end reaches everything; an operand that is not smaller is
+/// ignored rather than followed.
+#[total]
+fn close_marks(c: &Checked, marks: &mut Vec<bool>) {
+    let nodes = c.nodes();
+    let mut i = nodes.len();
+    if marks.len() < i {
+        i = marks.len();
+    }
+    while i > 0 {
+        i -= 1;
+        if marks[i] {
+            let ops = operands(nodes[i]);
+            if ops.count >= 1 && (ops.a as usize) < i {
+                mark(marks, ops.a);
+            }
+            if ops.count >= 2 && (ops.b as usize) < i {
+                mark(marks, ops.b);
+            }
+            if ops.count >= 3 && (ops.c as usize) < i {
+                mark(marks, ops.c);
+            }
+        }
+    }
+}
+
+/// Which marked nodes a function declares.
+#[derive(Clone, Copy)]
+enum Scope {
+    /// Every marked node (`update`, `subs`).
+    All,
+    /// Marked nodes that need no item or index (`view`, outside callbacks).
+    Outer,
+    /// Marked nodes that need an item or an index (an `Each` callback).
+    Inner,
+}
+
+/// `const tI = RHS;` for each marked node in `scope`, in index order.
+#[total]
+fn declare(c: &Checked, marks: &Vec<bool>, scope: Scope) -> Js {
+    let n = c.nodes().len();
+    let mut out = Js::empty();
+    let mut i = 0;
+    while i < n && i < marks.len() {
+        if marks[i] {
+            let inner = need_of(c, i) & ITEM_BITS != 0;
+            let wanted = match scope {
+                Scope::All => true,
+                Scope::Outer => !inner,
+                Scope::Inner => inner,
+            };
+            if wanted {
+                out = out.append(Js::const_decl(i as u32, rhs(c, i)));
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Node right-hand sides (§6.2)
+// ---------------------------------------------------------------------------
+
+#[total]
+fn un(op: UnOp, a: u32) -> Js {
+    match op {
+        UnOp::Not => Js::not(Js::temp(a)),
+        UnOp::Neg => Js::prim(Prim::Neg, vec![Js::temp(a)]),
+        UnOp::Show => Js::prim(Prim::Show, vec![Js::temp(a)]),
+        UnOp::Pad2 => Js::prim(Prim::Pad2, vec![Js::temp(a)]),
+        UnOp::IsEmpty => Js::infix(Infix::StrictEq, Js::temp(a), Js::string(b"")),
+        UnOp::Len => Js::prim(Prim::Len, vec![Js::temp(a)]),
+        UnOp::Utf8Len => Js::prim(Prim::Utf8Len, vec![Js::temp(a)]),
+        UnOp::IsInt => Js::prim(Prim::IsInt, vec![Js::temp(a)]),
+        UnOp::ToInt => Js::prim(Prim::ToInt, vec![Js::temp(a)]),
+    }
+}
+
+#[total]
+fn bin_prim(p: Prim, a: u32, b: u32) -> Js {
+    Js::prim(p, vec![Js::temp(a), Js::temp(b)])
+}
+
+#[total]
+fn bin_infix(op: Infix, a: u32, b: u32) -> Js {
+    Js::infix(op, Js::temp(a), Js::temp(b))
+}
+
+/// The default of `Nth` at node `i`: `0` for an Int result, else `""`.
+#[total]
+fn nth_default(c: &Checked, i: usize) -> Js {
+    let types = c.types();
+    if i < types.len() {
+        match types[i] {
+            Ty::Int => Js::int(0),
+            _ => Js::string(b""),
+        }
+    } else {
+        Js::int(0)
+    }
+}
+
+#[total]
+fn bin(c: &Checked, i: usize, op: BinOp, a: u32, b: u32) -> Js {
+    match op {
+        BinOp::Add => bin_prim(Prim::Add, a, b),
+        BinOp::Sub => bin_prim(Prim::Sub, a, b),
+        BinOp::Mul => bin_prim(Prim::Mul, a, b),
+        BinOp::Div => bin_prim(Prim::Div, a, b),
+        BinOp::Rem => bin_prim(Prim::Rem, a, b),
+        BinOp::Min => bin_prim(Prim::Min, a, b),
+        BinOp::Max => bin_prim(Prim::Max, a, b),
+        BinOp::Lt => bin_infix(Infix::Lt, a, b),
+        BinOp::Le => bin_infix(Infix::Le, a, b),
+        BinOp::Gt => bin_infix(Infix::Gt, a, b),
+        BinOp::Ge => bin_infix(Infix::Ge, a, b),
+        BinOp::Eq => bin_infix(Infix::StrictEq, a, b),
+        BinOp::Ne => bin_infix(Infix::StrictNe, a, b),
+        BinOp::And => bin_infix(Infix::And, a, b),
+        BinOp::Or => bin_infix(Infix::Or, a, b),
+        BinOp::Concat => bin_infix(Infix::Plus, a, b),
+        BinOp::Push => bin_prim(Prim::Push, a, b),
+        BinOp::RemoveAt => bin_prim(Prim::RemoveAt, a, b),
+        BinOp::Nth => Js::prim(Prim::Nth, vec![Js::temp(a), Js::temp(b), nth_default(c, i)]),
+    }
+}
+
+/// The right-hand side of `const tI = ...;` per §6.2. Operands are always `tJ`.
+#[total]
+fn rhs(c: &Checked, i: usize) -> Js {
+    let nodes = c.nodes();
+    if i >= nodes.len() {
+        return Js::keyword(Keyword::Null);
+    }
+    match nodes[i] {
+        Node::Int(n) => Js::int(n),
+        Node::Bool(b) => Js::bool(b),
+        Node::Str(s) => string_lit(c, s),
+        Node::EmptyInts => Js::keyword(Keyword::EmptyArray),
+        Node::EmptyStrs => Js::keyword(Keyword::EmptyArray),
+        Node::Field(f) => {
+            let fields = c.fields();
+            let k = f as usize;
+            if k < fields.len() { Js::member(&fields[k].name) } else { Js::keyword(Keyword::Null) }
+        }
+        Node::Now => Js::keyword(Keyword::Now),
+        Node::ArgInt => Js::arg_int(),
+        Node::ArgStr => Js::arg_str(),
+        Node::ItemInt => Js::keyword(Keyword::Item),
+        Node::ItemStr => Js::keyword(Keyword::Item),
+        Node::Index => Js::keyword(Keyword::Index),
+        Node::Un(op, a) => un(op, a),
+        Node::Bin(op, a, b) => bin(c, i, op, a, b),
+        Node::If(x, a, b) => Js::cond(Js::temp(x), Js::temp(a), Js::temp(b)),
+        Node::RecInt(f) => payload_read(c, Prim::FInt, f),
+        Node::RecBool(f) => payload_read(c, Prim::FBool, f),
+        Node::RecStr(f) => payload_read(c, Prim::FStr, f),
+        Node::RecInts(f) => payload_read(c, Prim::FInts, f),
+        Node::RecStrs(f) => payload_read(c, Prim::FStrs, f),
+        Node::ErrCode => Js::prim(Prim::ECode, vec![Js::keyword(Keyword::Payload)]),
+        Node::ErrIssue(f) => payload_read(c, Prim::EIssue, f),
+    }
+}
+
+/// `P.fint(p, "NAME")` etc.: a total read of field `strings()[f]` of the payload.
+#[total]
+fn payload_read(c: &Checked, p: Prim, f: u32) -> Js {
+    Js::prim(p, vec![Js::keyword(Keyword::Payload), string_lit(c, f)])
+}
+
+// ---------------------------------------------------------------------------
+// update
+// ---------------------------------------------------------------------------
+
+/// `["refresh", "FORM", "TARGET", OK, FAIL]`, as `effect_json`;
+/// `(tW ? ["call", K, {field: tN, ...}, OK, FAIL] : null)` with `K` the `procs()`
+/// index and the arguments in the procedure's shape order;
+/// `["reload", "TARGET", "/href", OK, FAIL]` (DESIGN-SERVER-CALLS.md §4).
+#[total]
+fn effect_js(c: &Checked, e: EffectSpec) -> Js {
+    match e {
+        EffectSpec::Refresh { form, target, ok, fail } => Js::array(vec![
+            Js::string(b"refresh"),
+            id_lit(c, form),
+            id_lit(c, target),
+            Js::int(ok as i64),
+            Js::int(fail as i64),
+        ]),
+        EffectSpec::Call { call, ok, fail } => call_js(c, call, ok, fail),
+        EffectSpec::Reload { target, href, ok, fail } => {
+            let hrefs = c.hrefs();
+            let hk = href as usize;
+            let url = if hk < hrefs.len() { Js::string(hrefs[hk].as_bytes()) } else { Js::string(b"/") };
+            Js::array(vec![Js::string(b"reload"), id_lit(c, target), url, Js::int(ok as i64), Js::int(fail as i64)])
+        }
+        EffectSpec::ReloadAt { target, hole, value, ok, fail } => {
+            Js::array(vec![Js::string(b"reload"), id_lit(c, target), path_js(c, hole, value), Js::int(ok as i64), Js::int(fail as i64)])
+        }
+    }
+}
+
+/// `P.path(["lit", ...], ["lit", ...], tV)`: the path of `holes()[hole]` filled with node
+/// `value`, or `null` (client/DESIGN.md §12.2). The literals are route segments, emitted as
+/// string literals; a hole out of range gives `null`.
+#[total]
+fn path_js(c: &Checked, hole: u32, value: u32) -> Js {
+    let holes = c.holes();
+    let h = hole as usize;
+    if h >= holes.len() {
+        return Js::keyword(Keyword::Null);
+    }
+    let mut before = Vec::new();
+    for lit in holes[h].before() {
+        before.push(Js::string(lit.as_slice()));
+    }
+    let mut after = Vec::new();
+    for lit in holes[h].after() {
+        after.push(Js::string(lit.as_slice()));
+    }
+    Js::prim(Prim::Path, vec![Js::array(before), Js::array(after), Js::temp(value)])
+}
+
+/// The guarded call effect for `calls()[call]`; `null` if the call or its
+/// procedure is out of range (a malformed `Checked`: wrong output, no crash).
+#[total]
+fn call_js(c: &Checked, call: u32, ok: i32, fail: i32) -> Js {
+    let calls = c.calls();
+    let procs = c.procs();
+    let ci = call as usize;
+    if ci >= calls.len() {
+        return Js::keyword(Keyword::Null);
+    }
+    let spec = calls[ci];
+    let pi = spec.proc as usize;
+    if pi >= procs.len() {
+        return Js::keyword(Keyword::Null);
+    }
+    let fields = procs[pi].args().fields();
+    let args = c.call_args();
+    let mut entries = Vec::new();
+    let mut k: usize = 0;
+    while k < fields.len() {
+        let j = range_end(spec.args_start, k as u32, args.len());
+        let value = if j < args.len() { Js::temp(args[j]) } else { Js::keyword(Keyword::Null) };
+        entries.push(Js::field_prop(&fields[k].name, value));
+        k += 1;
+    }
+    let effect = Js::array(vec![
+        Js::string(b"call"),
+        Js::int(spec.proc as i64),
+        Js::object(entries),
+        Js::int(ok as i64),
+        Js::int(fail as i64),
+    ]);
+    Js::guarded(spec.when, effect)
+}
+
+/// Marks the `when` node and every argument node of each `Call` effect: they
+/// are roots of `update` beside the values of the sets.
+#[total]
+fn mark_call_roots(c: &Checked, marks: &mut Vec<bool>) {
+    let calls = c.calls();
+    let procs = c.procs();
+    let args = c.call_args();
+    for e in c.effects() {
+        match *e {
+            EffectSpec::Call { call, ok: _, fail: _ } => {
+                let ci = call as usize;
+                if ci < calls.len() {
+                    let spec = calls[ci];
+                    mark(marks, spec.when);
+                    let pi = spec.proc as usize;
+                    let n = if pi < procs.len() { procs[pi].args().fields().len() } else { 0 };
+                    let end = range_end(spec.args_start, n as u32, args.len());
+                    let mut k = spec.args_start as usize;
+                    while k < end {
+                        mark(marks, args[k]);
+                        k += 1;
+                    }
+                }
+            }
+            EffectSpec::Refresh { form: _, target: _, ok: _, fail: _ } => {}
+            EffectSpec::Reload { target: _, href: _, ok: _, fail: _ } => {}
+            EffectSpec::ReloadAt { target: _, hole: _, value, ok: _, fail: _ } => mark(marks, value),
+        }
+    }
+}
+
+/// `function (m, tag, p, now) { consts; switch (tag) { case K: return [{...}, [...]]; ... } }`.
+#[total]
+fn compile_update(c: &Checked) -> Js {
+    let sets = c.sets();
+    let mut marks = no_marks(c.nodes().len());
+    for s in sets {
+        mark(&mut marks, s.value);
+    }
+    mark_call_roots(c, &mut marks);
+    close_marks(c, &mut marks);
+    let decls = declare(c, &marks, Scope::All);
+
+    let fields = c.fields();
+    let effects = c.effects();
+    let mut cases = Vec::new();
+    let mut tag: u32 = 0;
+    for arm in c.arms() {
+        let set_end = range_end(arm.sets_start, arm.sets_count, sets.len());
+        let mut entries = Vec::new();
+        let mut fi: usize = 0;
+        while fi < fields.len() {
+            // The last `Set` of a field wins.
+            let mut value: Option<u32> = None;
+            let mut k = arm.sets_start as usize;
+            while k < set_end {
+                if sets[k].field as usize == fi {
+                    value = Some(sets[k].value);
+                }
+                k += 1;
+            }
+            let v = match value {
+                Some(t) => Js::temp(t),
+                None => Js::member(&fields[fi].name),
+            };
+            entries.push(Js::field_prop(&fields[fi].name, v));
+            fi += 1;
+        }
+        let eff_end = range_end(arm.effects_start, arm.effects_count, effects.len());
+        let mut effs = Vec::new();
+        let mut k = arm.effects_start as usize;
+        while k < eff_end {
+            effs.push(effect_js(c, effects[k]));
+            k += 1;
+        }
+        let result = Js::array(vec![Js::object(entries), Js::array(effs)]);
+        cases.push(Js::case(tag, Js::ret(result)));
+        tag = tag.saturating_add(1);
+    }
+    Js::function(FnKind::Update, decls.append(Js::switch_on_tag(cases)))
+}
+
+// ---------------------------------------------------------------------------
+// subs
+// ---------------------------------------------------------------------------
+
+/// `function (m) { consts; return [[ms, tA, tag], ...]; }`.
+#[total]
+fn compile_subs(c: &Checked) -> Js {
+    let subs = c.subs();
+    let mut marks = no_marks(c.nodes().len());
+    for s in subs {
+        mark(&mut marks, s.active);
+    }
+    close_marks(c, &mut marks);
+    let decls = declare(c, &marks, Scope::All);
+    let mut rows = Vec::new();
+    for s in subs {
+        rows.push(Js::array(vec![Js::int(s.interval_ms as i64), Js::temp(s.active), Js::int(s.msg as i64)]));
+    }
+    Js::function(FnKind::Subs, decls.append(Js::ret(Js::array(rows))))
+}
+
+// ---------------------------------------------------------------------------
+// listens, procs, chans (DESIGN-SERVER-CALLS.md §4)
+// ---------------------------------------------------------------------------
+
+/// `function (m) { consts; return [[K, tA, TAG, RESYNC], ...]; }`, `K` the `chans()` index.
+#[total]
+fn compile_listens(c: &Checked) -> Js {
+    let listens = c.listens();
+    let mut marks = no_marks(c.nodes().len());
+    for l in listens {
+        mark(&mut marks, l.active);
+    }
+    close_marks(c, &mut marks);
+    let decls = declare(c, &marks, Scope::All);
+    let mut rows = Vec::new();
+    for l in listens {
+        rows.push(Js::array(vec![
+            Js::int(l.chan as i64),
+            Js::temp(l.active),
+            Js::int(l.msg as i64),
+            Js::int(l.resync as i64),
+        ]));
+    }
+    Js::function(FnKind::Listens, decls.append(Js::ret(Js::array(rows))))
+}
+
+/// The field test of one bound.
+#[total]
+fn field_test(name: &Name, bound: Bound) -> Js {
+    match bound {
+        Bound::Int { min, max } => Js::field_test(Prim::VInt, name, vec![min, max]),
+        Bound::Bool => Js::field_test(Prim::VBool, name, Vec::new()),
+        Bound::Str { max_bytes } => Js::field_test(Prim::VStr, name, vec![max_bytes as i64]),
+        Bound::Ints { max_len, min, max } => Js::field_test(Prim::VInts, name, vec![max_len as i64, min, max]),
+        Bound::Strs { max_len, max_bytes } => Js::field_test(Prim::VStrs, name, vec![max_len as i64, max_bytes as i64]),
+    }
+}
+
+/// The compiled reply validator of `shape`:
+/// `function (v) { return ((P.vRec(v) && TEST) && ...) ? {f: v.f, ...} : null; }`,
+/// copying only the declared fields; an empty shape gives `(P.vRec(v) ? {} : null)`.
+#[total]
+fn compile_dec(shape: &Shape) -> Js {
+    let mut test = Js::prim(Prim::VRec, vec![Js::keyword(Keyword::Reply)]);
+    let mut entries = Vec::new();
+    for f in shape.fields() {
+        test = Js::infix(Infix::And, test, field_test(&f.name, f.bound));
+        entries.push(Js::field_prop(&f.name, Js::reply_member(&f.name)));
+    }
+    let body = Js::cond(test, Js::object(entries), Js::keyword(Keyword::Null));
+    Js::function(FnKind::Dec, Js::ret(body))
+}
+
+/// `[{n: "NAME", u: "/_cascabel/rpc/NAME", w: 0|1, s: "HASH", dec: ...}, ...]` in `procs()` order.
+#[total]
+fn compile_procs(c: &Checked) -> Js {
+    let mut rows = Vec::new();
+    for p in c.procs() {
+        let w = match p.kind() {
+            ProcKind::Read => 0,
+            ProcKind::Write => 1,
+        };
+        let path = p.path();
+        rows.push(Js::object(vec![
+            Js::prop(PropKey::N, Js::string(p.name().as_bytes())),
+            Js::prop(PropKey::U, Js::string(path.as_slice())),
+            Js::prop(PropKey::W, Js::int(w)),
+            Js::prop(PropKey::S, Js::string(p.hash())),
+            Js::prop(PropKey::Dec, compile_dec(p.result())),
+        ]));
+    }
+    Js::array(rows)
+}
+
+/// `[{n: "NAME", s: "HASH", dec: ...}, ...]` in `chans()` order.
+#[total]
+fn compile_chans(c: &Checked) -> Js {
+    let mut rows = Vec::new();
+    for ch in c.chans() {
+        rows.push(Js::object(vec![
+            Js::prop(PropKey::N, Js::string(ch.name().as_bytes())),
+            Js::prop(PropKey::S, Js::string(ch.hash())),
+            Js::prop(PropKey::Dec, compile_dec(ch.event())),
+        ]));
+    }
+    Js::array(rows)
+}
+
+// ---------------------------------------------------------------------------
+// view
+// ---------------------------------------------------------------------------
+
+/// Marks the expression nodes that tokens `from..to` and their attributes
+/// name. A `Text` of a string-literal node is inlined, so it marks nothing.
+#[total]
+fn mark_view_roots(c: &Checked, from: usize, to: usize, marks: &mut Vec<bool>) {
+    let expanded = c.element_tokens();
+    let tokens = expanded.as_slice();
+    let nodes = c.nodes();
+    let mut i = from;
+    while i < to && i < tokens.len() {
+        match tokens[i] {
+            Token::Open(_, start, count) => mark_attr_roots(c, start, count, marks),
+            Token::Void(_, start, count) => mark_attr_roots(c, start, count, marks),
+            Token::Slot(_, start, count) => mark_attr_roots(c, start, count, marks),
+            Token::Text(n) => {
+                let k = n as usize;
+                let literal = if k < nodes.len() {
+                    match nodes[k] {
+                        Node::Str(_) => true,
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                if !literal {
+                    mark(marks, n);
+                }
+            }
+            Token::When(n) => mark(marks, n),
+            Token::Each(n, _) => mark(marks, n),
+            Token::Close => {}
+            Token::EndWhen => {}
+            Token::EndEach => {}
+            // A form control's element (`Checked::element_tokens`, client/DESIGN.md §12.1).
+            Token::Control(_, start, count) => mark_attr_roots(c, start, count, marks),
+            // Not in `element_tokens()`.
+            Token::Textarea(_, _, _) => {}
+            Token::Select(_, _, _, _, _, _, _) => {}
+        }
+        i += 1;
+    }
+}
+
+#[total]
+fn mark_attr_roots(c: &Checked, start: u32, count: u32, marks: &mut Vec<bool>) {
+    let attrs = c.attrs();
+    let end = range_end(start, count, attrs.len());
+    let mut k = start as usize;
+    while k < end {
+        match attrs[k] {
+            AttrSpec::Dyn(_, n) => mark(marks, n),
+            AttrSpec::Flag(_, n) => mark(marks, n),
+            _ => {}
+        }
+        k += 1;
+    }
+}
+
+/// `["on", "click", TAG, MODE]` etc. for `attrs()[start..start+count]`.
+#[total]
+fn attrs_js(c: &Checked, start: u32, count: u32) -> Js {
+    let attrs = c.attrs();
+    let hrefs = c.hrefs();
+    let end = range_end(start, count, attrs.len());
+    let mut items = Vec::new();
+    let mut k = start as usize;
+    while k < end {
+        let item = match attrs[k] {
+            AttrSpec::Static(name, s) => Js::array(vec![Js::string(b"a"), Js::string(attr_name(name)), string_lit(c, s)]),
+            AttrSpec::Dyn(name, n) => Js::array(vec![Js::string(b"a"), Js::string(attr_name(name)), Js::temp(n)]),
+            AttrSpec::Flag(flag, n) => Js::array(vec![Js::string(b"f"), Js::string(flag_name(flag)), Js::temp(n)]),
+            AttrSpec::Url(name, h) => {
+                let hk = h as usize;
+                let text = if hk < hrefs.len() { Js::string(hrefs[hk].as_bytes()) } else { Js::string(b"/") };
+                Js::array(vec![Js::string(b"a"), Js::string(url_attr_name(name)), text])
+            }
+            AttrSpec::Id(i) => Js::array(vec![Js::string(b"a"), Js::string(b"id"), id_lit(c, i)]),
+            AttrSpec::On(event, tag) => {
+                let (name, mode): (&'static [u8], i64) = match event {
+                    Event::Click => (b"click", 0),
+                    Event::Input => (b"input", 1),
+                    Event::Submit => (b"submit", 0),
+                };
+                Js::array(vec![Js::string(b"on"), Js::string(name), Js::int(tag as i64), Js::int(mode)])
+            }
+        };
+        items.push(item);
+        k += 1;
+    }
+    Js::array(items)
+}
+
+/// `{t: "TAG", a: [...], c: [...]}`, plus `s: 1` for a slot.
+#[total]
+fn elem_js(name: &'static [u8], attrs: Js, children: Vec<Js>, slot: bool) -> Js {
+    let mut props = vec![
+        Js::prop(PropKey::T, Js::string(name)),
+        Js::prop(PropKey::A, attrs),
+        Js::prop(PropKey::C, Js::array(children)),
+    ];
+    if slot {
+        props.push(Js::prop(PropKey::S, Js::int(1)));
+    }
+    Js::object(props)
+}
+
+/// What an open frame of the view stack is.
+#[derive(Clone, Copy)]
+enum Frame {
+    Root,
+    /// element name, attribute range
+    Elem(&'static [u8], u32, u32),
+    When(u32),
+    /// list node, key, index of the `Each` token
+    Each(u32, Key, usize),
+}
+
+/// Closes the top frame: builds its Js from the collected children and
+/// appends it to the frame below. `end` is the index of the closing token.
+#[total]
+fn close_frame(c: &Checked, frames: &mut Vec<Frame>, kids: &mut Vec<Vec<Js>>, end: usize) {
+    if frames.len() <= 1 || kids.len() <= 1 {
+        return;
+    }
+    let frame = match frames.pop() {
+        Some(f) => f,
+        None => Frame::Root,
+    };
+    let mut children = match kids.pop() {
+        Some(k) => k,
+        None => Vec::new(),
+    };
+    let built = match frame {
+        Frame::Root => Js::seq(children),
+        Frame::Elem(name, start, count) => elem_js(name, attrs_js(c, start, count), children, false),
+        Frame::When(cond) => Js::cond(Js::temp(cond), Js::array(children), Js::keyword(Keyword::Null)),
+        Frame::Each(list, key, start) => {
+            let mut marks = no_marks(c.nodes().len());
+            mark_view_roots(c, start + 1, end, &mut marks);
+            close_marks(c, &mut marks);
+            let decls = declare(c, &marks, Scope::Inner);
+            let body = match children.pop() {
+                Some(e) => e,
+                None => Js::keyword(Keyword::Null),
+            };
+            let k = match key {
+                Key::Index => Js::keyword(Keyword::Index),
+                Key::Item => Js::keyword(Keyword::Item),
+            };
+            let entry = Js::object(vec![Js::prop(PropKey::K, k), Js::prop(PropKey::N, body)]);
+            Js::map(Js::temp(list), Js::function(FnKind::Each, decls.append(Js::ret(entry))))
+        }
+    };
+    let top = kids.len() - 1;
+    kids[top].push(built);
+}
+
+/// Appends a finished child to the innermost open frame.
+#[total]
+fn push_child(kids: &mut Vec<Vec<Js>>, child: Js) {
+    let n = kids.len();
+    if n > 0 {
+        kids[n - 1].push(child);
+    }
+}
+
+/// `function (m) { consts; return VNODE; }`: one forward loop over the
+/// tokens with an explicit stack of open frames (depth ≤ MAX_DEPTH + 1 by
+/// `well_formed`; nothing here relies on it).
+#[total]
+fn compile_view(c: &Checked) -> Js {
+    let expanded = c.element_tokens();
+    let tokens = expanded.as_slice();
+    let nodes = c.nodes();
+    let mut marks = no_marks(nodes.len());
+    mark_view_roots(c, 0, tokens.len(), &mut marks);
+    close_marks(c, &mut marks);
+    let decls = declare(c, &marks, Scope::Outer);
+
+    let mut frames: Vec<Frame> = vec![Frame::Root];
+    let mut kids: Vec<Vec<Js>> = vec![Vec::new()];
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            Token::Open(tag, start, count) => {
+                frames.push(Frame::Elem(tag_name(tag), start, count));
+                kids.push(Vec::new());
+            }
+            // A form control's elements are ordinary elements (`Checked::element_tokens`,
+            // client/DESIGN.md §12.1).
+            Token::Control(t, start, count) => {
+                frames.push(Frame::Elem(control_tag_name(t), start, count));
+                kids.push(Vec::new());
+            }
+            // Not in `element_tokens()`.
+            Token::Textarea(_, _, _) => {}
+            Token::Select(_, _, _, _, _, _, _) => {}
+            Token::Close => close_frame(c, &mut frames, &mut kids, i),
+            Token::Void(tag, start, count) => {
+                push_child(&mut kids, elem_js(void_tag_name(tag), attrs_js(c, start, count), Vec::new(), false));
+            }
+            Token::Slot(tag, start, count) => {
+                push_child(&mut kids, elem_js(tag_name(tag), attrs_js(c, start, count), Vec::new(), true));
+            }
+            Token::Text(n) => {
+                let k = n as usize;
+                let child = if k < nodes.len() {
+                    match nodes[k] {
+                        Node::Str(s) => string_lit(c, s),
+                        _ => Js::temp(n),
+                    }
+                } else {
+                    Js::string(b"")
+                };
+                push_child(&mut kids, child);
+            }
+            Token::When(n) => {
+                frames.push(Frame::When(n));
+                kids.push(Vec::new());
+            }
+            Token::EndWhen => close_frame(c, &mut frames, &mut kids, i),
+            Token::Each(n, key) => {
+                frames.push(Frame::Each(n, key, i));
+                kids.push(Vec::new());
+            }
+            Token::EndEach => close_frame(c, &mut frames, &mut kids, i),
+        }
+        i += 1;
+    }
+    // Unbalanced input (excluded by `well_formed`): close what is still open.
+    let n = tokens.len();
+    while frames.len() > 1 && kids.len() > 1 {
+        close_frame(c, &mut frames, &mut kids, n);
+    }
+    let mut root_kids = match kids.pop() {
+        Some(k) => k,
+        None => Vec::new(),
+    };
+    let root = match root_kids.pop() {
+        Some(r) => r,
+        None => Js::keyword(Keyword::Null),
+    };
+    Js::function(FnKind::View, decls.append(Js::ret(root)))
+}
+
+// ---------------------------------------------------------------------------
+// The whole file
+// ---------------------------------------------------------------------------
+
+/// The island's file, §6.1.
+#[total]
+pub fn compile(c: &Checked) -> Js
+    ensures { specs.Agrees c.now result }
+{
+    let mut fields = Vec::new();
+    for f in c.fields() {
+        fields.push(Js::string(f.name.as_bytes()));
+    }
+    let mut props = vec![
+        Js::prop(PropKey::Fields, Js::array(fields)),
+        Js::prop(PropKey::Mount, Js::int(c.mount() as i64)),
+        Js::prop(PropKey::Update, compile_update(c)),
+        Js::prop(PropKey::View, compile_view(c)),
+        Js::prop(PropKey::Subs, compile_subs(c)),
+    ];
+    // Present only if non-empty, so islands without calls or listens compile
+    // to the same bytes as before (DESIGN-SERVER-CALLS.md §4).
+    if c.procs().len() > 0 {
+        props.push(Js::prop(PropKey::Procs, compile_procs(c)));
+    }
+    if c.chans().len() > 0 {
+        props.push(Js::prop(PropKey::Chans, compile_chans(c)));
+    }
+    if c.listens().len() > 0 {
+        props.push(Js::prop(PropKey::Listens, compile_listens(c)));
+    }
+    Js::program(c.name(), Js::object(props))
+}

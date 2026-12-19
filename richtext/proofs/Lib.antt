@@ -1,0 +1,20 @@
+-- Proofs for crate `cascabel_richtext`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //richtext:cascabel_richtext` (tools/agent/check richtext runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_richtext.crate.proofs.Lemmas use
+    plain_ok-snoc, line_ok-snoc, line_ok-take, plain_input-first, plain_input-not-first, plain_input-nil,
+    lang_ok-nonempty
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc,
+     plain_ok-snoc, line_ok-snoc, line_ok-take, plain_input-first, plain_input-not-first, plain_input-nil,
+     lang_ok-nonempty)

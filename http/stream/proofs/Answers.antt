@@ -1,0 +1,67 @@
+-- Answers to the goals the default tactic leaves: the loops of `same_bytes` and `feed`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use append_assoc, append-nil
+from native.List use get_elem?, drop_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.cascabel_http_stream.specs use leq, run, emitted, next, emit
+from Rattle.cascabel_http_stream.specs.Theorems use run-append, emitted-append
+from Rattle.cascabel_http_stream.crate.needs use
+    decode-same_bytes-returns-then-a-b-goal, decode-same_bytes-loop-i-preserved-goal,
+    decode-feed-loop-i-preserved-goal, decode-feed-returns-clause-whole-goal,
+    decode-feed-returns-clause-whole_output-goal
+
+pub decode-same_bytes-returns-then-a-b {𝓁} : decode-same_bytes-returns-then-a-b-goal {𝓁}
+decode-same_bytes-returns-then-a-b known =
+    let inv = known.loop-i.invariant in
+    let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+    let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+    grind (inv.2, da, db, known.if-a-b.is)
+
+pub decode-same_bytes-loop-i-preserved {𝓁} : decode-same_bytes-loop-i-preserved-goal {𝓁}
+decode-same_bytes-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+    let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+    (inv.0, grind (known.loop-i-test.is, known.len-3.ensures.value, known.i.is),
+     grind (inv.2, da, db, known.if-a-b.is, known.i.is))
+
+pub decode-feed-loop-i-preserved {𝓁} : decode-feed-loop-i-preserved-goal {𝓁}
+decode-feed-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.input.now in
+    let i = known.loop-i.i in
+    let b = known.element-input.value in
+    let dn = drop_next xs i known.element-input.is in
+    let tn = take_next xs i known.element-input.is in
+    let st = known.step.ensures.value in
+    let so = known.step.ensures.output in
+    let ra = run-append known.args.d.old (take i xs) (b ∷ []) in
+    (grind (known.loop-i-test.is, known.len.ensures.value, known.i.is),
+     grind (inv.1, dn, st, known.i.is),
+     grind (inv.2, dn, st, so, known.i.is, append_assoc),
+     grind (inv.3, tn, ra, st, known.i.is),
+     λ _. grind (known.if-is_finished.is, known.is_finished.ensures.value, inv.3, known.i.is))
+
+pub decode-feed-returns-clause-whole {𝓁} : decode-feed-returns-clause-whole-goal {𝓁}
+decode-feed-returns-clause-whole known =
+    let inv = known.loop-i.invariant in
+    let z : drop known.loop-i.i known.args.input.now ≡ [] =
+        drop_of_length-le known.args.input.now {i = known.loop-i.i}
+            (grind (known.loop-i-test.is, known.len.ensures.value)) in
+    grind (inv.1, z, known.end-d)
+
+pub decode-feed-returns-clause-whole_output {𝓁} : decode-feed-returns-clause-whole_output-goal {𝓁}
+decode-feed-returns-clause-whole_output known =
+    let inv = known.loop-i.invariant in
+    let z : drop known.loop-i.i known.args.input.now ≡ [] =
+        drop_of_length-le known.args.input.now {i = known.loop-i.i}
+            (grind (known.loop-i-test.is, known.len.ensures.value)) in
+    let e : emitted known.loop-i.d (drop known.loop-i.i known.args.input.now) ≡ [] = grind (z) in
+    grind (inv.2, e, known.end-out, append-nil known.loop-i.out)

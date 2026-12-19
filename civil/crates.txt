@@ -1,0 +1,8 @@
+# Entries root build.sh needs (name path deps...), with $here = the repo root.
+# Crates:
+cascabel_civil $here/civil/src/lib.rt core std
+cascabel_civil_tz $here/civil/tz/src/lib.rt core std cascabel_civil
+cascabel_civil_shell $here/civil/shell/src/lib.rs core std cascabel_json cascabel_civil cascabel_civil_tz
+# Binaries:
+civil_check $here/civil/tests/self_check.rs core std cascabel_json cascabel_civil cascabel_civil_tz cascabel_civil_shell
+civil_example $here/civil/examples/meeting.rs core std cascabel_json cascabel_civil cascabel_civil_tz cascabel_civil_shell

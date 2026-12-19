@@ -1,0 +1,485 @@
+-- Explicit proof answers for goals left by `default_tactic`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb,
+    length, ltb, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌,
+    ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from native.List use get_elem?, drop_of_length-le, take_of_length-le, length-append, length-drop, length-take
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at, drop_next
+from Rattle.cascabel_assets.specs use
+    all_etag_inner, all_lower_hex, clean_asset_path, clean_segs, drop_until_byte, eq_bytes,
+    eq_bytes_prefix, etag_step, etag_step_after_quote, etag_step_matched, etag_step_rest,
+    etag_step_valid, has_asset_prefix, is_ows, no_byte, strip_weak_prefix, strong_etag_ok,
+    take_until_byte, trim_left_ows, trim_ows, trim_right_ows, valid_asset_url, valid_prefix
+from Rattle.cascabel_assets.crate.proofs.Lemmas use
+    drop-step, get_elem?-drop, take-self, take-snoc, take-drop-step, drop-take-commute,
+    take-drop-all, take-drop-split, take-append-exact, drop-append-exact,
+    eq_bytes-refl, eq_bytes_prefix-append, hex_ok-all_lower_hex, strong_etag_ok-unfold,
+    trim_right_ows-snoc-ows, trim_right_ows-snoc-not-ows,
+    clean_asset_path-unfold, has_asset_prefix-unfold-len1, has_asset_prefix-unfold-long,
+    clean_segs-insert-fp, clean_segs-append-slash, no_byte-snoc, no_byte-drop, no_byte-empty-prefix,
+    clean_asset_path-slash-not-last, drop-drop
+from Rattle.cascabel_assets.crate.needs use
+    http_meta-find_byte_or_end-loop-p-preserved-goal,
+    http_meta-is_valid_strong_etag-loop-i-preserved-goal,
+    http_meta-is_valid_strong_etag-returns-then-b-eq127-goal,
+    http_meta-parse_etag_item-returns-clause-spec-goal,
+    http_meta-parse_etag_item-returns-then-after-len-clause-spec-goal,
+    http_meta-parse_etag_item-returns-then-after-len-clause-spec_next-goal,
+    http_meta-parse_etag_item-returns-then-after-len-clause-spec_valid-goal,
+    http_meta-parse_etag_item-returns-then-s-ne34-clause-spec-goal,
+    http_meta-parse_etag_item-returns-then-s-ne34-clause-spec_valid-goal,
+    http_meta-trim_ows-loop-end-preserved-goal,
+    http_meta-trim_ows-returns-goal,
+    path-fingerprint_path-invariant_of-result-goal,
+    path-fingerprint_path-loop-i-preserved-goal,
+    path-fingerprint_path-returns-clause-ok-goal,
+    path-has_asset_prefix-returns-goal
+
+pub http_meta-is_valid_strong_etag-returns-then-b-eq127 {𝓁} : http_meta-is_valid_strong_etag-returns-then-b-eq127-goal {𝓁}
+http_meta-is_valid_strong_etag-returns-then-b-eq127 known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let len = known.len-2.result in
+    let h0 : get_elem? known.args.etag.now 0 ≡ Some 34 = grind (known.element-etag.is, known.if-etag-ne34.is) in
+    let hlast : get_elem? known.args.etag.now (length known.args.etag.now - 1) ≡ Some 34 =
+          grind (known.element-etag-2.is, known.if-etag-ne34-else-etag-ne34.is, known.len-else-etag-ne34.ensures.value) in
+    let un = strong_etag_ok-unfold known.args.etag.now inv.2 inv.3 h0 hlast in
+    let tds = take-drop-step known.args.etag.now i (len - 2 - i) known.element-etag-3.value known.element-etag-3.is in
+    grind (inv, un, tds, known.after-if-b-eq34-2, known.loop-i-test.is)
+
+pub http_meta-is_valid_strong_etag-loop-i-preserved {𝓁} : http_meta-is_valid_strong_etag-loop-i-preserved-goal {𝓁}
+http_meta-is_valid_strong_etag-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let len = known.len-2.result in
+    let tds = take-drop-step known.args.etag.now i (len - 2 - i) known.element-etag-3.value known.element-etag-3.is in
+    (omega, omega, inv.2, inv.3,
+     grind (inv, tds, known.if-b-eq34.is, known.if-b-lt32.is, known.if-b-eq127.is, known.i.is, known.loop-i-test.is))
+
+pub http_meta-trim_ows-loop-end-preserved {𝓁} : http_meta-trim_ows-loop-end-preserved-goal {𝓁}
+http_meta-trim_ows-loop-end-preserved known =
+    let inv = known.loop-end.invariant in
+    let start = known.skip_ows_idx-start.result in
+    let end = known.loop-end.end in
+    let bytes = known.args.bytes.now in
+    let ge = get_elem?-drop bytes start (end - 1) known.element-bytes.value (omega only known.if-end-start.is) known.element-bytes.is in
+    let ts = take-snoc (drop start bytes) (end - 1 - start) known.element-bytes.value ge in
+    let h_ows : is_ows known.element-bytes.value ≡ true = grind (known.is_ows.ensures.value, known.if-is_ows.is) in
+    let tr = trim_right_ows-snoc-ows (take (end - 1 - start) (drop start bytes)) known.element-bytes.value h_ows in
+    (omega, omega, grind (inv, ts, tr, known.end.is, known.if-end-start.is))
+
+pub http_meta-trim_ows-returns {𝓁} : http_meta-trim_ows-returns-goal {𝓁}
+http_meta-trim_ows-returns known =
+    let inv = known.loop-end.invariant in
+    let start = known.skip_ows_idx-start.result in
+    let end = known.loop-end.end in
+    let bytes = known.args.bytes.now in
+    let dtc = drop-take-commute bytes start end in
+    elim known.not-then-end-start.branch [
+      | inl le_w ↦ grind (inv, dtc, le_w.if-end-start.is, known.skip_ows_idx-start.ensures.spec)
+      | inr lt_w ↦
+          let ge = get_elem?-drop bytes start (end - 1) lt_w.element-bytes.value (omega only lt_w.if-end-start.is) lt_w.element-bytes.is in
+          let ts = take-snoc (drop start bytes) (end - 1 - start) lt_w.element-bytes.value ge in
+          let h_nows : is_ows lt_w.element-bytes.value ≡ false = grind (lt_w.is_ows.ensures.value, lt_w.if-is_ows.is) in
+          let tr = trim_right_ows-snoc-not-ows (take (end - 1 - start) (drop start bytes)) lt_w.element-bytes.value h_nows in
+          grind (inv, dtc, ts, tr, known.skip_ows_idx-start.ensures.spec)
+    ]
+
+pub http_meta-find_byte_or_end-loop-p-preserved {𝓁} : http_meta-find_byte_or_end-loop-p-preserved-goal {𝓁}
+http_meta-find_byte_or_end-loop-p-preserved known =
+    let inv = known.loop-p.invariant in
+    let s = known.args.s.now in
+    let pos = known.args.pos in
+    let p = known.loop-p.p in
+    let x = known.element-s.value in
+    let ge = get_elem?-drop s pos p x (omega only inv.0) known.element-s.is in
+    let ts = take-snoc (drop pos s) (p - pos) x ge in
+    let ds = drop-step s p x known.element-s.is in
+    (omega, omega,
+     grind (inv, ts, ds, known.if-s-target.is, known.p.is, known.if-p-len.is, append_assoc),
+     grind (inv, ds, known.if-s-target.is, known.p.is, known.if-p-len.is))
+
+pub http_meta-parse_etag_item-returns-then-s-ne34-clause-spec {𝓁} : http_meta-parse_etag_item-returns-then-s-ne34-clause-spec-goal {𝓁}
+http_meta-parse_etag_item-returns-then-s-ne34-clause-spec known =
+    let s = known.args.s.now in
+    let p0 = known.skip_ows_idx-p.result in
+    let sw = known.skip_ows_idx-p.ensures.spec in
+    elim known.after-if-p-len.branch [
+      | inl w ↦
+          let d0 = drop-step s p0 w.element-s.value w.element-s.is in
+          let d1 = drop-step s (p0 + 1) w.element-s-2.value w.element-s-2.is in
+          elim known.after-if-p-len-3.branch [
+            | inl pge ↦
+                let dl = drop_of_length-le s {i = w.p.result} (omega only (pge.if-p-len-3.is, w.p.is, w.p-is, known.len-3.ensures.value)) in
+                grind (sw, d0, d1, dl, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is)
+            | inr ne34 ↦
+                let ds = drop-step s known.after-if-p-len.p ne34.element-s.value ne34.element-s.is in
+                grind (sw, d0, d1, ds, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is, ne34.if-s-ne34.is)
+          ]
+      | inr w ↦
+          let p = known.after-if-p-len.p in
+          elim known.after-if-p-len-3.branch [
+            | inl pge ↦
+                let dl = drop_of_length-le s {i = p} (omega only (pge.if-p-len-3.is, known.len-3.ensures.value)) in
+                grind (sw, dl, w.p-is)
+            | inr ne34 ↦
+                let ds = drop-step s p ne34.element-s.value ne34.element-s.is in
+                elim w.not-then-p-len.branch [
+                  | inl len_le ↦
+                      let dl1 = drop_of_length-le s {i = p + 1} (omega only (len_le.if-p-len-2.is, known.len-2.ensures.value, w.p-is)) in
+                      grind (sw, ds, dl1, w.p-is, ne34.if-s-ne34.is)
+                  | inr (inl ne87) ↦
+                      grind (sw, ds, w.p-is, ne34.if-s-ne34.is, ne87.if-s-eq87.is, ne87.element-s.is, ne34.element-s.is)
+                  | inr (inr ne47) ↦
+                      let ds2 = drop-step s (p0 + 1) ne47.element-s-2.value ne47.element-s-2.is in
+                      grind (sw, ds, ds2, w.p-is, ne34.if-s-ne34.is, ne47.if-s-eq87.is, ne47.if-s-eq47.is, ne47.element-s.is, ne34.element-s.is)
+                ]
+          ]
+    ]
+
+pub http_meta-parse_etag_item-returns-then-s-ne34-clause-spec_valid {𝓁} : http_meta-parse_etag_item-returns-then-s-ne34-clause-spec_valid-goal {𝓁}
+http_meta-parse_etag_item-returns-then-s-ne34-clause-spec_valid known =
+    let s = known.args.s.now in
+    let p0 = known.skip_ows_idx-p.result in
+    let sw = known.skip_ows_idx-p.ensures.spec in
+    elim known.after-if-p-len.branch [
+      | inl w ↦
+          let d0 = drop-step s p0 w.element-s.value w.element-s.is in
+          let d1 = drop-step s (p0 + 1) w.element-s-2.value w.element-s-2.is in
+          elim known.after-if-p-len-3.branch [
+            | inl pge ↦
+                let dl = drop_of_length-le s {i = w.p.result} (omega only (pge.if-p-len-3.is, w.p.is, w.p-is, known.len-3.ensures.value)) in
+                grind (sw, d0, d1, dl, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is)
+            | inr ne34 ↦
+                let ds = drop-step s known.after-if-p-len.p ne34.element-s.value ne34.element-s.is in
+                grind (sw, d0, d1, ds, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is, ne34.if-s-ne34.is)
+          ]
+      | inr w ↦
+          let p = known.after-if-p-len.p in
+          elim known.after-if-p-len-3.branch [
+            | inl pge ↦
+                let dl = drop_of_length-le s {i = p} (omega only (pge.if-p-len-3.is, known.len-3.ensures.value)) in
+                grind (sw, dl, w.p-is)
+            | inr ne34 ↦
+                let ds = drop-step s p ne34.element-s.value ne34.element-s.is in
+                elim w.not-then-p-len.branch [
+                  | inl len_le ↦
+                      let dl1 = drop_of_length-le s {i = p + 1} (omega only (len_le.if-p-len-2.is, known.len-2.ensures.value, w.p-is)) in
+                      grind (sw, ds, dl1, w.p-is, ne34.if-s-ne34.is)
+                  | inr (inl ne87) ↦
+                      grind (sw, ds, w.p-is, ne34.if-s-ne34.is, ne87.if-s-eq87.is, ne87.element-s.is, ne34.element-s.is)
+                  | inr (inr ne47) ↦
+                      let ds2 = drop-step s (p0 + 1) ne47.element-s-2.value ne47.element-s-2.is in
+                      grind (sw, ds, ds2, w.p-is, ne34.if-s-ne34.is, ne47.if-s-eq87.is, ne47.if-s-eq47.is, ne47.element-s.is, ne34.element-s.is)
+                ]
+          ]
+    ]
+
+pub http_meta-parse_etag_item-returns-then-after-len-clause-spec {𝓁} : http_meta-parse_etag_item-returns-then-after-len-clause-spec-goal {𝓁}
+http_meta-parse_etag_item-returns-then-after-len-clause-spec known =
+    let s = known.args.s.now in
+    let p0 = known.skip_ows_idx-p.result in
+    let p = known.after-if-p-len.p in
+    let q_end = known.find_byte_or_end-q_end.result in
+    let sw = known.skip_ows_idx-p.ensures.spec in
+    let dq = drop-step s p known.element-s.value known.element-s.is in
+    let dtc = drop-take-commute s p (q_end + 1) in
+    let tsd = take-drop-step s p (q_end - p) known.element-s.value known.element-s.is in
+    let d_tail = drop-step s q_end 34 (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+    let sw_after = known.skip_ows_idx-after.ensures.spec in
+    let dl_after = drop_of_length-le s {i = known.skip_ows_idx-after.result} (omega only (known.if-after-len.is, known.len-5.ensures.value)) in
+    elim known.after-if-p-len.branch [
+      | inl w ↦
+          let d0 = drop-step s p0 w.element-s.value w.element-s.is in
+          let d1 = drop-step s (p0 + 1) w.element-s-2.value w.element-s-2.is in
+          let ge_end = get_elem?-drop s (p + 1) q_end 34 (omega only known.find_byte_or_end-q_end.ensures.value) (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+          let tsn = take-snoc (drop (p + 1) s) (q_end - (p + 1)) 34 ge_end in
+          grind (sw, d0, d1, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is, known.if-s-ne34.is, dq, dtc, tsd, tsn, d_tail, sw_after, dl_after,
+                 known.find_byte_or_end-q_end.ensures.prefix, known.find_byte_or_end-q_end.ensures.rest,
+                 known.bytes_eq-matched.ensures.value, known.if-q_end-len.is, known.len-4.ensures.value)
+      | inr w ↦
+          let ge_end = get_elem?-drop s (p + 1) q_end 34 (omega only known.find_byte_or_end-q_end.ensures.value) (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+          let tsn = take-snoc (drop (p + 1) s) (q_end - (p + 1)) 34 ge_end in
+          grind (sw, w.p-is, w.not-then-p-len, known.if-s-ne34.is, dq, dtc, tsd, tsn, d_tail, sw_after, dl_after,
+                 known.find_byte_or_end-q_end.ensures.prefix, known.find_byte_or_end-q_end.ensures.rest,
+                 known.bytes_eq-matched.ensures.value, known.if-q_end-len.is, known.len-4.ensures.value)
+    ]
+
+pub http_meta-parse_etag_item-returns-then-after-len-clause-spec_valid {𝓁} : http_meta-parse_etag_item-returns-then-after-len-clause-spec_valid-goal {𝓁}
+http_meta-parse_etag_item-returns-then-after-len-clause-spec_valid known =
+    let s = known.args.s.now in
+    let p0 = known.skip_ows_idx-p.result in
+    let p = known.after-if-p-len.p in
+    let q_end = known.find_byte_or_end-q_end.result in
+    let sw = known.skip_ows_idx-p.ensures.spec in
+    let dq = drop-step s p known.element-s.value known.element-s.is in
+    let d_tail = drop-step s q_end 34 (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+    let sw_after = known.skip_ows_idx-after.ensures.spec in
+    let dl_after = drop_of_length-le s {i = known.skip_ows_idx-after.result} (omega only (known.if-after-len.is, known.len-5.ensures.value)) in
+    elim known.after-if-p-len.branch [
+      | inl w ↦
+          let d0 = drop-step s p0 w.element-s.value w.element-s.is in
+          let d1 = drop-step s (p0 + 1) w.element-s-2.value w.element-s-2.is in
+          grind (sw, d0, d1, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is, known.if-s-ne34.is, dq, d_tail, sw_after, dl_after,
+                 known.find_byte_or_end-q_end.ensures.rest, known.if-q_end-len.is, known.len-4.ensures.value)
+      | inr w ↦
+          grind (sw, w.p-is, w.not-then-p-len, known.if-s-ne34.is, dq, d_tail, sw_after, dl_after,
+                 known.find_byte_or_end-q_end.ensures.rest, known.if-q_end-len.is, known.len-4.ensures.value)
+    ]
+
+pub http_meta-parse_etag_item-returns-then-after-len-clause-spec_next {𝓁} : http_meta-parse_etag_item-returns-then-after-len-clause-spec_next-goal {𝓁}
+http_meta-parse_etag_item-returns-then-after-len-clause-spec_next known _ =
+    let s = known.args.s.now in
+    let p0 = known.skip_ows_idx-p.result in
+    let p = known.after-if-p-len.p in
+    let q_end = known.find_byte_or_end-q_end.result in
+    let sw = known.skip_ows_idx-p.ensures.spec in
+    let dq = drop-step s p known.element-s.value known.element-s.is in
+    let d_tail = drop-step s q_end 34 (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+    let sw_after = known.skip_ows_idx-after.ensures.spec in
+    let dl_after = drop_of_length-le s {i = known.skip_ows_idx-after.result} (omega only (known.if-after-len.is, known.len-5.ensures.value)) in
+    let dl_ret = drop_of_length-le s {i = known.len-then-after-len.result} (omega only known.len-then-after-len.ensures.value) in
+    elim known.after-if-p-len.branch [
+      | inl w ↦
+          let d0 = drop-step s p0 w.element-s.value w.element-s.is in
+          let d1 = drop-step s (p0 + 1) w.element-s-2.value w.element-s-2.is in
+          grind (sw, d0, d1, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is, known.if-s-ne34.is, dq, d_tail, sw_after, dl_after, dl_ret,
+                 known.find_byte_or_end-q_end.ensures.rest, known.if-q_end-len.is, known.len-4.ensures.value)
+      | inr w ↦
+          grind (sw, w.p-is, w.not-then-p-len, known.if-s-ne34.is, dq, d_tail, sw_after, dl_after, dl_ret,
+                 known.find_byte_or_end-q_end.ensures.rest, known.if-q_end-len.is, known.len-4.ensures.value)
+    ]
+
+pub http_meta-parse_etag_item-returns-clause-spec {𝓁} : http_meta-parse_etag_item-returns-clause-spec-goal {𝓁}
+http_meta-parse_etag_item-returns-clause-spec known =
+    let s = known.args.s.now in
+    let p0 = known.skip_ows_idx-p.result in
+    let p = known.after-if-p-len.p in
+    let q_end = known.find_byte_or_end-q_end.result in
+    let sw = known.skip_ows_idx-p.ensures.spec in
+    let dq = drop-step s p known.element-s.value known.element-s.is in
+    let dtc = drop-take-commute s p (q_end + 1) in
+    let tsd = take-drop-step s p (q_end - p) known.element-s.value known.element-s.is in
+    let d_tail = drop-step s q_end 34 (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+    let sw_after = known.skip_ows_idx-after.ensures.spec in
+    let d_comma = drop-step s known.skip_ows_idx-after.result known.element-s-2.value known.element-s-2.is in
+    elim known.after-if-p-len.branch [
+      | inl w ↦
+          let d0 = drop-step s p0 w.element-s.value w.element-s.is in
+          let d1 = drop-step s (p0 + 1) w.element-s-2.value w.element-s-2.is in
+          let ge_end = get_elem?-drop s (p + 1) q_end 34 (omega only known.find_byte_or_end-q_end.ensures.value) (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+          let tsn = take-snoc (drop (p + 1) s) (q_end - (p + 1)) 34 ge_end in
+          grind (sw, d0, d1, w.p.is, w.if-s-eq87.is, w.if-s-eq47.is, known.if-s-ne34.is, known.if-s-ne44.is, dq, dtc, tsd, tsn, d_tail, sw_after, d_comma,
+                 known.find_byte_or_end-q_end.ensures.prefix, known.find_byte_or_end-q_end.ensures.rest,
+                 known.bytes_eq-matched.ensures.value, known.if-q_end-len.is, known.len-4.ensures.value)
+      | inr w ↦
+          let ge_end = get_elem?-drop s (p + 1) q_end 34 (omega only known.find_byte_or_end-q_end.ensures.value) (known.find_byte_or_end-q_end.ensures.found (omega only (known.if-q_end-len.is, known.len-4.ensures.value))) in
+          let tsn = take-snoc (drop (p + 1) s) (q_end - (p + 1)) 34 ge_end in
+          grind (sw, w.p-is, w.not-then-p-len, known.if-s-ne34.is, known.if-s-ne44.is, dq, dtc, tsd, tsn, d_tail, sw_after, d_comma,
+                 known.find_byte_or_end-q_end.ensures.prefix, known.find_byte_or_end-q_end.ensures.rest,
+                 known.bytes_eq-matched.ensures.value, known.if-q_end-len.is, known.len-4.ensures.value)
+    ]
+
+pub path-has_asset_prefix-returns {𝓁} : path-has_asset_prefix-returns-goal {𝓁}
+path-has_asset_prefix-returns known =
+    let inv = known.loop-i.invariant in
+    let prefix = known.args.prefix.now in
+    let path = known.args.path.now in
+    let h_ge2 : 2 ≤ length prefix = grind (known.if-len-eq1.is, known.requires.unnamed-1, known.len.ensures.value) in
+    let un = has_asset_prefix-unfold-long prefix path h_ge2 inv.1 in
+    let ds_is : get_elem? path (length prefix) ≡ Some known.element-path.value =
+          grind (known.element-path.is, known.len-5.ensures.value) in
+    let ds = drop-step path (length prefix) known.element-path.value ds_is in
+    let d_pref = drop_of_length-le prefix {i = length prefix} omega in
+    grind (inv, un, ds, d_pref, known.loop-i-test.is)
+
+pub path-fingerprint_path-loop-i-preserved {𝓁} : path-fingerprint_path-loop-i-preserved-goal {𝓁}
+path-fingerprint_path-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let lp = known.args.logical_path.now in
+    let i = known.loop-i.i in
+    let b = known.element-logical_path.value in
+    let ts = take-snoc lp i b known.element-logical_path.is in
+    elim known.if-logical_path-eq47.branch [
+      | inl eq47 ↦
+          let emp = no_byte-empty-prefix 47 (take (i + 1) lp) (i + 1) (grind (length-take (i + 1) lp)) in
+          (omega, grind (eq47, known.loop-i-test.is, known.len-4.ensures.value),
+           grind (eq47, known.element-logical_path.is), grind (eq47, emp, known.i.is), inr (omega only (eq47, known.i.is)))
+      | inr ne47 ↦
+          let ls = known.loop-i.last_slash in
+          let h_clean : clean_asset_path lp ≡ true = grind (known.is_clean_asset_path.ensures.value, known.if-not-is_clean_asset_path.is) in
+          let h_ls_lt : ls < i = elim inv.4 [
+                | inl i0 ↦ absurd (grind only (i0, ne47, known.element-logical_path.is, h_clean))
+                | inr lt ↦ lt
+              ] in
+          let dtc = drop-take-commute lp (ls + 1) i in
+          let dtc1 = drop-take-commute lp (ls + 1) (i + 1) in
+          let ge = get_elem?-drop lp (ls + 1) i b (omega only h_ls_lt) known.element-logical_path.is in
+          let ts2 = take-snoc (drop (ls + 1) lp) (i - (ls + 1)) b ge in
+          let nb = no_byte-snoc 47 (take (i - (ls + 1)) (drop (ls + 1) lp)) b (grind (inv.3, dtc)) ne47.if-logical_path-eq47.is in
+          (omega, omega only (inv.1, ne47.last_slash-is), grind (inv.2, ne47.last_slash-is),
+           grind (inv.3, dtc, dtc1, ts2, nb, known.i.is, known.loop-i-test.is),
+           inr (omega only (h_ls_lt, known.i.is, ne47.last_slash-is)))
+    ]
+
+fp-clean-logical : (lp hex : List ℕ) (last_slash ins : ℕ)
+    → clean_asset_path lp ≡ true
+    → all_lower_hex hex ≡ true
+    → length hex ≡ 16
+    → last_slash + 1 < ins
+    → ins ≤ length lp
+    → length lp + 17 ≤ 512
+    → no_byte 47 (drop (last_slash + 1) lp) ≡ true
+    → (clean_asset_path (take ins lp ++ (45 ∷ hex ++ drop ins lp)) ≡ true)
+        × (clean_segs (drop 1 (take ins lp) ++ (45 ∷ hex ++ drop ins lp)) false 0 ≡ true)
+        × (get_elem? (take ins lp ++ (45 ∷ hex ++ drop ins lp)) 0 ≡ Some 47)
+fp-clean-logical [] _ _ _ h _ _ _ _ _ _ = absurd (grind only h)
+fp-clean-logical (b0 ∷ rest) hex last_slash ins hc hh hlx hins1 hins2 hlen hnb =
+    let pre = drop 1 (take ins (b0 ∷ rest)) in
+    let post = drop ins (b0 ∷ rest) in
+    let split = take-drop-split rest (ins - 1) in
+    let dd = drop-drop (b0 ∷ rest) (ins - (last_slash + 1)) (last_slash + 1) in
+    let nb_post = no_byte-drop 47 (drop (last_slash + 1) (b0 ∷ rest)) (ins - (last_slash + 1)) hnb in
+    let cs = clean_segs-insert-fp pre post hex false 0 (grind (hc, split, hins1)) hh (grind (nb_post, dd, hins1)) in
+    let len_t = length-take ins (b0 ∷ rest) in
+    let len_d = length-drop ins (b0 ∷ rest) in
+    let len_a1 = length-append (take ins (b0 ∷ rest)) (45 ∷ hex ++ post) in
+    let len_a2 = length-append hex post in
+    let out_eq : take ins (b0 ∷ rest) ++ (45 ∷ hex ++ post) ≡ b0 ∷ (pre ++ (45 ∷ hex ++ post)) = grind (hins1) in
+    let cap : clean_asset_path (take ins (b0 ∷ rest) ++ (45 ∷ hex ++ post)) ≡ true =
+          grind (hc, cs, out_eq, len_t, len_d, len_a1, len_a2, hlx, hlen, hins1, hins2) in
+    (cap, grind (cs), grind (hc, out_eq))
+
+fp-clean-prefixed : (prefix lp hex : List ℕ) (last_slash ins : ℕ)
+    → valid_prefix prefix ≡ true
+    → 1 < length prefix
+    → clean_asset_path lp ≡ true
+    → all_lower_hex hex ≡ true
+    → length hex ≡ 16
+    → last_slash + 1 < ins
+    → ins ≤ length lp
+    → length prefix + length lp + 17 ≤ 512
+    → no_byte 47 (drop (last_slash + 1) lp) ≡ true
+    → (clean_asset_path (prefix ++ take ins lp ++ (45 ∷ hex ++ drop ins lp)) ≡ true)
+        × (valid_asset_url prefix (prefix ++ take ins lp ++ (45 ∷ hex ++ drop ins lp)) ≡ true)
+fp-clean-prefixed [] _ _ _ _ hp _ _ _ _ _ _ _ _ = absurd (grind only hp)
+fp-clean-prefixed (p0 ∷ prest) lp hex last_slash ins hp hplen hlp hh hlx hins1 hins2 hlen hnb =
+    let fpl = fp-clean-logical lp hex last_slash ins hlp hh hlx hins1 hins2 (omega only hlen) hnb in
+    let fp_lp = take ins lp ++ (45 ∷ hex ++ drop ins lp) in
+    let fp_rest = drop 1 fp_lp in
+    let cs_app = clean_segs-append-slash prest fp_rest false 0 (grind (hp, hplen)) (grind (fpl.1)) in
+    let full = (p0 ∷ prest) ++ fp_lp in
+    let full_unfold : full ≡ p0 ∷ (prest ++ (47 ∷ fp_rest)) =
+          let d0 = drop_at fp_lp 0 (fpl.2) in grind (d0, append_assoc) in
+    let cap : clean_asset_path full ≡ true =
+          let l1 = length-append (p0 ∷ prest) fp_lp in
+          let l2 = length-append (take ins lp) (45 ∷ hex ++ drop ins lp) in
+          let l3 = length-append hex (drop ins lp) in
+          let lt = length-take ins lp in
+          let ld = length-drop ins lp in
+          let l_app = length-append prest (47 ∷ fp_rest) in
+          let l_d1 = length-drop 1 fp_lp in
+          grind (hp, hplen, cs_app, full_unfold, l1, l2, l3, lt, ld, l_app, l_d1, hlen, hlx, hins2, fpl.0) in
+    let hap_un = has_asset_prefix-unfold-long (p0 ∷ prest) full (omega only hplen) (grind (length-append (p0 ∷ prest) fp_lp, fpl.0)) in
+    let ep = eq_bytes_prefix-append (p0 ∷ prest) fp_lp in
+    let da = drop-append-exact (p0 ∷ prest) fp_lp in
+    let d0 = drop_at fp_lp 0 (fpl.2) in
+    (grind (cap, append_assoc), grind (hp, cap, hap_un, ep, da, d0, append_assoc))
+
+pub path-fingerprint_path-invariant_of-result {𝓁} : path-fingerprint_path-invariant_of-result-goal {𝓁}
+path-fingerprint_path-invariant_of-result known =
+    let prefix = known.args.prefix.now in
+    let lp = known.args.logical_path.now in
+    let hex = known.hex_encode-hex.result in
+    let hh = hex_ok-all_lower_hex hex known.hex_encode-hex.ensures.canonical in
+    let hlx : length hex ≡ 16 = grind (known.hex_encode-hex.ensures.size) in
+    let ins = known.if-dot_pos-gt0.insert_at in
+    let last_slash = known.loop-i.last_slash in
+    let inv_i = known.loop-i.invariant in
+    let inv_j = known.loop-j.invariant in
+    let h_clean : clean_asset_path lp ≡ true = grind (known.is_clean_asset_path.ensures.value, known.if-not-is_clean_asset_path.is) in
+    let h_vp : valid_prefix prefix ≡ true = grind (known.is_valid_prefix.ensures.value, known.if-not-is_valid_prefix.is) in
+    let h_not_last = clean_asset_path-slash-not-last lp last_slash h_clean inv_i.2 in
+    let h_ins1 : last_slash + 1 < ins = elim known.if-dot_pos-gt0.branch [
+          | inl w ↦ grind (w.insert_at-is, inv_j.3, w.if-dot_pos-gt0.is)
+          | inr w ↦ grind (w.insert_at-is, h_not_last)
+        ] in
+    let h_ins2 : ins ≤ length lp = elim known.if-dot_pos-gt0.branch [
+          | inl w ↦ grind (w.insert_at-is, inv_j.3, inv_j.1)
+          | inr w ↦ grind (w.insert_at-is)
+        ] in
+    let out_eq : known.borrow-push_slice-4.new ≡ known.if-len-gt1.out ++ (take ins lp ++ (45 ∷ hex ++ drop ins lp)) =
+          let dt = drop-take-commute lp ins (length lp) in
+          let tda = take-drop-all lp ins h_ins2 in
+          grind (known.push_slice-2.ensures.value, known.push.ensures.value, known.push_slice-3.ensures.value,
+                 known.push_slice-4.ensures.value, known.as_slice.ensures.value, dt, tda, append_assoc) in
+    let h_len6 : 1 < length prefix → 2 ≤ length prefix = λ h. omega only h in
+    elim known.if-len-gt1.branch [
+      | inl w ↦
+          let h_gt1 : 1 < length prefix = grind (w.if-len-gt1.is, known.len-6.ensures.value) in
+          let h_sum : length prefix + length lp + 17 ≤ 512 =
+                grind (known.if-prefix_add-gt512, known.if-len-eq1, w.if-len-gt1.is, known.len-6.ensures.value) in
+          let res = fp-clean-prefixed prefix lp hex last_slash ins h_vp h_gt1 h_clean hh hlx h_ins1 h_ins2 h_sum inv_j.2 in
+          grind (out_eq, w.out-is, w.push_slice.ensures.value, known.new-out.ensures.value, res.0, append_assoc)
+      | inr w ↦
+          let h_sum : length lp + 17 ≤ 512 =
+                grind (known.if-prefix_add-gt512, known.if-len-eq1, w.if-len-gt1.is, known.len-6.ensures.value) in
+          let res = fp-clean-logical lp hex last_slash ins h_clean hh hlx h_ins1 h_ins2 h_sum inv_j.2 in
+          grind (out_eq, w.out-is, known.new-out.ensures.value, res.0)
+    ]
+
+valid_prefix-head : (p : List ℕ) → valid_prefix p ≡ true → get_elem? p 0 ≡ Some 47
+valid_prefix-head [] h = absurd (grind only h)
+valid_prefix-head (p0 ∷ []) h = grind (h)
+valid_prefix-head (p0 ∷ p1 ∷ _) h = grind (h)
+
+pub path-fingerprint_path-returns-clause-ok {𝓁} : path-fingerprint_path-returns-clause-ok-goal {𝓁}
+path-fingerprint_path-returns-clause-ok known _ refl =
+    let prefix = known.args.prefix.now in
+    let lp = known.args.logical_path.now in
+    let hex = known.hex_encode-hex.result in
+    let hh = hex_ok-all_lower_hex hex known.hex_encode-hex.ensures.canonical in
+    let hlx : length hex ≡ 16 = grind (known.hex_encode-hex.ensures.size) in
+    let ins = known.if-dot_pos-gt0.insert_at in
+    let last_slash = known.loop-i.last_slash in
+    let inv_i = known.loop-i.invariant in
+    let inv_j = known.loop-j.invariant in
+    let h_clean : clean_asset_path lp ≡ true = grind (known.is_clean_asset_path.ensures.value, known.if-not-is_clean_asset_path.is) in
+    let h_vp : valid_prefix prefix ≡ true = grind (known.is_valid_prefix.ensures.value, known.if-not-is_valid_prefix.is) in
+    let h_not_last = clean_asset_path-slash-not-last lp last_slash h_clean inv_i.2 in
+    let h_ins1 : last_slash + 1 < ins = elim known.if-dot_pos-gt0.branch [
+          | inl w ↦ grind (w.insert_at-is, inv_j.3, w.if-dot_pos-gt0.is)
+          | inr w ↦ grind (w.insert_at-is, h_not_last)
+        ] in
+    let h_ins2 : ins ≤ length lp = elim known.if-dot_pos-gt0.branch [
+          | inl w ↦ grind (w.insert_at-is, inv_j.3, inv_j.1)
+          | inr w ↦ grind (w.insert_at-is)
+        ] in
+    let out_eq : known.borrow-push_slice-4.new ≡ known.if-len-gt1.out ++ (take ins lp ++ (45 ∷ hex ++ drop ins lp)) =
+          let dt = drop-take-commute lp ins (length lp) in
+          let tda = take-drop-all lp ins h_ins2 in
+          grind (known.push_slice-2.ensures.value, known.push.ensures.value, known.push_slice-3.ensures.value,
+                 known.push_slice-4.ensures.value, known.as_slice.ensures.value, dt, tda, append_assoc) in
+    elim known.if-len-gt1.branch [
+      | inl w ↦
+          let h_gt1 : 1 < length prefix = grind (w.if-len-gt1.is, known.len-6.ensures.value) in
+          let h_sum : length prefix + length lp + 17 ≤ 512 =
+                grind (known.if-prefix_add-gt512, known.if-len-eq1, w.if-len-gt1.is, known.len-6.ensures.value) in
+          let res = fp-clean-prefixed prefix lp hex last_slash ins h_vp h_gt1 h_clean hh hlx h_ins1 h_ins2 h_sum inv_j.2 in
+          grind (out_eq, w.out-is, w.push_slice.ensures.value, known.new-out.ensures.value, res.0, res.1, append_assoc)
+      | inr w ↦
+          let h_sum : length lp + 17 ≤ 512 =
+                grind (known.if-prefix_add-gt512, known.if-len-eq1, w.if-len-gt1.is, known.len-6.ensures.value) in
+          let res = fp-clean-logical lp hex last_slash ins h_clean hh hlx h_ins1 h_ins2 h_sum inv_j.2 in
+          let vp_un = valid_prefix-head prefix h_vp in
+          let hap_un = has_asset_prefix-unfold-len1 prefix (take ins lp ++ (45 ∷ hex ++ drop ins lp)) (grind (h_vp, w.if-len-gt1.is, known.len-6.ensures.value)) vp_un (grind (res.0)) in
+          let d0 = drop_at (take ins lp ++ (45 ∷ hex ++ drop ins lp)) 0 (res.2) in
+          (grind (out_eq, w.out-is, known.new-out.ensures.value, res.0),
+           grind (out_eq, w.out-is, known.new-out.ensures.value, h_vp, res.0, hap_un, d0))
+    ]

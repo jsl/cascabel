@@ -1,0 +1,24 @@
+# The lines the root build.sh needs for db/postgres/ (NAME PATH DEP...; paths from the
+# repository root; see tools/agent/README.md). Crates go into CRATES after db_runtime and
+# cascabel_crypto; binaries into the binary table and ALL_BINARIES. No C and no foreign code in
+# the first four lines: plain `rattle build --unproved` links them. check-with-rattle.sh would add
+# "$out/pg_check" (offline always; the live suites when CASCABEL_PG_HOST/PORT/USER/DATABASE/
+# PASSWORD are set) and the db/postgres/broken refusals. The verified build of db_postgres_wire
+# is the Bazel target //db/postgres:db_postgres_wire.
+crate db_postgres_wire db/postgres/src/lib.rt core std db_schema db_query cascabel_crypto
+crate db_postgres db/postgres/shell/src/lib.rs core std db_schema db_query cascabel_crypto db_postgres_wire
+bin pg_check db/postgres/tests/self_check.rs core std db_schema db_query db_sqlite cascabel_crypto db_postgres_wire db_postgres
+bin pg_example db/postgres/examples/minimal.rs core std db_schema db_query db_runtime db_postgres
+#! expect pg_check 0 failed
+#! expect pg_example example: ok
+# TLS (foreign code: rustls through cascabel_tls). The TLS build of db_postgres is the SAME crate
+# compiled from shell/src/lib_tls.rs (lib.rs's modules plus `tls`: PgTlsRoots and
+# PgConfig::with_tls; the TLS seam stays crate-private, so no other TLS layer can be plugged in).
+# It links like tls/scripts/build.sh links its binaries (interface/bodies/object per crate, a
+# rustc image with cascabel_tls_shims, then `rattle link --unproved --image`);
+# db/postgres/scripts/build-tls.sh does exactly that. It belongs in the TLS build (after
+# cascabel_tls), not in the plain CRATES array, so these lines are commented out here
+# (tools/agent/check builds every uncommented line with plain rattle):
+# crate db_postgres db/postgres/shell/src/lib_tls.rs core std db_schema db_query cascabel_crypto db_postgres_wire cascabel_tls
+# bin pg_tls_check db/postgres/tests/tls_check.rs core std db_schema db_query cascabel_crypto db_postgres_wire db_postgres cascabel_tls
+# (pg_tls_check prints: db_postgres TLS check: N checks, 0 failed)

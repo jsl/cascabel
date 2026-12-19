@@ -1,0 +1,43 @@
+//! A proved program over cascabel_json: deep malformed input (the V8 JSON.parse shape), a
+//! valid document and its re-encoding, and a lone surrogate. `#[total]`: the verdict says it
+//! ends without a panic or an out-of-bounds access, whatever the decoder's path.
+
+#![targets("x86_64-linux")]
+
+use cascabel_json::{decode, decode_with, encode, dispose, ErrorKind, Limits};
+
+#[total]
+fn main() -> u8 {
+    let mut failures: u8 = 0;
+    // 9 open arrays under a depth limit of 4, then garbage: refused, frames unwound.
+    match decode_with(b"[[[[[[[[[1,", Limits::new().with_max_depth(4)) {
+        Ok(v) => { dispose(v); failures = 1; }
+        Err(e) => match e.kind {
+            ErrorKind::TooDeep => {}
+            _ => failures = 2,
+        },
+    }
+    // A malformed nested document: fails with frames open.
+    match decode(b"[{\"a\": [1, 2,]}]") {
+        Ok(v) => { dispose(v); failures = 3; }
+        Err(_) => {}
+    }
+    // A valid document round-trips byte for byte.
+    match decode(b"{\"k\":[true,null,-1.5e3,\"x\"]}") {
+        Ok(v) => {
+            let out = encode(&v);
+            let expected: &[u8] = b"{\"k\":[true,null,-1.5e3,\"x\"]}";
+            if out.as_slice() != expected { failures = 4; }
+            dispose(v);
+        }
+        Err(_) => failures = 5,
+    }
+    match decode(b"\"\\uD800\"") {
+        Ok(v) => { dispose(v); failures = 6; }
+        Err(e) => match e.kind {
+            ErrorKind::LoneSurrogate => {}
+            _ => failures = 7,
+        },
+    }
+    failures
+}

@@ -1,0 +1,765 @@
+// Declarative CORS policy and proved non-reflection evaluator.
+//
+// `CorsPolicy` refuses `allow_credentials && allow_any_origin` at construction time
+// (`ApiError::WildcardWithCredentials`) and validates every origin, method, and header
+// name. `eval_cors` is proved never to emit `Access-Control-Allow-Origin: <origin>`
+// unless `<origin>` is explicitly listed in `policy.allowed_origins` (or literal `*`
+// when `allow_any_origin && !allow_credentials`).
+
+use crate::error::ApiError;
+
+/// Maximum number of origins in one `CorsPolicy`.
+pub const MAX_ALLOWED_ORIGINS: usize = 64;
+/// Maximum byte length of a single origin (`scheme://host[:port]`).
+pub const MAX_ORIGIN_BYTES: usize = 255;
+/// Maximum number of methods or header names in one `CorsPolicy` or preflight request.
+pub const MAX_CORS_ITEMS: usize = 32;
+/// Maximum byte length of a single CORS method or header name.
+pub const MAX_CORS_ITEM_BYTES: usize = 64;
+/// Maximum byte length accepted for `Access-Control-Request-Headers`.
+pub const MAX_PREFLIGHT_HEADERS_BYTES: usize = 2048;
+
+#[total]
+pub(crate) fn copy_bytes(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn copy_byte_lists(items: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ items.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut i: usize = 0;
+    while i < items.len() {
+        out.push(copy_bytes(items[i].as_slice()));
+        i += 1;
+    }
+    out
+}
+
+#[total]
+pub(crate) fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.eq_bytes a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn to_ascii_lower(b: u8) -> u8
+    ensures { result ≡ specs.ascii_lower b }
+{
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+#[total]
+pub(crate) fn bytes_eq_ascii_ci(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.eq_bytes_ci a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if to_ascii_lower(a[i]) != to_ascii_lower(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Checks whether `bytes` starts with `http://` (returns 7) or `https://` (returns 8),
+/// else returns 0.
+#[total]
+fn origin_scheme_len(bytes: &[u8]) -> usize
+    ensures { result ≡ specs.origin_scheme_len bytes.now }
+{
+    if bytes.len() >= 8
+        && bytes[0] == 104
+        && bytes[1] == 116
+        && bytes[2] == 116
+        && bytes[3] == 112
+        && bytes[4] == 115
+        && bytes[5] == 58
+        && bytes[6] == 47
+        && bytes[7] == 47
+    {
+        8
+    } else if bytes.len() >= 7
+        && bytes[0] == 104
+        && bytes[1] == 116
+        && bytes[2] == 116
+        && bytes[3] == 112
+        && bytes[4] == 58
+        && bytes[5] == 47
+        && bytes[6] == 47
+    {
+        7
+    } else {
+        0
+    }
+}
+
+#[total]
+fn origin_auth_byte_ok(b: u8) -> bool
+    ensures { result ≡ specs.origin_auth_byte b }
+{
+    b > 32
+        && b < 127
+        && b != 47
+        && b != 63
+        && b != 35
+        && b != 92
+        && b != 42
+        && b != 64
+        && b != 44
+        && b != 59
+}
+
+#[total]
+fn all_origin_auth_bytes(bytes: &[u8], start: usize) -> bool
+    requires { start ≤ length bytes.now }
+    ensures { result ≡ specs.all_origin_auth_bytes (drop start bytes.now) }
+{
+    let mut i: usize = start;
+    while i < bytes.len() {
+        if !origin_auth_byte_ok(bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn is_valid_port_digits(bytes: &[u8]) -> bool {
+    if bytes.len() == 0 || bytes.len() > 5 {
+        return false;
+    }
+    let mut val: u32 = 0;
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 48 || b > 57 {
+            return false;
+        }
+        val = val * 10 + ((b - 48) as u32);
+        if val > 65535 {
+            return false;
+        }
+        i += 1;
+    }
+    val >= 1
+}
+
+#[total]
+fn valid_bracketed_authority(rest: &[u8]) -> bool
+    requires { 1 ≤ length rest.now }
+{
+    let mut close_idx: usize = 0;
+    let mut found_close = false;
+    let mut i: usize = 1;
+    while i < rest.len() {
+        if rest[i] == 93 {
+            close_idx = i;
+            found_close = true;
+            break;
+        }
+        let b = rest[i];
+        let hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70);
+        if !(hex || b == 58 || b == 46) {
+            return false;
+        }
+        i += 1;
+    }
+    if !found_close || close_idx <= 1 {
+        return false;
+    }
+    if close_idx + 1 == rest.len() {
+        return true;
+    }
+    if rest[close_idx + 1] != 58 {
+        return false;
+    }
+    is_valid_port_digits(&rest[close_idx + 2..])
+}
+
+#[total]
+fn valid_unbracketed_authority(rest: &[u8]) -> bool
+    requires { 1 ≤ length rest.now }
+{
+    let mut colon_idx: usize = 0;
+    let mut has_colon = false;
+    let mut i: usize = 0;
+    while i < rest.len() {
+        let b = rest[i];
+        if b == 91 || b == 93 {
+            return false;
+        }
+        if b == 58 {
+            if has_colon {
+                return false;
+            }
+            has_colon = true;
+            colon_idx = i;
+        }
+        i += 1;
+    }
+    if has_colon {
+        if colon_idx == 0 {
+            return false;
+        }
+        return is_valid_port_digits(&rest[colon_idx + 1..]);
+    }
+    true
+}
+
+#[total]
+fn valid_origin_authority(rest: &[u8]) -> bool {
+    if rest.len() == 0 {
+        return false;
+    }
+    // Reject "." or ".." or leading ":" or trailing ":"
+    if rest[0] == 58 || rest[rest.len() - 1] == 58 {
+        return false;
+    }
+    if rest.len() == 1 && rest[0] == 46 {
+        return false;
+    }
+    if rest.len() == 2 && rest[0] == 46 && rest[1] == 46 {
+        return false;
+    }
+    if rest[0] == 91 {
+        return valid_bracketed_authority(rest);
+    }
+    valid_unbracketed_authority(rest)
+}
+
+/// Validates an HTTP/HTTPS origin (`http://host[:port]` or `https://host[:port]`).
+///
+/// Refuses control bytes, CR/LF, whitespace, trailing `/`, query `?`, fragment `#`,
+/// backslash `\`, wildcard `*`, userinfo `@`, `,`, `;`, empty host, or invalid ports.
+#[total]
+pub fn is_valid_origin(bytes: &[u8]) -> bool
+    ensures { result ≡ true → specs.valid_origin_bytes bytes.now ≡ true }
+{
+    if bytes.len() > MAX_ORIGIN_BYTES {
+        return false;
+    }
+    let slen = origin_scheme_len(bytes);
+    if slen == 0 || bytes.len() <= slen {
+        return false;
+    }
+    if !all_origin_auth_bytes(bytes, slen) {
+        return false;
+    }
+    valid_origin_authority(&bytes[slen..])
+}
+
+/// Validates an HTTP method token for CORS (`1..=64` ASCII uppercase letters `A-Z`).
+#[total]
+pub fn is_valid_method(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.valid_method_bytes bytes.now }
+{
+    if bytes.len() == 0 || bytes.len() > MAX_CORS_ITEM_BYTES {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 65 || b > 90 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn header_name_byte_ok(b: u8) -> bool
+    ensures { result ≡ specs.header_name_byte b }
+{
+    (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || (b >= 48 && b <= 57)
+        || b == 45
+        || b == 95
+}
+
+/// Validates an HTTP header name for CORS (`1..=64` bytes of `[A-Za-z0-9-_]`).
+#[total]
+pub fn is_valid_header_name(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.valid_header_name_bytes bytes.now }
+{
+    if bytes.len() == 0 || bytes.len() > MAX_CORS_ITEM_BYTES {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if !header_name_byte_ok(bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn contains_bytes_exact(haystack: &[Vec<u8>], needle: &[u8]) -> bool
+    ensures { result ≡ specs.contains_bytes haystack.now needle.now }
+{
+    let mut i: usize = 0;
+    while i < haystack.len() {
+        if bytes_eq(haystack[i].as_slice(), needle) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[total]
+fn contains_bytes_ci(haystack: &[Vec<u8>], needle: &[u8]) -> bool
+    ensures { result ≡ specs.contains_bytes_ci haystack.now needle.now }
+{
+    let mut i: usize = 0;
+    while i < haystack.len() {
+        if bytes_eq_ascii_ci(haystack[i].as_slice(), needle) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[total]
+fn all_headers_allowed(allowed: &[Vec<u8>], requested: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.all_headers_allowed allowed.now requested.now }
+{
+    let mut i: usize = 0;
+    while i < requested.len() {
+        if !contains_bytes_ci(allowed, requested[i].as_slice()) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn is_options_method(method: &[u8]) -> bool
+    ensures { result ≡ specs.is_options_bytes method.now }
+{
+    method.len() == 7
+        && method[0] == 79
+        && method[1] == 80
+        && method[2] == 84
+        && method[3] == 73
+        && method[4] == 79
+        && method[5] == 78
+        && method[6] == 83
+}
+
+/// Validated CORS policy. Fields are private; only `CorsPolicy::build` constructs one.
+///
+/// Ghost invariant guarantees `!(allow_credentials && allow_any_origin)` and every
+/// configured origin, method, and header name is syntactically valid.
+#[derive(Drop, PartialEq, Eq)]
+pub struct CorsPolicy {
+    allowed_origins: Vec<Vec<u8>>,
+    allow_any_origin: bool,
+    allowed_methods: Vec<Vec<u8>>,
+    allowed_headers: Vec<Vec<u8>>,
+    exposed_headers: Vec<Vec<u8>>,
+    allow_credentials: bool,
+    max_age_secs: u32,
+    ghost ok: {
+        (specs.bool_not (specs.bool_and allow_credentials allow_any_origin) ≡ true)
+          × (specs.all_valid_origins allowed_origins ≡ true)
+          × (specs.all_valid_methods allowed_methods ≡ true)
+          × (specs.all_valid_headers allowed_headers ≡ true)
+          × (specs.all_valid_headers exposed_headers ≡ true)
+    },
+}
+
+impl CorsPolicy {
+    /// Builds a validated `CorsPolicy`.
+    ///
+    /// Proved fail-closed startup invariant: `allow_credentials && allow_any_origin` is
+    /// ALWAYS refused with `Err(ApiError::WildcardWithCredentials)`, and every entry in
+    /// `allowed_origins` must pass `is_valid_origin`.
+    #[total]
+    pub fn build(
+        allowed_origins: &[Vec<u8>],
+        allow_any_origin: bool,
+        allowed_methods: &[Vec<u8>],
+        allowed_headers: &[Vec<u8>],
+        exposed_headers: &[Vec<u8>],
+        allow_credentials: bool,
+        max_age_secs: u32,
+    ) -> Result<CorsPolicy, ApiError>
+        ensures wildcard_creds {
+            (allow_credentials ≡ true) → (allow_any_origin ≡ true) →
+                result ≡ Err types.error-ApiError.WildcardWithCredentials
+        }
+        ensures ok {
+            (p : types.cors-CorsPolicy) → result ≡ Ok p →
+                (p.allow_credentials ≡ allow_credentials)
+                  × (p.allow_any_origin ≡ allow_any_origin)
+                  × (p.allowed_origins ≡ allowed_origins.now)
+                  × (p.allowed_methods ≡ allowed_methods.now)
+                  × (p.allowed_headers ≡ allowed_headers.now)
+                  × (p.exposed_headers ≡ exposed_headers.now)
+                  × (p.max_age_secs ≡ max_age_secs)
+        }
+    {
+        if allow_credentials && allow_any_origin {
+            return Err(ApiError::WildcardWithCredentials);
+        }
+        if allowed_origins.len() > MAX_ALLOWED_ORIGINS {
+            return Err(ApiError::TooManyOrigins);
+        }
+        let mut origins_out: Vec<Vec<u8>> = Vec::new();
+        let mut i: usize = 0;
+        while i < allowed_origins.len() {
+            if !is_valid_origin(allowed_origins[i].as_slice()) {
+                return Err(ApiError::InvalidOrigin);
+            }
+            origins_out.push(copy_bytes(allowed_origins[i].as_slice()));
+            i += 1;
+        }
+
+        if allowed_methods.len() > MAX_CORS_ITEMS {
+            return Err(ApiError::TooManyMethods);
+        }
+        let mut methods_out: Vec<Vec<u8>> = Vec::new();
+        let mut m: usize = 0;
+        while m < allowed_methods.len() {
+            if !is_valid_method(allowed_methods[m].as_slice()) {
+                return Err(ApiError::InvalidCorsMethod);
+            }
+            methods_out.push(copy_bytes(allowed_methods[m].as_slice()));
+            m += 1;
+        }
+
+        if allowed_headers.len() > MAX_CORS_ITEMS || exposed_headers.len() > MAX_CORS_ITEMS {
+            return Err(ApiError::TooManyHeaders);
+        }
+        let mut allow_hdrs_out: Vec<Vec<u8>> = Vec::new();
+        let mut h1: usize = 0;
+        while h1 < allowed_headers.len() {
+            if !is_valid_header_name(allowed_headers[h1].as_slice()) {
+                return Err(ApiError::InvalidCorsHeader);
+            }
+            allow_hdrs_out.push(copy_bytes(allowed_headers[h1].as_slice()));
+            h1 += 1;
+        }
+
+        let mut expose_hdrs_out: Vec<Vec<u8>> = Vec::new();
+        let mut h2: usize = 0;
+        while h2 < exposed_headers.len() {
+            if !is_valid_header_name(exposed_headers[h2].as_slice()) {
+                return Err(ApiError::InvalidCorsHeader);
+            }
+            expose_hdrs_out.push(copy_bytes(exposed_headers[h2].as_slice()));
+            h2 += 1;
+        }
+
+        Ok(CorsPolicy {
+            allowed_origins: origins_out,
+            allow_any_origin,
+            allowed_methods: methods_out,
+            allowed_headers: allow_hdrs_out,
+            exposed_headers: expose_hdrs_out,
+            allow_credentials,
+            max_age_secs,
+        })
+    }
+
+    #[total]
+    pub fn allow_any_origin(&self) -> bool
+        ensures { result ≡ self.now.allow_any_origin }
+    {
+        self.allow_any_origin
+    }
+
+    #[total]
+    pub fn allow_credentials(&self) -> bool
+        ensures { result ≡ self.now.allow_credentials }
+    {
+        self.allow_credentials
+    }
+
+    #[total]
+    pub fn max_age_secs(&self) -> u32
+        ensures { result ≡ self.now.max_age_secs }
+    {
+        self.max_age_secs
+    }
+
+    #[total]
+    pub fn allowed_origins(&self) -> &[Vec<u8>] {
+        self.allowed_origins.as_slice()
+    }
+
+    #[total]
+    pub fn allowed_methods(&self) -> &[Vec<u8>] {
+        self.allowed_methods.as_slice()
+    }
+
+    #[total]
+    pub fn allowed_headers(&self) -> &[Vec<u8>] {
+        self.allowed_headers.as_slice()
+    }
+
+    #[total]
+    pub fn exposed_headers(&self) -> &[Vec<u8>] {
+        self.exposed_headers.as_slice()
+    }
+}
+
+/// The `Access-Control-Allow-Origin` value to emit.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub enum AllowOrigin {
+    None,
+    /// Literal `*` (only when `allow_any_origin && !allow_credentials`).
+    Any,
+    /// Exact origin from `CorsPolicy.allowed_origins`.
+    Exact(Vec<u8>),
+}
+
+/// Computed CORS response headers.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub struct CorsHeaders {
+    pub allow_origin: AllowOrigin,
+    pub allow_credentials: bool,
+    pub vary_origin: bool,
+    pub allow_methods: Vec<Vec<u8>>,
+    pub allow_headers: Vec<Vec<u8>>,
+    pub expose_headers: Vec<Vec<u8>>,
+    pub max_age_secs: Option<u32>,
+}
+
+/// Result of evaluating a request against a `CorsPolicy`.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub enum CorsDecision {
+    NoCors { vary_origin: bool },
+    Allow(CorsHeaders),
+    PreflightAllowed(CorsHeaders),
+    PreflightDenied,
+}
+
+#[derive(Drop, Clone, Copy)]
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+#[total]
+fn trim_ows(bytes: &[u8], mut s: usize, mut e: usize) -> Span
+    requires { s ≤ e }
+    requires { e ≤ length bytes.now }
+    ensures { (result.start ≤ result.end) × (result.end ≤ length bytes.now) }
+{
+    while s < e && (bytes[s] == 32 || bytes[s] == 9) {
+        s += 1;
+    }
+    while e > s && (bytes[e - 1] == 32 || bytes[e - 1] == 9) {
+        e -= 1;
+    }
+    Span { start: s, end: e }
+}
+
+/// Parses a comma-separated `Access-Control-Request-Headers` value into validated header names.
+/// Fails closed (`None`) on oversized input, empty segments, > `MAX_CORS_ITEMS`, or invalid chars.
+#[total]
+pub fn parse_request_headers(raw: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures ok {
+        (hdrs : _) → result ≡ Some hdrs →
+            (1 ≤ length hdrs) × (length hdrs ≤ 32) × (specs.all_valid_headers hdrs ≡ true)
+    }
+{
+    if raw.len() == 0 || raw.len() > MAX_PREFLIGHT_HEADERS_BYTES {
+        return None;
+    }
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i < raw.len() {
+        if raw[i] == 44 {
+            if out.len() >= MAX_CORS_ITEMS {
+                return None;
+            }
+            let sp = trim_ows(raw, start, i);
+            let seg = &raw[sp.start..sp.end];
+            if !is_valid_header_name(seg) {
+                return None;
+            }
+            out.push(copy_bytes(seg));
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if out.len() >= MAX_CORS_ITEMS {
+        return None;
+    }
+    let sp = trim_ows(raw, start, raw.len());
+    let seg = &raw[sp.start..sp.end];
+    if !is_valid_header_name(seg) {
+        return None;
+    }
+    out.push(copy_bytes(seg));
+    Some(out)
+}
+
+/// Evaluates CORS headers and preflight admissibility for a single HTTP request.
+///
+/// Proved non-reflection & credentials contracts:
+/// - Never emits `AllowOrigin::Exact(orig)` unless `origin_opt == Some(orig)` AND
+///   `orig` is in `policy.allowed_origins`.
+/// - Never emits `AllowOrigin::Any` (`*`) when `policy.allow_credentials == true` (and
+///   only when `policy.allow_any_origin == true && policy.allow_credentials == false`).
+/// - Always sets `vary_origin == true` when `policy.allow_credentials == true`.
+/// - Preflights (`OPTIONS` + `Access-Control-Request-Method`) missing an allowed origin,
+///   requesting an undeclared method, or requesting an undeclared header return
+///   `CorsDecision::PreflightDenied`.
+#[total]
+pub fn eval_cors(
+    policy: &CorsPolicy,
+    origin_opt: Option<&[u8]>,
+    method: &[u8],
+    preflight_method_opt: Option<&[u8]>,
+    preflight_headers_opt: Option<&[Vec<u8>]>,
+) -> CorsDecision
+    ensures non_reflection_none {
+        (origin_opt ≡ None) → (specs.cors_decision_no_origin result ≡ true)
+    }
+    ensures non_reflection_some {
+        (orig : _) → (origin_opt ≡ Some orig) →
+            (specs.cors_decision_safe policy.now orig.now result ≡ true)
+    }
+    ensures creds_vary {
+        (policy.now.allow_credentials ≡ true) →
+            (specs.cors_decision_has_vary result ≡ true)
+    }
+    ensures preflight_denies_no_origin {
+        (rm : _) → (origin_opt ≡ None) →
+            (specs.is_options_bytes method.now ≡ true) →
+            (preflight_method_opt ≡ Some rm) →
+            result ≡ types.cors-CorsDecision.PreflightDenied
+    }
+    ensures preflight_denies_untrusted_origin {
+        (orig : _) → (rm : _) → (origin_opt ≡ Some orig) →
+            (specs.is_options_bytes method.now ≡ true) →
+            (preflight_method_opt ≡ Some rm) →
+            (specs.contains_bytes policy.now.allowed_origins orig.now ≡ false) →
+            (specs.bool_and policy.now.allow_any_origin (specs.bool_not policy.now.allow_credentials) ≡ false) →
+            result ≡ types.cors-CorsDecision.PreflightDenied
+    }
+    ensures preflight_denies_bad_method {
+        (rm : _) →
+            (specs.is_options_bytes method.now ≡ true) →
+            (preflight_method_opt ≡ Some rm) →
+            (specs.contains_bytes policy.now.allowed_methods rm.now ≡ false) →
+            result ≡ types.cors-CorsDecision.PreflightDenied
+    }
+    ensures preflight_denies_bad_headers {
+        (rm : _) → (hdrs : _) →
+            (specs.is_options_bytes method.now ≡ true) →
+            (preflight_method_opt ≡ Some rm) →
+            (preflight_headers_opt ≡ Some hdrs) →
+            (specs.all_headers_allowed policy.now.allowed_headers hdrs.now ≡ false) →
+            result ≡ types.cors-CorsDecision.PreflightDenied
+    }
+{
+    let vary_origin = policy.allow_credentials || !policy.allow_any_origin;
+    let is_preflight = match preflight_method_opt {
+        Some(_) => is_options_method(method),
+        None => false,
+    };
+
+    let req_origin = match origin_opt {
+        Some(orig) => orig,
+        None => {
+            if is_preflight {
+                return CorsDecision::PreflightDenied;
+            }
+            return CorsDecision::NoCors { vary_origin };
+        }
+    };
+
+    let allow_origin = if contains_bytes_exact(policy.allowed_origins.as_slice(), req_origin) {
+        AllowOrigin::Exact(copy_bytes(req_origin))
+    } else if policy.allow_any_origin && !policy.allow_credentials {
+        AllowOrigin::Any
+    } else {
+        if is_preflight {
+            return CorsDecision::PreflightDenied;
+        }
+        return CorsDecision::NoCors { vary_origin };
+    };
+
+    if is_preflight {
+        let req_method = match preflight_method_opt {
+            Some(rm) => rm,
+            None => return CorsDecision::PreflightDenied,
+        };
+        if !contains_bytes_exact(policy.allowed_methods.as_slice(), req_method) {
+            return CorsDecision::PreflightDenied;
+        }
+        match preflight_headers_opt {
+            Some(req_hdrs) => {
+                if !all_headers_allowed(policy.allowed_headers.as_slice(), req_hdrs) {
+                    return CorsDecision::PreflightDenied;
+                }
+            }
+            None => {}
+        }
+        let max_age = if policy.max_age_secs > 0 {
+            Some(policy.max_age_secs)
+        } else {
+            None
+        };
+        return CorsDecision::PreflightAllowed(CorsHeaders {
+            allow_origin,
+            allow_credentials: policy.allow_credentials,
+            vary_origin,
+            allow_methods: copy_byte_lists(policy.allowed_methods.as_slice()),
+            allow_headers: copy_byte_lists(policy.allowed_headers.as_slice()),
+            expose_headers: Vec::new(),
+            max_age_secs: max_age,
+        });
+    }
+
+    CorsDecision::Allow(CorsHeaders {
+        allow_origin,
+        allow_credentials: policy.allow_credentials,
+        vary_origin,
+        allow_methods: Vec::new(),
+        allow_headers: Vec::new(),
+        expose_headers: copy_byte_lists(policy.exposed_headers.as_slice()),
+        max_age_secs: None,
+    })
+}

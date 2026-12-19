@@ -1,0 +1,7 @@
+-- Proofs for crate `cascabel_fetch_queue` (Rust dialect, no contracts of its own): only the
+-- default tactic, for the safety goals the dialect raises.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

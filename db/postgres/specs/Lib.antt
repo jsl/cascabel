@@ -1,0 +1,16 @@
+-- Specs for crate `db_postgres_wire`. Contracts in src/*.rt name these as `specs.NAME`.
+-- DRAFTED, NOT CHECKED: no verified build of this crate has been run (PROOF-STATUS.md), so
+-- neither these definitions nor the clauses that name them have been elaborated.
+-- Bytes are natural numbers below 256; byte strings are `List ℕ`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, [], ℕ, ◌%◌, ◌/◌, ◌∷◌
+
+-- `v` (below 2^32) as four big-endian bytes.
+abbrev pub be32 : ℕ → List ℕ
+be32 v = (v / 16777216) ∷ ((v / 65536) % 256) ∷ ((v / 256) % 256) ∷ (v % 256) ∷ []
+
+-- `v` (below 2^16) as two big-endian bytes.
+abbrev pub be16 : ℕ → List ℕ
+be16 v = (v / 256) ∷ (v % 256) ∷ []

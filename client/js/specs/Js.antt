@@ -1,0 +1,996 @@
+-- The JavaScript subset that `client_js` emits, as plain data, with a total evaluator over
+-- mathematical integers (DESIGN.md §5.1). Bytes are ℕ and byte strings `List ℕ`.
+--
+-- This file imports only AnTT's `std` and `native` libraries, so the standalone checker can
+-- type-check it without a Rattle compiler (README.md, "Checking the specs").
+--
+-- What is here:
+--   * integers: `clamp`, `tdiv`, `trem`, `decimal`, `pad2` — the right column of §6.2 over ℤ
+--   * `js_escape`, the literal escape of §5 (what `push_js_string` ensures)
+--   * `JVal`, `JExpr`, `JDecl`, `JChild` (the vnode literal of §6.3), `JProg`
+--   * `js_eval`, `run_decls`, `js_update`, `js_view`, `js_subs`
+--   * `VNode` and `vnode_html`, the spec twin of the runtime's `html` (§7.1)
+--   * `print : JProg → List ℕ`, `Printed`
+--
+-- Deviation from §5.1's sketch: `map e body` is not a `JExpr`; an `Each` is the vnode child
+-- `c_each`, the only place the emitted code calls `.map`. That keeps `js_eval` a plain
+-- structural recursion with no callback inside expressions.
+--
+-- DRAFTED. Type-checked with the standalone `antt check` (README.md says which run).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.Int use ℤ, of_nat, neg_of_nat, nat_abs, neg
+from native.Int use ltb as ltz, eqb as eqz, leb as lez, min as minz, max as maxz
+from native.Int use ◌+◌ as ◌+ℤ◌, ◌-◌ as ◌-ℤ◌, ◌*◌ as ◌*ℤ◌
+
+-- ---------------------------------------------------------------------------
+-- Integers (§6.2)
+-- ---------------------------------------------------------------------------
+
+abbrev pub max_int : ℕ
+max_int = 9007199254740991
+
+-- Clamp to ±max_int (JavaScript's `Math.min(MAX, Math.max(-MAX, x)) + 0`).
+abbrev pub clamp : ℤ → ℤ
+clamp x = cond (ltz (of_nat max_int) x) (of_nat max_int) (cond (ltz x (neg_of_nat max_int)) (neg_of_nat max_int) x)
+
+abbrev pub is_neg : ℤ → Bool
+is_neg x = ltz x (of_nat 0)
+
+abbrev pub magnitude : ℤ → ℕ
+magnitude x = nat_abs x
+
+abbrev pub signed : Bool → ℕ → ℤ
+signed s n = cond s (neg_of_nat n) (of_nat n)
+
+abbrev pub bxor : Bool → Bool → Bool
+bxor a b = cond a (not b) b
+
+-- Truncating division; 0 when b is 0 (`P.div`).
+abbrev pub tdiv : ℤ → ℤ → ℤ
+tdiv a b = cond (eqz b (of_nat 0)) (of_nat 0) (signed (bxor (is_neg a) (is_neg b)) (magnitude a / magnitude b))
+
+-- Remainder with the sign of a; 0 when b is 0 (`P.rem`).
+abbrev pub trem : ℤ → ℤ → ℤ
+trem a b = cond (eqz b (of_nat 0)) (of_nat 0) (signed (is_neg a) (magnitude a % magnitude b))
+
+-- Decimal digits of a natural number. `fuel` only bounds the recursion: `digits` passes
+-- n + 1, more than the number of digits.
+abbrev pub digits_go : ℕ → ℕ → List ℕ → List ℕ
+digits_go zero _ acc = acc
+digits_go (suc fuel) n acc = cond (ltb n 10) ((48 + n) ∷ acc) (digits_go fuel (n / 10) ((48 + n % 10) ∷ acc))
+
+abbrev pub digits : ℕ → List ℕ
+digits n = digits_go (suc n) n []
+
+-- `String(a)` for a safe integer: `-` for negatives, no exponent.
+abbrev pub decimal : ℤ → List ℕ
+decimal x = cond (is_neg x) (45 ∷ digits (nat_abs x)) (digits (nat_abs x))
+
+-- `P.pad2`: at least two digits.
+abbrev pub pad2_nat : ℕ → List ℕ
+pad2_nat n = cond (ltb n 10) (48 ∷ digits n) (digits n)
+
+abbrev pub pad2 : ℤ → List ℕ
+pad2 x = cond (is_neg x) (45 ∷ pad2_nat (nat_abs x)) (pad2_nat (nat_abs x))
+
+-- ---------------------------------------------------------------------------
+-- String literals (§5): what `push_js_string` appends between the quotes
+-- ---------------------------------------------------------------------------
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n = cond (ltb n 10) (48 + n) (55 + n)
+
+-- `\u00XX`, upper-case hex.
+abbrev pub u_escape : ℕ → List ℕ
+u_escape b = 92 ∷ 117 ∷ 48 ∷ 48 ∷ hex_digit (b / 16) ∷ hex_digit (b % 16) ∷ []
+
+abbrev pub js_escape_byte : ℕ → List ℕ
+js_escape_byte b =
+    cond (eqb b 34) (92 ∷ 34 ∷ [])
+      (cond (eqb b 92) (92 ∷ 92 ∷ [])
+        (cond (ltb b 32 || eqb b 127 || eqb b 60 || eqb b 62 || eqb b 38) (u_escape b) (b ∷ [])))
+
+abbrev pub js_escape : List ℕ → List ℕ
+js_escape [] = []
+js_escape (b ∷ rest) = js_escape_byte b ++ js_escape rest
+
+-- A whole literal, with its quotes.
+abbrev pub js_literal : List ℕ → List ℕ
+js_literal text = 34 ∷ (js_escape text ++ (34 ∷ []))
+
+-- `is_js_ident`: first `a-z`, then `a-z 0-9 _`, 1 to 32 bytes.
+abbrev pub ident_byte : ℕ → Bool
+ident_byte b = (leb 97 b && leb b 122) || (leb 48 b && leb b 57) || eqb b 95
+
+abbrev pub all_ident : List ℕ → Bool
+all_ident [] = true
+all_ident (b ∷ rest) = ident_byte b && all_ident rest
+
+abbrev pub len : List ℕ → ℕ
+len [] = 0
+len (_ ∷ rest) = suc (len rest)
+
+abbrev pub js_ident : List ℕ → Bool
+js_ident [] = false
+js_ident (b ∷ rest) = leb 97 b && leb b 122 && all_ident rest && leb (len rest) 31
+
+-- ---------------------------------------------------------------------------
+-- Values
+-- ---------------------------------------------------------------------------
+
+mutual
+  pub data JVal : Type 0 where
+    num : ℤ → JVal
+    bool : Bool → JVal
+    str : List ℕ → JVal
+    arr : JVals → JVal
+    obj : JProps → JVal
+    null : JVal
+
+  pub data JVals : Type 0 where
+    vnil : JVals
+    vcons : JVal → JVals → JVals
+
+  pub data JProps : Type 0 where
+    pnil : JProps
+    pcons : List ℕ → JVal → JProps → JProps
+
+abbrev pub bytes_eqb : List ℕ → List ℕ → Bool
+bytes_eqb [] [] = true
+bytes_eqb [] (_ ∷ _) = false
+bytes_eqb (_ ∷ _) [] = false
+bytes_eqb (a ∷ xs) (b ∷ ys) = eqb a b && bytes_eqb xs ys
+
+abbrev pub bool_eqb : Bool → Bool → Bool
+bool_eqb a b = cond a b (not b)
+
+-- `===` on two scalars of one type; anything else is false (never compared by the code).
+abbrev pub strict_eq : JVal → JVal → Bool
+strict_eq (num a) (num b) = eqz a b
+strict_eq (bool a) (bool b) = bool_eqb a b
+strict_eq (str a) (str b) = bytes_eqb a b
+strict_eq _ _ = false
+
+abbrev pub vals_append : JVals → JVals → JVals
+vals_append vnil ys = ys
+vals_append (vcons x xs) ys = vcons x (vals_append xs ys)
+
+abbrev pub vals_length : JVals → ℕ
+vals_length vnil = 0
+vals_length (vcons _ xs) = suc (vals_length xs)
+
+-- `a.filter((_, j) => j !== i)`, counting from position `j`.
+abbrev pub remove_at : ℕ → ℤ → JVals → JVals
+remove_at _ _ vnil = vnil
+remove_at j i (vcons x xs) = cond (eqz (of_nat j) i) (remove_at (suc j) i xs) (vcons x (remove_at (suc j) i xs))
+
+abbrev pub nth_nat : ℕ → JVals → JVal → JVal
+nth_nat _ vnil d = d
+nth_nat zero (vcons x _) _ = x
+nth_nat (suc k) (vcons _ xs) d = nth_nat k xs d
+
+-- `i >= 0 && i < a.length ? a[i] : d`
+abbrev pub nth : JVals → ℤ → JVal → JVal
+nth xs i d = cond (is_neg i) d (nth_nat (nat_abs i) xs d)
+
+abbrev pub prop_get : List ℕ → JProps → JVal
+prop_get _ pnil = null
+prop_get k (pcons k' v rest) = cond (bytes_eqb k k') v (prop_get k rest)
+
+-- ---------------------------------------------------------------------------
+-- Expressions
+-- ---------------------------------------------------------------------------
+
+pub data Prim : Type 0 where
+  p_add : Prim
+  p_sub : Prim
+  p_mul : Prim
+  p_div : Prim
+  p_rem : Prim
+  p_neg : Prim
+  p_min : Prim
+  p_max : Prim
+  p_show : Prim
+  p_pad2 : Prim
+  p_len : Prim
+  p_push : Prim
+  p_remove_at : Prim
+  p_nth : Prim
+  -- DESIGN-SERVER-CALLS.md §4: operators (§3.4), total payload reads, reply validators.
+  p_utf8len : Prim
+  p_is_int : Prim
+  p_to_int : Prim
+  p_fint : Prim
+  p_fbool : Prim
+  p_fstr : Prim
+  p_fints : Prim
+  p_fstrs : Prim
+  p_ecode : Prim
+  p_eissue : Prim
+  p_vrec : Prim
+  p_vint : Prim
+  p_vbool : Prim
+  p_vstr : Prim
+  p_vints : Prim
+  p_vstrs : Prim
+
+pub data Infix : Type 0 where
+  i_lt : Infix
+  i_le : Infix
+  i_gt : Infix
+  i_ge : Infix
+  i_eq : Infix
+  i_ne : Infix
+  i_and : Infix
+  i_or : Infix
+  i_plus : Infix
+
+pub data TypeTag : Type 0 where
+  t_number : TypeTag
+  t_string : TypeTag
+
+mutual
+  pub data JExpr : Type 0 where
+    lit_num : ℤ → JExpr
+    lit_bool : Bool → JExpr
+    lit_str : List ℕ → JExpr
+    lit_null : JExpr
+    temp : ℕ → JExpr
+    field : List ℕ → JExpr
+    arg : JExpr
+    now : JExpr
+    item : JExpr
+    index : JExpr
+    prim : Prim → JExprs → JExpr
+    binop : Infix → JExpr → JExpr → JExpr
+    jnot : JExpr → JExpr
+    jcond : JExpr → JExpr → JExpr → JExpr
+    array : JExprs → JExpr
+    object : JPropsE → JExpr
+    typeof_is : TypeTag → JExpr → JExpr
+
+  pub data JExprs : Type 0 where
+    enil : JExprs
+    econs : JExpr → JExprs → JExprs
+
+  pub data JPropsE : Type 0 where
+    penil : JPropsE
+    pecons : List ℕ → JExpr → JPropsE → JPropsE
+
+-- What an expression may read. `temps` maps node indices to values, newest first.
+pub record JEnv : Type 0 where
+  pub e_model : JVal
+  pub e_arg : JVal
+  pub e_now : ℤ
+  pub e_item : JVal
+  pub e_index : ℤ
+  pub e_temps : List (ℕ × JVal)
+
+abbrev pub temp_get : ℕ → List (ℕ × JVal) → JVal
+temp_get _ [] = null
+temp_get i ((j , v) ∷ rest) = cond (eqb i j) v (temp_get i rest)
+
+abbrev pub model_field : List ℕ → JVal → JVal
+model_field k (obj ps) = prop_get k ps
+model_field _ _ = null
+
+abbrev pub truthy : JVal → Bool
+truthy (bool b) = b
+truthy _ = false
+
+abbrev pub has_type : TypeTag → JVal → Bool
+has_type t_number (num _) = true
+has_type t_string (str _) = true
+has_type _ _ = false
+
+-- ---------------------------------------------------------------------------
+-- DESIGN-SERVER-CALLS.md §3.4 / §4: the meanings of the new primitives
+-- ---------------------------------------------------------------------------
+-- Strings here are UTF-8 bytes. In the browser they are UTF-16; for well-formed strings
+-- (§3.5: the runtime replaces lone surrogates at entry) `P.utf8len` counts the bytes this
+-- spec counts. That correspondence is trusted, as for the other string primitives.
+
+abbrev pub zero_z : ℤ
+zero_z = of_nat 0
+
+-- `Utf8Len`: the byte count, clamped.
+abbrev pub utf8len : List ℕ → ℤ
+utf8len s = clamp (of_nat (len s))
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (b ∷ rest) = is_digit b && all_digits rest
+
+-- 1 to 15 digits (`MAX_INT_DIGITS`).
+abbrev pub digits_ok : List ℕ → Bool
+digits_ok s = all_digits s && leb 1 (len s) && leb (len s) 15
+
+-- `IsInt`: `-?[0-9]{1,15}` exactly.
+abbrev pub is_int_text : List ℕ → Bool
+is_int_text [] = false
+is_int_text (b ∷ rest) = cond (eqb b 45) (digits_ok rest) (digits_ok (b ∷ rest))
+
+abbrev pub digits_value : ℕ → List ℕ → ℕ
+digits_value acc [] = acc
+digits_value acc (b ∷ rest) = digits_value (acc * 10 + (b - 48)) rest
+
+abbrev pub signed_value : List ℕ → ℤ
+signed_value [] = zero_z
+signed_value (b ∷ rest) = cond (eqb b 45) (neg_of_nat (digits_value 0 rest)) (of_nat (digits_value 0 (b ∷ rest)))
+
+-- `ToInt`: the decimal value if `IsInt` (`-0` is 0, leading zeros allowed), else 0.
+abbrev pub to_int_text : List ℕ → ℤ
+to_int_text s = cond (is_int_text s) (signed_value s) zero_z
+
+-- `Number.isSafeInteger` over ℤ.
+abbrev pub safe_int : ℤ → Bool
+safe_int a = lez (neg_of_nat max_int) a && lez a (of_nat max_int)
+
+abbrev pub in_range : ℤ → ℤ → ℤ → Bool
+in_range lo hi a = safe_int a && lez lo a && lez a hi
+
+-- Own property `k` of an object, `null` otherwise. `JProps` has no prototype, so every
+-- property here is own: the spec of `Object.prototype.hasOwnProperty.call`.
+abbrev pub own : JVal → List ℕ → JVal
+own (obj ps) k = prop_get k ps
+own _ _ = null
+
+abbrev pub as_safe_num : JVal → JVal
+as_safe_num (num a) = cond (safe_int a) (num a) (num zero_z)
+as_safe_num _ = num zero_z
+
+abbrev pub as_bool_or_false : JVal → JVal
+as_bool_or_false (bool b) = bool b
+as_bool_or_false _ = bool false
+
+abbrev pub as_str_or_empty : JVal → JVal
+as_str_or_empty (str s) = str s
+as_str_or_empty _ = str []
+
+abbrev pub as_arr_or_empty : JVal → JVal
+as_arr_or_empty (arr xs) = arr xs
+as_arr_or_empty _ = arr vnil
+
+abbrev pub as_code : JVal → JVal
+as_code (num a) = num (clamp a)
+as_code _ = num zero_z
+
+-- `ErrIssue(f)`: the message of the first `[field, code, message]` with `field = f`.
+abbrev pub first_issue : List ℕ → JVals → JVal
+first_issue _ vnil = str []
+first_issue f (vcons (arr (vcons (str g) (vcons _ (vcons m vnil)))) rest) =
+    cond (bytes_eqb f g) (as_str_or_empty m) (first_issue f rest)
+first_issue f (vcons _ rest) = first_issue f rest
+
+abbrev pub issues_of : JVal → JVals
+issues_of (arr xs) = xs
+issues_of _ = vnil
+
+abbrev pub is_obj : JVal → Bool
+is_obj (obj _) = true
+is_obj _ = false
+
+abbrev pub str_within : ℤ → JVal → Bool
+str_within max (str s) = lez (utf8len s) max
+str_within _ _ = false
+
+abbrev pub num_within : ℤ → ℤ → JVal → Bool
+num_within lo hi (num a) = in_range lo hi a
+num_within _ _ _ = false
+
+abbrev pub is_bool : JVal → Bool
+is_bool (bool _) = true
+is_bool _ = false
+
+abbrev pub all_nums_within : ℤ → ℤ → JVals → Bool
+all_nums_within _ _ vnil = true
+all_nums_within lo hi (vcons x rest) = num_within lo hi x && all_nums_within lo hi rest
+
+abbrev pub all_strs_within : ℤ → JVals → Bool
+all_strs_within _ vnil = true
+all_strs_within max (vcons x rest) = str_within max x && all_strs_within max rest
+
+abbrev pub ints_within : ℤ → ℤ → ℤ → JVal → Bool
+ints_within n lo hi (arr xs) = lez (of_nat (vals_length xs)) n && all_nums_within lo hi xs
+ints_within _ _ _ _ = false
+
+abbrev pub strs_within : ℤ → ℤ → JVal → Bool
+strs_within n max (arr xs) = lez (of_nat (vals_length xs)) n && all_strs_within max xs
+strs_within _ _ _ = false
+
+-- The primitives of §6.2 on the values they are called with; other shapes are never
+-- produced by well-formed islands and give `null`.
+abbrev pub prim_apply : Prim → JVals → JVal
+prim_apply p_add (vcons (num a) (vcons (num b) vnil)) = num (clamp (a +ℤ b))
+prim_apply p_sub (vcons (num a) (vcons (num b) vnil)) = num (clamp (a -ℤ b))
+prim_apply p_mul (vcons (num a) (vcons (num b) vnil)) = num (clamp (a *ℤ b))
+prim_apply p_div (vcons (num a) (vcons (num b) vnil)) = num (tdiv a b)
+prim_apply p_rem (vcons (num a) (vcons (num b) vnil)) = num (trem a b)
+prim_apply p_neg (vcons (num a) vnil) = num (neg a)
+prim_apply p_min (vcons (num a) (vcons (num b) vnil)) = num (minz a b)
+prim_apply p_max (vcons (num a) (vcons (num b) vnil)) = num (maxz a b)
+prim_apply p_show (vcons (num a) vnil) = str (decimal a)
+prim_apply p_pad2 (vcons (num a) vnil) = str (pad2 a)
+prim_apply p_len (vcons (arr xs) vnil) = num (of_nat (vals_length xs))
+prim_apply p_push (vcons (arr xs) (vcons x vnil)) = arr (vals_append xs (vcons x vnil))
+prim_apply p_remove_at (vcons (arr xs) (vcons (num i) vnil)) = arr (remove_at 0 i xs)
+prim_apply p_nth (vcons (arr xs) (vcons (num i) (vcons d vnil))) = nth xs i d
+prim_apply p_utf8len (vcons (str s) vnil) = num (utf8len s)
+prim_apply p_is_int (vcons (str s) vnil) = bool (is_int_text s)
+prim_apply p_to_int (vcons (str s) vnil) = num (to_int_text s)
+prim_apply p_fint (vcons p (vcons (str k) vnil)) = as_safe_num (own p k)
+prim_apply p_fbool (vcons p (vcons (str k) vnil)) = as_bool_or_false (own p k)
+prim_apply p_fstr (vcons p (vcons (str k) vnil)) = as_str_or_empty (own p k)
+prim_apply p_fints (vcons p (vcons (str k) vnil)) = as_arr_or_empty (own p k)
+prim_apply p_fstrs (vcons p (vcons (str k) vnil)) = as_arr_or_empty (own p k)
+prim_apply p_ecode (vcons p vnil) = as_code (own p (101 ∷ []))
+prim_apply p_eissue (vcons p (vcons (str k) vnil)) = first_issue k (issues_of (own p (105 ∷ [])))
+prim_apply p_vrec (vcons v vnil) = bool (is_obj v)
+prim_apply p_vint (vcons v (vcons (str k) (vcons (num lo) (vcons (num hi) vnil)))) = bool (num_within lo hi (own v k))
+prim_apply p_vbool (vcons v (vcons (str k) vnil)) = bool (is_bool (own v k))
+prim_apply p_vstr (vcons v (vcons (str k) (vcons (num max) vnil))) = bool (str_within max (own v k))
+prim_apply p_vints (vcons v (vcons (str k) (vcons (num n) (vcons (num lo) (vcons (num hi) vnil))))) =
+    bool (ints_within n lo hi (own v k))
+prim_apply p_vstrs (vcons v (vcons (str k) (vcons (num n) (vcons (num max) vnil)))) = bool (strs_within n max (own v k))
+prim_apply _ _ = null
+
+abbrev pub infix_apply : Infix → JVal → JVal → JVal
+infix_apply i_lt (num a) (num b) = bool (ltz a b)
+infix_apply i_le (num a) (num b) = bool (lez a b)
+infix_apply i_gt (num a) (num b) = bool (ltz b a)
+infix_apply i_ge (num a) (num b) = bool (lez b a)
+infix_apply i_eq a b = bool (strict_eq a b)
+infix_apply i_ne a b = bool (not (strict_eq a b))
+infix_apply i_and (bool a) (bool b) = bool (a && b)
+infix_apply i_or (bool a) (bool b) = bool (a || b)
+infix_apply i_plus (str a) (str b) = str (a ++ b)
+infix_apply _ _ _ = null
+
+abbrev mutual
+  pub js_eval : JEnv → JExpr → JVal
+  js_eval _ (lit_num n) = num n
+  js_eval _ (lit_bool b) = bool b
+  js_eval _ (lit_str s) = str s
+  js_eval _ lit_null = null
+  js_eval env (temp i) = temp_get i env.e_temps
+  js_eval env (field k) = model_field k env.e_model
+  js_eval env arg = env.e_arg
+  js_eval env now = num env.e_now
+  js_eval env item = env.e_item
+  js_eval env index = num env.e_index
+  js_eval env (prim p args) = prim_apply p (js_eval_all env args)
+  js_eval env (binop op a b) = infix_apply op (js_eval env a) (js_eval env b)
+  js_eval env (jnot a) = bool (not (truthy (js_eval env a)))
+  js_eval env (jcond c a b) = cond (truthy (js_eval env c)) (js_eval env a) (js_eval env b)
+  js_eval env (array xs) = arr (js_eval_all env xs)
+  js_eval env (object ps) = obj (js_eval_props env ps)
+  js_eval env (typeof_is t a) = bool (has_type t (js_eval env a))
+
+  pub js_eval_all : JEnv → JExprs → JVals
+  js_eval_all _ enil = vnil
+  js_eval_all env (econs e rest) = vcons (js_eval env e) (js_eval_all env rest)
+
+  pub js_eval_props : JEnv → JPropsE → JProps
+  js_eval_props _ penil = pnil
+  js_eval_props env (pecons k e rest) = pcons k (js_eval env e) (js_eval_props env rest)
+
+-- ---------------------------------------------------------------------------
+-- Declarations and functions
+-- ---------------------------------------------------------------------------
+
+-- `const tI = E;`
+pub record JDecl : Type 0 where
+  pub ix : ℕ
+  pub rhs : JExpr
+
+abbrev pub with_temp : JEnv → ℕ → JVal → JEnv
+with_temp env i v = record { e_model = env.e_model; e_arg = env.e_arg; e_now = env.e_now; e_item = env.e_item; e_index = env.e_index; e_temps = (i , v) ∷ env.e_temps }
+
+abbrev pub run_decls : JEnv → List JDecl → JEnv
+run_decls env [] = env
+run_decls env (d ∷ rest) = run_decls (with_temp env d.ix (js_eval env d.rhs)) rest
+
+-- `case TAG: return [MODEL, EFFECTS];`
+pub record JCase : Type 0 where
+  pub tag : ℕ
+  pub result : JExpr
+
+pub record JUpdate : Type 0 where
+  pub decls : List JDecl
+  pub cases : List JCase
+
+-- The vnode literal of §6.3. `c_each list key decls body` is
+-- `list.map(function (item, index) { decls; return {k: KEY, n: BODY}; })`.
+pub data KeyE : Type 0 where
+  key_index : KeyE
+  key_item : KeyE
+
+pub data JAttr : Type 0 where
+  a_attr : List ℕ → JExpr → JAttr
+  a_flag : List ℕ → JExpr → JAttr
+  a_on : List ℕ → ℕ → ℕ → JAttr
+
+mutual
+  pub data JChild : Type 0 where
+    c_text : JExpr → JChild
+    c_elem : List ℕ → List JAttr → JChildren → JChild
+    c_void : List ℕ → List JAttr → JChild
+    c_slot : List ℕ → List JAttr → JChild
+    c_when : JExpr → JChildren → JChild
+    c_each : JExpr → KeyE → List JDecl → JChild → JChild
+
+  pub data JChildren : Type 0 where
+    cnil : JChildren
+    ccons : JChild → JChildren → JChildren
+
+pub record JSub : Type 0 where
+  pub interval : ℕ
+  pub active : JExpr
+  pub msg : ℕ
+
+pub record JProg : Type 0 where
+  pub name : List ℕ
+  pub fields : List (List ℕ)
+  pub mount : ℤ
+  pub update : JUpdate
+  pub view_decls : List JDecl
+  pub view : JChild
+  pub subs_decls : List JDecl
+  pub subs : List JSub
+
+-- ---------------------------------------------------------------------------
+-- Running the three functions
+-- ---------------------------------------------------------------------------
+
+abbrev pub env0 : JVal → JVal → ℤ → JEnv
+env0 m a t = record { e_model = m; e_arg = a; e_now = t; e_item = null; e_index = of_nat 0; e_temps = [] }
+
+abbrev pub find_case : ℕ → List JCase → JEnv → JVal → JVal
+find_case _ [] _ m = arr (vcons m (vcons (arr vnil) vnil))
+find_case t (c ∷ rest) env m = cond (eqb t c.tag) (js_eval env c.result) (find_case t rest env m)
+
+-- `update(m, tag, p, now)`: `[newModel, effects]`.
+abbrev pub js_update : JProg → JVal → ℕ → JVal → ℤ → JVal
+js_update p m tag a t = find_case tag p.update.cases (run_decls (env0 m a t) p.update.decls) m
+
+abbrev pub js_subs_rows : JEnv → List JSub → JVals
+js_subs_rows _ [] = vnil
+js_subs_rows env (s ∷ rest) =
+    vcons (arr (vcons (num (of_nat s.interval)) (vcons (js_eval env s.active) (vcons (num (of_nat s.msg)) vnil)))) (js_subs_rows env rest)
+
+-- `subs(m)`.
+abbrev pub js_subs : JProg → JVal → JVals
+js_subs p m = js_subs_rows (run_decls (env0 m null (of_nat 0)) p.subs_decls) p.subs
+
+-- Rendered virtual nodes, after the runtime has flattened arrays and dropped `null`.
+pub data VAttr : Type 0 where
+  va_attr : List ℕ → List ℕ → VAttr
+  va_flag : List ℕ → Bool → VAttr
+
+mutual
+  pub data VNode : Type 0 where
+    v_text : List ℕ → VNode
+    v_elem : List ℕ → List VAttr → VNodes → VNode
+    v_void : List ℕ → List VAttr → VNode
+
+  pub data VNodes : Type 0 where
+    vn_nil : VNodes
+    vn_cons : VNode → VNodes → VNodes
+
+abbrev pub vn_append : VNodes → VNodes → VNodes
+vn_append vn_nil ys = ys
+vn_append (vn_cons x xs) ys = vn_cons x (vn_append xs ys)
+
+abbrev pub str_of : JVal → List ℕ
+str_of (str s) = s
+str_of _ = []
+
+-- Attributes: `["on", …]` renders nothing.
+abbrev pub eval_attrs : JEnv → List JAttr → List VAttr
+eval_attrs _ [] = []
+eval_attrs env (a_attr n e ∷ rest) = va_attr n (str_of (js_eval env e)) ∷ eval_attrs env rest
+eval_attrs env (a_flag n e ∷ rest) = va_flag n (truthy (js_eval env e)) ∷ eval_attrs env rest
+eval_attrs env (a_on _ _ _ ∷ rest) = eval_attrs env rest
+
+abbrev pub with_item : JEnv → JVal → ℤ → JEnv
+with_item env x i = record { e_model = env.e_model; e_arg = env.e_arg; e_now = env.e_now; e_item = x; e_index = i; e_temps = env.e_temps }
+
+-- One body per element, with `item` and `index` set (`f` is the body, already given its decls).
+abbrev pub each_go : (JEnv → VNodes) → JEnv → ℕ → JVals → VNodes
+each_go _ _ _ vnil = vn_nil
+each_go f env i (vcons x rest) = vn_append (f (with_item env x (of_nat i))) (each_go f env (suc i) rest)
+
+abbrev pub vals_of : JVal → JVals
+vals_of (arr xs) = xs
+vals_of _ = vnil
+
+abbrev mutual
+  pub js_child : JEnv → JChild → VNodes
+  js_child env (c_text e) = vn_cons (v_text (str_of (js_eval env e))) vn_nil
+  js_child env (c_elem t attrs kids) = vn_cons (v_elem t (eval_attrs env attrs) (js_children env kids)) vn_nil
+  js_child env (c_void t attrs) = vn_cons (v_void t (eval_attrs env attrs)) vn_nil
+  js_child env (c_slot t attrs) = vn_cons (v_elem t (eval_attrs env attrs) vn_nil) vn_nil
+  js_child env (c_when c kids) = cond (truthy (js_eval env c)) (js_children env kids) vn_nil
+  js_child env (c_each l _ decls body) = each_go (λ e. js_child (run_decls e decls) body) env 0 (vals_of (js_eval env l))
+
+  pub js_children : JEnv → JChildren → VNodes
+  js_children _ cnil = vn_nil
+  js_children env (ccons c rest) = vn_append (js_child env c) (js_children env rest)
+
+-- `view(m)`, flattened.
+abbrev pub js_view : JProg → JVal → VNodes
+js_view p m = js_child (run_decls (env0 m null (of_nat 0)) p.view_decls) p.view
+
+-- ---------------------------------------------------------------------------
+-- The runtime's `html` (§7.1), as a spec
+-- ---------------------------------------------------------------------------
+
+-- `&amp; &lt; &gt; &quot; &#39;`
+abbrev pub amp : List ℕ
+amp = 38 ∷ 97 ∷ 109 ∷ 112 ∷ 59 ∷ []
+
+abbrev pub html_text_byte : ℕ → List ℕ
+html_text_byte b =
+    cond (eqb b 38) amp (cond (eqb b 60) (38 ∷ 108 ∷ 116 ∷ 59 ∷ []) (cond (eqb b 62) (38 ∷ 103 ∷ 116 ∷ 59 ∷ []) (b ∷ [])))
+
+abbrev pub html_text : List ℕ → List ℕ
+html_text [] = []
+html_text (b ∷ rest) = html_text_byte b ++ html_text rest
+
+abbrev pub html_attr_byte : ℕ → List ℕ
+html_attr_byte b =
+    cond (eqb b 34) (38 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 59 ∷ []) (cond (eqb b 39) (38 ∷ 35 ∷ 51 ∷ 57 ∷ 59 ∷ []) (html_text_byte b))
+
+abbrev pub html_attr : List ℕ → List ℕ
+html_attr [] = []
+html_attr (b ∷ rest) = html_attr_byte b ++ html_attr rest
+
+abbrev pub attrs_html : List VAttr → List ℕ
+attrs_html [] = []
+attrs_html (va_attr n v ∷ rest) = (32 ∷ n) ++ (61 ∷ 34 ∷ (html_attr v ++ (34 ∷ attrs_html rest)))
+attrs_html (va_flag n b ∷ rest) = cond b ((32 ∷ n) ++ attrs_html rest) (attrs_html rest)
+
+abbrev mutual
+  pub vnode_html : VNode → List ℕ
+  vnode_html (v_text s) = html_text s
+  vnode_html (v_elem t a kids) = (60 ∷ t) ++ (attrs_html a ++ (62 ∷ (vnodes_html kids ++ (60 ∷ 47 ∷ (t ++ (62 ∷ []))))))
+  vnode_html (v_void t a) = (60 ∷ t) ++ (attrs_html a ++ (62 ∷ []))
+
+  pub vnodes_html : VNodes → List ℕ
+  vnodes_html vn_nil = []
+  vnodes_html (vn_cons n rest) = vnode_html n ++ vnodes_html rest
+
+-- ---------------------------------------------------------------------------
+-- Printing (§6.1). Whitespace is the one `client_js` emits.
+-- ---------------------------------------------------------------------------
+
+-- Fixed fragments, as bytes.
+abbrev pub s_comma : List ℕ
+s_comma = 44 ∷ 32 ∷ []
+
+abbrev pub s_temp : ℕ → List ℕ
+s_temp i = 116 ∷ digits i
+
+abbrev pub prim_name : Prim → List ℕ
+-- "P.add(" … ; spelled out byte by byte in the crate (`prim_text`); here by the name only.
+prim_name p_add = 80 ∷ 46 ∷ 97 ∷ 100 ∷ 100 ∷ 40 ∷ []
+prim_name p_sub = 80 ∷ 46 ∷ 115 ∷ 117 ∷ 98 ∷ 40 ∷ []
+prim_name p_mul = 80 ∷ 46 ∷ 109 ∷ 117 ∷ 108 ∷ 40 ∷ []
+prim_name p_div = 80 ∷ 46 ∷ 100 ∷ 105 ∷ 118 ∷ 40 ∷ []
+prim_name p_rem = 80 ∷ 46 ∷ 114 ∷ 101 ∷ 109 ∷ 40 ∷ []
+prim_name p_neg = 80 ∷ 46 ∷ 110 ∷ 101 ∷ 103 ∷ 40 ∷ []
+prim_name p_min = 80 ∷ 46 ∷ 109 ∷ 105 ∷ 110 ∷ 40 ∷ []
+prim_name p_max = 80 ∷ 46 ∷ 109 ∷ 97 ∷ 120 ∷ 40 ∷ []
+prim_name p_show = 80 ∷ 46 ∷ 115 ∷ 104 ∷ 111 ∷ 119 ∷ 40 ∷ []
+prim_name p_pad2 = 80 ∷ 46 ∷ 112 ∷ 97 ∷ 100 ∷ 50 ∷ 40 ∷ []
+prim_name p_len = 80 ∷ 46 ∷ 108 ∷ 101 ∷ 110 ∷ 40 ∷ []
+prim_name p_push = 80 ∷ 46 ∷ 112 ∷ 117 ∷ 115 ∷ 104 ∷ 40 ∷ []
+prim_name p_remove_at = 80 ∷ 46 ∷ 114 ∷ 101 ∷ 109 ∷ 111 ∷ 118 ∷ 101 ∷ 65 ∷ 116 ∷ 40 ∷ []
+prim_name p_nth = 80 ∷ 46 ∷ 110 ∷ 116 ∷ 104 ∷ 40 ∷ []
+prim_name p_utf8len = 80 ∷ 46 ∷ 117 ∷ 116 ∷ 102 ∷ 56 ∷ 108 ∷ 101 ∷ 110 ∷ 40 ∷ []
+prim_name p_is_int = 80 ∷ 46 ∷ 105 ∷ 115 ∷ 73 ∷ 110 ∷ 116 ∷ 40 ∷ []
+prim_name p_to_int = 80 ∷ 46 ∷ 116 ∷ 111 ∷ 73 ∷ 110 ∷ 116 ∷ 40 ∷ []
+prim_name p_fint = 80 ∷ 46 ∷ 102 ∷ 105 ∷ 110 ∷ 116 ∷ 40 ∷ []
+prim_name p_fbool = 80 ∷ 46 ∷ 102 ∷ 98 ∷ 111 ∷ 111 ∷ 108 ∷ 40 ∷ []
+prim_name p_fstr = 80 ∷ 46 ∷ 102 ∷ 115 ∷ 116 ∷ 114 ∷ 40 ∷ []
+prim_name p_fints = 80 ∷ 46 ∷ 102 ∷ 105 ∷ 110 ∷ 116 ∷ 115 ∷ 40 ∷ []
+prim_name p_fstrs = 80 ∷ 46 ∷ 102 ∷ 115 ∷ 116 ∷ 114 ∷ 115 ∷ 40 ∷ []
+prim_name p_ecode = 80 ∷ 46 ∷ 101 ∷ 99 ∷ 111 ∷ 100 ∷ 101 ∷ 40 ∷ []
+prim_name p_eissue = 80 ∷ 46 ∷ 101 ∷ 105 ∷ 115 ∷ 115 ∷ 117 ∷ 101 ∷ 40 ∷ []
+prim_name p_vrec = 80 ∷ 46 ∷ 118 ∷ 82 ∷ 101 ∷ 99 ∷ 40 ∷ []
+prim_name p_vint = 80 ∷ 46 ∷ 118 ∷ 73 ∷ 110 ∷ 116 ∷ 40 ∷ []
+prim_name p_vbool = 80 ∷ 46 ∷ 118 ∷ 66 ∷ 111 ∷ 111 ∷ 108 ∷ 40 ∷ []
+prim_name p_vstr = 80 ∷ 46 ∷ 118 ∷ 83 ∷ 116 ∷ 114 ∷ 40 ∷ []
+prim_name p_vints = 80 ∷ 46 ∷ 118 ∷ 73 ∷ 110 ∷ 116 ∷ 115 ∷ 40 ∷ []
+prim_name p_vstrs = 80 ∷ 46 ∷ 118 ∷ 83 ∷ 116 ∷ 114 ∷ 115 ∷ 40 ∷ []
+
+abbrev pub infix_name : Infix → List ℕ
+infix_name i_lt = 32 ∷ 60 ∷ 32 ∷ []
+infix_name i_le = 32 ∷ 60 ∷ 61 ∷ 32 ∷ []
+infix_name i_gt = 32 ∷ 62 ∷ 32 ∷ []
+infix_name i_ge = 32 ∷ 62 ∷ 61 ∷ 32 ∷ []
+infix_name i_eq = 32 ∷ 61 ∷ 61 ∷ 61 ∷ 32 ∷ []
+infix_name i_ne = 32 ∷ 33 ∷ 61 ∷ 61 ∷ 32 ∷ []
+infix_name i_and = 32 ∷ 38 ∷ 38 ∷ 32 ∷ []
+infix_name i_or = 32 ∷ 124 ∷ 124 ∷ 32 ∷ []
+infix_name i_plus = 32 ∷ 43 ∷ 32 ∷ []
+
+abbrev pub print_int : ℤ → List ℕ
+print_int = decimal
+
+abbrev pub print_bool : Bool → List ℕ
+print_bool b = cond b (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ [])
+
+-- `m.NAME`, or `m["NAME"]` when NAME is not an identifier.
+abbrev pub print_member : List ℕ → List ℕ
+print_member k = 109 ∷ cond (js_ident k) (46 ∷ k) (91 ∷ (js_literal k ++ (93 ∷ [])))
+
+-- `NAME: ` or `["NAME"]: `
+abbrev pub print_key : List ℕ → List ℕ
+print_key k = cond (js_ident k) k (91 ∷ (js_literal k ++ (93 ∷ []))) ++ (58 ∷ 32 ∷ [])
+
+-- `(typeof p === "number" ? p : 0)` and the string twin; `print` emits `typeof_is` only there.
+abbrev pub typeof_text : TypeTag → List ℕ
+typeof_text t_number = 110 ∷ 117 ∷ 109 ∷ 98 ∷ 101 ∷ 114 ∷ []
+typeof_text t_string = 115 ∷ 116 ∷ 114 ∷ 105 ∷ 110 ∷ 103 ∷ []
+
+abbrev mutual
+  pub print_expr : JExpr → List ℕ
+  print_expr (lit_num n) = print_int n
+  print_expr (lit_bool b) = print_bool b
+  print_expr (lit_str s) = js_literal s
+  print_expr lit_null = 110 ∷ 117 ∷ 108 ∷ 108 ∷ []
+  print_expr (temp i) = s_temp i
+  print_expr (field k) = print_member k
+  print_expr arg = 112 ∷ []
+  print_expr now = 110 ∷ 111 ∷ 119 ∷ []
+  print_expr item = 105 ∷ 116 ∷ 101 ∷ 109 ∷ []
+  print_expr index = 105 ∷ 110 ∷ 100 ∷ 101 ∷ 120 ∷ []
+  print_expr (prim p args) = prim_name p ++ (print_list args ++ (41 ∷ []))
+  print_expr (binop op a b) = 40 ∷ (print_expr a ++ (infix_name op ++ (print_expr b ++ (41 ∷ []))))
+  print_expr (jnot a) = 40 ∷ 33 ∷ (print_expr a ++ (41 ∷ []))
+  print_expr (jcond c a b) = 40 ∷ (print_expr c ++ (32 ∷ 63 ∷ 32 ∷ (print_expr a ++ (32 ∷ 58 ∷ 32 ∷ (print_expr b ++ (41 ∷ []))))))
+  print_expr (array xs) = 91 ∷ (print_list xs ++ (93 ∷ []))
+  print_expr (object ps) = 123 ∷ (print_props ps ++ (125 ∷ []))
+  print_expr (typeof_is t a) = 116 ∷ 121 ∷ 112 ∷ 101 ∷ 111 ∷ 102 ∷ 32 ∷ (print_expr a ++ (32 ∷ 61 ∷ 61 ∷ 61 ∷ 32 ∷ js_literal (typeof_text t)))
+
+  -- `a, b, c`
+  pub print_list : JExprs → List ℕ
+  print_list enil = []
+  print_list (econs e enil) = print_expr e
+  print_list (econs e rest) = print_expr e ++ (s_comma ++ print_list rest)
+
+  pub print_props : JPropsE → List ℕ
+  print_props penil = []
+  print_props (pecons k e penil) = print_key k ++ print_expr e
+  print_props (pecons k e rest) = print_key k ++ (print_expr e ++ (s_comma ++ print_props rest))
+
+
+
+-- ---------------------------------------------------------------------------
+-- Printing statements, functions and the file: exactly the bytes `src/lib.rt` emits
+-- ---------------------------------------------------------------------------
+abbrev pub s_const : List ℕ
+s_const = 99 ∷ 111 ∷ 110 ∷ 115 ∷ 116 ∷ 32 ∷ []
+abbrev pub s_eq : List ℕ
+s_eq = 32 ∷ 61 ∷ 32 ∷ []
+abbrev pub s_semi_nl : List ℕ
+s_semi_nl = 59 ∷ 10 ∷ []
+abbrev pub s_return : List ℕ
+s_return = 114 ∷ 101 ∷ 116 ∷ 117 ∷ 114 ∷ 110 ∷ 32 ∷ []
+abbrev pub s_case : List ℕ
+s_case = 99 ∷ 97 ∷ 115 ∷ 101 ∷ 32 ∷ []
+abbrev pub s_colon_sp : List ℕ
+s_colon_sp = 58 ∷ 32 ∷ []
+abbrev pub s_switch : List ℕ
+s_switch = 115 ∷ 119 ∷ 105 ∷ 116 ∷ 99 ∷ 104 ∷ 32 ∷ 40 ∷ 116 ∷ 97 ∷ 103 ∷ 41 ∷ 32 ∷ 123 ∷ 10 ∷ []
+abbrev pub s_default : List ℕ
+s_default = 100 ∷ 101 ∷ 102 ∷ 97 ∷ 117 ∷ 108 ∷ 116 ∷ 58 ∷ 32 ∷ 114 ∷ 101 ∷ 116 ∷ 117 ∷ 114 ∷ 110 ∷ 32 ∷ 91 ∷ 109 ∷ 44 ∷ 32 ∷ 91 ∷ 93 ∷ 93 ∷ 59 ∷ 10 ∷ 125 ∷ 10 ∷ []
+abbrev pub s_fn_update : List ℕ
+s_fn_update = 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 32 ∷ 40 ∷ 109 ∷ 44 ∷ 32 ∷ 116 ∷ 97 ∷ 103 ∷ 44 ∷ 32 ∷ 112 ∷ 44 ∷ 32 ∷ 110 ∷ 111 ∷ 119 ∷ 41 ∷ 32 ∷ 123 ∷ 10 ∷ []
+abbrev pub s_fn_model : List ℕ
+s_fn_model = 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 32 ∷ 40 ∷ 109 ∷ 41 ∷ 32 ∷ 123 ∷ 10 ∷ []
+abbrev pub s_fn_each : List ℕ
+s_fn_each = 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 32 ∷ 40 ∷ 105 ∷ 116 ∷ 101 ∷ 109 ∷ 44 ∷ 32 ∷ 105 ∷ 110 ∷ 100 ∷ 101 ∷ 120 ∷ 41 ∷ 32 ∷ 123 ∷ 10 ∷ []
+abbrev pub s_t : List ℕ
+s_t = 116 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_a : List ℕ
+s_a = 97 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_c : List ℕ
+s_c = 99 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_s1 : List ℕ
+s_s1 = 115 ∷ 58 ∷ 32 ∷ 49 ∷ []
+abbrev pub s_k : List ℕ
+s_k = 107 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_n : List ℕ
+s_n = 110 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_map : List ℕ
+s_map = 46 ∷ 109 ∷ 97 ∷ 112 ∷ 40 ∷ []
+abbrev pub s_null : List ℕ
+s_null = 110 ∷ 117 ∷ 108 ∷ 108 ∷ []
+abbrev pub s_qmark : List ℕ
+s_qmark = 32 ∷ 63 ∷ 32 ∷ []
+abbrev pub s_colon_alt : List ℕ
+s_colon_alt = 32 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_head : List ℕ
+s_head = 34 ∷ 117 ∷ 115 ∷ 101 ∷ 32 ∷ 115 ∷ 116 ∷ 114 ∷ 105 ∷ 99 ∷ 116 ∷ 34 ∷ 59 ∷ 10 ∷ 40 ∷ 102 ∷ 117 ∷ 110 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 32 ∷ 40 ∷ 67 ∷ 41 ∷ 32 ∷ 123 ∷ 10 ∷ 99 ∷ 111 ∷ 110 ∷ 115 ∷ 116 ∷ 32 ∷ 80 ∷ 32 ∷ 61 ∷ 32 ∷ 67 ∷ 46 ∷ 112 ∷ 114 ∷ 105 ∷ 109 ∷ 59 ∷ 10 ∷ 67 ∷ 46 ∷ 100 ∷ 101 ∷ 102 ∷ 105 ∷ 110 ∷ 101 ∷ 40 ∷ []
+abbrev pub s_tail : List ℕ
+s_tail = 41 ∷ 59 ∷ 10 ∷ 125 ∷ 41 ∷ 40 ∷ 67 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 41 ∷ 59 ∷ 10 ∷ []
+abbrev pub s_fields : List ℕ
+s_fields = 102 ∷ 105 ∷ 101 ∷ 108 ∷ 100 ∷ 115 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_mount : List ℕ
+s_mount = 109 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_update : List ℕ
+s_update = 117 ∷ 112 ∷ 100 ∷ 97 ∷ 116 ∷ 101 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_view : List ℕ
+s_view = 118 ∷ 105 ∷ 101 ∷ 119 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_subs : List ℕ
+s_subs = 115 ∷ 117 ∷ 98 ∷ 115 ∷ 58 ∷ 32 ∷ []
+abbrev pub s_item : List ℕ
+s_item = 105 ∷ 116 ∷ 101 ∷ 109 ∷ []
+abbrev pub s_index : List ℕ
+s_index = 105 ∷ 110 ∷ 100 ∷ 101 ∷ 120 ∷ []
+abbrev pub w_a : List ℕ
+w_a = 97 ∷ []
+abbrev pub w_f : List ℕ
+w_f = 102 ∷ []
+abbrev pub w_on : List ℕ
+w_on = 111 ∷ 110 ∷ []
+
+-- `a, b, c`
+abbrev pub join : List (List ℕ) → List ℕ
+join [] = []
+join (x ∷ []) = x
+join (x ∷ rest) = x ++ (s_comma ++ join rest)
+
+abbrev pub brackets : List ℕ → List ℕ
+brackets x = 91 ∷ (x ++ (93 ∷ []))
+
+abbrev pub braces : List ℕ → List ℕ
+braces x = 123 ∷ (x ++ (125 ∷ []))
+
+-- `return X;` and a line break
+abbrev pub print_ret : List ℕ → List ℕ
+print_ret x = s_return ++ (x ++ s_semi_nl)
+
+abbrev pub print_decls : List JDecl → List ℕ
+print_decls [] = []
+print_decls (d ∷ rest) = s_const ++ (s_temp d.ix ++ (s_eq ++ (print_expr d.rhs ++ (s_semi_nl ++ print_decls rest))))
+
+abbrev pub print_cases : List JCase → List ℕ
+print_cases [] = []
+print_cases (c ∷ rest) = s_case ++ (digits c.tag ++ (s_colon_sp ++ (print_ret (print_expr c.result) ++ print_cases rest)))
+
+abbrev pub print_update : JUpdate → List ℕ
+print_update u = s_fn_update ++ (print_decls u.decls ++ (s_switch ++ (print_cases u.cases ++ (s_default ++ (125 ∷ [])))))
+
+abbrev pub print_attr : JAttr → List ℕ
+print_attr (a_attr n e) = brackets (js_literal w_a ++ (s_comma ++ (js_literal n ++ (s_comma ++ print_expr e))))
+print_attr (a_flag n e) = brackets (js_literal w_f ++ (s_comma ++ (js_literal n ++ (s_comma ++ print_expr e))))
+print_attr (a_on ev tag mode) = brackets (js_literal w_on ++ (s_comma ++ (js_literal ev ++ (s_comma ++ (digits tag ++ (s_comma ++ digits mode))))))
+
+abbrev pub print_attr_list : List JAttr → List (List ℕ)
+print_attr_list [] = []
+print_attr_list (a ∷ rest) = print_attr a ∷ print_attr_list rest
+
+abbrev pub print_attrs : List JAttr → List ℕ
+print_attrs xs = brackets (join (print_attr_list xs))
+
+-- `{t: "TAG", a: [...], c: [` … `]` (the caller closes the brace)
+abbrev pub elem_head : List ℕ → List JAttr → List ℕ
+elem_head t attrs = 123 ∷ (s_t ++ (js_literal t ++ (s_comma ++ (s_a ++ (print_attrs attrs ++ (s_comma ++ s_c))))))
+
+abbrev pub key_text : KeyE → List ℕ
+key_text key_index = s_index
+key_text key_item = s_item
+
+abbrev mutual
+  pub print_child : JChild → List ℕ
+  print_child (c_text e) = print_expr e
+  print_child (c_elem t attrs kids) = elem_head t attrs ++ (brackets (print_children kids) ++ (125 ∷ []))
+  print_child (c_void t attrs) = elem_head t attrs ++ (91 ∷ 93 ∷ 125 ∷ [])
+  print_child (c_slot t attrs) = elem_head t attrs ++ (91 ∷ 93 ∷ (s_comma ++ (s_s1 ++ (125 ∷ []))))
+  print_child (c_when c kids) = 40 ∷ (print_expr c ++ (s_qmark ++ (brackets (print_children kids) ++ (s_colon_alt ++ (s_null ++ (41 ∷ []))))))
+  print_child (c_each l k decls body) =
+      print_expr l ++ (s_map ++ (s_fn_each ++ (print_decls decls
+        ++ (print_ret (braces (s_k ++ (key_text k ++ (s_comma ++ (s_n ++ print_child body))))) ++ (125 ∷ 41 ∷ [])))))
+
+  pub print_children : JChildren → List ℕ
+  print_children cnil = []
+  print_children (ccons c cnil) = print_child c
+  print_children (ccons c rest) = print_child c ++ (s_comma ++ print_children rest)
+
+abbrev pub print_sub_list : List JSub → List (List ℕ)
+print_sub_list [] = []
+print_sub_list (s ∷ rest) = brackets (digits s.interval ++ (s_comma ++ (print_expr s.active ++ (s_comma ++ digits s.msg)))) ∷ print_sub_list rest
+
+abbrev pub literal_list : List (List ℕ) → List (List ℕ)
+literal_list [] = []
+literal_list (x ∷ rest) = js_literal x ∷ literal_list rest
+
+-- The whole file of §6.1.
+abbrev pub print : JProg → List ℕ
+print p =
+    s_head ++ (js_literal p.name ++ (s_comma ++ braces (
+        s_fields ++ (brackets (join (literal_list p.fields)) ++ (s_comma
+        ++ (s_mount ++ (decimal p.mount ++ (s_comma
+        ++ (s_update ++ (print_update p.update ++ (s_comma
+        ++ (s_view ++ (s_fn_model ++ (print_decls p.view_decls ++ (print_ret (print_child p.view) ++ (125 ∷ (s_comma
+        ++ (s_subs ++ (s_fn_model ++ (print_decls p.subs_decls ++ (print_ret (brackets (join (print_sub_list p.subs))) ++ (125 ∷ []))))))))))))))))))))
+      ++ s_tail))
+
+-- What every `Js` value holds (its ghost field): bytes that `print` gives for some piece of
+-- syntax, or two such pieces one after the other. `compile`'s result is a `f_prog`.
+pub data Printed : List ℕ → Type 0 where
+  f_expr : (e : JExpr) → Printed (print_expr e)
+  f_decls : (ds : List JDecl) → Printed (print_decls ds)
+  f_child : (c : JChild) → Printed (print_child c)
+  f_update : (u : JUpdate) → Printed (print_update u)
+  f_prog : (p : JProg) → Printed (print p)
+  f_append : (a b : List ℕ) → Printed a → Printed b → Printed (a ++ b)
+
+-- ---------------------------------------------------------------------------
+-- Embedding the server's values
+-- ---------------------------------------------------------------------------
+
+-- `embed : Value → JVal` needs client_expr's `Value`; it lives in proofs/Agreement.antt
+-- next to `lower`, which needs `Checked`. Here only the list helpers they use.
+abbrev pub embed_ints : List ℤ → JVals
+embed_ints [] = vnil
+embed_ints (n ∷ rest) = vcons (num n) (embed_ints rest)
+
+abbrev pub embed_strs : List (List ℕ) → JVals
+embed_strs [] = vnil
+embed_strs (s ∷ rest) = vcons (str s) (embed_strs rest)
+
+-- ---------------------------------------------------------------------------
+-- DESIGN-SERVER-CALLS.md §4: listens and fired effects
+-- ---------------------------------------------------------------------------
+-- `JProg` (and so `print` and proofs/PrintCounter.antt) is unchanged: an island without
+-- procedures or channels prints the same bytes. The new parts are modelled beside it.
+
+-- `[K, active, TAG, RESYNC]`: `K` the `chans()` index, `RESYNC` a tag or -1.
+pub record JListen : Type 0 where
+  pub chan : ℕ
+  pub active : JExpr
+  pub msg : ℕ
+  pub resync : ℤ
+
+-- The `listens` function: its declarations and rows.
+pub record JListens : Type 0 where
+  pub decls : List JDecl
+  pub rows : List JListen
+
+abbrev pub js_listens_rows : JEnv → List JListen → JVals
+js_listens_rows _ [] = vnil
+js_listens_rows env (l ∷ rest) =
+    vcons (arr (vcons (num (of_nat l.chan)) (vcons (js_eval env l.active) (vcons (num (of_nat l.msg)) (vcons (num l.resync) vnil)))))
+      (js_listens_rows env rest)
+
+-- `listens(m)`.
+abbrev pub js_listens : JListens → JVal → JVals
+js_listens p m = js_listens_rows (run_decls (env0 m null (of_nat 0)) p.decls) p.rows
+
+-- The `active` column of `listens(m)`.
+abbrev pub active_column : JVals → JVals
+active_column vnil = vnil
+active_column (vcons (arr (vcons _ (vcons a _))) rest) = vcons a (active_column rest)
+active_column (vcons _ rest) = active_column rest
+
+-- The runtime skips `null` effects: a guarded call whose `when` is false is `null`.
+abbrev pub drop_nulls : JVals → JVals
+drop_nulls vnil = vnil
+drop_nulls (vcons null rest) = drop_nulls rest
+drop_nulls (vcons x rest) = vcons x (drop_nulls rest)
+
+-- The effects of an `update` result `[model, effects]`, nulls dropped.
+abbrev pub fired_effects : JVal → JVals
+fired_effects (arr (vcons _ (vcons (arr es) vnil))) = drop_nulls es
+fired_effects _ = vnil

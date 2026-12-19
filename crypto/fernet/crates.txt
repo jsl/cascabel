@@ -1,0 +1,8 @@
+# The lines the root build.sh needs for crypto/fernet/ (an integration agent adds them; this
+# lane does not edit root files). Crates go into CRATES after cascabel_crypto_shell
+# (cascabel_fernet needs cascabel_crypto); binaries into binary_line and ALL_BINARIES.
+crate cascabel_fernet crypto/fernet/src/lib.rt core std cascabel_crypto
+crate cascabel_fernet_shell crypto/fernet/shell/src/lib.rs core std cascabel_crypto cascabel_fernet
+bin fernet_check crypto/fernet/tests/self_check.rs core std cascabel_crypto cascabel_fernet
+bin fernet_example crypto/fernet/examples/migrate.rs core std cascabel_crypto cascabel_fernet cascabel_fernet_shell
+#! selfcheck fernet_example --self-check

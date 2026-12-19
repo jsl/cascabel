@@ -1,0 +1,379 @@
+-- Pure lemmas for `sorted_by_key` and `find_duplicate` (list_le, count_in, SortedSlice, distinct_keys).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_elem?, drop, take, length-append, length-drop, take-length, take-append-drop, drop-drop
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc, append-nil
+from std.Option use Option, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.cascabel_json.specs.Grammar use JValue, JMembers, mnil, mcons, members_of, list_eqb, has_key, distinct_keys
+from Rattle.cascabel_json.specs.Sorting use list_le, count_in, count_slice, Perm, key_of, SortedSlice, BlocksSorted
+from Rattle.cascabel_json.crate.proofs.StringScan use bcases, ocases
+
+-- ---------------------------------------------------------------------------
+-- list_le is reflexive, transitive, total, and antisymmetric.
+-- ---------------------------------------------------------------------------
+
+pub list_le-refl : (xs : List ℕ) → list_le xs xs ≡ true
+list_le-refl [] = refl
+list_le-refl (x ∷ xs) =
+    let eq : eqb x x ≡ true = grind in
+    grind (eq, list_le-refl xs)
+
+pub list_le-trans : (xs ys zs : List ℕ) → list_le xs ys ≡ true → list_le ys zs ≡ true → list_le xs zs ≡ true
+list_le-trans [] zs _ _ _ = refl
+list_le-trans (_ ∷ _) [] _ h _ = absurd (grind (h))
+list_le-trans (_ ∷ _) (_ ∷ _) [] _ h = absurd (grind (h))
+list_le-trans (x ∷ xs) (y ∷ ys) (z ∷ zs) h1 h2 =
+    bcases (eqb x y)
+      (λ xy. bcases (eqb y z)
+        (λ yz.
+          let xz : eqb x z ≡ true = grind (xy, yz) in
+          grind (xz, list_le-trans xs ys zs (grind (xy, h1)) (grind (yz, h2))))
+        (λ yz.
+          let lt_yz : ltb y z ≡ true = grind (yz, h2) in
+          let lt_xz : ltb x z ≡ true = grind (xy, lt_yz) in
+          let ne_xz : eqb x z ≡ false = grind (lt_xz) in
+          grind (ne_xz, lt_xz)))
+      (λ xy.
+        let lt_xy : ltb x y ≡ true = grind (xy, h1) in
+        bcases (eqb y z)
+          (λ yz.
+            let lt_xz : ltb x z ≡ true = grind (yz, lt_xy) in
+            let ne_xz : eqb x z ≡ false = grind (lt_xz) in
+            grind (ne_xz, lt_xz))
+          (λ yz.
+            let lt_yz : ltb y z ≡ true = grind (yz, h2) in
+            let lt_xz : ltb x z ≡ true = grind (lt_xy, lt_yz) in
+            let ne_xz : eqb x z ≡ false = grind (lt_xz) in
+            grind (ne_xz, lt_xz)))
+
+pub list_le-total : (xs ys : List ℕ) → list_le xs ys ≡ false → list_le ys xs ≡ true
+list_le-total [] ys h = absurd (grind (h))
+list_le-total (_ ∷ _) [] _ = refl
+list_le-total (x ∷ xs) (y ∷ ys) h =
+    bcases (eqb x y)
+      (λ xy.
+        let yx : eqb y x ≡ true = grind (xy) in
+        grind (yx, list_le-total xs ys (grind (xy, h))))
+      (λ xy.
+        let yx : eqb y x ≡ false = grind (xy) in
+        let lt_yx : ltb y x ≡ true = grind (xy, h) in
+        grind (yx, lt_yx))
+
+pub list_le-antisym : (xs ys : List ℕ) → list_le xs ys ≡ true → list_le ys xs ≡ true → xs ≡ ys
+list_le-antisym [] [] _ _ = refl
+list_le-antisym [] (_ ∷ _) _ h = absurd (grind (h))
+list_le-antisym (_ ∷ _) [] h _ = absurd (grind (h))
+list_le-antisym (x ∷ xs) (y ∷ ys) h1 h2 =
+    bcases (eqb x y)
+      (λ xy. grind (xy, list_le-antisym xs ys (grind (xy, h1)) (grind (xy, h2))))
+      (λ xy.
+        let yx : eqb y x ≡ false = grind (xy) in
+        absurd (grind (xy, yx, h1, h2)))
+
+-- ---------------------------------------------------------------------------
+-- list_eqb reflects equality.
+-- ---------------------------------------------------------------------------
+
+pub list_eqb-refl : (xs : List ℕ) → list_eqb xs xs ≡ true
+list_eqb-refl [] = refl
+list_eqb-refl (x ∷ xs) = grind (list_eqb-refl xs)
+
+pub list_eqb-true : (xs ys : List ℕ) → list_eqb xs ys ≡ true → xs ≡ ys
+list_eqb-true [] [] _ = refl
+list_eqb-true [] (_ ∷ _) h = absurd (grind (h))
+list_eqb-true (_ ∷ _) [] h = absurd (grind (h))
+list_eqb-true (x ∷ xs) (y ∷ ys) h = grind (h, list_eqb-true xs ys (grind (h)))
+
+pub list_eqb-false : (xs ys : List ℕ) → list_eqb xs ys ≡ false → (xs ≡ ys → ⊥)
+list_eqb-false [] [] h _ = absurd (grind (h))
+list_eqb-false [] (_ ∷ _) _ e = absurd (grind (e))
+list_eqb-false (_ ∷ _) [] _ e = absurd (grind (e))
+list_eqb-false (x ∷ xs) (y ∷ ys) h e =
+    bcases (eqb x y)
+      (λ xy. list_eqb-false xs ys (grind (xy, h)) (grind (e)))
+      (λ xy. absurd (grind (xy, e)))
+
+-- ---------------------------------------------------------------------------
+-- count_in and count_slice.
+-- ---------------------------------------------------------------------------
+
+pub count_in-append : (x : ℕ) (a b : List ℕ) → count_in x (a ++ b) ≡ count_in x a + count_in x b
+count_in-append x [] b = grind
+count_in-append x (y ∷ a) b =
+    let ih = count_in-append x a b in
+    bcases (eqb x y) (λ e. grind (e, ih)) (λ e. grind (e, ih))
+
+pub count_slice-empty : (x : ℕ) (l : List ℕ) (i j : ℕ) → j ≤ i → count_slice x l i j ≡ 0
+count_slice-empty x l i j h =
+    let e : j - i ≡ 0 = omega only h in
+    grind (e)
+
+take_nil : {A : Type 0} (n : ℕ) → take {A = A} n [] ≡ []
+take_nil zero = refl
+take_nil (suc n) = refl
+
+pub take-add : {A : Type 0} (k m : ℕ) (xs : List A) → take (k + m) xs ≡ take k xs ++ take m (drop k xs)
+take-add zero m xs = grind
+take-add (suc k) m [] = grind (take_nil (suc k + m), take_nil (suc k), take_nil m)
+take-add (suc k) m (x ∷ xs) = grind (take-add k m xs)
+
+pub count_slice-step : (x : ℕ) (l : List ℕ) (i hi v : ℕ) → i < hi → get_elem? l i ≡ some v
+    → count_slice x l i hi ≡ cond (eqb x v) 1 0 + count_slice x l (i + 1) hi
+count_slice-step x l i hi v h at =
+    let dn = drop_next l i at in
+    let r : hi - i ≡ suc (hi - (i + 1)) = omega only h in
+    let eq1 : take (hi - i) (drop i l) ≡ v ∷ take (hi - (i + 1)) (drop (i + 1) l) = grind (dn, r) in
+    let eq2 : count_in x (v ∷ take (hi - (i + 1)) (drop (i + 1) l)) ≡ cond (eqb x v) 1 0 + count_slice x l (i + 1) hi =
+        bcases (eqb x v) (λ e. grind (e)) (λ e. grind (e)) in
+    grind (eq1, eq2)
+
+pub count_slice-split : (x : ℕ) (l : List ℕ) (lo mid hi : ℕ) → lo ≤ mid → mid ≤ hi
+    → count_slice x l lo hi ≡ count_slice x l lo mid + count_slice x l mid hi
+count_slice-split x l lo mid hi h1 h2 =
+    let k = mid - lo in
+    let m = hi - mid in
+    let tot : hi - lo ≡ k + m = omega only (h1, h2) in
+    let ta = take-add k m (drop lo l) in
+    let mk : lo + k ≡ mid = omega only h1 in
+    let dd : drop k (drop lo l) ≡ drop mid l = grind (drop-drop k lo l, mk) in
+    let ci = count_in-append x (take k (drop lo l)) (take m (drop mid l)) in
+    grind (tot, ta, dd, ci)
+
+pub count_slice-full : (x : ℕ) (l : List ℕ) → count_slice x l 0 (length l) ≡ count_in x l
+count_slice-full x l = grind (take-length l)
+
+-- ---------------------------------------------------------------------------
+-- get_elem? and membership / distinct_keys.
+-- ---------------------------------------------------------------------------
+
+pub count_in-one : (x : ℕ) (l : List ℕ) (p : ℕ) → p < length l → get_elem? l p ≡ some x → 1 ≤ count_in x l
+count_in-one x [] p h _ = absurd (omega only h)
+count_in-one x (y ∷ l) zero _ ep =
+    let e1 : x ≡ y = grind (ep) in
+    let ex : eqb x y ≡ true = grind (e1) in
+    let eq : count_in x (y ∷ l) ≡ suc (count_in x l) = grind (ex) in
+    omega only eq
+count_in-one x (y ∷ l) (suc p) h ep =
+    let ih = count_in-one x l p (omega only h) ep in
+    bcases (eqb x y)
+      (λ e. let eq : count_in x (y ∷ l) ≡ suc (count_in x l) = grind (e) in omega only (ih, eq))
+      (λ e. let eq : count_in x (y ∷ l) ≡ count_in x l = grind (e) in omega only (ih, eq))
+
+pub count_in-two : (x : ℕ) (l : List ℕ) (p q : ℕ) → p < q → q < length l
+    → get_elem? l p ≡ some x → get_elem? l q ≡ some x → 2 ≤ count_in x l
+count_in-two x [] p q _ h _ _ = absurd (omega only h)
+count_in-two x (y ∷ l) zero zero h _ _ _ = absurd (omega only h)
+count_in-two x (y ∷ l) zero (suc q) _ hq ep eq =
+    let e1 : x ≡ y = grind (ep) in
+    let one = count_in-one x l q (omega only hq) eq in
+    let ex : eqb x y ≡ true = grind (e1) in
+    let step : count_in x (y ∷ l) ≡ suc (count_in x l) = grind (ex) in
+    omega only (one, step)
+count_in-two x (y ∷ l) (suc p) zero h _ _ _ = absurd (omega only h)
+count_in-two x (y ∷ l) (suc p) (suc q) h hq ep eq =
+    let ih = count_in-two x l p q (omega only h) (omega only hq) ep eq in
+    bcases (eqb x y)
+      (λ e. let step : count_in x (y ∷ l) ≡ suc (count_in x l) = grind (e) in omega only (ih, step))
+      (λ e. let step : count_in x (y ∷ l) ≡ count_in x l = grind (e) in omega only (ih, step))
+
+pub count_in-pos-find : (x : ℕ) (l : List ℕ) → 1 ≤ count_in x l → (p : ℕ) × (p < length l) × (get_elem? l p ≡ some x)
+count_in-pos-find x [] h = absurd (omega only h)
+count_in-pos-find x (y ∷ l) h =
+    bcases (eqb x y)
+      (λ ex. (zero, omega, grind (ex)))
+      (λ ex.
+        let step : count_in x (y ∷ l) ≡ count_in x l = grind (ex) in
+        let h1 : 1 ≤ count_in x l = omega only (h, step) in
+        let r = count_in-pos-find x l h1 in
+        (suc r.0, omega only r.1, r.2))
+
+pub has_key-at : (ms : List (List ℕ × JValue)) (k : List ℕ) (q : ℕ)
+    → q < length ms → key_of ms q ≡ k → has_key k (members_of ms) ≡ true
+has_key-at [] k q h _ = absurd (omega only h)
+has_key-at (m ∷ ms) k zero _ eq =
+    let e : k ≡ m.0 = sym eq in
+    let le : list_eqb k m.0 ≡ true = grind (e, list_eqb-refl m.0) in
+    grind (le)
+has_key-at (m ∷ ms) k (suc q) h eq =
+    let ih = has_key-at ms k q (omega only h) eq in
+    grind (ih)
+
+pub distinct_keys-dup : (ms : List (List ℕ × JValue)) (p q : ℕ)
+    → p < q → q < length ms → key_of ms p ≡ key_of ms q → distinct_keys (members_of ms) ≡ false
+distinct_keys-dup [] p q _ h _ = absurd (omega only h)
+distinct_keys-dup (m ∷ ms) zero zero h _ _ = absurd (omega only h)
+distinct_keys-dup (m ∷ ms) zero (suc q) _ hq eq =
+    let hk = has_key-at ms m.0 q (omega only hq) (sym eq) in
+    grind (hk)
+distinct_keys-dup (m ∷ ms) (suc p) zero h _ _ = absurd (omega only h)
+distinct_keys-dup (m ∷ ms) (suc p) (suc q) h hq eq =
+    let ih = distinct_keys-dup ms p q (omega only h) (omega only hq) eq in
+    grind (ih)
+
+has_key-find : (ms : List (List ℕ × JValue)) (k : List ℕ) → has_key k (members_of ms) ≡ true
+    → (q : ℕ) × (q < length ms) × (key_of ms q ≡ k)
+has_key-find [] k h = absurd (grind (h))
+has_key-find (m ∷ ms) k h =
+    bcases (list_eqb k m.0)
+      (λ e. (zero, omega, sym (list_eqb-true k m.0 e)))
+      (λ e.
+        let r = has_key-find ms k (grind (e, h)) in
+        (suc r.0, omega only r.1, r.2))
+
+pub distinct_keys-all : (ms : List (List ℕ × JValue))
+    → ((p q : ℕ) → p < q → q < length ms → key_of ms p ≡ key_of ms q → ⊥)
+    → distinct_keys (members_of ms) ≡ true
+distinct_keys-all [] _ = refl
+distinct_keys-all (m ∷ ms) no_dup =
+    let nhk : has_key m.0 (members_of ms) ≡ false =
+        bcases (has_key m.0 (members_of ms))
+          (λ hk.
+            let f = has_key-find ms m.0 hk in
+            absurd (no_dup zero (suc f.0) omega (omega only f.1) (sym f.2)))
+          (λ nhk. nhk) in
+    let ih = distinct_keys-all ms (λ p q hp hq eq. no_dup (suc p) (suc q) (omega only hp) (omega only hq) eq) in
+    grind (nhk, ih)
+
+-- If `order` is sorted by `list_le` and no two adjacent entries have equal keys,
+-- then no two distinct indices in `order` have equal keys.
+pub sorted_no_adj_eq : (ms : List (List ℕ × JValue)) (order : List ℕ)
+    → SortedSlice ms order 0 (length order)
+    → ((r : ℕ) → 1 ≤ r → r < length order
+       → (a b : ℕ) → get_elem? order (r - 1) ≡ some a → get_elem? order r ≡ some b
+       → key_of ms a ≡ key_of ms b → ⊥)
+    → (p q : ℕ) → p < q → q < length order
+    → (a b : ℕ) → get_elem? order p ≡ some a → get_elem? order q ≡ some b
+    → key_of ms a ≡ key_of ms b → ⊥
+sorted_no_adj_eq ms order srt no_adj p q hp hq a b ep eq ab =
+    let p1_lt : p + 1 < length order = omega only (hp, hq) in
+    let c_at = get_elem-exists order (p + 1) p1_lt in
+    let le1 = srt p (p + 1) omega omega p1_lt a c_at.0 ep c_at.1 in
+    let le2 = srt (p + 1) q omega (omega only hp) hq c_at.0 b c_at.1 eq in
+    let le2' : list_le (key_of ms c_at.0) (key_of ms a) ≡ true = subst (λ z. list_le (key_of ms c_at.0) z ≡ true) (sym ab) le2 in
+    let ac : key_of ms a ≡ key_of ms c_at.0 = list_le-antisym (key_of ms a) (key_of ms c_at.0) le1 le2' in
+    no_adj (p + 1) omega p1_lt a c_at.0 (grind (ep)) c_at.1 ac
+  where
+    get_elem-exists : {A : Type 0} (l : List A) (i : ℕ) → i < length l → (x : A) × (get_elem? l i ≡ some x)
+    get_elem-exists [] i h = absurd (omega only h)
+    get_elem-exists (x ∷ l) zero _ = (x, refl)
+    get_elem-exists (x ∷ l) (suc i) h = get_elem-exists l i (omega only h)
+
+pub sorted_distinct_keys : (ms : List (List ℕ × JValue)) (order : List ℕ)
+    → length order ≡ length ms
+    → Perm (length ms) order
+    → SortedSlice ms order 0 (length order)
+    → ((r : ℕ) → 1 ≤ r → r < length order
+       → (a b : ℕ) → get_elem? order (r - 1) ≡ some a → get_elem? order r ≡ some b
+       → key_of ms a ≡ key_of ms b → ⊥)
+    → distinct_keys (members_of ms) ≡ true
+sorted_distinct_keys ms order len_eq perm srt no_adj =
+    distinct_keys-all ms (λ i j hi hj eq.
+      let ci : 1 ≤ count_in i order = omega only (perm i (omega only (hi, hj))) in
+      let cj : 1 ≤ count_in j order = omega only (perm j hj) in
+      let fi = count_in-pos-find i order ci in
+      let fj = count_in-pos-find j order cj in
+      let p = fi.0 in
+      let q = fj.0 in
+      let pl : p < length order = fi.1 in
+      let ql : q < length order = fj.1 in
+      let ne_pq : (p ≡ q → ⊥) = λ epq.
+          let eij : i ≡ j = grind (fi.2, fj.2, epq) in
+          omega only (hi, eij) in
+      ocases_lt p q ne_pq
+        (λ hpq. sorted_no_adj_eq ms order srt no_adj p q hpq ql i j fi.2 fj.2 eq)
+        (λ hqp. sorted_no_adj_eq ms order srt no_adj q p hqp pl j i fj.2 fi.2 (sym eq)))
+  where
+    ocases_lt : {G : Type 0} (p q : ℕ) → (p ≡ q → ⊥) → (p < q → G) → (q < p → G) → G
+    ocases_lt p q ne f1 f2 =
+        bcases (ltb p q)
+          (λ h. f1 (grind (h)))
+          (λ h. let qle : q ≤ p = grind (h) in f2 (omega (ne, qle)))
+
+-- ---------------------------------------------------------------------------
+-- Nat multiplication helpers for block indices in `sorted_by_key`.
+-- ---------------------------------------------------------------------------
+
+pub mul_zero_left : (w : ℕ) → 0 * w ≡ 0
+mul_zero_left _ = grind
+
+pub mul_suc_left : (r w : ℕ) → suc r * w ≡ w + r * w
+mul_suc_left _ _ = grind
+
+pub mul_comm2 : (q w : ℕ) → q * (2 * w) ≡ (2 * q) * w
+mul_comm2 zero w = grind
+mul_comm2 (suc q) w =
+    let ih = mul_comm2 q w in
+    let e1 : suc q * (2 * w) ≡ (2 * w) + q * (2 * w) = mul_suc_left q (2 * w) in
+    let e2 : 2 * w ≡ w + w = grind in
+    let e3 : (2 * suc q) * w ≡ suc (suc (2 * q)) * w = grind in
+    let e4 : suc (suc (2 * q)) * w ≡ w + (w + (2 * q) * w) =
+        mul_suc_left (suc (2 * q)) w ∙ ap (λ z. w + z) (mul_suc_left (2 * q) w) in
+    omega only (ih, e1, e2, e3, e4)
+
+pub mul_le_of_lt : (r q w : ℕ) → r < q → r * w + w ≤ q * w
+mul_le_of_lt r zero w h = absurd (omega only h)
+mul_le_of_lt zero (suc q) w _ = omega
+mul_le_of_lt (suc r) (suc q) w h =
+    let ih = mul_le_of_lt r q w (omega only h) in
+    omega only ih
+
+pub lt_of_mul_lt : (r q w : ℕ) → r * w < q * w → r < q
+lt_of_mul_lt r zero w h = absurd (omega only h)
+lt_of_mul_lt zero (suc q) w _ = omega
+lt_of_mul_lt (suc r) (suc q) w h = omega only (lt_of_mul_lt r q w (omega only h))
+
+pub mul_pos_right : (r w : ℕ) → 0 < r → 0 < w → w ≤ r * w
+mul_pos_right zero w hr _ = absurd (omega only hr)
+mul_pos_right (suc r) w _ _ = omega
+
+pub get_elem-push-left : {A : Type 0} (xs : List A) (v : A) (p : ℕ)
+    → p < length xs → get_elem? (xs ++ [ v ]) p ≡ get_elem? xs p
+get_elem-push-left [] v p h = absurd (omega only h)
+get_elem-push-left (x ∷ xs) v zero _ = refl
+get_elem-push-left (x ∷ xs) v (suc p) h = get_elem-push-left xs v p (omega only h)
+
+pub get_elem-append-self : {A : Type 0} (xs ys : List A) → get_elem? (xs ++ ys) (length xs) ≡ get_elem? ys 0
+get_elem-append-self [] ys = refl
+get_elem-append-self (x ∷ xs) ys = get_elem-append-self xs ys
+
+pub sorted_slice-push : (ms : List (List ℕ × JValue)) (xs : List ℕ) (v : ℕ) (lo : ℕ)
+    → lo ≤ length xs
+    → SortedSlice ms xs lo (length xs)
+    → ((p a : ℕ) → lo ≤ p → p < length xs → get_elem? xs p ≡ some a → list_le (key_of ms a) (key_of ms v) ≡ true)
+    → SortedSlice ms (xs ++ [ v ]) lo (length xs + 1)
+sorted_slice-push ms xs v lo hlo srt all_le p q hp hpq hq a b ep eq =
+    let lxs : length xs + 1 ≡ length (xs ++ [ v ]) = omega only (length-append xs [ v ]) in
+    bcases (ltb q (length xs))
+      (λ hq_lt.
+        let ql : q < length xs = grind (hq_lt) in
+        let pl : p < length xs = omega only (hpq, ql) in
+        let ep' : get_elem? xs p ≡ some a = sym (get_elem-push-left xs v p pl) ∙ ep in
+        let eq' : get_elem? xs q ≡ some b = sym (get_elem-push-left xs v q ql) ∙ eq in
+        srt p q hp hpq ql a b ep' eq')
+      (λ hq_nlt.
+        let ql_ge : length xs ≤ q = grind (hq_nlt) in
+        let q_eq : q ≡ length xs = omega only (ql_ge, hq) in
+        let eq_v : get_elem? (xs ++ [ v ]) (length xs) ≡ some v =
+            get_elem-append-self xs [ v ] in
+        let bv : b ≡ v = grind (eq, q_eq, eq_v) in
+        bcases (ltb p (length xs))
+          (λ hp_lt.
+            let pl : p < length xs = grind (hp_lt) in
+            let ep' : get_elem? xs p ≡ some a = sym (get_elem-push-left xs v p pl) ∙ ep in
+            let r = all_le p a hp pl ep' in
+            grind (r, bv))
+          (λ hp_nlt.
+            let pge : length xs ≤ p = grind (hp_nlt) in
+            let p_eq : p ≡ length xs = omega only (pge, hpq, q_eq) in
+            let av : a ≡ v = grind (ep, p_eq, eq_v) in
+            grind (av, bv, list_le-refl (key_of ms v))))
+  where
+    get_elem-append-self : {A : Type 0} (xs ys : List A) → get_elem? (xs ++ ys) (length xs) ≡ get_elem? ys 0
+    get_elem-append-self [] ys = refl
+    get_elem-append-self (x ∷ xs) ys = get_elem-append-self xs ys
+

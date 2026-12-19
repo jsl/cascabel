@@ -1,0 +1,59 @@
+//! Allocation of minor units by ratios: the parts add up to the whole.
+
+use crate::Error;
+
+// ---------------------------------------------------------------------------
+// Allocation (on magnitudes)
+// ---------------------------------------------------------------------------
+
+/// The most parts `allocate` makes.
+pub const MAX_PARTS: usize = 65536;
+
+/// Splits `total` by `ratios`: part i is ⌊total·Cᵢ/R⌋ − ⌊total·Cᵢ₋₁/R⌋, where Cᵢ is the sum
+/// of the first i ratios and R of all. The parts telescope, so they add up to `total`
+/// exactly, and each is within one unit of its exact share.
+#[total]
+pub fn allocate_minor(total: u128, ratios: &[u32]) -> Result<Vec<u128>, Error>
+    requires { total ≤ 999999999999999999 }
+    ensures conserves { (parts : List ℕ) → result ≡ Ok parts → specs.sum parts ≡ total }
+    ensures count { (parts : List ℕ) → result ≡ Ok parts → length parts ≡ length ratios.now }
+    ensures refused { result ≡ Err types.Error.NoRatios → specs.sum ratios.now ≡ 0 }
+{
+    if ratios.len() > MAX_PARTS {
+        return Err(Error::TooManyParts);
+    }
+    let mut sum: u64 = 0;
+    for &r in ratios {
+        match sum.checked_add(r as u64) {
+            Some(next) => sum = next,
+            None => return Err(Error::TooManyParts),
+        }
+    }
+    if sum == 0 {
+        return Err(Error::NoRatios);
+    }
+    let whole = sum as u128;
+    let mut parts: Vec<u128> = Vec::new();
+    let mut so_far: u128 = 0;
+    let mut given: u128 = 0;
+    for &r in ratios {
+        so_far += r as u128;
+        let upto = share(total, so_far, whole);
+        parts.push(upto - given);
+        given = upto;
+    }
+    Ok(parts)
+}
+
+/// ⌊total · c / w⌋ for c ≤ w: at most `total`.
+#[total]
+fn share(total: u128, c: u128, w: u128) -> u128
+    requires { total ≤ 999999999999999999 }
+    requires { c ≤ w }
+    requires { 0 < w }
+    requires { w < 2 ^ 64 }
+    ensures { result ≡ total * c / w }
+    ensures bound { result ≤ total }
+{
+    total * c / w
+}

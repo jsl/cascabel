@@ -1,0 +1,6 @@
+# The lines the root build.sh needs for http/stream/ (NAME PATH DEP...; see tools/agent/README.md).
+crate cascabel_http_stream http/stream/src/lib.rt core std cascabel_core cascabel_http_body
+crate cascabel_http_stream_shell http/stream/shell/src/lib.rs core std cascabel_core cascabel_http_body cascabel_http_stream
+bin http_stream_check http/stream/tests/self_check.rs core std cascabel_core cascabel_http_body cascabel_http_stream
+bin http_stream_loopback http/stream/tests/loopback.rs core std cascabel_core cascabel_http_body cascabel_http_stream cascabel_http_stream_shell
+#! expect http_stream_loopback refusal vectors over TCP: 28

@@ -1,0 +1,41 @@
+refused: observe.arg_count
+{"ts":1734567890123,"level":"info","event":"card_moved","request_id":"req-0001-abcd","fields":{"card":42,"to":"done","email":"080b26d2fc57","token":"[redacted]"}}
+{"ts":1734567890123,"level":"error","event":"save_failed","error_code":"board.save_failed","fingerprint":"9afd7004a9facc81","request_id":"req-0001-abcd","fields":{"owner":"An..."}}
+# HELP cards_moved_total Cards moved, by column
+# TYPE cards_moved_total counter
+cards_moved_total{column="todo"} 0
+cards_moved_total{column="done"} 1
+health 200 {"status":"up","checks":{"database":"up"}}
+### Events
+
+| event | level | field | kind | sensitivity | shown as |
+|---|---|---|---|---|---|
+| `card_moved` | info | `card` | uint | public | number |
+| `card_moved` | info | `to` | code | public | code from source |
+| `card_moved` | info | `email` | personal | personal | fingerprint |
+| `card_moved` | info | `token` | secret | secret | omit |
+| `save_failed` | error | `owner` | personal | personal | prefix(2) |
+
+### Error kinds
+
+| code | event | fingerprint |
+|---|---|---|
+| `board.save_failed` | `save_failed` | `9afd7004a9facc81` |
+
+### Metrics
+
+| metric | kind | label | values (series) | buckets | help |
+|---|---|---|---|---|---|
+| `cards_moved_total` | counter | column | todo, done (2) |  | Cards moved, by column |
+
+### Health checks
+
+| check | critical |
+|---|---|
+| `database` | yes (503) |
+
+### Logger
+
+| buffer | when full | line format |
+|---|---|---|
+| 1024 lines | drop newest, counted (`observe_log_dropped_total`, `log_dropped` entry) | one JSON object per line, printable ASCII |

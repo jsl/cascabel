@@ -1,0 +1,132 @@
+// Character references, as CommonMark reads them: `&#123;` (1 to 7 decimal digits),
+// `&#x1F600;` (1 to 6 hex digits) and named references from a short table. A reference that
+// does not parse, or a name not in the table, is left as literal text. Code point 0, a
+// surrogate, or one above U+10FFFF becomes U+FFFD. The decoded bytes are text like any other:
+// `&lt;script&gt;` decodes to `<script>`, which `Html::text` escapes again on output.
+
+use crate::text::{at, is_alnum, BIG};
+
+/// Named references this crate knows (CommonMark knows all of HTML5's; the rest are text).
+const NAMES: [&[u8]; 40] = [
+    b"amp", b"lt", b"gt", b"quot", b"apos", b"nbsp", b"copy", b"reg", b"trade", b"hellip",
+    b"mdash", b"ndash", b"lsquo", b"rsquo", b"ldquo", b"rdquo", b"laquo", b"raquo", b"middot", b"bull",
+    b"deg", b"plusmn", b"times", b"divide", b"euro", b"pound", b"yen", b"cent", b"sect", b"para",
+    b"frac12", b"frac14", b"frac34", b"larr", b"rarr", b"uarr", b"darr", b"ne", b"le", b"ge",
+];
+
+/// Their code points, in the same order.
+const POINTS: [u32; 40] = [
+    38, 60, 62, 34, 39, 160, 169, 174, 8482, 8230,
+    8212, 8211, 8216, 8217, 8220, 8221, 171, 187, 183, 8226,
+    176, 177, 215, 247, 8364, 163, 165, 162, 167, 182,
+    189, 188, 190, 8592, 8594, 8593, 8595, 8800, 8804, 8805,
+];
+
+/// Whether `buf[start..end]` equals `lit`.
+#[total]
+pub fn range_eq(buf: &[u8], start: usize, end: usize, lit: &[u8]) -> bool {
+    if end < start || end - start != lit.len() {
+        return false;
+    }
+    let mut same = true;
+    for k in 0..lit.len() {
+        if at(buf, start + k) != lit[k] {
+            same = false;
+        }
+    }
+    same
+}
+
+#[total]
+fn hex_value(b: u8) -> u32 {
+    if b >= 48 && b <= 57 {
+        (b - 48) as u32
+    } else if b >= 97 && b <= 102 {
+        (b - 87) as u32
+    } else if b >= 65 && b <= 70 {
+        (b - 55) as u32
+    } else {
+        16
+    }
+}
+
+/// A code point that may be written as UTF-8; anything else is U+FFFD.
+#[total]
+fn valid_point(cp: u32) -> u32 {
+    if cp == 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { 65533 } else { cp }
+}
+
+/// The reference that starts at `buf[i]` (which is `&`), read no further than `end`: its code
+/// point and the position just past its `;`.
+#[total]
+pub fn decode(buf: &[u8], i: usize, end: usize) -> Option<(u32, usize)> {
+    if at(buf, i) != 38 || i >= end || end > BIG {
+        return None;
+    }
+    if at(buf, i + 1) == 35 {
+        let hex = at(buf, i + 2) == 120 || at(buf, i + 2) == 88;
+        let first = if hex { i + 3 } else { i + 2 };
+        let most: usize = if hex { 6 } else { 7 };
+        let mut value: u32 = 0;
+        let mut count: usize = 0;
+        let mut stop = first;
+        for k in 0..most {
+            let b = at(buf, first + k);
+            let digit = if hex { hex_value(b) } else if b >= 48 && b <= 57 { (b - 48) as u32 } else { 16 };
+            if digit > 15 || (!hex && digit > 9) || first + k >= end {
+                break;
+            }
+            if value < 1114112 {
+                value = if hex { value * 16 + digit } else { value * 10 + digit };
+            }
+            count = k + 1;
+            stop = first + k + 1;
+        }
+        if count == 0 || stop >= end || at(buf, stop) != 59 {
+            return None;
+        }
+        return Some((valid_point(value), stop + 1));
+    }
+    let mut stop = i + 1;
+    for k in 0..32 {
+        let b = at(buf, i + 1 + k);
+        if !is_alnum(b) || i + 1 + k >= end {
+            break;
+        }
+        stop = i + 2 + k;
+    }
+    if stop >= end || at(buf, stop) != 59 || stop == i + 1 {
+        return None;
+    }
+    for n in 0..NAMES.len() {
+        if range_eq(buf, i + 1, stop, NAMES[n]) {
+            return Some((POINTS[n], stop + 1));
+        }
+    }
+    None
+}
+
+/// Appends the UTF-8 encoding of `cp` (a valid code point; anything above U+10FFFF is
+/// written as U+FFFD).
+#[total]
+pub fn push_utf8(out: &mut Vec<u8>, cp: u32) {
+    if cp < 128 {
+        out.push(cp as u8);
+    } else if cp < 2048 {
+        out.push((192 + cp / 64) as u8);
+        out.push((128 + cp % 64) as u8);
+    } else if cp < 65536 {
+        out.push((224 + cp / 4096) as u8);
+        out.push((128 + cp / 64 % 64) as u8);
+        out.push((128 + cp % 64) as u8);
+    } else if cp < 1114112 {
+        out.push((240 + cp / 262144) as u8);
+        out.push((128 + cp / 4096 % 64) as u8);
+        out.push((128 + cp / 64 % 64) as u8);
+        out.push((128 + cp % 64) as u8);
+    } else {
+        out.push(239);
+        out.push(191);
+        out.push(189);
+    }
+}

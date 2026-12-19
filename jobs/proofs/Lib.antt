@@ -1,0 +1,14 @@
+-- Proofs for crate `cascabel_jobs`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //jobs:cascabel_jobs.dev` and `bazel build //jobs:cascabel_jobs`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc)

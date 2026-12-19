@@ -1,0 +1,140 @@
+[
+ {
+  "name": "decode accepts any version byte",
+  "file": "src/codec.rt",
+  "old": "if *v != PAYLOAD_VERSION || rest.len() > MAX_MESSAGES {",
+  "new": "if rest.len() > MAX_MESSAGES {"
+ },
+ {
+  "name": "decode reads the second expiry byte with the wrong weight",
+  "file": "src/codec.rt",
+  "old": "(b as u64) * 281474976710656",
+  "new": "(b as u64) * 281474976710655"
+ },
+ {
+  "name": "encode writes the expiry's low byte twice",
+  "file": "src/codec.rt",
+  "old": "    out.push((n / 256 % 256) as u8);\n    out.push((n % 256) as u8);",
+  "new": "    out.push((n % 256) as u8);\n    out.push((n % 256) as u8);"
+ },
+ {
+  "name": "decode accepts an index equal to the catalogue length",
+  "file": "src/codec.rt",
+  "old": "if (k as usize) >= catalogue_len {",
+  "new": "if (k as usize) > catalogue_len {"
+ },
+ {
+  "name": "decode accepts five messages",
+  "file": "src/codec.rt",
+  "old": "rest.len() > MAX_MESSAGES {",
+  "new": "rest.len() > MAX_MESSAGES + 1 {"
+ },
+ {
+  "name": "decode skips the expiry bound",
+  "file": "src/codec.rt",
+  "old": "            if expires > MAX_EXPIRES {\n                return None;\n            }\n",
+  "new": ""
+ },
+ {
+  "name": "push lets a fifth message in",
+  "file": "src/lib.rt",
+  "old": "if self.keys.len() >= MAX_MESSAGES {",
+  "new": "if self.keys.len() > MAX_MESSAGES {"
+ },
+ {
+  "name": "open accepts a flash at its expiry second",
+  "file": "src/cookie.rt",
+  "old": "if flash.expires() <= now {",
+  "new": "if flash.expires() < now {"
+ },
+ {
+  "name": "open checks indices against a larger catalogue",
+  "file": "src/cookie.rt",
+  "old": "    let flash = match decode_payload(payload, catalogue.len()) {",
+  "new": "    let flash = match decode_payload(payload, catalogue.len() + 1) {"
+ },
+ {
+  "name": "the cookie attributes lose Secure",
+  "file": "src/cookie.rt",
+  "old": "const TAIL: &[u8] = b\"; Path=/; Secure; HttpOnly; SameSite=Lax\";",
+  "new": "const TAIL: &[u8] = b\"; Path=/; HttpOnly; SameSite=Lax\";"
+ },
+ {
+  "name": "the clearing cookie keeps the flash for a minute",
+  "file": "src/cookie.rt",
+  "old": "b\"__Host-flash=; Max-Age=0\"",
+  "new": "b\"__Host-flash=; Max-Age=60\""
+ },
+ {
+  "name": "set_cookie drops the __Host- prefix",
+  "file": "src/cookie.rt",
+  "old": "push_all(&mut bytes, b\"__Host-flash=\");",
+  "new": "push_all(&mut bytes, b\"flash=\");"
+ },
+ {
+  "name": "seal omits the tag from the cookie",
+  "file": "src/cookie.rt",
+  "old": "    push_all(&mut raw, tag_bytes);",
+  "new": "    let _ = tag_bytes;"
+ },
+ {
+  "name": "clearing forgets a cookie that was sent",
+  "file": "src/cookie.rt",
+  "old": "        if present {\n            Some(clear_cookie())",
+  "new": "        if !present {\n            Some(clear_cookie())"
+ },
+ {
+  "name": "take reports no cookie when one was sent",
+  "file": "src/cookie.rt",
+  "old": "Taken { flash: open(key, catalogue, value.as_slice(), binding, now), present: true }",
+  "new": "Taken { flash: open(key, catalogue, value.as_slice(), binding, now), present: false }"
+ },
+ {
+  "name": "404 is sent as 400",
+  "file": "src/pages.rt",
+  "old": "        ErrorKind::NotFound => 404,",
+  "new": "        ErrorKind::NotFound => 400,"
+ },
+ {
+  "name": "403 is read back as not found",
+  "file": "src/pages.rt",
+  "old": "        403 => Some(ErrorKind::Forbidden),",
+  "new": "        403 => Some(ErrorKind::NotFound),"
+ },
+ {
+  "name": "respond answers every kind with the 404 kind",
+  "file": "src/pages.rt",
+  "old": "        ErrorResponse { kind, json: false, body }",
+  "new": "        ErrorResponse { kind: ErrorKind::NotFound, json: false, body }"
+ },
+ {
+  "name": "an internal error is answered as 503",
+  "file": "src/pages.rt",
+  "old": "        pages.respond(ErrorKind::Internal)",
+  "new": "        pages.respond(ErrorKind::Unavailable)"
+ },
+ {
+  "name": "the JSON response is marked HTML",
+  "file": "src/pages.rt",
+  "old": "    ErrorResponse { kind, json: true, body }",
+  "new": "    ErrorResponse { kind, json: false, body }"
+ },
+ {
+  "name": "key returns the next entry's index",
+  "file": "src/catalogue.rt",
+  "old": "return Ok(MessageKey::at(i as u8));",
+  "new": "return Ok(MessageKey::at((i + 1) as u8));"
+ },
+ {
+  "name": "a catalogue of 257 entries is accepted",
+  "file": "src/catalogue.rt",
+  "old": "if entries.len() > MAX_CATALOGUE {",
+  "new": "if entries.len() > MAX_CATALOGUE + 1 {"
+ },
+ {
+  "name": "an empty message name is accepted",
+  "file": "src/text.rt",
+  "old": "if name.len() == 0 || name.len() > crate::MAX_NAME {",
+  "new": "if name.len() > crate::MAX_NAME {"
+ }
+]

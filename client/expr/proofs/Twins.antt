@@ -1,0 +1,99 @@
+-- Lemmas about the spec twins of specs/Lib.antt, independent of the Rust code.
+--
+-- STATUS: the closed lemmas below type-check with the standalone `antt check`
+-- in the scratch project that ../check-with-rustc.sh builds (module
+-- `ClientExprSpecs.Twins` there, `Rattle.client_expr.crate.proofs.Twins` in a
+-- Rattle build). The ones written `?name` are STATED, NOT PROVED: holes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], false, length, pos, refl, true, ℕ, ℤ, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌
+from RattleIntegers.Integer use negsuc
+from RattleIntegers.Proofs.Integer use integers
+use Rattle.client_expr.specs.Facts as Facts
+from native.List use lengths
+from Rattle.client_expr.specs use
+    SArg, SNode, STy, SValue, a_none, clamp, digits, eval_from, eval_node, in_range, max_int, name_ok, op_add, op_div,
+    op_mul, op_neg, op_rem, op_sub, pad2, show, v_int, SChecked, well_formed, n_bool, n_bin, n_int, b_add,
+    t_int, k_open, k_close, SShape
+from RattleGenerated.Prelude use Option
+
+-- §6.2: `x / 0 = 0` and `x % 0 = 0` for every x (by computation: `clamp (pos 0)` is closed).
+pub div_by_zero : (a : ℤ) → op_div a (pos 0) ≡ pos 0
+div_by_zero a = refl
+
+pub rem_by_zero : (a : ℤ) → op_rem a (pos 0) ≡ pos 0
+rem_by_zero a = refl
+
+-- The ends of the range, and the operators' saturation there.
+pub clamp_max : clamp max_int ≡ max_int
+clamp_max = refl
+
+pub add_saturates : op_add max_int (pos 1) ≡ max_int
+add_saturates = refl
+
+pub sub_saturates : op_sub (negsuc 9007199254740990) (pos 1) ≡ negsuc 9007199254740990
+sub_saturates = refl
+
+pub mul_saturates_low : op_mul (negsuc 9007199254740990) (pos 2) ≡ negsuc 9007199254740990
+mul_saturates_low = refl
+
+pub neg_min : op_neg (negsuc 9007199254740990) ≡ max_int
+neg_min = refl
+
+-- Truncating division and the remainder's sign (JS `Math.trunc`, `%`).
+pub div_truncates : op_div (negsuc 6) (pos 2) ≡ negsuc 2
+div_truncates = refl
+
+pub rem_sign_of_dividend : op_rem (negsuc 6) (pos 2) ≡ negsuc 0
+rem_sign_of_dividend = refl
+
+pub rem_positive_dividend : op_rem (pos 7) (negsuc 1) ≡ pos 1
+rem_positive_dividend = refl
+
+-- `pad2` on negatives and `show` at the bottom of the range.
+pub pad2_minus_five : pad2 (negsuc 4) ≡ 45 ∷ 48 ∷ 53 ∷ []
+pad2_minus_five = refl
+
+pub show_min : show (negsuc 9007199254740990) ≡ 45 ∷ digits 9007199254740991
+show_min = refl
+
+-- Names: the empty name and a 33-byte name are refused.
+pub name_empty : name_ok [] ≡ false
+name_empty = refl
+
+pub name_33 : name_ok (97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷
+    97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ 97 ∷ []) ≡ false
+name_33 = refl
+
+-- The typing twin refuses an ill-typed node and an operand that is not earlier.
+abbrev pub ill_typed : SChecked
+ill_typed = record { strs = [] ; ftys = [] ; nodes = n_bool true ∷ n_bin b_add 0 0 ∷ [] ;
+    arms = [] ; arm_effects = [] ; subs = [] ; toks = k_open (100 ∷ []) [] ∷ k_close ∷ [] }
+
+pub ill_typed_refused : well_formed ill_typed ≡ false
+ill_typed_refused = refl
+
+abbrev pub forward_ref : SChecked
+forward_ref = record { strs = [] ; ftys = [] ; nodes = n_bin b_add 1 1 ∷ n_int (pos 1) ∷ [] ;
+    arms = [] ; arm_effects = [] ; subs = [] ; toks = k_open (100 ∷ []) [] ∷ k_close ∷ [] }
+
+pub forward_ref_refused : well_formed forward_ref ≡ false
+forward_ref_refused = refl
+
+-- `clamp_in_range` and `clamp_identity` (holes here before) are proved in
+-- specs/Facts.antt, where client_js can use them too; restated here by name.
+pub clamp_in_range' : (x : ℤ) → in_range (clamp x) ≡ true
+clamp_in_range' = Facts.clamp_in_range
+
+pub clamp_identity' : (x : ℤ) → in_range x ≡ true → clamp x ≡ x
+clamp_identity' = Facts.clamp_identity
+
+-- The evaluator produces one value per node (by induction on the node list). PROVED.
+pub eval_from_length : (strs : List (List ℕ)) (tys : List STy) (model : List SValue) (now : ℤ) (arg : SArg)
+    (rs : Option SShape) (item : SValue) (index : ℤ) (vals : List SValue) (nodes : List SNode)
+    → length (eval_from strs tys model now arg rs item index vals nodes) ≡ length vals + length nodes
+eval_from_length strs tys model now arg rs item index vals [] = grind
+eval_from_length strs tys model now arg rs item index vals (n ∷ ns) =
+    grind (lengths, eval_from_length strs tys model now arg rs item index
+      (vals ++ (eval_node strs tys model now arg rs item index vals n ∷ [])) ns)

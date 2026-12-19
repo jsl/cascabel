@@ -1,0 +1,285 @@
+// Hex, base64 and base64url, each with one accepted spelling per byte string.
+//
+// - hex: lowercase only.
+// - base64 (RFC 4648 §4): standard alphabet, always padded with `=`, padding bits zero.
+// - base64url (RFC 4648 §5): `-` and `_`, never padded, padding bits zero.
+//
+// A decoder returns `Some` only for text its encoder would produce, so two spellings of one
+// value cannot both pass (a token or a key cannot be "the same but different"). Hex checks
+// each digit; base64 decodes loosely, encodes again and compares. These
+// decoders branch on the characters: use them on public or already-authenticated text, and
+// at start-up on configured keys, not inside a comparison (that is `ct_eq`).
+
+// ---------------------------------------------------------------------------
+// Hex
+// ---------------------------------------------------------------------------
+
+#[total]
+fn hex_digit(v: u8) -> u8
+    requires { v < 16 }
+    ensures { result ≡ specs.hex_digit v }
+{
+    if v < 10 { 48 + v } else { 87 + v }
+}
+
+/// The value of a lowercase hex digit, or 16 for any other byte.
+#[total]
+fn hex_value(c: u8) -> u8
+    ensures { result ≡ specs.hex_value c }
+{
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else {
+        16
+    }
+}
+
+/// `bytes` as lowercase hex.
+#[total]
+pub fn hex_encode(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.hex bytes.now }
+    ensures size { length result ≡ 2 * length bytes.now }
+    ensures canonical { specs.hex_ok result ≡ true }
+    ensures round_trip { specs.hex_decode_spec result ≡ Some bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        out.push(hex_digit(b / 16));
+        out.push(hex_digit(b % 16));
+    }
+    out
+}
+
+/// The bytes whose lowercase hex is `text`; `None` for any other text.
+#[total]
+pub fn hex_decode(text: &[u8]) -> Option<Vec<u8>>
+    ensures canonical { (b : List ℕ) → result ≡ Some b → specs.hex b ≡ text.now }
+    ensures complete { result ≡ None ↔ specs.hex_ok text.now ≡ false }
+    ensures exact { result ≡ specs.hex_decode_spec text.now }
+    ensures round_trip { (b : List ℕ) → specs.all_bytes b ≡ true → text.now ≡ specs.hex b → result ≡ Some b }
+{
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while text.len() - i >= 2 {
+        let hi = hex_value(text[i]);
+        let lo = hex_value(text[i + 1]);
+        if hi > 15 || lo > 15 {
+            return None;
+        }
+        out.push(hi * 16 + lo);
+        i += 2;
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// Base64 and base64url
+// ---------------------------------------------------------------------------
+
+/// The character for a six-bit value: the standard alphabet, or the URL one when `url`.
+#[total]
+fn b64_char(url: bool, v: u8) -> u8
+    requires { v < 64 }
+    ensures { result ≡ specs.b64_char url v }
+{
+    if v < 26 {
+        65 + v
+    } else if v < 52 {
+        71 + v
+    } else if v < 62 {
+        v - 4
+    } else if v == 62 {
+        if url { 45 } else { 43 }
+    } else {
+        if url { 95 } else { 47 }
+    }
+}
+
+/// The six-bit value of a character of the alphabet, or 64 for any other byte.
+#[total]
+fn b64_value(url: bool, c: u8) -> u8
+    ensures { result ≡ specs.b64_value url c }
+{
+    if c >= 65 && c <= 90 {
+        c - 65
+    } else if c >= 97 && c <= 122 {
+        c - 71
+    } else if c >= 48 && c <= 57 {
+        c + 4
+    } else if (url && c == 45) || (!url && c == 43) {
+        62
+    } else if (url && c == 95) || (!url && c == 47) {
+        63
+    } else {
+        64
+    }
+}
+
+/// The last group of two bytes: three characters, and `=` unless `url`.
+#[total]
+fn b64_tail2(url: bool, a: u8, b: u8) -> Vec<u8>
+    ensures { result ≡ specs.b64 url (a ∷ b ∷ []) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b64_char(url, a / 4));
+    out.push(b64_char(url, (a % 4) * 16 + b / 16));
+    out.push(b64_char(url, (b % 16) * 4));
+    if !url {
+        out.push(61);
+    }
+    out
+}
+
+/// The last group of one byte: two characters, and `==` unless `url`.
+#[total]
+fn b64_tail1(url: bool, a: u8) -> Vec<u8>
+    ensures { result ≡ specs.b64 url (a ∷ []) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b64_char(url, a / 4));
+    out.push(b64_char(url, (a % 4) * 16));
+    if !url {
+        out.push(61);
+        out.push(61);
+    }
+    out
+}
+
+#[total]
+fn b64_encode(url: bool, input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.b64 url input.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let n = input.len();
+    let mut i: usize = 0;
+    while n - i >= 3 {
+        let a = input[i];
+        let b = input[i + 1];
+        let c = input[i + 2];
+        out.push(b64_char(url, a / 4));
+        out.push(b64_char(url, (a % 4) * 16 + b / 16));
+        out.push(b64_char(url, (b % 16) * 4 + c / 64));
+        out.push(b64_char(url, c % 64));
+        i += 3;
+    }
+    if n - i == 2 {
+        let tail = b64_tail2(url, input[i], input[i + 1]);
+        crate::mac::push_all(&mut out, tail.as_slice());
+    } else if n - i == 1 {
+        let tail = b64_tail1(url, input[i]);
+        crate::mac::push_all(&mut out, tail.as_slice());
+    }
+    out
+}
+
+/// `input` in base64 (standard alphabet, padded).
+#[total]
+pub fn base64_encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.b64 false input.now }
+{
+    b64_encode(false, input)
+}
+
+/// `input` in base64url (URL alphabet, unpadded): safe in a URL, a cookie and a header.
+#[total]
+pub fn base64url_encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.b64 true input.now }
+{
+    b64_encode(true, input)
+}
+
+/// The bytes of four, three or two characters per group, without the canonical check: padding
+/// is skipped, a character outside the alphabet is `None`, and unused low bits are dropped.
+#[total]
+fn b64_decode_loose(url: bool, text: &[u8]) -> Option<Vec<u8>> {
+    let n = text.len();
+    // How many characters carry data: all of them unpadded, or up to the `=`s.
+    let mut body = n;
+    if !url {
+        if n % 4 != 0 {
+            return None;
+        }
+        if n >= 2 && text[n - 1] == 61 && text[n - 2] == 61 {
+            body = n - 2;
+        } else if n >= 1 && text[n - 1] == 61 {
+            body = n - 1;
+        }
+    }
+    if body % 4 == 1 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while body - i >= 4 {
+        let v0 = b64_value(url, text[i]);
+        let v1 = b64_value(url, text[i + 1]);
+        let v2 = b64_value(url, text[i + 2]);
+        let v3 = b64_value(url, text[i + 3]);
+        if v0 > 63 || v1 > 63 || v2 > 63 || v3 > 63 {
+            return None;
+        }
+        out.push(v0 * 4 + v1 / 16);
+        out.push((v1 % 16) * 16 + v2 / 4);
+        out.push((v2 % 4) * 64 + v3);
+        i += 4;
+    }
+    if body - i == 3 {
+        let v0 = b64_value(url, text[i]);
+        let v1 = b64_value(url, text[i + 1]);
+        let v2 = b64_value(url, text[i + 2]);
+        if v0 > 63 || v1 > 63 || v2 > 63 {
+            return None;
+        }
+        out.push(v0 * 4 + v1 / 16);
+        out.push((v1 % 16) * 16 + v2 / 4);
+    } else if body - i == 2 {
+        let v0 = b64_value(url, text[i]);
+        let v1 = b64_value(url, text[i + 1]);
+        if v0 > 63 || v1 > 63 {
+            return None;
+        }
+        out.push(v0 * 4 + v1 / 16);
+    }
+    Some(out)
+}
+
+/// The decoder for both alphabets: decode, then encode again and accept only if that gives
+/// back `text` exactly. So the canonical property holds by construction (it follows from
+/// `b64_encode`'s contract and `ct_eq`'s), whatever the loose decoder does with padding
+/// bits, `=` signs or the other alphabet.
+#[total]
+fn b64_decode(url: bool, text: &[u8]) -> Option<Vec<u8>>
+    ensures canonical { (b : List ℕ) → result ≡ Some b → specs.b64 url b ≡ text.now }
+{
+    let out = match b64_decode_loose(url, text) {
+        Some(v) => v,
+        None => return None,
+    };
+    let again = b64_encode(url, out.as_slice());
+    if !crate::ct::ct_eq(again.as_slice(), text) {
+        return None;
+    }
+    Some(out)
+}
+
+/// The bytes whose padded standard base64 is `text`; `None` for any other text
+/// (wrong alphabet, missing or extra padding, non-zero padding bits, whitespace).
+#[total]
+pub fn base64_decode(text: &[u8]) -> Option<Vec<u8>>
+    ensures canonical { (b : List ℕ) → result ≡ Some b → specs.b64 false b ≡ text.now }
+{
+    b64_decode(false, text)
+}
+
+/// The bytes whose unpadded base64url is `text`; `None` for any other text.
+#[total]
+pub fn base64url_decode(text: &[u8]) -> Option<Vec<u8>>
+    ensures canonical { (b : List ℕ) → result ≡ Some b → specs.b64 true b ≡ text.now }
+{
+    b64_decode(true, text)
+}

@@ -1,0 +1,91 @@
+// The bounded buffer between log calls and a sink.
+//
+// Drop policy: **drop newest**. When the buffer holds `capacity` lines, a new line is
+// refused, the refusal is counted, and the lines already buffered are kept. The shell
+// writes a `log_dropped` entry with the count at its next flush. A log call never blocks
+// and never grows memory past the capacity (a ghost invariant).
+
+use crate::line::Line;
+
+pub const MAX_CAPACITY: usize = 65536;
+
+#[derive(Drop)]
+pub struct Buffer {
+    lines: Vec<Line>,
+    capacity: usize,
+    dropped: u64,
+    ghost bounded: { (length lines ≤ capacity) × (capacity ≤ 65536) },
+}
+
+impl Buffer {
+    /// A buffer of `capacity` lines, clamped to 1 to 65,536.
+    #[total]
+    pub fn new(capacity: usize) -> Buffer
+        ensures { (1 ≤ result.capacity) × (result.capacity ≤ 65536) }
+        ensures empty { (result.lines ≡ []) × (result.dropped ≡ 0) }
+    {
+        let mut cap = capacity;
+        if cap == 0 {
+            cap = 1;
+        }
+        if cap > MAX_CAPACITY {
+            cap = MAX_CAPACITY;
+        }
+        Buffer { lines: Vec::new(), capacity: cap, dropped: 0 }
+    }
+
+    /// Keeps `line` if there is room (true); otherwise drops it and counts the drop.
+    #[total]
+    pub fn push(&mut self, line: Line) -> bool
+        ensures { result ≡ true ↔ length self.old.lines < self.old.capacity }
+        ensures kept { result ≡ true → length self.new.lines ≡ length self.old.lines + 1 }
+        ensures counted {
+            result ≡ false → (self.new.lines ≡ self.old.lines) × (self.new.dropped ≡ specs.inc_sat self.old.dropped)
+        }
+        ensures same { self.new.capacity ≡ self.old.capacity }
+    {
+        if self.lines.len() < self.capacity {
+            self.lines.push(line);
+            true
+        } else {
+            drop(line);
+            if self.dropped < 18446744073709551615 {
+                self.dropped += 1;
+            }
+            false
+        }
+    }
+
+    /// Takes every buffered line, oldest first, and the drop count since the last drain.
+    #[total]
+    pub fn drain(&mut self) -> (Vec<Line>, u64)
+        ensures { (self.new.lines ≡ []) × (self.new.dropped ≡ 0) × (result.1 ≡ self.old.dropped) }
+        ensures all { result.0 ≡ self.old.lines }
+    {
+        let lines = std::mem::replace(&mut self.lines, Vec::new());
+        let dropped = self.dropped;
+        self.dropped = 0;
+        (lines, dropped)
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≤ 65536 }
+    {
+        self.lines.len()
+    }
+
+    #[total]
+    pub fn capacity(&self) -> usize
+        ensures { result ≡ self.now.capacity }
+    {
+        self.capacity
+    }
+
+    #[total]
+    pub fn dropped(&self) -> u64
+        ensures { result ≡ self.now.dropped }
+    {
+        self.dropped
+    }
+}

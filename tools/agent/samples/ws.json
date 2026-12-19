@@ -1,0 +1,278 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "ws",
+  "root": "/workspace/cascabel",
+  "commit": "ea7ce0d",
+  "started": "2026-12-18T22:29:33Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 0.15,
+      "summary": "1 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_ws"
+      ],
+      "own_crates": [
+        "cascabel_ws"
+      ],
+      "binaries": [
+        "ws_check"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.11
+        },
+        {
+          "what": "interface cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_ws",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "link ws_check",
+          "exit": 0,
+          "seconds": 0.02
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 self-check binaries, 42147 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "ws_check",
+          "args": [],
+          "exit": 0,
+          "seconds": 0.0,
+          "passed": true,
+          "checks": 42147,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "cascabel_ws self-check: 42147 checks, 0 failed (60 header roundtrips, 41472 UTF-8 comparisons)",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/selfcheck-ws_check.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "no must-not-compile demo with `// expect:`",
+      "diagnostics": [],
+      "results": []
+    },
+    {
+      "name": "verify",
+      "status": "passed",
+      "seconds": 0.36,
+      "summary": "1 of 1 targets proved",
+      "diagnostics": [],
+      "command": [
+        "verify.sh",
+        "//ws:cascabel_ws"
+      ],
+      "crates": [
+        {
+          "target": "//ws:cascabel_ws",
+          "verdict": "proved",
+          "failed_step": null,
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 0,
+          "crate": "cascabel_ws",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out/agent-logs/verify/ws_cascabel_ws.log",
+          "open_goals": {}
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.01,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "ws",
+          "surface": {
+            "public_functions": 24,
+            "with_ensures": 21,
+            "with_requires": 3,
+            "total": 24,
+            "ghost_invariants": 1,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "cites-nothing",
+              "file": "ws/src/lib.rt",
+              "line": 113,
+              "item": "sha1",
+              "message": "No clause cites `specs/`, a ghost import or a `types.` constant, and none pins `result` or `.new` exactly."
+            },
+            {
+              "level": "info",
+              "check": "caret",
+              "file": "ws/src/lib.rt",
+              "line": 389,
+              "item": "encode_header",
+              "message": "`^` in `requires` is a power"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "ws/src/lib.rt",
+              "line": 651,
+              "item": "Assembler::in_progress",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `bool`"
+            },
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "ws/src/lib.rt",
+              "line": 657,
+              "item": "Assembler::failed",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `bool`"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "ws/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_ws",
+      "dir": "ws",
+      "verdict": "proved",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [
+        "push_all",
+        "sha1_block",
+        "push_be32",
+        "sha1",
+        "base64_char",
+        "base64_encode",
+        "is_b64_char",
+        "is_valid_key",
+        "accept_key",
+        "is_known_opcode",
+        "parse_header",
+        "encode_header",
+        "header_size",
+        "server_frame",
+        "key_byte",
+        "unmask",
+        "close_code_ok",
+        "parse_close",
+        "close_payload",
+        "utf8_step",
+        "utf8_feed",
+        "is_utf8",
+        "Assembler",
+        "Assembler::new",
+        "Assembler::in_progress",
+        "Assembler::failed",
+        "Assembler::push",
+        "Assembler::fail"
+      ],
+      "open": [],
+      "contracted": [
+        "push_all",
+        "sha1_block",
+        "push_be32",
+        "sha1",
+        "base64_char",
+        "base64_encode",
+        "is_b64_char",
+        "is_valid_key",
+        "accept_key",
+        "is_known_opcode",
+        "parse_header",
+        "encode_header",
+        "header_size",
+        "server_frame",
+        "key_byte",
+        "unmask",
+        "close_code_ok",
+        "parse_close",
+        "close_payload",
+        "utf8_step",
+        "utf8_feed",
+        "is_utf8",
+        "Assembler",
+        "Assembler::new",
+        "Assembler::in_progress",
+        "Assembler::failed",
+        "Assembler::push",
+        "Assembler::fail"
+      ],
+      "target": "//ws:cascabel_ws"
+    }
+  ],
+  "diagnostics": [],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 4
+  },
+  "next_actions": [
+    {
+      "action": "adopt-lock",
+      "text": "ws has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py ws"
+    }
+  ],
+  "gate": {
+    "passed": true,
+    "failed_steps": [],
+    "proved_only_if_verify_ran": true,
+    "meaning": "every step that ran passed"
+  },
+  "seconds": 0.53
+}

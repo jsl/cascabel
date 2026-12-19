@@ -1,0 +1,300 @@
+-- Lemmas for crate `cascabel_api`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, min, not, refl, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at, take_next, at_drop
+from native.List use get_elem?, drop_of_length-le, take-append-drop, take_of_length-le, length-take
+from std.List use append_assoc
+from Rattle.cascabel_api.types use openapi-EndpointDecl, openapi-FieldDecl
+from Rattle.cascabel_api.specs use
+    all_api_path_bytes, all_endpoints_valid, all_fields_valid, all_header_name_bytes,
+    all_headers_allowed, all_lower_alnum, all_lower_hex, all_origin_auth_bytes, all_text_bytes,
+    all_upper_alpha, all_valid_headers, all_valid_methods, all_valid_origins, api_path_byte,
+    ascii_lower, byte_at_eq, contains_bytes, contains_bytes_ci, endpoint_matches, endpoint_valid,
+    eq_bytes, eq_bytes_ci, field_name_unique, has_dup_endpoint_from, has_dup_endpoint_list,
+    header_name_byte, lower_alnum, lower_hex, opt_nat_eq, origin_auth_byte, same_http_method,
+    text_byte_ok, upper_alpha, valid_header_name_bytes, valid_method_bytes, valid_nonempty_text,
+    valid_optional_text, valid_origin_bytes
+
+pub drop-step : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ Some x
+    → drop i xs ≡ x ∷ drop (i + 1) xs
+drop-step xs i x found = let d = drop_at xs i found in grind (d)
+
+pub eq_bytes-refl : (xs : List ℕ) → eq_bytes xs xs ≡ true
+eq_bytes-refl [] = refl
+eq_bytes-refl (x ∷ rest) = let r = eq_bytes-refl rest in grind (r)
+
+pub eq_bytes-step : (a b : List ℕ) (i x y : ℕ) → get_elem? a i ≡ Some x → get_elem? b i ≡ Some y
+    → eq_bytes (drop i a) (drop i b) ≡ (eqb x y && eq_bytes (drop (i + 1) a) (drop (i + 1) b))
+eq_bytes-step a b i x y fa fb =
+    let da = drop_at a i fa in
+    let db = drop_at b i fb in
+    grind (da, db)
+
+pub eq_bytes-end : (a b : List ℕ) (i : ℕ) → length a ≤ i → length b ≤ i → eq_bytes (drop i a) (drop i b) ≡ true
+eq_bytes-end a b i ea eb =
+    let da = drop_of_length-le a {i = i} ea in
+    let db = drop_of_length-le b {i = i} eb in
+    grind (da, db)
+
+pub eq_bytes-len : (a b : List ℕ) → (length a ≢ length b) → eq_bytes a b ≡ false
+eq_bytes-len [] [] h = absurd (grind only h)
+eq_bytes-len [] (y ∷ ys) h = refl
+eq_bytes-len (x ∷ xs) [] h = refl
+eq_bytes-len (x ∷ xs) (y ∷ ys) h =
+    let r = eq_bytes-len xs ys (omega only h) in grind (r)
+
+pub eq_bytes_ci-len : (a b : List ℕ) → (length a ≢ length b) → eq_bytes_ci a b ≡ false
+eq_bytes_ci-len [] [] h = absurd (grind only h)
+eq_bytes_ci-len [] (y ∷ ys) h = refl
+eq_bytes_ci-len (x ∷ xs) [] h = refl
+eq_bytes_ci-len (x ∷ xs) (y ∷ ys) h =
+    let r = eq_bytes_ci-len xs ys (omega only h) in grind (r)
+
+pub eq_bytes_ci-step : (a b : List ℕ) (i x y : ℕ) → get_elem? a i ≡ Some x → get_elem? b i ≡ Some y
+    → eq_bytes_ci (drop i a) (drop i b) ≡ (eqb (ascii_lower x) (ascii_lower y) && eq_bytes_ci (drop (i + 1) a) (drop (i + 1) b))
+eq_bytes_ci-step a b i x y fa fb =
+    let da = drop_at a i fa in
+    let db = drop_at b i fb in
+    grind (da, db)
+
+pub eq_bytes_ci-end : (a b : List ℕ) (i : ℕ) → length a ≤ i → length b ≤ i → eq_bytes_ci (drop i a) (drop i b) ≡ true
+eq_bytes_ci-end a b i ea eb =
+    let da = drop_of_length-le a {i = i} ea in
+    let db = drop_of_length-le b {i = i} eb in
+    grind (da, db)
+
+pub all_origin_auth_bytes-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_origin_auth_bytes (drop i xs) ≡ (origin_auth_byte b && all_origin_auth_bytes (drop (i + 1) xs))
+all_origin_auth_bytes-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_origin_auth_bytes-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_origin_auth_bytes (drop i xs) ≡ true
+all_origin_auth_bytes-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub all_upper_alpha-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_upper_alpha (drop i xs) ≡ (upper_alpha b && all_upper_alpha (drop (i + 1) xs))
+all_upper_alpha-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_upper_alpha-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_upper_alpha (drop i xs) ≡ true
+all_upper_alpha-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub all_header_name_bytes-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_header_name_bytes (drop i xs) ≡ (header_name_byte b && all_header_name_bytes (drop (i + 1) xs))
+all_header_name_bytes-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_header_name_bytes-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_header_name_bytes (drop i xs) ≡ true
+all_header_name_bytes-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub contains_bytes-step : (xs : List (List ℕ)) (i : ℕ) (x needle : List ℕ) → get_elem? xs i ≡ Some x
+    → contains_bytes (drop i xs) needle ≡ (eq_bytes x needle || contains_bytes (drop (i + 1) xs) needle)
+contains_bytes-step xs i x needle found = let d = drop_at xs i found in grind (d)
+
+pub contains_bytes-end : (xs : List (List ℕ)) (i : ℕ) (needle : List ℕ) → length xs ≤ i
+    → contains_bytes (drop i xs) needle ≡ false
+contains_bytes-end xs i needle end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub contains_bytes_ci-step : (xs : List (List ℕ)) (i : ℕ) (x needle : List ℕ) → get_elem? xs i ≡ Some x
+    → contains_bytes_ci (drop i xs) needle ≡ (eq_bytes_ci x needle || contains_bytes_ci (drop (i + 1) xs) needle)
+contains_bytes_ci-step xs i x needle found = let d = drop_at xs i found in grind (d)
+
+pub contains_bytes_ci-end : (xs : List (List ℕ)) (i : ℕ) (needle : List ℕ) → length xs ≤ i
+    → contains_bytes_ci (drop i xs) needle ≡ false
+contains_bytes_ci-end xs i needle end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub all_headers_allowed-step : (allowed reqs : List (List ℕ)) (i : ℕ) (h : List ℕ) → get_elem? reqs i ≡ Some h
+    → all_headers_allowed allowed (drop i reqs) ≡ (contains_bytes_ci allowed h && all_headers_allowed allowed (drop (i + 1) reqs))
+all_headers_allowed-step allowed reqs i h found = let d = drop_at reqs i found in grind (d)
+
+pub all_headers_allowed-end : (allowed reqs : List (List ℕ)) (i : ℕ) → length reqs ≤ i
+    → all_headers_allowed allowed (drop i reqs) ≡ true
+all_headers_allowed-end allowed reqs i end = let z = drop_of_length-le reqs {i = i} end in grind (z)
+
+pub all_valid_origins-snoc : (xs : List (List ℕ)) (x : List ℕ)
+    → all_valid_origins xs ≡ true → valid_origin_bytes x ≡ true → all_valid_origins (xs ++ (x ∷ [])) ≡ true
+all_valid_origins-snoc [] x hx hy = grind (hy)
+all_valid_origins-snoc (a ∷ rest) x hx hy =
+    let r = all_valid_origins-snoc rest x (grind only hx) hy in grind (r, hx)
+
+pub all_valid_methods-snoc : (xs : List (List ℕ)) (x : List ℕ)
+    → all_valid_methods xs ≡ true → valid_method_bytes x ≡ true → all_valid_methods (xs ++ (x ∷ [])) ≡ true
+all_valid_methods-snoc [] x hx hy = grind (hy)
+all_valid_methods-snoc (a ∷ rest) x hx hy =
+    let r = all_valid_methods-snoc rest x (grind only hx) hy in grind (r, hx)
+
+pub all_valid_headers-snoc : (xs : List (List ℕ)) (x : List ℕ)
+    → all_valid_headers xs ≡ true → valid_header_name_bytes x ≡ true → all_valid_headers (xs ++ (x ∷ [])) ≡ true
+all_valid_headers-snoc [] x hx hy = grind (hy)
+all_valid_headers-snoc (a ∷ rest) x hx hy =
+    let r = all_valid_headers-snoc rest x (grind only hx) hy in grind (r, hx)
+
+-- ---------------------------------------------------------------------------
+-- Token lemmas
+-- ---------------------------------------------------------------------------
+
+pub all_lower_hex-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_lower_hex (drop i xs) ≡ (lower_hex b && all_lower_hex (drop (i + 1) xs))
+all_lower_hex-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_lower_hex-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_lower_hex (drop i xs) ≡ true
+all_lower_hex-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub all_lower_alnum-snoc : (xs : List ℕ) (b : ℕ)
+    → all_lower_alnum xs ≡ true → lower_alnum b ≡ true → all_lower_alnum (xs ++ (b ∷ [])) ≡ true
+all_lower_alnum-snoc [] b hx hb = grind (hb)
+all_lower_alnum-snoc (a ∷ rest) b hx hb =
+    let r = all_lower_alnum-snoc rest b (grind only hx) hb in grind (r, hx)
+
+get_elem_drop : {A : Type 0} (xs : List A) (s i : ℕ) (b : A)
+    → s ≤ i → get_elem? xs i ≡ Some b → get_elem? (drop s xs) (i - s) ≡ Some b
+get_elem_drop xs zero i b h f = grind (f)
+get_elem_drop [] (suc s) i b h f = absurd (grind only f)
+get_elem_drop (x ∷ xs) (suc s) zero b h f = absurd (omega only h)
+get_elem_drop (x ∷ xs) (suc s) (suc i) b h f =
+    let r = get_elem_drop xs s i b (omega only h) f in grind (r)
+
+pub take-drop-snoc : (xs : List ℕ) (s i b : ℕ)
+    → s ≤ i → get_elem? xs i ≡ Some b
+    → take ((i + 1) - s) (drop s xs) ≡ take (i - s) (drop s xs) ++ (b ∷ [])
+take-drop-snoc xs s i b h f =
+    let gd = get_elem_drop xs s i b h f in
+    let tn = take_next (drop s xs) (i - s) {x = b} gd in
+    grind (tn, h)
+
+pub len-drop : {A : Type 0} (xs : List A) (n : ℕ) → length (drop n xs) ≡ length xs - n
+len-drop xs zero = omega
+len-drop [] (suc n) = omega
+len-drop (x ∷ xs) (suc n) = let r = len-drop xs n in omega
+
+pub len-take-drop : {A : Type 0} (xs : List A) (s e : ℕ)
+    → s ≤ e → e ≤ length xs → length (take (e - s) (drop s xs)) ≡ e - s
+len-take-drop xs s e h1 h2 =
+    let lt = length-take (e - s) (drop s xs) in
+    let ld = len-drop xs s in
+    omega only (lt, ld, h1, h2)
+
+pub take_drop_all : {A : Type 0} (xs : List A) (s : ℕ)
+    → s ≤ length xs → take (length xs - s) (drop s xs) ≡ drop s xs
+take_drop_all xs s h =
+    let ld = len-drop xs s in
+    let tk = take_of_length-le (drop s xs) {i = length xs - s} (omega only (ld, h)) in
+    grind (tk)
+
+byte_at_eq-aux : (opt : Option ℕ) (b : ℕ) → opt_nat_eq opt b ≡ true → opt ≡ Some b
+byte_at_eq-aux None b h = absurd (grind only h)
+byte_at_eq-aux (Some x) b h = grind only h
+
+pub byte_at_eq-some : (xs : List ℕ) (i b : ℕ) → byte_at_eq xs i b ≡ true → get_elem? xs i ≡ Some b
+byte_at_eq-some xs i b h = byte_at_eq-aux (get_elem? xs i) b h
+
+pub split-elem : {A : Type 0} (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ Some x → xs ≡ take i xs ++ (x ∷ drop (i + 1) xs)
+split-elem xs i x f =
+    let td = take-append-drop i xs in
+    let da = drop_at xs i f in
+    grind (td, da)
+
+drop-nil : {A : Type 0} (n : ℕ) → drop {A = A} n [] ≡ []
+drop-nil zero = refl
+drop-nil (suc n) = refl
+
+pub drop-add : {A : Type 0} (xs : List A) (a b : ℕ) → drop a (drop b xs) ≡ drop (a + b) xs
+drop-add xs a zero = grind
+drop-add {A = A} [] a (suc b) = let r1 = drop-nil {A = A} a in let r2 = drop-nil {A = A} (a + suc b) in grind (r1, r2)
+drop-add (x ∷ xs) a (suc b) = let r = drop-add xs a b in grind (r)
+
+pub csk-reassemble : (xs : List ℕ) (env_end prefix_end : ℕ)
+    → 11 ≤ env_end → env_end + 1 ≤ prefix_end → prefix_end + 1 ≤ length xs
+    → get_elem? xs 7 ≡ Some 99 → get_elem? xs 8 ≡ Some 115
+    → get_elem? xs 9 ≡ Some 107 → get_elem? xs 10 ≡ Some 95
+    → get_elem? xs env_end ≡ Some 95 → get_elem? xs prefix_end ≡ Some 95
+    → drop 7 xs ≡ (99 ∷ 115 ∷ 107 ∷ 95 ∷ [])
+        ++ take (env_end - 11) (drop 11 xs)
+        ++ (95 ∷ [])
+        ++ take (prefix_end - (env_end + 1)) (drop (env_end + 1) xs)
+        ++ (95 ∷ [])
+        ++ drop (prefix_end + 1) xs
+csk-reassemble xs env_end prefix_end h1 h2 h3 b7 b8 b9 b10 be bp =
+    let d7 = drop_at xs 7 b7 in
+    let d8 = drop_at xs 8 b8 in
+    let d9 = drop_at xs 9 b9 in
+    let d10 = drop_at xs 10 b10 in
+    let ge_env = get_elem_drop xs 11 env_end 95 h1 be in
+    let sp_env = split-elem (drop 11 xs) (env_end - 11) 95 ge_env in
+    let da_env = drop-add xs (env_end - 11 + 1) 11 in
+    let ge_pre = get_elem_drop xs (env_end + 1) prefix_end 95 h2 bp in
+    let sp_pre = split-elem (drop (env_end + 1) xs) (prefix_end - (env_end + 1)) 95 ge_pre in
+    let da_pre = drop-add xs (prefix_end - (env_end + 1) + 1) (env_end + 1) in
+    grind (d7, d8, d9, d10, sp_env, da_env, sp_pre, da_pre, append_assoc, h1, h2, h3)
+
+-- ---------------------------------------------------------------------------
+-- OpenAPI lemmas
+-- ---------------------------------------------------------------------------
+
+pub all_text_bytes-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_text_bytes (drop i xs) ≡ (text_byte_ok b && all_text_bytes (drop (i + 1) xs))
+all_text_bytes-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_text_bytes-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_text_bytes (drop i xs) ≡ true
+all_text_bytes-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub all_api_path_bytes-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → all_api_path_bytes (drop i xs) ≡ (api_path_byte b && all_api_path_bytes (drop (i + 1) xs))
+all_api_path_bytes-step xs i b found = let d = drop_at xs i found in grind (d)
+
+pub all_api_path_bytes-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → all_api_path_bytes (drop i xs) ≡ true
+all_api_path_bytes-end xs i end = let z = drop_of_length-le xs {i = i} end in grind (z)
+
+pub field_name_unique-step : (name : List ℕ) (fs : List openapi-FieldDecl) (j : ℕ) (f : openapi-FieldDecl)
+    → get_elem? fs j ≡ Some f
+    → field_name_unique name (drop j fs) ≡ (not (eq_bytes name f.name) && field_name_unique name (drop (j + 1) fs))
+field_name_unique-step name fs j f found = let d = drop_at fs j found in grind (d)
+
+pub field_name_unique-end : (name : List ℕ) (fs : List openapi-FieldDecl) (j : ℕ)
+    → length fs ≤ j → field_name_unique name (drop j fs) ≡ true
+field_name_unique-end name fs j end = let z = drop_of_length-le fs {i = j} end in grind (z)
+
+pub all_fields_valid-step : (fs : List openapi-FieldDecl) (i : ℕ) (f : openapi-FieldDecl)
+    → get_elem? fs i ≡ Some f
+    → all_fields_valid (drop i fs)
+        ≡ (valid_nonempty_text f.name && valid_optional_text f.description
+            && field_name_unique f.name (drop (i + 1) fs) && all_fields_valid (drop (i + 1) fs))
+all_fields_valid-step fs i f found = let d = drop_at fs i found in grind (d)
+
+pub all_fields_valid-end : (fs : List openapi-FieldDecl) (i : ℕ)
+    → length fs ≤ i → all_fields_valid (drop i fs) ≡ true
+all_fields_valid-end fs i end = let z = drop_of_length-le fs {i = i} end in grind (z)
+
+pub endpoint_matches-step : (ep : openapi-EndpointDecl) (eps : List openapi-EndpointDecl) (j : ℕ) (other : openapi-EndpointDecl)
+    → get_elem? eps j ≡ Some other
+    → endpoint_matches ep (drop j eps)
+        ≡ ((same_http_method ep.method other.method && eq_bytes ep.path other.path)
+            || endpoint_matches ep (drop (j + 1) eps))
+endpoint_matches-step ep eps j other found = let d = drop_at eps j found in grind (d)
+
+pub endpoint_matches-end : (ep : openapi-EndpointDecl) (eps : List openapi-EndpointDecl) (j : ℕ)
+    → length eps ≤ j → endpoint_matches ep (drop j eps) ≡ false
+endpoint_matches-end ep eps j end = let z = drop_of_length-le eps {i = j} end in grind (z)
+
+pub has_dup_endpoint-step : (eps : List openapi-EndpointDecl) (i : ℕ) (ep : openapi-EndpointDecl)
+    → get_elem? eps i ≡ Some ep
+    → has_dup_endpoint_from eps i
+        ≡ (endpoint_matches ep (drop (i + 1) eps) || has_dup_endpoint_from eps (i + 1))
+has_dup_endpoint-step eps i ep found = let d = drop_at eps i found in grind (d)
+
+pub has_dup_endpoint-end : (eps : List openapi-EndpointDecl) (i : ℕ)
+    → length eps ≤ i → has_dup_endpoint_from eps i ≡ false
+has_dup_endpoint-end eps i end = let z = drop_of_length-le eps {i = i} end in grind (z)
+
+pub all_endpoints_valid-step : (eps : List openapi-EndpointDecl) (i : ℕ) (ep : openapi-EndpointDecl)
+    → get_elem? eps i ≡ Some ep
+    → all_endpoints_valid (drop i eps) ≡ (endpoint_valid ep && all_endpoints_valid (drop (i + 1) eps))
+all_endpoints_valid-step eps i ep found = let d = drop_at eps i found in grind (d)
+
+pub all_endpoints_valid-end : (eps : List openapi-EndpointDecl) (i : ℕ)
+    → length eps ≤ i → all_endpoints_valid (drop i eps) ≡ true
+all_endpoints_valid-end eps i end = let z = drop_of_length-le eps {i = i} end in grind (z)

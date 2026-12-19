@@ -1,0 +1,11 @@
+error: a value that can't be dropped is lost here; pass it on, or give its type `Drop` by a derive or a bound
+ --> /workspace/scratch/lanes/lib-agentkit/probe/a/src/lib.rt:5:16
+  |
+5 |     if x > 3 { return 1; }
+  |                ^^^^^^^^
+note: the value is at /workspace/scratch/lanes/lib-agentkit/probe/a/src/lib.rt:4:9
+  |
+4 |     let l = Lin { v: Vec::new() };
+  |         ^
+
+found 1 error

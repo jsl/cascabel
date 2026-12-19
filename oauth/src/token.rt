@@ -1,0 +1,538 @@
+// The token endpoint: request bodies, client authentication, and the response.
+//
+// A token response is read with strict bounds before anything is kept: at most
+// `MAX_TOKEN_RESPONSE` bytes, JSON (cascabel_json, duplicate keys refused, depth and sizes
+// bounded), an object with a visible-byte `access_token` of at most `MAX_TOKEN` bytes, a
+// `token_type` of `Bearer` (any case), an integer `expires_in` from 1 s to one year, and
+// optional `refresh_token`, `scope` and `id_token` with their own bounds. Every bound is a ghost
+// invariant of `TokenSet`, so a `TokenSet` that exists satisfies them all. Error responses
+// (RFC 6749 §5.2, and a 200 with an `error` member, which some providers send) map to codes.
+//
+// `encode_tokens` / `decode_tokens` are the plaintext the shell seals with an at-rest key
+// (crypto's XChaCha20-Poly1305): a version byte, the expiry, and the three length-prefixed
+// fields. `decode_tokens` checks every bound again, so a `TokenSet` opened from storage
+// satisfies the same invariants as one parsed from a provider.
+
+use cascabel_core::{bytes_equal, percent_encode, push_all};
+use cascabel_crypto::base64_encode;
+use cascabel_json::{decode_with, DuplicateKeys, Json, Limits};
+use crate::decl::Provider;
+use crate::flow::{ClientId, Code, Verifier};
+use crate::text::{all_scope_text, all_vschar, eq_ignore_case, push_be2, push_be8, read_be8, starts_ignore_case};
+use crate::{OAuthError, DEFAULT_LIFETIME, MAX_CLIENT_SECRET, MAX_EXPIRES_IN, MAX_ID_TOKEN, MAX_SCOPE_TEXT, MAX_TIME, MAX_TOKEN, MAX_TOKEN_RESPONSE, REFRESH_SKEW};
+
+/// A client secret, loaded from its setting: 1 to `MAX_CLIENT_SECRET` visible bytes. It has
+/// no `Clone`, no `Display`, and no accessor outside this crate: it leaves only inside a token
+/// request.
+#[derive(Drop)]
+pub struct ClientSecret {
+    bytes: Vec<u8>,
+    ghost ok: { (specs.all_vschar bytes ≡ true) × (0 < length bytes) × (length bytes ≤ types.MAX_CLIENT_SECRET) },
+}
+
+impl ClientSecret {
+    #[total]
+    pub fn new(bytes: &[u8]) -> Result<ClientSecret, OAuthError> {
+        if bytes.len() == 0 || bytes.len() > MAX_CLIENT_SECRET || !all_vschar(bytes) {
+            return Err(OAuthError::BadClientSecret);
+        }
+        let mut v: Vec<u8> = Vec::new();
+        push_all(&mut v, bytes);
+        Ok(ClientSecret { bytes: v })
+    }
+}
+
+/// The `Authorization` value for `client_secret_basic` (RFC 6749 §2.3.1): `Basic ` and the
+/// base64 of the form-encoded id, `:`, and the form-encoded secret.
+#[total]
+pub fn basic_authorization(id: &ClientId, secret: &ClientSecret) -> Vec<u8> {
+    let mut pair: Vec<u8> = Vec::new();
+    push_all(&mut pair, percent_encode(id.as_bytes()).as_slice());
+    pair.push(58);
+    push_all(&mut pair, percent_encode(secret.bytes.as_slice()).as_slice());
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"Basic ");
+    push_all(&mut out, base64_encode(pair.as_slice()).as_slice());
+    out
+}
+
+/// Appends `&key=` (no `&` at the start) and the percent-encoded `value`.
+#[total]
+fn push_field(out: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    if out.len() > 0 {
+        out.push(38);
+    }
+    push_all(out, key);
+    out.push(61);
+    push_all(out, percent_encode(value).as_slice());
+}
+
+/// The client's part of a token request body: `client_id` unless the client authenticates
+/// with Basic, and `client_secret` when it posts it.
+#[total]
+fn push_client(out: &mut Vec<u8>, id: &ClientId, secret: Option<&ClientSecret>, post: bool) {
+    match secret {
+        Some(s) => {
+            if post {
+                push_field(out, b"client_id", id.as_bytes());
+                push_field(out, b"client_secret", s.bytes.as_slice());
+            }
+        }
+        None => push_field(out, b"client_id", id.as_bytes()),
+    }
+}
+
+/// The form body that exchanges `code` (RFC 6749 §4.1.3, RFC 7636 §4.5): the grant type, the
+/// code, the declared redirect URI, the flow's verifier, and the client's part.
+#[total]
+pub fn code_request_body(p: &Provider, id: &ClientId, secret: Option<&ClientSecret>, post: bool, code: &Code, verifier: &Verifier) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_field(&mut out, b"grant_type", b"authorization_code");
+    push_field(&mut out, b"code", code.as_bytes());
+    push_field(&mut out, b"redirect_uri", p.redirect().text().as_slice());
+    push_field(&mut out, b"code_verifier", verifier.as_bytes());
+    push_client(&mut out, id, secret, post);
+    out
+}
+
+/// The form body that refreshes `tokens` (RFC 6749 §6); `NoRefreshToken` if it has none.
+#[total]
+pub fn refresh_request_body(id: &ClientId, secret: Option<&ClientSecret>, post: bool, tokens: &TokenSet) -> Result<Vec<u8>, OAuthError> {
+    if tokens.refresh.len() == 0 {
+        return Err(OAuthError::NoRefreshToken);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_field(&mut out, b"grant_type", b"refresh_token");
+    push_field(&mut out, b"refresh_token", tokens.refresh.as_slice());
+    push_client(&mut out, id, secret, post);
+    Ok(out)
+}
+
+/// What a token endpoint granted, within every bound. Only `parse_token_response` and
+/// `decode_tokens` make one; it never leaves the shell unsealed.
+#[derive(Drop)]
+pub struct TokenSet {
+    access: Vec<u8>,
+    refresh: Vec<u8>,
+    scope: Vec<u8>,
+    id_token: Vec<u8>,
+    expires_at: u64,
+    ghost access_ok: { (specs.all_vschar access ≡ true) × (0 < length access) × (length access ≤ types.MAX_TOKEN) },
+    ghost refresh_ok: { (specs.all_vschar refresh ≡ true) × (length refresh ≤ types.MAX_TOKEN) },
+    ghost scope_ok: { (specs.all_scope_text scope ≡ true) × (length scope ≤ types.MAX_SCOPE_TEXT) },
+    ghost id_ok: { length id_token ≤ types.MAX_ID_TOKEN },
+    ghost expiry_ok: { expires_at ≤ types.MAX_TIME + types.MAX_EXPIRES_IN },
+}
+
+impl TokenSet {
+    /// When the access token expires (seconds since 1970).
+    #[total]
+    pub fn expires_at(&self) -> u64
+        ensures { result ≤ types.MAX_TIME + types.MAX_EXPIRES_IN }
+    {
+        self.expires_at
+    }
+
+    #[total]
+    pub fn has_refresh(&self) -> bool {
+        self.refresh.len() > 0
+    }
+
+    /// The granted scopes as the provider wrote them (empty when it did not say).
+    #[total]
+    pub fn scope(&self) -> &[u8] {
+        self.scope.as_slice()
+    }
+
+    /// The `Authorization` value for an API call: `Bearer ` and the access token. It is public
+    /// because the shell is another crate; the shell calls it only to add the header to a
+    /// fetch request. Apps should not call it (a convention, not enforced); never log it.
+    #[total]
+    pub fn bearer(&self) -> Vec<u8>
+        ensures { specs.all_vschar_or_space result ≡ true }
+    {
+        let mut out: Vec<u8> = Vec::new();
+        push_all(&mut out, b"Bearer ");
+        push_all(&mut out, self.access.as_slice());
+        if !all_vschar_or_space(out.as_slice()) {
+            return Vec::new();
+        }
+        out
+    }
+
+    /// Keeps `previous`'s refresh token when this response did not send a new one (RFC 6749
+    /// §6 lets a provider keep the old one valid).
+    #[total]
+    pub fn keep_refresh(mut self, previous: &TokenSet) -> TokenSet {
+        if self.refresh.len() == 0 {
+            let mut r: Vec<u8> = Vec::new();
+            push_all(&mut r, previous.refresh.as_slice());
+            self.refresh = r;
+        }
+        self
+    }
+
+    #[total]
+    pub(crate) fn id_token(&self) -> &[u8] {
+        self.id_token.as_slice()
+    }
+
+    /// Whether two token sets hold the same tokens and expiry (for tests of the sealed round
+    /// trip; the ID token is not stored).
+    #[total]
+    pub fn same_as(&self, other: &TokenSet) -> bool {
+        bytes_equal(self.access.as_slice(), other.access.as_slice())
+            && bytes_equal(self.refresh.as_slice(), other.refresh.as_slice())
+            && bytes_equal(self.scope.as_slice(), other.scope.as_slice())
+            && self.expires_at == other.expires_at
+    }
+}
+
+/// Whether every byte is VSCHAR or a space.
+#[total]
+pub fn all_vschar_or_space(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_vschar_or_space bytes.now }
+{
+    for &b in bytes {
+        if !(b == 32 || (b >= 33 && b <= 126)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// When a token received at `received_at`, valid for `expires_in` seconds, expires.
+#[total]
+pub fn expiry(received_at: u64, expires_in: u64) -> u64
+    requires { received_at ≤ types.MAX_TIME }
+    requires { expires_in ≤ types.MAX_EXPIRES_IN }
+    ensures { result ≡ received_at + expires_in }
+    ensures bounded { result ≤ types.MAX_TIME + types.MAX_EXPIRES_IN }
+{
+    received_at + expires_in
+}
+
+/// Whether a token expiring at `expires_at` has expired at `now`.
+#[total]
+pub fn is_expired(now: u64, expires_at: u64) -> bool
+    ensures { result ≡ leb expires_at now }
+{
+    expires_at <= now
+}
+
+/// Whether a token expiring at `expires_at` should be refreshed at `now`: it expires within
+/// `REFRESH_SKEW` seconds, or has expired.
+#[total]
+pub fn needs_refresh(now: u64, expires_at: u64) -> bool
+    ensures { result ≡ leb expires_at (now + types.REFRESH_SKEW) }
+{
+    if expires_at <= REFRESH_SKEW {
+        return true;
+    }
+    expires_at - REFRESH_SKEW <= now
+}
+
+/// Whether `bytes` is a plausible ID token: 1 to `MAX_ID_TOKEN` bytes of base64url and `.`.
+#[total]
+fn is_id_token_text(bytes: &[u8]) -> bool {
+    if bytes.len() == 0 || bytes.len() > MAX_ID_TOKEN {
+        return false;
+    }
+    for &b in bytes {
+        if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The limits of every token-response decode.
+#[total]
+fn response_limits() -> Limits {
+    Limits::new()
+        .with_max_input(MAX_TOKEN_RESPONSE)
+        .with_max_depth(8)
+        .with_max_number_len(20)
+        .with_max_container_len(64)
+        .with_duplicate_keys(DuplicateKeys::Reject)
+}
+
+/// The code an error member names (RFC 6749 §5.2).
+#[total]
+fn error_of(code: &[u8]) -> OAuthError {
+    if bytes_equal(code, b"invalid_grant") {
+        OAuthError::InvalidGrant
+    } else if bytes_equal(code, b"invalid_client") {
+        OAuthError::InvalidClient
+    } else {
+        OAuthError::TokenError
+    }
+}
+
+/// The error of an error response body; `BadStatus` if it has no `error` string.
+#[total]
+fn map_error(body: &[u8]) -> OAuthError {
+    let json = match decode_with(body, response_limits()) {
+        Ok(j) => j,
+        Err(_) => return OAuthError::BadStatus,
+    };
+    let mut found = OAuthError::BadStatus;
+    match &json {
+        Json::Object(members) => {
+            for m in members.as_slice() {
+                if bytes_equal(m.key.as_slice(), b"error") {
+                    match &m.value {
+                        Json::Str(s) => found = error_of(s.as_slice()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// A copy of `s`, when it is 1 to `max` visible bytes.
+#[total]
+fn vschar_copy(s: &[u8], max: usize) -> Option<Vec<u8>>
+    ensures { (v : List ℕ) → result ≡ Some v → (specs.all_vschar v ≡ true) × (0 < length v) × (length v ≤ max) }
+{
+    if s.len() == 0 || s.len() > max || !all_vschar(s) {
+        return None;
+    }
+    let mut v: Vec<u8> = Vec::new();
+    push_all(&mut v, s);
+    Some(v)
+}
+
+/// Whether a `Content-Type` value is `application/json` (any case), alone or followed by
+/// parameters: the next byte after the media type is a `;`, a space or a tab.
+/// `application/jsonp` and the like are refused.
+#[total]
+fn is_json_media_type(content_type: &[u8]) -> bool {
+    if !starts_ignore_case(content_type, b"application/json") {
+        return false;
+    }
+    if content_type.len() <= 16 {
+        return content_type.len() == 16;
+    }
+    let next = content_type[16];
+    next == 59 || next == 32 || next == 9
+}
+
+/// Reads a token endpoint's answer: its status, its `Content-Type` value (empty when absent),
+/// its body, and the time it arrived. `Ok` holds a `TokenSet` within every bound; the
+/// refusals are `TooLarge`, `BadExpiry`, `BadStatus`, `Malformed`, `BadTokenType`, and the
+/// provider's own error (`InvalidGrant`, `InvalidClient`, `TokenError`).
+#[total]
+pub fn parse_token_response(status: u16, content_type: &[u8], body: &[u8], received_at: u64) -> Result<TokenSet, OAuthError>
+    ensures { (t : types.token-TokenSet) → result ≡ Ok t → (status ≡ 200) × (received_at < t.expires_at) × (specs.all_vschar t.access ≡ true) }
+{
+    if body.len() > MAX_TOKEN_RESPONSE {
+        return Err(OAuthError::TooLarge);
+    }
+    if received_at > MAX_TIME {
+        return Err(OAuthError::BadExpiry);
+    }
+    if status == 400 || status == 401 {
+        return Err(map_error(body));
+    }
+    if status != 200 {
+        return Err(OAuthError::BadStatus);
+    }
+    if !is_json_media_type(content_type) {
+        return Err(OAuthError::Malformed);
+    }
+    let json = match decode_with(body, response_limits()) {
+        Ok(j) => j,
+        Err(_) => return Err(OAuthError::Malformed),
+    };
+    let mut access: Option<Vec<u8>> = None;
+    let mut refresh: Vec<u8> = Vec::new();
+    let mut scope: Vec<u8> = Vec::new();
+    let mut id_token: Vec<u8> = Vec::new();
+    let mut lifetime: u64 = DEFAULT_LIFETIME;
+    let mut bearer = false;
+    let mut error: Option<OAuthError> = None;
+    match &json {
+        Json::Object(members) => {
+            for m in members.as_slice() {
+                let key = m.key.as_slice();
+                if bytes_equal(key, b"access_token") {
+                    match &m.value {
+                        Json::Str(s) => match vschar_copy(s.as_slice(), MAX_TOKEN) {
+                            Some(v) => access = Some(v),
+                            None => return Err(OAuthError::Malformed),
+                        },
+                        _ => return Err(OAuthError::Malformed),
+                    }
+                } else if bytes_equal(key, b"token_type") {
+                    match &m.value {
+                        Json::Str(s) => {
+                            if !eq_ignore_case(s.as_slice(), b"bearer") {
+                                return Err(OAuthError::BadTokenType);
+                            }
+                            bearer = true;
+                        }
+                        _ => return Err(OAuthError::BadTokenType),
+                    }
+                } else if bytes_equal(key, b"expires_in") {
+                    match &m.value {
+                        Json::Number(num) => match num.as_u64() {
+                            Some(v) => {
+                                if v == 0 || v > MAX_EXPIRES_IN {
+                                    return Err(OAuthError::BadExpiry);
+                                }
+                                lifetime = v;
+                            }
+                            None => return Err(OAuthError::BadExpiry),
+                        },
+                        _ => return Err(OAuthError::BadExpiry),
+                    }
+                } else if bytes_equal(key, b"refresh_token") {
+                    match &m.value {
+                        Json::Str(s) => match vschar_copy(s.as_slice(), MAX_TOKEN) {
+                            Some(v) => refresh = v,
+                            None => return Err(OAuthError::Malformed),
+                        },
+                        _ => return Err(OAuthError::Malformed),
+                    }
+                } else if bytes_equal(key, b"scope") {
+                    match &m.value {
+                        Json::Str(s) => {
+                            if s.len() > MAX_SCOPE_TEXT || !all_scope_text(s.as_slice()) {
+                                return Err(OAuthError::Malformed);
+                            }
+                            let mut v: Vec<u8> = Vec::new();
+                            push_all(&mut v, s.as_slice());
+                            scope = v;
+                        }
+                        _ => return Err(OAuthError::Malformed),
+                    }
+                } else if bytes_equal(key, b"id_token") {
+                    match &m.value {
+                        Json::Str(s) => {
+                            if !is_id_token_text(s.as_slice()) {
+                                return Err(OAuthError::Malformed);
+                            }
+                            let mut v: Vec<u8> = Vec::new();
+                            push_all(&mut v, s.as_slice());
+                            id_token = v;
+                        }
+                        _ => return Err(OAuthError::Malformed),
+                    }
+                } else if bytes_equal(key, b"error") {
+                    match &m.value {
+                        Json::Str(s) => error = Some(error_of(s.as_slice())),
+                        _ => error = Some(OAuthError::TokenError),
+                    }
+                }
+            }
+        }
+        _ => return Err(OAuthError::Malformed),
+    }
+    match error {
+        Some(e) => return Err(e),
+        None => {}
+    }
+    let access = match access {
+        Some(a) => a,
+        None => return Err(OAuthError::Malformed),
+    };
+    if !bearer {
+        return Err(OAuthError::BadTokenType);
+    }
+    // Every bound again, on the values the loop kept: the type's invariants rest on these.
+    if access.len() == 0 || access.len() > MAX_TOKEN || !all_vschar(access.as_slice()) {
+        return Err(OAuthError::Malformed);
+    }
+    if refresh.len() > MAX_TOKEN || !all_vschar(refresh.as_slice()) {
+        return Err(OAuthError::Malformed);
+    }
+    if scope.len() > MAX_SCOPE_TEXT || !all_scope_text(scope.as_slice()) {
+        return Err(OAuthError::Malformed);
+    }
+    if id_token.len() > MAX_ID_TOKEN || lifetime == 0 || lifetime > MAX_EXPIRES_IN {
+        return Err(OAuthError::Malformed);
+    }
+    let expires_at = expiry(received_at, lifetime);
+    Ok(TokenSet { access, refresh, scope, id_token, expires_at })
+}
+
+/// The version byte of the sealed plaintext.
+pub const TOKENS_VERSION: u8 = 1;
+
+/// The plaintext the shell seals: version, expiry (8 bytes), then access, refresh and scope,
+/// each with a 2-byte length. The ID token is not kept.
+#[total]
+pub fn encode_tokens(t: &TokenSet) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.push(TOKENS_VERSION);
+    push_be8(&mut out, t.expires_at);
+    push_be2(&mut out, t.access.len());
+    push_all(&mut out, t.access.as_slice());
+    push_be2(&mut out, t.refresh.len());
+    push_all(&mut out, t.refresh.as_slice());
+    push_be2(&mut out, t.scope.len());
+    push_all(&mut out, t.scope.as_slice());
+    out
+}
+
+/// The 2-byte length at `at` and the field after it, when both are inside `bytes`; and where
+/// the next field starts.
+#[total]
+fn read_field(bytes: &[u8], at: usize) -> Option<(Vec<u8>, usize)> {
+    if at > bytes.len() || bytes.len() - at < 2 {
+        return None;
+    }
+    let len = (bytes[at] as usize) * 256 + bytes[at + 1] as usize;
+    let start = at + 2;
+    if bytes.len() - start < len {
+        return None;
+    }
+    let mut v: Vec<u8> = Vec::new();
+    push_all(&mut v, &bytes[start..start + len]);
+    Some((v, start + len))
+}
+
+/// The token set in a sealed plaintext, with every bound checked again; `None` for anything
+/// `encode_tokens` would not have written.
+#[total]
+pub fn decode_tokens(bytes: &[u8]) -> Option<TokenSet> {
+    if bytes.len() < 9 || bytes[0] != TOKENS_VERSION {
+        return None;
+    }
+    let expires_at = match read_be8(bytes, 1) {
+        Some(v) => v,
+        None => return None,
+    };
+    if expires_at > MAX_TIME + MAX_EXPIRES_IN {
+        return None;
+    }
+    let (access, at) = match read_field(bytes, 9) {
+        Some(f) => f,
+        None => return None,
+    };
+    let (refresh, at) = match read_field(bytes, at) {
+        Some(f) => f,
+        None => return None,
+    };
+    let (scope, at) = match read_field(bytes, at) {
+        Some(f) => f,
+        None => return None,
+    };
+    if at != bytes.len() {
+        return None;
+    }
+    if access.len() == 0 || access.len() > MAX_TOKEN || !all_vschar(access.as_slice()) {
+        return None;
+    }
+    if refresh.len() > MAX_TOKEN || !all_vschar(refresh.as_slice()) {
+        return None;
+    }
+    if scope.len() > MAX_SCOPE_TEXT || !all_scope_text(scope.as_slice()) {
+        return None;
+    }
+    Some(TokenSet { access, refresh, scope, id_token: Vec::new(), expires_at })
+}

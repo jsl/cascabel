@@ -1,0 +1,184 @@
+-- P3 as triples of wasm_spec's program logic (`Triple`, specs/Logic.antt), from Ints.antt.
+-- Checked with no hole of its own; it imports Logic.antt, whose four derived rules are still
+-- named holes, so the standalone check of this file runs with --allow-holes (check-proofs.sh).
+
+from Prim.Native.Nat use ℕ
+from std.Bool use true, not
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+from Rattle.wasm_spec.specs.Syntax use Rel64, Bin64, i64_rel, i64_bin, i64_extend_i32_u, select, call, Module
+from Rattle.wasm_spec.specs.Exec use Val, v64, Machine, machine, bool32
+from RattleIntegers.Integer use ℤ, eqb_ℤ, leb_ℤ
+from Rattle.client_expr.specs use clamp, in_range, ltb_ℤ, op_add, op_sub, op_mul, op_div, op_rem, op_neg, op_min, op_max
+
+from Rattle.wasm_spec.specs.Logic use Triple
+from Rattle.client_wasm.specs.Lemmas.Ints use
+    rep, Fits, HasClamp, HasMul, HasDiv, HasRem, HasSlot,
+    slot_body, neg_slot_body, min_slot_body, max_slot_body,
+    clamp_call, add_run, sub_run, mul_run, div_run, rem_run,
+    neg_run, neg_slot_run, min_run, min_slot_run, max_run, max_slot_run, slot_run,
+    eq_run, ne_run, lt_run, le_run, gt_run, ge_run
+
+-- The same as triples of wasm_spec's program logic (specs/Logic.antt): from any machine whose
+-- stack holds the two operands' i64s, the sequence runs to its end (no trap, no branch out)
+-- and leaves the i64 of the island's result in their place; locals and store are unchanged.
+pub add_triple : (m : Module) (f : ℕ) (hc : HasClamp m f) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st) (i64_bin Bin64.add ∷ call f ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_add a b)) ∷ st) (Machine.locals x) (Machine.store x))
+add_triple m f hc a b st ha hb x p =
+    (15, machine (v64 (rep (op_add a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (add_run m f hc a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub sub_triple : (m : Module) (f : ℕ) (hc : HasClamp m f) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st) (i64_bin Bin64.sub ∷ call f ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_sub a b)) ∷ st) (Machine.locals x) (Machine.store x))
+sub_triple m f hc a b st ha hb x p =
+    (15, machine (v64 (rep (op_sub a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (sub_run m f hc a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub clamp_triple : (m : Module) (f : ℕ) (hc : HasClamp m f) (z : ℤ) (st : List Val) → Fits z
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep z) ∷ st) (call f ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (clamp z)) ∷ st) (Machine.locals x) (Machine.store x))
+clamp_triple m f hc z st h x p =
+    (14, machine (v64 (rep (clamp z)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (clamp_call m f hc z h st (Machine.locals x) (Machine.store x)), refl)
+
+pub mul_triple : (m : Module) (f : ℕ) (hm : HasMul m f) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st) (call f ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_mul a b)) ∷ st) (Machine.locals x) (Machine.store x))
+mul_triple m f hm a b st ha hb x p =
+    (45, machine (v64 (rep (op_mul a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (mul_run m f hm a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub div_triple : (m : Module) (f : ℕ) (hd : HasDiv m f) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st) (call f ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_div a b)) ∷ st) (Machine.locals x) (Machine.store x))
+div_triple m f hd a b st ha hb x p =
+    (8, machine (v64 (rep (op_div a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (div_run m f hd a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub rem_triple : (m : Module) (f : ℕ) (hr : HasRem m f) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st) (call f ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_rem a b)) ∷ st) (Machine.locals x) (Machine.store x))
+rem_triple m f hr a b st ha hb x p =
+    (8, machine (v64 (rep (op_rem a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (rem_run m f hr a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub neg_triple : (m : Module) (a : ℤ) (st : List Val)
+    → in_range a ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep a) ∷ v64 0 ∷ st) (i64_bin Bin64.sub ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_neg a)) ∷ st) (Machine.locals x) (Machine.store x))
+neg_triple m a st ha x p =
+    (1, machine (v64 (rep (op_neg a)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (neg_run m a st (Machine.locals x) (Machine.store x) ha), refl)
+
+pub slot_triple : (m : Module) (frame j : ℕ) (a : ℤ) (st : List Val) → Fits a
+    → Triple m (λ x. (Machine.stack x ≡ st) × HasSlot (Machine.locals x) (Machine.store x) frame j (rep a))
+        (slot_body j)
+        (λ x y. y ≡ machine (v64 (rep a) ∷ st) (Machine.locals x) (Machine.store x))
+slot_triple m frame j a st fa x p =
+    (2, machine (v64 (rep a) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p.0 (slot_run m frame j a st (Machine.locals x) (Machine.store x) fa p.1), refl)
+
+pub neg_slot_triple : (m : Module) (frame ja : ℕ) (a : ℤ) (st : List Val) → in_range a ≡ true
+    → Triple m (λ x. (Machine.stack x ≡ st) × HasSlot (Machine.locals x) (Machine.store x) frame ja (rep a))
+        (neg_slot_body ja)
+        (λ x y. y ≡ machine (v64 (rep (op_neg a)) ∷ st) (Machine.locals x) (Machine.store x))
+neg_slot_triple m frame ja a st ha x p =
+    (4, machine (v64 (rep (op_neg a)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p.0 (neg_slot_run m frame ja a st (Machine.locals x) (Machine.store x) ha p.1), refl)
+
+pub min_triple : (m : Module) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.lt_s ∷ select ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_min a b)) ∷ st) (Machine.locals x) (Machine.store x))
+min_triple m a b st ha hb x p =
+    (2, machine (v64 (rep (op_min a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (min_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub min_slot_triple : (m : Module) (frame ja jb : ℕ) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. (Machine.stack x ≡ st)
+        × HasSlot (Machine.locals x) (Machine.store x) frame ja (rep a)
+        × HasSlot (Machine.locals x) (Machine.store x) frame jb (rep b))
+        (min_slot_body ja jb)
+        (λ x y. y ≡ machine (v64 (rep (op_min a b)) ∷ st) (Machine.locals x) (Machine.store x))
+min_slot_triple m frame ja jb a b st ha hb x p =
+    let (hst , hsa , hsb) = p in
+    (10, machine (v64 (rep (op_min a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw hst (min_slot_run m frame ja jb a b st (Machine.locals x) (Machine.store x) ha hb hsa hsb), refl)
+
+pub max_triple : (m : Module) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.gt_s ∷ select ∷ [])
+        (λ x y. y ≡ machine (v64 (rep (op_max a b)) ∷ st) (Machine.locals x) (Machine.store x))
+max_triple m a b st ha hb x p =
+    (2, machine (v64 (rep (op_max a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (max_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub max_slot_triple : (m : Module) (frame ja jb : ℕ) (a b : ℤ) (st : List Val)
+    → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. (Machine.stack x ≡ st)
+        × HasSlot (Machine.locals x) (Machine.store x) frame ja (rep a)
+        × HasSlot (Machine.locals x) (Machine.store x) frame jb (rep b))
+        (max_slot_body ja jb)
+        (λ x y. y ≡ machine (v64 (rep (op_max a b)) ∷ st) (Machine.locals x) (Machine.store x))
+max_slot_triple m frame ja jb a b st ha hb x p =
+    let (hst , hsa , hsb) = p in
+    (10, machine (v64 (rep (op_max a b)) ∷ st) (Machine.locals x) (Machine.store x),
+     rw hst (max_slot_run m frame ja jb a b st (Machine.locals x) (Machine.store x) ha hb hsa hsb), refl)
+
+pub eq_triple : (m : Module) (a b : ℤ) (st : List Val) → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (eqb_ℤ (clamp a) (clamp b))) ∷ st) (Machine.locals x) (Machine.store x))
+eq_triple m a b st ha hb x p =
+    (2, machine (v64 (bool32 (eqb_ℤ (clamp a) (clamp b))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (eq_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub ne_triple : (m : Module) (a b : ℤ) (st : List Val) → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (not (eqb_ℤ (clamp a) (clamp b)))) ∷ st) (Machine.locals x) (Machine.store x))
+ne_triple m a b st ha hb x p =
+    (2, machine (v64 (bool32 (not (eqb_ℤ (clamp a) (clamp b)))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (ne_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub lt_triple : (m : Module) (a b : ℤ) (st : List Val) → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.lt_s ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (ltb_ℤ (clamp a) (clamp b))) ∷ st) (Machine.locals x) (Machine.store x))
+lt_triple m a b st ha hb x p =
+    (2, machine (v64 (bool32 (ltb_ℤ (clamp a) (clamp b))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (lt_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub le_triple : (m : Module) (a b : ℤ) (st : List Val) → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.le_s ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (leb_ℤ (clamp a) (clamp b))) ∷ st) (Machine.locals x) (Machine.store x))
+le_triple m a b st ha hb x p =
+    (2, machine (v64 (bool32 (leb_ℤ (clamp a) (clamp b))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (le_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub gt_triple : (m : Module) (a b : ℤ) (st : List Val) → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.gt_s ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (ltb_ℤ (clamp b) (clamp a))) ∷ st) (Machine.locals x) (Machine.store x))
+gt_triple m a b st ha hb x p =
+    (2, machine (v64 (bool32 (ltb_ℤ (clamp b) (clamp a))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (gt_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)
+
+pub ge_triple : (m : Module) (a b : ℤ) (st : List Val) → in_range a ≡ true → in_range b ≡ true
+    → Triple m (λ x. Machine.stack x ≡ v64 (rep b) ∷ v64 (rep a) ∷ st)
+        (i64_rel Rel64.ge_s ∷ i64_extend_i32_u ∷ [])
+        (λ x y. y ≡ machine (v64 (bool32 (leb_ℤ (clamp b) (clamp a))) ∷ st) (Machine.locals x) (Machine.store x))
+ge_triple m a b st ha hb x p =
+    (2, machine (v64 (bool32 (leb_ℤ (clamp b) (clamp a))) ∷ st) (Machine.locals x) (Machine.store x),
+     rw p (ge_run m a b st (Machine.locals x) (Machine.store x) ha hb), refl)

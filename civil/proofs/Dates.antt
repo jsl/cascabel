@@ -1,0 +1,164 @@
+-- Answers for Date's invariant (a day number at most 9999-12-31), month arithmetic and ISO weeks.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Dates ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cascabel_civil.crate.needs use
+    date-impl-Date-new-invariant_of-result-goal, date-impl-Date-at_month_index-invariant_of-result-goal,
+    date-impl-Date-add_months-returns-goal, date-impl-Date-add_months-returns-then-n-index-goal,
+    date-impl-Date-sub_months-returns-goal, date-impl-Date-sub_months-returns-then-n-index-goal,
+    date-impl-Date-iso_week-overflow_sub-result-goal, date-impl-Date-iso_week-returns-clause-within-goal,
+    date-impl-Date-iso_week-returns-clause-range-goal
+from Rattle.cascabel_civil.specs.CivilFacts use
+    days_of_le_max, month_bounds, days_of_injective, year_bounds, jan1_closed, week_one_closed
+from std.Path use sym, ap, ◌∙◌
+from Rattle.cascabel_civil.specs.Calendar use days_in_month, days_of, is_valid_date
+from RattleGenerated.Prelude use ℕ, inl, inr, refl, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌, ◌≡◌
+
+pub date-impl-Date-new-invariant_of-result {𝓁} : date-impl-Date-new-invariant_of-result-goal {𝓁}
+date-impl-Date-new-invariant_of-result known =
+  let y = known.args.year in
+  let m = known.args.month in
+  let d = known.args.day in
+  let le = days_of_le_max y m d
+    (known.if-year-lt1.is, known.if-year-gt9999.is, (known.if-month-lt1.is, known.if-month-gt12.is,
+     known.if-day-lt1.is, omega (known.days_in_month.ensures.value, known.if-day-days_in_month.is))) in
+  omega (le, known.day_number.ensures.value)
+
+pub date-impl-Date-at_month_index-invariant_of-result {𝓁} : date-impl-Date-at_month_index-invariant_of-result-goal {𝓁}
+date-impl-Date-at_month_index-invariant_of-result known =
+  let y = known.year.result in
+  let m = known.month.result in
+  let d = known.if-day-last.d in
+  let mb = month_bounds y m (omega (known.month.is)) (omega (known.month.is)) in
+  let dim = known.days_in_month-last.ensures.value in
+  let day_ok : (1 ≤ d) × (d ≤ days_in_month y m) =
+    elim known.if-day-last.branch [
+      inl a ↦ (omega (a.d-is, dim, mb.0), omega (a.d-is, dim))
+    | inr a ↦ (omega (a.d-is, known.requires), omega (a.d-is, a.if-day-last.is, dim))
+    ] in
+  let le = days_of_le_max y m d
+    (omega (known.year.is, known.requires), omega (known.year.is, known.requires), (omega (known.month.is),
+     omega (known.month.is), day_ok.0, day_ok.1)) in
+  omega (le, known.day_number.ensures.value)
+
+-- add_months / sub_months: the date the caller names by (y, m, d) is the one civil_from_days
+-- found, because day numbers name at most one date (days_of_injective).
+
+pub date-impl-Date-add_months-returns {𝓁} : date-impl-Date-add_months-returns-goal {𝓁}
+date-impl-Date-add_months-returns known y m d v same =
+  let f = known.civil_from_days-f.result in
+  let fe = known.civil_from_days-f.ensures in
+  let inj = days_of_injective y m d f.year f.month f.day v.0 v.2 fe.valid.0 fe.valid.2
+    (same ∙ known.fields_of-self.is ∙ sym fe.inverse) in
+  (λ lt. grind (inj, known.index.is, known.at_month_index.ensures.value),
+   λ ge. absurd (omega (inj, known.index.is, known.if-n-index.is, ge)))
+
+pub date-impl-Date-add_months-returns-then-n-index {𝓁} : date-impl-Date-add_months-returns-then-n-index-goal {𝓁}
+date-impl-Date-add_months-returns-then-n-index known y m d v same =
+  let f = known.civil_from_days-f.result in
+  let fe = known.civil_from_days-f.ensures in
+  let inj = days_of_injective y m d f.year f.month f.day v.0 v.2 fe.valid.0 fe.valid.2
+    (same ∙ known.fields_of-self.is ∙ sym fe.inverse) in
+  (λ lt. absurd (omega (inj, known.index.is, known.if-n-index.is, lt)), λ ge. refl)
+
+pub date-impl-Date-sub_months-returns {𝓁} : date-impl-Date-sub_months-returns-goal {𝓁}
+date-impl-Date-sub_months-returns known y m d v same =
+  let f = known.civil_from_days-f.result in
+  let fe = known.civil_from_days-f.ensures in
+  let inj = days_of_injective y m d f.year f.month f.day v.0 v.2 fe.valid.0 fe.valid.2
+    (same ∙ known.fields_of-self.is ∙ sym fe.inverse) in
+  (λ le. grind (inj, known.index.is, known.at_month_index.ensures.value),
+   λ lt. absurd (omega (inj, known.index.is, known.if-n-index.is, lt)))
+
+pub date-impl-Date-sub_months-returns-then-n-index {𝓁} : date-impl-Date-sub_months-returns-then-n-index-goal {𝓁}
+date-impl-Date-sub_months-returns-then-n-index known y m d v same =
+  let f = known.civil_from_days-f.result in
+  let fe = known.civil_from_days-f.ensures in
+  let inj = days_of_injective y m d f.year f.month f.day v.0 v.2 fe.valid.0 fe.valid.2
+    (same ∙ known.fields_of-self.is ∙ sym fe.inverse) in
+  (λ le. absurd (omega (inj, known.index.is, known.if-n-index.is, le)), λ lt. refl)
+
+-- iso_week: with January 1 and each week-one Monday in closed form (march1), every goal is
+-- linear arithmetic with division by constants, which omega decides. The three branches are
+-- "week 1 of this year starts later" (ISO year y - 1), "this year" and "week 1 of next year has
+-- started" (y + 1).
+
+pub date-impl-Date-iso_week-overflow_sub-result {𝓁} : date-impl-Date-iso_week-overflow_sub-result-goal {𝓁}
+date-impl-Date-iso_week-overflow_sub-result known =
+  let r = known.civil_from_days-year.result in
+  let fe = known.civil_from_days-year.ensures in
+  let yb = year_bounds r.year r.month r.day fe.valid in
+  let j0 = jan1_closed r.year fe.valid.0 in
+  let w0 = week_one_closed r.year fe.valid.0 in
+  elim known.if-days-start.branch [
+    inl a ↦
+      let y2 : 2 ≤ r.year = omega (yb.0, j0, w0, fe.inverse, a.if-days-start.is, known.week_one-start.ensures.value) in
+      omega (a.start-is, a.week_one-start-then-days-start.ensures.value, week_one_closed (r.year - 1) (omega y2),
+        yb.0, j0, fe.inverse, y2)
+  | inr a ↦ elim a.if-days-next.branch [
+      inl b ↦ omega (a.start-is, b.start-is, b.if-days-next.is)
+    | inr b ↦ omega (a.start-is, b.start-is, a.if-days-start.is)
+    ]
+  ]
+
+pub date-impl-Date-iso_week-returns-clause-within {𝓁} : date-impl-Date-iso_week-returns-clause-within-goal {𝓁}
+date-impl-Date-iso_week-returns-clause-within known =
+  let r = known.civil_from_days-year.result in
+  let fe = known.civil_from_days-year.ensures in
+  let iy = known.if-days-start.iso_year in
+  let yb = year_bounds r.year r.month r.day fe.valid in
+  let j0 = jan1_closed r.year fe.valid.0 in
+  let j1 = jan1_closed (r.year + 1) (omega fe.valid.0) in
+  let w0 = week_one_closed r.year fe.valid.0 in
+  let w1 = week_one_closed (r.year + 1) (omega fe.valid.0) in
+  elim known.if-days-start.branch [
+    inl a ↦
+      let y2 : 2 ≤ r.year = omega (yb.0, j0, w0, fe.inverse, a.if-days-start.is, known.week_one-start.ensures.value) in
+      let eq : iy ≡ r.year - 1 = omega (a.iso_year-is, a.iso_year.is) in
+      let wa = week_one_closed iy (omega (eq, y2)) in
+      let wb = week_one_closed (iy + 1) (omega (eq, y2)) in
+      (omega (eq, wa, yb.0, j0, fe.inverse, y2, known.fields_of-self.is),
+       omega (eq, wb, w0, a.if-days-start.is, known.week_one-start.ensures.value, known.fields_of-self.is, y2))
+  | inr a ↦ elim a.if-days-next.branch [
+      inl b ↦
+        let eq : iy ≡ r.year + 1 = omega (a.iso_year-is, b.iso_year-is, b.iso_year.is) in
+        let wa = week_one_closed iy (omega (eq, fe.valid.0)) in
+        let wb = week_one_closed (iy + 1) (omega (eq, fe.valid.0)) in
+        (omega (eq, wa, w1, b.if-days-next.is, a.week_one-next.ensures.value, known.fields_of-self.is),
+         omega (eq, wb, j1, yb.1, fe.inverse, known.fields_of-self.is))
+    | inr b ↦
+        let eq : iy ≡ r.year = omega (a.iso_year-is, b.iso_year-is) in
+        let wa = week_one_closed iy (omega (eq, fe.valid.0)) in
+        let wb = week_one_closed (iy + 1) (omega (eq, fe.valid.0)) in
+        (omega (eq, wa, w0, a.if-days-start.is, known.week_one-start.ensures.value, known.fields_of-self.is),
+         omega (eq, wb, w1, b.if-days-next.is, a.week_one-next.ensures.value, known.fields_of-self.is))
+    ]
+  ]
+
+pub date-impl-Date-iso_week-returns-clause-range {𝓁} : date-impl-Date-iso_week-returns-clause-range-goal {𝓁}
+date-impl-Date-iso_week-returns-clause-range known =
+  let r = known.civil_from_days-year.result in
+  let fe = known.civil_from_days-year.ensures in
+  let yb = year_bounds r.year r.month r.day fe.valid in
+  let j0 = jan1_closed r.year fe.valid.0 in
+  let j1 = jan1_closed (r.year + 1) (omega fe.valid.0) in
+  let w0 = week_one_closed r.year fe.valid.0 in
+  let w1 = week_one_closed (r.year + 1) (omega fe.valid.0) in
+  let w2 = week_one_closed (r.year + 1 + 1) (omega fe.valid.0) in
+  let inv = known.invariant_of-self in
+  elim known.if-days-start.branch [
+    inl a ↦
+      let y2 : 2 ≤ r.year = omega (yb.0, j0, w0, fe.inverse, a.if-days-start.is, known.week_one-start.ensures.value) in
+      let wp = week_one_closed (r.year - 1) (omega y2) in
+      omega (a.iso_year-is, a.iso_year.is, a.start-is, a.week_one-start-then-days-start.ensures.value, wp, w0,
+        a.if-days-start.is, known.week_one-start.ensures.value, yb.0, j0, fe.inverse, fe.valid.1, y2)
+  | inr a ↦ elim a.if-days-next.branch [
+      inl b ↦
+        omega (a.iso_year-is, b.iso_year-is, b.iso_year.is, a.start-is, b.start-is, w1, w2,
+          b.if-days-next.is, a.week_one-next.ensures.value, j1, yb.1, fe.inverse, fe.valid.0, fe.valid.1, inv)
+    | inr b ↦
+        omega (a.iso_year-is, b.iso_year-is, a.start-is, b.start-is, w0, w1, a.if-days-start.is,
+          known.week_one-start.ensures.value, b.if-days-next.is, a.week_one-next.ensures.value, fe.valid.0, fe.valid.1)
+    ]
+  ]

@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_http_body: the decisions of streaming a request body of known length (Content-Length)
+# with backpressure: BodyLimit, Pipe (credit, accept, consume, completion, early close),
+# buffered_limit, stream_capacity. Plain Rattle with contracts; a build proves it (PROOF-STATUS.md,
+# status.json). tests/ (self-check, backpressure loop) and broken/ are not part of the crate.
+rattle_library(
+    name = "cascabel_http_body",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

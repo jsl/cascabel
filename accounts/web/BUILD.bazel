@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_accounts_web: the account flows mounted on a secure router with one declaration
+# (`Router::secure(access).account_flows()`), Rust dialect, tested by ../web/tests/e2e_check.rs.
+rattle_library(
+    name = "cascabel_accounts_web",
+    const_eval = True,
+    deps = [
+        "//accounts/shell:cascabel_accounts_shell",
+        "//accounts:cascabel_accounts",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

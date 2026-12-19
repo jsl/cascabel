@@ -1,0 +1,110 @@
+[
+  {
+    "name": "claim takes over a claimed job (valid lease or not)",
+    "file": "src/lib.rt",
+    "old": "if self.state != READY || self.run_at > now || now >= MAX_TIME_MS || lease_ms == 0 {",
+    "new": "if self.state > CLAIMED || self.run_at > now || now >= MAX_TIME_MS || lease_ms == 0 {"
+  },
+  {
+    "name": "claim does not use up an attempt (the stale holder's token would still match)",
+    "file": "src/lib.rt",
+    "old": "            attempts: self.attempts + 1,\n            max_attempts: self.max_attempts,\n            run_at: self.run_at,",
+    "new": "            attempts: self.attempts,\n            max_attempts: self.max_attempts,\n            run_at: self.run_at,"
+  },
+  {
+    "name": "reap ignores the lease's end (reaps a job under a valid lease)",
+    "file": "src/lib.rt",
+    "old": "if self.state != CLAIMED || self.lease_until > now {\n            return *self;",
+    "new": "if self.state != CLAIMED {\n            return *self;"
+  },
+  {
+    "name": "settle ignores the lease token (a late decision overwrites the new holder's)",
+    "file": "src/lib.rt",
+    "old": "if self.state != CLAIMED || self.attempts != decision.attempt {",
+    "new": "if self.state != CLAIMED {"
+  },
+  {
+    "name": "settle retries a job that has no attempt left",
+    "file": "src/lib.rt",
+    "old": "if decision.outcome == 1 && a < m {",
+    "new": "if decision.outcome == 1 {"
+  },
+  {
+    "name": "exponential backoff doubles past the cap",
+    "file": "src/lib.rt",
+    "old": "            if d > self.cap / 2 {\n                d = self.cap;\n            } else {\n                d = d * 2;\n            }",
+    "new": "            d = d * 2;"
+  },
+  {
+    "name": "retry_after may come sooner than the declared backoff",
+    "file": "src/lib.rt",
+    "old": "let delay = if asked > declared { asked } else { declared };",
+    "new": "let delay = asked;"
+  },
+  {
+    "name": "cursor fires missed ticks in a burst (does not move past now)",
+    "file": "src/lib.rt",
+    "old": "        self.next = match schedule.next_after(now) {",
+    "new": "        self.next = match schedule.next_after(tick) {"
+  },
+  {
+    "name": "an interval schedule lands one interval early (never fires)",
+    "file": "src/lib.rt",
+    "old": "let next = (after_ms / self.interval + 1) * self.interval;",
+    "new": "let next = (after_ms / self.interval) * self.interval;"
+  },
+  {
+    "name": "step drops the jobs after the one it changes",
+    "file": "src/lib.rt",
+    "old": "    out.push(transition(&one[0], event));\n    push_jobs(&mut out, tail);",
+    "new": "    out.push(transition(&one[0], event));"
+  },
+  {
+    "name": "census counts a dead job as done",
+    "file": "src/lib.rt",
+    "old": "        } else {\n            c.dead += 1;",
+    "new": "        } else {\n            c.done += 1;"
+  },
+  {
+    "name": "restore accepts a ready job with no attempt left",
+    "file": "src/lib.rt",
+    "old": "        if state == READY && attempts >= max_attempts {\n            return None;\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "valid_key accepts a space (a key could split an HTTP header)",
+    "file": "src/outbox.rt",
+    "old": "(b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95\n",
+    "new": "(b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 32\n"
+  },
+  {
+    "name": "valid_key accepts a 7-byte key",
+    "file": "src/outbox.rt",
+    "old": "if key.len() < MIN_KEY_BYTES || key.len() > MAX_KEY_BYTES {",
+    "new": "if key.len() < MIN_KEY_BYTES - 1 || key.len() > MAX_KEY_BYTES {"
+  },
+  {
+    "name": "dispatch sends a delivered parcel again",
+    "file": "src/outbox.rt",
+    "old": "        if self.delivered {\n            Dispatch::Skip",
+    "new": "        if false {\n            Dispatch::Skip"
+  },
+  {
+    "name": "settle delivers a parcel on a retry decision",
+    "file": "src/outbox.rt",
+    "old": "if self.delivered || decision.outcome() != 0 || now == 0 {",
+    "new": "if self.delivered || decision.outcome() == 2 || now == 0 {"
+  },
+  {
+    "name": "settle un-delivers a delivered parcel on a later failure",
+    "file": "src/outbox.rt",
+    "old": "if self.delivered || decision.outcome() != 0 || now == 0 {\n            return *self;\n        }",
+    "new": "if decision.outcome() != 0 || now == 0 {\n            return Parcel { delivered: false, delivered_at: 0 };\n        }\n        if self.delivered {\n            return *self;\n        }"
+  },
+  {
+    "name": "restore accepts a pending parcel with a delivery time",
+    "file": "src/outbox.rt",
+    "old": "        if delivered_at != 0 {\n            return None;\n        }\n        Some(Parcel { delivered: false, delivered_at: 0 })",
+    "new": "        Some(Parcel { delivered: false, delivered_at: 0 })"
+  }
+]

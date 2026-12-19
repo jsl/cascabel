@@ -1,0 +1,9 @@
+-- Proofs for crate `cascabel_fetch_shell` (Rust dialect, no contracts of its own): the
+-- default tactic, which answers the safety goals the checker raises (here, the `getrandom`
+-- buffer length and `delivery_key`'s 16-byte requirement in `new_delivery`).
+-- Checked by `bazel build //fetch/shell:cascabel_fetch_shell` (see ../../PROOF-STATUS.md).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

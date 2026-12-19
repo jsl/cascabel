@@ -1,0 +1,145 @@
+//! A PostgreSQL ErrorResponse -> `db_query::DbError`, by SQLSTATE and the constraint (`n`),
+//! table (`t`) and column (`c`) fields. Plain Rattle, no IO. Checked by the verified build (PROOF-STATUS.md).
+//!
+//! | SQLSTATE | DbError | entity | name |
+//! |---|---|---|---|
+//! | 55P03 lock_not_available, 40001 serialization_failure, 40P01 deadlock_detected | `Busy` | | |
+//! | 23505 unique_violation | `Constraint Unique` | `t` | the declared `uq_..` index, or "" (the primary key) |
+//! | 23514 check_violation | `Constraint Check` | the entity that declares `n` (a SET NULL action can fail another table's check), else `t` | `n` (`cf_..`/`ck_..`) |
+//! | 23502 not_null_violation | `Constraint NotNull` | `t` | `c` |
+//! | 23503 foreign_key_violation, 23001 restrict_violation | `Constraint ForeignKey` | the statement's entity | "" |
+//! | anything else | `Io` | | the SQLSTATE and message |
+//!
+//! This is exactly what the SQLite backend reports for the same failures (db_sqlite conn.rs,
+//! `map_error`), which the shared conformance and differential suites compare.
+
+use db_schema::{entity_check_name, field_check_name, unique_index_name, EntityDef, Schema};
+use db_query::{ConstraintKind, DbError, Statement};
+use crate::frame::ErrorFields;
+
+#[total]
+fn find<'a>(schema: &'a Schema, name: &str) -> Option<&'a EntityDef> {
+    match schema.find(name) {
+        Some(i) => match schema.entity(i) {
+            Some(d) => Some(d),
+            None => None,
+        },
+        None => None,
+    }
+}
+
+/// The entity that declares the check constraint `name`.
+#[total]
+fn check_owner(schema: &Schema, name: &str) -> Option<String> {
+    let mut e: usize = 0;
+    while e < schema.len() {
+        if let Some(def) = schema.entity(e) {
+            let mut f: usize = 0;
+            while f < def.fields.len() {
+                if field_check_name(def, f).as_bytes() == name.as_bytes() {
+                    return Some(def.name.clone());
+                }
+                f += 1;
+            }
+            let mut k: usize = 0;
+            while k < def.checks.len() {
+                if entity_check_name(def, k).as_bytes() == name.as_bytes() {
+                    return Some(def.name.clone());
+                }
+                k += 1;
+            }
+        }
+        e += 1;
+    }
+    None
+}
+
+/// The declared unique of `def` whose index is `index_name`, as its `uq_..` name; "" for any
+/// other index (the primary key `_pk_<entity>`, or `_pk__cascabel_rebuild` during a rebuild).
+#[total]
+fn unique_name(def: &EntityDef, index_name: &str) -> String {
+    let mut u: usize = 0;
+    while u < def.uniques.len() {
+        let name = unique_index_name(def, u);
+        if name.as_bytes() == index_name.as_bytes() {
+            return name;
+        }
+        u += 1;
+    }
+    String::new()
+}
+
+/// The entity a statement writes or reads, for error reports (as db_sqlite reports it).
+#[total]
+pub fn statement_entity(schema: &Schema, statement: &Statement) -> String {
+    let index = match statement {
+        Statement::CreateTable { entity } => *entity,
+        Statement::CreateUnique { entity, .. } => *entity,
+        Statement::CreateRefIndex { entity, .. } => *entity,
+        Statement::AddColumn { entity, .. } => *entity,
+        Statement::Insert { entity, .. } => *entity,
+        Statement::Update { entity, .. } => *entity,
+        Statement::Delete { entity, .. } => *entity,
+        Statement::Count { entity, .. } => *entity,
+        Statement::Select(select) => select.entity,
+        Statement::DropTable { name } => return name.clone(),
+        Statement::DropIndex { .. } => return String::new(),
+        Statement::MetaInit => return String::from("_cascabel_meta"),
+        Statement::MetaGet => return String::from("_cascabel_meta"),
+        Statement::MetaPut { .. } => return String::from("_cascabel_meta"),
+    };
+    match schema.entity(index) {
+        Some(def) => def.name.clone(),
+        None => String::new(),
+    }
+}
+
+#[total]
+fn io(fields: &ErrorFields) -> DbError {
+    let mut text = String::from("postgres ");
+    text.push_str(&fields.code);
+    text.push_str(": ");
+    text.push_str(&fields.message);
+    DbError::Io(text)
+}
+
+/// Whether SQLSTATE `code` is a foreign-key violation (23503 foreign_key_violation or 23001
+/// restrict_violation). The one place that says so: `map_error` maps it to `Constraint
+/// ForeignKey`, and the evolve executor maps it to `MigrationError::Integrity`.
+#[total]
+pub fn is_fk_violation(code: &[u8]) -> bool {
+    code == b"23503" || code == b"23001"
+}
+
+/// The DbError of an ErrorResponse raised by a statement on `entity` (the statement's entity
+/// name, `statement_entity`).
+#[total]
+pub fn map_error(fields: &ErrorFields, schema: &Schema, entity: &str) -> DbError {
+    let code = fields.code.as_bytes();
+    if code == b"55P03" || code == b"40001" || code == b"40P01" {
+        return DbError::Busy;
+    }
+    if code == b"23505" {
+        let table = if fields.table.is_empty() { String::from(entity) } else { fields.table.clone() };
+        let name = match find(schema, &table) {
+            Some(def) => unique_name(def, &fields.constraint),
+            None => String::new(),
+        };
+        return DbError::Constraint { kind: ConstraintKind::Unique, entity: table, name };
+    }
+    if code == b"23514" {
+        let owner = match check_owner(schema, &fields.constraint) {
+            Some(o) => o,
+            None => if fields.table.is_empty() { String::from(entity) } else { fields.table.clone() },
+        };
+        return DbError::Constraint { kind: ConstraintKind::Check, entity: owner, name: fields.constraint.clone() };
+    }
+    if code == b"23502" {
+        let table = if fields.table.is_empty() { String::from(entity) } else { fields.table.clone() };
+        return DbError::Constraint { kind: ConstraintKind::NotNull, entity: table, name: fields.column.clone() };
+    }
+    if is_fk_violation(code) {
+        return DbError::Constraint { kind: ConstraintKind::ForeignKey, entity: String::from(entity), name: String::new() };
+    }
+    io(fields)
+}

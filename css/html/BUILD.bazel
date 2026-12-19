@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_css_html: the seam between cascabel_css and core's typed HTML. Plain Rattle with
+# contracts: a class attribute made from `ClassAttr` holds exactly the handles' class names
+# (attribute escaping is proved to be the identity on them), and the `<link>` to the checked
+# `.css` asset's fingerprinted URL.
+rattle_library(
+    name = "cascabel_css_html",
+    deps = [
+        "//core:cascabel_core",
+        "//css:cascabel_css",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

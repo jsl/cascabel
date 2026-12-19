@@ -1,0 +1,24 @@
+//! `leb_u32` of client/wasm/src/encode.rt (the body copied unchanged), with the contract that
+//! the bytes it appends are `specs.leb_u v`, which wasm_spec's decoder reads back as `v`.
+
+#![targets("x86_64-linux")]
+
+/// Unsigned LEB128, shortest form.
+#[total]
+pub fn leb_u32(out: &mut Vec<u8>, v: u32)
+    ensures appends { out.new ≡ out.old ++ specs.leb_u v }
+    ensures decodes { specs.U32Decodes v }
+{
+    let mut x = v;
+    let mut more = true;
+    while more {
+        let b = (x & 127) as u8;
+        x = x >> 7;
+        if x == 0 {
+            out.push(b);
+            more = false;
+        } else {
+            out.push(b | 128);
+        }
+    }
+}

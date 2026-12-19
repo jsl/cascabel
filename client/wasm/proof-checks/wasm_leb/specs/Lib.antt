@@ -1,0 +1,89 @@
+-- Specs of crate wasm_leb: `leb_u` (what client_wasm's `leb_u32` appends) and, copied verbatim
+-- from client/wasm_spec/specs/Binary.antt (the trusted reading of the binary format, §5.2.2),
+-- the decoder `uleb`/`u32` it is proved against. The lemmas below are proved (no hole); the
+-- same file is client/wasm_spec/proofs/Leb.antt's unsigned half.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bool use ltb
+from Prim.Native.Nat use bit_and, bit_or
+from native.Bits use two-pow-le-two-pow, bit_and-two-pow-sub-one, bit_or_comm, mul-two-pow-bit_or
+from native.Nat use pow-add
+from std.Bool use cond
+from std.Logic use ◌⊎◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl
+
+abbrev pub Read : Type 0 → Type 0
+Read A = Option (A × List ℕ)
+
+abbrev pub bind : {A B : Type 0} → Read A → (A → List ℕ → Read B) → Read B
+bind none k = none
+bind (some p) k = k p.0 p.1
+
+abbrev pub uleb : ℕ → ℕ → List ℕ → Read ℕ
+uleb zero n bs = none
+uleb (suc k) n [] = none
+uleb (suc k) n (b ∷ rest) =
+    cond (ltb b 128) (cond (ltb b (2 ^ n)) (some (b , rest)) none)
+      (cond (ltb 7 n) (bind (uleb k (n - 7) rest) (λ m rest'. some (128 * m + (b - 128) , rest'))) none)
+
+abbrev pub u32 : List ℕ → Read ℕ
+u32 bs = uleb 5 32 bs
+
+abbrev pub leb_uk : ℕ → ℕ → List ℕ
+leb_uk zero n = n ∷ []
+leb_uk (suc f) n = cond (ltb n 128) (n ∷ []) ((n % 128 + 128) ∷ leb_uk f (n / 128))
+
+abbrev pub leb_u : ℕ → List ℕ
+leb_u n = leb_uk n n
+
+-- 2^N for N ≤ 7 is at most 128.
+small_pow : (N : ℕ) → N ≤ 7 → 2 ^ N ≤ 128
+small_pow N h = two-pow-le-two-pow N 7 h
+
+pub uleb_leb : (k N f n : ℕ) (rest : List ℕ) → 1 ≤ k → N ≤ 7 * k → n < 2 ^ N → n ≤ f
+    → uleb k N (leb_uk f n ++ rest) ≡ some (n , rest)
+uleb_leb zero N f n rest h1 hN hn hf = absurd omega
+uleb_leb (suc k) N zero n rest h1 hN hn hf = grind
+uleb_leb (suc k) N (suc f) n rest h1 hN hn hf =
+    let p7 : 2 ^ N ≤ 128 * 2 ^ (N - 7) ⊎ N ≤ 7 = grind (pow-add 2 (N - 7) 7) in
+    grind (uleb_leb k (N - 7) f (n / 128) rest, small_pow N)
+
+pub u32_leb : (n : ℕ) (rest : List ℕ) → n < 2 ^ 32 → u32 (leb_u n ++ rest) ≡ some (n , rest)
+u32_leb n rest h = uleb_leb 5 32 n n rest omega omega h omega
+
+-- Fuel past the value changes nothing (each step at least halves a value ≥ 128).
+pub leb_uk_fuel : (f g n : ℕ) → n ≤ f → n ≤ g → leb_uk f n ≡ leb_uk g n
+leb_uk_fuel zero g n hf hg = let e : n ≡ 0 = omega in rw e (grind)
+leb_uk_fuel (suc f) zero n hf hg = let e : n ≡ 0 = omega in rw e refl
+leb_uk_fuel (suc f) (suc g) n hf hg = grind (leb_uk_fuel f g (n / 128))
+
+pub leb_u_small : (n : ℕ) → n < 128 → leb_u n ≡ n ∷ []
+leb_u_small zero h = refl
+leb_u_small (suc m) h = grind
+
+pub leb_u_big : (n : ℕ) → 128 ≤ n → leb_u n ≡ (n % 128 + 128) ∷ leb_u (n / 128)
+leb_u_big zero h = absurd omega
+leb_u_big (suc m) h = grind (leb_uk_fuel m (suc m / 128) (suc m / 128))
+
+
+-- What `leb_u32`'s second clause promises: the decoder reads the bytes back.
+abbrev pub U32Decodes : ℕ → Type 0
+U32Decodes v = (rest : List ℕ) → u32 (leb_u v ++ rest) ≡ some (v , rest)
+
+-- The two bit operations of `leb_u32`'s body, as arithmetic.
+pub and127 : (x : ℕ) → bit_and x 127 ≡ x % 128
+and127 x = bit_and-two-pow-sub-one 7 x
+
+pub or128 : (b : ℕ) → b < 128 → bit_or b 128 ≡ b + 128
+or128 b h = rw (bit_or_comm b 128) (rw (mul-two-pow-bit_or 7 1 b h) omega)
+
+-- One iteration of `leb_u32`'s loop: from "written ++ leb_u x = the whole", what the two
+-- branches append keep the loop's invariant.
+pub leb_step : (init o : List ℕ) (x v : ℕ) → o ++ leb_u x ≡ init ++ leb_u v
+    → ((x / 128 ≡ 0) → o ++ (x % 128 ∷ []) ≡ init ++ leb_u v)
+    × (((x / 128 ≡ 0) → ⊥) → (o ++ ((x % 128 + 128) ∷ [])) ++ leb_u (x / 128) ≡ init ++ leb_u v)
+leb_step init o x v h =
+    ( λ z. let e : x % 128 ≡ x = omega in rw (e, ← leb_u_small x omega) h
+    , λ nz. rw (append_assoc o ((x % 128 + 128) ∷ []) (leb_u (x / 128)), ← leb_u_big x omega) h )

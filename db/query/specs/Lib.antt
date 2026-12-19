@@ -1,0 +1,804 @@
+-- The vocabulary of db_query's contracts. Contracts call these `specs.NAME`.
+--
+-- It imports the crate's generated types, so it is checked by the Rattle build, not on its own.
+--
+-- What is modelled here, and checked (with proofs/SpecFacts.antt):
+-- * A spec-level FILTER RENDERER. SQL is a list of tokens, and a token is a keyword (a fixed
+--   code), a quoted identifier, or a placeholder `?k`. There is no token that carries a value:
+--   in the model, a value cannot reach the SQL text by construction, and Q2 states and proves
+--   that two filters of the same shape render the same token list.
+-- * `shape`: a filter with each value erased to its storage class and each In list to its length.
+-- * Q1 for filters: the placeholders of `render names f k` are k, k+1, .., k + nparams f - 1.
+-- * Q4: every identifier token is "id" or one of the entity's column names, so if those satisfy
+--   `is_identifier` (which excludes `"`), quoting cannot be escaped.
+--
+-- Modelling choices: the code's n-ary And/Or are folded into binary `fand`/`ffor` with `fall`
+-- (empty And, rendered `1`) and `fnone` (empty Or, rendered `0`). A `Real` carries a natural
+-- number (its bits); no value is ever inspected by the renderer. Column `Field(i)` out of range
+-- renders as "id", as `render::push_col` does (statement_check refuses it first).
+--
+-- The token model is the first draft's; it is still checked (proofs/SpecFacts.antt), but the
+-- contracts in src/*.rt are stated against the byte-level SQL spec further down
+-- (`statement_sql`, `filter_sql`, ...), which is what the code is proved to print.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+from Rattle.db_query.types use ast-Col, ast-Dir, ast-Select, ast-Statement
+from RattleIntegers.Integer use pos, negsuc
+from RattleGenerated.Prelude use ℤ, Option, None, Some
+from Rattle.db_schema.types use
+    def-EntityDef, def-FieldDef, def-FieldType, def-UniqueDef, def-NamedCheck, value-Value, check-CmpOp,
+    check-Operand, check-Check, check-Check-list, check-Check-list-nil, check-Check-list-cons
+from Rattle.core.specs.Numbers.Decimal use of_natural, digit
+from native.List use length, get_elem?
+from Rattle.db_schema.specs use entity_at
+use Rattle.db_schema.specs as schema_specs
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.db_query.types use error-DbError, migrate-Step, ast-Filter, ast-Filter-list, ast-Filter-list-nil, ast-Filter-list-cons
+from Rattle.db_query.types use evolve-Ack, evolve-PlanStep, evolve-Op, evolve-Rebuild, evolve-Source
+use Rattle.core.specs.Traits.Cmp as cmp_specs
+
+-- ---- Values, columns, filters ---------------------------------------------------------------
+
+pub data Val : Type 0 where
+  vnull : Val
+  vint : ℕ → Val
+  vreal : ℕ → Val
+  vtext : List ℕ → Val
+  vblob : List ℕ → Val
+
+-- A storage class; `knull` for Null (statement_check refuses it in filters).
+pub data Cls : Type 0 where
+  knull : Cls
+  kint : Cls
+  kreal : Cls
+  ktext : Cls
+  kblob : Cls
+
+abbrev pub cls : Val → Cls
+cls vnull = knull
+cls (vint _) = kint
+cls (vreal _) = kreal
+cls (vtext _) = ktext
+cls (vblob _) = kblob
+
+pub data Col : Type 0 where
+  cid : Col
+  cfield : ℕ → Col
+
+pub data Op : Type 0 where
+  op_eq : Op
+  op_ne : Op
+  op_lt : Op
+  op_le : Op
+  op_gt : Op
+  op_ge : Op
+
+pub data Flt : Type 0 where
+  fall : Flt
+  fnone : Flt
+  fcmp : Col → Op → Val → Flt
+  fin : Col → List Val → Flt
+  fisnull : Col → Flt
+  fnotnull : Col → Flt
+  fand : Flt → Flt → Flt
+  ffor : Flt → Flt → Flt
+  fnot : Flt → Flt
+
+-- ---- Shapes ---------------------------------------------------------------------------------
+
+pub data Shape : Type 0 where
+  sall : Shape
+  snone : Shape
+  scmp : Col → Op → Cls → Shape
+  sin : Col → List Cls → Shape
+  sisnull : Col → Shape
+  snotnull : Col → Shape
+  sand : Shape → Shape → Shape
+  sor : Shape → Shape → Shape
+  snot : Shape → Shape
+
+abbrev pub classes : List Val → List Cls
+classes [] = []
+classes (v ∷ vs) = cls v ∷ classes vs
+
+-- Each value erased to its storage class; an In list keeps only its classes (so its length).
+abbrev pub shape : Flt → Shape
+shape fall = sall
+shape fnone = snone
+shape (fcmp c o v) = scmp c o (cls v)
+shape (fin c vs) = sin c (classes vs)
+shape (fisnull c) = sisnull c
+shape (fnotnull c) = snotnull c
+shape (fand a b) = sand (shape a) (shape b)
+shape (ffor a b) = sor (shape a) (shape b)
+shape (fnot a) = snot (shape a)
+
+-- ---- Tokens and the renderer ----------------------------------------------------------------
+
+-- Fixed keyword and punctuation codes.
+abbrev pub k_one : ℕ
+k_one = 1
+abbrev pub k_zero : ℕ
+k_zero = 2
+abbrev pub k_lp : ℕ
+k_lp = 3
+abbrev pub k_rp : ℕ
+k_rp = 4
+abbrev pub k_and : ℕ
+k_and = 5
+abbrev pub k_or : ℕ
+k_or = 6
+abbrev pub k_not : ℕ
+k_not = 7
+abbrev pub k_in : ℕ
+k_in = 8
+abbrev pub k_comma : ℕ
+k_comma = 9
+abbrev pub k_is_null : ℕ
+k_is_null = 10
+abbrev pub k_is_not_null : ℕ
+k_is_not_null = 11
+
+-- No constructor holds a value: the only data in SQL are keywords, identifiers and indices.
+pub data Tok : Type 0 where
+  kw : ℕ → Tok
+  ident : List ℕ → Tok
+  param : ℕ → Tok
+
+abbrev pub op_code : Op → ℕ
+op_code op_eq = 20
+op_code op_ne = 21
+op_code op_lt = 22
+op_code op_le = 23
+op_code op_gt = 24
+op_code op_ge = 25
+
+-- "id"
+abbrev pub id_name : List ℕ
+id_name = 105 ∷ 100 ∷ []
+
+abbrev pub nth_or : List ℕ → List (List ℕ) → ℕ → List ℕ
+nth_or d [] _ = d
+nth_or d (n ∷ ns) zero = n
+nth_or d (n ∷ ns) (suc i) = nth_or d ns i
+
+abbrev pub col_tok : List (List ℕ) → Col → Tok
+col_tok names cid = ident id_name
+col_tok names (cfield i) = ident (nth_or id_name names i)
+
+abbrev pub nvals : List Val → ℕ
+nvals [] = 0
+nvals (v ∷ vs) = suc (nvals vs)
+
+abbrev pub nparams : Flt → ℕ
+nparams fall = 0
+nparams fnone = 0
+nparams (fcmp c o v) = 1
+nparams (fin c vs) = nvals vs
+nparams (fisnull c) = 0
+nparams (fnotnull c) = 0
+nparams (fand a b) = nparams a + nparams b
+nparams (ffor a b) = nparams a + nparams b
+nparams (fnot a) = nparams a
+
+-- `?k, ?k+1, ...` for an In list (comma-separated).
+abbrev pub in_params : ℕ → List Val → List Tok
+in_params k [] = []
+in_params k (v ∷ []) = param k ∷ []
+in_params k (v ∷ (w ∷ ws)) = param k ∷ kw k_comma ∷ in_params (suc k) (w ∷ ws)
+
+-- `render names f k`: the tokens of filter `f` whose first placeholder is `?k`.
+abbrev pub render : List (List ℕ) → Flt → ℕ → List Tok
+render names fall k = kw k_one ∷ []
+render names fnone k = kw k_zero ∷ []
+render names (fcmp c o v) k = kw k_lp ∷ col_tok names c ∷ kw (op_code o) ∷ param k ∷ kw k_rp ∷ []
+render names (fin c vs) k = kw k_lp ∷ col_tok names c ∷ kw k_in ∷ kw k_lp ∷ (in_params k vs ++ (kw k_rp ∷ kw k_rp ∷ []))
+render names (fisnull c) k = kw k_lp ∷ col_tok names c ∷ kw k_is_null ∷ kw k_rp ∷ []
+render names (fnotnull c) k = kw k_lp ∷ col_tok names c ∷ kw k_is_not_null ∷ kw k_rp ∷ []
+render names (fand a b) k = kw k_lp ∷ (render names a k ++ (kw k_and ∷ (render names b (k + nparams a) ++ (kw k_rp ∷ []))))
+render names (ffor a b) k = kw k_lp ∷ (render names a k ++ (kw k_or ∷ (render names b (k + nparams a) ++ (kw k_rp ∷ []))))
+render names (fnot a) k = kw k_lp ∷ (kw k_not ∷ (render names a k ++ (kw k_rp ∷ [])))
+
+-- The same renderer, run on a shape. Q2 says `render` factors through it.
+abbrev pub ncls : List Cls → ℕ
+ncls [] = 0
+ncls (c ∷ cs) = suc (ncls cs)
+
+abbrev pub sparams : Shape → ℕ
+sparams sall = 0
+sparams snone = 0
+sparams (scmp c o t) = 1
+sparams (sin c cs) = ncls cs
+sparams (sisnull c) = 0
+sparams (snotnull c) = 0
+sparams (sand a b) = sparams a + sparams b
+sparams (sor a b) = sparams a + sparams b
+sparams (snot a) = sparams a
+
+abbrev pub sin_params : ℕ → List Cls → List Tok
+sin_params k [] = []
+sin_params k (c ∷ []) = param k ∷ []
+sin_params k (c ∷ (d ∷ ds)) = param k ∷ kw k_comma ∷ sin_params (suc k) (d ∷ ds)
+
+abbrev pub srender : List (List ℕ) → Shape → ℕ → List Tok
+srender names sall k = kw k_one ∷ []
+srender names snone k = kw k_zero ∷ []
+srender names (scmp c o t) k = kw k_lp ∷ col_tok names c ∷ kw (op_code o) ∷ param k ∷ kw k_rp ∷ []
+srender names (sin c cs) k = kw k_lp ∷ col_tok names c ∷ kw k_in ∷ kw k_lp ∷ (sin_params k cs ++ (kw k_rp ∷ kw k_rp ∷ []))
+srender names (sisnull c) k = kw k_lp ∷ col_tok names c ∷ kw k_is_null ∷ kw k_rp ∷ []
+srender names (snotnull c) k = kw k_lp ∷ col_tok names c ∷ kw k_is_not_null ∷ kw k_rp ∷ []
+srender names (sand a b) k = kw k_lp ∷ (srender names a k ++ (kw k_and ∷ (srender names b (k + sparams a) ++ (kw k_rp ∷ []))))
+srender names (sor a b) k = kw k_lp ∷ (srender names a k ++ (kw k_or ∷ (srender names b (k + sparams a) ++ (kw k_rp ∷ []))))
+srender names (snot a) k = kw k_lp ∷ (kw k_not ∷ (srender names a k ++ (kw k_rp ∷ [])))
+
+-- ---- Placeholders (Q1) ----------------------------------------------------------------------
+
+abbrev pub params_of : List Tok → List ℕ
+params_of [] = []
+params_of (kw _ ∷ ts) = params_of ts
+params_of (ident _ ∷ ts) = params_of ts
+params_of (param k ∷ ts) = k ∷ params_of ts
+
+-- k, k+1, ..., k+n-1
+abbrev pub range : ℕ → ℕ → List ℕ
+range k zero = []
+range k (suc n) = k ∷ range (suc k) n
+
+-- ---- Identifiers (Q4) -----------------------------------------------------------------------
+
+-- [a-z0-9_]
+abbrev pub ident_byte : ℕ → Bool
+ident_byte b = (leb 97 b && leb b 122) || (leb 48 b && leb b 57) || eqb b 95
+
+abbrev pub ident_rest : List ℕ → Bool
+ident_rest [] = true
+ident_rest (b ∷ bs) = ident_byte b && ident_rest bs
+
+-- [a-z][a-z0-9_]* (the byte-length cap of `is_identifier` is left out: it does not matter here).
+abbrev pub is_identifier : List ℕ → Bool
+is_identifier [] = false
+is_identifier (b ∷ bs) = (leb 97 b && leb b 122) && ident_rest bs
+
+abbrev pub all_ident : List (List ℕ) → Bool
+all_ident [] = true
+all_ident (n ∷ ns) = is_identifier n && all_ident ns
+
+-- Every identifier token is an identifier.
+abbrev pub toks_ok : List Tok → Bool
+toks_ok [] = true
+toks_ok (kw _ ∷ ts) = toks_ok ts
+toks_ok (ident n ∷ ts) = is_identifier n && toks_ok ts
+toks_ok (param _ ∷ ts) = toks_ok ts
+
+abbrev pub has_byte : ℕ → List ℕ → Bool
+has_byte c [] = false
+has_byte c (b ∷ bs) = eqb b c || has_byte c bs
+
+-- ---- Bridge: the predicates the contracts in src/*.rt name --------------------------------------
+
+abbrev pub is_busy : error-DbError → Bool
+is_busy error-DbError.Busy = true
+is_busy e = false
+
+abbrev pub destructive : migrate-Step → Bool
+destructive (migrate-Step.DropIndex n) = true
+destructive (migrate-Step.DropTable n) = true
+destructive s = false
+
+abbrev pub none_destructive : List migrate-Step → Bool
+none_destructive [] = true
+none_destructive (s ∷ ss) = not (destructive s) && none_destructive ss
+
+-- ---- Sizes, for total recursion over filters and checks ----------------------------------------
+
+abbrev mutual
+  pub filter_size : ast-Filter → ℕ
+  filter_size (ast-Filter.And parts) = suc (filters_size parts)
+  filter_size (ast-Filter.Or parts) = suc (filters_size parts)
+  filter_size (ast-Filter.Not inner) = suc (filter_size inner)
+  filter_size f = 1
+
+  pub filters_size : ast-Filter-list → ℕ
+  filters_size ast-Filter-list-nil = 0
+  filters_size (ast-Filter-list-cons f fs) = filter_size f + filters_size fs
+
+abbrev pub fsizes : List ast-Filter → ℕ
+fsizes [] = 0
+fsizes (f ∷ fs) = filter_size f + fsizes fs
+
+-- ---- The SQL text of a filter (Q2, Q3 for filters) ----------------------------------------------
+--
+-- `filter_sql d f k` is the text `emit_filter` appends for filter `f` of entity `d` when `k`
+-- parameters are already bound, and `filter_values f` the values it binds, left to right. The
+-- text never looks at a value: a value only moves the placeholder count on (see `blank` and
+-- proofs/Render.antt for the non-interference statement).
+
+-- `"name"`
+abbrev pub quoted : List ℕ → List ℕ
+quoted n = 34 ∷ n ++ (34 ∷ [])
+
+-- The name of field i; "id" out of range, as `push_col` does (statement_check refuses that).
+abbrev pub name_at : List def-FieldDef → ℕ → List ℕ
+name_at [] i = (105 ∷ 100 ∷ [])
+name_at (f ∷ fs) zero = f.name
+name_at (f ∷ fs) (suc i) = name_at fs i
+
+abbrev pub col_sql : def-EntityDef → ast-Col → List ℕ
+col_sql d ast-Col.Id = quoted (105 ∷ 100 ∷ [])
+col_sql d (ast-Col.Field i) = quoted (name_at d.fields i)
+
+-- `?n` for the parameter after k bound ones.
+abbrev pub param_sql : ℕ → List ℕ
+param_sql k = 63 ∷ of_natural (suc k)
+
+abbrev pub op_sql : check-CmpOp → List ℕ
+op_sql check-CmpOp.Eq = (61 ∷ [])
+op_sql check-CmpOp.Ne = (60 ∷ 62 ∷ [])
+op_sql check-CmpOp.Lt = (60 ∷ [])
+op_sql check-CmpOp.Le = (60 ∷ 61 ∷ [])
+op_sql check-CmpOp.Gt = (62 ∷ [])
+op_sql check-CmpOp.Ge = (62 ∷ 61 ∷ [])
+
+-- The comma-separated placeholders of an In list (`first` says no comma yet).
+abbrev pub in_sql : Bool → List value-Value → ℕ → List ℕ
+in_sql first [] k = []
+in_sql first (v ∷ vs) k = cond first [] (44 ∷ 32 ∷ []) ++ param_sql k ++ in_sql false vs (suc k)
+
+-- Used only by a planted-bug check (bin/query-muts.json): the bytes of a Text value.
+abbrev pub val_text : value-Value → List ℕ
+val_text (value-Value.Text s) = s
+val_text v = []
+
+abbrev mutual
+  pub filter_values : ast-Filter → List value-Value
+  filter_values (ast-Filter.Cmp c o v) = v ∷ []
+  filter_values (ast-Filter.In c vs) = vs
+  filter_values (ast-Filter.And ps) = filters_values ps
+  filter_values (ast-Filter.Or ps) = filters_values ps
+  filter_values (ast-Filter.Not f) = filter_values f
+  filter_values f = []
+
+  pub filters_values : ast-Filter-list → List value-Value
+  filters_values ast-Filter-list-nil = []
+  filters_values (ast-Filter-list-cons f fs) = filter_values f ++ filters_values fs
+
+abbrev mutual
+  pub filter_sql : def-EntityDef → ast-Filter → ℕ → List ℕ
+  filter_sql d ast-Filter.All k = (49 ∷ [])
+  filter_sql d (ast-Filter.Cmp c o v) k =
+    40 ∷ col_sql d c ++ (32 ∷ op_sql o ++ (32 ∷ param_sql k ++ (41 ∷ [])))
+  filter_sql d (ast-Filter.In c vs) k = 40 ∷ col_sql d c ++ ((32 ∷ 73 ∷ 78 ∷ 32 ∷ 40 ∷ []) ++ in_sql true vs k ++ (41 ∷ 41 ∷ []))
+  filter_sql d (ast-Filter.IsNull c) k = 40 ∷ col_sql d c ++ (32 ∷ 73 ∷ 83 ∷ 32 ∷ 78 ∷ 85 ∷ 76 ∷ 76 ∷ 41 ∷ [])
+  filter_sql d (ast-Filter.NotNull c) k = 40 ∷ col_sql d c ++ (32 ∷ 73 ∷ 83 ∷ 32 ∷ 78 ∷ 79 ∷ 84 ∷ 32 ∷ 78 ∷ 85 ∷ 76 ∷ 76 ∷ 41 ∷ [])
+  filter_sql d (ast-Filter.And ps) k = junction_sql d (32 ∷ 65 ∷ 78 ∷ 68 ∷ 32 ∷ []) 49 ps k
+  filter_sql d (ast-Filter.Or ps) k = junction_sql d (32 ∷ 79 ∷ 82 ∷ 32 ∷ []) 48 ps k
+  filter_sql d (ast-Filter.Not f) k = (40 ∷ 78 ∷ 79 ∷ 84 ∷ 32 ∷ []) ++ filter_sql d f k ++ (41 ∷ [])
+
+  -- `empty` (one ASCII char) for no parts, else the parts in parentheses joined by `j`.
+  pub junction_sql : def-EntityDef → List ℕ → ℕ → ast-Filter-list → ℕ → List ℕ
+  junction_sql d j e ast-Filter-list-nil k = encode e
+  junction_sql d j e (ast-Filter-list-cons p ps) k =
+    40 ∷ filter_sql d p k ++ (sep_sql d j ps (k + length (filter_values p)) ++ (41 ∷ []))
+
+  -- The parts after the first, each after `j`.
+  pub sep_sql : def-EntityDef → List ℕ → ast-Filter-list → ℕ → List ℕ
+  sep_sql d j ast-Filter-list-nil k = []
+  sep_sql d j (ast-Filter-list-cons p ps) k =
+    j ++ filter_sql d p k ++ sep_sql d j ps (k + length (filter_values p))
+
+-- The same over the list that a `Vec<Filter>` is in code.
+abbrev pub values_list : List ast-Filter → List value-Value
+values_list [] = []
+values_list (f ∷ fs) = filter_values f ++ values_list fs
+
+abbrev pub sep_list : def-EntityDef → List ℕ → Bool → List ast-Filter → ℕ → List ℕ
+sep_list d j first [] k = []
+sep_list d j first (p ∷ ps) k = cond first [] j ++ filter_sql d p k ++ sep_list d j false ps (k + length (filter_values p))
+
+abbrev pub junction_list : def-EntityDef → List ℕ → ℕ → List ast-Filter → ℕ → List ℕ
+junction_list d j e [] k = encode e
+junction_list d j e (p ∷ ps) k = 40 ∷ sep_list d j true (p ∷ ps) k ++ (41 ∷ [])
+
+abbrev pub dec : ℕ → List ℕ
+dec n = of_natural n
+
+abbrev pub digit_text : ℕ → List ℕ
+digit_text d = digit d ∷ []
+
+abbrev pub enc : ℕ → List ℕ
+enc c = encode c
+
+-- ---- The SQL text of the data statements (Q2, Q3) -----------------------------------------------
+
+abbrev pub names_sql : Bool → List def-FieldDef → List ℕ
+names_sql first [] = []
+names_sql first (f ∷ fs) = cond first [] (44 ∷ 32 ∷ []) ++ quoted f.name ++ names_sql false fs
+
+abbrev pub insert_sql : def-EntityDef → List value-Value → ℕ → List ℕ
+insert_sql d vs k = (73 ∷ 78 ∷ 83 ∷ 69 ∷ 82 ∷ 84 ∷ 32 ∷ 73 ∷ 78 ∷ 84 ∷ 79 ∷ 32 ∷ []) ++ quoted d.name ++ ((32 ∷ 40 ∷ []) ++ names_sql true d.fields
+  ++ ((41 ∷ 32 ∷ 86 ∷ 65 ∷ 76 ∷ 85 ∷ 69 ∷ 83 ∷ 32 ∷ 40 ∷ []) ++ in_sql true vs k ++ (41 ∷ [])))
+
+-- The values an Update binds for its fields: one per field, as far as both lists go.
+abbrev pub zipped : List def-FieldDef → List value-Value → List value-Value
+zipped [] vs = []
+zipped (f ∷ fs) [] = []
+zipped (f ∷ fs) (v ∷ vs) = v ∷ zipped fs vs
+
+abbrev pub set_sql : Bool → List def-FieldDef → List value-Value → ℕ → List ℕ
+set_sql first [] vs k = []
+set_sql first (f ∷ fs) [] k = []
+set_sql first (f ∷ fs) (v ∷ vs) k = cond first [] (44 ∷ 32 ∷ []) ++ quoted f.name ++ ((32 ∷ 61 ∷ 32 ∷ []) ++ param_sql k ++ set_sql false fs vs (suc k))
+
+abbrev pub update_sql : def-EntityDef → List value-Value → ℕ → List ℕ
+update_sql d vs k = (85 ∷ 80 ∷ 68 ∷ 65 ∷ 84 ∷ 69 ∷ 32 ∷ []) ++ quoted d.name ++ ((32 ∷ 83 ∷ 69 ∷ 84 ∷ 32 ∷ []) ++ set_sql true d.fields vs k
+  ++ ((32 ∷ 87 ∷ 72 ∷ 69 ∷ 82 ∷ 69 ∷ 32 ∷ 34 ∷ 105 ∷ 100 ∷ 34 ∷ 32 ∷ 61 ∷ 32 ∷ []) ++ param_sql (k + length (zipped d.fields vs))))
+
+abbrev pub delete_sql : def-EntityDef → ast-Filter → ℕ → List ℕ
+delete_sql d f k = (68 ∷ 69 ∷ 76 ∷ 69 ∷ 84 ∷ 69 ∷ 32 ∷ 70 ∷ 82 ∷ 79 ∷ 77 ∷ 32 ∷ []) ++ quoted d.name ++ ((32 ∷ 87 ∷ 72 ∷ 69 ∷ 82 ∷ 69 ∷ 32 ∷ []) ++ filter_sql d f k)
+
+abbrev pub count_sql : def-EntityDef → ast-Filter → ℕ → List ℕ
+count_sql d f k = (83 ∷ 69 ∷ 76 ∷ 69 ∷ 67 ∷ 84 ∷ 32 ∷ 67 ∷ 79 ∷ 85 ∷ 78 ∷ 84 ∷ 40 ∷ 42 ∷ 41 ∷ 32 ∷ 70 ∷ 82 ∷ 79 ∷ 77 ∷ 32 ∷ []) ++ quoted d.name ++ ((32 ∷ 87 ∷ 72 ∷ 69 ∷ 82 ∷ 69 ∷ 32 ∷ []) ++ filter_sql d f k)
+
+abbrev pub cols_sql : List def-FieldDef → List ℕ
+cols_sql [] = []
+cols_sql (f ∷ fs) = (44 ∷ 32 ∷ []) ++ quoted f.name ++ cols_sql fs
+
+abbrev pub dir_sql : ast-Dir → List ℕ
+dir_sql ast-Dir.Asc = (32 ∷ 65 ∷ 83 ∷ 67 ∷ 44 ∷ 32 ∷ [])
+dir_sql ast-Dir.Desc = (32 ∷ 68 ∷ 69 ∷ 83 ∷ 67 ∷ 44 ∷ 32 ∷ [])
+
+-- LIMIT and OFFSET as bound: no limit (or one above i64::MAX, which statement_check refuses) is -1.
+abbrev pub limit_value : Option ℕ → ℤ
+limit_value None = negsuc 0
+limit_value (Some n) = cond (leb n 9223372036854775807) (pos n) (negsuc 0)
+
+abbrev pub offset_value : ℕ → ℤ
+offset_value n = cond (leb n 9223372036854775807) (pos n) (pos 0)
+
+abbrev pub id_value : ℤ → value-Value
+id_value z = value-Value.Int z
+
+
+abbrev pub order_sql : def-EntityDef → List (ast-Col × ast-Dir) → List ℕ
+order_sql d [] = []
+order_sql d ((c , o) ∷ os) = col_sql d c ++ dir_sql o ++ order_sql d os
+
+abbrev pub select_sql : def-EntityDef → ast-Select → ℕ → List ℕ
+select_sql d s k =
+  let k1 = k + length (filter_values s.filter) in
+  (83 ∷ 69 ∷ 76 ∷ 69 ∷ 67 ∷ 84 ∷ 32 ∷ 34 ∷ 105 ∷ 100 ∷ 34 ∷ []) ++ cols_sql d.fields ++ ((32 ∷ 70 ∷ 82 ∷ 79 ∷ 77 ∷ 32 ∷ []) ++ quoted d.name ++ ((32 ∷ 87 ∷ 72 ∷ 69 ∷ 82 ∷ 69 ∷ 32 ∷ []) ++ filter_sql d s.filter k
+    ++ ((32 ∷ 79 ∷ 82 ∷ 68 ∷ 69 ∷ 82 ∷ 32 ∷ 66 ∷ 89 ∷ 32 ∷ []) ++ order_sql d s.order ++ ((34 ∷ 105 ∷ 100 ∷ 34 ∷ 32 ∷ 65 ∷ 83 ∷ 67 ∷ 32 ∷ 76 ∷ 73 ∷ 77 ∷ 73 ∷ 84 ∷ 32 ∷ []) ++ param_sql k1 ++ ((32 ∷ 79 ∷ 70 ∷ 70 ∷ 83 ∷ 69 ∷ 84 ∷ 32 ∷ []) ++ param_sql (suc k1))))))
+
+abbrev pub select_values : ast-Select → List value-Value
+select_values s = filter_values s.filter ++ (value-Value.Int (limit_value s.limit) ∷ value-Value.Int (offset_value s.offset) ∷ [])
+
+-- ---- Statements -----------------------------------------------------------------------------------
+
+abbrev pub is_data : ast-Statement → Bool
+is_data (ast-Statement.Insert e vs) = true
+is_data (ast-Statement.Update e id vs) = true
+is_data (ast-Statement.Delete e f) = true
+is_data (ast-Statement.Select s) = true
+is_data (ast-Statement.Count e f) = true
+is_data st = false
+
+abbrev pub with_entity : {A : Type 0} → A → Option def-EntityDef → (def-EntityDef → A) → A
+with_entity z None k = z
+with_entity z (Some d) k = k d
+
+-- The SQL `emit` appends for a data statement when k parameters are already bound ([] when the
+-- entity index is out of range, which statement_check refuses).
+abbrev pub statement_sql : List def-EntityDef → ast-Statement → ℕ → List ℕ
+statement_sql es (ast-Statement.Insert e vs) k = with_entity [] (entity_at es e) (λ d. insert_sql d vs k)
+statement_sql es (ast-Statement.Update e id vs) k = with_entity [] (entity_at es e) (λ d. update_sql d vs k)
+statement_sql es (ast-Statement.Delete e f) k = with_entity [] (entity_at es e) (λ d. delete_sql d f k)
+statement_sql es (ast-Statement.Select s) k = with_entity [] (entity_at es s.entity) (λ d. select_sql d s k)
+statement_sql es (ast-Statement.Count e f) k = with_entity [] (entity_at es e) (λ d. count_sql d f k)
+statement_sql es st k = []
+
+-- The values `emit` binds for a data statement.
+abbrev pub statement_params : List def-EntityDef → ast-Statement → List value-Value
+statement_params es (ast-Statement.Insert e vs) = with_entity [] (entity_at es e) (λ d. vs)
+statement_params es (ast-Statement.Update e id vs) = with_entity [] (entity_at es e) (λ d. zipped d.fields vs ++ (id_value id ∷ []))
+statement_params es (ast-Statement.Delete e f) = with_entity [] (entity_at es e) (λ d. filter_values f)
+statement_params es (ast-Statement.Select s) = with_entity [] (entity_at es s.entity) (λ d. select_values s)
+statement_params es (ast-Statement.Count e f) = with_entity [] (entity_at es e) (λ d. filter_values f)
+statement_params es st = []
+
+-- Q3: the values of a statement, left to right, then the id (Update) or LIMIT and OFFSET (Select).
+abbrev pub statement_values : ast-Statement → List value-Value
+statement_values (ast-Statement.Insert e vs) = vs
+statement_values (ast-Statement.Update e id vs) = vs ++ (id_value id ∷ [])
+statement_values (ast-Statement.Delete e f) = filter_values f
+statement_values (ast-Statement.Select s) = filter_values s.filter ++ (value-Value.Int (limit_value s.limit) ∷ value-Value.Int (offset_value s.offset) ∷ [])
+statement_values (ast-Statement.Count e f) = filter_values f
+statement_values st = []
+
+-- What statement_check's Ok tells about a data statement: its entity exists and an Insert or
+-- Update has one value per field.
+abbrev pub fits_values : Option def-EntityDef → List value-Value → Bool
+fits_values None vs = false
+fits_values (Some d) vs = eqb (length vs) (length d.fields)
+
+abbrev pub has_entity : Option def-EntityDef → Bool
+has_entity None = false
+has_entity (Some d) = true
+
+abbrev pub data_fits : List def-EntityDef → ast-Statement → Bool
+data_fits es (ast-Statement.Insert e vs) = fits_values (entity_at es e) vs
+data_fits es (ast-Statement.Update e id vs) = fits_values (entity_at es e) vs
+data_fits es (ast-Statement.Delete e f) = has_entity (entity_at es e)
+data_fits es (ast-Statement.Select s) = has_entity (entity_at es s.entity)
+data_fits es (ast-Statement.Count e f) = has_entity (entity_at es e)
+data_fits es st = true
+
+abbrev pub entity_of : List def-EntityDef → ℕ → Option def-EntityDef
+entity_of es i = entity_at es i
+
+-- ---- Erasing the caller's values (Q2) ---------------------------------------------------------------
+--
+-- `blank st` is `st` with every Value replaced by Null and the id, LIMIT and OFFSET by fixed
+-- numbers. proofs/Render.antt proves `statement_sql es (blank st) k ≡ statement_sql es st k`: the
+-- SQL text of a data statement is the same whatever values it carries, so no caller text reaches
+-- the SQL outside the bound parameters.
+
+abbrev pub nulls : List value-Value → List value-Value
+nulls [] = []
+nulls (v ∷ vs) = value-Value.Null ∷ nulls vs
+
+abbrev mutual
+  pub blank_filter : ast-Filter → ast-Filter
+  blank_filter (ast-Filter.Cmp c o v) = ast-Filter.Cmp c o value-Value.Null
+  blank_filter (ast-Filter.In c vs) = ast-Filter.In c (nulls vs)
+  blank_filter (ast-Filter.And ps) = ast-Filter.And (blank_filters ps)
+  blank_filter (ast-Filter.Or ps) = ast-Filter.Or (blank_filters ps)
+  blank_filter (ast-Filter.Not f) = ast-Filter.Not (blank_filter f)
+  blank_filter f = f
+
+  pub blank_filters : ast-Filter-list → ast-Filter-list
+  blank_filters ast-Filter-list-nil = ast-Filter-list-nil
+  blank_filters (ast-Filter-list-cons f fs) = ast-Filter-list-cons (blank_filter f) (blank_filters fs)
+
+abbrev pub blank_select : ast-Select → ast-Select
+blank_select s = record { entity = s.entity; filter = blank_filter s.filter; order = s.order; limit = None; offset = 0; }
+
+abbrev pub blank : ast-Statement → ast-Statement
+blank (ast-Statement.Insert e vs) = ast-Statement.Insert e (nulls vs)
+blank (ast-Statement.Update e id vs) = ast-Statement.Update e (pos 0) (nulls vs)
+blank (ast-Statement.Delete e f) = ast-Statement.Delete e (blank_filter f)
+blank (ast-Statement.Select s) = ast-Statement.Select (blank_select s)
+blank (ast-Statement.Count e f) = ast-Statement.Count e (blank_filter f)
+blank st = st
+
+-- ---- Q4: the names quoted into data SQL are identifiers ([a-z][a-z0-9_]*, so no `"`) -------------
+
+abbrev pub fields_named : List def-FieldDef → Bool
+fields_named [] = true
+fields_named (f ∷ fs) = schema_specs.is_identifier f.name && fields_named fs
+
+abbrev pub names_ok : def-EntityDef → Bool
+names_ok d = schema_specs.is_identifier d.name && fields_named d.fields
+
+-- ---- DDL validation (ddl_check) ------------------------------------------------------------------
+
+abbrev pub all_schema_ident : List (List ℕ) → Bool
+all_schema_ident [] = true
+all_schema_ident (n ∷ ns) = schema_specs.is_identifier n && all_schema_ident ns
+
+abbrev pub enum_names_ok : List (List ℕ) → Bool
+enum_names_ok [] = false
+enum_names_ok (n ∷ ns) = schema_specs.is_identifier n && all_schema_ident ns
+
+abbrev pub col_ty_ok : def-FieldType → Bool
+col_ty_ok (def-FieldType.Ref e d) = schema_specs.is_identifier e
+col_ty_ok (def-FieldType.Enum ns) = enum_names_ok ns
+col_ty_ok t = true
+
+abbrev pub default_ok : Option value-Value → Bool
+default_ok None = true
+default_ok (Some (value-Value.Int _)) = true
+default_ok (Some (value-Value.Text t)) = schema_specs.is_safe_text t
+default_ok (Some _) = false
+
+abbrev pub column_ok : def-FieldDef → Bool
+column_ok f = col_ty_ok f.ty && default_ok f.default
+
+abbrev pub columns_ok : List def-FieldDef → Bool
+columns_ok [] = true
+columns_ok (f ∷ fs) = column_ok f && columns_ok fs
+
+abbrev pub operand_ok : def-EntityDef → check-Operand → Bool
+operand_ok def (check-Operand.Int _) = true
+operand_ok def (check-Operand.Field i) = ltb i (length def.fields)
+operand_ok def (check-Operand.Len i) = ltb i (length def.fields)
+
+abbrev mutual
+  pub check_ok : def-EntityDef → check-Check → ℕ → Bool
+  check_ok def (check-Check.Cmp l op r) d = leb d 32 && operand_ok def l && operand_ok def r
+  check_ok def (check-Check.IsNull i) d = leb d 32 && ltb i (length def.fields)
+  check_ok def (check-Check.And parts) d = leb d 32 && checks_ok def parts (suc d)
+  check_ok def (check-Check.Or parts) d = leb d 32 && checks_ok def parts (suc d)
+  check_ok def (check-Check.Not inner) d = leb d 32 && check_ok def inner (suc d)
+
+  pub checks_ok : def-EntityDef → check-Check-list → ℕ → Bool
+  checks_ok def check-Check-list-nil d = true
+  checks_ok def (check-Check-list-cons c cs) d = check_ok def c d && checks_ok def cs d
+
+abbrev pub checks_list_ok : def-EntityDef → List check-Check → ℕ → Bool
+checks_list_ok def [] d = true
+checks_list_ok def (c ∷ cs) d = check_ok def c d && checks_list_ok def cs d
+
+abbrev pub named_checks_ok : def-EntityDef → List def-NamedCheck → Bool
+named_checks_ok def [] = true
+named_checks_ok def (nc ∷ ncs) = schema_specs.is_identifier nc.name && check_ok def nc.check 0 && named_checks_ok def ncs
+
+abbrev pub unique_fields_ok : def-EntityDef → List ℕ → Bool
+unique_fields_ok def [] = true
+unique_fields_ok def (i ∷ is) = ltb i (length def.fields) && unique_fields_ok def is
+
+abbrev pub is_ref_ty : def-FieldType → Bool
+is_ref_ty (def-FieldType.Ref e d) = true
+is_ref_ty _ = false
+
+abbrev pub has_some_val : Option value-Value → Bool
+has_some_val None = false
+has_some_val (Some _) = true
+
+abbrev pub add_col_ok : def-FieldDef → Bool
+add_col_ok f = column_ok f && (f.nullable || has_some_val f.default) && (not (is_ref_ty f.ty) || f.nullable)
+
+abbrev pub with_unique : {A : Type 0} → A → Option def-UniqueDef → (def-UniqueDef → A) → A
+with_unique z None k = z
+with_unique z (Some u) k = k u
+
+abbrev pub with_field : {A : Type 0} → A → Option def-FieldDef → (def-FieldDef → A) → A
+with_field z None k = z
+with_field z (Some f) k = k f
+
+abbrev pub ddl_ok : List def-EntityDef → ast-Statement → Bool
+ddl_ok es (ast-Statement.CreateTable e) =
+  with_entity false (entity_at es e) (λ d. names_ok d && columns_ok d.fields && named_checks_ok d d.checks)
+ddl_ok es (ast-Statement.CreateUnique e u) =
+  with_entity false (entity_at es e) (λ d.
+    names_ok d && with_unique false (get_elem? d.uniques u) (λ un.
+      schema_specs.is_identifier un.name && not (eqb (length un.fields) 0) && unique_fields_ok d un.fields))
+ddl_ok es (ast-Statement.CreateRefIndex e f) =
+  with_entity false (entity_at es e) (λ d. names_ok d && with_field false (get_elem? d.fields f) (λ fl. is_ref_ty fl.ty))
+ddl_ok es (ast-Statement.AddColumn e f) =
+  with_entity false (entity_at es e) (λ d. names_ok d && with_field false (get_elem? d.fields f) (λ fl. add_col_ok fl))
+ddl_ok es (ast-Statement.DropTable n) = schema_specs.is_identifier n
+ddl_ok es (ast-Statement.DropIndex n) = schema_specs.is_identifier n
+ddl_ok es ast-Statement.MetaInit = true
+ddl_ok es ast-Statement.MetaGet = true
+ddl_ok es (ast-Statement.MetaPut b) = true
+ddl_ok es st = false
+
+-- ---- Live-schema migrations (src/evolve.rt, db/MIGRATIONS.md) ------------------------------------
+--
+-- Names are byte lists; `text_eq` is byte equality (core's `text_eq`, what `==` on `str` means:
+-- `Rattle.core.specs.Lemmas.Text.Pattern.text_eq-eq` proves it true exactly for equal lists). A plan step is destructive when it can lose
+-- data or make stored rows invalid: drop an entity or a field, narrow a field, add a NOT NULL field
+-- without a default. `all_acked` says each destructive step has an acknowledgement of the same
+-- kind naming the same entity and field. `ops_keep` says the same of what runs: every column of
+-- the stored entity a rebuild replaces is read by one of the rebuild's sources or its drop is
+-- acknowledged, and every dropped table is acknowledged. `ops_preserve` is that statement with no
+-- acknowledgements at all: every rebuild reads every stored column and no table is dropped.
+
+abbrev pub text_eq : List ℕ → List ℕ → Bool
+text_eq x y = cmp_specs.text_eq x y
+
+abbrev pub step_destructive : evolve-PlanStep → Bool
+step_destructive (evolve-PlanStep.DropEntity e) = true
+step_destructive (evolve-PlanStep.AddRequired e f) = true
+step_destructive (evolve-PlanStep.DropField e f) = true
+step_destructive (evolve-PlanStep.Narrow e f) = true
+step_destructive s = false
+
+abbrev pub covers : evolve-Ack → evolve-PlanStep → Bool
+covers (evolve-Ack.DropEntity a) (evolve-PlanStep.DropEntity b) = text_eq a b
+covers (evolve-Ack.DropField a f) (evolve-PlanStep.DropField b g) = text_eq a b && text_eq f g
+covers (evolve-Ack.Narrow a f) (evolve-PlanStep.Narrow b g) = text_eq a b && text_eq f g
+covers (evolve-Ack.AddRequired a f) (evolve-PlanStep.AddRequired b g) = text_eq a b && text_eq f g
+covers a s = false
+
+abbrev pub acked_by : evolve-PlanStep → List evolve-Ack → Bool
+acked_by s [] = false
+acked_by s (a ∷ rest) = covers a s || acked_by s rest
+
+abbrev pub all_acked : List evolve-PlanStep → List evolve-Ack → Bool
+all_acked [] acks = true
+all_acked (s ∷ ss) acks = (not (step_destructive s) || acked_by s acks) && all_acked ss acks
+
+abbrev pub none_destructive_steps : List evolve-PlanStep → Bool
+none_destructive_steps [] = true
+none_destructive_steps (s ∷ ss) = not (step_destructive s) && none_destructive_steps ss
+
+abbrev pub drop_field_is : List ℕ → List ℕ → evolve-Ack → Bool
+drop_field_is e f (evolve-Ack.DropField a g) = text_eq a e && text_eq g f
+drop_field_is e f a = false
+
+abbrev pub field_drop_acked : List ℕ → List ℕ → List evolve-Ack → Bool
+field_drop_acked e f [] = false
+field_drop_acked e f (a ∷ rest) = drop_field_is e f a || field_drop_acked e f rest
+
+abbrev pub drop_entity_is : List ℕ → evolve-Ack → Bool
+drop_entity_is e (evolve-Ack.DropEntity a) = text_eq a e
+drop_entity_is e a = false
+
+abbrev pub entity_drop_acked : List ℕ → List evolve-Ack → Bool
+entity_drop_acked e [] = false
+entity_drop_acked e (a ∷ rest) = drop_entity_is e a || entity_drop_acked e rest
+
+abbrev pub source_is : List ℕ → evolve-Source → Bool
+source_is n (evolve-Source.Old m) = text_eq m n
+source_is n s = false
+
+abbrev pub uses : List evolve-Source → List ℕ → Bool
+uses [] n = false
+uses (s ∷ ss) n = source_is n s || uses ss n
+
+abbrev pub fields_carried : List evolve-Source → List ℕ → List def-FieldDef → List evolve-Ack → Bool
+fields_carried srcs e [] acks = true
+fields_carried srcs e (f ∷ fs) acks = (uses srcs f.name || field_drop_acked e f.name acks) && fields_carried srcs e fs acks
+
+abbrev pub rebuild_keeps : List def-EntityDef → List def-EntityDef → List evolve-Ack → evolve-Rebuild → Bool
+rebuild_keeps ss ts acks r =
+  with_entity false (entity_at ss r.old) (λ old.
+    text_eq old.name r.from && with_entity false (entity_at ts r.entity) (λ d. fields_carried r.sources d.name old.fields acks))
+
+abbrev pub op_keeps : List def-EntityDef → List def-EntityDef → List evolve-Ack → evolve-Op → Bool
+op_keeps ss ts acks (evolve-Op.Rebuild r) = rebuild_keeps ss ts acks r
+op_keeps ss ts acks (evolve-Op.DropTable n) = entity_drop_acked n acks
+op_keeps ss ts acks o = true
+
+abbrev pub ops_keep : List def-EntityDef → List def-EntityDef → List evolve-Ack → List evolve-Op → Bool
+ops_keep ss ts acks [] = true
+ops_keep ss ts acks (o ∷ os) = op_keeps ss ts acks o && ops_keep ss ts acks os
+
+abbrev pub fields_all_used : List evolve-Source → List def-FieldDef → Bool
+fields_all_used srcs [] = true
+fields_all_used srcs (f ∷ fs) = uses srcs f.name && fields_all_used srcs fs
+
+abbrev pub op_preserves : List def-EntityDef → evolve-Op → Bool
+op_preserves ss (evolve-Op.Rebuild r) =
+  with_entity false (entity_at ss r.old) (λ old. text_eq old.name r.from && fields_all_used r.sources old.fields)
+op_preserves ss (evolve-Op.DropTable n) = false
+op_preserves ss o = true
+
+abbrev pub ops_preserve : List def-EntityDef → List evolve-Op → Bool
+ops_preserve ss [] = true
+ops_preserve ss (o ∷ os) = op_preserves ss o && ops_preserve ss os
+
+abbrev pub sources_ok : List evolve-Source → Bool
+sources_ok [] = true
+sources_ok (evolve-Source.Old n ∷ ss) = schema_specs.is_identifier n && sources_ok ss
+sources_ok (s ∷ ss) = sources_ok ss
+
+-- One source per declared field, and a Default source only for a field that has a default.
+abbrev pub sources_fit : List evolve-Source → List def-FieldDef → Bool
+sources_fit [] [] = true
+sources_fit (evolve-Source.Default ∷ ss) (f ∷ fs) = has_some_val f.default && sources_fit ss fs
+sources_fit (s ∷ ss) (f ∷ fs) = sources_fit ss fs
+sources_fit ss fs = false
+
+abbrev pub rebuild_ddl_ok : List def-EntityDef → evolve-Rebuild → Bool
+rebuild_ddl_ok es r =
+  ddl_ok es (ast-Statement.CreateTable r.entity) && schema_specs.is_identifier r.from && sources_ok r.sources
+    && with_entity false (entity_at es r.entity) (λ d. sources_fit r.sources d.fields)
+
+abbrev pub op_ddl_ok : List def-EntityDef → evolve-Op → Bool
+op_ddl_ok es (evolve-Op.CreateTable e) = ddl_ok es (ast-Statement.CreateTable e)
+op_ddl_ok es (evolve-Op.CreateUnique e u) = ddl_ok es (ast-Statement.CreateUnique e u)
+op_ddl_ok es (evolve-Op.CreateRefIndex e f) = ddl_ok es (ast-Statement.CreateRefIndex e f)
+op_ddl_ok es (evolve-Op.AddColumn e f) = ddl_ok es (ast-Statement.AddColumn e f)
+op_ddl_ok es (evolve-Op.DropTable n) = ddl_ok es (ast-Statement.DropTable n)
+op_ddl_ok es (evolve-Op.DropIndex n) = ddl_ok es (ast-Statement.DropIndex n)
+op_ddl_ok es (evolve-Op.Rebuild r) = rebuild_ddl_ok es r
+
+abbrev pub ops_ddl_ok : List def-EntityDef → List evolve-Op → Bool
+ops_ddl_ok es [] = true
+ops_ddl_ok es (o ∷ os) = op_ddl_ok es o && ops_ddl_ok es os

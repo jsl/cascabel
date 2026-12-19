@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Observability's pure half: plain Rattle with contracts (crate root src/lib.rt, specs in
+# specs/, proofs in proofs/). A build proves it; what is proved is in PROOF-STATUS.md.
+# shell/ is the Rust-dialect IO half (its own crate below); tests/, examples/ and broken/
+# are not part of either crate.
+rattle_library(
+    name = "cascabel_observe",
+    deps = [
+        "//authz:cascabel_authz",
+        "//json:cascabel_json",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

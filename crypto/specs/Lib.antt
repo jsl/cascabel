@@ -1,0 +1,250 @@
+-- Specs for crate `cascabel_crypto`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the proved build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?
+
+-- ---------------------------------------------------------------------------
+-- Hex (lowercase)
+-- ---------------------------------------------------------------------------
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit v = cond (ltb v 10) (48 + v) (87 + v)
+
+abbrev pub hex_value : ℕ → ℕ
+hex_value c = cond (leb 48 c && leb c 57) (c - 48) (cond (leb 97 c && leb c 102) (c - 87) 16)
+
+abbrev pub hex : List ℕ → List ℕ
+hex [] = []
+hex (b ∷ rest) = hex_digit (b / 16) ∷ hex_digit (b % 16) ∷ hex rest
+
+abbrev pub is_hex_byte : ℕ → Bool
+is_hex_byte c = (leb 48 c && leb c 57) || (leb 97 c && leb c 102)
+
+abbrev pub hex_ok : List ℕ → Bool
+hex_ok [] = true
+hex_ok (c ∷ []) = false
+hex_ok (c ∷ d ∷ rest) = is_hex_byte c && is_hex_byte d && hex_ok rest
+
+abbrev pub hex_decode_spec : List ℕ → Option (List ℕ)
+hex_decode_spec [] = Some []
+hex_decode_spec (c ∷ []) = None
+hex_decode_spec (c ∷ d ∷ rest) =
+    cond (is_hex_byte c && is_hex_byte d)
+      (elim (hex_decode_spec rest) [
+        | Some bs ↦ Some ((hex_value c * 16 + hex_value d) ∷ bs)
+        | None ↦ None
+      ])
+      None
+
+abbrev pub all_bytes : List ℕ → Bool
+all_bytes [] = true
+all_bytes (b ∷ rest) = ltb b 256 && all_bytes rest
+
+pub each-bytes : (xs : List ℕ) → ((i : ℕ) (b : ℕ) → get_elem? xs i ≡ Some b → b < 2 ^ 8) → all_bytes xs ≡ true
+each-bytes [] h = refl
+each-bytes (x ∷ rest) h =
+    let here : x < 2 ^ 8 = h 0 x refl in
+    grind (here, each-bytes rest (λ i b e. h (suc i) b e))
+
+pub hex_digit-is_hex_byte : (v : ℕ) → v < 16 → is_hex_byte (hex_digit v) ≡ true
+hex_digit-is_hex_byte v hv = grind
+
+pub hex_digit-round-trip : (b : ℕ) → b < 256
+    → hex_value (hex_digit (b / 16)) * 16 + hex_value (hex_digit (b % 16)) ≡ b
+hex_digit-round-trip b hb = grind
+
+pub hex-is-hex_ok : (bs : List ℕ) → all_bytes bs ≡ true → hex_ok (hex bs) ≡ true
+hex-is-hex_ok [] h = refl
+hex-is-hex_ok (b ∷ rest) h =
+    let hb : b < 256 = grind (h) in
+    let d1 = hex_digit-is_hex_byte (b / 16) (grind (hb)) in
+    let d2 = hex_digit-is_hex_byte (b % 16) (grind (hb)) in
+    let ih = hex-is-hex_ok rest (grind (h)) in
+    grind (d1, d2, ih)
+
+pub hex_decode_spec-hex : (bs : List ℕ) → all_bytes bs ≡ true → hex_decode_spec (hex bs) ≡ Some bs
+hex_decode_spec-hex [] h = refl
+hex_decode_spec-hex (b ∷ rest) h =
+    let hb : b < 256 = grind (h) in
+    let d1 = hex_digit-is_hex_byte (b / 16) (grind (hb)) in
+    let d2 = hex_digit-is_hex_byte (b % 16) (grind (hb)) in
+    let rt = hex_digit-round-trip b hb in
+    let ih = hex_decode_spec-hex rest (grind (h)) in
+    grind (d1, d2, rt, ih)
+
+pub hex-injective : (xs ys : List ℕ) → all_bytes xs ≡ true → all_bytes ys ≡ true
+    → hex xs ≡ hex ys → xs ≡ ys
+hex-injective xs ys hx hy eq =
+    let dx = hex_decode_spec-hex xs hx in
+    let dy = hex_decode_spec-hex ys hy in
+    grind (dx, dy, eq)
+
+-- ---------------------------------------------------------------------------
+-- Base64 (RFC 4648 §4, padded) and base64url (§5, unpadded): `url` picks the alphabet's
+-- last two characters (`+` `/` or `-` `_`) and whether `=` padding is written.
+-- ---------------------------------------------------------------------------
+
+abbrev pub b64_char : Bool → ℕ → ℕ
+b64_char url v =
+    cond (ltb v 26) (65 + v)
+      (cond (ltb v 52) (71 + v)
+        (cond (ltb v 62) (v - 4)
+          (cond (eqb v 62) (cond url 45 43) (cond url 95 47))))
+
+abbrev pub b64_value : Bool → ℕ → ℕ
+b64_value url c =
+    cond (leb 65 c && leb c 90) (c - 65)
+      (cond (leb 97 c && leb c 122) (c - 71)
+        (cond (leb 48 c && leb c 57) (c + 4)
+          (cond ((url && eqb c 45) || (not url && eqb c 43)) 62
+            (cond ((url && eqb c 95) || (not url && eqb c 47)) 63 64))))
+
+abbrev pub pad : Bool → List ℕ → List ℕ
+pad url xs = cond url [] xs
+
+abbrev pub b64 : Bool → List ℕ → List ℕ
+b64 url [] = []
+b64 url (a ∷ []) = b64_char url (a / 4) ∷ b64_char url ((a % 4) * 16) ∷ pad url (61 ∷ 61 ∷ [])
+b64 url (a ∷ b ∷ []) =
+    b64_char url (a / 4) ∷ b64_char url ((a % 4) * 16 + b / 16) ∷ b64_char url ((b % 16) * 4) ∷ pad url (61 ∷ [])
+b64 url (a ∷ b ∷ c ∷ rest) =
+    b64_char url (a / 4) ∷ b64_char url ((a % 4) * 16 + b / 16) ∷ b64_char url ((b % 16) * 4 + c / 64)
+      ∷ b64_char url (c % 64) ∷ b64 url rest
+
+-- ---------------------------------------------------------------------------
+-- Words as bytes
+-- ---------------------------------------------------------------------------
+
+abbrev pub be4 : ℕ → List ℕ
+be4 w = w / 16777216 ∷ w / 65536 % 256 ∷ w / 256 % 256 ∷ w % 256 ∷ []
+
+abbrev pub be8 : ℕ → List ℕ
+be8 n =
+    n / 72057594037927936 ∷ n / 281474976710656 % 256 ∷ n / 1099511627776 % 256 ∷ n / 4294967296 % 256
+      ∷ n / 16777216 % 256 ∷ n / 65536 % 256 ∷ n / 256 % 256 ∷ n % 256 ∷ []
+
+abbrev pub le4 : ℕ → List ℕ
+le4 w = w % 256 ∷ w / 256 % 256 ∷ w / 65536 % 256 ∷ w / 16777216 ∷ []
+
+abbrev pub le8 : ℕ → List ℕ
+le8 n =
+    n % 256 ∷ n / 256 % 256 ∷ n / 65536 % 256 ∷ n / 16777216 % 256 ∷ n / 4294967296 % 256
+      ∷ n / 1099511627776 % 256 ∷ n / 281474976710656 % 256 ∷ n / 72057594037927936 ∷ []
+
+-- ---------------------------------------------------------------------------
+-- Constant-time comparison: the number of positions where two lists differ
+-- ---------------------------------------------------------------------------
+
+abbrev pub mismatches : List ℕ → List ℕ → ℕ
+mismatches [] [] = 0
+mismatches [] (y ∷ ys) = 0
+mismatches (x ∷ xs) [] = 0
+mismatches (x ∷ xs) (y ∷ ys) = cond (eqb x y) 0 1 + mismatches xs ys
+
+-- ---------------------------------------------------------------------------
+-- ChaCha20 (RFC 8439 §2.1–2.3) and HChaCha20 (draft-irtf-cfrg-xchacha-03 §2.2), on words
+-- as natural numbers below 2^32. `chacha::block` and `chacha::hchacha` are proved equal to
+-- `block` and `hchacha` below.
+-- ---------------------------------------------------------------------------
+
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 4294967296
+
+abbrev pub rotl : ℕ → ℕ → ℕ
+rotl x n = rotate_left 32 x n
+
+-- c += d; b ^= c; b <<<= r
+abbrev pub half_c : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+half_c a b c d r = a ∷ rotl (bit_xor b (add32 c d)) r ∷ add32 c d ∷ d ∷ []
+
+-- a += b; d ^= a; d <<<= r1; then c += d; b ^= c; b <<<= r2
+abbrev pub half : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+half a b c d r1 r2 = half_c (add32 a b) b c (rotl (bit_xor d (add32 a b)) r1) r2
+
+abbrev pub second : List ℕ → List ℕ
+second (a ∷ b ∷ c ∷ d ∷ []) = half a b c d 8 7
+second _ = []
+
+-- The quarter round (§2.1): the result is the new a, b, c, d.
+abbrev pub quarter : ℕ → ℕ → ℕ → ℕ → List ℕ
+quarter a b c d = second (half a b c d 16 12)
+
+abbrev pub dr_out : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+dr_out (p0 ∷ p1 ∷ p2 ∷ p3 ∷ []) (q0 ∷ q1 ∷ q2 ∷ q3 ∷ []) (r0 ∷ r1 ∷ r2 ∷ r3 ∷ []) (s0 ∷ s1 ∷ s2 ∷ s3 ∷ []) =
+    p0 ∷ q0 ∷ r0 ∷ s0 ∷ s1 ∷ p1 ∷ q1 ∷ r1 ∷ r2 ∷ s2 ∷ p2 ∷ q2 ∷ q3 ∷ r3 ∷ s3 ∷ p3 ∷ []
+dr_out _ _ _ _ = []
+
+abbrev pub dr_diag : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+dr_diag (a0 ∷ a1 ∷ a2 ∷ a3 ∷ []) (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) (c0 ∷ c1 ∷ c2 ∷ c3 ∷ []) (d0 ∷ d1 ∷ d2 ∷ d3 ∷ []) =
+    dr_out (quarter a0 b1 c2 d3) (quarter b0 c1 d2 a3) (quarter c0 d1 a2 b3) (quarter d0 a1 b2 c3)
+dr_diag _ _ _ _ = []
+
+-- A double round (§2.3): QUARTERROUND(0,4,8,12) .. (3,7,11,15), then (0,5,10,15),
+-- (1,6,11,12), (2,7,8,13), (3,4,9,14).
+abbrev pub double_round : List ℕ → List ℕ
+double_round (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ x8 ∷ x9 ∷ x10 ∷ x11 ∷ x12 ∷ x13 ∷ x14 ∷ x15 ∷ []) =
+    dr_diag (quarter x0 x4 x8 x12) (quarter x1 x5 x9 x13) (quarter x2 x6 x10 x14) (quarter x3 x7 x11 x15)
+double_round _ = []
+
+abbrev pub rounds : ℕ → List ℕ → List ℕ
+rounds zero s = s
+rounds (suc n) s = double_round (rounds n s)
+
+-- The little-endian word at the front of a list.
+abbrev pub word : List ℕ → ℕ
+word (a ∷ b ∷ c ∷ d ∷ rest) = a + 256 * b + 65536 * c + 16777216 * d
+word _ = 0
+
+abbrev pub word_at : List ℕ → ℕ → ℕ
+word_at xs i = word (drop i xs)
+
+-- The initial state (§2.3): "expand 32-byte k", the key, the block counter, the nonce.
+abbrev pub initial : List ℕ → ℕ → List ℕ → List ℕ
+initial key ctr nonce =
+    1634760805 ∷ 857760878 ∷ 2036477234 ∷ 1797285236
+      ∷ word_at key 0 ∷ word_at key 4 ∷ word_at key 8 ∷ word_at key 12
+      ∷ word_at key 16 ∷ word_at key 20 ∷ word_at key 24 ∷ word_at key 28
+      ∷ ctr ∷ word_at nonce 0 ∷ word_at nonce 4 ∷ word_at nonce 8 ∷ []
+
+-- The output: each word plus its initial value, little-endian.
+abbrev pub serialize : List ℕ → List ℕ → List ℕ
+serialize (x ∷ xs) (y ∷ ys) = le4 (add32 x y) ++ serialize xs ys
+serialize _ _ = []
+
+-- The ChaCha20 block function (§2.3).
+abbrev pub block : List ℕ → ℕ → List ℕ → List ℕ
+block key ctr nonce = serialize (rounds 10 (initial key ctr nonce)) (initial key ctr nonce)
+
+abbrev pub hinitial : List ℕ → List ℕ → List ℕ
+hinitial key nonce =
+    1634760805 ∷ 857760878 ∷ 2036477234 ∷ 1797285236
+      ∷ word_at key 0 ∷ word_at key 4 ∷ word_at key 8 ∷ word_at key 12
+      ∷ word_at key 16 ∷ word_at key 20 ∷ word_at key 24 ∷ word_at key 28
+      ∷ word_at nonce 0 ∷ word_at nonce 4 ∷ word_at nonce 8 ∷ word_at nonce 12 ∷ []
+
+abbrev pub hout : List ℕ → List ℕ
+hout (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ x8 ∷ x9 ∷ x10 ∷ x11 ∷ x12 ∷ x13 ∷ x14 ∷ x15 ∷ []) =
+    le4 x0 ++ le4 x1 ++ le4 x2 ++ le4 x3 ++ le4 x12 ++ le4 x13 ++ le4 x14 ++ le4 x15
+hout _ = []
+
+-- HChaCha20 (draft-irtf-cfrg-xchacha-03 §2.2): twenty rounds with no final addition; words
+-- 0–3 and 12–15.
+abbrev pub hchacha : List ℕ → List ℕ → List ℕ
+hchacha key nonce = hout (rounds 10 (hinitial key nonce))
+
+-- Bytes xored pairwise, as far as the shorter list goes.
+abbrev pub xor_bytes : List ℕ → List ℕ → List ℕ
+xor_bytes (a ∷ rest) (b ∷ more) = bit_xor a b ∷ xor_bytes rest more
+xor_bytes _ _ = []
+
+-- The key stream (§2.4): `n` blocks from block counter `ctr` on.
+abbrev pub keystream : List ℕ → ℕ → List ℕ → ℕ → List ℕ
+keystream key ctr nonce zero = []
+keystream key ctr nonce (suc n) = keystream key ctr nonce n ++ block key (ctr + n) nonce

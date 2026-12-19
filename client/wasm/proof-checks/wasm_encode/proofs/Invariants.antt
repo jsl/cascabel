@@ -1,0 +1,31 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.wasm_encode.crate.given use leb_u32-given, leb_s64-given
+from Rattle.wasm_encode.specs use leb_u, leb_s_z, leb_s_comp
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌
+from RattleIntegers.Integer use pos, positive_part, ◌≤ℤ◌, ◌<ℤ◌
+from std.Bool use cond, true, false
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+-- While `more`: what is written so far, followed by the encoding of what is left of `x`, is
+-- the whole encoding of `v`. After: the whole encoding is written. Measure: x + 1 while more.
+abbrev pub leb_u32 {𝓁} : leb_u32-given {𝓁, _}
+leb_u32 = record {
+  loop-more = λ now.
+    ((now.more ≡ true) → now.out.old ++ leb_u now.x ≡ now.out-initial.old ++ leb_u now.v)
+    × ((now.more ≡ false) → now.out.old ≡ now.out-initial.old ++ leb_u now.v);
+  loop-more-measure = λ now. cond now.more (now.x + 1) 0;
+}
+
+abbrev pub leb_s64 {𝓁} : leb_s64-given {𝓁, _}
+leb_s64 = record {
+  loop-more = λ now.
+    ((now.more ≡ true) →
+      ((pos 0 ≤ℤ now.guard) × (now.guard <ℤ pos 10))
+      × ((leb_s_comp now.x < 2 ^ (63 - 7 * positive_part now.guard))
+         × (now.out.old ++ leb_s_z now.x ≡ now.out-initial.old ++ leb_s_z now.v)))
+    × ((now.more ≡ false) → now.out.old ≡ now.out-initial.old ++ leb_s_z now.v);
+  loop-more-measure = λ now. cond now.more (10 - positive_part now.guard) 0;
+}

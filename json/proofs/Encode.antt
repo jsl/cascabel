@@ -1,0 +1,198 @@
+-- Answers for `encode`'s loops: the work list still writes exactly what is left of
+-- `encode v` (`pending`), and its weight falls at each turn.
+from RattleGenerated.Prelude use ThisTarget
+mod Encode ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], inl, inr, length, take, drop, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌
+from std.List use append_assoc, append-nil
+from native.List use get_elem?, take-length
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.cascabel_json.specs.Grammar use JValue, encode, items_of, members_of
+from Rattle.cascabel_json.specs.Encoding use
+    task_text, pending, weight, items_weight, members_weight, task_weight, tasks_weight, items_part, members_part
+from Rattle.cascabel_json.crate.proofs.EncodeLoop use
+    items_part-full, members_part-full, items_part-last, items_part-more, members_part-last, members_part-more,
+    items_weight-take, members_weight-take, pop_pending, pop_weight, push_pending, push_weight, weight-positive,
+    empty_pending, items_part-step, items_part-first, members_part-step, members_part-first
+from Rattle.cascabel_json.crate.needs use
+    encode-loop-i-init-goal, encode-loop-i-in-Object-init-goal, encode-loop-i-preserved-goal,
+    encode-loop-i-in-Object-preserved-goal, encode-tasks-preserved-goal, encode-tasks-smaller-goal
+
+pub encode-loop-i-init {𝓁} : encode-loop-i-init-goal {𝓁}
+encode-loop-i-init known =
+    let xs = known.in-Array.field-0 in
+    let n = known.len-i.ensures.value in
+    let full = items_part-full xs in
+    let t = take-length xs in
+    grind (n, full, t)
+
+pub encode-loop-i-in-Object-init {𝓁} : encode-loop-i-in-Object-init-goal {𝓁}
+encode-loop-i-in-Object-init known =
+    let ms = known.in-Object.field-0 in
+    let n = known.len-i-in-Object.ensures.value in
+    let full = members_part-full ms in
+    let t = take-length ms in
+    grind (n, full, t)
+
+pub encode-loop-i-preserved {𝓁} : encode-loop-i-preserved-goal {𝓁}
+encode-loop-i-preserved known =
+    let xs = known.in-Array.field-0 in
+    let k = known.i.result in
+    let x = known.element-value.value in
+    let at : get_elem? xs k ≡ Some x =
+        subst (λ l. get_elem? l k ≡ Some x) known.deref.ensures.value known.element-value.is in
+    let inv = known.loop-i.invariant in
+    let next : k + 1 ≡ known.loop-i.i = omega only (known.i.is, known.loop-i-test.is) in
+    let p3 = push_pending known.loop-i.tasks known.borrow-push-in-Array-3.new _ known.push-in-Array-3.ensures.value in
+    let w3 = push_weight known.loop-i.tasks known.borrow-push-in-Array-3.new _ known.push-in-Array-3.ensures.value in
+    let wt = items_weight-take xs k x at in
+    let bound = at_bound xs k at in
+    let inv1 = subst (λ j. pending known.loop-i.tasks ≡ items_part j xs ++ pending known.borrow-push-in-Array-2.new)
+        (sym next) inv.1 in
+    let inv2 = subst (λ j. tasks_weight known.loop-i.tasks + items_weight (items_of (take j xs))
+          ≤ tasks_weight known.borrow-push-in-Array-2.new + items_weight (items_of xs)) (sym next) inv.2 in
+    elim known.if-i-gt0.branch [
+      inl way ↦
+        let p4 = push_pending known.borrow-push-in-Array-3.new way.borrow-push-then-i-gt0.new _
+            way.push-then-i-gt0.ensures.value in
+        let w4 = push_weight known.borrow-push-in-Array-3.new way.borrow-push-then-i-gt0.new _
+            way.push-then-i-gt0.ensures.value in
+        let part = items_part-step xs k x way.if-i-gt0.is at in
+        (omega only (bound), grind (ap pending way.tasks-is, p4, p3, inv1, part, append_assoc),
+         grind (ap tasks_weight way.tasks-is, w4, w3, wt, inv2))
+    | inr way ↦
+        let part = items_part-first xs k x way.if-i-gt0.is at in
+        (omega only (bound), grind (ap pending way.tasks-is, p3, inv1, part, append_assoc),
+         grind (ap tasks_weight way.tasks-is, w3, wt, inv2)) ]
+
+pub encode-loop-i-in-Object-preserved {𝓁} : encode-loop-i-in-Object-preserved-goal {𝓁}
+encode-loop-i-in-Object-preserved known =
+    let ms = known.in-Object.field-0 in
+    let k = known.i.result in
+    let m = known.element-value.value in
+    let at : get_elem? ms k ≡ Some m =
+        subst (λ l. get_elem? l k ≡ Some m) known.deref-in-Object.ensures.value known.element-value.is in
+    let at2 : get_elem? ms k ≡ Some known.element-value-2.value =
+        subst (λ l. get_elem? l k ≡ Some known.element-value-2.value) known.deref-in-Object-2.ensures.value
+          known.element-value-2.is in
+    let same : m ≡ known.element-value-2.value = grind (at, at2) in
+    let value : m.1 ≡ known.fields_of-value.value = ap (λ it. it.1) known.fields_of-value.is in
+    let key : m.0 ≡ known.as_slice-in-Object.result.now =
+        ap (λ it. it.0) (same ∙ known.fields_of-value-2.is) ∙ sym known.as_slice-in-Object.ensures.value in
+    let inv = known.loop-i-in-Object.invariant in
+    let next : k + 1 ≡ known.loop-i-in-Object.i = omega only (known.i.is, known.loop-i-in-Object-test.is) in
+    let inv1 = subst (λ j. pending known.loop-i-in-Object.tasks ≡ members_part j ms ++ pending known.borrow-push-in-Object-2.new)
+        (sym next) inv.1 in
+    let inv2 = subst (λ j. tasks_weight known.loop-i-in-Object.tasks + members_weight (members_of (take j ms))
+          ≤ tasks_weight known.borrow-push-in-Object-2.new + members_weight (members_of ms)) (sym next) inv.2 in
+    let p3 = push_pending known.loop-i-in-Object.tasks known.borrow-push-in-Object-3.new _ known.push-in-Object-3.ensures.value in
+    let w3 = push_weight known.loop-i-in-Object.tasks known.borrow-push-in-Object-3.new _ known.push-in-Object-3.ensures.value in
+    let p4 = push_pending known.borrow-push-in-Object-3.new known.borrow-push-in-Object-4.new _ known.push-in-Object-4.ensures.value in
+    let w4 = push_weight known.borrow-push-in-Object-3.new known.borrow-push-in-Object-4.new _ known.push-in-Object-4.ensures.value in
+    let wt = members_weight-take ms k m at in
+    let bound = at_bound ms k at in
+    elim known.if-i-gt0-in-Object.branch [
+      inl way ↦
+        let p5 = push_pending known.borrow-push-in-Object-4.new way.borrow-push-then-i-gt0-2.new _
+            way.push-then-i-gt0-2.ensures.value in
+        let w5 = push_weight known.borrow-push-in-Object-4.new way.borrow-push-then-i-gt0-2.new _
+            way.push-then-i-gt0-2.ensures.value in
+        let part = members_part-step ms k m way.if-i-gt0-in-Object.is at in
+        (omega only (bound), grind (ap pending way.tasks-is, p5, p4, p3, inv1, part, value, key, append_assoc),
+         grind (ap tasks_weight way.tasks-is, w5, w4, w3, wt, inv2, value))
+    | inr way ↦
+        let part = members_part-first ms k m way.if-i-gt0-in-Object.is at in
+        (omega only (bound), grind (ap pending way.tasks-is, p4, p3, inv1, part, value, key, append_assoc),
+         grind (ap tasks_weight way.tasks-is, w4, w3, wt, inv2, value)) ]
+
+pub encode-tasks-preserved {𝓁} : encode-tasks-preserved-goal {𝓁}
+encode-tasks-preserved known =
+    let t = known.in-Some.field-0 in
+    let at = sym known.pop.ensures.last ∙ known.in-Some.is in
+    let pp = pop_pending known.tasks.tasks known.borrow-pop.new t at known.pop.ensures.rest in
+    let inv = known.tasks.invariant in
+    elim known.match-task.branch [
+      inl way ↦
+        grind (inv, pp, way.in-Byte.is, way.push-in-Byte.ensures.value, way.out-is, way.tasks-is, append_assoc)
+    | inr r1 ↦ elim r1 [
+        inl way ↦
+          grind (inv, pp, way.in-Key.is, way.push_string.ensures.value, way.push-in-Key.ensures.value, way.out-is,
+                 way.tasks-is, append_assoc)
+      | inr way ↦ elim way.match-v.branch [
+          inl w ↦
+            grind (inv, pp, way.in-Value.is, w.in-Null.is, w.push_all.ensures.value, w.out-is, w.tasks-is,
+                   way.out-is, way.tasks-is, append_assoc)
+        | inr r2 ↦ elim r2 [
+            inl w ↦ elim w.if-flag.branch [
+                inl f ↦
+                  grind (inv, pp, way.in-Value.is, w.in-Bool.is, f.if-flag.is, f.push_all-then-flag.ensures.value,
+                         f.out-is, w.out-is, w.tasks-is, way.out-is, way.tasks-is, append_assoc)
+              | inr f ↦
+                  grind (inv, pp, way.in-Value.is, w.in-Bool.is, f.if-flag.is, f.push_all-else-flag.ensures.value,
+                         f.out-is, w.out-is, w.tasks-is, way.out-is, way.tasks-is, append_assoc) ]
+          | inr r3 ↦ elim r3 [
+              inl w ↦
+                grind (inv, pp, way.in-Value.is, w.in-Number.is, w.text.ensures.value, w.push_all-in-Number.ensures.value,
+                       w.out-is, w.tasks-is, way.out-is, way.tasks-is, append_assoc)
+            | inr r4 ↦ elim r4 [
+                inl w ↦
+                  grind (inv, pp, way.in-Value.is, w.in-Str.is, w.as_slice.ensures.value,
+                         w.push_string-in-Str.ensures.value, w.out-is, w.tasks-is, way.out-is, way.tasks-is, append_assoc)
+              | inr r5 ↦ elim r5 [
+                  inl w ↦
+                    let zero : w.loop-i.i ≡ 0 = omega only (w.loop-i-test.is) in
+                    let inner = subst (λ j. pending w.loop-i.tasks ≡ items_part j w.in-Array.field-0
+                        ++ pending w.borrow-push-in-Array-2.new) zero w.loop-i.invariant.1 in
+                    let closing = push_pending known.borrow-pop.new w.borrow-push-in-Array-2.new _
+                        w.push-in-Array-2.ensures.value in
+                    grind (inv, pp, way.in-Value.is, w.in-Array.is, w.push-in-Array.ensures.value, inner, closing,
+                           w.out-is, w.tasks-is, way.out-is, way.tasks-is, append_assoc)
+                | inr w ↦
+                    let zero : w.loop-i-in-Object.i ≡ 0 = omega only (w.loop-i-in-Object-test.is) in
+                    let inner = subst (λ j. pending w.loop-i-in-Object.tasks ≡ members_part j w.in-Object.field-0
+                        ++ pending w.borrow-push-in-Object-2.new) zero w.loop-i-in-Object.invariant.1 in
+                    let closing = push_pending known.borrow-pop.new w.borrow-push-in-Object-2.new _
+                        w.push-in-Object-2.ensures.value in
+                    grind (inv, pp, way.in-Value.is, w.in-Object.is, w.push-in-Object.ensures.value, inner, closing,
+                           w.out-is, w.tasks-is, way.out-is, way.tasks-is, append_assoc) ] ] ] ] ] ] ]
+
+pub encode-tasks-smaller {𝓁} : encode-tasks-smaller-goal {𝓁}
+encode-tasks-smaller known =
+    let t = known.in-Some.field-0 in
+    let at = sym known.pop.ensures.last ∙ known.in-Some.is in
+    let pw = pop_weight known.tasks.tasks known.borrow-pop.new t at known.pop.ensures.rest in
+    elim known.match-task.branch [
+      inl way ↦ grind (pw, way.in-Byte.is, way.tasks-is)
+    | inr r1 ↦ elim r1 [
+        inl way ↦ grind (pw, way.in-Key.is, way.tasks-is)
+      | inr way ↦
+          let one = weight-positive way.in-Value.field-0.now in
+          elim way.match-v.branch [
+            inl w ↦ grind (pw, one, way.in-Value.is, w.tasks-is, way.tasks-is)
+          | inr r2 ↦ elim r2 [
+              inl w ↦ grind (pw, one, way.in-Value.is, w.tasks-is, way.tasks-is)
+            | inr r3 ↦ elim r3 [
+                inl w ↦ grind (pw, one, way.in-Value.is, w.tasks-is, way.tasks-is)
+              | inr r4 ↦ elim r4 [
+                  inl w ↦ grind (pw, one, way.in-Value.is, w.tasks-is, way.tasks-is)
+                | inr r5 ↦ elim r5 [
+                    inl w ↦
+                      let zero : w.loop-i.i ≡ 0 = omega only (w.loop-i-test.is) in
+                      let inner = subst (λ j. tasks_weight w.loop-i.tasks + items_weight (items_of (take j w.in-Array.field-0))
+                          ≤ tasks_weight w.borrow-push-in-Array-2.new + items_weight (items_of w.in-Array.field-0))
+                          zero w.loop-i.invariant.2 in
+                      let closing = push_weight known.borrow-pop.new w.borrow-push-in-Array-2.new _
+                          w.push-in-Array-2.ensures.value in
+                      grind (pw, inner, closing, way.in-Value.is, w.in-Array.is, w.tasks-is, way.tasks-is)
+                  | inr w ↦
+                      let zero : w.loop-i-in-Object.i ≡ 0 = omega only (w.loop-i-in-Object-test.is) in
+                      let inner = subst (λ j. tasks_weight w.loop-i-in-Object.tasks
+                          + members_weight (members_of (take j w.in-Object.field-0))
+                          ≤ tasks_weight w.borrow-push-in-Object-2.new + members_weight (members_of w.in-Object.field-0))
+                          zero w.loop-i-in-Object.invariant.2 in
+                      let closing = push_weight known.borrow-pop.new w.borrow-push-in-Object-2.new _
+                          w.push-in-Object-2.ensures.value in
+                      grind (pw, inner, closing, way.in-Value.is, w.in-Object.is, w.tasks-is, way.tasks-is) ] ] ] ] ] ] ]

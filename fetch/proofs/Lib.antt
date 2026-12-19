@@ -1,0 +1,15 @@
+-- Proofs for crate `cascabel_fetch`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //fetch:cascabel_fetch.dev` and `bazel build //fetch:cascabel_fetch`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_fetch.crate.proofs.Lemmas use all_target-append
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, all_target-append)

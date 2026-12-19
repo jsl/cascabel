@@ -1,0 +1,44 @@
+//! A1 cell references: a column's letters (A..Z, AA..ZZ, AAA..XFD: bijective base 26) then the
+//! row number from 1. Columns are counted from 0 here, rows from 1, as the reference reads.
+
+use crate::xml::push_u64;
+
+/// Columns a sheet may have: A..XFD.
+pub const MAX_COLUMNS: u32 = 16384;
+/// Rows a sheet may have, counting the header.
+pub const MAX_ROWS: u32 = 1048576;
+
+/// The letters of column `index` (0 is `A`, 25 `Z`, 26 `AA`, 16383 `XFD`).
+#[total]
+pub fn column_letters(index: u32) -> Vec<u8>
+    requires { index < 16384 }
+    ensures { result ≡ specs.column_letters index }
+    ensures letters { specs.all_letters result ≡ true }
+    ensures short { (1 ≤ length result) × (length result ≤ 3) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if index < 26 {
+        out.push(65 + index as u8);
+    } else if index < 702 {
+        out.push(65 + (index / 26 - 1) as u8);
+        out.push(65 + (index % 26) as u8);
+    } else {
+        let r = index - 702;
+        out.push(65 + (r / 676) as u8);
+        out.push(65 + ((r / 26) % 26) as u8);
+        out.push(65 + (r % 26) as u8);
+    }
+    out
+}
+
+/// Appends the reference of column `column` (from 0) and row `row` (from 1), as `B7`.
+#[total]
+pub fn push_cell_ref(out: &mut Vec<u8>, column: u32, row: u32)
+    requires { column < 16384 }
+    requires { 1 ≤ row × row ≤ 1048576 }
+    ensures { out.new ≡ out.old ++ (specs.column_letters column ++ specs.whole row) }
+{
+    let letters = column_letters(column);
+    out.extend_from_slice(&letters);
+    push_u64(out, row as u64);
+}

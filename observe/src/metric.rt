@@ -1,0 +1,553 @@
+// Metrics whose series are fixed when they are declared.
+//
+// A metric's labels are one closed enum of the app's, implementing `Label`; a metric holds
+// exactly one series per value, allocated at declaration (at most 64). An increment takes
+// that enum, so a path, a user id or any other run-time text cannot become a label: the
+// number of series is bounded by construction, not by care.
+//
+// Histograms have fixed bucket bounds (strictly increasing, at most 32) over `u64`
+// observations (say, microseconds). Each series keeps per-bucket counts whose sum is its
+// count (a ghost invariant), and the exposition's cumulative counts end at that count.
+
+use std::marker::PhantomData;
+
+use crate::error::ObserveError;
+use crate::event::{name_ok, same};
+use crate::line::{push_all, push_i64, push_u64};
+
+pub const MAX_SERIES: usize = 64;
+pub const MAX_BUCKETS: usize = 32;
+
+/// A closed set of label values: implement it for a fieldless enum.
+pub trait Label: Copy {
+    /// The label's name in the exposition (`route`, `outcome`); empty for `NoLabel`.
+    fn key() -> &'static str;
+    /// How many values there are.
+    fn count() -> usize;
+    /// This value's position, `0..count()`.
+    fn index(self) -> usize;
+    /// The text of the value at `index`.
+    fn name(index: usize) -> &'static str;
+}
+
+/// The label set of an unlabelled metric: one series.
+#[derive(Drop, Clone, Copy)]
+pub enum NoLabel {
+    Only,
+}
+
+impl Label for NoLabel {
+    fn key() -> &'static str {
+        ""
+    }
+    fn count() -> usize {
+        1
+    }
+    fn index(self) -> usize {
+        0
+    }
+    fn name(_index: usize) -> &'static str {
+        ""
+    }
+}
+
+/// Checks a label set: 1 to 64 values, a valid key (empty only for one value), valid and
+/// distinct value names.
+pub fn check_labels<L: Label>() -> Result<usize, ObserveError>
+    ensures { (n : ℕ) → result ≡ Ok n → (1 ≤ n) × (n ≤ 64) }
+{
+    let n = L::count();
+    if n == 0 {
+        return Err(ObserveError::BadLabel);
+    }
+    if n > MAX_SERIES {
+        return Err(ObserveError::TooMany);
+    }
+    let key = L::key();
+    if key.len() == 0 {
+        if n != 1 {
+            return Err(ObserveError::BadName);
+        }
+        return Ok(1);
+    }
+    if !name_ok(key.as_bytes()) {
+        return Err(ObserveError::BadName);
+    }
+    let mut i: usize = 0;
+    while i < n {
+        if !name_ok(L::name(i).as_bytes()) {
+            return Err(ObserveError::BadName);
+        }
+        let mut j: usize = 0;
+        while j < i {
+            if same(L::name(j).as_bytes(), L::name(i).as_bytes()) {
+                return Err(ObserveError::DuplicateName);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    Ok(n)
+}
+
+/// A metric's name and help, as declared.
+#[derive(Drop, Clone, Copy)]
+pub struct Meta {
+    pub name: &'static str,
+    pub help: &'static str,
+}
+
+fn check_meta(name: &'static str) -> Result<(), ObserveError> {
+    if name_ok(name.as_bytes()) { Ok(()) } else { Err(ObserveError::BadName) }
+}
+
+// ---------------------------------------------------------------------------
+// Counters and gauges
+// ---------------------------------------------------------------------------
+
+/// A count per label value that only goes up (it saturates at 2^64 - 1).
+#[derive(Drop)]
+pub struct Counter<L> {
+    meta: Meta,
+    values: Vec<u64>,
+    ghost bounded: { length values ≤ 64 },
+    labels: PhantomData<L>,
+}
+
+impl<L: Label> Counter<L> {
+    pub fn declare(name: &'static str, help: &'static str) -> Result<Counter<L>, ObserveError> {
+        match check_meta(name) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let n = match check_labels::<L>() {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        Ok(Counter { meta: Meta { name, help }, values: zeros(n), labels: PhantomData })
+    }
+
+    pub fn meta(&self) -> Meta {
+        self.meta
+    }
+
+    /// Adds one to `label`'s series.
+    pub fn inc(&mut self, label: L) {
+        self.add(label, 1);
+    }
+
+    /// Adds `n` to `label`'s series, saturating. An index outside the declaration (a broken
+    /// `Label` impl) changes nothing.
+    pub fn add(&mut self, label: L, n: u64) {
+        let i = label.index();
+        if i < self.values.len() {
+            self.values[i] = self.values[i].saturating_add(n);
+        }
+    }
+
+    pub fn get(&self, label: L) -> u64 {
+        let i = label.index();
+        if i < self.values.len() { self.values[i] } else { 0 }
+    }
+
+    /// How many series it has: the label set's size, at most 64.
+    #[total]
+    pub fn series(&self) -> usize
+        ensures { result ≤ 64 }
+    {
+        self.values.len()
+    }
+
+    /// The Prometheus text exposition of this counter.
+    pub fn expose(&self, out: &mut Vec<u8>) {
+        push_meta(out, self.meta, b"counter");
+        let mut i: usize = 0;
+        while i < self.values.len() {
+            push_series::<L>(out, self.meta.name, b"", i, None);
+            push_u64(out, self.values[i]);
+            out.push(10);
+            i += 1;
+        }
+    }
+}
+
+/// A value per label value that goes up and down.
+#[derive(Drop)]
+pub struct Gauge<L> {
+    meta: Meta,
+    values: Vec<i64>,
+    ghost bounded: { length values ≤ 64 },
+    labels: PhantomData<L>,
+}
+
+impl<L: Label> Gauge<L> {
+    pub fn declare(name: &'static str, help: &'static str) -> Result<Gauge<L>, ObserveError> {
+        match check_meta(name) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let n = match check_labels::<L>() {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        Ok(Gauge { meta: Meta { name, help }, values: zeros_i64(n), labels: PhantomData })
+    }
+
+    pub fn meta(&self) -> Meta {
+        self.meta
+    }
+
+    pub fn set(&mut self, label: L, v: i64) {
+        let i = label.index();
+        if i < self.values.len() {
+            self.values[i] = v;
+        }
+    }
+
+    /// Adds `d` (which may be negative), saturating.
+    pub fn add(&mut self, label: L, d: i64) {
+        let i = label.index();
+        if i < self.values.len() {
+            self.values[i] = self.values[i].saturating_add(d);
+        }
+    }
+
+    pub fn get(&self, label: L) -> i64 {
+        let i = label.index();
+        if i < self.values.len() { self.values[i] } else { 0 }
+    }
+
+    #[total]
+    pub fn series(&self) -> usize
+        ensures { result ≤ 64 }
+    {
+        self.values.len()
+    }
+
+    pub fn expose(&self, out: &mut Vec<u8>) {
+        push_meta(out, self.meta, b"gauge");
+        let mut i: usize = 0;
+        while i < self.values.len() {
+            push_series::<L>(out, self.meta.name, b"", i, None);
+            push_i64(out, self.values[i]);
+            out.push(10);
+            i += 1;
+        }
+    }
+}
+
+#[total]
+fn zeros(n: usize) -> Vec<u64>
+    ensures { length result ≡ n }
+    ensures zero { specs.sum result ≡ 0 }
+{
+    let mut out: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(0);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn zeros_i64(n: usize) -> Vec<i64>
+    ensures { length result ≡ n }
+{
+    let mut out: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(0);
+        i += 1;
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Histograms
+// ---------------------------------------------------------------------------
+
+/// Bucket bounds: 1 to 32 strictly increasing upper bounds (an observation `v` falls in the
+/// first bucket whose bound is at least `v`, or in `+Inf`).
+#[derive(Drop, Clone)]
+pub struct Bounds {
+    bounds: Vec<u64>,
+    ghost sorted: { specs.increasing bounds ≡ true },
+    ghost sized: { (1 ≤ length bounds) × (length bounds ≤ 32) },
+}
+
+impl Bounds {
+    /// Refused: no bounds, more than 32, or not strictly increasing.
+    #[total]
+    pub fn new(bounds: &[u64]) -> Result<Bounds, ObserveError>
+        ensures { (b : types.metric-Bounds) → result ≡ Ok b → b.bounds ≡ bounds.now }
+    {
+        if bounds.len() == 0 || bounds.len() > MAX_BUCKETS {
+            return Err(ObserveError::BadBuckets);
+        }
+        if !increasing(bounds) {
+            return Err(ObserveError::BadBuckets);
+        }
+        let mut kept: Vec<u64> = Vec::new();
+        push_all_u64(&mut kept, bounds);
+        Ok(Bounds { bounds: kept })
+    }
+
+    #[total]
+    pub fn values(&self) -> &[u64]
+        ensures { result.now ≡ self.now.bounds }
+    {
+        self.bounds.as_slice()
+    }
+}
+
+#[total]
+fn push_all_u64(out: &mut Vec<u64>, items: &[u64])
+    ensures { out.new ≡ out.old ++ items.now }
+{
+    for &x in items {
+        out.push(x);
+    }
+}
+
+/// Each bound is less than the next.
+#[total]
+pub fn increasing(bounds: &[u64]) -> bool
+    ensures { result ≡ specs.increasing bounds.now }
+{
+    let mut i: usize = 1;
+    while i < bounds.len() {
+        if bounds[i - 1] >= bounds[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The bucket of `v`: how many bounds are below it, which for increasing bounds is the
+/// first bound at least `v` (or `length bounds`, the `+Inf` bucket).
+#[total]
+pub fn bucket_index(bounds: &[u64], v: u64) -> usize
+    ensures { result ≡ specs.bucket bounds.now v }
+    ensures range { result ≤ length bounds.now }
+{
+    let mut i: usize = 0;
+    while i < bounds.len() && bounds[i] < v {
+        i += 1;
+    }
+    i
+}
+
+/// One series of a histogram: its bounds, a count per bucket (the last is `+Inf`), the
+/// number of observations and their saturating sum.
+#[derive(Drop, Clone)]
+pub struct Buckets {
+    bounds: Bounds,
+    counts: Vec<u64>,
+    total: u64,
+    sum: u64,
+    ghost shape: { length counts ≡ length bounds.bounds + 1 },
+    ghost tally: { specs.sum counts ≡ total },
+}
+
+impl Buckets {
+    /// Empty counts for `bounds`: one per bound plus `+Inf`.
+    #[total]
+    pub fn new(bounds: &Bounds) -> Buckets
+        ensures { result.total ≡ 0 }
+    {
+        let kept = bounds.clone();
+        let counts = zeros(kept.values().len() + 1);
+        Buckets { bounds: kept, counts, total: 0, sum: 0 }
+    }
+
+    /// Records `v` in its bucket. Refused (false, nothing changes) only when the count is
+    /// already 2^64 - 1.
+    #[total]
+    pub fn observe(&mut self, v: u64) -> bool
+        ensures { result ≡ true → self.new.total ≡ self.old.total + 1 }
+        ensures counted {
+            result ≡ true → self.new.counts ≡ specs.bump (specs.bucket self.old.bounds.bounds v) self.old.counts
+        }
+        ensures full { result ≡ false → self.new ≡ self.old }
+    {
+        if self.total == 18446744073709551615 {
+            return false;
+        }
+        let i = bucket_index(self.bounds.values(), v);
+        self.counts[i] += 1;
+        self.total += 1;
+        self.sum = self.sum.saturating_add(v);
+        true
+    }
+
+    #[total]
+    pub fn total(&self) -> u64
+        ensures { result ≡ self.now.total }
+    {
+        self.total
+    }
+
+    #[total]
+    pub fn sum(&self) -> u64 {
+        self.sum
+    }
+
+    #[total]
+    pub fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    /// Cumulative counts, one per bucket: the exposition's `_bucket` values. The last is the
+    /// total.
+    #[total]
+    pub fn cumulative(&self) -> Vec<u64>
+        ensures { result ≡ specs.running 0 self.now.counts }
+    {
+        let mut out: Vec<u64> = Vec::new();
+        let mut acc: u64 = 0;
+        for &c in self.counts.as_slice() {
+            acc += c;
+            out.push(acc);
+        }
+        out
+    }
+}
+
+/// A histogram per label value.
+#[derive(Drop)]
+pub struct Histogram<L> {
+    meta: Meta,
+    bounds: Bounds,
+    series: Vec<Buckets>,
+    labels: PhantomData<L>,
+}
+
+impl<L: Label> Histogram<L> {
+    pub fn declare(name: &'static str, help: &'static str, bounds: Bounds) -> Result<Histogram<L>, ObserveError> {
+        match check_meta(name) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let n = match check_labels::<L>() {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        let mut series: Vec<Buckets> = Vec::new();
+        let mut i: usize = 0;
+        while i < n {
+            series.push(Buckets::new(&bounds));
+            i += 1;
+        }
+        Ok(Histogram { meta: Meta { name, help }, bounds, series, labels: PhantomData })
+    }
+
+    pub fn meta(&self) -> Meta {
+        self.meta
+    }
+
+    pub fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    /// Records `v` in `label`'s series.
+    pub fn observe(&mut self, label: L, v: u64) -> bool {
+        let i = label.index();
+        if i < self.series.len() {
+            self.series[i].observe(v)
+        } else {
+            false
+        }
+    }
+
+    pub fn series(&self, label: L) -> Option<&Buckets> {
+        let i = label.index();
+        if i < self.series.len() { Some(&self.series[i]) } else { None }
+    }
+
+    pub fn expose(&self, out: &mut Vec<u8>) {
+        push_meta(out, self.meta, b"histogram");
+        let bounds = self.bounds.values();
+        let mut s: usize = 0;
+        while s < self.series.len() {
+            let cumulative = self.series[s].cumulative();
+            let mut b: usize = 0;
+            while b < cumulative.len() {
+                if b < bounds.len() {
+                    push_series::<L>(out, self.meta.name, b"_bucket", s, Some(bounds[b]));
+                } else {
+                    push_series::<L>(out, self.meta.name, b"_bucket", s, None);
+                    // The `+Inf` bucket: written by push_series with `le="+Inf"` below.
+                }
+                push_u64(out, cumulative[b]);
+                out.push(10);
+                b += 1;
+            }
+            push_series::<L>(out, self.meta.name, b"_sum", s, None);
+            push_u64(out, self.series[s].sum());
+            out.push(10);
+            push_series::<L>(out, self.meta.name, b"_count", s, None);
+            push_u64(out, self.series[s].total());
+            out.push(10);
+            s += 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exposition text
+// ---------------------------------------------------------------------------
+
+/// `# HELP name help` and `# TYPE name kind`. Help text is printed with any byte outside
+/// printable ASCII shown as a space.
+fn push_meta(out: &mut Vec<u8>, meta: Meta, kind: &[u8]) {
+    push_all(out, b"# HELP ");
+    push_all(out, meta.name.as_bytes());
+    out.push(32);
+    for &b in meta.help.as_bytes() {
+        if b >= 32 && b < 127 && b != 92 {
+            out.push(b);
+        } else {
+            out.push(32);
+        }
+    }
+    out.push(10);
+    push_all(out, b"# TYPE ");
+    push_all(out, meta.name.as_bytes());
+    out.push(32);
+    push_all(out, kind);
+    out.push(10);
+}
+
+/// `name{key="value",le="bound"} ` for series `index`. `suffix` b"_bucket" with `le` None
+/// writes `le="+Inf"`.
+fn push_series<L: Label>(out: &mut Vec<u8>, name: &'static str, suffix: &[u8], index: usize, le: Option<u64>) {
+    push_all(out, name.as_bytes());
+    push_all(out, suffix);
+    let key = L::key();
+    let bucket = same(suffix, b"_bucket");
+    let labelled = key.len() > 0;
+    if labelled || bucket {
+        out.push(123);
+        if labelled {
+            push_all(out, key.as_bytes());
+            push_all(out, b"=\"");
+            push_all(out, L::name(index).as_bytes());
+            out.push(34);
+        }
+        if bucket {
+            if labelled {
+                out.push(44);
+            }
+            push_all(out, b"le=\"");
+            match le {
+                Some(bound) => push_u64(out, bound),
+                None => push_all(out, b"+Inf"),
+            }
+            out.push(34);
+        }
+        out.push(125);
+    }
+    out.push(32);
+}

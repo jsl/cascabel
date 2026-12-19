@@ -1,0 +1,466 @@
+-- Lemmas for crate `cascabel_assets`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, not, refl,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at, drop_next, take_next
+from native.List use get_elem?, drop_of_length-le, take_of_length-le, length-append, length-drop, length-take
+from std.List use append-nil, append_assoc
+from Rattle.cascabel_crypto.specs use hex_ok
+from Rattle.cascabel_assets.specs use
+    accepts_gzip_from, accepts_gzip_fuel, all_etag_inner, all_lower_hex, ascii_lower,
+    clean_asset_path, clean_segs, coding_step, drop_until_byte, eq_bytes, eq_bytes_ci,
+    eq_bytes_prefix, etag_list_matches, etag_list_matches_fuel, etag_step, etag_step_after_quote,
+    ext_css, ext_ico, ext_jpeg, ext_jpg, ext_js, ext_json, ext_map, ext_mjs, ext_png, ext_svg,
+    ext_txt, ext_wasm, ext_webp, ext_woff2,
+    has_asset_prefix, is_binary_ext, is_compressible_mime, is_html_mime, is_lower_hex, is_ows,
+    mime_css, mime_for_ext, mime_ico, mime_jpeg, mime_js, mime_json, mime_octet, mime_png,
+    mime_svg, mime_txt, mime_wasm, mime_webp, mime_woff2, no_byte, parse_range_header,
+    safe_path_byte, strip_dot, strip_weak_prefix, strong_etag_ok, tail_or_empty,
+    take_until_byte, trim_left_ows, trim_right_ows, update_gzip_q, update_star_q,
+    valid_asset_url, valid_prefix
+
+pub drop-step : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ Some x
+    → drop i xs ≡ x ∷ drop (i + 1) xs
+drop-step xs i x found = let d = drop_at xs i found in grind (d)
+
+pub get_elem?-drop : {A : Type 0} (xs : List A) (k i : ℕ) (x : A)
+    → k ≤ i → get_elem? xs i ≡ Some x → get_elem? (drop k xs) (i - k) ≡ Some x
+get_elem?-drop [] zero _ _ _ h = h
+get_elem?-drop (y ∷ ys) zero i x _ h = grind (h)
+get_elem?-drop [] (suc k) i x hk h = absurd (grind only h)
+get_elem?-drop (_ ∷ ys) (suc k) zero _ hk _ = absurd (omega only hk)
+get_elem?-drop (_ ∷ ys) (suc k) (suc i) x hk h =
+    let ih = get_elem?-drop ys k i x (omega only hk) h in
+    grind (ih)
+
+pub take-self : {A : Type 0} (xs : List A) → take (length xs) xs ≡ xs
+take-self [] = refl
+take-self (x ∷ rest) = let r = take-self rest in grind (r)
+
+pub take-snoc : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ Some x
+    → take (i + 1) xs ≡ take i xs ++ (x ∷ [])
+take-snoc [] _ _ h = absurd (grind only h)
+take-snoc (y ∷ ys) zero x h = grind (h)
+take-snoc (y ∷ ys) (suc i) x h = let ih = take-snoc ys i x h in grind (ih)
+
+pub take-drop-step : {A : Type 0} (xs : List A) (i n : ℕ) (x : A) → get_elem? xs i ≡ Some x
+    → take (n + 1) (drop i xs) ≡ x ∷ take n (drop (i + 1) xs)
+take-drop-step xs i n x found = let d = drop_at xs i found in grind (d)
+
+pub drop-take-commute : {A : Type 0} (xs : List A) (a b : ℕ)
+    → drop a (take b xs) ≡ take (b - a) (drop a xs)
+drop-take-commute [] a b = grind
+drop-take-commute (x ∷ xs) zero b = grind
+drop-take-commute (x ∷ xs) (suc a) zero = grind
+drop-take-commute (x ∷ xs) (suc a) (suc b) = let ih = drop-take-commute xs a b in grind (ih)
+
+pub drop-drop : {A : Type 0} (xs : List A) (a b : ℕ)
+    → drop a (drop b xs) ≡ drop (a + b) xs
+drop-drop [] a b = grind
+drop-drop (x ∷ xs) a zero = grind
+drop-drop (x ∷ xs) a (suc b) = let ih = drop-drop xs a b in grind (ih)
+
+pub take-drop-all : {A : Type 0} (xs : List A) (k : ℕ) → k ≤ length xs
+    → take (length xs - k) (drop k xs) ≡ drop k xs
+take-drop-all xs k hk =
+    let ld = length-drop k xs in
+    let tl = take_of_length-le (drop k xs) {i = length xs - k} (grind (ld, hk)) in
+    grind (tl)
+
+pub take-drop-split : {A : Type 0} (xs : List A) (k : ℕ) → take k xs ++ drop k xs ≡ xs
+take-drop-split [] k = grind
+take-drop-split (x ∷ xs) zero = refl
+take-drop-split (x ∷ xs) (suc k) = let ih = take-drop-split xs k in grind (ih)
+
+pub take-append-exact : {A : Type 0} (xs ys : List A) → take (length xs) (xs ++ ys) ≡ xs
+take-append-exact [] ys = refl
+take-append-exact (x ∷ xs) ys = let ih = take-append-exact xs ys in grind (ih)
+
+pub drop-append-exact : {A : Type 0} (xs ys : List A) → drop (length xs) (xs ++ ys) ≡ ys
+drop-append-exact [] ys = refl
+drop-append-exact (x ∷ xs) ys = let ih = drop-append-exact xs ys in grind (ih)
+
+pub eq_bytes-refl : (xs : List ℕ) → eq_bytes xs xs ≡ true
+eq_bytes-refl [] = refl
+eq_bytes-refl (x ∷ rest) = let r = eq_bytes-refl rest in grind (r)
+
+pub eq_bytes-neq-len : (a b : List ℕ) → (length a ≡ length b → ⊥) → eq_bytes a b ≡ false
+eq_bytes-neq-len [] [] h = absurd (h refl)
+eq_bytes-neq-len [] (_ ∷ _) _ = refl
+eq_bytes-neq-len (_ ∷ _) [] _ = refl
+eq_bytes-neq-len (x ∷ xs) (y ∷ ys) h =
+    let ih = eq_bytes-neq-len xs ys (λ eq. h (grind (eq))) in
+    grind (ih)
+
+pub eq_bytes_ci-step : (a b : List ℕ) (i x y : ℕ)
+    → get_elem? a i ≡ Some x → get_elem? b i ≡ Some y
+    → eq_bytes_ci (drop i a) (drop i b) ≡ (eqb (ascii_lower x) y && eq_bytes_ci (drop (i + 1) a) (drop (i + 1) b))
+eq_bytes_ci-step a b i x y fx fy =
+    let da = drop_at a i fx in
+    let db = drop_at b i fy in
+    grind (da, db)
+
+pub eq_bytes_ci-end : (a b : List ℕ) (i : ℕ)
+    → length a ≤ i → length b ≤ i
+    → eq_bytes_ci (drop i a) (drop i b) ≡ true
+eq_bytes_ci-end a b i ha hb =
+    let da = drop_of_length-le a {i = i} ha in
+    let db = drop_of_length-le b {i = i} hb in
+    grind (da, db)
+
+pub eq_bytes_ci-neq-len : (a b : List ℕ) → (length a ≡ length b → ⊥) → eq_bytes_ci a b ≡ false
+eq_bytes_ci-neq-len [] [] h = absurd (h refl)
+eq_bytes_ci-neq-len [] (_ ∷ _) _ = refl
+eq_bytes_ci-neq-len (_ ∷ _) [] _ = refl
+eq_bytes_ci-neq-len (x ∷ xs) (y ∷ ys) h =
+    let ih = eq_bytes_ci-neq-len xs ys (λ eq. h (grind (eq))) in
+    grind (ih)
+
+pub eq_bytes_prefix-append : (p rest : List ℕ) → eq_bytes_prefix p (p ++ rest) ≡ true
+eq_bytes_prefix-append [] _ = refl
+eq_bytes_prefix-append (x ∷ xs) rest =
+    let ih = eq_bytes_prefix-append xs rest in
+    grind (ih)
+
+-- MIME lemmas
+
+pub compress-png : is_compressible_mime mime_png ≡ false
+compress-png = refl
+
+pub compress-jpeg : is_compressible_mime mime_jpeg ≡ false
+compress-jpeg = refl
+
+pub compress-webp : is_compressible_mime mime_webp ≡ false
+compress-webp = refl
+
+pub compress-woff2 : is_compressible_mime mime_woff2 ≡ false
+compress-woff2 = refl
+
+pub compress-ico : is_compressible_mime mime_ico ≡ false
+compress-ico = refl
+
+pub compress-octet : is_compressible_mime mime_octet ≡ false
+compress-octet = refl
+
+pub no-html-css : is_html_mime mime_css ≡ false
+no-html-css = refl
+
+pub no-html-js : is_html_mime mime_js ≡ false
+no-html-js = refl
+
+pub no-html-wasm : is_html_mime mime_wasm ≡ false
+no-html-wasm = refl
+
+pub no-html-svg : is_html_mime mime_svg ≡ false
+no-html-svg = refl
+
+pub no-html-png : is_html_mime mime_png ≡ false
+no-html-png = refl
+
+pub no-html-jpeg : is_html_mime mime_jpeg ≡ false
+no-html-jpeg = refl
+
+pub no-html-webp : is_html_mime mime_webp ≡ false
+no-html-webp = refl
+
+pub no-html-woff2 : is_html_mime mime_woff2 ≡ false
+no-html-woff2 = refl
+
+pub no-html-ico : is_html_mime mime_ico ≡ false
+no-html-ico = refl
+
+pub no-html-txt : is_html_mime mime_txt ≡ false
+no-html-txt = refl
+
+pub no-html-json : is_html_mime mime_json ≡ false
+no-html-json = refl
+
+pub no-html-octet : is_html_mime mime_octet ≡ false
+no-html-octet = refl
+
+pub mime_for_ext-no-html : (ext : List ℕ) → is_html_mime (mime_for_ext ext) ≡ false
+mime_for_ext-no-html ext =
+    grind (no-html-css, no-html-js, no-html-wasm, no-html-svg, no-html-png, no-html-jpeg,
+           no-html-webp, no-html-woff2, no-html-ico, no-html-txt, no-html-json, no-html-octet)
+
+bin-png-not-comp : (e : List ℕ) → eq_bytes_ci e ext_png ≡ true → is_compressible_mime (mime_for_ext e) ≡ false
+bin-png-not-comp (a ∷ b ∷ c ∷ []) h = grind (h, compress-png)
+bin-png-not-comp _ h = absurd (grind only h)
+
+bin-jpg-not-comp : (e : List ℕ) → eq_bytes_ci e ext_jpg ≡ true → is_compressible_mime (mime_for_ext e) ≡ false
+bin-jpg-not-comp (a ∷ b ∷ c ∷ []) h = grind (h, compress-jpeg)
+bin-jpg-not-comp _ h = absurd (grind only h)
+
+bin-jpeg-not-comp : (e : List ℕ) → eq_bytes_ci e ext_jpeg ≡ true → is_compressible_mime (mime_for_ext e) ≡ false
+bin-jpeg-not-comp (a ∷ b ∷ c ∷ d ∷ []) h = grind (h, compress-jpeg)
+bin-jpeg-not-comp _ h = absurd (grind only h)
+
+bin-webp-not-comp : (e : List ℕ) → eq_bytes_ci e ext_webp ≡ true → is_compressible_mime (mime_for_ext e) ≡ false
+bin-webp-not-comp (a ∷ b ∷ c ∷ d ∷ []) h = grind (h, compress-webp)
+bin-webp-not-comp _ h = absurd (grind only h)
+
+bin-woff2-not-comp : (e : List ℕ) → eq_bytes_ci e ext_woff2 ≡ true → is_compressible_mime (mime_for_ext e) ≡ false
+bin-woff2-not-comp (a ∷ b ∷ c ∷ d ∷ f ∷ []) h = grind (h, compress-woff2)
+bin-woff2-not-comp _ h = absurd (grind only h)
+
+bin-ico-not-comp : (e : List ℕ) → eq_bytes_ci e ext_ico ≡ true → is_compressible_mime (mime_for_ext e) ≡ false
+bin-ico-not-comp (a ∷ b ∷ c ∷ []) h = grind (h, compress-ico)
+bin-ico-not-comp _ h = absurd (grind only h)
+
+pub mime_for_ext-binary-no-compress : (ext : List ℕ) → is_binary_ext ext ≡ true
+    → is_compressible_mime (mime_for_ext ext) ≡ false
+mime_for_ext-binary-no-compress ext h =
+    let e = strip_dot ext in
+    grind (h, bin-png-not-comp e, bin-jpg-not-comp e, bin-jpeg-not-comp e,
+           bin-webp-not-comp e, bin-woff2-not-comp e, bin-ico-not-comp e)
+
+-- ETag, OWS & Accept-Encoding lemmas
+
+pub hex_ok-all_lower_hex : (xs : List ℕ) → hex_ok xs ≡ true → all_lower_hex xs ≡ true
+hex_ok-all_lower_hex [] _ = refl
+hex_ok-all_lower_hex (x ∷ []) h = absurd (grind only h)
+hex_ok-all_lower_hex (x ∷ y ∷ rest) h =
+    let ih = hex_ok-all_lower_hex rest (grind (h)) in
+    grind (h, ih)
+
+all_lower_hex-etag_inner : (xs : List ℕ) → all_lower_hex xs ≡ true → all_etag_inner xs ≡ true
+all_lower_hex-etag_inner [] _ = refl
+all_lower_hex-etag_inner (x ∷ rest) h =
+    let ih = all_lower_hex-etag_inner rest (grind (h)) in
+    grind (h, ih)
+
+pub hex16-strong-etag : (xs : List ℕ) → length xs ≡ 16 → all_lower_hex xs ≡ true
+    → strong_etag_ok (34 ∷ xs ++ (34 ∷ [])) ≡ true
+hex16-strong-etag xs hl ha =
+    let la = length-append xs (34 ∷ []) in
+    let tk = take-append-exact xs (34 ∷ []) in
+    let dr = drop-append-exact xs (34 ∷ []) in
+    let ei = all_lower_hex-etag_inner xs ha in
+    grind (hl, la, tk, dr, ei)
+
+pub strong_etag_ok-unfold : (xs : List ℕ) → 3 ≤ length xs → length xs ≤ 128
+    → get_elem? xs 0 ≡ Some 34 → get_elem? xs (length xs - 1) ≡ Some 34
+    → strong_etag_ok xs ≡ all_etag_inner (take (length xs - 2) (drop 1 xs))
+strong_etag_ok-unfold [] h _ _ _ = absurd (omega only h)
+strong_etag_ok-unfold (b0 ∷ rest) h1 h2 h0 hlast =
+    let gl = get_elem?-drop (b0 ∷ rest) 1 (length rest) 34 (omega only h1) (grind (hlast)) in
+    let dr = drop_at rest (length rest - 1) {x = 34} (grind (gl)) in
+    grind (h1, h2, h0, dr)
+
+pub trim_right_ows-snoc-ows : (xs : List ℕ) (b : ℕ) → is_ows b ≡ true
+    → trim_right_ows (xs ++ (b ∷ [])) ≡ trim_right_ows xs
+trim_right_ows-snoc-ows [] b hb = grind (hb)
+trim_right_ows-snoc-ows (x ∷ xs) b hb =
+    let ih = trim_right_ows-snoc-ows xs b hb in
+    grind (hb, ih)
+
+pub trim_right_ows-snoc-not-ows : (xs : List ℕ) (b : ℕ) → is_ows b ≡ false
+    → trim_right_ows (xs ++ (b ∷ [])) ≡ xs ++ (b ∷ [])
+trim_right_ows-snoc-not-ows [] b hb = grind (hb)
+trim_right_ows-snoc-not-ows (x ∷ xs) b hb =
+    let ih = trim_right_ows-snoc-not-ows xs b hb in
+    grind (hb, ih)
+
+trim_left_ows-le : (xs : List ℕ) → length (trim_left_ows xs) ≤ length xs
+trim_left_ows-le [] = omega
+trim_left_ows-le (b ∷ rest) = let ih = trim_left_ows-le rest in grind (ih)
+
+drop_until_byte-le : (xs : List ℕ) (t : ℕ) → length (drop_until_byte xs t) ≤ length xs
+drop_until_byte-le [] _ = omega
+drop_until_byte-le (b ∷ rest) t = let ih = drop_until_byte-le rest t in grind (ih)
+
+strip_weak_prefix-le : (xs : List ℕ) → length (strip_weak_prefix xs) ≤ length xs
+strip_weak_prefix-le [] = omega
+strip_weak_prefix-le (x ∷ []) = omega
+strip_weak_prefix-le (a ∷ b ∷ rest) = grind
+
+etag_step_after_quote-lt : (xs etag : List ℕ) → (etag_step_after_quote xs etag).0 ≡ true
+    → length (etag_step_after_quote xs etag).1.1 < length xs
+etag_step_after_quote-lt [] _ h = absurd (grind only h)
+etag_step_after_quote-lt (b ∷ rest) etag h =
+    let d = drop_until_byte-le rest 34 in
+    let tl = trim_left_ows-le (tail_or_empty (drop_until_byte rest 34)) in
+    grind (h, d, tl)
+
+etag_step-lt : (xs etag : List ℕ) → (etag_step xs etag).0 ≡ true
+    → length (etag_step xs etag).1.1 < length xs
+etag_step-lt xs etag h =
+    let l1 = trim_left_ows-le xs in
+    let l2 = strip_weak_prefix-le (trim_left_ows xs) in
+    let l3 = etag_step_after_quote-lt (strip_weak_prefix (trim_left_ows xs)) etag h in
+    grind (l1, l2, l3)
+
+etag_list_matches_fuel-mono-aux : (ok matched : Bool) (tail : List ℕ) (n m : ℕ) (x : ℕ) (xs etag : List ℕ)
+    → etag_step (x ∷ xs) etag ≡ (ok , (matched , tail))
+    → length (x ∷ xs) ≤ suc n → suc n ≤ suc m
+    → (ok ≡ true → length tail < length (x ∷ xs))
+    → ((xs' : List ℕ) → length xs' ≤ n → n ≤ m → etag_list_matches_fuel n xs' etag ≡ etag_list_matches_fuel m xs' etag)
+    → etag_list_matches_fuel (suc n) (x ∷ xs) etag ≡ etag_list_matches_fuel (suc m) (x ∷ xs) etag
+etag_list_matches_fuel-mono-aux false matched tail n m x xs etag heq _ _ _ _ = grind (heq)
+etag_list_matches_fuel-mono-aux true matched tail n m x xs etag heq hn hnm hlt ih =
+    let sub = ih tail (omega only (hn, hlt refl)) (omega only hnm) in
+    grind (heq, sub)
+
+pub etag_list_matches_fuel-mono : (n m : ℕ) (xs etag : List ℕ) → length xs ≤ n → n ≤ m
+    → etag_list_matches_fuel n xs etag ≡ etag_list_matches_fuel m xs etag
+etag_list_matches_fuel-mono zero m [] _ _ _ = grind
+etag_list_matches_fuel-mono zero m (_ ∷ _) _ hn _ = absurd (omega only hn)
+etag_list_matches_fuel-mono (suc n) zero _ _ _ hnm = absurd (omega only hnm)
+etag_list_matches_fuel-mono (suc n) (suc m) [] _ _ _ = refl
+etag_list_matches_fuel-mono (suc n) (suc m) (x ∷ xs) etag hn hnm =
+    let st = etag_step (x ∷ xs) etag in
+    etag_list_matches_fuel-mono-aux st.0 st.1.0 st.1.1 n m x xs etag refl hn hnm
+      (λ h. etag_step-lt (x ∷ xs) etag h)
+      (λ xs' hn' hm'. etag_list_matches_fuel-mono n m xs' etag hn' hm')
+
+pub etag_list_matches-step : (xs etag : List ℕ)
+    → (etag_step xs etag).0 ≡ true
+    → etag_list_matches xs etag
+        ≡ ((etag_step xs etag).1.0 || etag_list_matches (etag_step xs etag).1.1 etag)
+etag_list_matches-step [] _ h = absurd (grind only h)
+etag_list_matches-step (x ∷ xs) etag h =
+    let lt = etag_step-lt (x ∷ xs) etag h in
+    let tail = (etag_step (x ∷ xs) etag).1.1 in
+    let mono = etag_list_matches_fuel-mono (length tail) (length xs) tail etag omega (omega only lt) in
+    grind (h, mono)
+
+coding_step-lt : (xs : List ℕ) → 1 ≤ length xs → length (coding_step xs).1.1 < length xs
+coding_step-lt [] h = absurd (omega only h)
+coding_step-lt (x ∷ rest) _ =
+    let d = drop_until_byte-le (x ∷ rest) 44 in
+    grind (d)
+
+pub accepts_gzip_fuel-mono : (n m : ℕ) (xs : List ℕ) (gq sq : Option ℕ) → length xs ≤ n → n ≤ m
+    → accepts_gzip_fuel n xs gq sq ≡ accepts_gzip_fuel m xs gq sq
+accepts_gzip_fuel-mono zero m [] _ _ _ _ = grind
+accepts_gzip_fuel-mono zero m (_ ∷ _) _ _ hn _ = absurd (omega only hn)
+accepts_gzip_fuel-mono (suc n) zero _ _ _ _ hnm = absurd (omega only hnm)
+accepts_gzip_fuel-mono (suc n) (suc m) [] _ _ _ _ = refl
+accepts_gzip_fuel-mono (suc n) (suc m) (x ∷ xs) gq sq hn hnm =
+    let lt = coding_step-lt (x ∷ xs) omega in
+    let st = coding_step (x ∷ xs) in
+    let ih = accepts_gzip_fuel-mono n m st.1.1
+               (cond (eqb st.0 1) (update_gzip_q gq st.1.0) gq)
+               (cond (eqb st.0 2) (update_star_q sq st.1.0) sq)
+               (omega only (hn, lt)) (omega only hnm) in
+    grind (ih)
+
+pub accepts_gzip_from-step : (xs : List ℕ) (gq sq : Option ℕ) → 1 ≤ length xs
+    → accepts_gzip_from xs gq sq
+        ≡ accepts_gzip_from (coding_step xs).1.1
+            (cond (eqb (coding_step xs).0 1) (update_gzip_q gq (coding_step xs).1.0) gq)
+            (cond (eqb (coding_step xs).0 2) (update_star_q sq (coding_step xs).1.0) sq)
+accepts_gzip_from-step [] _ _ h = absurd (omega only h)
+accepts_gzip_from-step (x ∷ xs) gq sq _ =
+    let lt = coding_step-lt (x ∷ xs) omega in
+    let st = coding_step (x ∷ xs) in
+    let gq' = cond (eqb st.0 1) (update_gzip_q gq st.1.0) gq in
+    let sq' = cond (eqb st.0 2) (update_star_q sq st.1.0) sq in
+    let mono = accepts_gzip_fuel-mono (length st.1.1) (length xs) st.1.1 gq' sq' omega (omega only lt) in
+    grind (mono)
+
+-- Path lemmas
+
+pub clean_asset_path-unfold : (xs : List ℕ) → 2 ≤ length xs → length xs ≤ 512
+    → get_elem? xs 0 ≡ Some 47
+    → clean_asset_path xs ≡ clean_segs (drop 1 xs) false 0
+clean_asset_path-unfold [] h _ _ = absurd (omega only h)
+clean_asset_path-unfold (b0 ∷ rest) h1 h2 h0 = grind (h1, h2, h0)
+
+pub has_asset_prefix-unfold-len1 : (p xs : List ℕ) → length p ≡ 1 → get_elem? p 0 ≡ Some 47
+    → 1 ≤ length xs
+    → has_asset_prefix p xs ≡ eqb (elim xs [ | [] ↦ 0 | (b ∷ _) ↦ b ]) 47
+has_asset_prefix-unfold-len1 [] _ hl _ _ = absurd (omega only hl)
+has_asset_prefix-unfold-len1 (p0 ∷ []) [] hl _ hx = absurd (omega only hx)
+has_asset_prefix-unfold-len1 (p0 ∷ []) (x ∷ xs) _ h0 _ = grind (h0)
+has_asset_prefix-unfold-len1 (p0 ∷ p1 ∷ _) _ hl _ _ = absurd (omega only hl)
+
+pub has_asset_prefix-unfold-long : (p xs : List ℕ) → 2 ≤ length p → length p < length xs
+    → has_asset_prefix p xs ≡ (eq_bytes_prefix p xs && eqb (elim (drop (length p) xs) [ | [] ↦ 0 | (x ∷ _) ↦ x ]) 47)
+has_asset_prefix-unfold-long [] _ h _ = absurd (omega only h)
+has_asset_prefix-unfold-long (p0 ∷ []) _ h _ = absurd (omega only h)
+has_asset_prefix-unfold-long (p0 ∷ p1 ∷ prest) xs _ hlt = grind (hlt)
+
+clean_segs-from-3 : (post : List ℕ) (ne : Bool) (d : ℕ)
+    → clean_segs post ne d ≡ true → no_byte 47 post ≡ true
+    → clean_segs post true 3 ≡ true
+clean_segs-from-3 [] _ _ _ _ = refl
+clean_segs-from-3 (b ∷ rest) ne d hc hn =
+    let ih = clean_segs-from-3 rest true (cond (eqb b 46) (cond (ltb d 3) (d + 1) 3) 3) (grind (hc, hn)) (grind (hn)) in
+    grind (hc, hn, ih)
+
+clean_segs-hex-3 : (hex post : List ℕ)
+    → all_lower_hex hex ≡ true → clean_segs post true 3 ≡ true
+    → clean_segs (hex ++ post) true 3 ≡ true
+clean_segs-hex-3 [] post _ hp = hp
+clean_segs-hex-3 (h ∷ rest) post hh hp =
+    let ih = clean_segs-hex-3 rest post (grind (hh)) hp in
+    grind (hh, ih)
+
+pub clean_segs-insert-fp : (pre post hex : List ℕ) (ne : Bool) (d : ℕ)
+    → clean_segs (pre ++ post) ne d ≡ true
+    → all_lower_hex hex ≡ true
+    → no_byte 47 post ≡ true
+    → clean_segs (pre ++ (45 ∷ hex ++ post)) ne d ≡ true
+clean_segs-insert-fp [] post hex ne d hc hh hn =
+    let p3 = clean_segs-from-3 post ne d hc hn in
+    let hp = clean_segs-hex-3 hex post hh p3 in
+    grind (hp)
+clean_segs-insert-fp (x ∷ xs) post hex ne d hc hh hn =
+    let ne' = cond (eqb x 47) false true in
+    let d' = cond (eqb x 47) 0 (cond (eqb x 46) (cond (ltb d 3) (d + 1) 3) 3) in
+    let ih = clean_segs-insert-fp xs post hex ne' d' (grind (hc)) hh hn in
+    grind (hc, ih)
+
+pub clean_segs-append-slash : (a b : List ℕ) (ne : Bool) (d : ℕ)
+    → clean_segs a ne d ≡ true → clean_segs b false 0 ≡ true
+    → clean_segs (a ++ (47 ∷ b)) ne d ≡ true
+clean_segs-append-slash [] b ne d ha hb = grind (ha, hb)
+clean_segs-append-slash (x ∷ xs) b ne d ha hb =
+    let ne' = cond (eqb x 47) false true in
+    let d' = cond (eqb x 47) 0 (cond (eqb x 46) (cond (ltb d 3) (d + 1) 3) 3) in
+    let ih = clean_segs-append-slash xs b ne' d' (grind (ha)) hb in
+    grind (ha, ih)
+
+pub no_byte-snoc : (t : ℕ) (xs : List ℕ) (x : ℕ)
+    → no_byte t xs ≡ true → (x ≡ t → ⊥) → no_byte t (xs ++ (x ∷ [])) ≡ true
+no_byte-snoc t [] x _ hx = grind (hx)
+no_byte-snoc t (y ∷ ys) x hy hx =
+    let ih = no_byte-snoc t ys x (grind (hy)) hx in
+    grind (hy, ih)
+
+pub no_byte-drop : (t : ℕ) (xs : List ℕ) (k : ℕ)
+    → no_byte t xs ≡ true → no_byte t (drop k xs) ≡ true
+no_byte-drop t [] k _ = grind
+no_byte-drop _ (_ ∷ _) zero h = h
+no_byte-drop t (_ ∷ xs) (suc k) h = no_byte-drop t xs k (grind (h))
+
+pub no_byte-empty-prefix : (t : ℕ) (xs : List ℕ) (k : ℕ)
+    → length xs ≤ k → no_byte t (drop k xs) ≡ true
+no_byte-empty-prefix t [] k hk = grind
+no_byte-empty-prefix t (_ ∷ xs) zero hk = absurd (omega only hk)
+no_byte-empty-prefix t (_ ∷ xs) (suc k) hk = no_byte-empty-prefix t xs k (omega only hk)
+
+pub clean_segs-last-not-slash : (xs : List ℕ) (ne : Bool) (d i : ℕ)
+    → clean_segs xs ne d ≡ true → get_elem? xs i ≡ Some 47 → i + 1 < length xs
+clean_segs-last-not-slash [] _ _ _ _ h = absurd (grind only h)
+clean_segs-last-not-slash (x ∷ []) ne d zero hc hg = absurd (grind only (hc, hg))
+clean_segs-last-not-slash (x ∷ y ∷ rest) _ _ zero _ _ = omega
+clean_segs-last-not-slash (x ∷ rest) ne d (suc i) hc hg =
+    let ne' = cond (eqb x 47) false true in
+    let d' = cond (eqb x 47) 0 (cond (eqb x 46) (cond (ltb d 3) (d + 1) 3) 3) in
+    let ih = clean_segs-last-not-slash rest ne' d' i (grind (hc)) hg in
+    omega only ih
+
+pub clean_asset_path-slash-not-last : (xs : List ℕ) (i : ℕ)
+    → clean_asset_path xs ≡ true → get_elem? xs i ≡ Some 47 → i + 1 < length xs
+clean_asset_path-slash-not-last [] _ hc _ = absurd (grind only hc)
+clean_asset_path-slash-not-last (b0 ∷ rest) zero hc _ = grind (hc)
+clean_asset_path-slash-not-last (b0 ∷ rest) (suc i) hc hg =
+    let sub = clean_segs-last-not-slash rest false 0 i (grind (hc)) hg in
+    omega only sub

@@ -1,0 +1,69 @@
+-- Answers for evolve.rt (live-schema migrations): with no acknowledgement at all, a plan has no
+-- destructive step and its ops drop no stored column and no stored table.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Evolve ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleGenerated.Prelude use Bool, List, [], ◌∷◌, ◌≡◌, refl, true, false, Option, None, Some, ◌&&◌, ◌||◌
+from std.Bool use false≢true, not
+from native.List use length
+from Rattle.db_schema.types use def-EntityDef, def-FieldDef
+from Rattle.db_schema.specs use entity_at
+from Rattle.db_query.types use evolve-Ack, evolve-PlanStep, evolve-Op, evolve-Source
+from Rattle.db_query.specs use
+    all_acked, none_destructive_steps, acked_by, step_destructive, fields_carried, fields_all_used, field_drop_acked,
+    uses, op_keeps, op_preserves, ops_keep, ops_preserve, rebuild_keeps, entity_drop_acked, with_entity, text_eq
+from Rattle.db_query.crate.proofs.SpecFacts use and_left, and_right
+from Rattle.db_query.crate.needs use evolve-plan-returns-clause-safe_steps-goal, evolve-plan-returns-clause-preserves-goal
+
+pub acks_nil : (xs : List evolve-Ack) → length xs ≡ 0 → xs ≡ []
+acks_nil [] h = refl
+acks_nil (x ∷ xs) h = grind h
+
+pub all_acked_nil : (ss : List evolve-PlanStep) → all_acked ss [] ≡ none_destructive_steps ss
+all_acked_nil [] = refl
+all_acked_nil (s ∷ ss) = grind (all_acked_nil ss)
+
+pub carried_nil : (srcs : List evolve-Source) (e : List ℕ) (fs : List def-FieldDef) →
+  fields_carried srcs e fs [] ≡ fields_all_used srcs fs
+carried_nil srcs e [] = refl
+carried_nil srcs e (f ∷ fs) = grind (carried_nil srcs e fs)
+
+pub with_nil : (old dt : Option def-EntityDef) (srcs : List evolve-Source) (from : List ℕ) →
+  with_entity false old (λ o. text_eq o.name from && with_entity false dt (λ d. fields_carried srcs d.name o.fields [])) ≡ true →
+  with_entity false old (λ o. text_eq o.name from && fields_all_used srcs o.fields) ≡ true
+with_nil None dt srcs from h = h
+with_nil (Some o) None srcs from h = grind h
+with_nil (Some o) (Some d) srcs from h = grind (h, carried_nil srcs d.name o.fields)
+
+pub op_keeps_nil : (ss ts : List def-EntityDef) (o : evolve-Op) → op_keeps ss ts [] o ≡ true → op_preserves ss o ≡ true
+op_keeps_nil ss ts (evolve-Op.Rebuild r) h = with_nil (entity_at ss r.old) (entity_at ts r.entity) r.sources r.from h
+op_keeps_nil ss ts (evolve-Op.DropTable n) h = grind h
+op_keeps_nil ss ts (evolve-Op.CreateTable e) h = refl
+op_keeps_nil ss ts (evolve-Op.CreateUnique e u) h = refl
+op_keeps_nil ss ts (evolve-Op.CreateRefIndex e f) h = refl
+op_keeps_nil ss ts (evolve-Op.AddColumn e f) h = refl
+op_keeps_nil ss ts (evolve-Op.DropIndex n) h = refl
+
+pub ops_keep_nil : (ss ts : List def-EntityDef) (ops : List evolve-Op) → ops_keep ss ts [] ops ≡ true → ops_preserve ss ops ≡ true
+ops_keep_nil ss ts [] h = refl
+ops_keep_nil ss ts (o ∷ os) h =
+  let a = op_keeps_nil ss ts o (and_left (op_keeps ss ts [] o) (ops_keep ss ts [] os) h) in
+  let b = ops_keep_nil ss ts os (and_right (op_keeps ss ts [] o) (ops_keep ss ts [] os) h) in
+  grind (a, b)
+
+pub evolve-plan-returns-clause-safe_steps {𝓁} : evolve-plan-returns-clause-safe_steps-goal {𝓁}
+evolve-plan-returns-clause-safe_steps known = λ p hp hl.
+  let acked = known.ack_check.ensures.acked (grind known.in_ok-ack_check.is) in
+  let nil = acks_nil known.args.evolution.now.acks hl in
+  grind (acked, hp, nil, all_acked_nil known.deref-4.result.now, known.deref-4.ensures.value, known.deref-5.ensures.value)
+
+pub evolve-plan-returns-clause-preserves {𝓁} : evolve-plan-returns-clause-preserves-goal {𝓁}
+evolve-plan-returns-clause-preserves known = λ p hp hl.
+  let keeps = known.ops_ack_check.ensures.keeps (grind known.in_ok-ops_ack_check.is) in
+  let nil = acks_nil known.args.evolution.now.acks hl in
+  let k0 : ops_keep known.args.stored.now.entities known.args.target.now.entities [] known.deref-6.result.now ≡ true =
+    grind (keeps, nil, known.deref-7.ensures.value) in
+  let pres = ops_keep_nil known.args.stored.now.entities known.args.target.now.entities known.deref-6.result.now k0 in
+  grind (pres, hp, known.deref-6.ensures.value)

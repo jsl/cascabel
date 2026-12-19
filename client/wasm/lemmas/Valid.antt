@@ -1,0 +1,230 @@
+-- P9a, per construct: the code src/nodes.rt emits for scalar expression nodes is VALID under
+-- wasm_spec's validation (Valid.antt `check_list`), in any function context that has the
+-- eval function's locals and the integer helpers' signatures (`EvalCtxOk`). With the
+-- composition lemma `check_list_append`, a frame slot write (`emit_scalar_slot`) and a whole
+-- forward list of scalar nodes (`emit_scalar_nodes`) leave the operand stack as they found it.
+--
+-- Covered: every scalar node P4 covers (`ScalarNodeOk`: Int, Bool, Field, Now, ArgInt, ItemInt,
+-- Index, Not, Neg, Add, Sub, Mul, Div, Rem, Min, Max, Lt, Le, Gt, Ge, Eq, Ne, And, Or, If).
+-- NOT covered (open): string / list nodes, Utf8Len / IsInt / ToInt, record / error reads, the
+-- view, step, commit and helper function bodies, and the module-level `valid` (types, exports,
+-- data segments), which needs an AnTT model of src/link.rt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌
+from native.Bool use ltb
+from RattleGenerated.Prelude use List, [], true, ℤ, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+from Rattle.wasm_spec.specs.Syntax use
+    Instr, ValType, i32, i64, FuncType, Rel64, Bin32, Bin64, local_get, i64_load, i64_store, i64_const,
+    i64_eqz, i32_eqz, i32_bin, i64_rel, i64_bin, i64_extend_i32_u, select, call
+from Rattle.wasm_spec.specs.Binary use obind
+from Rattle.wasm_spec.specs.Valid use Ctx, St, check, check_list, push_t, nth
+from Rattle.wasm_spec.specs.Exec use bool32
+from Rattle.client_expr.specs use
+    STy, SNode, n_int, n_bool, n_field, n_now, n_arg_int, n_item_int, n_index, n_un, n_bin, n_if,
+    u_not, u_neg, b_add, b_sub, b_mul, b_div, b_rem, b_min, b_max,
+    b_lt, b_le, b_gt, b_ge, b_eq, b_ne, b_and, b_or, clamp
+from Rattle.client_wasm.specs.Lemmas.Ints use rep, Fits, in_range_fits, slot_body, neg_slot_body, min_slot_body, max_slot_body
+from Rattle.client_wasm.specs.Lemmas.Nodes use
+    ScalarNodeOk, ScalarNodesOk, scalar_node_ty, truth_body, emit_scalar_val, emit_scalar_slot, emit_scalar_nodes
+from RattleIntegers.Integer use negsuc
+from RattleGenerated.Prelude use pos
+from Rattle.client_expr.specs use in_range
+
+-- ---------------------------------------------------------------------------
+-- Composition
+-- ---------------------------------------------------------------------------
+
+pub check_list_append : (c : Ctx) (a b : List Instr) (st : St)
+    → check_list c (a ++ b) st ≡ obind (check_list c a st) (λ s. check_list c b s)
+check_list_append c [] b st = refl
+check_list_append c (i ∷ a) b st =
+    elim (check c i st) as (λ r. obind r (λ st'. check_list c (a ++ b) st')
+                                 ≡ obind (obind r (λ st'. check_list c a st')) (λ s. check_list c b s)) [
+        none ↦ refl
+      | some st' ↦ check_list_append c a b st' ]
+
+-- Sequencing at one stack: `a` takes `st` to `s1`, `b` takes `s1` to `s2`.
+pub seq_at : (c : Ctx) (a b : List Instr) (st s1 s2 : St)
+    → check_list c a st ≡ some s1 → check_list c b s1 ≡ some s2 → check_list c (a ++ b) st ≡ some s2
+seq_at c a b st s1 s2 ha hb = check_list_append c a b st ∙ ap (λ r. obind r (λ s. check_list c b s)) ha ∙ hb
+
+-- ---------------------------------------------------------------------------
+-- The context of the eval function (src/nodes.rt / lib_wasm.rt)
+-- ---------------------------------------------------------------------------
+
+abbrev pub ft1 : FuncType
+ft1 = record { params = i64 ∷ [] ; results = i64 ∷ [] }
+
+abbrev pub ft2 : FuncType
+ft2 = record { params = i64 ∷ i64 ∷ [] ; results = i64 ∷ [] }
+
+-- Locals 0, 1: frame and model pointers (i32); 2, 3, 5, 7: now, Int argument, item, index
+-- (i64). `h_clamp` is i64 → i64; `h_mul`, `h_div`, `h_rem` are i64 i64 → i64.
+pub record EvalCtxOk (c : Ctx) (fc fm fd fr : ℕ) : Type 0 where
+  pub l0 : nth 0 (Ctx.locals c) ≡ some i32
+  pub l1 : nth 1 (Ctx.locals c) ≡ some i32
+  pub l2 : nth 2 (Ctx.locals c) ≡ some i64
+  pub l3 : nth 3 (Ctx.locals c) ≡ some i64
+  pub l5 : nth 5 (Ctx.locals c) ≡ some i64
+  pub l7 : nth 7 (Ctx.locals c) ≡ some i64
+  pub clamp_t : nth fc (Ctx.funcs c) ≡ some ft1
+  pub mul_t : nth fm (Ctx.funcs c) ≡ some ft2
+  pub div_t : nth fd (Ctx.funcs c) ≡ some ft2
+  pub rem_t : nth fr (Ctx.funcs c) ≡ some ft2
+
+-- Memory offsets fit the u32 immediate: what a node's code needs of its operand indices.
+abbrev pub Off : ℕ → Type 0
+Off j = ltb (8 * j) (2 ^ 32) ≡ true
+
+abbrev pub NodeOffs : SNode → Type 0
+NodeOffs (n_field f) = Off f
+NodeOffs (n_un _ a) = Off a
+NodeOffs (n_bin _ a b) = Off a × Off b
+NodeOffs (n_if k a b) = Off k × Off a × Off b
+NodeOffs _ = Unit
+
+-- ---------------------------------------------------------------------------
+-- Building blocks
+-- ---------------------------------------------------------------------------
+
+abbrev pub P : ValType → St → St
+P t st = push_t t st
+
+pub slot_valid : (c : Ctx) (fc fm fd fr j : ℕ) → EvalCtxOk c fc fm fd fr → Off j
+    → (st : St) → check_list c (slot_body j) st ≡ some (push_t i64 st)
+slot_valid c fc fm fd fr j h hj st = grind (h.l0, hj)
+
+-- Two unary operators in a row (stated on a record pattern: the stack records compute).
+eqz_eqz : (c : Ctx) (s : St) → check_list c (i64_eqz ∷ i32_eqz ∷ []) (push_t i64 s) ≡ some (push_t i32 s)
+eqz_eqz c (record { opds = o ; dead = d }) = refl
+
+eqz_extend : (c : Ctx) (s : St) → check_list c (i64_eqz ∷ i64_extend_i32_u ∷ []) (push_t i64 s) ≡ some (push_t i64 s)
+eqz_extend c (record { opds = o ; dead = d }) = refl
+
+pub truth_valid : (c : Ctx) (fc fm fd fr j : ℕ) → EvalCtxOk c fc fm fd fr → Off j
+    → (st : St) → check_list c (truth_body j) st ≡ some (push_t i32 st)
+truth_valid c fc fm fd fr j h hj st =
+    seq_at c (slot_body j) (i64_eqz ∷ i32_eqz ∷ []) st (P i64 st) (P i32 st)
+      (slot_valid c fc fm fd fr j h hj st) (eqz_eqz c st)
+
+-- `slot a; slot b; tail` where `tail` takes two i64 to one `t`.
+pub two_slots : (c : Ctx) (fc fm fd fr a b : ℕ) (tail : List Instr) (t : ValType) → EvalCtxOk c fc fm fd fr
+    → Off a → Off b → ((st : St) → check_list c tail (push_t i64 (push_t i64 st)) ≡ some (push_t t st))
+    → (st : St) → check_list c (slot_body a ++ slot_body b ++ tail) st ≡ some (push_t t st)
+two_slots c fc fm fd fr a b tail t h ha hb ht st =
+    seq_at c (slot_body a ++ slot_body b) tail st (P i64 (P i64 st)) (P t st)
+      (seq_at c (slot_body a) (slot_body b) st (P i64 st) (P i64 (P i64 st))
+         (slot_valid c fc fm fd fr a h ha st) (slot_valid c fc fm fd fr b h hb (P i64 st)))
+      (ht st)
+
+pub call1_valid : (c : Ctx) (fc fm fd fr : ℕ) → EvalCtxOk c fc fm fd fr
+    → (st : St) → check_list c (call fc ∷ []) (push_t i64 st) ≡ some (push_t i64 st)
+call1_valid c fc fm fd fr h st = grind (h.clamp_t)
+
+pub call2_valid : (c : Ctx) (f : ℕ) → nth f (Ctx.funcs c) ≡ some ft2
+    → (st : St) → check_list c (call f ∷ []) (push_t i64 (push_t i64 st)) ≡ some (push_t i64 st)
+call2_valid c f hf st = grind (hf)
+
+clamp_in_range_v : (z : ℤ) → in_range (clamp z) ≡ true
+clamp_in_range_v (pos n) = grind
+clamp_in_range_v (negsuc n) = grind
+
+-- `rep (clamp n)` is a u64, so `i64.const` of it validates.
+rep_clamp_below : (n : ℤ) → ltb (rep (clamp n)) (2 ^ 64) ≡ true
+rep_clamp_below n = grind (in_range_fits (clamp n) (clamp_in_range_v n))
+
+-- ---------------------------------------------------------------------------
+-- Per construct
+-- ---------------------------------------------------------------------------
+
+pub scalar_val_valid : (c : Ctx) (fc fm fd fr : ℕ) → EvalCtxOk c fc fm fd fr
+    → (ftys earlier : List STy) (n : SNode) → ScalarNodeOk ftys earlier n → NodeOffs n
+    → (st : St) → check_list c (emit_scalar_val fc fm fd fr n) st ≡ some (push_t i64 st)
+scalar_val_valid c fc fm fd fr h ftys earlier (n_int n) ok off st = grind (rep_clamp_below n)
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bool b) ok off st = grind
+scalar_val_valid c fc fm fd fr h ftys earlier (n_field f) ok off st = grind (h.l1, off)
+scalar_val_valid c fc fm fd fr h ftys earlier n_now ok off st = grind (h.l2, h.clamp_t)
+scalar_val_valid c fc fm fd fr h ftys earlier n_arg_int ok off st = grind (h.l3, h.clamp_t)
+scalar_val_valid c fc fm fd fr h ftys earlier n_item_int ok off st = grind (h.l5, h.clamp_t)
+scalar_val_valid c fc fm fd fr h ftys earlier n_index ok off st = grind (h.l7, h.clamp_t)
+scalar_val_valid c fc fm fd fr h ftys earlier (n_un u_not a) ok off st =
+    seq_at c (slot_body a) (i64_eqz ∷ i64_extend_i32_u ∷ []) st (P i64 st) (P i64 st)
+      (slot_valid c fc fm fd fr a h off st) (eqz_extend c st)
+scalar_val_valid c fc fm fd fr h ftys earlier (n_un u_neg a) ok off st = grind (h.l0, off)
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_add a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_bin Bin64.add ∷ call fc ∷ []) i64 h off.0 off.1 (λ s. grind (h.clamp_t)) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_sub a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_bin Bin64.sub ∷ call fc ∷ []) i64 h off.0 off.1 (λ s. grind (h.clamp_t)) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_mul a b) ok off st =
+    two_slots c fc fm fd fr a b (call fm ∷ []) i64 h off.0 off.1 (call2_valid c fm h.mul_t) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_div a b) ok off st =
+    two_slots c fc fm fd fr a b (call fd ∷ []) i64 h off.0 off.1 (call2_valid c fd h.div_t) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_rem a b) ok off st =
+    two_slots c fc fm fd fr a b (call fr ∷ []) i64 h off.0 off.1 (call2_valid c fr h.rem_t) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_min a b) ok off st = grind (h.l0, off.0, off.1)
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_max a b) ok off st = grind (h.l0, off.0, off.1)
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_lt a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_rel Rel64.lt_s ∷ i64_extend_i32_u ∷ []) i64 h off.0 off.1 (λ s. grind) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_le a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_rel Rel64.le_s ∷ i64_extend_i32_u ∷ []) i64 h off.0 off.1 (λ s. grind) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_gt a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_rel Rel64.gt_s ∷ i64_extend_i32_u ∷ []) i64 h off.0 off.1 (λ s. grind) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_ge a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_rel Rel64.ge_s ∷ i64_extend_i32_u ∷ []) i64 h off.0 off.1 (λ s. grind) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_eq a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_rel Rel64.eq ∷ i64_extend_i32_u ∷ []) i64 h off.0 off.1 (λ s. grind) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_ne a b) ok off st =
+    two_slots c fc fm fd fr a b (i64_rel Rel64.ne ∷ i64_extend_i32_u ∷ []) i64 h off.0 off.1 (λ s. grind) st
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_and a b) ok off st =
+    seq_at c (truth_body a ++ truth_body b) (i32_bin Bin32.and ∷ i64_extend_i32_u ∷ []) st (P i32 (P i32 st)) (P i64 st)
+      (seq_at c (truth_body a) (truth_body b) st (P i32 st) (P i32 (P i32 st))
+         (truth_valid c fc fm fd fr a h off.0 st) (truth_valid c fc fm fd fr b h off.1 (P i32 st)))
+      grind
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin b_or a b) ok off st =
+    seq_at c (truth_body a ++ truth_body b) (i32_bin Bin32.or ∷ i64_extend_i32_u ∷ []) st (P i32 (P i32 st)) (P i64 st)
+      (seq_at c (truth_body a) (truth_body b) st (P i32 st) (P i32 (P i32 st))
+         (truth_valid c fc fm fd fr a h off.0 st) (truth_valid c fc fm fd fr b h off.1 (P i32 st)))
+      grind
+scalar_val_valid c fc fm fd fr h ftys earlier (n_if k a b) ok off st =
+    seq_at c (slot_body a ++ slot_body b ++ truth_body k) (select ∷ []) st (P i32 (P i64 (P i64 st))) (P i64 st)
+      (seq_at c (slot_body a ++ slot_body b) (truth_body k) st (P i64 (P i64 st)) (P i32 (P i64 (P i64 st)))
+         (seq_at c (slot_body a) (slot_body b) st (P i64 st) (P i64 (P i64 st))
+            (slot_valid c fc fm fd fr a h off.1 st) (slot_valid c fc fm fd fr b h off.2 (P i64 st)))
+         (truth_valid c fc fm fd fr k h off.0 (P i64 (P i64 st))))
+      grind
+scalar_val_valid c fc fm fd fr h ftys earlier (n_un _ a) ok off st = absurd ok
+scalar_val_valid c fc fm fd fr h ftys earlier (n_bin _ a b) ok off st = absurd ok
+scalar_val_valid c fc fm fd fr h ftys earlier _ ok off st = absurd ok
+
+-- ---------------------------------------------------------------------------
+-- Composition: a frame slot write, and a forward list of scalar nodes
+-- ---------------------------------------------------------------------------
+
+-- `i64.store` of an i64 at an i32 address, back to the stack below them.
+store_valid : (c : Ctx) (i : ℕ) → Off i → (s : St) → check_list c (i64_store (8 * i) ∷ []) (push_t i64 (push_t i32 s)) ≡ some s
+store_valid c i hi (record { opds = o ; dead = d }) = grind (hi)
+
+pub scalar_slot_valid : (c : Ctx) (fc fm fd fr i : ℕ) → EvalCtxOk c fc fm fd fr → Off i
+    → (ftys earlier : List STy) (n : SNode) → ScalarNodeOk ftys earlier n → NodeOffs n
+    → (st : St) → check_list c (emit_scalar_slot fc fm fd fr i n) st ≡ some st
+scalar_slot_valid c fc fm fd fr i h hi ftys earlier n ok off st =
+    seq_at c (local_get 0 ∷ []) (emit_scalar_val fc fm fd fr n ++ (i64_store (8 * i) ∷ [])) st (P i32 st) st
+      (grind (h.l0))
+      (seq_at c (emit_scalar_val fc fm fd fr n) (i64_store (8 * i) ∷ []) (P i32 st) (P i64 (P i32 st)) st
+         (scalar_val_valid c fc fm fd fr h ftys earlier n ok off (P i32 st)) (store_valid c i hi st))
+
+-- Every node's offsets, and the slots `i ..` they are written to, fit the u32 immediate.
+abbrev pub NodesOffs : ℕ → List SNode → Type 0
+NodesOffs i [] = Unit
+NodesOffs i (n ∷ ns) = Off i × NodeOffs n × NodesOffs (suc i) ns
+
+pub scalar_nodes_valid : (c : Ctx) (fc fm fd fr : ℕ) → EvalCtxOk c fc fm fd fr
+    → (ftys earlier : List STy) (i : ℕ) (ns : List SNode) → ScalarNodesOk ftys earlier ns → NodesOffs i ns
+    → (st : St) → check_list c (emit_scalar_nodes fc fm fd fr i ns) st ≡ some st
+scalar_nodes_valid c fc fm fd fr h ftys earlier i [] ok off st = refl
+scalar_nodes_valid c fc fm fd fr h ftys earlier i (n ∷ ns) ok off st =
+    seq_at c (emit_scalar_slot fc fm fd fr i n) (emit_scalar_nodes fc fm fd fr (suc i) ns) st st st
+      (scalar_slot_valid c fc fm fd fr i h off.0 ftys earlier n ok.0 off.1 st)
+      (scalar_nodes_valid c fc fm fd fr h ftys (earlier ++ (scalar_node_ty ftys earlier n ok.0 ∷ [])) (suc i) ns ok.1 off.2 st)

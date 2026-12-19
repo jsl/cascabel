@@ -1,0 +1,212 @@
+-- Specs for crate `cascabel_files`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the proved build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, get_or
+from Rattle.cascabel_files.types use Kind, KindSet, Png, Jpeg, Gif, Webp, Pdf, Zip, PlainText
+from Rattle.cascabel_ws.specs use utf8_ok
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+-- ---------------------------------------------------------------------------
+-- Bytes
+-- ---------------------------------------------------------------------------
+
+-- `pat` is a prefix of `xs`. "`pat` is found in `xs` at `i`" is `is_prefix pat (drop i xs)`.
+abbrev pub is_prefix : List ℕ → List ℕ → Bool
+is_prefix [] ys = true
+is_prefix (x ∷ xs) [] = false
+is_prefix (x ∷ xs) (y ∷ ys) = eqb x y && is_prefix xs ys
+
+abbrev pub is_byte : Option ℕ → ℕ → Bool
+is_byte (Some b) v = eqb b v
+is_byte None v = false
+
+-- Byte `i` of `xs` exists and is `v`.
+abbrev pub byte_is : List ℕ → ℕ → ℕ → Bool
+byte_is xs i v = is_byte (get_elem? xs i) v
+
+-- ---------------------------------------------------------------------------
+-- Hex and paths
+-- ---------------------------------------------------------------------------
+
+abbrev pub hexd : ℕ → ℕ
+hexd v = cond (ltb v 10) (48 + v) (87 + v)
+
+abbrev pub hex : List ℕ → List ℕ
+hex [] = []
+hex (b ∷ rest) = hexd (b / 16 % 16) ∷ hexd (b % 16) ∷ hex rest
+
+abbrev pub root_byte : ℕ → Bool
+root_byte b = in_range 97 122 b || in_range 65 90 b || in_range 48 57 b || eqb b 95 || eqb b 45 || eqb b 46
+    || eqb b 47
+
+-- Every byte a root byte, and no `/` followed by `.`.
+abbrev pub root_chars : List ℕ → Bool
+root_chars [] = true
+root_chars (a ∷ []) = root_byte a
+root_chars (a ∷ b ∷ rest) = root_byte a && not (eqb a 47 && eqb b 46) && root_chars (b ∷ rest)
+
+-- A storage root: absolute, 2 to 512 bytes, not ending in `/`, no component starting with `.`.
+abbrev pub root_ok : List ℕ → Bool
+root_ok xs =
+    not (ltb (length xs) 2 || ltb 512 (length xs) || not (byte_is xs 0 47) || byte_is xs (length xs - 1) 47)
+      && root_chars xs
+
+abbrev pub hex1 : ℕ → List ℕ
+hex1 b = hex (b ∷ [])
+
+-- The part of a blob's path after the root: `/ab/cd/` and all 64 hex digits.
+abbrev pub blob_tail : List ℕ → List ℕ
+blob_tail bs = 47 ∷ (hex1 (get_or bs 0 0) ++ (47 ∷ (hex1 (get_or bs 1 0) ++ (47 ∷ hex bs))))
+
+abbrev pub dir_tail : List ℕ → List ℕ
+dir_tail bs = 47 ∷ (hex1 (get_or bs 0 0) ++ (47 ∷ hex1 (get_or bs 1 0)))
+
+abbrev pub temp_tail : List ℕ → List ℕ
+temp_tail nonce = 47 ∷ 116 ∷ 109 ∷ 112 ∷ 47 ∷ hex nonce
+
+-- What may follow the root in a path this crate builds: lower-case letters, digits, `/`
+-- and `-`. No `.`, so no `..`.
+abbrev pub tail_byte : ℕ → Bool
+tail_byte b = in_range 48 57 b || in_range 97 122 b || eqb b 47 || eqb b 45
+
+abbrev pub tail_ok : List ℕ → Bool
+tail_ok [] = true
+tail_ok (b ∷ rest) = tail_byte b && tail_ok rest
+
+-- ---------------------------------------------------------------------------
+-- Names
+-- ---------------------------------------------------------------------------
+
+abbrev pub safe_byte : ℕ → Bool
+safe_byte b = in_range 97 122 b || in_range 65 90 b || in_range 48 57 b || eqb b 95 || eqb b 45 || eqb b 46
+
+abbrev pub all_safe : List ℕ → Bool
+all_safe [] = true
+all_safe (b ∷ rest) = safe_byte b && all_safe rest
+
+-- A form field name: 1 to 64 bytes of `[A-Za-z0-9_.-]`.
+abbrev pub name_ok : List ℕ → Bool
+name_ok xs = ltb 0 (length xs) && leb (length xs) 64 && all_safe xs
+
+abbrev pub first_not_dot : List ℕ → Bool
+first_not_dot [] = true
+first_not_dot (b ∷ rest) = not (eqb b 46)
+
+-- A display name: 1 to 100 bytes of `[A-Za-z0-9_.-]`, not starting with `.`. It holds no
+-- path separator, quote, backslash, space or control byte.
+abbrev pub safe_name : List ℕ → Bool
+safe_name xs = ltb 0 (length xs) && leb (length xs) 100 && all_safe xs && first_not_dot xs
+
+-- ---------------------------------------------------------------------------
+-- Kinds
+-- ---------------------------------------------------------------------------
+
+abbrev pub text_byte : ℕ → Bool
+text_byte b = (leb 32 b && not (eqb b 127)) || eqb b 9 || eqb b 10 || eqb b 13
+
+abbrev pub no_controls : List ℕ → Bool
+no_controls [] = true
+no_controls (b ∷ rest) = text_byte b && no_controls rest
+
+abbrev pub is_text : List ℕ → Bool
+is_text xs = ltb 0 (length xs) && no_controls xs && utf8_ok xs
+
+abbrev pub png : List ℕ → Bool
+png c = byte_is c 0 137 && byte_is c 1 80 && byte_is c 2 78 && byte_is c 3 71 && byte_is c 4 13
+    && byte_is c 5 10 && byte_is c 6 26 && byte_is c 7 10
+
+abbrev pub jpeg : List ℕ → Bool
+jpeg c = byte_is c 0 255 && byte_is c 1 216 && byte_is c 2 255
+
+abbrev pub gif : List ℕ → Bool
+gif c = byte_is c 0 71 && byte_is c 1 73 && byte_is c 2 70 && byte_is c 3 56
+    && (byte_is c 4 55 || byte_is c 4 57) && byte_is c 5 97
+
+abbrev pub webp : List ℕ → Bool
+webp c = byte_is c 0 82 && byte_is c 1 73 && byte_is c 2 70 && byte_is c 3 70 && byte_is c 8 87
+    && byte_is c 9 69 && byte_is c 10 66 && byte_is c 11 80
+
+abbrev pub pdf : List ℕ → Bool
+pdf c = byte_is c 0 37 && byte_is c 1 80 && byte_is c 2 68 && byte_is c 3 70 && byte_is c 4 45
+
+abbrev pub zip : List ℕ → Bool
+zip c = byte_is c 0 80 && byte_is c 1 75 && byte_is c 2 3 && byte_is c 3 4
+
+-- The kind of some content: the first magic number that matches, else text, else none.
+abbrev pub sniff : List ℕ → Option Kind
+sniff c =
+    cond (png c) (Some Png)
+      (cond (jpeg c) (Some Jpeg)
+        (cond (gif c) (Some Gif)
+          (cond (webp c) (Some Webp)
+            (cond (pdf c) (Some Pdf)
+              (cond (zip c) (Some Zip)
+                (cond (is_text c) (Some PlainText) None))))))
+
+abbrev pub inline_safe : Kind → Bool
+inline_safe Png = true
+inline_safe Jpeg = true
+inline_safe Gif = true
+inline_safe Webp = true
+inline_safe Pdf = false
+inline_safe Zip = false
+inline_safe PlainText = false
+
+abbrev pub allows : KindSet → Kind → Bool
+allows s Png = s.png
+allows s Jpeg = s.jpeg
+allows s Gif = s.gif
+allows s Webp = s.webp
+allows s Pdf = s.pdf
+allows s Zip = s.zip
+allows s PlainText = s.text
+
+-- ---------------------------------------------------------------------------
+-- Content-Disposition
+-- ---------------------------------------------------------------------------
+
+-- `attachment; filename="`
+abbrev pub attachment_word : List ℕ
+attachment_word =
+    97 ∷ 116 ∷ 116 ∷ 97 ∷ 99 ∷ 104 ∷ 109 ∷ 101 ∷ 110 ∷ 116 ∷ 59 ∷ 32 ∷ 102 ∷ 105 ∷ 108 ∷ 101 ∷ 110 ∷ 97
+      ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ []
+
+-- `inline; filename="`
+abbrev pub inline_word : List ℕ
+inline_word = 105 ∷ 110 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ 59 ∷ 32 ∷ 102 ∷ 105 ∷ 108 ∷ 101 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ 61 ∷ 34 ∷ []
+
+abbrev pub disp_word : Bool → List ℕ
+disp_word f = cond f inline_word attachment_word
+
+-- The value is the word, then a safe display name, then the closing quote, and nothing else.
+abbrev pub disp_ok : Bool → List ℕ → Bool
+disp_ok f xs =
+    is_prefix (disp_word f) xs
+      && safe_name (take (length xs - (length (disp_word f) + 1)) (drop (length (disp_word f)) xs))
+      && byte_is xs (length xs - 1) 34
+      && leb (length (disp_word f) + 2) (length xs)
+
+-- ---------------------------------------------------------------------------
+-- The boundary (RFC 2046 §5.1.1)
+-- ---------------------------------------------------------------------------
+
+abbrev pub bchar : ℕ → Bool
+bchar b = in_range 48 57 b || in_range 65 90 b || in_range 97 122 b || in_range 39 41 b || in_range 43 47 b
+    || eqb b 58 || eqb b 61 || eqb b 63 || eqb b 95 || eqb b 32
+
+abbrev pub all_bchar : List ℕ → Bool
+all_bchar [] = true
+all_bchar (b ∷ rest) = bchar b && all_bchar rest
+
+-- 1 to 70 bchars, not ending in a space.
+abbrev pub boundary_ok : List ℕ → Bool
+boundary_ok xs =
+    leb 1 (length xs) && leb (length xs) 70 && all_bchar xs && not (is_prefix (32 ∷ []) (drop (length xs - 1) xs))

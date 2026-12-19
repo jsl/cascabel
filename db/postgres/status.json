@@ -1,0 +1,48 @@
+{
+ "crate": "db_postgres_wire",
+ "crates": [
+  "db_postgres_wire",
+  "db_postgres"
+ ],
+ "proved": [
+  "db_postgres_wire: bazel build //db/postgres:db_postgres_wire passed on 2026-12-19, run by the author on the tree that adds drift_verdict, verify_backup and backup_counts_text (every function total: termination, no overflow, in-bounds indexing, callee requires; the ensures of push_u32, push_u16, push_all, push_cstr, ssl_answer, split, be64, pg_name_ok). Recorded by hand: check-with-rattle.sh does not run Bazel, so this line is not rewritten by a run."
+ ],
+ "open": [
+  "db_postgres_wire: the translation table, frame grammar, DDL texts and evolve SQL have no contract (tested only)",
+  "db_postgres (plain build lib.rs and TLS build lib_tls.rs): Rust dialect shell; no verified build",
+  "SCRAM channel binding: cascabel_tls exposes no peer certificate",
+  "TLS: the shell's refusal of a stream that does not report itself encrypted is defence in depth with no test that fails without it (PgTlsRoots, the only layer, always reports encrypted after a completed handshake)",
+  "evolve: the max(id)+1 arm of the rebuild's next id is checked by its exact text only (no Statement can put a sequence behind its ids, so no live check exercises it); the drift verdict's identity refusal is checked offline (pure verdict) only, for the same reason",
+  "evolve: the shell's reading of the drift columns/identity counts and of the backup count row is untested by fault injection (no public fault hook any more); the texts and the verdicts are tested",
+  "tables made before identity ids (the _cascabel_seq design) are refused by the evolve drift check; there is no migration from that design"
+ ],
+ "tested": {
+  "self_checks": 7317,
+  "offline_checks": 231,
+  "live_suites_ran": true,
+  "tls_checks": 22,
+  "must_not_compile": 7,
+  "planted_bugs_refused_by_self_check": 48,
+  "planted_bugs_skipped": 0,
+  "planted_bugs_total": 48
+ },
+ "axioms": [],
+ "unproved_modules": [],
+ "behaviour_tested_not_proved": [
+  "wire framing and decoders",
+  "binary value codecs",
+  "SCRAM-SHA-256 (RFC 7677 vector)",
+  "SQL translation",
+  "Postgres DDL texts",
+  "SQLSTATE mapping",
+  "transactions, locking, savepoints, ids (shared suites, live)",
+  "TLS (TLS build only): SSLRequest, no downgrade, verified roots and server name (fake servers doing real handshakes, and live)",
+  "evolve executor on identity columns: refusals, probes, drift and backup verdicts (pure, offline), the one-row backup count text, Integrity at the call site, rebuild SQL keeping ids and the sequence position (offline texts and live)"
+ ],
+ "tested_run": "2026-12-19: one check-with-rattle.sh run; live suites ran; TLS check ran (22 checks); planted bugs: 48 refused, 0 skipped, of 48",
+ "enforced_by_types": [
+  "db_postgres: the TLS seam (PgTls, PgStream) is crate-private: the plain build has no TLS layer, the TLS build only PgTlsRoots (broken/foreign_tls_layer.rs)",
+  "evolve: the plan's probes and statements run only through run_plan, which needs a BackupVerified; only verify_backup (which needs the drift verdict's NoDrift) makes one (broken/forge_backup_verified.rs)",
+  "no interface takes SQL text; SCRAM verifier and PgConfig cannot be forged; the password is not printable (broken/*.rs)"
+ ]
+}

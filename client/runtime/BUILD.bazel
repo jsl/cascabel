@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Crate `client_runtime`, in the Rust dialect (src/lib.rs). No Bazel build of this crate has
+# been attempted (it compiles with `rattle build --unproved`, see ../../build.sh). src/lib.rs
+# embeds src/runtime.js with `include_str!("runtime.js")`: Rattle requires an included file to
+# be inside the folder of the crate's root, so the file lives in src/ (glob below) and
+# client/runtime/runtime.js is a symlink to it for the Node tests.
+rattle_library(
+    name = "client_runtime",
+    srcs = glob(["src/**"]),
+    deps = [
+        "//client/expr:client_expr",
+        "//client/js:client_js",
+        "//core:cascabel_core",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["src/runtime.js"])

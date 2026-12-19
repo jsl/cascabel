@@ -1,0 +1,184 @@
+//! The ZIP container (APPNOTE 6.3.x), stored entries only (method 0, no compression), which
+//! every ZIP reader and every spreadsheet application accepts.
+//!
+//! Each entry is a local file header, the name and the data; then the central directory (one
+//! record per entry, with the offset of its local header) and the end-of-central-directory
+//! record. Every entry has the same fixed time stamp (1980-01-01 00:00, the earliest DOS
+//! date), no extra fields, no comment, and no data descriptor, so the archive is a function
+//! of the names and data alone. Limits are the 32-bit ones (no ZIP64): every size and offset
+//! below 2^32, fewer than 65535 entries; past them `add`/`finish` refuse with `TooLarge` and
+//! leave nothing half-written.
+
+use crate::crc::crc32;
+use crate::Error;
+
+/// The largest value a 32-bit ZIP field holds.
+const MAX32: usize = 4294967295;
+/// The largest value a 16-bit ZIP field holds.
+const MAX16: usize = 65535;
+/// Version 2.0: what a stored entry with a directory needs.
+const VERSION: u16 = 20;
+/// DOS date of 1980-01-01: (1980 - 1980) << 9 | 1 << 5 | 1.
+const DOS_DATE: u16 = 33;
+/// Bytes of a local file header before the name.
+const LOCAL_FIXED: usize = 30;
+/// Bytes of a central directory record before the name.
+const CENTRAL_FIXED: usize = 46;
+/// Bytes of the end-of-central-directory record.
+const END_FIXED: usize = 22;
+
+/// Appends `n` as two bytes, least significant first.
+#[total]
+pub fn push_u16(out: &mut Vec<u8>, n: u16)
+    ensures { out.new ≡ out.old ++ specs.le16 n }
+{
+    out.push((n % 256) as u8);
+    out.push((n / 256) as u8);
+}
+
+/// Appends `n` as four bytes, least significant first.
+#[total]
+pub fn push_u32(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.le32 n }
+{
+    out.push((n % 256) as u8);
+    out.push(((n / 256) % 256) as u8);
+    out.push(((n / 65536) % 256) as u8);
+    out.push((n / 16777216) as u8);
+}
+
+/// Whether `name` is a safe relative entry path: segments separated by `/`, each non-empty
+/// and neither `.` nor `..`, made only of printable ASCII other than `\` and `:` (so no
+/// absolute path, no drive letter, no way out of the folder it is unpacked into, and nothing
+/// a reader would decode differently).
+#[total]
+pub fn safe_entry_name(name: &[u8]) -> bool {
+    let mut i: usize = 0;
+    // The start of the current segment.
+    let mut start: usize = 0;
+    while i <= name.len() {
+        if i == name.len() || name[i] == 47 {
+            let len = i - start;
+            if len == 0 {
+                return false;
+            }
+            if len == 1 && name[start] == 46 {
+                return false;
+            }
+            if len == 2 && name[start] == 46 && name[start + 1] == 46 {
+                return false;
+            }
+            start = i + 1;
+        } else {
+            let b = name[i];
+            if b < 33 || b > 126 || b == 92 || b == 58 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// An archive being written: the entries so far, and their central directory records.
+/// Private fields: entries go in only through `add`, which keeps every field in range.
+#[derive(Drop)]
+pub struct Zip {
+    out: Vec<u8>,
+    central: Vec<u8>,
+    count: u16,
+}
+
+impl Zip {
+    /// An archive with no entries.
+    #[total]
+    pub fn new() -> Zip {
+        Zip { out: Vec::new(), central: Vec::new(), count: 0 }
+    }
+
+    /// The number of entries added.
+    #[total]
+    pub fn count(&self) -> u16 {
+        self.count
+    }
+
+    /// Adds entry `name` holding `data`, stored. `Err(BadEntryName)` (and no change) unless
+    /// `name` is a safe relative path (`safe_entry_name`); `Err(TooLarge)` (and no change)
+    /// when the archive would pass a 32-bit limit or hold 65535 entries.
+    #[total]
+    pub fn add(&mut self, name: &[u8], data: &[u8]) -> Result<(), Error> {
+        if !safe_entry_name(name) {
+            return Err(Error::BadEntryName);
+        }
+        let offset = self.out.len();
+        if self.count as usize >= MAX16 - 1 || name.len() > MAX16 || data.len() > MAX32 || offset > MAX32 {
+            return Err(Error::TooLarge);
+        }
+        if MAX32 - offset < LOCAL_FIXED + name.len() || MAX32 - offset - LOCAL_FIXED - name.len() < data.len() {
+            return Err(Error::TooLarge);
+        }
+        if self.central.len() > MAX32 || MAX32 - self.central.len() < CENTRAL_FIXED + name.len() {
+            return Err(Error::TooLarge);
+        }
+        let crc = crc32(data);
+        let size = data.len() as u32;
+        let name_len = name.len() as u16;
+        // Local file header.
+        push_u32(&mut self.out, 0x04034b50);
+        push_u16(&mut self.out, VERSION);
+        push_u16(&mut self.out, 0); // flags
+        push_u16(&mut self.out, 0); // method: stored
+        push_u16(&mut self.out, 0); // time 00:00:00
+        push_u16(&mut self.out, DOS_DATE);
+        push_u32(&mut self.out, crc);
+        push_u32(&mut self.out, size); // compressed size
+        push_u32(&mut self.out, size); // uncompressed size
+        push_u16(&mut self.out, name_len);
+        push_u16(&mut self.out, 0); // extra length
+        self.out.extend_from_slice(name);
+        self.out.extend_from_slice(data);
+        // Central directory record.
+        push_u32(&mut self.central, 0x02014b50);
+        push_u16(&mut self.central, VERSION); // made by
+        push_u16(&mut self.central, VERSION); // needed
+        push_u16(&mut self.central, 0); // flags
+        push_u16(&mut self.central, 0); // method
+        push_u16(&mut self.central, 0); // time
+        push_u16(&mut self.central, DOS_DATE);
+        push_u32(&mut self.central, crc);
+        push_u32(&mut self.central, size);
+        push_u32(&mut self.central, size);
+        push_u16(&mut self.central, name_len);
+        push_u16(&mut self.central, 0); // extra length
+        push_u16(&mut self.central, 0); // comment length
+        push_u16(&mut self.central, 0); // disk number
+        push_u16(&mut self.central, 0); // internal attributes
+        push_u32(&mut self.central, 0); // external attributes
+        push_u32(&mut self.central, offset as u32);
+        self.central.extend_from_slice(name);
+        self.count += 1;
+        Ok(())
+    }
+
+    /// The whole archive: the entries, the central directory, the end record. `Err(TooLarge)`
+    /// when the central directory would end past 4 GiB.
+    #[total]
+    pub fn finish(self) -> Result<Vec<u8>, Error> {
+        let Zip { mut out, central, count } = self;
+        let at = out.len();
+        if at > MAX32 || central.len() > MAX32 || MAX32 - at < central.len() + END_FIXED {
+            return Err(Error::TooLarge);
+        }
+        let size = central.len() as u32;
+        out.extend_from_slice(&central);
+        push_u32(&mut out, 0x06054b50);
+        push_u16(&mut out, 0); // this disk
+        push_u16(&mut out, 0); // disk of the central directory
+        push_u16(&mut out, count); // entries on this disk
+        push_u16(&mut out, count); // entries in all
+        push_u32(&mut out, size);
+        push_u32(&mut out, at as u32);
+        push_u16(&mut out, 0); // comment length
+        Ok(out)
+    }
+}

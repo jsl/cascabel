@@ -1,0 +1,80 @@
+-- Sanity checks of the spec, by computation (`refl`): the spec says what we mean on a few
+-- concrete inputs. Standalone: needs only the specs and AnTT's std/native libraries.
+-- CHECKED with the standalone `antt` (see ../README.md, "Checking the specs").
+
+from Rattle.cascabel_json.specs.Grammar use
+    Accepts, default_limits, elems_one, encode, icons, inil, jarr, jnum, jstr,
+    number_ok, unescape, val_arr, val_num, valid_utf8
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- `-12.5e+3` is a number; `01`, `1.`, `-` and `.5` are not.
+number-ok-1 : number_ok (45 ∷ 49 ∷ 50 ∷ 46 ∷ 53 ∷ 101 ∷ 43 ∷ 51 ∷ []) ≡ true
+number-ok-1 = refl
+
+number-bad-leading-zero : number_ok (48 ∷ 49 ∷ []) ≡ false
+number-bad-leading-zero = refl
+
+number-bad-dot : number_ok (49 ∷ 46 ∷ []) ≡ false
+number-bad-dot = refl
+
+number-bad-minus : number_ok (45 ∷ []) ≡ false
+number-bad-minus = refl
+
+number-bad-leading-dot : number_ok (46 ∷ 53 ∷ []) ≡ false
+number-bad-leading-dot = refl
+
+-- `\uD83D\uDE00` is U+1F600, F0 9F 98 80 in UTF-8.
+surrogate-pair :
+    unescape 12 (92 ∷ 117 ∷ 68 ∷ 56 ∷ 51 ∷ 68 ∷ 92 ∷ 117 ∷ 68 ∷ 69 ∷ 48 ∷ 48 ∷ [])
+      ≡ some (240 ∷ 159 ∷ 152 ∷ 128 ∷ [])
+surrogate-pair = refl
+
+-- A lone high surrogate, a lone low one, and a high one followed by `\n`, are refused.
+lone-high : unescape 6 (92 ∷ 117 ∷ 68 ∷ 56 ∷ 48 ∷ 48 ∷ []) ≡ none
+lone-high = refl
+
+lone-low : unescape 6 (92 ∷ 117 ∷ 68 ∷ 67 ∷ 48 ∷ 48 ∷ []) ≡ none
+lone-low = refl
+
+high-then-newline : unescape 8 (92 ∷ 117 ∷ 68 ∷ 56 ∷ 48 ∷ 48 ∷ 92 ∷ 110 ∷ []) ≡ none
+high-then-newline = refl
+
+-- `\/` is `/`, and a raw `"` or control byte ends nothing well.
+slash-escape : unescape 2 (92 ∷ 47 ∷ []) ≡ some (47 ∷ [])
+slash-escape = refl
+
+raw-control : unescape 1 (10 ∷ []) ≡ none
+raw-control = refl
+
+-- Strict UTF-8: U+1F600 is fine; an encoded surrogate (ED A0 80), an overlong NUL (C0 80)
+-- and anything above U+10FFFF (F4 90 80 80) are not.
+utf8-emoji : valid_utf8 (240 ∷ 159 ∷ 152 ∷ 128 ∷ []) ≡ true
+utf8-emoji = refl
+
+utf8-surrogate : valid_utf8 (237 ∷ 160 ∷ 128 ∷ []) ≡ false
+utf8-surrogate = refl
+
+utf8-overlong : valid_utf8 (192 ∷ 128 ∷ []) ≡ false
+utf8-overlong = refl
+
+utf8-too-high : valid_utf8 (244 ∷ 144 ∷ 128 ∷ 128 ∷ []) ≡ false
+utf8-too-high = refl
+
+-- The encoder writes `["<"]` as `["\u003C"]`.
+encode-lt :
+    encode (jarr (icons (jstr (60 ∷ [])) inil))
+      ≡ 91 ∷ 34 ∷ 92 ∷ 117 ∷ 48 ∷ 48 ∷ 51 ∷ 67 ∷ 34 ∷ 93 ∷ []
+encode-lt = refl
+
+-- `[1]` is accepted under the default limits, as the array of the number `1`.
+accepts-one : Accepts default_limits (91 ∷ 49 ∷ 93 ∷ []) (jarr (icons (jnum (49 ∷ [])) inil))
+accepts-one =
+    ( refl
+    , ( [], 91 ∷ 49 ∷ 93 ∷ [], [], refl, refl, refl
+      , val_arr (49 ∷ []) (icons (jnum (49 ∷ [])) inil)
+          (elems_one [] (49 ∷ []) [] (jnum (49 ∷ [])) refl (val_num (49 ∷ []) refl) refl) )
+    , refl
+    , refl )

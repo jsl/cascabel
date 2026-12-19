@@ -1,0 +1,19 @@
+-- Specs for the weak fixture.
+
+from RattleGenerated.Prelude use Bool, List, Option, cond, false, true, ℕ, ◌≡◌, ◌++◌, ◌∷◌
+from Rattle.weak_fixture.types use Tally
+
+abbrev pub in_bounds : ℕ → List ℕ → Bool
+in_bounds n xs = true
+
+abbrev pub double : ℕ → ℕ
+double n = n + n
+
+abbrev pub quad : ℕ → ℕ
+quad n = double (double n)
+
+abbrev pub unspecified : List ℕ → Bool
+unspecified xs = ⊥
+
+abbrev pub found : ℕ → ℕ
+found n = search

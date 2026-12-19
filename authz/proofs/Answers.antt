@@ -1,0 +1,694 @@
+-- Answers to the goals that the default tactic leaves: one step of the loops of `ct_eq` and
+-- `hex_decode`, and `ct_eq`'s result.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_or, bit_xor, cond, drop, eqb, false, inl, inr, leb, length, ltb,
+    not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, ◌∙◌
+from native.List use get_elem?, drop_of_length-le, take-append-drop, length-append, replicate, take_of_length-le, length-take, set
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.cascabel_authz.specs use
+    hex, hex_value, mismatches, hex_ok, hex_decode_spec,
+    elem0, sha256_k, sha256_iv, word32, sha256_w1_run, sha256_w2_run, sha256_r_run, sha256_block,
+    zeros_list, sha256_pad, sha256_blocks_run, sha256_absorb, digest_bytes, sha256, be4, be8,
+    xor_const, hmac_key_block, hmac_inner, hmac_outer, hmac_tag_states, hmac_sha256, eq_bytes, unseal_token,
+    read_be32_at, read_be64_at, open_session_spec, xor_bytes, pbkdf2_run, pbkdf2_sha256, verify_password_spec
+from Rattle.cascabel_authz.crate.proofs.Lemmas use
+    hex-append, hex-length, hex-take, hex-pair, mismatches-zero, byte-mismatch,
+    hex_ok-odd, hex_decode_spec-odd, hex_value-is_hex_byte, hex_decode_spec-none, hex_decode_spec-hex, hex_decode-step,
+    elem0-some, zeros-len, len-append, set-len, sha256_pad-mod64,
+    take-set-step, drop-set-step, set-zero-step, take-take-append, get-drop1, get-from-drop, drop-suc-eq, xor_const-append, eq_bytes-eq, xor_bytes-append
+from Rattle.cascabel_authz.crate.needs use
+    ct_eq-loop-i-preserved-goal, ct_eq-returns-goal,
+    hex_decode-loop-text-init-goal, hex_decode-loop-text-preserved-goal,
+    hex_decode-returns-then-len-ne0-clause-complete-goal, hex_decode-returns-then-len-ne0-clause-exact-goal,
+    hex_decode-returns-then-lo-gt15-clause-complete-goal, hex_decode-returns-then-lo-gt15-clause-exact-goal,
+    hex_decode-returns-clause-complete-goal, hex_decode-returns-clause-exact-goal,
+    unseal-returns-clause-size-goal, unseal-returns-clause-prefix-goal,
+    unseal-returns-in-None-clause-exact-goal, unseal-returns-then-len-lt32-clause-exact-goal,
+    unseal-returns-then-not-ct_eq-clause-exact-goal, unseal-returns-clause-exact-goal,
+    compress-loop-t-preserved-goal, compress-loop-t-2-init-goal, compress-loop-t-2-preserved-goal,
+    compress-loop-r-init-goal, compress-loop-r-preserved-goal, compress-returns-goal,
+    digest-returns-clause-exact-goal,
+    absorb-loop-padded-init-goal, absorb-loop-padded-preserved-goal, absorb-returns-goal,
+    sha256-returns-clause-exact-goal,
+    impl-Hmac-new-loop-i-init-goal, impl-Hmac-new-loop-i-preserved-goal,
+    impl-Hmac-new-loop-i-else-len-gt64-init-goal, impl-Hmac-new-loop-i-else-len-gt64-preserved-goal,
+    impl-Hmac-new-loop-j-preserved-goal, impl-Hmac-new-returns-goal,
+    impl-Hmac-tag-returns-clause-exact-goal, hmac_sha256-returns-clause-exact-goal,
+    read_be64-returns-goal,
+    open_session-loop-i-preserved-goal,
+    open_session-returns-then-len-ne148-clause-exact-goal, open_session-returns-in-None-clause-exact-goal,
+    open_session-returns-then-p-ne1-clause-exact-goal, open_session-returns-then-expires-now-clause-exact-goal,
+    open_session-returns-clause-exact-goal,
+    pbkdf2_sha256-loop-j-preserved-goal, pbkdf2_sha256-loop-n-init-goal,
+    pbkdf2_sha256-loop-m-preserved-goal, pbkdf2_sha256-loop-n-preserved-goal,
+    pbkdf2_sha256-returns-clause-exact-goal,
+    hash_password-returns-goal,
+    verify_password-returns-then-len-ne106-clause-exact-goal, verify_password-returns-in-None-clause-exact-goal,
+    verify_password-returns-then-b-ne1-clause-exact-goal, verify_password-returns-then-iterations-gt10000000-clause-exact-goal,
+    verify_password-returns-clause-exact-goal
+
+pub ct_eq-loop-i-preserved {𝓁} : ct_eq-loop-i-preserved-goal {𝓁}
+ct_eq-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let da = drop_next known.args.a.now i known.element-a.is in
+    let db = drop_next known.args.b.now i known.element-b.is in
+    let m = byte-mismatch known.element-a.value known.element-b.value known.ranges-a.value known.ranges-b.value in
+    (omega, inv.1, grind (inv.2, m, known.differ.is, known.i.is), grind (inv.3, da, db, m, known.differ.is, known.i.is))
+
+pub ct_eq-returns {𝓁} : ct_eq-returns-goal {𝓁}
+ct_eq-returns known =
+    let inv = known.loop-i.invariant in
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let za : drop i a ≡ [] = drop_of_length-le a {i = i} (grind (known.loop-i-test.is, known.len-3.ensures.value)) in
+    let zb : drop i b ≡ [] = drop_of_length-le b {i = i} (grind (known.loop-i-test.is, known.len-3.ensures.value, inv.1)) in
+    let m : known.loop-i.differ ≡ mismatches a b = grind (inv.3, za, zb) in
+    let z = mismatches-zero a b inv.1 in
+    grind (m, z)
+
+pub hex_decode-loop-text-init {𝓁} : hex_decode-loop-text-init-goal {𝓁}
+hex_decode-loop-text-init known =
+    (omega, omega, grind (known.if-len-ne0.is, known.len.ensures.value), grind (known.new-out.ensures.value),
+     (λ rest h. grind (known.new-out.ensures.value, h)), (λ h. h))
+
+pub hex_decode-loop-text-preserved {𝓁} : hex_decode-loop-text-preserved-goal {𝓁}
+hex_decode-loop-text-preserved known =
+    let inv = known.loop-text.invariant in
+    let xs = known.args.text.now in
+    let i = known.loop-text.i in
+    let d0 = drop_next xs i known.element-text.is in
+    let d1 = drop_next xs (i + 1) known.element-text-2.is in
+    let step = hex_decode-step xs i known.element-text.value known.element-text-2.value known.element-text.is known.element-text-2.is in
+    let hi : known.hex_value-hi.result ≡ hex_value known.element-text.value = known.hex_value-hi.ensures.value in
+    let lo : known.hex_value-lo.result ≡ hex_value known.element-text-2.value = known.hex_value-lo.ensures.value in
+    let b0 = hex_value-is_hex_byte known.element-text.value in
+    let b1 = hex_value-is_hex_byte known.element-text-2.value in
+    let pair = hex-pair known.element-text.value known.element-text-2.value
+        (grind (hi, known.if-hi-gt15.is)) (grind (lo, known.if-lo-gt15.is)) in
+    let app = hex-append known.loop-text.out (((known.hex_value-hi.result * 16) + known.hex_value-lo.result) ∷ []) in
+    let h_some : (rest : List ℕ) → hex_decode_spec (drop known.i.result xs) ≡ Some rest
+               → hex_decode_spec xs ≡ Some (known.borrow-push.new ++ rest) = λ rest h.
+      let h1 : hex_decode_spec (drop i xs) ≡ Some (((known.hex_value-hi.result * 16) + known.hex_value-lo.result) ∷ rest) =
+        grind (step, b0, b1, hi, lo, known.if-hi-gt15.is, known.if-lo-gt15.is, known.i.is, h) in
+      let h2 = inv.4 (((known.hex_value-hi.result * 16) + known.hex_value-lo.result) ∷ rest) h1 in
+      grind (h2, known.push.ensures.value, append_assoc) in
+    let h_none : hex_decode_spec (drop known.i.result xs) ≡ None → hex_decode_spec xs ≡ None = λ h.
+      let h1 : hex_decode_spec (drop i xs) ≡ None =
+        grind (step, b0, b1, hi, lo, known.if-hi-gt15.is, known.if-lo-gt15.is, known.i.is, h) in
+      inv.5 h1 in
+    (grind (known.loop-text-test.is, known.len-2.ensures.value, known.i.is), grind (inv.1, known.i.is), inv.2,
+     grind (inv.3, d0, d1, pair, app, hi, lo, known.push.ensures.value, known.i.is, append_assoc),
+     h_some, h_none)
+
+pub hex_decode-returns-then-len-ne0-clause-complete {𝓁} : hex_decode-returns-then-len-ne0-clause-complete-goal {𝓁}
+hex_decode-returns-then-len-ne0-clause-complete known =
+    let odd = hex_ok-odd known.args.text.now (grind (known.if-len-ne0.is, known.len.ensures.value)) in
+    grind (odd)
+
+pub hex_decode-returns-then-len-ne0-clause-exact {𝓁} : hex_decode-returns-then-len-ne0-clause-exact-goal {𝓁}
+hex_decode-returns-then-len-ne0-clause-exact known =
+    let odd = hex_decode_spec-odd known.args.text.now (grind (known.if-len-ne0.is, known.len.ensures.value)) in
+    grind (odd)
+
+pub hex_decode-returns-then-lo-gt15-clause-exact {𝓁} : hex_decode-returns-then-lo-gt15-clause-exact-goal {𝓁}
+hex_decode-returns-then-lo-gt15-clause-exact known =
+    let inv = known.loop-text.invariant in
+    let xs = known.args.text.now in
+    let i = known.loop-text.i in
+    let step = hex_decode-step xs i known.element-text.value known.element-text-2.value known.element-text.is known.element-text-2.is in
+    let hi : known.hex_value-hi.result ≡ hex_value known.element-text.value = known.hex_value-hi.ensures.value in
+    let lo : known.hex_value-lo.result ≡ hex_value known.element-text-2.value = known.hex_value-lo.ensures.value in
+    let b0 = hex_value-is_hex_byte known.element-text.value in
+    let b1 = hex_value-is_hex_byte known.element-text-2.value in
+    let hn : hex_decode_spec (drop i xs) ≡ None =
+      elim known.after-if-hi-gt15-2.branch [
+        | inl w ↦ grind (step, b0, hi, w.if-hi-gt15.is)
+        | inr w ↦ grind (step, b1, lo, w.if-lo-gt15.is)
+      ] in
+    grind (inv.5 hn)
+
+pub hex_decode-returns-then-lo-gt15-clause-complete {𝓁} : hex_decode-returns-then-lo-gt15-clause-complete-goal {𝓁}
+hex_decode-returns-then-lo-gt15-clause-complete known =
+    let ex = hex_decode-returns-then-lo-gt15-clause-exact known in
+    let nc = hex_decode_spec-none known.args.text.now in
+    grind (ex, nc)
+
+pub hex_decode-returns-clause-exact {𝓁} : hex_decode-returns-clause-exact-goal {𝓁}
+hex_decode-returns-clause-exact known =
+    let inv = known.loop-text.invariant in
+    let xs = known.args.text.now in
+    let i = known.loop-text.i in
+    let at_end : drop i xs ≡ [] = drop_of_length-le xs {i = i} (grind (known.loop-text-test.is, known.len-2.ensures.value, inv.1, inv.2)) in
+    let h1 : hex_decode_spec (drop i xs) ≡ Some [] = grind (at_end) in
+    let h2 = inv.4 [] h1 in
+    grind (h2, append-nil known.loop-text.out)
+
+pub hex_decode-returns-clause-complete {𝓁} : hex_decode-returns-clause-complete-goal {𝓁}
+hex_decode-returns-clause-complete known =
+    let ex = hex_decode-returns-clause-exact known in
+    let nc = hex_decode_spec-none known.args.text.now in
+    grind (ex, nc)
+
+pub unseal-returns-clause-size {𝓁} : unseal-returns-clause-size-goal {𝓁}
+unseal-returns-clause-size known = λ p eq.
+    let p_hex = known.hex_decode.ensures.canonical known.in-Some.field-0 known.in-Some.is in
+    let hl = hex-length known.in-Some.field-0 in
+    let td = take-append-drop (known.len-2.result - 32) known.in-Some.field-0 in
+    let la = length-append known.split_at-payload.result.0.now known.split_at-payload.result.1.now in
+    grind (eq, p_hex, hl, td, la, known.len.ensures.value, known.len-2.ensures.value, known.if-len-lt32.is,
+           known.split_at-payload.ensures.front, known.split_at-payload.ensures.rest,
+           known.push_all.ensures.value, known.new-out.ensures.value,
+           known.as_slice.ensures.value, known.as_slice-2.ensures.value,
+           known.ct_eq.ensures.value, known.if-not-ct_eq.is, known.tag-expected.ensures.value)
+
+pub unseal-returns-clause-prefix {𝓁} : unseal-returns-clause-prefix-goal {𝓁}
+unseal-returns-clause-prefix known = λ p eq.
+    let p_hex = known.hex_decode.ensures.canonical known.in-Some.field-0 known.in-Some.is in
+    let ht = hex-take known.split_at-payload.result.0.now known.split_at-payload.result.1.now in
+    let td = take-append-drop (known.len-2.result - 32) known.in-Some.field-0 in
+    grind (eq, p_hex, ht, td, known.len.ensures.value, known.len-2.ensures.value, known.if-len-lt32.is,
+           known.split_at-payload.ensures.front, known.split_at-payload.ensures.rest,
+           known.push_all.ensures.value, known.new-out.ensures.value, known.as_slice.ensures.value)
+
+pub unseal-returns-in-None-clause-exact {𝓁} : unseal-returns-in-None-clause-exact-goal {𝓁}
+unfolding unseal_token
+unseal-returns-in-None-clause-exact known =
+    grind only (known.hex_decode.ensures.exact, known.in-None.is)
+
+pub unseal-returns-then-len-lt32-clause-exact {𝓁} : unseal-returns-then-len-lt32-clause-exact-goal {𝓁}
+unfolding unseal_token
+unseal-returns-then-len-lt32-clause-exact known =
+    grind only (known.hex_decode.ensures.exact, known.in-Some.is, known.len.ensures.value, known.if-len-lt32.is)
+
+pub unseal-returns-then-not-ct_eq-clause-exact {𝓁} : unseal-returns-then-not-ct_eq-clause-exact-goal {𝓁}
+unfolding unseal_token
+unseal-returns-then-not-ct_eq-clause-exact known =
+    let eqb_eq = eq_bytes-eq known.tag-expected.result known.split_at-payload.result.1.now in
+    grind only (eqb_eq, known.hex_decode.ensures.exact, known.in-Some.is, known.len.ensures.value,
+                known.if-len-lt32.is, known.as_slice.ensures.value, known.len-2.ensures.value,
+                known.split_at-payload.ensures.front, known.split_at-payload.ensures.rest,
+                known.tag-expected.ensures.exact, known.as_slice-2.ensures.value,
+                known.ct_eq.ensures.value, known.if-not-ct_eq.is)
+
+pub unseal-returns-clause-exact {𝓁} : unseal-returns-clause-exact-goal {𝓁}
+unfolding unseal_token
+unseal-returns-clause-exact known =
+    let eqb_eq = eq_bytes-eq known.tag-expected.result known.split_at-payload.result.1.now in
+    grind only (eqb_eq, known.hex_decode.ensures.exact, known.in-Some.is, known.len.ensures.value,
+                known.if-len-lt32.is, known.as_slice.ensures.value, known.len-2.ensures.value,
+                known.split_at-payload.ensures.front, known.split_at-payload.ensures.rest,
+                known.tag-expected.ensures.exact, known.as_slice-2.ensures.value,
+                known.ct_eq.ensures.value, known.if-not-ct_eq.is,
+                known.new-out.ensures.value, known.push_all.ensures.value)
+
+pub compress-loop-t-preserved {𝓁} : compress-loop-t-preserved-goal {𝓁}
+compress-loop-t-preserved known =
+    let inv = known.loop-t.invariant in
+    let bs = known.args.bytes.now in
+    let i = known.i.result in
+    let e0 = elem0-some bs i known.element-bytes.value known.element-bytes.is in
+    let e1 = elem0-some bs (i + 1) known.element-bytes-2.value known.element-bytes-2.is in
+    let e2 = elem0-some bs (i + 2) known.element-bytes-3.value known.element-bytes-3.is in
+    let e3 = elem0-some bs (i + 3) known.element-bytes-4.value known.element-bytes-4.is in
+    let sl = set-len known.loop-t.w known.loop-t.t {v = bit_or (bit_or (bit_or ((known.element-bytes.value * (2 ^ 24)) % (2 ^ 32)) ((known.element-bytes-2.value * (2 ^ 16)) % (2 ^ 32))) ((known.element-bytes-3.value * (2 ^ 8)) % (2 ^ 32))) known.element-bytes-4.value} in
+    let k : 16 - known.loop-t.t ≡ suc (16 - (known.loop-t.t + 1)) = omega in
+    (omega, grind only (sl, inv.1), inv.2, grind only (inv.3, e0, e1, e2, e3, k, known.i.is, known.t.is))
+
+pub compress-loop-t-2-init {𝓁} : compress-loop-t-2-init-goal {𝓁}
+compress-loop-t-2-init known =
+    let inv = known.loop-t.invariant in
+    let t16 : known.loop-t.t ≡ 16 = omega (inv.0, known.loop-t-test.is) in
+    let z : 16 - known.loop-t.t ≡ 0 = omega in
+    (omega, omega, inv.1, grind only (inv.3, z, t16))
+
+pub compress-loop-t-2-preserved {𝓁} : compress-loop-t-2-preserved-goal {𝓁}
+compress-loop-t-2-preserved known =
+    let inv = known.loop-t-2.invariant in
+    let w = known.loop-t-2.w in
+    let t = known.loop-t-2.t in
+    let e15 = elem0-some w (t - 15) known.element-w.value known.element-w.is in
+    let e2 = elem0-some w (t - 2) known.element-w-2.value known.element-w-2.is in
+    let e16 = elem0-some w (t - 16) known.element-w-3.value known.element-w-3.is in
+    let e7 = elem0-some w (t - 7) known.element-w-4.value known.element-w-4.is in
+    let sl = set-len w t {v = known.wrapping_add-w.result} in
+    let k : 64 - t ≡ suc (64 - (t + 1)) = omega in
+    (omega, omega, grind only (sl, inv.2),
+     grind only (inv.3, e15, e2, e16, e7, k,
+                 known.rotate_right.ensures.value, known.rotate_right-2.ensures.value,
+                 known.rotate_right-3.ensures.value, known.rotate_right-4.ensures.value,
+                 known.wrapping_add.ensures.value, known.wrapping_add-2.ensures.value,
+                 known.wrapping_add-w.ensures.value, known.s0.is, known.s1.is, known.t.is))
+
+pub compress-loop-r-init {𝓁} : compress-loop-r-init-goal {𝓁}
+compress-loop-r-init known =
+    let h = known.args.h in
+    let e0 = elem0-some h 0 known.element-h.value known.element-h.is in
+    let e1 = elem0-some h 1 known.element-h-2.value known.element-h-2.is in
+    let e2 = elem0-some h 2 known.element-h-3.value known.element-h-3.is in
+    let e3 = elem0-some h 3 known.element-h-4.value known.element-h-4.is in
+    let e4 = elem0-some h 4 known.element-h-5.value known.element-h-5.is in
+    let e5 = elem0-some h 5 known.element-h-6.value known.element-h-6.is in
+    let e6 = elem0-some h 6 known.element-h-7.value known.element-h-7.is in
+    let e7 = elem0-some h 7 known.element-h-8.value known.element-h-8.is in
+    (omega, known.loop-t-2.invariant.2, grind only (e0, e1, e2, e3, e4, e5, e6, e7))
+
+pub compress-loop-r-preserved {𝓁} : compress-loop-r-preserved-goal {𝓁}
+unfolding sha256_k
+compress-loop-r-preserved known =
+    let inv = known.loop-r.invariant in
+    let r = known.loop-r.r in
+    let ek = elem0-some sha256_k r known.element-value.value known.element-value.is in
+    let ew = elem0-some known.loop-t-2.w r known.element-w.value known.element-w.is in
+    let k : 64 - r ≡ suc (64 - (r + 1)) = omega in
+    (omega, inv.1,
+     grind only (inv.2, ek, ew, k,
+                 known.rotate_right-5.ensures.value, known.rotate_right-6.ensures.value, known.rotate_right-7.ensures.value,
+                 known.rotate_right-8.ensures.value, known.rotate_right-9.ensures.value, known.rotate_right-10.ensures.value,
+                 known.wrapping_add-3.ensures.value, known.wrapping_add-4.ensures.value,
+                 known.wrapping_add-5.ensures.value, known.wrapping_add-t1.ensures.value,
+                 known.wrapping_add-t2.ensures.value, known.wrapping_add-e.ensures.value, known.wrapping_add-a.ensures.value,
+                 known.s1.is, known.ch.is, known.s0.is, known.maj.is, known.r.is))
+
+pub compress-returns {𝓁} : compress-returns-goal {𝓁}
+unfolding sha256_block
+compress-returns known =
+    let h = known.args.h in
+    let w = known.loop-t-2.w in
+    let e0 = elem0-some h 0 known.element-h.value known.element-h.is in
+    let e1 = elem0-some h 1 known.element-h-2.value known.element-h-2.is in
+    let e2 = elem0-some h 2 known.element-h-3.value known.element-h-3.is in
+    let e3 = elem0-some h 3 known.element-h-4.value known.element-h-4.is in
+    let e4 = elem0-some h 4 known.element-h-5.value known.element-h-5.is in
+    let e5 = elem0-some h 5 known.element-h-6.value known.element-h-6.is in
+    let e6 = elem0-some h 6 known.element-h-7.value known.element-h-7.is in
+    let e7 = elem0-some h 7 known.element-h-8.value known.element-h-8.is in
+    let done_t2 : 64 - known.loop-t-2.t ≡ 0 = omega in
+    let w_eq : w ≡ sha256_w2_run 48 16 (sha256_w1_run 16 0 (replicate 64 0) known.args.bytes.now known.args.at) =
+      sym (ap (λ m. sha256_w2_run m known.loop-t-2.t w) done_t2) ∙ known.loop-t-2.invariant.3 in
+    let done_r : 64 - known.loop-r.r ≡ 0 = omega in
+    let res_eq : known.wrapping_add-6.result ∷ known.wrapping_add-7.result ∷ known.wrapping_add-8.result
+                 ∷ known.wrapping_add-9.result ∷ known.wrapping_add-10.result ∷ known.wrapping_add-11.result
+                 ∷ known.wrapping_add-12.result ∷ known.wrapping_add-13.result ∷ []
+                 ≡ sha256_r_run (64 - known.loop-r.r) known.loop-r.r known.loop-r.a known.loop-r.b
+                     known.loop-r.c known.loop-r.d known.loop-r.e known.loop-r.f known.loop-r.g known.loop-r.k w h =
+      grind only (e0, e1, e2, e3, e4, e5, e6, e7, done_r,
+                  known.wrapping_add-6.ensures.value, known.wrapping_add-7.ensures.value,
+                  known.wrapping_add-8.ensures.value, known.wrapping_add-9.ensures.value,
+                  known.wrapping_add-10.ensures.value, known.wrapping_add-11.ensures.value,
+                  known.wrapping_add-12.ensures.value, known.wrapping_add-13.ensures.value) in
+    let r_eq : sha256_r_run (64 - known.loop-r.r) known.loop-r.r known.loop-r.a known.loop-r.b
+                 known.loop-r.c known.loop-r.d known.loop-r.e known.loop-r.f known.loop-r.g known.loop-r.k w h
+               ≡ sha256_r_run 64 0 (elem0 h 0) (elem0 h 1) (elem0 h 2) (elem0 h 3)
+                   (elem0 h 4) (elem0 h 5) (elem0 h 6) (elem0 h 7) w h =
+      known.loop-r.invariant.2 in
+    let h_eq : sha256_r_run 64 0 (elem0 h 0) (elem0 h 1) (elem0 h 2) (elem0 h 3)
+                 (elem0 h 4) (elem0 h 5) (elem0 h 6) (elem0 h 7) w h
+               ≡ sha256_block h known.args.bytes.now known.args.at =
+      ap (λ x. sha256_r_run 64 0 (elem0 h 0) (elem0 h 1) (elem0 h 2) (elem0 h 3)
+                 (elem0 h 4) (elem0 h 5) (elem0 h 6) (elem0 h 7) x h) w_eq in
+    res_eq ∙ r_eq ∙ h_eq
+
+pub digest-returns-clause-exact {𝓁} : digest-returns-clause-exact-goal {𝓁}
+unfolding digest_bytes
+digest-returns-clause-exact known =
+    let h = known.args.h in
+    let e0 = elem0-some h 0 known.element-h.value known.element-h.is in
+    let e1 = elem0-some h 1 known.element-h-2.value known.element-h-2.is in
+    let e2 = elem0-some h 2 known.element-h-3.value known.element-h-3.is in
+    let e3 = elem0-some h 3 known.element-h-4.value known.element-h-4.is in
+    let e4 = elem0-some h 4 known.element-h-5.value known.element-h-5.is in
+    let e5 = elem0-some h 5 known.element-h-6.value known.element-h-6.is in
+    let e6 = elem0-some h 6 known.element-h-7.value known.element-h-7.is in
+    let e7 = elem0-some h 7 known.element-h-8.value known.element-h-8.is in
+    grind only (e0, e1, e2, e3, e4, e5, e6, e7, known.new-out.ensures.value,
+                known.push_be32.ensures.value, known.push_be32-2.ensures.value,
+                known.push_be32-3.ensures.value, known.push_be32-4.ensures.value,
+                known.push_be32-5.ensures.value, known.push_be32-6.ensures.value,
+                known.push_be32-7.ensures.value, known.push_be32-8.ensures.value, append_assoc)
+
+pub absorb-loop-padded-init {𝓁} : absorb-loop-padded-init-goal {𝓁}
+absorb-loop-padded-init known =
+    let m = sha256_pad-mod64 known.args.prior known.args.message.now in
+    let z0 : known.if-rest-le56.zeros - known.loop-z.z ≡ 0 = omega (known.loop-z.invariant.0, known.loop-z-test.is) in
+    let d_z : known.loop-z.data ≡ known.args.message.now ++ (128 ∷ zeros_list known.if-rest-le56.zeros) =
+      grind only (known.loop-z.invariant.1, z0, append-nil known.loop-z.data) in
+    let rest_eq : known.rest.result ≡ (length known.args.message.now + 1) % 64 =
+      grind only (known.len.ensures.value, known.new-data.ensures.value, known.push_all.ensures.value, known.push.ensures.value, known.rest.is, len-append) in
+    let d_pad : known.borrow-push-10.new ≡ known.loop-z.data ++ be8 known.wrapping_mul-bits.result =
+      grind only (known.push-3.ensures.value, known.push-4.ensures.value, known.push-5.ensures.value,
+                  known.push-6.ensures.value, known.push-7.ensures.value, known.push-8.ensures.value,
+                  known.push-9.ensures.value, known.push-10.ensures.value, append_assoc) in
+    let p : known.as_slice-padded.result.now ≡ sha256_pad known.args.prior known.args.message.now =
+      elim known.if-rest-le56.branch [
+        | inl w ↦
+            grind only (known.as_slice-padded.ensures.value, d_pad, d_z, rest_eq,
+                        w.if-rest-le56.is, w.zeros.is, w.zeros-is,
+                        known.len-2.ensures.value, known.wrapping_add.ensures.value, known.wrapping_mul-bits.ensures.value, append_assoc)
+        | inr w ↦
+            grind only (known.as_slice-padded.ensures.value, d_pad, d_z, rest_eq,
+                        w.if-rest-le56.is, w.zeros.is, w.zeros-is,
+                        known.len-2.ensures.value, known.wrapping_add.ensures.value, known.wrapping_mul-bits.ensures.value, append_assoc)
+      ] in
+    (omega, grind only (m, p), grind only (p))
+
+pub absorb-loop-padded-preserved {𝓁} : absorb-loop-padded-preserved-goal {𝓁}
+absorb-loop-padded-preserved known =
+    let inv = known.loop-padded.invariant in
+    let pad = known.as_slice-padded.result.now in
+    let n = length pad in
+    let at = known.loop-padded.at in
+    let k : (n - at) / 64 ≡ suc ((n - (at + 64)) / 64) = omega in
+    let step : sha256_blocks_run ((n - (at + 64)) / 64) (sha256_block known.loop-padded.state pad at) pad (at + 64)
+               ≡ sha256_blocks_run ((n - at) / 64) known.loop-padded.state pad at =
+      sym (ap (λ m. sha256_blocks_run m known.loop-padded.state pad at) k) in
+    let eq_s = ap (λ x. sha256_blocks_run ((n - (at + 64)) / 64) x pad (at + 64)) known.compress-state.ensures.value in
+    let eq_at = ap (λ a. sha256_blocks_run ((n - a) / 64) known.compress-state.result pad a) known.at.is in
+    (omega, omega, eq_at ∙ eq_s ∙ step ∙ inv.2)
+
+pub absorb-returns {𝓁} : absorb-returns-goal {𝓁}
+unfolding sha256_absorb
+absorb-returns known =
+    let inv = known.loop-padded.invariant in
+    let z : (length known.as_slice-padded.result.now - known.loop-padded.at) / 64 ≡ 0 = omega in
+    let p : known.as_slice-padded.result.now ≡ sha256_pad known.args.prior known.args.message.now =
+      let z0 : known.if-rest-le56.zeros - known.loop-z.z ≡ 0 = omega (known.loop-z.invariant.0, known.loop-z-test.is) in
+      let d_z : known.loop-z.data ≡ known.args.message.now ++ (128 ∷ zeros_list known.if-rest-le56.zeros) =
+        grind only (known.loop-z.invariant.1, z0, append-nil known.loop-z.data) in
+      let rest_eq : known.rest.result ≡ (length known.args.message.now + 1) % 64 =
+        grind only (known.len.ensures.value, known.new-data.ensures.value, known.push_all.ensures.value, known.push.ensures.value, known.rest.is, len-append) in
+      let d_pad : known.borrow-push-10.new ≡ known.loop-z.data ++ be8 known.wrapping_mul-bits.result =
+        grind only (known.push-3.ensures.value, known.push-4.ensures.value, known.push-5.ensures.value,
+                    known.push-6.ensures.value, known.push-7.ensures.value, known.push-8.ensures.value,
+                    known.push-9.ensures.value, known.push-10.ensures.value, append_assoc) in
+      elim known.if-rest-le56.branch [
+        | inl w ↦
+            grind only (known.as_slice-padded.ensures.value, d_pad, d_z, rest_eq,
+                        w.if-rest-le56.is, w.zeros.is, w.zeros-is,
+                        known.len-2.ensures.value, known.wrapping_add.ensures.value, known.wrapping_mul-bits.ensures.value, append_assoc)
+        | inr w ↦
+            grind only (known.as_slice-padded.ensures.value, d_pad, d_z, rest_eq,
+                        w.if-rest-le56.is, w.zeros.is, w.zeros-is,
+                        known.len-2.ensures.value, known.wrapping_add.ensures.value, known.wrapping_mul-bits.ensures.value, append_assoc)
+      ] in
+    grind only (inv.2, z, p)
+
+pub sha256-returns-clause-exact {𝓁} : sha256-returns-clause-exact-goal {𝓁}
+unfolding sha256
+sha256-returns-clause-exact known =
+    grind only (known.absorb.ensures.value, known.digest.ensures.exact)
+
+pub impl-Hmac-new-loop-i-init {𝓁} : impl-Hmac-new-loop-i-init-goal {𝓁}
+unfolding replicate
+impl-Hmac-new-loop-i-init known =
+    (omega, refl, known.sha256-hashed.ensures.value, refl)
+
+pub impl-Hmac-new-loop-i-preserved {𝓁} : impl-Hmac-new-loop-i-preserved-goal {𝓁}
+impl-Hmac-new-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let tt = take-take-append known.sha256-hashed.result (zeros_list (64 - i)) i (omega (inv.0, inv.2)) in
+    let tb : take i known.loop-i.block ≡ take i known.sha256-hashed.result = grind only (inv.3, tt) in
+    let sz = set-zero-step known.loop-i.block i 64 known.element-h.value (omega (inv.0, inv.1, known.loop-i-test.is)) (grind only (inv.3, tb)) in
+    let tn = take_next known.sha256-hashed.result i {x = known.element-h.value} (grind only (known.element-h.is, known.as_slice-h.ensures.value)) in
+    let sl = set-len known.loop-i.block i {v = known.element-h.value} in
+    (omega, grind only (sl, inv.1), inv.2, grind only (sz, tb, tn, known.i.is))
+
+pub impl-Hmac-new-loop-i-else-len-gt64-init {𝓁} : impl-Hmac-new-loop-i-else-len-gt64-init-goal {𝓁}
+unfolding replicate
+impl-Hmac-new-loop-i-else-len-gt64-init known =
+    (omega, grind (known.if-len-gt64.is, known.len.ensures.value), refl, refl)
+
+pub impl-Hmac-new-loop-i-else-len-gt64-preserved {𝓁} : impl-Hmac-new-loop-i-else-len-gt64-preserved-goal {𝓁}
+impl-Hmac-new-loop-i-else-len-gt64-preserved known =
+    let inv = known.loop-i-else-len-gt64.invariant in
+    let i = known.loop-i-else-len-gt64.i in
+    let tt = take-take-append known.args.key.now (zeros_list (64 - i)) i (omega (inv.0, known.loop-i-else-len-gt64-test.is)) in
+    let tb : take i known.loop-i-else-len-gt64.block ≡ take i known.args.key.now = grind only (inv.3, tt) in
+    let sz = set-zero-step known.loop-i-else-len-gt64.block i 64 known.element-key.value (omega (inv.0, inv.1, inv.2, known.loop-i-else-len-gt64-test.is)) (grind only (inv.3, tb)) in
+    let tn = take_next known.args.key.now i known.element-key.is in
+    let sl = set-len known.loop-i-else-len-gt64.block i {v = known.element-key.value} in
+    (omega, inv.1, grind only (sl, inv.2), grind only (sz, tb, tn, known.i.is))
+
+pub impl-Hmac-new-loop-j-preserved {𝓁} : impl-Hmac-new-loop-j-preserved-goal {𝓁}
+impl-Hmac-new-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let b = known.element-block.value in
+    let si = set-len known.loop-j.ipad j {v = bit_xor b 54} in
+    let so = set-len known.loop-j.opad j {v = bit_xor b 92} in
+    let tsi = take-set-step known.loop-j.ipad j (bit_xor b 54) (omega (inv.2, known.loop-j-test.is)) in
+    let tso = take-set-step known.loop-j.opad j (bit_xor b 92) (omega (inv.3, known.loop-j-test.is)) in
+    let tnb = take_next known.if-len-gt64.block j known.element-block.is in
+    let xi = xor_const-append 54 (take j known.if-len-gt64.block) (b ∷ []) in
+    let xo = xor_const-append 92 (take j known.if-len-gt64.block) (b ∷ []) in
+    (omega, inv.1, grind only (si, inv.2), grind only (so, inv.3),
+     grind only (inv.4, tsi, tnb, xi, known.j.is),
+     grind only (inv.5, tso, tnb, xo, known.j.is))
+
+pub impl-Hmac-new-returns {𝓁} : impl-Hmac-new-returns-goal {𝓁}
+unfolding hmac_inner hmac_outer
+impl-Hmac-new-returns known =
+    let inv = known.loop-j.invariant in
+    let j64 : known.loop-j.j ≡ 64 = omega (inv.0, known.loop-j-test.is) in
+    let ti = take_of_length-le known.loop-j.ipad {i = 64} (omega inv.2) in
+    let to = take_of_length-le known.loop-j.opad {i = 64} (omega inv.3) in
+    let tb = take_of_length-le known.if-len-gt64.block {i = 64} (omega inv.1) in
+    let blk : known.if-len-gt64.block ≡ hmac_key_block known.args.key.now =
+      elim known.if-len-gt64.branch [
+        | inl w ↦
+            let i32 : w.loop-i.i ≡ 32 = omega (w.loop-i.invariant.0, w.loop-i-test.is) in
+            let th = take_of_length-le w.sha256-hashed.result {i = 32} (omega w.sha256-hashed.ensures.value) in
+            grind (w.if-len-gt64.is, known.len.ensures.value, w.sha256-hashed.ensures.exact, w.loop-i.invariant.3, w.block-is, i32, th)
+        | inr w ↦
+            let il : w.loop-i-else-len-gt64.i ≡ length known.args.key.now = omega (w.loop-i-else-len-gt64.invariant.0, w.loop-i-else-len-gt64-test.is) in
+            let tk = take_of_length-le known.args.key.now {i = length known.args.key.now} omega in
+            grind (w.if-len-gt64.is, known.len.ensures.value, w.loop-i-else-len-gt64.invariant.3, w.block-is, il, tk)
+      ] in
+    grind (blk, j64, ti, to, tb, inv.4, inv.5, known.compress.ensures.value, known.compress-2.ensures.value,
+           known.as_slice.ensures.value, known.as_slice-2.ensures.value)
+
+pub impl-Hmac-tag-returns-clause-exact {𝓁} : impl-Hmac-tag-returns-clause-exact-goal {𝓁}
+unfolding hmac_tag_states
+impl-Hmac-tag-returns-clause-exact known =
+    grind only (known.absorb.ensures.value, known.digest-inner.ensures.exact, known.absorb-2.ensures.value, known.digest.ensures.exact, known.as_slice.ensures.value)
+
+pub hmac_sha256-returns-clause-exact {𝓁} : hmac_sha256-returns-clause-exact-goal {𝓁}
+unfolding hmac_sha256
+hmac_sha256-returns-clause-exact known =
+    grind only (known.new.ensures.value, known.tag.ensures.exact)
+
+pub read_be64-returns {𝓁} : read_be64-returns-goal {𝓁}
+read_be64-returns known =
+    let bs = known.args.b.now in
+    let at = known.args.at in
+    let e0 = elem0-some bs at known.element-b.value known.element-b.is in
+    let e1 = elem0-some bs (at + 1) known.element-b-2.value known.element-b-2.is in
+    let e2 = elem0-some bs (at + 2) known.element-b-3.value known.element-b-3.is in
+    let e3 = elem0-some bs (at + 3) known.element-b-4.value known.element-b-4.is in
+    let e4 = elem0-some bs (at + 4) known.element-b-5.value known.element-b-5.is in
+    let e5 = elem0-some bs (at + 5) known.element-b-6.value known.element-b-6.is in
+    let e6 = elem0-some bs (at + 6) known.element-b-7.value known.element-b-7.is in
+    let e7 = elem0-some bs (at + 7) known.element-b-8.value known.element-b-8.is in
+    grind only (e0, e1, e2, e3, e4, e5, e6, e7)
+
+pub open_session-loop-i-preserved {𝓁} : open_session-loop-i-preserved-goal {𝓁}
+open_session-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let i_pos : 1 ≤ i = inv.0 in
+    let gd = get-drop1 known.as_slice-p.result.now i (omega i_pos) in
+    let tn = take_next (drop 1 known.as_slice-p.result.now) (i - 1) {x = known.element-p-2.value} (gd ∙ known.element-p-2.is) in
+    let l1 = length-append known.loop-i.nonce (known.element-p-2.value ∷ []) in
+    (omega, omega, inv.2, grind only (inv.3, known.push.ensures.value, known.i.is, l1),
+     grind only (inv.4, tn, known.push.ensures.value, known.i.is, i_pos))
+
+pub open_session-returns-then-len-ne148-clause-exact {𝓁} : open_session-returns-then-len-ne148-clause-exact-goal {𝓁}
+unfolding open_session_spec
+open_session-returns-then-len-ne148-clause-exact known =
+    grind only (known.len.ensures.value, known.if-len-ne148.is)
+
+pub open_session-returns-in-None-clause-exact {𝓁} : open_session-returns-in-None-clause-exact-goal {𝓁}
+unfolding open_session_spec
+open_session-returns-in-None-clause-exact known =
+    grind only (known.len.ensures.value, known.if-len-ne148.is, known.unseal.ensures.exact, known.in-None.is)
+
+pub open_session-returns-then-p-ne1-clause-exact {𝓁} : open_session-returns-then-p-ne1-clause-exact-goal {𝓁}
+unfolding open_session_spec
+open_session-returns-then-p-ne1-clause-exact known =
+    elim known.after-if-len-ne42-2.branch [
+      | inl w ↦ grind only (known.len.ensures.value, known.if-len-ne148.is, known.unseal.ensures.exact, known.in-Some.is, known.as_slice-p.ensures.value, known.len-2.ensures.value, w.if-len-ne42.is)
+      | inr w ↦
+          let e0 = elem0-some known.as_slice-p.result.now 0 w.element-p.value w.element-p.is in
+          grind only (e0, known.len.ensures.value, known.if-len-ne148.is, known.unseal.ensures.exact, known.in-Some.is, known.as_slice-p.ensures.value, known.len-2.ensures.value, w.if-len-ne42.is, w.if-p-ne1.is)
+    ]
+
+pub open_session-returns-then-expires-now-clause-exact {𝓁} : open_session-returns-then-expires-now-clause-exact-goal {𝓁}
+unfolding open_session_spec
+open_session-returns-then-expires-now-clause-exact known =
+    let e0 = elem0-some known.as_slice-p.result.now 0 known.element-p.value known.element-p.is in
+    elim known.after-if-principal-eq0-2.branch [
+      | inl w ↦ grind only (e0, known.len.ensures.value, known.if-len-ne148.is, known.unseal.ensures.exact, known.in-Some.is, known.as_slice-p.ensures.value, known.len-2.ensures.value, known.if-len-ne42.is, known.if-p-ne1.is, known.read_be64-principal.ensures.value, w.if-principal-eq0.is)
+      | inr w ↦ grind only (e0, known.len.ensures.value, known.if-len-ne148.is, known.unseal.ensures.exact, known.in-Some.is, known.as_slice-p.ensures.value, known.len-2.ensures.value, known.if-len-ne42.is, known.if-p-ne1.is, known.read_be64-principal.ensures.value, known.read_be64-expires.ensures.value, w.if-principal-eq0.is, w.if-expires-now.is)
+    ]
+
+pub open_session-returns-clause-exact {𝓁} : open_session-returns-clause-exact-goal {𝓁}
+unfolding open_session_spec
+open_session-returns-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let i17 : known.loop-i.i ≡ 17 = omega (inv.1, known.loop-i-test.is) in
+    let e0 = elem0-some known.as_slice-p.result.now 0 known.element-p.value known.element-p.is in
+    let e33 = elem0-some known.as_slice-p.result.now 33 known.element-p-2.value known.element-p-2.is in
+    grind only (inv.4, i17, e0, e33,
+                known.len.ensures.value, known.if-len-ne148.is,
+                known.unseal.ensures.exact, known.in-Some.is, known.as_slice-p.ensures.value,
+                known.len-2.ensures.value, known.if-len-ne42.is,
+                known.read_be64-principal.ensures.value, known.read_be64-account.ensures.value,
+                known.read_be64-expires.ensures.value, known.if-principal-eq0.is, known.if-expires-now.is,
+                known.if-p-ne1.is)
+
+pub hash_password-returns {𝓁} : hash_password-returns-goal {𝓁}
+hash_password-returns known =
+    let klen = known.pbkdf2_sha256-key.ensures.value in
+    let blen = known.push_be32.ensures.value in
+    let be4_len : length (be4 600000) ≡ 4 = refl in
+    let la1 = length-append known.new-all.result (1 ∷ []) in
+    let la2 = length-append (known.new-all.result ++ (1 ∷ [])) (be4 600000) in
+    let la3 = length-append ((known.new-all.result ++ (1 ∷ [])) ++ be4 600000) known.args.salt.now in
+    let la4 = length-append (((known.new-all.result ++ (1 ∷ [])) ++ be4 600000) ++ known.args.salt.now) known.pbkdf2_sha256-key.result in
+    grind only (known.hex_encode.ensures.size, klen, blen, be4_len,
+                known.new-all.ensures.value, known.push.ensures.value,
+                known.push_all.ensures.value, known.push_all-2.ensures.value,
+                known.as_slice.ensures.value, known.as_slice-2.ensures.value,
+                known.requires, la1, la2, la3, la4)
+
+pub verify_password-returns-then-len-ne106-clause-exact {𝓁} : verify_password-returns-then-len-ne106-clause-exact-goal {𝓁}
+unfolding verify_password_spec
+verify_password-returns-then-len-ne106-clause-exact known =
+    grind only (known.len.ensures.value, known.if-len-ne106.is)
+
+pub verify_password-returns-in-None-clause-exact {𝓁} : verify_password-returns-in-None-clause-exact-goal {𝓁}
+unfolding verify_password_spec
+verify_password-returns-in-None-clause-exact known =
+    grind only (known.len.ensures.value, known.if-len-ne106.is, known.hex_decode.ensures.exact, known.in-None.is)
+
+pub verify_password-returns-then-b-ne1-clause-exact {𝓁} : verify_password-returns-then-b-ne1-clause-exact-goal {𝓁}
+unfolding verify_password_spec
+verify_password-returns-then-b-ne1-clause-exact known =
+    elim known.after-if-len-ne53-2.branch [
+      | inl w ↦ grind only (known.len.ensures.value, known.if-len-ne106.is, known.hex_decode.ensures.exact, known.in-Some.is, known.as_slice-b.ensures.value, known.len-2.ensures.value, w.if-len-ne53.is)
+      | inr w ↦
+          let e0 = elem0-some known.as_slice-b.result.now 0 w.element-b.value w.element-b.is in
+          grind only (e0, known.len.ensures.value, known.if-len-ne106.is, known.hex_decode.ensures.exact, known.in-Some.is, known.as_slice-b.ensures.value, known.len-2.ensures.value, w.if-len-ne53.is, w.if-b-ne1.is)
+    ]
+
+pub verify_password-returns-then-iterations-gt10000000-clause-exact {𝓁} : verify_password-returns-then-iterations-gt10000000-clause-exact-goal {𝓁}
+unfolding verify_password_spec
+verify_password-returns-then-iterations-gt10000000-clause-exact known =
+    let e0 = elem0-some known.as_slice-b.result.now 0 known.element-b.value known.element-b.is in
+    let e1 = elem0-some known.as_slice-b.result.now 1 known.element-b-2.value known.element-b-2.is in
+    let e2 = elem0-some known.as_slice-b.result.now 2 known.element-b-3.value known.element-b-3.is in
+    let e3 = elem0-some known.as_slice-b.result.now 3 known.element-b-4.value known.element-b-4.is in
+    let e4 = elem0-some known.as_slice-b.result.now 4 known.element-b-5.value known.element-b-5.is in
+    let iters_eq : known.iterations.result ≡ read_be32_at known.in-Some.field-0 1 =
+      grind only (e1, e2, e3, e4, known.iterations.is, known.as_slice-b.ensures.value) in
+    elim known.after-if-iterations-lt600000-2.branch [
+      | inl w ↦ grind only (e0, iters_eq, known.len.ensures.value, known.if-len-ne106.is, known.hex_decode.ensures.exact, known.in-Some.is, known.as_slice-b.ensures.value, known.len-2.ensures.value, known.if-len-ne53.is, known.if-b-ne1.is, w.if-iterations-lt600000.is)
+      | inr w ↦ grind only (e0, iters_eq, known.len.ensures.value, known.if-len-ne106.is, known.hex_decode.ensures.exact, known.in-Some.is, known.as_slice-b.ensures.value, known.len-2.ensures.value, known.if-len-ne53.is, known.if-b-ne1.is, w.if-iterations-lt600000.is, w.if-iterations-gt10000000.is)
+    ]
+
+pub verify_password-returns-clause-exact {𝓁} : verify_password-returns-clause-exact-goal {𝓁}
+unfolding verify_password_spec
+verify_password-returns-clause-exact known =
+    let e0 = elem0-some known.as_slice-b.result.now 0 known.element-b.value known.element-b.is in
+    let e1 = elem0-some known.as_slice-b.result.now 1 known.element-b-2.value known.element-b-2.is in
+    let e2 = elem0-some known.as_slice-b.result.now 2 known.element-b-3.value known.element-b-3.is in
+    let e3 = elem0-some known.as_slice-b.result.now 3 known.element-b-4.value known.element-b-4.is in
+    let e4 = elem0-some known.as_slice-b.result.now 4 known.element-b-5.value known.element-b-5.is in
+    let eqb_eq = eq_bytes-eq known.as_slice.result.now known.split_at-head.result.1.now in
+    let salt_eq : known.split_at-salt.result.1.now ≡ drop 5 (take 21 known.in-Some.field-0) =
+      grind only (known.as_slice-b.ensures.value, known.split_at-head.ensures.front, known.split_at-salt.ensures.rest) in
+    let key_eq : known.split_at-head.result.1.now ≡ drop 21 known.in-Some.field-0 =
+      grind only (known.as_slice-b.ensures.value, known.split_at-head.ensures.rest) in
+    let iters_eq : known.iterations.result ≡ read_be32_at known.in-Some.field-0 1 =
+      grind only (e1, e2, e3, e4, known.iterations.is, known.as_slice-b.ensures.value) in
+    grind only (e0, eqb_eq, salt_eq, key_eq, iters_eq,
+                known.len.ensures.value, known.if-len-ne106.is,
+                known.hex_decode.ensures.exact, known.in-Some.is, known.as_slice-b.ensures.value,
+                known.len-2.ensures.value, known.if-len-ne53.is, known.if-b-ne1.is,
+                known.if-iterations-lt600000.is, known.if-iterations-gt10000000.is,
+                known.pbkdf2_sha256-derived.ensures.exact,
+                known.as_slice.ensures.value, known.ct_eq.ensures.value)
+
+pub pbkdf2_sha256-loop-j-preserved {𝓁} : pbkdf2_sha256-loop-j-preserved-goal {𝓁}
+pbkdf2_sha256-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let v = known.element-u0.value in
+    let sl = set-len known.loop-j.t j {v = v} in
+    let ts = take-set-step known.loop-j.t j v (omega (inv.1, known.loop-j-test.is)) in
+    let tn = take_next known.tag-u.result j {x = v} (grind only (known.element-u0.is, known.as_slice-u0.ensures.value)) in
+    (omega, grind only (sl, inv.1), inv.2, grind only (inv.3, ts, tn, known.j.is))
+
+pub pbkdf2_sha256-loop-n-init {𝓁} : pbkdf2_sha256-loop-n-init-goal {𝓁}
+unfolding pbkdf2_sha256
+pbkdf2_sha256-loop-n-init known =
+    let inv = known.loop-j.invariant in
+    let j32 : known.loop-j.j ≡ 32 = omega (inv.0, known.loop-j-test.is) in
+    let tt = take_of_length-le known.loop-j.t {i = 32} (omega inv.1) in
+    let tu = take_of_length-le known.tag-u.result {i = 32} (omega inv.2) in
+    let eq_tu : known.loop-j.t ≡ known.tag-u.result = grind only (inv.3, j32, tt, tu) in
+    let first_eq : known.as_slice.result.now ≡ known.args.salt.now ++ (0 ∷ 0 ∷ 0 ∷ 1 ∷ []) =
+      grind only (known.new-first.ensures.value, known.push_all.ensures.value,
+                  known.push.ensures.value, known.push-2.ensures.value, known.push-3.ensures.value, known.push-4.ensures.value,
+                  known.as_slice.ensures.value, append_assoc) in
+    (omega, inv.1, inv.2,
+     grind only (eq_tu, first_eq, known.new-mac.ensures.value, known.tag-u.ensures.exact))
+
+pub pbkdf2_sha256-loop-m-preserved {𝓁} : pbkdf2_sha256-loop-m-preserved-goal {𝓁}
+pbkdf2_sha256-loop-m-preserved known =
+    let inv = known.loop-m.invariant in
+    let m = known.loop-m.m in
+    let t0 = known.loop-n.t in
+    let u = known.tag-u-2.result in
+    let v = bit_xor known.element-t.value known.element-us.value in
+    let sl = set-len known.loop-m.t m {v = v} in
+    let ts = take-set-step known.loop-m.t m v (omega (inv.1, known.loop-m-test.is)) in
+    let ds : drop (suc m) (set known.loop-m.t m v) ≡ drop (suc m) t0 =
+      let d1 = drop-set-step known.loop-m.t m v (omega (inv.1, known.loop-m-test.is)) in
+      let d2 = drop-suc-eq known.loop-m.t t0 m inv.4 in
+      d1 ∙ d2 in
+    let gt0 = get-from-drop known.loop-m.t t0 m inv.4 known.element-t.is in
+    let tnt = take_next t0 m {x = known.element-t.value} gt0 in
+    let tnu = take_next u m {x = known.element-us.value} (grind only (known.element-us.is, known.as_slice-us.ensures.value)) in
+    let xa = xor_bytes-append (take m t0) (known.element-t.value ∷ []) (take m u) (known.element-us.value ∷ []) (grind only (length-take, known.loop-n.invariant.1, inv.2, known.loop-m-test.is)) in
+    (omega, grind only (sl, inv.1), inv.2, grind only (inv.3, ts, tnt, tnu, xa, known.m.is), grind only (ds, known.m.is))
+
+pub pbkdf2_sha256-loop-n-preserved {𝓁} : pbkdf2_sha256-loop-n-preserved-goal {𝓁}
+pbkdf2_sha256-loop-n-preserved known =
+    let inv = known.loop-n.invariant in
+    let invm = known.loop-m.invariant in
+    let m32 : known.loop-m.m ≡ 32 = omega (invm.0, known.loop-m-test.is) in
+    let tm = take_of_length-le known.loop-m.t {i = 32} (omega invm.1) in
+    let t0 = take_of_length-le known.loop-n.t {i = 32} (omega inv.1) in
+    let tu = take_of_length-le known.tag-u-2.result {i = 32} (omega invm.2) in
+    let eq_t : known.loop-m.t ≡ xor_bytes known.loop-n.t known.tag-u-2.result =
+      grind only (invm.3, m32, tm, t0, tu) in
+    let k : known.args.iterations - known.loop-n.n ≡ suc (known.args.iterations - (known.loop-n.n + 1)) = omega (inv.0, known.loop-n-test.is) in
+    (omega, invm.1, invm.2,
+     grind only (inv.3, eq_t, k, known.n.is, known.tag-u-2.ensures.exact, known.as_slice-2.ensures.value, known.new-mac.ensures.value))
+
+pub pbkdf2_sha256-returns-clause-exact {𝓁} : pbkdf2_sha256-returns-clause-exact-goal {𝓁}
+unfolding pbkdf2_sha256
+pbkdf2_sha256-returns-clause-exact known =
+    let inv = known.loop-n.invariant in
+    let done : known.args.iterations - known.loop-n.n ≡ 0 = omega (inv.0, known.loop-n-test.is) in
+    grind only (inv.3, done, known.new-out.ensures.value, known.push_all-2.ensures.value, known.as_slice-3.ensures.value)

@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# List views' pure half: plain Rattle with contracts (crate root src/lib.rt, specs in specs/,
+# proofs in proofs/). A build proves it; what is proved is in PROOF-STATUS.md. tests/ is the
+# self-check binary and web/ the Rust-dialect shell; neither is part of this crate.
+rattle_library(
+    name = "cascabel_lists",
+    deps = [
+        "//authz:cascabel_authz",
+        "//civil:cascabel_civil",
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "//money:cascabel_money",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

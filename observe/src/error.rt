@@ -1,0 +1,44 @@
+// Every refusal this crate can give, with a stable machine-readable code.
+
+/// Why a declaration or a log call was refused. `code()` is stable: tooling may match it.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum ObserveError {
+    /// A name is not 1 to 48 bytes of `a-z`, `0-9` and `_` starting with a letter.
+    BadName,
+    /// Two fields of one event, or two values of one label set, have the same name.
+    DuplicateName,
+    /// More than 32 fields, 64 label values or 32 buckets.
+    TooMany,
+    /// A redaction that the field's sensitivity does not allow (a prefix or a length of a
+    /// secret), or a prefix outside 1 to 4 bytes.
+    BadRedaction,
+    /// A log call gave a different number of values than the event declares.
+    ArgCount,
+    /// A value does not fit its field's declared kind (text for a number, a personal value
+    /// for a secret field, a public value for a personal field).
+    ArgKind,
+    /// A code value is not 1 to 64 bytes of `a-z A-Z 0-9 _ . : / -`.
+    BadCode,
+    /// Histogram bounds are empty or not strictly increasing.
+    BadBuckets,
+    /// A label set has no values, or a label's index is outside its declared count.
+    BadLabel,
+}
+
+impl ObserveError {
+    /// The stable code, `observe.` followed by a snake-case name.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            ObserveError::BadName => "observe.bad_name",
+            ObserveError::DuplicateName => "observe.duplicate_name",
+            ObserveError::TooMany => "observe.too_many",
+            ObserveError::BadRedaction => "observe.bad_redaction",
+            ObserveError::ArgCount => "observe.arg_count",
+            ObserveError::ArgKind => "observe.arg_kind",
+            ObserveError::BadCode => "observe.bad_code",
+            ObserveError::BadBuckets => "observe.bad_buckets",
+            ObserveError::BadLabel => "observe.bad_label",
+        }
+    }
+}

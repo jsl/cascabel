@@ -1,0 +1,33 @@
+-- Proofs for crate `cascabel_scope_rule`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //scope/rule:cascabel_scope_rule` (tools/agent/check scope/rule runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleGenerated.Prelude use List, ◌≡◌
+from native.List use get_elem?, length, get_elem?-eq-none, elements, lengths
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleOwnership.References use RefValue
+from std.Option use Option, some, none
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from Rattle.cascabel_scope_rule.crate.needs use mark_at-returns-clause-missing-goal, class_at-returns-clause-missing-goal
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc)
+
+-- `slice::get` gave nothing: the index is past the end (as db_schema's proofs/Sizes.antt).
+get_none : {A : Type 0} (vs : List A) (i : ℕ) (res : Option (RefValue A))
+  → Gets (i < length vs) (λ el. HasAt vs i el.now) res → res ≡ none → get_elem? vs i ≡ none
+get_none vs i none g eq = get_elem?-eq-none vs {n = i} omega
+get_none vs i (some y) g eq = absurd grind
+
+-- mark_at: an entity past the end of the declaration has no mark.
+pub mark_at-returns-clause-missing {𝓁} : mark_at-returns-clause-missing-goal {𝓁}
+mark_at-returns-clause-missing known = λ none_is.
+  get_none known.args.marks.now known.args.entity known.get.result known.get.ensures.value none_is
+
+-- class_at: an entity past the end of the declaration has no classification.
+pub class_at-returns-clause-missing {𝓁} : class_at-returns-clause-missing-goal {𝓁}
+class_at-returns-clause-missing known = λ none_is.
+  get_none known.args.classes.now known.args.entity known.get.result known.get.ensures.value none_is

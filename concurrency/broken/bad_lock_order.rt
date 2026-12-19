@@ -1,0 +1,20 @@
+// DELIBERATELY BROKEN. Must be refused by Rattle's type checker (even --unproved).
+// Bug: attempting to acquire a lower-level lock (`acquire_hub`, needing `&Level1`)
+// while holding a higher-level lock (`Level2`, i.e., `LEVEL_HUB`).
+
+#![targets("x86_64-linux")]
+
+use cascabel_concurrency::{acquire_app, acquire_hub, enter_root, exit_root, release_app, release_hub};
+
+pub fn invert_lock_order() {
+    let l0 = enter_root();
+    let l1 = acquire_app(&l0);
+    let l2 = acquire_hub(&l1);
+    let bad = acquire_hub(&l2);
+    release_hub(bad);
+    release_hub(l2);
+    release_app(l1);
+    exit_root(l0);
+}
+
+fn main() {}

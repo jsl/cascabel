@@ -1,0 +1,569 @@
+// Declarative HTTP JSON API specification (`ApiDecl`, `EndpointDecl`, `FieldDecl`)
+// and deterministic OpenAPI 3.1.0 JSON rendering via `cascabel_core::push_json_string`.
+
+use cascabel_core::{push_all, push_json_string};
+
+use crate::cors::{bytes_eq, copy_bytes};
+use crate::error::ApiError;
+
+pub const MAX_API_ENDPOINTS: usize = 128;
+pub const MAX_API_FIELDS: usize = 64;
+pub const MAX_API_TEXT_BYTES: usize = 512;
+pub const MAX_API_PATH_BYTES: usize = 512;
+
+/// HTTP method supported in `EndpointDecl`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl HttpMethod {
+    #[total]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HttpMethod::Get => "GET",
+            HttpMethod::Post => "POST",
+            HttpMethod::Put => "PUT",
+            HttpMethod::Patch => "PATCH",
+            HttpMethod::Delete => "DELETE",
+        }
+    }
+
+    #[total]
+    pub fn openapi_key(self) -> &'static str {
+        match self {
+            HttpMethod::Get => "get",
+            HttpMethod::Post => "post",
+            HttpMethod::Put => "put",
+            HttpMethod::Patch => "patch",
+            HttpMethod::Delete => "delete",
+        }
+    }
+
+    #[total]
+    pub fn same(self, other: HttpMethod) -> bool
+        ensures { result ≡ specs.same_http_method self other }
+    {
+        match (self, other) {
+            (HttpMethod::Get, HttpMethod::Get) => true,
+            (HttpMethod::Post, HttpMethod::Post) => true,
+            (HttpMethod::Put, HttpMethod::Put) => true,
+            (HttpMethod::Patch, HttpMethod::Patch) => true,
+            (HttpMethod::Delete, HttpMethod::Delete) => true,
+            _ => false,
+        }
+    }
+}
+
+/// JSON Schema primitive field type for OpenAPI 3.1 object properties.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum FieldType {
+    String,
+    Integer,
+    Number,
+    Boolean,
+}
+
+impl FieldType {
+    #[total]
+    pub fn json_schema_type(self) -> &'static str {
+        match self {
+            FieldType::String => "string",
+            FieldType::Integer => "integer",
+            FieldType::Number => "number",
+            FieldType::Boolean => "boolean",
+        }
+    }
+}
+
+/// One typed JSON field in a request or response body schema.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub struct FieldDecl {
+    pub name: Vec<u8>,
+    pub field_type: FieldType,
+    pub required: bool,
+    pub description: Vec<u8>,
+}
+
+impl FieldDecl {
+    #[total]
+    pub fn new(name: &[u8], field_type: FieldType, required: bool, description: &[u8]) -> FieldDecl {
+        FieldDecl {
+            name: copy_bytes(name),
+            field_type,
+            required,
+            description: copy_bytes(description),
+        }
+    }
+}
+
+/// One API endpoint declaration.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub struct EndpointDecl {
+    pub method: HttpMethod,
+    pub path: Vec<u8>,
+    pub summary: Vec<u8>,
+    pub operation_id: Vec<u8>,
+    pub required_scopes: u64,
+    pub request_fields: Vec<FieldDecl>,
+    pub response_fields: Vec<FieldDecl>,
+}
+
+impl EndpointDecl {
+    #[total]
+    pub fn new(
+        method: HttpMethod,
+        path: &[u8],
+        summary: &[u8],
+        operation_id: &[u8],
+        required_scopes: u64,
+        request_fields: Vec<FieldDecl>,
+        response_fields: Vec<FieldDecl>,
+    ) -> EndpointDecl {
+        EndpointDecl {
+            method,
+            path: copy_bytes(path),
+            summary: copy_bytes(summary),
+            operation_id: copy_bytes(operation_id),
+            required_scopes,
+            request_fields,
+            response_fields,
+        }
+    }
+}
+
+/// Complete declarative JSON API definition (single source of truth for OpenAPI 3.1).
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub struct ApiDecl {
+    pub title: Vec<u8>,
+    pub version: Vec<u8>,
+    pub endpoints: Vec<EndpointDecl>,
+}
+
+impl ApiDecl {
+    #[total]
+    pub fn new(title: &[u8], version: &[u8], endpoints: Vec<EndpointDecl>) -> ApiDecl {
+        ApiDecl {
+            title: copy_bytes(title),
+            version: copy_bytes(version),
+            endpoints,
+        }
+    }
+
+    /// Validates that `title` and `version` are non-empty and free of control chars,
+    /// every endpoint path starts with `/` and has no control/whitespace/query/fragment,
+    /// fields have valid non-empty unique names, and no two endpoints share `(method, path)`.
+    #[total]
+    pub fn validate(&self) -> Result<(), ApiError>
+        ensures ok {
+            (result ≡ Ok tt) →
+                (specs.valid_nonempty_text self.now.title ≡ true)
+                  × (specs.valid_nonempty_text self.now.version ≡ true)
+                  × (specs.all_endpoints_valid self.now.endpoints ≡ true)
+                  × (specs.has_dup_endpoint self.now.endpoints ≡ false)
+        }
+        ensures refuses_empty_title {
+            (length self.now.title ≡ 0) → result ≡ Err types.error-ApiError.EmptyTitle
+        }
+        ensures refuses_empty_version {
+            (1 ≤ length self.now.title) →
+            (specs.valid_nonempty_text self.now.title ≡ true) →
+            (length self.now.version ≡ 0) →
+            result ≡ Err types.error-ApiError.EmptyVersion
+        }
+        ensures refuses_duplicate_endpoint {
+            (specs.has_dup_endpoint self.now.endpoints ≡ true) →
+                (result ≢ Ok tt)
+        }
+    {
+        if self.title.len() == 0 {
+            return Err(ApiError::EmptyTitle);
+        }
+        if !is_valid_nonempty_text(self.title.as_slice()) {
+            return Err(ApiError::InvalidText);
+        }
+        if self.version.len() == 0 {
+            return Err(ApiError::EmptyVersion);
+        }
+        if !is_valid_nonempty_text(self.version.as_slice()) {
+            return Err(ApiError::InvalidText);
+        }
+        if self.endpoints.len() > MAX_API_ENDPOINTS {
+            return Err(ApiError::TooManyEndpoints);
+        }
+
+        let mut i: usize = 0;
+        while i < self.endpoints.len() {
+            let ep = &self.endpoints[i];
+            if !is_valid_api_path(ep.path.as_slice()) {
+                return Err(ApiError::InvalidPath);
+            }
+            if !is_valid_optional_text(ep.summary.as_slice())
+                || !is_valid_optional_text(ep.operation_id.as_slice())
+            {
+                return Err(ApiError::InvalidText);
+            }
+            if ep.request_fields.len() > MAX_API_FIELDS || ep.response_fields.len() > MAX_API_FIELDS {
+                return Err(ApiError::TooManyFields);
+            }
+            if !validate_fields(ep.request_fields.as_slice())? {
+                return Err(ApiError::InvalidText);
+            }
+            if !validate_fields(ep.response_fields.as_slice())? {
+                return Err(ApiError::InvalidText);
+            }
+            i += 1;
+        }
+
+        if has_duplicate_endpoint(self.endpoints.as_slice()) {
+            return Err(ApiError::DuplicateEndpoint);
+        }
+        Ok(())
+    }
+}
+
+#[total]
+fn text_byte_ok(b: u8) -> bool
+    ensures { result ≡ specs.text_byte_ok b }
+{
+    b >= 32 && b != 127
+}
+
+#[total]
+fn is_valid_optional_text(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.valid_optional_text bytes.now }
+{
+    if bytes.len() > MAX_API_TEXT_BYTES {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if !text_byte_ok(bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+pub fn is_valid_nonempty_text(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.valid_nonempty_text bytes.now }
+{
+    if bytes.len() == 0 {
+        return false;
+    }
+    is_valid_optional_text(bytes)
+}
+
+#[total]
+fn path_byte_ok(b: u8) -> bool
+    ensures { result ≡ specs.api_path_byte b }
+{
+    b > 32 && b < 127 && b != 63 && b != 35 && b != 92
+}
+
+#[total]
+pub fn is_valid_api_path(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.valid_api_path bytes.now }
+{
+    if bytes.len() == 0 || bytes.len() > MAX_API_PATH_BYTES {
+        return false;
+    }
+    if bytes[0] != 47 {
+        return false;
+    }
+    let mut i: usize = 1;
+    while i < bytes.len() {
+        if !path_byte_ok(bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn field_name_unique_from(name: &[u8], fields: &[FieldDecl], start: usize) -> bool
+    requires { start ≤ length fields.now }
+    ensures { result ≡ specs.field_name_unique name.now (drop start fields.now) }
+{
+    let mut j: usize = start;
+    while j < fields.len() {
+        if bytes_eq(name, fields[j].name.as_slice()) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+#[total]
+fn validate_fields(fields: &[FieldDecl]) -> Result<bool, ApiError>
+    ensures ok {
+        (result ≡ Ok true) → specs.all_fields_valid fields.now ≡ true
+    }
+{
+    let mut i: usize = 0;
+    while i < fields.len() {
+        if !is_valid_nonempty_text(fields[i].name.as_slice())
+            || !is_valid_optional_text(fields[i].description.as_slice())
+        {
+            return Err(ApiError::InvalidText);
+        }
+        if !field_name_unique_from(fields[i].name.as_slice(), fields, i + 1) {
+            return Err(ApiError::DuplicateField);
+        }
+        i += 1;
+    }
+    Ok(true)
+}
+
+#[total]
+fn endpoint_matches_from(ep: &EndpointDecl, endpoints: &[EndpointDecl], start: usize) -> bool
+    requires { start ≤ length endpoints.now }
+    ensures { result ≡ specs.endpoint_matches ep.now (drop start endpoints.now) }
+{
+    let mut j: usize = start;
+    while j < endpoints.len() {
+        if ep.method.same(endpoints[j].method)
+            && bytes_eq(ep.path.as_slice(), endpoints[j].path.as_slice())
+        {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn has_duplicate_endpoint_from(endpoints: &[EndpointDecl], i: usize) -> bool
+    requires { i ≤ length endpoints.now }
+    ensures { result ≡ specs.has_dup_endpoint_from endpoints.now i }
+{
+    let mut idx: usize = i;
+    while idx < endpoints.len() {
+        if endpoint_matches_from(&endpoints[idx], endpoints, idx + 1) {
+            return true;
+        }
+        idx += 1;
+    }
+    false
+}
+
+#[total]
+fn has_duplicate_endpoint(endpoints: &[EndpointDecl]) -> bool
+    ensures { result ≡ specs.has_dup_endpoint endpoints.now }
+{
+    has_duplicate_endpoint_from(endpoints, 0)
+}
+
+#[total]
+fn push_u8_dec(out: &mut Vec<u8>, v: u8) {
+    if v >= 100 {
+        out.push(48 + (v / 100));
+        out.push(48 + ((v / 10) % 10));
+        out.push(48 + (v % 10));
+    } else if v >= 10 {
+        out.push(48 + (v / 10));
+        out.push(48 + (v % 10));
+    } else {
+        out.push(48 + v);
+    }
+}
+
+#[total]
+fn push_scope_name(out: &mut Vec<u8>, bit: u8) {
+    out.push(34);
+    push_all(out, b"scope:");
+    push_u8_dec(out, bit);
+    out.push(34);
+}
+
+#[total]
+fn field_seen_before(fields: &[FieldDecl], idx: usize) -> bool
+    requires { idx < length fields.now }
+{
+    let mut j: usize = 0;
+    while j < idx {
+        if bytes_eq(fields[j].name.as_slice(), fields[idx].name.as_slice()) {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn push_object_schema(out: &mut Vec<u8>, fields: &[FieldDecl]) {
+    push_all(out, b"{\"type\":\"object\",\"properties\":{");
+    let mut first_prop = true;
+    let mut i: usize = 0;
+    while i < fields.len() {
+        if !field_seen_before(fields, i) {
+            if !first_prop {
+                out.push(44);
+            }
+            first_prop = false;
+            push_json_string(out, fields[i].name.as_slice());
+            push_all(out, b":{\"type\":\"");
+            push_all(out, fields[i].field_type.json_schema_type().as_bytes());
+            out.push(34);
+            if fields[i].description.len() > 0 {
+                push_all(out, b",\"description\":");
+                push_json_string(out, fields[i].description.as_slice());
+            }
+            out.push(125);
+        }
+        i += 1;
+    }
+    push_all(out, b"}");
+
+    let mut has_required = false;
+    let mut r: usize = 0;
+    while r < fields.len() {
+        if fields[r].required && !field_seen_before(fields, r) {
+            if !has_required {
+                push_all(out, b",\"required\":[");
+                has_required = true;
+            } else {
+                out.push(44);
+            }
+            push_json_string(out, fields[r].name.as_slice());
+        }
+        r += 1;
+    }
+    if has_required {
+        out.push(93);
+    }
+    out.push(125);
+}
+
+#[total]
+fn push_operation(out: &mut Vec<u8>, ep: &EndpointDecl) {
+    out.push(123);
+    push_all(out, b"\"summary\":");
+    push_json_string(out, ep.summary.as_slice());
+    if ep.operation_id.len() > 0 {
+        push_all(out, b",\"operationId\":");
+        push_json_string(out, ep.operation_id.as_slice());
+    }
+    if ep.required_scopes != 0 {
+        push_all(out, b",\"security\":[{\"bearerAuth\":[");
+        let mut first_scope = true;
+        let mut bit: u8 = 0;
+        while bit < 64 {
+            let mask: u64 = 1u64 << (bit as u64);
+            if (ep.required_scopes & mask) != 0 {
+                if !first_scope {
+                    out.push(44);
+                }
+                first_scope = false;
+                push_scope_name(out, bit);
+            }
+            bit += 1;
+        }
+        push_all(out, b"]}]");
+    }
+    if ep.request_fields.len() > 0 {
+        push_all(out, b",\"requestBody\":{\"required\":true,\"content\":{\"application/json\":{\"schema\":");
+        push_object_schema(out, ep.request_fields.as_slice());
+        push_all(out, b"}}}");
+    }
+    if ep.response_fields.len() > 0 {
+        push_all(out, b",\"responses\":{\"200\":{\"description\":\"OK\",\"content\":{\"application/json\":{\"schema\":");
+        push_object_schema(out, ep.response_fields.as_slice());
+        push_all(out, b"}}}}");
+    } else {
+        push_all(out, b",\"responses\":{\"200\":{\"description\":\"OK\"}}");
+    }
+    out.push(125);
+}
+
+#[total]
+fn path_seen_before(endpoints: &[EndpointDecl], idx: usize) -> bool
+    requires { idx < length endpoints.now }
+{
+    let mut j: usize = 0;
+    while j < idx {
+        if bytes_eq(endpoints[j].path.as_slice(), endpoints[idx].path.as_slice()) {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn method_seen_before_for_path(endpoints: &[EndpointDecl], idx: usize, path: &[u8]) -> bool
+    requires { idx < length endpoints.now }
+{
+    let mut j: usize = 0;
+    while j < idx {
+        if endpoints[j].method.same(endpoints[idx].method)
+            && bytes_eq(endpoints[j].path.as_slice(), path)
+        {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+/// Deterministically renders an OpenAPI 3.1.0 JSON document for `decl`.
+///
+/// All dynamic strings are encoded through `cascabel_core::push_json_string` (zero raw
+/// string interpolation). Endpoints sharing the same `path` are grouped under one path
+/// object so `"paths"` has unique keys.
+#[total]
+pub fn render_openapi(decl: &ApiDecl) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"{\"openapi\":\"3.1.0\",\"info\":{\"title\":");
+    push_json_string(&mut out, decl.title.as_slice());
+    push_all(&mut out, b",\"version\":");
+    push_json_string(&mut out, decl.version.as_slice());
+    push_all(
+        &mut out,
+        b"},\"components\":{\"securitySchemes\":{\"bearerAuth\":{\"type\":\"http\",\"scheme\":\"bearer\",\"bearerFormat\":\"csk\"}}},\"paths\":{",
+    );
+
+    let eps = decl.endpoints.as_slice();
+    let mut first_path = true;
+    let mut i: usize = 0;
+    while i < eps.len() {
+        if !path_seen_before(eps, i) {
+            if !first_path {
+                out.push(44);
+            }
+            first_path = false;
+            let path = eps[i].path.as_slice();
+            push_json_string(&mut out, path);
+            push_all(&mut out, b":{");
+            let mut first_method = true;
+            let mut k: usize = i;
+            while k < eps.len() {
+                if bytes_eq(eps[k].path.as_slice(), path)
+                    && !method_seen_before_for_path(eps, k, path)
+                {
+                    if !first_method {
+                        out.push(44);
+                    }
+                    first_method = false;
+                    push_json_string(&mut out, eps[k].method.openapi_key().as_bytes());
+                    out.push(58);
+                    push_operation(&mut out, &eps[k]);
+                }
+                k += 1;
+            }
+            out.push(125);
+        }
+        i += 1;
+    }
+
+    push_all(&mut out, b"}}");
+    out
+}

@@ -1,0 +1,21 @@
+-- DESIGN-SERVER-CALLS.md §8.3: what the client accepts, the server's `conforms` accepts.
+--
+-- STATED / DRAFTED FUTURE WORK (not in theorem check; see forms/PROOF-STATUS.md):
+-- * `client_sound` as drafted in the unproved prototype omitted `length ds ≡ length fs`:
+--   with `ds = []` and `closed = [cnot (cisnull 0)]` on a non-null field `ts = [b"h"]`,
+--   `client_accepts` is `true` while `cast` produces `[]`, making `check_sem` see `vnull`
+--   and fail `closed_hold`. With `length ds ≡ length fs`, proving `client_sound` and
+--   `client_sound_full` remains future work over `digits_val`, `parse_field`, and `check_sem`.
+-- * `island_agrees` / `island_fires` additionally require a spec of `client_expr::step` and `island`.
+-- Concrete instances proved by computation (`refl`): `proofs/Board.antt`.
+-- Differential evidence: `forms/tests/forms_check.rs` + `island_diff.js` (53,823 cases).
+--
+-- Drafted statements (retained as documentation; no holes/axioms in theorem module):
+-- client_sound : (fs : List FSpec) (ds : List Val) (ps : List PField) (closed : List Chk) (ts : List (List ℕ))
+--     → length ds ≡ length fs → plan_wf fs ps ≡ true → all_closed ps closed ≡ true → client_accepts ps closed ts ≡ true
+--     → (fields_server_ok fs ps ts && closed_hold closed (cast fs ds ps ts)) ≡ true
+-- client_sound_full : (fs : List FSpec) (ds : List Val) (ps : List PField) (cs : List Chk) (ts : List (List ℕ))
+--     → length ds ≡ length fs → plan_wf fs ps ≡ true → covers fs ps ≡ true → all_closed ps cs ≡ true → client_accepts ps cs ts ≡ true
+--     → conforms_b fs cs (cast fs ds ps ts) ≡ true
+-- island_agrees : (ps : List PField) (closed : List Chk) (ts : List (List ℕ))
+--     → island_fires ps closed ts ≡ client_accepts ps closed ts

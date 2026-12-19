@@ -1,0 +1,445 @@
+-- Specs of crate wasm_encode: unsigned & signed LEB128 (`leb_u`, `leb_s`, `leb_s_z`) and
+-- decoders copied verbatim from client/wasm_spec/specs/Binary.antt, plus lemmas proved from
+-- client/wasm_spec/proofs/Codec.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌, bit_and, bit_or
+from native.Bool use eqb, ltb
+from native.Bits use bit_and_comm, bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-zero, two-pow-le-two-pow, two-pow-pos, bit_and-two-pow-sub-one, bit_or_comm, mul-two-pow-bit_or
+from native.Nat use pow-add, add-mul-mod_self_left, mod-eq_of_lt
+from RattleIntegers.Integer use ℤ, pos, negsuc, neg_ℤ, floor_div, modulo, positive_part, negative_part, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌, ◌<ℤ◌
+from std.Bool use Bool, cond, true, false, not, ◌&&◌
+from std.Logic use ◌⊎◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ◌∙◌
+from Rattle.client_wasm.types use ast-Rel32, ast-Bin32, ast-Rel64, ast-Bin64, ast-Instr
+
+abbrev pub Read : Type 0 → Type 0
+Read A = Option (A × List ℕ)
+
+abbrev pub bind : {A B : Type 0} → Read A → (A → List ℕ → Read B) → Read B
+bind none k = none
+bind (some p) k = k p.0 p.1
+
+abbrev pub uleb : ℕ → ℕ → List ℕ → Read ℕ
+uleb zero n bs = none
+uleb (suc k) n [] = none
+uleb (suc k) n (b ∷ rest) =
+    cond (ltb b 128) (cond (ltb b (2 ^ n)) (some (b , rest)) none)
+      (cond (ltb 7 n) (bind (uleb k (n - 7) rest) (λ m rest'. some (128 * m + (b - 128) , rest'))) none)
+
+abbrev pub u32 : List ℕ → Read ℕ
+u32 bs = uleb 5 32 bs
+
+abbrev pub sleb : ℕ → ℕ → ℕ → List ℕ → Read ℕ
+sleb w zero n bs = none
+sleb w (suc k) n [] = none
+sleb w (suc k) n (b ∷ rest) =
+    cond (ltb b 128)
+      (cond (ltb b 64)
+        (cond (ltb b (2 ^ (n - 1))) (some (b % 2 ^ w , rest)) none)
+        (cond (ltb (2 ^ w - 2 ^ (n - 1)) (2 ^ w - 128 + b + 1)) (some ((2 ^ w - 128 + b) % 2 ^ w , rest)) none))
+      (cond (ltb 7 n)
+        (bind (sleb w k (n - 7) rest) (λ m rest'. some ((128 * m + (b - 128)) % 2 ^ w , rest')))
+        none)
+
+abbrev pub s32 : List ℕ → Read ℕ
+s32 bs = sleb 32 5 32 bs
+
+abbrev pub s64 : List ℕ → Read ℕ
+s64 bs = sleb 64 10 64 bs
+
+-- Unsigned LEB128
+abbrev pub leb_uk : ℕ → ℕ → List ℕ
+leb_uk zero n = n ∷ []
+leb_uk (suc f) n = cond (ltb n 128) (n ∷ []) ((n % 128 + 128) ∷ leb_uk f (n / 128))
+
+abbrev pub leb_u : ℕ → List ℕ
+leb_u n = leb_uk n n
+
+small_pow : (N : ℕ) → N ≤ 7 → 2 ^ N ≤ 128
+small_pow N h = two-pow-le-two-pow N 7 h
+
+pub uleb_leb : (k N f n : ℕ) (rest : List ℕ) → 1 ≤ k → N ≤ 7 * k → n < 2 ^ N → n ≤ f
+    → uleb k N (leb_uk f n ++ rest) ≡ some (n , rest)
+uleb_leb zero N f n rest h1 hN hn hf = absurd omega
+uleb_leb (suc k) N zero n rest h1 hN hn hf = grind
+uleb_leb (suc k) N (suc f) n rest h1 hN hn hf =
+    let p7 : 2 ^ N ≤ 128 * 2 ^ (N - 7) ⊎ N ≤ 7 = grind (pow-add 2 (N - 7) 7) in
+    grind (uleb_leb k (N - 7) f (n / 128) rest, small_pow N)
+
+pub u32_leb : (n : ℕ) (rest : List ℕ) → n < 2 ^ 32 → u32 (leb_u n ++ rest) ≡ some (n , rest)
+u32_leb n rest h = uleb_leb 5 32 n n rest omega omega h omega
+
+pub leb_uk_fuel : (f g n : ℕ) → n ≤ f → n ≤ g → leb_uk f n ≡ leb_uk g n
+leb_uk_fuel zero g n hf hg = let e : n ≡ 0 = omega in rw e (grind)
+leb_uk_fuel (suc f) zero n hf hg = let e : n ≡ 0 = omega in rw e refl
+leb_uk_fuel (suc f) (suc g) n hf hg = grind (leb_uk_fuel f g (n / 128))
+
+pub leb_u_small : (n : ℕ) → n < 128 → leb_u n ≡ n ∷ []
+leb_u_small zero h = refl
+leb_u_small (suc m) h = grind
+
+pub leb_u_big : (n : ℕ) → 128 ≤ n → leb_u n ≡ (n % 128 + 128) ∷ leb_u (n / 128)
+leb_u_big zero h = absurd omega
+leb_u_big (suc m) h = grind (leb_uk_fuel m (suc m / 128) (suc m / 128))
+
+abbrev pub U32Decodes : ℕ → Type 0
+U32Decodes v = (rest : List ℕ) → u32 (leb_u v ++ rest) ≡ some (v , rest)
+
+pub and127 : (x : ℕ) → bit_and x 127 ≡ x % 128
+and127 x = bit_and-two-pow-sub-one 7 x
+
+pub or128 : (b : ℕ) → b < 128 → bit_or b 128 ≡ b + 128
+or128 b h = rw (bit_or_comm b 128) (rw (mul-two-pow-bit_or 7 1 b h) omega)
+
+pub leb_step : (init o : List ℕ) (x v : ℕ) → o ++ leb_u x ≡ init ++ leb_u v
+    → ((x / 128 ≡ 0) → o ++ (x % 128 ∷ []) ≡ init ++ leb_u v)
+    × (((x / 128 ≡ 0) → ⊥) → (o ++ ((x % 128 + 128) ∷ [])) ++ leb_u (x / 128) ≡ init ++ leb_u v)
+leb_step init o x v h =
+    ( λ z. let e : x % 128 ≡ x = omega in rw (e, ← leb_u_small x omega) h
+    , λ nz. rw (append_assoc o ((x % 128 + 128) ∷ []) (leb_u (x / 128)), ← leb_u_big x omega) h )
+
+-- Signed LEB128
+abbrev pub sbyte : Bool → ℕ → ℕ
+sbyte ng b = cond ng (127 - b) b
+
+abbrev pub leb_sk : ℕ → Bool → ℕ → List ℕ
+leb_sk zero ng c = sbyte ng c ∷ []
+leb_sk (suc f) ng c =
+    cond (eqb (c / 128) 0 && ltb (c % 128) 64) (sbyte ng (c % 128) ∷ [])
+      ((sbyte ng (c % 128) + 128) ∷ leb_sk f ng (c / 128))
+
+abbrev pub leb_s : ℕ → ℕ → List ℕ
+leb_s w v = cond (ltb v (2 ^ (w - 1))) (leb_sk v false v) (leb_sk (2 ^ w - 1 - v) true (2 ^ w - 1 - v))
+
+abbrev pub leb_s_comp : ℤ → ℕ
+leb_s_comp (pos n) = n
+leb_s_comp (negsuc n) = n
+
+abbrev pub leb_s_neg : ℤ → Bool
+leb_s_neg (pos _) = false
+leb_s_neg (negsuc _) = true
+
+abbrev pub leb_s_z : ℤ → List ℕ
+leb_s_z z = leb_sk (leb_s_comp z) (leb_s_neg z) (leb_s_comp z)
+
+neg_mod : (W c : ℕ) → c < W → (128 * (W - 1 - c / 128) + (127 - c % 128)) % W ≡ W - 1 - c
+neg_mod W c h =
+    let e : 128 * (W - 1 - c / 128) + (127 - c % 128) ≡ (W - 1 - c) + W * 127 = omega in
+    rw (e, add-mul-mod_self_left) (mod-eq_of_lt omega)
+
+pub sleb_pos : (k N w f c : ℕ) (rest : List ℕ) → 1 ≤ k → N ≤ 7 * k → 1 ≤ N → N ≤ w → 7 ≤ w
+    → c < 2 ^ (N - 1) → c ≤ f → sleb w k N (leb_sk f false c ++ rest) ≡ some (c , rest)
+sleb_pos zero N w f c rest h1 hN hN1 hw hw7 hc hf = absurd omega
+sleb_pos (suc k) N w zero c rest h1 hN hN1 hw hw7 hc hf = grind (two-pow-le-two-pow (N - 1) w omega, two-pow-le-two-pow 7 w omega)
+sleb_pos (suc k) N w (suc f) c rest h1 hN hN1 hw hw7 hc hf =
+    let p7 : (2 ^ (N - 1) ≤ 64) ⊎ ((2 ^ (N - 1) ≡ 2 ^ (N - 8) * 128) × (8 ≤ N)) =
+      grind (pow-add 2 (N - 8) 7, two-pow-le-two-pow (N - 1) 6) in
+    let pw : 2 ^ (N - 1) ≤ 2 ^ w = two-pow-le-two-pow (N - 1) w omega in
+    grind (sleb_pos k (N - 7) w f (c / 128) rest, mod-eq_of_lt {n = c} {m = 2 ^ w})
+
+pub sleb_neg : (k N w f c : ℕ) (rest : List ℕ) → 1 ≤ k → N ≤ 7 * k → 1 ≤ N → N ≤ w → 7 ≤ w
+    → c < 2 ^ (N - 1) → c ≤ f → sleb w k N (leb_sk f true c ++ rest) ≡ some (2 ^ w - 1 - c , rest)
+sleb_neg zero N w f c rest h1 hN hN1 hw hw7 hc hf = absurd omega
+sleb_neg (suc k) N w zero c rest h1 hN hN1 hw hw7 hc hf =
+    let p7 : 128 ≤ 2 ^ w = two-pow-le-two-pow 7 w omega in
+    grind (two-pow-le-two-pow (N - 1) w omega, two-pow-pos (N - 1), mod-eq_of_lt {n = 2 ^ w - 1 - c} {m = 2 ^ w})
+sleb_neg (suc k) N w (suc f) c rest h1 hN hN1 hw hw7 hc hf =
+    let p7 : (2 ^ (N - 1) ≤ 64) ⊎ ((2 ^ (N - 1) ≡ 2 ^ (N - 8) * 128) × (8 ≤ N)) =
+      grind (pow-add 2 (N - 8) 7, two-pow-le-two-pow (N - 1) 6) in
+    let pw : 2 ^ (N - 1) ≤ 2 ^ w = two-pow-le-two-pow (N - 1) w omega in
+    let p128 : 128 ≤ 2 ^ w = two-pow-le-two-pow 7 w hw7 in
+    grind (sleb_neg k (N - 7) w f (c / 128) rest, neg_mod (2 ^ w) c, mod-eq_of_lt {n = 2 ^ w - 1 - c} {m = 2 ^ w})
+
+pub s64_leb : (v : ℕ) (rest : List ℕ) → v < 2 ^ 64 → s64 (leb_s 64 v ++ rest) ≡ some (v , rest)
+s64_leb v rest h = grind (sleb_pos 10 64 64 v v rest, sleb_neg 10 64 64 (2 ^ 64 - 1 - v) (2 ^ 64 - 1 - v) rest)
+
+pub s32_leb : (v : ℕ) (rest : List ℕ) → v < 2 ^ 32 → s32 (leb_s 32 v ++ rest) ≡ some (v , rest)
+s32_leb v rest h = grind (sleb_pos 5 32 32 v v rest, sleb_neg 5 32 32 (2 ^ 32 - 1 - v) (2 ^ 32 - 1 - v) rest)
+
+pub leb_sk_fuel : (f g : ℕ) (ng : Bool) (c : ℕ) → c ≤ f → c ≤ g → leb_sk f ng c ≡ leb_sk g ng c
+leb_sk_fuel zero g ng c hf hg = let e : c ≡ 0 = omega in grind (e)
+leb_sk_fuel (suc f) zero ng c hf hg = let e : c ≡ 0 = omega in rw e refl
+leb_sk_fuel (suc f) (suc g) ng c hf hg = grind (leb_sk_fuel f g ng (c / 128))
+
+pub leb_s_z_small : (x : ℤ) → leb_s_comp x < 64 → leb_s_z x ≡ sbyte (leb_s_neg x) (leb_s_comp x) ∷ []
+leb_s_z_small (pos zero) h = refl
+leb_s_z_small (pos (suc m)) h = grind
+leb_s_z_small (negsuc zero) h = refl
+leb_s_z_small (negsuc (suc m)) h = grind
+
+pub leb_s_z_big : (x : ℤ) → 64 ≤ leb_s_comp x
+    → leb_s_z x ≡ (sbyte (leb_s_neg x) (leb_s_comp x % 128) + 128) ∷ leb_s_z (floor_div x 128)
+leb_s_z_big (pos zero) h = absurd omega
+leb_s_z_big (pos (suc m)) h = grind (leb_sk_fuel m (suc m / 128) false (suc m / 128))
+leb_s_z_big (negsuc zero) h = absurd omega
+leb_s_z_big (negsuc (suc m)) h = grind (leb_sk_fuel m (suc m / 128) true (suc m / 128))
+
+abbrev pub S64Decodes : ℤ → Type 0
+S64Decodes v = (rest : List ℕ) → s64 (leb_s_z v ++ rest) ≡ some (modulo v (2 ^ 64) , rest)
+
+abbrev pub S32Decodes : ℕ → Type 0
+S32Decodes v = (rest : List ℕ) → s32 (leb_s 32 v ++ rest) ≡ some (v , rest)
+
+pub leb_s64_s : (v : ℤ) → leb_s_comp v < 2 ^ 63 → leb_s 64 (modulo v (2 ^ 64)) ≡ leb_s_z v
+leb_s64_s (pos n) hv = grind
+leb_s64_s (negsuc n) hv = grind
+
+pub leb_s64_u : (v : ℕ) → v < 2 ^ 64 →
+    leb_s_z (cond (ltb v (2 ^ 63)) (pos v) ((pos (bit_and v 9223372036854775807) -ℤ pos 4611686018427387904) -ℤ pos 4611686018427387904)) ≡ leb_s 64 v
+leb_s64_u v hv =
+    let eb : bit_and v 9223372036854775807 ≡ v % 2 ^ 63 = bit_and-two-pow-sub-one 63 v in
+    rw eb grind
+
+pub leb_s32_z : (v : ℕ) → v < 2 ^ 32 →
+    leb_s_z (cond (ltb v (2 ^ 31)) (pos v) (pos v +ℤ negsuc 4294967295)) ≡ leb_s 32 v
+leb_s32_z v hv = grind
+
+pub bit64_eq0 : (k : ℕ) → k < 128 → eqb (bit_and k 64) 0 ≡ ltb k 64
+bit64_eq0 k hk =
+    let d : bit_and k 64 / 2 ^ 6 ≡ bit_and (k / 2 ^ 6) (64 / 2 ^ 6) = bit_and-div-two-pow 6 k 64 in
+    let m : bit_and k 64 % 2 ^ 6 ≡ bit_and (k % 2 ^ 6) (64 % 2 ^ 6) = bit_and-mod-two-pow 6 k 64 in
+    let lo : bit_and (k / 64) 1 ≡ (k / 64) % 2 = bit_and-two-pow-sub-one 1 (k / 64) in
+    let hz : bit_and (k % 64) 0 ≡ 0 = grind (bit_and_comm 0 (k % 64), bit_and-zero (k % 64)) in
+    grind
+
+pub s64_to_bits_mod : (x : ℤ) → leb_s_comp x < 2 ^ 64
+    → modulo x (2 ^ 64) % 128 ≡ sbyte (leb_s_neg x) (leb_s_comp x % 128)
+s64_to_bits_mod (pos m) hm = grind
+s64_to_bits_mod (negsuc m) hm =
+    let em : m % 2 ^ 64 ≡ m = mod-eq_of_lt hm in
+    let e : 2 ^ 64 - suc m ≡ (127 - m % 128) + 128 * (2 ^ 57 - 1 - m / 128) = omega in
+    rw (em, e, add-mul-mod_self_left) (grind (mod-eq_of_lt {n = 127 - m % 128} {m = 128}))
+
+pub leb_s_z_step : (init o : List ℕ) (x v : ℤ) → o ++ leb_s_z x ≡ init ++ leb_s_z v
+    → ((leb_s_comp x < 64) → o ++ (sbyte (leb_s_neg x) (leb_s_comp x % 128) ∷ []) ≡ init ++ leb_s_z v)
+    × ((64 ≤ leb_s_comp x) → (o ++ (bit_or (sbyte (leb_s_neg x) (leb_s_comp x % 128)) 128 ∷ [])) ++ leb_s_z (floor_div x 128) ≡ init ++ leb_s_z v)
+leb_s_z_step init o x v h =
+    ( λ lt64. let e : leb_s_comp x % 128 ≡ leb_s_comp x = omega in
+              rw (e, ← leb_s_z_small x lt64) h
+    , λ ge64. rw (or128 (sbyte (leb_s_neg x) (leb_s_comp x % 128)) grind,
+                  append_assoc o ((sbyte (leb_s_neg x) (leb_s_comp x % 128) + 128) ∷ []) (leb_s_z (floor_div x 128)),
+                  ← leb_s_z_big x ge64) h )
+
+pub pow_step : (g c : ℕ) → g < 10 → c < 2 ^ (63 - 7 * g) → 64 ≤ c
+    → (g + 1 < 10) × (c / 128 < 2 ^ (63 - 7 * (g + 1)))
+pow_step g c hg hc h64 =
+    let p : 2 ^ (63 - 7 * g) ≡ 2 ^ (63 - 7 * (g + 1)) * 128 ⊎ (63 - 7 * g ≡ 0) =
+      grind (pow-add 2 (63 - 7 * (g + 1)) 7) in
+    grind
+
+pub leb_s_comp_div : (x : ℤ) → leb_s_comp (floor_div x 128) ≡ leb_s_comp x / 128
+leb_s_comp_div (pos m) = refl
+leb_s_comp_div (negsuc m) = refl
+
+-- Flat instruction codec specs matching client/wasm/src/encode.rt
+abbrev pub enc_rel32 : ast-Rel32 → ℕ
+enc_rel32 ast-Rel32.Eq = 0x46
+enc_rel32 ast-Rel32.Ne = 0x47
+enc_rel32 ast-Rel32.LtU = 0x49
+enc_rel32 ast-Rel32.GtU = 0x4B
+enc_rel32 ast-Rel32.LeU = 0x4D
+enc_rel32 ast-Rel32.GeU = 0x4F
+
+abbrev pub enc_bin32 : ast-Bin32 → ℕ
+enc_bin32 ast-Bin32.Add = 0x6A
+enc_bin32 ast-Bin32.Sub = 0x6B
+enc_bin32 ast-Bin32.Mul = 0x6C
+enc_bin32 ast-Bin32.And = 0x71
+enc_bin32 ast-Bin32.Or = 0x72
+
+abbrev pub enc_rel64 : ast-Rel64 → ℕ
+enc_rel64 ast-Rel64.Eq = 0x51
+enc_rel64 ast-Rel64.Ne = 0x52
+enc_rel64 ast-Rel64.LtS = 0x53
+enc_rel64 ast-Rel64.GtS = 0x55
+enc_rel64 ast-Rel64.LeS = 0x57
+enc_rel64 ast-Rel64.GeS = 0x59
+
+abbrev pub enc_bin64 : ast-Bin64 → ℕ
+enc_bin64 ast-Bin64.Add = 0x7C
+enc_bin64 ast-Bin64.Sub = 0x7D
+enc_bin64 ast-Bin64.Mul = 0x7E
+enc_bin64 ast-Bin64.DivS = 0x7F
+enc_bin64 ast-Bin64.RemS = 0x81
+
+abbrev pub enc_mem : ℕ → ℕ → List ℕ
+enc_mem op o = op ∷ 0 ∷ leb_u o
+
+abbrev pub enc_instr : ast-Instr → List ℕ
+enc_instr ast-Instr.Unreachable = 0x00 ∷ []
+enc_instr ast-Instr.Block = 0x02 ∷ 0x40 ∷ []
+enc_instr ast-Instr.Loop = 0x03 ∷ 0x40 ∷ []
+enc_instr ast-Instr.If = 0x04 ∷ 0x40 ∷ []
+enc_instr ast-Instr.Else = 0x05 ∷ []
+enc_instr ast-Instr.End = 0x0B ∷ []
+enc_instr (ast-Instr.Br l) = 0x0C ∷ leb_u l
+enc_instr (ast-Instr.BrIf l) = 0x0D ∷ leb_u l
+enc_instr ast-Instr.Return = 0x0F ∷ []
+enc_instr (ast-Instr.Call f) = 0x10 ∷ leb_u f
+enc_instr ast-Instr.Drop = 0x1A ∷ []
+enc_instr ast-Instr.Select = 0x1B ∷ []
+enc_instr (ast-Instr.LocalGet x) = 0x20 ∷ leb_u x
+enc_instr (ast-Instr.LocalSet x) = 0x21 ∷ leb_u x
+enc_instr (ast-Instr.LocalTee x) = 0x22 ∷ leb_u x
+enc_instr (ast-Instr.GlobalGet x) = 0x23 ∷ leb_u x
+enc_instr (ast-Instr.GlobalSet x) = 0x24 ∷ leb_u x
+enc_instr (ast-Instr.I32Load o) = enc_mem 0x28 o
+enc_instr (ast-Instr.I64Load o) = enc_mem 0x29 o
+enc_instr (ast-Instr.I32Load8U o) = enc_mem 0x2D o
+enc_instr (ast-Instr.I32Store o) = enc_mem 0x36 o
+enc_instr (ast-Instr.I64Store o) = enc_mem 0x37 o
+enc_instr (ast-Instr.I32Store8 o) = enc_mem 0x3A o
+enc_instr (ast-Instr.I32Const v) = 0x41 ∷ leb_s 32 v
+enc_instr (ast-Instr.I64Const v) = 0x42 ∷ leb_s 64 v
+enc_instr ast-Instr.I32Eqz = 0x45 ∷ []
+enc_instr (ast-Instr.I32Rel r) = enc_rel32 r ∷ []
+enc_instr (ast-Instr.I32Bin b) = enc_bin32 b ∷ []
+enc_instr ast-Instr.I64Eqz = 0x50 ∷ []
+enc_instr (ast-Instr.I64Rel r) = enc_rel64 r ∷ []
+enc_instr (ast-Instr.I64Bin b) = enc_bin64 b ∷ []
+enc_instr ast-Instr.I32WrapI64 = 0xA7 ∷ []
+enc_instr ast-Instr.I64ExtendI32U = 0xAD ∷ []
+
+abbrev pub read_mem_instr : (ℕ → ast-Instr) → List ℕ → Option (ast-Instr × List ℕ)
+read_mem_instr ctor bs =
+    bind (u32 bs) (λ a rest. cond (eqb a 0) (bind (u32 rest) (λ o rest'. some (ctor o , rest'))) none)
+
+abbrev pub read_block_op : ast-Instr → List ℕ → Option (ast-Instr × List ℕ)
+read_block_op ins [] = none
+read_block_op ins (t ∷ rest) = cond (eqb t 0x40) (some (ins , rest)) none
+
+abbrev pub read_flat_op : ℕ → List ℕ → Option (ast-Instr × List ℕ)
+read_flat_op op rest =
+    cond (eqb op 0x00) (some (ast-Instr.Unreachable , rest))
+    (cond (eqb op 0x02) (read_block_op ast-Instr.Block rest)
+    (cond (eqb op 0x03) (read_block_op ast-Instr.Loop rest)
+    (cond (eqb op 0x04) (read_block_op ast-Instr.If rest)
+    (cond (eqb op 0x05) (some (ast-Instr.Else , rest))
+    (cond (eqb op 0x0B) (some (ast-Instr.End , rest))
+    (cond (eqb op 0x0C) (bind (u32 rest) (λ l rest'. some (ast-Instr.Br l , rest')))
+    (cond (eqb op 0x0D) (bind (u32 rest) (λ l rest'. some (ast-Instr.BrIf l , rest')))
+    (cond (eqb op 0x0F) (some (ast-Instr.Return , rest))
+    (cond (eqb op 0x10) (bind (u32 rest) (λ f rest'. some (ast-Instr.Call f , rest')))
+    (cond (eqb op 0x1A) (some (ast-Instr.Drop , rest))
+    (cond (eqb op 0x1B) (some (ast-Instr.Select , rest))
+    (cond (eqb op 0x20) (bind (u32 rest) (λ x rest'. some (ast-Instr.LocalGet x , rest')))
+    (cond (eqb op 0x21) (bind (u32 rest) (λ x rest'. some (ast-Instr.LocalSet x , rest')))
+    (cond (eqb op 0x22) (bind (u32 rest) (λ x rest'. some (ast-Instr.LocalTee x , rest')))
+    (cond (eqb op 0x23) (bind (u32 rest) (λ x rest'. some (ast-Instr.GlobalGet x , rest')))
+    (cond (eqb op 0x24) (bind (u32 rest) (λ x rest'. some (ast-Instr.GlobalSet x , rest')))
+    (cond (eqb op 0x28) (read_mem_instr ast-Instr.I32Load rest)
+    (cond (eqb op 0x29) (read_mem_instr ast-Instr.I64Load rest)
+    (cond (eqb op 0x2D) (read_mem_instr ast-Instr.I32Load8U rest)
+    (cond (eqb op 0x36) (read_mem_instr ast-Instr.I32Store rest)
+    (cond (eqb op 0x37) (read_mem_instr ast-Instr.I64Store rest)
+    (cond (eqb op 0x3A) (read_mem_instr ast-Instr.I32Store8 rest)
+    (cond (eqb op 0x41) (bind (s32 rest) (λ v rest'. some (ast-Instr.I32Const v , rest')))
+    (cond (eqb op 0x42) (bind (s64 rest) (λ v rest'. some (ast-Instr.I64Const v , rest')))
+    (cond (eqb op 0x45) (some (ast-Instr.I32Eqz , rest))
+    (cond (eqb op 0x46) (some (ast-Instr.I32Rel ast-Rel32.Eq , rest))
+    (cond (eqb op 0x47) (some (ast-Instr.I32Rel ast-Rel32.Ne , rest))
+    (cond (eqb op 0x49) (some (ast-Instr.I32Rel ast-Rel32.LtU , rest))
+    (cond (eqb op 0x4B) (some (ast-Instr.I32Rel ast-Rel32.GtU , rest))
+    (cond (eqb op 0x4D) (some (ast-Instr.I32Rel ast-Rel32.LeU , rest))
+    (cond (eqb op 0x4F) (some (ast-Instr.I32Rel ast-Rel32.GeU , rest))
+    (cond (eqb op 0x6A) (some (ast-Instr.I32Bin ast-Bin32.Add , rest))
+    (cond (eqb op 0x6B) (some (ast-Instr.I32Bin ast-Bin32.Sub , rest))
+    (cond (eqb op 0x6C) (some (ast-Instr.I32Bin ast-Bin32.Mul , rest))
+    (cond (eqb op 0x71) (some (ast-Instr.I32Bin ast-Bin32.And , rest))
+    (cond (eqb op 0x72) (some (ast-Instr.I32Bin ast-Bin32.Or , rest))
+    (cond (eqb op 0x50) (some (ast-Instr.I64Eqz , rest))
+    (cond (eqb op 0x51) (some (ast-Instr.I64Rel ast-Rel64.Eq , rest))
+    (cond (eqb op 0x52) (some (ast-Instr.I64Rel ast-Rel64.Ne , rest))
+    (cond (eqb op 0x53) (some (ast-Instr.I64Rel ast-Rel64.LtS , rest))
+    (cond (eqb op 0x55) (some (ast-Instr.I64Rel ast-Rel64.GtS , rest))
+    (cond (eqb op 0x57) (some (ast-Instr.I64Rel ast-Rel64.LeS , rest))
+    (cond (eqb op 0x59) (some (ast-Instr.I64Rel ast-Rel64.GeS , rest))
+    (cond (eqb op 0x7C) (some (ast-Instr.I64Bin ast-Bin64.Add , rest))
+    (cond (eqb op 0x7D) (some (ast-Instr.I64Bin ast-Bin64.Sub , rest))
+    (cond (eqb op 0x7E) (some (ast-Instr.I64Bin ast-Bin64.Mul , rest))
+    (cond (eqb op 0x7F) (some (ast-Instr.I64Bin ast-Bin64.DivS , rest))
+    (cond (eqb op 0x81) (some (ast-Instr.I64Bin ast-Bin64.RemS , rest))
+    (cond (eqb op 0xA7) (some (ast-Instr.I32WrapI64 , rest))
+    (cond (eqb op 0xAD) (some (ast-Instr.I64ExtendI32U , rest))
+      none))))))))))))))))))))))))))))))))))))))))))))))))))
+
+abbrev pub read_flat_instr : List ℕ → Option (ast-Instr × List ℕ)
+read_flat_instr [] = none
+read_flat_instr (op ∷ rest) = read_flat_op op rest
+
+abbrev pub ValidFlatInstr : ast-Instr → Type 0
+ValidFlatInstr (ast-Instr.Br l) = l < 2 ^ 32
+ValidFlatInstr (ast-Instr.BrIf l) = l < 2 ^ 32
+ValidFlatInstr (ast-Instr.Call f) = f < 2 ^ 32
+ValidFlatInstr (ast-Instr.LocalGet x) = x < 2 ^ 32
+ValidFlatInstr (ast-Instr.LocalSet x) = x < 2 ^ 32
+ValidFlatInstr (ast-Instr.LocalTee x) = x < 2 ^ 32
+ValidFlatInstr (ast-Instr.GlobalGet x) = x < 2 ^ 32
+ValidFlatInstr (ast-Instr.GlobalSet x) = x < 2 ^ 32
+ValidFlatInstr (ast-Instr.I32Load o) = o < 2 ^ 32
+ValidFlatInstr (ast-Instr.I64Load o) = o < 2 ^ 32
+ValidFlatInstr (ast-Instr.I32Load8U o) = o < 2 ^ 32
+ValidFlatInstr (ast-Instr.I32Store o) = o < 2 ^ 32
+ValidFlatInstr (ast-Instr.I64Store o) = o < 2 ^ 32
+ValidFlatInstr (ast-Instr.I32Store8 o) = o < 2 ^ 32
+ValidFlatInstr (ast-Instr.I32Const v) = v < 2 ^ 32
+ValidFlatInstr (ast-Instr.I64Const v) = v < 2 ^ 64
+ValidFlatInstr _ = ◌≡◌ {A = Bool} true true
+
+abbrev pub InstrDecodes : ast-Instr → Type 0
+InstrDecodes i = (rest : List ℕ) → read_flat_instr (enc_instr i ++ rest) ≡ some (i , rest)
+
+pub flat_instr_roundtrip : (i : ast-Instr) → ValidFlatInstr i → InstrDecodes i
+flat_instr_roundtrip ast-Instr.Unreachable _ rest = refl
+flat_instr_roundtrip ast-Instr.Block _ rest = refl
+flat_instr_roundtrip ast-Instr.Loop _ rest = refl
+flat_instr_roundtrip ast-Instr.If _ rest = refl
+flat_instr_roundtrip ast-Instr.Else _ rest = refl
+flat_instr_roundtrip ast-Instr.End _ rest = refl
+flat_instr_roundtrip (ast-Instr.Br l) h rest = grind (u32_leb l rest h)
+flat_instr_roundtrip (ast-Instr.BrIf l) h rest = grind (u32_leb l rest h)
+flat_instr_roundtrip ast-Instr.Return _ rest = refl
+flat_instr_roundtrip (ast-Instr.Call f) h rest = grind (u32_leb f rest h)
+flat_instr_roundtrip ast-Instr.Drop _ rest = refl
+flat_instr_roundtrip ast-Instr.Select _ rest = refl
+flat_instr_roundtrip (ast-Instr.LocalGet x) h rest = grind (u32_leb x rest h)
+flat_instr_roundtrip (ast-Instr.LocalSet x) h rest = grind (u32_leb x rest h)
+flat_instr_roundtrip (ast-Instr.LocalTee x) h rest = grind (u32_leb x rest h)
+flat_instr_roundtrip (ast-Instr.GlobalGet x) h rest = grind (u32_leb x rest h)
+flat_instr_roundtrip (ast-Instr.GlobalSet x) h rest = grind (u32_leb x rest h)
+flat_instr_roundtrip (ast-Instr.I32Load o) h rest = grind (u32_leb o rest h)
+flat_instr_roundtrip (ast-Instr.I64Load o) h rest = grind (u32_leb o rest h)
+flat_instr_roundtrip (ast-Instr.I32Load8U o) h rest = grind (u32_leb o rest h)
+flat_instr_roundtrip (ast-Instr.I32Store o) h rest = grind (u32_leb o rest h)
+flat_instr_roundtrip (ast-Instr.I64Store o) h rest = grind (u32_leb o rest h)
+flat_instr_roundtrip (ast-Instr.I32Store8 o) h rest = grind (u32_leb o rest h)
+flat_instr_roundtrip (ast-Instr.I32Const v) h rest = grind (s32_leb v rest h)
+flat_instr_roundtrip (ast-Instr.I64Const v) h rest = grind (s64_leb v rest h)
+flat_instr_roundtrip ast-Instr.I32Eqz _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Rel ast-Rel32.Eq) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Rel ast-Rel32.Ne) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Rel ast-Rel32.LtU) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Rel ast-Rel32.GtU) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Rel ast-Rel32.LeU) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Rel ast-Rel32.GeU) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Bin ast-Bin32.Add) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Bin ast-Bin32.Sub) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Bin ast-Bin32.Mul) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Bin ast-Bin32.And) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I32Bin ast-Bin32.Or) _ rest = refl
+flat_instr_roundtrip ast-Instr.I64Eqz _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Rel ast-Rel64.Eq) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Rel ast-Rel64.Ne) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Rel ast-Rel64.LtS) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Rel ast-Rel64.GtS) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Rel ast-Rel64.LeS) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Rel ast-Rel64.GeS) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Bin ast-Bin64.Add) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Bin ast-Bin64.Sub) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Bin ast-Bin64.Mul) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Bin ast-Bin64.DivS) _ rest = refl
+flat_instr_roundtrip (ast-Instr.I64Bin ast-Bin64.RemS) _ rest = refl
+flat_instr_roundtrip ast-Instr.I32WrapI64 _ rest = refl
+flat_instr_roundtrip ast-Instr.I64ExtendI32U _ rest = refl

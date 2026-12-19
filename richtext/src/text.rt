@@ -1,0 +1,165 @@
+// Byte helpers for the parser. Every read goes through `at`, which gives 0 past the end, so
+// the parser never indexes out of bounds whatever its positions are; arithmetic that could
+// leave the range goes through `sub` (stops at 0). Nothing here allocates but `Vec::push`.
+
+use cascabel_core::push_all;
+
+/// No position the parser works at reaches this (2^40); inputs are at most `HARD_MAX_INPUT`.
+/// Functions that add small numbers to positions refuse a range ending above it, which
+/// keeps every `+` far from overflow.
+pub const BIG: usize = 1099511627776;
+
+/// The byte at `i`, or 0 past the end.
+#[total]
+pub fn at(buf: &[u8], i: usize) -> u8
+    ensures { (i < length buf.now) ⊎ (result ≡ 0) }
+{
+    if i < buf.len() { buf[i] } else { 0 }
+}
+
+/// `a + b`, or `BIG` when either is `BIG` or more (so never an overflow).
+#[total]
+pub fn add(a: usize, b: usize) -> usize {
+    if a < BIG && b < BIG { a + b } else { BIG }
+}
+
+/// `a - b`, or 0 when `b > a`.
+#[total]
+pub fn sub(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if a >= b { a - b } else { 0 }
+}
+
+/// The smaller of two.
+#[total]
+pub fn min(a: usize, b: usize) -> usize
+    ensures { (result ≤ a) × (result ≤ b) }
+{
+    if a < b { a } else { b }
+}
+
+/// A space or a tab.
+#[total]
+pub fn is_blank_byte(b: u8) -> bool {
+    b == 32 || b == 9
+}
+
+/// Unicode-free whitespace as CommonMark's flanking rules read it: space, tab, newline,
+/// form feed, carriage return, or no byte at all (0 stands for the start or the end).
+#[total]
+pub fn is_space_or_none(b: u8) -> bool {
+    b == 0 || b == 32 || b == 9 || b == 10 || b == 12 || b == 13
+}
+
+/// ASCII punctuation (the bytes a backslash can escape).
+#[total]
+pub fn is_punct(b: u8) -> bool {
+    (b >= 33 && b <= 47) || (b >= 58 && b <= 64) || (b >= 91 && b <= 96) || (b >= 123 && b <= 126)
+}
+
+#[total]
+pub fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+#[total]
+pub fn is_alpha(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+}
+
+#[total]
+pub fn is_alnum(b: u8) -> bool {
+    is_alpha(b) || is_digit(b)
+}
+
+/// Appends `buf[start..end]`, clipped to the buffer.
+#[total]
+pub fn push_range(out: &mut Vec<u8>, buf: &[u8], start: usize, end: usize) {
+    let stop = min(end, buf.len());
+    if start >= stop {
+        return;
+    }
+    push_all(out, &buf[start..stop]);
+}
+
+/// `buf[start..end]` as a new buffer, clipped.
+#[total]
+pub fn copy_range(buf: &[u8], start: usize, end: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_range(&mut out, buf, start, end);
+    out
+}
+
+/// Whether `buf[start..end]` holds only spaces and tabs (true for an empty range).
+#[total]
+pub fn all_blank(buf: &[u8], start: usize, end: usize) -> bool {
+    let mut ok = true;
+    for i in start..end {
+        if !is_blank_byte(at(buf, i)) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// The first position in `start..end` that is not a space or tab, or `end`.
+#[total]
+pub fn skip_blanks(buf: &[u8], start: usize, end: usize) -> usize {
+    let mut found = end;
+    for i in start..end {
+        if !is_blank_byte(at(buf, i)) {
+            found = i;
+            break;
+        }
+    }
+    found
+}
+
+/// The end of `buf[start..end]` with trailing spaces and tabs removed (never before `start`).
+#[total]
+pub fn trim_end_blanks(buf: &[u8], start: usize, end: usize) -> usize {
+    let mut stop = end;
+    for k in 0..sub(end, start) {
+        let i = sub(sub(end, k), 1);
+        if is_blank_byte(at(buf, i)) {
+            stop = i;
+        } else {
+            break;
+        }
+    }
+    stop
+}
+
+/// How many times `b` repeats from `start`, stopping at `end`.
+#[total]
+pub fn run_length(buf: &[u8], start: usize, end: usize, b: u8) -> usize {
+    let mut stop = start;
+    for i in start..end {
+        if at(buf, i) == b {
+            stop = i + 1;
+        } else {
+            break;
+        }
+    }
+    sub(stop, start)
+}
+
+/// Whether `b` occurs in `buf[start..end]`.
+#[total]
+pub fn contains(buf: &[u8], start: usize, end: usize, b: u8) -> bool {
+    let mut found = false;
+    for i in start..end {
+        if at(buf, i) == b {
+            found = true;
+            break;
+        }
+    }
+    found
+}
+
+/// The ASCII lower case of a byte.
+#[total]
+pub fn lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}

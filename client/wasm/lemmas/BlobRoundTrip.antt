@@ -1,0 +1,180 @@
+-- P7 (WASM-DESIGN.md §11): pure-AnTT blob encode/decode round-trip theorem for all 5
+-- island value types (`Int` in ±MAX_INT, `Bool`, `Str`, `Ints`, `Strs`) and full model /
+-- record value lists against `client/wasm/specs/Blob.antt`.
+-- Checked with `antt --no-cache`, 0 holes, 0 axioms.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌^◌, ◌<◌
+from native.Nat use div-add-mod
+from RattleGenerated.Prelude use
+    Bool, List, Option, Some, [], cond, false, length, pos, true, ℤ, ◌++◌, ◌∷◌
+from RattleIntegers.Integer use negsuc
+from std.List use append_assoc, append-nil
+from std.Path use ◌≡◌, refl, ap
+from Rattle.client_expr.specs use
+    STy, t_int, t_bool, t_str, t_ints, t_strs,
+    SValue, v_int, v_bool, v_str, v_ints, v_strs,
+    in_range, clamp
+from Rattle.client_wasm.specs.Blob use
+    two64, le, unle, u64_of, z_of_u64,
+    encode_str, encode_ints_from, encode_strs_from, encode_value, encode_values,
+    split, dec_u32, dec_int, dec_str, dec_ints, dec_strs, dec_bool,
+    dec_value, dec_values, decode_model
+
+-- Well-typed and in-range predicates for blob values.
+abbrev pub AllInRange : List ℤ → Type 0
+AllInRange [] = Unit
+AllInRange (x ∷ xs) = (in_range x ≡ true) × AllInRange xs
+
+abbrev pub AllStrOk : List (List ℕ) → Type 0
+AllStrOk [] = Unit
+AllStrOk (s ∷ ss) = (length s < 4294967296) × AllStrOk ss
+
+abbrev pub ValueOk : STy → SValue → Type 0
+ValueOk t_int (v_int n) = in_range n ≡ true
+ValueOk t_bool (v_bool _) = Unit
+ValueOk t_str (v_str s) = length s < 4294967296
+ValueOk t_ints (v_ints xs) = (length xs < 4294967296) × AllInRange xs
+ValueOk t_strs (v_strs ss) = (length ss < 4294967296) × AllStrOk ss
+ValueOk _ _ = ⊥
+
+abbrev pub ValuesOk : List STy → List SValue → Type 0
+ValuesOk [] [] = Unit
+ValuesOk (t ∷ ts) (v ∷ vs) = ValueOk t v × ValuesOk ts vs
+ValuesOk _ _ = ⊥
+
+-- ---------------------------------------------------------------------------
+-- Byte splitting & little-endian integers
+-- ---------------------------------------------------------------------------
+
+split_append : (xs rest : List ℕ) → split (length xs) (xs ++ rest) ≡ Some (xs , rest)
+split_append [] rest = refl
+split_append (b ∷ bs) rest = rw (split_append bs rest) refl
+
+split_prefix : (n : ℕ) (xs rest : List ℕ) → length xs ≡ n → split n (xs ++ rest) ≡ Some (xs , rest)
+split_prefix n xs rest h = rw (← h) (split_append xs rest)
+
+len_le : (k n : ℕ) → length (le k n) ≡ k
+len_le zero n = refl
+len_le (suc k) n = ap suc (len_le k (n / 256))
+
+unle_le : (k n : ℕ) → n < 256 ^ k → unle (le k n) ≡ n
+unle_le zero n h = omega
+unle_le (suc k) n h =
+    let ih : unle (le k (n / 256)) ≡ n / 256 = unle_le k (n / 256) grind in
+    grind (ih, div-add-mod n 256)
+
+split_le : (k n : ℕ) (rest : List ℕ) → split k (le k n ++ rest) ≡ Some (le k n , rest)
+split_le k n rest = split_prefix k (le k n) rest (len_le k n)
+
+pub dec_u32_roundtrip : (n : ℕ) (rest : List ℕ) → n < 4294967296
+    → dec_u32 (le 4 n ++ rest) ≡ Some (n , rest)
+dec_u32_roundtrip n rest hn =
+    rw (unle_le 4 n hn) refl
+
+clamp_id : (a : ℤ) → in_range a ≡ true → clamp a ≡ a
+clamp_id (pos n) h = grind
+clamp_id (negsuc n) h = grind
+
+u64_of_lt : (n : ℤ) → in_range n ≡ true → u64_of n < two64
+u64_of_lt (pos m) h = grind
+u64_of_lt (negsuc m) h = grind
+
+z_of_u64_of : (n : ℤ) → in_range n ≡ true → z_of_u64 (u64_of n) ≡ n
+z_of_u64_of (pos m) h = grind
+z_of_u64_of (negsuc m) h = grind
+
+-- ---------------------------------------------------------------------------
+-- Per-type round-trip lemmas
+-- ---------------------------------------------------------------------------
+
+pub dec_int_roundtrip : (n : ℤ) (rest : List ℕ) → in_range n ≡ true
+    → dec_int (le 8 (u64_of n) ++ rest) ≡ Some (n , rest)
+dec_int_roundtrip n rest hn =
+    rw (unle_le 8 (u64_of n) (u64_of_lt n hn), z_of_u64_of n hn, clamp_id n hn) refl
+
+pub dec_bool_roundtrip : (b : Bool) (rest : List ℕ)
+    → dec_bool (cond b (1 ∷ []) (0 ∷ []) ++ rest) ≡ Some (b , rest)
+dec_bool_roundtrip true rest = refl
+dec_bool_roundtrip false rest = refl
+
+pub dec_str_roundtrip : (s rest : List ℕ) → length s < 4294967296
+    → dec_str (encode_str s ++ rest) ≡ Some (s , rest)
+dec_str_roundtrip s rest hs =
+    rw (unle_le 4 (length s) hs, split_append s rest) refl
+
+pub dec_ints_roundtrip : (xs : List ℤ) (rest : List ℕ) → AllInRange xs
+    → dec_ints (length xs) (encode_ints_from xs ++ rest) ≡ Some (xs , rest)
+dec_ints_roundtrip [] rest h = refl
+dec_ints_roundtrip (x ∷ xs) rest h =
+    rw (unle_le 8 (u64_of x) (u64_of_lt x h.0), z_of_u64_of x h.0, clamp_id x h.0,
+        dec_ints_roundtrip xs rest h.1) refl
+
+pub dec_strs_roundtrip : (ss : List (List ℕ)) (rest : List ℕ) → AllStrOk ss
+    → dec_strs (length ss) (encode_strs_from ss ++ rest) ≡ Some (ss , rest)
+dec_strs_roundtrip [] rest h = refl
+dec_strs_roundtrip (s ∷ ss) rest h =
+    rw (unle_le 4 (length s) h.0,
+        append_assoc s (encode_strs_from ss) rest,
+        split_append s (encode_strs_from ss ++ rest),
+        dec_strs_roundtrip ss rest h.1) refl
+
+-- ---------------------------------------------------------------------------
+-- Single value & full model/record value list round-trip
+-- ---------------------------------------------------------------------------
+
+pub dec_value_roundtrip : (t : STy) (v : SValue) (rest : List ℕ) → ValueOk t v
+    → dec_value t (encode_value v ++ rest) ≡ Some (v , rest)
+dec_value_roundtrip t_int (v_int n) rest h =
+    rw (unle_le 8 (u64_of n) (u64_of_lt n h), z_of_u64_of n h, clamp_id n h) refl
+dec_value_roundtrip t_bool (v_bool true) rest h = refl
+dec_value_roundtrip t_bool (v_bool false) rest h = refl
+dec_value_roundtrip t_str (v_str s) rest h =
+    rw (unle_le 4 (length s) h, split_append s rest) refl
+dec_value_roundtrip t_ints (v_ints xs) rest h =
+    rw (unle_le 4 (length xs) h.0, dec_ints_roundtrip xs rest h.1) refl
+dec_value_roundtrip t_strs (v_strs ss) rest h =
+    rw (unle_le 4 (length ss) h.0, dec_strs_roundtrip ss rest h.1) refl
+dec_value_roundtrip t_int (v_bool _) _ h = absurd h
+dec_value_roundtrip t_int (v_str _) _ h = absurd h
+dec_value_roundtrip t_int (v_ints _) _ h = absurd h
+dec_value_roundtrip t_int (v_strs _) _ h = absurd h
+dec_value_roundtrip t_bool (v_int _) _ h = absurd h
+dec_value_roundtrip t_bool (v_str _) _ h = absurd h
+dec_value_roundtrip t_bool (v_ints _) _ h = absurd h
+dec_value_roundtrip t_bool (v_strs _) _ h = absurd h
+dec_value_roundtrip t_str (v_int _) _ h = absurd h
+dec_value_roundtrip t_str (v_bool _) _ h = absurd h
+dec_value_roundtrip t_str (v_ints _) _ h = absurd h
+dec_value_roundtrip t_str (v_strs _) _ h = absurd h
+dec_value_roundtrip t_ints (v_int _) _ h = absurd h
+dec_value_roundtrip t_ints (v_bool _) _ h = absurd h
+dec_value_roundtrip t_ints (v_str _) _ h = absurd h
+dec_value_roundtrip t_ints (v_strs _) _ h = absurd h
+dec_value_roundtrip t_strs (v_int _) _ h = absurd h
+dec_value_roundtrip t_strs (v_bool _) _ h = absurd h
+dec_value_roundtrip t_strs (v_str _) _ h = absurd h
+dec_value_roundtrip t_strs (v_ints _) _ h = absurd h
+
+pub dec_values_roundtrip : (tys : List STy) (vs : List SValue) (rest : List ℕ) → ValuesOk tys vs
+    → dec_values tys (encode_values vs ++ rest) ≡ Some (vs , rest)
+dec_values_roundtrip [] [] rest h = refl
+dec_values_roundtrip [] (_ ∷ _) rest h = absurd h
+dec_values_roundtrip (_ ∷ _) [] rest h = absurd h
+dec_values_roundtrip (t ∷ ts) (v ∷ vs) rest h =
+    rw (append_assoc (encode_value v) (encode_values vs) rest,
+        dec_value_roundtrip t v (encode_values vs ++ rest) h.0,
+        dec_values_roundtrip ts vs rest h.1) refl
+
+pub decode_model_roundtrip : (tys : List STy) (vs : List SValue) → ValuesOk tys vs
+    → decode_model tys (encode_values vs) ≡ Some vs
+decode_model_roundtrip tys vs h =
+    let d : dec_values tys (encode_values vs) ≡ Some (vs , []) =
+        rw (append-nil (encode_values vs)) at (dec_values_roundtrip tys vs [] h) in
+    rw d refl
+
+abbrev pub decode_values : List STy → List ℕ → Option (List SValue)
+decode_values = decode_model
+
+pub decode_values_roundtrip : (tys : List STy) (vs : List SValue) → ValuesOk tys vs
+    → decode_values tys (encode_values vs) ≡ Some vs
+decode_values_roundtrip = decode_model_roundtrip

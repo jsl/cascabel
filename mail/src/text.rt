@@ -1,0 +1,530 @@
+// The checked values a message is made of: header text, domains, addresses, extension header
+// names, and `Folded`, the only thing a header value is written from.
+//
+// Header injection is ruled out in two steps. Each building block's ghost invariant says
+// that it holds no control byte (`Text`, `Domain`, `Address`, `ExtName`), so it holds no CR
+// and no LF. A header value is a `Folded`, whose invariant says that its only line breaks
+// are folds (CR LF then a space); the only ways to add bytes to one take a building block or
+// a byte string the prover has checked is clean. So no value can end its header field or
+// start another, whoever wrote the text in it.
+
+use crate::wire::{base64_encode, push_all};
+
+/// The longest `Text`, in bytes.
+pub const MAX_TEXT: usize = 512;
+/// The longest domain (RFC 1035 §2.3.4).
+pub const MAX_DOMAIN: usize = 253;
+/// The longest local part (RFC 5321 §4.5.3.1.1).
+pub const MAX_LOCAL: usize = 64;
+/// The longest extension header name, `X-` included.
+pub const MAX_EXT_NAME: usize = 64;
+
+// ---------------------------------------------------------------------------
+// Byte classes
+// ---------------------------------------------------------------------------
+
+/// Whether every byte of `bytes` is free of control bytes (0 to 31 and 127).
+#[total]
+pub fn all_clean(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.no_ctl bytes.now }
+{
+    for &b in bytes {
+        if b < 32 || b == 127 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `bytes` is safe in an address: printable ASCII other than space and the
+/// delimiters `"(),:;<>[\]`.
+#[total]
+pub fn all_addr_safe(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_addr bytes.now }
+{
+    for &b in bytes {
+        if !addr_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A byte that may appear in an address (see `all_addr_safe`).
+#[total]
+pub fn addr_byte(b: u8) -> bool
+    ensures { result ≡ specs.addr_byte b }
+{
+    b >= 33 && b <= 126 && b != 34 && b != 40 && b != 41 && b != 44 && b != 58 && b != 59 && b != 60
+        && b != 62 && b != 91 && b != 92 && b != 93
+}
+
+/// One step of the UTF-8 automaton (Unicode Table 3-7): state 0 is "between characters",
+/// 8 is "refused".
+#[total]
+pub fn utf8_step(s: u8, b: u8) -> u8
+    ensures { result ≡ specs.utf8_step s b }
+{
+    if s == 0 {
+        if b < 128 {
+            0
+        } else if b >= 194 && b <= 223 {
+            1
+        } else if b == 224 {
+            4
+        } else if (b >= 225 && b <= 236) || b == 238 || b == 239 {
+            2
+        } else if b == 237 {
+            5
+        } else if b == 240 {
+            6
+        } else if b >= 241 && b <= 243 {
+            3
+        } else if b == 244 {
+            7
+        } else {
+            8
+        }
+    } else if s >= 1 && s <= 3 {
+        if b >= 128 && b <= 191 { s - 1 } else { 8 }
+    } else if s == 4 {
+        if b >= 160 && b <= 191 { 1 } else { 8 }
+    } else if s == 5 {
+        if b >= 128 && b <= 159 { 1 } else { 8 }
+    } else if s == 6 {
+        if b >= 144 && b <= 191 { 2 } else { 8 }
+    } else if s == 7 {
+        if b >= 128 && b <= 143 { 2 } else { 8 }
+    } else {
+        8
+    }
+}
+
+/// Whether `bytes` is well-formed UTF-8.
+#[total]
+pub fn is_utf8(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.utf8_ok bytes.now }
+{
+    let mut s: u8 = 0;
+    for &b in bytes {
+        s = utf8_step(s, b);
+    }
+    s == 0
+}
+
+// ---------------------------------------------------------------------------
+// Text: one line of UTF-8 for a header (a subject, a display name, a file name)
+// ---------------------------------------------------------------------------
+
+/// UTF-8 text of at most `MAX_TEXT` bytes with no control byte, so no CR and no LF. Only
+/// `Text::new` makes one.
+#[derive(Clone, Drop)]
+pub struct Text {
+    bytes: Vec<u8>,
+    ghost clean: { specs.no_ctl bytes ≡ true },
+    ghost utf8: { specs.utf8_ok bytes ≡ true },
+    ghost short: { length bytes ≤ 512 },
+}
+
+impl Text {
+    /// `None` for more than `MAX_TEXT` bytes, a control byte (CR, LF, tab, NUL, ...), or
+    /// bytes that are not UTF-8.
+    #[total]
+    pub fn new(bytes: &[u8]) -> Option<Text>
+        ensures { (t : types.text-Text) → result ≡ Some t → t.bytes ≡ bytes.now }
+    {
+        if bytes.len() > MAX_TEXT || !all_clean(bytes) || !is_utf8(bytes) {
+            return None;
+        }
+        let mut owned: Vec<u8> = Vec::new();
+        push_all(&mut owned, bytes);
+        Some(Text { bytes: owned })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Domains and addresses (a stated subset of RFC 5321 §4.1.2 and RFC 5322 §3.4.1)
+// ---------------------------------------------------------------------------
+
+/// A letter, digit or hyphen.
+#[total]
+fn ldh(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45
+}
+
+/// The domain syntax this library accepts: at least two dot-separated labels of 1 to 63
+/// letters, digits and hyphens, no label starting or ending with a hyphen, at most 253 bytes
+/// in all. No address literals, no trailing dot, no internationalised names.
+#[total]
+pub fn domain_syntax(d: &[u8]) -> bool {
+    let n = d.len();
+    if n == 0 || n > MAX_DOMAIN {
+        return false;
+    }
+    let mut label: usize = 0;
+    let mut dots: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let b = d[i];
+        if b == 46 {
+            if label == 0 || d[i - 1] == 45 {
+                return false;
+            }
+            label = 0;
+            dots += 1;
+        } else {
+            if !ldh(b) || (label == 0 && b == 45) || label >= 63 {
+                return false;
+            }
+            label += 1;
+        }
+        i += 1;
+    }
+    label > 0 && d[n - 1] != 45 && dots > 0
+}
+
+/// A byte of RFC 5322 `atext`.
+#[total]
+fn atext(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 33 || (b >= 35 && b <= 39)
+        || b == 42 || b == 43 || b == 45 || b == 47 || b == 61 || b == 63 || (b >= 94 && b <= 96)
+        || (b >= 123 && b <= 126)
+}
+
+/// The local-part syntax this library accepts: a dot-atom of 1 to 64 bytes (atoms of
+/// `atext` joined by single dots). No quoted strings, no comments, no UTF-8.
+#[total]
+pub fn local_syntax(l: &[u8]) -> bool {
+    let n = l.len();
+    if n == 0 || n > MAX_LOCAL || l[0] == 46 || l[n - 1] == 46 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n {
+        let b = l[i];
+        if b == 46 {
+            if i > 0 && l[i - 1] == 46 {
+                return false;
+            }
+        } else if !atext(b) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A host name, checked by `domain_syntax`. Only `Domain::parse` makes one.
+#[derive(Clone, Drop)]
+pub struct Domain {
+    bytes: Vec<u8>,
+    ghost safe: { specs.all_addr bytes ≡ true },
+}
+
+impl Domain {
+    #[total]
+    pub fn parse(text: &[u8]) -> Option<Domain> {
+        if !domain_syntax(text) || !all_addr_safe(text) {
+            return None;
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        push_all(&mut bytes, text);
+        Some(Domain { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+        ensures safe { specs.all_addr result.now ≡ true }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+/// `local@domain`, checked by `local_syntax` and `domain_syntax`. Only `Address::parse`
+/// makes one.
+#[derive(Clone, Drop)]
+pub struct Address {
+    local: Vec<u8>,
+    domain: Domain,
+    ghost safe: { specs.all_addr local ≡ true },
+}
+
+impl Address {
+    /// Splits at the last `@` and checks both halves.
+    #[total]
+    pub fn parse(text: &[u8]) -> Option<Address> {
+        let n = text.len();
+        let mut at: usize = n;
+        let mut i: usize = 0;
+        while i < n {
+            if text[i] == 64 {
+                at = i;
+            }
+            i += 1;
+        }
+        if at >= n {
+            return None;
+        }
+        let local_part = &text[0..at];
+        let domain_part = &text[at + 1..n];
+        if !local_syntax(local_part) || !all_addr_safe(local_part) {
+            return None;
+        }
+        match Domain::parse(domain_part) {
+            Some(domain) => {
+                let mut local: Vec<u8> = Vec::new();
+                push_all(&mut local, local_part);
+                Some(Address { local, domain })
+            }
+            None => None,
+        }
+    }
+
+    #[total]
+    pub fn local(&self) -> &[u8]
+        ensures safe { specs.all_addr result.now ≡ true }
+    {
+        self.local.as_slice()
+    }
+
+    #[total]
+    pub fn domain(&self) -> &Domain {
+        &self.domain
+    }
+
+    /// `local@domain`, for an SMTP envelope command.
+    #[total]
+    pub fn to_bytes(&self) -> Vec<u8>
+        ensures safe { specs.all_addr result ≡ true }
+    {
+        let mut out: Vec<u8> = Vec::new();
+        push_all(&mut out, self.local.as_slice());
+        out.push(64);
+        push_all(&mut out, self.domain.as_bytes());
+        out
+    }
+}
+
+/// An extension header's name: `X-` then letters, digits and hyphens, at most 64 bytes.
+/// Standard headers are written by the serializer itself and cannot be set this way.
+#[derive(Clone, Drop)]
+pub struct ExtName {
+    bytes: Vec<u8>,
+    ghost token: { specs.all_name bytes ≡ true },
+}
+
+impl ExtName {
+    #[total]
+    pub fn parse(text: &[u8]) -> Option<ExtName> {
+        let n = text.len();
+        if n < 3 || n > MAX_EXT_NAME || (text[0] != 88 && text[0] != 120) || text[1] != 45 {
+            return None;
+        }
+        let mut i: usize = 2;
+        while i < n {
+            if !ldh(text[i]) {
+                return None;
+            }
+            i += 1;
+        }
+        if !all_name_bytes(text) {
+            return None;
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        push_all(&mut bytes, text);
+        Some(ExtName { bytes })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures token { specs.all_name result.now ≡ true }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+/// Whether every byte may be in a header field name (RFC 5322 §3.6.8: printable ASCII
+/// other than `:` and space).
+#[total]
+pub fn all_name_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_name bytes.now }
+{
+    for &b in bytes {
+        if b < 33 || b > 126 || b == 58 {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Folded: a header value
+// ---------------------------------------------------------------------------
+
+/// The bytes of one header value. Its only line breaks are folds, CR LF followed by a
+/// space, so it cannot end its field or start another.
+#[derive(Drop)]
+pub struct Folded {
+    bytes: Vec<u8>,
+    ghost folded: { specs.fold_run 0 bytes ≡ 0 },
+}
+
+impl Folded {
+    #[total]
+    pub fn new() -> Folded {
+        Folded { bytes: Vec::new() }
+    }
+
+    /// Appends bytes with no control byte.
+    #[total]
+    pub(crate) fn push_clean(&mut self, bytes: &[u8])
+        requires { specs.no_ctl bytes.now ≡ true }
+    {
+        push_all(&mut self.bytes, bytes);
+    }
+
+    /// Appends one byte that is not a control byte.
+    #[total]
+    pub(crate) fn push_byte(&mut self, b: u8)
+        requires { specs.ctl b ≡ false }
+    {
+        self.bytes.push(b);
+    }
+
+    /// Appends a fold: CR LF and a space.
+    #[total]
+    pub fn fold(&mut self) {
+        self.bytes.push(13);
+        self.bytes.push(10);
+        self.bytes.push(32);
+    }
+
+    /// Appends a domain.
+    #[total]
+    pub fn push_domain(&mut self, d: &Domain) {
+        self.push_clean(d.as_bytes());
+    }
+
+    /// Appends `<local@domain>`.
+    #[total]
+    pub fn push_angle_address(&mut self, a: &Address) {
+        self.push_byte(60);
+        self.push_clean(a.local());
+        self.push_byte(64);
+        self.push_clean(a.domain().as_bytes());
+        self.push_byte(62);
+    }
+
+    /// Appends `n` in decimal.
+    #[total]
+    pub fn push_decimal(&mut self, n: u64) {
+        let mut p: u64 = 1;
+        while p <= n / 10 {
+            p = p * 10;
+        }
+        while p > 0 {
+            self.push_byte(48 + ((n / p) % 10) as u8);
+            p = p / 10;
+        }
+    }
+
+    /// Appends the last `width` (1 to 4) decimal digits of `n`, with leading zeros.
+    #[total]
+    pub(crate) fn push_padded(&mut self, n: u64, width: usize)
+        requires { (1 ≤ width) × (width ≤ 4) }
+    {
+        let mut p: u64 = if width == 4 { 1000 } else if width == 3 { 100 } else if width == 2 { 10 } else { 1 };
+        while p > 0 {
+            self.push_byte(48 + ((n / p) % 10) as u8);
+            p = p / 10;
+        }
+    }
+
+    /// Appends lowercase hex of `bytes`.
+    #[total]
+    pub fn push_hex(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.push_byte(hex_digit(b / 16));
+            self.push_byte(hex_digit(b % 16));
+        }
+    }
+
+    /// Appends `text`: as it is when that is safe in its context, else as RFC 2047 encoded
+    /// words (`=?UTF-8?B?...?=`, at most 75 bytes each, each holding whole characters),
+    /// folded between words. In a `phrase` (a display name) only letters, digits and spaces
+    /// stay as they are; elsewhere (a subject) any printable ASCII without `=?` does.
+    #[total]
+    pub fn push_text(&mut self, text: &Text, phrase: bool) {
+        let bytes = text.as_bytes();
+        if plain_enough(bytes, phrase) {
+            self.push_clean(bytes);
+            return;
+        }
+        let n = bytes.len();
+        let mut start: usize = 0;
+        while start < n {
+            let mut end = if n - start > 45 { start + 45 } else { n };
+            while end > start + 1 && end < n && bytes[end] >= 128 && bytes[end] < 192 {
+                end -= 1;
+            }
+            if start > 0 {
+                self.fold();
+            }
+            self.push_clean(b"=?UTF-8?B?");
+            let encoded = base64_encode(&bytes[start..end]);
+            self.push_clean(encoded.as_slice());
+            self.push_clean(b"?=");
+            start = end;
+        }
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures folded { specs.fold_run 0 result.now ≡ 0 }
+    {
+        self.bytes.as_slice()
+    }
+
+    #[total]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+/// A lowercase hex digit.
+#[total]
+pub(crate) fn hex_digit(v: u8) -> u8
+    requires { v < 16 }
+    ensures printable { specs.ctl result ≡ false }
+{
+    if v < 10 { 48 + v } else { 87 + v }
+}
+
+/// Whether text may be written without encoding (see `Folded::push_text`).
+#[total]
+fn plain_enough(bytes: &[u8], phrase: bool) -> bool {
+    let n = bytes.len();
+    let mut i: usize = 0;
+    while i < n {
+        let b = bytes[i];
+        if b < 32 || b > 126 {
+            return false;
+        }
+        if phrase && !(ldh(b) && b != 45 || b == 32) {
+            return false;
+        }
+        if b == 61 && i + 1 < n && bytes[i + 1] == 63 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

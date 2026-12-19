@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use Bool, cond, eqb, leb, true, false, ℕ, ◌&&◌, ◌||◌
+
+-- A tail capture needs at least one segment, including the position of the capture.
+abbrev pub lengths : ℕ → Bool → ℕ → Bool → Bool
+lengths n tail m rest = (eqb n m || (tail && leb n m)) || (rest && leb m n)
+
+abbrev pub compatible : Bool → Bool → Bool → Bool
+compatible a b same = (a || b) || same
+
+-- Zero denotes success, one a missing destination, two a wrong method,
+-- three an ambiguous destination, four a policy mismatch.
+abbrev pub resolution : ℕ → Bool → Bool → ℕ
+resolution hits has_path policy =
+    cond (eqb hits 0) (cond has_path 2 1) (cond (eqb hits 1) (cond policy 0 4) 3)

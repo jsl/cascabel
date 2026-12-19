@@ -1,0 +1,92 @@
+[
+  {
+    "name": "is_clean_asset_path allows .. traversal segments",
+    "file": "src/path.rt",
+    "old": "        if b == 47 {\n            if !nonempty || dots == 1 || dots == 2 {\n                return false;\n            }\n            nonempty = false;\n            dots = 0;\n        }",
+    "new": "        if b == 47 {\n            if !nonempty || dots == 1 {\n                return false;\n            }\n            nonempty = false;\n            dots = 0;\n        }"
+  },
+  {
+    "name": "is_safe_path_byte allows query ? and fragment #",
+    "file": "src/path.rt",
+    "old": "    b >= 33 && b <= 126 && b != 92 && b != 63 && b != 35 && b != 37",
+    "new": "    b >= 33 && b <= 126 && b != 92 && b != 37"
+  },
+  {
+    "name": "is_valid_asset_url skips prefix boundary check",
+    "file": "src/path.rt",
+    "old": "    if !is_valid_prefix(prefix) || !is_clean_asset_path(path) {\n        return false;\n    }\n    has_asset_prefix(prefix, path)",
+    "new": "    if !is_valid_prefix(prefix) || !is_clean_asset_path(path) {\n        return false;\n    }\n    true"
+  },
+  {
+    "name": "mime_for_ext falls back to text/html for unknown extensions",
+    "file": "src/mime.rt",
+    "old": "    } else if eq_ascii_lower(e, b\"json\") || eq_ascii_lower(e, b\"map\") {\n        b\"application/json\"\n    } else {\n        b\"application/octet-stream\"\n    }",
+    "new": "    } else if eq_ascii_lower(e, b\"json\") || eq_ascii_lower(e, b\"map\") {\n        b\"application/json\"\n    } else {\n        b\"text/html; charset=utf-8\"\n    }"
+  },
+  {
+    "name": "is_compressible double-compresses image/png",
+    "file": "src/mime.rt",
+    "old": "        || eq_ascii_lower(mime, b\"image/svg+xml\")",
+    "new": "        || eq_ascii_lower(mime, b\"image/svg+xml\")\n        || eq_ascii_lower(mime, b\"image/png\")"
+  },
+  {
+    "name": "is_compressible compresses font/woff2",
+    "file": "src/mime.rt",
+    "old": "        || eq_ascii_lower(mime, b\"text/plain\")",
+    "new": "        || eq_ascii_lower(mime, b\"text/plain\")\n        || eq_ascii_lower(mime, b\"font/woff2\")"
+  },
+  {
+    "name": "select_cache_control returns immutable on un-fingerprinted asset",
+    "file": "src/http_meta.rt",
+    "old": "    if fingerprinted {\n        b\"public, max-age=31536000, immutable\"\n    } else {\n        b\"public, max-age=60, must-revalidate\"\n    }",
+    "new": "    let _ = fingerprinted;\n    b\"public, max-age=31536000, immutable\""
+  },
+  {
+    "name": "parse_etag_item drops W/ weak prefix matching",
+    "file": "src/http_meta.rt",
+    "old": "    if p + 1 < s.len() && s[p] == 87 && s[p + 1] == 47 {\n        p += 2;\n    }",
+    "new": ""
+  },
+  {
+    "name": "etag_matches accepts mismatched ETag unconditionally",
+    "file": "src/http_meta.rt",
+    "old": "    let matched = bytes_eq(&s[quote_start..q_end + 1], etag);",
+    "new": "    let matched = true;"
+  },
+  {
+    "name": "accepts_gzip ignores explicit gzip;q=0 refusal",
+    "file": "src/http_meta.rt",
+    "old": "    match gzip_q {\n        Some(q) => q > 0,\n        None => match star_q {\n            Some(q) => q > 0,\n            None => false,\n        },\n    }",
+    "new": "    match gzip_q {\n        Some(_) => true,\n        None => match star_q {\n            Some(q) => q > 0,\n            None => false,\n        },\n    }"
+  },
+  {
+    "name": "select_encoding returns Gzip when asset is not compressible",
+    "file": "src/http_meta.rt",
+    "old": "    if !has_gzip || !compressible {\n        return Encoding::Identity;\n    }",
+    "new": "    let _ = compressible;\n    if !has_gzip {\n        return Encoding::Identity;\n    }"
+  },
+  {
+    "name": "select_encoding returns Gzip when no gzip sidecar exists",
+    "file": "src/http_meta.rt",
+    "old": "    if !has_gzip || !compressible {\n        return Encoding::Identity;\n    }\n    match accept_encoding {",
+    "new": "    if !compressible {\n        return Encoding::Identity;\n    }\n    let _ = has_gzip;\n    match accept_encoding {"
+  },
+  {
+    "name": "parse_single_range fails to clamp end >= total_len",
+    "file": "src/range.rt",
+    "old": "    let clamped_end = if end >= total_len { total_len - 1 } else { end };\n    RangeOutcome::Satisfiable(ByteRange { start, end: clamped_end, total_len })",
+    "new": "    RangeOutcome::Satisfiable(ByteRange { start, end, total_len })"
+  },
+  {
+    "name": "parse_single_range allows start > end",
+    "file": "src/range.rt",
+    "old": "    if start > end {\n        return RangeOutcome::Ignore;\n    }",
+    "new": ""
+  },
+  {
+    "name": "parse_single_range treats suffix == 0 as satisfiable",
+    "file": "src/range.rt",
+    "old": "        if total_len == 0 || suffix == 0 {\n            return RangeOutcome::Unsatisfiable;\n        }",
+    "new": "        if total_len == 0 {\n            return RangeOutcome::Unsatisfiable;\n        }"
+  }
+]

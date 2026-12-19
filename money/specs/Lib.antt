@@ -1,0 +1,80 @@
+-- Specs for crate `cascabel_money`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Numbers are natural numbers: a decimal is a sign, a magnitude and a scale, and its value
+-- is (−1)^neg · mag / 10^scale. Bytes are natural numbers and text is `List ℕ`. What the
+-- verified build checks against these is in ../PROOF-STATUS.md. Core.antt holds `round`
+-- and the signed sums; Facts.antt proves that each rounding mode is the rounding it is
+-- named for and that `sum_mag`/`sum_neg` is integer addition.
+
+pub mod Core
+pub mod Facts
+pub mod Text
+pub mod RoundTrip
+pub from Core use round, same, differ, sum_mag, sum_neg, signed, magnitude
+pub from Text use fixed, strip, whole, format, is_digit, wf_body, well_formed, digits_value, after_from, after_point, minus, all_digits
+pub from RoundTrip use format-reads-back, dv-grows
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length,
+    ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌,
+    ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_money.types use Decimal, Money, Rounding, HalfEven, HalfUp, Down, Up
+
+-- ---------------------------------------------------------------------------
+-- Rescaling (rounding itself is `round` in Core.antt)
+-- ---------------------------------------------------------------------------
+
+-- m at scale s, brought to scale t: exact upward, rounded once downward.
+abbrev pub rescale : Rounding → ℕ → ℕ → ℕ → ℕ
+rescale mode m s t = cond (leb s t) (m * 10 ^ (t - s)) (round mode m (10 ^ (s - t)))
+
+-- ---------------------------------------------------------------------------
+-- Signs
+-- ---------------------------------------------------------------------------
+
+-- Decimal addition: both magnitudes at the larger scale, then summed.
+abbrev pub add_mag : Decimal → Decimal → ℕ
+add_mag a b =
+    sum_mag a.neg (a.mag * 10 ^ (max a.scale b.scale - a.scale)) b.neg (b.mag * 10 ^ (max a.scale b.scale - b.scale))
+
+abbrev pub add_neg : Decimal → Decimal → Bool
+add_neg a b =
+    sum_neg a.neg (a.mag * 10 ^ (max a.scale b.scale - a.scale)) b.neg (b.mag * 10 ^ (max a.scale b.scale - b.scale))
+
+-- Equal values, whatever the scales: a.mag / 10^a.scale = b.mag / 10^b.scale, same sign.
+abbrev pub same_value : Decimal → Decimal → Bool
+same_value a b = same a.neg b.neg && eqb (a.mag * 10 ^ b.scale) (b.mag * 10 ^ a.scale)
+
+-- a < b as values.
+abbrev pub less : Decimal → Decimal → Bool
+less a b =
+    cond a.neg (cond b.neg (ltb (b.mag * 10 ^ a.scale) (a.mag * 10 ^ b.scale)) true)
+      (cond b.neg false (ltb (a.mag * 10 ^ b.scale) (b.mag * 10 ^ a.scale)))
+
+-- ---------------------------------------------------------------------------
+-- Text
+-- ---------------------------------------------------------------------------
+
+-- ---------------------------------------------------------------------------
+-- Allocation
+-- ---------------------------------------------------------------------------
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (x ∷ rest) = x + sum rest
+
+-- Decimal subtraction: addition of the negation (zero stays non-negative).
+abbrev pub sub_mag : Decimal → Decimal → ℕ
+sub_mag a b =
+    sum_mag a.neg (a.mag * 10 ^ (max a.scale b.scale - a.scale))
+      (not b.neg && ltb 0 b.mag) (b.mag * 10 ^ (max a.scale b.scale - b.scale))
+
+abbrev pub sub_neg : Decimal → Decimal → Bool
+sub_neg a b =
+    sum_neg a.neg (a.mag * 10 ^ (max a.scale b.scale - a.scale))
+      (not b.neg && ltb 0 b.mag) (b.mag * 10 ^ (max a.scale b.scale - b.scale))
+
+-- The minor units of a list of amounts.
+abbrev pub sum_minor : {C : Type 0} → List (Money C) → ℕ
+sum_minor [] = 0
+sum_minor (m ∷ rest) = m.minor + sum_minor rest

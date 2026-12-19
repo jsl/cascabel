@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("//db/sqlite:axioms.bzl", "SQLITE_AXIOMS")
+
+# The minimal SQLite application with a CONDITIONAL verdict (src/main.rs). Proved, with the
+# default `proved = True`: its MIR keeps `main`'s contract (memory safety; `main` is unconfined)
+# IF every axiom in ../axioms.bzl holds. Each is the contract of one foreign function in
+# ../src/ffi.rt, listed one by one (never `db_sqlite::ffi::*`) so that adding an import fails
+# this build until someone reviews it. docs/sqlite-verification.md justifies each one and
+# states the rest of the trusted computing base. The build prints the axioms and writes them
+# to bazel-bin/db/sqlite/verdict/sqlite_verdict.verdict.axioms (committed beside this file as
+# sqlite_verdict.verdict.axioms). No entry has a ".", so none is a logical axiom.
+#
+# Needs ../vendor/sqlite3.c: run ../scripts/fetch-sqlite.sh first.
+rattle_binary(
+    name = "sqlite_verdict",
+    axioms = SQLITE_AXIOMS,
+    cc_deps = ["//db/sqlite:sqlite3_c"],
+    # SQLite's parser and VDBE run on the caller's stack; 1 MiB, as scripts/build-ffi.sh gives.
+    foreign_stack = 1048576,
+    deps = [
+        "//db/query:db_query",
+        "//db/schema:db_schema",
+        "//db/sqlite:db_sqlite",
+        "@rattle//library/std",
+    ],
+)

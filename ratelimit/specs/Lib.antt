@@ -1,0 +1,172 @@
+-- Specs for crate `cascabel_ratelimit`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Times are milliseconds (natural numbers); a log of admissions is a `List ℕ`, newest first.
+-- What the proved build checks against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_ratelimit.types use Entry, Key, Params, State
+
+-- Two keys are the same key.
+abbrev pub same_key : Key → Key → Bool
+same_key x y = eqb x.kind y.kind && eqb x.a y.a && eqb x.b y.b && eqb x.c y.c
+
+-- ---------------------------------------------------------------------------
+-- Lists of times, newest first
+-- ---------------------------------------------------------------------------
+
+abbrev pub head_or : List ℕ → ℕ
+head_or [] = 0
+head_or (x ∷ rest) = x
+
+-- The element at `i`, or 0 past the end.
+abbrev pub at : ℕ → List ℕ → ℕ
+at i [] = 0
+at zero (x ∷ rest) = x
+at (suc i) (x ∷ rest) = at i rest
+
+-- Newest first: every element is at least the one after it.
+abbrev pub desc : List ℕ → Bool
+desc [] = true
+desc (x ∷ rest) = leb (head_or rest) x && desc rest
+
+-- ---------------------------------------------------------------------------
+-- Sliding window: at most `n` admissions in any window of `w` milliseconds.
+-- ---------------------------------------------------------------------------
+
+-- The admissions still inside the window that ends at `t`: those `x` with `t < x + w`,
+-- read from the newest and stopping at the first that is outside (on a `desc` log that is
+-- exactly the set of them).
+abbrev pub live : ℕ → ℕ → List ℕ → List ℕ
+live w t [] = []
+live w t (x ∷ rest) = cond (ltb t (x + w)) (x ∷ live w t rest) []
+
+-- The limiter's time for a request at `now`: never earlier than the newest admission, so a
+-- clock that steps back is read as "no time has passed".
+abbrev pub sw_time : List ℕ → ℕ → ℕ
+sw_time log now = max now (head_or log)
+
+-- Admit exactly when fewer than `n` admissions are inside the window ending now.
+abbrev pub sw_ok : ℕ → ℕ → List ℕ → ℕ → Bool
+sw_ok n w log now = ltb (length (live w (sw_time log now) log)) n
+
+-- The log after a request: an admission is recorded and the entries that left the window
+-- are forgotten; a refusal changes nothing.
+abbrev pub sw_next : ℕ → ℕ → List ℕ → ℕ → List ℕ
+sw_next n w log now = cond (sw_ok n w log now) (sw_time log now ∷ live w (sw_time log now) log) log
+
+-- How long a refused request waits: until the `n`-th newest admission leaves the window.
+abbrev pub sw_wait : ℕ → ℕ → List ℕ → ℕ → ℕ
+sw_wait n w log now = at (n - 1) log + w - sw_time log now
+
+-- A log that is idle at `t` is indistinguishable from an empty one from `t` on.
+abbrev pub sw_idle : ℕ → List ℕ → ℕ → Bool
+sw_idle w log t = leb (head_or log + w) t
+
+-- ---------------------------------------------------------------------------
+-- Token bucket, as the generic cell rate algorithm: one token every `period` ms, at
+-- most `burst` saved; `tau` = (burst - 1) * period. The state is one number, the
+-- theoretical arrival time `tat`.
+-- ---------------------------------------------------------------------------
+
+abbrev pub gc_ok : ℕ → ℕ → ℕ → Bool
+gc_ok tau tat t = leb tat (t + tau)
+
+abbrev pub gc_next : ℕ → ℕ → ℕ → ℕ → ℕ
+gc_next period tau tat t = cond (gc_ok tau tat t) (max tat t + period) tat
+
+abbrev pub gc_wait : ℕ → ℕ → ℕ → ℕ
+gc_wait tau tat t = tat - (t + tau)
+
+abbrev pub gc_idle : ℕ → ℕ → Bool
+gc_idle tat t = leb tat t
+
+-- ---------------------------------------------------------------------------
+-- Sign-in lockout: after `threshold` counted failures an account is locked for
+-- `backoff base cap (failures - threshold)`; failures older than `forget` are not counted.
+-- ---------------------------------------------------------------------------
+
+abbrev pub backoff : ℕ → ℕ → ℕ → ℕ
+backoff base cap k = min (base * 2 ^ k) cap
+
+-- Failures still counted at `t`.
+abbrev pub lo_count : ℕ → ℕ → ℕ → ℕ → ℕ
+lo_count forget failures last t = cond (leb (last + forget) t) 0 failures
+
+-- The count after one more failure at `t` (saturating at `most`).
+abbrev pub lo_failures : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+lo_failures most forget failures last t = min (lo_count forget failures last t + 1) most
+
+-- The end of the lock set by a failure whose new count is `f`, or 0 for no lock.
+abbrev pub lo_until : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+lo_until threshold base cap f t = cond (leb threshold f) (t + backoff base cap (f - threshold)) 0
+
+abbrev pub lo_locked : ℕ → ℕ → Bool
+lo_locked until t = ltb t until
+
+abbrev pub lo_idle : ℕ → ℕ → ℕ → ℕ → Bool
+lo_idle forget until last t = leb until t && leb (last + forget) t
+
+-- ---------------------------------------------------------------------------
+-- Runs: a list of request times, newest first, fed one by one to a fresh state. The
+-- theorems about them are in ../proofs/Trace.antt.
+-- ---------------------------------------------------------------------------
+
+abbrev pub sw_log : ℕ → ℕ → List ℕ → List ℕ
+sw_log n w [] = []
+sw_log n w (t ∷ ts) = sw_next n w (sw_log n w ts) t
+
+-- The admitted times (as the limiter's clock read them), newest first.
+abbrev pub sw_hist : ℕ → ℕ → List ℕ → List ℕ
+sw_hist n w [] = []
+sw_hist n w (t ∷ ts) =
+    cond (sw_ok n w (sw_log n w ts) t) (sw_time (sw_log n w ts) t ∷ sw_hist n w ts) (sw_hist n w ts)
+
+-- The window property of a history: when each admission was made, fewer than `n` earlier
+-- admissions were inside the window of `w` ms ending at it. With `desc`, this is "no
+-- window of `w` ms holds more than `n` admissions".
+abbrev pub windowed : ℕ → ℕ → List ℕ → Bool
+windowed n w [] = true
+windowed n w (a ∷ older) = ltb (length (live w a older)) n && windowed n w older
+
+abbrev pub gc_tat : ℕ → ℕ → List ℕ → ℕ
+gc_tat period tau [] = 0
+gc_tat period tau (t ∷ ts) = gc_next period tau (gc_tat period tau ts) t
+
+abbrev pub gc_hist : ℕ → ℕ → List ℕ → List ℕ
+gc_hist period tau [] = []
+gc_hist period tau (t ∷ ts) =
+    cond (gc_ok tau (gc_tat period tau ts) t) (t ∷ gc_hist period tau ts) (gc_hist period tau ts)
+
+-- Every older admission `x`, `d` places back, has `x + d * period ≤ bound`.
+abbrev pub below : ℕ → ℕ → ℕ → List ℕ → Bool
+below bound period d [] = true
+below bound period d (x ∷ rest) = leb (x + d * period) bound && below bound period (suc d) rest
+
+-- The bucket property of a history: an admission at `a` and one `d` places before it
+-- satisfy `x + d * period ≤ a + tau`. So any `k + 1` admissions span at least
+-- `(k + 1 - burst) * period` ms: at most `burst + ⌊(L - 1) / period⌋` in any `L` ms.
+abbrev pub spaced : ℕ → ℕ → List ℕ → Bool
+spaced period tau [] = true
+spaced period tau (a ∷ older) = below (a + tau) period 1 older && spaced period tau older
+
+-- How many of `xs` fall in the window `[s, s + w)`.
+abbrev pub count_in : ℕ → ℕ → List ℕ → ℕ
+count_in w s [] = 0
+count_in w s (x ∷ rest) = cond (leb s x && ltb x (s + w)) 1 0 + count_in w s rest
+
+-- ---------------------------------------------------------------------------
+-- The table
+-- ---------------------------------------------------------------------------
+
+-- Whether a key's state is idle at `t` under the limit `p`: a fresh state would decide
+-- and step the same from `t` on (../proofs/Trace.antt, `*-idle-fresh`).
+abbrev pub idle : Params → State → ℕ → Bool
+idle p st t =
+    cond (eqb p.kind 1) (sw_idle p.period st.log t) (cond (eqb p.kind 2) (gc_idle st.tat t) (lo_idle p.forget st.until st.last t))
+
+abbrev pub has_key : Key → List Entry → Bool
+has_key k [] = false
+has_key k (e ∷ rest) = same_key e.key k || has_key k rest

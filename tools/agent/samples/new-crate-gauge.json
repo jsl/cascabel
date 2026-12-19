@@ -1,0 +1,241 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "gauge",
+  "root": "/workspace/scratch/lanes/lib-agentkit/mod",
+  "commit": null,
+  "started": "2026-12-18T22:30:02Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 0.3,
+      "summary": "1 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_gauge"
+      ],
+      "own_crates": [
+        "cascabel_gauge"
+      ],
+      "binaries": [
+        "gauge_check"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.25
+        },
+        {
+          "what": "interface cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "bodies cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.01
+        },
+        {
+          "what": "object cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "link gauge_check",
+          "exit": 0,
+          "seconds": 0.02
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 self-check binaries, 112 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "gauge_check",
+          "args": [],
+          "exit": 0,
+          "seconds": 0.0,
+          "passed": true,
+          "checks": 112,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "cascabel_gauge self-check: 112 checks, 0 failed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/selfcheck-gauge_check.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "passed",
+      "seconds": 0.01,
+      "summary": "1 of 1 must-not-compile demos refused with the expected error",
+      "diagnostics": [],
+      "results": [
+        {
+          "file": "gauge/broken/forge_level.rs",
+          "status": "refused",
+          "expect": [
+            "has no visible field `value`"
+          ],
+          "missing": [],
+          "errors": 1,
+          "errors_expected": 1,
+          "first_error": "error: `Level` has no visible field `value`",
+          "diagnostics": []
+        }
+      ]
+    },
+    {
+      "name": "verify",
+      "status": "passed",
+      "seconds": 0.8,
+      "summary": "1 of 1 targets proved",
+      "diagnostics": [],
+      "command": [
+        "verify.sh",
+        "//gauge:cascabel_gauge"
+      ],
+      "crates": [
+        {
+          "target": "//gauge:cascabel_gauge",
+          "verdict": "proved",
+          "failed_step": null,
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 0,
+          "crate": "cascabel_gauge",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/verify/gauge_cascabel_gauge.log",
+          "open_goals": {}
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "passed",
+      "seconds": 5.45,
+      "summary": "3 of 3 planted bugs refused by the verified build",
+      "diagnostics": [],
+      "results": [
+        {
+          "name": "Level::new lets MAX_LEVEL + 1 through",
+          "status": "refused",
+          "first_goal_or_error": "impl-Level-new: goal invariant_of-result, line 46",
+          "seconds": 1.98
+        },
+        {
+          "name": "clamp returns high below the range",
+          "status": "refused",
+          "first_goal_or_error": "clamp: goal returns, line 72",
+          "seconds": 2.13
+        },
+        {
+          "name": "Level::get halves the value",
+          "status": "refused",
+          "first_goal_or_error": "impl-Level-get: goal returns, line 55",
+          "seconds": 1.33
+        }
+      ]
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "gauge",
+          "surface": {
+            "public_functions": 4,
+            "with_ensures": 3,
+            "with_requires": 1,
+            "total": 4,
+            "ghost_invariants": 1,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "gauge/src/lib.rt",
+              "line": 20,
+              "item": "Error::code",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `&'static str`"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "gauge/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_gauge",
+      "dir": "gauge",
+      "verdict": "proved",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [
+        "Error::code",
+        "Level",
+        "Level::new",
+        "Level::get",
+        "clamp"
+      ],
+      "open": [],
+      "contracted": [
+        "Error::code",
+        "Level",
+        "Level::new",
+        "Level::get",
+        "clamp"
+      ],
+      "target": "//gauge:cascabel_gauge"
+    }
+  ],
+  "diagnostics": [],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 1
+  },
+  "next_actions": [
+    {
+      "action": "adopt-lock",
+      "text": "gauge has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py gauge"
+    }
+  ],
+  "gate": {
+    "passed": true,
+    "failed_steps": [],
+    "proved_only_if_verify_ran": true,
+    "meaning": "every step that ran passed"
+  },
+  "seconds": 6.56
+}

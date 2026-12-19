@@ -1,0 +1,43 @@
+// The good fixture: two functions with full contracts. Never built.
+
+#![targets("x86_64-linux")]
+
+/// The most bytes.
+pub const MAX: usize = 64;
+
+/// Appends `text` with `<` escaped.
+#[total]
+pub fn push_escaped(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.escape text.now }
+{
+    for &b in text {
+        if b == 60 {
+            out.push(38);
+            out.push(108);
+            out.push(116);
+            out.push(59);
+        } else {
+            out.push(b);
+        }
+    }
+}
+
+/// Whether `b` is an ASCII digit.
+#[total]
+pub fn is_digit(b: u8) -> bool
+    ensures { result ≡ specs.is_digit b }
+{
+    b >= 48 && b <= 57
+}
+
+/// The length, if at most `MAX`.
+#[total]
+pub fn short_len(bytes: &[u8]) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → n ≤ types.MAX }
+    ensures { (n : ℕ) → result ≡ Some n → n ≡ length bytes.now }
+{
+    if bytes.len() > MAX {
+        return None;
+    }
+    Some(bytes.len())
+}

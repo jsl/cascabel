@@ -1,0 +1,9 @@
+[
+  {
+    "name": "with-classes-wrong-attribute",
+    "why": "the class list is written as an `id` attribute",
+    "file": "src/lib.rt",
+    "old": "    attrs.set(AttrName::Class, classes.value())",
+    "new": "    attrs.set(AttrName::Id, classes.value())"
+  }
+]

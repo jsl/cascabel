@@ -1,0 +1,6 @@
+crate cascabel_deploy deploy/src/lib.rt core std
+crate cascabel_deploy_shell deploy/shell/src/lib.rs core std cascabel_core cascabel_json cascabel cascabel_observe cascabel_observe_shell cascabel_deploy
+bin deploy_check deploy/tests/self_check.rs core std cascabel_deploy
+bin deploy_shell_check deploy/shell/tests/shell_check.rs core std cascabel_core cascabel_json cascabel cascabel_observe cascabel_observe_shell cascabel_deploy cascabel_deploy_shell
+bin deploy_example deploy/examples/minimal.rs core std cascabel_core cascabel_json cascabel cascabel_observe cascabel_observe_shell cascabel_deploy cascabel_deploy_shell
+#! expect deploy_example livez=200 readyz=200 draining_readyz=503

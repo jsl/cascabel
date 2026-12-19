@@ -1,0 +1,375 @@
+//! `cascabel_csrf`: the pure half of the router's CSRF protection (plain Rattle, proved).
+//!
+//! The server (`server/src/csrf.rs`) derives a session's token as
+//! `hex(HMAC-SHA-256(session key, token_message(nonce)))`, checks a presented token with
+//! `token_matches`, and strips the `_csrf` field from every urlencoded body before any
+//! handler or library sees it: it splits the body at `&`, keeps `strip_segments`, and joins
+//! the rest with `&`. A segment names the field when its key (the bytes before its first
+//! `=`), percent-decoded as a form decoder does (`+` as space), is exactly `_csrf`, so
+//! `%5Fcsrf=..` is stripped too. The session nonce of a verified session carries the account
+//! epoch (`epoch_nonce`, `nonce_epoch`).
+//!
+//! Proved: the message is `"csrf:" ++ nonce`; `token_matches` is equality, in constant time;
+//! `strip_segments` keeps exactly the segments that do not name the field, in order, and its
+//! result has none that does; `nonce_epoch` reads back the epoch `epoch_nonce` wrote, and
+//! only that. Not proved here: the HMAC (`cascabel_authz`), the split and join (`.rs`,
+//! tested), and the HTML insertion of the token (`.rs`, tested).
+
+#![targets("x86_64-linux")]
+
+use cascabel_core::{lower, percent_decode, push_all, push_attribute_escaped};
+
+ghost { from native.List use get_elem? };
+
+/// The form field and the name of the token.
+pub const FIELD: &[u8] = b"_csrf";
+
+/// `"csrf:" ++ nonce`: what the session key signs to make the session's token.
+#[total]
+pub fn token_message(nonce: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.prefix ++ nonce.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(99);
+    out.push(115);
+    out.push(114);
+    out.push(102);
+    out.push(58);
+    push_all(&mut out, nonce);
+    out
+}
+
+/// Whether the presented token is the expected one, in constant time (no early exit on the
+/// first differing byte; lengths are not secret).
+#[total]
+pub fn token_matches(expected: &[u8], presented: &[u8]) -> bool
+    ensures { result ≡ true ↔ presented.now ≡ expected.now }
+{
+    cascabel_crypto::ct_eq(presented, expected)
+}
+
+/// The key of a urlencoded segment: its bytes before the first `=` (all of it if none).
+#[total]
+pub fn key_of(segment: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.key_of segment.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in segment {
+        if b == 61 {
+            return out;
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// Whether decoded bytes are exactly `_csrf`.
+#[total]
+pub fn is_field(decoded: &[u8]) -> bool
+    ensures { result ≡ specs.is_field decoded.now }
+{
+    match decoded {
+        [a, b, c, d, e] => *a == 95 && *b == 99 && *c == 115 && *d == 114 && *e == 102,
+        _ => false,
+    }
+}
+
+/// Whether a raw urlencoded segment (`key=value`, still encoded) is the `_csrf` field, as a
+/// form decoder would read its key.
+#[total]
+pub fn names_field(segment: &[u8]) -> bool
+    ensures { result ≡ specs.names_field segment.now }
+{
+    let key = key_of(segment);
+    let decoded = percent_decode(key.as_slice(), true);
+    is_field(decoded.as_slice())
+}
+
+/// The segments that are not the `_csrf` field, in order.
+#[total]
+pub fn strip_segments(segments: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures kept { result ≡ specs.without_field segments.now }
+    ensures absent { specs.no_field result ≡ true }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for segment in segments {
+        if !names_field(segment.as_slice()) {
+            out.push(segment.clone());
+        }
+    }
+    out
+}
+
+/// A verified session's nonce: 8 random bytes, then the account epoch, big-endian.
+#[total]
+pub fn epoch_nonce(random: &[u8], epoch: u64) -> Vec<u8>
+    ensures { result ≡ random.now ++ specs.be8 epoch }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, random);
+    out.push((epoch / 72057594037927936) as u8);
+    out.push((epoch / 281474976710656 % 256) as u8);
+    out.push((epoch / 1099511627776 % 256) as u8);
+    out.push((epoch / 4294967296 % 256) as u8);
+    out.push((epoch / 16777216 % 256) as u8);
+    out.push((epoch / 65536 % 256) as u8);
+    out.push((epoch / 256 % 256) as u8);
+    out.push((epoch % 256) as u8);
+    out
+}
+
+/// The epoch of a 16-byte session nonce (its last 8 bytes), or `None` for another length.
+#[total]
+pub fn nonce_epoch(nonce: &[u8]) -> Option<u64>
+    ensures exact { (e : ℕ) → result ≡ Some e → drop 8 nonce.now ≡ specs.be8 e }
+    ensures round_trip {
+        (r : List ℕ) (e f : ℕ) → length r ≡ 8 → e < 18446744073709551616 → nonce.now ≡ r ++ specs.be8 e
+            → result ≡ Some f → f ≡ e
+    }
+    ensures complete { (r : List ℕ) (e : ℕ) → length r ≡ 8 → nonce.now ≡ r ++ specs.be8 e → result ≢ None }
+{
+    match nonce {
+        [_, _, _, _, _, _, _, _, a, b, c, d, e, f, g, h] => Some(
+            (*a as u64) * 72057594037927936 + (*b as u64) * 281474976710656 + (*c as u64) * 1099511627776
+                + (*d as u64) * 4294967296 + (*e as u64) * 16777216 + (*f as u64) * 65536 + (*g as u64) * 256
+                + (*h as u64),
+        ),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTML CSRF token insertion (proved pure core of server/src/csrf.rs)
+// ---------------------------------------------------------------------------
+
+/// `<input type="hidden" name="_csrf" value="ESCAPED_TOKEN">`
+#[total]
+pub fn hidden_input(token: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.hidden_input token.now }
+    ensures safe { specs.attribute_safe (specs.escape_attribute token.now) ≡ true }
+    ensures has_field { (rest : List ℕ) → specs.has_csrf_in_form (result ++ rest) ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"<input type=\"hidden\" name=\"_csrf\" value=\"");
+    push_attribute_escaped(&mut out, token);
+    out.push(34);
+    out.push(62);
+    out
+}
+
+/// `<meta name="cascabel-csrf" content="ESCAPED_TOKEN">`
+#[total]
+pub fn meta_tag(token: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.meta_tag token.now }
+    ensures safe { specs.attribute_safe (specs.escape_attribute token.now) ≡ true }
+    ensures has_meta { (rest : List ℕ) → specs.has_meta_in_head (result ++ rest) ≡ true }
+{
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"<meta name=\"cascabel-csrf\" content=\"");
+    push_attribute_escaped(&mut out, token);
+    out.push(34);
+    out.push(62);
+    out
+}
+
+#[total]
+fn starts_with_icase(hay: &[u8], at: usize, needle: &[u8]) -> bool
+    requires { at ≤ length hay.now }
+    ensures { result ≡ specs.starts_with_icase (drop at hay.now) needle.now }
+{
+    if hay.len() - at < needle.len() {
+        return false;
+    }
+    let mut j: usize = 0;
+    while j < needle.len() {
+        if lower(hay[at + j]) != lower(needle[j]) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+#[total]
+fn starts_with_icase_bounded(hay: &[u8], at: usize, end: usize, needle: &[u8]) -> bool
+    requires { (at ≤ end) × (end ≤ length hay.now) }
+    ensures { result ≡ specs.starts_with_icase (take (end - at) (drop at hay.now)) needle.now }
+{
+    if end - at < needle.len() {
+        return false;
+    }
+    let mut j: usize = 0;
+    while j < needle.len() {
+        if lower(hay[at + j]) != lower(needle[j]) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+#[total]
+fn contains_icase_range(hay: &[u8], from: usize, to: usize, needle: &[u8]) -> bool
+    requires { (from ≤ to) × (to ≤ length hay.now) }
+    ensures { result ≡ specs.contains_icase (take (to - from) (drop from hay.now)) needle.now }
+{
+    let mut j: usize = from;
+    while j < to {
+        if starts_with_icase_bounded(hay, j, to, needle) {
+            return true;
+        }
+        j += 1;
+    }
+    needle.len() == 0
+}
+
+/// Whether a `<form ...>` inner attribute slice has ` method="post"` (case-insensitive).
+#[total]
+pub fn is_post_form(tag: &[u8]) -> bool
+    ensures { result ≡ specs.has_post_method tag.now }
+{
+    contains_icase_range(tag, 0, tag.len(), b" method=\"post\"")
+}
+
+#[total]
+fn is_form_open_at(hay: &[u8], at: usize) -> bool
+    requires { at ≤ length hay.now }
+    ensures { result ≡ specs.is_form_open (drop at hay.now) }
+{
+    if hay.len() - at < 6 {
+        return false;
+    }
+    let next = hay[at + 5];
+    if next != 32 && next != 62 {
+        return false;
+    }
+    starts_with_icase_bounded(hay, at, at + 5, b"<form")
+}
+
+#[total]
+fn has_csrf_in_form_at(hay: &[u8], from: usize) -> bool
+    requires { from ≤ length hay.now }
+    ensures { result ≡ specs.has_csrf_in_form (drop from hay.now) }
+{
+    let mut j: usize = from;
+    while j < hay.len() {
+        if starts_with_icase(hay, j, b"</form>") || is_form_open_at(hay, j) {
+            return false;
+        }
+        if starts_with_icase(hay, j, b"name=\"_csrf\"") || starts_with_icase(hay, j, b"name='_csrf'") {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+/// Whether a form body (up to `</form>` or a nested `<form`) already carries a `_csrf` field.
+#[total]
+pub fn has_csrf_in_form(body: &[u8]) -> bool
+    ensures { result ≡ specs.has_csrf_in_form body.now }
+{
+    has_csrf_in_form_at(body, 0)
+}
+
+#[total]
+fn has_meta_in_head_at(hay: &[u8], from: usize) -> bool
+    requires { from ≤ length hay.now }
+    ensures { result ≡ specs.has_meta_in_head (drop from hay.now) }
+{
+    let mut j: usize = from;
+    while j < hay.len() {
+        if starts_with_icase(hay, j, b"</head>") {
+            return false;
+        }
+        if starts_with_icase(hay, j, b"name=\"cascabel-csrf\"") || starts_with_icase(hay, j, b"name='cascabel-csrf'") {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+/// Whether a `<head>` body (up to `</head>`) already carries `<meta name="cascabel-csrf"`.
+#[total]
+pub fn has_meta_in_head(head_body: &[u8]) -> bool
+    ensures { result ≡ specs.has_meta_in_head head_body.now }
+{
+    has_meta_in_head_at(head_body, 0)
+}
+
+#[total]
+fn find_gt_rel(hay: &[u8], start: usize, from: usize) -> Option<usize>
+    requires { (start ≤ from) × (from ≤ length hay.now) }
+    ensures { (off : ℕ) → result ≡ Some off → (from - start ≤ off) × (start + off < length hay.now) × (get_elem? hay.now (start + off) ≡ Some 62) }
+    ensures exact { result ≡ specs.find_gt_from (from - start) (drop from hay.now) }
+{
+    let mut j: usize = from;
+    while j < hay.len() {
+        if hay[j] == 62 {
+            return Some(j - start);
+        }
+        j += 1;
+    }
+    None
+}
+
+#[total]
+fn push_slice(out: &mut Vec<u8>, src: &[u8], from: usize, to: usize)
+    requires { (from ≤ to) × (to ≤ length src.now) }
+    ensures { out.new ≡ out.old ++ take (to - from) (drop from src.now) }
+{
+    let mut j: usize = from;
+    while j < to {
+        out.push(src[j]);
+        j += 1;
+    }
+}
+
+/// Inserts `<meta name="cascabel-csrf" content="T">` once after `<head>` (if not already
+/// present) and `<input type="hidden" name="_csrf" value="T">` as the first child of every
+/// `<form ... method="post" ...>` that does not already contain a `_csrf` field. The token is
+/// attribute-escaped (`cascabel_core::push_attribute_escaped`).
+#[total]
+pub fn insert_token(html: &[u8], token: &[u8]) -> Vec<u8>
+    ensures exact { result ≡ specs.insert_token html.now token.now }
+    ensures safe_token { specs.attribute_safe (specs.escape_attribute token.now) ≡ true }
+{
+    let field = hidden_input(token);
+    let meta = meta_tag(token);
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    let mut head_done = false;
+    while i < html.len() {
+        if html[i] == 60 {
+            if !head_done && starts_with_icase(html, i, b"<head>") {
+                push_slice(&mut out, html, i, i + 6);
+                if !has_meta_in_head_at(html, i + 6) {
+                    push_all(&mut out, meta.as_slice());
+                }
+                head_done = true;
+                i += 6;
+                continue;
+            }
+            if is_form_open_at(html, i) {
+                match find_gt_rel(html, i, i + 5) {
+                    Some(off) => {
+                        let close = i + off;
+                        push_slice(&mut out, html, i, close + 1);
+                        if contains_icase_range(html, i + 5, close, b" method=\"post\"")
+                            && !has_csrf_in_form_at(html, close + 1)
+                        {
+                            push_all(&mut out, field.as_slice());
+                        }
+                        i = close + 1;
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+        }
+        out.push(html[i]);
+        i += 1;
+    }
+    out
+}

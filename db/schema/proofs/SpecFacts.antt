@@ -1,0 +1,212 @@
+-- Lemmas about the specs alone, with no Rattle goal. CHECKED with the standalone `antt` binary
+-- by scripts/check-specs.sh (which rewrites the import below to the scratch library name).
+-- S3 (field CHECK bodies hold for conforming values), S8 (conforming values have the field's
+-- storage class), S9 (safe text has no quote; identifiers have no double quote), and concrete
+-- instances on the example schema by computation.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from Rattle.db_schema.specs use
+    Val, vnull, vint, vreal, vtext, vblob, Ty, tint, tbool, treal, ttext, tblob, tenum, tref,
+    tt3, ff3, uu3, Chk, ccmp, cisnull, cnot, ctrue, ofield, op_ge, FSpec, fspec,
+    bias, at, field_ok, check_sem, tri_holds, body, enum_body, conforms_b,
+    is_identifier, is_safe_text, lacks, ident_rest, has_class, bodies_hold, fields_ok, checks_hold
+
+-- ---- Concrete instances on the example schema (DESIGN 3), by computation ------------------
+
+-- The example's `note` fields, in order (bounds biased where they are integers).
+abbrev note_fields : List FSpec
+note_fields =
+  fspec (ttext 1 120) false ∷ fspec (ttext 0 10000) false ∷ fspec (tint (1 + bias) (5 + bias)) false ∷
+  fspec tbool false ∷ fspec (tenum ((100 ∷ 114 ∷ 97 ∷ 102 ∷ 116 ∷ []) ∷ (112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 115 ∷ 104 ∷ 101 ∷ 100 ∷ []) ∷ (97 ∷ 114 ∷ 99 ∷ 104 ∷ 105 ∷ 118 ∷ 101 ∷ 100 ∷ []) ∷ [])) false ∷
+  fspec (tint bias (100000 + bias)) false ∷ fspec (tint bias (100000 + bias)) true ∷ fspec (tblob 64) true ∷ []
+
+-- `due_after_created`: Cmp{Field(6), Ge, Field(5)}.
+abbrev due_after_created : Chk
+due_after_created = ccmp (ofield 6) op_ge (ofield 5)
+
+abbrev note_values : Val → List Val
+note_values due =
+  vtext (104 ∷ 105 ∷ []) ∷ vtext [] ∷ vint (3 + bias) ∷ vint bias ∷ vtext (100 ∷ 114 ∷ 97 ∷ 102 ∷ 116 ∷ []) ∷
+  vint (10 + bias) ∷ due ∷ vnull ∷ []
+
+pub due_null_unknown : check_sem due_after_created (note_values vnull) ≡ uu3
+due_null_unknown = refl
+
+pub due_null_conforms : conforms_b note_fields (due_after_created ∷ []) (note_values vnull) ≡ true
+due_null_conforms = refl
+
+pub due_equal_true : check_sem due_after_created (note_values (vint (10 + bias))) ≡ tt3
+due_equal_true = refl
+
+pub due_early_false : check_sem due_after_created (note_values (vint (9 + bias))) ≡ ff3
+due_early_false = refl
+
+pub due_early_not_conforms : conforms_b note_fields (due_after_created ∷ []) (note_values (vint (9 + bias))) ≡ false
+due_early_not_conforms = refl
+
+pub priority_too_large : field_ok (tint (1 + bias) (5 + bias)) false (vint (6 + bias)) ≡ false
+priority_too_large = refl
+
+pub empty_title_too_short : field_ok (ttext 1 120) false (vtext []) ≡ false
+empty_title_too_short = refl
+
+pub null_title_required : field_ok (ttext 1 120) false vnull ≡ false
+null_title_required = refl
+
+pub status_not_in_enum : field_ok (tenum ((100 ∷ 114 ∷ 97 ∷ 102 ∷ 116 ∷ []) ∷ (112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 115 ∷ 104 ∷ 101 ∷ 100 ∷ []) ∷ (97 ∷ 114 ∷ 99 ∷ 104 ∷ 105 ∷ 118 ∷ 101 ∷ 100 ∷ []) ∷ [])) false (vtext (100 ∷ [])) ≡ false
+status_not_in_enum = refl
+
+pub empty_and_true : check_sem ctrue [] ≡ tt3
+empty_and_true = refl
+
+pub not_keeps_unknown : check_sem (cnot (cisnull 0)) (vnull ∷ []) ≡ ff3
+not_keeps_unknown = refl
+
+pub not_unknown : check_sem (cnot due_after_created) (note_values vnull) ≡ uu3
+not_unknown = refl
+
+-- "note_tag" is an identifier; "it's" is not safe text.
+pub note_tag_identifier : is_identifier (110 ∷ 111 ∷ 116 ∷ 101 ∷ 95 ∷ 116 ∷ 97 ∷ 103 ∷ []) ≡ true
+note_tag_identifier = refl
+
+pub quote_not_safe : is_safe_text (105 ∷ 116 ∷ 39 ∷ 115 ∷ []) ≡ false
+quote_not_safe = refl
+
+-- ---- S9: quoting cannot be escaped --------------------------------------------------------
+
+pub safe_text_has_no_quote : (t : List ℕ) → is_safe_text t ≡ true → lacks 39 t ≡ true
+safe_text_has_no_quote [] h = refl
+safe_text_has_no_quote (b ∷ r) h =
+  let hr : is_safe_text r ≡ true = grind_qf in
+  let ih : lacks 39 r ≡ true = safe_text_has_no_quote r hr in
+  grind_qf
+
+pub ident_rest_no_dquote : (t : List ℕ) → ident_rest t ≡ true → lacks 34 t ≡ true
+ident_rest_no_dquote [] h = refl
+ident_rest_no_dquote (b ∷ r) h =
+  let hr : ident_rest r ≡ true = grind_qf in
+  let ih : lacks 34 r ≡ true = ident_rest_no_dquote r hr in
+  grind
+
+pub identifier_has_no_dquote : (n : List ℕ) → is_identifier n ≡ true → lacks 34 n ≡ true
+identifier_has_no_dquote [] h = refl
+identifier_has_no_dquote (b ∷ r) h =
+  let hr : ident_rest r ≡ true = grind_qf in
+  let ih : lacks 34 r ≡ true = ident_rest_no_dquote r hr in
+  grind
+
+-- ---- S8: a conforming non-null value has the field's storage class ------------------------
+
+pub conforming_has_class : (t : Ty) (v : Val) → field_ok t false v ≡ true → has_class t v ≡ true
+conforming_has_class (tint lo hi) vnull h = grind_qf
+conforming_has_class (tint lo hi) (vint x) h = grind_qf
+conforming_has_class (tint lo hi) (vreal xbits x) h = grind_qf
+conforming_has_class (tint lo hi) (vtext s) h = grind_qf
+conforming_has_class (tint lo hi) (vblob s) h = grind_qf
+conforming_has_class tbool vnull h = grind_qf
+conforming_has_class tbool (vint x) h = grind_qf
+conforming_has_class tbool (vreal xbits x) h = grind_qf
+conforming_has_class tbool (vtext s) h = grind_qf
+conforming_has_class tbool (vblob s) h = grind_qf
+conforming_has_class treal vnull h = grind_qf
+conforming_has_class treal (vint x) h = grind_qf
+conforming_has_class treal (vreal xbits x) h = grind_qf
+conforming_has_class treal (vtext s) h = grind_qf
+conforming_has_class treal (vblob s) h = grind_qf
+conforming_has_class (ttext a b) vnull h = grind_qf
+conforming_has_class (ttext a b) (vint x) h = grind_qf
+conforming_has_class (ttext a b) (vreal xbits x) h = grind_qf
+conforming_has_class (ttext a b) (vtext s) h = grind_qf
+conforming_has_class (ttext a b) (vblob s) h = grind_qf
+conforming_has_class (tblob m) vnull h = grind_qf
+conforming_has_class (tblob m) (vint x) h = grind_qf
+conforming_has_class (tblob m) (vreal xbits x) h = grind_qf
+conforming_has_class (tblob m) (vtext s) h = grind_qf
+conforming_has_class (tblob m) (vblob s) h = grind_qf
+conforming_has_class (tenum ns) vnull h = grind_qf
+conforming_has_class (tenum ns) (vint x) h = grind_qf
+conforming_has_class (tenum ns) (vreal xbits x) h = grind_qf
+conforming_has_class (tenum ns) (vtext s) h = grind_qf
+conforming_has_class (tenum ns) (vblob s) h = grind_qf
+conforming_has_class tref vnull h = grind_qf
+conforming_has_class tref (vint x) h = grind_qf
+conforming_has_class tref (vreal xbits x) h = grind_qf
+conforming_has_class tref (vtext s) h = grind_qf
+conforming_has_class tref (vblob s) h = grind_qf
+
+-- ---- S3: a conforming value passes its field's CHECK body ---------------------------------
+
+-- The body of column i reads only `at vs i`.
+pub body_at : (t : Ty) (vs : List Val) (i : ℕ) → check_sem (body t i) vs ≡ check_sem (body t 0) (at vs i ∷ [])
+body_at (tint lo hi) vs i = refl
+body_at tbool vs i = refl
+body_at treal vs i = refl
+body_at (ttext a b) vs i = refl
+body_at (tblob m) vs i = refl
+body_at (tenum ns) vs i = refl
+body_at tref vs i = refl
+
+pub body_holds : (t : Ty) (n : Bool) (v : Val) → field_ok t n v ≡ true → tri_holds (check_sem (body t 0) (v ∷ [])) ≡ true
+body_holds (tint lo hi) n vnull h = grind_qf
+body_holds (tint lo hi) n (vint x) h = grind_qf
+body_holds (tint lo hi) n (vreal xbits x) h = grind_qf
+body_holds (tint lo hi) n (vtext s) h = grind_qf
+body_holds (tint lo hi) n (vblob s) h = grind_qf
+body_holds tbool n vnull h = grind_qf
+body_holds tbool n (vint x) h = grind_qf
+body_holds tbool n (vreal xbits x) h = grind_qf
+body_holds tbool n (vtext s) h = grind_qf
+body_holds tbool n (vblob s) h = grind_qf
+body_holds treal n vnull h = grind_qf
+body_holds treal n (vint x) h = grind_qf
+body_holds treal n (vreal xbits x) h = grind_qf
+body_holds treal n (vtext s) h = grind_qf
+body_holds treal n (vblob s) h = grind_qf
+body_holds (ttext a b) n vnull h = grind_qf
+body_holds (ttext a b) n (vint x) h = grind_qf
+body_holds (ttext a b) n (vreal xbits x) h = grind_qf
+body_holds (ttext a b) n (vtext s) h = grind_qf
+body_holds (ttext a b) n (vblob s) h = grind_qf
+body_holds (tblob m) n vnull h = grind_qf
+body_holds (tblob m) n (vint x) h = grind_qf
+body_holds (tblob m) n (vreal xbits x) h = grind_qf
+body_holds (tblob m) n (vtext s) h = grind_qf
+body_holds (tblob m) n (vblob s) h = grind_qf
+body_holds (tenum ns) n vnull h = grind_qf
+body_holds (tenum ns) n (vint x) h = grind_qf
+body_holds (tenum ns) n (vreal xbits x) h = grind_qf
+body_holds (tenum ns) n (vtext s) h = grind_qf
+body_holds (tenum ns) n (vblob s) h = grind_qf
+body_holds tref n vnull h = grind_qf
+body_holds tref n (vint x) h = grind_qf
+body_holds tref n (vreal xbits x) h = grind_qf
+body_holds tref n (vtext s) h = grind_qf
+body_holds tref n (vblob s) h = grind_qf
+
+pub enum_body_holds : (ns : List (List ℕ)) (n : Bool) (v : Val) → field_ok (tenum ns) n v ≡ true → tri_holds (enum_body ns v) ≡ true
+enum_body_holds ns n vnull h = grind_qf
+enum_body_holds ns n (vint x) h = grind_qf
+enum_body_holds ns n (vreal xbits x) h = grind_qf
+enum_body_holds ns n (vtext s) h = grind_qf
+enum_body_holds ns n (vblob s) h = grind_qf
+
+-- S3, whole rows: conforms → every field body holds on its column, and every entity check holds.
+pub fields_bodies_hold : (fs : List FSpec) (vs : List Val) → fields_ok fs vs ≡ true → bodies_hold fs vs ≡ true
+fields_bodies_hold [] vs h = refl
+fields_bodies_hold (f ∷ fs) [] h = refl
+fields_bodies_hold ((fspec t n) ∷ fs) (v ∷ vs) h =
+  let hv : field_ok t n v ≡ true = grind_qf in
+  let hs : fields_ok fs vs ≡ true = grind_qf in
+  let b : tri_holds (check_sem (body t 0) (v ∷ [])) ≡ true = body_holds t n v hv in
+  let ih : bodies_hold fs vs ≡ true = fields_bodies_hold fs vs hs in
+  grind_qf
+
+pub conforms_bodies_hold : (fs : List FSpec) (cs : List Chk) (vs : List Val) → conforms_b fs cs vs ≡ true →
+  (bodies_hold fs vs ≡ true) × (checks_hold cs vs ≡ true)
+conforms_bodies_hold fs cs vs h =
+  let hf : fields_ok fs vs ≡ true = grind_qf in
+  let hc : checks_hold cs vs ≡ true = grind_qf in
+  (fields_bodies_hold fs vs hf, hc)

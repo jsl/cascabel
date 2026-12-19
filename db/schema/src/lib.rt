@@ -1,0 +1,39 @@
+//! db_schema: the schema layer of cascabel-db.
+//!
+//! One entity definition, written as an ordinary value, drives validation, the form and JSON
+//! codecs, and (in `db_query`) table DDL with CHECK constraints and parameterised statements.
+//! A `Row` or `ValidRow` exists only after its values were checked against its entity, and
+//! nothing here does IO.
+//!
+//! - `value`, `def`, `check`, `row`, `changeset`, `form`, `json`, `example`: plain Rattle with
+//!   contracts against `specs/Lib.antt`, all proved by `bazel build //schema:db_schema`
+//!   (PROOF-STATUS.md).
+//! - `selfcheck`: the Rust dialect (`.rs`), checks with expected values.
+
+#![targets("x86_64-linux")]
+
+pub mod changeset;
+pub mod check;
+pub mod def;
+pub mod example;
+pub mod form;
+pub mod json;
+pub mod row;
+pub mod selfcheck;
+pub mod value;
+
+pub use changeset::{Change, Changeset, ValidRow};
+pub use check::{check_depth, check_eq, check_eval, check_holds, cmp_holds, conforms, field_conforms, field_issue, Check, CmpOp, Operand};
+pub use def::{
+    column_type, entity_check_name, entity_def_eq, named_checks_eq, field_check_name, field_def_eq, field_index, is_identifier,
+    is_safe_text, ref_index_name, schema_eq, unique_index_name, EntityDef, FieldDef, FieldType, NamedCheck, OnDelete,
+    Schema, SchemaIssue, UniqueDef, MAX_CHECK_DEPTH, MAX_ENTITIES, MAX_ENUM_NAMES, MAX_FIELDS, MAX_NAME_BYTES,
+    MAX_UNIQUE_FIELDS, MAX_UNIQUES, MAX_CHECKS, MIN_INT,
+};
+pub use form::{form_fields, parse_field, row_to_form, show_field, FormField, InputKind};
+pub use json::{json_value_to_value, parse_object, push_json_string, row_to_json, valid_from_json, JsonValue, MAX_JSON_BYTES, MAX_JSON_KEYS};
+pub use row::{new_issue, row_check, row_eq, value_issues, Issue, IssueCode, Row, Target};
+pub use value::{
+    hex_text, int_text, parse_hex, parse_int, parse_usize, push_hex, push_int, usize_text, value_eq, value_type,
+    values_eq, ColumnType, IntError, Value,
+};

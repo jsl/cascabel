@@ -1,0 +1,612 @@
+// The inline parser: one block of text (a paragraph or a heading, its lines joined by `\n`)
+// to events. Three passes, each linear in the text with a named constant factor:
+//
+//   tokenize  text runs, backslash escapes, character references, code spans, hard and soft
+//             breaks, `*`/`_` delimiter runs, links `[label](dest "title")`, images (their
+//             alt text only) and autolinks (`<scheme:...>`, shown as text)
+//   resolve   emphasis: CommonMark's delimiter rules (flanking, the rule of three), with at
+//             most `MAX_OPENERS` openers waiting, so each closer looks back a bounded way
+//   emit      events, with text bytes copied; link labels are parsed again on their own, with
+//             links off, so links never nest
+//
+// Work bounds (n = length of the text): code spans scan each backtick-run length to the end at
+// most once (`MAX_TICKS` lengths, so at most (MAX_TICKS + 1) * n steps); brackets are matched in
+// one pass with a stack; a destination or title is read at most `MAX_DEST` / `MAX_TITLE` bytes;
+// each closer looks at most `MAX_OPENERS` openers back, for at most `MAX_DELIM_RUN` matches.
+
+use cascabel_core::Href;
+use crate::entity::{decode, push_utf8};
+use crate::sink::Sink;
+use crate::text::{at, is_alnum, is_alpha, is_punct, is_space_or_none, min, push_range, run_length, sub, BIG};
+use crate::{Event, Kind, Policy, MAX_DELIM_RUN, MAX_DEST, MAX_OPENERS, MAX_PARENS, MAX_TICKS, MAX_TITLE};
+
+const T_TEXT: u8 = 0;
+const T_ENTITY: u8 = 1;
+const T_CODE: u8 = 2;
+const T_SOFT: u8 = 3;
+const T_HARD: u8 = 4;
+const T_DELIM: u8 = 5;
+const T_LINK: u8 = 6;
+const T_IMAGE: u8 = 7;
+
+/// One token. `start..end` is its text (a text run, a code span's content, a delimiter run, a
+/// link's label); `a..b` is a link's destination; `a` is an entity's code point.
+#[derive(Drop, Clone, Copy)]
+pub struct Tok {
+    kind: u8,
+    start: usize,
+    end: usize,
+    a: usize,
+    b: usize,
+    ch: u8,
+    orig: usize,
+    count: usize,
+    can_open: bool,
+    can_close: bool,
+    opens: u32,
+    n_opens: usize,
+    closes: u32,
+    n_closes: usize,
+}
+
+#[total]
+fn tok(kind: u8, start: usize, end: usize) -> Tok {
+    Tok {
+        kind, start, end, a: 0, b: 0, ch: 0, orig: 0, count: 0, can_open: false, can_close: false,
+        opens: 0, n_opens: 0, closes: 0, n_closes: 0,
+    }
+}
+
+#[total]
+fn tok_at(toks: &[Tok], k: usize) -> Tok {
+    if k < toks.len() { toks[k] } else { tok(T_TEXT, 0, 0) }
+}
+
+#[total]
+fn usize_at(list: &[usize], k: usize) -> usize {
+    if k < list.len() { list[k] } else { 0 }
+}
+
+/// For each `[` in `start..end` (as an offset from `start`), the position of its matching `]`,
+/// or 0. One pass with a stack; escaped brackets do not count.
+#[total]
+fn match_brackets(buf: &[u8], start: usize, end: usize) -> Vec<usize> {
+    let mut close_of: Vec<usize> = Vec::new();
+    for _k in start..end {
+        close_of.push(0);
+    }
+    let mut stack: Vec<usize> = Vec::new();
+    let mut escaped = false;
+    for i in start..end {
+        let b = at(buf, i);
+        if escaped {
+            escaped = false;
+        } else if b == 92 {
+            escaped = true;
+        } else if b == 91 {
+            stack.push(i);
+        } else if b == 93 {
+            let n = stack.len();
+            if n > 0 {
+                let open = usize_at(stack.as_slice(), n - 1);
+                stack.truncate(n - 1);
+                let slot = sub(open, start);
+                if slot < close_of.len() {
+                    close_of[slot] = i;
+                }
+            }
+        }
+    }
+    close_of
+}
+
+/// A link destination and title after `(` at `i`: the destination's range and the position
+/// just past the closing `)`.
+#[total]
+fn link_tail(buf: &[u8], i: usize, end: usize) -> Option<(usize, usize, usize)> {
+    if end > BIG || i >= end || at(buf, i) != 40 {
+        return None;
+    }
+    let mut p = skip_space(buf, i + 1, end);
+    if p > end {
+        return None;
+    }
+    let dest_start;
+    let dest_end;
+    if at(buf, p) == 60 {
+        let mut close = 0;
+        for k in 0..MAX_DEST {
+            let q = p + 1 + k;
+            let b = at(buf, q);
+            if q >= end || b == 10 || b == 60 {
+                break;
+            }
+            if b == 62 && at(buf, q - 1) != 92 {
+                close = q;
+                break;
+            }
+        }
+        if close == 0 || close >= end {
+            return None;
+        }
+        dest_start = p + 1;
+        dest_end = close;
+        p = close + 1;
+    } else {
+        let mut depth: usize = 0;
+        let mut stop = p;
+        let mut escaped = false;
+        for k in 0..MAX_DEST + 1 {
+            let q = p + k;
+            let b = at(buf, q);
+            stop = q;
+            if q >= end || b <= 32 || b == 127 {
+                break;
+            }
+            if escaped {
+                escaped = false;
+            } else if b == 92 {
+                escaped = true;
+            } else if b == 40 {
+                if depth >= MAX_PARENS {
+                    return None;
+                }
+                depth += 1;
+            } else if b == 41 {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            if k == MAX_DEST {
+                return None;
+            }
+        }
+        if depth != 0 || stop > end {
+            return None;
+        }
+        dest_start = p;
+        dest_end = stop;
+        p = stop;
+    }
+    let before_title = p;
+    p = skip_space(buf, p, end);
+    if p > end {
+        return None;
+    }
+    let q = at(buf, p);
+    if p > before_title && (q == 34 || q == 39 || q == 40) {
+        let closer = if q == 40 { 41 } else { q };
+        let mut close = 0;
+        for k in 0..MAX_TITLE {
+            let r = p + 1 + k;
+            let b = at(buf, r);
+            if r >= end {
+                break;
+            }
+            if b == closer && at(buf, r - 1) != 92 {
+                close = r;
+                break;
+            }
+        }
+        if close == 0 || close >= end {
+            return None;
+        }
+        p = skip_space(buf, close + 1, end);
+    }
+    if p >= end || at(buf, p) != 41 {
+        return None;
+    }
+    Some((dest_start, dest_end, p + 1))
+}
+
+/// Past spaces, tabs and at most one newline.
+#[total]
+fn skip_space(buf: &[u8], start: usize, end: usize) -> usize {
+    let mut p = start;
+    let mut newlines: usize = 0;
+    for i in start..end {
+        let b = at(buf, i);
+        if b == 32 || b == 9 {
+            p = i + 1;
+        } else if b == 10 && newlines == 0 {
+            newlines = 1;
+            p = i + 1;
+        } else {
+            break;
+        }
+    }
+    p
+}
+
+/// An autolink `<scheme:rest>` or `<user@host>` at `i`: the position of its `>`.
+#[total]
+fn autolink_end(buf: &[u8], i: usize, end: usize) -> usize {
+    if end > BIG || i >= end {
+        return 0;
+    }
+    let mut scheme: usize = 0;
+    for k in 0..33 {
+        let b = at(buf, i + 1 + k);
+        if is_alnum(b) || ((b == 43 || b == 46 || b == 45) && k > 0) {
+            scheme = k + 1;
+        } else {
+            break;
+        }
+    }
+    let colon = scheme >= 2 && scheme <= 32 && is_alpha(at(buf, i + 1)) && at(buf, i + 1 + scheme) == 58;
+    let mut at_sign = false;
+    for k in 1..MAX_DEST {
+        let q = i + k;
+        let b = at(buf, q);
+        if q >= end || b <= 32 || b == 60 || b == 127 {
+            return 0;
+        }
+        if b == 64 {
+            at_sign = true;
+        }
+        if b == 62 {
+            if colon || (at_sign && k > 3) {
+                return q;
+            }
+            return 0;
+        }
+    }
+    0
+}
+
+/// The end of a backtick run of exactly `run` ticks after `from`, or 0.
+#[total]
+fn code_close(buf: &[u8], from: usize, end: usize, run: usize) -> usize {
+    let mut j = from;
+    while j < end {
+        if at(buf, j) == 96 {
+            let r = min(run_length(buf, j, end, 96), end - j);
+            if r == run {
+                return j;
+            }
+            j = if r > 0 { j + r } else { j + 1 };
+        } else {
+            j += 1;
+        }
+    }
+    0
+}
+
+/// The tokens of `buf[start..end]`. With `links` off, `[` is text and images are text.
+#[total]
+fn tokenize(buf: &[u8], start: usize, end: usize, links: bool, code: bool) -> Vec<Tok> {
+    let mut toks: Vec<Tok> = Vec::new();
+    if end > BIG || end > buf.len() {
+        return toks;
+    }
+    let brackets = if links { match_brackets(buf, start, end) } else { Vec::new() };
+    let mut no_closer = [false; 33];
+    let mut i = start;
+    let mut text_start = start;
+    while i < end {
+        let b = at(buf, i);
+        let mut next = i + 1;
+        if b == 92 {
+            let c = at(buf, i + 1);
+            if i + 1 < end && is_punct(c) {
+                toks.push(tok(T_TEXT, text_start, i));
+                text_start = i + 1;
+                next = i + 2;
+            } else if i + 1 < end && c == 10 {
+                toks.push(tok(T_TEXT, text_start, i));
+                toks.push(tok(T_HARD, i, i + 2));
+                text_start = i + 2;
+                next = i + 2;
+            }
+        } else if b == 38 {
+            match decode(buf, i, end) {
+                Some((point, past)) => {
+                    toks.push(tok(T_TEXT, text_start, i));
+                    let mut t = tok(T_ENTITY, i, past);
+                    t.a = point as usize;
+                    toks.push(t);
+                    text_start = past;
+                    next = past;
+                }
+                None => {}
+            }
+        } else if b == 96 {
+            let run = min(run_length(buf, i, end, 96), end - i);
+            next = i + if run > 0 { run } else { 1 };
+            if code && run <= MAX_TICKS && !no_closer[run] {
+                let close = code_close(buf, i + run, end, run);
+                if close > 0 && close < end {
+                    toks.push(tok(T_TEXT, text_start, i));
+                    toks.push(tok(T_CODE, i + run, close));
+                    next = close + run;
+                    text_start = next;
+                } else {
+                    no_closer[run] = true;
+                }
+            }
+        } else if b == 42 || b == 95 {
+            let run = min(run_length(buf, i, end, b), end - i);
+            let run = if run > 0 { run } else { 1 };
+            let before = if i > start { at(buf, i - 1) } else { 0 };
+            let after = if i + run < end { at(buf, i + run) } else { 0 };
+            let left = !is_space_or_none(after) && (!is_punct(after) || is_space_or_none(before) || is_punct(before));
+            let right = !is_space_or_none(before) && (!is_punct(before) || is_space_or_none(after) || is_punct(after));
+            let mut t = tok(T_DELIM, i, i + run);
+            t.ch = b;
+            t.orig = run;
+            t.count = run;
+            if run <= MAX_DELIM_RUN {
+                if b == 42 {
+                    t.can_open = left;
+                    t.can_close = right;
+                } else {
+                    t.can_open = left && (!right || is_punct(before));
+                    t.can_close = right && (!left || is_punct(after));
+                }
+            }
+            toks.push(tok(T_TEXT, text_start, i));
+            toks.push(t);
+            next = i + run;
+            text_start = next;
+        } else if links && (b == 91 || (b == 33 && at(buf, i + 1) == 91 && i + 1 < end)) {
+            let open = if b == 91 { i } else { i + 1 };
+            let close = usize_at(brackets.as_slice(), sub(open, start));
+            if close > open && close < end {
+                match link_tail(buf, close + 1, end) {
+                    Some((dest_start, dest_end, past)) => {
+                        toks.push(tok(T_TEXT, text_start, i));
+                        let mut t = tok(if b == 91 { T_LINK } else { T_IMAGE }, open + 1, close);
+                        t.a = dest_start;
+                        t.b = dest_end;
+                        toks.push(t);
+                        text_start = past;
+                        next = past;
+                    }
+                    None => {}
+                }
+            }
+        } else if b == 60 {
+            let close = autolink_end(buf, i, end);
+            if close > i && close < end {
+                toks.push(tok(T_TEXT, text_start, i));
+                toks.push(tok(T_TEXT, i + 1, close));
+                text_start = close + 1;
+                next = close + 1;
+            }
+        } else if b == 10 {
+            let mut trailing: usize = 0;
+            for k in 0..sub(i, text_start) {
+                if at(buf, sub(sub(i, 1), k)) == 32 {
+                    trailing = k + 1;
+                } else {
+                    break;
+                }
+            }
+            toks.push(tok(T_TEXT, text_start, sub(i, trailing)));
+            toks.push(tok(if trailing >= 2 { T_HARD } else { T_SOFT }, i, i + 1));
+            text_start = i + 1;
+        }
+        i = if next > i { next } else { i + 1 };
+    }
+    toks.push(tok(T_TEXT, text_start, end));
+    toks
+}
+
+/// Appends a match to a delimiter's record (bit 1 for strong), at most 15 of them.
+#[total]
+fn record(bits: u32, n: usize, strong: bool) -> (u32, usize) {
+    if n >= 15 || bits >= 32768 {
+        return (bits, n);
+    }
+    (bits * 2 + if strong { 1 } else { 0 }, n + 1)
+}
+
+/// CommonMark's emphasis matching over the delimiter tokens, in place.
+#[total]
+fn resolve(toks: &mut Vec<Tok>) {
+    let mut openers: Vec<usize> = Vec::new();
+    let n = toks.len();
+    for t in 0..n {
+        let mut closer = tok_at(toks.as_slice(), t);
+        if closer.kind != T_DELIM {
+            continue;
+        }
+        if closer.can_close {
+            for _m in 0..MAX_DELIM_RUN {
+                if closer.count == 0 {
+                    break;
+                }
+                let depth = openers.len();
+                let mut found = depth;
+                for back in 0..depth {
+                    let k = depth - 1 - back;
+                    let o = tok_at(toks.as_slice(), usize_at(openers.as_slice(), k));
+                    let both = o.can_close || closer.can_open;
+                    let three = both && (o.orig % 3 + closer.orig % 3) % 3 == 0 && !(o.orig % 3 == 0 && closer.orig % 3 == 0);
+                    if o.ch == closer.ch && o.count > 0 && !three {
+                        found = k;
+                        break;
+                    }
+                }
+                if found >= depth {
+                    break;
+                }
+                let at_o = usize_at(openers.as_slice(), found);
+                let mut o = tok_at(toks.as_slice(), at_o);
+                let used: usize = if closer.count >= 2 && o.count >= 2 { 2 } else { 1 };
+                o.count = sub(o.count, used);
+                closer.count = sub(closer.count, used);
+                let (ob, on) = record(o.opens, o.n_opens, used == 2);
+                o.opens = ob;
+                o.n_opens = on;
+                let (cb, cn) = record(closer.closes, closer.n_closes, used == 2);
+                closer.closes = cb;
+                closer.n_closes = cn;
+                if at_o < toks.len() {
+                    toks[at_o] = o;
+                }
+                if o.count == 0 {
+                    openers.truncate(found);
+                } else {
+                    openers.truncate(found + 1);
+                }
+            }
+        }
+        if closer.count > 0 && closer.can_open && openers.len() < MAX_OPENERS {
+            openers.push(t);
+        }
+        if t < toks.len() {
+            toks[t] = closer;
+        }
+    }
+}
+
+/// Pushes the text in `pending` as one event, and gives back an empty buffer.
+#[total]
+fn flush(sink: &mut Sink, pending: Vec<u8>) -> Vec<u8> {
+    if pending.len() > 0 {
+        sink.push(Event::Text(pending));
+        Vec::new()
+    } else {
+        pending
+    }
+}
+
+/// A code span's text: newlines become spaces, and one space is taken from each end when
+/// both ends have one and the text is not all spaces.
+#[total]
+fn code_text(buf: &[u8], start: usize, end: usize) -> Vec<u8> {
+    if end > BIG || start >= end {
+        return Vec::new();
+    }
+    let mut s = start;
+    let mut e = end;
+    let mut all_spaces = true;
+    for i in start..end {
+        let b = at(buf, i);
+        if b != 32 && b != 10 {
+            all_spaces = false;
+        }
+    }
+    let first = at(buf, start);
+    let last = at(buf, sub(end, 1));
+    if end - start >= 2 && !all_spaces && (first == 32 || first == 10) && (last == 32 || last == 10) {
+        s = start + 1;
+        e = end - 1;
+    }
+    let mut out = Vec::new();
+    for i in s..e {
+        let b = at(buf, i);
+        out.push(if b == 10 { 32 } else { b });
+    }
+    out
+}
+
+/// A destination with its backslash escapes removed.
+#[total]
+fn unescape(buf: &[u8], start: usize, end: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut escaped = false;
+    for i in start..end {
+        let b = at(buf, i);
+        if !escaped && b == 92 && is_punct(at(buf, i + 1)) && i + 1 < end {
+            escaped = true;
+        } else {
+            out.push(b);
+            escaped = false;
+        }
+    }
+    out
+}
+
+/// Events for the tokens other than links and images, which `emit_outer` handles.
+#[total]
+fn emit_one(buf: &[u8], t: Tok, sink: &mut Sink, pending: Vec<u8>) -> Vec<u8> {
+    let mut pending = pending;
+    if t.kind == T_TEXT {
+        push_range(&mut pending, buf, t.start, t.end);
+    } else if t.kind == T_ENTITY {
+        push_utf8(&mut pending, if t.a < 4294967296 { t.a as u32 } else { 65533 });
+    } else if t.kind == T_SOFT {
+        pending = flush(sink, pending);
+        sink.push(Event::SoftBreak);
+    } else if t.kind == T_HARD {
+        pending = flush(sink, pending);
+        sink.push(Event::HardBreak);
+    } else if t.kind == T_CODE {
+        pending = flush(sink, pending);
+        sink.push(Event::Code(code_text(buf, t.start, t.end)));
+    } else if t.kind == T_DELIM {
+        if t.n_closes > 0 {
+            pending = flush(sink, pending);
+        }
+        for _k in 0..t.n_closes {
+            sink.push(Event::Close);
+        }
+        for _k in 0..t.count {
+            pending.push(t.ch);
+        }
+        if t.n_opens > 0 {
+            pending = flush(sink, pending);
+        }
+        let mut bits = t.opens;
+        for _k in 0..t.n_opens {
+            let strong = bits % 2 == 1;
+            bits = bits / 2;
+            sink.push(Event::Open(if strong { Kind::Strong } else { Kind::Emphasis }));
+        }
+    } else {
+        push_range(&mut pending, buf, t.start, t.end);
+    }
+    pending
+}
+
+/// Events for `buf[start..end]` with links off (a link's label).
+#[total]
+fn inline_flat(buf: &[u8], start: usize, end: usize, policy: &Policy, sink: &mut Sink, pending: Vec<u8>) -> Vec<u8> {
+    let mut toks = tokenize(buf, start, end, false, policy.code());
+    resolve(&mut toks);
+    let mut pending = pending;
+    for k in 0..toks.len() {
+        pending = emit_one(buf, tok_at(toks.as_slice(), k), sink, pending);
+    }
+    pending
+}
+
+/// The events of one block of text: `buf[start..end]`, its lines joined by `\n`.
+#[total]
+pub fn inline(buf: &[u8], start: usize, end: usize, policy: &Policy, sink: &mut Sink) {
+    let mut toks = tokenize(buf, start, end, true, policy.code());
+    resolve(&mut toks);
+    let mut pending: Vec<u8> = Vec::new();
+    for k in 0..toks.len() {
+        let t = tok_at(toks.as_slice(), k);
+        if t.kind == T_LINK || t.kind == T_IMAGE {
+            let dest = unescape(buf, t.a, t.b);
+            let href = if t.kind == T_LINK && policy.links() { Href::parse(dest.as_slice()) } else { None };
+            match href {
+                Some(href) => {
+                    pending = flush(sink, pending);
+                    sink.push(Event::Link(href));
+                    pending = inline_flat(buf, t.start, t.end, policy, sink, pending);
+                    pending = flush(sink, pending);
+                    sink.push(Event::Close);
+                }
+                None => {
+                    pending = inline_flat(buf, t.start, t.end, policy, sink, pending);
+                    if t.kind == T_LINK && dest.len() > 0 {
+                        pending.push(32);
+                        pending.push(40);
+                        push_range(&mut pending, dest.as_slice(), 0, dest.len());
+                        pending.push(41);
+                    }
+                }
+            }
+        } else {
+            pending = emit_one(buf, t, sink, pending);
+        }
+    }
+    let _ = flush(sink, pending);
+}
+

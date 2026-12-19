@@ -1,0 +1,158 @@
+-- Specs for crate `cascabel_admin`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Codes are natural numbers (field kinds 0 plain, 1 personal, 2 derived, 3 secret, 4 tenant;
+-- operations 0 view, 1 create, 2 edit, 3 delete, 4 bulk delete, 5 bulk set, 6 export). What the proved
+-- build checks against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_admin.types use FieldUse, RuleRef, OpSpec, EntitySpec, Route
+
+-- ---------------------------------------------------------------------------
+-- Fields
+-- ---------------------------------------------------------------------------
+
+-- Plain, personal and derived fields may be shown; secret and tenant fields never are.
+abbrev pub shown_kind : ℕ → Bool
+shown_kind k = leb k 2
+
+-- Plain and personal fields may be edited.
+abbrev pub editable_kind : ℕ → Bool
+editable_kind k = leb k 1
+
+-- A field's use respects its kind: a known kind; listed, filtered, sorted or shown on the
+-- detail page only if its kind may be shown;
+-- editable only if its kind is; its values audited only if it is plain.
+abbrev pub field_ok : FieldUse → Bool
+field_ok u =
+    leb u.kind 4
+      && (not u.listed || shown_kind u.kind)
+      && (not u.filter || shown_kind u.kind)
+      && (not u.sort || shown_kind u.kind)
+      && (not u.detail || shown_kind u.kind)
+      && (not u.editable || editable_kind u.kind)
+      && (not u.audit_value || eqb u.kind 0)
+
+abbrev pub fields_ok : List FieldUse → Bool
+fields_ok [] = true
+fields_ok (u ∷ rest) = field_ok u && fields_ok rest
+
+abbrev pub edit_use : FieldUse → Bool
+edit_use u = u.editable && editable_kind u.kind
+
+abbrev pub sort_use : FieldUse → Bool
+sort_use u = u.sort && shown_kind u.kind
+
+abbrev pub filter_use : FieldUse → Bool
+filter_use u = u.filter && shown_kind u.kind
+
+-- `p` of field `f`; false past the end.
+abbrev pub use_at : (FieldUse → Bool) → List FieldUse → ℕ → Bool
+use_at p [] f = false
+use_at p (u ∷ rest) zero = p u
+use_at p (u ∷ rest) (suc f) = use_at p rest f
+
+-- A column of the index page: listed, and of a kind that may be shown.
+abbrev pub list_use : FieldUse → Bool
+list_use u = u.listed && shown_kind u.kind
+
+-- A field no list may show, filter, sort or export (secret, tenant).
+abbrev pub hidden_use : FieldUse → Bool
+hidden_use u = not (shown_kind u.kind)
+
+-- The indices (counted from `n`) of the fields with `p`, in field order.
+abbrev pub indices_from : (FieldUse → Bool) → ℕ → List FieldUse → List ℕ
+indices_from p n [] = []
+indices_from p n (u ∷ rest) = cond (p u) (n ∷ indices_from p (suc n) rest) (indices_from p (suc n) rest)
+
+abbrev pub indices : (FieldUse → Bool) → List FieldUse → List ℕ
+indices p fs = indices_from p 0 fs
+
+-- ---------------------------------------------------------------------------
+-- Submitted forms: checkboxes
+-- ---------------------------------------------------------------------------
+
+-- Whether `f` is in the list.
+abbrev pub mem : List ℕ → ℕ → Bool
+mem [] f = false
+mem (x ∷ rest) f = eqb x f || mem rest f
+
+-- A field the forms show as one checkbox: marked so, editable, of an editable kind.
+abbrev pub box_use : FieldUse → Bool
+box_use u = u.checkbox && u.editable && editable_kind u.kind
+
+-- The indices (counted from `n`) of the checkbox fields whose key is not in `sent`, in field
+-- order: the boxes a browser left unchecked, read as false.
+abbrev pub unchecked_from : ℕ → List FieldUse → List ℕ → List ℕ
+unchecked_from n [] sent = []
+unchecked_from n (u ∷ rest) sent =
+    cond (box_use u && not (mem sent n)) (n ∷ unchecked_from (suc n) rest sent) (unchecked_from (suc n) rest sent)
+
+-- ---------------------------------------------------------------------------
+-- Rules and operations
+-- ---------------------------------------------------------------------------
+
+abbrev pub declared_pair : List RuleRef → ℕ → ℕ → Bool
+declared_pair [] res act = false
+declared_pair (d ∷ rest) res act = (eqb d.resource res && eqb d.action act) || declared_pair rest res act
+
+abbrev pub all_declared : List RuleRef → List Route → Bool
+all_declared ds [] = true
+all_declared ds (r ∷ rest) = declared_pair ds r.rule.resource r.rule.action && all_declared ds rest
+
+abbrev pub op_ok : List RuleRef → ℕ → List FieldUse → OpSpec → Bool
+op_ok ds res fs o = leb o.op 6 && declared_pair ds res o.action && (not (eqb o.op 5) || use_at edit_use fs o.field)
+
+abbrev pub all_ops_ok : List RuleRef → ℕ → List FieldUse → List OpSpec → Bool
+all_ops_ok ds res fs [] = true
+all_ops_ok ds res fs (o ∷ rest) = op_ok ds res fs o && all_ops_ok ds res fs rest
+
+abbrev pub ops_declared : List RuleRef → ℕ → List OpSpec → Bool
+ops_declared ds res [] = true
+ops_declared ds res (o ∷ rest) = declared_pair ds res o.action && ops_declared ds res rest
+
+-- Bulk delete and bulk set: one route per declared action name.
+abbrev pub is_bulk : ℕ → Bool
+is_bulk op = eqb op 4 || eqb op 5
+
+-- Two operations make the same route: two bulk actions with one action name, or the same
+-- page operation.
+abbrev pub clash : OpSpec → OpSpec → Bool
+clash a b = cond (is_bulk a.op && is_bulk b.op) (eqb a.action b.action) (eqb a.op b.op)
+
+abbrev pub count_clash : OpSpec → List OpSpec → ℕ
+count_clash o [] = 0
+count_clash o (p ∷ rest) = cond (clash o p) 1 0 + count_clash o rest
+
+-- Every operation of the second list clashes with exactly one of the first (itself).
+abbrev pub unique_in : List OpSpec → List OpSpec → Bool
+unique_in all [] = true
+unique_in all (o ∷ rest) = eqb (count_clash o all) 1 && unique_in all rest
+
+abbrev pub has_view : List OpSpec → Bool
+has_view [] = false
+has_view (o ∷ rest) = eqb o.op 0 || has_view rest
+
+abbrev pub ops_ok : List RuleRef → ℕ → List FieldUse → List OpSpec → Bool
+ops_ok ds res fs os = all_ops_ok ds res fs os && ops_declared ds res os && unique_in os os && has_view os
+
+-- ---------------------------------------------------------------------------
+-- Entities
+-- ---------------------------------------------------------------------------
+
+abbrev pub entity_ok : List RuleRef → EntitySpec → Bool
+entity_ok ds e =
+    leb (length e.fields) 256 && leb (length e.ops) 32 && fields_ok e.fields && ops_ok ds e.resource e.fields e.ops
+
+abbrev pub all_entities_ok : List RuleRef → List EntitySpec → Bool
+all_entities_ok ds [] = true
+all_entities_ok ds (e ∷ rest) = entity_ok ds e && all_entities_ok ds rest
+
+abbrev pub entities_ok : List RuleRef → List EntitySpec → Bool
+entities_ok ds es = leb (length es) 64 && all_entities_ok ds es
+
+abbrev pub all_entities_declared : List RuleRef → List EntitySpec → Bool
+all_entities_declared ds [] = true
+all_entities_declared ds (e ∷ rest) = ops_declared ds e.resource e.ops && all_entities_declared ds rest

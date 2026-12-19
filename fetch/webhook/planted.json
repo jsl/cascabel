@@ -1,0 +1,20 @@
+[
+  {
+    "name": "verify compares lengths instead of the signature",
+    "file": "src/lib.rt",
+    "old": "    if !ct_eq(expected.as_slice(), signature) {",
+    "new": "    if expected.len() != signature.len() {"
+  },
+  {
+    "name": "verify accepts timestamps up to twice the tolerance in the future",
+    "file": "src/lib.rt",
+    "old": "    if ts > now && ts - now > tol {",
+    "new": "    if ts > now && ts - now > tol + tol {"
+  },
+  {
+    "name": "verify records the signer's time as the receive time",
+    "file": "src/lib.rt",
+    "old": "        received_at: now,\n",
+    "new": "        received_at: ts,\n"
+  }
+]

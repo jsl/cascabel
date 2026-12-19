@@ -1,0 +1,208 @@
+-- Loop invariants and measures for crate `cascabel_crypto`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_crypto.crate.given use
+    ct-ct_eq-given, codec-hex_encode-given, codec-hex_decode-given, codec-b64_encode-given, codec-b64_decode_loose-given,
+    sha2-compress256-given, sha2-absorb256-given, sha2-compress512-given, sha2-absorb512-given,
+    mac-push_all-given, mac-padded_key-given, mac-expand_raw-given, mac-pbkdf2_sha256-given,
+    chacha-rounds-given, chacha-xor-given, chacha-xor_chunk-given, poly-load_block-given, poly-poly1305-given,
+    aead-pad16-given, keys-wipe-given, keys-impl-Key-N-from_slice-given, keys-impl-Key-32-from_vec32-given,
+    declare-same_text-given, declare-check-given, keys-impl-Drop-for-Key-N-drop-given
+from Rattle.cascabel_crypto.specs use hex, hex_decode_spec, b64, mismatches, xor_bytes, keystream
+from Rattle.cascabel_crypto.specs use rounds as spec_rounds
+
+abbrev pub ct-ct_eq {𝓁} : ct-ct_eq-given {𝓁, _}
+ct-ct_eq = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now) × (now.differ ≤ now.i)
+    × (now.differ + mismatches (drop now.i now.a.now) (drop now.i now.b.now) ≡ mismatches now.a.now now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub codec-hex_encode {𝓁} : codec-hex_encode-given {𝓁, _}
+codec-hex_encode = record {
+  loop-b = λ now. now.out ++ hex now.b-iterator ≡ hex now.bytes.now;
+}
+
+abbrev pub codec-hex_decode {𝓁} : codec-hex_decode-given {𝓁, _}
+codec-hex_decode = record {
+  loop-text = λ now. (now.i ≤ length now.text.now) × (now.i % 2 ≡ 0) × (length now.text.now % 2 ≡ 0)
+    × (hex now.out ++ drop now.i now.text.now ≡ now.text.now)
+    × ((rest : List ℕ) → hex_decode_spec (drop now.i now.text.now) ≡ Some rest → hex_decode_spec now.text.now ≡ Some (now.out ++ rest))
+    × (hex_decode_spec (drop now.i now.text.now) ≡ None → hex_decode_spec now.text.now ≡ None);
+  loop-text-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub codec-b64_encode {𝓁} : codec-b64_encode-given {𝓁, _}
+codec-b64_encode = record {
+  loop-n = λ now. (now.i ≤ now.n) × (now.n ≡ length now.input.now) × (now.out ++ b64 now.url (drop now.i now.input.now) ≡ b64 now.url now.input.now);
+  loop-n-measure = λ now. now.n - now.i;
+}
+
+abbrev pub codec-b64_decode_loose {𝓁} : codec-b64_decode_loose-given {𝓁, _}
+codec-b64_decode_loose = record {
+  loop-body = λ now. (now.i ≤ now.body) × (now.body ≤ length now.text.now) × (now.i % 4 ≡ 0);
+  loop-body-measure = λ now. now.body - now.i;
+}
+
+abbrev pub sha2-compress256 {𝓁} : sha2-compress256-given {𝓁, _}
+sha2-compress256 = record {
+  loop-t = λ now. (now.t ≤ 16) × (length now.w ≡ 64) × (now.at + 64 ≤ length now.bytes.now);
+  loop-t-measure = λ now. 16 - now.t;
+  loop-t-2 = λ now. (16 ≤ now.t) × (now.t ≤ 64) × (length now.w ≡ 64);
+  loop-t-2-measure = λ now. 64 - now.t;
+  loop-r = λ now. (now.r ≤ 64) × (length now.w ≡ 64);
+  loop-r-measure = λ now. 64 - now.r;
+}
+
+abbrev pub sha2-compress512 {𝓁} : sha2-compress512-given {𝓁, _}
+sha2-compress512 = record {
+  loop-t = λ now. (now.t ≤ 16) × (length now.w ≡ 80) × (now.at + 128 ≤ length now.bytes.now);
+  loop-t-measure = λ now. 16 - now.t;
+  loop-t-2 = λ now. (16 ≤ now.t) × (now.t ≤ 80) × (length now.w ≡ 80);
+  loop-t-2-measure = λ now. 80 - now.t;
+  loop-r = λ now. (now.r ≤ 80) × (length now.w ≡ 80);
+  loop-r-measure = λ now. 80 - now.r;
+}
+
+abbrev pub sha2-absorb256 {𝓁} : sha2-absorb256-given {𝓁, _}
+sha2-absorb256 = record {
+  loop-message = λ now. now.at ≤ length now.message.now;
+  loop-message-measure = λ now. length now.message - now.at;
+  loop-at = λ now. now.at ≤ length now.message.now;
+  loop-at-measure = λ now. length now.message - now.at;
+  loop-z = λ now. now.z ≤ now.zeros;
+  loop-z-measure = λ now. now.zeros - now.z;
+  loop-padded = λ now. now.p ≤ length now.padded.now;
+  loop-padded-measure = λ now. length now.padded - now.p;
+}
+
+abbrev pub sha2-absorb512 {𝓁} : sha2-absorb512-given {𝓁, _}
+sha2-absorb512 = record {
+  loop-message = λ now. now.at ≤ length now.message.now;
+  loop-message-measure = λ now. length now.message - now.at;
+  loop-at = λ now. now.at ≤ length now.message.now;
+  loop-at-measure = λ now. length now.message - now.at;
+  loop-z = λ now. now.z ≤ now.zeros;
+  loop-z-measure = λ now. now.zeros - now.z;
+  loop-padded = λ now. now.p ≤ length now.padded.now;
+  loop-padded-measure = λ now. length now.padded - now.p;
+}
+
+abbrev pub mac-push_all {𝓁} : mac-push_all-given {𝓁, _}
+mac-push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub mac-padded_key {𝓁} : mac-padded_key-given {𝓁, _}
+mac-padded_key = record {
+  loop-block = λ now. (length now.block ≤ now.size) × (now.size ≡ 64 ⊎ now.size ≡ 128);
+  loop-block-measure = λ now. now.size - length now.block;
+  loop-j = λ now. (now.j ≤ now.size) × (length now.block ≡ now.size) × (length now.out ≡ now.j);
+  loop-j-measure = λ now. now.size - now.j;
+}
+
+abbrev pub mac-expand_raw {𝓁} : mac-expand_raw-given {𝓁, _}
+mac-expand_raw = record {
+  loop-i = λ now. (now.i ≤ now.blocks) × (now.blocks ≡ (now.len + 31) / 32) × (now.len ≤ 8160)
+    × (length now.out ≡ min (32 * now.i) now.len);
+  loop-i-measure = λ now. now.blocks - now.i;
+  loop-j = λ now. (now.j ≤ 32) × (length now.previous ≡ 32) × (now.i < now.blocks) × (now.blocks ≡ (now.len + 31) / 32)
+    × (now.len ≤ 8160) × (length now.out ≡ min (32 * now.i + now.j) now.len);
+  loop-j-measure = λ now. 32 - now.j;
+}
+
+abbrev pub mac-pbkdf2_sha256 {𝓁} : mac-pbkdf2_sha256-given {𝓁, _}
+mac-pbkdf2_sha256 = record {
+  loop-j = λ now. (now.j ≤ 32) × (length now.t ≡ 32) × (length now.u ≡ 32);
+  loop-j-measure = λ now. 32 - now.j;
+  loop-n = λ now. (1 ≤ now.n) × (length now.t ≡ 32) × (length now.u ≡ 32);
+  loop-n-measure = λ now. now.iterations - now.n;
+  loop-m = λ now. (now.m ≤ 32) × (length now.t ≡ 32) × (length now.u ≡ 32);
+  loop-m-measure = λ now. 32 - now.m;
+}
+
+abbrev pub chacha-rounds {𝓁} : chacha-rounds-given {𝓁, _}
+chacha-rounds = record {
+  loop-i = λ now. (now.i ≤ 10) × (now.x ≡ spec_rounds now.i now.s);
+  loop-i-measure = λ now. 10 - now.i;
+}
+
+abbrev pub chacha-xor {𝓁} : chacha-xor-given {𝓁, _}
+chacha-xor = record {
+  loop-b = λ now. (now.b ≤ now.blocks) × (now.blocks ≡ (now.n + 63) / 64) × (now.n ≡ length now.data.now)
+    × (now.out ≡ xor_bytes now.data.now (keystream now.key.now now.counter now.nonce.now now.b))
+    × (length (keystream now.key.now now.counter now.nonce.now now.b) ≡ 64 * now.b);
+  loop-b-measure = λ now. now.blocks - now.b;
+}
+
+abbrev pub chacha-xor_chunk {𝓁} : chacha-xor_chunk-given {𝓁, _}
+chacha-xor_chunk = record {
+  loop-j = λ now. (now.j ≤ length now.ks.now) × (now.start + now.j ≤ length now.data.now)
+    × (now.out.old ++ xor_bytes (drop (now.start + now.j) now.data.now) (drop now.j now.ks.now)
+        ≡ now.args.out.old ++ xor_bytes (drop now.start now.data.now) now.ks.now);
+  loop-j-measure = λ now. length now.ks - now.j;
+}
+
+abbrev pub poly-load_block {𝓁} : poly-load_block-given {𝓁, _}
+poly-load_block = record {
+  loop-n = λ now. (now.n ≤ 16) × (length now.buf ≡ 17) × (now.at < length now.msg.now);
+  loop-n-measure = λ now. 16 - now.n;
+}
+
+abbrev pub poly-poly1305 {𝓁} : poly-poly1305-given {𝓁, _}
+poly-poly1305 = record {
+  loop-at = λ now. (now.at ≤ length now.msg.now) × (length now.key.now ≡ 32);
+  loop-at-measure = λ now. length now.msg - now.at;
+}
+
+abbrev pub aead-pad16 {𝓁} : aead-pad16-given {𝓁, _}
+aead-pad16 = record {
+  loop-z = λ now. now.z ≤ 16;
+  loop-z-measure = λ now. 16 - now.z;
+}
+
+abbrev pub keys-wipe {𝓁} : keys-wipe-given {𝓁, _}
+keys-wipe = record {
+  loop-i = λ now. now.i ≤ length now.v.old;
+  loop-i-measure = λ now. length now.v - now.i;
+}
+
+abbrev pub keys-impl-Key-N-from_slice {𝓁} : (generics : _) → keys-impl-Key-N-from_slice-given {𝓁, _} generics
+keys-impl-Key-N-from_slice g = record {
+  loop-i = λ now. (now.i ≤ g.N) × (length now.bytes.now ≡ g.N) × (length now.out ≡ g.N);
+  loop-i-measure = λ now. g.N - now.i;
+}
+
+abbrev pub keys-impl-Key-32-from_vec32 {𝓁} : keys-impl-Key-32-from_vec32-given {𝓁, _}
+keys-impl-Key-32-from_vec32 = record {
+  loop-i = λ now. (now.i ≤ 32) × (length now.out ≡ 32) × (now.i ≤ length now.src);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub declare-same_text {𝓁} : declare-same_text-given {𝓁, _}
+declare-same_text = record {
+  loop-i = λ now. (now.i ≤ length now.x.now) × (length now.x.now ≡ length now.y.now);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub declare-check {𝓁} : declare-check-given {𝓁, _}
+declare-check = record {
+  loop-i = λ now. now.i ≤ length now.rows.now;
+  loop-i-measure = λ now. length now.rows - now.i;
+  loop-j = λ now. (now.j ≤ now.i) × (now.i < length now.rows.now);
+  loop-j-measure = λ now. now.i - now.j;
+}
+
+abbrev pub keys-impl-Drop-for-Key-N-drop {𝓁} : (generics : _) → keys-impl-Drop-for-Key-N-drop-given {𝓁, _} generics
+keys-impl-Drop-for-Key-N-drop g = record {
+  loop-i = λ now. now.i ≤ g.N;
+  loop-i-measure = λ now. g.N - now.i;
+}

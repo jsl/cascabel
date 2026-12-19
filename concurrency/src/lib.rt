@@ -1,0 +1,758 @@
+// cascabel_concurrency: pure concurrency, lock ordering, linear capabilities,
+// state-machine ordering contracts, and cursor/HTTP parsing helpers.
+//
+// Plain Rattle with contracts against `specs/Lib.antt`. Every public function is
+// `#[total]`, and every lock-rank guard and capability token (`Level0`..`Level3`,
+// `HeldLock`, `ReplyToken`, `TxToken`) omits `Drop`, `Clone`, and `Copy` so Rattle's
+// type checker enforces linearity even in unproved builds.
+
+#![targets("x86_64-linux")]
+
+// ---------------------------------------------------------------------------
+// (A) Levelled lock hierarchy
+//     LEVEL_NONE (0) < LEVEL_APP (1) < LEVEL_HUB (2) < LEVEL_QUEUE (3)
+// ---------------------------------------------------------------------------
+
+pub const LEVEL_NONE: u8 = 0;
+pub const LEVEL_APP: u8 = 1;
+pub const LEVEL_HUB: u8 = 2;
+pub const LEVEL_QUEUE: u8 = 3;
+
+/// Whether acquiring `target` while holding `held` strictly respects the lock order.
+#[total]
+pub fn can_acquire(held: u8, target: u8) -> bool
+    ensures { result ≡ specs.strict_lt held target }
+{
+    held < target
+}
+
+/// Whether `(held, target)` is a valid edge in the 4-level server lock hierarchy.
+#[total]
+pub fn can_acquire_level(held: u8, target: u8) -> bool
+    ensures { result ≡ specs.valid_edge held target }
+{
+    held < target && target <= LEVEL_QUEUE
+}
+
+/// Root capability: no locks currently held (level 0). Linear (cannot be dropped).
+pub struct Level0 {
+    level: u8,
+    ghost rank_ok: { level ≡ 0 },
+}
+
+/// Capability proving the `AppState` / `Db` lock (level 1) is held. Linear.
+pub struct Level1 {
+    level: u8,
+    ghost rank_ok: { level ≡ 1 },
+}
+
+/// Capability proving the `Hub` state lock (level 2) is held. Linear.
+pub struct Level2 {
+    level: u8,
+    ghost rank_ok: { level ≡ 2 },
+}
+
+/// Capability proving a subscriber `Queue` lock (level 3) is held. Linear.
+pub struct Level3 {
+    level: u8,
+    ghost rank_ok: { level ≡ 3 },
+}
+
+#[total]
+pub fn enter_root() -> Level0
+    ensures { result.level ≡ 0 }
+{
+    Level0 { level: LEVEL_NONE }
+}
+
+#[total]
+pub fn exit_root(tok: Level0) {
+    let Level0 { level: _ } = tok;
+}
+
+#[total]
+pub fn enter_app(tok: Level0) -> (Level0, Level1)
+    ensures { (result.0.level ≡ 0) × (result.1.level ≡ 1) }
+{
+    (tok, Level1 { level: LEVEL_APP })
+}
+
+#[total]
+pub fn exit_app(root: Level0, app: Level1) -> Level0
+    ensures { result.level ≡ 0 }
+{
+    let Level1 { level: _ } = app;
+    root
+}
+
+#[total]
+pub fn acquire_app(_held: &Level0) -> Level1
+    ensures { result.level ≡ 1 }
+{
+    Level1 { level: LEVEL_APP }
+}
+
+#[total]
+pub fn release_app(tok: Level1) {
+    let Level1 { level: _ } = tok;
+}
+
+#[total]
+pub fn acquire_hub(_held: &Level1) -> Level2
+    ensures { result.level ≡ 2 }
+{
+    Level2 { level: LEVEL_HUB }
+}
+
+#[total]
+pub fn acquire_hub_root(_held: &Level0) -> Level2
+    ensures { result.level ≡ 2 }
+{
+    Level2 { level: LEVEL_HUB }
+}
+
+#[total]
+pub fn release_hub(tok: Level2) {
+    let Level2 { level: _ } = tok;
+}
+
+#[total]
+pub fn acquire_queue(_held: &Level2) -> Level3
+    ensures { result.level ≡ 3 }
+{
+    Level3 { level: LEVEL_QUEUE }
+}
+
+#[total]
+pub fn acquire_queue_app(_held: &Level1) -> Level3
+    ensures { result.level ≡ 3 }
+{
+    Level3 { level: LEVEL_QUEUE }
+}
+
+#[total]
+pub fn acquire_queue_root(_held: &Level0) -> Level3
+    ensures { result.level ≡ 3 }
+{
+    Level3 { level: LEVEL_QUEUE }
+}
+
+#[total]
+pub fn release_queue(tok: Level3) {
+    let Level3 { level: _ } = tok;
+}
+
+/// Linear dynamic lock guard: proves `parent < level ≤ 3`, cannot be silently dropped.
+pub struct HeldLock {
+    level: u8,
+    parent: u8,
+    ghost order_ok: { (parent < level) × (level ≤ 3) },
+}
+
+#[total]
+pub fn acquire_lock(held: u8, target: u8) -> Option<HeldLock>
+    ensures { result ≡ None ↔ specs.valid_edge held target ≡ false }
+    ensures guard { (g : types.HeldLock) → result ≡ Some g → (g.parent ≡ held) × (g.level ≡ target) }
+{
+    if held < target && target <= LEVEL_QUEUE {
+        Some(HeldLock { level: target, parent: held })
+    } else {
+        None
+    }
+}
+
+#[total]
+pub fn acquire_nested(held: &HeldLock, target: u8) -> Option<HeldLock>
+    ensures { result ≡ None ↔ specs.valid_edge held.now.level target ≡ false }
+    ensures guard { (g : types.HeldLock) → result ≡ Some g → (g.parent ≡ held.now.level) × (g.level ≡ target) }
+{
+    acquire_lock(held.level, target)
+}
+
+#[total]
+pub fn held_lock_level(guard: &HeldLock) -> u8
+    ensures { result ≡ guard.now.level }
+{
+    guard.level
+}
+
+#[total]
+pub fn held_lock_parent(guard: &HeldLock) -> u8
+    ensures { result ≡ guard.now.parent }
+{
+    guard.parent
+}
+
+#[total]
+pub fn release_lock(guard: HeldLock) -> u8
+    ensures { (result ≡ guard.parent) × (result < guard.level) }
+{
+    let HeldLock { level: _, parent } = guard;
+    parent
+}
+
+// ---------------------------------------------------------------------------
+// (B) Linear capability tokens: ReplyToken and TxToken
+// ---------------------------------------------------------------------------
+
+/// Linear capability requiring a request to send exactly one reply.
+pub struct ReplyToken {
+    req_id: u64,
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyReceipt {
+    pub req_id: u64,
+    pub status: u16,
+}
+
+#[total]
+pub fn begin_request(req_id: u64) -> ReplyToken
+    ensures { result.req_id ≡ req_id }
+{
+    ReplyToken { req_id }
+}
+
+#[total]
+pub fn reply_req_id(tok: &ReplyToken) -> u64
+    ensures { result ≡ tok.now.req_id }
+{
+    tok.req_id
+}
+
+#[total]
+pub fn send_reply(tok: ReplyToken, status: u16) -> ReplyReceipt
+    ensures { (result.req_id ≡ tok.req_id) × (result.status ≡ status) }
+{
+    let ReplyToken { req_id } = tok;
+    ReplyReceipt { req_id, status }
+}
+
+/// Linear capability requiring a write transaction to end once (`commit_tx` or `abort_tx`).
+pub struct TxToken {
+    tx_id: u64,
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct TxOutcome {
+    pub tx_id: u64,
+    pub committed: bool,
+}
+
+#[total]
+pub fn begin_tx(tx_id: u64) -> TxToken
+    ensures { result.tx_id ≡ tx_id }
+{
+    TxToken { tx_id }
+}
+
+#[total]
+pub fn tx_token_id(tok: &TxToken) -> u64
+    ensures { result ≡ tok.now.tx_id }
+{
+    tok.tx_id
+}
+
+#[total]
+pub fn commit_tx(tok: TxToken) -> TxOutcome
+    ensures { (result.tx_id ≡ tok.tx_id) × (result.committed ≡ true) }
+{
+    let TxToken { tx_id } = tok;
+    TxOutcome { tx_id, committed: true }
+}
+
+#[total]
+pub fn abort_tx(tok: TxToken) -> TxOutcome
+    ensures { (result.tx_id ≡ tok.tx_id) × (result.committed ≡ false) }
+{
+    let TxToken { tx_id } = tok;
+    TxOutcome { tx_id, committed: false }
+}
+
+// ---------------------------------------------------------------------------
+// (C) Proved ordering contracts for Write / Outbox / Hub / Reader
+// ---------------------------------------------------------------------------
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct PendingEvent {
+    pub channel: u64,
+    pub payload_id: u64,
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct LogEvent {
+    pub seq: u64,
+    pub channel: u64,
+    pub payload_id: u64,
+}
+
+#[derive(Drop, Clone)]
+pub struct PendingOutbox {
+    events: Vec<PendingEvent>,
+}
+
+impl PendingOutbox {
+    #[total]
+    pub fn new() -> PendingOutbox
+        ensures { result.events ≡ [] }
+    {
+        PendingOutbox { events: Vec::new() }
+    }
+
+    #[total]
+    pub fn push(&mut self, channel: u64, payload_id: u64)
+        ensures { self.new.events ≡ self.old.events ++ (record { channel = channel; payload_id = payload_id } ∷ []) }
+    {
+        self.events.push(PendingEvent { channel, payload_id });
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.events }
+    {
+        self.events.len()
+    }
+
+    #[total]
+    pub fn events(&self) -> &[PendingEvent]
+        ensures { result.now ≡ self.now.events }
+    {
+        self.events.as_slice()
+    }
+}
+
+#[derive(Drop, Clone)]
+pub struct HubLog {
+    head: u64,
+    events: Vec<LogEvent>,
+    ghost log_ok: { specs.hub_log_ok head events ≡ true },
+}
+
+impl HubLog {
+    #[total]
+    pub fn new() -> HubLog
+        ensures { (result.head ≡ 0) × (result.events ≡ []) }
+    {
+        HubLog { head: 0, events: Vec::new() }
+    }
+
+    #[total]
+    pub fn head(&self) -> u64
+        ensures { result ≡ self.now.head }
+    {
+        self.head
+    }
+
+    #[total]
+    pub fn events(&self) -> &[LogEvent]
+        ensures { result.now ≡ self.now.events }
+    {
+        self.events.as_slice()
+    }
+}
+
+/// Sequences and commits `outbox` into `hub` with strictly sequential `seq = head + 1, ...`.
+#[total]
+pub fn commit_write(hub: HubLog, outbox: PendingOutbox) -> HubLog
+    requires { hub.head + length outbox.events < 18446744073709551616 }
+    ensures { result.head ≡ hub.head + length outbox.events }
+    ensures events { result.events ≡ hub.events ++ specs.assign_seqs (hub.head + 1) outbox.events }
+{
+    let HubLog { head, mut events } = hub;
+    let PendingOutbox { events: pending } = outbox;
+    let mut next_seq = head;
+    let slice = pending.as_slice();
+    for &ev in slice {
+        next_seq += 1;
+        events.push(LogEvent { seq: next_seq, channel: ev.channel, payload_id: ev.payload_id });
+    }
+    HubLog { head: next_seq, events }
+}
+
+/// Finishes a write: if `ok == false`, `outbox` is dropped and `hub` is returned unchanged.
+#[total]
+pub fn finish_write(hub: HubLog, outbox: PendingOutbox, ok: bool) -> HubLog
+    requires { ok ≡ true → hub.head + length outbox.events < 18446744073709551616 }
+    ensures refused { ok ≡ false → result ≡ hub }
+    ensures committed {
+        ok ≡ true → (result.head ≡ hub.head + length outbox.events)
+            × (result.events ≡ hub.events ++ specs.assign_seqs (hub.head + 1) outbox.events)
+    }
+{
+    if !ok {
+        return hub;
+    }
+    commit_write(hub, outbox)
+}
+
+#[derive(Drop, Clone)]
+pub struct SubView {
+    all_channels: bool,
+    wanted_channel: u64,
+    cursor: usize,
+    delivered: Vec<LogEvent>,
+    ghost view_ok: { specs.sub_view_ok cursor delivered ≡ true },
+}
+
+impl SubView {
+    #[total]
+    pub fn all() -> SubView
+        ensures { (result.cursor ≡ 0) × (result.delivered ≡ []) }
+    {
+        SubView { all_channels: true, wanted_channel: 0, cursor: 0, delivered: Vec::new() }
+    }
+
+    #[total]
+    pub fn for_channel(channel: u64) -> SubView
+        ensures { (result.cursor ≡ 0) × (result.delivered ≡ []) × (result.wanted_channel ≡ channel) × (result.all_channels ≡ false) }
+    {
+        SubView { all_channels: false, wanted_channel: channel, cursor: 0, delivered: Vec::new() }
+    }
+
+    #[total]
+    pub fn cursor(&self) -> usize
+        ensures { result ≡ self.now.cursor }
+    {
+        self.cursor
+    }
+
+    #[total]
+    pub fn delivered(&self) -> &[LogEvent]
+        ensures { result.now ≡ self.now.delivered }
+    {
+        self.delivered.as_slice()
+    }
+}
+
+/// Delivers the next matching event from the committed `hub` log to `sub`.
+/// Guarantees `sub.delivered` stays strictly increasing in `seq` and matches `hub`.
+#[total]
+pub fn deliver_next(sub: &mut SubView, hub: &HubLog) -> Option<LogEvent>
+    ensures mono { sub.old.cursor ≤ sub.new.cursor }
+    ensures none_keeps { result ≡ None → sub.new.delivered ≡ sub.old.delivered }
+    ensures some_ordered {
+        (ev : types.LogEvent) → result ≡ Some ev →
+            (sub.old.cursor < sub.new.cursor)
+              × (sub.new.cursor ≤ length hub.now.events)
+              × (ev.seq ≡ sub.new.cursor)
+              × (sub.new.delivered ≡ sub.old.delivered ++ (ev ∷ []))
+              × (specs.strictly_increasing_seqs sub.new.delivered ≡ true)
+              × (specs.in_log ev hub.now.events ≡ true)
+    }
+    ensures sub_cfg { (sub.new.all_channels ≡ sub.old.all_channels) × (sub.new.wanted_channel ≡ sub.old.wanted_channel) }
+    ensures none_when {
+        result ≡ None ↔ specs.next_match_index sub.old.all_channels sub.old.wanted_channel sub.old.cursor (drop sub.old.cursor hub.now.events) ≡ None
+    }
+    ensures none_cursor {
+        result ≡ None →
+            (sub.old.cursor ≤ length hub.now.events → sub.new.cursor ≡ length hub.now.events)
+              × (length hub.now.events ≤ sub.old.cursor → sub.new.cursor ≡ sub.old.cursor)
+    }
+    ensures some_match {
+        (ev : types.LogEvent) → result ≡ Some ev →
+            (specs.next_match_index sub.old.all_channels sub.old.wanted_channel sub.old.cursor (drop sub.old.cursor hub.now.events) ≡ Some (sub.new.cursor - 1))
+              × (specs.get_elem? hub.now.events (sub.new.cursor - 1) ≡ Some ev)
+              × (specs.event_matches sub.old.all_channels sub.old.wanted_channel ev ≡ true)
+    }
+{
+    let n = hub.events.len();
+    if sub.cursor >= n {
+        return None;
+    }
+    let mut i = sub.cursor;
+    while i < n {
+        let ev = hub.events[i];
+        if sub.all_channels || ev.channel == sub.wanted_channel {
+            sub.cursor = i + 1;
+            sub.delivered.push(ev);
+            return Some(ev);
+        }
+        i += 1;
+    }
+    sub.cursor = n;
+    None
+}
+
+/// A committed snapshot visible to readers.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct CommittedVersion {
+    pub version: u64,
+    pub value: u64,
+}
+
+/// Single-writer / multi-reader staged state: readers only ever observe the committed
+/// snapshot until `commit_step` atomically promotes the staged buffer.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct WriteStep {
+    committed_version: u64,
+    committed_value: u64,
+    staged_active: bool,
+    staged_value: u64,
+}
+
+impl WriteStep {
+    #[total]
+    pub fn new(initial_value: u64) -> WriteStep
+        ensures {
+            (result.committed_version ≡ 0)
+              × (result.committed_value ≡ initial_value)
+              × (result.staged_active ≡ false)
+              × (result.staged_value ≡ initial_value)
+        }
+    {
+        WriteStep {
+            committed_version: 0,
+            committed_value: initial_value,
+            staged_active: false,
+            staged_value: initial_value,
+        }
+    }
+
+    #[total]
+    pub fn is_staging(&self) -> bool
+        ensures { result ≡ self.now.staged_active }
+    {
+        self.staged_active
+    }
+}
+
+#[total]
+pub fn stage_begin(state: &mut WriteStep)
+    ensures {
+        (state.new.committed_version ≡ state.old.committed_version)
+          × (state.new.committed_value ≡ state.old.committed_value)
+          × (state.new.staged_active ≡ true)
+          × (state.new.staged_value ≡ state.old.committed_value)
+    }
+{
+    state.staged_active = true;
+    state.staged_value = state.committed_value;
+}
+
+#[total]
+pub fn stage_set(state: &mut WriteStep, value: u64)
+    ensures {
+        (state.new.committed_version ≡ state.old.committed_version)
+          × (state.new.committed_value ≡ state.old.committed_value)
+          × (state.new.staged_active ≡ state.old.staged_active)
+          × (state.new.staged_value ≡ cond state.old.staged_active value state.old.staged_value)
+    }
+{
+    if state.staged_active {
+        state.staged_value = value;
+    }
+}
+
+/// Readers only observe committed version states; staged mutations are never exposed.
+#[total]
+pub fn snapshot_read(state: &WriteStep) -> CommittedVersion
+    ensures { (result.version ≡ state.now.committed_version) × (result.value ≡ state.now.committed_value) }
+{
+    CommittedVersion { version: state.committed_version, value: state.committed_value }
+}
+
+#[total]
+pub fn commit_step(state: &mut WriteStep) -> CommittedVersion
+    ensures committed {
+        (state.old.staged_active ≡ true) → (state.old.committed_version < 18446744073709551615) →
+            (state.new.committed_version ≡ state.old.committed_version + 1)
+              × (state.new.committed_value ≡ state.old.staged_value)
+              × (state.new.staged_active ≡ false)
+              × (result.version ≡ state.new.committed_version)
+              × (result.value ≡ state.new.committed_value)
+    }
+    ensures idle {
+        (state.old.staged_active ≡ false) →
+            (state.new ≡ state.old)
+              × (result.version ≡ state.old.committed_version)
+              × (result.value ≡ state.old.committed_value)
+    }
+{
+    if state.staged_active && state.committed_version < 18446744073709551615 {
+        state.committed_version += 1;
+        state.committed_value = state.staged_value;
+        state.staged_active = false;
+    }
+    CommittedVersion { version: state.committed_version, value: state.committed_value }
+}
+
+#[total]
+pub fn abort_step(state: &mut WriteStep)
+    ensures {
+        (state.new.committed_version ≡ state.old.committed_version)
+          × (state.new.committed_value ≡ state.old.committed_value)
+          × (state.new.staged_active ≡ false)
+          × (state.new.staged_value ≡ state.old.committed_value)
+    }
+{
+    state.staged_active = false;
+    state.staged_value = state.committed_value;
+}
+
+// ---------------------------------------------------------------------------
+// (D) Pure cursor & HTTP helper parsing moved out of `server/`
+// ---------------------------------------------------------------------------
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub epoch: u64,
+    pub seq: u64,
+}
+
+pub const U64_MAX_TENTH: u64 = 1844674407370955161;
+
+/// Parses 1..=20 decimal ASCII digits into a `u64`, refusing overflow or non-digits.
+#[total]
+pub fn parse_u64_strict(text: &[u8]) -> Option<u64>
+    ensures { (n : ℕ) → result ≡ Some n → n ≡ specs.decimal 0 text.now }
+    ensures none { result ≡ None ↔ specs.u64_ok text.now ≡ false }
+{
+    if text.len() == 0 || text.len() > 20 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &b in text {
+        if b < 48 || b > 57 {
+            return None;
+        }
+        let digit = (b - 48) as u64;
+        if value > U64_MAX_TENTH || (value == U64_MAX_TENTH && digit > 5) {
+            return None;
+        }
+        value = value * 10 + digit;
+    }
+    Some(value)
+}
+
+/// Appends decimal ASCII digits of `n` (1..=20 digits, no leading zeros unless `n == 0`).
+#[total]
+pub fn push_u64_digits(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.digits n }
+{
+    let mut rev: Vec<u8> = Vec::new();
+    let mut v = n;
+    let mut fuel: u32 = 20;
+    while fuel > 0 {
+        if v < 10 {
+            rev.push(48 + v as u8);
+            fuel = 0;
+        } else {
+            rev.push(48 + (v % 10) as u8);
+            v = v / 10;
+            fuel -= 1;
+        }
+    }
+    let mut i = rev.len();
+    while i > 0 {
+        i -= 1;
+        out.push(rev[i]);
+    }
+}
+
+/// Formats `Cursor` as `EPOCH.SEQ`.
+#[total]
+pub fn format_cursor(c: Cursor) -> Vec<u8>
+    ensures { result ≡ specs.format_cursor c }
+{
+    let mut out = Vec::new();
+    push_u64_digits(&mut out, c.epoch);
+    out.push(46);
+    push_u64_digits(&mut out, c.seq);
+    out
+}
+
+/// Parses `EPOCH.SEQ` (two decimal `u64`s separated by a single `.`).
+#[total]
+pub fn parse_cursor(text: &[u8]) -> Option<Cursor>
+    ensures { (c : types.Cursor) → result ≡ Some c ↔ specs.cursor_ok text.now c ≡ true }
+    ensures none { result ≡ None ↔ specs.has_cursor text.now ≡ false }
+{
+    let mut dot: Option<usize> = None;
+    let mut i: usize = 0;
+    while i < text.len() {
+        if text[i] == 46 {
+            match dot {
+                Some(_) => return None,
+                None => dot = Some(i),
+            }
+        }
+        i += 1;
+    }
+    let at = match dot {
+        Some(pos) => pos,
+        None => return None,
+    };
+    let epoch = match parse_u64_strict(&text[0..at]) {
+        Some(v) => v,
+        None => return None,
+    };
+    let seq = match parse_u64_strict(&text[at + 1..text.len()]) {
+        Some(v) => v,
+        None => return None,
+    };
+    Some(Cursor { epoch, seq })
+}
+
+/// Code-level round-trip theorem: `parse_cursor (format_cursor c) ≡ Some c`.
+#[total]
+pub fn round_trip_cursor(c: Cursor) -> Option<Cursor>
+    ensures { result ≡ Some c }
+{
+    let formatted = format_cursor(c);
+    parse_cursor(formatted.as_slice())
+}
+
+#[total]
+fn is_ascii_ws(b: u8) -> bool
+    ensures { result ≡ specs.is_ws b }
+{
+    b == 32 || b == 9 || b == 13 || b == 10
+}
+
+/// Trims leading and trailing ASCII whitespace (` `, `\t`, `\r`, `\n`).
+#[total]
+pub fn trim_ascii(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim_ascii text.now }
+{
+    let mut start: usize = 0;
+    while start < text.len() && is_ascii_ws(text[start]) {
+        start += 1;
+    }
+    let mut end: usize = text.len();
+    while end > start && is_ascii_ws(text[end - 1]) {
+        end -= 1;
+    }
+    &text[start..end]
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct TargetSpans {
+    pub path_end: usize,
+    pub query_start: usize,
+    pub query_end: usize,
+}
+
+/// Splits a request target into `(path, query)` spans, dropping any `#fragment`.
+#[total]
+pub fn split_target_spans(target: &[u8]) -> TargetSpans
+    ensures { result ≡ specs.split_target_spec target.now }
+    ensures bounds {
+        (result.path_end ≤ result.query_start)
+          × (result.query_start ≤ result.query_end)
+          × (result.query_end ≤ length target.now)
+    }
+{
+    let mut end: usize = 0;
+    while end < target.len() && target[end] != 35 {
+        end += 1;
+    }
+    let mut q: usize = 0;
+    while q < end && target[q] != 63 {
+        q += 1;
+    }
+    if q < end {
+        TargetSpans { path_end: q, query_start: q + 1, query_end: end }
+    } else {
+        TargetSpans { path_end: end, query_start: end, query_end: end }
+    }
+}

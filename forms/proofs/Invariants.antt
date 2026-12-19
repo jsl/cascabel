@@ -1,0 +1,108 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.contracts use slice-iter-impl-Iterator-for-Iter-a-T-members
+from Rattle.cascabel_forms.crate.given use
+    plan-bytes_eq-given, plan-plan_index-given, plan-is_closed-given, plan-check_size-given,
+    check-flatten-given, check-eval_pair-given, check-compile_pair-given, check-compile-given,
+    check-client_accepts-given, island-decimal-given, island-island-given
+
+abbrev pub plan-bytes_eq {𝓁} : plan-bytes_eq-given {𝓁, _}
+plan-bytes_eq = record {
+  loop-i = λ now. now.i ≤ length now.a.now;
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub plan-plan_index {𝓁} : plan-plan_index-given {𝓁, _}
+plan-plan_index = record {
+  loop-k = λ now. now.k ≤ length now.fields.now;
+  loop-k-measure = λ now. length now.fields - now.k;
+}
+
+abbrev pub plan-is_closed {𝓁} : plan-is_closed-given {𝓁, _}
+plan-is_closed = record {
+  loop-stack = λ now. now.visited ≤ 4096;
+  loop-stack-measure = λ now. 4096 - now.visited;
+  loop-p = λ now. now.visited ≤ 4096;
+  loop-p-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.p-iterator;
+}
+
+abbrev pub plan-check_size {𝓁} : plan-check_size-given {𝓁, _}
+plan-check_size = record {
+  loop-stack = λ now. now.n ≤ 4096;
+  loop-stack-measure = λ now. 4096 - now.n;
+  loop-p = λ now. now.n ≤ 4096;
+  loop-p-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.p-iterator;
+}
+
+abbrev pub check-flatten {𝓁} : check-flatten-given {𝓁, _}
+check-flatten = record {
+  loop-stack = λ now. length now.rev ≤ 4096;
+  loop-stack-measure = λ now. 4096 - length now.rev;
+  loop-p = λ now. length now.rev ≤ 4096;
+  loop-p-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.p-iterator;
+  loop-p-in-Or = λ now. length now.rev ≤ 4096;
+  loop-p-in-Or-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.p-iterator;
+  loop-rev = λ now. ⊤;
+  loop-rev-measure = λ now. length now.rev;
+}
+
+abbrev pub check-eval_pair {𝓁} : check-eval_pair-given {𝓁, _}
+check-eval_pair = record {
+  loop-item = λ now. ⊤;
+  loop-item-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.item-iterator;
+  loop-j = λ now. now.j ≤ now.n.now;
+  loop-j-measure = λ now. now.n - now.j;
+  loop-j-in-Or = λ now. now.j ≤ now.n.now;
+  loop-j-in-Or-measure = λ now. now.n - now.j;
+}
+
+abbrev pub check-compile_pair {𝓁} : check-compile_pair-given {𝓁, _}
+check-compile_pair = record {
+  loop-item = λ now. ⊤;
+  loop-item-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.item-iterator;
+  loop-j = λ now. now.j ≤ now.n.now;
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub check-compile {𝓁} : check-compile-given {𝓁, _}
+check-compile = record {
+  loop-k = λ now. now.k ≤ length now.plan.now.fields;
+  loop-k-measure = λ now. length now.plan.fields - now.k;
+  loop-c = λ now. ⊤;
+  loop-c-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.c-iterator;
+  loop-n = λ now. ⊤;
+  loop-n-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.n-iterator;
+}
+
+abbrev pub check-client_accepts {𝓁} : check-client_accepts-given {𝓁, _}
+check-client_accepts = record {
+  loop-k = λ now. now.k ≤ length now.texts.now;
+  loop-k-measure = λ now. length now.texts - now.k;
+  loop-c = λ now. ⊤;
+  loop-c-measure = λ now. (slice-iter-impl-Iterator-for-Iter-a-T-members {𝓁} _).remaining.at_most now.c-iterator;
+}
+
+abbrev pub island-decimal {𝓁} : island-decimal-given {𝓁, _}
+island-decimal = record {
+  loop-v = λ now. ⊤;
+  loop-v-measure = λ now. now.v;
+  loop-digits = λ now. ⊤;
+  loop-digits-measure = λ now. length now.digits;
+}
+
+abbrev pub island-island {𝓁} : island-island-given {𝓁, _}
+island-island = record {
+  loop-f = λ now. ⊤;
+  loop-e = λ now. ⊤;
+  loop-e-2 = λ now. ⊤;
+  loop-e-3 = λ now. ⊤;
+  loop-e-then-not-is_update = λ now. ⊤;
+  loop-e-4 = λ now. ⊤;
+  loop-k = λ now. now.k ≤ length now.edits;
+}

@@ -1,0 +1,220 @@
+// Byte classes and small helpers. Every class is a total function equal to its spec in
+// specs/Lib.antt, and every "all bytes" check is equal to the spec's list predicate, so a type
+// whose constructor ran the check can carry the spec as its ghost invariant.
+
+use cascabel_core::{is_unreserved, lower};
+
+/// A visible ASCII character, `%x21-7E` (RFC 6749 Appendix A's VSCHAR): what codes, tokens,
+/// client ids and secrets are made of. No space, no control byte, nothing above 0x7E.
+#[total]
+pub fn is_vschar(b: u8) -> bool
+    ensures { result ≡ specs.is_vschar b }
+{
+    b >= 33 && b <= 126
+}
+
+/// Whether every byte is VSCHAR.
+#[total]
+pub fn all_vschar(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_vschar bytes.now }
+{
+    for &b in bytes {
+        if !is_vschar(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether every byte is RFC 3986 unreserved (`A-Z a-z 0-9 - . _ ~`): the alphabet of the
+/// PKCE verifier (RFC 7636 §4.1), and a superset of base64url's.
+#[total]
+pub fn all_unreserved(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_unreserved bytes.now }
+{
+    for &b in bytes {
+        if !is_unreserved(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A byte of a scope token (RFC 6749 §3.3): `%x21 / %x23-5B / %x5D-7E`, so no space, `"` or `\`.
+#[total]
+pub fn is_scope_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_scope_byte b }
+{
+    b == 33 || (b >= 35 && b <= 91) || (b >= 93 && b <= 126)
+}
+
+/// Whether every byte is a scope-token byte.
+#[total]
+pub fn all_scope_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_scope bytes.now }
+{
+    for &b in bytes {
+        if !is_scope_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether every byte is a scope-token byte or a space (the `scope` text of a response).
+#[total]
+pub fn all_scope_text(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_scope_text bytes.now }
+{
+    for &b in bytes {
+        if !(b == 32 || is_scope_byte(b)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A byte of a provider name: `a-z`, `0-9`, `_`.
+#[total]
+pub fn is_name_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_name_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+/// Whether `name` is a provider name: 1 to `MAX_NAME` name bytes.
+#[total]
+pub fn is_name(name: &[u8]) -> bool
+    ensures { result ≡ true → specs.all_name name.now ≡ true }
+    ensures short { result ≡ true → (0 < length name.now) × (length name.now ≤ types.MAX_NAME) }
+{
+    if name.len() == 0 || name.len() > crate::MAX_NAME {
+        return false;
+    }
+    all_name_bytes(name)
+}
+
+/// Whether every byte is a name byte.
+#[total]
+pub fn all_name_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_name bytes.now }
+{
+    for &b in bytes {
+        if !is_name_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A byte of a setting (environment variable) name: `A-Z`, `0-9`, `_`.
+#[total]
+pub fn is_setting_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_setting_byte b }
+{
+    (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+/// Whether every byte is a setting byte.
+#[total]
+pub fn all_setting_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_setting bytes.now }
+{
+    for &b in bytes {
+        if !is_setting_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `name` is a setting name: 1 to `MAX_SETTING` bytes of `A-Z 0-9 _`, starting with a
+/// letter (`GITHUB_CLIENT_SECRET`).
+#[total]
+pub fn is_setting(name: &[u8]) -> bool
+    ensures { result ≡ true → specs.all_setting name.now ≡ true }
+    ensures short { result ≡ true → (0 < length name.now) × (length name.now ≤ types.MAX_SETTING) }
+{
+    if name.len() == 0 || name.len() > crate::MAX_SETTING {
+        return false;
+    }
+    if name[0] < 65 || name[0] > 90 {
+        return false;
+    }
+    all_setting_bytes(name)
+}
+
+/// Whether `bytes` equals `literal` ignoring ASCII case (`literal` is lower case).
+#[total]
+pub fn eq_ignore_case(bytes: &[u8], literal: &[u8]) -> bool {
+    bytes.len() == literal.len() && starts_ignore_case(bytes, literal)
+}
+
+/// Whether `bytes` starts with `prefix` ignoring ASCII case (`prefix` is lower case).
+#[total]
+pub fn starts_ignore_case(bytes: &[u8], prefix: &[u8]) -> bool {
+    if bytes.len() < prefix.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len() {
+        if lower(bytes[i]) != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Appends `n` in decimal, without leading zeros.
+#[total]
+pub fn push_decimal(out: &mut Vec<u8>, n: u64) {
+    let mut p: u64 = 10000000000000000000;
+    let mut started = false;
+    let mut k: usize = 0;
+    while k < 20 {
+        let d = n / p % 10;
+        if d != 0 || started || p == 1 {
+            out.push(48 + d as u8);
+            started = true;
+        }
+        p = p / 10;
+        if p == 0 {
+            p = 1;
+        }
+        k += 1;
+    }
+}
+
+/// Appends `n` as 8 big-endian bytes.
+#[total]
+pub fn push_be8(out: &mut Vec<u8>, n: u64) {
+    out.push((n / 72057594037927936) as u8);
+    out.push((n / 281474976710656 % 256) as u8);
+    out.push((n / 1099511627776 % 256) as u8);
+    out.push((n / 4294967296 % 256) as u8);
+    out.push((n / 16777216 % 256) as u8);
+    out.push((n / 65536 % 256) as u8);
+    out.push((n / 256 % 256) as u8);
+    out.push((n % 256) as u8);
+}
+
+/// The 8 big-endian bytes at `at`, when there are 8 bytes there.
+#[total]
+pub fn read_be8(bytes: &[u8], at: usize) -> Option<u64> {
+    if at > bytes.len() || bytes.len() - at < 8 {
+        return None;
+    }
+    let hi = (bytes[at] as u64) * 16777216 + (bytes[at + 1] as u64) * 65536 + (bytes[at + 2] as u64) * 256 + bytes[at + 3] as u64;
+    let lo = (bytes[at + 4] as u64) * 16777216 + (bytes[at + 5] as u64) * 65536 + (bytes[at + 6] as u64) * 256 + bytes[at + 7] as u64;
+    Some(hi * 4294967296 + lo)
+}
+
+/// Appends `n` (below 65536) as 2 big-endian bytes.
+#[total]
+pub fn push_be2(out: &mut Vec<u8>, n: usize)
+    requires { n < 65536 }
+{
+    out.push((n / 256) as u8);
+    out.push((n % 256) as u8);
+}

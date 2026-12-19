@@ -1,0 +1,276 @@
+-- Lemmas and answers for form.rt (S5: show_field's text parses back with parse_field).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Forms ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌*◌, ◌-◌
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false, Bool, ◌/◌, ◌%◌, ◌++◌, ◌&&◌, cond, Some, None
+from native.Bool use eqb, ltb
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.db_schema.specs use field_ok, ty_of, val_of, int_ok, tbool, biased, not_real, is_empty_bytes, bytes_ok, unhex, hex_bytes, hexval, digit_byte, dec_int, bytes_eq, reads_typed, reads_field, reads_int, parses_back
+from Rattle.db_schema.types use def-FieldType, value-Value, def-FieldDef
+from native.List use length
+from RattleGenerated.Prelude use ℤ, Ok, ◌⊎◌
+from RattleIeee.Float use Float
+from std.Path use ap
+from RattleIntegers.Integer use pos, negsuc, ◌+ℤ◌
+from native.List use get_elem?
+from std.Option use some
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.core.specs.Lemmas.Numbers.Decimal use is_numeral
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.db_schema.crate.needs use form-parse_field-returns-clause-reads-goal, form-show_field-returns-goal
+
+-- `==` on text is the spec's byte equality.
+pub text_eq_bytes : (a b : List ℕ) → text_eq a b ≡ bytes_eq a b
+text_eq_bytes [] [] = refl
+text_eq_bytes [] (y ∷ ys) = refl
+text_eq_bytes (x ∷ xs) [] = refl
+text_eq_bytes (x ∷ xs) (y ∷ ys) = let ih = text_eq_bytes xs ys in grind
+
+pub list_cases : (l : List ℕ) → (l ≡ []) ⊎ (0 < length l)
+list_cases [] = inl refl
+list_cases (c ∷ cs) = inr omega
+
+-- ---- Round trips of the spec readings ----------------------------------------------------
+
+pub reads_pos : (n : ℕ) → n ≤ 9223372036854775807 → reads_int (of_natural n) (pos n)
+reads_pos n h = (n, inl (is_numeral n, h, refl))
+
+pub reads_neg : (n : ℕ) → n ≤ 9223372036854775807 → reads_int (45 ∷ of_natural (suc n)) (negsuc n)
+reads_neg n h = (suc n, inr ((of_natural (suc n), refl, is_numeral (suc n)), omega, grind only integers))
+
+pub each_bytes : (bs : List ℕ) → ((i x : ℕ) → get_elem? bs i ≡ some x → x < 256) → bytes_ok bs ≡ true
+each_bytes [] h = refl
+each_bytes (b ∷ bs) h =
+  let hb = h 0 b refl in
+  let ih = each_bytes bs (λ i x e. h (suc i) x e) in
+  grind
+
+pub hexval_digit : (d : ℕ) → d < 16 → hexval (digit_byte d) ≡ Some d
+hexval_digit d h = grind
+
+pub unhex_hex : (bs : List ℕ) → bytes_ok bs ≡ true → unhex (hex_bytes bs) ≡ Some bs
+unhex_hex [] h = refl
+unhex_hex (b ∷ bs) h =
+  let lt : b < 256 = grind in
+  let hi = hexval_digit (b / 16) omega in
+  let lo = hexval_digit (b % 16) omega in
+  let ih = unhex_hex bs grind in
+  let back : (b / 16) * 16 + b % 16 ≡ b = omega in
+  grind
+
+-- Text that is not "" in a nullable field is read by its type.
+pub typed_of : (n : Bool) (text : List ℕ) (t : def-FieldType) (v : value-Value)
+  → reads_field n text t v → (n ≡ false) ⊎ (0 < length text) → reads_typed t text v
+typed_of true [] t v h (inl e) = absurd grind
+typed_of true [] t v h (inr e) = absurd omega
+typed_of true (c ∷ cs) t v h nz = h
+typed_of false text t v h nz = h
+
+-- And back: such a text reads as its type says.
+pub field_of : (n : Bool) (text : List ℕ) (t : def-FieldType) (v : value-Value)
+  → (n ≡ false) ⊎ (0 < length text) → reads_typed t text v → reads_field n text t v
+field_of true [] t v (inl e) h = absurd grind
+field_of true [] t v (inr e) h = absurd omega
+field_of true (c ∷ cs) t v nz h = h
+field_of false text t v nz h = h
+
+pub numeral_long : (n : ℕ) → 0 < length (of_natural n)
+numeral_long n = elim (list_cases (of_natural n)) [
+  | inl e ↦ absurd ((is_numeral n).0 e)
+  | inr e ↦ e
+  ]
+
+pub form-parse_field-returns-clause-reads {𝓁} : form-parse_field-returns-clause-reads-goal {𝓁}
+form-parse_field-returns-clause-reads known = λ v h.
+  let text = known.args.text.now in
+  let f = known.args.field.now in
+  let nz : (f.nullable ≡ false) ⊎ (0 < length text) = elim known.if-is_empty.branch [
+    | inl way ↦ inl way.if-nullable.is
+    | inr way ↦ inr grind
+    ] in
+  let rt : reads_typed f.ty text v = typed_of f.nullable text f.ty v h nz in
+  elim known.match-ty-2.branch [
+  | inl way ↦
+      let same = way.as_bytes.ensures.same in
+      let int_case : (z : ℤ) → reads_int text z → v ≡ value-Value.Int z → known.match-ty-2.value ≡ Ok v = λ z r e.
+        let ok = way.parse_int.ensures.reads z (subst (λ x. reads_int x z) (sym same) r) in
+        elim way.match-parse_int.branch [
+        | inl w2 ↦ grind
+        | inr w2 ↦ absurd grind
+        ] in
+      elim way.in-Int.is [
+      | inl w ↦
+          let rt2 : reads_typed (def-FieldType.Int w.min w.max) text v = subst (λ t. reads_typed t text v) w.is rt in
+          int_case rt2.0 rt2.1 rt2.2
+      | inr w ↦
+          let rt2 : reads_typed (def-FieldType.Ref w.entity w.on_delete) text v = subst (λ t. reads_typed t text v) w.is rt in
+          int_case rt2.0 rt2.1 rt2.2
+      ]
+  | inr (inl way) ↦
+      let rt2 : reads_typed def-FieldType.Bool text v = subst (λ t. reads_typed t text v) way.in-Bool.is rt in
+      let t0 = text_eq_bytes text (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) in
+      let t1 = text_eq_bytes text (111 ∷ 110 ∷ []) in
+      let t2 = text_eq_bytes text (49 ∷ []) in
+      let t3 = text_eq_bytes text (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []) in
+      let t4 = text_eq_bytes text (111 ∷ 102 ∷ 102 ∷ []) in
+      let t5 = text_eq_bytes text (48 ∷ []) in
+      elim way.after-if-eq.branch [
+      | inl w ↦ elim w.after-if-eq-in-Bool.branch [
+          | inl x ↦ grind
+          | inr (inl x) ↦ grind
+          | inr (inr x) ↦ grind
+          ]
+      | inr (inl w) ↦ elim w.after-if-eq-else-eq-2.branch [
+          | inl x ↦ grind
+          | inr (inl x) ↦ grind
+          | inr (inr x) ↦ grind
+          ]
+      | inr (inr w) ↦ absurd grind
+      ]
+  | inr (inr (inl way)) ↦
+      absurd (subst (λ t. reads_typed t text v) way.in-Real-ty.is rt)
+  | inr (inr (inr (inl way))) ↦ elim way.in-Text-ty.is [
+      | inl w ↦
+          let rt2 : v ≡ value-Value.Text text = subst (λ t. reads_typed t text v) w.is rt in
+          grind (way.from.ensures.value)
+      | inr w ↦
+          let rt2 : v ≡ value-Value.Text text = subst (λ t. reads_typed t text v) w.is rt in
+          grind (way.from.ensures.value)
+      ]
+  | inr (inr (inr (inr way))) ↦
+      let rt2 : reads_typed (def-FieldType.Blob way.in-Blob.max_len) text v = subst (λ t. reads_typed t text v) way.in-Blob.is rt in
+      let same = way.as_bytes-in-Blob.ensures.same in
+      let p = way.parse_hex.ensures.value in
+      elim way.match-parse_hex.branch [
+      | inl w2 ↦ grind
+      | inr w2 ↦ absurd grind
+      ]
+  ]
+
+
+-- ---- show_field, case by case -------------------------------------------------------------
+
+pub finish : (f : def-FieldDef) (r text : List ℕ) (v : value-Value) → r ≡ text
+  → (f.nullable ≡ false) ⊎ (0 < length text) → reads_typed f.ty text v → parses_back f r v
+finish f r text v e nz rt = subst (λ x. reads_field f.nullable x f.ty v) (sym e) (field_of f.nullable text f.ty v nz rt)
+
+pub reads_dec : (z : ℤ) → ((n : ℕ) → z ≡ pos n → n ≤ 9223372036854775807) → ((n : ℕ) → z ≡ negsuc n → n ≤ 9223372036854775807)
+  → reads_int (dec_int z) z × (0 < length (dec_int z))
+reads_dec (pos n) hp hn = (reads_pos n (hp n refl), numeral_long n)
+reads_dec (negsuc n) hp hn = (reads_neg n (hn n refl), omega)
+
+pub int_ty : (t : def-FieldType) (n : Bool) (z : ℤ) → field_ok (ty_of t) n (val_of (value-Value.Int z)) ≡ true
+  → (t ≡ def-FieldType.Bool → ⊥) → reads_int (dec_int z) z → reads_typed t (dec_int z) (value-Value.Int z)
+int_ty (def-FieldType.Int a c) n z fo nb r = (z, r, refl)
+int_ty def-FieldType.Bool n z fo nb r = absurd (nb refl)
+int_ty def-FieldType.Real n z fo nb r = absurd grind
+int_ty (def-FieldType.Text a c) n z fo nb r = absurd grind
+int_ty (def-FieldType.Blob m) n z fo nb r = absurd grind
+int_ty (def-FieldType.Enum ns) n z fo nb r = absurd grind
+int_ty (def-FieldType.Ref e d) n z fo nb r = (z, r, refl)
+
+pub bool_one : (z : ℤ) → int_ok tbool (biased z) ≡ true → (z ≡ pos 0 → ⊥) → z ≡ pos 1
+bool_one (pos zero) h nz = absurd (nz refl)
+bool_one (pos (suc zero)) h nz = refl
+bool_one (pos (suc (suc n))) h nz = absurd grind
+bool_one (negsuc n) h nz = absurd grind
+
+pub real_ty : (t : def-FieldType) (n : Bool) (x : Float) → field_ok (ty_of t) n (val_of (value-Value.Real x)) ≡ true
+  → not_real t → ⊥
+real_ty (def-FieldType.Int a c) n x fo nr = absurd grind
+real_ty def-FieldType.Bool n x fo nr = absurd grind
+real_ty def-FieldType.Real n x fo nr = nr
+real_ty (def-FieldType.Text a c) n x fo nr = absurd grind
+real_ty (def-FieldType.Blob m) n x fo nr = absurd grind
+real_ty (def-FieldType.Enum ns) n x fo nr = absurd grind
+real_ty (def-FieldType.Ref e d) n x fo nr = absurd grind
+
+pub text_ty : (t : def-FieldType) (n : Bool) (s : List ℕ) → field_ok (ty_of t) n (val_of (value-Value.Text s)) ≡ true
+  → reads_typed t s (value-Value.Text s)
+text_ty (def-FieldType.Int a c) n s fo = absurd grind
+text_ty def-FieldType.Bool n s fo = absurd grind
+text_ty def-FieldType.Real n s fo = absurd grind
+text_ty (def-FieldType.Text a c) n s fo = refl
+text_ty (def-FieldType.Blob m) n s fo = absurd grind
+text_ty (def-FieldType.Enum ns) n s fo = refl
+text_ty (def-FieldType.Ref e d) n s fo = absurd grind
+
+pub blob_ty : (t : def-FieldType) (n : Bool) (bs : List ℕ) → field_ok (ty_of t) n (val_of (value-Value.Blob bs)) ≡ true
+  → bytes_ok bs ≡ true → reads_typed t (hex_bytes bs) (value-Value.Blob bs)
+blob_ty (def-FieldType.Int a c) n bs fo ok = absurd grind
+blob_ty def-FieldType.Bool n bs fo ok = absurd grind
+blob_ty def-FieldType.Real n bs fo ok = absurd grind
+blob_ty (def-FieldType.Text a c) n bs fo ok = absurd grind
+blob_ty (def-FieldType.Blob m) n bs fo ok = (bs, unhex_hex bs ok, refl)
+blob_ty (def-FieldType.Enum ns) n bs fo ok = absurd grind
+blob_ty (def-FieldType.Ref e d) n bs fo ok = absurd grind
+
+-- Empty bytes are shown as "", which a nullable field reads as Null: S5 excludes that case.
+pub nz_text : (n : Bool) (str : List ℕ) → (n && is_empty_bytes (value-Value.Text str)) ≡ false → (n ≡ false) ⊎ (0 < length str)
+nz_text true [] h = absurd grind
+nz_text true (c ∷ cs) h = inr omega
+nz_text false str h = inl refl
+
+pub nz_blob : (n : Bool) (bs : List ℕ) → (n && is_empty_bytes (value-Value.Blob bs)) ≡ false → (n ≡ false) ⊎ (0 < length (hex_bytes bs))
+nz_blob true [] h = absurd grind
+nz_blob true (c ∷ cs) h = inr omega
+nz_blob false bs h = inl refl
+
+pub form-show_field-returns {𝓁} : form-show_field-returns-goal {𝓁}
+form-show_field-returns known = λ fo nr ne.
+  let f = known.args.field.now in
+  let v = known.args.value.now in
+  elim known.match-value.branch [
+  | inl way ↦
+      let rr : known.match-value.value ≡ [] = grind in
+      let nn : f.nullable ≡ true = grind in
+      subst (λ x. reads_field f.nullable x f.ty v) (sym rr)
+        (subst (λ n. reads_field n [] f.ty v) (sym nn) way.in-Null.is)
+  | inr (inl way) ↦
+      let z = way.in-Int.field-0 in
+      let vz : v ≡ value-Value.Int z = way.in-Int.is in
+      let fz : field_ok (ty_of f.ty) f.nullable (val_of (value-Value.Int z)) ≡ true = subst (λ w. field_ok (ty_of f.ty) f.nullable (val_of w) ≡ true) vz fo in
+      elim way.match-ty.branch [
+      | inl w ↦
+          let tb : f.ty ≡ def-FieldType.Bool = w.in-Bool.is in
+          elim w.if-v-eq0.branch [
+          | inl x ↦
+              let txt : known.match-value.value ≡ (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []) = grind (w.from.ensures.value) in
+              let rt : reads_typed def-FieldType.Bool (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []) v = (pos 0, refl, vz ∙ ap value-Value.Int x.if-v-eq0.is) in
+              finish f known.match-value.value (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []) v txt (inr omega) (subst (λ t. reads_typed t (102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []) v) (sym tb) rt)
+          | inr x ↦
+              let one : z ≡ pos 1 = bool_one z grind x.if-v-eq0.is in
+              let txt : known.match-value.value ≡ (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) = grind (w.from.ensures.value) in
+              let rt : reads_typed def-FieldType.Bool (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) v = (pos 1, refl, vz ∙ ap value-Value.Int one) in
+              finish f known.match-value.value (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) v txt (inr omega) (subst (λ t. reads_typed t (116 ∷ 114 ∷ 117 ∷ 101 ∷ []) v) (sym tb) rt)
+          ]
+      | inr w ↦
+          let nb : f.ty ≡ def-FieldType.Bool → ⊥ = λ e. absurd grind in
+          let rd = reads_dec z (λ n e. grind (way.ranges-v.v, e)) (λ n e. grind (way.ranges-v.v, e)) in
+          let txt : known.match-value.value ≡ dec_int z = grind in
+          let rt = int_ty f.ty f.nullable z fz nb rd.0 in
+          finish f known.match-value.value (dec_int z) v txt (inr rd.1) (subst (λ w2. reads_typed f.ty (dec_int z) w2) (sym vz) rt)
+      ]
+  | inr (inr (inl way)) ↦
+      let x = way.in-Real.field-0 in
+      absurd (real_ty f.ty f.nullable x (subst (λ w. field_ok (ty_of f.ty) f.nullable (val_of w) ≡ true) way.in-Real.is fo) nr)
+  | inr (inr (inr (inl way))) ↦
+      let str = way.in-Text.field-0 in
+      let vs : v ≡ value-Value.Text str = way.in-Text.is in
+      let fs : field_ok (ty_of f.ty) f.nullable (val_of (value-Value.Text str)) ≡ true = subst (λ w. field_ok (ty_of f.ty) f.nullable (val_of w) ≡ true) vs fo in
+      let txt : known.match-value.value ≡ str = grind (way.clone.ensures.value) in
+      let nz = nz_text f.nullable str (subst (λ w. (f.nullable && is_empty_bytes w) ≡ false) vs ne) in
+      finish f known.match-value.value str v txt nz (subst (λ w. reads_typed f.ty str w) (sym vs) (text_ty f.ty f.nullable str fs))
+  | inr (inr (inr (inr way))) ↦
+      let bs = way.in-Blob.field-0 in
+      let vb : v ≡ value-Value.Blob bs = way.in-Blob.is in
+      let fb : field_ok (ty_of f.ty) f.nullable (val_of (value-Value.Blob bs)) ≡ true = subst (λ w. field_ok (ty_of f.ty) f.nullable (val_of w) ≡ true) vb fo in
+      let dr : way.deref.result.now ≡ bs = grind (way.deref.ensures.value) in
+      let ok : bytes_ok bs ≡ true = each_bytes bs (λ i y e. way.deref.range-items i y (subst (λ l. get_elem? l i ≡ some y) (sym dr) e)) in
+      let txt : known.match-value.value ≡ hex_bytes bs = grind in
+      let nz = nz_blob f.nullable bs (subst (λ w. (f.nullable && is_empty_bytes w) ≡ false) vb ne) in
+      finish f known.match-value.value (hex_bytes bs) v txt nz (subst (λ w. reads_typed f.ty (hex_bytes bs) w) (sym vb) (blob_ty f.ty f.nullable bs fb ok))
+  ]

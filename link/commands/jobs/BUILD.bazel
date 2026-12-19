@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "cascabel_delivery_jobs",
+    deps = [
+        "//link/commands:cascabel_delivery",
+        "//jobs/worker:cascabel_jobs_worker",
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

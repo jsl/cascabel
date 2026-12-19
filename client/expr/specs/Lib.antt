@@ -1,0 +1,1541 @@
+-- Specs for client_expr: the twins of DESIGN.md §4.5 (`clamp`, the §6.2
+-- operators, `name_ok`, `eval_node`, `eval_all`, `step`, `active`,
+-- `render`, `well_formed`), as plain data and structural recursion.
+--
+-- The island is described here by SPEC-SIDE data (`SNode`, `SValue`, `STok`,
+-- ...), not by the Rust types: tags and attribute names are their name bytes,
+-- `Href`s their bytes, ids their name bytes. The embed section at the end
+-- maps the Rust values (`Checked`, `Value`, `Shape`, ...) to this data.
+-- Contracts in src/lib.rt and src/wire.rt name these as `specs.NAME`.
+--
+-- STATUS: elaborated by the Rattle build of //client/expr:client_expr; which
+-- contracts stated through it are proved is in ../PROOF-STATUS.md.
+
+pub mod Facts
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_xor, cond, eqb, false, leb, length, ltb, not, pos, true, ℕ, ℤ,
+    ◌%◌, ◌&&◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌*◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌, ◌≤◌, ◌<◌, ◌≡◌
+from RattleIntegers.Integer use ◌/ℤ◌, ◌%ℤ◌, eqb_ℤ, leb_ℤ, neg_ℤ, negsuc, magnitude
+from native.List use get_or, get_elem?
+use Rattle.cascabel_core.specs as core
+use Rattle.client_expr.types as types
+from Rattle.cascabel_core.types use AttrName
+from Rattle.client_expr.types use Value, Ty, Arg, Node, UnOp, BinOp, FieldDecl, SetSpec, Arm, Checked, Message, EffectSpec, SubSpec,
+    IssueText, MsgDecl, Payload, CallSpec, ListenSpec, Frame, Token, AttrSpec, Name, OpenElem, wire-Shape, wire-FieldShape, wire-Bound, wire-ProcSig
+from native.List use take, drop
+
+-- ---------------------------------------------------------------------------
+-- Integers (§6.2): safe integers, saturating
+-- ---------------------------------------------------------------------------
+
+pub from RattleIntegers.Integer use magnitude
+
+abbrev pub max_int : ℤ
+max_int = pos 9007199254740991
+
+abbrev pub clamp : ℤ → ℤ
+clamp x = cond (leb_ℤ x max_int) (cond (leb_ℤ (neg_ℤ max_int) x) x (neg_ℤ max_int)) max_int
+
+abbrev pub in_range : ℤ → Bool
+in_range x = leb_ℤ x max_int && leb_ℤ (neg_ℤ max_int) x
+
+abbrev pub ltb_ℤ : ℤ → ℤ → Bool
+ltb_ℤ a b = not (leb_ℤ b a)
+
+abbrev pub op_add : ℤ → ℤ → ℤ
+op_add a b = clamp (clamp a +ℤ clamp b)
+
+abbrev pub op_sub : ℤ → ℤ → ℤ
+op_sub a b = clamp (clamp a -ℤ clamp b)
+
+abbrev pub op_mul : ℤ → ℤ → ℤ
+op_mul a b = clamp (clamp a *ℤ clamp b)
+
+-- Truncating; `x / 0 = 0` and `x % 0 = 0` (stated, not left to ℕ's `/ 0`).
+abbrev pub op_div : ℤ → ℤ → ℤ
+op_div a b = cond (eqb_ℤ (clamp b) (pos 0)) (pos 0) (clamp a /ℤ clamp b)
+
+abbrev pub op_rem : ℤ → ℤ → ℤ
+op_rem a b = cond (eqb_ℤ (clamp b) (pos 0)) (pos 0) (clamp a %ℤ clamp b)
+
+abbrev pub op_neg : ℤ → ℤ
+op_neg a = neg_ℤ (clamp a)
+
+abbrev pub op_min : ℤ → ℤ → ℤ
+op_min a b = cond (leb_ℤ (clamp a) (clamp b)) (clamp a) (clamp b)
+
+abbrev pub op_max : ℤ → ℤ → ℤ
+op_max a b = cond (leb_ℤ (clamp a) (clamp b)) (clamp b) (clamp a)
+
+-- Decimal digits of a natural number, most significant first. `fuel` bounds
+-- the recursion structurally; 20 digits cover every `u64`.
+abbrev pub digits_fuel : ℕ → ℕ → List ℕ → List ℕ
+digits_fuel zero _ acc = acc
+digits_fuel (suc f) n acc = cond (ltb n 10) ((48 + n) ∷ acc) (digits_fuel f (n / 10) ((48 + n % 10) ∷ acc))
+
+abbrev pub digits : ℕ → List ℕ
+digits n = digits_fuel 20 n []
+
+-- `Show`: as JavaScript's `String(n)` on a safe integer.
+abbrev pub show_z : ℤ → List ℕ
+show_z (pos n) = digits n
+show_z (negsuc n) = 45 ∷ digits (suc n)
+
+abbrev pub show : ℤ → List ℕ
+show x = show_z (clamp x)
+
+abbrev pub pad2_nat : ℕ → List ℕ
+pad2_nat n = cond (ltb n 10) (48 ∷ digits n) (digits n)
+
+-- `Pad2`: at least two digits, `-` in front of a negative.
+abbrev pub pad2_z : ℤ → List ℕ
+pad2_z (pos n) = pad2_nat n
+pad2_z (negsuc n) = 45 ∷ pad2_nat (suc n)
+
+abbrev pub pad2 : ℤ → List ℕ
+pad2 x = pad2_z (clamp x)
+
+-- ---------------------------------------------------------------------------
+-- Names
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_lower : ℕ → Bool
+is_lower b = leb 97 b && leb b 122
+
+abbrev pub name_rest_ok : List ℕ → Bool
+name_rest_ok [] = true
+name_rest_ok (b ∷ rest) = (is_lower b || (leb 48 b && leb b 57) || eqb b 95) && name_rest_ok rest
+
+-- 1 to 32 bytes, first `a-z`, then `a-z 0-9 _`.
+abbrev pub name_ok : List ℕ → Bool
+name_ok [] = false
+name_ok (b ∷ rest) = is_lower b && name_rest_ok rest && leb (length rest) 31
+
+abbrev pub bytes_eq : List ℕ → List ℕ → Bool
+bytes_eq [] [] = true
+bytes_eq [] (_ ∷ _) = false
+bytes_eq (_ ∷ _) [] = false
+bytes_eq (a ∷ xs) (b ∷ ys) = eqb a b && bytes_eq xs ys
+
+-- ---------------------------------------------------------------------------
+-- The island, spec side
+-- ---------------------------------------------------------------------------
+
+pub data STy : Type 0 where
+  t_int : STy
+  t_bool : STy
+  t_str : STy
+  t_ints : STy
+  t_strs : STy
+
+abbrev pub ty_eq : STy → STy → Bool
+ty_eq t_int t_int = true
+ty_eq t_bool t_bool = true
+ty_eq t_str t_str = true
+ty_eq t_ints t_ints = true
+ty_eq t_strs t_strs = true
+ty_eq _ _ = false
+
+pub data SValue : Type 0 where
+  v_int : ℤ → SValue
+  v_bool : Bool → SValue
+  v_str : List ℕ → SValue
+  v_ints : List ℤ → SValue
+  v_strs : List (List ℕ) → SValue
+
+-- `a_rec`: a record payload, positional in the message's shape order.
+-- `a_err`: a procedure error, its code and its issues as (field, message).
+pub data SArg : Type 0 where
+  a_none : SArg
+  a_int : ℤ → SArg
+  a_str : List ℕ → SArg
+  a_rec : List SValue → SArg
+  a_err : ℤ → List (List ℕ × List ℕ) → SArg
+
+pub data SUn : Type 0 where
+  u_not : SUn
+  u_neg : SUn
+  u_show : SUn
+  u_pad2 : SUn
+  u_is_empty : SUn
+  u_len : SUn
+  u_utf8_len : SUn
+  u_is_int : SUn
+  u_to_int : SUn
+
+pub data SBin : Type 0 where
+  b_add : SBin
+  b_sub : SBin
+  b_mul : SBin
+  b_div : SBin
+  b_rem : SBin
+  b_min : SBin
+  b_max : SBin
+  b_lt : SBin
+  b_le : SBin
+  b_gt : SBin
+  b_ge : SBin
+  b_eq : SBin
+  b_ne : SBin
+  b_and : SBin
+  b_or : SBin
+  b_concat : SBin
+  b_push : SBin
+  b_remove_at : SBin
+  b_nth : SBin
+
+pub data SNode : Type 0 where
+  n_int : ℤ → SNode
+  n_bool : Bool → SNode
+  n_str : ℕ → SNode
+  n_empty_ints : SNode
+  n_empty_strs : SNode
+  n_field : ℕ → SNode
+  n_now : SNode
+  n_arg_int : SNode
+  n_arg_str : SNode
+  n_item_int : SNode
+  n_item_str : SNode
+  n_index : SNode
+  n_un : SUn → ℕ → SNode
+  n_bin : SBin → ℕ → ℕ → SNode
+  n_if : ℕ → ℕ → ℕ → SNode
+  -- `RecInt` .. `RecStrs`: the field (a strings index) of a record payload, at a type
+  n_rec : STy → ℕ → SNode
+  n_err_code : SNode
+  n_err_issue : ℕ → SNode
+
+-- ---------------------------------------------------------------------------
+-- Typed reads: the wrong variant reads as the type's default
+-- ---------------------------------------------------------------------------
+
+abbrev pub as_int : SValue → ℤ
+as_int (v_int n) = clamp n
+as_int _ = pos 0
+
+abbrev pub as_bool : SValue → Bool
+as_bool (v_bool b) = b
+as_bool _ = false
+
+abbrev pub as_str : SValue → List ℕ
+as_str (v_str s) = s
+as_str _ = []
+
+abbrev pub value_ty : SValue → STy
+value_ty (v_int _) = t_int
+value_ty (v_bool _) = t_bool
+value_ty (v_str _) = t_str
+value_ty (v_ints _) = t_ints
+value_ty (v_strs _) = t_strs
+
+abbrev pub default_value : STy → SValue
+default_value t_int = v_int (pos 0)
+default_value t_bool = v_bool false
+default_value t_str = v_str []
+default_value t_ints = v_ints []
+default_value t_strs = v_strs []
+
+abbrev pub clamp_all : List ℤ → List ℤ
+clamp_all [] = []
+clamp_all (x ∷ xs) = clamp x ∷ clamp_all xs
+
+abbrev pub clamp_value : SValue → SValue
+clamp_value (v_int n) = v_int (clamp n)
+clamp_value (v_ints xs) = v_ints (clamp_all xs)
+clamp_value v = v
+
+abbrev pub list_len : SValue → ℕ
+list_len (v_ints xs) = length xs
+list_len (v_strs xs) = length xs
+list_len _ = 0
+
+-- The k-th element of a list as a scalar (`Int 0` if out of range or not a list).
+abbrev pub list_item : SValue → ℕ → SValue
+list_item (v_ints xs) k = v_int (clamp (get_or xs k (pos 0)))
+list_item (v_strs xs) k = v_str (get_or xs k [])
+list_item _ _ = v_int (pos 0)
+
+abbrev pub value_eq : SValue → SValue → Bool
+value_eq (v_int x) (v_int y) = eqb_ℤ (clamp x) (clamp y)
+value_eq (v_bool x) (v_bool y) = cond x y (not y)
+value_eq (v_str x) (v_str y) = bytes_eq x y
+value_eq _ _ = false
+
+abbrev pub remove_at : {A : Type 0} → List A → ℕ → List A
+remove_at [] _ = []
+remove_at (x ∷ xs) zero = xs
+remove_at (x ∷ xs) (suc i) = x ∷ remove_at xs i
+
+-- `Push` appends; `RemoveAt` and `Nth` take an Int index (negative: out of range).
+abbrev pub list_push : SValue → SValue → SValue
+list_push (v_ints xs) x = v_ints (xs ++ (as_int x ∷ []))
+list_push (v_strs xs) x = v_strs (xs ++ (as_str x ∷ []))
+list_push v _ = v
+
+abbrev pub list_remove_z : SValue → ℤ → SValue
+list_remove_z (v_ints xs) (pos i) = v_ints (remove_at xs i)
+list_remove_z (v_strs xs) (pos i) = v_strs (remove_at xs i)
+list_remove_z v _ = v
+
+-- `list_remove`'s loop: keep each element whose position `j` is not `i`.
+abbrev pub rm_from : {A : Type 0} → ℕ → ℤ → List A → List A
+rm_from j i [] = []
+rm_from j i (x ∷ xs) = cond (eqb_ℤ (pos j) i) (rm_from (suc j) i xs) (x ∷ rm_from (suc j) i xs)
+
+abbrev pub list_nth_z : SValue → ℤ → SValue
+list_nth_z (v_strs xs) (pos i) = v_str (get_or xs i [])
+list_nth_z (v_strs xs) (negsuc _) = v_str []
+list_nth_z v (pos i) = cond (ltb i (list_len v)) (list_item v i) (v_int (pos 0))
+list_nth_z _ (negsuc _) = v_int (pos 0)
+
+-- ---------------------------------------------------------------------------
+-- The evaluator twins
+-- ---------------------------------------------------------------------------
+
+-- ---------------------------------------------------------------------------
+-- DESIGN-SERVER-CALLS.md §3.4: the string operators. Bytes are UTF-8.
+-- STATUS: type-checked by the standalone antt and compared by `refl` with the
+-- Rust code on the str_ops examples; nothing is proved for all inputs.
+-- ---------------------------------------------------------------------------
+
+-- `Utf8Len`: the byte count, clamped to MAX_INT.
+abbrev pub utf8_len : List ℕ → ℤ
+utf8_len s = clamp (pos (length s))
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (b ∷ rest) = is_digit b && all_digits rest
+
+-- 1 to 15 (MAX_INT_DIGITS) ASCII digits.
+abbrev pub digits_ok : List ℕ → Bool
+digits_ok s = all_digits s && leb 1 (length s) && leb (length s) 15
+
+-- The length of the sign: 1 for a leading `-`, else 0.
+abbrev pub sign_len : List ℕ → ℕ
+sign_len [] = 0
+sign_len (b ∷ rest) = cond (eqb b 45) 1 0
+
+-- `IsInt`: exactly `-?[0-9]{1,15}`.
+abbrev pub is_int_text : List ℕ → Bool
+is_int_text [] = false
+is_int_text (b ∷ rest) = cond (eqb b 45) (digits_ok rest) (digits_ok (b ∷ rest))
+
+abbrev pub digits_value : ℕ → List ℕ → ℕ
+digits_value acc [] = acc
+digits_value acc (b ∷ rest) = digits_value (acc * 10 + (b - 48)) rest
+
+-- `ToInt`: the decimal value if `is_int_text`, else 0; `-0` is 0.
+abbrev pub to_int_text : List ℕ → ℤ
+to_int_text [] = pos 0
+to_int_text (b ∷ rest) =
+    cond (is_int_text (b ∷ rest))
+      (cond (eqb b 45) (neg_ℤ (pos (digits_value 0 rest))) (pos (digits_value 0 (b ∷ rest))))
+      (pos 0)
+
+abbrev pub eval_un : SUn → SValue → SValue
+eval_un u_not x = v_bool (not (as_bool x))
+eval_un u_neg x = v_int (op_neg (as_int x))
+eval_un u_show x = v_str (show (as_int x))
+eval_un u_pad2 x = v_str (pad2 (as_int x))
+eval_un u_is_empty x = v_bool (eqb (length (as_str x)) 0)
+eval_un u_len x = v_int (clamp (pos (list_len x)))
+eval_un u_utf8_len x = v_int (utf8_len (as_str x))
+eval_un u_is_int x = v_bool (is_int_text (as_str x))
+eval_un u_to_int x = v_int (to_int_text (as_str x))
+
+abbrev pub eval_bin : SBin → SValue → SValue → SValue
+eval_bin b_add x y = v_int (op_add (as_int x) (as_int y))
+eval_bin b_sub x y = v_int (op_sub (as_int x) (as_int y))
+eval_bin b_mul x y = v_int (op_mul (as_int x) (as_int y))
+eval_bin b_div x y = v_int (op_div (as_int x) (as_int y))
+eval_bin b_rem x y = v_int (op_rem (as_int x) (as_int y))
+eval_bin b_min x y = v_int (op_min (as_int x) (as_int y))
+eval_bin b_max x y = v_int (op_max (as_int x) (as_int y))
+eval_bin b_lt x y = v_bool (ltb_ℤ (as_int x) (as_int y))
+eval_bin b_le x y = v_bool (leb_ℤ (as_int x) (as_int y))
+eval_bin b_gt x y = v_bool (ltb_ℤ (as_int y) (as_int x))
+eval_bin b_ge x y = v_bool (leb_ℤ (as_int y) (as_int x))
+eval_bin b_eq x y = v_bool (value_eq x y)
+eval_bin b_ne x y = v_bool (not (value_eq x y))
+eval_bin b_and x y = v_bool (as_bool x && as_bool y)
+eval_bin b_or x y = v_bool (as_bool x || as_bool y)
+eval_bin b_concat x y = v_str (as_str x ++ as_str y)
+eval_bin b_push x y = list_push x y
+eval_bin b_remove_at x y = list_remove_z x (as_int y)
+eval_bin b_nth x y = list_nth_z x (as_int y)
+
+-- Field `f` of the model as its declared type (`types` are the fields' types).
+abbrev pub read_field : List STy → List SValue → ℕ → SValue
+read_field types model f =
+    cond (ltb f (length types))
+      (cond (ty_eq (value_ty (get_or model f (v_int (pos 0)))) (get_or types f t_int))
+         (clamp_value (get_or model f (v_int (pos 0))))
+         (default_value (get_or types f t_int)))
+      (v_int (pos 0))
+
+-- A record message's shape as (field name, type) pairs, in order.
+abbrev pub SShape : Type 0
+SShape = List (List ℕ × STy)
+
+-- `Shape::index_of`: the first field with that name, from position `i`.
+abbrev pub index_from : ℕ → SShape → List ℕ → Option ℕ
+index_from i [] name = None
+index_from i (f ∷ fs) name = cond (bytes_eq f.0 name) (Some i) (index_from (suc i) fs name)
+
+abbrev pub field_ty_at : SShape → ℕ → Option STy
+field_ty_at [] i = None
+field_ty_at (f ∷ fs) zero = Some f.1
+field_ty_at (f ∷ fs) (suc i) = field_ty_at fs i
+
+abbrev pub ty_is : Option STy → STy → Bool
+ty_is None want = false
+ty_is (Some t) want = ty_eq t want
+
+-- `rec_value`'s choice once the field is found at `i`: the value there if the
+-- shape and the value both have type `want` (ints clamped), else the default.
+abbrev pub rec_pick : SShape → List SValue → STy → Option ℕ → SValue
+rec_pick fs vs want None = default_value want
+rec_pick fs vs want (Some i) =
+    cond (ty_is (field_ty_at fs i) want && ltb i (length vs)
+            && ty_eq (value_ty (get_or vs i (v_int (pos 0)))) want)
+      (clamp_value (get_or vs i (v_int (pos 0))))
+      (default_value want)
+
+-- A `Rec*` node: field `strs[s]` of a record payload whose message has shape
+-- `rs` (`None`: no record message, or the shape is unknown).
+abbrev pub rec_value : Option SShape → List (List ℕ) → SArg → ℕ → STy → SValue
+rec_value None strs arg s want = default_value want
+rec_value (Some fs) strs (a_rec vs) s want =
+    cond (ltb s (length strs)) (rec_pick fs vs want (index_from 0 fs (get_or strs s []))) (default_value want)
+rec_value (Some fs) strs _ s want = default_value want
+
+abbrev pub err_code_of : SArg → ℤ
+err_code_of (a_err code _) = clamp code
+err_code_of _ = pos 0
+
+-- The message of the first issue on `name`, or empty.
+abbrev pub issue_on : List (List ℕ × List ℕ) → List ℕ → List ℕ
+issue_on [] name = []
+issue_on (i ∷ rest) name = cond (bytes_eq i.0 name) i.1 (issue_on rest name)
+
+abbrev pub err_issue : List (List ℕ) → SArg → ℕ → List ℕ
+err_issue strs (a_err _ issues) s = cond (ltb s (length strs)) (issue_on issues (get_or strs s [])) []
+err_issue strs _ s = []
+
+-- One node, given the strings table, the fields' types, the model, the
+-- message (`now`, `arg`, the shape `rs` of a record payload), the Each item
+-- and index, and the earlier values.
+abbrev pub eval_node : List (List ℕ) → List STy → List SValue → ℤ → SArg → Option SShape → SValue → ℤ → List SValue → SNode → SValue
+eval_node strs tys model now arg rs item index vals (n_int n) = v_int (clamp n)
+eval_node strs tys model now arg rs item index vals (n_bool b) = v_bool b
+eval_node strs tys model now arg rs item index vals (n_str s) = v_str (get_or strs s [])
+eval_node strs tys model now arg rs item index vals n_empty_ints = v_ints []
+eval_node strs tys model now arg rs item index vals n_empty_strs = v_strs []
+eval_node strs tys model now arg rs item index vals (n_field f) = read_field tys model f
+eval_node strs tys model now arg rs item index vals n_now = v_int (clamp now)
+eval_node strs tys model now (a_int n) rs item index vals n_arg_int = v_int (clamp n)
+eval_node strs tys model now _ rs item index vals n_arg_int = v_int (pos 0)
+eval_node strs tys model now (a_str s) rs item index vals n_arg_str = v_str s
+eval_node strs tys model now _ rs item index vals n_arg_str = v_str []
+eval_node strs tys model now arg rs item index vals n_item_int = v_int (as_int item)
+eval_node strs tys model now arg rs item index vals n_item_str = v_str (as_str item)
+eval_node strs tys model now arg rs item index vals n_index = v_int (clamp index)
+eval_node strs tys model now arg rs item index vals (n_rec t s) = rec_value rs strs arg s t
+eval_node strs tys model now arg rs item index vals n_err_code = v_int (err_code_of arg)
+eval_node strs tys model now arg rs item index vals (n_err_issue s) = v_str (err_issue strs arg s)
+eval_node strs tys model now arg rs item index vals (n_un op a) = eval_un op (get_or vals a (v_int (pos 0)))
+eval_node strs tys model now arg rs item index vals (n_bin op a b) =
+    eval_bin op (get_or vals a (v_int (pos 0))) (get_or vals b (v_int (pos 0)))
+eval_node strs tys model now arg rs item index vals (n_if c a b) =
+    cond (as_bool (get_or vals c (v_int (pos 0)))) (get_or vals a (v_int (pos 0))) (get_or vals b (v_int (pos 0)))
+
+-- Every node, forward: `vals` holds the values so far.
+abbrev pub eval_from : List (List ℕ) → List STy → List SValue → ℤ → SArg → Option SShape → SValue → ℤ → List SValue → List SNode → List SValue
+eval_from strs tys model now arg rs item index vals [] = vals
+eval_from strs tys model now arg rs item index vals (n ∷ ns) =
+    eval_from strs tys model now arg rs item index (vals ++ (eval_node strs tys model now arg rs item index vals n ∷ [])) ns
+
+abbrev pub eval_all : List (List ℕ) → List STy → List SValue → ℤ → SArg → Option SShape → SValue → ℤ → List SNode → List SValue
+eval_all strs tys model now arg rs item index nodes = eval_from strs tys model now arg rs item index [] nodes
+
+-- ---------------------------------------------------------------------------
+-- step
+-- ---------------------------------------------------------------------------
+
+-- A Set: (field, value node). An arm: its sets and its effect indices.
+abbrev pub set_at : {A : Type 0} → List A → ℕ → A → List A
+set_at [] _ _ = []
+set_at (x ∷ xs) zero v = v ∷ xs
+set_at (x ∷ xs) (suc i) v = x ∷ set_at xs i v
+
+-- Applies the sets in order (the last set of a field wins); all read `vals`,
+-- computed from the OLD model. A set whose value node is out of range does
+-- nothing (`finish` rules that out; `step` checks it anyway).
+abbrev pub apply_sets : List SValue → List (ℕ × ℕ) → List SValue → List SValue
+apply_sets vals [] model = model
+apply_sets vals (s ∷ rest) model =
+    apply_sets vals rest (cond (ltb s.1 (length vals)) (set_at model s.0 (get_or vals s.1 (v_int (pos 0)))) model)
+
+abbrev pub read_all_from : List STy → List SValue → ℕ → ℕ → List SValue
+read_all_from tys model zero f = []
+read_all_from tys model (suc k) f = read_field tys model f ∷ read_all_from tys model k (suc f)
+
+-- The new model of `step` for a known tag whose arm has the sets `sets`.
+-- (An unknown tag: the model unchanged and no effects; see src/lib.rt.)
+abbrev pub step_model : List (List ℕ) → List STy → List SNode → List SValue → ℤ → SArg → Option SShape → List (ℕ × ℕ) → List SValue
+step_model strs tys nodes model now arg rs sets =
+    apply_sets (eval_all strs tys model now arg rs (v_int (pos 0)) (pos 0) nodes) sets
+      (read_all_from tys model (length tys) 0)
+
+-- Whether each subscription is active: its `active` node, with no message.
+abbrev pub active_from : List SValue → List ℕ → List Bool
+active_from vals [] = []
+active_from vals (a ∷ rest) = as_bool (get_or vals a (v_int (pos 0))) ∷ active_from vals rest
+
+-- ---------------------------------------------------------------------------
+-- render
+-- ---------------------------------------------------------------------------
+
+-- Escaping, as `cascabel_core`'s specs define it (copied here so this file
+-- checks on its own; a Rattle build would import `Rattle.cascabel_core.specs`).
+abbrev pub escape_text : List ℕ → List ℕ
+escape_text [] = []
+escape_text (b ∷ rest) =
+    cond (eqb b 38) (38 ∷ 97 ∷ 109 ∷ 112 ∷ 59 ∷ [])
+      (cond (eqb b 60) (38 ∷ 108 ∷ 116 ∷ 59 ∷ [])
+        (cond (eqb b 62) (38 ∷ 103 ∷ 116 ∷ 59 ∷ []) (b ∷ []))) ++ escape_text rest
+
+abbrev pub escape_attribute : List ℕ → List ℕ
+escape_attribute [] = []
+escape_attribute (b ∷ rest) =
+    cond (eqb b 38) (38 ∷ 97 ∷ 109 ∷ 112 ∷ 59 ∷ [])
+      (cond (eqb b 60) (38 ∷ 108 ∷ 116 ∷ 59 ∷ [])
+        (cond (eqb b 62) (38 ∷ 103 ∷ 116 ∷ 59 ∷ [])
+          (cond (eqb b 34) (38 ∷ 113 ∷ 117 ∷ 111 ∷ 116 ∷ 59 ∷ [])
+            (cond (eqb b 39) (38 ∷ 35 ∷ 51 ∷ 57 ∷ 59 ∷ []) (b ∷ []))))) ++ escape_attribute rest
+
+-- Attributes with their names as bytes. `s_on` renders nothing.
+pub data SAttr : Type 0 where
+  s_static : List ℕ → List ℕ → SAttr
+  s_dyn : List ℕ → ℕ → SAttr
+  s_flag : List ℕ → ℕ → SAttr
+  s_url : List ℕ → List ℕ → SAttr
+  s_on : SAttr
+
+-- Tokens with tags as bytes and their attributes inline.
+pub data STok : Type 0 where
+  k_open : List ℕ → List SAttr → STok
+  k_close : STok
+  k_void : List ℕ → List SAttr → STok
+  k_slot : List ℕ → List SAttr → STok
+  k_text : ℕ → STok
+  k_when : ℕ → STok
+  k_end_when : STok
+  k_each : ℕ → STok
+  k_end_each : STok
+  k_textarea : List SAttr → ℕ → STok
+  k_select : List SAttr → ℕ → ℕ → ℕ → STok
+
+abbrev pub attr_bytes : List SValue → SAttr → List ℕ
+attr_bytes vals (s_static n v) = (32 ∷ n) ++ (61 ∷ 34 ∷ escape_attribute v) ++ (34 ∷ [])
+attr_bytes vals (s_dyn n i) = (32 ∷ n) ++ (61 ∷ 34 ∷ escape_attribute (as_str (get_or vals i (v_int (pos 0))))) ++ (34 ∷ [])
+attr_bytes vals (s_flag n i) = cond (as_bool (get_or vals i (v_int (pos 0)))) (32 ∷ n) []
+attr_bytes vals (s_url n h) = (32 ∷ n) ++ (61 ∷ 34 ∷ escape_attribute h) ++ (34 ∷ [])
+attr_bytes vals s_on = []
+
+abbrev pub attrs_bytes : List SValue → List SAttr → List ℕ
+attrs_bytes vals [] = []
+attrs_bytes vals (a ∷ rest) = attr_bytes vals a ++ attrs_bytes vals rest
+
+abbrev pub start_tag : List SValue → List ℕ → List SAttr → List ℕ
+start_tag vals t attrs = (60 ∷ t) ++ attrs_bytes vals attrs ++ (62 ∷ [])
+
+abbrev pub end_tag : List ℕ → List ℕ
+end_tag t = (60 ∷ 47 ∷ t) ++ (62 ∷ [])
+
+-- The form controls (client/DESIGN.md §12.1), each one whole element, as the core's typed
+-- form builders write them: `<textarea attrs>value</textarea>`, and `<select attrs>` with one
+-- `<option value="v" selected>label</option>` per element `v` of the values (`selected` when
+-- `v` is the selection; the label: the labels' element at the same index, "" past their end).
+abbrev pub textarea_tag : List ℕ
+textarea_tag = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 97 ∷ 114 ∷ 101 ∷ 97 ∷ []
+
+abbrev pub select_tag : List ℕ
+select_tag = 115 ∷ 101 ∷ 108 ∷ 101 ∷ 99 ∷ 116 ∷ []
+
+abbrev pub option_tag : List ℕ
+option_tag = 111 ∷ 112 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub elem_bytes : List ℕ → List ℕ → List ℕ → List ℕ
+elem_bytes t a c = ((60 ∷ t) ++ a ++ (62 ∷ [])) ++ c ++ ((60 ∷ 47 ∷ t) ++ (62 ∷ []))
+
+abbrev pub value_attr : List ℕ → List ℕ
+value_attr v = (32 ∷ 118 ∷ 97 ∷ 108 ∷ 117 ∷ 101 ∷ []) ++ (61 ∷ 34 ∷ escape_attribute v) ++ (34 ∷ [])
+
+abbrev pub option_attrs : List ℕ → List ℕ → List ℕ
+option_attrs v sel =
+    cond (bytes_eq v sel) (value_attr v ++ (32 ∷ 115 ∷ 101 ∷ 108 ∷ 101 ∷ 99 ∷ 116 ∷ 101 ∷ 100 ∷ [])) (value_attr v)
+
+abbrev pub option_bytes : SValue → SValue → List ℕ → ℕ → List ℕ
+option_bytes vs ls sel k =
+    elem_bytes option_tag (option_attrs (as_str (list_item vs k)) sel) (escape_text (as_str (list_nth_z ls (pos k))))
+
+-- The first `k` options.
+abbrev pub options_upto : SValue → SValue → List ℕ → ℕ → List ℕ
+options_upto vs ls sel zero = []
+options_upto vs ls sel (suc k) = options_upto vs ls sel k ++ option_bytes vs ls sel k
+
+abbrev pub select_bytes : List ℕ → SValue → SValue → List ℕ → List ℕ
+select_bytes a vs ls sel = elem_bytes select_tag a (options_upto vs ls sel (list_len vs))
+
+abbrev pub textarea_bytes : List ℕ → List ℕ → List ℕ
+textarea_bytes a v = elem_bytes textarea_tag a (escape_text v)
+
+-- Because a view is balanced and `Html::element` writes the start tag, the
+-- children, then the end tag, the bytes of a render are the tokens' bytes in
+-- order: an opened element contributes its start tag at `k_open` and its end
+-- tag at the matching `k_close`. So the twin is a left-to-right walk that
+-- keeps a stack of opened tags, skips a false `When`, and needs no tree.
+--
+-- `skip d ts`: the tokens after the `End` that closes a block opened `d`
+-- levels up (`d = 0`: the current block).
+abbrev pub skip : ℕ → List STok → List STok
+skip d [] = []
+skip d (k_when _ ∷ ts) = skip (suc d) ts
+skip d (k_each _ ∷ ts) = skip (suc d) ts
+skip zero (k_end_when ∷ ts) = ts
+skip zero (k_end_each ∷ ts) = ts
+skip (suc d) (k_end_when ∷ ts) = skip d ts
+skip (suc d) (k_end_each ∷ ts) = skip d ts
+skip d (_ ∷ ts) = skip d ts
+
+-- The body of an Each: the tokens up to its `k_end_each` (no nested Each).
+abbrev pub body : List STok → List STok
+body [] = []
+body (k_end_each ∷ _) = []
+body (t ∷ ts) = t ∷ body ts
+
+-- The tokens of one Each body (no Each, no Slot), with `vals` for the item.
+-- `fuel` is the number of tokens, so the walk is structural.
+abbrev pub render_body : ℕ → List SValue → List (List ℕ) → List STok → List ℕ
+render_body zero vals opened ts = []
+render_body (suc f) vals opened [] = []
+render_body (suc f) vals opened (k_open t attrs ∷ ts) = start_tag vals t attrs ++ render_body f vals (t ∷ opened) ts
+render_body (suc f) vals [] (k_close ∷ ts) = render_body f vals [] ts
+render_body (suc f) vals (t ∷ opened) (k_close ∷ ts) = end_tag t ++ render_body f vals opened ts
+render_body (suc f) vals opened (k_void t attrs ∷ ts) = start_tag vals t attrs ++ render_body f vals opened ts
+render_body (suc f) vals opened (k_text i ∷ ts) = escape_text (as_str (get_or vals i (v_int (pos 0)))) ++ render_body f vals opened ts
+render_body (suc f) vals opened (k_when i ∷ ts) =
+    cond (as_bool (get_or vals i (v_int (pos 0)))) (render_body f vals opened ts) (render_body f vals opened (skip 0 ts))
+render_body (suc f) vals opened (k_textarea attrs v ∷ ts) =
+    textarea_bytes (attrs_bytes vals attrs) (as_str (get_or vals v (v_int (pos 0)))) ++ render_body f vals opened ts
+render_body (suc f) vals opened (k_select attrs vs ls sel ∷ ts) =
+    select_bytes (attrs_bytes vals attrs) (get_or vals vs (v_int (pos 0))) (get_or vals ls (v_int (pos 0))) (as_str (get_or vals sel (v_int (pos 0))))
+      ++ render_body f vals opened ts
+render_body (suc f) vals opened (_ ∷ ts) = render_body f vals opened ts
+
+-- One body per element: `item_vals k` are the node values for element `k`.
+abbrev pub render_items : (ℕ → List SValue) → List STok → ℕ → ℕ → List ℕ
+render_items item_vals b k zero = []
+render_items item_vals b k (suc n) = render_body (length b) (item_vals k) [] b ++ render_items item_vals b (suc k) n
+
+-- The whole view. `slots` are the server's markup for the slots, in order.
+abbrev pub render_from : ℕ → List SValue → (ℕ → ℕ → List SValue) → List (List ℕ) → List (List ℕ) → List STok → List ℕ
+render_from zero vals each_vals slots opened ts = []
+render_from (suc f) vals each_vals slots opened [] = []
+render_from (suc f) vals each_vals slots opened (k_open t attrs ∷ ts) =
+    start_tag vals t attrs ++ render_from f vals each_vals slots (t ∷ opened) ts
+render_from (suc f) vals each_vals slots [] (k_close ∷ ts) = render_from f vals each_vals slots [] ts
+render_from (suc f) vals each_vals slots (t ∷ opened) (k_close ∷ ts) = end_tag t ++ render_from f vals each_vals slots opened ts
+render_from (suc f) vals each_vals slots opened (k_void t attrs ∷ ts) =
+    start_tag vals t attrs ++ render_from f vals each_vals slots opened ts
+render_from (suc f) vals each_vals [] opened (k_slot t attrs ∷ ts) =
+    start_tag vals t attrs ++ end_tag t ++ render_from f vals each_vals [] opened ts
+render_from (suc f) vals each_vals (s ∷ slots) opened (k_slot t attrs ∷ ts) =
+    start_tag vals t attrs ++ s ++ end_tag t ++ render_from f vals each_vals slots opened ts
+render_from (suc f) vals each_vals slots opened (k_text i ∷ ts) =
+    escape_text (as_str (get_or vals i (v_int (pos 0)))) ++ render_from f vals each_vals slots opened ts
+render_from (suc f) vals each_vals slots opened (k_when i ∷ ts) =
+    cond (as_bool (get_or vals i (v_int (pos 0))))
+      (render_from f vals each_vals slots opened ts)
+      (render_from f vals each_vals slots opened (skip 0 ts))
+render_from (suc f) vals each_vals slots opened (k_each i ∷ ts) =
+    render_items (each_vals i) (body ts) 0 (list_len (get_or vals i (v_int (pos 0))))
+      ++ render_from f vals each_vals slots opened (skip 0 ts)
+render_from (suc f) vals each_vals slots opened (k_textarea attrs v ∷ ts) =
+    textarea_bytes (attrs_bytes vals attrs) (as_str (get_or vals v (v_int (pos 0)))) ++ render_from f vals each_vals slots opened ts
+render_from (suc f) vals each_vals slots opened (k_select attrs vs ls sel ∷ ts) =
+    select_bytes (attrs_bytes vals attrs) (get_or vals vs (v_int (pos 0))) (get_or vals ls (v_int (pos 0))) (as_str (get_or vals sel (v_int (pos 0))))
+      ++ render_from f vals each_vals slots opened ts
+render_from (suc f) vals each_vals slots opened (_ ∷ ts) = render_from f vals each_vals slots opened ts
+
+-- The render twin. `vals` are the node values with no message and no item;
+-- `each_vals i k` those for element `k` of the list node `i`.
+abbrev pub render : List SValue → (ℕ → ℕ → List SValue) → List (List ℕ) → List STok → List ℕ
+render vals each_vals slots ts = render_from (length ts) vals each_vals slots [] ts
+
+-- The `each_vals` that `render` in src/lib.rt uses.
+abbrev pub each_values : List (List ℕ) → List STy → List SValue → List SNode → List SValue → ℕ → ℕ → List SValue
+each_values strs tys model nodes vals i k =
+    eval_all strs tys model (pos 0) a_none None (list_item (get_or vals i (v_int (pos 0))) k) (pos k) nodes
+
+-- ---------------------------------------------------------------------------
+-- well_formed (the node part; the view part is drafted in proofs/WellFormed.antt)
+-- ---------------------------------------------------------------------------
+
+abbrev pub need_msg : ℕ
+need_msg = 1
+
+-- The bit-or of two needs (each below 16), by cases on the four bits.
+abbrev pub has_bit : ℕ → ℕ → Bool
+has_bit n b = eqb ((n / b) % 2) 1
+
+abbrev pub need_or : ℕ → ℕ → ℕ
+need_or a b =
+    cond (has_bit a 1 || has_bit b 1) 1 0 + cond (has_bit a 2 || has_bit b 2) 2 0
+      + cond (has_bit a 4 || has_bit b 4) 4 0 + cond (has_bit a 8 || has_bit b 8) 8 0
+
+-- Every operand names an earlier node.
+abbrev pub operands_before : ℕ → SNode → Bool
+operands_before i (n_un _ a) = ltb a i
+operands_before i (n_bin _ a b) = ltb a i && ltb b i
+operands_before i (n_if c a b) = ltb c i && ltb a i && ltb b i
+operands_before i _ = true
+
+abbrev pub nodes_ordered_from : ℕ → List SNode → Bool
+nodes_ordered_from i [] = true
+nodes_ordered_from i (n ∷ ns) = operands_before i n && nodes_ordered_from (suc i) ns
+
+-- What `finish` establishes about the nodes, and which `well_formed` extends
+-- with the arms, subscriptions and view (see proofs/WellFormed.antt).
+abbrev pub nodes_well_formed : List SNode → Bool
+nodes_well_formed nodes = nodes_ordered_from 0 nodes
+
+-- ---------------------------------------------------------------------------
+-- The type checker's twin: a node's type from the fields' types and the
+-- earlier nodes' types; `None` where `finish` answers IllTyped or BadHandle.
+-- ---------------------------------------------------------------------------
+
+abbrev pub scalar : STy → Bool
+scalar t_int = true
+scalar t_bool = true
+scalar t_str = true
+scalar _ = false
+
+abbrev pub if_ty : Bool → STy → Option STy
+if_ty true t = Some t
+if_ty false _ = None
+
+abbrev pub un_type : SUn → STy → Option STy
+un_type u_not t = if_ty (ty_eq t t_bool) t_bool
+un_type u_neg t = if_ty (ty_eq t t_int) t_int
+un_type u_show t = if_ty (ty_eq t t_int) t_str
+un_type u_pad2 t = if_ty (ty_eq t t_int) t_str
+un_type u_is_empty t = if_ty (ty_eq t t_str) t_bool
+un_type u_len t_ints = Some t_int
+un_type u_len t_strs = Some t_int
+un_type u_len _ = None
+un_type u_utf8_len t = if_ty (ty_eq t t_str) t_int
+un_type u_is_int t = if_ty (ty_eq t t_str) t_bool
+un_type u_to_int t = if_ty (ty_eq t t_str) t_int
+
+abbrev pub bin_type : SBin → STy → STy → Option STy
+bin_type b_lt x y = if_ty (ty_eq x t_int && ty_eq y t_int) t_bool
+bin_type b_le x y = if_ty (ty_eq x t_int && ty_eq y t_int) t_bool
+bin_type b_gt x y = if_ty (ty_eq x t_int && ty_eq y t_int) t_bool
+bin_type b_ge x y = if_ty (ty_eq x t_int && ty_eq y t_int) t_bool
+bin_type b_eq x y = if_ty (ty_eq x y && scalar x) t_bool
+bin_type b_ne x y = if_ty (ty_eq x y && scalar x) t_bool
+bin_type b_and x y = if_ty (ty_eq x t_bool && ty_eq y t_bool) t_bool
+bin_type b_or x y = if_ty (ty_eq x t_bool && ty_eq y t_bool) t_bool
+bin_type b_concat x y = if_ty (ty_eq x t_str && ty_eq y t_str) t_str
+bin_type b_push t_ints t_int = Some t_ints
+bin_type b_push t_strs t_str = Some t_strs
+bin_type b_push _ _ = None
+bin_type b_remove_at t_ints t_int = Some t_ints
+bin_type b_remove_at t_strs t_int = Some t_strs
+bin_type b_remove_at _ _ = None
+bin_type b_nth t_ints t_int = Some t_int
+bin_type b_nth t_strs t_int = Some t_str
+bin_type b_nth _ _ = None
+bin_type _ x y = if_ty (ty_eq x t_int && ty_eq y t_int) t_int
+
+abbrev pub ty_at : List STy → ℕ → Option STy
+ty_at [] _ = None
+ty_at (t ∷ _) zero = Some t
+ty_at (_ ∷ ts) (suc i) = ty_at ts i
+
+abbrev pub opt_un : SUn → Option STy → Option STy
+opt_un op (Some t) = un_type op t
+opt_un op None = None
+
+abbrev pub opt_bin : SBin → Option STy → Option STy → Option STy
+opt_bin op (Some x) (Some y) = bin_type op x y
+opt_bin op _ _ = None
+
+abbrev pub opt_if : Option STy → Option STy → Option STy → Option STy
+opt_if (Some c) (Some x) (Some y) = if_ty (ty_eq c t_bool && ty_eq x y) x
+opt_if _ _ _ = None
+
+-- `earlier` are the types of the nodes before this one (operands must be there).
+abbrev pub node_type : List STy → List STy → ℕ → SNode → Option STy
+node_type ftys earlier nstrs (n_int _) = Some t_int
+node_type ftys earlier nstrs (n_bool _) = Some t_bool
+node_type ftys earlier nstrs (n_str s) = if_ty (ltb s nstrs) t_str
+node_type ftys earlier nstrs n_empty_ints = Some t_ints
+node_type ftys earlier nstrs n_empty_strs = Some t_strs
+node_type ftys earlier nstrs (n_field f) = ty_at ftys f
+node_type ftys earlier nstrs n_now = Some t_int
+node_type ftys earlier nstrs n_arg_int = Some t_int
+node_type ftys earlier nstrs n_arg_str = Some t_str
+node_type ftys earlier nstrs n_item_int = Some t_int
+node_type ftys earlier nstrs n_item_str = Some t_str
+node_type ftys earlier nstrs n_index = Some t_int
+node_type ftys earlier nstrs (n_rec t s) = if_ty (ltb s nstrs) t
+node_type ftys earlier nstrs n_err_code = Some t_int
+node_type ftys earlier nstrs (n_err_issue s) = if_ty (ltb s nstrs) t_str
+node_type ftys earlier nstrs (n_un op a) = opt_un op (ty_at earlier a)
+node_type ftys earlier nstrs (n_bin op a b) = opt_bin op (ty_at earlier a) (ty_at earlier b)
+node_type ftys earlier nstrs (n_if c a b) = opt_if (ty_at earlier c) (ty_at earlier a) (ty_at earlier b)
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some (Some _) = true
+is_some None = false
+
+abbrev pub ty_or_int : Option STy → STy
+ty_or_int (Some t) = t
+ty_or_int None = t_int
+
+-- Whether every node is well typed, forward: `earlier` holds the types so far
+-- (an ill-typed node's entry is a placeholder; `ok` is already false then).
+abbrev pub typed_from : List STy → ℕ → List STy → Bool → List SNode → Bool
+typed_from ftys nstrs earlier ok [] = ok
+typed_from ftys nstrs earlier ok (n ∷ ns) =
+    typed_from ftys nstrs (earlier ++ (ty_or_int (node_type ftys earlier nstrs n) ∷ []))
+      (ok && is_some (node_type ftys earlier nstrs n)) ns
+
+-- ---------------------------------------------------------------------------
+-- A checked island, spec side, and the twins of `step` and `render` over it
+-- ---------------------------------------------------------------------------
+
+pub record SChecked : Type 0 where
+  pub strs : List (List ℕ)
+  pub ftys : List STy
+  pub nodes : List SNode
+  -- per message tag: its sets (field, value node) and its effects (indices)
+  pub arms : List (List (ℕ × ℕ))
+  pub arm_effects : List (List ℕ)
+  -- the subscriptions' `active` nodes
+  pub subs : List ℕ
+  pub toks : List STok
+
+pub record SStep : Type 0 where
+  pub model : List SValue
+  pub effects : List ℕ
+
+-- `step`: an unknown tag leaves the model unchanged with no effects.
+abbrev pub step : SChecked → List SValue → ℕ → SArg → ℤ → SStep
+step c m tag arg now =
+    cond (ltb tag (length c.arms))
+      (record { model = step_model c.strs c.ftys c.nodes m now arg None (get_or c.arms tag []) ;
+                effects = get_or c.arm_effects tag [] })
+      (record { model = m ; effects = [] })
+
+abbrev pub active : SChecked → List SValue → List Bool
+active c m = active_from (eval_all c.strs c.ftys m (pos 0) a_none None (v_int (pos 0)) (pos 0) c.nodes) c.subs
+
+abbrev pub render_checked : SChecked → List SValue → List (List ℕ) → List ℕ
+render_checked c m slots =
+    render (eval_all c.strs c.ftys m (pos 0) a_none None (v_int (pos 0)) (pos 0) c.nodes)
+      (each_values c.strs c.ftys m c.nodes (eval_all c.strs c.ftys m (pos 0) a_none None (v_int (pos 0)) (pos 0) c.nodes))
+      slots c.toks
+
+-- The node part of what `finish` establishes: operands come first and every
+-- node is well typed. The needs, arm, subscription, view, event and effect
+-- rules of DESIGN.md §4.4 are checked by `finish` in src/lib.rt and are NOT
+-- yet stated here (drafting them is open work; see ../README.md).
+abbrev pub well_formed : SChecked → Bool
+well_formed c = nodes_well_formed c.nodes && typed_from c.ftys (length c.strs) [] true c.nodes
+
+-- ---------------------------------------------------------------------------
+-- DESIGN-SERVER-CALLS.md §2: the wire. `conforms` is the twin of
+-- `wire::conforms` / `Record::new` (field names do not matter for it, so a
+-- shape is its list of bounds); `fnv1a` and `hex16` are the twins of
+-- `wire::fnv1a_hex`. STATUS: type-checked, and compared by `refl` with the
+-- Rust code on the generated examples; nothing is proved for all inputs, and
+-- the Embed maps (`embed_shape`, `embed_bound`) named by the contracts in
+-- src/wire.rt are NOT written yet.
+-- ---------------------------------------------------------------------------
+
+pub data SBound : Type 0 where
+  sb_int : ℤ → ℤ → SBound
+  sb_bool : SBound
+  sb_str : ℕ → SBound
+  sb_ints : ℕ → ℤ → ℤ → SBound
+  sb_strs : ℕ → ℕ → SBound
+
+-- Strict UTF-8 as a state machine over the list: `need` continuation bytes are
+-- still expected, the next one within `lo ..= hi` (the later ones 128 ..= 191).
+abbrev pub utf8_go : ℕ → ℕ → ℕ → List ℕ → Bool
+utf8_go zero _ _ [] = true
+utf8_go (suc _) _ _ [] = false
+utf8_go (suc k) lo hi (b ∷ rest) = leb lo b && leb b hi && utf8_go k 128 191 rest
+utf8_go zero _ _ (b ∷ rest) =
+    cond (ltb b 128) (utf8_go 0 0 0 rest)
+    (cond (leb 194 b && leb b 223) (utf8_go 1 128 191 rest)
+    (cond (eqb b 224) (utf8_go 2 160 191 rest)
+    (cond (eqb b 237) (utf8_go 2 128 159 rest)
+    (cond (leb 225 b && leb b 239) (utf8_go 2 128 191 rest)
+    (cond (eqb b 240) (utf8_go 3 144 191 rest)
+    (cond (eqb b 244) (utf8_go 3 128 143 rest)
+    (cond (leb 241 b && leb b 243) (utf8_go 3 128 191 rest) false)))))))
+
+abbrev pub utf8_ok : List ℕ → Bool
+utf8_ok s = utf8_go 0 0 0 s
+
+abbrev pub in_bounds : ℤ → ℤ → ℤ → Bool
+in_bounds min max n = leb_ℤ min n && leb_ℤ n max
+
+abbrev pub ints_in : ℤ → ℤ → List ℤ → Bool
+ints_in min max [] = true
+ints_in min max (x ∷ xs) = in_bounds min max x && ints_in min max xs
+
+abbrev pub str_fits : ℕ → List ℕ → Bool
+str_fits cap s = utf8_ok s && leb (length s) cap
+
+abbrev pub strs_fit : ℕ → List (List ℕ) → Bool
+strs_fit cap [] = true
+strs_fit cap (s ∷ ss) = str_fits cap s && strs_fit cap ss
+
+abbrev pub conforms_field : SBound → SValue → Bool
+conforms_field (sb_int min max) (v_int n) = in_bounds min max n
+conforms_field sb_bool (v_bool _) = true
+conforms_field (sb_str cap) (v_str s) = str_fits cap s
+conforms_field (sb_ints len min max) (v_ints xs) = leb (length xs) len && ints_in min max xs
+conforms_field (sb_strs len cap) (v_strs ss) = leb (length ss) len && strs_fit cap ss
+conforms_field _ _ = false
+
+-- Same length, and every value conforms to its bound, in order.
+abbrev pub conforms : List SBound → List SValue → Bool
+conforms [] [] = true
+conforms [] (_ ∷ _) = false
+conforms (_ ∷ _) [] = false
+conforms (b ∷ bs) (v ∷ vs) = conforms_field b v && conforms bs vs
+
+-- FNV-1a 64: offset 14695981039346656037, prime 1099511628211, modulo 2^64.
+abbrev pub fnv_from : ℕ → List ℕ → ℕ
+fnv_from h [] = h
+fnv_from h (b ∷ rest) = fnv_from ((bit_xor h b * 1099511628211) % 18446744073709551616) rest
+
+abbrev pub fnv1a : List ℕ → ℕ
+fnv1a text = fnv_from 14695981039346656037 text
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit d = cond (ltb d 10) (48 + d) (87 + d)
+
+-- The low `k` hex digits of `n`, most significant first, zero-padded.
+abbrev pub hex_fuel : ℕ → ℕ → List ℕ → List ℕ
+hex_fuel zero _ acc = acc
+hex_fuel (suc k) n acc = hex_fuel k (n / 16) (hex_digit (n % 16) ∷ acc)
+
+abbrev pub hex16 : ℕ → List ℕ
+hex16 n = hex_fuel 16 n []
+
+-- `xs` reversed onto `acc` (`fnv1a_hex` writes the digits low first, then reverses).
+abbrev pub rev_onto : List ℕ → List ℕ → List ℕ
+rev_onto [] acc = acc
+rev_onto (x ∷ xs) acc = rev_onto xs (x ∷ acc)
+
+-- ---------------------------------------------------------------------------
+-- From the Rust values to the spec data (was specs/Embed.antt). Contracts in
+-- src/lib.rt are stated through these maps. Checked in the Rattle build.
+-- ---------------------------------------------------------------------------
+
+abbrev pub embed_ty : Ty → STy
+embed_ty Ty.Int = t_int
+embed_ty Ty.Bool = t_bool
+embed_ty Ty.Str = t_str
+embed_ty Ty.Ints = t_ints
+embed_ty Ty.Strs = t_strs
+
+abbrev pub embed_tys : List Ty → List STy
+embed_tys [] = []
+embed_tys (t ∷ ts) = embed_ty t ∷ embed_tys ts
+
+abbrev pub field_tys : List FieldDecl → List STy
+field_tys [] = []
+field_tys (f ∷ fs) = embed_ty f.ty ∷ field_tys fs
+
+abbrev pub embed_value : Value → SValue
+embed_value (Value.Int n) = v_int n
+embed_value (Value.Bool b) = v_bool b
+embed_value (Value.Str s) = v_str s
+embed_value (Value.Ints xs) = v_ints xs
+embed_value (Value.Strs xs) = v_strs xs
+
+abbrev pub embed_values : List Value → List SValue
+embed_values [] = []
+embed_values (v ∷ vs) = embed_value v ∷ embed_values vs
+
+abbrev pub embed_issues : List IssueText → List (List ℕ × List ℕ)
+embed_issues [] = []
+embed_issues (i ∷ rest) = (i.field , i.message) ∷ embed_issues rest
+
+abbrev pub embed_arg : Arg → SArg
+embed_arg Arg.None = a_none
+embed_arg (Arg.Int n) = a_int n
+embed_arg (Arg.Str s) = a_str s
+embed_arg (Arg.Rec vs) = a_rec (embed_values vs)
+embed_arg (Arg.Err e) = a_err e.code (embed_issues e.issues)
+
+abbrev pub embed_un : UnOp → SUn
+embed_un UnOp.Not = u_not
+embed_un UnOp.Neg = u_neg
+embed_un UnOp.Show = u_show
+embed_un UnOp.Pad2 = u_pad2
+embed_un UnOp.IsEmpty = u_is_empty
+embed_un UnOp.Len = u_len
+embed_un UnOp.Utf8Len = u_utf8_len
+embed_un UnOp.IsInt = u_is_int
+embed_un UnOp.ToInt = u_to_int
+
+abbrev pub embed_bin : BinOp → SBin
+embed_bin BinOp.Add = b_add
+embed_bin BinOp.Sub = b_sub
+embed_bin BinOp.Mul = b_mul
+embed_bin BinOp.Div = b_div
+embed_bin BinOp.Rem = b_rem
+embed_bin BinOp.Min = b_min
+embed_bin BinOp.Max = b_max
+embed_bin BinOp.Lt = b_lt
+embed_bin BinOp.Le = b_le
+embed_bin BinOp.Gt = b_gt
+embed_bin BinOp.Ge = b_ge
+embed_bin BinOp.Eq = b_eq
+embed_bin BinOp.Ne = b_ne
+embed_bin BinOp.And = b_and
+embed_bin BinOp.Or = b_or
+embed_bin BinOp.Concat = b_concat
+embed_bin BinOp.Push = b_push
+embed_bin BinOp.RemoveAt = b_remove_at
+embed_bin BinOp.Nth = b_nth
+
+abbrev pub embed_node : Node → SNode
+embed_node (Node.Int n) = n_int n
+embed_node (Node.Bool b) = n_bool b
+embed_node (Node.Str s) = n_str s
+embed_node Node.EmptyInts = n_empty_ints
+embed_node Node.EmptyStrs = n_empty_strs
+embed_node (Node.Field f) = n_field f
+embed_node Node.Now = n_now
+embed_node Node.ArgInt = n_arg_int
+embed_node Node.ArgStr = n_arg_str
+embed_node Node.ItemInt = n_item_int
+embed_node Node.ItemStr = n_item_str
+embed_node Node.Index = n_index
+embed_node (Node.Un op a) = n_un (embed_un op) a
+embed_node (Node.Bin op a b) = n_bin (embed_bin op) a b
+embed_node (Node.If c a b) = n_if c a b
+embed_node (Node.RecInt s) = n_rec t_int s
+embed_node (Node.RecBool s) = n_rec t_bool s
+embed_node (Node.RecStr s) = n_rec t_str s
+embed_node (Node.RecInts s) = n_rec t_ints s
+embed_node (Node.RecStrs s) = n_rec t_strs s
+embed_node Node.ErrCode = n_err_code
+embed_node (Node.ErrIssue s) = n_err_issue s
+
+abbrev pub embed_nodes : List Node → List SNode
+embed_nodes [] = []
+embed_nodes (n ∷ ns) = embed_node n ∷ embed_nodes ns
+
+-- What the evaluator needs of a node at index `i`, with `nstrs` strings: its
+-- operands are earlier nodes and its string is in the table. `finish` checks
+-- both (`operand`, `type_node`); `Checked`'s ghost field `nodes_ok` says so.
+abbrev pub str_ok : ℕ → SNode → Bool
+str_ok nstrs (n_str s) = ltb s nstrs
+str_ok nstrs _ = true
+
+abbrev pub node_refs_ok : ℕ → ℕ → SNode → Bool
+node_refs_ok i nstrs n = operands_before i n && str_ok nstrs n
+
+-- Projections of a `Checked` onto the twins' arguments.
+abbrev pub c_strs : Checked → List (List ℕ)
+c_strs c = c.strings
+
+abbrev pub c_tys : Checked → List STy
+c_tys c = field_tys c.fields
+
+abbrev pub c_nodes : Checked → List SNode
+c_nodes c = embed_nodes c.nodes
+
+abbrev pub c_node : Checked → ℕ → SNode
+c_node c i = embed_node (get_or c.nodes i Node.Now)
+
+-- The sets of an arm, as (field, value node) pairs: `step` walks
+-- `sets[start .. start + count]`, cut at the end of `sets`.
+abbrev pub set_pairs : List SetSpec → List (ℕ × ℕ)
+set_pairs [] = []
+set_pairs (s ∷ rest) = (s.field , s.value) ∷ set_pairs rest
+
+abbrev pub arm_sets : List SetSpec → Arm → List (ℕ × ℕ)
+arm_sets sets a = set_pairs (take a.sets_count (drop a.sets_start sets))
+
+-- Shapes: a field's type is its bound's (`wire::bound_ty`).
+abbrev pub bound_ty : wire-Bound → STy
+bound_ty (wire-Bound.Int _ _) = t_int
+bound_ty wire-Bound.Bool = t_bool
+bound_ty (wire-Bound.Str _) = t_str
+bound_ty (wire-Bound.Ints _ _ _) = t_ints
+bound_ty (wire-Bound.Strs _ _) = t_strs
+
+abbrev pub shape_fields : List wire-FieldShape → SShape
+shape_fields [] = []
+shape_fields (f ∷ fs) = (f.name.bytes , bound_ty f.bound) ∷ shape_fields fs
+
+abbrev pub opt_ty : Option Ty → Option STy
+opt_ty None = None
+opt_ty (Some t) = Some (embed_ty t)
+
+abbrev pub shape_of : wire-Shape → SShape
+shape_of s = shape_fields s.fields
+
+-- `shapes()[k]`, if there is one.
+abbrev pub shape_at : List wire-Shape → ℕ → Option SShape
+shape_at [] k = None
+shape_at (s ∷ ss) zero = Some (shape_of s)
+shape_at (s ∷ ss) (suc k) = shape_at ss k
+
+-- `msg_shape`: the shapes() index of a record message's payload, or 4096 (`FULL`).
+abbrev pub payload_shape : Payload → ℕ
+payload_shape (Payload.Rec k) = k
+payload_shape _ = 4096
+
+abbrev pub msg_shape_at : List MsgDecl → ℕ → ℕ
+msg_shape_at [] t = 4096
+msg_shape_at (m ∷ ms) zero = payload_shape m.payload
+msg_shape_at (m ∷ ms) (suc t) = msg_shape_at ms t
+
+abbrev pub c_shape : Checked → ℕ → Option SShape
+c_shape c k = shape_at c.shapes k
+
+-- The node values `step` computes for a message.
+abbrev pub msg_vals : Checked → List Value → Message → List SValue
+msg_vals c m msg =
+    eval_all (c_strs c) (c_tys c) (embed_values m) msg.now (embed_arg msg.arg)
+      (c_shape c (msg_shape_at c.msgs msg.tag)) (v_int (pos 0)) (pos 0) (c_nodes c)
+
+abbrev pub no_arm : Arm
+no_arm = record { sets_start = 0 ; sets_count = 0 ; effects_start = 0 ; effects_count = 0 }
+
+abbrev pub known_tag : Checked → Message → Bool
+known_tag c msg = ltb msg.tag (length c.msgs) && ltb msg.tag (length c.arms)
+
+abbrev pub msg_arm : Checked → Message → Arm
+msg_arm c msg = get_or c.arms msg.tag no_arm
+
+-- `step`'s new model: an unknown tag (not below the number of messages and of
+-- arms) leaves the model unchanged.
+abbrev pub step_values : Checked → List Value → Message → List SValue
+step_values c m msg =
+    cond (known_tag c msg)
+      (apply_sets (msg_vals c m msg) (arm_sets c.sets (msg_arm c msg))
+         (read_all_from (c_tys c) (embed_values m) (length (c_tys c)) 0))
+      (embed_values m)
+
+-- A call's arguments: `vals[call_args[a]]` for `a` in `start .. start + n`
+-- (0 where an index is out of range).
+abbrev pub call_arg_vals : List SValue → List ℕ → ℕ → ℕ → List SValue
+call_arg_vals vals cargs a zero = []
+call_arg_vals vals cargs a (suc n) =
+    cond (ltb a (length cargs) && ltb (get_or cargs a 0) (length vals))
+      (get_or vals (get_or cargs a 0) (v_int (pos 0))) (v_int (pos 0))
+      ∷ call_arg_vals vals cargs (suc a) n
+
+-- The number of arguments of `procs()[p]`.
+abbrev pub proc_arity : List wire-ProcSig → ℕ → ℕ
+proc_arity [] p = 0
+proc_arity (q ∷ qs) zero = length q.args.fields
+proc_arity (q ∷ qs) (suc p) = proc_arity qs p
+
+abbrev pub no_call : CallSpec
+no_call = record { proc = 0 ; when = 0 ; args_start = 0 }
+
+-- `call_values`: the arguments of call `k`, or `None` if its `when` is false.
+abbrev pub call_vals : Checked → List SValue → ℕ → Option (List SValue)
+call_vals c vals k =
+    cond (ltb k (length c.calls)
+            && ltb (get_or c.calls k no_call).when (length vals)
+            && as_bool (get_or vals (get_or c.calls k no_call).when (v_int (pos 0)))
+            && ltb (get_or c.calls k no_call).proc (length c.procs))
+      (Some (call_arg_vals vals c.call_args (get_or c.calls k no_call).args_start
+               (proc_arity c.procs (get_or c.calls k no_call).proc)))
+      None
+
+-- The effects that fire, in order: a `Call` whose `when` is false is left out.
+abbrev pub fire : Checked → List SValue → List EffectSpec → List EffectSpec
+fire c vals [] = []
+fire c vals (EffectSpec.Call k ok fail ∷ rest) =
+    cond (is_some (call_vals c vals k)) (EffectSpec.Call k ok fail ∷ fire c vals rest) (fire c vals rest)
+fire c vals (e ∷ rest) = e ∷ fire c vals rest
+
+abbrev pub opt_cons : {A : Type 0} → Option A → List A → List A
+opt_cons None xs = xs
+opt_cons (Some x) xs = x ∷ xs
+
+-- The arguments of each `Call` that fires, in order.
+abbrev pub fire_args : Checked → List SValue → List EffectSpec → List (List SValue)
+fire_args c vals [] = []
+fire_args c vals (EffectSpec.Call k ok fail ∷ rest) = opt_cons (call_vals c vals k) (fire_args c vals rest)
+fire_args c vals (e ∷ rest) = fire_args c vals rest
+
+abbrev pub arm_effects_of : Checked → Message → List EffectSpec
+arm_effects_of c msg = take (msg_arm c msg).effects_count (drop (msg_arm c msg).effects_start c.effects)
+
+abbrev pub step_effects : Checked → List Value → Message → List EffectSpec
+step_effects c m msg = cond (known_tag c msg) (fire c (msg_vals c m msg) (arm_effects_of c msg)) []
+
+abbrev pub embed_valss : List (List Value) → List (List SValue)
+embed_valss [] = []
+embed_valss (v ∷ vs) = embed_values v ∷ embed_valss vs
+
+abbrev pub step_call_args : Checked → List Value → Message → List (List SValue)
+step_call_args c m msg = cond (known_tag c msg) (fire_args c (msg_vals c m msg) (arm_effects_of c msg)) []
+
+-- The node values with no message, no item (subscriptions, listens, the outer render).
+abbrev pub idle_vals : Checked → List Value → List SValue
+idle_vals c m = eval_all (c_strs c) (c_tys c) (embed_values m) (pos 0) a_none (c_shape c 4096) (v_int (pos 0)) (pos 0) (c_nodes c)
+
+-- The subscriptions' `active` nodes, in order.
+abbrev pub sub_actives : List SubSpec → List ℕ
+sub_actives [] = []
+sub_actives (s ∷ rest) = s.active ∷ sub_actives rest
+
+-- The node part of `well_formed`, from a `Checked`'s tables.
+abbrev pub well_formed_tables : List (List ℕ) → List STy → List SNode → Bool
+well_formed_tables strs ftys nodes = nodes_well_formed nodes && typed_from ftys (length strs) [] true nodes
+
+abbrev pub embed_opt_values : Option (List Value) → Option (List SValue)
+embed_opt_values None = None
+embed_opt_values (Some vs) = Some (embed_values vs)
+
+-- The listens' `active` nodes, in order.
+abbrev pub listen_actives : List ListenSpec → List ℕ
+listen_actives [] = []
+listen_actives (l ∷ rest) = l.active ∷ listen_actives rest
+
+-- ---------------------------------------------------------------------------
+-- The wire's values as spec data (contracts of src/wire.rt).
+-- ---------------------------------------------------------------------------
+
+abbrev pub embed_bound : wire-Bound → SBound
+embed_bound (wire-Bound.Int min max) = sb_int min max
+embed_bound wire-Bound.Bool = sb_bool
+embed_bound (wire-Bound.Str max_bytes) = sb_str max_bytes
+embed_bound (wire-Bound.Ints max_len min max) = sb_ints max_len min max
+embed_bound (wire-Bound.Strs max_len max_bytes) = sb_strs max_len max_bytes
+
+abbrev pub embed_field_bounds : List wire-FieldShape → List SBound
+embed_field_bounds [] = []
+embed_field_bounds (f ∷ fs) = embed_bound f.bound ∷ embed_field_bounds fs
+
+abbrev pub embed_shape : wire-Shape → List SBound
+embed_shape s = embed_field_bounds s.fields
+
+abbrev pub is_none : {A : Type 0} → Option A → Bool
+is_none (Some _) = false
+is_none None = true
+
+abbrev pub is_empty : {A : Type 0} → List A → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+abbrev pub is_cont : ℕ → Bool
+is_cont b = leb 128 b && leb b 191
+
+abbrev pub int_range_ok : ℤ → ℤ → Bool
+int_range_ok min max = leb_ℤ (neg_ℤ max_int) min && leb_ℤ max max_int && leb_ℤ min max
+
+abbrev pub bound_ok : wire-Bound → Bool
+bound_ok (wire-Bound.Int min max) = int_range_ok min max
+bound_ok wire-Bound.Bool = true
+bound_ok (wire-Bound.Str max_bytes) = leb max_bytes 65536
+bound_ok (wire-Bound.Ints max_len min max) = leb max_len 1024 && int_range_ok min max
+bound_ok (wire-Bound.Strs max_len max_bytes) = leb max_len 1024 && leb max_bytes 65536
+
+abbrev pub strs_small : List (List ℕ) → Bool
+strs_small [] = true
+strs_small (s ∷ ss) = ltb (length s) 4294967296 && strs_small ss
+
+abbrev pub blob_value_fits : SValue → Bool
+blob_value_fits (v_str s) = ltb (length s) 4294967296
+blob_value_fits (v_ints xs) = ltb (length xs) 4294967296
+blob_value_fits (v_strs ss) = ltb (length ss) 4294967296 && strs_small ss
+blob_value_fits _ = true
+
+abbrev pub blob_values_fit : List SValue → Bool
+blob_values_fit [] = true
+blob_values_fit (v ∷ vs) = blob_value_fits v && blob_values_fit vs
+
+-- ---------------------------------------------------------------------------
+-- The checker's view walk (`check_view`): how many When/Each frames are open.
+-- ---------------------------------------------------------------------------
+
+abbrev pub frame_block : Frame → ℕ
+frame_block Frame.Elem = 0
+frame_block Frame.When = 1
+frame_block (Frame.Each _ _) = 1
+
+abbrev pub frame_blocks : List Frame → ℕ
+frame_blocks [] = 0
+frame_blocks (f ∷ fs) = frame_block f + frame_blocks fs
+
+-- ---------------------------------------------------------------------------
+-- View embedding, attribute/token reference invariants, view balance, render
+-- ---------------------------------------------------------------------------
+
+abbrev pub get_name_bytes : List Name → ℕ → List ℕ
+get_name_bytes [] _ = []
+get_name_bytes (n ∷ _) zero = n.bytes
+get_name_bytes (_ ∷ ns) (suc i) = get_name_bytes ns i
+
+abbrev pub embed_attr : Checked → AttrSpec → SAttr
+embed_attr c (AttrSpec.Static name s) = s_static (core.attr_bytes name) (get_or c.strings s [])
+embed_attr c (AttrSpec.Dyn name n) = s_dyn (core.attr_bytes name) n
+embed_attr c (AttrSpec.Flag f n) = s_flag (core.flag_bytes f) n
+embed_attr c (AttrSpec.Url u h) = s_url (core.url_attr_bytes u) (get_or c.hrefs h [])
+embed_attr c (AttrSpec.Id i) = s_static (core.attr_bytes AttrName.Id) (get_name_bytes c.ids i)
+embed_attr c (AttrSpec.On _ _) = s_on
+
+abbrev pub embed_attrs : Checked → List AttrSpec → List SAttr
+embed_attrs c [] = []
+embed_attrs c (a ∷ rest) = embed_attr c a ∷ embed_attrs c rest
+
+abbrev pub embed_tok : Checked → Token → STok
+embed_tok c (Token.Open tag s n) = k_open (core.tag_bytes tag) (embed_attrs c (take n (drop s c.attrs)))
+embed_tok c Token.Close = k_close
+embed_tok c (Token.Void tag s n) = k_void (core.void_tag_bytes tag) (embed_attrs c (take n (drop s c.attrs)))
+embed_tok c (Token.Slot tag s n) = k_slot (core.tag_bytes tag) (embed_attrs c (take n (drop s c.attrs)))
+embed_tok c (Token.Text n) = k_text n
+embed_tok c (Token.When n) = k_when n
+embed_tok c Token.EndWhen = k_end_when
+embed_tok c (Token.Each n _) = k_each n
+embed_tok c Token.EndEach = k_end_each
+embed_tok c (Token.Textarea s n v) = k_textarea (embed_attrs c (take n (drop s c.attrs))) v
+embed_tok c (Token.Select s n vs ls sel _ _) = k_select (embed_attrs c (take n (drop s c.attrs))) vs ls sel
+embed_tok c (Token.Control _ _ _) = k_close
+
+abbrev pub embed_toks : Checked → List Token → List STok
+embed_toks c [] = []
+embed_toks c (t ∷ ts) = embed_tok c t ∷ embed_toks c ts
+
+abbrev pub embed_arms : List SetSpec → List Arm → List (List (ℕ × ℕ))
+embed_arms sets [] = []
+embed_arms sets (a ∷ rest) = arm_sets sets a ∷ embed_arms sets rest
+
+abbrev pub embed_checked : Checked → SChecked
+embed_checked c = record {
+  strs = c.strings ;
+  ftys = field_tys c.fields ;
+  nodes = embed_nodes c.nodes ;
+  arms = embed_arms c.sets c.arms ;
+  arm_effects = [] ;
+  subs = sub_actives c.subs ;
+  toks = embed_toks c c.tokens ;
+}
+
+abbrev pub attr_refs_ok : ℕ → ℕ → ℕ → ℕ → AttrSpec → Bool
+attr_refs_ok nnodes nstrs nhrefs nids (AttrSpec.Static _ s) = ltb s nstrs
+attr_refs_ok nnodes nstrs nhrefs nids (AttrSpec.Dyn _ n) = ltb n nnodes
+attr_refs_ok nnodes nstrs nhrefs nids (AttrSpec.Flag _ n) = ltb n nnodes
+attr_refs_ok nnodes nstrs nhrefs nids (AttrSpec.Url _ h) = ltb h nhrefs
+attr_refs_ok nnodes nstrs nhrefs nids (AttrSpec.Id i) = ltb i nids
+attr_refs_ok nnodes nstrs nhrefs nids (AttrSpec.On _ _) = true
+
+abbrev pub attrs_range_ok : ℕ → ℕ → ℕ → ℕ → List AttrSpec → ℕ → ℕ → Type 0
+attrs_range_ok nnodes nstrs nhrefs nids attrs s count =
+    (s + count ≤ length attrs)
+    × ((k : ℕ) (a : AttrSpec) → s ≤ k → k < s + count → get_elem? attrs k ≡ Some a
+        → attr_refs_ok nnodes nstrs nhrefs nids a ≡ true)
+
+abbrev pub token_refs_ok : ℕ → ℕ → ℕ → ℕ → List AttrSpec → Token → Type 0
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.Open _ s count) = attrs_range_ok nnodes nstrs nhrefs nids attrs s count
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.Void _ s count) = attrs_range_ok nnodes nstrs nhrefs nids attrs s count
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.Slot _ s count) = attrs_range_ok nnodes nstrs nhrefs nids attrs s count
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.Text n) = n < nnodes
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.When n) = n < nnodes
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.Each n _) = n < nnodes
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.Textarea s count v) = attrs_range_ok nnodes nstrs nhrefs nids attrs s count × (v < nnodes)
+token_refs_ok nnodes nstrs nhrefs nids attrs (Token.Select s count vs ls sel _ _) =
+    attrs_range_ok nnodes nstrs nhrefs nids attrs s count × (vs < nnodes) × (ls < nnodes) × (sel < nnodes)
+token_refs_ok _ _ _ _ _ _ = RattleGenerated.Prelude.⊤
+
+pub data SFrame : Type 0 where
+  sf_elem : SFrame
+  sf_when : SFrame
+  sf_each0 : SFrame
+  sf_each1 : SFrame
+
+abbrev pub embed_frame : Frame → SFrame
+embed_frame Frame.Elem = sf_elem
+embed_frame Frame.When = sf_when
+embed_frame (Frame.Each _ zero) = sf_each0
+embed_frame (Frame.Each _ (suc _)) = sf_each1
+
+abbrev pub embed_frames : List Frame → List SFrame
+embed_frames [] = []
+embed_frames (f ∷ fs) = embed_frame f ∷ embed_frames fs
+
+abbrev pub sf_each_count : List SFrame → ℕ
+sf_each_count [] = 0
+sf_each_count (sf_each0 ∷ rest) = suc (sf_each_count rest)
+sf_each_count (sf_each1 ∷ rest) = suc (sf_each_count rest)
+sf_each_count (_ ∷ rest) = sf_each_count rest
+
+abbrev pub sf_has_each : List SFrame → Bool
+sf_has_each [] = false
+sf_has_each (sf_each0 ∷ rest) = true
+sf_has_each (sf_each1 ∷ rest) = true
+sf_has_each (_ ∷ rest) = sf_has_each rest
+
+abbrev pub sf_block : SFrame → ℕ
+sf_block sf_elem = 0
+sf_block _ = 1
+
+abbrev pub sf_blocks : List SFrame → ℕ
+sf_blocks [] = 0
+sf_blocks (f ∷ fs) = sf_block f + sf_blocks fs
+
+abbrev pub sf_elems : List SFrame → ℕ
+sf_elems [] = 0
+sf_elems (sf_elem ∷ fs) = suc (sf_elems fs)
+sf_elems (_ ∷ fs) = sf_elems fs
+
+abbrev pub fs_last : List SFrame → Option SFrame
+fs_last [] = None
+fs_last (f ∷ []) = Some f
+fs_last (_ ∷ fs) = fs_last fs
+
+abbrev pub fs_init : List SFrame → List SFrame
+fs_init [] = []
+fs_init (_ ∷ []) = []
+fs_init (f ∷ fs) = f ∷ fs_init fs
+
+abbrev pub fs_set_last : List SFrame → SFrame → List SFrame
+fs_set_last [] _ = []
+fs_set_last (_ ∷ []) y = y ∷ []
+fs_set_last (f ∷ fs) y = f ∷ fs_set_last fs y
+
+abbrev pub is_starts_child : Token → Bool
+is_starts_child Token.Close = false
+is_starts_child Token.EndWhen = false
+is_starts_child Token.EndEach = false
+is_starts_child _ = true
+
+abbrev pub is_elem_start : Token → Bool
+is_elem_start (Token.Open _ _ _) = true
+is_elem_start (Token.Void _ _ _) = true
+is_elem_start (Token.Textarea _ _ _) = true
+is_elem_start _ = false
+
+abbrev pub view_step_child_last : List SFrame → Token → Option SFrame → Option (List SFrame)
+view_step_child_last fs t (Some sf_each0) = cond (is_elem_start t) (Some (fs_set_last fs sf_each1)) None
+view_step_child_last fs t (Some sf_each1) = None
+view_step_child_last fs t _ = Some fs
+
+abbrev pub view_step_child : List SFrame → Token → Option (List SFrame)
+view_step_child fs t = cond (is_starts_child t) (view_step_child_last fs t (fs_last fs)) (Some fs)
+
+abbrev pub view_step_main_close : List SFrame → SFrame → Option SFrame → Option (List SFrame)
+view_step_main_close fs sf_elem (Some sf_elem) = Some (fs_init fs)
+view_step_main_close fs sf_when (Some sf_when) = Some (fs_init fs)
+view_step_main_close fs sf_each1 (Some sf_each1) = Some (fs_init fs)
+view_step_main_close _ _ _ = None
+
+abbrev pub view_step_main : List SFrame → Token → Option (List SFrame)
+view_step_main fs (Token.Open _ _ _) = Some (fs ++ (sf_elem ∷ []))
+view_step_main fs Token.Close = view_step_main_close fs sf_elem (fs_last fs)
+view_step_main fs (Token.Void _ _ _) = Some fs
+view_step_main fs (Token.Slot _ _ _) = cond (eqb (sf_blocks fs) 0) (Some fs) None
+view_step_main fs (Token.Text _) = Some fs
+view_step_main fs (Token.When _) = Some (fs ++ (sf_when ∷ []))
+view_step_main fs Token.EndWhen = view_step_main_close fs sf_when (fs_last fs)
+view_step_main fs (Token.Each _ _) = cond (not (sf_has_each fs)) (Some (fs ++ (sf_each0 ∷ []))) None
+view_step_main fs Token.EndEach = view_step_main_close fs sf_each1 (fs_last fs)
+view_step_main fs (Token.Textarea _ _ _) = Some fs
+view_step_main fs (Token.Select _ _ _ _ _ _ _) = Some fs
+view_step_main fs (Token.Control _ _ _) = None
+
+abbrev pub view_step_bind : Option (List SFrame) → Token → Option (List SFrame)
+view_step_bind (Some fs) t = view_step_main fs t
+view_step_bind None _ = None
+
+abbrev pub view_step : List SFrame → Token → Option (List SFrame)
+view_step fs t = view_step_bind (view_step_child fs t) t
+
+abbrev pub view_ok_opt : Option (List SFrame) → List Token → Bool
+view_ok_opt None _ = false
+view_ok_opt (Some fs) [] = is_empty fs
+view_ok_opt (Some fs) (t ∷ ts) = view_ok_opt (view_step fs t) ts
+
+abbrev pub view_ok_from : List SFrame → List Token → Bool
+view_ok_from fs ts = view_ok_opt (Some fs) ts
+
+abbrev pub is_block_open : Token → Bool
+is_block_open (Token.When _) = true
+is_block_open (Token.Each _ _) = true
+is_block_open _ = false
+
+abbrev pub is_each_tok : Option Token → Bool
+is_each_tok (Some (Token.Each _ _)) = true
+is_each_tok _ = false
+
+abbrev pub tok_skip : ℕ → List Token → List Token
+tok_skip d [] = []
+tok_skip d (Token.When _ ∷ ts) = tok_skip (suc d) ts
+tok_skip d (Token.Each _ _ ∷ ts) = tok_skip (suc d) ts
+tok_skip zero (Token.EndWhen ∷ ts) = ts
+tok_skip zero (Token.EndEach ∷ ts) = ts
+tok_skip (suc d) (Token.EndWhen ∷ ts) = tok_skip d ts
+tok_skip (suc d) (Token.EndEach ∷ ts) = tok_skip d ts
+tok_skip d (_ ∷ ts) = tok_skip d ts
+
+abbrev pub open_count : ℕ → List Token → Option ℕ
+open_count d [] = Some d
+open_count d (Token.When _ ∷ ts) = open_count (suc d) ts
+open_count d (Token.Each _ _ ∷ ts) = open_count (suc d) ts
+open_count zero (Token.EndWhen ∷ ts) = None
+open_count zero (Token.EndEach ∷ ts) = None
+open_count (suc d) (Token.EndWhen ∷ ts) = open_count d ts
+open_count (suc d) (Token.EndEach ∷ ts) = open_count d ts
+open_count d (_ ∷ ts) = open_count d ts
+
+abbrev pub in_list : ℕ → List ℕ → Bool
+in_list x [] = false
+in_list x (y ∷ ys) = eqb x y || in_list x ys
+
+abbrev pub all_gt : ℕ → List ℕ → Bool
+all_gt x [] = true
+all_gt x (y ∷ ys) = ltb x y && all_gt x ys
+
+abbrev pub strict_inc : List ℕ → Bool
+strict_inc [] = true
+strict_inc (x ∷ xs) = all_gt x xs && strict_inc xs
+
+abbrev pub stack_bytes : List OpenElem → List ℕ
+stack_bytes [] = []
+stack_bytes (o ∷ os) = ((60 ∷ core.tag_bytes o.tag) ++ o.attrs ++ (62 ∷ [])) ++ o.children ++ stack_bytes os
+
+abbrev pub stack_tags : List OpenElem → List (List ℕ)
+stack_tags [] = []
+stack_tags (o ∷ os) = stack_tags os ++ (core.tag_bytes o.tag ∷ [])
+
+abbrev pub toks_work : List Value → List Token → ℕ
+toks_work outer [] = 0
+toks_work outer (Token.Each n _ ∷ rest) =
+    1 + (list_len (embed_value (get_or outer n (Value.Int (pos 0)))) + 1) * (length rest + 1) + toks_work outer rest
+toks_work outer (_ ∷ rest) = 1 + toks_work outer rest

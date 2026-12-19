@@ -1,0 +1,10 @@
+-- Specs for crate `{{crate}}`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Write `abbrev pub` so clauses can name a definition and tactics see inside it.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, leb, ltb, true, ℕ, ◌≡◌, ◌≤◌, ◌<◌
+
+-- `value` moved into `[low, high]`: `low` below it, `high` above it, else itself.
+abbrev pub clamp : ℕ → ℕ → ℕ → ℕ
+clamp low high value = cond (ltb value low) low (cond (ltb high value) high value)

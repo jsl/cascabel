@@ -1,0 +1,33 @@
+-- Specs for crate `cascabel_accounts`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Times are natural numbers of Unix seconds. What the proved build checks against these is
+-- listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, true, ℕ, ◌&&◌, ◌||◌, ◌≡◌, ◌≤◌, ◌<◌
+from Rattle.cascabel_accounts.types use Account, Purpose, Token, TokenState
+
+-- The serial of the newest token of a purpose.
+abbrev pub serial_of : Account → Purpose → ℕ
+serial_of a Purpose.Verify = a.verify_serial
+serial_of a Purpose.Reset = a.reset_serial
+
+-- Still issued (not used, expired or superseded in the store).
+abbrev pub issued : TokenState → Bool
+issued TokenState.Issued = true
+issued TokenState.Used = false
+issued TokenState.Expired = false
+issued TokenState.Superseded = false
+
+-- The account's current token of its purpose: same user, same epoch, newest serial.
+abbrev pub current : Account → Token → Bool
+current a t = eqb t.user a.user && eqb t.epoch a.epoch && eqb t.serial (serial_of a t.purpose)
+
+-- A token redeems at `now` (given a matching secret) exactly when it is still issued, current,
+-- and `now` is before its expiry.
+abbrev pub usable : Account → Token → ℕ → Bool
+usable a t now = issued t.state && current a t && ltb now t.expires_at
+
+-- A session of epoch `e` is valid exactly while `e` is the account's epoch.
+abbrev pub session_ok : Account → ℕ → Bool
+session_ok a e = eqb e a.epoch

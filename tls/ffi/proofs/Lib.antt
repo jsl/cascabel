@@ -1,0 +1,8 @@
+-- Proofs for crate `cascabel_tls_ffi`: the default tactic only.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+
+pub ruleset default_tactic = (auto, with_lists, with_elements)

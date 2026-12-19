@@ -1,0 +1,225 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "gauge",
+  "root": "/workspace/scratch/lanes/lib-agentkit/mod",
+  "commit": null,
+  "started": "2026-12-18T22:30:09Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod",
+  "steps": [
+    {
+      "name": "build",
+      "status": "failed",
+      "seconds": 0.17,
+      "summary": "2 compiler errors in cascabel_gauge",
+      "diagnostics": [
+        {
+          "tool": "rattle",
+          "severity": "error",
+          "file": "gauge/src/lib.rt",
+          "line": 55,
+          "column": 23,
+          "code": null,
+          "kind": "type-mismatch",
+          "message": "expected `bool`, found `u64`",
+          "hint": "The types disagree; the building block's type is the guarantee, so convert through its constructor.",
+          "step": "bodies",
+          "target": null,
+          "crate": "cascabel_gauge"
+        },
+        {
+          "tool": "rattle",
+          "severity": "error",
+          "file": "gauge/src/lib.rt",
+          "line": 56,
+          "column": 9,
+          "code": null,
+          "kind": "type-mismatch",
+          "message": "expected `u64`, found `bool`",
+          "hint": "The types disagree; the building block's type is the guarantee, so convert through its constructor.",
+          "step": "bodies",
+          "target": null,
+          "crate": "cascabel_gauge"
+        }
+      ],
+      "crates": [
+        "cascabel_gauge"
+      ],
+      "own_crates": [
+        "cascabel_gauge"
+      ],
+      "binaries": [],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.15
+        },
+        {
+          "what": "interface cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "bodies cascabel_gauge",
+          "exit": 1,
+          "seconds": 0.01
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "not built, so not run: gauge_check",
+      "diagnostics": [],
+      "results": []
+    },
+    {
+      "name": "broken",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "skipped: the unproved build failed, so the crates the demos link against are missing",
+      "diagnostics": []
+    },
+    {
+      "name": "verify",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "skipped: the unproved build failed; the verified build would stop at the same errors",
+      "diagnostics": []
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "gauge",
+          "surface": {
+            "public_functions": 4,
+            "with_ensures": 3,
+            "with_requires": 1,
+            "total": 4,
+            "ghost_invariants": 1,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "gauge/src/lib.rt",
+              "line": 20,
+              "item": "Error::code",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `&'static str`"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "gauge/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_gauge",
+      "dir": "gauge",
+      "verdict": "not_run",
+      "failed_step": null,
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [],
+      "open": [],
+      "contracted": [
+        "Error::code",
+        "Level",
+        "Level::new",
+        "Level::get",
+        "clamp"
+      ]
+    }
+  ],
+  "diagnostics": [
+    {
+      "tool": "rattle",
+      "severity": "error",
+      "file": "gauge/src/lib.rt",
+      "line": 55,
+      "column": 23,
+      "code": null,
+      "kind": "type-mismatch",
+      "message": "expected `bool`, found `u64`",
+      "hint": "The types disagree; the building block's type is the guarantee, so convert through its constructor.",
+      "step": "bodies",
+      "target": null,
+      "crate": "cascabel_gauge",
+      "phase": "build"
+    },
+    {
+      "tool": "rattle",
+      "severity": "error",
+      "file": "gauge/src/lib.rt",
+      "line": 56,
+      "column": 9,
+      "code": null,
+      "kind": "type-mismatch",
+      "message": "expected `u64`, found `bool`",
+      "hint": "The types disagree; the building block's type is the guarantee, so convert through its constructor.",
+      "step": "bodies",
+      "target": null,
+      "crate": "cascabel_gauge",
+      "phase": "build"
+    }
+  ],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 1
+  },
+  "next_actions": [
+    {
+      "action": "fix-compile-error",
+      "text": "fix 2 compiler error(s) first; the first: gauge/src/lib.rt:55: expected `bool`, found `u64` (hint: The types disagree; the building block's type is the guarantee, so convert through its constructor.)",
+      "file": "gauge/src/lib.rt",
+      "line": 55,
+      "kind": "type-mismatch"
+    },
+    {
+      "action": "adopt-lock",
+      "text": "gauge has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py gauge"
+    }
+  ],
+  "gate": {
+    "passed": false,
+    "failed_steps": [
+      "build"
+    ],
+    "proved_only_if_verify_ran": true,
+    "meaning": "a step failed: see next_actions"
+  },
+  "seconds": 0.17
+}

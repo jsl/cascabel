@@ -1,0 +1,558 @@
+-- Specs for crate `cascabel_assets`. Contracts in src/*.rt name these as `specs.NAME`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, not,
+    refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_assets.types use
+    http_meta-Encoding, range-ByteRange, range-RangeOutcome
+
+-- ---------------------------------------------------------------------------
+-- Generic byte-list helpers
+-- ---------------------------------------------------------------------------
+
+abbrev pub eq_bytes : List ℕ → List ℕ → Bool
+eq_bytes [] [] = true
+eq_bytes (x ∷ xs) (y ∷ ys) = eqb x y && eq_bytes xs ys
+eq_bytes _ _ = false
+
+abbrev pub eq_bytes_prefix : List ℕ → List ℕ → Bool
+eq_bytes_prefix [] _ = true
+eq_bytes_prefix (x ∷ xs) (y ∷ ys) = eqb x y && eq_bytes_prefix xs ys
+eq_bytes_prefix (_ ∷ _) [] = false
+
+abbrev pub ascii_lower : ℕ → ℕ
+ascii_lower b = cond (leb 65 b && leb b 90) (b + 32) b
+
+abbrev pub eq_bytes_ci : List ℕ → List ℕ → Bool
+eq_bytes_ci [] [] = true
+eq_bytes_ci (x ∷ xs) (y ∷ ys) = eqb (ascii_lower x) y && eq_bytes_ci xs ys
+eq_bytes_ci _ _ = false
+
+abbrev pub is_ows : ℕ → Bool
+is_ows b = eqb b 32 || eqb b 9
+
+abbrev pub trim_left_ows : List ℕ → List ℕ
+trim_left_ows [] = []
+trim_left_ows (b ∷ rest) = cond (is_ows b) (trim_left_ows rest) (b ∷ rest)
+
+abbrev pub rev_bytes : List ℕ → List ℕ → List ℕ
+rev_bytes acc [] = acc
+rev_bytes acc (b ∷ rest) = rev_bytes (b ∷ acc) rest
+
+abbrev pub trim_right_ows_rev : List ℕ → List ℕ
+trim_right_ows_rev xs = rev_bytes [] (trim_left_ows (rev_bytes [] xs))
+
+abbrev pub trim_right_ows : List ℕ → List ℕ
+trim_right_ows [] = []
+trim_right_ows (b ∷ rest) =
+    cond (is_ows b)
+      (elim (trim_right_ows rest) [
+        | [] ↦ []
+        | (r ∷ rs) ↦ b ∷ r ∷ rs
+      ])
+      (b ∷ trim_right_ows rest)
+
+abbrev pub trim_ows : List ℕ → List ℕ
+trim_ows xs = trim_right_ows (trim_left_ows xs)
+
+abbrev pub take_until_byte : List ℕ → ℕ → List ℕ
+take_until_byte [] _ = []
+take_until_byte (b ∷ rest) target =
+    cond (eqb b target) [] (b ∷ take_until_byte rest target)
+
+abbrev pub drop_until_byte : List ℕ → ℕ → List ℕ
+drop_until_byte [] _ = []
+drop_until_byte (b ∷ rest) target =
+    cond (eqb b target) (b ∷ rest) (drop_until_byte rest target)
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub no_byte : ℕ → List ℕ → Bool
+no_byte _ [] = true
+no_byte target (b ∷ rest) = not (eqb b target) && no_byte target rest
+
+abbrev pub is_lower_hex : ℕ → Bool
+is_lower_hex b = (leb 48 b && leb b 57) || (leb 97 b && leb b 102)
+
+abbrev pub all_lower_hex : List ℕ → Bool
+all_lower_hex [] = true
+all_lower_hex (b ∷ rest) = is_lower_hex b && all_lower_hex rest
+
+abbrev pub hex16_ok : List ℕ → Bool
+hex16_ok xs = eqb (length xs) 16 && all_lower_hex xs
+
+-- ---------------------------------------------------------------------------
+-- Asset paths & URL prefix validation
+-- ---------------------------------------------------------------------------
+
+abbrev pub safe_path_byte : ℕ → Bool
+safe_path_byte b =
+    leb 33 b && leb b 126
+      && not (eqb b 92) && not (eqb b 63) && not (eqb b 35) && not (eqb b 37)
+
+abbrev pub clean_segs : List ℕ → Bool → ℕ → Bool
+clean_segs [] nonempty dots = nonempty && not (eqb dots 1) && not (eqb dots 2)
+clean_segs (b ∷ rest) nonempty dots =
+    safe_path_byte b &&
+    cond (eqb b 47)
+      (nonempty && not (eqb dots 1) && not (eqb dots 2) && clean_segs rest false 0)
+      (clean_segs rest true (cond (eqb b 46) (cond (ltb dots 3) (dots + 1) 3) 3))
+
+abbrev pub clean_asset_path : List ℕ → Bool
+clean_asset_path [] = false
+clean_asset_path (b0 ∷ rest) =
+    leb 1 (length rest) && leb (length rest) 511 && eqb b0 47 && clean_segs rest false 0
+
+abbrev pub valid_prefix : List ℕ → Bool
+valid_prefix [] = false
+valid_prefix (b ∷ []) = eqb b 47
+valid_prefix (b0 ∷ b1 ∷ rest) = leb (length (b0 ∷ b1 ∷ rest)) 128 && clean_asset_path (b0 ∷ b1 ∷ rest)
+
+abbrev pub has_asset_prefix : List ℕ → List ℕ → Bool
+has_asset_prefix [] _ = false
+has_asset_prefix (p0 ∷ []) path =
+    eqb p0 47
+      && elim path [
+           | [] ↦ false
+           | (b ∷ _) ↦ eqb b 47
+         ]
+has_asset_prefix (p0 ∷ p1 ∷ prest) path =
+    let prefix = p0 ∷ p1 ∷ prest in
+    ltb (length prefix) (length path)
+      && eq_bytes_prefix prefix path
+      && eqb (elim (drop (length prefix) path) [ | [] ↦ 0 | (x ∷ _) ↦ x ]) 47
+
+abbrev pub valid_asset_url : List ℕ → List ℕ → Bool
+valid_asset_url prefix path =
+    valid_prefix prefix && clean_asset_path path && has_asset_prefix prefix path
+
+-- ---------------------------------------------------------------------------
+-- Closed MIME table & compressibility
+-- ---------------------------------------------------------------------------
+
+abbrev pub strip_dot : List ℕ → List ℕ
+strip_dot [] = []
+strip_dot (b ∷ rest) = cond (eqb b 46) rest (b ∷ rest)
+
+abbrev pub ext_css : List ℕ
+ext_css = 99 ∷ 115 ∷ 115 ∷ []
+
+abbrev pub ext_js : List ℕ
+ext_js = 106 ∷ 115 ∷ []
+
+abbrev pub ext_mjs : List ℕ
+ext_mjs = 109 ∷ 106 ∷ 115 ∷ []
+
+abbrev pub ext_wasm : List ℕ
+ext_wasm = 119 ∷ 97 ∷ 115 ∷ 109 ∷ []
+
+abbrev pub ext_svg : List ℕ
+ext_svg = 115 ∷ 118 ∷ 103 ∷ []
+
+abbrev pub ext_png : List ℕ
+ext_png = 112 ∷ 110 ∷ 103 ∷ []
+
+abbrev pub ext_jpg : List ℕ
+ext_jpg = 106 ∷ 112 ∷ 103 ∷ []
+
+abbrev pub ext_jpeg : List ℕ
+ext_jpeg = 106 ∷ 112 ∷ 101 ∷ 103 ∷ []
+
+abbrev pub ext_webp : List ℕ
+ext_webp = 119 ∷ 101 ∷ 98 ∷ 112 ∷ []
+
+abbrev pub ext_woff2 : List ℕ
+ext_woff2 = 119 ∷ 111 ∷ 102 ∷ 102 ∷ 50 ∷ []
+
+abbrev pub ext_ico : List ℕ
+ext_ico = 105 ∷ 99 ∷ 111 ∷ []
+
+abbrev pub ext_txt : List ℕ
+ext_txt = 116 ∷ 120 ∷ 116 ∷ []
+
+abbrev pub ext_json : List ℕ
+ext_json = 106 ∷ 115 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub ext_map : List ℕ
+ext_map = 109 ∷ 97 ∷ 112 ∷ []
+
+abbrev pub mime_css : List ℕ
+mime_css = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 99 ∷ 115 ∷ 115 ∷ 59 ∷ 32 ∷ 99 ∷ 104 ∷ 97 ∷ 114 ∷ 115 ∷ 101 ∷ 116 ∷ 61 ∷ 117 ∷ 116 ∷ 102 ∷ 45 ∷ 56 ∷ []
+
+abbrev pub mime_js : List ℕ
+mime_js = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 106 ∷ 97 ∷ 118 ∷ 97 ∷ 115 ∷ 99 ∷ 114 ∷ 105 ∷ 112 ∷ 116 ∷ 59 ∷ 32 ∷ 99 ∷ 104 ∷ 97 ∷ 114 ∷ 115 ∷ 101 ∷ 116 ∷ 61 ∷ 117 ∷ 116 ∷ 102 ∷ 45 ∷ 56 ∷ []
+
+abbrev pub mime_wasm : List ℕ
+mime_wasm = 97 ∷ 112 ∷ 112 ∷ 108 ∷ 105 ∷ 99 ∷ 97 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 47 ∷ 119 ∷ 97 ∷ 115 ∷ 109 ∷ []
+
+abbrev pub mime_svg : List ℕ
+mime_svg = 105 ∷ 109 ∷ 97 ∷ 103 ∷ 101 ∷ 47 ∷ 115 ∷ 118 ∷ 103 ∷ 43 ∷ 120 ∷ 109 ∷ 108 ∷ []
+
+abbrev pub mime_png : List ℕ
+mime_png = 105 ∷ 109 ∷ 97 ∷ 103 ∷ 101 ∷ 47 ∷ 112 ∷ 110 ∷ 103 ∷ []
+
+abbrev pub mime_jpeg : List ℕ
+mime_jpeg = 105 ∷ 109 ∷ 97 ∷ 103 ∷ 101 ∷ 47 ∷ 106 ∷ 112 ∷ 101 ∷ 103 ∷ []
+
+abbrev pub mime_webp : List ℕ
+mime_webp = 105 ∷ 109 ∷ 97 ∷ 103 ∷ 101 ∷ 47 ∷ 119 ∷ 101 ∷ 98 ∷ 112 ∷ []
+
+abbrev pub mime_woff2 : List ℕ
+mime_woff2 = 102 ∷ 111 ∷ 110 ∷ 116 ∷ 47 ∷ 119 ∷ 111 ∷ 102 ∷ 102 ∷ 50 ∷ []
+
+abbrev pub mime_ico : List ℕ
+mime_ico = 105 ∷ 109 ∷ 97 ∷ 103 ∷ 101 ∷ 47 ∷ 120 ∷ 45 ∷ 105 ∷ 99 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub mime_txt : List ℕ
+mime_txt = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 112 ∷ 108 ∷ 97 ∷ 105 ∷ 110 ∷ 59 ∷ 32 ∷ 99 ∷ 104 ∷ 97 ∷ 114 ∷ 115 ∷ 101 ∷ 116 ∷ 61 ∷ 117 ∷ 116 ∷ 102 ∷ 45 ∷ 56 ∷ []
+
+abbrev pub mime_json : List ℕ
+mime_json = 97 ∷ 112 ∷ 112 ∷ 108 ∷ 105 ∷ 99 ∷ 97 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 47 ∷ 106 ∷ 115 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub mime_octet : List ℕ
+mime_octet = 97 ∷ 112 ∷ 112 ∷ 108 ∷ 105 ∷ 99 ∷ 97 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 47 ∷ 111 ∷ 99 ∷ 116 ∷ 101 ∷ 116 ∷ 45 ∷ 115 ∷ 116 ∷ 114 ∷ 101 ∷ 97 ∷ 109 ∷ []
+
+abbrev pub mime_css_short : List ℕ
+mime_css_short = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 99 ∷ 115 ∷ 115 ∷ []
+
+abbrev pub mime_js_short : List ℕ
+mime_js_short = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 106 ∷ 97 ∷ 118 ∷ 97 ∷ 115 ∷ 99 ∷ 114 ∷ 105 ∷ 112 ∷ 116 ∷ []
+
+abbrev pub mime_txt_short : List ℕ
+mime_txt_short = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 112 ∷ 108 ∷ 97 ∷ 105 ∷ 110 ∷ []
+
+abbrev pub mime_html_prefix : List ℕ
+mime_html_prefix = 116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 104 ∷ 116 ∷ 109 ∷ 108 ∷ []
+
+abbrev pub is_html_mime : List ℕ → Bool
+is_html_mime m = eq_bytes_ci (take 9 m) mime_html_prefix
+
+abbrev pub is_binary_ext : List ℕ → Bool
+is_binary_ext ext =
+    let e = strip_dot ext in
+    eq_bytes_ci e ext_png
+      || eq_bytes_ci e ext_jpg
+      || eq_bytes_ci e ext_jpeg
+      || eq_bytes_ci e ext_webp
+      || eq_bytes_ci e ext_woff2
+      || eq_bytes_ci e ext_ico
+
+abbrev pub mime_for_ext : List ℕ → List ℕ
+mime_for_ext ext =
+    let e = strip_dot ext in
+    cond (eq_bytes_ci e ext_css) mime_css
+      (cond (eq_bytes_ci e ext_js || eq_bytes_ci e ext_mjs) mime_js
+        (cond (eq_bytes_ci e ext_wasm) mime_wasm
+          (cond (eq_bytes_ci e ext_svg) mime_svg
+            (cond (eq_bytes_ci e ext_png) mime_png
+              (cond (eq_bytes_ci e ext_jpg || eq_bytes_ci e ext_jpeg) mime_jpeg
+                (cond (eq_bytes_ci e ext_webp) mime_webp
+                  (cond (eq_bytes_ci e ext_woff2) mime_woff2
+                    (cond (eq_bytes_ci e ext_ico) mime_ico
+                      (cond (eq_bytes_ci e ext_txt) mime_txt
+                        (cond (eq_bytes_ci e ext_json || eq_bytes_ci e ext_map) mime_json mime_octet))))))))))
+
+abbrev pub is_compressible_mime : List ℕ → Bool
+is_compressible_mime m =
+    eq_bytes_ci m mime_css
+      || eq_bytes_ci m mime_js
+      || eq_bytes_ci m mime_wasm
+      || eq_bytes_ci m mime_svg
+      || eq_bytes_ci m mime_txt
+      || eq_bytes_ci m mime_json
+      || eq_bytes_ci m mime_css_short
+      || eq_bytes_ci m mime_js_short
+      || eq_bytes_ci m mime_txt_short
+
+-- ---------------------------------------------------------------------------
+-- Cache-Control, ETag & Conditional GET
+-- ---------------------------------------------------------------------------
+
+-- "public, max-age=31536000, immutable"
+abbrev pub cc_immutable : List ℕ
+cc_immutable =
+    112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 99 ∷ 44 ∷ 32
+      ∷ 109 ∷ 97 ∷ 120 ∷ 45 ∷ 97 ∷ 103 ∷ 101 ∷ 61
+      ∷ 51 ∷ 49 ∷ 53 ∷ 51 ∷ 54 ∷ 48 ∷ 48 ∷ 48 ∷ 44 ∷ 32
+      ∷ 105 ∷ 109 ∷ 109 ∷ 117 ∷ 116 ∷ 97 ∷ 98 ∷ 108 ∷ 101 ∷ []
+
+-- "public, max-age=60, must-revalidate"
+abbrev pub cc_revalidate : List ℕ
+cc_revalidate =
+    112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 99 ∷ 44 ∷ 32
+      ∷ 109 ∷ 97 ∷ 120 ∷ 45 ∷ 97 ∷ 103 ∷ 101 ∷ 61
+      ∷ 54 ∷ 48 ∷ 44 ∷ 32
+      ∷ 109 ∷ 117 ∷ 115 ∷ 116 ∷ 45 ∷ 114 ∷ 101 ∷ 118 ∷ 97 ∷ 108 ∷ 105 ∷ 100 ∷ 97 ∷ 116 ∷ 101 ∷ []
+
+-- "immutable"
+abbrev pub immutable_word : List ℕ
+immutable_word = 105 ∷ 109 ∷ 109 ∷ 117 ∷ 116 ∷ 97 ∷ 98 ∷ 108 ∷ 101 ∷ []
+
+abbrev pub contains_subseq : List ℕ → List ℕ → Bool
+contains_subseq [] sub = eqb (length sub) 0
+contains_subseq (x ∷ xs) sub = eq_bytes_prefix sub (x ∷ xs) || contains_subseq xs sub
+
+abbrev pub has_immutable : List ℕ → Bool
+has_immutable bs = contains_subseq bs immutable_word
+
+abbrev pub cache_control_for : Bool → List ℕ
+cache_control_for true = cc_immutable
+cache_control_for false = cc_revalidate
+
+abbrev pub all_etag_inner : List ℕ → Bool
+all_etag_inner [] = true
+all_etag_inner (b ∷ rest) = not (eqb b 34) && leb 32 b && not (eqb b 127) && all_etag_inner rest
+
+abbrev pub strong_etag_ok : List ℕ → Bool
+strong_etag_ok [] = false
+strong_etag_ok (b0 ∷ rest) =
+    leb 3 (length (b0 ∷ rest))
+      && leb (length (b0 ∷ rest)) 128
+      && eqb b0 34
+      && eqb (elim (drop (length rest - 1) rest) [ | [] ↦ 0 | (x ∷ _) ↦ x ]) 34
+      && all_etag_inner (take (length rest - 1) rest)
+
+abbrev pub tail_or_empty : List ℕ → List ℕ
+tail_or_empty [] = []
+tail_or_empty (_ ∷ tl) = tl
+
+abbrev pub strip_weak_prefix : List ℕ → List ℕ
+strip_weak_prefix (a ∷ b ∷ rest) = cond (eqb a 87 && eqb b 47) rest (a ∷ b ∷ rest)
+strip_weak_prefix xs = xs
+
+abbrev pub etag_step_after_quote : List ℕ → List ℕ → (Bool × (Bool × List ℕ))
+etag_step_after_quote [] _ = (false , (false , []))
+etag_step_after_quote (b ∷ rest) etag =
+    cond (eqb b 34)
+      (let tail = drop_until_byte rest 34 in
+       elim tail [
+         | [] ↦ (false , (false , []))
+         | (_ ∷ after_close) ↦
+             let tag = 34 ∷ take_until_byte rest 34 ++ (34 ∷ []) in
+             let matched = eq_bytes tag etag in
+             let after_ows = trim_left_ows after_close in
+             elim after_ows [
+               | [] ↦ (true , (matched , []))
+               | (c ∷ more) ↦ cond (eqb c 44) (true , (matched , more)) (false , (false , []))
+             ]
+       ])
+      (false , (false , []))
+
+abbrev pub etag_step : List ℕ → List ℕ → (Bool × (Bool × List ℕ))
+etag_step xs etag = etag_step_after_quote (strip_weak_prefix (trim_left_ows xs)) etag
+
+abbrev pub etag_step_valid : List ℕ → Bool
+etag_step_valid xs = (etag_step xs []).0
+
+abbrev pub etag_step_matched : List ℕ → List ℕ → Bool
+etag_step_matched xs etag = (etag_step xs etag).1.0
+
+abbrev pub etag_step_rest : List ℕ → List ℕ
+etag_step_rest xs = (etag_step xs []).1.1
+
+abbrev pub etag_list_matches_fuel : ℕ → List ℕ → List ℕ → Bool
+etag_list_matches_fuel zero _ _ = false
+etag_list_matches_fuel _ [] _ = false
+etag_list_matches_fuel (suc n) xs etag =
+    let st = etag_step xs etag in
+    st.0 && (st.1.0 || etag_list_matches_fuel n st.1.1 etag)
+
+abbrev pub etag_list_matches : List ℕ → List ℕ → Bool
+etag_list_matches xs etag = etag_list_matches_fuel (length xs) xs etag
+
+abbrev pub etag_matches : List ℕ → List ℕ → Bool
+etag_matches inm etag =
+    strong_etag_ok etag
+      && ltb 0 (length inm)
+      && leb (length inm) 2048
+      && (let t = trim_ows inm in
+          cond (eqb (length t) 0) false
+            (cond (eq_bytes t (42 ∷ [])) true (etag_list_matches t etag)))
+
+-- ---------------------------------------------------------------------------
+-- Accept-Encoding negotiation
+-- ---------------------------------------------------------------------------
+
+abbrev pub parse_qvalue : List ℕ → Option ℕ
+parse_qvalue (a ∷ []) = cond (eqb a 48) (Some 0) (cond (eqb a 49) (Some 1000) None)
+parse_qvalue (a ∷ b ∷ c ∷ []) =
+    cond (eqb b 46)
+      (cond (eqb a 49 && eqb c 48) (Some 1000)
+        (cond (eqb a 48 && is_digit c) (Some ((c - 48) * 100)) None))
+      None
+parse_qvalue (a ∷ b ∷ c ∷ d ∷ []) =
+    cond (eqb b 46)
+      (cond (eqb a 49 && eqb c 48 && eqb d 48) (Some 1000)
+        (cond (eqb a 48 && is_digit c && is_digit d)
+          (Some ((c - 48) * 100 + (d - 48) * 10))
+          None))
+      None
+parse_qvalue (a ∷ b ∷ c ∷ d ∷ e ∷ []) =
+    cond (eqb b 46)
+      (cond (eqb a 49 && eqb c 48 && eqb d 48 && eqb e 48) (Some 1000)
+        (cond (eqb a 48 && is_digit c && is_digit d && is_digit e)
+          (Some ((c - 48) * 100 + (d - 48) * 10 + (e - 48)))
+          None))
+      None
+parse_qvalue _ = None
+
+abbrev pub parse_coding_q : List ℕ → Option ℕ
+parse_coding_q params =
+    elim (trim_ows params) [
+      | (q ∷ eq ∷ rest) ↦ cond ((eqb q 113 || eqb q 81) && eqb eq 61) (parse_qvalue rest) None
+      | _ ↦ None
+    ]
+
+abbrev pub coding_gzip : List ℕ
+coding_gzip = 103 ∷ 122 ∷ 105 ∷ 112 ∷ []
+
+abbrev pub coding_xgzip : List ℕ
+coding_xgzip = 120 ∷ 45 ∷ 103 ∷ 122 ∷ 105 ∷ 112 ∷ []
+
+abbrev pub coding_step : List ℕ → (ℕ × (ℕ × List ℕ))
+coding_step xs =
+    let raw_item = take_until_byte xs 44 in
+    let after_comma = drop_until_byte xs 44 in
+    let rest = tail_or_empty after_comma in
+    let item = trim_ows raw_item in
+    cond (eqb (length item) 0)
+      (0 , (0 , rest))
+      (let coding = trim_ows (take_until_byte item 59) in
+       let after_semi = drop_until_byte item 59 in
+       let q : ℕ = elim after_semi [
+                     | [] ↦ 1000
+                     | (_ ∷ qbytes) ↦ elim (parse_coding_q qbytes) [ | Some v ↦ v | None ↦ 0 ]
+                   ] in
+       let kind = cond (eq_bytes_ci coding coding_gzip || eq_bytes_ci coding coding_xgzip) 1
+                    (cond (eq_bytes coding (42 ∷ [])) 2 0) in
+       (kind , (q , rest)))
+
+abbrev pub coding_step_kind : List ℕ → ℕ
+coding_step_kind xs = (coding_step xs).0
+
+abbrev pub coding_step_q : List ℕ → ℕ
+coding_step_q xs = (coding_step xs).1.0
+
+abbrev pub coding_step_rest : List ℕ → List ℕ
+coding_step_rest xs = (coding_step xs).1.1
+
+abbrev pub update_gzip_q : Option ℕ → ℕ → Option ℕ
+update_gzip_q None q = Some q
+update_gzip_q (Some prev) q = cond (eqb q 0) (Some 0) (Some prev)
+
+abbrev pub update_star_q : Option ℕ → ℕ → Option ℕ
+update_star_q None q = Some q
+update_star_q (Some prev) _ = Some prev
+
+abbrev pub accepts_gzip_fuel : ℕ → List ℕ → Option ℕ → Option ℕ → Bool
+accepts_gzip_fuel zero _ gzip_q star_q =
+    elim gzip_q [
+      | Some q ↦ ltb 0 q
+      | None ↦ elim star_q [ | Some q ↦ ltb 0 q | None ↦ false ]
+    ]
+accepts_gzip_fuel _ [] gzip_q star_q =
+    elim gzip_q [
+      | Some q ↦ ltb 0 q
+      | None ↦ elim star_q [ | Some q ↦ ltb 0 q | None ↦ false ]
+    ]
+accepts_gzip_fuel (suc n) xs gzip_q star_q =
+    let st = coding_step xs in
+    let gq = cond (eqb st.0 1) (update_gzip_q gzip_q st.1.0) gzip_q in
+    let sq = cond (eqb st.0 2) (update_star_q star_q st.1.0) star_q in
+    accepts_gzip_fuel n st.1.1 gq sq
+
+abbrev pub accepts_gzip_from : List ℕ → Option ℕ → Option ℕ → Bool
+accepts_gzip_from xs gzip_q star_q = accepts_gzip_fuel (length xs) xs gzip_q star_q
+
+abbrev pub accepts_gzip : List ℕ → Bool
+accepts_gzip hdr =
+    ltb 0 (length hdr) && leb (length hdr) 1024 && accepts_gzip_from hdr None None
+
+abbrev pub select_encoding : Option (List ℕ) → Bool → Bool → http_meta-Encoding
+select_encoding _ false _ = http_meta-Encoding.Identity
+select_encoding _ _ false = http_meta-Encoding.Identity
+select_encoding None true true = http_meta-Encoding.Identity
+select_encoding (Some hdr) true true =
+    cond (accepts_gzip hdr) http_meta-Encoding.Gzip http_meta-Encoding.Identity
+
+-- ---------------------------------------------------------------------------
+-- HTTP Byte Range parsing
+-- ---------------------------------------------------------------------------
+
+abbrev pub max_u64 : ℕ
+max_u64 = 2 ^ 64 - 1
+
+abbrev pub parse_u64_dec_from : List ℕ → ℕ → Option ℕ
+parse_u64_dec_from [] acc = Some acc
+parse_u64_dec_from (b ∷ rest) acc =
+    cond (is_digit b)
+      (let d = b - 48 in
+       cond (ltb ((max_u64 - d) / 10) acc) None (parse_u64_dec_from rest (acc * 10 + d)))
+      None
+
+abbrev pub parse_u64_dec : List ℕ → Option ℕ
+parse_u64_dec xs =
+    cond (ltb 0 (length xs) && leb (length xs) 20) (parse_u64_dec_from xs 0) None
+
+abbrev pub bytes_unit : List ℕ
+bytes_unit = 98 ∷ 121 ∷ 116 ∷ 101 ∷ 115 ∷ []
+
+abbrev pub eval_range_spec : List ℕ → ℕ → range-RangeOutcome
+eval_range_spec spec total_len =
+    let left = take_until_byte spec 45 in
+    let after = drop_until_byte spec 45 in
+    elim after [
+      | [] ↦ range-RangeOutcome.Ignore
+      | (_ ∷ right) ↦
+          cond (eqb (length left) 0 && eqb (length right) 0)
+            range-RangeOutcome.Ignore
+            (cond (eqb (length left) 0)
+              (elim (parse_u64_dec right) [
+                | None ↦ range-RangeOutcome.Ignore
+                | Some suffix ↦
+                    cond (eqb total_len 0 || eqb suffix 0)
+                      range-RangeOutcome.Unsatisfiable
+                      (let start = cond (leb total_len suffix) 0 (total_len - suffix) in
+                       range-RangeOutcome.Satisfiable (record { start = start ; end = total_len - 1 ; total_len = total_len }))
+              ])
+              (cond (eqb (length right) 0)
+                (elim (parse_u64_dec left) [
+                  | None ↦ range-RangeOutcome.Ignore
+                  | Some start ↦
+                      cond (eqb total_len 0 || leb total_len start)
+                        range-RangeOutcome.Unsatisfiable
+                        (range-RangeOutcome.Satisfiable (record { start = start ; end = total_len - 1 ; total_len = total_len }))
+                ])
+                (elim (parse_u64_dec left) [
+                  | None ↦ range-RangeOutcome.Ignore
+                  | Some start ↦
+                      elim (parse_u64_dec right) [
+                        | None ↦ range-RangeOutcome.Ignore
+                        | Some end ↦
+                            cond (ltb end start)
+                              range-RangeOutcome.Ignore
+                              (cond (eqb total_len 0 || leb total_len start)
+                                range-RangeOutcome.Unsatisfiable
+                                (let clamped = cond (leb total_len end) (total_len - 1) end in
+                                 range-RangeOutcome.Satisfiable (record { start = start ; end = clamped ; total_len = total_len })))
+                      ]
+                ])))
+    ]
+
+abbrev pub parse_range_header : Option (List ℕ) → ℕ → range-RangeOutcome
+parse_range_header None _ = range-RangeOutcome.Ignore
+parse_range_header (Some raw) total_len =
+    let t = trim_ows raw in
+    cond (ltb (length t) 7 || ltb 128 (length t))
+      range-RangeOutcome.Ignore
+      (let unit = take 5 t in
+       let eq_and_spec = drop 5 t in
+       elim eq_and_spec [
+         | [] ↦ range-RangeOutcome.Ignore
+         | (eqc ∷ spec) ↦
+             cond (eq_bytes_ci unit bytes_unit && eqb eqc 61)
+               (eval_range_spec spec total_len)
+               range-RangeOutcome.Ignore
+       ])

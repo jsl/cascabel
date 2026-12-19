@@ -1,0 +1,442 @@
+// Key, nonce and tag types, the AEAD keys apps use, and the error type.
+//
+// - `Key<N>`: N secret bytes. No `Debug`, `Display`, `Clone` or accessor outside the crate;
+//   overwritten with zeros when dropped (best effort: the language gives no guarantee about
+//   copies the optimiser or the allocator may have made).
+// - `Nonce`: 24 random bytes from the OS, made only by `random::nonce()`; consumed by one
+//   `XKey::seal`, so one nonce value cannot seal twice.
+// - `FreshKey`: a key made in this process from OS randomness (`random::fresh_key()`). Only
+//   it can start a counter-nonce `SealingKey`, because a counter restarts at zero with the
+//   process and a configured key would then repeat nonces.
+// - `Salt`: 16 random bytes for a password hash, made only by `random::salt()`.
+
+use crate::aead;
+use crate::codec::{base64url_decode, base64url_encode};
+use crate::mac::push_all;
+
+/// Every failure this library reports. `code()` is stable and machine-readable.
+#[derive(Drop, Clone, Copy)]
+pub enum CryptoError {
+    /// A key or value has the wrong number of bytes.
+    BadLength,
+    /// A signing secret is shorter than `MIN_HMAC_KEY` (16) bytes.
+    KeyTooShort,
+    /// Text is not the one accepted spelling (hex, base64, base64url, a stored hash).
+    NotCanonical,
+    /// A sealed value was refused: wrong key, wrong associated data, or changed bytes.
+    Forged,
+    /// A counter-nonce key has sealed 2^64 - 1 messages.
+    NonceExhausted,
+    /// A message or derived output is longer than the primitive allows.
+    TooLong,
+    /// The OS random source failed.
+    RandomUnavailable,
+    /// A stored password hash is weaker than the current minimum, or of another version.
+    WeakHash,
+    /// A declared key's setting is not set.
+    MissingSetting,
+    /// Two declarations share a name or a setting.
+    DuplicateDeclaration,
+}
+
+impl CryptoError {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            CryptoError::BadLength => "crypto.bad_length",
+            CryptoError::KeyTooShort => "crypto.key_too_short",
+            CryptoError::NotCanonical => "crypto.not_canonical",
+            CryptoError::Forged => "crypto.forged",
+            CryptoError::NonceExhausted => "crypto.nonce_exhausted",
+            CryptoError::TooLong => "crypto.too_long",
+            CryptoError::RandomUnavailable => "crypto.random_unavailable",
+            CryptoError::WeakHash => "crypto.weak_hash",
+            CryptoError::MissingSetting => "crypto.missing_setting",
+            CryptoError::DuplicateDeclaration => "crypto.duplicate_declaration",
+        }
+    }
+
+    /// One sentence for a log line or an operator (never includes a secret).
+    #[total]
+    pub fn message(self) -> &'static str {
+        match self {
+            CryptoError::BadLength => "a key or value has the wrong number of bytes",
+            CryptoError::KeyTooShort => "a signing secret is shorter than 16 bytes",
+            CryptoError::NotCanonical => "text is not in the one accepted encoding",
+            CryptoError::Forged => "a sealed value was refused: wrong key, wrong context, or changed bytes",
+            CryptoError::NonceExhausted => "a counter-nonce key has sealed its last message",
+            CryptoError::TooLong => "input or output is longer than the primitive allows",
+            CryptoError::RandomUnavailable => "the operating system's random source failed",
+            CryptoError::WeakHash => "a stored password hash is below the current minimum",
+            CryptoError::MissingSetting => "a declared key's setting is not set",
+            CryptoError::DuplicateDeclaration => "two key declarations share a name or a setting",
+        }
+    }
+}
+
+/// Sets every byte of `v` to zero (used before a buffer holding key material is dropped).
+#[total]
+pub(crate) fn wipe(v: &mut Vec<u8>) {
+    let mut i: usize = 0;
+    while i < v.len() {
+        v[i] = 0;
+        i += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keys
+// ---------------------------------------------------------------------------
+
+/// `N` secret bytes.
+pub struct Key<const N: usize> {
+    bytes: [u8; N],
+}
+
+impl<const N: usize> Drop for Key<N> {
+    #[total]
+    fn drop(&mut self) {
+        let mut i: usize = 0;
+        while i < N {
+            self.bytes[i] = 0;
+            i += 1;
+        }
+    }
+}
+
+impl<const N: usize> Key<N> {
+    /// A key from exactly `N` bytes; any other length is `BadLength`.
+    #[total]
+    pub fn from_slice(bytes: &[u8]) -> Result<Key<N>, CryptoError> {
+        if bytes.len() != N {
+            return Err(CryptoError::BadLength);
+        }
+        let mut out: [u8; N] = [0; N];
+        let mut i: usize = 0;
+        while i < N {
+            out[i] = bytes[i];
+            i += 1;
+        }
+        Ok(Key { bytes: out })
+    }
+
+    /// A key from its base64url text (unpadded, canonical), the form configuration uses.
+    #[total]
+    pub fn from_base64url(text: &[u8]) -> Result<Key<N>, CryptoError> {
+        let mut raw = match base64url_decode(text) {
+            Some(b) => b,
+            None => return Err(CryptoError::NotCanonical),
+        };
+        let key = Key::from_slice(raw.as_slice());
+        wipe(&mut raw);
+        key
+    }
+
+    /// The bytes, inside this crate only.
+    #[total]
+    pub(crate) fn expose(&self) -> &[u8]
+        ensures { length result.now ≡ N }
+    {
+        self.bytes.as_slice()
+    }
+
+    /// The same key, for a second holder inside this crate (an `OpeningKey` beside a
+    /// `SealingKey`). Not public: a key is not copied by apps.
+    #[total]
+    pub(crate) fn duplicate(&self) -> Key<N> {
+        Key { bytes: self.bytes }
+    }
+
+    /// The key as base64url text, to write into configuration once (key generation). The
+    /// caller must not log it.
+    #[total]
+    pub fn to_base64url(&self) -> Vec<u8> {
+        base64url_encode(self.bytes.as_slice())
+    }
+}
+
+impl Key<32> {
+    /// The first 32 bytes of `v` (zero-filled if shorter), wiping `v`.
+    #[total]
+    pub(crate) fn from_vec32(v: Vec<u8>) -> Key<32> {
+        let mut src = v;
+        let mut out: [u8; 32] = [0; 32];
+        let mut i: usize = 0;
+        while i < 32 && i < src.len() {
+            out[i] = src[i];
+            i += 1;
+        }
+        wipe(&mut src);
+        Key { bytes: out }
+    }
+}
+
+/// A 32-byte key made in this process from OS randomness (`random::fresh_key()`).
+#[derive(Drop)]
+pub struct FreshKey {
+    key: Key<32>,
+}
+
+impl FreshKey {
+    #[total]
+    pub(crate) fn new(key: Key<32>) -> FreshKey {
+        FreshKey { key }
+    }
+}
+
+/// 24 random bytes for one `XKey::seal` (`random::nonce()`). Consumed by `seal`.
+#[derive(Drop)]
+pub struct Nonce {
+    bytes: [u8; 24],
+}
+
+impl Nonce {
+    #[total]
+    pub(crate) fn new(bytes: [u8; 24]) -> Nonce {
+        Nonce { bytes }
+    }
+}
+
+/// 16 random bytes for one password hash (`random::salt()`).
+#[derive(Drop)]
+pub struct Salt {
+    bytes: [u8; 16],
+}
+
+impl Salt {
+    #[total]
+    pub(crate) fn new(bytes: [u8; 16]) -> Salt {
+        Salt { bytes }
+    }
+
+    #[total]
+    pub(crate) fn into_bytes(self) -> Vec<u8>
+        ensures { length result ≡ 16 }
+    {
+        let mut out: Vec<u8> = Vec::new();
+        push_all(&mut out, self.bytes.as_slice());
+        out
+    }
+}
+
+/// A 16-byte or longer MAC tag. No `==`: compare only with `ct_eq` or a key's `verify`.
+#[derive(Drop)]
+pub struct Tag {
+    bytes: Vec<u8>,
+}
+
+impl Tag {
+    #[total]
+    pub(crate) fn new(bytes: Vec<u8>) -> Tag
+        ensures { result.bytes ≡ bytes }
+    {
+        Tag { bytes }
+    }
+
+    /// Whether `other` is this tag, in constant time.
+    #[total]
+    pub fn ct_eq(&self, other: &[u8]) -> bool
+        ensures { result ≡ true ↔ self.now.bytes ≡ other.now }
+    {
+        crate::ct::ct_eq(self.bytes.as_slice(), other)
+    }
+
+    #[total]
+    pub fn to_hex(&self) -> Vec<u8>
+        ensures { result ≡ specs.hex self.now.bytes }
+        ensures size { length result ≡ 2 * length self.now.bytes }
+        ensures canonical { specs.hex_ok result ≡ true }
+    {
+        crate::codec::hex_encode(self.bytes.as_slice())
+    }
+
+    #[total]
+    pub fn to_base64url(&self) -> Vec<u8>
+        ensures { result ≡ specs.b64 true self.now.bytes }
+    {
+        base64url_encode(self.bytes.as_slice())
+    }
+
+    /// The raw bytes, to send (never to compare with `==`).
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// XChaCha20-Poly1305 with random nonces: for configured, long-lived keys
+// ---------------------------------------------------------------------------
+
+/// The bytes `XKey::seal` adds: a 24-byte nonce in front and a 16-byte tag behind.
+pub const X_OVERHEAD: usize = 40;
+
+/// An encryption key for cookies, tokens and data at rest. Each `seal` takes a fresh random
+/// `Nonce` and puts it in front of the output; `open` reads it back.
+#[derive(Drop)]
+pub struct XKey {
+    key: Key<32>,
+}
+
+impl XKey {
+    #[total]
+    pub fn new(key: Key<32>) -> XKey {
+        XKey { key }
+    }
+
+    /// `nonce ‖ ciphertext ‖ tag` of `plaintext`, binding `context` (associated data: say
+    /// what the value is, e.g. `b"session cookie v1"`, so it cannot be replayed as another).
+    #[total]
+    pub fn seal(&self, nonce: Nonce, context: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError>
+        ensures size { (v : List ℕ) → result ≡ Ok v → length v ≡ length plaintext.now + 40 }
+        ensures nonce { (v : List ℕ) → result ≡ Ok v → take 24 v ≡ nonce.bytes }
+    {
+        if plaintext.len() > aead::MAX_MESSAGE {
+            return Err(CryptoError::TooLong);
+        }
+        let n = nonce.bytes;
+        let body = aead::xseal(self.key.expose(), n.as_slice(), context, plaintext);
+        let mut out: Vec<u8> = Vec::new();
+        push_all(&mut out, n.as_slice());
+        push_all(&mut out, body.as_slice());
+        Ok(out)
+    }
+
+    /// The plaintext of a value `seal` made under this key with the same `context`; `Forged`
+    /// for anything else, `BadLength` if it is shorter than 40 bytes.
+    #[total]
+    pub fn open(&self, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, CryptoError>
+        ensures size { (p : List ℕ) → result ≡ Ok p → length p + 40 ≡ length sealed.now }
+    {
+        if sealed.len() < X_OVERHEAD {
+            return Err(CryptoError::BadLength);
+        }
+        let (nonce, body) = sealed.split_at(24);
+        match aead::xopen(self.key.expose(), nonce, context, body) {
+            Some(p) => Ok(p),
+            None => Err(CryptoError::Forged),
+        }
+    }
+
+    /// `seal`, as base64url text (for a cookie, a URL or a header).
+    #[total]
+    pub fn seal_text(&self, nonce: Nonce, context: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        match self.seal(nonce, context, plaintext) {
+            Ok(v) => Ok(base64url_encode(v.as_slice())),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `open` of base64url text; text that is not canonical base64url is `NotCanonical`.
+    #[total]
+    pub fn open_text(&self, context: &[u8], text: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        match base64url_decode(text) {
+            Some(v) => self.open(context, v.as_slice()),
+            None => Err(CryptoError::NotCanonical),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ChaCha20-Poly1305 with a counter nonce: for keys made in this process
+// ---------------------------------------------------------------------------
+
+/// The bytes `SealingKey::seal` adds: a 12-byte nonce in front and a 16-byte tag behind.
+pub const COUNTER_OVERHEAD: usize = 28;
+
+/// Seals with nonces `0,0,0,0 ‖ counter` (counter little-endian, starting at 0). The counter
+/// only goes up, so no two values sealed by one `SealingKey` share a nonce; and a
+/// `SealingKey` is made only from a `FreshKey`, so no other `SealingKey` has its key.
+#[derive(Drop)]
+pub struct SealingKey {
+    key: Key<32>,
+    next: u64,
+}
+
+/// Opens what the matching `SealingKey` sealed.
+#[derive(Drop)]
+pub struct OpeningKey {
+    key: Key<32>,
+}
+
+/// The counter nonce: four zero bytes and the counter, little-endian.
+#[total]
+fn counter_nonce(counter: u64) -> Vec<u8>
+    ensures { result ≡ 0 ∷ 0 ∷ 0 ∷ 0 ∷ specs.le8 counter }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push((counter % 256) as u8);
+    out.push(((counter / 256) % 256) as u8);
+    out.push(((counter / 65536) % 256) as u8);
+    out.push(((counter / 16777216) % 256) as u8);
+    out.push(((counter / 4294967296) % 256) as u8);
+    out.push(((counter / 1099511627776) % 256) as u8);
+    out.push(((counter / 281474976710656) % 256) as u8);
+    out.push((counter / 72057594037927936) as u8);
+    out
+}
+
+impl SealingKey {
+    /// The sealing and opening halves of a fresh key.
+    #[total]
+    pub fn new(fresh: FreshKey) -> (SealingKey, OpeningKey) {
+        let FreshKey { key } = fresh;
+        let opening = OpeningKey { key: key.duplicate() };
+        (SealingKey { key, next: 0 }, opening)
+    }
+
+    /// `nonce ‖ ciphertext ‖ tag`, with the next counter as the nonce. After 2^64 - 1 seals,
+    /// `NonceExhausted` (and the counter does not move).
+    #[total]
+    pub fn seal(&mut self, context: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError>
+        ensures advances { (v : List ℕ) → result ≡ Ok v → self.new.next ≡ self.old.next + 1 }
+        ensures nonce { (v : List ℕ) → result ≡ Ok v → take 12 v ≡ 0 ∷ 0 ∷ 0 ∷ 0 ∷ specs.le8 self.old.next }
+        ensures size { (v : List ℕ) → result ≡ Ok v → length v ≡ length plaintext.now + 28 }
+        ensures stays { (e : types.keys-CryptoError) → result ≡ Err e → self.new.next ≡ self.old.next }
+    {
+        if self.next == 18446744073709551615 {
+            return Err(CryptoError::NonceExhausted);
+        }
+        if plaintext.len() > aead::MAX_MESSAGE {
+            return Err(CryptoError::TooLong);
+        }
+        let nonce = counter_nonce(self.next);
+        let body = aead::seal(self.key.expose(), nonce.as_slice(), context, plaintext);
+        self.next += 1;
+        let mut out: Vec<u8> = Vec::new();
+        push_all(&mut out, nonce.as_slice());
+        push_all(&mut out, body.as_slice());
+        Ok(out)
+    }
+
+    /// How many values this key has sealed.
+    #[total]
+    pub fn sealed(&self) -> u64
+        ensures { result ≡ self.now.next }
+    {
+        self.next
+    }
+}
+
+impl OpeningKey {
+    /// The plaintext of a value the matching `SealingKey` sealed with the same `context`.
+    #[total]
+    pub fn open(&self, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, CryptoError>
+        ensures size { (p : List ℕ) → result ≡ Ok p → length p + 28 ≡ length sealed.now }
+    {
+        if sealed.len() < COUNTER_OVERHEAD {
+            return Err(CryptoError::BadLength);
+        }
+        let (nonce, body) = sealed.split_at(12);
+        match aead::open(self.key.expose(), nonce, context, body) {
+            Some(p) => Ok(p),
+            None => Err(CryptoError::Forged),
+        }
+    }
+}

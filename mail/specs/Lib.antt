@@ -1,0 +1,170 @@
+-- Specs for crate `cascabel_mail`. Contracts in src/*.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the proved build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+-- ---------------------------------------------------------------------------
+-- Control bytes, and what may be in an address or a field name
+-- ---------------------------------------------------------------------------
+
+-- A control byte: 0 to 31 (CR, LF, tab, NUL, ...) and DEL.
+abbrev pub ctl : ℕ → Bool
+ctl b = ltb b 32 || eqb b 127
+
+abbrev pub no_ctl : List ℕ → Bool
+no_ctl [] = true
+no_ctl (b ∷ rest) = not (ctl b) && no_ctl rest
+
+-- Printable ASCII other than space and the delimiters  " ( ) , : ; < > [ \ ]
+abbrev pub addr_byte : ℕ → Bool
+addr_byte b =
+    leb 33 b && leb b 126 && not (eqb b 34) && not (eqb b 40) && not (eqb b 41) && not (eqb b 44)
+      && not (eqb b 58) && not (eqb b 59) && not (eqb b 60) && not (eqb b 62) && not (eqb b 91)
+      && not (eqb b 92) && not (eqb b 93)
+
+abbrev pub all_addr : List ℕ → Bool
+all_addr [] = true
+all_addr (b ∷ rest) = addr_byte b && all_addr rest
+
+-- A field name byte (RFC 5322 §3.6.8): printable ASCII other than `:`.
+abbrev pub name_byte : ℕ → Bool
+name_byte b = leb 33 b && leb b 126 && not (eqb b 58)
+
+abbrev pub all_name : List ℕ → Bool
+all_name [] = true
+all_name (b ∷ rest) = name_byte b && all_name rest
+
+-- ---------------------------------------------------------------------------
+-- Header values: the only line breaks are folds (CR LF then a space or a tab).
+-- State 0: in the value; 1: after a CR; 2: after CR LF; 9: broken.
+-- A value is well folded when the automaton ends in state 0 from state 0.
+-- ---------------------------------------------------------------------------
+
+abbrev pub fold_step : ℕ → ℕ → ℕ
+fold_step s b =
+    cond (eqb s 0) (cond (eqb b 13) 1 (cond (eqb b 10) 9 0))
+      (cond (eqb s 1) (cond (eqb b 10) 2 9)
+        (cond (eqb s 2) (cond (eqb b 32 || eqb b 9) 0 9) 9))
+
+abbrev pub fold_run : ℕ → List ℕ → ℕ
+fold_run s [] = s
+fold_run s (b ∷ rest) = fold_run (fold_step s b) rest
+
+-- ---------------------------------------------------------------------------
+-- UTF-8 (Unicode Table 3-7) as an automaton
+-- ---------------------------------------------------------------------------
+
+abbrev pub utf8_lead : ℕ → ℕ
+utf8_lead b =
+    cond (ltb b 128) 0
+      (cond (in_range 194 223 b) 1
+        (cond (eqb b 224) 4
+          (cond (in_range 225 236 b || eqb b 238 || eqb b 239) 2
+            (cond (eqb b 237) 5
+              (cond (eqb b 240) 6
+                (cond (in_range 241 243 b) 3
+                  (cond (eqb b 244) 7 8)))))))
+
+abbrev pub utf8_step : ℕ → ℕ → ℕ
+utf8_step s b =
+    cond (eqb s 0) (utf8_lead b)
+      (cond (in_range 1 3 s) (cond (in_range 128 191 b) (s - 1) 8)
+        (cond (eqb s 4) (cond (in_range 160 191 b) 1 8)
+          (cond (eqb s 5) (cond (in_range 128 159 b) 1 8)
+            (cond (eqb s 6) (cond (in_range 144 191 b) 2 8)
+              (cond (eqb s 7) (cond (in_range 128 143 b) 2 8) 8)))))
+
+abbrev pub utf8_run : ℕ → List ℕ → ℕ
+utf8_run s [] = s
+utf8_run s (b ∷ rest) = utf8_run (utf8_step s b) rest
+
+abbrev pub utf8_ok : List ℕ → Bool
+utf8_ok xs = eqb (utf8_run 0 xs) 0
+
+-- ---------------------------------------------------------------------------
+-- Base64 (RFC 4648 §4)
+-- ---------------------------------------------------------------------------
+
+abbrev pub b64_char : ℕ → ℕ
+b64_char v =
+    cond (ltb v 26) (65 + v)
+      (cond (ltb v 52) (71 + v)
+        (cond (ltb v 62) (v - 4)
+          (cond (eqb v 62) 43 47)))
+
+abbrev pub is_b64_char : ℕ → Bool
+is_b64_char b = in_range 65 90 b || in_range 97 122 b || in_range 48 57 b || eqb b 43 || eqb b 47
+
+abbrev pub b64_value : ℕ → ℕ
+b64_value c =
+    cond (in_range 65 90 c) (c - 65)
+      (cond (in_range 97 122 c) (c - 71)
+        (cond (in_range 48 57 c) (c + 4)
+          (cond (eqb c 43) 62 (cond (eqb c 47) 63 64))))
+
+-- Three bytes become four characters; one or two left over are padded with `=` (61).
+abbrev pub base64 : List ℕ → List ℕ
+base64 [] = []
+base64 (a ∷ []) = b64_char (a / 4) ∷ b64_char ((a % 4) * 16) ∷ 61 ∷ 61 ∷ []
+base64 (a ∷ b ∷ []) = b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4) ∷ 61 ∷ []
+base64 (a ∷ b ∷ c ∷ rest) =
+    b64_char (a / 4) ∷ b64_char ((a % 4) * 16 + b / 16) ∷ b64_char ((b % 16) * 4 + c / 64) ∷ b64_char (c % 64)
+      ∷ base64 rest
+
+-- ---------------------------------------------------------------------------
+-- MIME lines (RFC 2045 §6.8): CR LF after every 76 bytes and at the end.
+-- `c` is how many bytes the current line already has.
+-- ---------------------------------------------------------------------------
+
+abbrev pub wrap : ℕ → List ℕ → List ℕ
+wrap c [] = 13 ∷ 10 ∷ []
+wrap c (b ∷ rest) = cond (eqb c 76) (13 ∷ 10 ∷ b ∷ wrap 1 rest) (b ∷ wrap (c + 1) rest)
+
+abbrev pub no_breaks : List ℕ → Bool
+no_breaks [] = true
+no_breaks (b ∷ rest) = not (eqb b 13) && not (eqb b 10) && no_breaks rest
+
+-- No run of bytes between line breaks (CR or LF) is longer than 76.
+abbrev pub lines_ok : ℕ → List ℕ → Bool
+lines_ok c [] = true
+lines_ok c (b ∷ rest) =
+    cond (eqb b 13 || eqb b 10) (lines_ok 0 rest) (leb (c + 1) 76 && lines_ok (c + 1) rest)
+
+-- ---------------------------------------------------------------------------
+-- Dot-stuffing (RFC 5321 §4.5.2). `s` says whether a line starts here; a line starts at the
+-- beginning and after each LF.
+-- ---------------------------------------------------------------------------
+
+abbrev pub stuff : Bool → List ℕ → List ℕ
+stuff s [] = []
+stuff s (b ∷ rest) = cond (s && eqb b 46) (46 ∷ 46 ∷ stuff false rest) (b ∷ stuff (eqb b 10) rest)
+
+abbrev pub unstuff : Bool → List ℕ → List ℕ
+unstuff s [] = []
+unstuff s (b ∷ rest) = cond (s && eqb b 46) (unstuff false rest) (b ∷ unstuff (eqb b 10) rest)
+
+-- Lines that start with a dot. State 0: in a line; 1: at a line's start; 2: after a dot that
+-- started a line; 3: that dot was followed by something other than a dot (so the line was a
+-- lone `.`, or `.` and text that a server would unstuff wrongly).
+abbrev pub dot_step : ℕ → ℕ → ℕ
+dot_step s b =
+    cond (eqb s 2) (cond (eqb b 46) 0 3)
+      (cond (eqb s 3) 3
+        (cond (eqb s 1 && eqb b 46) 2 (cond (eqb b 10) 1 0)))
+
+abbrev pub dot_run : ℕ → List ℕ → ℕ
+dot_run s [] = s
+dot_run s (b ∷ rest) = dot_run (dot_step s b) rest
+
+-- Every dot that starts a line is followed by another dot, and the bytes do not end just
+-- after such a dot. So no line is the lone `.` that ends DATA.
+abbrev pub no_lone_dot : Bool → List ℕ → Bool
+no_lone_dot s xs = ltb (dot_run (cond s 1 0) xs) 2

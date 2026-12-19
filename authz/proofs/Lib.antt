@@ -1,0 +1,17 @@
+-- Proofs for crate `cascabel_authz`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //authz:cascabel_authz.dev` and `bazel build //authz:cascabel_authz`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_authz.crate.proofs.Lemmas use hex-append, hex-length, hex-take, hex-take-split
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, hex-append, hex-length, hex-take, hex-take-split)

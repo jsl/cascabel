@@ -1,0 +1,246 @@
+-- From the Rust values of client_wasm (and client_expr) to the spec data that Blob, Stream,
+-- View and Correct talk about. The contracts in src/*.rt name these as `specs.NAME`.
+--
+-- STATUS: elaborated by the Rattle build of //client/wasm:client_wasm (contracts step). Which
+-- contracts stated through these are proved is in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, ℤ, ◌+◌, ◌∷◌, ◌++◌
+from native.List use get_or
+from Rattle.client_expr.types use Checked, Model, Message, MsgDecl, Payload, Token, AttrSpec, Event, Value, Arg
+from Rattle.client_expr.specs use SValue, SChecked, embed_values, embed_arg, embed_checked, field_tys
+from Rattle.client_wasm.types use
+    Limits, stream-Cmd, ast-Instr, ast-Module, ast-Func, ast-FuncType, ast-ValType,
+    ast-Rel32, ast-Bin32, ast-Rel64, ast-Bin64, ast-Export, ast-ExportDesc, ast-Data
+from Rattle.wasm_spec.specs.Syntax use
+    Module, Func, FuncType, ValType, i32, i64, Instr, Rel32, Bin32, Rel64, Bin64, ExportDesc, func, memory,
+    unreachable, br, br_if, return_, call, drop, select,
+    local_get, local_set, local_tee, global_get, global_set,
+    i32_load, i64_load, i32_load8_u, i32_store, i64_store, i32_store8, i32_const, i64_const,
+    i32_eqz, i32_rel, i32_bin, i64_eqz, i64_rel, i64_bin, i32_wrap_i64, i64_extend_i32_u
+from Rattle.wasm_spec.specs.Lemmas.NestCodec use FInstr, f_plain, f_block, f_loop, f_if, f_else, f_end, nest
+from Rattle.client_wasm.specs.Stream use
+    Cmd, c_elem, c_text, c_attr, c_flag, c_on, c_append, c_before, c_remove, c_set_text, c_inst_ins,
+    c_inst_del, c_inst_reset, c_root, c_timer, c_untimer, c_dispatch, c_refresh, c_call, c_reload,
+    c_listen, c_unlisten
+from Rattle.client_wasm.specs.Blob use SMessage
+use Rattle.client_wasm.specs.Layout as lay
+
+-- ---------------------------------------------------------------------------
+-- Island, model, message, limits
+-- ---------------------------------------------------------------------------
+
+abbrev pub embed_model : Model → List SValue
+embed_model m = embed_values m.values
+
+abbrev pub embed_opt_model : Option Model → Option (List SValue)
+embed_opt_model None = None
+embed_opt_model (Some m) = Some (embed_model m)
+
+abbrev pub c_tys : Checked → List Rattle.client_expr.specs.STy
+c_tys c = field_tys c.fields
+
+abbrev pub embed_message : Message → SMessage
+embed_message msg = record { tag = msg.tag ; arg = embed_arg msg.arg ; now = msg.now }
+
+abbrev pub embed_limits : Limits → lay.Limits
+embed_limits l = record { in_cap = l.in_cap ; out_cap = l.out_cap ; model_cap = l.model_cap ; scratch_cap = l.scratch_cap }
+
+-- Per message tag, its declared payload as the module's u32 payload table words for kinds
+-- 0..3 (src/link.rt `payload_word`), and 4 for a record payload (whose table word is a shape
+-- descriptor address, ≥ 72). Blob.antt's `read_arg` / `fit_arg` read these codes.
+abbrev pub payload_code : Payload → ℕ
+payload_code Payload.None = 0
+payload_code Payload.Int = 1
+payload_code Payload.Str = 2
+payload_code Payload.Err = 3
+payload_code (Payload.Rec _) = 4
+
+abbrev pub payload_codes : List MsgDecl → List ℕ
+payload_codes [] = []
+payload_codes (d ∷ ds) = payload_code d.payload ∷ payload_codes ds
+
+abbrev pub c_payloads : Checked → List ℕ
+c_payloads c = payload_codes c.msgs
+
+-- Handler metadata `(event, tag, mode)` of attribute `idx` of token `tok` (src/view.rt
+-- `build_attr`, `AttrSpec::On`), which client_expr's `SAttr.s_on` erases. View.antt's
+-- `build_with` takes it as `on_at`.
+abbrev pub event_code : Event → ℕ
+event_code Event.Click = 0
+event_code Event.Input = 1
+event_code Event.Submit = 2
+
+abbrev pub event_mode : Event → ℕ
+event_mode Event.Input = 1
+event_mode _ = 0
+
+abbrev pub on_meta : AttrSpec → ℕ × ℕ × ℕ
+on_meta (AttrSpec.On ev tag) = (event_code ev , tag , event_mode ev)
+on_meta _ = (0 , 0 , 0)
+
+abbrev pub tok_attr_start : Token → ℕ
+tok_attr_start (Token.Open _ s _) = s
+tok_attr_start (Token.Void _ s _) = s
+tok_attr_start (Token.Slot _ s _) = s
+tok_attr_start _ = 0
+
+abbrev pub on_at : Checked → ℕ → ℕ → ℕ × ℕ × ℕ
+on_at c tok idx = on_meta (get_or c.attrs (tok_attr_start (get_or c.tokens tok Token.Close) + idx) (AttrSpec.Id 0))
+
+-- ---------------------------------------------------------------------------
+-- The command stream (src/stream.rt `Cmd`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub embed_cmd : stream-Cmd → Cmd
+embed_cmd (stream-Cmd.Elem n t s) = c_elem n t s
+embed_cmd (stream-Cmd.Text n t) = c_text n t
+embed_cmd (stream-Cmd.Attr n k v) = c_attr n k v
+embed_cmd (stream-Cmd.Flag n k on) = c_flag n k on
+embed_cmd (stream-Cmd.On n e t m) = c_on n e t m
+embed_cmd (stream-Cmd.Append p n) = c_append p n
+embed_cmd (stream-Cmd.Before x n) = c_before x n
+embed_cmd (stream-Cmd.Remove n) = c_remove n
+embed_cmd (stream-Cmd.SetText n t) = c_set_text n t
+embed_cmd (stream-Cmd.InstIns lo hi k) = c_inst_ins lo hi k
+embed_cmd (stream-Cmd.InstDel lo hi k) = c_inst_del lo hi k
+embed_cmd (stream-Cmd.InstReset lo hi) = c_inst_reset lo hi
+embed_cmd (stream-Cmd.Root n) = c_root n
+embed_cmd (stream-Cmd.Timer i ms t) = c_timer i ms t
+embed_cmd (stream-Cmd.Untimer i) = c_untimer i
+embed_cmd (stream-Cmd.Dispatch t) = c_dispatch t
+embed_cmd (stream-Cmd.Refresh f t ok fail) = c_refresh f t ok fail
+embed_cmd (stream-Cmd.Call p h b ok fail) = c_call p h b ok fail
+embed_cmd (stream-Cmd.Reload t h ok fail) = c_reload t h ok fail
+embed_cmd (stream-Cmd.Listen i k m r) = c_listen i k m r
+embed_cmd (stream-Cmd.Unlisten i) = c_unlisten i
+
+abbrev pub embed_cmd_list : List stream-Cmd → List Cmd
+embed_cmd_list [] = []
+embed_cmd_list (x ∷ xs) = embed_cmd x ∷ embed_cmd_list xs
+
+abbrev pub embed_cmds : Option (List stream-Cmd) → Option (List Cmd)
+embed_cmds None = None
+embed_cmds (Some xs) = Some (embed_cmd_list xs)
+
+-- ---------------------------------------------------------------------------
+-- The module (src/ast.rt): flat instructions, then wasm_spec's nested `Module`
+-- ---------------------------------------------------------------------------
+
+abbrev pub embed_vt : ast-ValType → ValType
+embed_vt ast-ValType.I32 = i32
+embed_vt ast-ValType.I64 = i64
+
+abbrev pub embed_vts : List ast-ValType → List ValType
+embed_vts [] = []
+embed_vts (t ∷ ts) = embed_vt t ∷ embed_vts ts
+
+abbrev pub embed_rel32 : ast-Rel32 → Rel32
+embed_rel32 ast-Rel32.Eq = Rel32.eq
+embed_rel32 ast-Rel32.Ne = Rel32.ne
+embed_rel32 ast-Rel32.LtU = Rel32.lt_u
+embed_rel32 ast-Rel32.GtU = Rel32.gt_u
+embed_rel32 ast-Rel32.LeU = Rel32.le_u
+embed_rel32 ast-Rel32.GeU = Rel32.ge_u
+
+abbrev pub embed_bin32 : ast-Bin32 → Bin32
+embed_bin32 ast-Bin32.Add = Bin32.add
+embed_bin32 ast-Bin32.Sub = Bin32.sub
+embed_bin32 ast-Bin32.Mul = Bin32.mul
+embed_bin32 ast-Bin32.And = Bin32.and
+embed_bin32 ast-Bin32.Or = Bin32.or
+
+abbrev pub embed_rel64 : ast-Rel64 → Rel64
+embed_rel64 ast-Rel64.Eq = Rel64.eq
+embed_rel64 ast-Rel64.Ne = Rel64.ne
+embed_rel64 ast-Rel64.LtS = Rel64.lt_s
+embed_rel64 ast-Rel64.GtS = Rel64.gt_s
+embed_rel64 ast-Rel64.LeS = Rel64.le_s
+embed_rel64 ast-Rel64.GeS = Rel64.ge_s
+
+abbrev pub embed_bin64 : ast-Bin64 → Bin64
+embed_bin64 ast-Bin64.Add = Bin64.add
+embed_bin64 ast-Bin64.Sub = Bin64.sub
+embed_bin64 ast-Bin64.Mul = Bin64.mul
+embed_bin64 ast-Bin64.DivS = Bin64.div_s
+embed_bin64 ast-Bin64.RemS = Bin64.rem_s
+
+-- Memory instructions carry their offset; `I64Const` its u64 bit pattern (wasm_spec's
+-- `i64_const` takes the value mod 2^64, as `encode_instr` writes it).
+abbrev pub embed_instr : ast-Instr → FInstr
+embed_instr ast-Instr.Unreachable = f_plain unreachable
+embed_instr ast-Instr.Block = f_block
+embed_instr ast-Instr.Loop = f_loop
+embed_instr ast-Instr.If = f_if
+embed_instr ast-Instr.Else = f_else
+embed_instr ast-Instr.End = f_end
+embed_instr (ast-Instr.Br l) = f_plain (br l)
+embed_instr (ast-Instr.BrIf l) = f_plain (br_if l)
+embed_instr ast-Instr.Return = f_plain return_
+embed_instr (ast-Instr.Call f) = f_plain (call f)
+embed_instr ast-Instr.Drop = f_plain drop
+embed_instr ast-Instr.Select = f_plain select
+embed_instr (ast-Instr.LocalGet x) = f_plain (local_get x)
+embed_instr (ast-Instr.LocalSet x) = f_plain (local_set x)
+embed_instr (ast-Instr.LocalTee x) = f_plain (local_tee x)
+embed_instr (ast-Instr.GlobalGet x) = f_plain (global_get x)
+embed_instr (ast-Instr.GlobalSet x) = f_plain (global_set x)
+embed_instr (ast-Instr.I32Load o) = f_plain (i32_load o)
+embed_instr (ast-Instr.I64Load o) = f_plain (i64_load o)
+embed_instr (ast-Instr.I32Load8U o) = f_plain (i32_load8_u o)
+embed_instr (ast-Instr.I32Store o) = f_plain (i32_store o)
+embed_instr (ast-Instr.I64Store o) = f_plain (i64_store o)
+embed_instr (ast-Instr.I32Store8 o) = f_plain (i32_store8 o)
+embed_instr (ast-Instr.I32Const v) = f_plain (i32_const v)
+embed_instr (ast-Instr.I64Const v) = f_plain (i64_const v)
+embed_instr ast-Instr.I32Eqz = f_plain i32_eqz
+embed_instr (ast-Instr.I32Rel r) = f_plain (i32_rel (embed_rel32 r))
+embed_instr (ast-Instr.I32Bin b) = f_plain (i32_bin (embed_bin32 b))
+embed_instr ast-Instr.I64Eqz = f_plain i64_eqz
+embed_instr (ast-Instr.I64Rel r) = f_plain (i64_rel (embed_rel64 r))
+embed_instr (ast-Instr.I64Bin b) = f_plain (i64_bin (embed_bin64 b))
+embed_instr ast-Instr.I32WrapI64 = f_plain i32_wrap_i64
+embed_instr ast-Instr.I64ExtendI32U = f_plain i64_extend_i32_u
+
+abbrev pub embed_instrs : List ast-Instr → List FInstr
+embed_instrs [] = []
+embed_instrs (i ∷ is) = embed_instr i ∷ embed_instrs is
+
+abbrev pub obind : {A B : Type 0} → Option A → (A → Option B) → Option B
+obind None k = None
+obind (Some a) k = k a
+
+abbrev pub model_func : ast-Func → Option Func
+model_func f = obind (nest (embed_instrs f.body))
+    (λ body. Some (record { type = f.type_ix ; locals = embed_vts f.locals ; body = body }))
+
+abbrev pub model_funcs : List ast-Func → Option (List Func)
+model_funcs [] = Some []
+model_funcs (f ∷ fs) = obind (model_func f) (λ g. obind (model_funcs fs) (λ gs. Some (g ∷ gs)))
+
+abbrev pub model_type : ast-FuncType → FuncType
+model_type t = record { params = embed_vts t.params ; results = embed_vts t.results }
+
+abbrev pub model_types : List ast-FuncType → List FuncType
+model_types [] = []
+model_types (t ∷ ts) = model_type t ∷ model_types ts
+
+abbrev pub model_desc : ast-ExportDesc → ExportDesc
+model_desc (ast-ExportDesc.Func x) = func x
+model_desc ast-ExportDesc.Memory = memory
+
+abbrev pub model_exports : List ast-Export → List (List ℕ × ExportDesc)
+model_exports [] = []
+model_exports (e ∷ es) = (e.name , model_desc e.desc) ∷ model_exports es
+
+abbrev pub model_datas : List ast-Data → List (ℕ × List ℕ)
+model_datas [] = []
+model_datas (d ∷ ds) = (d.offset , d.bytes) ∷ model_datas ds
+
+-- The wasm_spec module that `encode m` must decode to, or None if a body's
+-- Block / Loop / If / Else / End markers do not balance.
+abbrev pub model : ast-Module → Option Module
+model m = obind (model_funcs m.funcs) (λ fs. Some (record {
+    types = model_types m.types ; funcs = fs ; pages = m.pages ; globals = m.globals ;
+    exports = model_exports m.exports ; datas = model_datas m.datas }))

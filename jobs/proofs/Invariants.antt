@@ -1,0 +1,69 @@
+-- Loop invariants and measures for crate `cascabel_jobs`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, refl, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_jobs.crate.given use
+    impl-Backoff-delay-given, census-given, impl-Field-between-given, impl-Field-every-given, impl-Field-or-given,
+    field_ok-given, impl-Cron-next_after-given, push_jobs-given, outbox-valid_key-given
+from Rattle.cascabel_jobs.specs use grow, count, all_key
+
+abbrev pub impl-Backoff-delay {𝓁} : impl-Backoff-delay-given {𝓁, _}
+impl-Backoff-delay = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.self.now.base ≤ now.d) × (now.d ≤ now.self.now.cap)
+    × (grow now.d now.self.now.cap (now.attempt - now.i) ≡ grow now.self.now.base now.self.now.cap (now.attempt - 1));
+  loop-i-measure = λ now. now.attempt - now.i;
+}
+
+abbrev pub census {𝓁} : census-given {𝓁, _}
+census = record {
+  loop-j = λ now. (now.c.ready + now.c.claimed + now.c.done + now.c.dead + length now.j-iterator ≡ length now.jobs.now)
+    × (now.c.ready + count 0 now.j-iterator ≡ count 0 now.jobs.now) × (now.c.claimed + count 1 now.j-iterator ≡ count 1 now.jobs.now)
+    × (now.c.done + count 2 now.j-iterator ≡ count 2 now.jobs.now) × (now.c.dead + count 3 now.j-iterator ≡ count 3 now.jobs.now);
+}
+
+abbrev pub impl-Field-between {𝓁} : impl-Field-between-given {𝓁, _}
+impl-Field-between = record {
+  loop-i = λ now. (now.i ≤ 64) × (length now.bits ≡ 64);
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub impl-Field-every {𝓁} : impl-Field-every-given {𝓁, _}
+impl-Field-every = record {
+  loop-i = λ now. (now.i ≤ 64) × (length now.bits ≡ 64) × (0 < now.stride);
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub impl-Field-or {𝓁} : impl-Field-or-given {𝓁, _}
+impl-Field-or = record {
+  loop-i = λ now. (now.i ≤ 64) × (length now.bits ≡ 64);
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub field_ok {𝓁} : field_ok-given {𝓁, _}
+field_ok = record {
+  loop-i = λ now. now.i ≤ 64;
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub impl-Cron-next_after {𝓁} : impl-Cron-next_after-given {𝓁, _}
+impl-Cron-next_after = record {
+  loop-k = λ now. (now.k ≤ 4210560) × (now.after_ms < now.t) × (now.t % 60000 ≡ 0)
+    × (now.t ≤ now.after_ms + 60000 + now.k * 60000) × (now.after_ms < 4611686018427387903 - 252633600000);
+  loop-k-measure = λ now. 4210560 - now.k;
+}
+
+abbrev pub push_jobs {𝓁} : push_jobs-given {𝓁, _}
+push_jobs = record {
+  loop-x = λ now. now.out.old ++ now.x-iterator ≡ now.args.out.old ++ now.xs.now;
+}
+
+abbrev pub outbox-valid_key {𝓁} : outbox-valid_key-given {𝓁, _}
+outbox-valid_key = record {
+  loop-b = λ now. (8 ≤ length now.key.now) × (length now.key.now ≤ 64) × (all_key now.key.now ≡ all_key now.b-iterator);
+}

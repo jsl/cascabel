@@ -1,0 +1,12 @@
+
+Verified build of cascabel ea7ce0d, Rattle pinned at 3237c1496bb7 (local: /workspace/rattle/rattle), 2026-12-18T22:25Z
+
+| Crate | Verdict | Axioms | Unproved modules | Time |
+|---|---|---|---|---|
+| `//ws:cascabel_ws` | proved | none | none | 0s |
+| `//json:cascabel_json` | FAILS (theorem) | none | none | 4s |
+| `//examples/board:board` | not analysed | none | none | 0s |
+| `//server:cascabel` | FAILS (contracts,theorem) | none | none | 7s |
+| `//client/runtime:client_runtime` | blocked by //client/expr:client_expr //client/js:client_js //json:cascabel_json //server:cascabel | none | none | 6s |
+
+1 of 5 crates proved. Logs: /workspace/scratch/lanes/lib-agentkit/vlogs-table

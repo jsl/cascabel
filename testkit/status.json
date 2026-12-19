@@ -1,0 +1,61 @@
+{
+  "crate": "cascabel_testkit",
+  "proved": [
+    "Rng::new",
+    "Rng::next_u64",
+    "Rng::below",
+    "Rng::between",
+    "Rng::one_in",
+    "bias",
+    "unbias",
+    "int_between",
+    "Shrink",
+    "Shrink::new",
+    "Shrink::candidate",
+    "Shrink::record",
+    "Shrink::best",
+    "Shrink::done",
+    "letters",
+    "some_bytes",
+    "typical_len",
+    "field_value",
+    "candidate_row",
+    "valid_row",
+    "Edge::code",
+    "edge_value",
+    "with_value",
+    "boundary_row",
+    "Breach::code",
+    "breach_value",
+    "invalid_row",
+    "Expect::code",
+    "expect"
+  ],
+  "open": [],
+  "tested": {
+    "selfcheck_binaries": 2,
+    "selfcheck_checks": 74,
+    "selfcheck_failed": 0,
+    "must_not_compile_refused": 4,
+    "must_not_compile_total": 4,
+    "must_not_compile_unchecked": 0,
+    "planted_refused": 10,
+    "planted_total": 10
+  },
+  "axioms": [],
+  "unproved_modules": [],
+  "verdict": "proved",
+  "commit": "3e446ff",
+  "generated_by": "tools/agent/check --write-status",
+  "generated": "2026-12-19T00:49:15Z",
+  "other_crates": [
+    {
+      "crate": "cascabel_testkit_shell",
+      "verdict": "not_run",
+      "proved": [],
+      "open": [],
+      "axioms": [],
+      "unproved_modules": []
+    }
+  ]
+}

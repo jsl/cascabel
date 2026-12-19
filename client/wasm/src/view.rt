@@ -1,0 +1,843 @@
+// The view: `build` (the canonical build stream of WASM-DESIGN.md §6.3, which
+// specs/View.antt's `build` describes) and `patch` (a step's DOM commands:
+// old-model values against new-model values, only the changes).
+//
+// No recursion: every generator is one forward loop over a token range with
+// explicit stacks. `gen_patch` calls `gen_build` and `gen_remove` on sub-ranges,
+// and those two never call back.
+//
+// Refs (§6.1): `inst * 4096 + tok`, `inst` 0 outside every Each and k + 1 in
+// instance k. There is no nested Each, so at most one instance index is live.
+
+use cascabel_core::{attr_name, flag_name, tag_name, url_attr_name, void_tag_name};
+use client_expr::{control_tag_name, AttrSpec, Checked, Event, Token, Ty};
+use crate::ast::{Func, Rel32, Rel64};
+use crate::lib_wasm::{Code, Lay, Types, F_ALLOC, F_EMIT, F_EVAL, F_STREQ, MAX_INSTANCES};
+use crate::link::Statics;
+use crate::NONE;
+
+pub const OP_ELEM: u32 = 1;
+pub const OP_TEXT: u32 = 2;
+pub const OP_ATTR: u32 = 3;
+pub const OP_FLAG: u32 = 4;
+pub const OP_ON: u32 = 5;
+pub const OP_APPEND: u32 = 6;
+pub const OP_BEFORE: u32 = 7;
+pub const OP_REMOVE: u32 = 8;
+pub const OP_SETTEXT: u32 = 9;
+pub const OP_INST_INS: u32 = 10;
+pub const OP_INST_DEL: u32 = 11;
+pub const OP_INST_RESET: u32 = 12;
+pub const OP_ROOT: u32 = 13;
+pub const OP_TIMER: u32 = 14;
+pub const OP_UNTIMER: u32 = 15;
+pub const OP_DISPATCH: u32 = 16;
+pub const OP_REFRESH: u32 = 17;
+pub const OP_CALL: u32 = 18;
+pub const OP_RELOAD: u32 = 19;
+pub const OP_LISTEN: u32 = 20;
+pub const OP_UNLISTEN: u32 = 21;
+
+pub const MAX_NODES: u32 = 4096;
+
+/// Where a node's instance index comes from.
+#[derive(Clone, Copy)]
+pub enum Inst { Zero, Local(u32) }
+
+/// One argument word of a stream entry.
+#[derive(Clone, Copy)]
+pub enum A {
+    K(u32),
+    /// The ref of token `tok` in instance `inst`.
+    Ref(u32, Inst),
+    /// The address held by slot `node` of the frame in local `frame`.
+    Val(u32, u32),
+    /// An i32 local.
+    L(u32),
+    /// `(local + 1) * 4096 + tok`: token `tok` of instance `local`.
+    InstRef(u32, u32),
+}
+
+#[total]
+fn push_arg(c: &mut Code, a: A) {
+    match a {
+        A::K(v) => c.k32(v),
+        A::Ref(tok, inst) => push_ref(c, tok, inst),
+        A::Val(frame, node) => {
+            if node < 536870912 {
+                c.lg(frame);
+                c.ld64(8 * node);
+                c.wrap();
+            } else {
+                c.trap();
+                c.k32(0);
+            }
+        }
+        A::L(x) => c.lg(x),
+        A::InstRef(k, tok) => { c.lg(k); c.k32(1); c.add32(); c.k32(MAX_NODES); c.mul32(); c.k32(tok); c.add32(); }
+    }
+}
+
+#[total]
+pub fn push_ref(c: &mut Code, tok: u32, inst: Inst) {
+    match inst {
+        Inst::Zero => c.k32(tok),
+        Inst::Local(x) => { c.lg(x); c.k32(MAX_NODES); c.mul32(); c.k32(tok); c.add32(); }
+    }
+}
+
+/// One stream entry `[op, a, b, c, d, e]`.
+#[total]
+pub fn cmd(c: &mut Code, op: u32, a: A, b: A, d: A, e: A, f: A) {
+    c.k32(op);
+    push_arg(c, a);
+    push_arg(c, b);
+    push_arg(c, d);
+    push_arg(c, e);
+    push_arg(c, f);
+    c.call(F_EMIT);
+}
+
+/// What the island needs besides the code: the checked island, the static
+/// strings and the layout.
+#[derive(Clone, Copy)]
+pub struct Cx<'a> {
+    pub c: &'a Checked,
+    /// `c.element_tokens()`: the view with each form control expanded into its elements.
+    pub toks: &'a [Token],
+    pub st: &'a Statics,
+    pub l: Lay,
+}
+
+/// Locals used by a build loop over an Each.
+#[derive(Clone, Copy)]
+pub struct BuildLocals { pub k: u32, pub len: u32, pub list: u32, pub fi: u32, pub inst: u32, pub model: u32 }
+
+/// How the top-level nodes of a built range are attached.
+#[derive(Clone, Copy)]
+pub enum Attach { Nothing, Append(u32, Inst), Before(u32, Inst) }
+
+/// For each token: the index of its closing token (Close / EndWhen / EndEach)
+/// for Open / When / Each, else itself.
+#[total]
+pub fn matching(tokens: &[Token]) -> Vec<usize>
+    ensures { length result ≡ length tokens.now }
+{
+    let mut ends: Vec<usize> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        ends.push(i);
+        match tokens[i] {
+            Token::Open(_, _, _) | Token::When(_) | Token::Each(_, _) => open.push(i),
+            Token::Control(_, _, _) => open.push(i),
+            Token::Close | Token::EndWhen | Token::EndEach => {
+                match open.pop() {
+                    Some(j) => {
+                        if j < ends.len() {
+                            ends[j] = i;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    ends
+}
+
+#[total]
+fn event_code(e: Event) -> u32 {
+    match e {
+        Event::Click => 0,
+        Event::Input => 1,
+        Event::Submit => 2,
+    }
+}
+
+/// The static name of an attribute (None for `On`).
+#[total]
+pub fn attr_spec_name(a: AttrSpec) -> Option<&'static [u8]> {
+    match a {
+        AttrSpec::Static(n, _) => Some(attr_name(n)),
+        AttrSpec::Dyn(n, _) => Some(attr_name(n)),
+        AttrSpec::Flag(f, _) => Some(flag_name(f)),
+        AttrSpec::Url(u, _) => Some(url_attr_name(u)),
+        AttrSpec::Id(_) => Some(b"id"),
+        AttrSpec::On(_, _) => None,
+    }
+}
+
+/// The build commands of one attribute of element `r`, reading frame `f`.
+fn build_attr(c: &mut Code, cx: &Cx, r: A, a: AttrSpec, f: u32) {
+    match a {
+        AttrSpec::Static(n, s) => {
+            let strings = cx.c.strings();
+            let si = s as usize;
+            let v = if si < strings.len() { cx.st.find(strings[si].as_slice()) } else { cx.l.empty };
+            cmd(c, OP_ATTR, r, A::K(cx.st.find(attr_name(n))), A::K(v), A::K(0), A::K(0));
+        }
+        AttrSpec::Dyn(n, node) => {
+            cmd(c, OP_ATTR, r, A::K(cx.st.find(attr_name(n))), A::Val(f, node), A::K(0), A::K(0));
+        }
+        AttrSpec::Flag(fl, node) => {
+            if node < 536870912 {
+                c.lg(f); c.ld64(8 * node); c.truth(); c.if_();
+                cmd(c, OP_FLAG, r, A::K(cx.st.find(flag_name(fl))), A::K(1), A::K(0), A::K(0));
+                c.end();
+            } else {
+                c.trap();
+            }
+        }
+        AttrSpec::Url(u, h) => {
+            let hrefs = cx.c.hrefs();
+            let hi = h as usize;
+            let v = if hi < hrefs.len() { cx.st.find(hrefs[hi].as_bytes()) } else { cx.l.empty };
+            cmd(c, OP_ATTR, r, A::K(cx.st.find(url_attr_name(u))), A::K(v), A::K(0), A::K(0));
+        }
+        AttrSpec::Id(ix) => {
+            let ids = cx.c.ids();
+            let ii = ix as usize;
+            let v = if ii < ids.len() { cx.st.find(ids[ii].as_bytes()) } else { cx.l.empty };
+            cmd(c, OP_ATTR, r, A::K(cx.st.find(b"id")), A::K(v), A::K(0), A::K(0));
+        }
+        AttrSpec::On(ev, tag) => {
+            let mode = match ev { Event::Input => 1, _ => 0 };
+            cmd(c, OP_ON, r, A::K(event_code(ev)), A::K(tag), A::K(mode), A::K(0));
+        }
+    }
+}
+
+fn build_attrs(c: &mut Code, cx: &Cx, r: A, start: u32, count: u32, f: u32) {
+    let attrs = cx.c.attrs();
+    let s64 = start as u64;
+    let e64 = s64 + (count as u64);
+    let end = if e64 > (attrs.len() as u64) { attrs.len() } else { e64 as usize };
+    let mut k = if s64 > (end as u64) { end } else { s64 as usize };
+    while k < end {
+        build_attr(c, cx, r, attrs[k], f);
+        k += 1;
+    }
+}
+
+/// Attaches node `(tok, inst)` to the innermost open element, or as `top` says.
+#[total]
+fn attach(c: &mut Code, stack: &Vec<(u32, Inst)>, top: Attach, tok: u32, inst: Inst) {
+    let n = stack.len();
+    if n > 0 {
+        let (p, pi) = stack[n - 1];
+        cmd(c, OP_APPEND, A::Ref(p, pi), A::Ref(tok, inst), A::K(0), A::K(0), A::K(0));
+        return;
+    }
+    match top {
+        Attach::Nothing => {}
+        Attach::Append(p, pi) => cmd(c, OP_APPEND, A::Ref(p, pi), A::Ref(tok, inst), A::K(0), A::K(0), A::K(0)),
+        Attach::Before(at, ai) => cmd(c, OP_BEFORE, A::Ref(at, ai), A::Ref(tok, inst), A::K(0), A::K(0), A::K(0)),
+    }
+}
+
+/// The eval call for instance `k` (local) of the list in local `list` of type
+/// `ty`, into the frame in local `fi`, under the model in local `model`.
+#[total]
+pub fn eval_instance(c: &mut Code, l: &Lay, fi: u32, model: u32, list: u32, k: u32, ty: Ty) {
+    c.lg(fi);
+    c.lg(model);
+    c.k64(0);
+    c.k64(0);
+    c.k32(l.empty);
+    match ty {
+        Ty::Ints => {
+            c.lg(list); c.lg(k); c.k32(8); c.mul32(); c.add32(); c.ld64(4);
+            c.k32(l.empty);
+        }
+        _ => {
+            c.k64(0);
+            c.lg(list); c.lg(k); c.k32(4); c.mul32(); c.add32(); c.ld32(4);
+        }
+    }
+    c.lg(k);
+    c.ext();
+    c.k32(0);
+    c.k32(NONE);
+    c.k64(0);
+    c.k32(0);
+    c.call(F_EVAL);
+}
+
+/// The type of node `n`.
+pub fn node_ty(cx: &Cx, n: u32) -> Ty {
+    let types = cx.c.types();
+    let k = n as usize;
+    if k < types.len() { types[k] } else { Ty::Int }
+}
+
+/// Build commands for tokens `lo .. hi` (a balanced range) reading the frame in
+/// local `frame` and the model in `bl.model`, with nodes in instance `inst`;
+/// top-level nodes are attached as `top` says. An Each inside the range (only
+/// possible when `inst` is `Zero`) loops over its list with `bl`'s locals.
+pub fn gen_build(c: &mut Code, cx: &Cx, lo: usize, hi: usize, frame: u32, inst: Inst, top: Attach, bl: BuildLocals) {
+    let tokens = cx.toks;
+    let ends = matching(tokens);
+    let mut stack: Vec<(u32, Inst)> = Vec::new();
+    let mut f = frame;
+    let mut ins = inst;
+    let mut hi_bound = if hi > tokens.len() { tokens.len() } else { hi };
+    if hi_bound > 0x0FFF_FFFF {
+        hi_bound = 0x0FFF_FFFF;
+    }
+    let mut i = lo;
+    while i < hi_bound {
+        let t = i as u32;
+        match tokens[i] {
+            Token::Open(tag, s, n) => {
+                cmd(c, OP_ELEM, A::Ref(t, ins), A::K(cx.st.find(tag_name(tag))), A::K(0), A::K(0), A::K(0));
+                build_attrs(c, cx, A::Ref(t, ins), s, n, f);
+                stack.push((t, ins));
+            }
+            // A form control's elements are ordinary elements (`Checked::element_tokens`,
+            // client/DESIGN.md §12.1).
+            Token::Control(k, s, n) => {
+                cmd(c, OP_ELEM, A::Ref(t, ins), A::K(cx.st.find(control_tag_name(k))), A::K(0), A::K(0), A::K(0));
+                build_attrs(c, cx, A::Ref(t, ins), s, n, f);
+                stack.push((t, ins));
+            }
+            Token::Close => {
+                match stack.pop() {
+                    Some((p, pi)) => attach(c, &stack, top, p, pi),
+                    None => {}
+                }
+            }
+            Token::Void(tag, s, n) => {
+                cmd(c, OP_ELEM, A::Ref(t, ins), A::K(cx.st.find(void_tag_name(tag))), A::K(0), A::K(0), A::K(0));
+                build_attrs(c, cx, A::Ref(t, ins), s, n, f);
+                attach(c, &stack, top, t, ins);
+            }
+            Token::Slot(tag, s, n) => {
+                cmd(c, OP_ELEM, A::Ref(t, ins), A::K(cx.st.find(tag_name(tag))), A::K(1), A::K(0), A::K(0));
+                build_attrs(c, cx, A::Ref(t, ins), s, n, f);
+                attach(c, &stack, top, t, ins);
+            }
+            Token::Text(n) => {
+                cmd(c, OP_TEXT, A::Ref(t, ins), A::Val(f, n), A::K(0), A::K(0), A::K(0));
+                attach(c, &stack, top, t, ins);
+            }
+            Token::When(n) => {
+                if n < 536870912 {
+                    c.lg(f); c.ld64(8 * n); c.truth(); c.if_();
+                } else {
+                    c.trap(); c.k32(0); c.if_();
+                }
+            }
+            Token::EndWhen => {
+                c.end();
+                cmd(c, OP_TEXT, A::Ref(t, ins), A::K(cx.l.empty), A::K(0), A::K(0), A::K(0));
+                attach(c, &stack, top, t, ins);
+            }
+            Token::Each(n, _) => {
+                let end_i = ends[i];
+                let e = if end_i > 0xFFFF_FFFF { 0xFFFF_FFFF } else { end_i as u32 };
+                let ty = node_ty(cx, n);
+                if n < 536870912 {
+                    c.lg(f); c.ld64(8 * n); c.wrap(); c.ls(bl.list);
+                } else {
+                    c.trap(); c.k32(0); c.ls(bl.list);
+                }
+                c.lg(bl.list); c.ld32(0); c.ls(bl.len);
+                c.lg(bl.len); c.k32(MAX_INSTANCES); c.rel32(Rel32::GeU); c.trap_if();
+                c.k32(8 * cx.l.nodes); c.call(F_ALLOC); c.ls(bl.fi);
+                c.k32(0); c.ls(bl.k);
+                c.block(); c.loop_();
+                c.lg(bl.k); c.lg(bl.len); c.rel32(Rel32::GeU); c.br_if(1);
+                cmd(c, OP_INST_INS, A::K(t + 1), A::K(e), A::L(bl.k), A::K(0), A::K(0));
+                eval_instance(c, &cx.l, bl.fi, bl.model, bl.list, bl.k, ty);
+                c.lg(bl.k); c.k32(1); c.add32(); c.ls(bl.inst);
+                f = bl.fi;
+                ins = Inst::Local(bl.inst);
+            }
+            Token::EndEach => {
+                c.lg(bl.k); c.k32(1); c.add32(); c.ls(bl.k);
+                c.br(0);
+                c.end(); c.end();
+                f = frame;
+                ins = inst;
+                cmd(c, OP_TEXT, A::Ref(t, ins), A::K(cx.l.empty), A::K(0), A::K(0), A::K(0));
+                attach(c, &stack, top, t, ins);
+            }
+            // Not in `element_tokens()`.
+            Token::Textarea(_, _, _) | Token::Select(_, _, _, _, _, _, _) => {}
+        }
+        i += 1;
+    }
+}
+
+/// REMOVE commands for the top-level DOM nodes of tokens `lo .. hi` as they
+/// are under the old frame in local `fo` (instance `inst`), then INST_RESET of
+/// every Each inside the range.
+pub fn gen_remove(c: &mut Code, cx: &Cx, lo: usize, hi: usize, fo: u32, inst: Inst, bl: BuildLocals) {
+    let tokens = cx.toks;
+    let ends = matching(tokens);
+    let mut hi_bound = if hi > tokens.len() { tokens.len() } else { hi };
+    if hi_bound > 0x0FFF_FFFF {
+        hi_bound = 0x0FFF_FFFF;
+    }
+    let mut depth: usize = 0;
+    let mut whens: Vec<bool> = Vec::new();
+    let mut i = lo;
+    while i < hi_bound {
+        let t = i as u32;
+        match tokens[i] {
+            Token::Open(_, _, _) | Token::Control(_, _, _) => {
+                if depth == 0 {
+                    cmd(c, OP_REMOVE, A::Ref(t, inst), A::K(0), A::K(0), A::K(0), A::K(0));
+                }
+                depth += 1;
+                i += 1;
+            }
+            Token::Close => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            Token::Void(_, _, _) | Token::Slot(_, _, _) | Token::Text(_) => {
+                if depth == 0 {
+                    cmd(c, OP_REMOVE, A::Ref(t, inst), A::K(0), A::K(0), A::K(0), A::K(0));
+                }
+                i += 1;
+            }
+            Token::When(n) => {
+                if depth == 0 {
+                    if n < 536870912 {
+                        c.lg(fo); c.ld64(8 * n); c.truth(); c.if_();
+                    } else {
+                        c.trap(); c.k32(0); c.if_();
+                    }
+                    whens.push(true);
+                } else {
+                    whens.push(false);
+                }
+                i += 1;
+            }
+            Token::EndWhen => {
+                match whens.pop() {
+                    Some(true) => {
+                        c.end();
+                        cmd(c, OP_REMOVE, A::Ref(t, inst), A::K(0), A::K(0), A::K(0), A::K(0));
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            Token::Each(n, _) => {
+                let e = ends[i];
+                if depth == 0 {
+                    let e32 = if e > 0xFFFF_FFFF { 0xFFFF_FFFF } else { e as u32 };
+                    if n < 536870912 {
+                        c.lg(fo); c.ld64(8 * n); c.wrap(); c.ld32(0); c.ls(bl.len);
+                    } else {
+                        c.trap(); c.k32(0); c.ls(bl.len);
+                    }
+                    c.k32(0); c.ls(bl.k);
+                    c.block(); c.loop_();
+                    c.lg(bl.k); c.lg(bl.len); c.rel32(Rel32::GeU); c.br_if(1);
+                    cmd(c, OP_REMOVE, A::InstRef(bl.k, t + 1), A::K(0), A::K(0), A::K(0), A::K(0));
+                    c.lg(bl.k); c.k32(1); c.add32(); c.ls(bl.k);
+                    c.br(0);
+                    c.end(); c.end();
+                    cmd(c, OP_REMOVE, A::Ref(e32, inst), A::K(0), A::K(0), A::K(0), A::K(0));
+                }
+                if e >= i && e < hi_bound {
+                    i = e + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            Token::EndEach => {
+                i += 1;
+            }
+            // Not in `element_tokens()`.
+            Token::Textarea(_, _, _) | Token::Select(_, _, _, _, _, _, _) => {
+                i += 1;
+            }
+        }
+    }
+    i = lo;
+    while i < hi_bound {
+        match tokens[i] {
+            Token::Each(_, _) => {
+                let end_i = ends[i];
+                let e32 = if end_i > 0xFFFF_FFFF { 0xFFFF_FFFF } else { end_i as u32 };
+                cmd(c, OP_INST_RESET, A::K((i as u32) + 1), A::K(e32), A::K(0), A::K(0), A::K(0));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Whether two attributes on one element would collide in a DOM (same name).
+/// `compile` refuses such an island (`Unsupported`): a browser keeps one
+/// attribute per name, so its DOM could not serialise to the server's bytes.
+pub fn duplicate_attr_names(c: &Checked) -> bool {
+    let expanded = c.element_tokens();
+    let tokens = expanded.as_slice();
+    let attrs = c.attrs();
+    let mut i = 0;
+    while i < tokens.len() {
+        let (s64, n64) = match tokens[i] {
+            Token::Open(_, s, n) => (s as u64, n as u64),
+            Token::Void(_, s, n) => (s as u64, n as u64),
+            Token::Slot(_, s, n) => (s as u64, n as u64),
+            Token::Control(_, s, n) => (s as u64, n as u64),
+            _ => (0, 0),
+        };
+        let end64 = s64 + n64;
+        let end = if end64 > (attrs.len() as u64) { attrs.len() } else { end64 as usize };
+        let mut a = if s64 > (end as u64) { end } else { s64 as usize };
+        while a < end {
+            let mut b = a + 1;
+            while b < end {
+                match (attr_spec_name(attrs[a]), attr_spec_name(attrs[b])) {
+                    (Some(x), Some(y)) => {
+                        if crate::link::bytes_same(x, y) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+                b += 1;
+            }
+            a += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The patch of one element's attributes from frame `fo` to frame `fn_`.
+/// Text-valued attributes are set only when they changed. If any flag
+/// changed, every attribute is removed and re-added in declaration order, so
+/// the DOM's attribute order stays the server's (a browser appends a newly
+/// added attribute at the end).
+fn patch_attrs(c: &mut Code, cx: &Cx, r: A, start: u32, count: u32, fo: u32, fn_: u32) {
+    let attrs = cx.c.attrs();
+    let s64 = start as u64;
+    let e64 = s64 + (count as u64);
+    let e = if e64 > (attrs.len() as u64) { attrs.len() } else { e64 as usize };
+    let s = if s64 > (e as u64) { e } else { s64 as usize };
+    let mut has_flag = false;
+    let mut k = s;
+    while k < e {
+        match attrs[k] {
+            AttrSpec::Flag(_, _) => has_flag = true,
+            _ => {}
+        }
+        k += 1;
+    }
+    if has_flag {
+        c.k32(0);
+        k = s;
+        while k < e {
+            match attrs[k] {
+                AttrSpec::Flag(_, node) => {
+                    if node < 536870912 {
+                        c.lg(fo); c.ld64(8 * node); c.truth();
+                        c.lg(fn_); c.ld64(8 * node); c.truth();
+                        c.rel32(Rel32::Ne);
+                        c.or32();
+                    } else {
+                        c.trap();
+                    }
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        c.if_();
+        k = s;
+        while k < e {
+            match attr_spec_name(attrs[k]) {
+                Some(name) => cmd(c, OP_FLAG, r, A::K(cx.st.find(name)), A::K(0), A::K(0), A::K(0)),
+                None => {}
+            }
+            k += 1;
+        }
+        k = s;
+        while k < e {
+            match attrs[k] {
+                AttrSpec::On(_, _) => {}
+                a => build_attr(c, cx, r, a, fn_),
+            }
+            k += 1;
+        }
+        c.else_();
+    }
+    k = s;
+    while k < e {
+        match attrs[k] {
+            AttrSpec::Dyn(n, node) => {
+                if node < 536870912 {
+                    c.lg(fo); c.ld64(8 * node); c.wrap();
+                    c.lg(fn_); c.ld64(8 * node); c.wrap();
+                    c.call(F_STREQ); c.eqz32(); c.if_();
+                    cmd(c, OP_ATTR, r, A::K(cx.st.find(attr_name(n))), A::Val(fn_, node), A::K(0), A::K(0));
+                    c.end();
+                } else {
+                    c.trap();
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    if has_flag {
+        c.end();
+    }
+}
+
+/// Locals of the patch function: params 0 fo, 1 fn, 2 mo, 3 mn, then these.
+#[derive(Clone, Copy)]
+pub struct PatchLocals { pub k: u32, pub la: u32, pub lb: u32, pub lo: u32, pub ln: u32, pub fio: u32, pub fin: u32, pub inst: u32 }
+
+#[derive(Clone, Copy)]
+enum Open { When(usize), Each(usize) }
+
+/// The patch commands for the whole view: params fo, fn, mo, mn.
+pub fn gen_patch(c: &mut Code, cx: &Cx, pl: PatchLocals, bl: BuildLocals) {
+    let tokens = cx.toks;
+    let ends = matching(tokens);
+    let mut blocks: Vec<Open> = Vec::new();
+    let mut fo: u32 = 0;
+    let mut fnw: u32 = 1;
+    let mut ins = Inst::Zero;
+    let mut n_tok = tokens.len();
+    if n_tok > 0x0FFF_FFFF {
+        n_tok = 0x0FFF_FFFF;
+    }
+    let mut i = 0;
+    while i < n_tok {
+        let t = i as u32;
+        match tokens[i] {
+            Token::Open(_, s, n) | Token::Void(_, s, n) | Token::Slot(_, s, n) => {
+                patch_attrs(c, cx, A::Ref(t, ins), s, n, fo, fnw);
+            }
+            Token::Control(_, s, n) => patch_attrs(c, cx, A::Ref(t, ins), s, n, fo, fnw),
+            // Not in `element_tokens()`.
+            Token::Textarea(_, _, _) | Token::Select(_, _, _, _, _, _, _) => {}
+            Token::Close => {}
+            Token::Text(n) => {
+                if n < 536870912 {
+                    c.lg(fo); c.ld64(8 * n); c.wrap();
+                    c.lg(fnw); c.ld64(8 * n); c.wrap();
+                    c.call(F_STREQ); c.eqz32(); c.if_();
+                    cmd(c, OP_SETTEXT, A::Ref(t, ins), A::Val(fnw, n), A::K(0), A::K(0), A::K(0));
+                    c.end();
+                } else {
+                    c.trap();
+                }
+            }
+            Token::When(n) => {
+                if n < 536870912 {
+                    c.lg(fo); c.ld64(8 * n); c.truth();
+                    c.lg(fnw); c.ld64(8 * n); c.truth();
+                    c.and32(); c.if_();
+                } else {
+                    c.trap(); c.k32(0); c.if_();
+                }
+                blocks.push(Open::When(i));
+            }
+            Token::EndWhen => {
+                let w = match blocks.pop() { Some(Open::When(w)) => w, _ => i };
+                let wn = if w < tokens.len() { when_node_slice(tokens, w) } else { 0 };
+                let wn_ok = wn < 536870912;
+                c.else_();
+                // became true: build the content before the anchor
+                if wn_ok {
+                    c.lg(fo); c.ld64(8 * wn); c.eqz64();
+                    c.lg(fnw); c.ld64(8 * wn); c.truth();
+                    c.and32(); c.if_();
+                } else {
+                    c.trap(); c.k32(0); c.if_();
+                }
+                let bl2 = BuildLocals { k: bl.k, len: bl.len, list: bl.list, fi: bl.fi, inst: bl.inst, model: 3 };
+                if w < i {
+                    gen_build(c, cx, w + 1, i, fnw, ins, Attach::Before(t, ins), bl2);
+                }
+                c.end();
+                // became false: remove the content
+                if wn_ok {
+                    c.lg(fo); c.ld64(8 * wn); c.truth();
+                    c.lg(fnw); c.ld64(8 * wn); c.eqz64();
+                    c.and32(); c.if_();
+                } else {
+                    c.trap(); c.k32(0); c.if_();
+                }
+                if w < i {
+                    gen_remove(c, cx, w + 1, i, fo, ins, bl);
+                }
+                c.end();
+                c.end();
+            }
+            Token::Each(n, _) => {
+                let ty = node_ty(cx, n);
+                if n < 536870912 {
+                    c.lg(0); c.ld64(8 * n); c.wrap(); c.ls(pl.lo);
+                    c.lg(1); c.ld64(8 * n); c.wrap(); c.ls(pl.ln);
+                } else {
+                    c.trap(); c.k32(0); c.ls(pl.lo); c.k32(0); c.ls(pl.ln);
+                }
+                c.lg(pl.lo); c.ld32(0); c.ls(pl.la);
+                c.lg(pl.ln); c.ld32(0); c.ls(pl.lb);
+                c.lg(pl.lb); c.k32(MAX_INSTANCES); c.rel32(Rel32::GeU); c.trap_if();
+                c.k32(8 * cx.l.nodes); c.call(F_ALLOC); c.ls(pl.fio);
+                c.k32(8 * cx.l.nodes); c.call(F_ALLOC); c.ls(pl.fin);
+                c.k32(0); c.ls(pl.k);
+                c.block(); c.loop_();
+                c.lg(pl.k); c.lg(pl.la); c.rel32(Rel32::GeU); c.br_if(1);
+                c.lg(pl.k); c.lg(pl.lb); c.rel32(Rel32::GeU); c.br_if(1);
+                // Only patch the common prefix. A changed item cannot inherit
+                // a previous record's browser-local state, even at the same index.
+                match ty {
+                    Ty::Ints => {
+                        c.lg(pl.lo); c.lg(pl.k); c.k32(8); c.mul32(); c.add32(); c.ld64(4);
+                        c.lg(pl.ln); c.lg(pl.k); c.k32(8); c.mul32(); c.add32(); c.ld64(4);
+                        c.rel64(Rel64::Ne);
+                    }
+                    _ => {
+                        c.lg(pl.lo); c.lg(pl.k); c.k32(4); c.mul32(); c.add32(); c.ld32(4);
+                        c.lg(pl.ln); c.lg(pl.k); c.k32(4); c.mul32(); c.add32(); c.ld32(4);
+                        c.call(F_STREQ); c.eqz32();
+                    }
+                }
+                c.br_if(1);
+                eval_instance(c, &cx.l, pl.fio, 2, pl.lo, pl.k, ty);
+                eval_instance(c, &cx.l, pl.fin, 3, pl.ln, pl.k, ty);
+                c.lg(pl.k); c.k32(1); c.add32(); c.ls(pl.inst);
+                fo = pl.fio;
+                fnw = pl.fin;
+                ins = Inst::Local(pl.inst);
+                blocks.push(Open::Each(i));
+            }
+            Token::EndEach => {
+                let w = match blocks.pop() { Some(Open::Each(w)) => w, _ => i };
+                let ty = if w < tokens.len() {
+                    match tokens[w] { Token::Each(n, _) => node_ty(cx, n), _ => Ty::Ints }
+                } else {
+                    Ty::Ints
+                };
+                let w1 = if w < n_tok { (w as u32) + 1 } else { t };
+                c.lg(pl.k); c.k32(1); c.add32(); c.ls(pl.k);
+                c.br(0);
+                c.end(); c.end();
+                fo = 0;
+                fnw = 1;
+                ins = Inst::Zero;
+                // Save the retained count. Drop the old suffix before building
+                // the new suffix, including when both lists have equal length.
+                c.lg(pl.k); c.ls(pl.inst);
+                // shrink: remove instances from the end
+                c.lg(pl.la); c.ls(pl.k);
+                c.block(); c.loop_();
+                c.lg(pl.k); c.lg(pl.inst); c.rel32(Rel32::LeU); c.br_if(1);
+                c.lg(pl.k); c.k32(1); c.sub32(); c.ls(pl.k);
+                cmd(c, OP_REMOVE, A::InstRef(pl.k, w1), A::K(0), A::K(0), A::K(0), A::K(0));
+                cmd(c, OP_INST_DEL, A::K(w1), A::K(t), A::L(pl.k), A::K(0), A::K(0));
+                c.br(0);
+                c.end(); c.end();
+                // grow: build instances prefix .. lb before the anchor
+                c.lg(pl.inst); c.ls(pl.k);
+                c.block(); c.loop_();
+                c.lg(pl.k); c.lg(pl.lb); c.rel32(Rel32::GeU); c.br_if(1);
+                cmd(c, OP_INST_INS, A::K(w1), A::K(t), A::L(pl.k), A::K(0), A::K(0));
+                eval_instance(c, &cx.l, pl.fin, 3, pl.ln, pl.k, ty);
+                c.lg(pl.k); c.k32(1); c.add32(); c.ls(pl.inst);
+                let bl2 = BuildLocals { k: bl.k, len: bl.len, list: bl.list, fi: bl.fi, inst: bl.inst, model: 3 };
+                if w < i {
+                    gen_build(c, cx, w + 1, i, pl.fin, Inst::Local(pl.inst), Attach::Before(t, Inst::Zero), bl2);
+                }
+                c.lg(pl.k); c.k32(1); c.add32(); c.ls(pl.k);
+                c.br(0);
+                c.end(); c.end();
+            }
+        }
+        i += 1;
+    }
+    let _ = ends;
+}
+
+#[total]
+fn when_node_slice(tokens: &[Token], w: usize) -> u32
+    requires { w < length tokens.now }
+{
+    match tokens[w] {
+        Token::When(n) => n,
+        _ => 0,
+    }
+}
+
+/// The BUILD function: build(frame, model) emits the whole view, then ROOT.
+pub fn gen_build_fn(t: &mut Types, cx: &Cx) -> Func {
+    let mut c = Code::new(2);
+    let k = c.local(crate::ast::ValType::I32);
+    let len = c.local(crate::ast::ValType::I32);
+    let list = c.local(crate::ast::ValType::I32);
+    let fi = c.local(crate::ast::ValType::I32);
+    let inst = c.local(crate::ast::ValType::I32);
+    let bl = BuildLocals { k, len, list, fi, inst, model: 1 };
+    gen_build(&mut c, cx, 0, cx.toks.len(), 0, Inst::Zero, Attach::Nothing, bl);
+    cmd(&mut c, OP_ROOT, A::K(0), A::K(0), A::K(0), A::K(0), A::K(0));
+    c.finish(t.sig(b"ii", b""))
+}
+
+/// The PATCH function: patch(fo, fn, mo, mn). With `rebuild`, it is the escape
+/// hatch of §6.3: INST_RESET every Each, then call build(fn, mn), which ends
+/// with ROOT.
+pub fn gen_patch_fn(t: &mut Types, cx: &Cx, rebuild: bool) -> Func {
+    let mut c = Code::new(4);
+    if rebuild {
+        let tokens = cx.toks;
+        let ends = matching(tokens);
+        let mut n_tok = tokens.len();
+        if n_tok > 0x0FFF_FFFF {
+            n_tok = 0x0FFF_FFFF;
+        }
+        let mut i = 0;
+        while i < n_tok {
+            match tokens[i] {
+                Token::Each(_, _) => {
+                    let end_i = ends[i];
+                    let e32 = if end_i > 0xFFFF_FFFF { 0xFFFF_FFFF } else { end_i as u32 };
+                    cmd(&mut c, OP_INST_RESET, A::K((i as u32) + 1), A::K(e32), A::K(0), A::K(0), A::K(0));
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        c.lg(1);
+        c.lg(3);
+        c.call(crate::lib_wasm::F_BUILD);
+        return c.finish(t.sig(b"iiii", b""));
+    }
+    let pl = PatchLocals {
+        k: c.local(crate::ast::ValType::I32),
+        la: c.local(crate::ast::ValType::I32),
+        lb: c.local(crate::ast::ValType::I32),
+        lo: c.local(crate::ast::ValType::I32),
+        ln: c.local(crate::ast::ValType::I32),
+        fio: c.local(crate::ast::ValType::I32),
+        fin: c.local(crate::ast::ValType::I32),
+        inst: c.local(crate::ast::ValType::I32),
+    };
+    let bl = BuildLocals {
+        k: c.local(crate::ast::ValType::I32),
+        len: c.local(crate::ast::ValType::I32),
+        list: c.local(crate::ast::ValType::I32),
+        fi: c.local(crate::ast::ValType::I32),
+        inst: c.local(crate::ast::ValType::I32),
+        model: 3,
+    };
+    gen_patch(&mut c, cx, pl, bl);
+    c.finish(t.sig(b"iiii", b""))
+}

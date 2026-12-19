@@ -1,0 +1,257 @@
+// cascabel_oauth: the pure half of an OAuth 2.0 / OpenID Connect client, as plain Rattle.
+//
+// An app connects a user to an external provider with the authorization-code flow and PKCE
+// (RFC 6749 §4.1, RFC 7636 with S256 only), and keeps the connection alive with refresh tokens
+// (RFC 6749 §6). Providers are declared values (`Provider` in an `OAuthDecl`): the authorize
+// URL, the token endpoint (a declared `cascabel_fetch` endpoint), the redirect URI, the scopes,
+// where the client id and secret come from. Nothing in a flow is taken from the request but the
+// callback's `code`, `state` and `error`, each checked against strict bounds here.
+//
+// Everything that decides what a flow may do, and everything that reads a byte a provider or a
+// browser chose, lives in this crate:
+//
+//   text      byte classes (VSCHAR, unreserved, scope bytes, setting names) and helpers
+//   decl      provider declarations: URLs, scopes, client id and secret sources
+//   flow      state, PKCE verifier and challenge, nonce, the browser binding, the table of
+//             pending flows (single use, bounded, expiring), the authorize URL, the callback
+//   token     token request bodies, client authentication, token response parsing with strict
+//             bounds, error mapping, expiry arithmetic, the plaintext of sealed tokens
+//   oidc      ID token claim checks (issuer, audience, expiry, nonce); the signature is not
+//             checked here (see ../PROOF-STATUS.md)
+//
+// The shell (`oauth/shell/`, Rust dialect) only moves bytes, clocks and random numbers between
+// fetch, crypto, the app and these functions. What a verified build has checked is in
+// ../PROOF-STATUS.md; an unproved build skips all of it and has no run-time bounds checks here.
+
+#![targets("x86_64-linux")]
+
+pub mod text;
+pub mod decl;
+pub mod flow;
+pub mod token;
+pub mod oidc;
+
+pub use decl::{ClientAuth, ClientIdSource, OAuthDecl, Provider, ProviderId, ProviderUrl, SecretSource};
+pub use flow::{
+    authorize_url, check_flow, parse_callback, AuthorizeUrl, Binding, Callback, Challenge, ClientId, Code,
+    FlowCookie, FlowTable, Nonce, Owner, Pending, State, Verifier,
+};
+pub use token::{
+    basic_authorization, code_request_body, decode_tokens, encode_tokens, expiry, is_expired, needs_refresh,
+    parse_token_response, refresh_request_body, ClientSecret, TokenSet,
+};
+pub use oidc::{check_id_token, IdClaims};
+
+/// The most providers one `OAuthDecl` holds.
+pub const MAX_PROVIDERS: usize = 32;
+/// The most scopes one provider requests.
+pub const MAX_SCOPES: usize = 16;
+/// The longest scope token (RFC 6749 §3.3), in bytes.
+pub const MAX_SCOPE: usize = 64;
+/// The longest provider name (`a-z`, `0-9`, `_`).
+pub const MAX_NAME: usize = 40;
+/// The longest setting (environment variable) name.
+pub const MAX_SETTING: usize = 64;
+/// The longest client id, in bytes of VSCHAR.
+pub const MAX_CLIENT_ID: usize = 256;
+/// The longest client secret, in bytes of VSCHAR.
+pub const MAX_CLIENT_SECRET: usize = 512;
+/// The length of every random value this crate makes (state, verifier, nonce, flow cookie):
+/// base64url of 32 random bytes, unpadded.
+pub const RANDOM_TEXT: usize = 43;
+/// How many random bytes each of them is made from.
+pub const RANDOM_BYTES: usize = 32;
+/// The longest authorization code accepted from a callback.
+pub const MAX_CODE: usize = 1024;
+/// The longest callback query string accepted.
+pub const MAX_QUERY: usize = 4096;
+/// The longest access or refresh token accepted.
+pub const MAX_TOKEN: usize = 4096;
+/// The longest `scope` text accepted in a token response.
+pub const MAX_SCOPE_TEXT: usize = 1024;
+/// The longest ID token accepted.
+pub const MAX_ID_TOKEN: usize = 8192;
+/// The largest token response body read; a larger one is refused.
+pub const MAX_TOKEN_RESPONSE: usize = 16384;
+/// The longest token lifetime accepted (`expires_in`): one year.
+pub const MAX_EXPIRES_IN: u64 = 31536000;
+/// The lifetime assumed when a token response has no `expires_in`.
+pub const DEFAULT_LIFETIME: u64 = 3600;
+/// The latest time this crate computes with (seconds since 1970; year 10000).
+pub const MAX_TIME: u64 = 253402300800;
+/// The most flows pending at once in one `FlowTable`.
+pub const MAX_PENDING: usize = 1024;
+/// The most flows pending at once for anonymous visitors (no session). A new anonymous flow
+/// past this evicts the anonymous flow that expires soonest: anonymous traffic cannot refuse
+/// anyone, nor take the signed-in share.
+pub const MAX_ANONYMOUS_PENDING: usize = 512;
+/// The most flows pending at once for signed-in sessions, all together; past this a signed-in
+/// `begin` is `TooManyFlows`.
+pub const MAX_SIGNED_IN_PENDING: usize = 512;
+/// The most flows pending at once for one session; a new one past this evicts that session's
+/// flow that expires soonest.
+pub const MAX_PENDING_PER_OWNER: usize = 8;
+/// How long a flow may take from `begin` to the callback, by default (seconds).
+pub const DEFAULT_FLOW_TTL: u64 = 600;
+/// The longest flow lifetime a provider may declare (seconds).
+pub const MAX_FLOW_TTL: u64 = 3600;
+/// The shortest flow lifetime a provider may declare (seconds).
+pub const MIN_FLOW_TTL: u64 = 30;
+/// A token this close to its expiry (seconds) is refreshed before use.
+pub const REFRESH_SKEW: u64 = 60;
+/// The longest issuer (OpenID Connect `iss`) a provider may declare.
+pub const MAX_ISSUER: usize = 256;
+/// The longest `sub` claim accepted.
+pub const MAX_SUBJECT: usize = 255;
+/// The longest `email` claim accepted.
+pub const MAX_EMAIL: usize = 254;
+
+/// Every refusal, with a stable machine-readable code (`oauth.<area>.<reason>`). No variant
+/// carries text from a provider, a browser or a setting, so an error can be logged as it is.
+#[derive(Drop, Clone, Copy)]
+pub enum OAuthError {
+    BadName,
+    BadHost,
+    BadPath,
+    BadPort,
+    BadScope,
+    TooManyScopes,
+    BadClientId,
+    BadSetting,
+    BadIssuer,
+    BadTtl,
+    DuplicateProvider,
+    TooManyProviders,
+    UnknownEndpoint,
+    InsecureEndpoint,
+    PostNotAllowed,
+    UnknownProvider,
+    BadRandom,
+    TooManyFlows,
+    MissingSetting,
+    BadClientSecret,
+    RandomUnavailable,
+    MalformedCallback,
+    UnknownState,
+    WrongBrowser,
+    WrongProvider,
+    FlowExpired,
+    WrongIssuer,
+    AccessDenied,
+    ProviderError,
+    Unreachable,
+    BadStatus,
+    TooLarge,
+    Malformed,
+    BadTokenType,
+    BadExpiry,
+    InvalidGrant,
+    InvalidClient,
+    TokenError,
+    IdTokenMissing,
+    IdTokenMalformed,
+    IdTokenIssuer,
+    IdTokenAudience,
+    IdTokenExpired,
+    IdTokenNonce,
+    Forged,
+    Expired,
+    NoRefreshToken,
+}
+
+impl OAuthError {
+    /// The stable code. Tooling and logs match on these, never on prose.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            OAuthError::BadName => "oauth.decl.bad_name",
+            OAuthError::BadHost => "oauth.decl.bad_host",
+            OAuthError::BadPath => "oauth.decl.bad_path",
+            OAuthError::BadPort => "oauth.decl.bad_port",
+            OAuthError::BadScope => "oauth.decl.bad_scope",
+            OAuthError::TooManyScopes => "oauth.decl.too_many_scopes",
+            OAuthError::BadClientId => "oauth.decl.bad_client_id",
+            OAuthError::BadSetting => "oauth.decl.bad_setting",
+            OAuthError::BadIssuer => "oauth.decl.bad_issuer",
+            OAuthError::BadTtl => "oauth.decl.bad_ttl",
+            OAuthError::DuplicateProvider => "oauth.decl.duplicate_provider",
+            OAuthError::TooManyProviders => "oauth.decl.too_many_providers",
+            OAuthError::UnknownEndpoint => "oauth.decl.unknown_endpoint",
+            OAuthError::InsecureEndpoint => "oauth.decl.insecure_endpoint",
+            OAuthError::PostNotAllowed => "oauth.decl.post_not_allowed",
+            OAuthError::UnknownProvider => "oauth.flow.unknown_provider",
+            OAuthError::BadRandom => "oauth.flow.bad_random",
+            OAuthError::TooManyFlows => "oauth.flow.too_many",
+            OAuthError::MissingSetting => "oauth.config.missing_setting",
+            OAuthError::BadClientSecret => "oauth.config.bad_client_secret",
+            OAuthError::RandomUnavailable => "oauth.random_unavailable",
+            OAuthError::MalformedCallback => "oauth.callback.malformed",
+            OAuthError::UnknownState => "oauth.callback.unknown_state",
+            OAuthError::WrongBrowser => "oauth.callback.wrong_browser",
+            OAuthError::WrongProvider => "oauth.callback.wrong_provider",
+            OAuthError::FlowExpired => "oauth.callback.expired",
+            OAuthError::WrongIssuer => "oauth.callback.wrong_issuer",
+            OAuthError::AccessDenied => "oauth.callback.access_denied",
+            OAuthError::ProviderError => "oauth.callback.provider_error",
+            OAuthError::Unreachable => "oauth.token.unreachable",
+            OAuthError::BadStatus => "oauth.token.bad_status",
+            OAuthError::TooLarge => "oauth.token.too_large",
+            OAuthError::Malformed => "oauth.token.malformed",
+            OAuthError::BadTokenType => "oauth.token.bad_token_type",
+            OAuthError::BadExpiry => "oauth.token.bad_expiry",
+            OAuthError::InvalidGrant => "oauth.token.invalid_grant",
+            OAuthError::InvalidClient => "oauth.token.invalid_client",
+            OAuthError::TokenError => "oauth.token.error",
+            OAuthError::IdTokenMissing => "oauth.id_token.missing",
+            OAuthError::IdTokenMalformed => "oauth.id_token.malformed",
+            OAuthError::IdTokenIssuer => "oauth.id_token.issuer",
+            OAuthError::IdTokenAudience => "oauth.id_token.audience",
+            OAuthError::IdTokenExpired => "oauth.id_token.expired",
+            OAuthError::IdTokenNonce => "oauth.id_token.nonce",
+            OAuthError::Forged => "oauth.tokens.forged",
+            OAuthError::Expired => "oauth.tokens.expired",
+            OAuthError::NoRefreshToken => "oauth.tokens.no_refresh_token",
+        }
+    }
+
+    /// The HTTP status a handler answers with: 400 for a callback the browser sent wrong or a
+    /// stored token that cannot be used, 403 when the user said no, 502 when the provider
+    /// failed, 503 when the flow table is full or randomness is unavailable, 500 for a
+    /// declaration or configuration fault.
+    #[total]
+    pub fn status(self) -> u16
+        ensures { (400 ≤ result) × (result ≤ 503) }
+    {
+        match self {
+            OAuthError::MalformedCallback => 400,
+            OAuthError::UnknownState => 400,
+            OAuthError::WrongBrowser => 400,
+            OAuthError::WrongProvider => 400,
+            OAuthError::FlowExpired => 400,
+            OAuthError::WrongIssuer => 400,
+            OAuthError::Forged => 400,
+            OAuthError::Expired => 400,
+            OAuthError::NoRefreshToken => 400,
+            OAuthError::AccessDenied => 403,
+            OAuthError::ProviderError => 502,
+            OAuthError::Unreachable => 502,
+            OAuthError::BadStatus => 502,
+            OAuthError::TooLarge => 502,
+            OAuthError::Malformed => 502,
+            OAuthError::BadTokenType => 502,
+            OAuthError::BadExpiry => 502,
+            OAuthError::InvalidGrant => 502,
+            OAuthError::InvalidClient => 502,
+            OAuthError::TokenError => 502,
+            OAuthError::IdTokenMissing => 502,
+            OAuthError::IdTokenMalformed => 502,
+            OAuthError::IdTokenIssuer => 502,
+            OAuthError::IdTokenAudience => 502,
+            OAuthError::IdTokenExpired => 502,
+            OAuthError::IdTokenNonce => 502,
+            OAuthError::TooManyFlows => 503,
+            OAuthError::RandomUnavailable => 503,
+            _ => 500,
+        }
+    }
+}

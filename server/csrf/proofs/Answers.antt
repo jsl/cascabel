@@ -1,0 +1,348 @@
+-- Answers to the proof goals left by the default tactic in `cascabel_csrf`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, not, refl, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use append_assoc, append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_elem?, drop_of_length-le, length-drop, length-take, take_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cascabel_csrf.specs use
+    starts_with_icase, contains_icase, has_post_method, is_head_open, is_form_open, has_csrf_in_form,
+    has_meta_in_head, find_gt_from, insert_loop, insert_token, lower
+from Rattle.cascabel_csrf.crate.proofs.Lemmas use
+    escape_attribute-safe,
+    swi-too-short, swi-len, take-drop-step, drop-sum, take-drop-empty, drop-take-6,
+    find_gt_from-bound, insert_loop-fuel-irr,
+    contains_icase-drop-step, is_form_open-split, is_form_open-too-short,
+    has_csrf_in_form-step, has_meta_in_head-step
+from Rattle.cascabel_csrf.crate.needs use
+    hidden_input-returns-clause-safe-goal,
+    meta_tag-returns-clause-safe-goal,
+    starts_with_icase-returns-then-len-len-goal,
+    starts_with_icase-returns-then-lower-lower-goal,
+    starts_with_icase-loop-j-preserved-goal,
+    starts_with_icase-returns-goal,
+    starts_with_icase_bounded-returns-then-end-len-goal,
+    starts_with_icase_bounded-returns-then-lower-lower-goal,
+    starts_with_icase_bounded-loop-j-preserved-goal,
+    starts_with_icase_bounded-returns-goal,
+    contains_icase_range-loop-j-preserved-goal,
+    is_post_form-returns-goal,
+    is_form_open_at-returns-then-next-ne62-goal,
+    is_form_open_at-returns-goal,
+    has_csrf_in_form_at-loop-j-preserved-goal,
+    has_meta_in_head_at-loop-j-preserved-goal,
+    find_gt_rel-returns-then-hay-eq62-clause-exact-goal,
+    find_gt_rel-loop-j-preserved-goal,
+    push_slice-loop-j-preserved-goal,
+    insert_token-loop-i-preserved-goal,
+    insert_token-overflow_add-close-goal,
+    insert_token-overflow_add-close-in-Some-goal,
+    insert_token-push_slice-in-Some-requires-goal,
+    insert_token-overflow_add-close-then-contains_icase_range-goal,
+    insert_token-has_csrf_in_form_at-requires-goal,
+    insert_token-overflow_add-i-in-Some-2-goal,
+    insert_token-loop-i-preserved-2-goal,
+    insert_token-loop-i-smaller-2-goal,
+    insert_token-loop-i-preserved-3-goal
+
+pub hidden_input-returns-clause-safe {𝓁} : hidden_input-returns-clause-safe-goal {𝓁}
+hidden_input-returns-clause-safe known = escape_attribute-safe known.args.token.now
+
+pub meta_tag-returns-clause-safe {𝓁} : meta_tag-returns-clause-safe-goal {𝓁}
+meta_tag-returns-clause-safe known = escape_attribute-safe known.args.token.now
+
+pub starts_with_icase-returns-then-len-len {𝓁} : starts_with_icase-returns-then-len-len-goal {𝓁}
+starts_with_icase-returns-then-len-len known =
+    let ld = length-drop known.args.at known.args.hay.now in
+    sym (swi-too-short (drop known.args.at known.args.hay.now) known.args.needle.now
+      (grind (known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value, known.requires, ld)))
+
+pub starts_with_icase-returns-then-lower-lower {𝓁} : starts_with_icase-returns-then-lower-lower-goal {𝓁}
+starts_with_icase-returns-then-lower-lower known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let dh = drop_next known.args.hay.now (known.args.at + j) known.element-hay.is in
+    let dn = drop_next known.args.needle.now j known.element-needle.is in
+    let ds = drop-sum j known.args.at known.args.hay.now in
+    grind (inv.3, dh, dn, ds, known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is)
+
+pub starts_with_icase-loop-j-preserved {𝓁} : starts_with_icase-loop-j-preserved-goal {𝓁}
+starts_with_icase-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let dh = drop_next known.args.hay.now (known.args.at + j) known.element-hay.is in
+    let dn = drop_next known.args.needle.now j known.element-needle.is in
+    (omega (inv.0, known.loop-j-test.is, known.len-3.ensures.value, known.j.is),
+     inv.1, inv.2,
+     grind (inv.3, dh, dn, known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is, known.j.is))
+
+pub starts_with_icase-returns {𝓁} : starts_with_icase-returns-goal {𝓁}
+starts_with_icase-returns known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let zn : drop j known.args.needle.now ≡ [] =
+      drop_of_length-le known.args.needle.now {i = j} (grind (inv.0, known.loop-j-test.is, known.len-3.ensures.value)) in
+    grind (inv.3, zn)
+
+pub starts_with_icase_bounded-returns-then-end-len {𝓁} : starts_with_icase_bounded-returns-then-end-len-goal {𝓁}
+starts_with_icase_bounded-returns-then-end-len known =
+    let ld = length-drop known.args.at known.args.hay.now in
+    let lt = length-take (known.args.end - known.args.at) (drop known.args.at known.args.hay.now) in
+    let ts = take (known.args.end - known.args.at) (drop known.args.at known.args.hay.now) in
+    sym (swi-too-short ts known.args.needle.now
+      (grind (known.if-end-len.is, known.len.ensures.value, known.requires, ld, lt)))
+
+pub starts_with_icase_bounded-returns-then-lower-lower {𝓁} : starts_with_icase_bounded-returns-then-lower-lower-goal {𝓁}
+starts_with_icase_bounded-returns-then-lower-lower known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let tds = take-drop-step known.args.hay.now (known.args.at + j) known.args.end known.element-hay.value
+                (omega (inv.0, inv.3, known.loop-j-test.is, known.len-2.ensures.value)) known.element-hay.is in
+    let dn = drop_next known.args.needle.now j known.element-needle.is in
+    grind (inv.4, tds, dn, known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is)
+
+pub starts_with_icase_bounded-loop-j-preserved {𝓁} : starts_with_icase_bounded-loop-j-preserved-goal {𝓁}
+starts_with_icase_bounded-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let tds = take-drop-step known.args.hay.now (known.args.at + j) known.args.end known.element-hay.value
+                (omega (inv.0, inv.3, known.loop-j-test.is, known.len-2.ensures.value)) known.element-hay.is in
+    let dn = drop_next known.args.needle.now j known.element-needle.is in
+    (omega (inv.0, known.loop-j-test.is, known.len-2.ensures.value, known.j.is),
+     inv.1, inv.2, inv.3,
+     grind (inv.4, tds, dn, known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is, known.j.is))
+
+pub starts_with_icase_bounded-returns {𝓁} : starts_with_icase_bounded-returns-goal {𝓁}
+starts_with_icase_bounded-returns known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let zn : drop j known.args.needle.now ≡ [] =
+      drop_of_length-le known.args.needle.now {i = j} (grind (inv.0, known.loop-j-test.is, known.len-2.ensures.value)) in
+    grind (inv.4, zn)
+
+pub contains_icase_range-loop-j-preserved {𝓁} : contains_icase_range-loop-j-preserved-goal {𝓁}
+contains_icase_range-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let step = contains_icase-drop-step known.args.hay.now known.args.needle.now j known.args.to
+                 known.loop-j-test.is inv.2 (grind (known.starts_with_icase_bounded.ensures.value, known.if-starts_with_icase_bounded.is)) in
+    (omega (inv.0, known.loop-j-test.is, known.j.is),
+     omega (inv.1, known.loop-j-test.is, known.j.is),
+     inv.2,
+     grind (inv.3, step, known.j.is))
+
+pub is_post_form-returns {𝓁} : is_post_form-returns-goal {𝓁}
+is_post_form-returns known =
+    let tl = take_of_length-le known.args.tag.now {i = known.len.result} (omega (known.len.ensures.value)) in
+    grind (known.contains_icase_range.ensures.value, known.len.ensures.value, tl)
+
+pub is_form_open_at-returns-then-next-ne62 {𝓁} : is_form_open_at-returns-then-next-ne62-goal {𝓁}
+is_form_open_at-returns-then-next-ne62 known =
+    let sp = is_form_open-split known.args.hay.now known.args.at known.element-hay.value
+               (omega (known.if-len-lt6.is, known.len.ensures.value, known.requires)) known.element-hay.is in
+    grind (sp, known.if-next-ne32.is, known.if-next-ne62.is)
+
+pub is_form_open_at-returns {𝓁} : is_form_open_at-returns-goal {𝓁}
+is_form_open_at-returns known =
+    let sp = is_form_open-split known.args.hay.now known.args.at known.element-hay.value
+               (omega (known.if-len-lt6.is, known.len.ensures.value, known.requires)) known.element-hay.is in
+    elim known.not-then-next-ne32.branch [
+      | inl w ↦ grind (sp, w.if-next-ne32.is, known.starts_with_icase_bounded.ensures.value)
+      | inr w ↦ grind (sp, w.if-next-ne62.is, known.starts_with_icase_bounded.ensures.value)
+    ]
+
+pub has_csrf_in_form_at-loop-j-preserved {𝓁} : has_csrf_in_form_at-loop-j-preserved-goal {𝓁}
+has_csrf_in_form_at-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let st = has_csrf_in_form-step known.args.hay.now j (omega (known.loop-j-test.is, known.len.ensures.value)) in
+    (omega (inv.0, known.loop-j-test.is, known.j.is),
+     omega (inv.1, known.loop-j-test.is, known.len.ensures.value, known.j.is),
+     grind (inv.2, st, known.starts_with_icase.ensures.value, known.if-starts_with_icase.is,
+            known.is_form_open_at.ensures.value, known.if-is_form_open_at.is,
+            known.starts_with_icase-2.ensures.value, known.if-starts_with_icase-2.is,
+            known.starts_with_icase-else-starts_with_icase.ensures.value,
+            known.if-starts_with_icase-else-starts_with_icase.is, known.j.is))
+
+pub has_meta_in_head_at-loop-j-preserved {𝓁} : has_meta_in_head_at-loop-j-preserved-goal {𝓁}
+has_meta_in_head_at-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let st = has_meta_in_head-step known.args.hay.now j (omega (known.loop-j-test.is, known.len.ensures.value)) in
+    (omega (inv.0, known.loop-j-test.is, known.j.is),
+     omega (inv.1, known.loop-j-test.is, known.len.ensures.value, known.j.is),
+     grind (inv.2, st, known.starts_with_icase.ensures.value, known.if-starts_with_icase.is,
+            known.starts_with_icase-2.ensures.value, known.if-starts_with_icase-2.is,
+            known.starts_with_icase-else-starts_with_icase.ensures.value,
+            known.if-starts_with_icase-else-starts_with_icase.is, known.j.is))
+
+pub find_gt_rel-returns-then-hay-eq62-clause-exact {𝓁} : find_gt_rel-returns-then-hay-eq62-clause-exact-goal {𝓁}
+find_gt_rel-returns-then-hay-eq62-clause-exact known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let dh = drop_next known.args.hay.now j known.element-hay.is in
+    grind (inv.3, dh, known.if-hay-eq62.is)
+
+pub find_gt_rel-loop-j-preserved {𝓁} : find_gt_rel-loop-j-preserved-goal {𝓁}
+find_gt_rel-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let dh = drop_next known.args.hay.now j known.element-hay.is in
+    (inv.0, omega (inv.1, known.j.is), omega (inv.2, known.loop-j-test.is, known.len.ensures.value, known.j.is),
+     grind (inv.3, dh, known.if-hay-eq62.is, known.j.is))
+
+pub push_slice-loop-j-preserved {𝓁} : push_slice-loop-j-preserved-goal {𝓁}
+push_slice-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let tds = take-drop-step known.args.src.now j known.args.to known.element-src.value
+                known.loop-j-test.is known.element-src.is in
+    (omega (inv.0, known.loop-j-test.is, known.j.is),
+     omega (inv.1, known.loop-j-test.is, known.j.is),
+     inv.2,
+     grind (inv.3, tds, known.push.ensures.value, known.j.is, append_assoc))
+
+pub insert_token-loop-i-preserved {𝓁} : insert_token-loop-i-preserved-goal {𝓁}
+insert_token-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let html = known.args.html.now in
+    let i = known.loop-i.i in
+    let dh = drop_next html i known.element-html.is in
+    let ds6 = drop-sum 6 i html in
+    let k1 : length html - i ≡ suc (length html - i - 1) = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let fi = insert_loop-fuel-irr (length html - i - 1) (length html - (i + 6)) (drop (i + 6) html)
+               known.hidden_input-field.result known.meta_tag-meta.result true
+               (grind (length-drop (i + 6) html)) (grind (length-drop (i + 6) html)) in
+    let sl = swi-len (drop i html) (60 ∷ 104 ∷ 101 ∷ 97 ∷ 100 ∷ 62 ∷ []) (grind (known.starts_with_icase.ensures.value, known.if-starts_with_icase.is)) in
+    let ld = length-drop i html in
+    let out_eq : known.if-not-has_meta_in_head_at.out
+                 ≡ known.borrow-push_slice.new
+                   ++ cond (has_meta_in_head (drop (i + 6) html)) [] known.meta_tag-meta.result =
+      elim known.if-not-has_meta_in_head_at.branch [
+      | inl w ↦ grind (w.out-is, w.push_all.ensures.value, w.as_slice.ensures.value,
+                       w.if-not-has_meta_in_head_at.is, known.has_meta_in_head_at.ensures.value)
+      | inr w ↦ grind (w.out-is, w.if-not-has_meta_in_head_at.is, known.has_meta_in_head_at.ensures.value,
+                       append-nil known.borrow-push_slice.new)
+    ] in
+    (omega (sl, ld, known.i.is, known.len.ensures.value, known.loop-i-test.is),
+     grind (inv.1, dh, ds6, k1, fi, out_eq, known.if-html-eq60.is, known.if-not-head_done.is,
+            known.starts_with_icase.ensures.value, known.if-starts_with_icase.is,
+            known.push_slice.ensures.value, known.i.is, append_assoc))
+
+pub insert_token-overflow_add-close {𝓁} : insert_token-overflow_add-close-goal {𝓁}
+insert_token-overflow_add-close known =
+    let b = known.find_gt_rel.ensures.value known.in-Some.field-0 known.in-Some.is in
+    omega (b.1, known.ranges.html-length)
+
+pub insert_token-overflow_add-close-in-Some {𝓁} : insert_token-overflow_add-close-in-Some-goal {𝓁}
+insert_token-overflow_add-close-in-Some known =
+    let b = known.find_gt_rel.ensures.value known.in-Some.field-0 known.in-Some.is in
+    omega (b.1, known.close.is, known.ranges.html-length)
+
+pub insert_token-push_slice-in-Some-requires {𝓁} : insert_token-push_slice-in-Some-requires-goal {𝓁}
+insert_token-push_slice-in-Some-requires known =
+    let b = known.find_gt_rel.ensures.value known.in-Some.field-0 known.in-Some.is in
+    (omega (b.0, known.close.is), omega (b.1, known.close.is))
+
+pub insert_token-overflow_add-close-then-contains_icase_range {𝓁} : insert_token-overflow_add-close-then-contains_icase_range-goal {𝓁}
+insert_token-overflow_add-close-then-contains_icase_range known =
+    let b = known.find_gt_rel.ensures.value known.in-Some.field-0 known.in-Some.is in
+    omega (b.1, known.close.is, known.ranges.html-length)
+
+pub insert_token-has_csrf_in_form_at-requires {𝓁} : insert_token-has_csrf_in_form_at-requires-goal {𝓁}
+insert_token-has_csrf_in_form_at-requires known =
+    let b = known.find_gt_rel.ensures.value known.in-Some.field-0 known.in-Some.is in
+    omega (b.1, known.close.is)
+
+pub insert_token-overflow_add-i-in-Some-2 {𝓁} : insert_token-overflow_add-i-in-Some-2-goal {𝓁}
+insert_token-overflow_add-i-in-Some-2 known =
+    let b = known.find_gt_rel.ensures.value known.in-Some.field-0 known.in-Some.is in
+    omega (b.1, known.close.is, known.ranges.html-length)
+
+pub insert_token-loop-i-preserved-2 {𝓁} : insert_token-loop-i-preserved-2-goal {𝓁}
+insert_token-loop-i-preserved-2 known =
+    let inv = known.loop-i.invariant in
+    let html = known.args.html.now in
+    let i = known.loop-i.i in
+    let off = known.in-Some.field-0 in
+    let close = known.close.result in
+    let b = known.find_gt_rel.ensures.value off known.in-Some.is in
+    let dh = drop_next html i known.element-html.is in
+    let ds5 = drop-sum 5 i html in
+    let dsc = drop-sum (off + 1) i html in
+    let k1 : length html - i ≡ suc (length html - i - 1) = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let fi = insert_loop-fuel-irr (length html - i - 1) (length html - (close + 1)) (drop (close + 1) html)
+               known.hidden_input-field.result known.meta_tag-meta.result known.loop-i.head_done
+               (grind (length-drop (close + 1) html, known.close.is, b.0))
+               (grind (length-drop (close + 1) html, known.close.is, b.0)) in
+    let hd_branch : (not known.loop-i.head_done && is_head_open (drop i html)) ≡ false =
+      elim known.not-then-not-head_done.branch [
+        | inl w ↦ grind (w.if-not-head_done.is)
+        | inr w ↦ grind (w.if-not-head_done.is, w.starts_with_icase.ensures.value, w.if-starts_with_icase.is)
+      ] in
+    let out_eq : known.after-if-contains_icase_range.out
+                 ≡ known.borrow-push_slice-in-Some.new
+                   ++ cond (has_post_method (take (close - (i + 5)) (drop (i + 5) html))
+                             && not (has_csrf_in_form (drop (close + 1) html)))
+                        known.hidden_input-field.result [] =
+      elim known.after-if-contains_icase_range.branch [
+      | inl w ↦ grind (w.out-is, w.push_all-then-not-has_csrf_in_form_at.ensures.value,
+                       w.as_slice-then-not-has_csrf_in_form_at.ensures.value,
+                       w.if-contains_icase_range.is, w.if-not-has_csrf_in_form_at.is,
+                       w.has_csrf_in_form_at.ensures.value)
+      | inr w ↦ elim w.not-then-contains_icase_range.branch [
+        | inl w2 ↦ grind (w.out-is, w2.if-contains_icase_range.is, known.contains_icase_range.ensures.value,
+                          append-nil known.borrow-push_slice-in-Some.new)
+        | inr w2 ↦ grind (w.out-is, w2.if-contains_icase_range.is, w2.if-not-has_csrf_in_form_at.is,
+                          w2.has_csrf_in_form_at.ensures.value, known.contains_icase_range.ensures.value,
+                          append-nil known.borrow-push_slice-in-Some.new)
+      ]
+    ] in
+    (omega (b.1, known.close.is, known.i.is),
+     grind (inv.1, dh, ds5, dsc, k1, fi, hd_branch, out_eq,
+            known.if-html-eq60.is, known.is_form_open_at.ensures.value, known.if-is_form_open_at.is,
+            known.find_gt_rel.ensures.exact, known.in-Some.is, known.close.is,
+            known.push_slice-in-Some.ensures.value, known.contains_icase_range.ensures.value,
+            known.i.is, append_assoc))
+
+pub insert_token-loop-i-smaller-2 {𝓁} : insert_token-loop-i-smaller-2-goal {𝓁}
+insert_token-loop-i-smaller-2 known =
+    let b = known.find_gt_rel.ensures.value known.in-Some.field-0 known.in-Some.is in
+    omega (b.0, b.1, known.close.is, known.i.is)
+
+pub insert_token-loop-i-preserved-3 {𝓁} : insert_token-loop-i-preserved-3-goal {𝓁}
+insert_token-loop-i-preserved-3 known =
+    let inv = known.loop-i.invariant in
+    let html = known.args.html.now in
+    let i = known.loop-i.i in
+    let dh = drop_next html i known.element-html.is in
+    let k1 : length html - i ≡ suc (length html - (i + 1)) = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let branch_eq : insert_loop (length html - i) (drop i html) known.hidden_input-field.result known.meta_tag-meta.result known.loop-i.head_done
+                  ≡ known.element-html.value ∷ insert_loop (length html - (i + 1)) (drop (i + 1) html) known.hidden_input-field.result known.meta_tag-meta.result known.loop-i.head_done =
+      elim known.if-html-eq60.branch [
+        | inr w ↦ grind (dh, k1, w.if-html-eq60.is)
+        | inl w ↦
+            let hd_branch : (not known.loop-i.head_done && is_head_open (drop i html)) ≡ false =
+              elim w.not-then-not-head_done.branch [
+                | inl w2 ↦ grind (w2.if-not-head_done.is)
+                | inr w2 ↦ grind (w2.if-not-head_done.is, w2.starts_with_icase.ensures.value, w2.if-starts_with_icase.is)
+              ] in
+            let form_branch : insert_loop (length html - i) (drop i html) known.hidden_input-field.result known.meta_tag-meta.result known.loop-i.head_done
+                              ≡ known.element-html.value ∷ insert_loop (length html - (i + 1)) (drop (i + 1) html) known.hidden_input-field.result known.meta_tag-meta.result known.loop-i.head_done =
+              elim w.if-is_form_open_at.branch [
+              | inr w2 ↦ grind (dh, k1, hd_branch, w.if-html-eq60.is, w.is_form_open_at.ensures.value, w2.if-is_form_open_at.is)
+              | inl w2 ↦
+                  let ds5 = drop-sum 5 i html in
+                  grind (dh, k1, ds5, hd_branch, w.if-html-eq60.is, w.is_form_open_at.ensures.value, w2.if-is_form_open_at.is,
+                         w2.find_gt_rel.ensures.exact, w2.in-None.is)
+            ] in
+            form_branch
+      ] in
+    (omega (known.i.is, known.len.ensures.value, known.loop-i-test.is),
+     grind (inv.1, branch_eq, known.push.ensures.value, known.i.is, append_assoc))

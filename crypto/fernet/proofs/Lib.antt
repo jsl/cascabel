@@ -1,0 +1,10 @@
+-- Proofs for crate `cascabel_fernet`: the default tactic only. There are no loop invariants
+-- and no answers yet, so `bazel build //crypto/fernet:cascabel_fernet` does not pass;
+-- ../PROOF-STATUS.md records what it leaves open.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

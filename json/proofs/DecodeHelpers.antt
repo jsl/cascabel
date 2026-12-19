@@ -1,0 +1,151 @@
+-- Goal answers for `skip_ws`, `skip_digits`, and `literal`.
+from RattleGenerated.Prelude use ThisTarget
+mod DecodeHelpers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, true, length, take, drop, ℕ,
+    ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.List use get_elem?, drop-drop, take-length, take-append-drop, length-drop
+from std.List use append_assoc, append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next as el_take_next
+from Rattle.cascabel_json.specs.Grammar use is_ws, all_ws, is_digit, all_digits
+from Rattle.cascabel_json.crate.needs use
+    skip_ws-loop-i-preserved-goal, skip_ws-returns-goal,
+    skip_digits-loop-j-preserved-goal, skip_digits-returns-goal,
+    literal-loop-k-preserved-goal, literal-returns-goal, literal-returns-then-input-word-clause-err-goal
+
+pub get_elem-drop : {A : Type 0} (xs : List A) (p k : ℕ)
+    → get_elem? (drop p xs) k ≡ get_elem? xs (p + k)
+get_elem-drop [] zero k = refl
+get_elem-drop [] (suc p) k = refl
+get_elem-drop (x ∷ xs) zero k = grind
+get_elem-drop (x ∷ xs) (suc p) k = grind (get_elem-drop xs p k)
+
+pub get_elem-append-left : {A : Type 0} (xs ys : List A) (k : ℕ)
+    → k < length xs → get_elem? (xs ++ ys) k ≡ get_elem? xs k
+get_elem-append-left [] ys k h = absurd (omega only h)
+get_elem-append-left (x ∷ xs) ys zero h = refl
+get_elem-append-left (x ∷ xs) ys (suc k) h = get_elem-append-left xs ys k (omega only h)
+
+pub all_ws-append : (a b : List ℕ) → all_ws a ≡ true → all_ws b ≡ true → all_ws (a ++ b) ≡ true
+all_ws-append [] b _ hb = hb
+all_ws-append (x ∷ a) b ha hb = grind (ha, all_ws-append a b (grind (ha)) hb)
+
+pub all_digits-append : (a b : List ℕ) → all_digits a ≡ true → all_digits b ≡ true → all_digits (a ++ b) ≡ true
+all_digits-append [] b _ hb = hb
+all_digits-append (x ∷ a) b ha hb = grind (ha, all_digits-append a b (grind (ha)) hb)
+
+pub skip_ws-loop-i-preserved {𝓁} : skip_ws-loop-i-preserved-goal {𝓁}
+skip_ws-loop-i-preserved known =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let gd = get_elem-drop inp pos (i - pos) in
+    let at : get_elem? (drop pos inp) (i - pos) ≡ Some known.element-input.value =
+        grind (gd, inv.0, known.element-input.is) in
+    let tn = el_take_next (drop pos inp) (i - pos) at in
+    ( omega (inv.0, known.i.is)
+    , λ h. omega (known.i.is, known.if-i-len.is, known.len.ensures.value)
+    , λ h.
+        let prev = inv.2 h in
+        let wb : is_ws known.element-input.value ≡ true = grind (known.is_ws.ensures.spec, known.if-is_ws.is) in
+        let ap1 = all_ws-append (take (i - pos) (drop pos inp)) [ known.element-input.value ] prev (grind (wb)) in
+        grind (known.i.is, inv.0, tn, ap1) )
+
+pub skip_ws-returns {𝓁} : skip_ws-returns-goal {𝓁}
+skip_ws-returns known =
+    let inp = known.args.input.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    ( inv.0
+    , inv.1
+    , inv.2
+    , λ h b r d.
+        elim known.not-then-i-len.branch [
+          inl way ↦ absurd (omega (h, way.if-i-len.is, known.len.ensures.value))
+        | inr way ↦
+            let dn = drop_next inp i way.element-input.is in
+            grind (d, dn, way.is_ws.ensures.spec, way.if-is_ws.is) ] )
+
+pub skip_digits-loop-j-preserved {𝓁} : skip_digits-loop-j-preserved-goal {𝓁}
+skip_digits-loop-j-preserved known =
+    let inp = known.args.input.now in
+    let pos = known.args.i in
+    let j = known.loop-j.j in
+    let inv = known.loop-j.invariant in
+    let gd = get_elem-drop inp pos (j - pos) in
+    let at : get_elem? (drop pos inp) (j - pos) ≡ Some known.element-input.value =
+        grind (gd, inv.0, known.element-input.is) in
+    let tn = el_take_next (drop pos inp) (j - pos) at in
+    ( omega (inv.0, known.j.is)
+    , λ h. omega (known.j.is, known.if-j-len.is, known.len.ensures.value)
+    , λ h.
+        let prev = inv.2 h in
+        let db : is_digit known.element-input.value ≡ true = grind (known.is_digit.ensures.spec, known.if-is_digit.is) in
+        let ap1 = all_digits-append (take (j - pos) (drop pos inp)) [ known.element-input.value ] prev (grind (db)) in
+        grind (known.j.is, inv.0, tn, ap1) )
+
+pub skip_digits-returns {𝓁} : skip_digits-returns-goal {𝓁}
+skip_digits-returns known =
+    let inp = known.args.input.now in
+    let j = known.loop-j.j in
+    let inv = known.loop-j.invariant in
+    ( inv.0
+    , inv.1
+    , inv.2
+    , λ h b r d.
+        elim known.not-then-j-len.branch [
+          inl way ↦ absurd (omega (h, way.if-j-len.is, known.len.ensures.value))
+        | inr way ↦
+            let dn = drop_next inp j way.element-input.is in
+            grind (d, dn, way.is_digit.ensures.spec, way.if-is_digit.is) ] )
+
+pub literal-loop-k-preserved {𝓁} : literal-loop-k-preserved-goal {𝓁}
+literal-loop-k-preserved known =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let word = known.args.word.now in
+    let k = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let gd = get_elem-drop inp pos k in
+    let at_in : get_elem? (drop pos inp) k ≡ Some known.element-input.value =
+        grind (gd, known.element-input.is) in
+    let ti = el_take_next (drop pos inp) k at_in in
+    let tw = el_take_next word k known.element-word.is in
+    ( omega (known.k.is, known.loop-k-test.is, known.len.ensures.value)
+    , omega (known.k.is, known.if-pos-len.is, known.len-2.ensures.value)
+    , grind (known.k.is, ti, tw, inv.2, known.if-input-word.is) )
+
+pub literal-returns {𝓁} : literal-returns-goal {𝓁}
+literal-returns known end eq =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let word = known.args.word.now in
+    let inv = known.loop-k.invariant in
+    let ke : known.loop-k.k ≡ length word = omega (inv.0, known.loop-k-test.is, known.len-3.ensures.value) in
+    let tk : take (length word) (drop pos inp) ≡ word = grind (inv.2, ke, take-length word) in
+    let spl = take-append-drop (length word) (drop pos inp) in
+    let dd = drop-drop (length word) pos inp in
+    let end_eq : end ≡ pos + length word = grind (eq, known.len-3.ensures.value) in
+    ( end_eq
+    , omega (end_eq, inv.1, ke)
+    , grind (spl, tk, dd, eq, known.len-3.ensures.value) )
+
+pub literal-returns-then-input-word-clause-err {𝓁} : literal-returns-then-input-word-clause-err-goal {𝓁}
+literal-returns-then-input-word-clause-err known e eq =
+    let inp = known.args.input.now in
+    let pos = known.args.pos in
+    let word = known.args.word.now in
+    let k = known.loop-k.k in
+    let gd = get_elem-drop inp pos k in
+    let al = get_elem-append-left word in
+    let off : e.offset ≡ pos + k = grind (eq) in
+    ( omega (known.if-pos-len.is, known.len-2.ensures.value, off)
+    , λ z dz.
+        let kl : k < length word = omega (known.loop-k-test.is, known.len.ensures.value) in
+        let e1 : get_elem? (drop pos inp) k ≡ Some known.element-input.value = grind (gd, known.element-input.is) in
+        let e2 : get_elem? (word ++ z) k ≡ Some known.element-word.value = grind (al z k kl, known.element-word.is) in
+        absurd (known.if-input-word.is (grind (e1, e2, dz))) )

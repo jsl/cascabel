@@ -1,0 +1,420 @@
+// Fernet tokens (https://github.com/fernet/spec, version 0x80): reading and writing them.
+//
+//   token = base64url_padded(0x80 ‖ timestamp (8 bytes, big-endian seconds) ‖ IV (16)
+//                            ‖ AES-128-CBC(PKCS #7(plaintext)) ‖ HMAC-SHA-256 (32))
+//
+// The 32-byte key is a signing key (first 16 bytes, HMAC-SHA-256) and an encryption key
+// (last 16, AES-128). Reading checks, in this order, with nothing decrypted until the MAC
+// has passed:
+//   1. the text is padded base64url in its one canonical spelling;
+//   2. the bytes are at least 73 long and the ciphertext is whole blocks;
+//   3. the first byte is 0x80;
+//   4. the HMAC of everything before the tag matches, compared in constant time
+//      (cascabel_crypto's proved `HmacKey::verify`), trying each declared key in order;
+//   5. if a maximum age is asked for, the timestamp is neither older than it nor more than
+//      `MAX_CLOCK_SKEW` seconds ahead of the clock;
+//   6. AES-128-CBC decryption and the PKCS #7 padding.
+// The spec checks the age before the MAC; here the MAC comes first, so nothing is decided
+// from a timestamp that has not been authenticated. Each failure has its own `FernetError`
+// (for logs and for code), but `public_message()` is the same sentence for all of them, so
+// a response never tells a caller which check refused the token.
+
+use cascabel_crypto::mac::HmacKey;
+use crate::aes::{expand, Schedule};
+use crate::{b64, cbc};
+
+/// The version byte of the only Fernet version there is.
+pub const VERSION: u8 = 128;
+/// Bytes around the ciphertext: version (1), timestamp (8), IV (16), HMAC (32).
+pub const OVERHEAD: usize = 57;
+/// The shortest token in bytes (before base64url): the overhead and one block.
+pub const MIN_TOKEN: usize = 73;
+/// How far ahead of the clock a timestamp may be when a maximum age is checked: 60 s, as
+/// the reference implementation allows.
+pub const MAX_CLOCK_SKEW: u64 = 60;
+
+/// Every failure. `code()` is stable and machine-readable; `log_message()` says what
+/// happened, for an operator; `public_message()` is what a caller may be shown.
+#[derive(Drop, Clone, Copy)]
+pub enum FernetError {
+    /// Not padded base64url, too short, or the ciphertext is not whole blocks.
+    Malformed,
+    /// The first byte is not 0x80.
+    UnknownVersion,
+    /// No declared key's HMAC matches: another key, or changed bytes.
+    Forged,
+    /// The timestamp is older than the maximum age.
+    Expired,
+    /// The timestamp is more than `MAX_CLOCK_SKEW` seconds in the future.
+    NotYetValid,
+    /// The MAC matched but the padding is wrong: whoever wrote it held the key.
+    BadPadding,
+    /// A key is not 32 bytes written as padded base64url (44 characters).
+    BadKey,
+    /// A key list has an empty entry, or no key at all.
+    NoKeys,
+    /// A declared key's setting is not set.
+    MissingSetting,
+    /// Two declarations share a name or a setting.
+    DuplicateDeclaration,
+    /// A declaration has an empty name or an empty setting.
+    EmptyDeclaration,
+    /// The OS random source failed (making an IV or a key).
+    RandomUnavailable,
+}
+
+impl FernetError {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            FernetError::Malformed => "fernet.malformed",
+            FernetError::UnknownVersion => "fernet.unknown_version",
+            FernetError::Forged => "fernet.forged",
+            FernetError::Expired => "fernet.expired",
+            FernetError::NotYetValid => "fernet.not_yet_valid",
+            FernetError::BadPadding => "fernet.bad_padding",
+            FernetError::BadKey => "fernet.bad_key",
+            FernetError::NoKeys => "fernet.no_keys",
+            FernetError::MissingSetting => "fernet.missing_setting",
+            FernetError::DuplicateDeclaration => "fernet.duplicate_declaration",
+            FernetError::EmptyDeclaration => "fernet.empty_declaration",
+            FernetError::RandomUnavailable => "fernet.random_unavailable",
+        }
+    }
+
+    /// For a log line or an operator (never includes a key or a plaintext).
+    #[total]
+    pub fn log_message(self) -> &'static str {
+        match self {
+            FernetError::Malformed => "a Fernet token is not canonical padded base64url, or has a wrong length",
+            FernetError::UnknownVersion => "a Fernet token does not start with version byte 0x80",
+            FernetError::Forged => "a Fernet token's HMAC matches none of the declared keys",
+            FernetError::Expired => "a Fernet token is older than the maximum age",
+            FernetError::NotYetValid => "a Fernet token's timestamp is too far in the future",
+            FernetError::BadPadding => "a Fernet token with a valid HMAC has wrong PKCS #7 padding",
+            FernetError::BadKey => "a Fernet key is not 32 bytes of padded base64url (or the setting is not UTF-8)",
+            FernetError::NoKeys => "a Fernet key list is empty or has an empty entry",
+            FernetError::MissingSetting => "a declared Fernet key's setting is not set",
+            FernetError::DuplicateDeclaration => "two key declarations share a name or a setting",
+            FernetError::EmptyDeclaration => "a Fernet key declaration has an empty name or an empty setting",
+            FernetError::RandomUnavailable => "the operating system's random source failed",
+        }
+    }
+
+    /// What a caller (an HTTP client, a user) may be told: one sentence for every token
+    /// failure, so the response does not say which check refused it; another for the
+    /// server's own configuration.
+    #[total]
+    pub fn public_message(self) -> &'static str {
+        match self {
+            FernetError::Malformed => "the token is not valid",
+            FernetError::UnknownVersion => "the token is not valid",
+            FernetError::Forged => "the token is not valid",
+            FernetError::Expired => "the token is not valid",
+            FernetError::NotYetValid => "the token is not valid",
+            FernetError::BadPadding => "the token is not valid",
+            _ => "the service is not configured correctly",
+        }
+    }
+}
+
+/// Seconds since 1970-01-01T00:00:00Z, as a clock read it (see cascabel_fernet_shell's
+/// `Clock`), or as a token records it.
+#[derive(Drop, Clone, Copy)]
+pub struct UnixTime {
+    seconds: u64,
+}
+
+impl UnixTime {
+    #[total]
+    pub fn from_seconds(seconds: u64) -> UnixTime
+        ensures { result.seconds ≡ seconds }
+    {
+        UnixTime { seconds }
+    }
+
+    #[total]
+    pub fn seconds(self) -> u64
+        ensures { result ≡ self.seconds }
+    {
+        self.seconds
+    }
+}
+
+/// Whether reading checks the token's age. There is no default: a reader says which.
+#[derive(Drop, Clone, Copy)]
+pub struct Freshness {
+    ttl: u64,
+    now: u64,
+    checked: bool,
+}
+
+impl Freshness {
+    /// Any age is accepted (the reference implementation's `decrypt(token)` with no ttl),
+    /// for data at rest that has no expiry.
+    #[total]
+    pub fn unchecked() -> Freshness {
+        Freshness { ttl: 0, now: 0, checked: false }
+    }
+
+    /// Refuse a token issued more than `ttl_seconds` before `now`, or more than
+    /// `MAX_CLOCK_SKEW` seconds after it. `now` comes from an injected clock.
+    #[total]
+    pub fn max_age(ttl_seconds: u64, now: UnixTime) -> Freshness {
+        Freshness { ttl: ttl_seconds, now: now.seconds, checked: true }
+    }
+
+    /// `Ok` when `issued` passes this check.
+    #[total]
+    fn admit(self, issued: u64) -> Result<(), FernetError> {
+        if !self.checked {
+            return Ok(());
+        }
+        if self.now > issued && self.now - issued > self.ttl {
+            return Err(FernetError::Expired);
+        }
+        if issued > self.now && issued - self.now > MAX_CLOCK_SKEW {
+            return Err(FernetError::NotYetValid);
+        }
+        Ok(())
+    }
+}
+
+/// 16 random bytes for one token, from the OS (`random::iv()`); consumed by `encrypt`, so
+/// one IV value cannot encrypt twice. There is no public constructor.
+#[derive(Drop)]
+pub struct Iv {
+    bytes: [u8; 16],
+}
+
+impl Iv {
+    #[total]
+    pub(crate) fn new(bytes: [u8; 16]) -> Iv {
+        Iv { bytes }
+    }
+}
+
+/// A token's plaintext and the time it records.
+#[derive(Drop)]
+pub struct Opened {
+    plaintext: Vec<u8>,
+    issued: u64,
+}
+
+impl Opened {
+    #[total]
+    pub fn plaintext(&self) -> &[u8] {
+        self.plaintext.as_slice()
+    }
+
+    #[total]
+    pub fn into_plaintext(self) -> Vec<u8> {
+        let Opened { plaintext, issued: _ } = self;
+        plaintext
+    }
+
+    /// The timestamp the token carries (authenticated: read after the MAC passed).
+    #[total]
+    pub fn issued_at(&self) -> UnixTime {
+        UnixTime { seconds: self.issued }
+    }
+}
+
+#[total]
+fn push_be64(out: &mut Vec<u8>, v: u64) {
+    out.push((v / 72057594037927936) as u8);
+    out.push(((v / 281474976710656) % 256) as u8);
+    out.push(((v / 1099511627776) % 256) as u8);
+    out.push(((v / 4294967296) % 256) as u8);
+    out.push(((v / 16777216) % 256) as u8);
+    out.push(((v / 65536) % 256) as u8);
+    out.push(((v / 256) % 256) as u8);
+    out.push((v % 256) as u8);
+}
+
+#[total]
+fn load_be64(b: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length b.now }
+{
+    let mut v: u64 = 0;
+    let mut i: usize = 0;
+    while i < 8 {
+        v = v * 256 + (b[at + i] as u64);
+        i += 1;
+    }
+    v
+}
+
+/// One Fernet key: HMAC-SHA-256 with the first 16 bytes, AES-128 with the last 16. No
+/// `Debug`, `Display`, `Clone` or accessor; the AES schedule is wiped when dropped.
+#[derive(Drop)]
+pub struct FernetKey {
+    signing: HmacKey,
+    encryption: Schedule,
+}
+
+impl FernetKey {
+    /// A key from its 32 raw bytes; any other length is `BadKey`.
+    #[total]
+    pub fn from_bytes(raw: &[u8]) -> Result<FernetKey, FernetError> {
+        if raw.len() != 32 {
+            return Err(FernetError::BadKey);
+        }
+        let (sign, enc) = raw.split_at(16);
+        let signing = match HmacKey::new(sign) {
+            Ok(k) => k,
+            Err(_) => return Err(FernetError::BadKey),
+        };
+        Ok(FernetKey { signing, encryption: expand(enc) })
+    }
+
+    /// A key from the text other stacks store: 32 bytes as padded base64url, exactly 44
+    /// characters ending in `=`. Any other spelling is `BadKey`.
+    #[total]
+    pub fn from_base64url(text: &[u8]) -> Result<FernetKey, FernetError> {
+        let mut raw = match b64::decode(text) {
+            Some(v) => v,
+            None => return Err(FernetError::BadKey),
+        };
+        let key = FernetKey::from_bytes(raw.as_slice());
+        let mut i: usize = 0;
+        while i < raw.len() {
+            raw[i] = 0;
+            i += 1;
+        }
+        key
+    }
+
+    /// The token of `plaintext`, recording `now`, encrypted with `iv`.
+    #[total]
+    pub fn encrypt(&self, plaintext: &[u8], iv: Iv, now: UnixTime) -> Vec<u8> {
+        let Iv { bytes } = iv;
+        let mut data: Vec<u8> = Vec::new();
+        data.push(VERSION);
+        push_be64(&mut data, now.seconds);
+        let mut i: usize = 0;
+        while i < 16 {
+            data.push(bytes[i]);
+            i += 1;
+        }
+        let body = cbc::encrypt(&self.encryption, bytes, plaintext);
+        for &b in body.as_slice() {
+            data.push(b);
+        }
+        let tag = self.signing.sign(data.as_slice());
+        for &b in tag.as_bytes() {
+            data.push(b);
+        }
+        b64::encode(data.as_slice())
+    }
+
+    /// The plaintext and timestamp of `token`, under this key only.
+    #[total]
+    pub fn decrypt(&self, token: &[u8], freshness: Freshness) -> Result<Opened, FernetError> {
+        let data = parse(token)?;
+        self.open_parsed(data.as_slice(), freshness)
+    }
+
+    /// Steps 4-6 on bytes `parse` accepted: `Forged` when this key's MAC does not match.
+    #[total]
+    fn open_parsed(&self, data: &[u8], freshness: Freshness) -> Result<Opened, FernetError>
+        requires { 73 ≤ length data.now }
+    {
+        let (signed, tag) = data.split_at(data.len() - 32);
+        if !self.signing.verify(signed, tag) {
+            return Err(FernetError::Forged);
+        }
+        let issued = load_be64(data, 1);
+        freshness.admit(issued)?;
+        let mut iv: [u8; 16] = [0; 16];
+        let mut i: usize = 0;
+        while i < 16 {
+            iv[i] = data[9 + i];
+            i += 1;
+        }
+        let (_, cipher) = signed.split_at(25);
+        match cbc::decrypt(&self.encryption, iv, cipher) {
+            Some(plaintext) => Ok(Opened { plaintext, issued }),
+            None => Err(FernetError::BadPadding),
+        }
+    }
+}
+
+/// Steps 1-3: the token's bytes, or the reason they cannot be a token. Uses no key.
+#[total]
+fn parse(token: &[u8]) -> Result<Vec<u8>, FernetError>
+    ensures long { (d : List ℕ) → result ≡ Ok d → 73 ≤ length d }
+{
+    let data = match b64::decode(token) {
+        Some(v) => v,
+        None => return Err(FernetError::Malformed),
+    };
+    if data.len() < MIN_TOKEN || (data.len() - OVERHEAD) % 16 != 0 {
+        return Err(FernetError::Malformed);
+    }
+    if data[0] != VERSION {
+        return Err(FernetError::UnknownVersion);
+    }
+    Ok(data)
+}
+
+/// Keys in rotation, newest first (the reference implementation's `MultiFernet`): the
+/// first encrypts; reading tries each in order. Never empty: it starts from one key.
+#[derive(Drop)]
+pub struct FernetKeys {
+    keys: Vec<FernetKey>,
+}
+
+impl FernetKeys {
+    /// A rotation of one key.
+    #[total]
+    pub fn new(primary: FernetKey) -> FernetKeys {
+        let mut keys: Vec<FernetKey> = Vec::new();
+        keys.push(primary);
+        FernetKeys { keys }
+    }
+
+    /// The same rotation with `older` tried after the keys already in it.
+    #[total]
+    pub fn then(self, older: FernetKey) -> FernetKeys {
+        let FernetKeys { mut keys } = self;
+        keys.push(older);
+        FernetKeys { keys }
+    }
+
+    /// How many keys are in the rotation (at least 1).
+    #[total]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// A token under the newest key.
+    #[total]
+    pub fn encrypt(&self, plaintext: &[u8], iv: Iv, now: UnixTime) -> Vec<u8> {
+        self.keys[0].encrypt(plaintext, iv, now)
+    }
+
+    /// The plaintext under whichever key's MAC matches first; `Forged` if none does.
+    #[total]
+    pub fn decrypt(&self, token: &[u8], freshness: Freshness) -> Result<Opened, FernetError> {
+        let data = parse(token)?;
+        let mut i: usize = 0;
+        while i < self.keys.len() {
+            match self.keys[i].open_parsed(data.as_slice(), freshness) {
+                Err(FernetError::Forged) => {}
+                other => return other,
+            }
+            i += 1;
+        }
+        Err(FernetError::Forged)
+    }
+
+    /// `token` re-encrypted under the newest key, keeping its timestamp (as the reference
+    /// `MultiFernet.rotate` does), after the same checks as `decrypt`.
+    #[total]
+    pub fn rotate(&self, token: &[u8], freshness: Freshness, iv: Iv) -> Result<Vec<u8>, FernetError> {
+        let opened = self.decrypt(token, freshness)?;
+        let issued = opened.issued;
+        Ok(self.encrypt(opened.plaintext.as_slice(), iv, UnixTime { seconds: issued }))
+    }
+}

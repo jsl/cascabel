@@ -1,0 +1,142 @@
+-- The properties that make the escaping functions safe, stated on the specs
+-- (so they hold of anything whose contract says it equals the spec).
+--
+-- Checked by the proved build (../PROOF-STATUS.md). Each proof is by
+-- induction on the list.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from Rattle.cascabel_core.specs use
+    escape_text, escape_text_byte, escape_attribute, escape_attribute_byte, encode, encode_byte,
+    json_escape, json_escape_byte, decode, free_of, text_safe, attribute_safe, is_unreserved,
+    hex_digit, hex_value, is_hex, plus, all_bytes, clean_segment, segment_value_ok, is_dot_segment
+
+-- Escaping distributes over append; loops push one byte's escape at a time.
+pub escape_text-append : (xs ys : List ℕ) → escape_text (xs ++ ys) ≡ escape_text xs ++ escape_text ys
+escape_text-append [] _ = refl
+escape_text-append (x ∷ xs) ys = grind (append_assoc, escape_text-append xs ys)
+
+pub escape_attribute-append : (xs ys : List ℕ) → escape_attribute (xs ++ ys) ≡ escape_attribute xs ++ escape_attribute ys
+escape_attribute-append [] _ = refl
+escape_attribute-append (x ∷ xs) ys = grind (append_assoc, escape_attribute-append xs ys)
+
+pub encode-append : (xs ys : List ℕ) → encode (xs ++ ys) ≡ encode xs ++ encode ys
+encode-append [] _ = refl
+encode-append (x ∷ xs) ys = grind (append_assoc, encode-append xs ys)
+
+pub json_escape-append : (xs ys : List ℕ) → json_escape (xs ++ ys) ≡ json_escape xs ++ json_escape ys
+json_escape-append [] _ = refl
+json_escape-append (x ∷ xs) ys = grind (append_assoc, json_escape-append xs ys)
+
+pub free_of-append : (b : ℕ) (xs ys : List ℕ) → free_of b (xs ++ ys) ≡ (free_of b xs && free_of b ys)
+free_of-append _ [] _ = refl
+free_of-append b (x ∷ xs) ys = grind (free_of-append b xs ys)
+
+-- One byte's escape never holds `<` or `>`: case split on the byte.
+pub escape_text_byte-safe : (b : ℕ) → text_safe (escape_text_byte b) ≡ true
+escape_text_byte-safe b = grind
+
+-- Escaped text holds no `<` or `>`: no markup can be injected through text.
+pub escape_text-safe : (xs : List ℕ) → text_safe (escape_text xs) ≡ true
+escape_text-safe [] = refl
+escape_text-safe (x ∷ xs) =
+    grind (free_of-append 60 (escape_text_byte x) (escape_text xs),
+           free_of-append 62 (escape_text_byte x) (escape_text xs),
+           escape_text_byte-safe x, escape_text-safe xs)
+
+pub escape_attribute_byte-safe : (b : ℕ) → attribute_safe (escape_attribute_byte b) ≡ true
+escape_attribute_byte-safe b = grind
+
+-- An escaped attribute value holds no `<`, `>`, `"` or `'`, so it can't
+-- close its quotes and add an attribute such as `onclick`.
+pub escape_attribute-safe : (xs : List ℕ) → attribute_safe (escape_attribute xs) ≡ true
+escape_attribute-safe [] = refl
+escape_attribute-safe (x ∷ xs) =
+    grind (free_of-append 60 (escape_attribute_byte x) (escape_attribute xs),
+           free_of-append 62 (escape_attribute_byte x) (escape_attribute xs),
+           free_of-append 34 (escape_attribute_byte x) (escape_attribute xs),
+           free_of-append 39 (escape_attribute_byte x) (escape_attribute xs),
+           escape_attribute_byte-safe x, escape_attribute-safe xs)
+
+-- Forms share one definition between render and parse: what `percent_encode`
+-- writes, `percent_decode` reads back, whether or not `+` means a space
+-- (encode never writes `+`). Byte values are below 256.
+pub hex-round-trip : (b : ℕ) → b < 256
+    → hex_value (hex_digit (b / 16)) * 16 + hex_value (hex_digit (b % 16)) ≡ b
+hex-round-trip b small = grind
+
+-- `%` is not unreserved, so `decode` passes an unreserved byte through.
+pub decode-cons : (p : Bool) (x : ℕ) (ys : List ℕ) → eqb x 37 ≡ false
+    → decode p (x ∷ ys) ≡ plus p x ∷ decode p ys
+decode-cons p x [] ne = refl
+decode-cons p x (h ∷ []) ne = refl
+decode-cons p x (h ∷ l ∷ rest) ne = grind
+
+pub decode-unreserved : (p : Bool) (x : ℕ) (ys : List ℕ) → is_unreserved x ≡ true
+    → decode p (x ∷ ys) ≡ x ∷ decode p ys
+decode-unreserved p x ys u =
+    let ne : eqb x 37 ≡ false = grind in
+    let pl : plus p x ≡ x = grind in
+    grind (decode-cons p x ys ne, pl)
+
+pub hex_digit-is_hex : (n : ℕ) → n < 16 → is_hex (hex_digit n) ≡ true
+hex_digit-is_hex n small = grind
+
+pub decode-escape : (p : Bool) (x : ℕ) (ys : List ℕ) → x < 256
+    → decode p (37 ∷ hex_digit (x / 16) ∷ hex_digit (x % 16) ∷ ys) ≡ x ∷ decode p ys
+decode-escape p x ys small =
+    let hi : is_hex (hex_digit (x / 16)) ≡ true = hex_digit-is_hex (x / 16) omega in
+    let lo : is_hex (hex_digit (x % 16)) ≡ true = hex_digit-is_hex (x % 16) omega in
+    grind (hi, lo, hex-round-trip x small)
+
+pub decode-encode-step : (p : Bool) (x : ℕ) (xs : List ℕ) → x < 256
+    → decode p (encode xs) ≡ xs → decode p (encode (x ∷ xs)) ≡ x ∷ xs
+decode-encode-step p x xs small ih = go (is_unreserved x) refl
+  where
+    go : (u : Bool) → is_unreserved x ≡ u → decode p (encode (x ∷ xs)) ≡ x ∷ xs
+    go true e = grind (e, decode-unreserved p x (encode xs) e, ih)
+    go false e = grind (e, decode-escape p x (encode xs) small, ih)
+
+-- What `percent_encode` writes, `percent_decode` reads back, whether or not
+-- `+` means a space (encode never writes `+`). Bytes are below 256.
+pub decode-encode : (p : Bool) (xs : List ℕ) → all_bytes xs ≡ true
+    → decode p (encode xs) ≡ xs
+decode-encode p [] ok = refl
+decode-encode p (x ∷ xs) ok =
+    let small : x < 256 = grind (ok) in
+    let rest : all_bytes xs ≡ true = grind (ok) in
+    decode-encode-step p x xs small (decode-encode p xs rest)
+
+-- Typed links reach their routes. A pushed segment is `encode v`, which
+-- holds no `/` (47 isn't unreserved), so it stays one segment; and it
+-- decodes back to `v`, which `segment_value_ok` says is clean. So the
+-- router's `is_clean_path` accepts it and its matcher hands `v` back.
+pub encode-no-slash : (xs : List ℕ) → free_of 47 (encode xs) ≡ true
+encode-no-slash [] = refl
+encode-no-slash (x ∷ xs) = grind (free_of-append 47 (encode_byte x) (encode xs), encode-no-slash xs)
+
+pub pushed-segment-clean : (v : List ℕ) → segment_value_ok v ≡ true
+    → all_bytes v ≡ true
+    → clean_segment (decode false (encode v)) ≡ true
+pushed-segment-clean v ok bytes = grind (decode-encode false v bytes, ok)
+
+-- A JSON string as `push_json_string` writes it holds no raw `<`, `>` or `&`,
+-- so it can sit inside an HTML `<script>` without closing it.
+abbrev pub script_safe : List ℕ → Bool
+script_safe xs = free_of 60 xs && free_of 62 xs && free_of 38 xs
+
+pub json_escape_byte-script_safe : (b : ℕ) → b < 256 → script_safe (json_escape_byte b) ≡ true
+json_escape_byte-script_safe b small = grind
+
+pub json_escape-script_safe : (xs : List ℕ) → all_bytes xs ≡ true → script_safe (json_escape xs) ≡ true
+json_escape-script_safe [] ok = refl
+json_escape-script_safe (x ∷ xs) ok =
+    let small : x < 256 = grind (ok) in
+    grind (free_of-append 60 (json_escape_byte x) (json_escape xs),
+           free_of-append 62 (json_escape_byte x) (json_escape xs),
+           free_of-append 38 (json_escape_byte x) (json_escape xs),
+           json_escape_byte-script_safe x small, json_escape-script_safe xs (grind (ok)))

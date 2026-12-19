@@ -1,0 +1,252 @@
+{
+  "schema": "cascabel-agent-check/1",
+  "target": "gauge",
+  "root": "/workspace/scratch/lanes/lib-agentkit/mod",
+  "commit": null,
+  "started": "2026-12-18T22:30:09Z",
+  "mode": "full",
+  "only": [],
+  "out": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod",
+  "steps": [
+    {
+      "name": "build",
+      "status": "passed",
+      "seconds": 0.12,
+      "summary": "1 crates stepped, 1 binaries linked (unproved: types and linearity only)",
+      "diagnostics": [],
+      "crates": [
+        "cascabel_gauge"
+      ],
+      "own_crates": [
+        "cascabel_gauge"
+      ],
+      "binaries": [
+        "gauge_check"
+      ],
+      "commands": [
+        {
+          "what": "build.sh core_check (standard library)",
+          "exit": 0,
+          "seconds": 0.1
+        },
+        {
+          "what": "interface cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "bodies cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "object cascabel_gauge",
+          "exit": 0,
+          "seconds": 0.0
+        },
+        {
+          "what": "link gauge_check",
+          "exit": 0,
+          "seconds": 0.01
+        }
+      ],
+      "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/build.log"
+    },
+    {
+      "name": "selfcheck",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 self-check binaries, 112 counted checks, 0 failed checks, 0 binaries failed",
+      "diagnostics": [],
+      "results": [
+        {
+          "binary": "gauge_check",
+          "args": [],
+          "exit": 0,
+          "seconds": 0.0,
+          "passed": true,
+          "checks": 112,
+          "failed": 0,
+          "failures": [],
+          "missing_expected": [],
+          "last_line": "cascabel_gauge self-check: 112 checks, 0 failed",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/selfcheck-gauge_check.log"
+        }
+      ]
+    },
+    {
+      "name": "broken",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 of 1 must-not-compile demos refused with the expected error",
+      "diagnostics": [],
+      "results": [
+        {
+          "file": "gauge/broken/forge_level.rs",
+          "status": "refused",
+          "expect": [
+            "has no visible field `value`"
+          ],
+          "missing": [],
+          "errors": 1,
+          "errors_expected": 1,
+          "first_error": "error: `Level` has no visible field `value`",
+          "diagnostics": []
+        }
+      ]
+    },
+    {
+      "name": "verify",
+      "status": "failed",
+      "seconds": 1.86,
+      "summary": "0 of 1 targets proved",
+      "diagnostics": [
+        {
+          "tool": "rattle",
+          "severity": "error",
+          "file": "gauge/src/lib.rt",
+          "line": 63,
+          "column": 24,
+          "code": null,
+          "kind": "contract-name",
+          "message": "`specs.clmp`: module `Rattle.cascabel_gauge.specs` has no `clmp` that can be named from here (did you mean `clamp`?)",
+          "hint": "did you mean `clamp`?",
+          "step": "contracts",
+          "target": "//gauge:cascabel_gauge"
+        }
+      ],
+      "command": [
+        "verify.sh",
+        "//gauge:cascabel_gauge"
+      ],
+      "crates": [
+        {
+          "target": "//gauge:cascabel_gauge",
+          "verdict": "fails",
+          "failed_step": "contracts",
+          "blocked_by": [],
+          "axioms": [],
+          "unproved_modules": [],
+          "seconds": 2,
+          "crate": "cascabel_gauge",
+          "log": "/workspace/scratch/lanes/lib-agentkit/agent-out-mod/agent-logs/verify/gauge_cascabel_gauge.log",
+          "open_goals": {}
+        }
+      ]
+    },
+    {
+      "name": "planted",
+      "status": "skipped",
+      "seconds": 0.0,
+      "summary": "",
+      "diagnostics": []
+    },
+    {
+      "name": "contracts",
+      "status": "passed",
+      "seconds": 0.0,
+      "summary": "1 crates: 0 lint warnings, 0 with CONTRACTS.lock, 0 contract changes against the lock",
+      "diagnostics": [],
+      "crates": [
+        {
+          "dir": "gauge",
+          "surface": {
+            "public_functions": 4,
+            "with_ensures": 3,
+            "with_requires": 1,
+            "total": 4,
+            "ghost_invariants": 1,
+            "dialects": [
+              "rt"
+            ]
+          },
+          "lint": [
+            {
+              "level": "info",
+              "check": "no-contract",
+              "file": "gauge/src/lib.rt",
+              "line": 20,
+              "item": "Error::code",
+              "message": "no `requires`/`ensures` (only `#[total]`); returns `&'static str`"
+            }
+          ],
+          "lock": {
+            "lock": "absent",
+            "path": "gauge/CONTRACTS.lock",
+            "changed": []
+          },
+          "trust": {
+            "build_file": true,
+            "axioms": [],
+            "unproved_modules": [],
+            "proved_false": false
+          }
+        }
+      ]
+    }
+  ],
+  "proof": [
+    {
+      "crate": "cascabel_gauge",
+      "dir": "gauge",
+      "verdict": "fails",
+      "failed_step": "contracts",
+      "blocked_by": [],
+      "axioms": [],
+      "unproved_modules": [],
+      "open_goals": {},
+      "proved": [],
+      "open": [
+        "(whole crate) the contracts step failed: nothing is proved until it passes"
+      ],
+      "contracted": [
+        "Error::code",
+        "Level",
+        "Level::new",
+        "Level::get",
+        "clamp"
+      ],
+      "target": "//gauge:cascabel_gauge"
+    }
+  ],
+  "diagnostics": [
+    {
+      "tool": "rattle",
+      "severity": "error",
+      "file": "gauge/src/lib.rt",
+      "line": 63,
+      "column": 24,
+      "code": null,
+      "kind": "contract-name",
+      "message": "`specs.clmp`: module `Rattle.cascabel_gauge.specs` has no `clmp` that can be named from here (did you mean `clamp`?)",
+      "hint": "did you mean `clamp`?",
+      "step": "contracts",
+      "target": "//gauge:cascabel_gauge",
+      "phase": "verify"
+    }
+  ],
+  "changed_contracts": [],
+  "lint": {
+    "warn": 0,
+    "info": 1
+  },
+  "next_actions": [
+    {
+      "action": "step-fails",
+      "text": "//gauge:cascabel_gauge: the contracts step fails: gauge/src/lib.rt:63: `specs.clmp`: module `Rattle.cascabel_gauge.specs` has no `clmp` that can be named from here (did you mean `clamp`?)"
+    },
+    {
+      "action": "adopt-lock",
+      "text": "gauge has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py gauge"
+    }
+  ],
+  "gate": {
+    "passed": false,
+    "failed_steps": [
+      "verify"
+    ],
+    "proved_only_if_verify_ran": true,
+    "meaning": "a step failed: see next_actions"
+  },
+  "seconds": 2.0
+}

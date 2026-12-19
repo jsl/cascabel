@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""cascabel: one entry point for Cascabel apps and crates. See tools/cli/README.md."""
+import os
+import sys
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, _here)
+sys.path.insert(0, os.path.join(os.path.dirname(_here), "agent"))   # agentkit, used as a library
+from cascabelcli.main import main  # noqa: E402
+
+sys.exit(main())

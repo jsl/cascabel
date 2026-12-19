@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Signed webhooks, both directions: plain Rattle with contracts (crate root src/lib.rt, specs
+# in specs/, proofs in proofs/). A build proves it; what is proved is in ../PROOF-STATUS.md.
+rattle_library(
+    name = "cascabel_webhook",
+    deps = [
+        "//authz:cascabel_authz",
+        "//core:cascabel_core",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

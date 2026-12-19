@@ -1,0 +1,115 @@
+-- Loop invariants and measures for crate `cascabel_http_stream`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_http_stream.crate.given use
+    decode-same_bytes-given, decode-feed-given, encode-all_token-given, encode-all_text-given,
+    encode-lower_all-given, encode-encode_body-given, framing-has_crlf-given, framing-any_folded-given,
+    framing-values_of-given, framing-pieces-given, framing-shape-given, framing-squeeze-given,
+    framing-kinds-given, framing-codings-given, framing-has_bad-given, framing-chunked_count-given,
+    framing-last_kind-given, framing-all_same-given
+from Rattle.cascabel_http_stream.specs use
+    leq, run, emitted, finished, all_token, all_text, lower_all, frames, has_crlf, any_folded, values_of, pieces_from,
+    pieces, shape, squeeze, kinds, codings, has_bad, chunked_from, last_from, all_same
+
+abbrev pub decode-same_bytes {𝓁} : decode-same_bytes-given {𝓁, _}
+decode-same_bytes = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now)
+    × (leq (drop now.i now.a.now) (drop now.i now.b.now) ≡ leq now.a.now now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub decode-feed {𝓁} : decode-feed-given {𝓁, _}
+decode-feed = record {
+  loop-i = λ now. (now.i ≤ length now.input.now)
+    × (run now.d.old (drop now.i now.input.now) ≡ run now.args.d.old now.input.now)
+    × (now.out.old ++ emitted now.d.old (drop now.i now.input.now) ≡ now.args.out.old ++ emitted now.args.d.old now.input.now)
+    × (now.d.old ≡ run now.args.d.old (take now.i now.input.now))
+    × (0 < now.i → finished (run now.args.d.old (take (now.i - 1) now.input.now)) ≡ false);
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub encode-all_token {𝓁} : encode-all_token-given {𝓁, _}
+encode-all_token = record {
+  loop-b = λ now. all_token now.b-iterator ≡ all_token now.bytes.now;
+}
+
+abbrev pub encode-all_text {𝓁} : encode-all_text-given {𝓁, _}
+encode-all_text = record {
+  loop-b = λ now. all_text now.b-iterator ≡ all_text now.bytes.now;
+}
+
+abbrev pub encode-lower_all {𝓁} : encode-lower_all-given {𝓁, _}
+encode-lower_all = record {
+  loop-b = λ now. now.out ++ lower_all now.b-iterator ≡ lower_all now.bytes.now;
+}
+
+abbrev pub encode-encode_body {𝓁} : encode-encode_body-given {𝓁, _}
+encode-encode_body = record {
+  loop-s = λ now. now.out ++ frames now.s-iterator ≡ frames now.slices.now;
+}
+
+abbrev pub framing-has_crlf {𝓁} : framing-has_crlf-given {𝓁, _}
+framing-has_crlf = record {
+  loop-b = λ now. has_crlf now.b-iterator ≡ has_crlf now.value.now;
+}
+
+abbrev pub framing-any_folded {𝓁} : framing-any_folded-given {𝓁, _}
+framing-any_folded = record {
+  loop-f = λ now. any_folded now.f-iterator ≡ any_folded now.fields.now;
+}
+
+abbrev pub framing-values_of {𝓁} : framing-values_of-given {𝓁, _}
+framing-values_of = record {
+  loop-f = λ now. now.out ++ values_of now.lit.now now.f-iterator ≡ values_of now.lit.now now.fields.now;
+}
+
+abbrev pub framing-pieces {𝓁} : framing-pieces-given {𝓁, _}
+framing-pieces = record {
+  loop-b = λ now. now.out ++ pieces_from now.cur now.b-iterator ≡ pieces now.value.now;
+}
+
+abbrev pub framing-shape {𝓁} : framing-shape-given {𝓁, _}
+framing-shape = record {
+  loop-b = λ now. shape now.s now.b-iterator ≡ shape 0 now.piece.now;
+}
+
+abbrev pub framing-squeeze {𝓁} : framing-squeeze-given {𝓁, _}
+framing-squeeze = record {
+  loop-b = λ now. now.out ++ squeeze now.b-iterator ≡ squeeze now.piece.now;
+}
+
+abbrev pub framing-kinds {𝓁} : framing-kinds-given {𝓁, _}
+framing-kinds = record {
+  loop-p = λ now. now.out ++ kinds now.p-iterator ≡ kinds now.ps.now;
+}
+
+abbrev pub framing-codings {𝓁} : framing-codings-given {𝓁, _}
+framing-codings = record {
+  loop-v = λ now. now.out ++ codings now.v-iterator ≡ codings now.values.now;
+}
+
+abbrev pub framing-has_bad {𝓁} : framing-has_bad-given {𝓁, _}
+framing-has_bad = record {
+  loop-k = λ now. has_bad now.k-iterator ≡ has_bad now.ks.now;
+}
+
+abbrev pub framing-chunked_count {𝓁} : framing-chunked_count-given {𝓁, _}
+framing-chunked_count = record {
+  loop-k = λ now. (now.c ≤ 2) × (chunked_from now.c now.k-iterator ≡ chunked_from 0 now.ks.now);
+}
+
+abbrev pub framing-last_kind {𝓁} : framing-last_kind-given {𝓁, _}
+framing-last_kind = record {
+  loop-k = λ now. last_from now.c now.k-iterator ≡ last_from 0 now.ks.now;
+}
+
+abbrev pub framing-all_same {𝓁} : framing-all_same-given {𝓁, _}
+framing-all_same = record {
+  loop-w = λ now. all_same now.v.now now.w-iterator ≡ all_same now.v.now now.vs.now;
+}

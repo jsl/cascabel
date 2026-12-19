@@ -1,0 +1,10 @@
+$ # core copied, MAX_PAIRS 256 -> 512 in src/lib.rt, `&& free_of 62 xs` dropped from specs.text_safe
+$ python3 tools/contracts/lock.py core --lock tools/contracts/samples/lock/core.CONTRACTS.lock --check
+tools/contracts/samples/lock/core.CONTRACTS.lock: 6 difference(s)
+  changed  item MAX_PAIRS  (its own text changed)
+  changed  item escape_attribute  (cited spec:Lib.text_safe changed)
+  changed  item escape_text  (cited spec:Lib.text_safe changed)
+  changed  item split_urlencoded  (cited type:MAX_PAIRS changed)
+  changed  spec Lib.text_safe
+  changed  type MAX_PAIRS
+exit=1

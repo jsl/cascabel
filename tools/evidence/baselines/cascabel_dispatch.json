@@ -1,0 +1,388 @@
+{
+  "contract_locks": {
+    "authz": "b815287ccfd9c54741218e202c18233b1ba9fc8bd7541d4d654140b11f123d48",
+    "client/expr": "e946a1eca95f1317439b6bd351a8d3e2d79844ef2a957206c3152938c789291f",
+    "concurrency": "00169e20968a8ae905133a6f4b102d3f67a96a03e685fd3ad913520a27f0eb15",
+    "core": "dc75cd3f55caf23b68c98289984383ca08ddcd133765e455229d74a225f742a3",
+    "json": "22d177e97076ffa523113a5956d2655ac7a39cb33048df607a92d49dad1a32f8",
+    "runtime/dispatch": "a68e1ac7dbaad580c227f9ce044e9c733c3814eafd6f9e66babacc537f7a55be",
+    "ws": "c7a328a5884d417a915ae4274b5a87c808188d8cfe15a8f2ada9773eb93ce24a"
+  },
+  "exceptions": {
+    "@@rattle+//library/alloc:alloc": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc.tests": {
+      "--unproved-module": [
+        "alloc-unproved",
+        "object-unproved",
+        "vec-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/core:core.tests": {
+      "--unproved-module": [
+        "any-outline-unproved",
+        "mem-unproved",
+        "object-unproved",
+        "slice-disjoint-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    },
+    "@@rattle+//library/std:std.tests": {
+      "--unproved-module": [
+        "error-unproved",
+        "object-unproved",
+        "rc-object-counts-unproved",
+        "string-unproved",
+        "sync-arc-object-counts-unproved"
+      ]
+    }
+  },
+  "native_rules": {},
+  "proof_targets": {
+    "//accounts:cascabel_accounts": {
+      "kind": "_library",
+      "requires": [
+        "//accounts:cascabel_accounts.tests",
+        "//crypto:cascabel_crypto",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//accounts:cascabel_accounts.tests": {
+      "kind": "_library",
+      "requires": [
+        "//crypto:cascabel_crypto",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//authz:cascabel_authz": {
+      "kind": "_library",
+      "requires": [
+        "//authz:cascabel_authz.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//authz:cascabel_authz.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//client/expr:client_expr": {
+      "kind": "_library",
+      "requires": [
+        "//client/expr:client_expr.tests",
+        "//core:cascabel_core",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//client/expr:client_expr.tests": {
+      "kind": "_library",
+      "requires": [
+        "//core:cascabel_core",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//concurrency:cascabel_concurrency": {
+      "kind": "_library",
+      "requires": [
+        "//concurrency:cascabel_concurrency.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//concurrency:cascabel_concurrency.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//core:cascabel_core": {
+      "kind": "_library",
+      "requires": [
+        "//core:cascabel_core.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//core:cascabel_core.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//crypto:cascabel_crypto": {
+      "kind": "_library",
+      "requires": [
+        "//crypto:cascabel_crypto.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//crypto:cascabel_crypto.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//flash:cascabel_flash": {
+      "kind": "_library",
+      "requires": [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//flash:cascabel_flash.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//flash:cascabel_flash.tests": {
+      "kind": "_library",
+      "requires": [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//json:cascabel_json": {
+      "kind": "_library",
+      "requires": [
+        "//json:cascabel_json.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//json:cascabel_json.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//runtime/dispatch:cascabel_dispatch": {
+      "kind": "_library",
+      "requires": [
+        "//concurrency:cascabel_concurrency",
+        "//runtime/dispatch:cascabel_dispatch.tests",
+        "//server:cascabel",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//runtime/dispatch:cascabel_dispatch.tests": {
+      "kind": "_library",
+      "requires": [
+        "//concurrency:cascabel_concurrency",
+        "//server:cascabel",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//server/csrf:cascabel_csrf": {
+      "kind": "_library",
+      "requires": [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//server/csrf:cascabel_csrf.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//server/csrf:cascabel_csrf.tests": {
+      "kind": "_library",
+      "requires": [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//server:cascabel": {
+      "kind": "_library",
+      "requires": [
+        "//accounts:cascabel_accounts",
+        "//authz:cascabel_authz",
+        "//client/expr:client_expr",
+        "//concurrency:cascabel_concurrency",
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//flash:cascabel_flash",
+        "//json:cascabel_json",
+        "//server/csrf:cascabel_csrf",
+        "//server:cascabel.tests",
+        "//ws:cascabel_ws",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//server:cascabel.tests": {
+      "kind": "_library",
+      "requires": [
+        "//accounts:cascabel_accounts",
+        "//authz:cascabel_authz",
+        "//client/expr:client_expr",
+        "//concurrency:cascabel_concurrency",
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//flash:cascabel_flash",
+        "//json:cascabel_json",
+        "//server/csrf:cascabel_csrf",
+        "//ws:cascabel_ws",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//ws:cascabel_ws": {
+      "kind": "_library",
+      "requires": [
+        "//ws:cascabel_ws.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//ws:cascabel_ws.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "@@rattle+//library/access:access": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/access:access.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/alloc:alloc.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global"
+      ]
+    },
+    "@@rattle+//library/alloc:alloc.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/global:global"
+      ]
+    },
+    "@@rattle+//library/core:core": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core.tests"
+      ]
+    },
+    "@@rattle+//library/core:core.tests": {
+      "kind": "_library",
+      "requires": []
+    },
+    "@@rattle+//library/global:global": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/global:global.tests"
+      ]
+    },
+    "@@rattle+//library/global:global.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core"
+      ]
+    },
+    "@@rattle+//library/heap:heap": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/core:core",
+        "@rattle//library/heap:heap.tests",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/heap:heap.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/core:core",
+        "@rattle//library/os:os"
+      ]
+    },
+    "@@rattle+//library/os:os": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/os:os.tests"
+      ]
+    },
+    "@@rattle+//library/os:os.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core"
+      ]
+    },
+    "@@rattle+//library/std:std": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/alloc:alloc",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global",
+        "@rattle//library/heap:heap",
+        "@rattle//library/os:os",
+        "@rattle//library/std:std.tests"
+      ]
+    },
+    "@@rattle+//library/std:std.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/access:access",
+        "@rattle//library/alloc:alloc",
+        "@rattle//library/core:core",
+        "@rattle//library/global:global",
+        "@rattle//library/heap:heap",
+        "@rattle//library/os:os"
+      ]
+    }
+  },
+  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "target": "//runtime/dispatch:cascabel_dispatch"
+}

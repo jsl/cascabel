@@ -1,0 +1,122 @@
+[
+  {
+    "name": "field_ok forgets that only some kinds are editable",
+    "file": "src/lib.rt",
+    "old": "        && (!u.editable || editable_kind(u.kind))\n",
+    "new": ""
+  },
+  {
+    "name": "editable_kind lets derived fields be edited",
+    "file": "src/lib.rt",
+    "old": "    kind <= KIND_PERSONAL\n}",
+    "new": "    kind <= KIND_DERIVED\n}"
+  },
+  {
+    "name": "shown_kind lets secret fields be shown",
+    "file": "src/lib.rt",
+    "old": "    kind <= KIND_DERIVED\n}",
+    "new": "    kind <= KIND_SECRET\n}"
+  },
+  {
+    "name": "field_ok audits personal values too",
+    "file": "src/lib.rt",
+    "old": "(!u.audit_value || u.kind == KIND_PLAIN)",
+    "new": "(!u.audit_value || u.kind <= KIND_PERSONAL)"
+  },
+  {
+    "name": "plan skips the entity checks",
+    "file": "src/lib.rt",
+    "old": "    if !ok_entities || !ok_audit {",
+    "new": "    if !ok_audit {"
+  },
+  {
+    "name": "push_op_routes puts the rule on resource 0",
+    "file": "src/lib.rt",
+    "old": "    let rule = RuleRef { resource, action: o.action };\n    let (first, second)",
+    "new": "    let rule = RuleRef { resource: 0, action: o.action };\n    let (first, second)"
+  },
+  {
+    "name": "derive_routes guards the audit page with action 0",
+    "file": "src/lib.rt",
+    "old": "page: PAGE_AUDIT, rule: *audit });",
+    "new": "page: PAGE_AUDIT, rule: RuleRef { resource: audit.resource, action: 0 } });"
+  },
+  {
+    "name": "declared_pair compares resources only",
+    "file": "src/lib.rt",
+    "old": "        if d.resource == resource && d.action == action {",
+    "new": "        if d.resource == resource {"
+  },
+  {
+    "name": "has_view says yes by default",
+    "file": "src/lib.rt",
+    "old": "            return true;\n        }\n    }\n    false\n}\n\n/// Whether every operation's rule",
+    "new": "            return true;\n        }\n    }\n    true\n}\n\n/// Whether every operation's rule"
+  },
+  {
+    "name": "list_shape lists a column whatever its kind",
+    "file": "src/lib.rt",
+    "old": "        if u.listed && shown {\n",
+    "new": "        if u.listed {\n"
+  },
+  {
+    "name": "list_shape lets a list filter a secret or tenant field",
+    "file": "src/lib.rt",
+    "old": "        if u.filter && shown {\n",
+    "new": "        if u.filter {\n"
+  },
+  {
+    "name": "list_shape lets a list sort on a field not declared sortable",
+    "file": "src/lib.rt",
+    "old": "        if u.sort && shown {\n",
+    "new": "        if shown {\n"
+  },
+  {
+    "name": "list_shape hides nothing",
+    "file": "src/lib.rt",
+    "old": "        if !shown {\n            hidden.push(i);",
+    "new": "        if u.kind > KIND_TENANT {\n            hidden.push(i);"
+  },
+  {
+    "name": "list_shape never advances the field index",
+    "file": "src/lib.rt",
+    "old": "        i += 1;\n    }\n    ListShape",
+    "new": "    }\n    ListShape"
+  },
+  {
+    "name": "is_bulk counts the export as a bulk action",
+    "file": "src/lib.rt",
+    "old": "    op == OP_BULK_DELETE || op == OP_BULK_SET\n",
+    "new": "    op >= OP_BULK_DELETE\n"
+  },
+  {
+    "name": "op_ok accepts an operation code past the export",
+    "file": "src/lib.rt",
+    "old": "    o.op <= OP_EXPORT\n        && declared_pair",
+    "new": "    o.op <= 7\n        && declared_pair"
+  },
+  {
+    "name": "unchecked_boxes fills a box whose key was sent (a checked box would be sent twice)",
+    "file": "src/lib.rt",
+    "old": "        if u.checkbox && u.editable && editable_kind(u.kind) && !is_sent(sent, i) {\n",
+    "new": "        if u.checkbox && u.editable && editable_kind(u.kind) {\n"
+  },
+  {
+    "name": "unchecked_boxes fills a box that is not editable",
+    "file": "src/lib.rt",
+    "old": "        if u.checkbox && u.editable && editable_kind(u.kind) && !is_sent(sent, i) {\n",
+    "new": "        if u.checkbox && editable_kind(u.kind) && !is_sent(sent, i) {\n"
+  },
+  {
+    "name": "unchecked_boxes gives false to fields that are not checkboxes",
+    "file": "src/lib.rt",
+    "old": "        if u.checkbox && u.editable && editable_kind(u.kind) && !is_sent(sent, i) {\n",
+    "new": "        if u.editable && editable_kind(u.kind) && !is_sent(sent, i) {\n"
+  },
+  {
+    "name": "is_sent says yes by default",
+    "file": "src/lib.rt",
+    "old": "            return true;\n        }\n    }\n    false\n}\n\n/// The checkbox fields",
+    "new": "            return true;\n        }\n    }\n    true\n}\n\n/// The checkbox fields"
+  }
+]

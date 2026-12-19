@@ -1,0 +1,39 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+# Crate `client_shim` (WASM-DESIGN.md §2.2-2.3, §5, §6, §7, §9.3, §10): the trusted
+# src/shim.js (embedded with include_str! as SHIM_JS) and its server side, which compiles
+# islands with client_wasm, serves NAME.HASH16.wasm and the shim, embeds the §5.3 placeholder,
+# and sets the Wasm-allowing CSP. Rust dialect (src/lib.rs).
+# Bazel checks the Rust-dialect crate and the examples in proofs/Examples.antt.
+# The embedded JavaScript remains trusted.
+rattle_library(
+    name = "client_shim",
+    srcs = glob(["src/**"]),
+    deps = [
+        "//client/expr:client_expr",
+        "//client/wasm:client_wasm",
+        "//core:cascabel_core",
+        "//json:cascabel_json",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["src/shim.js"])
+
+# SHA-256 / base64 vectors, try_add, respond (headers, 404s), embed markup, allow_wasm,
+# SHIM_JS budget. `--sha-cases N` prints inputs for test/sha_diff.js.
+rattle_binary(
+    name = "shim_self_check",
+    root = "tests/self_check.rs",
+    srcs = ["tests/self_check.rs"],
+    deps = [
+        ":client_shim",
+        "//client/expr:client_expr",
+        "//client/wasm:client_wasm",
+        "//core:cascabel_core",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+)

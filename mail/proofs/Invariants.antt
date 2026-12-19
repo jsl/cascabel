@@ -1,0 +1,304 @@
+-- Loop invariants and measures for crate `cascabel_mail`. What a build checked of them is
+-- in ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.cascabel_mail.crate.given use
+    wire-push_all-given, wire-base64_encode-given, wire-base64_decode-given, wire-wrap76-given,
+    wire-dot_stuff-given, wire-dot_unstuff-given,
+    text-all_clean-given, text-all_addr_safe-given, text-all_name_bytes-given, text-is_utf8-given,
+    text-domain_syntax-given, text-local_syntax-given, text-impl-Address-parse-given, text-impl-ExtName-parse-given,
+    text-impl-Folded-push_decimal-given, text-impl-Folded-push_padded-given, text-impl-Folded-push_text-given,
+    text-plain_enough-given,
+    reply-parse_reply-given, reply-keyword_at-given, reply-has_word-given, reply-number_at-given, reply-ehlo_caps-given,
+    smtp-tail-given, smtp-push_number-given,
+    message-impl-PlainBody-new-given, message-push_date-given,
+    read-same_name-given, read-starts-given, read-copy-given, read-read_fields-given, read-decode_text-given,
+    read-read_mailbox-given, read-read_list-given, read-boundary-given, read-next_delimiter-given,
+    read-split_parts-given, read-file_name-given, read-read-given
+from Rattle.cascabel_mail.specs use
+    base64, no_ctl, all_addr, all_name, utf8_run, wrap, stuff, unstuff
+
+-- ---------------------------------------------------------------------------
+-- wire
+-- ---------------------------------------------------------------------------
+
+abbrev pub wire-push_all {𝓁} : wire-push_all-given {𝓁, _}
+wire-push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub wire-base64_encode {𝓁} : wire-base64_encode-given {𝓁, _}
+wire-base64_encode = record {
+  loop-i = λ now. (now.n ≡ length now.input.now) × (now.i ≤ now.n)
+    × (now.out ++ base64 (drop now.i now.input.now) ≡ base64 now.input.now);
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub wire-base64_decode {𝓁} : wire-base64_decode-given {𝓁, _}
+wire-base64_decode = record {
+  loop-i = λ now. (now.n ≡ length now.text.now) × (now.i ≤ now.n);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub wire-wrap76 {𝓁} : wire-wrap76-given {𝓁, _}
+wire-wrap76 = record {
+  loop-b = λ now. (now.col ≤ 76) × (now.out ++ wrap now.col now.b-iterator ≡ wrap 0 now.encoded.now);
+}
+
+abbrev pub wire-dot_stuff {𝓁} : wire-dot_stuff-given {𝓁, _}
+wire-dot_stuff = record {
+  loop-b = λ now. now.out ++ stuff now.start now.b-iterator ≡ stuff true now.body.now;
+}
+
+abbrev pub wire-dot_unstuff {𝓁} : wire-dot_unstuff-given {𝓁, _}
+wire-dot_unstuff = record {
+  loop-b = λ now. now.out ++ unstuff now.start now.b-iterator ≡ unstuff true now.data.now;
+}
+
+-- ---------------------------------------------------------------------------
+-- text
+-- ---------------------------------------------------------------------------
+
+abbrev pub text-all_clean {𝓁} : text-all_clean-given {𝓁, _}
+text-all_clean = record {
+  loop-b = λ now. no_ctl now.b-iterator ≡ no_ctl now.bytes.now;
+}
+
+abbrev pub text-all_addr_safe {𝓁} : text-all_addr_safe-given {𝓁, _}
+text-all_addr_safe = record {
+  loop-b = λ now. all_addr now.b-iterator ≡ all_addr now.bytes.now;
+}
+
+abbrev pub text-all_name_bytes {𝓁} : text-all_name_bytes-given {𝓁, _}
+text-all_name_bytes = record {
+  loop-b = λ now. all_name now.b-iterator ≡ all_name now.bytes.now;
+}
+
+abbrev pub text-is_utf8 {𝓁} : text-is_utf8-given {𝓁, _}
+text-is_utf8 = record {
+  loop-b = λ now. utf8_run now.s now.b-iterator ≡ utf8_run 0 now.bytes.now;
+}
+
+abbrev pub text-domain_syntax {𝓁} : text-domain_syntax-given {𝓁, _}
+text-domain_syntax = record {
+  loop-i = λ now. (now.n ≡ length now.d.now) × (now.i ≤ now.n) × (now.label ≤ now.i) × (now.dots ≤ now.i);
+  loop-i-measure = λ now. length now.d - now.i;
+}
+
+abbrev pub text-local_syntax {𝓁} : text-local_syntax-given {𝓁, _}
+text-local_syntax = record {
+  loop-i = λ now. (now.n ≡ length now.l.now) × (now.i ≤ now.n);
+  loop-i-measure = λ now. length now.l - now.i;
+}
+
+abbrev pub text-impl-Address-parse {𝓁} : text-impl-Address-parse-given {𝓁, _}
+text-impl-Address-parse = record {
+  loop-i = λ now. (now.n ≡ length now.text.now) × (now.i ≤ now.n) × (now.at ≤ now.n);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub text-impl-ExtName-parse {𝓁} : text-impl-ExtName-parse-given {𝓁, _}
+text-impl-ExtName-parse = record {
+  loop-i = λ now. (now.n ≡ length now.text.now) × (now.i ≤ now.n);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub text-impl-Folded-push_decimal {𝓁} : text-impl-Folded-push_decimal-given {𝓁, _}
+text-impl-Folded-push_decimal = record {
+  loop-p = λ now. (1 ≤ now.p) × ((now.p ≤ now.n) ⊎ (now.p ≡ 1));
+  loop-p-measure = λ now. now.n + 1 - now.p;
+  loop-p-2 = λ now. ⊤;
+  loop-p-2-measure = λ now. now.p;
+}
+
+abbrev pub text-impl-Folded-push_padded {𝓁} : text-impl-Folded-push_padded-given {𝓁, _}
+text-impl-Folded-push_padded = record {
+  loop-p = λ now. ⊤;
+  loop-p-measure = λ now. now.p;
+}
+
+abbrev pub text-impl-Folded-push_text {𝓁} : text-impl-Folded-push_text-given {𝓁, _}
+text-impl-Folded-push_text = record {
+  loop-start = λ now. (now.n ≡ length now.bytes.now) × (now.start ≤ now.n);
+  loop-start-measure = λ now. length now.bytes - now.start;
+  loop-end = λ now. (now.n ≡ length now.bytes.now) × (now.start < now.end) × (now.end ≤ now.n);
+  loop-end-measure = λ now. now.end;
+}
+
+abbrev pub text-plain_enough {𝓁} : text-plain_enough-given {𝓁, _}
+text-plain_enough = record {
+  loop-i = λ now. (now.n ≡ length now.bytes.now) × (now.i ≤ now.n);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+-- ---------------------------------------------------------------------------
+-- reply
+-- ---------------------------------------------------------------------------
+
+abbrev pub reply-parse_reply {𝓁} : reply-parse_reply-given {𝓁, _}
+reply-parse_reply = record {
+  loop-at = λ now. (now.n ≡ length now.buf.now) × (now.at ≤ now.n) × (now.lines ≤ 128);
+  loop-at-measure = λ now. length now.buf - now.at;
+  loop-j = λ now. (now.n ≡ length now.buf.now) × (now.at ≤ now.j) × (now.j ≤ now.n) × (now.j - now.at ≤ 512)
+    × (now.lines ≤ 128);
+  loop-j-measure = λ now. length now.buf - now.j;
+}
+
+abbrev pub reply-keyword_at {𝓁} : reply-keyword_at-given {𝓁, _}
+reply-keyword_at = record {
+  loop-i = λ now. (now.w ≡ length now.word.now) × (now.i ≤ now.w) × (now.at + now.w ≤ now.end)
+    × (now.end ≤ length now.buf.now);
+  loop-i-measure = λ now. length now.word - now.i;
+}
+
+abbrev pub reply-has_word {𝓁} : reply-has_word-given {𝓁, _}
+reply-has_word = record {
+  loop-i = λ now. (now.at ≤ now.i) × (now.end ≤ length now.buf.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub reply-number_at {𝓁} : reply-number_at-given {𝓁, _}
+reply-number_at = record {
+  loop-i = λ now. now.end ≤ length now.buf.now;
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub reply-ehlo_caps {𝓁} : reply-ehlo_caps-given {𝓁, _}
+reply-ehlo_caps = record {
+  loop-at = λ now. now.size ≤ length now.buf.now;
+  loop-at-measure = λ now. now.size - now.at;
+  loop-j = λ now. (now.at ≤ now.j) × (now.j ≤ now.size) × (now.size ≤ length now.buf.now);
+  loop-j-measure = λ now. now.size - now.j;
+}
+
+-- ---------------------------------------------------------------------------
+-- smtp
+-- ---------------------------------------------------------------------------
+
+abbrev pub smtp-tail {𝓁} : smtp-tail-given {𝓁, _}
+smtp-tail = record {
+  loop-i = λ now. now.n ≡ length now.bytes.now;
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub smtp-push_number {𝓁} : smtp-push_number-given {𝓁, _}
+smtp-push_number = record {
+  loop-p = λ now. (1 ≤ now.p) × ((now.p ≤ now.n) ⊎ (now.p ≡ 1));
+  loop-p-measure = λ now. now.n + 1 - now.p;
+  loop-p-2 = λ now. ⊤;
+  loop-p-2-measure = λ now. now.p;
+}
+
+-- ---------------------------------------------------------------------------
+-- message
+-- ---------------------------------------------------------------------------
+
+abbrev pub message-impl-PlainBody-new {𝓁} : message-impl-PlainBody-new-given {𝓁, _}
+message-impl-PlainBody-new = record {
+  loop-i = λ now. (now.n ≡ length now.text.now) × (now.i ≤ now.n);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub message-push_date {𝓁} : message-push_date-given {𝓁, _}
+message-push_date = record {
+  loop-y = λ now. (1970 ≤ now.y) × (now.y ≤ 9999) × (now.days ≤ 2932896);
+  loop-y-measure = λ now. now.days;
+  loop-m = λ now. (now.m ≤ 11) × (now.days ≤ 2932896);
+  loop-m-measure = λ now. 11 - now.m;
+}
+
+-- ---------------------------------------------------------------------------
+-- read
+-- ---------------------------------------------------------------------------
+
+abbrev pub read-same_name {𝓁} : read-same_name-given {𝓁, _}
+read-same_name = record {
+  loop-i = λ now. (now.n ≡ length now.a.now) × (length now.b.now ≡ now.n) × (now.i ≤ now.n);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub read-starts {𝓁} : read-starts-given {𝓁, _}
+read-starts = record {
+  loop-i = λ now. (now.w ≡ length now.pat.now) × (now.i ≤ now.w) × (now.at + now.w ≤ now.to)
+    × (now.to ≤ length now.msg.now);
+  loop-i-measure = λ now. length now.pat - now.i;
+}
+
+abbrev pub read-copy {𝓁} : read-copy-given {𝓁, _}
+read-copy = record {
+  loop-i = λ now. now.to ≤ length now.msg.now;
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+abbrev pub read-read_fields {𝓁} : read-read_fields-given {𝓁, _}
+read-read_fields = record {
+  loop-i = λ now. now.to ≤ length now.msg.now;
+  loop-i-measure = λ now. now.to - now.i;
+  loop-j = λ now. (now.i ≤ now.j) × (now.to ≤ length now.msg.now);
+  loop-j-measure = λ now. now.to - now.j;
+  loop-j-2 = λ now. (now.i < now.j) × (now.j ≤ now.to) × (now.to ≤ length now.msg.now);
+  loop-j-2-measure = λ now. now.to - now.j;
+}
+
+abbrev pub read-decode_text {𝓁} : read-decode_text-given {𝓁, _}
+read-decode_text = record {
+  loop-i = λ now. (now.n ≡ length now.v.now) × (now.i ≤ now.n);
+  loop-i-measure = λ now. length now.v - now.i;
+  loop-j = λ now. (now.n ≡ length now.v.now) × (now.i + 10 ≤ now.j) × (now.j ≤ now.n);
+  loop-j-measure = λ now. length now.v - now.j;
+}
+
+abbrev pub read-read_mailbox {𝓁} : read-read_mailbox-given {𝓁, _}
+read-read_mailbox = record {
+  loop-i = λ now. (now.n ≡ length now.v.now) × (now.i ≤ now.n) × (now.lt ≤ now.n);
+  loop-i-measure = λ now. length now.v - now.i;
+  loop-end = λ now. (now.n ≡ length now.v.now) × (now.end ≤ now.lt) × (now.lt < now.n);
+  loop-end-measure = λ now. now.end;
+}
+
+abbrev pub read-read_list {𝓁} : read-read_list-given {𝓁, _}
+read-read_list = record {
+  loop-i = λ now. (now.n ≡ length now.v.now) × (now.start ≤ now.i) × (now.i ≤ now.n + 1);
+  loop-i-measure = λ now. length now.v + 1 - now.i;
+  loop-s = λ now. (now.n ≡ length now.v.now) × (now.start ≤ now.s) × (now.s ≤ now.i) × (now.i ≤ now.n);
+  loop-s-measure = λ now. now.i - now.s;
+}
+
+abbrev pub read-boundary {𝓁} : read-boundary-given {𝓁, _}
+read-boundary = record {
+  loop-i = λ now. now.n ≡ length now.v.now;
+  loop-i-measure = λ now. length now.v - now.i;
+  loop-j = λ now. (now.n ≡ length now.v.now) × (now.s ≤ now.j) × (now.j ≤ now.n);
+  loop-j-measure = λ now. length now.v - now.j;
+}
+
+abbrev pub read-next_delimiter {𝓁} : read-next_delimiter-given {𝓁, _}
+read-next_delimiter = record {
+  loop-i = λ now. (now.from ≤ now.i) × (now.to ≤ length now.msg.now);
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+abbrev pub read-split_parts {𝓁} : read-split_parts-given {𝓁, _}
+read-split_parts = record {
+  loop-at = λ now. (now.to ≤ length now.msg.now) × (now.w ≡ length now.b.now);
+  loop-at-measure = λ now. now.to - now.at;
+}
+
+abbrev pub read-file_name {𝓁} : read-file_name-given {𝓁, _}
+read-file_name = record {
+  loop-i = λ now. now.n ≡ length now.v.now;
+  loop-i-measure = λ now. length now.v - now.i;
+}
+
+abbrev pub read-read {𝓁} : read-read-given {𝓁, _}
+read-read = record {
+  loop-k = λ now. (now.count * 2 ≤ length now.spans) × (now.k ≤ now.count) × (now.n ≡ length now.msg.now);
+  loop-k-measure = λ now. now.count - now.k;
+}

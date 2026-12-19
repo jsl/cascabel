@@ -1,0 +1,5 @@
+# The lines the root build.sh needs for pdf/ (NAME PATH DEP...; see tools/agent/README.md).
+crate cascabel_pdf pdf/src/lib.rt core std cascabel_civil
+bin pdf_check pdf/tests/self_check.rs core std cascabel_civil cascabel_pdf
+bin pdf_invoice pdf/examples/invoice.rs core std cascabel_civil cascabel_pdf
+#! expect pdf_invoice refused: not_winansi at byte 6

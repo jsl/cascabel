@@ -1,0 +1,17 @@
+-- Proof root of client_wasm for Bazel verification.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod EncodeLoop
+-- `refl` examples that run the specs on bytes the Rattle code produced.
+pub mod BlobExamples
+pub mod LayoutExamples
+pub mod StreamExamples
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.client_wasm.specs.Encode use
+    u32_leb, leb_u_small, leb_u_big, or128, and127, leb_s32_z, leb_s64_s, leb_s64_u, flat_instr_roundtrip
+from std.List use append_assoc
+
+pub ruleset default_tactic = (with_elements, u32_leb, leb_u_small, leb_u_big, or128, and127, leb_s32_z, leb_s64_s, leb_s64_u, append_assoc, flat_instr_roundtrip)

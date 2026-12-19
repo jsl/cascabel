@@ -1,0 +1,84 @@
+-- Lemmas about the specs that the code's goals need: the live part of a log, and reading a
+-- list by index.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, refl,
+    take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, set
+from Rattle.cascabel_ratelimit.specs use at, desc, head_or, live, count_in
+
+pub live-length : (w t : ℕ) (xs : List ℕ) → length (live w t xs) ≤ length xs
+live-length w t [] = grind
+live-length w t (x ∷ rest) = let r = live-length w t rest in grind (r)
+
+pub live-head : (w t : ℕ) (xs : List ℕ) → head_or (live w t xs) ≤ head_or xs
+live-head w t [] = grind
+live-head w t (x ∷ rest) = grind
+
+pub live-desc : (w t : ℕ) (xs : List ℕ) → desc xs ≡ true → desc (live w t xs) ≡ true
+live-desc w t [] d = grind
+live-desc w t (x ∷ rest) d =
+    let r = live-desc w t rest (grind (d)) in
+    let h = live-head w t rest in
+    grind (r, h, d)
+
+-- An element inside the live prefix is the log's element, and is live.
+pub live-at : (w t : ℕ) (xs : List ℕ) (i : ℕ) → i < length (live w t xs) → (at i (live w t xs) ≡ at i xs) × (t < at i xs + w)
+live-at w t [] i h = grind (h)
+live-at w t (x ∷ rest) zero h = grind (h)
+live-at w t (x ∷ rest) (suc i) h =
+    let r = live-at w t rest i (grind (h)) in
+    grind (r, h)
+
+pub desc-at : (xs : List ℕ) (i : ℕ) → desc xs ≡ true → at i xs ≤ head_or xs
+desc-at [] i d = grind
+desc-at (x ∷ rest) zero d = grind
+desc-at (x ∷ rest) (suc i) d =
+    let r = desc-at rest i (grind (d)) in
+    grind (r, d)
+
+pub at-elem : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ Some x → at i xs ≡ x
+at-elem [] i e = grind (e)
+at-elem (y ∷ rest) zero e = grind (e)
+at-elem (y ∷ rest) (suc i) {x} e = let r = at-elem rest i {x = x} (grind (e)) in grind (r, e)
+
+pub head-elem : (xs : List ℕ) {x : ℕ} → get_elem? xs 0 ≡ Some x → head_or xs ≡ x
+head-elem [] e = grind (e)
+head-elem (y ∷ rest) e = grind (e)
+
+-- Reading the live part again later only shortens it.
+pub live-live : (w t u : ℕ) (xs : List ℕ) → t ≤ u → live w u (live w t xs) ≡ live w u xs
+live-live w t u [] h = grind
+live-live w t u (x ∷ rest) h =
+    let r = live-live w t u rest h in
+    grind (r, h)
+
+-- Once the element at `i` has left the window, at most `i` remain inside it.
+pub live-stops : (w u : ℕ) (xs : List ℕ) (i : ℕ) → desc xs ≡ true → at i xs + w ≤ u → length (live w u xs) ≤ i
+live-stops w u [] i d h = grind
+live-stops w u (x ∷ rest) zero d h = grind (h)
+live-stops w u (x ∷ rest) (suc i) d h =
+    let r = live-stops w u rest i (grind (d)) (grind (h)) in
+    grind (r, h)
+
+-- On a descending list whose head is below `s`, nothing is in a window starting at `s`.
+pub count-below : (w s : ℕ) (xs : List ℕ) → desc xs ≡ true → head_or xs < s → count_in w s xs ≡ 0
+count-below w s [] d h = grind
+count-below w s (x ∷ rest) d h =
+    let r = count-below w s rest (grind (d)) (grind (d, h)) in
+    grind (r, h)
+
+-- Reading a list after `set` or a push.
+pub get-set : {A : Type 0} (xs : List A) (i j : ℕ) (v : A)
+    → get_elem? (set xs i v) j ≡ cond (eqb j i) (cond (ltb i (length xs)) (Some v) None) (get_elem? xs j)
+get-set [] i j v = grind
+get-set (x ∷ rest) zero zero v = grind
+get-set (x ∷ rest) zero (suc j) v = grind
+get-set (x ∷ rest) (suc i) zero v = grind
+get-set (x ∷ rest) (suc i) (suc j) v = let r = get-set rest i j v in grind (r)
+
+pub get-push : {A : Type 0} (xs : List A) (v : A) (j : ℕ) {e : A} → get_elem? xs j ≡ Some e → get_elem? (xs ++ (v ∷ [])) j ≡ Some e
+get-push [] v j h = grind (h)
+get-push (x ∷ rest) v zero h = grind (h)
+get-push (x ∷ rest) v (suc j) {e} h = let r = get-push rest v j {e = e} (grind (h)) in grind (r)

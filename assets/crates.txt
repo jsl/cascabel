@@ -1,0 +1,10 @@
+crate cascabel_assets assets/src/lib.rt core std cascabel_crypto
+crate cascabel_assets_shell assets/shell/src/lib.rs core std cascabel_core cascabel_crypto cascabel cascabel_assets
+bin assets_check assets/tests/self_check.rs core std cascabel_crypto cascabel_assets
+bin assets_shell_check assets/shell/tests/shell_check.rs core std cascabel_core cascabel_crypto cascabel cascabel_assets cascabel_assets_shell
+bin assets_example assets/examples/minimal.rs core std cascabel_core cascabel_crypto cascabel cascabel_assets cascabel_assets_shell
+#! expect assets_example fingerprinted=/assets/app-
+#! expect assets_example cc_fp=public, max-age=31536000, immutable
+#! expect assets_example cond_status=304
+#! expect assets_example gzip_enc=gzip
+#! expect assets_example range_status=206 content_range=bytes 0-5/18

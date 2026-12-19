@@ -1,0 +1,270 @@
+// cascabel_files: the untrusted-byte half of uploads and file storage, as plain Rattle.
+//
+// Everything that reads bytes a client sent lives here: the `multipart/form-data` parser
+// (RFC 7578, the subset in ../USAGE.md), the boundary and Content-Disposition grammar, the
+// filename sanitiser, magic-byte sniffing into a closed set of kinds, and the checks of an
+// upload against its declaration. So does everything that decides a name on disk or a
+// header: the content address (SHA-256, from `cascabel_authz`), the storage path built
+// only from a `Digest`, and the download headers. The IO shell (`store/`, Rust dialect)
+// writes, renames, fsyncs and reads; it decides nothing about meaning.
+//
+// Every public function is `#[total]`. What a verified build has checked is in
+// ../PROOF-STATUS.md; an unproved build skips all of it and has no run-time bounds checks.
+
+#![targets("x86_64-linux")]
+
+use cascabel_authz::sha256;
+use cascabel_ws::is_utf8;
+
+// The crate is split into modules; each is re-exported, so callers write
+// `cascabel_files::NAME` as before. The types that contracts and specs cite as `types.NAME`
+// (`Kind`, `KindSet`, `Part`, `Step`, `Accepted`), `Limits`, and the byte helpers several
+// modules share stay here at the root, so no contract's text changed.
+//   paths.rt      Digest, hex, Root and the content-addressed paths
+//   names.rt      field names and display names
+//   kinds.rt      sniffing, Kind and KindSet operations
+//   download.rt   download headers
+//   multipart.rt  boundary grammar, the parser (next_part, parse) and encode
+//   uploads.rt    declarations, accept and receive
+
+pub mod paths;
+pub mod names;
+pub mod kinds;
+pub mod download;
+pub mod multipart;
+pub mod uploads;
+
+pub use paths::*;
+pub use names::*;
+pub use kinds::*;
+pub use download::*;
+pub use multipart::*;
+pub use uploads::*;
+
+// ---------------------------------------------------------------------------
+// Limits that hold for every app
+// ---------------------------------------------------------------------------
+
+/// The longest field name a form may use.
+pub const MAX_FIELD_NAME: usize = 64;
+/// The longest display name kept for an uploaded file.
+pub const MAX_DISPLAY_NAME: usize = 100;
+/// The largest single file any declaration may allow: 256 MiB.
+pub const MAX_FILE_BYTES: u64 = 268435456;
+/// The largest body a set of declarations may allow in all: 512 MiB.
+pub const MAX_BODY_BYTES: u64 = 536870912;
+/// The most upload fields one form may declare.
+pub const MAX_UPLOAD_FIELDS: usize = 32;
+/// The most plain (text) fields one form may declare room for.
+pub const MAX_TEXT_FIELDS: usize = 64;
+/// The longest plain field value one form may declare room for: 64 KiB.
+pub const MAX_TEXT_BYTES: usize = 65536;
+/// What one part may spend on its delimiter line and headers.
+pub const PART_OVERHEAD: u64 = 1024;
+/// One mebibyte, for declarations.
+pub const MB: u64 = 1048576;
+
+// ---------------------------------------------------------------------------
+// Bytes
+// ---------------------------------------------------------------------------
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+/// Whether `pat` is found in `buf` at index `at`.
+#[total]
+pub fn matches_at(buf: &[u8], at: usize, pat: &[u8]) -> bool
+    ensures { result ≡ specs.is_prefix pat.now (drop at buf.now) }
+{
+    let n = buf.len();
+    let m = pat.len();
+    if at > n {
+        return m == 0;
+    }
+    if n - at < m {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < m {
+        if buf[at + k] != pat[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// The first index at or after `from` where `pat` is found in `buf`.
+#[total]
+pub fn find(buf: &[u8], from: usize, pat: &[u8]) -> Option<usize>
+    requires { 0 < length pat.now }
+    ensures found { (i : ℕ) → result ≡ Some i → (from ≤ i) × (specs.is_prefix pat.now (drop i buf.now) ≡ true) }
+    ensures first {
+        (i : ℕ) → result ≡ Some i → (j : ℕ) → from ≤ j → j < i → specs.is_prefix pat.now (drop j buf.now) ≡ false
+    }
+    ensures none { result ≡ None → (j : ℕ) → from ≤ j → specs.is_prefix pat.now (drop j buf.now) ≡ false }
+{
+    let n = buf.len();
+    let m = pat.len();
+    if from > n || n - from < m {
+        return None;
+    }
+    let mut i = from;
+    while n - i >= m {
+        if matches_at(buf, i, pat) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `a + b`, or the largest `u64` if that overflows.
+#[total]
+fn sat_add(a: u64, b: u64) -> u64 {
+    match a.checked_add(b) {
+        Some(s) => s,
+        None => 18446744073709551615,
+    }
+}
+
+/// `a * b`, or the largest `u64` if that overflows.
+#[total]
+fn sat_mul(a: u64, b: u64) -> u64 {
+    match a.checked_mul(b) {
+        Some(s) => s,
+        None => 18446744073709551615,
+    }
+}
+
+/// Bytes `s..e` of `xs`, or nothing when that is not a range of `xs`.
+#[total]
+fn copy_range(xs: &[u8], s: usize, e: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    if s > e || e > xs.len() {
+        return out;
+    }
+    let mut i = s;
+    while i < e {
+        out.push(xs[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Whether `a` and `b` are the same bytes.
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && matches_at(a, 0, b)
+}
+
+/// ASCII lower case.
+#[total]
+fn lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// Whether `word` (lower case) is found at `at` in `xs`, ignoring ASCII case.
+#[total]
+fn matches_ci(xs: &[u8], at: usize, word: &[u8]) -> bool {
+    let n = xs.len();
+    let m = word.len();
+    if at > n || n - at < m {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < m {
+        if lower(xs[at + k]) != word[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Types cited by contracts (their operations are in the modules named above)
+// ---------------------------------------------------------------------------
+
+/// What an upload is, decided only by its bytes. The client's Content-Type and file
+/// extension are never read. There is no HTML, SVG or other active kind.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Pdf,
+    Zip,
+    PlainText,
+}
+
+/// A set of kinds.
+#[derive(Clone, Copy)]
+pub struct KindSet {
+    png: bool,
+    jpeg: bool,
+    gif: bool,
+    webp: bool,
+    pdf: bool,
+    zip: bool,
+    text: bool,
+}
+
+/// The parser's limits. Derive them from the declarations with `Uploads::limits`.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    max_parts: usize,
+    max_header_bytes: usize,
+    max_total: usize,
+}
+
+/// One part of a body: its field name, whether it is a file (it has a non-empty
+/// `filename`), the file's display name (`display_name` of the client's, or `file`), and
+/// where its bytes are in the body.
+#[derive(Drop)]
+pub struct Part {
+    name: Vec<u8>,
+    is_file: bool,
+    filename: Vec<u8>,
+    start: usize,
+    end: usize,
+    ghost named: { specs.name_ok name ≡ true },
+    ghost shown: { specs.safe_name filename ≡ true },
+    ghost span: { start ≤ end },
+}
+
+/// What a step of the parser found.
+#[derive(Drop)]
+pub enum Step {
+    /// A part; where the next one starts; whether this part ended at the closing delimiter.
+    Got(Part, usize, bool),
+    /// The buffer ends before the part does; only when the caller said more may come.
+    NeedMore,
+    /// A broken rule.
+    Refused(Refusal),
+}
+
+/// A file that passed its declaration. Only `receive` makes one, so holding one is the
+/// evidence: its bytes sniff as `kind`, the field accepts that kind, and it is no larger
+/// than the field allows.
+#[derive(Drop)]
+pub struct Accepted {
+    field: &'static [u8],
+    filename: Vec<u8>,
+    kind: Kind,
+    visibility: Visibility,
+    content: Vec<u8>,
+    max_bytes: u64,
+    kinds: KindSet,
+    ghost sniffed: { specs.sniff content ≡ Some kind },
+    ghost allowed: { specs.allows kinds kind ≡ true },
+    ghost sized: { (0 < length content) × (length content ≤ max_bytes) },
+}

@@ -1,0 +1,178 @@
+-- Specs for crate `cascabel_concurrency`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_concurrency.types use Cursor, LogEvent, PendingEvent, TargetSpans
+pub from native.List use get_elem?
+
+-- ---------------------------------------------------------------------------
+-- (A) Levelled lock hierarchy
+-- ---------------------------------------------------------------------------
+
+abbrev pub strict_lt : ℕ → ℕ → Bool
+strict_lt a b = ltb a b
+
+abbrev pub valid_edge : ℕ → ℕ → Bool
+valid_edge a b = strict_lt a b && leb b 3
+
+-- A valid path in the lock acquisition graph from `start` through intermediate nodes to `end`.
+abbrev pub lock_path : ℕ → List ℕ → ℕ → Bool
+lock_path start [] end = eqb start end
+lock_path start (x ∷ rest) end = valid_edge start x && lock_path x rest end
+
+-- ---------------------------------------------------------------------------
+-- (C) Write / Outbox / Hub / Reader state ordering
+-- ---------------------------------------------------------------------------
+
+abbrev pub assign_seqs : ℕ → List PendingEvent → List LogEvent
+assign_seqs next [] = []
+assign_seqs next (e ∷ rest) =
+    record { seq = next; channel = e.channel; payload_id = e.payload_id } ∷ assign_seqs (suc next) rest
+
+abbrev pub seqs_from : ℕ → List LogEvent → Bool
+seqs_from next [] = true
+seqs_from next (e ∷ rest) = eqb e.seq next && seqs_from (suc next) rest
+
+abbrev pub hub_log_ok : ℕ → List LogEvent → Bool
+hub_log_ok head events = eqb head (length events) && seqs_from 1 events
+
+abbrev pub all_seq_le : ℕ → List LogEvent → Bool
+all_seq_le bound [] = true
+all_seq_le bound (e ∷ rest) = leb e.seq bound && all_seq_le bound rest
+
+abbrev pub strictly_increasing_from : ℕ → List LogEvent → Bool
+strictly_increasing_from prev [] = true
+strictly_increasing_from prev (e ∷ rest) = ltb prev e.seq && strictly_increasing_from e.seq rest
+
+abbrev pub strictly_increasing_seqs : List LogEvent → Bool
+strictly_increasing_seqs [] = true
+strictly_increasing_seqs (e ∷ rest) = ltb 0 e.seq && strictly_increasing_from e.seq rest
+
+abbrev pub sub_view_ok : ℕ → List LogEvent → Bool
+sub_view_ok cursor delivered = all_seq_le cursor delivered && strictly_increasing_seqs delivered
+
+abbrev pub eq_log_event : LogEvent → LogEvent → Bool
+eq_log_event a b = eqb a.seq b.seq && eqb a.channel b.channel && eqb a.payload_id b.payload_id
+
+abbrev pub in_log : LogEvent → List LogEvent → Bool
+in_log target [] = false
+in_log target (e ∷ rest) = eq_log_event target e || in_log target rest
+
+abbrev pub precedes : LogEvent → LogEvent → List LogEvent → Bool
+precedes e1 e2 [] = false
+precedes e1 e2 (x ∷ rest) = cond (eq_log_event x e1) (in_log e2 rest) (precedes e1 e2 rest)
+
+abbrev pub event_matches : Bool → ℕ → LogEvent → Bool
+event_matches all wanted e = all || eqb e.channel wanted
+
+abbrev pub next_match_index : Bool → ℕ → ℕ → List LogEvent → Option ℕ
+next_match_index all wanted idx [] = None
+next_match_index all wanted idx (e ∷ rest) =
+    cond (event_matches all wanted e) (Some idx) (next_match_index all wanted (suc idx) rest)
+
+abbrev pub filter_events : Bool → ℕ → List LogEvent → List LogEvent
+filter_events all wanted [] = []
+filter_events all wanted (e ∷ rest) =
+    cond (event_matches all wanted e) (e ∷ filter_events all wanted rest) (filter_events all wanted rest)
+
+-- ---------------------------------------------------------------------------
+-- (D) Pure cursor & HTTP target parsing
+-- ---------------------------------------------------------------------------
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = in_range 48 57 b
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (b ∷ rest) = is_digit b && all_digits rest
+
+abbrev pub decimal : ℕ → List ℕ → ℕ
+decimal acc [] = acc
+decimal acc (b ∷ rest) = decimal (acc * 10 + (b - 48)) rest
+
+abbrev pub u64_ok : List ℕ → Bool
+u64_ok xs =
+    not (eqb (length xs) 0) && leb (length xs) 20 && all_digits xs
+      && ltb (decimal 0 xs) 18446744073709551616
+
+abbrev pub free_of : ℕ → List ℕ → Bool
+free_of _ [] = true
+free_of b (x ∷ rest) = not (eqb x b) && free_of b rest
+
+abbrev pub split_dot_from : List ℕ → List ℕ → Option (List ℕ × List ℕ)
+split_dot_from acc [] = None
+split_dot_from acc (b ∷ rest) =
+    cond (eqb b 46)
+      (cond (free_of 46 rest) (Some (acc , rest)) None)
+      (split_dot_from (acc ++ (b ∷ [])) rest)
+
+abbrev pub split_dot : List ℕ → Option (List ℕ × List ℕ)
+split_dot xs = split_dot_from [] xs
+
+abbrev pub pair_u64_ok : Option (List ℕ × List ℕ) → Bool
+pair_u64_ok None = false
+pair_u64_ok (Some p) = u64_ok p.0 && u64_ok p.1
+
+abbrev pub has_cursor : List ℕ → Bool
+has_cursor xs = pair_u64_ok (split_dot xs)
+
+abbrev pub pair_cursor_eq : Option (List ℕ × List ℕ) → Cursor → Bool
+pair_cursor_eq None c = false
+pair_cursor_eq (Some p) c =
+    u64_ok p.0 && u64_ok p.1 && eqb c.epoch (decimal 0 p.0) && eqb c.seq (decimal 0 p.1)
+
+abbrev pub cursor_ok : List ℕ → Cursor → Bool
+cursor_ok xs c = pair_cursor_eq (split_dot xs) c
+
+abbrev pub digits_fuel : ℕ → ℕ → List ℕ → List ℕ
+digits_fuel zero _ acc = acc
+digits_fuel (suc f) n acc =
+    cond (ltb n 10) ((48 + n) ∷ acc) (digits_fuel f (n / 10) ((48 + n % 10) ∷ acc))
+
+abbrev pub digits : ℕ → List ℕ
+digits n = digits_fuel 20 n []
+
+abbrev pub format_cursor : Cursor → List ℕ
+format_cursor c = digits c.epoch ++ (46 ∷ digits c.seq)
+
+abbrev pub cut : List ℕ → ℕ → ℕ → List ℕ
+cut xs a b = drop a (take b xs)
+
+abbrev pub is_ws : ℕ → Bool
+is_ws b = eqb b 32 || eqb b 9 || eqb b 13 || eqb b 10
+
+abbrev pub all_ws : List ℕ → Bool
+all_ws [] = true
+all_ws (b ∷ rest) = is_ws b && all_ws rest
+
+abbrev pub trim_left : List ℕ → List ℕ
+trim_left [] = []
+trim_left (b ∷ rest) = cond (is_ws b) (trim_left rest) (b ∷ rest)
+
+abbrev pub trim_right_len : ℕ → ℕ → List ℕ → ℕ
+trim_right_len i last_nonws [] = last_nonws
+trim_right_len i last_nonws (b ∷ rest) =
+    cond (is_ws b) (trim_right_len (suc i) last_nonws rest) (trim_right_len (suc i) (suc i) rest)
+
+abbrev pub trim_ascii : List ℕ → List ℕ
+trim_ascii xs = let l = trim_left xs in take (trim_right_len 0 0 l) l
+
+abbrev pub first_byte_or : ℕ → ℕ → List ℕ → ℕ
+first_byte_or target idx [] = idx
+first_byte_or target idx (b ∷ rest) = cond (eqb b target) idx (first_byte_or target (suc idx) rest)
+
+abbrev pub split_target_spec : List ℕ → TargetSpans
+split_target_spec xs =
+    let end = first_byte_or 35 0 xs in
+    let pre = take end xs in
+    let q = first_byte_or 63 0 pre in
+    cond (ltb q end)
+      (record { path_end = q; query_start = suc q; query_end = end })
+      (record { path_end = end; query_start = end; query_end = end })

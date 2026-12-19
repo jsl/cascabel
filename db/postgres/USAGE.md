@@ -1,0 +1,289 @@
+# db_postgres: PostgreSQL for cascabel-db (for agents)
+
+Crates: `db_postgres` (the backend; Rust dialect; import from here) on top of
+`db_postgres_wire` (the pure codec, SCRAM, SQL translation, DDL and the evolve executor's SQL;
+plain Rattle). Native PostgreSQL v3 wire protocol over TCP: no libpq, no C, no foreign code, so
+the ordinary `rattle build --unproved` links it (the SQLite backend needs `build-ffi.sh`; this
+does not). That plain build (`shell/src/lib.rs`) has no TLS. TLS is the TLS build of the same
+crate (§2a; root `shell/src/lib_tls.rs`): it adds `PgTlsRoots` and links rustls through
+`cascabel_tls`, so a binary that uses it is built the way `scripts/build-tls.sh` builds one.
+
+`PgBackend` is a `db_query::Backend` like `SqliteBackend`: everything above the backend
+(`db_runtime::Db`, `db_query::store`, migrations, `Changeset`, `TenantTable`) is unchanged.
+An app changes one value: the backend it opens.
+
+## 1. The whole thing, compiled
+
+The code below is `examples/minimal.rs`, built and run by `db/postgres/check-with-rattle.sh`
+(it checks that this block and the file are identical).
+
+<!-- usage: example -->
+```rust
+// cascabel-db on PostgreSQL: the worked schema through the db_runtime pool, exactly as with
+// SqliteBackend; only the backend value differs. Built as `pg_example` by
+// db/postgres/scripts/build-unproved.sh; USAGE.md shows this file verbatim.
+//
+// With CASCABEL_PG_HOST/PORT/USER/DATABASE (and PASSWORD) set it migrates, inserts a tag once
+// (looked up by its unique first) and counts; without them it only validates a configuration.
+use db_postgres::{PgBackend, PgConfig, PgConn};
+use db_query::{describe, DbError, Filter, MigratePolicy, StoreRule};
+use db_runtime::{default_config, Db};
+use db_schema::example::{self, TAG, TAG_NAME};
+use db_schema::{Changeset, Value};
+
+fn run(config: PgConfig) -> Result<u64, DbError> {
+    // Validated once, before any connection: schema name, loopback-or-explicit host, timeouts.
+    let backend = PgBackend::new(config)?;
+    let rules: Vec<StoreRule<PgConn>> = Vec::new();
+    let mut db = Db::open(backend, example::schema(), rules, default_config())?;
+    db.migrate(MigratePolicy::Safe)?; // creates the tables in the configured schema
+    db.transaction(|tx| {
+        let name = Value::Text("hello".to_string());
+        if tx.get_by(TAG, 0, &[name.clone()])?.is_none() {
+            let def = tx.schema().entity(TAG).ok_or_else(|| DbError::Misuse("no tag".to_string()))?.clone();
+            let mut cs = Changeset::for_insert(&def);
+            cs.put(TAG_NAME, name);
+            let row = cs.validate().map_err(DbError::Invalid)?;
+            tx.insert(&row)?;
+        }
+        Ok(())
+    })?;
+    db.read(|tx| tx.count(TAG, Filter::All))
+}
+
+fn main() {
+    let schema = std::env::var("CASCABEL_PG_SCHEMA").unwrap_or_else(|_| "cascabel_example".to_string());
+    let config = match PgConfig::from_env(&schema) {
+        Some(c) => c,
+        None => {
+            // No server configured: the configuration policy still runs.
+            let local = PgBackend::new(PgConfig::new("127.0.0.1", 5432, "app", "app", &schema)).is_ok();
+            let remote = PgBackend::new(PgConfig::new("192.0.2.1", 5432, "app", "app", &schema)).is_err();
+            if local && remote {
+                println!("example: ok (no server configured; loopback accepted, plaintext remote refused)");
+                return;
+            }
+            println!("example: FAILED configuration policy");
+            std::process::exit(1);
+        }
+    };
+    match run(config) {
+        Ok(n) => println!("example: ok ({} tag rows in schema {})", n, schema),
+        Err(e) => {
+            println!("example: FAILED {}", describe(&e));
+            std::process::exit(1);
+        }
+    }
+    // For test runs only: remove the schema again (destroys its data).
+    if std::env::args().any(|a| a == "--drop-schema-after") {
+        if let Some(c) = PgConfig::from_env(&schema) {
+            if let Ok(b) = PgBackend::new(c) {
+                if let Err(e) = b.drop_schema_dangerously() {
+                    println!("example: drop schema failed: {}", describe(&e));
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+```
+
+## 2. Configuration
+
+| Setting | How | Default |
+|---|---|---|
+| host, port, user, database | `PgConfig::new(host, port, user, database, schema)` or `PgConfig::from_env(schema)` (`CASCABEL_PG_HOST`, `_PORT`, `_USER`, `_DATABASE`, `_PASSWORD`) | none |
+| password | `.with_password(Password::new(..))`; `Password` has no `Debug`/`Display` | none (trust) |
+| schema | the PostgreSQL schema holding the app's tables; created by the first ReadWrite connection and selected with `search_path`. An identifier `[a-z][a-z0-9_]*`, at most 48 bytes, not `pg_*` | required |
+| busy timeout | `.with_busy_timeout_ms(n)`: how long a writer waits for the write lock before `Busy` | 5000 ms |
+| read / connect timeout | `.with_read_timeout_ms(n)`: the most one call (start-up, or one round trip of a statement or transaction command) waits for its WHOLE reply, however the server paces it; must exceed the busy timeout by 1 s. `.with_connect_timeout_ms(n)`: the TCP connect | 30 s / 5 s |
+| message bound | `.with_max_message_bytes(n)`: a larger server message is refused before it is read | 64 MiB |
+| cleartext password | `.allow_cleartext_password()`: answer a server that asks for the password in clear | refused |
+| TLS | `.with_tls(PgTlsRoots::from_roots_file(pem)?)` (TLS build only, §2a): SSLRequest, then a verified TLS handshake | off (the plain build has no TLS) |
+| TLS server name | `.with_tls_server_name(name)`: the name the server's certificate must carry (DNS name or IP literal) | the host |
+| non-loopback host | allowed with TLS; without it only with `.dangerously_plaintext()`, which sends everything in clear | refused |
+| plaintext fallback | `.dangerously_plaintext()` together with `.with_tls(..)`: a server that answers `N` to SSLRequest is then used in clear | refused (`N` is an error) |
+
+`PgBackend::new(config)` checks all of it before any connection; a bad schema name, a zero
+busy timeout, an empty or non-printable TLS server name, or a remote host with neither TLS
+nor `dangerously_plaintext()` is `DbError::Misuse`.
+Authentication:
+
+- **With a password configured, the server must prove it knows the password.** Only
+  SCRAM-SHA-256 is accepted, and `AuthenticationOk` only after the server's SCRAM signature
+  verifies. A server that answers `AuthenticationOk` without SCRAM (one set to `trust`, or
+  any process listening on the port) is refused: without TLS that signature is the only
+  evidence the client has that it reached the real server. If your server really uses
+  `trust`, configure no password.
+- **Without a password**, a `trust` server is accepted: nothing authenticates the server then.
+- **Cleartext** is answered only with `.allow_cleartext_password()`, and then the server
+  proves nothing (the password crosses the connection as is).
+- MD5, Kerberos/GSS/SSPI and SCRAM channel binding (`-PLUS`) are refused.
+
+Start-up also requires the server to report `client_encoding` `UTF8`.
+
+### 2a. TLS
+
+```rust
+use db_postgres::PgTlsRoots;           // TLS build of db_postgres only (scripts/build-tls.sh)
+let roots = PgTlsRoots::from_roots_file("/etc/app/pg-ca.pem").map_err(|e| e.to_string())?;
+let config = PgConfig::new("db.internal", 5432, "app", "app", "app")
+    .with_password(Password::new(secret))
+    .with_tls(roots);                    // and .with_tls_server_name(..) if the cert names another host
+```
+
+- **Verification is always on.** The roots are the PEM certificates you give (no system store,
+  no "accept any certificate" switch); the server's chain must lead to one of them and its
+  certificate must name the server name (the host unless `with_tls_server_name`). Empty or
+  malformed roots are refused when `PgTlsRoots` is built.
+- **No silent downgrade.** The client sends SSLRequest and reads exactly one byte. `S` starts
+  the handshake on the same socket; anything the server (or someone in between) sent after
+  that byte goes into the TLS layer and fails the handshake, so no plaintext is ever read as
+  a reply. `N` is an error unless `dangerously_plaintext()` is also set; an `E` (an
+  ErrorResponse) or any other byte is an error. A stream that does not report itself
+  encrypted after the handshake is refused. `PgConn::is_encrypted()` says what you got.
+- **SCRAM still runs inside TLS**: the server proves it knows the password as before.
+- **Channel binding (`SCRAM-SHA-256-PLUS`, `tls-server-end-point`) is not offered.** It needs
+  a hash of the server's certificate, and `cascabel_tls` (its FFI layer `tls/ffi` and the Rust
+  shim `tls/rust`) exposes no peer-certificate accessor. Until one exists, TLS verification
+  (roots + name) is what binds the SCRAM exchange to the right server.
+- **`PgTlsRoots` is the only TLS layer** (enforced by types). The seam inside the crate (the
+  traits `PgTls` and `PgStream`) is crate-private, so an application cannot plug in a layer
+  that skips verification: `broken/foreign_tls_layer.rs` must not compile. The plain build
+  (`lib.rs`) has no TLS layer and no `with_tls`; the TLS build (`lib_tls.rs`) declares the same
+  modules plus `tls`, and `scripts/build-tls.sh` refuses to build when the two module lists
+  drift apart. The shell still refuses a stream that does not report itself encrypted; with
+  `PgTlsRoots` that cannot happen after a completed handshake, so that refusal is untested
+  defence in depth.
+
+### 2b. Migrations beyond the additive path (`db_postgres::migration`)
+
+`db_query::evolve` plans rebuilds, renames, narrowing and drops; `db_postgres::migration`
+executes such a plan on PostgreSQL with the same refusals as `db_sqlite::migration`:
+
+```rust
+use db_postgres::migration::{apply, preview, ApplyOptions};
+let plan = preview(&backend, &declared, &evolution).map_err(|e| e.text())?;   // writes nothing
+println!("{}", plan.table());                     // steps, classes, probes and the Postgres SQL
+apply(&backend, &plan, &ApplyOptions::backup_to_schema("app_backup_20261219")).map_err(|e| e.text())?;
+```
+
+`apply`, in ONE transaction holding the write lock: the stored schema must still be the
+plan's (else `Changed`); every stored table must have the columns the stored schema says, and
+an `"id"` that is the identity column with sequence `_seq_<entity>` (else `Changed`: drift; a
+table this backend did not create, including one made before identity ids, is refused here);
+the backup schema is created (`Backup` if it exists, is empty, is not an identifier or is the
+database schema) and every table, every identity sequence (its position: one row) and the
+meta table are copied and their row counts and schema text verified; every probe must find 0 rows (else `Refused` with the
+count); then the statements; a foreign key that the data breaks is `Integrity`; any other
+failure is `Failed { index, sql, .. }`, and everything (backup included) rolls back. Postgres
+specifics: a rebuild creates `_cascabel_rebuild` with an identity `"id"` (sequence
+`_seq__cascabel_rebuild`, primary key `_pk__cascabel_rebuild`), copies every row with its id,
+sets the sequence to the later of the old table's next id and the highest copied id + 1, drops
+the old table (its sequence goes with it) and gives table, primary key and sequence the
+entity's names. So ids keep their values, ids of deleted rows are not handed out again, and a
+renamed entity keeps its id sequence position. Foreign keys touching rebuilt or dropped tables
+are dropped first and re-added last (adding one validates every row, as SQLite's
+`foreign_key_check`). Difference from SQLite: the backup is a
+schema in the same database, committed with the migration (SQLite writes a separate file
+first).
+
+The drift check and the backup verification are pure verdicts
+(`db_postgres_wire::pgevolve::drift_verdict`, `verify_backup`) that return evidence values
+with private fields (`NoDrift`, `BackupVerified`). The backup needs the first, and the plan's
+probes and statements run only through a function that needs the second, so no code path in
+`db_postgres` runs a plan's statements after a refused verdict (enforced by types;
+`broken/forge_backup_verified.rs`). The backup's row counts come from one query
+(`backup_counts_text`: each table's count, then its copy's), which `verify_backup` reads in
+that order. `ApplyOptions` has two fields, the backup schema and the `after_statement`
+failure-test hook. There is no hook to damage a backup.
+
+How well each refusal is checked (PROOF-STATUS.md):
+- Exercised live: a stale plan, drift (a stray column), the backup-schema name rules (an
+  existing one is refused with the pre-check's own text), probes, a failed statement's
+  rollback, and a broken foreign key. The broken key comes from a new required Ref whose
+  default names no row, and it must be reported as `Integrity`.
+- Tested offline: the verdicts (`drift_verdict`, `verify_backup`, `backup_mismatch`,
+  `migration::statement_failure`) and the exact count text.
+- Checked offline only, because no `Statement` can produce the state: a table without its
+  identity sequence is refused by the pure drift verdict, and the `max(id)` arm of the next id
+  is checked by its exact text. A live check cannot reach either state, since nothing can make
+  a table without its sequence or a sequence behind its ids.
+
+## 3. What behaves as SQLite (the shared suites check it), and what does not
+
+`pg_check` runs `db_sqlite::conformance::{conformance_counted, differential, stress}`
+unchanged against PostgreSQL 16: the same checks the SQLite backend passes.
+
+- **One writer at a time, snapshot readers.** A write transaction (and an autocommit write)
+  takes `pg_advisory_xact_lock` on a key derived from the schema name, so contention shows as
+  `Busy` at `begin`. `begin(Read)` is `REPEATABLE READ READ ONLY`, pinned at `begin`.
+- **A failed statement leaves the transaction open without its effects** (each statement in a
+  transaction runs inside a savepoint).
+- **Ids** use PostgreSQL's standard `BIGINT GENERATED BY DEFAULT AS IDENTITY` with a named
+  sequence (`_seq_<entity>`): strictly monotonic, unique, and never reused after a delete.
+  Unlike SQLite's transactional `AUTOINCREMENT`, a rolled-back or failed insert advances the
+  sequence (standard PostgreSQL behaviour, compatible with `pg_dump`/`COPY`/`psql` and
+  future concurrent writers without a single-row counter lock).
+- **Constraint errors** carry the same kind, entity and name (`uq_..`, `cf_..`, `ck_..`, the
+  column for NOT NULL, an empty name for foreign keys), so `store`'s mapping to field issues
+  (`NotUnique`, `MissingRef`, `StillReferenced`) applies unchanged (the suites check the
+  names; the mapping itself is not re-tested here).
+- **Text sorts and compares bytewise** (`COLLATE "C"`), lengths are bytes (`octet_length`),
+  NULL sorts lowest (`NULLS FIRST`/`NULLS LAST` are added), `MetaGet` before `MetaInit` is zero
+  rows.
+- **Foreign keys** are named `fk_<entity>_<field>` and added when their target table exists,
+  so schemas with forward and self references create in schema order.
+
+Differences you can see:
+
+- **Open readers block schema changes.** A `Read` transaction that has touched a table holds a
+  PostgreSQL lock on it until it ends; `DropTable`, `AddColumn` (and so a migration) on
+  another connection waits up to the busy timeout and then returns `Busy`, and new readers
+  queue behind that waiting change. SQLite in WAL mode lets the change through. Run
+  migrations when no long read transaction is open, and retry on `Busy`.
+- The primary key is the constraint `_pk_<entity>` (not PostgreSQL's default `<entity>_pkey`,
+  which an entity of that name would collide with).
+
+Also: a name (table, index, constraint) longer than 63 bytes is refused as
+`Misuse` (PostgreSQL would truncate it); a table name starting with `pg_` is refused; `DROP
+TABLE` of a table that another table's foreign key names fails (`Io`: PostgreSQL wants
+`CASCADE`, which this backend never sends). Text containing U+0000 is refused by PostgreSQL
+(`Io`, SQLSTATE 22021), where SQLite stores it; validate such input before it reaches the
+store.
+
+## 4. Not in scope yet
+
+- **SCRAM channel binding** (`-PLUS`): needs a peer-certificate accessor in `cascabel_tls`
+  (§2a).
+- **Client certificates** (TLS client authentication) and the system root store.
+- Connection pooling beyond `db_runtime`'s one-connection-per-thread, `LISTEN/NOTIFY`, `COPY`,
+  and cancellation of a running statement.
+- A bound on a whole result: each server message is bounded (`max_message_bytes`), the number
+  of rows a query returns is not (use `Select.limit`).
+
+## 5. Checking it
+
+```sh
+db/postgres/check-with-rattle.sh                 # build, self-check, example, demos, planted harness self-test, planted bugs, status.json counts
+FAST=1 db/postgres/check-with-rattle.sh          # build, self-check, example, demos only
+CASCABEL_PG_HOST=127.0.0.1 CASCABEL_PG_PORT=5432 CASCABEL_PG_USER=app \
+CASCABEL_PG_DATABASE=app_test CASCABEL_PG_PASSWORD=... db/postgres/check-with-rattle.sh   # + the live suites
+OUT=... db/postgres/scripts/build-tls.sh && $OUT/pg_tls_check PKI_DIR   # TLS against fake servers (PKI: tls/scripts/make-certs.sh)
+RUSTC=... CARGO=... PG_TLS_BASE=... PG_TLS_PKI=... db/postgres/check-with-rattle.sh   # + pg_tls_check (the TLS build, lib_tls.rs) and the TLS planted bugs
+bazel build //db/postgres:db_postgres_wire       # the verified build of the plain-Rattle crate
+```
+
+The TLS build links its image with `rustc`: when none is on `PATH` (or next to `cargo`), set
+`RUSTC` and `CARGO` to the toolchain that built the TLS base (`PG_TLS_BASE`, an output of
+`tls/scripts/build.sh` or `scripts/build-tls.sh`), and `CARGO_HOME` if its crates are vendored.
+Without a `rustc`, `build-tls.sh` says so and exits 3, and `check-with-rattle.sh` fails (it
+does not skip: `PG_TLS_BASE` asked for the TLS check). `scripts/planted.sh` counts a planted
+bug as refused only when the unmutated copy builds and passes first and the mutated check
+prints a `FAIL` line; a broken toolchain is an error (exit 2), never a refusal.
+
+`CASCABEL_PG_FAKE_PORTS=LO-HI` picks the local ports the fake servers use (default 4850-4859).
+`pg_tls_check` also runs live with `CASCABEL_PG_TLS_HOST`, `_PORT`, `_USER`, `_DATABASE`,
+`_ROOTS` (a PEM file) and `_PASSWORD`.
+
+What is proved, tested and drafted: [PROOF-STATUS.md](PROOF-STATUS.md).

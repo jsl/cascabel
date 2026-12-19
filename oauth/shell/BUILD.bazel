@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The OAuth client's shell (src/lib.rs, Rust dialect): settings, the flow table under a lock,
+# the token exchange through fetch, sealing with crypto, the log, describe. Tested, not proved
+# (no contracts of its own).
+rattle_library(
+    name = "cascabel_oauth_shell",
+    deps = [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//fetch:cascabel_fetch",
+        "//fetch/shell:cascabel_fetch_shell",
+        "//json:cascabel_json",
+        "//oauth:cascabel_oauth",
+        "//observe:cascabel_observe",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

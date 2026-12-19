@@ -1,0 +1,22 @@
+-- Proofs for crate `cascabel_mail`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel run //mail:cascabel_mail.dev` and `bazel build //mail:cascabel_mail`
+-- (see ../PROOF-STATUS.md for what passes).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_mail.crate.proofs.Lemmas use
+    fold-append, clean-fold, fold-push-clean, fold-push-byte, fold-push-fold, addr-clean, all_addr-append,
+    b64_char-clean, base64-clean, base64-nobreaks, base64-length, wrap-lines, base64-lines, unstuff-stuff,
+    stuff-safe, run-append
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, fold-push-clean, fold-push-byte,
+     fold-push-fold, addr-clean, all_addr-append, base64-clean, base64-length, base64-lines, unstuff-stuff,
+     stuff-safe, run-append)

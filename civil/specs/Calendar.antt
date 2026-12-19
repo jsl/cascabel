@@ -1,0 +1,88 @@
+-- The calendar vocabulary of cascabel_civil's contracts (re-exported by Lib.antt as `specs.NAME`).
+--
+-- Only plain AnTT libraries are imported (no RattleGenerated.Prelude), so this file and
+-- CivilFacts.antt are also checked on their own by scripts/check-specs.sh.
+--
+-- Dates are proleptic Gregorian, years 1..9999. A date's day number counts days from
+-- 0001-01-01 (day 0, a Monday) to 9999-12-31 (day 3652058).
+
+
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+-- ---- Calendar ---------------------------------------------------------------------------------
+
+abbrev pub is_leap : ℕ → Bool
+is_leap year = cond (eqb (year % 400) 0) true (cond (eqb (year % 100) 0) false (eqb (year % 4) 0))
+
+abbrev pub days_in_year : ℕ → ℕ
+days_in_year year = cond (is_leap year) 366 365
+
+-- 0 outside months 1..12.
+abbrev pub days_in_month : ℕ → ℕ → ℕ
+days_in_month year month =
+  cond (eqb month 2) (cond (is_leap year) 29 28)
+    (cond (eqb month 4 || eqb month 6 || eqb month 9 || eqb month 11) 30
+      (cond (leb 1 month && leb month 12) 31 0))
+
+-- The days in `count` whole years, starting with `year`.
+abbrev pub days_in_years : ℕ → ℕ → ℕ
+days_in_years _ zero = 0
+days_in_years year (suc count) = days_in_year year + days_in_years (year + 1) count
+
+-- The days in months 1..count of `year`.
+abbrev pub days_in_months : ℕ → ℕ → ℕ
+days_in_months _ zero = 0
+days_in_months year (suc count) = days_in_months year count + days_in_month year (suc count)
+
+-- A real calendar date in any year.
+abbrev pub is_real_date : ℕ → ℕ → ℕ → Type 0
+is_real_date year month day = (1 ≤ month) × (month ≤ 12) × (1 ≤ day) × (day ≤ days_in_month year month)
+
+-- A real date in the supported range 0001-01-01..9999-12-31.
+abbrev pub is_valid_date : ℕ → ℕ → ℕ → Type 0
+is_valid_date year month day = (1 ≤ year) × (year ≤ 9999) × is_real_date year month day
+
+-- Days since 0001-01-01, by counting: the meaning that the Hinnant arithmetic must agree with.
+abbrev pub days_of : ℕ → ℕ → ℕ → ℕ
+days_of year month day = days_in_years 1 (year - 1) + days_in_months year (month - 1) + (day - 1)
+
+-- The last day number, 9999-12-31.
+abbrev pub max_day : ℕ
+max_day = 3652058
+
+-- 0 is Monday, 6 is Sunday (ISO order). Day 0, 0001-01-01, was a Monday.
+abbrev pub weekday : ℕ → ℕ
+weekday days = days % 7
+
+-- ---- Months -----------------------------------------------------------------------------------
+
+-- `month` of `year` as a count of months since January of year 0.
+abbrev pub month_index : ℕ → ℕ → ℕ
+month_index year month = year * 12 + (month - 1)
+
+-- `day`, or the last day of the month if that is earlier.
+abbrev pub clamp_day : ℕ → ℕ → ℕ → ℕ
+clamp_day year month day = cond (leb day (days_in_month year month)) day (days_in_month year month)
+
+-- The day number of `day` in the month `index` (a month_index), clamped to that month's length.
+abbrev pub months_later : ℕ → ℕ → ℕ
+months_later index day = days_of (index / 12) (index % 12 + 1) (clamp_day (index / 12) (index % 12 + 1) day)
+
+-- ---- ISO weeks --------------------------------------------------------------------------------
+
+-- The Monday that starts week 1 of ISO year `year`: the week that holds January 4.
+abbrev pub week_one : ℕ → ℕ
+week_one year = days_of year 1 4 - weekday (days_of year 1 4)
+
+-- ---- Times and instants -----------------------------------------------------------------------
+
+abbrev pub seconds_per_day : ℕ
+seconds_per_day = 86400
+
+-- The last second number, 9999-12-31T23:59:59 counted from 0001-01-01T00:00:00.
+abbrev pub max_second : ℕ
+max_second = 315537897599

@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Civil time: dates, times, instants, durations, fixed offsets, ISO 8601 / RFC 3339 text. Plain
+# Rattle with contracts (crate root src/lib.rt, specs in specs/, proofs in proofs/). A build
+# proves it; what is proved is in PROOF-STATUS.md. tests/, examples/ and broken/ are not part of
+# the crate. Time zones are //civil/tz; the clock and describe() are //civil/shell.
+rattle_library(
+    name = "cascabel_civil",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

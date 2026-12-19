@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_oauth: the pure half of the OAuth 2.0 / OpenID Connect client. Plain Rattle with
+# contracts (crate root src/lib.rt and its modules src/*.rt, specs in specs/, proofs in proofs/).
+# A build proves it; what is proved is in PROOF-STATUS.md and status.json. shell/ (Rust
+# dialect: settings, random numbers, fetch, sealing), tests/, examples/ and broken/ are not
+# part of this crate.
+rattle_library(
+    name = "cascabel_oauth",
+    deps = [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "//fetch:cascabel_fetch",
+        "//json:cascabel_json",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

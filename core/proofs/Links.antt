@@ -1,0 +1,238 @@
+-- Typed links: what `PathBuilder::push_segment`, `PathBuilder::query` and
+-- `QueryBuilder::push` keep of their ghost invariants.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from native.List use get_elem?, length-take
+from std.List use append_assoc, append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_core.specs use
+    free_of, path_part, encode, encode_byte, is_unreserved, hex_digit, all_href_bytes, is_href_byte, href_ok,
+    all_bytes, segments_from, all_clean, clean_segment, path_segments, clean_path, decode, segment_value_ok,
+    path_builder_ok, query_builder_ok
+from Rattle.cascabel_core.crate.proofs.Safety use free_of-append, encode-no-slash, decode-encode
+
+-- Bytes from a `&[u8]`: every element is below 256.
+pub each-bytes : (xs : List ℕ) → ((i : ℕ) (b : ℕ) → get_elem? xs i ≡ Some b → b < 2 ^ 8) → all_bytes xs ≡ true
+each-bytes [] h = refl
+each-bytes (x ∷ rest) h =
+    let here : x < 2 ^ 8 = h 0 x refl in
+    grind (here, each-bytes rest (λ i b e. h (suc i) b e))
+
+-- ---------------------------------------------------------------------------
+-- path_part
+-- ---------------------------------------------------------------------------
+
+pub path_part-free : (xs : List ℕ) → free_of 63 xs ≡ true → free_of 35 xs ≡ true → path_part xs ≡ xs
+path_part-free [] a b = refl
+path_part-free (x ∷ rest) a b = grind (a, b, path_part-free rest (grind (a)) (grind (b)))
+
+pub path_part-append-free : (xs ys : List ℕ) → free_of 63 xs ≡ true → free_of 35 xs ≡ true
+    → path_part (xs ++ ys) ≡ xs ++ path_part ys
+path_part-append-free [] ys a b = refl
+path_part-append-free (x ∷ rest) ys a b = grind (a, b, path_part-append-free rest ys (grind (a)) (grind (b)))
+
+pub path_part-append-hit : (xs ys : List ℕ) → free_of 63 xs ≡ false → path_part (xs ++ ys) ≡ path_part xs
+path_part-append-hit [] ys h = absurd (cc (h))
+path_part-append-hit (x ∷ rest) ys h = go (eqb x 63) refl (path_part-append-hit rest ys)
+  where
+    go : (u : Bool) → eqb x 63 ≡ u → (free_of 63 rest ≡ false → path_part (rest ++ ys) ≡ path_part rest)
+        → path_part ((x ∷ rest) ++ ys) ≡ path_part (x ∷ rest)
+    go true e ih = grind (e)
+    go false e ih = grind (e, h, ih (grind (e, h)))
+
+-- ---------------------------------------------------------------------------
+-- What `encode` writes
+-- ---------------------------------------------------------------------------
+
+pub encode-no-q : (xs : List ℕ) → free_of 63 (encode xs) ≡ true
+encode-no-q [] = refl
+encode-no-q (x ∷ xs) = grind (free_of-append 63 (encode_byte x) (encode xs), encode-no-q xs)
+
+pub encode-no-hash : (xs : List ℕ) → free_of 35 (encode xs) ≡ true
+encode-no-hash [] = refl
+encode-no-hash (x ∷ xs) = grind (free_of-append 35 (encode_byte x) (encode xs), encode-no-hash xs)
+
+pub all_href_bytes-append : (xs ys : List ℕ) → all_href_bytes (xs ++ ys) ≡ (all_href_bytes xs && all_href_bytes ys)
+all_href_bytes-append [] ys = refl
+all_href_bytes-append (x ∷ xs) ys = grind (all_href_bytes-append xs ys)
+
+pub encode_byte-href : (b : ℕ) → b < 256 → all_href_bytes (encode_byte b) ≡ true
+encode_byte-href b small = grind
+
+pub encode-href : (xs : List ℕ) → all_bytes xs ≡ true → all_href_bytes (encode xs) ≡ true
+encode-href [] ok = refl
+encode-href (x ∷ xs) ok =
+    let small : x < 256 = grind (ok) in
+    grind (all_href_bytes-append (encode_byte x) (encode xs), encode_byte-href x small, encode-href xs (grind (ok)))
+
+-- The first byte is not a `/` or `\`, so `//host` can't form.
+abbrev pub head_ok : List ℕ → Bool
+head_ok [] = true
+head_ok (c ∷ rest) = not (eqb c 47) && not (eqb c 92)
+
+pub encode-head : (xs : List ℕ) → head_ok (encode xs) ≡ true
+encode-head [] = refl
+encode-head (x ∷ xs) = grind
+
+pub href-append : (xs ys : List ℕ) → href_ok xs ≡ true → all_href_bytes ys ≡ true
+    → (head_ok ys ≡ true) ⊎ (2 ≤ length xs) → href_ok (xs ++ ys) ≡ true
+href-append [] ys h a o = absurd (cc (h))
+href-append (b ∷ []) [] h a o = h
+href-append (b ∷ []) (c ∷ ys) h a o =
+    elim o [ inl hd ↦ grind (h, a, hd) | inr two ↦ absurd (omega) ]
+href-append (b ∷ c ∷ rest) ys h a o = grind (h, a, all_href_bytes-append (b ∷ c ∷ rest) ys)
+
+-- ---------------------------------------------------------------------------
+-- Segments
+-- ---------------------------------------------------------------------------
+
+-- A `/` closes the segment that is being read.
+pub segments-close : (acc p r : List ℕ)
+    → segments_from acc (p ++ (47 ∷ r)) ≡ segments_from acc p ++ segments_from [] r
+segments-close acc [] r = grind
+segments-close acc (b ∷ p) r = go (eqb b 47) refl (segments-close [] p r) (segments-close (acc ++ (b ∷ [])) p r)
+  where
+    go : (u : Bool) → eqb b 47 ≡ u
+        → segments_from [] (p ++ (47 ∷ r)) ≡ segments_from [] p ++ segments_from [] r
+        → segments_from (acc ++ (b ∷ [])) (p ++ (47 ∷ r)) ≡ segments_from (acc ++ (b ∷ [])) p ++ segments_from [] r
+        → segments_from acc ((b ∷ p) ++ (47 ∷ r)) ≡ segments_from acc (b ∷ p) ++ segments_from [] r
+    go true e ih1 ih2 = grind (e, ih1)
+    go false e ih1 ih2 = grind (e, ih2)
+
+-- With no `/`, all of it is one segment.
+pub segments-plain : (acc zs : List ℕ) → free_of 47 zs ≡ true → segments_from acc zs ≡ (acc ++ zs) ∷ []
+segments-plain acc [] h = grind (append-nil acc)
+segments-plain acc (z ∷ zs) h =
+    grind (h, segments-plain (acc ++ (z ∷ [])) zs (grind (h)), append_assoc acc (z ∷ []) zs)
+
+pub all_clean-append : (a b : List (List ℕ)) → all_clean (a ++ b) ≡ (all_clean a && all_clean b)
+all_clean-append [] b = refl
+all_clean-append (s ∷ a) b = grind (all_clean-append a b)
+
+pub clean_path-body : (t : List ℕ) → clean_path (47 ∷ t) ≡ all_clean (segments_from [] t)
+clean_path-body [] = refl
+clean_path-body (c ∷ rest) = refl
+
+-- A new last segment after a `/`.
+pub clean-push : (t e : List ℕ) → free_of 47 e ≡ true
+    → clean_path (47 ∷ (t ++ (47 ∷ e))) ≡ (clean_path (47 ∷ t) && clean_segment (decode false e))
+clean-push t e h =
+    grind (clean_path-body (t ++ (47 ∷ e)), clean_path-body t, segments-close [] t e, segments-plain [] e h,
+           all_clean-append (segments_from [] t) (segments_from [] e))
+
+-- ---------------------------------------------------------------------------
+-- The builders
+-- ---------------------------------------------------------------------------
+
+pub href-head : (xs : List ℕ) → href_ok xs ≡ true → (t : List ℕ) × (xs ≡ 47 ∷ t)
+href-head [] h = absurd (cc (h))
+href-head (b ∷ t) h = (t, grind (h))
+
+pub segment-clean : (s : List ℕ) → segment_value_ok s ≡ true → clean_segment s ≡ true
+segment-clean [] h = absurd (cc (h))
+segment-clean (b ∷ rest) h = h
+
+pub long-if-not-slash : (xs : List ℕ) (v : ℕ) → href_ok xs ≡ true → get_elem? xs (length xs - 1) ≡ Some v
+    → eqb v 47 ≡ false → 2 ≤ length xs
+long-if-not-slash [] v h at ev = absurd (cc (h))
+long-if-not-slash (b ∷ []) v h at ev = absurd (grind (h, at, ev))
+long-if-not-slash (b ∷ c ∷ rest) v h at ev = omega
+
+-- The bytes that `push_segment` leaves are clean, whether or not it had to add a `/`.
+pub push-clean : (xs e : List ℕ) (v : ℕ) → clean_path xs ≡ true → href_ok xs ≡ true
+    → get_elem? xs (length xs - 1) ≡ Some v → free_of 47 e ≡ true → clean_segment (decode false e) ≡ true
+    → clean_path (cond (eqb v 47) (xs ++ e) (xs ++ (47 ∷ e))) ≡ true
+push-clean xs e v c h at noslash ce =
+    let split = href-head xs h in
+    go split.0 (split.1)
+  where
+    go : (t : List ℕ) → xs ≡ 47 ∷ t → clean_path (cond (eqb v 47) (xs ++ e) (xs ++ (47 ∷ e))) ≡ true
+    go [] p =
+        let v47 : v ≡ 47 = cc (sym at ∙ ap (λ l. get_elem? l (length l - 1)) p) in
+        grind (p, v47, clean_path-body e, segments-plain [] e noslash)
+    go (d ∷ t) p = gov (eqb v 47) refl
+      where
+        gov : (u : Bool) → eqb v 47 ≡ u → clean_path (cond (eqb v 47) (xs ++ e) (xs ++ (47 ∷ e))) ≡ true
+        gov false ev = grind (ev, p, c, clean-push (d ∷ t) e noslash)
+        gov true ev =
+            let at-t : get_elem? (d ∷ t) (length (d ∷ t) - 1) ≡ Some v =
+                grind (at, p) in
+            let w = with_last (d ∷ t) (length (d ∷ t) - 1) (omega) at-t in
+            let v47 : v ≡ 47 = grind (ev) in
+            let u = take (length (d ∷ t) - 1) (d ∷ t) in
+            let w47 : d ∷ t ≡ u ++ (47 ∷ []) = grind (w, v47) in
+            let old : clean_path (47 ∷ (u ++ (47 ∷ []))) ≡ true = grind (c, p, w47) in
+            let was = clean-push u [] refl in
+            let now = clean-push u e noslash in
+            grind (ev, p, w47, old, was, now, ce, append_assoc u (47 ∷ []) e)
+
+pub push-segment-ok : (xs s : List ℕ) (v : ℕ) → path_builder_ok xs ≡ true
+    → get_elem? xs (length xs - 1) ≡ Some v → segment_value_ok s ≡ true → all_bytes s ≡ true
+    → path_builder_ok (cond (eqb v 47) (xs ++ encode s) (xs ++ (47 ∷ encode s))) ≡ true
+push-segment-ok xs s v ok at sv bytes =
+    let h : href_ok xs ≡ true = grind (ok) in
+    let c : clean_path xs ≡ true = grind (ok) in
+    let q : free_of 63 xs ≡ true = grind (ok) in
+    let x : free_of 35 xs ≡ true = grind (ok) in
+    let e = encode s in
+    let ce : clean_segment (decode false e) ≡ true = grind (decode-encode false s bytes, segment-clean s sv) in
+    let clean = push-clean xs e v c h at (encode-no-slash s) ce in
+    let hrefs : all_href_bytes e ≡ true = encode-href s bytes in
+    go (eqb v 47) refl clean
+  where
+    go : (u : Bool) → eqb v 47 ≡ u → clean_path (cond (eqb v 47) (xs ++ encode s) (xs ++ (47 ∷ encode s))) ≡ true
+        → path_builder_ok (cond (eqb v 47) (xs ++ encode s) (xs ++ (47 ∷ encode s))) ≡ true
+    go true ev clean =
+        let hr = href-append xs (encode s) (grind (ok)) (encode-href s bytes) (inl (encode-head s)) in
+        grind (ev, clean, hr, ok, free_of-append 63 xs (encode s), free_of-append 35 xs (encode s),
+               encode-no-q s, encode-no-hash s)
+    go false ev clean =
+        let two : 2 ≤ length xs = long-if-not-slash xs v (grind (ok)) at ev in
+        let hr = href-append xs (47 ∷ encode s) (grind (ok)) (grind (encode-href s bytes)) (inr two) in
+        grind (ev, clean, hr, ok, free_of-append 63 xs (47 ∷ encode s), free_of-append 35 xs (47 ∷ encode s),
+               encode-no-q s, encode-no-hash s)
+
+pub query-start-ok : (xs : List ℕ) → path_builder_ok xs ≡ true → query_builder_ok xs false ≡ true
+query-start-ok xs ok =
+    let q : free_of 63 xs ≡ true = grind (ok) in
+    let x : free_of 35 xs ≡ true = grind (ok) in
+    grind (ok, path_part-free xs q x)
+
+-- `?k=v` or `&k=v`: its bytes are link bytes, and it holds no `#`.
+pub pair-bytes : (sep : ℕ) (k v : List ℕ) → (sep ≡ 38) ⊎ (sep ≡ 63) → all_bytes k ≡ true → all_bytes v ≡ true
+    → (all_href_bytes (sep ∷ (encode k ++ (61 ∷ encode v))) ≡ true)
+      × (head_ok (sep ∷ (encode k ++ (61 ∷ encode v))) ≡ true)
+      × (free_of 35 (sep ∷ (encode k ++ (61 ∷ encode v))) ≡ true)
+pair-bytes sep k v s bk bv =
+    let hk = encode-href k bk in
+    let hv = encode-href v bv in
+    let ha = all_href_bytes-append (encode k) (61 ∷ encode v) in
+    let fa = free_of-append 35 (encode k) (61 ∷ encode v) in
+    elim s [
+      inl e ↦ (grind (e, hk, hv, ha), grind (e), grind (e, fa, encode-no-hash k, encode-no-hash v))
+    | inr e ↦ (grind (e, hk, hv, ha), grind (e), grind (e, fa, encode-no-hash k, encode-no-hash v))
+    ]
+
+pub query-push-ok : (xs k v : List ℕ) (hp : Bool) → query_builder_ok xs hp ≡ true → all_bytes k ≡ true
+    → all_bytes v ≡ true → query_builder_ok (xs ++ (cond hp 38 63 ∷ (encode k ++ (61 ∷ encode v)))) true ≡ true
+query-push-ok xs k v true ok bk bv =
+    let ys = 38 ∷ (encode k ++ (61 ∷ encode v)) in
+    let pb = pair-bytes 38 k v (inl refl) bk bv in
+    let h : href_ok xs ≡ true = grind (ok) in
+    let hit : free_of 63 xs ≡ false = grind (ok) in
+    let hr = href-append xs ys h pb.0 (inl pb.1) in
+    grind (ok, hr, path_part-append-hit xs ys hit, free_of-append 35 xs ys, free_of-append 63 xs ys, pb.2, hit)
+query-push-ok xs k v false ok bk bv =
+    let ys = 63 ∷ (encode k ++ (61 ∷ encode v)) in
+    let pb = pair-bytes 63 k v (inr refl) bk bv in
+    let h : href_ok xs ≡ true = grind (ok) in
+    let q : free_of 63 xs ≡ true = grind (ok) in
+    let x : free_of 35 xs ≡ true = grind (ok) in
+    let hr = href-append xs ys h pb.0 (inl pb.1) in
+    let pp : path_part (xs ++ ys) ≡ xs = grind (path_part-append-free xs ys q x, append-nil xs) in
+    grind (ok, hr, pp, path_part-free xs q x, free_of-append 35 xs ys, free_of-append 63 xs ys, pb.2)

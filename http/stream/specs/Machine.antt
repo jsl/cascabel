@@ -1,0 +1,358 @@
+-- The chunked decoder as a byte-at-a-time machine (`next`, `emit`), run over a list
+-- (`run`, `emitted`), and the chunk encoder (`frame`, `last_chunk`). Its theorems are in
+-- Theorems.antt.
+
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+pub from Rattle.cascabel_core.specs use is_hex, hex_value, hex_digit, lower, is_token_byte
+from Rattle.cascabel_http_stream.types use Limits
+
+-- ---------------------------------------------------------------------------
+-- Byte classes
+-- ---------------------------------------------------------------------------
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range low high b = leb low b && leb b high
+
+-- Optional whitespace: space or horizontal tab.
+abbrev pub is_ows : ℕ → Bool
+is_ows b = eqb b 32 || eqb b 9
+
+-- What may appear in a chunk extension or a trailer value: tab, visible ASCII, space, and
+-- obs-text (128 and up). No other control byte, so no CR or LF.
+abbrev pub text_byte : ℕ → Bool
+text_byte b = eqb b 9 || in_range 32 126 b || leb 128 b
+
+-- Byte-string equality as a Bool.
+abbrev pub leq : List ℕ → List ℕ → Bool
+leq [] [] = true
+leq [] (y ∷ ys) = false
+leq (x ∷ xs) [] = false
+leq (x ∷ xs) (y ∷ ys) = eqb x y && leq xs ys
+
+-- ---------------------------------------------------------------------------
+-- Part 1. The decoder's state, as contracts see a `Decoder`
+-- ---------------------------------------------------------------------------
+
+pub record St : Type 0 where
+  pub lim : Limits
+  pub phase : ℕ
+  pub n : ℕ
+  pub line : ℕ
+  pub total : ℕ
+  pub count : ℕ
+  pub error : ℕ
+  pub name : List ℕ
+
+abbrev pub start : Limits → St
+start l = record { lim = l; phase = 0; n = 0; line = 0; total = 0; count = 0; error = 0; name = [] }
+
+-- Refused with error number `e`; nothing else changes.
+abbrev pub fail : St → ℕ → St
+fail d e = record {
+  lim = d.lim; phase = 14; n = d.n; line = d.line; total = d.total; count = d.count; error = e; name = d.name
+}
+
+-- To phase `p` with `n` and `line` set; nothing else changes.
+abbrev pub go : St → ℕ → ℕ → ℕ → St
+go d p k l = record {
+  lim = d.lim; phase = p; n = k; line = l; total = d.total; count = d.count; error = d.error; name = d.name
+}
+
+-- The first byte of a trailer field's name.
+abbrev pub begin_name : St → ℕ → St
+begin_name d b = record {
+  lim = d.lim; phase = 9; n = d.n; line = 1; total = d.total; count = d.count + 1; error = d.error;
+  name = lower b ∷ []
+}
+
+-- Another byte of a trailer field's name.
+abbrev pub grow_name : St → ℕ → St
+grow_name d b = record {
+  lim = d.lim; phase = 9; n = d.n; line = d.line + 1; total = d.total; count = d.count; error = d.error;
+  name = d.name ++ (lower b ∷ [])
+}
+
+-- One byte of chunk data: emitted, one fewer left; after the last, CR LF must follow.
+abbrev pub data_byte : St → St
+data_byte d = record {
+  lim = d.lim; phase = cond (eqb d.n 1) 6 5; n = d.n - 1; line = d.line; total = d.total + 1; count = d.count;
+  error = d.error; name = d.name
+}
+
+-- Trailer fields that must not be sent in a trailer section (RFC 9110 §6.5.1): framing,
+-- routing, connection control, request modifiers, authentication and content metadata.
+-- Names are compared lower-cased.
+abbrev pub t_content_length : List ℕ
+t_content_length = 99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 108 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ []
+
+abbrev pub t_transfer_encoding : List ℕ
+t_transfer_encoding = 116 ∷ 114 ∷ 97 ∷ 110 ∷ 115 ∷ 102 ∷ 101 ∷ 114 ∷ 45 ∷ 101 ∷ 110 ∷ 99 ∷ 111 ∷ 100 ∷ 105 ∷ 110 ∷ 103 ∷ []
+
+abbrev pub t_host : List ℕ
+t_host = 104 ∷ 111 ∷ 115 ∷ 116 ∷ []
+
+abbrev pub t_trailer : List ℕ
+t_trailer = 116 ∷ 114 ∷ 97 ∷ 105 ∷ 108 ∷ 101 ∷ 114 ∷ []
+
+abbrev pub t_te : List ℕ
+t_te = 116 ∷ 101 ∷ []
+
+abbrev pub t_connection : List ℕ
+t_connection = 99 ∷ 111 ∷ 110 ∷ 110 ∷ 101 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub t_keep_alive : List ℕ
+t_keep_alive = 107 ∷ 101 ∷ 101 ∷ 112 ∷ 45 ∷ 97 ∷ 108 ∷ 105 ∷ 118 ∷ 101 ∷ []
+
+abbrev pub t_upgrade : List ℕ
+t_upgrade = 117 ∷ 112 ∷ 103 ∷ 114 ∷ 97 ∷ 100 ∷ 101 ∷ []
+
+abbrev pub t_expect : List ℕ
+t_expect = 101 ∷ 120 ∷ 112 ∷ 101 ∷ 99 ∷ 116 ∷ []
+
+abbrev pub t_content_encoding : List ℕ
+t_content_encoding = 99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 101 ∷ 110 ∷ 99 ∷ 111 ∷ 100 ∷ 105 ∷ 110 ∷ 103 ∷ []
+
+abbrev pub t_content_type : List ℕ
+t_content_type = 99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 116 ∷ 121 ∷ 112 ∷ 101 ∷ []
+
+abbrev pub t_content_range : List ℕ
+t_content_range = 99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 114 ∷ 97 ∷ 110 ∷ 103 ∷ 101 ∷ []
+
+abbrev pub t_authorization : List ℕ
+t_authorization = 97 ∷ 117 ∷ 116 ∷ 104 ∷ 111 ∷ 114 ∷ 105 ∷ 122 ∷ 97 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub t_proxy_authorization : List ℕ
+t_proxy_authorization =
+    112 ∷ 114 ∷ 111 ∷ 120 ∷ 121 ∷ 45 ∷ 97 ∷ 117 ∷ 116 ∷ 104 ∷ 111 ∷ 114 ∷ 105 ∷ 122 ∷ 97 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub t_cookie : List ℕ
+t_cookie = 99 ∷ 111 ∷ 111 ∷ 107 ∷ 105 ∷ 101 ∷ []
+
+abbrev pub t_set_cookie : List ℕ
+t_set_cookie = 115 ∷ 101 ∷ 116 ∷ 45 ∷ 99 ∷ 111 ∷ 111 ∷ 107 ∷ 105 ∷ 101 ∷ []
+
+abbrev pub t_max_forwards : List ℕ
+t_max_forwards = 109 ∷ 97 ∷ 120 ∷ 45 ∷ 102 ∷ 111 ∷ 114 ∷ 119 ∷ 97 ∷ 114 ∷ 100 ∷ 115 ∷ []
+
+abbrev pub forbidden_trailer : List ℕ → Bool
+forbidden_trailer name =
+    leq name t_content_length || leq name t_transfer_encoding || leq name t_host || leq name t_trailer
+      || leq name t_te || leq name t_connection || leq name t_keep_alive || leq name t_upgrade
+      || leq name t_expect || leq name t_content_encoding || leq name t_content_type
+      || leq name t_content_range || leq name t_authorization || leq name t_proxy_authorization
+      || leq name t_cookie || leq name t_set_cookie || leq name t_max_forwards
+
+-- The line is full: one more byte would pass `max_line`.
+abbrev pub full : St → Bool
+full d = leb d.lim.max_line d.line
+
+-- ---------------------------------------------------------------------------
+-- The transitions, one function per phase. Error numbers are the `E_*` constants.
+-- ---------------------------------------------------------------------------
+
+-- 0: the first hex digit of a chunk size (already at most `max_chunk`).
+abbrev pub next0 : St → ℕ → St
+next0 d b =
+    cond (is_hex b) (cond (ltb d.lim.max_chunk (hex_value b)) (fail d 3) (go d 1 (hex_value b) 1))
+      (cond (eqb b 10) (fail d 5) (fail d 1))
+
+-- 1: more hex digits (at most 16; the size at most `max_chunk`), then `;`, whitespace
+-- before `;`, or CR.
+abbrev pub next1 : St → ℕ → St
+next1 d b =
+    cond (is_hex b)
+      (cond (leb 16 d.line) (fail d 2)
+        (cond (leb 1152921504606846976 d.n) (fail d 3)
+          (cond (ltb d.lim.max_chunk (d.n * 16 + hex_value b)) (fail d 3)
+            (go d 1 (d.n * 16 + hex_value b) (d.line + 1)))))
+      (cond (eqb b 59)
+        (cond d.lim.refuse_extensions (fail d 7) (cond (full d) (fail d 9) (go d 3 d.n (d.line + 1))))
+        (cond (is_ows b) (cond (full d) (fail d 9) (go d 2 d.n (d.line + 1)))
+          (cond (eqb b 13) (go d 4 d.n d.line)
+            (cond (eqb b 10) (fail d 5) (fail d 1)))))
+
+-- 2: whitespace after the size, which only `;` may follow (RFC 9112's BWS before an extension).
+abbrev pub next2 : St → ℕ → St
+next2 d b =
+    cond (is_ows b)
+      (cond (full d) (fail d 9) (go d 2 d.n (d.line + 1)))
+      (cond (eqb b 59)
+        (cond d.lim.refuse_extensions (fail d 7) (cond (full d) (fail d 9) (go d 3 d.n (d.line + 1))))
+        (cond (eqb b 10) (fail d 5) (fail d 1)))
+
+-- 3: a chunk extension, skipped up to CR: text bytes only, at most `max_line` in the line.
+abbrev pub next3 : St → ℕ → St
+next3 d b =
+    cond (eqb b 13) (go d 4 d.n d.line)
+      (cond (eqb b 10) (fail d 5)
+        (cond (text_byte b) (cond (full d) (fail d 9) (go d 3 d.n (d.line + 1))) (fail d 8)))
+
+-- 4: LF after the size line. Size 0 is the last chunk; otherwise the whole chunk must fit in
+-- what is left of `max_total`.
+abbrev pub next4 : St → ℕ → St
+next4 d b =
+    cond (eqb b 10)
+      (cond (eqb d.n 0) (go d 8 0 0)
+        (cond (ltb d.lim.max_total d.total || ltb (d.lim.max_total - d.total) d.n) (fail d 4) (go d 5 d.n 0)))
+      (fail d 6)
+
+-- 5: a data byte (emitted by `emit`).
+abbrev pub next5 : St → ℕ → St
+next5 d b = cond (eqb d.n 0 || leb d.lim.max_total d.total) (fail d 4) (data_byte d)
+
+-- 6, 7: CR LF after the data.
+abbrev pub next6 : St → ℕ → St
+next6 d b = cond (eqb b 13) (go d 7 0 0) (cond (eqb b 10) (fail d 5) (fail d 10))
+
+abbrev pub next7 : St → ℕ → St
+next7 d b = cond (eqb b 10) (go d 0 0 0) (fail d 6)
+
+-- 8: the start of a trailer line: CR ends the section; a token byte starts a field name.
+abbrev pub next8 : St → ℕ → St
+next8 d b =
+    cond (eqb b 13) (go d 12 0 0)
+      (cond (eqb b 10) (fail d 5)
+        (cond (is_ows b) (fail d 13)
+          (cond (is_token_byte b)
+            (cond d.lim.refuse_trailers (fail d 11)
+              (cond (leb d.lim.max_trailers d.count) (fail d 14) (begin_name d b)))
+            (fail d 12))))
+
+-- 9: the rest of the field name, up to `:`, which must not name a forbidden field.
+abbrev pub next9 : St → ℕ → St
+next9 d b =
+    cond (is_token_byte b) (cond (full d) (fail d 9) (grow_name d b))
+      (cond (eqb b 58)
+        (cond (forbidden_trailer d.name) (fail d 15) (cond (full d) (fail d 9) (go d 10 d.n (d.line + 1))))
+        (cond (eqb b 10) (fail d 5) (fail d 12)))
+
+-- 10: the field value, up to CR: text bytes only.
+abbrev pub next10 : St → ℕ → St
+next10 d b =
+    cond (eqb b 13) (go d 11 d.n d.line)
+      (cond (eqb b 10) (fail d 5)
+        (cond (text_byte b) (cond (full d) (fail d 9) (go d 10 d.n (d.line + 1))) (fail d 12)))
+
+-- 11: LF after a trailer line; 12: LF after the empty line that ends the body.
+abbrev pub next11 : St → ℕ → St
+next11 d b = cond (eqb b 10) (go d 8 0 0) (fail d 6)
+
+abbrev pub next12 : St → ℕ → St
+next12 d b = cond (eqb b 10) (go d 13 0 0) (fail d 6)
+
+-- One byte. Phase 13 (done) and 14 (refused), and any other, take nothing more.
+abbrev pub next : St → ℕ → St
+next d b =
+    cond (eqb d.phase 0) (next0 d b)
+      (cond (eqb d.phase 1) (next1 d b)
+        (cond (eqb d.phase 2) (next2 d b)
+          (cond (eqb d.phase 3) (next3 d b)
+            (cond (eqb d.phase 4) (next4 d b)
+              (cond (eqb d.phase 5) (next5 d b)
+                (cond (eqb d.phase 6) (next6 d b)
+                  (cond (eqb d.phase 7) (next7 d b)
+                    (cond (eqb d.phase 8) (next8 d b)
+                      (cond (eqb d.phase 9) (next9 d b)
+                        (cond (eqb d.phase 10) (next10 d b)
+                          (cond (eqb d.phase 11) (next11 d b)
+                            (cond (eqb d.phase 12) (next12 d b) d))))))))))))
+
+-- The body bytes one input byte yields: the byte itself in phase 5 (within the limit).
+abbrev pub emit5 : St → ℕ → List ℕ
+emit5 d b = cond (eqb d.n 0 || leb d.lim.max_total d.total) [] (b ∷ [])
+
+abbrev pub emit : St → ℕ → List ℕ
+emit d b = cond (eqb d.phase 5) (emit5 d b) []
+
+-- Done or refused: no input is taken any more.
+abbrev pub finished : St → Bool
+finished d = leb 13 d.phase
+
+-- The machine over a list of bytes, and what it emits.
+abbrev pub run : St → List ℕ → St
+run d [] = d
+run d (b ∷ rest) = run (next d b) rest
+
+abbrev pub emitted : St → List ℕ → List ℕ
+emitted d [] = []
+emitted d (b ∷ rest) = emit d b ++ emitted (next d b) rest
+
+-- A decoder at the start of a chunk-size line, `t` body bytes in, nothing else pending.
+abbrev pub ready : Limits → ℕ → St
+ready l t = record { lim = l; phase = 0; n = 0; line = 0; total = t; count = 0; error = 0; name = [] }
+
+-- A decoder that has finished a body of `t` bytes with no trailer fields.
+abbrev pub done : Limits → ℕ → St
+done l t = record { lim = l; phase = 13; n = 0; line = 0; total = t; count = 0; error = 0; name = [] }
+
+-- ---------------------------------------------------------------------------
+-- Part 2. The encoder
+-- ---------------------------------------------------------------------------
+
+-- `n` (below 2^32) as exactly 8 hex digits, upper case, leading zeros.
+abbrev pub hex8 : ℕ → List ℕ
+hex8 n =
+    hex_digit (n / 268435456 % 16) ∷ hex_digit (n / 16777216 % 16) ∷ hex_digit (n / 1048576 % 16)
+      ∷ hex_digit (n / 65536 % 16) ∷ hex_digit (n / 4096 % 16) ∷ hex_digit (n / 256 % 16)
+      ∷ hex_digit (n / 16 % 16) ∷ hex_digit (n % 16) ∷ []
+
+abbrev pub crlf : List ℕ
+crlf = 13 ∷ 10 ∷ []
+
+-- One chunk: its size in 8 hex digits, CR LF, the data, CR LF.
+abbrev pub frame : List ℕ → List ℕ
+frame c = hex8 (length c) ++ (crlf ++ (c ++ crlf))
+
+-- What the encoder writes for one slice: nothing for an empty one (an empty chunk would end
+-- the body), else its frame. Slices of 2^32 bytes or more are refused before this.
+abbrev pub chunk_bytes : List ℕ → List ℕ
+chunk_bytes c = cond (eqb (length c) 0) [] (frame c)
+
+-- The chunks of a list of slices.
+abbrev pub frames : List (List ℕ) → List ℕ
+frames [] = []
+frames (c ∷ rest) = chunk_bytes c ++ frames rest
+
+-- The last chunk and an empty trailer section: `0` CR LF CR LF.
+abbrev pub last_chunk : List ℕ
+last_chunk = 48 ∷ 13 ∷ 10 ∷ 13 ∷ 10 ∷ []
+
+-- The last chunk's own line, before any trailer field: `0` CR LF.
+abbrev pub last_head : List ℕ
+last_head = 48 ∷ 13 ∷ 10 ∷ []
+
+-- The concatenation of the slices.
+abbrev pub concat : List (List ℕ) → List ℕ
+concat [] = []
+concat (c ∷ rest) = c ++ concat rest
+
+-- Every slice is below 2^32 bytes and at most `m`.
+abbrev pub all_fit : ℕ → List (List ℕ) → Bool
+all_fit m [] = true
+all_fit m (c ∷ rest) = ltb (length c) 4294967296 && leb (length c) m && all_fit m rest
+
+-- A trailer field the encoder writes: a non-empty token name that is not forbidden (compared
+-- lower-cased), and a value of text bytes.
+abbrev pub all_token : List ℕ → Bool
+all_token [] = true
+all_token (b ∷ rest) = is_token_byte b && all_token rest
+
+abbrev pub all_text : List ℕ → Bool
+all_text [] = true
+all_text (b ∷ rest) = text_byte b && all_text rest
+
+abbrev pub lower_all : List ℕ → List ℕ
+lower_all [] = []
+lower_all (b ∷ rest) = lower b ∷ lower_all rest
+
+abbrev pub trailer_ok : List ℕ → List ℕ → Bool
+trailer_ok name value =
+    not (eqb (length name) 0) && all_token name && not (forbidden_trailer (lower_all name)) && all_text value
+
+-- `name: value` CR LF.
+abbrev pub trailer_line : List ℕ → List ℕ → List ℕ
+trailer_line name value = name ++ (58 ∷ 32 ∷ (value ++ crlf))

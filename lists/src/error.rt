@@ -1,0 +1,183 @@
+//! Typed errors with stable machine-readable codes. A code never changes meaning once
+//! published; tools and tests match on `code()`, people read `message()`.
+
+/// Why a declaration was refused by `ListBuilder::finish`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum DeclCode {
+    /// The list name is not `[a-z][a-z0-9_]*` (1 to 48 bytes).
+    BadName,
+    /// The entity index is not in the schema.
+    UnknownEntity,
+    /// A field index is not a field of the entity.
+    UnknownField,
+    /// The same field was named twice in one role.
+    Duplicate,
+    /// Filtering is declared on a Real or Blob field.
+    NotFilterable,
+    /// Sorting is declared on a nullable, Real or Blob field (keyset paging needs a total order).
+    NotSortable,
+    /// Search is declared on a field that is not Text.
+    NotSearchable,
+    /// More than `MAX_SEARCH` search fields.
+    TooManySearch,
+    /// Page sizes must satisfy 1 <= default <= max <= MAX_PAGE_SIZE.
+    PageBounds,
+    /// The tenant column is not a non-null Int field.
+    TenantField,
+    /// The tenant column is also declared filterable, sortable, searchable or the default sort.
+    TenantExposed,
+    /// A hidden field is also declared filterable, sortable or searchable.
+    HiddenExposed,
+    /// A filterable field's name is one of the reserved parameters (q, sort, size, after, page).
+    ReservedName,
+    /// The default sort names a field that is not declared sortable.
+    DefaultSort,
+    /// Nothing would be shown.
+    NoColumns,
+    /// A joined column's name is not an identifier, or repeats a field or another column.
+    JoinName,
+    /// A join's field is not a Ref to the entity of the list it reads through.
+    JoinTarget,
+    /// A join reads a list whose tenant rule differs from this list's (one scoped, one not).
+    JoinTenant,
+    /// A join names a field that the list it reads through does not show.
+    JoinNotShown,
+    /// More than `MAX_JOINS` joined columns.
+    TooManyJoins,
+    /// A format does not fit its field (money, fixed, date, duration need Int; labels need an
+    /// Enum and one non-empty label per name; a fixed scale is 1..=18), or a field has two.
+    FormatKind,
+    /// A money format names a currency that is not in the ISO table.
+    UnknownCurrency,
+    /// An aggregate declares no group, or more than `MAX_GROUPS`.
+    GroupCount,
+    /// A group field is Real or Blob, or a date bucket is declared on a field with no date format.
+    NotGroupable,
+    /// A sum names a field that is not an Int, or more than `MAX_SUMS` sums are declared.
+    NotSummable,
+    /// An aggregate groups or sums a field that the list it is declared over does not show
+    /// (a group may also be a Ref that the list shows through a join).
+    NotPermitted,
+}
+
+impl DeclCode {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            DeclCode::BadName => "lists.decl.bad_name",
+            DeclCode::UnknownEntity => "lists.decl.unknown_entity",
+            DeclCode::UnknownField => "lists.decl.unknown_field",
+            DeclCode::Duplicate => "lists.decl.duplicate",
+            DeclCode::NotFilterable => "lists.decl.not_filterable",
+            DeclCode::NotSortable => "lists.decl.not_sortable",
+            DeclCode::NotSearchable => "lists.decl.not_searchable",
+            DeclCode::TooManySearch => "lists.decl.too_many_search",
+            DeclCode::PageBounds => "lists.decl.page_bounds",
+            DeclCode::TenantField => "lists.decl.tenant_field",
+            DeclCode::TenantExposed => "lists.decl.tenant_exposed",
+            DeclCode::HiddenExposed => "lists.decl.hidden_exposed",
+            DeclCode::ReservedName => "lists.decl.reserved_name",
+            DeclCode::DefaultSort => "lists.decl.default_sort",
+            DeclCode::NoColumns => "lists.decl.no_columns",
+            DeclCode::JoinName => "lists.decl.join_name",
+            DeclCode::JoinTarget => "lists.decl.join_target",
+            DeclCode::JoinTenant => "lists.decl.join_tenant",
+            DeclCode::JoinNotShown => "lists.decl.join_not_shown",
+            DeclCode::TooManyJoins => "lists.decl.too_many_joins",
+            DeclCode::FormatKind => "lists.decl.format_kind",
+            DeclCode::UnknownCurrency => "lists.decl.unknown_currency",
+            DeclCode::GroupCount => "lists.decl.group_count",
+            DeclCode::NotGroupable => "lists.decl.not_groupable",
+            DeclCode::NotSummable => "lists.decl.not_summable",
+            DeclCode::NotPermitted => "lists.decl.not_permitted",
+        }
+    }
+}
+
+/// One problem with a declaration; `field` is the field index when there is one.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct DeclIssue {
+    pub code: DeclCode,
+    pub field: Option<usize>,
+}
+
+/// Why a query string was refused by `query::parse`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum QueryCode {
+    /// A key that names no declared parameter (also: a filter on an undeclared field).
+    UnknownParam,
+    /// A single-valued parameter given twice.
+    DuplicateParam,
+    /// Not a number, not `true`/`false`, not lowercase hex, or not a declared sort key.
+    Malformed,
+    /// An enum value that is not one of the field's names.
+    NotAllowed,
+    /// A number outside the field's bounds, or a page number or size outside its bounds.
+    OutOfRange,
+    /// A text value longer than the field (or `MAX_TERM` for search and prefix).
+    TooLong,
+    /// More than `MAX_IN` values for one field.
+    TooManyValues,
+    /// Both `after` and `page`.
+    PageConflict,
+}
+
+impl QueryCode {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            QueryCode::UnknownParam => "lists.query.unknown_param",
+            QueryCode::DuplicateParam => "lists.query.duplicate_param",
+            QueryCode::Malformed => "lists.query.malformed",
+            QueryCode::NotAllowed => "lists.query.not_allowed",
+            QueryCode::OutOfRange => "lists.query.out_of_range",
+            QueryCode::TooLong => "lists.query.too_long",
+            QueryCode::TooManyValues => "lists.query.too_many_values",
+            QueryCode::PageConflict => "lists.query.page_conflict",
+        }
+    }
+}
+
+/// One problem with a query string. `key` is the parameter's key (at most 64 bytes of it).
+#[derive(Drop, Clone)]
+pub struct QueryIssue {
+    pub code: QueryCode,
+    pub key: String,
+}
+
+/// Why a statement or cursor could not be made.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+#[total]
+pub enum ListError {
+    /// The declaration names a tenant column and no tenant was supplied.
+    TenantRequired,
+    /// A tenant was supplied but the declaration names no tenant column.
+    TenantUnsupported,
+    /// The tenant's account is above i64::MAX, so no row can belong to it.
+    TenantOutOfRange,
+    /// The cursor's seal does not verify, or it was made for another list or another sort.
+    BadCursor,
+    /// The declaration and the query come from different lists.
+    Mismatch,
+    /// A lookup was asked for no ids, or more than `MAX_LOOKUP`.
+    BadLookup,
+    /// A sum of an aggregate does not fit in i64; the aggregate is refused, never wrapped.
+    SumOverflow,
+}
+
+impl ListError {
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            ListError::TenantRequired => "lists.tenant_required",
+            ListError::TenantUnsupported => "lists.tenant_unsupported",
+            ListError::TenantOutOfRange => "lists.tenant_out_of_range",
+            ListError::BadCursor => "lists.bad_cursor",
+            ListError::Mismatch => "lists.mismatch",
+            ListError::BadLookup => "lists.bad_lookup",
+            ListError::SumOverflow => "lists.sum_overflow",
+        }
+    }
+}

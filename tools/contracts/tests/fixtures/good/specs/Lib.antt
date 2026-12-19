@@ -1,0 +1,13 @@
+-- Specs for the good fixture.
+
+from RattleGenerated.Prelude use Bool, List, cond, eqb, false, true, ℕ, ◌≡◌, ◌++◌, ◌∷◌, ◌&&◌
+
+abbrev pub escape_byte : ℕ → List ℕ
+escape_byte b = cond (eqb b 60) (38 ∷ 108 ∷ 116 ∷ 59 ∷ []) (b ∷ [])
+
+abbrev pub escape : List ℕ → List ℕ
+escape [] = []
+escape (b ∷ rest) = escape_byte b ++ escape rest
+
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57

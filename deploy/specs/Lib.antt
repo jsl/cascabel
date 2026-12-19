@@ -1,0 +1,106 @@
+-- Specs for crate `cascabel_deploy`. Contracts in src/*.rt name these as `specs.NAME`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, bit_or, cond, drop, eqb, false,
+    leb, length, ltb, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.cascabel_deploy.types use proxy-Cidr, proxy-Ipv4
+
+-- ---------------------------------------------------------------------------
+-- Arithmetic & list helpers
+-- ---------------------------------------------------------------------------
+
+abbrev pub sat_add64 : ℕ → ℕ → ℕ
+sat_add64 a b = min (a + b) (2 ^ 64 - 1)
+
+abbrev pub contains_nat : List ℕ → ℕ → Bool
+contains_nat [] target = false
+contains_nat (x ∷ rest) target = eqb x target || contains_nat rest target
+
+-- ---------------------------------------------------------------------------
+-- IPv4, CIDR, TrustedProxies, and Forwarded headers
+-- ---------------------------------------------------------------------------
+
+abbrev pub pack_ipv4 : ℕ → ℕ → ℕ → ℕ → ℕ
+pack_ipv4 a b c d =
+    bit_or (bit_or (bit_or ((a * 2 ^ 24) % 2 ^ 32) ((b * 2 ^ 16) % 2 ^ 32)) ((c * 2 ^ 8) % 2 ^ 32)) d
+
+-- Loop helper for `cidr_mask` from step `i` with current `mask` and `bit`.
+abbrev pub cidr_mask_from : ℕ → ℕ → ℕ → ℕ → ℕ
+cidr_mask_from zero prefix_len mask bit = mask
+cidr_mask_from (suc rem) prefix_len mask bit = cidr_mask_from rem prefix_len (bit_or mask bit) (bit / 2)
+
+abbrev pub cidr_mask : ℕ → ℕ
+cidr_mask prefix_len = cidr_mask_from prefix_len prefix_len 0 (2 ^ 31)
+
+abbrev pub cidr_matches : proxy-Cidr → proxy-Ipv4 → Bool
+cidr_matches cidr ip = eqb (bit_and ip.addr cidr.mask) (bit_and cidr.network cidr.mask)
+
+abbrev pub is_trusted : List proxy-Cidr → proxy-Ipv4 → Bool
+is_trusted [] ip = false
+is_trusted (c ∷ rest) ip = cidr_matches c ip || is_trusted rest ip
+
+abbrev pub ipv4_char : ℕ → Bool
+ipv4_char b = (leb 48 b && leb b 57) || eqb b 46
+
+abbrev pub all_ipv4_chars : List ℕ → Bool
+all_ipv4_chars [] = true
+all_ipv4_chars (b ∷ rest) = ipv4_char b && all_ipv4_chars rest
+
+abbrev pub is_https_proto : List ℕ → Bool
+is_https_proto (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) =
+    (eqb b0 104 || eqb b0 72)
+      && (eqb b1 116 || eqb b1 84)
+      && (eqb b2 116 || eqb b2 84)
+      && (eqb b3 112 || eqb b3 80)
+      && (eqb b4 115 || eqb b4 83)
+is_https_proto _ = false
+
+abbrev pub opt_is_https : Option (List ℕ) → Bool
+opt_is_https None = false
+opt_is_https (Some bs) = cond (leb (length bs) 32) (is_https_proto bs) false
+
+abbrev pub host_byte_ok : ℕ → Bool
+host_byte_ok b =
+    ltb 32 b && ltb b 127
+      && not (eqb b 44) && not (eqb b 47) && not (eqb b 63)
+      && not (eqb b 64) && not (eqb b 92) && not (eqb b 35)
+
+abbrev pub all_host_bytes : List ℕ → Bool
+all_host_bytes [] = true
+all_host_bytes (b ∷ rest) = host_byte_ok b && all_host_bytes rest
+
+abbrev pub valid_host_bytes : List ℕ → Bool
+valid_host_bytes bs = leb 1 (length bs) && leb (length bs) 255 && all_host_bytes bs
+
+abbrev pub eq_bytes : List ℕ → List ℕ → Bool
+eq_bytes [] [] = true
+eq_bytes (x ∷ xs) (y ∷ ys) = eqb x y && eq_bytes xs ys
+eq_bytes _ _ = false
+
+abbrev pub host_matches : Option (List ℕ) → Option (List ℕ) → Bool
+host_matches None None = true
+host_matches None (Some _) = false
+host_matches (Some bs) None = not (valid_host_bytes bs)
+host_matches (Some bs) (Some out) = valid_host_bytes bs && eq_bytes bs out
+
+abbrev pub first_untrusted : List proxy-Cidr → proxy-Ipv4 → List proxy-Ipv4 → proxy-Ipv4
+first_untrusted blocks peer [] = peer
+first_untrusted blocks peer (ip ∷ rest) = cond (is_trusted blocks ip) (first_untrusted blocks peer rest) ip
+
+-- ---------------------------------------------------------------------------
+-- Backup retention
+-- ---------------------------------------------------------------------------
+
+abbrev pub sorted_asc : List ℕ → Bool
+sorted_asc [] = true
+sorted_asc (x ∷ []) = true
+sorted_asc (x ∷ y ∷ rest) = leb x y && sorted_asc (y ∷ rest)
+
+abbrev pub iota_range : ℕ → ℕ → List ℕ
+iota_range start zero = []
+iota_range start (suc n) = start ∷ iota_range (suc start) n
+
+abbrev pub expired_indices : ℕ → ℕ → List ℕ
+expired_indices len keep = cond (leb len keep) [] (iota_range 0 (len - keep))

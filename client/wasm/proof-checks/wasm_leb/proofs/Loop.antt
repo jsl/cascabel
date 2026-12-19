@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Loop ⦃this_target : ThisTarget⦄ where
+from Rattle.wasm_leb.crate.needs use leb_u32-loop-more-preserved-goal
+from Rattle.wasm_leb.specs use leb_step, and127, or128
+from RattleGenerated.Prelude use ◌%◌
+
+pub leb_u32-loop-more-preserved {𝓁} : leb_u32-loop-more-preserved-goal {𝓁}
+leb_u32-loop-more-preserved known =
+    grind (leb_step known.args.out.old known.loop-more.out known.loop-more.x known.args.v
+             (known.loop-more.invariant.0 known.loop-more-test.is),
+           and127 known.loop-more.x, or128 (known.loop-more.x % 128))

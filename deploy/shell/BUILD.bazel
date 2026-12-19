@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The deployment shell (src/lib.rs, Rust dialect): HTTP request/response adapters
+# (`extract_client`, `livez_response`, `readyz_response`), `DrainCoordinator`, and
+# atomic SQLite backup + retention pruning (`sqlite_backup`). Tested, not proved
+# for functional correctness (proved safe by Rattle's Rust dialect, 0 axioms).
+rattle_library(
+    name = "cascabel_deploy_shell",
+    deps = [
+        "//core:cascabel_core",
+        "//deploy:cascabel_deploy",
+        "//json:cascabel_json",
+        "//observe:cascabel_observe",
+        "//observe/shell:cascabel_observe_shell",
+        "//server:cascabel",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,160 @@
+-- Loop invariants and measures for crate `cascabel_files`. What a build checked of them is in
+-- ../PROOF-STATUS.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_files.crate.given use
+    push_all-given, matches_at-given, find-given, copy_range-given, matches_ci-given, paths-hex_encode-given,
+    paths-impl-Digest-from_hex-given, paths-root_ok-given, names-is_field_name-given, names-display_name-given, kinds-no_controls-given,
+    multipart-all_bchars-given, multipart-skip_ws-given, multipart-scan_token-given, multipart-scan_quoted-given, multipart-parse_params-given, multipart-boundary_of-given,
+    multipart-parse_line-given, multipart-next_part-given, multipart-parse-given, uploads-impl-Uploads-with_text_fields-given, uploads-impl-Uploads-limits-given
+from Rattle.cascabel_files.specs use
+    is_prefix, hex, root_chars, all_safe, first_not_dot, all_bchar, no_controls as no_controls_spec, root_ok as root_ok_spec
+
+abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
+push_all = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub matches_at {𝓁} : matches_at-given {𝓁, _}
+matches_at = record {
+  loop-k = λ now. (now.m ≡ length now.pat.now) × (now.k ≤ now.m) × (now.at + now.m ≤ length now.buf.now)
+    × (is_prefix now.pat.now (drop now.at now.buf.now) ≡ is_prefix (drop now.k now.pat.now) (drop (now.at + now.k) now.buf.now));
+  loop-k-measure = λ now. now.m - now.k;
+}
+
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-n = λ now. (now.m ≡ length now.pat.now) × (now.n ≡ length now.buf.now) × (now.from ≤ now.i) × (now.i ≤ now.n)
+    × (0 < now.m)
+    × ((j : ℕ) → now.from ≤ j → j < now.i → is_prefix now.pat.now (drop j now.buf.now) ≡ false);
+  loop-n-measure = λ now. now.n - now.i;
+}
+
+abbrev pub copy_range {𝓁} : copy_range-given {𝓁, _}
+copy_range = record {
+  loop-i = λ now. (now.i ≤ now.e) × (now.e ≤ length now.xs.now);
+  loop-i-measure = λ now. now.e - now.i;
+}
+
+abbrev pub matches_ci {𝓁} : matches_ci-given {𝓁, _}
+matches_ci = record {
+  loop-k = λ now. (now.m ≡ length now.word.now) × (now.k ≤ now.m) × (now.at + now.m ≤ length now.xs.now);
+  loop-k-measure = λ now. now.m - now.k;
+}
+
+abbrev pub paths-hex_encode {𝓁} : paths-hex_encode-given {𝓁, _}
+paths-hex_encode = record {
+  loop-b = λ now. now.out ++ hex now.b-iterator ≡ hex now.bytes.now;
+}
+
+abbrev pub paths-impl-Digest-from_hex {𝓁} : paths-impl-Digest-from_hex-given {𝓁, _}
+paths-impl-Digest-from_hex = record {
+  loop-i = λ now. (now.i ≤ 32) × (length now.bytes ≡ now.i) × (length now.text.now ≡ 64);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub paths-root_ok {𝓁} : paths-root_ok-given {𝓁, _}
+paths-root_ok = record {
+  loop-i = λ now. (now.n ≡ length now.path.now) × (now.i ≤ now.n)
+    × (root_ok_spec now.path.now ≡ root_chars now.path.now)
+    × (root_chars now.path.now ≡ root_chars (drop now.i now.path.now));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub names-is_field_name {𝓁} : names-is_field_name-given {𝓁, _}
+names-is_field_name = record {
+  loop-b = λ now. (0 < length now.name.now) × (length now.name.now ≤ 64)
+    × (all_safe now.name.now ≡ all_safe now.b-iterator);
+}
+
+abbrev pub names-display_name {𝓁} : names-display_name-given {𝓁, _}
+names-display_name = record {
+  loop-i = λ now. (now.n ≡ length now.client.now) × (now.i ≤ now.n) × (now.start ≤ now.i);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now. (now.n ≡ length now.client.now) × (now.j ≤ now.n) × (length now.out ≤ 100)
+    × (all_safe now.out ≡ true) × (first_not_dot now.out ≡ true);
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub kinds-no_controls {𝓁} : kinds-no_controls-given {𝓁, _}
+kinds-no_controls = record {
+  loop-b = λ now. no_controls_spec now.xs.now ≡ no_controls_spec now.b-iterator;
+}
+
+abbrev pub multipart-all_bchars {𝓁} : multipart-all_bchars-given {𝓁, _}
+multipart-all_bchars = record {
+  loop-b = λ now. all_bchar now.xs.now ≡ all_bchar now.b-iterator;
+}
+
+abbrev pub multipart-skip_ws {𝓁} : multipart-skip_ws-given {𝓁, _}
+multipart-skip_ws = record {
+  loop-k = λ now. (now.i ≤ now.k) × (now.k ≤ length now.v.now);
+  loop-k-measure = λ now. length now.v - now.k;
+}
+
+abbrev pub multipart-scan_token {𝓁} : multipart-scan_token-given {𝓁, _}
+multipart-scan_token = record {
+  loop-k = λ now. (now.i ≤ now.k) × (now.k ≤ length now.v.now);
+  loop-k-measure = λ now. length now.v - now.k;
+}
+
+abbrev pub multipart-scan_quoted {𝓁} : multipart-scan_quoted-given {𝓁, _}
+multipart-scan_quoted = record {
+  loop-k = λ now. (now.i ≤ now.k) × (now.k ≤ length now.v.now);
+  loop-k-measure = λ now. length now.v - now.k;
+}
+
+abbrev pub multipart-parse_params {𝓁} : multipart-parse_params-given {𝓁, _}
+multipart-parse_params = record {
+  loop-k = λ now. (now.n ≡ length now.v.now) × (now.k ≤ now.n);
+  loop-k-measure = λ now. now.n - now.k;
+  loop-j = λ now. (now.n ≡ length now.v.now) × (now.k ≤ now.n) × (now.j ≤ now.ne) × (now.ne ≤ now.n);
+  loop-j-measure = λ now. now.ne - now.j;
+}
+
+abbrev pub multipart-boundary_of {𝓁} : multipart-boundary_of-given {𝓁, _}
+multipart-boundary_of = record {
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub multipart-parse_line {𝓁} : multipart-parse_line-given {𝓁, _}
+multipart-parse_line = record {
+  loop-i = λ now. (now.n ≡ length now.line.now) × (now.i ≤ now.n) × (now.colon ≤ now.n);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-p = λ now. ⊤;
+}
+
+abbrev pub multipart-next_part {𝓁} : multipart-next_part-given {𝓁, _}
+multipart-next_part = record {
+  loop-n = λ now. (now.n ≡ length now.buf.now) × (now.at ≤ now.p) × (now.p ≤ now.n)
+    × (now.p ≤ now.at + now.limits.now.max_header_bytes) × (now.crlf ≡ 13 ∷ 10 ∷ []);
+  loop-n-measure = λ now. now.n - now.p;
+}
+
+abbrev pub multipart-parse {𝓁} : multipart-parse-given {𝓁, _}
+multipart-parse = record {
+  loop-at = λ now. (now.n ≡ length now.buf.now) × (length now.parts ≤ now.limits.now.max_parts);
+  loop-at-measure = λ now. now.n - now.at;
+}
+
+abbrev pub uploads-impl-Uploads-with_text_fields {𝓁} : uploads-impl-Uploads-with_text_fields-given {𝓁, _}
+uploads-impl-Uploads-with_text_fields = record {
+  loop-i = λ now. (now.n ≡ length now.decls.now) × (now.i ≤ now.n) × (now.n ≤ 32) × (length now.kept ≤ now.i)
+    × (now.count ≤ 64) × (now.max_bytes ≤ 65536);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now. (now.n ≡ length now.decls.now) × (now.i < now.n) × (now.n ≤ 32) × (length now.kept ≤ now.i)
+    × (now.j ≤ now.i) × (now.count ≤ 64) × (now.max_bytes ≤ 65536);
+  loop-j-measure = λ now. now.i - now.j;
+}
+
+abbrev pub uploads-impl-Uploads-limits {𝓁} : uploads-impl-Uploads-limits-given {𝓁, _}
+uploads-impl-Uploads-limits = record {
+  loop-d = λ now. ⊤;
+}

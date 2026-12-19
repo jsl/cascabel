@@ -1,0 +1,288 @@
+-- Specs for crate `cascabel_authz`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, byte strings are `List ℕ`. What the proved build checks
+-- against these is listed in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.cascabel_authz.types use Rule, Subject, Target, Opened
+from Rattle.core.specs.Numbers.Bits use rotate_right
+from native.List use replicate, set, drop, take
+
+-- ---------------------------------------------------------------------------
+-- The decision (docs/access-control.md §2): allow-only rules, closed over accounts,
+-- deny by default.
+-- ---------------------------------------------------------------------------
+
+-- A rule grants a target to a subject: same resource and action; the rule's role is the
+-- subject's or any (255); and an owner-only rule needs an owned target owned by the subject.
+abbrev pub grants : Rule → Subject → Target → Bool
+grants r s t =
+    eqb r.resource t.resource && eqb r.action t.action
+      && (eqb r.role 255 || eqb r.role s.role)
+      && (not r.owner_only || (ltb 0 t.owner && eqb s.principal t.owner))
+
+abbrev pub any_grants : List Rule → Subject → Target → Bool
+any_grants [] s t = false
+any_grants (r ∷ rest) s t = grants r s t || any_grants rest s t
+
+-- Allowed: the subject's account is the target's, and some rule grants. No rule can
+-- grant across accounts, and an empty policy allows nothing.
+abbrev pub allowed : List Rule → Subject → Target → Bool
+allowed rules s t = eqb s.account t.account && any_grants rules s t
+
+-- ---------------------------------------------------------------------------
+-- Hex (lowercase)
+-- ---------------------------------------------------------------------------
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit v = cond (ltb v 10) (48 + v) (87 + v)
+
+abbrev pub hex_value : ℕ → ℕ
+hex_value c = cond (leb 48 c && leb c 57) (c - 48) (cond (leb 97 c && leb c 102) (c - 87) 16)
+
+abbrev pub hex : List ℕ → List ℕ
+hex [] = []
+hex (b ∷ rest) = hex_digit (b / 16) ∷ hex_digit (b % 16) ∷ hex rest
+
+abbrev pub is_hex_byte : ℕ → Bool
+is_hex_byte c = (leb 48 c && leb c 57) || (leb 97 c && leb c 102)
+
+abbrev pub hex_ok : List ℕ → Bool
+hex_ok [] = true
+hex_ok (c ∷ []) = false
+hex_ok (c ∷ d ∷ rest) = is_hex_byte c && is_hex_byte d && hex_ok rest
+
+abbrev pub hex_decode_spec : List ℕ → Option (List ℕ)
+hex_decode_spec [] = Some []
+hex_decode_spec (c ∷ []) = None
+hex_decode_spec (c ∷ d ∷ rest) =
+    cond (is_hex_byte c && is_hex_byte d)
+      (elim (hex_decode_spec rest) [
+        | Some bs ↦ Some ((hex_value c * 16 + hex_value d) ∷ bs)
+        | None ↦ None
+      ])
+      None
+
+-- ---------------------------------------------------------------------------
+-- Big-endian numbers and the session payload
+-- ---------------------------------------------------------------------------
+
+abbrev pub be4 : ℕ → List ℕ
+be4 w = w / 16777216 ∷ w / 65536 % 256 ∷ w / 256 % 256 ∷ w % 256 ∷ []
+
+abbrev pub be8 : ℕ → List ℕ
+be8 n =
+    n / 72057594037927936 ∷ n / 281474976710656 % 256 ∷ n / 1099511627776 % 256 ∷ n / 4294967296 % 256
+      ∷ n / 16777216 % 256 ∷ n / 65536 % 256 ∷ n / 256 % 256 ∷ n % 256 ∷ []
+
+-- Version 1, the 16-byte nonce, principal, account, role, expiry.
+abbrev pub session_bytes : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+session_bytes nonce principal account role expires =
+    1 ∷ (nonce ++ (be8 principal ++ (be8 account ++ (role ∷ be8 expires))))
+
+-- ---------------------------------------------------------------------------
+-- Constant-time comparison: the number of positions where two lists differ
+-- ---------------------------------------------------------------------------
+
+abbrev pub mismatches : List ℕ → List ℕ → ℕ
+mismatches [] [] = 0
+mismatches [] (y ∷ ys) = 0
+mismatches (x ∷ xs) [] = 0
+mismatches (x ∷ xs) (y ∷ ys) = cond (eqb x y) 0 1 + mismatches xs ys
+
+-- ---------------------------------------------------------------------------
+-- SHA-256 (FIPS 180-4 §6.2), HMAC-SHA-256, PBKDF2, unseal, sessions, passwords
+-- ---------------------------------------------------------------------------
+
+abbrev pub elem0 : List ℕ → ℕ → ℕ
+elem0 [] i = 0
+elem0 (x ∷ xs) zero = x
+elem0 (x ∷ xs) (suc i) = elem0 xs i
+
+unfoldable pub sha256_k : List ℕ
+sha256_k =
+    1116352408 ∷ 1899447441 ∷ 3049323471 ∷ 3921009573 ∷ 961987163 ∷ 1508970993 ∷ 2453635748 ∷ 2870763221
+      ∷ 3624381080 ∷ 310598401 ∷ 607225278 ∷ 1426881987 ∷ 1925078388 ∷ 2162078206 ∷ 2614888103 ∷ 3248222580
+      ∷ 3835390401 ∷ 4022224774 ∷ 264347078 ∷ 604807628 ∷ 770255983 ∷ 1249150122 ∷ 1555081692 ∷ 1996064986
+      ∷ 2554220882 ∷ 2821834349 ∷ 2952996808 ∷ 3210313671 ∷ 3336571891 ∷ 3584528711 ∷ 113926993 ∷ 338241895
+      ∷ 666307205 ∷ 773529912 ∷ 1294757372 ∷ 1396182291 ∷ 1695183700 ∷ 1986661051 ∷ 2177026350 ∷ 2456956037
+      ∷ 2730485921 ∷ 2820302411 ∷ 3259730800 ∷ 3345764771 ∷ 3516065817 ∷ 3600352804 ∷ 4094571909 ∷ 275423344
+      ∷ 430227734 ∷ 506948616 ∷ 659060556 ∷ 883997877 ∷ 958139571 ∷ 1322822218 ∷ 1537002063 ∷ 1747873779
+      ∷ 1955562222 ∷ 2024104815 ∷ 2227730452 ∷ 2361852424 ∷ 2428436474 ∷ 2756734187 ∷ 3204031479 ∷ 3329325298 ∷ []
+
+abbrev pub sha256_iv : List ℕ
+sha256_iv =
+    1779033703 ∷ 3144134277 ∷ 1013904242 ∷ 2773480762 ∷ 1359893119 ∷ 2600822924 ∷ 528734635 ∷ 1541459225 ∷ []
+
+abbrev pub word32 : List ℕ → ℕ → ℕ
+word32 bs i =
+    bit_or (bit_or (bit_or ((elem0 bs i * 2 ^ 24) % 2 ^ 32) ((elem0 bs (i + 1) * 2 ^ 16) % 2 ^ 32))
+                   ((elem0 bs (i + 2) * 2 ^ 8) % 2 ^ 32))
+           (elem0 bs (i + 3))
+
+abbrev pub sha256_w1_step : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+sha256_w1_step w bs at t = set w t (word32 bs (at + 4 * t))
+
+abbrev pub sha256_w1_run : ℕ → ℕ → List ℕ → List ℕ → ℕ → List ℕ
+sha256_w1_run zero t w bs at = w
+sha256_w1_run (suc k) t w bs at = sha256_w1_run k (suc t) (sha256_w1_step w bs at t) bs at
+
+abbrev pub sha256_w2_step : List ℕ → ℕ → List ℕ
+sha256_w2_step w t =
+    let x = elem0 w (t - 15) in
+    let y = elem0 w (t - 2) in
+    let s0 = bit_xor (bit_xor (rotate_right 32 x 7) (rotate_right 32 x 18)) (x / 8) in
+    let s1 = bit_xor (bit_xor (rotate_right 32 y 17) (rotate_right 32 y 19)) (y / 1024) in
+    set w t ((((elem0 w (t - 16) + s0) % 2 ^ 32 + elem0 w (t - 7)) % 2 ^ 32 + s1) % 2 ^ 32)
+
+abbrev pub sha256_w2_run : ℕ → ℕ → List ℕ → List ℕ
+sha256_w2_run zero t w = w
+sha256_w2_run (suc k) t w = sha256_w2_run k (suc t) (sha256_w2_step w t)
+
+abbrev pub sha256_r_run : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → List ℕ
+sha256_r_run zero r a b c d e f g k w h =
+    (elem0 h 0 + a) % 2 ^ 32 ∷ (elem0 h 1 + b) % 2 ^ 32 ∷ (elem0 h 2 + c) % 2 ^ 32 ∷ (elem0 h 3 + d) % 2 ^ 32
+      ∷ (elem0 h 4 + e) % 2 ^ 32 ∷ (elem0 h 5 + f) % 2 ^ 32 ∷ (elem0 h 6 + g) % 2 ^ 32 ∷ (elem0 h 7 + k) % 2 ^ 32 ∷ []
+sha256_r_run (suc n) r a b c d e f g k w h =
+    let s1 = bit_xor (bit_xor (rotate_right 32 e 6) (rotate_right 32 e 11)) (rotate_right 32 e 25) in
+    let ch = bit_xor (bit_and e f) (bit_and (2 ^ 32 - 1 - e) g) in
+    let t1 = ((((k + s1) % 2 ^ 32 + ch) % 2 ^ 32 + elem0 sha256_k r) % 2 ^ 32 + elem0 w r) % 2 ^ 32 in
+    let s0 = bit_xor (bit_xor (rotate_right 32 a 2) (rotate_right 32 a 13)) (rotate_right 32 a 22) in
+    let maj = bit_xor (bit_xor (bit_and a b) (bit_and a c)) (bit_and b c) in
+    let t2 = (s0 + maj) % 2 ^ 32 in
+    sha256_r_run n (suc r) ((t1 + t2) % 2 ^ 32) a b c ((d + t1) % 2 ^ 32) e f g w h
+
+unfoldable pub sha256_block : List ℕ → List ℕ → ℕ → List ℕ
+sha256_block h bs at =
+    let w = sha256_w2_run 48 16 (sha256_w1_run 16 0 (replicate 64 0) bs at) in
+    sha256_r_run 64 0 (elem0 h 0) (elem0 h 1) (elem0 h 2) (elem0 h 3) (elem0 h 4) (elem0 h 5) (elem0 h 6) (elem0 h 7) w h
+
+abbrev pub zeros_list : ℕ → List ℕ
+zeros_list zero = []
+zeros_list (suc n) = 0 ∷ zeros_list n
+
+abbrev pub sha256_pad : ℕ → List ℕ → List ℕ
+sha256_pad prior msg =
+    let rest = (length msg + 1) % 64 in
+    let zeros = cond (leb rest 56) (56 - rest) (120 - rest) in
+    let bits = (((prior + length msg) % 2 ^ 64) * 8) % 2 ^ 64 in
+    msg ++ (128 ∷ zeros_list zeros ++ be8 bits)
+
+abbrev pub sha256_blocks_run : ℕ → List ℕ → List ℕ → ℕ → List ℕ
+sha256_blocks_run zero h padded at = h
+sha256_blocks_run (suc k) h padded at = sha256_blocks_run k (sha256_block h padded at) padded (at + 64)
+
+unfoldable pub sha256_absorb : List ℕ → ℕ → List ℕ → List ℕ
+sha256_absorb h prior msg =
+    let padded = sha256_pad prior msg in
+    sha256_blocks_run (length padded / 64) h padded 0
+
+unfoldable pub digest_bytes : List ℕ → List ℕ
+digest_bytes h =
+    be4 (elem0 h 0) ++ be4 (elem0 h 1) ++ be4 (elem0 h 2) ++ be4 (elem0 h 3)
+      ++ be4 (elem0 h 4) ++ be4 (elem0 h 5) ++ be4 (elem0 h 6) ++ be4 (elem0 h 7)
+
+unfoldable pub sha256 : List ℕ → List ℕ
+sha256 msg = digest_bytes (sha256_absorb sha256_iv 0 msg)
+
+abbrev pub xor_const : ℕ → List ℕ → List ℕ
+xor_const c [] = []
+xor_const c (b ∷ rest) = bit_xor b c ∷ xor_const c rest
+
+abbrev pub hmac_key_block : List ℕ → List ℕ
+hmac_key_block key =
+    cond (ltb 64 (length key))
+      (sha256 key ++ zeros_list 32)
+      (key ++ zeros_list (64 - length key))
+
+unfoldable pub hmac_inner : List ℕ → List ℕ
+hmac_inner key = sha256_block sha256_iv (xor_const 54 (hmac_key_block key)) 0
+
+unfoldable pub hmac_outer : List ℕ → List ℕ
+hmac_outer key = sha256_block sha256_iv (xor_const 92 (hmac_key_block key)) 0
+
+unfoldable pub hmac_tag_states : List ℕ → List ℕ → List ℕ → List ℕ
+hmac_tag_states inner outer msg =
+    digest_bytes (sha256_absorb outer 64 (digest_bytes (sha256_absorb inner 64 msg)))
+
+unfoldable pub hmac_sha256 : List ℕ → List ℕ → List ℕ
+hmac_sha256 key msg = hmac_tag_states (hmac_inner key) (hmac_outer key) msg
+
+abbrev pub eq_bytes : List ℕ → List ℕ → Bool
+eq_bytes [] [] = true
+eq_bytes [] (y ∷ ys) = false
+eq_bytes (x ∷ xs) [] = false
+eq_bytes (x ∷ xs) (y ∷ ys) = eqb x y && eq_bytes xs ys
+
+unfoldable pub unseal_token : List ℕ → List ℕ → List ℕ → Option (List ℕ)
+unseal_token inner outer token =
+    elim (hex_decode_spec token) [
+      | None ↦ None
+      | Some bytes ↦
+          cond (ltb (length bytes) 32) None
+            (let payload = take (length bytes - 32) bytes in
+             let tag = drop (length bytes - 32) bytes in
+             cond (eq_bytes (hmac_tag_states inner outer payload) tag) (Some payload) None)
+    ]
+
+abbrev pub read_be32_at : List ℕ → ℕ → ℕ
+read_be32_at b at =
+    elem0 b at * 16777216 + elem0 b (at + 1) * 65536 + elem0 b (at + 2) * 256 + elem0 b (at + 3)
+
+abbrev pub read_be64_at : List ℕ → ℕ → ℕ
+read_be64_at b at =
+    elem0 b at * 72057594037927936 + elem0 b (at + 1) * 281474976710656
+      + elem0 b (at + 2) * 1099511627776 + elem0 b (at + 3) * 4294967296
+      + elem0 b (at + 4) * 16777216 + elem0 b (at + 5) * 65536
+      + elem0 b (at + 6) * 256 + elem0 b (at + 7)
+
+unfoldable pub open_session_spec : List ℕ → List ℕ → List ℕ → ℕ → Option Opened
+open_session_spec inner outer cookie now =
+    cond (not (eqb (length cookie) 148)) None
+      (elim (unseal_token inner outer cookie) [
+        | None ↦ None
+        | Some p ↦
+            cond (not (eqb (length p) 42) || not (eqb (elem0 p 0) 1)) None
+              (let nonce = take 16 (drop 1 p) in
+               let principal = read_be64_at p 17 in
+               let account = read_be64_at p 25 in
+               let role = elem0 p 33 in
+               let expires = read_be64_at p 34 in
+               cond (eqb principal 0 || leb expires now) None
+                 (Some (record { subject = record { principal = principal; account = account; role = role }; nonce = nonce; expires = expires })))
+      ])
+
+abbrev pub xor_bytes : List ℕ → List ℕ → List ℕ
+xor_bytes [] ys = []
+xor_bytes (x ∷ xs) [] = []
+xor_bytes (x ∷ xs) (y ∷ ys) = bit_xor x y ∷ xor_bytes xs ys
+
+abbrev pub pbkdf2_run : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+pbkdf2_run zero inner outer u t = t
+pbkdf2_run (suc k) inner outer u t =
+    let u' = hmac_tag_states inner outer u in
+    pbkdf2_run k inner outer u' (xor_bytes t u')
+
+unfoldable pub pbkdf2_sha256 : List ℕ → List ℕ → ℕ → List ℕ
+pbkdf2_sha256 password salt iterations =
+    let inner = hmac_inner password in
+    let outer = hmac_outer password in
+    let u0 = hmac_tag_states inner outer (salt ++ (0 ∷ 0 ∷ 0 ∷ 1 ∷ [])) in
+    pbkdf2_run (iterations - 1) inner outer u0 u0
+
+unfoldable pub verify_password_spec : List ℕ → List ℕ → Bool
+verify_password_spec stored attempt =
+    cond (not (eqb (length stored) 106)) false
+      (elim (hex_decode_spec stored) [
+        | None ↦ false
+        | Some b ↦
+            cond (not (eqb (length b) 53) || not (eqb (elem0 b 0) 1)) false
+              (let iters = read_be32_at b 1 in
+               cond (ltb iters 600000 || ltb 10000000 iters) false
+                 (let salt = drop 5 (take 21 b) in
+                  let key = drop 21 b in
+                  eq_bytes (pbkdf2_sha256 attempt salt iters) key))
+      ])

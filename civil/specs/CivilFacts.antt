@@ -1,0 +1,215 @@
+-- Lemmas about the civil-date specs alone (no Rattle goal): closed forms of `days_in_years`
+-- (400-year cycle) and `days_in_months` (Hinnant's month table), `days_of` in Hinnant's
+-- March-based terms, and that `days_of` is injective on real dates. Also checked standalone by
+-- scripts/check-specs.sh.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, sym, ap, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.cascabel_civil.specs.Calendar use week_one, weekday, is_valid_date, is_real_date, is_leap, days_in_year, days_in_years, days_in_month, days_in_months, days_of
+
+-- 1 for a leap year, 0 otherwise, without a test.
+abbrev pub leap_num : ℕ → ℕ
+leap_num y = ((y + 4) / 4 - (y + 3) / 4) + ((y + 400) / 400 - (y + 399) / 400) - ((y + 100) / 100 - (y + 99) / 100)
+
+pub leap_split : (y : ℕ) → ((is_leap y ≡ true) × (leap_num y ≡ 1)) ⊎ ((is_leap y ≡ false) × (leap_num y ≡ 0))
+leap_split y = grind
+
+-- Days from 0000-01-01 to y-01-01 (proleptic Gregorian, year 0 a leap year).
+abbrev pub jan1 : ℕ → ℕ
+jan1 y = 365 * y + (y + 3) / 4 - (y + 99) / 100 + (y + 399) / 400
+
+pub year_length : (y : ℕ) → days_in_year y ≡ 365 + leap_num y
+year_length y = grind (leap_split y)
+
+pub years_closed : (a n : ℕ) → days_in_years a n + jan1 a ≡ jan1 (a + n)
+years_closed a zero = omega
+years_closed a (suc n) = omega (year_length a, years_closed (a + 1) n)
+
+-- Months 1..k of a year, k ≤ 11, as Hinnant's table: March-based months count (153 m + 2) / 5.
+pub feb : (y : ℕ) → days_in_month y 2 ≡ 28 + leap_num y
+feb y = grind (leap_split y)
+
+-- The days before month m (1..12), in Hinnant's March-based form: (153 m' + 2) / 5 days precede
+-- March-based month m', and January and February belong to the year before.
+pub months_hinnant : (y m : ℕ) → 1 ≤ m → m ≤ 12 →
+  ((m ≤ 2) × (days_in_months y (m - 1) + 306 ≡ (153 * (m + 9) + 2) / 5))
+  ⊎ ((2 < m) × (days_in_months y (m - 1) ≡ 59 + leap_num y + (153 * (m - 3) + 2) / 5))
+months_hinnant y zero lo hi = absurd omega
+months_hinnant y (suc zero) lo hi = inl (omega, omega (feb y))
+months_hinnant y (suc (suc zero)) lo hi = inl (omega, omega (feb y))
+months_hinnant y (suc (suc (suc zero))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc zero)))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc zero))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc zero)))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc (suc zero))))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) lo hi = inr (omega, omega (feb y))
+months_hinnant y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))))))) lo hi = absurd omega
+
+-- Days from 0000-03-01 to y-03-01: Hinnant's era * 146097 + day of era, before its day of year.
+abbrev pub march1 : ℕ → ℕ
+march1 y = 365 * y + y / 4 - y / 100 + y / 400
+
+-- `days_of` in Hinnant's terms: the year starts on March 1, so January and February count from
+-- the March 1 of the year before. 306 is 0001-01-01 counted from 0000-03-01.
+pub days_of_hinnant : (year month day : ℕ) → 1 ≤ year → 1 ≤ month → month ≤ 12 → 1 ≤ day →
+  ((month ≤ 2) × (days_of year month day + 306 ≡ march1 (year - 1) + ((153 * (month + 9) + 2) / 5 + day - 1)))
+  ⊎ ((2 < month) × (days_of year month day + 306 ≡ march1 year + ((153 * (month - 3) + 2) / 5 + day - 1)))
+days_of_hinnant year month day y0 m0 m1 d0 =
+  let years : days_in_years 1 (year - 1) + jan1 1 ≡ jan1 year =
+    years_closed 1 (year - 1) ∙ ap jan1 (omega) in
+  elim (months_hinnant year month m0 m1) [
+    inl early ↦ inl (early.0, omega (years, early.1))
+  | inr late ↦ inr (late.0, omega (years, late.1))
+  ]
+
+-- The length of month m (1..12): 31 for January, 28 or 29 for February, and from March on the
+-- step of Hinnant's month table.
+pub month_length : (y m : ℕ) → 1 ≤ m → m ≤ 12 →
+  ((m ≡ 1) × (days_in_month y m ≡ 31))
+  ⊎ ((m ≡ 2) × (days_in_month y m ≡ 28 + leap_num y))
+  ⊎ ((3 ≤ m) × (days_in_month y m + (153 * (m - 3) + 2) / 5 ≡ (153 * (m - 2) + 2) / 5))
+month_length y zero lo hi = absurd omega
+month_length y (suc zero) lo hi = inl (refl, refl)
+month_length y (suc (suc zero)) lo hi = inr (inl (refl, feb y))
+month_length y (suc (suc (suc zero))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc zero)))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc zero))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc zero)))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc (suc zero))))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) lo hi = inr (inr (omega, refl))
+month_length y (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))))))) lo hi = absurd omega
+
+-- Two real dates from year 1 on with the same day number are the same date, so `days_of` names
+-- at most one date per day (the contract of `civil_from_days` determines its result).
+pub days_of_injective : (y1 m1 d1 y2 m2 d2 : ℕ) →
+  1 ≤ y1 → is_real_date y1 m1 d1 → 1 ≤ y2 → is_real_date y2 m2 d2 →
+  days_of y1 m1 d1 ≡ days_of y2 m2 d2 → (y1 ≡ y2) × (m1 ≡ m2) × (d1 ≡ d2)
+days_of_injective y1 m1 d1 y2 m2 d2 a0 a a20 b same =
+  let ha = days_of_hinnant y1 m1 d1 a0 a.0 a.1 a.2 in
+  let hb = days_of_hinnant y2 m2 d2 a20 b.0 b.1 b.2 in
+  let la = month_length y1 m1 a.0 a.1 in
+  let lb = month_length y2 m2 b.0 b.1 in
+  (omega, omega, omega)
+
+-- Every month of 1..12 has 28 to 31 days.
+pub month_bounds : (y m : ℕ) → 1 ≤ m → m ≤ 12 → (28 ≤ days_in_month y m) × (days_in_month y m ≤ 31)
+month_bounds y m lo hi =
+  elim (month_length y m lo hi) [
+    inl a ↦ (omega (a.1), omega (a.1))
+  | inr b ↦ elim b [
+      inl c ↦ elim (leap_split y) [
+          inl l ↦ (omega (c.1, l.1), omega (c.1, l.1))
+        | inr l ↦ (omega (c.1, l.1), omega (c.1, l.1))
+        ]
+    | inr c ↦ (omega (c.0, c.1), omega (c.0, c.1))
+    ]
+  ]
+
+-- A valid date's day number is at most 3652058, the day number of 9999-12-31.
+pub days_of_le_max : (y m d : ℕ) → is_valid_date y m d → days_of y m d ≤ 3652058
+days_of_le_max y m d v =
+  let b = month_bounds y m v.2.0 v.2.1 in
+  elim (days_of_hinnant y m d v.0 v.2.0 v.2.1 v.2.2) [
+    inl e ↦ elim (month_length y m v.2.0 v.2.1) [
+        inl a ↦ omega (e.0, e.1, a.0, a.1, v.1, v.2.3)
+      | inr r ↦ elim r [
+          inl a ↦ elim (leap_split y) [
+              inl l ↦ omega (e.0, e.1, a.0, a.1, l.1, v.1, v.2.3)
+            | inr l ↦ omega (e.0, e.1, a.0, a.1, l.1, v.1, v.2.3)
+            ]
+        | inr a ↦ absurd (omega (e.0, a.0))
+        ]
+      ]
+  | inr e ↦ elim (month_length y m v.2.0 v.2.1) [
+        inl a ↦ absurd (omega (e.0, a.0))
+      | inr r ↦ elim r [
+          inl a ↦ absurd (omega (e.0, a.0))
+        | inr a ↦ omega (e.0, e.1, a.0, a.1, v.1, v.2.1, v.2.3)
+        ]
+      ]
+  ]
+
+-- January 1 of year y + 1 is 365 or 366 days after January 1 of year y.
+pub year_step : (y : ℕ) → 1 ≤ y → (days_of y 1 1 + 365 ≤ days_of (y + 1) 1 1) × (days_of (y + 1) 1 1 ≤ days_of y 1 1 + 366)
+year_step y lo =
+  elim (days_of_hinnant y 1 1 lo (omega) (omega) (omega)) [
+    inl a ↦ elim (days_of_hinnant (y + 1) 1 1 (omega lo) (omega) (omega) (omega)) [
+        inl b ↦ (omega (a.1, b.1, lo), omega (a.1, b.1, lo))
+      | inr b ↦ absurd (omega (b.0))
+      ]
+  | inr a ↦ absurd (omega (a.0))
+  ]
+
+-- January d is d - 1 days after January 1.
+pub jan_day : (y d : ℕ) → 1 ≤ y → 1 ≤ d → days_of y 1 d ≡ days_of y 1 1 + (d - 1)
+jan_day y d lo dlo =
+  elim (days_of_hinnant y 1 1 lo (omega) (omega) (omega)) [
+    inl a ↦ elim (days_of_hinnant y 1 d lo (omega) (omega) dlo) [
+        inl b ↦ omega (a.1, b.1)
+      | inr b ↦ absurd (omega (b.0))
+      ]
+  | inr a ↦ absurd (omega (a.0))
+  ]
+
+-- A valid date lies in its own year: from January 1 up to (not including) the next January 1.
+pub year_bounds : (y m d : ℕ) → is_valid_date y m d →
+  (days_of y 1 1 ≤ days_of y m d) × (days_of y m d < days_of (y + 1) 1 1)
+year_bounds y m d v =
+  let s = year_step y v.0 in
+  let j0 = days_of_hinnant y 1 1 v.0 (omega) (omega) (omega) in
+  let j1 = days_of_hinnant (y + 1) 1 1 (omega v.0) (omega) (omega) (omega) in
+  elim j0 [
+    inr z ↦ absurd (omega (z.0))
+  | inl a ↦ elim j1 [
+      inr z ↦ absurd (omega (z.0))
+    | inl b ↦ elim (days_of_hinnant y m d v.0 v.2.0 v.2.1 v.2.2) [
+        inl e ↦ elim (month_length y m v.2.0 v.2.1) [
+            inl c ↦ (omega (a.1, b.1, e.0, e.1, s.0), omega (a.1, b.1, e.0, e.1, c.0, c.1, v.2.3, s.0))
+          | inr r ↦ elim r [
+              inl c ↦ elim (leap_split y) [
+                  inl l ↦ (omega (a.1, b.1, e.0, e.1, s.0), omega (a.1, b.1, e.0, e.1, c.0, c.1, l.1, v.2.3, s.0))
+                | inr l ↦ (omega (a.1, b.1, e.0, e.1, s.0), omega (a.1, b.1, e.0, e.1, c.0, c.1, l.1, v.2.3, s.0))
+                ]
+            | inr c ↦ absurd (omega (e.0, c.0))
+            ]
+          ]
+      | inr e ↦ elim (month_length y m v.2.0 v.2.1) [
+            inl c ↦ absurd (omega (e.0, c.0))
+          | inr r ↦ elim r [
+              inl c ↦ absurd (omega (e.0, c.0))
+            | inr c ↦ (omega (a.1, b.1, e.0, e.1, s.0), omega (a.1, b.1, e.0, e.1, c.0, c.1, v.2.1, v.2.3))
+            ]
+          ]
+      ]
+    ]
+  ]
+
+-- January 1 of 10000, the day after the last supported day.
+pub jan1_10000 : days_of 10000 1 1 ≡ 3652059
+jan1_10000 = elim (days_of_hinnant 10000 1 1 (omega) (omega) (omega) (omega)) [
+    inl a ↦ omega (a.1)
+  | inr a ↦ absurd (omega (a.0))
+  ]
+
+-- January 1 of year y is March 1 of year y - 1 counted from 0000-03-01, less 306: in closed form.
+pub jan1_closed : (y : ℕ) → 1 ≤ y → days_of y 1 1 ≡ march1 (y - 1)
+jan1_closed y lo =
+  elim (days_of_hinnant y 1 1 lo (omega) (omega) (omega)) [
+    inl a ↦ omega (a.1)
+  | inr a ↦ absurd (omega (a.0))
+  ]
+
+-- The Monday of ISO week 1, in closed form.
+pub week_one_closed : (y : ℕ) → 1 ≤ y → week_one y ≡ (march1 (y - 1) + 3) - (march1 (y - 1) + 3) % 7
+week_one_closed y lo = omega (jan_day y 4 lo (omega), jan1_closed y lo)

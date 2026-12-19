@@ -1,0 +1,10 @@
+# Lines for the root build.sh (paths relative to the repo root; prefix with $here/).
+# Library crates, in dependency order, for the CRATES=( ... ) array:
+cascabel_fetch fetch/src/lib.rt core std cascabel_core
+cascabel_webhook fetch/webhook/src/lib.rt core std cascabel_core cascabel_authz
+cascabel_fetch_shell fetch/shell/src/lib.rs core std cascabel_core cascabel_json cascabel_authz cascabel_fetch cascabel_webhook cascabel_observe
+cascabel_fetch_queue fetch/queue/src/lib.rs core std cascabel_fetch cascabel_webhook cascabel_fetch_shell cascabel_jobs cascabel_jobs_worker
+# Binaries, for the binary_spec case table and ALL_BINARIES:
+fetch_check fetch/tests/self_check.rs core std cascabel_core cascabel_json cascabel_authz cascabel_fetch cascabel_webhook cascabel_fetch_shell
+fetch_example fetch/examples/minimal.rs core std cascabel_core cascabel_json cascabel_authz cascabel_fetch cascabel_webhook cascabel_fetch_shell
+fetch_queue_check fetch/tests/queue_check.rs core std cascabel_fetch cascabel_webhook cascabel_fetch_shell cascabel_fetch_queue cascabel_authz cascabel_jobs cascabel_jobs_worker cascabel_observe db_schema db_query db_runtime db_sqlite

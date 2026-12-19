@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Public JSON API layer, pure half: plain Rattle with contracts (crate root src/lib.rt,
+# specs in specs/, proofs in proofs/). Covers CORS policy & non-reflection evaluation,
+# scoped Bearer API token parsing & verification, and OpenAPI 3.1.0 declaration & JSON
+# rendering. shell/ (Rust dialect: HTTP Request/Response adapters, TokenStore), tests/,
+# examples/, and broken/ are not part of this crate.
+rattle_library(
+    name = "cascabel_api",
+    deps = [
+        "//core:cascabel_core",
+        "//crypto:cascabel_crypto",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

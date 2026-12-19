@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_xlsx: spreadsheet export, plain Rattle with contracts (crate root src/lib.rt and its
+# modules src/*.rt, specs in specs/, proofs in proofs/). A build proves it; what is proved is
+# in PROOF-STATUS.md. tests/, examples/, lists/ (the Rust-dialect seam for cascabel_lists)
+# and broken/ are not part of the crate.
+rattle_library(
+    name = "cascabel_xlsx",
+    deps = [
+        "//civil:cascabel_civil",
+        "//money:cascabel_money",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

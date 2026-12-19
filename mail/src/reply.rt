@@ -1,0 +1,251 @@
+// SMTP replies (RFC 5321 §4.2): a total parser of the first reply in a buffer, and what an
+// EHLO reply advertises.
+//
+// A reply is one or more lines `ddd-text CRLF` ending with a line `ddd text CRLF` (or just
+// `ddd CRLF`), every line with the same three-digit code. The parser never reads past the
+// buffer, never loops forever, and refuses (with a stable code) anything else: a bare LF, a
+// line over 512 bytes, a bad code, codes that differ between lines, a bad separator, or more
+// than 128 lines.
+
+/// The longest reply line, CRLF included (RFC 5321 §4.5.3.1.5).
+pub const MAX_LINE: usize = 512;
+/// The most lines one reply may have.
+pub const MAX_LINES: usize = 128;
+
+/// Why a reply was refused.
+#[derive(Clone, Copy, Drop)]
+pub enum Fault {
+    TooLong,
+    BareLf,
+    BadCode,
+    MixedCodes,
+    BadSeparator,
+    TooManyLines,
+}
+
+impl Fault {
+    /// A stable machine-readable code.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            Fault::TooLong => "mail.reply.too_long",
+            Fault::BareLf => "mail.reply.bare_lf",
+            Fault::BadCode => "mail.reply.bad_code",
+            Fault::MixedCodes => "mail.reply.mixed_codes",
+            Fault::BadSeparator => "mail.reply.bad_separator",
+            Fault::TooManyLines => "mail.reply.too_many_lines",
+        }
+    }
+}
+
+/// A complete reply: its code, how many bytes of the buffer it took, how many lines it had.
+#[derive(Clone, Copy, Drop)]
+pub struct Head {
+    pub code: u16,
+    pub size: usize,
+    pub lines: usize,
+}
+
+/// What the start of a buffer holds.
+#[derive(Clone, Copy, Drop)]
+pub enum Reply {
+    /// Not a whole reply yet: read more.
+    Incomplete,
+    Complete(Head),
+    Malformed(Fault),
+}
+
+/// The value of a reply code's three digits, or 0 when they are not a code: the first digit
+/// 2 to 5, the second 0 to 5, the third 0 to 9.
+#[total]
+fn code_at(buf: &[u8], at: usize) -> u16
+    requires { at + 3 ≤ length buf.now }
+    ensures range { result ≡ 0 ⊎ ((200 ≤ result) × (result ≤ 559)) }
+{
+    let a = buf[at];
+    let b = buf[at + 1];
+    let c = buf[at + 2];
+    if a < 50 || a > 53 || b < 48 || b > 53 || c < 48 || c > 57 {
+        return 0;
+    }
+    ((a - 48) as u16) * 100 + ((b - 48) as u16) * 10 + ((c - 48) as u16)
+}
+
+/// The first reply in `buf`.
+#[total]
+pub fn parse_reply(buf: &[u8]) -> Reply
+    ensures size { (h : types.reply-Head) → result ≡ types.reply-Reply.Complete h → (4 < h.size) × (h.size ≤ length buf.now) }
+    ensures code { (h : types.reply-Head) → result ≡ types.reply-Reply.Complete h → (200 ≤ h.code) × (h.code ≤ 559) }
+    ensures lines { (h : types.reply-Head) → result ≡ types.reply-Reply.Complete h → (0 < h.lines) × (h.lines ≤ 128) }
+{
+    let n = buf.len();
+    let mut at: usize = 0;
+    let mut code: u16 = 0;
+    let mut lines: usize = 0;
+    while at < n {
+        // Find this line's LF, looking at most MAX_LINE bytes ahead.
+        let mut j: usize = at;
+        while j < n && buf[j] != 10 && j - at < MAX_LINE {
+            j += 1;
+        }
+        if j - at >= MAX_LINE {
+            return Reply::Malformed(Fault::TooLong);
+        }
+        if j >= n {
+            return Reply::Incomplete;
+        }
+        // buf[j] is LF; the line is buf[at..j-1] and buf[j-1] must be CR.
+        if j == at || buf[j - 1] != 13 {
+            return Reply::Malformed(Fault::BareLf);
+        }
+        let content = j - 1 - at;
+        if content < 3 {
+            return Reply::Malformed(Fault::BadCode);
+        }
+        let this = code_at(buf, at);
+        if this == 0 {
+            return Reply::Malformed(Fault::BadCode);
+        }
+        if lines > 0 && this != code {
+            return Reply::Malformed(Fault::MixedCodes);
+        }
+        code = this;
+        let last = if content == 3 {
+            true
+        } else if buf[at + 3] == 32 {
+            true
+        } else if buf[at + 3] == 45 {
+            false
+        } else {
+            return Reply::Malformed(Fault::BadSeparator);
+        };
+        lines += 1;
+        if lines > MAX_LINES {
+            return Reply::Malformed(Fault::TooManyLines);
+        }
+        at = j + 1;
+        if last {
+            return Reply::Complete(Head { code, size: at, lines });
+        }
+    }
+    Reply::Incomplete
+}
+
+// ---------------------------------------------------------------------------
+// What EHLO advertises (RFC 5321 §4.1.1.1; extensions by their RFCs)
+// ---------------------------------------------------------------------------
+
+/// The extensions this client uses, as a server advertised them.
+#[derive(Clone, Copy, Drop)]
+pub struct Caps {
+    pub starttls: bool,
+    pub auth_plain: bool,
+    pub auth_login: bool,
+    pub pipelining: bool,
+    pub eight_bit: bool,
+    /// The SIZE limit in bytes; 0 when none was given.
+    pub size: u64,
+}
+
+impl Caps {
+    #[total]
+    pub fn none() -> Caps {
+        Caps { starttls: false, auth_plain: false, auth_login: false, pipelining: false, eight_bit: false, size: 0 }
+    }
+}
+
+/// ASCII upper case.
+#[total]
+fn upper(b: u8) -> u8 {
+    if b >= 97 && b <= 122 { b - 32 } else { b }
+}
+
+/// Whether `buf[at..end]` starts with `word` (upper case ASCII), ignoring case, followed
+/// by the end, a space or `=`.
+#[total]
+fn keyword_at(buf: &[u8], at: usize, end: usize, word: &[u8]) -> bool
+    requires { end ≤ length buf.now }
+{
+    let w = word.len();
+    if at > end || end - at < w {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < w {
+        if upper(buf[at + i]) != word[i] {
+            return false;
+        }
+        i += 1;
+    }
+    at + w == end || buf[at + w] == 32 || buf[at + w] == 61
+}
+
+/// Whether the space-separated words of `buf[at..end]` include `word`, ignoring case.
+#[total]
+fn has_word(buf: &[u8], at: usize, end: usize, word: &[u8]) -> bool
+    requires { end ≤ length buf.now }
+{
+    let mut i = at;
+    while i < end {
+        if (i == at || buf[i - 1] == 32) && keyword_at(buf, i, end, word) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// A decimal number at `buf[at..end]` (digits only; saturates at 2^63).
+#[total]
+fn number_at(buf: &[u8], at: usize, end: usize) -> u64
+    requires { end ≤ length buf.now }
+{
+    let mut v: u64 = 0;
+    let mut i = at;
+    while i < end && buf[i] >= 48 && buf[i] <= 57 {
+        if v < 922337203685477580 {
+            v = v * 10 + ((buf[i] - 48) as u64);
+        }
+        i += 1;
+    }
+    v
+}
+
+/// The extensions advertised by an EHLO reply of `size` bytes at the start of `buf` (as
+/// `parse_reply` measured it; a larger `size` counts as the whole buffer). The first line is
+/// the greeting and is skipped.
+#[total]
+pub fn ehlo_caps(buf: &[u8], whole: usize) -> Caps {
+    let size = if whole > buf.len() { buf.len() } else { whole };
+    let mut caps = Caps::none();
+    let mut at: usize = 0;
+    let mut first = true;
+    while at < size {
+        let mut j = at;
+        while j < size && buf[j] != 10 {
+            j += 1;
+        }
+        // The line is buf[at..j]; its keyword starts after `ddd-`, and it ends before CR.
+        let end = if j > at && buf[j - 1] == 13 { j - 1 } else { j };
+        if !first && end > at + 4 {
+            let k = at + 4;
+            if keyword_at(buf, k, end, b"STARTTLS") {
+                caps.starttls = true;
+            } else if keyword_at(buf, k, end, b"PIPELINING") {
+                caps.pipelining = true;
+            } else if keyword_at(buf, k, end, b"8BITMIME") {
+                caps.eight_bit = true;
+            } else if keyword_at(buf, k, end, b"SIZE") {
+                if end > k + 5 {
+                    caps.size = number_at(buf, k + 5, end);
+                }
+            } else if keyword_at(buf, k, end, b"AUTH") {
+                caps.auth_plain = caps.auth_plain || has_word(buf, k, end, b"PLAIN");
+                caps.auth_login = caps.auth_login || has_word(buf, k, end, b"LOGIN");
+            }
+        }
+        first = false;
+        at = j + 1;
+    }
+    caps
+}

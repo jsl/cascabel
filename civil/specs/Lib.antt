@@ -1,0 +1,9 @@
+-- Specs for crate `cascabel_civil`. Contracts in src/ name these as `specs.NAME`.
+-- Calendar.antt and CivilFacts.antt import only AnTT's own libraries and are also checked on
+-- their own (scripts/check-specs.sh); this file may use the crate's types.
+
+pub mod Calendar
+pub mod CivilFacts
+pub mod Text
+pub from Calendar use *
+pub from Text use *

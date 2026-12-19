@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# NOT BUILT under Bazel (Bazel has never run here). The same program was built unproved by hand
+# with the per-crate steps and `link --unproved --image` (../../build.sh notes, 2026-12-18) and
+# passes 22/22 checks on both backends. It needs `--feature db_sqlite/sqlite`, which the
+# db_sqlite target sets. The example links db_sqlite, whose `sqlite3_*` declarations are foreign
+# axioms, so the program can get at best a conditional verdict. It is marked unproved until that
+# is attempted.
+rattle_binary(
+    name = "notes",
+    cc_deps = ["//db/sqlite:sqlite3_c"],
+    foreign_stack = 1048576,
+    proved = False,
+    deps = [
+        "//db/query:db_query",
+        "//db/runtime:db_runtime",
+        "//db/schema:db_schema",
+        "//db/sqlite:db_sqlite",
+        "@rattle//library/std",
+    ],
+)

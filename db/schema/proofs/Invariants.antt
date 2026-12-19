@@ -1,0 +1,303 @@
+-- Loop invariants, measures and sizes of db_schema. Names are the ones that
+-- `bazel run //schema:db_schema.dev` printed.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.db_schema.crate.given as given
+from Rattle.db_schema.specs use
+    check_size, sizes, and_list, or_list, check_sem, vals_of, tri_and, tri_or, uu3, tt3, ff3, mem_bytes,
+    fields_ok, fspecs_of, checks_hold, chks_of, is_safe_text, is_identifier, ident_rest,
+    fields_named, entities_wf, schema_wf, ascii, hex_bytes, unhex, prepend,
+    checks_list_text, field_lines, unique_lines, indexes_text, check_lines, names_text, entities_text,
+    json_body, json_members, conforms
+from Rattle.core.specs.Numbers.Decimal use of_natural, AreDigits, value_after
+from std.List use reverse
+from RattleGenerated.Prelude use ◌⊎◌
+from native.List use length
+from RattleGenerated.Prelude use true, false, ◌<◌, ◌-◌, ⊤
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, cond, ◌∷◌, [], ◌&&◌
+from native.Bool use leb
+from std.List use ◌++◌
+
+-- ---- Sizes of the recursion over `Check` ----------------------------------------------------
+
+abbrev pub check-Check-impl-Drop-drop-size {𝓁} : given.check-Check-impl-Drop-drop-size-type {𝓁}
+check-Check-impl-Drop-drop-size c = check_size c
+
+abbrev pub check-check_eq-size {𝓁} : given.check-check_eq-size-type {𝓁}
+check-check_eq-size a b = check_size a.now
+
+abbrev pub check-Check-impl-Clone-clone-size {𝓁} : given.check-Check-impl-Clone-clone-size-type {𝓁}
+check-Check-impl-Clone-clone-size self = check_size self.now
+
+abbrev pub check-check_eval-size {𝓁} : given.check-check_eval-size-type {𝓁}
+check-check_eval-size check values = check_size check.now
+
+abbrev pub check-check_depth-size {𝓁} : given.check-check_depth-size-type {𝓁}
+check-check_depth-size check = check_size check.now
+
+-- ---- check.rt -------------------------------------------------------------------------------
+
+-- check_eval's And (Or) loop: the parts left are no bigger than all of them, and the fold over
+-- all parts is the fold so far (true, or unknown once a part was) joined with the rest.
+abbrev pub check-check_eval {𝓁} : given.check-check_eval-given {𝓁, _}
+check-check_eval = record {
+  loop-part = λ now. (sizes now.part-iterator ≤ sizes now.parts.now)
+    × (check_sem (and_list now.parts.now) (vals_of now.values.now)
+       ≡ tri_and (cond now.unknown uu3 tt3) (check_sem (and_list now.part-iterator) (vals_of now.values.now)));
+  loop-part-in-Or = λ now. (sizes now.part-iterator ≤ sizes now.parts.now)
+    × (check_sem (or_list now.parts.now) (vals_of now.values.now)
+       ≡ tri_or (cond now.unknown uu3 ff3) (check_sem (or_list now.part-iterator) (vals_of now.values.now)));
+}
+
+abbrev pub check-check_depth {𝓁} : given.check-check_depth-given {𝓁, _}
+check-check_depth = record {
+  loop-part = λ now. sizes now.part-iterator ≤ sizes now.parts.now;
+}
+
+-- field_issue's Enum loop: no name so far matched, so the text is a name iff one of the rest is.
+abbrev pub check-field_issue {𝓁} : given.check-field_issue-given {𝓁, _}
+check-field_issue = record {
+  loop-name = λ now. mem_bytes now.s.now now.names.now ≡ mem_bytes now.s.now now.name-iterator;
+}
+
+-- conforms: the zipped (field, value) pairs left decide `fields_ok` (their lists stay equally
+-- long), then all fields conform and the checks left decide `checks_hold`.
+abbrev pub check-conforms {𝓁} : given.check-conforms-given {𝓁, _}
+check-conforms = record {
+  loop-field = λ now.
+    (fields_ok (fspecs_of now.def.now.fields) (vals_of now.values.now)
+      ≡ fields_ok (fspecs_of now.field-iterator.left) (vals_of now.field-iterator.right))
+    × (length now.field-iterator.left ≡ length now.field-iterator.right);
+  loop-named = λ now.
+    (fields_ok (fspecs_of now.def.now.fields) (vals_of now.values.now) ≡ true)
+    × (checks_hold (chks_of now.def.now.checks) (vals_of now.values.now)
+      ≡ checks_hold (chks_of now.named-iterator) (vals_of now.values.now));
+}
+
+-- ---- json.rt: the cursor only moves forward over the same bytes ------------------------------
+
+abbrev pub json-impl-Cursor-a-skip_ws {𝓁} : given.json-impl-Cursor-a-skip_ws-given {𝓁, _}
+json-impl-Cursor-a-skip_ws = record {
+  loop-self = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+  loop-self-measure = λ now. length now.self.bytes.now - now.self.pos;
+}
+
+abbrev pub json-impl-Cursor-a-literal {𝓁} : given.json-impl-Cursor-a-literal-given {𝓁, _}
+json-impl-Cursor-a-literal = record {
+  loop-w = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+}
+
+abbrev pub json-impl-Cursor-a-hex4 {𝓁} : given.json-impl-Cursor-a-hex4-given {𝓁, _}
+json-impl-Cursor-a-hex4 = record {
+  loop-self = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+}
+
+abbrev pub json-impl-Cursor-a-string {𝓁} : given.json-impl-Cursor-a-string-given {𝓁, _}
+json-impl-Cursor-a-string = record {
+  loop-b = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+  loop-b-measure = λ now. length now.self.bytes.now - now.self.pos;
+  loop-x = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+}
+
+abbrev pub json-impl-Cursor-a-number {𝓁} : given.json-impl-Cursor-a-number-given {𝓁, _}
+json-impl-Cursor-a-number = record {
+  loop-self = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+  loop-self-measure = λ now. length now.self.bytes.now - now.self.pos;
+}
+
+abbrev pub json-impl-Cursor-a-object {𝓁} : given.json-impl-Cursor-a-object-given {𝓁, _}
+json-impl-Cursor-a-object = record {
+  loop-members = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+  loop-members-measure = λ now. length now.self.bytes.now - now.self.pos;
+  loop-k = λ now. (now.self.old.bytes ≡ now.args.self.old.bytes) × (now.args.self.old.pos ≤ now.self.old.pos);
+}
+
+-- ---- value.rt ------------------------------------------------------------------------------
+
+-- push_magnitude: the digit loop ends because the magnitude falls (it is divided by 10 until 0).
+abbrev pub value-push_magnitude {𝓁} : given.value-push_magnitude-given {𝓁, _}
+value-push_magnitude = record {
+  loop-magnitude = λ now. ((0 < now.magnitude) ⊎ (now.reversed ≡ []))
+    × (of_natural now.magnitude-initial ≡ of_natural now.magnitude ++ reverse now.reversed)
+    × (ascii now.reversed ≡ true);
+  loop-magnitude-measure = λ now. now.magnitude;
+  loop-b = λ now. (now.out-initial.old ++ reverse now.reversed ≡ now.out.old ++ reverse now.b-iterator)
+    × (ascii now.b-iterator ≡ true);
+}
+
+-- ---- def.rt: recursion over checks --------------------------------------------------------
+
+abbrev pub def-check_type_issue-size {𝓁} : given.def-check_type_issue-size-type {𝓁}
+def-check_type_issue-size def check = check_size check.now
+
+abbrev pub def-encode_check-size {𝓁} : given.def-encode_check-size-type {𝓁}
+def-encode_check-size out check = check_size check.now
+
+-- decode_check refuses a depth above MAX_CHECK_DEPTH (8) and recurses one deeper.
+abbrev pub def-decode_check-size {𝓁} : given.def-decode_check-size-type {𝓁}
+def-decode_check-size tokens pos depth = 9 - depth
+
+abbrev pub check-check_eq {𝓁} : given.check-check_eq-given {𝓁, _}
+check-check_eq = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.x - now.i;
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.x - now.j;
+}
+
+abbrev pub def-is_safe_text {𝓁} : given.def-is_safe_text-given {𝓁, _}
+def-is_safe_text = record {
+  loop-b = λ now. is_safe_text now.text.now ≡ is_safe_text now.b-iterator;
+}
+
+-- Before the first byte the rest is the whole name; after it, the name is an identifier iff
+-- the rest is `[a-z0-9_]*` (the first byte was a lower-case letter and the length is 1..=48).
+abbrev pub def-is_identifier {𝓁} : given.def-is_identifier-given {𝓁, _}
+def-is_identifier = record {
+  loop-b = λ now.
+    (now.bytes.now ≡ now.name.now) × (0 < length now.name.now) × (length now.name.now ≤ 48)
+    × (now.first ≡ true → now.b-iterator ≡ now.name.now)
+    × (now.first ≡ false → is_identifier now.name.now ≡ ident_rest now.b-iterator);
+}
+
+abbrev pub def-check_type_issue {𝓁} : given.def-check_type_issue-given {𝓁, _}
+def-check_type_issue = record {
+  loop-part = λ now. sizes now.part-iterator ≤ sizes now.parts.now;
+}
+
+abbrev pub def-encode_check {𝓁} : given.def-encode_check-given {𝓁, _}
+def-encode_check = record {
+  loop-part = λ now. (sizes now.part-iterator ≤ sizes now.parts.now)
+    × (now.out-initial.old ++ checks_list_text now.parts.now ≡ now.out.old ++ checks_list_text now.part-iterator);
+}
+
+-- ---- def.rt: the canonical text. Each loop: what was printed, then the lines of what is left,
+-- is what was there at the loop's start, then the lines of all.
+
+abbrev pub def-encode_entity {𝓁} : given.def-encode_entity-given {𝓁, _}
+def-encode_entity = record {
+  loop-field = λ now. now.out-initial.old ++ field_lines now.entity.now.fields ≡ now.out.old ++ field_lines now.field-iterator;
+  loop-u = λ now. now.out-initial.old ++ unique_lines now.entity.now.uniques ≡ now.out.old ++ unique_lines now.u-iterator;
+  loop-f = λ now. now.out-initial.old ++ indexes_text now.u.now.fields ≡ now.out.old ++ indexes_text now.f-iterator;
+  loop-c = λ now. now.out-initial.old ++ check_lines now.entity.now.checks ≡ now.out.old ++ check_lines now.c-iterator;
+}
+
+abbrev pub def-encode_type {𝓁} : given.def-encode_type-given {𝓁, _}
+def-encode_type = record {
+  loop-n = λ now. now.out-initial.old ++ names_text now.names.now ≡ now.out.old ++ names_text now.n-iterator;
+}
+
+abbrev pub def-impl-Schema-encode {𝓁} : given.def-impl-Schema-encode-given {𝓁, _}
+def-impl-Schema-encode = record {
+  loop-entity = λ now. now.out-initial ++ entities_text now.self.now.entities ≡ now.out ++ entities_text now.entity-iterator;
+}
+
+
+-- ---- def.rt: well-formedness (`schema_issues` empty ⇒ `schema_wf`) -------------------------
+-- Every issue is pushed, so `out` only grows; while it has not grown, each check passed so far.
+
+abbrev pub def-field_issues {𝓁} : given.def-field_issues-given {𝓁, _}
+def-field_issues = record {
+  loop-o = λ now. (length now.args.out.old ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old → is_identifier now.field.now.name ≡ true);
+  loop-n = λ now. (length now.args.out.old ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old → is_identifier now.field.now.name ≡ true);
+}
+
+abbrev pub def-entity_issues {𝓁} : given.def-entity_issues-given {𝓁, _}
+def-entity_issues = record {
+  loop-field = λ now. (length now.args.out.old ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old →
+        ((is_identifier now.entity.now.name && leb (length now.entity.now.fields) 64) ≡ true)
+        × (fields_named now.entity.now.fields ≡ fields_named now.field-iterator));
+  loop-u = λ now. (length now.args.out.old ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old → entities_wf (now.entity.now ∷ []) ≡ true);
+  loop-i = λ now. (length now.args.out.old ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old → entities_wf (now.entity.now ∷ []) ≡ true);
+  loop-fj = λ now. (length now.args.out.old ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old → entities_wf (now.entity.now ∷ []) ≡ true);
+  loop-c = λ now. (length now.args.out.old ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old → entities_wf (now.entity.now ∷ []) ≡ true);
+}
+
+abbrev pub def-schema_issues {𝓁} : given.def-schema_issues-given {𝓁, _}
+def-schema_issues = record {
+  loop-entity = λ now. length now.out ≡ 0 → leb (length now.entities.now) 256 ≡ true;
+  loop-entity-2 = λ now. length now.out ≡ 0 →
+    (leb (length now.entities.now) 256 ≡ true) × (entities_wf now.entities.now ≡ entities_wf now.entity-iterator);
+  loop-entity-3 = λ now. length now.out ≡ 0 → schema_wf now.entities.now;
+  loop-entity-4 = λ now. length now.out ≡ 0 → schema_wf now.entities.now;
+  loop-i = λ now. length now.out ≡ 0 → schema_wf now.entities.now;
+  loop-i-2 = λ now. length now.out ≡ 0 → schema_wf now.entities.now;
+}
+
+abbrev pub def-impl-Schema-new {𝓁} : given.def-impl-Schema-new-given {𝓁, _}
+def-impl-Schema-new = record {
+  loop-entity = λ now. (now.shared ++ now.entity-iterator ≡ now.args.entities) × schema_wf now.args.entities;
+}
+
+-- push_hex: what is pushed so far, then the hex of the bytes left, is the hex of all of them.
+abbrev pub value-push_hex {𝓁} : given.value-push_hex-given {𝓁, _}
+value-push_hex = record {
+  loop-b = λ now. now.out-initial.old ++ hex_bytes now.bytes.now ≡ now.out.old ++ hex_bytes now.b-iterator;
+}
+
+-- entity_def_eq: if the field pairs left have equal specs, so do all fields (both lists stay
+-- equally long).
+abbrev pub def-entity_def_eq {𝓁} : given.def-entity_def_eq-given {𝓁, _}
+def-entity_def_eq = record {
+  loop-x = λ now.
+    (fspecs_of now.x-iterator.left ≡ fspecs_of now.x-iterator.right → fspecs_of now.a.now.fields ≡ fspecs_of now.b.now.fields)
+    × (length now.x-iterator.left ≡ length now.x-iterator.right);
+}
+
+-- parse_int: for a text of digits whose value fits a u64, no overflow so far, and the digits
+-- left finish the value from `magnitude` (the reading is `value_after`'s accumulator).
+abbrev pub value-parse_int {𝓁} : given.value-parse_int-given {𝓁, _}
+value-parse_int = record {
+  loop-b = λ now.
+    (AreDigits now.digits.now → value_after 0 now.digits.now < 18446744073709551616 →
+      (now.overflow ≡ false) × (value_after 0 now.digits.now ≡ value_after now.magnitude now.b-iterator)
+      × AreDigits now.b-iterator)
+    × (now.overflow ≡ false →
+        (AreDigits now.b-iterator → AreDigits now.digits.now)
+        × (value_after now.magnitude now.b-iterator ≡ value_after 0 now.digits.now));
+}
+
+-- parse_hex: what was read so far, then the reading of the rest, is the reading of all.
+abbrev pub value-parse_hex {𝓁} : given.value-parse_hex-given {𝓁, _}
+value-parse_hex = record {
+  loop-rest = λ now. unhex now.text.now ≡ prepend now.out (unhex now.rest.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+-- ---- json.rt: printing ------------------------------------------------------------------------
+
+abbrev pub json-push_str_bytes {𝓁} : given.json-push_str_bytes-given {𝓁, _}
+json-push_str_bytes = record {
+  loop-b = λ now. now.out-initial.old ++ now.s.now ≡ now.out.old ++ now.b-iterator;
+}
+
+abbrev pub json-push_json_string {𝓁} : given.json-push_json_string-given {𝓁, _}
+json-push_json_string = record {
+  loop-b = λ now. now.out-initial.old ++ json_body now.s.now ≡ now.out.old ++ json_body now.b-iterator;
+}
+
+abbrev pub json-row_to_json {𝓁} : given.json-row_to_json-given {𝓁, _}
+json-row_to_json = record {
+  loop-field = λ now. now.out-initial.old ++ json_members now.row.now.def.fields now.row.now.values
+    ≡ now.out.old ++ json_members now.field-iterator.left now.field-iterator.right;
+}
+
+abbrev pub row-value_issues {𝓁} : given.row-value_issues-given {𝓁, _}
+row-value_issues = record {
+  loop-i = λ now. conforms now.def.now now.values.now →
+    (now.out ≡ [])
+    × (fields_ok (fspecs_of now.i-iterator.source.left) (vals_of now.i-iterator.source.right) ≡ true)
+    × (length now.i-iterator.source.left ≡ length now.i-iterator.source.right);
+  loop-named = λ now. conforms now.def.now now.values.now →
+    (now.out ≡ [])
+    × (checks_hold (chks_of now.named-iterator) (vals_of now.values.now) ≡ true);
+}

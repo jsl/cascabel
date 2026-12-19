@@ -1,0 +1,14 @@
+-- Proofs for crate `cascabel_mfa`: the default tactic, and answers to the goals it leaves.
+-- Checked by `bazel build //mfa:cascabel_mfa` (tools/agent/check mfa runs it).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+
+pub mod Lemmas
+pub mod Answers
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc)

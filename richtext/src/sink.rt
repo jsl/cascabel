@@ -1,0 +1,104 @@
+// The list of events the parser writes into. `push` past the cap drops the event and records
+// that the cap was met; `finish` cuts to the cap again, so the `Doc` it makes holds at most its
+// cap of events whatever happened before (`Doc`'s ghost invariant, checked by the build).
+
+use crate::{Doc, Event, Kind, HARD_MAX_NODES};
+
+#[derive(Drop)]
+pub struct Sink {
+    events: Vec<Event>,
+    cap: usize,
+    overflowed: bool,
+}
+
+impl Sink {
+    /// An empty sink that keeps at most `cap` events (at most `HARD_MAX_NODES`).
+    #[total]
+    pub fn new(cap: usize) -> Sink {
+        let cap = if cap > HARD_MAX_NODES { HARD_MAX_NODES } else { cap };
+        Sink { events: Vec::new(), cap, overflowed: false }
+    }
+
+    /// Appends `event`, or drops it and records the overflow when the sink is full.
+    #[total]
+    pub fn push(&mut self, event: Event) {
+        if self.events.len() < self.cap {
+            self.events.push(event);
+        } else {
+            self.overflowed = true;
+        }
+    }
+
+    /// How many events it holds.
+    #[total]
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// Whether an event was dropped.
+    #[total]
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    /// Marks the cap as met (the parser gave up on a construct it could not finish).
+    #[total]
+    pub fn set_overflowed(&mut self) {
+        self.overflowed = true;
+    }
+
+    /// Makes the list that starts at event `from` tight: each paragraph directly inside one
+    /// of its items loses its `<p>` (CommonMark's tight lists).
+    #[total]
+    pub fn tighten(&mut self, from: usize) {
+        let mut depth: usize = 0;
+        let n = self.events.len();
+        for k in from..n {
+            if k >= self.events.len() {
+                break;
+            }
+            let mut retag = false;
+            match &self.events[k] {
+                Event::Open(kind) => {
+                    if depth == 2 {
+                        match kind {
+                            Kind::Paragraph => {
+                                retag = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if depth < n {
+                        depth += 1;
+                    }
+                }
+                Event::Link(_) => {
+                    if depth < n {
+                        depth += 1;
+                    }
+                }
+                Event::Close => {
+                    if depth > 0 {
+                        depth -= 1;
+                    }
+                }
+                _ => {}
+            }
+            if retag && k < self.events.len() {
+                self.events[k] = Event::Open(Kind::TightParagraph);
+            }
+        }
+    }
+
+    /// The finished document, with at most `cap` events (and `overflowed` if any was lost).
+    #[total]
+    pub fn finish(self, cap: usize) -> Doc
+        requires { cap ≤ types.HARD_MAX_NODES }
+        ensures { result.cap ≡ cap }
+    {
+        let mut events = self.events;
+        let overflowed = self.overflowed || events.len() > cap;
+        events.truncate(cap);
+        Doc::of(events, cap, overflowed)
+    }
+}

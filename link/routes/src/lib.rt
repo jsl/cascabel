@@ -1,0 +1,45 @@
+// Decisions used by the startup linker. No router, socket or allocation.
+#![targets("x86_64-linux")]
+
+#[total]
+pub fn lengths(n: usize, tail: bool, m: usize, rest: bool) -> bool
+    ensures { result ≡ specs.lengths n tail m rest }
+{
+    n == m || (tail && n <= m) || (rest && m <= n)
+}
+
+#[total]
+pub fn compatible(param: bool, other_param: bool, equal: bool) -> bool
+    ensures { result ≡ specs.compatible param other_param equal }
+{
+    param || other_param || equal
+}
+
+#[total]
+pub fn resolution(hits: usize, has_path: bool, policy: bool) -> u8
+    ensures { result ≡ specs.resolution hits has_path policy }
+{
+    if hits == 0 {
+        if has_path { 2 } else { 1 }
+    } else if hits == 1 {
+        if policy { 0 } else { 4 }
+    } else {
+        3
+    }
+}
+
+/// Literal IDs are interned across all routes. 0 is a parameter, 1 a final catch-all.
+#[total]
+pub fn overlaps(left: &[u32], right: &[u32]) -> bool {
+    let tail = left.len() > 0 && left[left.len() - 1] == 1;
+    let rest = right.len() > 0 && right[right.len() - 1] == 1;
+    if !lengths(left.len(), tail, right.len(), rest) { return false; }
+    let mut i = 0;
+    while i < left.len() && i < right.len() {
+        let a = left[i];
+        let b = right[i];
+        if !compatible(a <= 1, b <= 1, a == b) { return false; }
+        i += 1;
+    }
+    true
+}

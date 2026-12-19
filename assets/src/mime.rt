@@ -1,0 +1,133 @@
+// Closed, safe static-asset MIME table and compressibility classification.
+//
+// Unknown extensions (including `.html` / `.htm`) ALWAYS map to
+// `application/octet-stream` and NEVER `text/html`. Binary / already-compressed
+// formats (`.png`, `.jpg`, `.jpeg`, `.webp`, `.woff2`, `.ico`) are proved to have
+// `is_compressible == false`.
+
+#[total]
+pub(crate) fn ascii_lower(b: u8) -> u8
+    ensures { result ≡ specs.ascii_lower b }
+{
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+#[total]
+fn strip_dot(ext: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.strip_dot ext.now }
+{
+    if ext.len() > 0 && ext[0] == 46 {
+        &ext[1..ext.len()]
+    } else {
+        ext
+    }
+}
+
+#[total]
+pub(crate) fn eq_ascii_lower(a: &[u8], lit: &[u8]) -> bool
+    ensures { result ≡ specs.eq_bytes_ci a.now lit.now }
+{
+    if a.len() != lit.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if ascii_lower(a[i]) != lit[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Maps a file extension (with or without leading `.`, ASCII case-insensitive)
+/// to a safe static-asset `Content-Type`. Unknown extensions map to
+/// `application/octet-stream`, never `text/html`.
+#[total]
+pub fn mime_for_ext(ext: &[u8]) -> &'static [u8]
+    ensures { result.now ≡ specs.mime_for_ext ext.now }
+    ensures no_html { specs.is_html_mime result.now ≡ false }
+    ensures binary_no_compress { specs.is_binary_ext ext.now ≡ true → specs.is_compressible_mime result.now ≡ false }
+{
+    let e = strip_dot(ext);
+    if eq_ascii_lower(e, b"css") {
+        b"text/css; charset=utf-8"
+    } else if eq_ascii_lower(e, b"js") || eq_ascii_lower(e, b"mjs") {
+        b"text/javascript; charset=utf-8"
+    } else if eq_ascii_lower(e, b"wasm") {
+        b"application/wasm"
+    } else if eq_ascii_lower(e, b"svg") {
+        b"image/svg+xml"
+    } else if eq_ascii_lower(e, b"png") {
+        b"image/png"
+    } else if eq_ascii_lower(e, b"jpg") || eq_ascii_lower(e, b"jpeg") {
+        b"image/jpeg"
+    } else if eq_ascii_lower(e, b"webp") {
+        b"image/webp"
+    } else if eq_ascii_lower(e, b"woff2") {
+        b"font/woff2"
+    } else if eq_ascii_lower(e, b"ico") {
+        b"image/x-icon"
+    } else if eq_ascii_lower(e, b"txt") {
+        b"text/plain; charset=utf-8"
+    } else if eq_ascii_lower(e, b"json") || eq_ascii_lower(e, b"map") {
+        b"application/json"
+    } else {
+        b"application/octet-stream"
+    }
+}
+
+/// Extracts the file extension from a path (after the last `/` and `.`) and
+/// returns `mime_for_ext`.
+#[total]
+pub fn mime_for_path(path: &[u8]) -> &'static [u8]
+    ensures no_html { specs.is_html_mime result.now ≡ false }
+{
+    if path.len() == 0 {
+        return b"application/octet-stream";
+    }
+    let mut last_slash: usize = 0;
+    let mut i: usize = 0;
+    while i < path.len() {
+        if path[i] == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+    let mut dot_pos: usize = 0;
+    let mut j: usize = if path.len() > 0 && path[last_slash] == 47 { last_slash + 1 } else { last_slash };
+    let seg_start = j;
+    while j < path.len() {
+        if path[j] == 46 && j > seg_start {
+            dot_pos = j;
+        }
+        j += 1;
+    }
+    if dot_pos > 0 {
+        mime_for_ext(&path[dot_pos..path.len()])
+    } else {
+        b"application/octet-stream"
+    }
+}
+
+/// Returns `true` only for text/uncompressed asset MIME types; returns `false`
+/// for already-compressed/binary formats (`png`, `jpeg`, `webp`, `woff2`, `ico`,
+/// `application/octet-stream`, and unknown types).
+#[total]
+pub fn is_compressible(mime: &[u8]) -> bool
+    ensures { result ≡ specs.is_compressible_mime mime.now }
+{
+    eq_ascii_lower(mime, b"text/css; charset=utf-8")
+        || eq_ascii_lower(mime, b"text/javascript; charset=utf-8")
+        || eq_ascii_lower(mime, b"application/wasm")
+        || eq_ascii_lower(mime, b"image/svg+xml")
+        || eq_ascii_lower(mime, b"text/plain; charset=utf-8")
+        || eq_ascii_lower(mime, b"application/json")
+        || eq_ascii_lower(mime, b"text/css")
+        || eq_ascii_lower(mime, b"text/javascript")
+        || eq_ascii_lower(mime, b"text/plain")
+}

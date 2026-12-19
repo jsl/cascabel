@@ -1,0 +1,659 @@
+"""check: one command for an app or crate folder. Builds it unproved, runs its self-checks
+and must-not-compile demos, runs the verified build where a BUILD.bazel exists (through the
+root verify.sh), runs the contract tools, and prints ONE report (JSON by default; schema in
+tools/agent/REPORT.md and tools/agent/report.schema.json). The exit status is the gate.
+
+    tools/agent/check DIR                 everything; JSON on stdout
+    tools/agent/check DIR --fast          the unproved build, self-checks and demos only
+    tools/agent/check DIR --only NAME     one crate or binary of DIR (repeatable)
+    tools/agent/check DIR --md            the same report as Markdown
+    tools/agent/check DIR --out FILE      also write the JSON report to FILE
+    tools/agent/check DIR --write-status  also write DIR/status.json from this run
+    tools/agent/check DIR --planted       run DIR/planted.json's bugs through the verified build
+
+Exit status: 0 the gate passed; 1 it did not (a step failed); 2 usage or environment error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+from . import buildtable as bt
+from . import contracts as ct
+from . import diag
+from . import hostpaths as hp
+from . import rattlebuild as rb
+from . import verify as vf
+
+SCHEMA = "cascabel-agent-check/1"
+DEFAULT_CHECKOUT = hp.DEFAULT_CHECKOUT   # RATTLE_CHECKOUT overrides it (hostpaths.checkout)
+
+
+def repo_root(directory: str) -> str | None:
+    d = os.path.abspath(directory)
+    while True:
+        if os.path.exists(os.path.join(d, "build.sh")) and os.path.isdir(os.path.join(d, "tools")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def out_dir(root: str) -> str:
+    out = os.environ.get("CASCABEL_AGENT_OUT") or os.environ.get("OUT") or os.path.join(root, "build", "agent")
+    out = os.path.abspath(out)
+    if hp.under_tmp(out):
+        raise SystemExit("check: the output folder must not be under /tmp (RAM-backed); set CASCABEL_AGENT_OUT")
+    return out
+
+
+def rel(path: str | None, root: str) -> str | None:
+    if not path:
+        return path
+    p = os.path.abspath(path) if os.path.isabs(path) else path
+    return os.path.relpath(p, root) if os.path.isabs(p) and p.startswith(root) else path
+
+
+# ----------------------------------------------------------------------------- steps
+
+def step(name: str) -> dict:
+    return {"name": name, "status": "skipped", "seconds": 0.0, "summary": "", "diagnostics": []}
+
+
+def run_build(s, root, directory, out, checkout, only, table=None):
+    t = time.time()
+    r = rb.build(root, directory, out, checkout, only, table=table)
+    s["status"] = r["status"]
+    s["seconds"] = round(time.time() - t, 2)
+    s["crates"] = r["crates"]
+    s["own_crates"] = r["own_crates"]
+    s["binaries"] = r["binaries"]
+    s["commands"] = [{"what": c["what"], "exit": c["exit"], "seconds": c["seconds"]} for c in r["commands"]]
+    s["diagnostics"] = r["diagnostics"]
+    if r["status"] == "passed":
+        s["summary"] = f"{len(r['crates'])} crates stepped, {len(r['binaries'])} binaries linked (unproved: types and linearity only)"
+    elif r["status"] == "skipped":
+        s["summary"] = r.get("reason", "")
+    else:
+        s["summary"] = r.get("reason") or f"{len(r['diagnostics'])} compiler errors in {', '.join(r.get('failed', []))}"
+    log = os.path.join(out, "agent-logs", "build.log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log, "w", encoding="utf-8") as fh:
+        for c in r["commands"]:
+            fh.write(f"$ {' '.join(map(str, c['argv']))}\n# exit {c['exit']} in {c['seconds']} s\n{c['output']}\n")
+    s["log"] = log
+    return r
+
+
+def run_selfchecks(s, root, out, table, binaries):
+    t = time.time()
+    results = []
+    for name in binaries:
+        b = table.binaries[name]
+        if not bt.is_selfcheck(b, root):
+            continue
+        args = bt.default_args(b, root)
+        r = rb.run([os.path.join(out, name), *args], cwd=out, timeout=int(os.environ.get("CHECK_TIMEOUT", "900")))
+        parsed = diag.parse_selfcheck(r["output"])
+        missing = [e for e in b.expect if e not in r["output"]]
+        ok = r["exit"] == 0 and (parsed["failed"] or 0) == 0 and not missing
+        log = os.path.join(out, "agent-logs", f"selfcheck-{name}.log")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write(r["output"])
+        results.append({"binary": name, "args": args, "exit": r["exit"], "seconds": r["seconds"], "passed": ok,
+                        "checks": parsed["checks"], "failed": parsed["failed"], "failures": parsed["failures"],
+                        "missing_expected": missing, "last_line": (r["output"].strip().splitlines() or [""])[-1][:300],
+                        "log": log})
+    s["results"] = results
+    s["seconds"] = round(time.time() - t, 2)
+    if not results:
+        s["status"] = "skipped"
+        s["summary"] = "no self-check binary for this folder"
+    else:
+        s["status"] = "passed" if all(x["passed"] for x in results) else "failed"
+        n = sum(x["checks"] or 0 for x in results)
+        bad = [x for x in results if not x["passed"]]
+        uncounted = [x["binary"] for x in results if x["checks"] is None]
+        s["summary"] = (f"{len(results)} self-check binaries, {n} counted checks, "
+                        f"{sum(x['failed'] or 0 for x in results)} failed checks, {len(bad)} binaries failed"
+                        + (f"; {', '.join(uncounted)} printed no `N checks, M failed` line (judged by exit status)" if uncounted else ""))
+
+
+# Demo headers (format documented in tools/agent/README.md, "Must-not-compile demos"). Each is
+# a whole line: `//`, optional spaces or tabs, the lower-case keyword, a colon, the value.
+# Only spaces and tabs are trimmed (never a newline: an empty `// expect:` must not swallow
+# the next line).
+_EXPECT = re.compile(r"^//[ \t]*expect:[ \t]*(\S.*?)[ \t]*$", re.M)
+_DEPS = re.compile(r"^//[ \t]*deps:[ \t]*(\S.*?)[ \t]*$", re.M)
+_ERRORS = re.compile(r"^//[ \t]*errors:[ \t]*(\d+)[ \t]*$", re.M)
+# Anything that looks like a header line but is not one of the three forms above (wrong case,
+# a space before the colon, an empty value, a non-number error count) is a header problem,
+# never ignored.
+_HEADERISH = re.compile(r"^//[ \t]*(expect|errors|deps)[ \t]*:.*$", re.M | re.I)
+
+DEMO_STATUSES = ("refused", "accepted", "wrong-error", "unchecked", "bad-header", "error")
+
+
+def demo_header(text: str) -> dict:
+    """The `// expect:`, `// errors:`, `// deps:` lines of a demo, and every problem with them."""
+    expects = _EXPECT.findall(text)
+    errors = _ERRORS.findall(text)
+    deps = _DEPS.findall(text)
+    good = {m.group(0) for rx in (_EXPECT, _ERRORS, _DEPS) for m in rx.finditer(text)}
+    problems = [f"malformed header line {ln.strip()!r} (the form is `// expect: TEXT`, `// errors: N`, `// deps: CRATE...`, lower case)"
+                for ln in (m.group(0) for m in _HEADERISH.finditer(text)) if ln not in good]
+    if len(errors) > 1:
+        problems.append(f"{len(errors)} `// errors:` lines (at most one)")
+    if len(deps) > 1:
+        problems.append(f"{len(deps)} `// deps:` lines (at most one)")
+    for e in expects:
+        if len(e) < 4:
+            problems.append(f"`// expect: {e}` is too short to identify an error (a placeholder?): give at least 4 characters of the compiler's message")
+    if not expects and (errors or deps):
+        problems.append("`// errors:`/`// deps:` without any `// expect:` line")
+    return {"expect": expects, "errors": int(errors[0]) if errors else None,
+            "deps": deps[0].split() if deps else None, "problems": problems}
+
+
+def demo_files(directory: str) -> list:
+    bdir = os.path.join(directory, "broken")
+    if not os.path.isdir(bdir):
+        return []
+    return [os.path.join(bdir, f) for f in sorted(os.listdir(bdir)) if f.endswith((".rs", ".rt"))]
+
+
+def demo_counts(results: list) -> dict:
+    c = {k.replace("-", "_"): sum(1 for x in results if x["status"] == k) for k in DEMO_STATUSES}
+    c["total"] = len(results)
+    return c
+
+
+def run_broken(s, root, directory, out, checkout, table, own_crates):
+    """Every DIR/broken/*.rs|*.rt is accounted for. One with `// expect: TEXT` lines must be
+    refused by the compiler with every TEXT in its output (and `// errors: N` errors, if given).
+    One without a header is `unchecked` and one with a malformed header `bad-header`: both
+    fail the step (a demo nobody checks is not evidence), and both are counted."""
+    t = time.time()
+    results = []
+    files = demo_files(directory)
+    if files:
+        b = rb.Builder(root, out, checkout)
+        for path in files:
+            f = os.path.basename(path)
+            text = open(path, encoding="utf-8").read()
+            h = demo_header(text)
+            expects = h["expect"]
+            if h["problems"]:
+                results.append({"file": rel(path, root), "status": "bad-header", "expect": expects,
+                                "reason": "; ".join(h["problems"])})
+                continue
+            if not expects:
+                results.append({"file": rel(path, root), "status": "unchecked",
+                                "reason": "no `// expect:` line: nothing says which error must refuse it"})
+                continue
+            deps = h["deps"] if h["deps"] is not None else ["core", "std"] + list(own_crates)
+            src = path
+            if f.endswith(".rt") and "fn main" not in text:
+                src = os.path.join(out, "agent-logs", "broken-" + f)
+                with open(src, "w", encoding="utf-8") as fh:
+                    fh.write(text + "\nfn main() {}\n")
+            try:
+                below = bt.closure(table, deps)
+            except KeyError as e:
+                results.append({"file": rel(path, root), "status": "error", "reason": str(e)})
+                continue
+            argv = [b.rattle, "build", "--unproved", "--crate-name", "demo", "--output", os.path.join(out, "agent-demo"),
+                    "--library-crates", rb.LIBRARY_CRATES, *[f"{n}={b.crates_dir}/{n}.rti" for n in below],
+                    "demo=" + src + "".join("," + d for d in deps)]
+            r = rb.run(argv)
+            errors = len(re.findall(r"^error", r["output"], re.M))
+            missing = [e for e in expects if e not in r["output"]]
+            want = h["errors"]
+            if r["exit"] == 0:
+                status = "accepted"
+            elif missing or (want is not None and errors != want):
+                status = "wrong-error"
+            else:
+                status = "refused"
+            first = next((ln for ln in r["output"].splitlines() if ln.startswith("error")), "")
+            results.append({"file": rel(path, root), "status": status, "expect": expects, "missing": missing,
+                            "errors": errors, "errors_expected": want, "first_error": first[:300],
+                            "diagnostics": diag.parse_rattle(r["output"], root) if status == "wrong-error" else []})
+    s["results"] = results
+    s["counts"] = c = demo_counts(results)
+    s["seconds"] = round(time.time() - t, 2)
+    if not results:
+        s["status"] = "skipped"
+        s["summary"] = "no must-not-compile demo (no broken/*.rs or broken/*.rt)"
+        return
+    s["status"] = "passed" if c["refused"] == c["total"] else "failed"
+    others = [f"{c[k.replace('-', '_')]} {k}" for k in DEMO_STATUSES[1:] if c[k.replace("-", "_")]]
+    s["summary"] = (f"{c['refused']} of {c['total']} must-not-compile demos refused with the expected error"
+                    + (f"; {', '.join(others)}" if others else ""))
+
+
+def run_contracts(s, crate_dirs, root, strict_lint):
+    t = time.time()
+    per = []
+    for d in crate_dirs:
+        try:
+            per.append({"dir": rel(d, root), "surface": ct.surface_summary(d), "lint": ct.lint(d),
+                        "lock": ct.lock_check(d), "trust": ct.build_trust(d)})
+        except Exception as e:  # a tool crash is reported, never hidden
+            per.append({"dir": rel(d, root), "error": f"{type(e).__name__}: {e}"})
+    for p in per:
+        for f in p.get("lint", []):
+            f["file"] = rel(f["file"], root)
+        if "lock" in p:
+            p["lock"]["path"] = rel(p["lock"]["path"], root)
+    s["crates"] = per
+    s["seconds"] = round(time.time() - t, 2)
+    warns = sum(1 for p in per for f in p.get("lint", []) if f["level"] == "warn")
+    changed = sum(len(p["lock"]["changed"]) for p in per if "lock" in p)
+    errors = [p for p in per if "error" in p]
+    if not per:
+        s["status"] = "skipped"
+        s["summary"] = "no crate folder (src/) to read"
+        return
+    s["status"] = "failed" if (changed or errors or (strict_lint and warns)) else "passed"
+    s["summary"] = (f"{len(per)} crates: {warns} lint warnings, "
+                    f"{sum(1 for p in per if p.get('lock', {}).get('lock') == 'present')} with CONTRACTS.lock, "
+                    f"{changed} contract changes against the lock")
+
+
+def run_verified(s, root, directory, out, checkout, only):
+    t = time.time()
+    mroot = vf.module_root(directory)
+    if mroot is None:
+        s["summary"] = "no Bazel module with verify.sh above this folder"
+        return None
+    targets = vf.targets_of(directory, mroot)
+    if only:
+        targets = [x for x in targets if x.split(":")[-1] in only]
+    if not targets:
+        s["summary"] = "no BUILD.bazel with a rattle rule in this folder: nothing is proved"
+        return None
+    r = vf.run_verify(mroot, targets, os.path.join(out, "agent-logs", "verify"), checkout)
+    s["status"] = r["status"]
+    s["seconds"] = round(time.time() - t, 2)
+    s["command"] = ["verify.sh", *targets]
+    s["crates"] = r["crates"]
+    for c in s["crates"]:
+        c["log"] = rel(c["log"], root)
+    s["diagnostics"] = r["diagnostics"]
+    proved = sum(1 for c in r["crates"] if c["verdict"] == "proved")
+    s["summary"] = f"{proved} of {len(r['crates'])} targets proved" if r["crates"] else \
+        "verify.sh printed no table: " + (r["output"].strip().splitlines() or ["(no output)"])[-1][:200]
+    return r
+
+
+def bazel_build(mroot, target, checkout, timeout=1800):
+    argv = [hp.bazel(), "build"]
+    if not os.path.exists(os.path.join(mroot, ".bazelrc.user")):
+        argv.append("--override_module=rattle=" + (os.environ.get("RATTLE_CHECKOUT") or checkout))
+    argv.append(target)
+    return rb.run(argv, cwd=mroot, timeout=timeout)
+
+
+def run_planted(s, root, directory, out, checkout):
+    """DIR/planted.json: [{"name", "file", "old", "new"}]. Each is applied to a copy of DIR
+    inside the module (build/agent-planted/), the verified build must refuse it."""
+    t = time.time()
+    path = os.path.join(directory, "planted.json")
+    if not os.path.exists(path):
+        s["summary"] = "no planted.json"
+        return
+    mroot = vf.module_root(directory)
+    targets = vf.targets_of(directory, mroot) if mroot else []
+    if not targets:
+        s["summary"] = "no Bazel target to build the planted bugs with"
+        return
+    bugs = json.load(open(path, encoding="utf-8"))
+    pkg = os.path.join("build", "agent-planted", os.path.basename(os.path.abspath(directory)))
+    copy = os.path.join(mroot, pkg)
+    shutil.rmtree(os.path.join(mroot, "build", "agent-planted"), ignore_errors=True)   # a killed run's leftovers
+    target = f"//{pkg}:{targets[0].split(':')[-1]}"
+    results = []
+    try:
+        for bug in bugs:
+            shutil.rmtree(copy, ignore_errors=True)
+            shutil.copytree(directory, copy, ignore=shutil.ignore_patterns("tests", "broken", "status.json"))
+            p = os.path.join(copy, bug["file"])
+            text = open(p, encoding="utf-8").read()
+            if text.count(bug["old"]) != 1:
+                results.append({"name": bug["name"], "status": "did-not-apply"})
+                continue
+            open(p, "w", encoding="utf-8").write(text.replace(bug["old"], bug["new"]))
+            r = bazel_build(mroot, target, checkout)
+            ds = diag.parse_rattle(r["output"], mroot)
+            goals = [f"{d.get('function')}: goal {g['name']}, line {g['line']}" for d in ds for g in d.get("goals", [])]
+            first = goals[0] if goals else next((d["message"] for d in ds), "")
+            # Refused means the checker said no (a goal, or a contracts/theorem error); a build that
+            # failed for another reason (analysis, a timeout) proves nothing about the contract.
+            status = "accepted" if r["exit"] == 0 else ("refused" if ds else "invalid")
+            results.append({"name": bug["name"], "status": status,
+                            "first_goal_or_error": first[:300], "seconds": r["seconds"]})
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
+        try:
+            os.removedirs(os.path.dirname(copy))
+        except OSError:
+            pass
+    s["results"] = results
+    s["seconds"] = round(time.time() - t, 2)
+    bad = [x for x in results if x["status"] != "refused"]
+    s["status"] = "failed" if bad else "passed"
+    s["summary"] = f"{len(results) - len(bad)} of {len(results)} planted bugs refused by the verified build"
+
+
+# ----------------------------------------------------------------------------- proof status, actions
+
+def proof_status(report, crate_dirs, root):
+    """Per crate: verdict, failing step, blocking crate, axioms, unproved modules, open goals
+    by function, and what is proved (every contracted function without an open goal, when
+    the theorem step ran)."""
+    ver = next((s for s in report["steps"] if s["name"] == "verify"), None)
+    rows = {c["crate"]: c for c in (ver or {}).get("crates", [])} if ver else {}
+    out = []
+    for d in crate_dirs:
+        build = ct.build_trust(d)
+        name = (vf.targets_of(d, vf.module_root(d) or root) or [":" + os.path.basename(d)])[0].split(":")[-1]
+        row = rows.get(name)
+        try:
+            fns = ct.contracted(d)
+        except Exception:
+            fns = []
+        entry = {"crate": name, "dir": rel(d, root), "verdict": "not_run", "failed_step": None, "blocked_by": [],
+                 "axioms": build["axioms"], "unproved_modules": build["unproved_modules"], "open_goals": {},
+                 "proved": [], "open": [], "contracted": [q for _, q, _ in fns]}
+        if not build["build_file"]:
+            entry["verdict"] = "no_build_file"
+        if row:
+            entry.update({k: row[k] for k in ("verdict", "failed_step", "blocked_by", "axioms", "unproved_modules", "open_goals")})
+            entry["target"] = row["target"]
+            by_dash = {dsh: q for dsh, q, _ in fns}
+            if row["verdict"] == "proved":
+                entry["proved"] = [q for _, q, _ in fns]
+            elif row["verdict"] == "fails" and row["failed_step"] == "theorem":
+                opened = set(row["open_goals"])
+                entry["proved"] = [q for dsh, q, _ in fns if dsh not in opened]
+                entry["open"] = [f"{by_dash.get(fn, fn)}: {', '.join(g['name'] for g in gs)}" for fn, gs in row["open_goals"].items()]
+                if any(dg.get("kind") != "open-goals" for dg in ver["diagnostics"] if dg.get("target", "").startswith(row["target"])):
+                    entry["proved"] = []
+                    entry["open"].append("(theorem step also failed outside goals: see diagnostics; nothing counted as proved)")
+            elif row["verdict"] == "fails":
+                entry["open"] = [f"(whole crate) the {row['failed_step']} step failed: nothing is proved until it passes"]
+            elif row["verdict"] == "blocked":
+                entry["open"] = [f"(whole crate) blocked by {' '.join(row['blocked_by'])}"]
+        out.append(entry)
+    return out
+
+
+def next_actions(report) -> list:
+    """[{action, text, ...}]: ACTION is a stable code (REPORT.md lists them), TEXT one line."""
+    acts = []
+
+    def add(code, text, **where):
+        acts.append(dict({"action": code, "text": text}, **{k: v for k, v in where.items() if v is not None}))
+    by = {s["name"]: s for s in report["steps"]}
+    b = by.get("build")
+    if b and b["status"] in ("failed", "error"):
+        ds = b["diagnostics"]
+        if ds:
+            d = ds[0]
+            add("fix-compile-error", f"fix {len(ds)} compiler error(s) first; the first: {d.get('file')}:{d.get('line')}: {d['message']}"
+                        + (f" (hint: {d['hint']})" if d.get("hint") and d["hint"] not in d["message"] else ""),
+                file=d.get("file"), line=d.get("line"), kind=d.get("kind"))
+        else:
+            add("fix-build", f"the unproved build failed: {b['summary']} (log: {b.get('log')})")
+    sc = by.get("selfcheck")
+    for x in (sc or {}).get("results", []):
+        if not x["passed"]:
+            why = x["failures"][0] if x["failures"] else (f"missing expected output {x['missing_expected'][0]!r}" if x["missing_expected"] else f"exit {x['exit']}: {x['last_line']}")
+            add("fix-selfcheck", f"self-check {x['binary']} failed ({x['failed'] or 0} failed checks): {why}")
+    for x in (by.get("broken") or {}).get("results", []):
+        if x["status"] == "accepted":
+            add("demo-accepted", f"{x['file']} compiled but must not: the type that was the guarantee no longer refuses it")
+        elif x["status"] == "wrong-error":
+            add("demo-wrong-error", f"{x['file']} was refused with another error than expected ({x['first_error']}); missing: {x['missing']}")
+        elif x["status"] == "unchecked":
+            add("demo-unchecked", f"{x['file']} has no `// expect: TEXT` line, so nothing checks why it is refused: "
+                                  "build it, then add the error text it must be refused with (tools/agent/README.md)", file=x["file"])
+        elif x["status"] == "bad-header":
+            add("demo-bad-header", f"{x['file']}: {x['reason']}", file=x["file"])
+        elif x["status"] == "error":
+            add("demo-error", f"{x['file']} could not be built as a demo: {x['reason']}", file=x["file"])
+    v = by.get("verify")
+    for c in (v or {}).get("crates", []):
+        if c["verdict"] == "fails":
+            if c["open_goals"]:
+                for fn, gs in c["open_goals"].items():
+                    names = ", ".join(f"{g['name']} (line {g['line']})" for g in gs)
+                    false = [g["name"] for g in gs if g.get("counterexample")]
+                    d = next((d for d in v["diagnostics"] if d.get("function") == fn), {})
+                    add("false-goal" if false else "open-goals", f"function {fn} has {len(gs)} open goal(s): {names}"
+                        + (f"; the checker shows values that break {', '.join(false)}: fix the code or the contract (never weaken it)" if false
+                           else "; add a loop invariant, strengthen a callee's ensures, or answer it in proofs/"),
+                        function=fn, goals=[g["name"] for g in gs], file=d.get("file"), line=d.get("line"))
+            else:
+                d = next((d for d in v["diagnostics"] if d.get("target", "").startswith(c["target"])), None)
+                add("step-fails", f"{c['target']}: the {c['failed_step']} step fails" + (f": {d.get('file')}:{d.get('line')}: {d['message']}" + (f" ({d['hint']})" if d.get("hint") and d["hint"] not in d["message"] else "") if d else f" (log: {c['log']})"))
+        elif c["verdict"] == "blocked":
+            add("blocked", f"{c['target']} is blocked by {' '.join(c['blocked_by'])}: fix that crate first")
+        elif c["verdict"] == "not_analysed":
+            add("not-analysed", f"{c['target']} is not analysed by Bazel: fix its BUILD.bazel labels (log: {c['log']})")
+        if c["axioms"] or c["unproved_modules"]:
+            add("review-trust", f"{c['target']} takes on trust axioms {c['axioms'] or 'none'} and unproved modules {c['unproved_modules'] or 'none'}: each needs a reviewed reason in PROOF-STATUS.md")
+    if v and v["status"] == "error":
+        add("verify-not-run", f"the verified build did not run: {v['summary']}")
+    for x in (by.get("planted") or {}).get("results", []):
+        if x["status"] == "accepted":
+            add("planted-accepted", f"planted bug '{x['name']}' was ACCEPTED by the verified build: the contract is too weak to rule it out; strengthen it")
+        elif x["status"] == "invalid":
+            add("planted-invalid", f"planted bug '{x['name']}' failed to build for a reason other than a proof goal: {x['first_goal_or_error'] or 'see the log'}")
+        elif x["status"] == "did-not-apply":
+            add("planted-stale", f"planted bug '{x['name']}' no longer applies: update planted.json to the current code")
+    con = by.get("contracts")
+    for p in (con or {}).get("crates", []):
+        if "error" in p:
+            add("tool-error", f"contract tools failed on {p['dir']}: {p['error']}")
+            continue
+        for c in p["lock"]["changed"]:
+            add("review-contract-change", f"contract of {c['key']} {c['class']}" + (f" ({c['reason']})" if c["reason"] else "")
+                        + f": needs review by a person; after approval run python3 tools/contracts/lock.py {p['dir']}")
+        warns = [f for f in p["lint"] if f["level"] == "warn"]
+        if warns:
+            f = warns[0]
+            add("lint-warning", f"lint: {len(warns)} warning(s) in {p['dir']}; first: {f['file']}:{f['line']} {f['check']} {f['item']}: {f['message']}")
+        if p["lock"]["lock"] == "absent" and p["surface"]["with_ensures"]:
+            add("adopt-lock", f"{p['dir']} has no CONTRACTS.lock: once a person approves its contracts, run python3 tools/contracts/lock.py {p['dir']}")
+    return acts
+
+
+# ----------------------------------------------------------------------------- report
+
+def crate_dirs_of(directory, own_crates, table):
+    dirs = []
+    for n in own_crates:
+        r = table.crates[n].root
+        d = os.path.dirname(os.path.dirname(r)) if os.path.basename(os.path.dirname(r)) == "src" else os.path.dirname(r)
+        if d not in dirs:
+            dirs.append(d)
+    if not dirs and os.path.isdir(os.path.join(directory, "src")):
+        dirs.append(os.path.abspath(directory))
+    return dirs
+
+
+def check(directory: str, fast=False, only=None, planted=False, strict_lint=False, write_status=False,
+          root: str | None = None, table: bt.Table | None = None) -> dict:
+    directory = os.path.abspath(directory)
+    root = os.path.abspath(root) if root is not None else repo_root(directory)
+    if root is None:
+        raise SystemExit(f"check: {directory} is not inside a Cascabel checkout (no build.sh above it)")
+    checkout = hp.checkout()
+    out = out_dir(root)
+    started = time.time()
+    commit = subprocess.run(["git", "-C", root, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or None
+    report = {"schema": SCHEMA, "target": rel(directory, root), "root": root, "commit": commit,
+              "started": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "mode": "fast" if fast else "full", "only": only or [], "out": out, "steps": []}
+    sb = step("build")
+    report["steps"].append(sb)
+    r = run_build(sb, root, directory, out, checkout, only, table=table)
+    table = r["table"]
+    ss = step("selfcheck")
+    report["steps"].append(ss)
+    if sb["status"] in ("passed", "failed"):
+        run_selfchecks(ss, root, out, table, r["binaries"])
+        unbuilt = [b for b in r["own_binaries"] if b not in r["binaries"]]
+        if unbuilt:
+            ss["status"] = "failed" if ss["status"] == "passed" else ss["status"]
+            ss["summary"] = (ss["summary"] + "; " if ss.get("results") else "") + f"not built, so not run: {', '.join(unbuilt)}"
+    sk = step("broken")
+    report["steps"].append(sk)
+    if sb["status"] == "passed":
+        run_broken(sk, root, directory, out, checkout, table, r["own_crates"])
+    elif sb["status"] == "failed":
+        n = len(demo_files(directory))
+        sk["summary"] = ("skipped: the unproved build failed, so the crates the demos link against are missing"
+                         + (f"; {n} demos not run" if n else ""))
+    else:
+        n = len(demo_files(directory))
+        sk["summary"] = f"skipped: nothing was built ({sb['summary']})" + (f"; {n} demos not run" if n else "")
+    crate_dirs = crate_dirs_of(directory, r["own_crates"], table)
+    sv = step("verify")
+    report["steps"].append(sv)
+    if fast:
+        sv["summary"] = "skipped by --fast: nothing about contracts is known from this run"
+    elif sb["status"] == "failed":
+        sv["summary"] = "skipped: the unproved build failed; the verified build would stop at the same errors"
+    else:
+        run_verified(sv, root, directory, out, checkout, only)
+    sp = step("planted")
+    report["steps"].append(sp)
+    if planted and not fast and sv["status"] == "passed":
+        run_planted(sp, root, directory, out, checkout)
+    elif planted:
+        sp["summary"] = "skipped by --fast" if fast else "skipped: the unmutated crate must pass its verified build first"
+    sc = step("contracts")
+    report["steps"].append(sc)
+    run_contracts(sc, crate_dirs, root, strict_lint)
+    report["proof"] = proof_status(report, crate_dirs, root)
+    report["diagnostics"] = [dict(d, step=d.get("step") or s["name"], phase=s["name"]) for s in report["steps"] for d in s["diagnostics"]]
+    for d in report["diagnostics"]:
+        d["file"] = rel(d.get("file"), root)
+    con = next((s for s in report["steps"] if s["name"] == "contracts"), {})
+    report["changed_contracts"] = [dict(c, dir=p["dir"]) for p in con.get("crates", []) if "lock" in p for c in p["lock"]["changed"]]
+    report["lint"] = {"warn": sum(1 for p in con.get("crates", []) for f in p.get("lint", []) if f["level"] == "warn"),
+                      "info": sum(1 for p in con.get("crates", []) for f in p.get("lint", []) if f["level"] == "info")}
+    report["next_actions"] = next_actions(report)
+    failed = [s["name"] for s in report["steps"] if s["status"] in ("failed", "error")]
+    skipped = "; ".join(f"{s['name']} skipped ({s['summary'] or 'not asked for'})" for s in report["steps"]
+                        if s["status"] == "skipped" and s["name"] in ("verify", "selfcheck"))
+    report["gate"] = {"passed": not failed and sb["status"] == "passed", "failed_steps": failed,
+                      "proved_only_if_verify_ran": True,
+                      "meaning": ("unproved build, self-checks and demos only (--fast): no contract was checked" if fast else
+                                  "every step that ran passed" if not failed else "a step failed: see next_actions")
+                      + (f"; {skipped}" if skipped and not fast else "")}
+    if sb["status"] == "skipped":
+        report["gate"]["passed"] = False
+        report["gate"]["failed_steps"] = ["build"]
+        report["next_actions"].insert(0, {"action": "nothing-to-build",
+                                          "text": f"nothing to build: {sb['summary']}; add a crates.txt (tools/agent/new shows the layout)"})
+    report["seconds"] = round(time.time() - started, 2)
+    if write_status:
+        write_status_json(report, directory, crate_dirs, root)
+    return report
+
+
+def write_status_json(report, directory, crate_dirs, root):
+    """DIR/status.json from this run's real results (never hand-written)."""
+    if not report["proof"]:
+        return
+    main = report["proof"][0]
+    by = {s["name"]: s for s in report["steps"]}
+    tested = {"selfcheck_binaries": len(by["selfcheck"].get("results", [])),
+              "selfcheck_checks": sum(x["checks"] or 0 for x in by["selfcheck"].get("results", [])),
+              "selfcheck_failed": sum(x["failed"] or 0 for x in by["selfcheck"].get("results", [])),
+              "must_not_compile_refused": sum(1 for x in by["broken"].get("results", []) if x["status"] == "refused"),
+              "must_not_compile_total": sum(1 for x in by["broken"].get("results", []) if x["status"] not in ("unchecked", "bad-header")),
+              "must_not_compile_unchecked": sum(1 for x in by["broken"].get("results", []) if x["status"] in ("unchecked", "bad-header"))}
+    if by["planted"].get("results"):
+        tested["planted_refused"] = sum(1 for x in by["planted"]["results"] if x["status"] == "refused")
+        tested["planted_total"] = len(by["planted"]["results"])
+    open_ = list(main["open"])
+    if main["verdict"] == "not_run":
+        open_ = ["(verified build not run in this report: run tools/agent/check without --fast)"]
+    status = {"crate": main["crate"], "proved": main["proved"], "open": open_, "tested": tested,
+              "axioms": main["axioms"], "unproved_modules": main["unproved_modules"],
+              "verdict": main["verdict"], "commit": report["commit"], "generated_by": "tools/agent/check --write-status",
+              "generated": report["started"]}
+    if len(report["proof"]) > 1:
+        status["other_crates"] = [{k: p[k] for k in ("crate", "verdict", "proved", "open", "axioms", "unproved_modules")}
+                                  for p in report["proof"][1:]]
+    with open(os.path.join(directory, "status.json"), "w", encoding="utf-8") as fh:
+        json.dump(status, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+
+
+def render_md(report) -> str:
+    g = report["gate"]
+    out = [f"# check `{report['target']}`: {'PASSED' if g['passed'] else 'FAILED'}", "",
+           f"Commit {report['commit']}, {report['mode']} run, {report['seconds']} s. {g['meaning']}.", "",
+           "| Step | Status | Seconds | Summary |", "|---|---|---|---|"]
+    for s in report["steps"]:
+        out.append(f"| {s['name']} | {s['status']} | {s['seconds']} | {s['summary'].replace('|', '/')} |")
+    out += ["", "## Proof status", "", "| Crate | Verdict | Proved | Open | Axioms | Unproved modules |", "|---|---|---|---|---|---|"]
+    for p in report["proof"]:
+        verdict = p["verdict"] + (f" ({p['failed_step']})" if p["failed_step"] else "") + (f" by {' '.join(p['blocked_by'])}" if p["blocked_by"] else "")
+        out.append(f"| `{p['crate']}` | {verdict} | {len(p['proved'])} of {len(p['contracted'])} | {'; '.join(p['open']) or '-'} | "
+                   f"{', '.join(p['axioms']) or 'none'} | {', '.join(p['unproved_modules']) or 'none'} |")
+    if report["diagnostics"]:
+        out += ["", "## Diagnostics", ""]
+        for d in report["diagnostics"][:40]:
+            loc = f"{d.get('file')}:{d.get('line')}:{d.get('column')}" if d.get("file") else "(no location)"
+            out.append(f"- [{d['phase']}/{d['kind']}] {loc}: {d['message']}" + (f" -- {d['hint']}" if d.get("hint") else ""))
+            for gl in d.get("goals", []) or []:
+                out.append(f"  - goal `{gl['name']}` line {gl['line']}: {gl['statement'][:200]}")
+    out += ["", "## Next actions", ""] + ([f"{i}. {a['text']}" for i, a in enumerate(report["next_actions"], 1)] or ["None."])
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="tools/agent/check", description=__doc__.split("\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("dir", help="an app or crate folder")
+    ap.add_argument("--fast", action="store_true", help="unproved build, self-checks and demos only")
+    ap.add_argument("--only", action="append", default=[], help="a crate or binary name of DIR (repeatable)")
+    fmt = ap.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="JSON on stdout (the default)")
+    fmt.add_argument("--md", action="store_true", help="Markdown on stdout")
+    ap.add_argument("--out", help="also write the JSON report to this file")
+    ap.add_argument("--planted", action="store_true", help="also build DIR/planted.json's bugs (each must be refused)")
+    ap.add_argument("--strict-lint", action="store_true", help="a lint warning fails the gate")
+    ap.add_argument("--write-status", action="store_true", help="write DIR/status.json from this run")
+    ap.add_argument("--bazel-shutdown", action="store_true", help="stop this module's Bazel server afterwards")
+    a = ap.parse_args(argv)
+    if not os.path.isdir(a.dir):
+        print(f"check: no folder {a.dir}", file=sys.stderr)
+        return 2
+    report = check(a.dir, fast=a.fast, only=a.only, planted=a.planted, strict_lint=a.strict_lint, write_status=a.write_status)
+    if a.bazel_shutdown and not a.fast:
+        mroot = vf.module_root(a.dir)
+        if mroot:
+            vf.shutdown(mroot)
+    text = json.dumps(report, indent=2, ensure_ascii=False)
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    sys.stdout.write(render_md(report) if a.md else text + "\n")
+    return 0 if report["gate"]["passed"] else 1

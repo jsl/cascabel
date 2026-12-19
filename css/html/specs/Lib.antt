@@ -1,0 +1,15 @@
+-- Specs for crate `cascabel_css_html`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, true, ℕ, ◌≡◌, ◌++◌, ◌∷◌
+pub from Rattle.cascabel_core.specs use attribute, escape_attribute, escape_attribute_byte
+pub from Rattle.cascabel_css.specs use class_list_ok, class_list_byte
+
+-- `class`
+abbrev pub class_word : List ℕ
+class_word = 99 ∷ 108 ∷ 97 ∷ 115 ∷ 115 ∷ []
+
+-- ` class="`
+abbrev pub class_open : List ℕ
+class_open = 32 ∷ 99 ∷ 108 ∷ 97 ∷ 115 ∷ 115 ∷ 61 ∷ 34 ∷ []

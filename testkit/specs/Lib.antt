@@ -1,0 +1,22 @@
+-- Specs for crate `cascabel_testkit`. Contracts in src/lib.rt name these as `specs.NAME`;
+-- the row contracts name db_schema's own spec (`conforms_b`, `fields_of`, `checks_of`,
+-- `vals_of`) through the `ghost` import at the top of src/lib.rt, so "a generated row
+-- conforms" means exactly what db_schema's proved `conforms` means.
+
+from RattleGenerated.Prelude use Bool, ℕ, ◌-◌
+
+from RattleGenerated.Prelude use true, false, leb, ltb, length, ◌&&◌
+from Rattle.db_schema.types use def-FieldType
+from Rattle.db_schema.specs use biased
+
+-- The field types whose every generated value is proved in bounds by `field_value`'s own
+-- contract (not only by the `conforms` filter of the row functions): an Int with min ≤ max,
+-- a Bool, a Ref, and a Text with min_len ≤ max_len.
+abbrev pub in_bounds_by_construction : def-FieldType → Bool
+in_bounds_by_construction (def-FieldType.Int min max) = leb (biased min) (biased max)
+in_bounds_by_construction def-FieldType.Bool = true
+in_bounds_by_construction def-FieldType.Real = false
+in_bounds_by_construction (def-FieldType.Text a b) = leb a b
+in_bounds_by_construction (def-FieldType.Blob m) = true
+in_bounds_by_construction (def-FieldType.Enum names) = false
+in_bounds_by_construction (def-FieldType.Ref e d) = true

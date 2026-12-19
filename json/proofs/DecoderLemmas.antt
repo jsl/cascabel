@@ -1,0 +1,656 @@
+-- Pure lemmas for the JSON decoder (`specs/Decoder.antt`).
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use leb
+from native.List use length, take, drop, length-append, length-drop, take-length, take-append-drop, take-add, drop-drop, take-append_of_le, take_left
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc, append-nil, reverse, reverse-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌
+from Rattle.cascabel_json.types use Frame, Expect
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, inil, icons, mnil, mcons,
+    Val, Elems, Membs, val_null, val_true, val_false, val_num, val_str, val_arr_empty, val_arr, val_obj_empty, val_obj,
+    elems_one, elems_more, membs_one, membs_more, lit_null, lit_true, lit_false,
+    Limits, StringText, is_ws, all_ws, is_digit, items_of, members_of, items_len, members_len,
+    depth, items_depth, members_depth, ok_nodes, ok_items, ok_members, distinct_keys, Accepts
+from Rattle.cascabel_json.specs.Decoder use
+    follows, solid, nonws, items_append, members_append, JFrame,
+    PartialElems, PartialElemsComma, PartialMembs, PartialMembsComma, PartialMembsColon,
+    FramesBoundsOk, Plug, GramCtx, RemOuter, RemValue, RemKeyVal, RemTarget, RemState
+from Rattle.cascabel_json.crate.proofs.Unambiguous use
+    split, cancel-left, cancel-right, ws-split, follows-ws, follows-allws,
+    solid-nonws, val-nonws, text-nonws, val-first, number_ok-head, string-det', val_det, inv-arr, inv-obj, elems-inv, membs-inv
+
+-- ---------------------------------------------------------------------------
+-- Basic list / whitespace / arithmetic helpers.
+-- ---------------------------------------------------------------------------
+
+pub ws-append : (a b : List ℕ) → all_ws a ≡ true → all_ws b ≡ true → all_ws (a ++ b) ≡ true
+ws-append [] b _ hb = hb
+ws-append (x ∷ a) b ha hb = grind (ha, ws-append a b (grind (ha)) hb)
+
+pub ws-not-nonws : (w : List ℕ) → all_ws w ≡ true → nonws w ≡ true → ⊥
+ws-not-nonws [] _ nw = absurd (grind (nw))
+ws-not-nonws (x ∷ w) aws nw = absurd (grind (aws, nw))
+
+pub ws-no-nonws-tail : (w A : List ℕ) → all_ws (w ++ A) ≡ true → nonws A ≡ true → ⊥
+ws-no-nonws-tail [] A haw hnw = ws-not-nonws A haw hnw
+ws-no-nonws-tail (_ ∷ w) A haw hnw = ws-no-nonws-tail w A (grind (haw)) hnw
+
+pub nonws_from_skip_ws :
+    (inp : List ℕ) (p : ℕ) → p < length inp
+    → ((b : ℕ) (r : List ℕ) → drop p inp ≡ b ∷ r → is_ws b ≡ false)
+    → nonws (drop p inp) ≡ true
+nonws_from_skip_ws inp p hp f = go (drop p inp) refl
+  where
+    go : (xs : List ℕ) → drop p inp ≡ xs → nonws (drop p inp) ≡ true
+    go [] eq = absurd (omega (ap length eq, length-drop p inp, hp))
+    go (b ∷ r) eq = grind (eq, f b r eq)
+
+pub frames_bounds_depth : (lim : Limits) (rev : List JFrame) → FramesBoundsOk lim rev → length rev ≤ lim.max_depth
+frames_bounds_depth _ [] _ = omega
+frames_bounds_depth lim (Frame.Array _ ∷ rest) fb = grind (fb.0)
+frames_bounds_depth lim (Frame.Object _ _ ∷ rest) fb = grind (fb.0)
+frames_bounds_depth lim (Frame.Member _ _ _ ∷ rest) fb = grind (fb.0)
+
+pub val-first-not-other :
+    {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r
+    → ¬ (b ≡ 91) → ¬ (b ≡ 123) → ¬ (b ≡ 34) → ¬ (b ≡ 45) → is_digit b ≡ false
+    → ¬ (b ≡ 116) → ¬ (b ≡ 102) → ¬ (b ≡ 110) → ⊥
+val-first-not-other val_null b r e n91 n123 n34 n45 nd n116 n102 n110 = n110 (grind (e))
+val-first-not-other val_true b r e n91 n123 n34 n45 nd n116 n102 n110 = n116 (grind (e))
+val-first-not-other val_false b r e n91 n123 n34 n45 nd n116 n102 n110 = n102 (grind (e))
+val-first-not-other (val_num t p) b r e n91 n123 n34 n45 nd n116 n102 n110 =
+    let hb = number_ok-head b r (grind (p, e)) in
+    absurd (grind (hb, n45, nd))
+val-first-not-other (val_str t s st) b r e n91 n123 n34 n45 nd n116 n102 n110 = n34 (grind (e, st.1))
+val-first-not-other (val_arr_empty w a) b r e n91 n123 n34 n45 nd n116 n102 n110 = n91 (grind (e))
+val-first-not-other (val_arr t xs d) b r e n91 n123 n34 n45 nd n116 n102 n110 = n91 (grind (e))
+val-first-not-other (val_obj_empty w a) b r e n91 n123 n34 n45 nd n116 n102 n110 = n123 (grind (e))
+val-first-not-other (val_obj t ms d) b r e n91 n123 n34 n45 nd n116 n102 n110 = n123 (grind (e))
+
+pub snoc_inj : {A : Type 0} (xs ys : List A) (x y : A) → xs ++ (x ∷ []) ≡ ys ++ (y ∷ []) → (xs ≡ ys) × (x ≡ y)
+snoc_inj [] [] x y e = (refl, grind (e))
+snoc_inj [] (b ∷ ys) x y e =
+    let len_e : 1 ≡ suc (length (ys ++ (y ∷ []))) = ap length e in
+    absurd (omega only (len_e, length-append ys (y ∷ [])))
+snoc_inj (a ∷ xs) [] x y e =
+    let len_e : suc (length (xs ++ (x ∷ []))) ≡ 1 = ap length e in
+    absurd (omega only (len_e, length-append xs (x ∷ [])))
+snoc_inj (a ∷ xs) (b ∷ ys) x y e =
+    let r = snoc_inj xs ys x y (grind (e)) in
+    (grind (e, r.0), r.1)
+
+pub rev_snoc : {A : Type 0} (xs : List A) (x : A) → reverse (xs ++ (x ∷ [])) ≡ x ∷ reverse xs
+rev_snoc xs x = reverse-append xs (x ∷ [])
+
+pub drop-take-split : (p a : ℕ) (xs : List ℕ) → p ≤ a → a ≤ length xs → drop p xs ≡ take (a - p) (drop p xs) ++ drop a xs
+drop-take-split p a xs pa ax =
+    let add_eq : p + (a - p) ≡ a = omega only pa in
+    let d1 : drop (a - p) (drop p xs) ≡ drop a xs =
+        grind (drop-drop (a - p) p xs, add_eq) in
+    grind (take-append-drop (a - p) (drop p xs), d1)
+
+pub take-add-slice : (p a : ℕ) (xs : List ℕ) → p ≤ a → a ≤ length xs → take a xs ≡ take p xs ++ take (a - p) (drop p xs)
+take-add-slice p a xs pa ax =
+    let add_eq : p + (a - p) ≡ a = omega only pa in
+    grind (take-add p (a - p) xs, add_eq)
+
+pub leb-max : (a b m : ℕ) → leb a m ≡ true → leb b m ≡ true → leb (max a b) m ≡ true
+leb-max a b m ha hb = grind (ha, hb)
+
+-- ---------------------------------------------------------------------------
+-- Container models: items_of / members_of / depth / len / ok_*.
+-- ---------------------------------------------------------------------------
+
+pub items_of-append : (a b : List JValue) → items_of (a ++ b) ≡ items_append (items_of a) (items_of b)
+items_of-append [] b = refl
+items_of-append (x ∷ a) b = ap (icons x) (items_of-append a b)
+
+pub members_of-append : (a b : List (List ℕ × JValue)) → members_of (a ++ b) ≡ members_append (members_of a) (members_of b)
+members_of-append [] b = refl
+members_of-append (m ∷ a) b = ap (mcons m.0 m.1) (members_of-append a b)
+
+pub items_append-assoc : (a b c : JItems) → items_append (items_append a b) c ≡ items_append a (items_append b c)
+items_append-assoc inil b c = refl
+items_append-assoc (icons v a) b c = ap (icons v) (items_append-assoc a b c)
+
+pub members_append-assoc : (a b c : JMembers) → members_append (members_append a b) c ≡ members_append a (members_append b c)
+members_append-assoc mnil b c = refl
+members_append-assoc (mcons k v a) b c = ap (mcons k v) (members_append-assoc a b c)
+
+pub items_len-of : (xs : List JValue) → items_len (items_of xs) ≡ length xs
+items_len-of [] = refl
+items_len-of (x ∷ xs) = ap suc (items_len-of xs)
+
+pub items_len-append : (xs ys : JItems) → items_len (items_append xs ys) ≡ items_len xs + items_len ys
+items_len-append inil ys = omega
+items_len-append (icons v xs) ys = let ih = items_len-append xs ys in omega only ih
+
+pub members_len-of : (ms : List (List ℕ × JValue)) → members_len (members_of ms) ≡ length ms
+members_len-of [] = refl
+members_len-of (m ∷ ms) = ap suc (members_len-of ms)
+
+pub members_len-append : (ms ns : JMembers) → members_len (members_append ms ns) ≡ members_len ms + members_len ns
+members_len-append mnil ns = omega
+members_len-append (mcons k v ms) ns = let ih = members_len-append ms ns in omega only ih
+
+pub items_depth-append : (xs ys : JItems) → items_depth (items_append xs ys) ≡ max (items_depth xs) (items_depth ys)
+items_depth-append inil ys = omega
+items_depth-append (icons v xs) ys = let ih = items_depth-append xs ys in omega only ih
+
+pub members_depth-append : (ms ns : JMembers) → members_depth (members_append ms ns) ≡ max (members_depth ms) (members_depth ns)
+members_depth-append mnil ns = omega
+members_depth-append (mcons k v ms) ns = let ih = members_depth-append ms ns in omega only ih
+
+pub ok_items-append : (lim : Limits) (xs ys : JItems) → ok_items lim (items_append xs ys) ≡ ok_items lim xs && ok_items lim ys
+ok_items-append lim inil ys = refl
+ok_items-append lim (icons v xs) ys = grind (ok_items-append lim xs ys)
+
+pub ok_members-append : (lim : Limits) (ms ns : JMembers) → ok_members lim (members_append ms ns) ≡ ok_members lim ms && ok_members lim ns
+ok_members-append lim mnil ns = refl
+ok_members-append lim (mcons k v ms) ns = grind (ok_members-append lim ms ns)
+
+-- ---------------------------------------------------------------------------
+-- Soundness: Elems / Membs extensions, Plug, and GramCtx under whitespace.
+-- ---------------------------------------------------------------------------
+
+pub elems_prepend_ws : {u : List ℕ} {xs : JItems} (w : List ℕ) → all_ws w ≡ true → Elems u xs → Elems (w ++ u) xs
+elems_prepend_ws w hw (elems_one w1 t w2 v hw1 d hw2) =
+    subst (λ s. Elems s (icons v inil)) (append_assoc w w1 (t ++ w2))
+      (elems_one (w ++ w1) t w2 v (ws-append w w1 hw hw1) d hw2)
+elems_prepend_ws w hw (elems_more w1 t w2 rest v vs hw1 d hw2 el) =
+    subst (λ s. Elems s (icons v vs)) (append_assoc w w1 (t ++ (w2 ++ (44 ∷ rest))))
+      (elems_more (w ++ w1) t w2 rest v vs (ws-append w w1 hw hw1) d hw2 el)
+
+pub membs_prepend_ws : {u : List ℕ} {ms : JMembers} (w : List ℕ) → all_ws w ≡ true → Membs u ms → Membs (w ++ u) ms
+membs_prepend_ws w hw (membs_one w1 k w2 w3 t w4 key v hw1 st hw2 hw3 d hw4) =
+    subst (λ s. Membs s (mcons key v mnil)) (append_assoc w w1 (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ w4))))))
+      (membs_one (w ++ w1) k w2 w3 t w4 key v (ws-append w w1 hw hw1) st hw2 hw3 d hw4)
+membs_prepend_ws w hw (membs_more w1 k w2 w3 t w4 rest key v ms hw1 st hw2 hw3 d hw4 mb) =
+    subst (λ s. Membs s (mcons key v ms)) (append_assoc w w1 (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ rest))))))))
+      (membs_more (w ++ w1) k w2 w3 t w4 rest key v ms (ws-append w w1 hw hw1) st hw2 hw3 d hw4 mb)
+
+pub elems_snoc_comma : (s : List ℕ) (xs : JItems) → Elems s xs → (rest : List ℕ) (vs : JItems) → Elems rest vs → Elems (s ++ (44 ∷ rest)) (items_append xs vs)
+elems_snoc_comma _ _ (elems_one w1 t w2 v hw1 d hw2) rest vs el =
+    let eq : (w1 ++ (t ++ w2)) ++ (44 ∷ rest) ≡ w1 ++ (t ++ (w2 ++ (44 ∷ rest))) = grind (append_assoc) in
+    subst (λ z. Elems z (icons v vs)) (sym eq) (elems_more w1 t w2 rest v vs hw1 d hw2 el)
+elems_snoc_comma _ _ (elems_more w1 t w2 s2 v ws hw1 d hw2 el0) rest vs el =
+    let ih = elems_snoc_comma s2 ws el0 rest vs el in
+    let eq : (w1 ++ (t ++ (w2 ++ (44 ∷ s2)))) ++ (44 ∷ rest) ≡ w1 ++ (t ++ (w2 ++ (44 ∷ (s2 ++ (44 ∷ rest))))) = grind (append_assoc) in
+    subst (λ z. Elems z (icons v (items_append ws vs))) (sym eq) (elems_more w1 t w2 (s2 ++ (44 ∷ rest)) v (items_append ws vs) hw1 d hw2 ih)
+
+pub membs_snoc_comma : (s : List ℕ) (ms : JMembers) → Membs s ms → (rest : List ℕ) (ns : JMembers) → Membs rest ns → Membs (s ++ (44 ∷ rest)) (members_append ms ns)
+membs_snoc_comma _ _ (membs_one w1 k w2 w3 t w4 key v hw1 st hw2 hw3 d hw4) rest ns mb =
+    let eq : (w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ w4)))))) ++ (44 ∷ rest) ≡ w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ rest))))))) = grind (append_assoc) in
+    subst (λ z. Membs z (mcons key v ns)) (sym eq) (membs_more w1 k w2 w3 t w4 rest key v ns hw1 st hw2 hw3 d hw4 mb)
+membs_snoc_comma _ _ (membs_more w1 k w2 w3 t w4 s2 key v ms0 hw1 st hw2 hw3 d hw4 mb0) rest ns mb =
+    let ih = membs_snoc_comma s2 ms0 mb0 rest ns mb in
+    let eq : (w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ s2)))))))) ++ (44 ∷ rest) ≡ w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (s2 ++ (44 ∷ rest))))))))) = grind (append_assoc) in
+    subst (λ z. Membs z (mcons key v (members_append ms0 ns))) (sym eq) (membs_more w1 k w2 w3 t w4 (s2 ++ (44 ∷ rest)) key v (members_append ms0 ns) hw1 st hw2 hw3 d hw4 ih)
+
+pub partial_elems_comma-nil : (w : List ℕ) → all_ws w ≡ true → PartialElemsComma w []
+partial_elems_comma-nil w hw rest vs el = elems_prepend_ws w hw el
+
+pub partial_membs_comma-nil : (w : List ℕ) → all_ws w ≡ true → PartialMembsComma w []
+partial_membs_comma-nil w hw rest ns mb = membs_prepend_ws w hw mb
+
+pub partial_elems-snoc-comma : (u : List ℕ) (items : List JValue) → PartialElems u items → PartialElemsComma (u ++ (44 ∷ [])) items
+partial_elems-snoc-comma u items pe rest vs el =
+    let el_u : Elems (u ++ []) (items_of items) = pe [] refl in
+    let el_u' : Elems u (items_of items) = subst (λ z. Elems z (items_of items)) (append-nil u) el_u in
+    let res = elems_snoc_comma u (items_of items) el_u' rest vs el in
+    subst (λ z. Elems z (items_append (items_of items) vs)) (grind (append_assoc)) res
+
+pub partial_membs-snoc-comma : (u : List ℕ) (members : List (List ℕ × JValue)) → PartialMembs u members → PartialMembsComma (u ++ (44 ∷ [])) members
+partial_membs-snoc-comma u members pm rest ns mb =
+    let mb_u : Membs (u ++ []) (members_of members) = pm [] refl in
+    let mb_u' : Membs u (members_of members) = subst (λ z. Membs z (members_of members)) (append-nil u) mb_u in
+    let res = membs_snoc_comma u (members_of members) mb_u' rest ns mb in
+    subst (λ z. Membs z (members_append (members_of members) ns)) (grind (append_assoc)) res
+
+pub partial_membs_colon-from-comma :
+    (u k_txt w2 key : List ℕ) (members : List (List ℕ × JValue))
+    → PartialMembsComma u members → StringText k_txt key → all_ws w2 ≡ true
+    → PartialMembsColon (u ++ (k_txt ++ (w2 ++ (58 ∷ [])))) members key
+partial_membs_colon-from-comma u k_txt w2 key members pmc st hw2 w3 t w4 v hw3 dv hw4 =
+    let one = membs_one [] k_txt w2 w3 t w4 key v refl st hw2 hw3 dv hw4 in
+    let res = pmc (k_txt ++ (w2 ++ (58 ∷ (w3 ++ (t ++ w4))))) (mcons key v mnil) one in
+    let eq1 : u ++ (k_txt ++ (w2 ++ (58 ∷ (w3 ++ (t ++ w4))))) ≡ (u ++ (k_txt ++ (w2 ++ (58 ∷ [])))) ++ (w3 ++ (t ++ w4)) =
+        grind (append_assoc) in
+    let eq2 : members_append (members_of members) (mcons key v mnil) ≡ members_of (members ++ ((key, v) ∷ [])) =
+        sym (members_of-append members ((key, v) ∷ [])) in
+    subst (λ xs. Membs ((u ++ (k_txt ++ (w2 ++ (58 ∷ [])))) ++ (w3 ++ (t ++ w4))) xs) eq2
+      (subst (λ s. Membs s (members_append (members_of members) (mcons key v mnil))) eq1 res)
+
+pub partial_elems-from-comma :
+    (u t_val : List ℕ) (items : List JValue) (v : JValue)
+    → PartialElemsComma u items → Val t_val v → PartialElems (u ++ t_val) (items ++ (v ∷ []))
+partial_elems-from-comma u t_val items v pec dv w_end hw_end =
+    let one = elems_one [] t_val w_end v refl dv hw_end in
+    let res = pec (t_val ++ w_end) (icons v inil) one in
+    let eq1 : u ++ (t_val ++ w_end) ≡ (u ++ t_val) ++ w_end = sym (append_assoc u t_val w_end) in
+    let eq2 : items_append (items_of items) (icons v inil) ≡ items_of (items ++ (v ∷ [])) =
+        sym (items_of-append items (v ∷ [])) in
+    subst (λ xs. Elems ((u ++ t_val) ++ w_end) xs) eq2
+      (subst (λ s. Elems s (items_append (items_of items) (icons v inil))) eq1 res)
+
+pub partial_membs-from-colon :
+    (u t_val key : List ℕ) (members : List (List ℕ × JValue)) (v : JValue)
+    → PartialMembsColon u members key → Val t_val v → PartialMembs (u ++ t_val) (members ++ ((key, v) ∷ []))
+partial_membs-from-colon u t_val key members v pmc dv w_end hw_end =
+    let res = pmc [] t_val w_end v refl dv hw_end in
+    subst (λ s. Membs s (members_of (members ++ ((key, v) ∷ [])))) (sym (append_assoc u t_val w_end)) res
+
+pub plug_append_ws : (rev : List JFrame) (prefix w : List ℕ) → all_ws w ≡ true → Plug rev prefix → Plug rev (prefix ++ w)
+plug_append_ws [] prefix w hw hp = ws-append prefix w hp hw
+plug_append_ws (Frame.Array items ∷ rest) prefix w hw hp =
+    let pec : PartialElemsComma (hp.1 ++ w) items =
+        λ r vs el. subst (λ s. Elems s (items_append (items_of items) vs)) (sym (append_assoc hp.1 w r))
+                     (hp.4 (w ++ r) vs (elems_prepend_ws w hw el)) in
+    (hp.0, hp.1 ++ w, grind (hp.2, append_assoc), hp.3, pec)
+plug_append_ws (Frame.Object _ _ ∷ _) prefix w hw hp = absurd hp
+plug_append_ws (Frame.Member members _ key ∷ rest) prefix w hw hp =
+    let pmc : PartialMembsColon (hp.1 ++ w) members key =
+        λ w3 t w4 v hw3 dv hw4.
+          subst (λ s. Membs s (members_of (members ++ ((key, v) ∷ [])))) (grind (append_assoc))
+            (hp.4 (w ++ w3) t w4 v (ws-append w w3 hw hw3) dv hw4) in
+    (hp.0, hp.1 ++ w, grind (hp.2, append_assoc), hp.3, pmc)
+
+pub gram_ctx_append_ws : (rev : List JFrame) (expect : Expect) (prefix w : List ℕ) → all_ws w ≡ true → GramCtx rev expect prefix → GramCtx rev expect (prefix ++ w)
+gram_ctx_append_ws rev Expect.Value prefix w hw hc = plug_append_ws rev prefix w hw hc
+gram_ctx_append_ws rev Expect.FirstValue prefix w hw hc =
+    (hc.0, hc.1, hc.2, hc.3 ++ w, hc.4, hc.5, grind (hc.6, append_assoc), ws-append hc.3 w hc.7 hw, hc.8)
+gram_ctx_append_ws rev Expect.FirstKey prefix w hw hc =
+    (hc.0, hc.1, hc.2, hc.3, hc.4 ++ w, hc.5, hc.6, grind (hc.7, append_assoc), ws-append hc.4 w hc.8 hw, hc.9)
+gram_ctx_append_ws rev Expect.Key prefix w hw hc =
+    let pmc : PartialMembsComma (hc.4 ++ w) hc.0 =
+        λ r ns mb. subst (λ s. Membs s (members_append (members_of hc.0) ns)) (sym (append_assoc hc.4 w r))
+                     (hc.9 (w ++ r) ns (membs_prepend_ws w hw mb)) in
+    (hc.0, hc.1, hc.2, hc.3, hc.4 ++ w, hc.5, hc.6, grind (hc.7, append_assoc), hc.8, pmc)
+gram_ctx_append_ws rev Expect.Next prefix w hw (inl hc) =
+    let pe : PartialElems (hc.3 ++ w) hc.0 =
+        λ w_end hw_end. subst (λ s. Elems s (items_of hc.0)) (sym (append_assoc hc.3 w w_end))
+                          (hc.8 (w ++ w_end) (ws-append w w_end hw hw_end)) in
+    inl (hc.0, hc.1, hc.2, hc.3 ++ w, hc.4, hc.5, grind (hc.6, append_assoc), hc.7, pe)
+gram_ctx_append_ws rev Expect.Next prefix w hw (inr hc) =
+    let pm : PartialMembs (hc.4 ++ w) hc.0 =
+        λ w_end hw_end. subst (λ s. Membs s (members_of hc.0)) (sym (append_assoc hc.4 w w_end))
+                          (hc.9 (w ++ w_end) (ws-append w w_end hw hw_end)) in
+    inr (hc.0, hc.1, hc.2, hc.3, hc.4 ++ w, hc.5, hc.6, grind (hc.7, append_assoc), hc.8, pm)
+
+-- ---------------------------------------------------------------------------
+-- Completeness helpers: RemOuter / RemState.
+-- ---------------------------------------------------------------------------
+
+pub rem_outer-follows : {lim : Limits} {rev : List JFrame} {v : JValue} {z : List ℕ} → RemOuter lim rev v z → follows z ≡ true
+rem_outer-follows {rev = []} {z} ro = follows-allws z ro
+rem_outer-follows {rev = Frame.Array _ ∷ _} {z} (inl q) =
+    subst (λ s. follows s ≡ true) (sym q.2) (follows-ws q.0 93 q.1 q.3 refl)
+rem_outer-follows {rev = Frame.Array _ ∷ _} {z} (inr q) =
+    subst (λ s. follows s ≡ true) (sym q.4) (follows-ws q.0 44 (q.1 ++ (93 ∷ q.2)) q.5 refl)
+rem_outer-follows {rev = Frame.Object _ _ ∷ _} ro = absurd ro
+rem_outer-follows {rev = Frame.Member _ _ _ ∷ _} {z} (inl q) =
+    subst (λ s. follows s ≡ true) (sym q.2) (follows-ws q.0 125 q.1 q.3 refl)
+rem_outer-follows {rev = Frame.Member _ _ _ ∷ _} {z} (inr q) =
+    subst (λ s. follows s ≡ true) (sym q.4) (follows-ws q.0 44 (q.1 ++ (125 ∷ q.2)) q.5 refl)
+
+pub rem_state_from_accepts : (lim : Limits) (input : List ℕ) (v : JValue) → Accepts lim input v → RemState lim [] Expect.Value input
+rem_state_from_accepts lim input v acc =
+    let p = acc.1 in
+    let rt : RemTarget lim [] Expect.Value (p.1 ++ p.2) =
+        (p.1, p.2, v, refl, p.6, grind (acc.2), acc.3, p.5) in
+    (p.0, p.1 ++ p.2, p.3, p.4, val-nonws p.6 p.2, rt)
+
+pub rem_value_open_depth :
+    (lim : Limits) (rev : List JFrame) (b : ℕ) (suf : List ℕ)
+    → ((b ≡ 91) ⊎ (b ≡ 123)) → RemValue lim rev (b ∷ suf) → 1 + length rev ≤ lim.max_depth
+rem_value_open_depth lim rev b suf br rv =
+    let h = val-first rv.4 in
+    let eb : h.0 ≡ b = grind (rv.3, h.2) in
+    elim br [
+      inl b91 ↦
+        elim (inv-arr rv.4 h.0 h.1 h.2 (eb ∙ b91)) [
+          inl q ↦ grind (rv.5, q.3)
+        | inr q ↦ grind (rv.5, q.4) ]
+    | inr b123 ↦
+        elim (inv-obj rv.4 h.0 h.1 h.2 (eb ∙ b123)) [
+          inl q ↦ grind (rv.5, q.3)
+        | inr q ↦ grind (rv.5, q.4) ] ]
+
+pub rem_state_open_array :
+    (lim : Limits) (rev : List JFrame) (suf : List ℕ)
+    → RemValue lim rev (91 ∷ suf) → RemState lim (Frame.Array [] ∷ rev) Expect.FirstValue suf
+rem_state_open_array lim rev suf rv =
+    let h = val-first rv.4 in
+    let eb : h.0 ≡ 91 = grind (rv.3, h.2) in
+    elim (inv-arr rv.4 h.0 h.1 h.2 eb) [
+      inl q ↦
+        let esuf : suf ≡ q.0 ++ (93 ∷ rv.1) = grind (rv.3, q.2, append_assoc) in
+        let ro : RemOuter lim rev (jarr inil) rv.1 = subst (λ v. RemOuter lim rev v rv.1) q.3 rv.7 in
+        let rt : RemTarget lim (Frame.Array [] ∷ rev) Expect.FirstValue (93 ∷ rv.1) =
+            ([], rev, refl, refl, inl (rv.1, refl, ro)) in
+        (q.0, 93 ∷ rv.1, esuf, q.1, refl, rt)
+    | inr q ↦
+        let esuf : suf ≡ q.0 ++ (93 ∷ rv.1) = grind (rv.3, q.3, append_assoc) in
+        let ro_arr : RemOuter lim rev (jarr q.1) rv.1 = subst (λ v. RemOuter lim rev v rv.1) q.4 rv.7 in
+        let ok_arr : ok_nodes lim (jarr q.1) ≡ true = subst (λ v. ok_nodes lim v ≡ true) q.4 rv.6 in
+        let dep_arr : leb (depth (jarr q.1) + length rev) lim.max_depth ≡ true =
+            subst (λ v. leb (depth v + length rev) lim.max_depth ≡ true) q.4 rv.5 in
+        elim (elems-inv q.2) [
+          inl e ↦
+            let esuf1 : suf ≡ e.0 ++ (e.1 ++ (e.2 ++ (93 ∷ rv.1))) = grind (esuf, e.7, append_assoc) in
+            let ok_arr1 : ok_nodes lim (jarr (icons e.3 inil)) ≡ true =
+                subst (λ xs. ok_nodes lim (jarr xs) ≡ true) e.8 ok_arr in
+            let dep_arr1 : leb (depth (jarr (icons e.3 inil)) + length rev) lim.max_depth ≡ true =
+                subst (λ xs. leb (depth (jarr xs) + length rev) lim.max_depth ≡ true) e.8 dep_arr in
+            let ro1 : RemOuter lim rev (jarr (icons e.3 inil)) rv.1 =
+                subst (λ xs. RemOuter lim rev (jarr xs) rv.1) e.8 ro_arr in
+            let ro_elem : RemOuter lim (Frame.Array [] ∷ rev) e.3 (e.2 ++ (93 ∷ rv.1)) =
+                inl (e.2, rv.1, refl, e.6, grind (ok_arr1), ro1) in
+            let rt : RemTarget lim (Frame.Array [] ∷ rev) Expect.FirstValue (e.1 ++ (e.2 ++ (93 ∷ rv.1))) =
+                ([], rev, refl, refl, inr (e.1, e.2 ++ (93 ∷ rv.1), e.3, refl, e.5, grind (dep_arr1), grind (ok_arr1), ro_elem)) in
+            (e.0, e.1 ++ (e.2 ++ (93 ∷ rv.1)), esuf1, e.4, val-nonws e.5 _, rt)
+        | inr e ↦
+            let esuf1 : suf ≡ e.0 ++ (e.1 ++ (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ rv.1))))) = grind (esuf, e.10, append_assoc) in
+            let ok_arr1 : ok_nodes lim (jarr (icons e.4 e.5)) ≡ true =
+                subst (λ xs. ok_nodes lim (jarr xs) ≡ true) e.11 ok_arr in
+            let dep_arr1 : leb (depth (jarr (icons e.4 e.5)) + length rev) lim.max_depth ≡ true =
+                subst (λ xs. leb (depth (jarr xs) + length rev) lim.max_depth ≡ true) e.11 dep_arr in
+            let ro1 : RemOuter lim rev (jarr (icons e.4 e.5)) rv.1 =
+                subst (λ xs. RemOuter lim rev (jarr xs) rv.1) e.11 ro_arr in
+            let ro_elem : RemOuter lim (Frame.Array [] ∷ rev) e.4 (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ rv.1)))) =
+                inr (e.2, e.3, rv.1, e.5, refl, e.8, e.9, grind (dep_arr1), grind (ok_arr1), grind (ok_arr1), ro1) in
+            let rt : RemTarget lim (Frame.Array [] ∷ rev) Expect.FirstValue (e.1 ++ (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ rv.1))))) =
+                ([], rev, refl, refl, inr (e.1, e.2 ++ (44 ∷ (e.3 ++ (93 ∷ rv.1))), e.4, refl, e.7, grind (dep_arr1), grind (ok_arr1), ro_elem)) in
+            (e.0, e.1 ++ (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ rv.1)))), esuf1, e.6, val-nonws e.7 _, rt) ] ]
+
+pub rem_state_open_object :
+    (lim : Limits) (rev : List JFrame) (suf : List ℕ)
+    → RemValue lim rev (123 ∷ suf) → RemState lim (Frame.Object [] [] ∷ rev) Expect.FirstKey suf
+rem_state_open_object lim rev suf rv =
+    let h = val-first rv.4 in
+    let eb : h.0 ≡ 123 = grind (rv.3, h.2) in
+    elim (inv-obj rv.4 h.0 h.1 h.2 eb) [
+      inl q ↦
+        let esuf : suf ≡ q.0 ++ (125 ∷ rv.1) = grind (rv.3, q.2, append_assoc) in
+        let ro : RemOuter lim rev (jobj mnil) rv.1 = subst (λ v. RemOuter lim rev v rv.1) q.3 rv.7 in
+        let rt : RemTarget lim (Frame.Object [] [] ∷ rev) Expect.FirstKey (125 ∷ rv.1) =
+            ([], [], rev, refl, refl, inl (rv.1, refl, ro)) in
+        (q.0, 125 ∷ rv.1, esuf, q.1, refl, rt)
+    | inr q ↦
+        let esuf : suf ≡ q.0 ++ (125 ∷ rv.1) = grind (rv.3, q.3, append_assoc) in
+        let ro_obj : RemOuter lim rev (jobj q.1) rv.1 = subst (λ v. RemOuter lim rev v rv.1) q.4 rv.7 in
+        let ok_obj : ok_nodes lim (jobj q.1) ≡ true = subst (λ v. ok_nodes lim v ≡ true) q.4 rv.6 in
+        let dep_obj : leb (depth (jobj q.1) + length rev) lim.max_depth ≡ true =
+            subst (λ v. leb (depth v + length rev) lim.max_depth ≡ true) q.4 rv.5 in
+        elim (membs-inv q.2) [
+          inl m ↦
+            let esuf1 : suf ≡ m.0 ++ (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ rv.1))))))) =
+                grind (esuf, m.14, append_assoc) in
+            let ok_obj1 : ok_nodes lim (jobj (mcons m.6 m.7 mnil)) ≡ true =
+                subst (λ ms. ok_nodes lim (jobj ms) ≡ true) m.15 ok_obj in
+            let dep_obj1 : leb (depth (jobj (mcons m.6 m.7 mnil)) + length rev) lim.max_depth ≡ true =
+                subst (λ ms. leb (depth (jobj ms) + length rev) lim.max_depth ≡ true) m.15 dep_obj in
+            let ro1 : RemOuter lim rev (jobj (mcons m.6 m.7 mnil)) rv.1 =
+                subst (λ ms. RemOuter lim rev (jobj ms) rv.1) m.15 ro_obj in
+            let ro_mem : RemOuter lim (Frame.Member [] [] m.6 ∷ rev) m.7 (m.5 ++ (125 ∷ rv.1)) =
+                inl (m.5, rv.1, refl, m.13, grind (ok_obj1), grind (ok_obj1), ro1) in
+            let rkv : RemKeyVal lim (Frame.Object [] [] ∷ rev) [] [] rev (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ rv.1))))))) =
+                (m.1, m.2, m.3, m.4, m.5 ++ (125 ∷ rv.1), m.6, m.7, grind (append_assoc), m.9, m.10, m.11, m.12, grind (dep_obj1), grind (ok_obj1), ro_mem) in
+            let rt : RemTarget lim (Frame.Object [] [] ∷ rev) Expect.FirstKey (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ rv.1))))))) =
+                ([], [], rev, refl, refl, inr rkv) in
+            (m.0, m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ rv.1)))))), esuf1, m.8, text-nonws m.9 _, rt)
+        | inr m ↦
+            let esuf1 : suf ≡ m.0 ++ (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ rv.1))))))))) =
+                grind (esuf, m.17, append_assoc) in
+            let ok_obj1 : ok_nodes lim (jobj (mcons m.7 m.8 m.9)) ≡ true =
+                subst (λ ms. ok_nodes lim (jobj ms) ≡ true) m.18 ok_obj in
+            let dep_obj1 : leb (depth (jobj (mcons m.7 m.8 m.9)) + length rev) lim.max_depth ≡ true =
+                subst (λ ms. leb (depth (jobj ms) + length rev) lim.max_depth ≡ true) m.18 dep_obj in
+            let ro1 : RemOuter lim rev (jobj (mcons m.7 m.8 m.9)) rv.1 =
+                subst (λ ms. RemOuter lim rev (jobj ms) rv.1) m.18 ro_obj in
+            let ro_mem : RemOuter lim (Frame.Member [] [] m.7 ∷ rev) m.8 (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ rv.1)))) =
+                inr (m.5, m.6, rv.1, m.9, refl, m.15, m.16, grind (dep_obj1), grind (ok_obj1), grind (ok_obj1), grind (ok_obj1), ro1) in
+            let rkv : RemKeyVal lim (Frame.Object [] [] ∷ rev) [] [] rev (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ rv.1))))))))) =
+                (m.1, m.2, m.3, m.4, m.5 ++ (44 ∷ (m.6 ++ (125 ∷ rv.1))), m.7, m.8, grind (append_assoc), m.11, m.12, m.13, m.14, grind (dep_obj1), grind (ok_obj1), ro_mem) in
+            let rt : RemTarget lim (Frame.Object [] [] ∷ rev) Expect.FirstKey (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ rv.1))))))))) =
+                ([], [], rev, refl, refl, inr rkv) in
+            (m.0, m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ rv.1)))))))), esuf1, m.10, text-nonws m.11 _, rt) ] ]
+
+pub rem_state_after_key :
+    (lim : Limits) (members : List (List ℕ × JValue)) (offsets offsets_new : List ℕ) (rest : List JFrame)
+    (k_txt w2 suf k : List ℕ)
+    → RemKeyVal lim (Frame.Object members offsets ∷ rest) members offsets rest (k_txt ++ (w2 ++ (58 ∷ suf)))
+    → StringText k_txt k → all_ws w2 ≡ true
+    → RemState lim (Frame.Member members offsets_new k ∷ rest) Expect.Value suf
+rem_state_after_key lim members offsets offsets_new rest k_txt w2 suf k rkv st hw2 =
+    let e1 : k_txt ++ (w2 ++ (58 ∷ suf)) ≡ rkv.0 ++ (rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4)))) =
+        grind (rkv.7, append_assoc) in
+    let sd = string-det' (w2 ++ (58 ∷ suf)) (rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4)))) st rkv.8 e1 in
+    let e2 : w2 ++ (58 ∷ suf) ≡ rkv.1 ++ (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4))) =
+        cancel-left k_txt _ _ (grind (e1, sd.0)) in
+    let ws = ws-split w2 rkv.1 (58 ∷ suf) (58 ∷ (rkv.2 ++ (rkv.3 ++ rkv.4))) hw2 rkv.9 refl refl e2 in
+    let esuf : suf ≡ rkv.2 ++ (rkv.3 ++ rkv.4) = grind (ws.1) in
+    let ro : RemOuter lim (Frame.Member members offsets_new k ∷ rest) rkv.6 rkv.4 =
+        subst (λ kb. RemOuter lim (Frame.Member members offsets_new kb ∷ rest) rkv.6 rkv.4) (sym sd.1) rkv.14 in
+    let rv : RemValue lim (Frame.Member members offsets_new k ∷ rest) (rkv.3 ++ rkv.4) =
+        (rkv.3, rkv.4, rkv.6, refl, rkv.11, rkv.12, rkv.13, ro) in
+    (rkv.2, rkv.3 ++ rkv.4, esuf, rkv.10, val-nonws rkv.11 _, rv)
+
+pub rem_state_next_array_comma :
+    (lim : Limits) (items : List JValue) (rest : List JFrame) (suf : List ℕ)
+    → RemTarget lim (Frame.Array items ∷ rest) Expect.Next (44 ∷ suf)
+    → RemState lim (Frame.Array items ∷ rest) Expect.Value suf
+rem_state_next_array_comma lim items rest suf (inr q) = absurd (grind (q.3))
+rem_state_next_array_comma lim items rest suf (inl q) =
+    -- q.2 : Frame.Array items ∷ rest ≡ Frame.Array q.0 ∷ q.1
+    elim q.3 [
+      inl c ↦ absurd (grind (c.1))
+    | inr c ↦
+        let esuf : suf ≡ c.0 ++ (93 ∷ c.1) = grind (c.3) in
+        let items_eq : items ≡ q.0 = grind (q.2) in
+        let rest_eq : rest ≡ q.1 = grind (q.2) in
+        let dep_ok : leb (items_depth c.2 + suc (length rest)) lim.max_depth ≡ true =
+            grind (c.5, rest_eq) in
+        let len_ok : leb (items_len (items_append (items_of items) c.2)) lim.max_container_len ≡ true =
+            subst (λ xs. leb (items_len (items_append (items_of xs) c.2)) lim.max_container_len ≡ true) (sym items_eq) c.6 in
+        let ro_arr : RemOuter lim rest (jarr (items_append (items_of items) c.2)) c.1 =
+            subst (λ r. RemOuter lim r (jarr (items_append (items_of items) c.2)) c.1) (sym rest_eq)
+              (subst (λ xs. RemOuter lim q.1 (jarr (items_append (items_of xs) c.2)) c.1) (sym items_eq) c.8) in
+        elim (elems-inv c.4) [
+          inl e ↦
+            let esuf1 : suf ≡ e.0 ++ (e.1 ++ (e.2 ++ (93 ∷ c.1))) = grind (esuf, e.7, append_assoc) in
+            let len1 : leb (items_len (items_append (items_of items) (icons e.3 inil))) lim.max_container_len ≡ true =
+                subst (λ xs. leb (items_len (items_append (items_of items) xs)) lim.max_container_len ≡ true) e.8 len_ok in
+            let len1' : leb (length items + 1) lim.max_container_len ≡ true =
+                let la = items_len-append (items_of items) (icons e.3 inil) in
+                let lo = items_len-of items in
+                grind (len1, la, lo) in
+            let ro1 : RemOuter lim rest (jarr (items_of (items ++ (e.3 ∷ [])))) c.1 =
+                let ap1 = sym (items_of-append items (e.3 ∷ [])) in
+                subst (λ xs. RemOuter lim rest (jarr xs) c.1) ap1
+                  (subst (λ xs. RemOuter lim rest (jarr (items_append (items_of items) xs)) c.1) e.8 ro_arr) in
+            let dep1 : leb (items_depth (icons e.3 inil) + suc (length rest)) lim.max_depth ≡ true =
+                subst (λ xs. leb (items_depth xs + suc (length rest)) lim.max_depth ≡ true) e.8 dep_ok in
+            let ok1 : ok_items lim (icons e.3 inil) ≡ true =
+                subst (λ xs. ok_items lim xs ≡ true) e.8 c.7 in
+            let ro_elem : RemOuter lim (Frame.Array items ∷ rest) e.3 (e.2 ++ (93 ∷ c.1)) =
+                inl (e.2, c.1, refl, e.6, len1', ro1) in
+            let rv : RemValue lim (Frame.Array items ∷ rest) (e.1 ++ (e.2 ++ (93 ∷ c.1))) =
+                (e.1, e.2 ++ (93 ∷ c.1), e.3, refl, e.5, grind (dep1), grind (ok1), ro_elem) in
+            (e.0, e.1 ++ (e.2 ++ (93 ∷ c.1)), esuf1, e.4, val-nonws e.5 _, rv)
+        | inr e ↦
+            let esuf1 : suf ≡ e.0 ++ (e.1 ++ (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ c.1))))) = grind (esuf, e.10, append_assoc) in
+            let len1 : leb (items_len (items_append (items_of items) (icons e.4 e.5))) lim.max_container_len ≡ true =
+                subst (λ xs. leb (items_len (items_append (items_of items) xs)) lim.max_container_len ≡ true) e.11 len_ok in
+            let len1' : leb (items_len (items_append (items_of (items ++ (e.4 ∷ []))) e.5)) lim.max_container_len ≡ true =
+                let eq1 : items_append (items_of (items ++ (e.4 ∷ []))) e.5 ≡ items_append (items_of items) (icons e.4 e.5) =
+                    ap (λ xs. items_append xs e.5) (items_of-append items (e.4 ∷ [])) ∙ items_append-assoc (items_of items) (icons e.4 inil) e.5 in
+                subst (λ xs. leb (items_len xs) lim.max_container_len ≡ true) (sym eq1) len1 in
+            let ro1 : RemOuter lim rest (jarr (items_append (items_of (items ++ (e.4 ∷ []))) e.5)) c.1 =
+                let eq1 : items_append (items_of (items ++ (e.4 ∷ []))) e.5 ≡ items_append (items_of items) (icons e.4 e.5) =
+                    ap (λ xs. items_append xs e.5) (items_of-append items (e.4 ∷ [])) ∙ items_append-assoc (items_of items) (icons e.4 inil) e.5 in
+                subst (λ xs. RemOuter lim rest (jarr xs) c.1) (sym eq1)
+                  (subst (λ xs. RemOuter lim rest (jarr (items_append (items_of items) xs)) c.1) e.11 ro_arr) in
+            let dep1 : leb (items_depth (icons e.4 e.5) + suc (length rest)) lim.max_depth ≡ true =
+                subst (λ xs. leb (items_depth xs + suc (length rest)) lim.max_depth ≡ true) e.11 dep_ok in
+            let ok1 : ok_items lim (icons e.4 e.5) ≡ true =
+                subst (λ xs. ok_items lim xs ≡ true) e.11 c.7 in
+            let ro_elem : RemOuter lim (Frame.Array items ∷ rest) e.4 (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ c.1)))) =
+                inr (e.2, e.3, c.1, e.5, refl, e.8, e.9, grind (dep1), len1', grind (ok1), ro1) in
+            let rv : RemValue lim (Frame.Array items ∷ rest) (e.1 ++ (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ c.1))))) =
+                (e.1, e.2 ++ (44 ∷ (e.3 ++ (93 ∷ c.1))), e.4, refl, e.7, grind (dep1), grind (ok1), ro_elem) in
+            (e.0, e.1 ++ (e.2 ++ (44 ∷ (e.3 ++ (93 ∷ c.1)))), esuf1, e.6, val-nonws e.7 _, rv) ] ]
+
+pub rem_state_next_object_comma :
+    (lim : Limits) (members : List (List ℕ × JValue)) (offsets : List ℕ) (rest : List JFrame) (suf : List ℕ)
+    → RemTarget lim (Frame.Object members offsets ∷ rest) Expect.Next (44 ∷ suf)
+    → RemState lim (Frame.Object members offsets ∷ rest) Expect.Key suf
+rem_state_next_object_comma lim members offsets rest suf (inl q) = absurd (grind (q.2))
+rem_state_next_object_comma lim members offsets rest suf (inr q) =
+    elim q.4 [
+      inl c ↦ absurd (grind (c.1))
+    | inr c ↦
+        let esuf : suf ≡ c.0 ++ (125 ∷ c.1) = grind (c.3) in
+        let m_eq : members ≡ q.0 = grind (q.3) in
+        let o_eq : offsets ≡ q.1 = grind (q.3) in
+        let r_eq : rest ≡ q.2 = grind (q.3) in
+        let dep_ok : leb (members_depth c.2 + suc (length rest)) lim.max_depth ≡ true =
+            grind (c.5, r_eq) in
+        let len_ok : leb (members_len (members_append (members_of members) c.2)) lim.max_container_len ≡ true =
+            subst (λ ms. leb (members_len (members_append (members_of ms) c.2)) lim.max_container_len ≡ true) (sym m_eq) c.6 in
+        let dk_ok : (not lim.reject_duplicates || distinct_keys (members_append (members_of members) c.2)) ≡ true =
+            subst (λ ms. (not lim.reject_duplicates || distinct_keys (members_append (members_of ms) c.2)) ≡ true) (sym m_eq) c.8 in
+        let ro_obj : RemOuter lim rest (jobj (members_append (members_of members) c.2)) c.1 =
+            subst (λ r. RemOuter lim r (jobj (members_append (members_of members) c.2)) c.1) (sym r_eq)
+              (subst (λ ms. RemOuter lim q.2 (jobj (members_append (members_of ms) c.2)) c.1) (sym m_eq) c.9) in
+        elim (membs-inv c.4) [
+          inl m ↦
+            let esuf1 : suf ≡ m.0 ++ (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ c.1))))))) =
+                grind (esuf, m.14, append_assoc) in
+            let len1 : leb (members_len (members_append (members_of members) (mcons m.6 m.7 mnil))) lim.max_container_len ≡ true =
+                subst (λ ms. leb (members_len (members_append (members_of members) ms)) lim.max_container_len ≡ true) m.15 len_ok in
+            let len1' : leb (length members + 1) lim.max_container_len ≡ true =
+                let la = members_len-append (members_of members) (mcons m.6 m.7 mnil) in
+                let lo = members_len-of members in
+                grind (len1, la, lo) in
+            let dk1 : (not lim.reject_duplicates || distinct_keys (members_of (members ++ ((m.6, m.7) ∷ [])))) ≡ true =
+                let ap1 = sym (members_of-append members ((m.6, m.7) ∷ [])) in
+                subst (λ ms. (not lim.reject_duplicates || distinct_keys ms) ≡ true) ap1
+                  (subst (λ ms. (not lim.reject_duplicates || distinct_keys (members_append (members_of members) ms)) ≡ true) m.15 dk_ok) in
+            let ro1 : RemOuter lim rest (jobj (members_of (members ++ ((m.6, m.7) ∷ [])))) c.1 =
+                let ap1 = sym (members_of-append members ((m.6, m.7) ∷ [])) in
+                subst (λ ms. RemOuter lim rest (jobj ms) c.1) ap1
+                  (subst (λ ms. RemOuter lim rest (jobj (members_append (members_of members) ms)) c.1) m.15 ro_obj) in
+            let dep1 : leb (members_depth (mcons m.6 m.7 mnil) + suc (length rest)) lim.max_depth ≡ true =
+                subst (λ ms. leb (members_depth ms + suc (length rest)) lim.max_depth ≡ true) m.15 dep_ok in
+            let ok1 : ok_members lim (mcons m.6 m.7 mnil) ≡ true =
+                subst (λ ms. ok_members lim ms ≡ true) m.15 c.7 in
+            let ro_mem : RemOuter lim (Frame.Member members offsets m.6 ∷ rest) m.7 (m.5 ++ (125 ∷ c.1)) =
+                inl (m.5, c.1, refl, m.13, len1', dk1, ro1) in
+            let rkv : RemKeyVal lim (Frame.Object members offsets ∷ rest) members offsets rest (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ c.1))))))) =
+                (m.1, m.2, m.3, m.4, m.5 ++ (125 ∷ c.1), m.6, m.7, grind (append_assoc), m.9, m.10, m.11, m.12, grind (dep1), grind (ok1), ro_mem) in
+            let rt : RemTarget lim (Frame.Object members offsets ∷ rest) Expect.Key (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ c.1))))))) =
+                (members, offsets, rest, refl, rkv) in
+            (m.0, m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (125 ∷ c.1)))))), esuf1, m.8, text-nonws m.9 _, rt)
+        | inr m ↦
+            let esuf1 : suf ≡ m.0 ++ (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ c.1))))))))) =
+                grind (esuf, m.17, append_assoc) in
+            let eq1 : members_append (members_of (members ++ ((m.7, m.8) ∷ []))) m.9 ≡ members_append (members_of members) (mcons m.7 m.8 m.9) =
+                ap (λ ms. members_append ms m.9) (members_of-append members ((m.7, m.8) ∷ [])) ∙ members_append-assoc (members_of members) (mcons m.7 m.8 mnil) m.9 in
+            let len1 : leb (members_len (members_append (members_of members) (mcons m.7 m.8 m.9))) lim.max_container_len ≡ true =
+                subst (λ ms. leb (members_len (members_append (members_of members) ms)) lim.max_container_len ≡ true) m.18 len_ok in
+            let len1' : leb (members_len (members_append (members_of (members ++ ((m.7, m.8) ∷ []))) m.9)) lim.max_container_len ≡ true =
+                subst (λ ms. leb (members_len ms) lim.max_container_len ≡ true) (sym eq1) len1 in
+            let dk1 : (not lim.reject_duplicates || distinct_keys (members_append (members_of (members ++ ((m.7, m.8) ∷ []))) m.9)) ≡ true =
+                subst (λ ms. (not lim.reject_duplicates || distinct_keys ms) ≡ true) (sym eq1)
+                  (subst (λ ms. (not lim.reject_duplicates || distinct_keys (members_append (members_of members) ms)) ≡ true) m.18 dk_ok) in
+            let ro1 : RemOuter lim rest (jobj (members_append (members_of (members ++ ((m.7, m.8) ∷ []))) m.9)) c.1 =
+                subst (λ ms. RemOuter lim rest (jobj ms) c.1) (sym eq1)
+                  (subst (λ ms. RemOuter lim rest (jobj (members_append (members_of members) ms)) c.1) m.18 ro_obj) in
+            let dep1 : leb (members_depth (mcons m.7 m.8 m.9) + suc (length rest)) lim.max_depth ≡ true =
+                subst (λ ms. leb (members_depth ms + suc (length rest)) lim.max_depth ≡ true) m.18 dep_ok in
+            let ok1 : ok_members lim (mcons m.7 m.8 m.9) ≡ true =
+                subst (λ ms. ok_members lim ms ≡ true) m.18 c.7 in
+            let ro_mem : RemOuter lim (Frame.Member members offsets m.7 ∷ rest) m.8 (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ c.1)))) =
+                inr (m.5, m.6, c.1, m.9, refl, m.15, m.16, grind (dep1), len1', grind (ok1), dk1, ro1) in
+            let rkv : RemKeyVal lim (Frame.Object members offsets ∷ rest) members offsets rest (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ c.1))))))))) =
+                (m.1, m.2, m.3, m.4, m.5 ++ (44 ∷ (m.6 ++ (125 ∷ c.1))), m.7, m.8, grind (append_assoc), m.11, m.12, m.13, m.14, grind (dep1), grind (ok1), ro_mem) in
+            let rt : RemTarget lim (Frame.Object members offsets ∷ rest) Expect.Key (m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ c.1))))))))) =
+                (members, offsets, rest, refl, rkv) in
+            (m.0, m.1 ++ (m.2 ++ (58 ∷ (m.3 ++ (m.4 ++ (m.5 ++ (44 ∷ (m.6 ++ (125 ∷ c.1)))))))), esuf1, m.10, text-nonws m.11 _, rt) ] ]
+
+pub frames_bounds_place_array :
+    (lim : Limits) (items : List JValue) (rest : List JFrame) (v : JValue)
+    → FramesBoundsOk lim (Frame.Array items ∷ rest) → length items < lim.max_container_len
+    → leb (depth v + (1 + length rest)) lim.max_depth ≡ true → ok_nodes lim v ≡ true
+    → FramesBoundsOk lim (Frame.Array (items ++ (v ∷ [])) ∷ rest)
+frames_bounds_place_array lim items rest v fb hlen hdep hok =
+    let ap_i = items_of-append items (v ∷ []) in
+    let da = items_depth-append (items_of items) (icons v inil) in
+    let d_max : leb (max (items_depth (items_of items)) (depth v) + (1 + length rest)) lim.max_depth ≡ true =
+        let dl : leb (items_depth (items_of items) + (1 + length rest)) lim.max_depth ≡ true = grind (fb.0) in
+        grind (dl, hdep) in
+    let d_ok : leb (1 + items_depth (items_of (items ++ (v ∷ []))) + length rest) lim.max_depth ≡ true =
+        let dd : items_depth (items_of (items ++ (v ∷ []))) ≡ max (items_depth (items_of items)) (depth v) =
+            ap items_depth ap_i ∙ da ∙ grind in
+        grind (dd, d_max) in
+    let l_ok : leb (length (items ++ (v ∷ []))) lim.max_container_len ≡ true =
+        grind (hlen, length-append items (v ∷ [])) in
+    let o_ok : ok_items lim (items_of (items ++ (v ∷ []))) ≡ true =
+        let oa = ok_items-append lim (items_of items) (icons v inil) in
+        grind (ap (ok_items lim) ap_i, oa, fb.2, hok) in
+    (d_ok, l_ok, o_ok, fb.3)
+
+pub frames_bounds_place_member :
+    (lim : Limits) (members : List (List ℕ × JValue)) (offsets key : List ℕ) (rest : List JFrame) (v : JValue)
+    → FramesBoundsOk lim (Frame.Member members offsets key ∷ rest)
+    → leb (depth v + (1 + length rest)) lim.max_depth ≡ true → ok_nodes lim v ≡ true
+    → FramesBoundsOk lim (Frame.Object (members ++ ((key, v) ∷ [])) offsets ∷ rest)
+frames_bounds_place_member lim members offsets key rest v fb hdep hok =
+    let ap_m = members_of-append members ((key, v) ∷ []) in
+    let da = members_depth-append (members_of members) (mcons key v mnil) in
+    let d_max : leb (max (members_depth (members_of members)) (depth v) + (1 + length rest)) lim.max_depth ≡ true =
+        let dl : leb (members_depth (members_of members) + (1 + length rest)) lim.max_depth ≡ true = grind (fb.0) in
+        grind (dl, hdep) in
+    let d_ok : leb (1 + members_depth (members_of (members ++ ((key, v) ∷ []))) + length rest) lim.max_depth ≡ true =
+        let dd : members_depth (members_of (members ++ ((key, v) ∷ []))) ≡ max (members_depth (members_of members)) (depth v) =
+            ap members_depth ap_m ∙ da ∙ grind in
+        grind (dd, d_max) in
+    let l_ok : leb (length (members ++ ((key, v) ∷ []))) lim.max_container_len ≡ true =
+        grind (fb.1, length-append members ((key, v) ∷ [])) in
+    let o_ok : ok_members lim (members_of (members ++ ((key, v) ∷ []))) ≡ true =
+        let oa = ok_members-append lim (members_of members) (mcons key v mnil) in
+        grind (ap (ok_members lim) ap_m, oa, fb.2, hok) in
+    (d_ok, l_ok, o_ok, fb.3)
+
+pub rem_state_place_array :
+    (lim : Limits) (items : List JValue) (rest : List JFrame) (v : JValue) (z : List ℕ)
+    → RemOuter lim (Frame.Array items ∷ rest) v z → RemState lim (Frame.Array (items ++ (v ∷ [])) ∷ rest) Expect.Next z
+rem_state_place_array lim items rest v z (inl q) =
+    let rt : RemTarget lim (Frame.Array (items ++ (v ∷ [])) ∷ rest) Expect.Next (93 ∷ q.1) =
+        inl (items ++ (v ∷ []), rest, refl, inl (q.1, refl, q.5)) in
+    (q.0, 93 ∷ q.1, q.2, q.3, refl, rt)
+rem_state_place_array lim items rest v z (inr q) =
+    let dep_ok : leb (items_depth q.3 + length (Frame.Array (items ++ (v ∷ [])) ∷ rest)) lim.max_depth ≡ true =
+        grind (q.7) in
+    let rt : RemTarget lim (Frame.Array (items ++ (v ∷ [])) ∷ rest) Expect.Next (44 ∷ (q.1 ++ (93 ∷ q.2))) =
+        inl (items ++ (v ∷ []), rest, refl, inr (q.1, q.2, q.3, refl, q.6, dep_ok, q.8, q.9, q.10)) in
+    (q.0, 44 ∷ (q.1 ++ (93 ∷ q.2)), q.4, q.5, refl, rt)
+
+pub rem_state_place_member :
+    (lim : Limits) (members : List (List ℕ × JValue)) (offsets key : List ℕ) (rest : List JFrame) (v : JValue) (z : List ℕ)
+    → RemOuter lim (Frame.Member members offsets key ∷ rest) v z
+    → RemState lim (Frame.Object (members ++ ((key, v) ∷ [])) offsets ∷ rest) Expect.Next z
+rem_state_place_member lim members offsets key rest v z (inl q) =
+    let rt : RemTarget lim (Frame.Object (members ++ ((key, v) ∷ [])) offsets ∷ rest) Expect.Next (125 ∷ q.1) =
+        inr (members ++ ((key, v) ∷ []), offsets, rest, refl, inl (q.1, refl, q.5, q.6)) in
+    (q.0, 125 ∷ q.1, q.2, q.3, refl, rt)
+rem_state_place_member lim members offsets key rest v z (inr q) =
+    let dep_ok : leb (members_depth q.3 + length (Frame.Object (members ++ ((key, v) ∷ [])) offsets ∷ rest)) lim.max_depth ≡ true =
+        grind (q.7) in
+    let rt : RemTarget lim (Frame.Object (members ++ ((key, v) ∷ [])) offsets ∷ rest) Expect.Next (44 ∷ (q.1 ++ (125 ∷ q.2))) =
+        inr (members ++ ((key, v) ∷ []), offsets, rest, refl, inr (q.1, q.2, q.3, refl, q.6, dep_ok, q.8, q.9, q.10, q.11)) in
+    (q.0, 44 ∷ (q.1 ++ (125 ∷ q.2)), q.4, q.5, refl, rt)

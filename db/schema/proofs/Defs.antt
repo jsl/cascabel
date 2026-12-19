@@ -1,0 +1,58 @@
+-- Answers for def.rt goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Defs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false, Bool
+from std.Path use ap, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_eq, same_if_list_cmp
+from Rattle.core.specs.Traits.Cmp use nat_cmp
+from Rattle.db_schema.crate.proofs.Sizes use get_none
+from Rattle.db_schema.crate.needs use def-impl-Schema-decode-returns-clause-canonical-goal, def-field_def_eq-returns-goal, def-impl-Schema-entity-returns-clause-missing-goal
+from Rattle.db_schema.contracts use def-FieldType-impl-PartialEq-members
+from Rattle.core.contracts use cmp-scalars-impl-PartialEq-for-u8-members
+from Rattle.std.contracts use string-impl-PartialEq-for-String-members
+from Rattle.db_schema.types use def-FieldType
+from Rattle.db_schema.specs use ty_of
+
+-- decode returns a schema only when re-encoding it gives back the very text it read.
+pub def-impl-Schema-decode-returns-clause-canonical {𝓁} : def-impl-Schema-decode-returns-clause-canonical-goal {𝓁}
+def-impl-Schema-decode-returns-clause-canonical known = λ s h.
+  let t = sym known.eq.ensures.value ∙ known.if-not-eq.is in
+  let same : known.as_bytes.result.now ≡ known.as_bytes-2.result.now =
+    same_if_list_eq _ _ _ t (λ x y e. grind) in
+  let text : known.encode.result ≡ known.args.text.now =
+    sym known.as_bytes.ensures.same ∙ same ∙ known.as_bytes-2.ensures.same in
+  let enc = known.encode.ensures.value in
+  grind
+
+-- The derived `==` of FieldType: equal types have equal models.
+pub ty_eq_same {𝓁} : (a b : def-FieldType) → (def-FieldType-impl-PartialEq-members {𝓁}).eq a b ≡ true → ty_of a ≡ ty_of b
+ty_eq_same (def-FieldType.Int x y) (def-FieldType.Int u w) h = grind
+ty_eq_same def-FieldType.Bool def-FieldType.Bool h = refl
+ty_eq_same def-FieldType.Real def-FieldType.Real h = refl
+ty_eq_same (def-FieldType.Text x y) (def-FieldType.Text u w) h = grind
+ty_eq_same (def-FieldType.Blob x) (def-FieldType.Blob u) h = grind
+ty_eq_same (def-FieldType.Enum xs) (def-FieldType.Enum ys) h =
+  let same : xs ≡ ys = same_if_list_eq (string-impl-PartialEq-for-String-members {𝓁}).eq xs ys grind
+    (λ x y e. same_if_list_cmp nat_cmp x y grind (λ p q f. grind)) in
+  grind
+ty_eq_same (def-FieldType.Ref e d) (def-FieldType.Ref f g) h = refl
+ty_eq_same a b h = absurd grind
+
+pub def-field_def_eq-returns {𝓁} : def-field_def_eq-returns-goal {𝓁}
+def-field_def_eq-returns known = λ h. elim known.after-if-eq.branch [
+  | inl way ↦
+      let e : (def-FieldType-impl-PartialEq-members {𝓁}).eq known.args.a.now.ty known.args.b.now.ty ≡ true =
+        sym way.eq-then-eq.ensures.value ∙ way.if-eq-then-eq.is in
+      (ty_eq_same {𝓁} known.args.a.now.ty known.args.b.now.ty e, grind)
+  | inr way ↦ absurd grind
+  ]
+
+-- Schema::entity: an index past the end gives None.
+pub def-impl-Schema-entity-returns-clause-missing {𝓁} : def-impl-Schema-entity-returns-clause-missing-goal {𝓁}
+def-impl-Schema-entity-returns-clause-missing known = λ none_is.
+  let es = known.args.self.now.entities in
+  let dr : known.deref.result.now ≡ es = grind known.deref.ensures.value in
+  let g = get_none known.deref.result.now known.args.index known.get.result known.get.ensures.value none_is in
+  grind (g, dr)

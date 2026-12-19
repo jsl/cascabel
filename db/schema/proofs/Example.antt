@@ -1,0 +1,27 @@
+-- Answers for example.rt goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Example ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌≡◌, refl, inl, inr, true, false, Bool
+from std.Path use ap, sym, ◌∙◌
+from Rattle.db_schema.crate.needs use example-entities-returns-goal
+
+pub example-entities-returns {𝓁} : example-entities-returns-goal {𝓁}
+example-entities-returns known = λ e h.
+  let r = known.vec!from_array-11.ensures.value in
+  let fs = known.vec!from_array-4.ensures.value in
+  let st = known.vec!from_array-statuses.ensures.value in
+  let f2 = known.vec!field-2.ensures.value in
+  let f3 = known.vec!field-3.ensures.value in
+  let f4 = known.vec!field-4.ensures.value in
+  let f5 = known.vec!field-5.ensures.value in
+  let f6 = known.vec!field-6.ensures.value in
+  let f7 = known.vec!field-7.ensures.value in
+  let f8 = known.vec!field-8.ensures.value in
+  let f9 = known.vec!field-9.ensures.value in
+  let s1 = known.vec!from.ensures.value in
+  let s2 = known.vec!from-2.ensures.value in
+  let s3 = known.vec!from-3.ensures.value in
+  let ee : e.fields ≡ known.vec!from_array-4.result = grind in
+  grind

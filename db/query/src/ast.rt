@@ -1,0 +1,119 @@
+//! Statements: the backend-facing surface (DESIGN.md 5.2). Types and small constructors only.
+//! Plain Rattle, no IO. Proved safe and total; contracts proved (PROOF-STATUS.md).
+
+use db_schema::{CmpOp, Schema, Value};
+use crate::error::DbError;
+
+pub const MAX_PARAMS: usize = 999;
+pub const MAX_IN_VALUES: usize = 500;
+/// Not in DESIGN.md: filters nest at most this deep, so rendering never recurses without bound.
+pub const MAX_FILTER_DEPTH: usize = 32;
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Dir { Asc, Desc }
+
+#[derive(Drop, Clone)]
+pub enum Col { Id, Field(usize) }
+
+#[derive(Drop, Clone)]
+pub enum Filter {
+    All,
+    Cmp { col: Col, op: CmpOp, value: Value },      // value is never Null
+    In { col: Col, values: Vec<Value> },            // 1..=MAX_IN_VALUES values, none Null
+    IsNull(Col),
+    NotNull(Col),
+    And(Vec<Filter>),
+    Or(Vec<Filter>),
+    Not(Box<Filter>),
+}
+
+#[derive(Drop, Clone)]
+pub struct Select {
+    pub entity: usize,
+    pub filter: Filter,
+    pub order: Vec<(Col, Dir)>,
+    pub limit: Option<u64>,
+    pub offset: u64,
+}
+
+#[derive(Drop, Clone)]
+pub enum Statement {
+    // DDL; `entity`, `field`, `unique` index into the schema passed alongside
+    CreateTable { entity: usize },
+    CreateUnique { entity: usize, unique: usize },
+    CreateRefIndex { entity: usize, field: usize },
+    AddColumn { entity: usize, field: usize },
+    DropTable { name: String },
+    DropIndex { name: String },
+    // schema bookkeeping
+    MetaInit,
+    MetaGet,                                  // query: zero rows, or one row [Text(body)]
+    MetaPut { body: String },
+    // data
+    Insert { entity: usize, values: Vec<Value> },             // execute: Outcome.last_id
+    Update { entity: usize, id: i64, values: Vec<Value> },    // all fields; Outcome.changed
+    Delete { entity: usize, filter: Filter },                 // Outcome.changed
+    Select(Select),                           // query: rows [Int(id), field 0, field 1, ...]
+    Count { entity: usize, filter: Filter },  // query: one row [Int(n)]
+}
+
+#[derive(Drop, Clone)]
+pub struct Rendered { pub sql: String, pub params: Vec<Value> }
+
+/// MetaGet, Select, Count.
+#[total]
+pub fn is_query(statement: &Statement) -> bool {
+    match statement {
+        Statement::MetaGet => true,
+        Statement::Select(_) => true,
+        Statement::Count { .. } => true,
+        _ => false,
+    }
+}
+
+/// The row with this id (at most one).
+#[total]
+pub fn by_id(entity: usize, id: i64) -> Select {
+    Select {
+        entity,
+        filter: Filter::Cmp { col: Col::Id, op: CmpOp::Eq, value: Value::Int(id) },
+        order: Vec::new(),
+        limit: Some(1),
+        offset: 0,
+    }
+}
+
+/// The row whose unique `unique` has these key values, in the unique's field order.
+/// Misuse for an out-of-range index or a key of the wrong length; value classes are checked when
+/// the select is rendered or interpreted.
+#[total]
+pub fn by_unique(schema: &Schema, entity: usize, unique: usize, key: &[Value]) -> Result<Select, DbError> {
+    let def = match schema.entity(entity) {
+        Some(d) => d,
+        None => return Err(DbError::Misuse(String::from("by_unique: entity out of range"))),
+    };
+    let u = match def.uniques.get(unique) {
+        Some(u) => u,
+        None => return Err(DbError::Misuse(String::from("by_unique: unique out of range"))),
+    };
+    if u.fields.len() != key.len() {
+        return Err(DbError::Misuse(String::from("by_unique: key length differs from the unique")));
+    }
+    let mut parts: Vec<Filter> = Vec::new();
+    for (field, value) in u.fields.iter().zip(key.iter()) {
+        parts.push(Filter::Cmp { col: Col::Field(*field), op: CmpOp::Eq, value: value.clone() });
+    }
+    Ok(Select { entity, filter: Filter::And(parts), order: Vec::new(), limit: Some(1), offset: 0 })
+}
+
+/// The rows of `entity` whose Ref field `field` points at `target_id`.
+#[total]
+pub fn by_ref(entity: usize, field: usize, target_id: i64) -> Select {
+    Select {
+        entity,
+        filter: Filter::Cmp { col: Col::Field(field), op: CmpOp::Eq, value: Value::Int(target_id) },
+        order: Vec::new(),
+        limit: None,
+        offset: 0,
+    }
+}

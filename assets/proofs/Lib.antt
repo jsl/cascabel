@@ -1,0 +1,37 @@
+-- Proofs for crate `cascabel_assets`: default tactic and lemma imports.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+from Rattle.cascabel_assets.crate.proofs.Lemmas use
+    drop-step, get_elem?-drop, take-self, take-snoc, take-drop-step, drop-take-commute,
+    take-drop-all, take-drop-split, take-append-exact, drop-append-exact,
+    eq_bytes-refl, eq_bytes-neq-len, eq_bytes_ci-step, eq_bytes_ci-end, eq_bytes_ci-neq-len,
+    eq_bytes_prefix-append,
+    compress-png, compress-jpeg, compress-webp, compress-woff2, compress-ico, compress-octet,
+    mime_for_ext-no-html, mime_for_ext-binary-no-compress,
+    hex_ok-all_lower_hex, hex16-strong-etag, strong_etag_ok-unfold,
+    trim_right_ows-snoc-ows, trim_right_ows-snoc-not-ows,
+    etag_list_matches-step, accepts_gzip_from-step,
+    clean_asset_path-unfold, has_asset_prefix-unfold-len1, has_asset_prefix-unfold-long,
+    clean_segs-insert-fp, clean_segs-append-slash
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc,
+     drop-step, get_elem?-drop, take-self, take-snoc, take-drop-step, drop-take-commute,
+     take-drop-all, take-drop-split, take-append-exact, drop-append-exact,
+     eq_bytes-refl, eq_bytes-neq-len, eq_bytes_ci-step, eq_bytes_ci-end, eq_bytes_ci-neq-len,
+     eq_bytes_prefix-append,
+     compress-png, compress-jpeg, compress-webp, compress-woff2, compress-ico, compress-octet,
+     mime_for_ext-no-html, mime_for_ext-binary-no-compress,
+     hex_ok-all_lower_hex, hex16-strong-etag, strong_etag_ok-unfold,
+     trim_right_ows-snoc-ows, trim_right_ows-snoc-not-ows,
+     etag_list_matches-step, accepts_gzip_from-step,
+     clean_asset_path-unfold, has_asset_prefix-unfold-len1, has_asset_prefix-unfold-long,
+     clean_segs-insert-fp, clean_segs-append-slash)

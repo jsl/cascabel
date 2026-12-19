@@ -1,0 +1,90 @@
+-- Loop invariants and measures for crate `cascabel_concurrency`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, pos, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from std.List use reverse
+from Rattle.cascabel_concurrency.crate.given use
+    commit_write-given, deliver_next-given, parse_u64_strict-given, push_u64_digits-given,
+    parse_cursor-given, trim_ascii-given, split_target_spans-given
+from Rattle.cascabel_concurrency.specs use
+    assign_seqs, hub_log_ok, decimal, all_digits, digits_fuel, digits,
+    free_of, cut, trim_left, all_ws, first_byte_or, next_match_index
+
+abbrev pub commit_write {𝓁} : commit_write-given {𝓁, _}
+commit_write = record {
+  loop-ev = λ now.
+    (now.next_seq + length now.ev-iterator ≡ now.args.hub.head + length now.args.outbox.events)
+      × (now.events ++ assign_seqs (now.next_seq + 1) now.ev-iterator
+           ≡ now.args.hub.events ++ assign_seqs (now.args.hub.head + 1) now.args.outbox.events)
+      × (hub_log_ok now.next_seq now.events ≡ true);
+}
+
+abbrev pub deliver_next {𝓁} : deliver_next-given {𝓁, _}
+deliver_next = record {
+  loop-i = λ now. (now.args.sub.old.cursor ≤ now.i) × (now.i ≤ now.n)
+    × (next_match_index now.args.sub.old.all_channels now.args.sub.old.wanted_channel now.i (drop now.i now.hub.now.events)
+       ≡ next_match_index now.args.sub.old.all_channels now.args.sub.old.wanted_channel now.args.sub.old.cursor (drop now.args.sub.old.cursor now.hub.now.events));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub parse_u64_strict {𝓁} : parse_u64_strict-given {𝓁, _}
+parse_u64_strict = record {
+  loop-b = λ now.
+    (decimal now.value now.b-iterator ≡ decimal 0 now.text.now)
+      × (now.value < 18446744073709551616)
+      × (1 ≤ length now.text.now) × (length now.text.now ≤ 20)
+      × (all_digits now.text.now ≡ all_digits now.b-iterator);
+}
+
+abbrev pub push_u64_digits {𝓁} : push_u64_digits-given {𝓁, _}
+push_u64_digits = record {
+  loop-fuel = λ now. digits_fuel now.fuel now.v (reverse now.rev) ≡ digits now.n;
+  loop-fuel-measure = λ now. now.fuel;
+  loop-i = λ now.
+    (now.out.old ≡ now.args.out.old ++ reverse (drop now.i now.rev))
+      × (now.i ≤ length now.rev)
+      × (reverse now.rev ≡ digits now.n);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub parse_cursor_dot_inv : Option ℕ → ℕ → List ℕ → Type 0
+parse_cursor_dot_inv None i xs = (free_of 46 (take i xs) ≡ true)
+parse_cursor_dot_inv (Some d) i xs =
+    (d < i) × (free_of 46 (take d xs) ≡ true) × (free_of 46 (cut xs (d + 1) i) ≡ true)
+      × (native.List.get_elem? xs d ≡ Some 46)
+
+abbrev pub parse_cursor {𝓁} : parse_cursor-given {𝓁, _}
+parse_cursor = record {
+  loop-i = λ now. (now.i ≤ length now.text.now) × parse_cursor_dot_inv now.dot now.i now.text.now;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub trim_ascii {𝓁} : trim_ascii-given {𝓁, _}
+trim_ascii = record {
+  loop-start = λ now.
+    (now.start ≤ length now.text.now)
+      × (trim_left (drop now.start now.text.now) ≡ trim_left now.text.now);
+  loop-start-measure = λ now. length now.text - now.start;
+  loop-end = λ now.
+    (now.start ≤ now.end) × (now.end ≤ length now.text.now)
+      × (all_ws (drop now.end now.text.now) ≡ true);
+  loop-end-measure = λ now. now.end - now.start;
+}
+
+abbrev pub split_target_spans {𝓁} : split_target_spans-given {𝓁, _}
+split_target_spans = record {
+  loop-end = λ now.
+    (now.end ≤ length now.target.now)
+      × (first_byte_or 35 0 now.target.now ≡ first_byte_or 35 now.end (drop now.end now.target.now));
+  loop-end-measure = λ now. length now.target - now.end;
+  loop-q = λ now.
+    (now.q ≤ now.end)
+      × (first_byte_or 63 0 (take now.end now.target.now) ≡ first_byte_or 63 now.q (cut now.target.now now.q now.end));
+  loop-q-measure = λ now. now.end - now.q;
+}

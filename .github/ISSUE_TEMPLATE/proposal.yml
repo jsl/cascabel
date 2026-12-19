@@ -1,0 +1,26 @@
+name: Design proposal
+description: Discuss a new API, dependency or change in behaviour before implementation.
+body:
+  - type: textarea
+    id: use
+    attributes:
+      label: What are you trying to build?
+      description: Show a small example of the code you would like to write.
+    validations:
+      required: true
+  - type: textarea
+    id: fit
+    attributes:
+      label: Where should this live?
+      description: Explain the limits of the current API and whether a separate package or example would work.
+    validations:
+      required: true
+  - type: textarea
+    id: proof
+    attributes:
+      label: What would change for callers and reviewers?
+      description: Include any new dependencies, migration steps or guarantees that need tests or proofs.
+  - type: input
+    id: agent
+    attributes:
+      label: Model and tool, if an agent filed this proposal

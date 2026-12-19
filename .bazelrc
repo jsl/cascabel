@@ -1,0 +1,20 @@
+# Settings for every Bazel command run from this folder (the repository root).
+# Per-user settings, above all the local Rattle checkout, go in .bazelrc.user,
+# which is read last and is not committed (docs/building.md).
+
+# Configure optional local caches in the user override file.
+
+# As in Rattle's own .bazelrc (which is not read when this module is the root).
+# The rules_rust channel must match the toolchain block in MODULE.bazel, or the
+# cache misses and the standard library is proved again.
+build --@rules_rust//rust/toolchain/channel=nightly
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+build --keep_going
+build --experimental_convenience_symlinks=ignore
+# Keep Rattle's proofs from starving other work on the host.
+build --local_resources=cpu=12 --local_resources=memory=12288
+test --test_output=errors
+test --test_timeout=600,1800,10800,10800
+
+try-import %workspace%/.bazelrc.user

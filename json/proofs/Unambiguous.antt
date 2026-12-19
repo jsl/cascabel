@@ -1,0 +1,545 @@
+-- The grammar is unambiguous: a text that `Accepts` reads as a value reads as only that
+-- value (`unambiguous`, used by RoundTrip.antt). Standalone: it names no generated goal.
+--
+-- The argument is by recursion on one derivation, inverting the other by its first byte:
+-- no value's text starts with whitespace or a delimiter (`,` `]` `}` `:`), a number's text
+-- has only number bytes (so it can't run on into what follows it), a string ends at its
+-- first unescaped quote (StringScan.string_rest), and so a container's parts split one way.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, take, drop, length-append, take_left
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc, append-nil
+from std.Option use Option, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.cascabel_json.specs.Grammar use
+    JValue, JItems, JMembers, jnull, jbool, jnum, jstr, jarr, jobj, inil, icons, mnil, mcons,
+    Val, Elems, Membs, val_null, val_true, val_false, val_num, val_str, val_arr_empty, val_arr, val_obj_empty, val_obj,
+    elems_one, elems_more, membs_one, membs_more, lit_null, lit_true, lit_false,
+    number_ok, int_start, int_more, after_int, frac, frac_more, exp_sign, exp_digits, digits_to_end,
+    is_digit, is_exp_mark, in_range, is_ws, all_ws, StringText, char_step, Accepts, Limits
+from Rattle.cascabel_json.specs.Strings use unescaped
+from Rattle.cascabel_json.specs.Decoder use is_delim, follows, solid, nonws
+from Rattle.cascabel_json.crate.proofs.StringScan use bcases, string_rest, unescaped-cons
+
+pub inv-null : {t : List ℕ} {v : JValue} → Val t v → (r : List ℕ) → t ≡ 110 ∷ r → (t ≡ lit_null) × (v ≡ jnull)
+inv-null val_null r e = (refl, refl)
+inv-null val_true r e = absurd (grind (e))
+inv-null val_false r e = absurd (grind (e))
+inv-null (val_num t p) r e = absurd (grind (e, p))
+inv-null (val_str t s st) r e = absurd (grind (e, st.1))
+inv-null (val_arr_empty w a) r e = absurd (grind (e))
+inv-null (val_arr t xs d) r e = absurd (grind (e))
+inv-null (val_obj_empty w a) r e = absurd (grind (e))
+inv-null (val_obj t ms d) r e = absurd (grind (e))
+
+abbrev pub is_numchar : ℕ → Bool
+is_numchar b = is_digit b || eqb b 45 || eqb b 43 || eqb b 46 || eqb b 101 || eqb b 69
+
+abbrev pub all_num : List ℕ → Bool
+all_num [] = true
+all_num (b ∷ rest) = is_numchar b && all_num rest
+
+-- ---------------------------------------------------------------------------
+-- Number text has only number bytes.
+-- ---------------------------------------------------------------------------
+
+digits_to_end-num : (xs : List ℕ) → digits_to_end xs ≡ true → all_num xs ≡ true
+digits_to_end-num [] h = refl
+digits_to_end-num (b ∷ r) h = grind (h, digits_to_end-num r (grind (h)))
+
+exp_digits-num : (xs : List ℕ) → exp_digits xs ≡ true → all_num xs ≡ true
+exp_digits-num [] h = absurd (grind (h))
+exp_digits-num (b ∷ r) h = grind (h, digits_to_end-num r (grind (h)))
+
+exp_sign-num : (xs : List ℕ) → exp_sign xs ≡ true → all_num xs ≡ true
+exp_sign-num [] h = absurd (grind (h))
+exp_sign-num (b ∷ r) h =
+    bcases (eqb b 43 || eqb b 45)
+      (λ s. grind (h, s, exp_digits-num r (grind (h, s))))
+      (λ s. exp_digits-num (b ∷ r) (grind (h, s)))
+
+frac_more-num : (xs : List ℕ) → frac_more xs ≡ true → all_num xs ≡ true
+frac_more-num [] h = refl
+frac_more-num (b ∷ r) h =
+    bcases (is_digit b)
+      (λ d. grind (h, d, frac_more-num r (grind (h, d))))
+      (λ d. bcases (is_exp_mark b)
+        (λ x. grind (h, d, x, exp_sign-num r (grind (h, d, x))))
+        (λ x. absurd (grind (h, d, x))))
+
+frac-num : (xs : List ℕ) → frac xs ≡ true → all_num xs ≡ true
+frac-num [] h = absurd (grind (h))
+frac-num (b ∷ r) h = grind (h, frac_more-num r (grind (h)))
+
+after_int-num : (xs : List ℕ) → after_int xs ≡ true → all_num xs ≡ true
+after_int-num [] h = refl
+after_int-num (b ∷ r) h =
+    bcases (eqb b 46)
+      (λ p. grind (h, p, frac-num r (grind (h, p))))
+      (λ p. bcases (is_exp_mark b)
+        (λ x. grind (h, p, x, exp_sign-num r (grind (h, p, x))))
+        (λ x. absurd (grind (h, p, x))))
+
+int_more-num : (xs : List ℕ) → int_more xs ≡ true → all_num xs ≡ true
+int_more-num [] h = refl
+int_more-num (b ∷ r) h =
+    bcases (is_digit b)
+      (λ d. grind (h, d, int_more-num r (grind (h, d))))
+      (λ d. after_int-num (b ∷ r) (grind (h, d)))
+
+int_start-num : (xs : List ℕ) → int_start xs ≡ true → all_num xs ≡ true
+int_start-num [] h = absurd (grind (h))
+int_start-num (b ∷ r) h =
+    bcases (eqb b 48)
+      (λ z. grind (h, z, after_int-num r (grind (h, z))))
+      (λ z. bcases (in_range 49 57 b)
+        (λ n. grind (h, z, n, int_more-num r (grind (h, z, n))))
+        (λ n. absurd (grind (h, z, n))))
+
+pub number_ok-num : (xs : List ℕ) → number_ok xs ≡ true → all_num xs ≡ true
+number_ok-num [] h = absurd (grind (h))
+number_ok-num (b ∷ r) h =
+    bcases (eqb b 45)
+      (λ m. grind (h, m, int_start-num r (grind (h, m))))
+      (λ m. int_start-num (b ∷ r) (grind (h, m)))
+
+pub number_ok-head : (b : ℕ) (r : List ℕ) → number_ok (b ∷ r) ≡ true → (eqb b 45 || is_digit b) ≡ true
+number_ok-head b r h = bcases (eqb b 45) (λ m. grind (m)) (λ m. grind (h, m))
+
+all_num-right : (a b : List ℕ) → all_num (a ++ b) ≡ true → all_num b ≡ true
+all_num-right [] b h = h
+all_num-right (x ∷ a) b h = all_num-right a b (grind (h))
+
+-- ---------------------------------------------------------------------------
+-- Lists.
+-- ---------------------------------------------------------------------------
+
+abbrev pub Split : List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+Split t z t' z' =
+    ((y : List ℕ) × (t' ≡ t ++ y) × (z ≡ y ++ z')) ⊎ ((y : List ℕ) × (t ≡ t' ++ y) × (z' ≡ y ++ z))
+
+pub split : (t z t' z' : List ℕ) → t ++ z ≡ t' ++ z' → Split t z t' z'
+split [] z t' z' e = inl (t', refl, e)
+split (a ∷ t) z [] z' e = inr (a ∷ t, refl, sym e)
+split (a ∷ t) z (a' ∷ t') z' e =
+    let ae : a ≡ a' = grind (e) in
+    elim (split t z t' z' (grind (e))) [
+      inl p ↦ inl (p.0, grind (ae, p.1), p.2)
+    | inr p ↦ inr (p.0, grind (ae, p.1), p.2) ]
+
+pub cancel-left : (a b c : List ℕ) → a ++ b ≡ a ++ c → b ≡ c
+cancel-left [] b c e = e
+cancel-left (x ∷ a) b c e = cancel-left a b c (grind (e))
+
+pub cancel-right : (a b c : List ℕ) → a ++ c ≡ b ++ c → a ≡ b
+cancel-right a b c e =
+    grind (ap length e, length-append a c, length-append b c, take_left a c, take_left b c, e)
+
+-- Whitespace runs in front of a non-whitespace byte split one way.
+pub ws-split :
+    (w w' A A' : List ℕ) → all_ws w ≡ true → all_ws w' ≡ true → nonws A ≡ true → nonws A' ≡ true
+    → w ++ A ≡ w' ++ A' → (w ≡ w') × (A ≡ A')
+ws-split [] [] A A' _ _ _ _ e = (refl, e)
+ws-split [] (x ∷ w') A A' _ a' n _ e = absurd (grind (e, a', n))
+ws-split (x ∷ w) [] A A' a _ _ n' e = absurd (grind (e, a, n'))
+ws-split (x ∷ w) (x' ∷ w') A A' a a' n n' e =
+    let r = ws-split w w' A A' (grind (a)) (grind (a')) n n' (grind (e)) in
+    (grind (e, r.0), r.1)
+
+pub follows-ws : (w : List ℕ) (c : ℕ) (z : List ℕ) → all_ws w ≡ true → is_delim c ≡ true → follows (w ++ (c ∷ z)) ≡ true
+follows-ws [] c z _ d = d
+follows-ws (x ∷ w) c z a _ = grind (a)
+
+pub follows-allws : (w : List ℕ) → all_ws w ≡ true → follows w ≡ true
+follows-allws [] _ = refl
+follows-allws (x ∷ w) a = grind (a)
+
+pub solid-nonws : (A B : List ℕ) → solid A ≡ true → nonws (A ++ B) ≡ true
+solid-nonws [] B s = absurd (grind (s))
+solid-nonws (x ∷ A) B s = grind (s)
+
+pub solid-append : (A B : List ℕ) → solid A ≡ true → solid (A ++ B) ≡ true
+solid-append [] B s = absurd (grind (s))
+solid-append (x ∷ A) B s = s
+
+-- ---------------------------------------------------------------------------
+-- Numbers and strings at the same place are the same text.
+-- ---------------------------------------------------------------------------
+
+tail-num : (t y z' : List ℕ) → all_num (t ++ y) ≡ true → follows (y ++ z') ≡ true → y ≡ []
+tail-num t [] z' _ _ = refl
+tail-num t (d ∷ y) z' n f = absurd (grind (all_num-right t (d ∷ y) n, f))
+
+pub number-det :
+    (t t' z z' : List ℕ) → number_ok t ≡ true → number_ok t' ≡ true → t ++ z ≡ t' ++ z'
+    → follows z ≡ true → follows z' ≡ true → t ≡ t'
+number-det t t' z z' p p' e f f' =
+    elim (split t z t' z' e) [
+      inl s ↦ let y0 = tail-num t s.0 z' (grind (number_ok-num t' p', s.1)) (grind (f, s.2)) in
+               grind (s.1, y0, append-nil)
+    | inr s ↦ let y0 = tail-num t' s.0 z (grind (number_ok-num t p, s.1)) (grind (f', s.2)) in
+               grind (s.1, y0, append-nil) ]
+
+quote-rest : (B z z' s : List ℕ) → 34 ∷ z ≡ B ++ (34 ∷ z') → unescaped B ≡ some s → (B ≡ []) × (s ≡ [])
+quote-rest [] z z' s e u = (refl, grind (u))
+quote-rest (x ∷ B) z z' s e u =
+    let c = unescaped-cons x B s u in
+    absurd (grind (e, c.2))
+
+pub string-det :
+    (t t' z z' s s' : List ℕ) → StringText t s → StringText t' s' → t ++ z ≡ t' ++ z' → (t ≡ t') × (s ≡ s')
+string-det t t' z z' s s' st st' e =
+    let B = st.0 in
+    let B' = st'.0 in
+    let e1 : B ++ (34 ∷ z) ≡ B' ++ (34 ∷ z') = grind (e, st.1, st'.1, append_assoc) in
+    let r = string_rest (length B) B (34 ∷ z) B' z' s s' (omega) e1 st.2 st'.2 in
+    let q = quote-rest r.0 z z' r.1 r.2 r.3 in
+    let zz : z ≡ z' = grind (r.2, q.0) in
+    let bb : B ≡ B' = cancel-right B B' (34 ∷ z) (grind (e1, zz)) in
+    (grind (st.1, st'.1, bb), grind (r.4, q.1, append-nil))
+
+-- ---------------------------------------------------------------------------
+-- Inverting a derivation by the first byte of its text.
+-- ---------------------------------------------------------------------------
+
+abbrev pub ArrShape : List ℕ → JValue → Type 0
+ArrShape t v =
+    ((w : List ℕ) × (all_ws w ≡ true) × (t ≡ 91 ∷ (w ++ (93 ∷ []))) × (v ≡ jarr inil))
+      ⊎ ((u : List ℕ) × (xs : JItems) × Elems u xs × (t ≡ 91 ∷ (u ++ (93 ∷ []))) × (v ≡ jarr xs))
+
+abbrev pub ObjShape : List ℕ → JValue → Type 0
+ObjShape t v =
+    ((w : List ℕ) × (all_ws w ≡ true) × (t ≡ 123 ∷ (w ++ (125 ∷ []))) × (v ≡ jobj mnil))
+      ⊎ ((u : List ℕ) × (ms : JMembers) × Membs u ms × (t ≡ 123 ∷ (u ++ (125 ∷ []))) × (v ≡ jobj ms))
+
+
+pub inv-null2 : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r → b ≡ 110 → (t ≡ lit_null) × (v ≡ jnull)
+inv-null2 val_null b r e c = (refl, refl)
+inv-null2 val_true b r e c = absurd (grind (e, c))
+inv-null2 val_false b r e c = absurd (grind (e, c))
+inv-null2 (val_num t p) b r e c = absurd (grind (e, c, p))
+inv-null2 (val_str t s st) b r e c = absurd (grind (e, c, st.1))
+inv-null2 (val_arr_empty w a) b r e c = absurd (grind (e, c))
+inv-null2 (val_arr t xs d) b r e c = absurd (grind (e, c))
+inv-null2 (val_obj_empty w a) b r e c = absurd (grind (e, c))
+inv-null2 (val_obj t ms d) b r e c = absurd (grind (e, c))
+
+pub inv-true : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r → b ≡ 116 → (t ≡ lit_true) × (v ≡ jbool true)
+inv-true val_null b r e c = absurd (grind (e, c))
+inv-true val_true b r e c = (refl, refl)
+inv-true val_false b r e c = absurd (grind (e, c))
+inv-true (val_num t p) b r e c = absurd (grind (e, c, p))
+inv-true (val_str t s st) b r e c = absurd (grind (e, c, st.1))
+inv-true (val_arr_empty w a) b r e c = absurd (grind (e, c))
+inv-true (val_arr t xs d) b r e c = absurd (grind (e, c))
+inv-true (val_obj_empty w a) b r e c = absurd (grind (e, c))
+inv-true (val_obj t ms d) b r e c = absurd (grind (e, c))
+
+pub inv-false : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r → b ≡ 102 → (t ≡ lit_false) × (v ≡ jbool false)
+inv-false val_null b r e c = absurd (grind (e, c))
+inv-false val_true b r e c = absurd (grind (e, c))
+inv-false val_false b r e c = (refl, refl)
+inv-false (val_num t p) b r e c = absurd (grind (e, c, p))
+inv-false (val_str t s st) b r e c = absurd (grind (e, c, st.1))
+inv-false (val_arr_empty w a) b r e c = absurd (grind (e, c))
+inv-false (val_arr t xs d) b r e c = absurd (grind (e, c))
+inv-false (val_obj_empty w a) b r e c = absurd (grind (e, c))
+inv-false (val_obj t ms d) b r e c = absurd (grind (e, c))
+
+pub inv-numhead : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r → (eqb b 45 || is_digit b) ≡ true → (number_ok t ≡ true) × (v ≡ jnum t)
+inv-numhead val_null b r e c = absurd (grind (e, c))
+inv-numhead val_true b r e c = absurd (grind (e, c))
+inv-numhead val_false b r e c = absurd (grind (e, c))
+inv-numhead (val_num t p) b r e c = (p, refl)
+inv-numhead (val_str t s st) b r e c = absurd (grind (e, c, st.1))
+inv-numhead (val_arr_empty w a) b r e c = absurd (grind (e, c))
+inv-numhead (val_arr t xs d) b r e c = absurd (grind (e, c))
+inv-numhead (val_obj_empty w a) b r e c = absurd (grind (e, c))
+inv-numhead (val_obj t ms d) b r e c = absurd (grind (e, c))
+
+pub inv-str : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r → b ≡ 34 → (s' : List ℕ) × StringText t s' × (v ≡ jstr s')
+inv-str val_null b r e c = absurd (grind (e, c))
+inv-str val_true b r e c = absurd (grind (e, c))
+inv-str val_false b r e c = absurd (grind (e, c))
+inv-str (val_num t p) b r e c = absurd (grind (e, c, p))
+inv-str (val_str t s st) b r e c = (s, st, refl)
+inv-str (val_arr_empty w a) b r e c = absurd (grind (e, c))
+inv-str (val_arr t xs d) b r e c = absurd (grind (e, c))
+inv-str (val_obj_empty w a) b r e c = absurd (grind (e, c))
+inv-str (val_obj t ms d) b r e c = absurd (grind (e, c))
+
+pub inv-arr : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r → b ≡ 91 → ArrShape t v
+inv-arr val_null b r e c = absurd (grind (e, c))
+inv-arr val_true b r e c = absurd (grind (e, c))
+inv-arr val_false b r e c = absurd (grind (e, c))
+inv-arr (val_num t p) b r e c = absurd (grind (e, c, p))
+inv-arr (val_str t s st) b r e c = absurd (grind (e, c, st.1))
+inv-arr (val_arr_empty w a) b r e c = inl (w, a, refl, refl)
+inv-arr (val_arr t xs d) b r e c = inr (t, xs, d, refl, refl)
+inv-arr (val_obj_empty w a) b r e c = absurd (grind (e, c))
+inv-arr (val_obj t ms d) b r e c = absurd (grind (e, c))
+
+pub inv-obj : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) (r : List ℕ) → t ≡ b ∷ r → b ≡ 123 → ObjShape t v
+inv-obj val_null b r e c = absurd (grind (e, c))
+inv-obj val_true b r e c = absurd (grind (e, c))
+inv-obj val_false b r e c = absurd (grind (e, c))
+inv-obj (val_num t p) b r e c = absurd (grind (e, c, p))
+inv-obj (val_str t s st) b r e c = absurd (grind (e, c, st.1))
+inv-obj (val_arr_empty w a) b r e c = absurd (grind (e, c))
+inv-obj (val_arr t xs d) b r e c = absurd (grind (e, c))
+inv-obj (val_obj_empty w a) b r e c = inl (w, a, refl, refl)
+inv-obj (val_obj t ms d) b r e c = inr (t, ms, d, refl, refl)
+
+pub val-first : {t : List ℕ} {v : JValue} → Val t v → (b : ℕ) × (r : List ℕ) × (t ≡ b ∷ r) × (solid t ≡ true)
+val-first val_null = (110, 117 ∷ 108 ∷ 108 ∷ [], refl, refl)
+val-first val_true = (116, 114 ∷ 117 ∷ 101 ∷ [], refl, refl)
+val-first val_false = (102, 97 ∷ 108 ∷ 115 ∷ 101 ∷ [], refl, refl)
+val-first (val_num [] p) = absurd (grind (p))
+val-first (val_num (b ∷ r) p) = (b, r, refl, grind (number_ok-head b r p))
+val-first (val_str t s st) = (34, st.0 ++ (34 ∷ []), grind (st.1), grind (st.1))
+val-first (val_arr_empty w a) = (91, w ++ (93 ∷ []), refl, refl)
+val-first (val_arr t xs d) = (91, t ++ (93 ∷ []), refl, refl)
+val-first (val_obj_empty w a) = (123, w ++ (125 ∷ []), refl, refl)
+val-first (val_obj t ms d) = (123, t ++ (125 ∷ []), refl, refl)
+
+abbrev pub ElemsShape : List ℕ → JItems → Type 0
+ElemsShape u xs =
+    ((w1 t w2 : List ℕ) × (v : JValue) × (all_ws w1 ≡ true) × Val t v × (all_ws w2 ≡ true)
+       × (u ≡ w1 ++ (t ++ w2)) × (xs ≡ icons v inil))
+      ⊎ ((w1 t w2 rest : List ℕ) × (v : JValue) × (vs : JItems) × (all_ws w1 ≡ true) × Val t v × (all_ws w2 ≡ true)
+           × Elems rest vs × (u ≡ w1 ++ (t ++ (w2 ++ (44 ∷ rest)))) × (xs ≡ icons v vs))
+
+pub elems-inv : {u : List ℕ} {xs : JItems} → Elems u xs → ElemsShape u xs
+elems-inv (elems_one w1 t w2 v a d b) = inl (w1, t, w2, v, a, d, b, refl, refl)
+elems-inv (elems_more w1 t w2 rest v vs a d b el) = inr (w1, t, w2, rest, v, vs, a, d, b, el, refl, refl)
+
+abbrev pub MembsShape : List ℕ → JMembers → Type 0
+MembsShape u ms =
+    ((w1 k w2 w3 t w4 key : List ℕ) × (v : JValue) × (all_ws w1 ≡ true) × StringText k key × (all_ws w2 ≡ true)
+       × (all_ws w3 ≡ true) × Val t v × (all_ws w4 ≡ true)
+       × (u ≡ w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ w4)))))) × (ms ≡ mcons key v mnil))
+      ⊎ ((w1 k w2 w3 t w4 rest key : List ℕ) × (v : JValue) × (ms' : JMembers) × (all_ws w1 ≡ true) × StringText k key
+           × (all_ws w2 ≡ true) × (all_ws w3 ≡ true) × Val t v × (all_ws w4 ≡ true) × Membs rest ms'
+           × (u ≡ w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ rest)))))))) × (ms ≡ mcons key v ms'))
+
+pub membs-inv : {u : List ℕ} {ms : JMembers} → Membs u ms → MembsShape u ms
+membs-inv (membs_one w1 k w2 w3 t w4 key v a1 st a2 a3 d a4) = inl (w1, k, w2, w3, t, w4, key, v, a1, st, a2, a3, d, a4, refl, refl)
+membs-inv (membs_more w1 k w2 w3 t w4 rest key v ms a1 st a2 a3 d a4 mb) =
+    inr (w1, k, w2, w3, t, w4, rest, key, v, ms, a1, st, a2, a3, d, a4, mb, refl, refl)
+
+-- After the whitespace in front, an array's or object's insides start with a value or a key.
+pub elems-start : {u : List ℕ} {xs : JItems} → Elems u xs → (w A : List ℕ) × (u ≡ w ++ A) × (all_ws w ≡ true) × (solid A ≡ true)
+elems-start (elems_one w1 t w2 v a d b) = (w1, t ++ w2, refl, a, solid-append t w2 (val-first d).3)
+elems-start (elems_more w1 t w2 rest v vs a d b el) =
+    (w1, t ++ (w2 ++ (44 ∷ rest)), refl, a, solid-append t (w2 ++ (44 ∷ rest)) (val-first d).3)
+
+pub membs-start : {u : List ℕ} {ms : JMembers} → Membs u ms → (w A : List ℕ) × (u ≡ w ++ A) × (all_ws w ≡ true) × (solid A ≡ true)
+membs-start (membs_one w1 k w2 w3 t w4 key v a1 st a2 a3 d a4) =
+    (w1, k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ w4)))), refl, a1, grind (st.1))
+membs-start (membs_more w1 k w2 w3 t w4 rest key v ms a1 st a2 a3 d a4 mb) =
+    (w1, k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ rest)))))), refl, a1, grind (st.1))
+
+
+pub number-det' : {t t' : List ℕ} (z z' : List ℕ) → number_ok t ≡ true → number_ok t' ≡ true → t ++ z ≡ t' ++ z'
+    → follows z ≡ true → follows z' ≡ true → t ≡ t'
+number-det' {t} {t'} z z' p p' e f f' = number-det t t' z z' p p' e f f'
+
+pub string-det' : {t t' s s' : List ℕ} (z z' : List ℕ) → StringText t s → StringText t' s' → t ++ z ≡ t' ++ z'
+    → (t ≡ t') × (s ≡ s')
+string-det' {t} {t'} {s} {s'} z z' st st' e = string-det t t' z z' s s' st st' e
+
+pub solid-delim : (A X z : List ℕ) (c : ℕ) → solid A ≡ true → is_delim c ≡ true → c ∷ z ≡ A ++ X → ⊥
+solid-delim [] X z c s d e = absurd (grind (s))
+solid-delim (x ∷ A) X z c s d e = grind (s, d, e)
+
+pub text-nonws : {k key : List ℕ} → StringText k key → (X : List ℕ) → nonws (k ++ X) ≡ true
+text-nonws st X = grind (st.1)
+
+pub val-nonws : {t : List ℕ} {v : JValue} → Val t v → (X : List ℕ) → nonws (t ++ X) ≡ true
+val-nonws {t} d X = solid-nonws t X (val-first d).3
+
+-- ---------------------------------------------------------------------------
+-- One text, one derivation (up to its value): by recursion on the first derivation.
+-- ---------------------------------------------------------------------------
+
+mutual
+  pub val_det : {t t' : List ℕ} {v v' : JValue} → Val t v → Val t' v' → (z z' : List ℕ)
+      → t ++ z ≡ t' ++ z' → follows z ≡ true → follows z' ≡ true → (t ≡ t') × (v ≡ v')
+  val_det val_null d' z z' e f f' =
+      let h = val-first d' in
+      let i = inv-null2 d' h.0 h.1 h.2 (grind (e, h.2)) in
+      (sym i.0, sym i.1)
+  val_det val_true d' z z' e f f' =
+      let h = val-first d' in
+      let i = inv-true d' h.0 h.1 h.2 (grind (e, h.2)) in
+      (sym i.0, sym i.1)
+  val_det val_false d' z z' e f f' =
+      let h = val-first d' in
+      let i = inv-false d' h.0 h.1 h.2 (grind (e, h.2)) in
+      (sym i.0, sym i.1)
+  val_det (val_num t p) d' z z' e f f' =
+      let h = val-first d' in
+      let h0 = val-first (val_num t p) in
+      let c : (eqb h.0 45 || is_digit h.0) ≡ true = grind (e, h.2, h0.2, number_ok-head h0.0 h0.1 (grind (p, h0.2))) in
+      let i = inv-numhead d' h.0 h.1 h.2 c in
+      let tt = number-det' z z' p i.0 e f f' in
+      (tt, grind (i.1, tt))
+  val_det (val_str t s st) d' z z' e f f' =
+      let h = val-first d' in
+      let i = inv-str d' h.0 h.1 h.2 (grind (e, h.2, st.1)) in
+      let sd = string-det' z z' st i.1 e in
+      (sd.0, grind (sd.1, i.2))
+  val_det (val_arr_empty w a) d' z z' e f f' =
+      let h = val-first d' in
+      elim (inv-arr d' h.0 h.1 h.2 (grind (e, h.2))) [
+        inl q ↦
+          let e1 : w ++ (93 ∷ z) ≡ q.0 ++ (93 ∷ z') = grind (e, q.2, append_assoc) in
+          let ws = ws-split w q.0 (93 ∷ z) (93 ∷ z') a q.1 refl refl e1 in
+          (grind (q.2, ws.0), sym q.3)
+      | inr q ↦
+          let st = elems-start q.2 in
+          let e1 : w ++ (93 ∷ z) ≡ st.0 ++ (st.1 ++ (93 ∷ z')) = grind (e, q.3, st.2, append_assoc) in
+          let ws = ws-split w st.0 (93 ∷ z) (st.1 ++ (93 ∷ z')) a st.3 refl (solid-nonws st.1 (93 ∷ z') st.4) e1 in
+          absurd (solid-delim st.1 (93 ∷ z') z 93 st.4 refl ws.1) ]
+  val_det (val_arr t xs d) d' z z' e f f' =
+      let h = val-first d' in
+      elim (inv-arr d' h.0 h.1 h.2 (grind (e, h.2))) [
+        inl q ↦
+          let st = elems-start d in
+          let e1 : st.0 ++ (st.1 ++ (93 ∷ z)) ≡ q.0 ++ (93 ∷ z') = grind (e, q.2, st.2, append_assoc) in
+          let ws = ws-split st.0 q.0 (st.1 ++ (93 ∷ z)) (93 ∷ z') st.3 q.1 (solid-nonws st.1 (93 ∷ z) st.4) refl e1 in
+          absurd (solid-delim st.1 (93 ∷ z) z' 93 st.4 refl (sym ws.1))
+      | inr q ↦
+          let e1 : t ++ (93 ∷ z) ≡ q.0 ++ (93 ∷ z') = grind (e, q.3, append_assoc) in
+          let r = elems_det d q.2 z z' e1 in
+          (grind (q.3, r.0), grind (q.4, r.1)) ]
+  val_det (val_obj_empty w a) d' z z' e f f' =
+      let h = val-first d' in
+      elim (inv-obj d' h.0 h.1 h.2 (grind (e, h.2))) [
+        inl q ↦
+          let e1 : w ++ (125 ∷ z) ≡ q.0 ++ (125 ∷ z') = grind (e, q.2, append_assoc) in
+          let ws = ws-split w q.0 (125 ∷ z) (125 ∷ z') a q.1 refl refl e1 in
+          (grind (q.2, ws.0), sym q.3)
+      | inr q ↦
+          let st = membs-start q.2 in
+          let e1 : w ++ (125 ∷ z) ≡ st.0 ++ (st.1 ++ (125 ∷ z')) = grind (e, q.3, st.2, append_assoc) in
+          let ws = ws-split w st.0 (125 ∷ z) (st.1 ++ (125 ∷ z')) a st.3 refl (solid-nonws st.1 (125 ∷ z') st.4) e1 in
+          absurd (solid-delim st.1 (125 ∷ z') z 125 st.4 refl ws.1) ]
+  val_det (val_obj t ms d) d' z z' e f f' =
+      let h = val-first d' in
+      elim (inv-obj d' h.0 h.1 h.2 (grind (e, h.2))) [
+        inl q ↦
+          let st = membs-start d in
+          let e1 : st.0 ++ (st.1 ++ (125 ∷ z)) ≡ q.0 ++ (125 ∷ z') = grind (e, q.2, st.2, append_assoc) in
+          let ws = ws-split st.0 q.0 (st.1 ++ (125 ∷ z)) (125 ∷ z') st.3 q.1 (solid-nonws st.1 (125 ∷ z) st.4) refl e1 in
+          absurd (solid-delim st.1 (125 ∷ z) z' 125 st.4 refl (sym ws.1))
+      | inr q ↦
+          let e1 : t ++ (125 ∷ z) ≡ q.0 ++ (125 ∷ z') = grind (e, q.3, append_assoc) in
+          let r = membs_det d q.2 z z' e1 in
+          (grind (q.3, r.0), grind (q.4, r.1)) ]
+
+  pub elems_det : {u u' : List ℕ} {xs xs' : JItems} → Elems u xs → Elems u' xs' → (z z' : List ℕ)
+      → u ++ (93 ∷ z) ≡ u' ++ (93 ∷ z') → (u ≡ u') × (xs ≡ xs')
+  elems_det (elems_one w1 t w2 v a d b) el' z z' e =
+      elim (elems-inv el') [
+        inl q ↦
+          let e1 : w1 ++ (t ++ (w2 ++ (93 ∷ z))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (93 ∷ z'))) = grind (e, q.7, append_assoc) in
+          let s1 = ws-split w1 q.0 (t ++ (w2 ++ (93 ∷ z))) (q.1 ++ (q.2 ++ (93 ∷ z'))) a q.4 (val-nonws d _) (val-nonws q.5 _) e1 in
+          let vd = val_det d q.5 (w2 ++ (93 ∷ z)) (q.2 ++ (93 ∷ z')) s1.1 (follows-ws w2 93 _ b refl) (follows-ws q.2 93 _ q.6 refl) in
+          let e2 : w2 ++ (93 ∷ z) ≡ q.2 ++ (93 ∷ z') = cancel-left t _ _ (grind (s1.1, vd.0)) in
+          let s2 = ws-split w2 q.2 (93 ∷ z) (93 ∷ z') b q.6 refl refl e2 in
+          (grind (q.7, s1.0, vd.0, s2.0), grind (q.8, vd.1))
+      | inr q ↦
+          let e1 : w1 ++ (t ++ (w2 ++ (93 ∷ z))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z'))))) = grind (e, q.10, append_assoc) in
+          let s1 = ws-split w1 q.0 (t ++ (w2 ++ (93 ∷ z))) (q.1 ++ (q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z'))))) a q.6 (val-nonws d _) (val-nonws q.7 _) e1 in
+          let vd = val_det d q.7 (w2 ++ (93 ∷ z)) (q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z')))) s1.1 (follows-ws w2 93 _ b refl) (follows-ws q.2 44 _ q.8 refl) in
+          let e2 : w2 ++ (93 ∷ z) ≡ q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z'))) = cancel-left t _ _ (grind (s1.1, vd.0)) in
+          let s2 = ws-split w2 q.2 (93 ∷ z) (44 ∷ (q.3 ++ (93 ∷ z'))) b q.8 refl refl e2 in
+          absurd (grind (s2.1)) ]
+  elems_det (elems_more w1 t w2 rest v vs a d b el) el' z z' e =
+      elim (elems-inv el') [
+        inl q ↦
+          let e1 : w1 ++ (t ++ (w2 ++ (44 ∷ (rest ++ (93 ∷ z))))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (93 ∷ z'))) = grind (e, q.7, append_assoc) in
+          let s1 = ws-split w1 q.0 (t ++ (w2 ++ (44 ∷ (rest ++ (93 ∷ z))))) (q.1 ++ (q.2 ++ (93 ∷ z'))) a q.4 (val-nonws d _) (val-nonws q.5 _) e1 in
+          let vd = val_det d q.5 (w2 ++ (44 ∷ (rest ++ (93 ∷ z)))) (q.2 ++ (93 ∷ z')) s1.1 (follows-ws w2 44 _ b refl) (follows-ws q.2 93 _ q.6 refl) in
+          let e2 : w2 ++ (44 ∷ (rest ++ (93 ∷ z))) ≡ q.2 ++ (93 ∷ z') = cancel-left t _ _ (grind (s1.1, vd.0)) in
+          let s2 = ws-split w2 q.2 (44 ∷ (rest ++ (93 ∷ z))) (93 ∷ z') b q.6 refl refl e2 in
+          absurd (grind (s2.1))
+      | inr q ↦
+          let e1 : w1 ++ (t ++ (w2 ++ (44 ∷ (rest ++ (93 ∷ z))))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z'))))) = grind (e, q.10, append_assoc) in
+          let s1 = ws-split w1 q.0 (t ++ (w2 ++ (44 ∷ (rest ++ (93 ∷ z))))) (q.1 ++ (q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z'))))) a q.6 (val-nonws d _) (val-nonws q.7 _) e1 in
+          let vd = val_det d q.7 (w2 ++ (44 ∷ (rest ++ (93 ∷ z)))) (q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z')))) s1.1 (follows-ws w2 44 _ b refl) (follows-ws q.2 44 _ q.8 refl) in
+          let e2 : w2 ++ (44 ∷ (rest ++ (93 ∷ z))) ≡ q.2 ++ (44 ∷ (q.3 ++ (93 ∷ z'))) = cancel-left t _ _ (grind (s1.1, vd.0)) in
+          let s2 = ws-split w2 q.2 (44 ∷ (rest ++ (93 ∷ z))) (44 ∷ (q.3 ++ (93 ∷ z'))) b q.8 refl refl e2 in
+          let e3 : rest ++ (93 ∷ z) ≡ q.3 ++ (93 ∷ z') = grind (s2.1) in
+          let r = elems_det el q.9 z z' e3 in
+          (grind (q.10, s1.0, vd.0, s2.0, r.0), grind (q.11, vd.1, r.1)) ]
+
+  pub membs_det : {u u' : List ℕ} {ms ms' : JMembers} → Membs u ms → Membs u' ms' → (z z' : List ℕ)
+      → u ++ (125 ∷ z) ≡ u' ++ (125 ∷ z') → (u ≡ u') × (ms ≡ ms')
+  membs_det (membs_one w1 k w2 w3 t w4 key v a1 st a2 a3 d a4) mb' z z' e =
+      elim (membs-inv mb') [
+        inl q ↦
+          let e1 : w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))))) = grind (e, q.14, append_assoc) in
+          let s1 = ws-split w1 q.0 (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))))) (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))))) a1 q.8 (text-nonws st _) (text-nonws q.9 _) e1 in
+          let sd = string-det' (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z)))))) (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z')))))) st q.9 s1.1 in
+          let e2 : w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))) ≡ q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))) = cancel-left k _ _ (grind (s1.1, sd.0)) in
+          let s2 = ws-split w2 q.2 (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))) (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))) a2 q.10 refl refl e2 in
+          let e3 : w3 ++ (t ++ (w4 ++ (125 ∷ z))) ≡ q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))) = grind (s2.1) in
+          let s3 = ws-split w3 q.3 (t ++ (w4 ++ (125 ∷ z))) (q.4 ++ (q.5 ++ (125 ∷ z'))) a3 q.11 (val-nonws d _) (val-nonws q.12 _) e3 in
+          let vd = val_det d q.12 (w4 ++ (125 ∷ z)) (q.5 ++ (125 ∷ z')) s3.1 (follows-ws w4 125 _ a4 refl) (follows-ws q.5 125 _ q.13 refl) in
+          let e4 : w4 ++ (125 ∷ z) ≡ q.5 ++ (125 ∷ z') = cancel-left t _ _ (grind (s3.1, vd.0)) in
+          let s4 = ws-split w4 q.5 (125 ∷ z) (125 ∷ z') a4 q.13 refl refl e4 in
+          (grind (q.14, s1.0, sd.0, s2.0, s3.0, vd.0, s4.0), grind (q.15, sd.1, vd.1))
+      | inr q ↦
+          let e1 : w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))))) = grind (e, q.17, append_assoc) in
+          let s1 = ws-split w1 q.0 (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))))) (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))))) a1 q.10 (text-nonws st _) (text-nonws q.11 _) e1 in
+          let sd = string-det' (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z)))))) (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z')))))))) st q.11 s1.1 in
+          let e2 : w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))) ≡ q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))) = cancel-left k _ _ (grind (s1.1, sd.0)) in
+          let s2 = ws-split w2 q.2 (58 ∷ (w3 ++ (t ++ (w4 ++ (125 ∷ z))))) (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))) a2 q.12 refl refl e2 in
+          let e3 : w3 ++ (t ++ (w4 ++ (125 ∷ z))) ≡ q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))) = grind (s2.1) in
+          let s3 = ws-split w3 q.3 (t ++ (w4 ++ (125 ∷ z))) (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))) a3 q.13 (val-nonws d _) (val-nonws q.14 _) e3 in
+          let vd = val_det d q.14 (w4 ++ (125 ∷ z)) (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z')))) s3.1 (follows-ws w4 125 _ a4 refl) (follows-ws q.5 44 _ q.15 refl) in
+          let e4 : w4 ++ (125 ∷ z) ≡ q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))) = cancel-left t _ _ (grind (s3.1, vd.0)) in
+          let s4 = ws-split w4 q.5 (125 ∷ z) (44 ∷ (q.6 ++ (125 ∷ z'))) a4 q.15 refl refl e4 in
+          absurd (grind (s4.1)) ]
+  membs_det (membs_more w1 k w2 w3 t w4 rest key v ms a1 st a2 a3 d a4 mb) mb' z z' e =
+      elim (membs-inv mb') [
+        inl q ↦
+          let e1 : w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))))) = grind (e, q.14, append_assoc) in
+          let s1 = ws-split w1 q.0 (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))))) (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))))) a1 q.8 (text-nonws st _) (text-nonws q.9 _) e1 in
+          let sd = string-det' (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z)))))))) (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z')))))) st q.9 s1.1 in
+          let e2 : w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))) ≡ q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))) = cancel-left k _ _ (grind (s1.1, sd.0)) in
+          let s2 = ws-split w2 q.2 (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))) (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))))) a2 q.10 refl refl e2 in
+          let e3 : w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))) ≡ q.3 ++ (q.4 ++ (q.5 ++ (125 ∷ z'))) = grind (s2.1) in
+          let s3 = ws-split w3 q.3 (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))) (q.4 ++ (q.5 ++ (125 ∷ z'))) a3 q.11 (val-nonws d _) (val-nonws q.12 _) e3 in
+          let vd = val_det d q.12 (w4 ++ (44 ∷ (rest ++ (125 ∷ z)))) (q.5 ++ (125 ∷ z')) s3.1 (follows-ws w4 44 _ a4 refl) (follows-ws q.5 125 _ q.13 refl) in
+          let e4 : w4 ++ (44 ∷ (rest ++ (125 ∷ z))) ≡ q.5 ++ (125 ∷ z') = cancel-left t _ _ (grind (s3.1, vd.0)) in
+          let s4 = ws-split w4 q.5 (44 ∷ (rest ++ (125 ∷ z))) (125 ∷ z') a4 q.13 refl refl e4 in
+          absurd (grind (s4.1))
+      | inr q ↦
+          let e1 : w1 ++ (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))))) ≡ q.0 ++ (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))))) = grind (e, q.17, append_assoc) in
+          let s1 = ws-split w1 q.0 (k ++ (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))))) (q.1 ++ (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))))) a1 q.10 (text-nonws st _) (text-nonws q.11 _) e1 in
+          let sd = string-det' (w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z)))))))) (q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z')))))))) st q.11 s1.1 in
+          let e2 : w2 ++ (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))) ≡ q.2 ++ (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))) = cancel-left k _ _ (grind (s1.1, sd.0)) in
+          let s2 = ws-split w2 q.2 (58 ∷ (w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))))) (58 ∷ (q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))))) a2 q.12 refl refl e2 in
+          let e3 : w3 ++ (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))) ≡ q.3 ++ (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))) = grind (s2.1) in
+          let s3 = ws-split w3 q.3 (t ++ (w4 ++ (44 ∷ (rest ++ (125 ∷ z))))) (q.4 ++ (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))))) a3 q.13 (val-nonws d _) (val-nonws q.14 _) e3 in
+          let vd = val_det d q.14 (w4 ++ (44 ∷ (rest ++ (125 ∷ z)))) (q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z')))) s3.1 (follows-ws w4 44 _ a4 refl) (follows-ws q.5 44 _ q.15 refl) in
+          let e4 : w4 ++ (44 ∷ (rest ++ (125 ∷ z))) ≡ q.5 ++ (44 ∷ (q.6 ++ (125 ∷ z'))) = cancel-left t _ _ (grind (s3.1, vd.0)) in
+          let s4 = ws-split w4 q.5 (44 ∷ (rest ++ (125 ∷ z))) (44 ∷ (q.6 ++ (125 ∷ z'))) a4 q.15 refl refl e4 in
+          let e5 : rest ++ (125 ∷ z) ≡ q.6 ++ (125 ∷ z') = grind (s4.1) in
+          let r = membs_det mb q.16 z z' e5 in
+          (grind (q.17, s1.0, sd.0, s2.0, s3.0, vd.0, s4.0, r.0), grind (q.18, sd.1, vd.1, r.1)) ]
+
+-- What `Accepts` reads is one value.
+pub accepts-unique :
+    (lim : Limits) (input : List ℕ) (v w : JValue) → Accepts lim input v → Accepts lim input w → v ≡ w
+accepts-unique lim input v w a b =
+    let p = a.1 in
+    let q = b.1 in
+    let e : p.0 ++ (p.1 ++ p.2) ≡ q.0 ++ (q.1 ++ q.2) = sym p.3 ∙ q.3 in
+    let s = ws-split p.0 q.0 (p.1 ++ p.2) (q.1 ++ q.2) p.4 q.4 (val-nonws p.6 p.2) (val-nonws q.6 q.2) e in
+    (val_det p.6 q.6 p.2 q.2 s.1 (follows-allws p.2 p.5) (follows-allws q.2 q.5)).1

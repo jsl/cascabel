@@ -1,0 +1,2170 @@
+// cascabel_fetch: the pure half of outbound HTTP, as plain Rattle.
+//
+// An app declares every host it may call as an `Endpoint` in one `OutboundDecl`; a request can
+// only be built from an `EndpointId` that the declaration returned, so a request to a host that
+// was never declared cannot be written. Everything that decides where a request may go, and
+// everything that reads a byte a remote server chose, lives here:
+//
+// - the address ranges a public endpoint may never reach (`reserved_v4`, `public_v6`), and the
+//   `CheckedAddr` that the socket shell must connect to (so a second DNS answer cannot move the
+//   connection somewhere else);
+// - declared hosts and path prefixes, validated once (no decimal, hex or octal IP spellings);
+// - the request serializer (no CR or LF can reach the head from a path, query, name or value);
+// - the response head parser (strict: no obs-fold, no space before a colon, conflicting
+//   Content-Length / Transfer-Encoding framing refused) and a sans-IO body decoder for
+//   Content-Length, chunked and close-delimited bodies, with a hard size limit;
+// - redirects (off by default; when on, only to a declared endpoint) and retry decisions.
+//
+// The socket shell (`fetch/shell/`, Rust dialect) only moves bytes, clocks and addresses
+// between the network and these functions. What a verified build has checked is in
+// ../PROOF-STATUS.md; an unproved build skips all of it and has no run-time bounds checks here.
+
+#![targets("x86_64-linux")]
+
+use cascabel_core::{bytes_equal, is_header_value, is_token_byte, lower, parse_decimal};
+
+/// Appends every byte of `bytes` to `out`.
+#[total]
+pub fn push_all(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    for &b in bytes {
+        out.push(b);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors: every refusal has a stable machine-readable code
+// ---------------------------------------------------------------------------
+
+#[derive(Drop, Clone, Copy)]
+pub enum FetchError {
+    BadName,
+    BadHost,
+    BadPathPrefix,
+    BadPort,
+    BadLimit,
+    DuplicateEndpoint,
+    TooManyEndpoints,
+    UnknownEndpoint,
+    MethodNotDeclared,
+    BadSegment,
+    BadHeaderName,
+    ReservedHeader,
+    BadHeaderValue,
+    TooManyHeaders,
+    BodyNotAllowed,
+    RequestTooLarge,
+    NoAddress,
+    AddressRefused,
+    TlsUnavailable,
+    ConnectFailed,
+    Timeout,
+    Io,
+    HeadTooLarge,
+    BadStatusLine,
+    BadHeaderLine,
+    TooManyResponseHeaders,
+    ConflictingFraming,
+    BadContentLength,
+    BadTransferEncoding,
+    BadChunk,
+    ResponseTooLarge,
+    Truncated,
+    TrailingBytes,
+    BadJson,
+    RedirectsOff,
+    RedirectNotDeclared,
+    TooManyRedirects,
+}
+
+impl FetchError {
+    /// The stable code: `fetch.<area>.<reason>`. Tooling matches on these, never on prose.
+    #[total]
+    pub fn code(self) -> &'static str {
+        match self {
+            FetchError::BadName => "fetch.decl.bad_name",
+            FetchError::BadHost => "fetch.decl.bad_host",
+            FetchError::BadPathPrefix => "fetch.decl.bad_path_prefix",
+            FetchError::BadPort => "fetch.decl.bad_port",
+            FetchError::BadLimit => "fetch.decl.bad_limit",
+            FetchError::DuplicateEndpoint => "fetch.decl.duplicate_endpoint",
+            FetchError::TooManyEndpoints => "fetch.decl.too_many_endpoints",
+            FetchError::UnknownEndpoint => "fetch.request.unknown_endpoint",
+            FetchError::MethodNotDeclared => "fetch.request.method_not_declared",
+            FetchError::BadSegment => "fetch.request.bad_segment",
+            FetchError::BadHeaderName => "fetch.request.bad_header_name",
+            FetchError::ReservedHeader => "fetch.request.reserved_header",
+            FetchError::BadHeaderValue => "fetch.request.bad_header_value",
+            FetchError::TooManyHeaders => "fetch.request.too_many_headers",
+            FetchError::BodyNotAllowed => "fetch.request.body_not_allowed",
+            FetchError::RequestTooLarge => "fetch.request.too_large",
+            FetchError::NoAddress => "fetch.net.no_address",
+            FetchError::AddressRefused => "fetch.net.address_refused",
+            FetchError::TlsUnavailable => "fetch.net.tls_unavailable",
+            FetchError::ConnectFailed => "fetch.net.connect_failed",
+            FetchError::Timeout => "fetch.net.timeout",
+            FetchError::Io => "fetch.net.io",
+            FetchError::HeadTooLarge => "fetch.response.head_too_large",
+            FetchError::BadStatusLine => "fetch.response.bad_status_line",
+            FetchError::BadHeaderLine => "fetch.response.bad_header_line",
+            FetchError::TooManyResponseHeaders => "fetch.response.too_many_headers",
+            FetchError::ConflictingFraming => "fetch.response.conflicting_framing",
+            FetchError::BadContentLength => "fetch.response.bad_content_length",
+            FetchError::BadTransferEncoding => "fetch.response.bad_transfer_encoding",
+            FetchError::BadChunk => "fetch.response.bad_chunk",
+            FetchError::ResponseTooLarge => "fetch.response.too_large",
+            FetchError::Truncated => "fetch.response.truncated",
+            FetchError::TrailingBytes => "fetch.response.trailing_bytes",
+            FetchError::BadJson => "fetch.response.bad_json",
+            FetchError::RedirectsOff => "fetch.redirect.off",
+            FetchError::RedirectNotDeclared => "fetch.redirect.not_declared",
+            FetchError::TooManyRedirects => "fetch.redirect.too_many",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Methods and schemes
+// ---------------------------------------------------------------------------
+
+#[derive(Drop, Clone, Copy)]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+/// The method's bit in an endpoint's set of allowed methods.
+#[total]
+pub fn method_bit(m: Method) -> u8
+    ensures { (result ≡ 1) ⊎ (result ≡ 2) ⊎ (result ≡ 4) ⊎ (result ≡ 8) ⊎ (result ≡ 16) ⊎ (result ≡ 32) }
+{
+    match m {
+        Method::Get => 1,
+        Method::Head => 2,
+        Method::Post => 4,
+        Method::Put => 8,
+        Method::Patch => 16,
+        Method::Delete => 32,
+    }
+}
+
+/// The method's token on the request line.
+#[total]
+pub fn method_bytes(m: Method) -> &'static [u8] {
+    match m {
+        Method::Get => b"GET",
+        Method::Head => b"HEAD",
+        Method::Post => b"POST",
+        Method::Put => b"PUT",
+        Method::Patch => b"PATCH",
+        Method::Delete => b"DELETE",
+    }
+}
+
+/// Whether a request with this method may carry a body (POST, PUT, PATCH).
+#[total]
+pub fn method_has_body(m: Method) -> bool {
+    match m {
+        Method::Post => true,
+        Method::Put => true,
+        Method::Patch => true,
+        _ => false,
+    }
+}
+
+/// Whether sending the request twice means the same as once (RFC 9110 §9.2.2).
+#[total]
+pub fn method_idempotent(m: Method) -> bool {
+    match m {
+        Method::Post => false,
+        Method::Patch => false,
+        _ => true,
+    }
+}
+
+#[derive(Drop, Clone, Copy)]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+#[total]
+pub fn default_port(s: Scheme) -> u16 {
+    match s {
+        Scheme::Http => 80,
+        Scheme::Https => 443,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Address ranges (RFC 6890 and the IANA special-purpose registries). A public endpoint may
+// connect only to an address outside every range below; `specs/Lib.antt` states the same
+// table, and the verified build checks that these functions compute it.
+// ---------------------------------------------------------------------------
+
+/// Whether `ip` lies in the block of `size` addresses that contains `base` (`size` is
+/// 2^(bits − prefix length), so this is `ip` in `base/prefix`).
+#[total]
+pub fn within(ip: u128, base: u128, size: u128) -> bool
+    requires { 0 < size }
+    ensures { result ≡ specs.within ip base size }
+{
+    ip / size == base / size
+}
+
+/// An IPv4 address from its four octets.
+#[total]
+pub fn v4(a: u8, b: u8, c: u8, d: u8) -> u128
+    ensures { result ≡ specs.v4 a b c d }
+{
+    (a as u128) * 16777216 + (b as u128) * 65536 + (c as u128) * 256 + (d as u128)
+}
+
+/// Whether an IPv4 address is in a range that no public endpoint may reach: this network,
+/// private, shared (CGNAT), loopback, link-local (cloud metadata lives at 169.254.169.254),
+/// IETF protocol assignments, documentation, AS112, 6to4 relay, benchmarking, multicast,
+/// reserved and broadcast.
+#[total]
+pub fn reserved_v4(ip: u32) -> bool
+    ensures { result ≡ specs.reserved_v4 ip }
+{
+    let x = ip as u128;
+    within(x, v4(0, 0, 0, 0), 16777216)
+        || within(x, v4(10, 0, 0, 0), 16777216)
+        || within(x, v4(100, 64, 0, 0), 4194304)
+        || within(x, v4(127, 0, 0, 0), 16777216)
+        || within(x, v4(169, 254, 0, 0), 65536)
+        || within(x, v4(172, 16, 0, 0), 1048576)
+        || within(x, v4(192, 0, 0, 0), 256)
+        || within(x, v4(192, 0, 2, 0), 256)
+        || within(x, v4(192, 31, 196, 0), 256)
+        || within(x, v4(192, 52, 193, 0), 256)
+        || within(x, v4(192, 88, 99, 0), 256)
+        || within(x, v4(192, 168, 0, 0), 65536)
+        || within(x, v4(192, 175, 48, 0), 256)
+        || within(x, v4(198, 18, 0, 0), 131072)
+        || within(x, v4(198, 51, 100, 0), 256)
+        || within(x, v4(203, 0, 113, 0), 256)
+        || within(x, v4(224, 0, 0, 0), 268435456)
+        || within(x, v4(240, 0, 0, 0), 268435456)
+}
+
+/// An IPv6 prefix from its first two 16-bit groups (`a:b::`).
+#[total]
+pub fn v6(a: u16, b: u16) -> u128
+    ensures { result ≡ specs.v6 a b }
+{
+    (a as u128) * 5192296858534827628530496329220096 + (b as u128) * 79228162514264337593543950336
+}
+
+/// Whether an IPv6 address may be reached by a public endpoint. This is an allow-list: only
+/// global unicast (2000::/3) outside 2001::/23 (IETF protocol assignments, Teredo),
+/// 2001:db8::/32 (documentation), 2002::/16 (6to4) and 3fff::/20 (documentation) is public;
+/// an IPv4-mapped address (::ffff:a.b.c.d) is judged as its IPv4 address. Everything else
+/// (loopback, unspecified, unique-local, link-local, multicast, NAT64, IPv4-compatible) is not.
+#[total]
+pub fn public_v6(ip: u128) -> bool
+    ensures { result ≡ specs.public_v6 ip }
+{
+    if ip / 4294967296 == 65535 {
+        return !reserved_v4((ip % 4294967296) as u32);
+    }
+    within(ip, v6(8192, 0), 42535295865117307932921825928971026432)
+        && !within(ip, v6(8193, 0), 40564819207303340847894502572032)
+        && !within(ip, v6(8193, 3512), 79228162514264337593543950336)
+        && !within(ip, v6(8194, 0), 5192296858534827628530496329220096)
+        && !within(ip, v6(16383, 0), 324518553658426726783156020576256)
+}
+
+/// Whether an endpoint may connect to this address: always when it was declared internal,
+/// otherwise only to a public one.
+#[total]
+pub fn address_allowed(internal: bool, is_v6: bool, bits: u128) -> bool
+    ensures { result ≡ specs.address_allowed internal is_v6 bits }
+{
+    if internal {
+        return true;
+    }
+    if is_v6 {
+        public_v6(bits)
+    } else {
+        bits < 4294967296 && !reserved_v4(bits as u32)
+    }
+}
+
+/// An address that passed `address_allowed` for its endpoint. The socket shell connects to
+/// exactly this value (never to the host name again), so a second DNS answer cannot move the
+/// connection to an address that was not checked. Only `OutboundDecl::check_address` makes one.
+#[derive(Drop, Clone, Copy)]
+pub struct CheckedAddr {
+    is_v6: bool,
+    bits: u128,
+    port: u16,
+    endpoint: usize,
+    internal: bool,
+    ghost allowed: { specs.address_allowed internal is_v6 bits ≡ true },
+}
+
+impl CheckedAddr {
+    #[total]
+    pub fn is_v6(&self) -> bool
+        ensures { result ≡ self.now.is_v6 }
+    {
+        self.is_v6
+    }
+
+    #[total]
+    pub fn bits(&self) -> u128
+        ensures { result ≡ self.now.bits }
+    {
+        self.bits
+    }
+
+    #[total]
+    pub fn port(&self) -> u16
+        ensures { result ≡ self.now.port }
+    {
+        self.port
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Declared hosts, names and path prefixes
+// ---------------------------------------------------------------------------
+
+#[total]
+pub fn is_lower_alpha(b: u8) -> bool
+    ensures { result ≡ specs.in_range 97 122 b }
+{
+    b >= 97 && b <= 122
+}
+
+#[total]
+pub fn is_digit(b: u8) -> bool
+    ensures { result ≡ specs.in_range 48 57 b }
+{
+    b >= 48 && b <= 57
+}
+
+/// A byte of a declared host: lowercase letter, digit, `-` or `.`.
+#[total]
+pub fn is_host_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_host_byte b }
+{
+    is_lower_alpha(b) || is_digit(b) || b == 45 || b == 46
+}
+
+/// Whether every byte of `bytes` is a host byte.
+#[total]
+pub fn all_host_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_host bytes.now }
+{
+    for &b in bytes {
+        if !is_host_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `bytes` is a DNS name in canonical form: 1 to 253 bytes; labels of 1 to 63 bytes
+/// of `a-z`, `0-9` and `-`, not starting or ending with `-`; at least two labels; and the last
+/// label starts with a letter. So no spelling of a number (`2130706433`, `0x7f000001`,
+/// `0177.0.0.1`, `127.1`) is a name.
+#[total]
+pub fn is_dns_name(bytes: &[u8]) -> bool
+    ensures { result ≡ true → specs.all_host bytes.now ≡ true }
+    ensures short { result ≡ true → length bytes.now ≤ 253 }
+{
+    let n = bytes.len();
+    if n == 0 || n > 253 || !all_host_bytes(bytes) {
+        return false;
+    }
+    let mut label: usize = 0;
+    let mut labels: usize = 1;
+    let mut last_start: usize = 0;
+    let mut prev: u8 = 46;
+    let mut i: usize = 0;
+    while i < n {
+        let b = bytes[i];
+        if b == 46 {
+            if label == 0 || prev == 45 {
+                return false;
+            }
+            labels += 1;
+            label = 0;
+            last_start = i + 1;
+        } else if is_lower_alpha(b) || is_digit(b) || b == 45 {
+            if label == 0 && b == 45 {
+                return false;
+            }
+            label += 1;
+            if label > 63 {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        prev = b;
+        i += 1;
+    }
+    if label == 0 || prev == 45 || labels < 2 || last_start >= n {
+        return false;
+    }
+    is_lower_alpha(bytes[last_start])
+}
+
+/// The address of an IPv4 literal in canonical dotted-quad form (four decimal octets, no
+/// leading zeros, each at most 255); `None` for any other spelling.
+#[total]
+pub fn parse_dotted_quad(bytes: &[u8]) -> Option<u32>
+    ensures { (v : ℕ) → result ≡ Some v → specs.all_host bytes.now ≡ true }
+{
+    if bytes.len() == 0 || bytes.len() > 15 || !all_host_bytes(bytes) {
+        return None;
+    }
+    let mut a: u32 = 0;
+    let mut b: u32 = 0;
+    let mut c: u32 = 0;
+    let mut parts: u32 = 0;
+    let mut value: u32 = 0;
+    let mut digits: u32 = 0;
+    for &x in bytes {
+        if is_digit(x) {
+            if digits > 0 && value == 0 {
+                return None;
+            }
+            if digits >= 3 {
+                return None;
+            }
+            value = value * 10 + ((x - 48) as u32);
+            digits += 1;
+            if value > 255 {
+                return None;
+            }
+        } else if x == 46 {
+            if digits == 0 || parts >= 3 {
+                return None;
+            }
+            if parts == 0 {
+                a = value;
+            } else if parts == 1 {
+                b = value;
+            } else {
+                c = value;
+            }
+            parts += 1;
+            value = 0;
+            digits = 0;
+        } else {
+            return None;
+        }
+    }
+    if digits == 0 || parts != 3 {
+        return None;
+    }
+    Some(a * 16777216 + b * 65536 + c * 256 + value)
+}
+
+/// A declared host: a canonical DNS name, or a canonical IPv4 literal.
+#[derive(Drop, Clone)]
+pub struct Host {
+    bytes: Vec<u8>,
+    literal: bool,
+    v4: u32,
+    ghost ok: { specs.all_host bytes ≡ true },
+}
+
+impl Host {
+    /// `None` for anything but a canonical DNS name or IPv4 literal (upper case, a trailing
+    /// dot, a port, an IPv6 literal, a number in another base).
+    #[total]
+    pub fn parse(bytes: &[u8]) -> Option<Host>
+        ensures { (h : types.Host) → result ≡ Some h → h.bytes ≡ bytes.now }
+    {
+        let mut copy: Vec<u8> = Vec::new();
+        push_all(&mut copy, bytes);
+        match parse_dotted_quad(bytes) {
+            Some(ip) => return Some(Host { bytes: copy, literal: true, v4: ip }),
+            None => {}
+        }
+        if !is_dns_name(bytes) {
+            return None;
+        }
+        Some(Host { bytes: copy, literal: false, v4: 0 })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+
+    /// The address, when the host is an IPv4 literal (no lookup is made for it).
+    #[total]
+    pub fn literal_v4(&self) -> Option<u32> {
+        if self.literal { Some(self.v4) } else { None }
+    }
+}
+
+/// A byte allowed in a declared endpoint name: `a-z`, `0-9`, `_`.
+#[total]
+pub fn is_name_byte(b: u8) -> bool {
+    is_lower_alpha(b) || is_digit(b) || b == 95
+}
+
+/// A byte allowed in a declared path prefix: letters, digits, `-`, `.`, `_`, `~`, `/`.
+#[total]
+pub fn is_prefix_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_prefix_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || is_digit(b) || b == 45 || b == 46 || b == 95 || b == 126
+        || b == 47
+}
+
+/// Whether every byte of `bytes` is a prefix byte.
+#[total]
+pub fn all_prefix_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_prefix bytes.now }
+{
+    for &b in bytes {
+        if !is_prefix_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `bytes` is a path prefix: `/`, or `/` followed by segments of prefix bytes with no
+/// empty, `.` or `..` segment and no trailing `/`.
+#[total]
+pub fn is_path_prefix(bytes: &[u8]) -> bool
+    ensures { result ≡ true → specs.all_prefix bytes.now ≡ true }
+    ensures slash { result ≡ true → take 1 bytes.now ≡ 47 ∷ [] }
+{
+    let n = bytes.len();
+    if n == 0 || bytes[0] != 47 || !all_prefix_bytes(bytes) {
+        return false;
+    }
+    if n == 1 {
+        return true;
+    }
+    let mut seg: usize = 0;
+    let mut dots: usize = 0;
+    let mut i: usize = 1;
+    while i < n {
+        let b = bytes[i];
+        if b == 47 {
+            if seg == 0 || seg == dots {
+                return false;
+            }
+            seg = 0;
+            dots = 0;
+        } else {
+            seg += 1;
+            if b == 46 {
+                dots += 1;
+            }
+        }
+        i += 1;
+    }
+    seg > 0 && !(seg == dots && seg <= 2)
+}
+
+// ---------------------------------------------------------------------------
+// The declaration
+// ---------------------------------------------------------------------------
+
+pub const DEFAULT_TIMEOUT_MS: u32 = 10000;
+pub const MAX_TIMEOUT_MS: u32 = 120000;
+pub const DEFAULT_MAX_RESPONSE: u64 = 1048576;
+pub const MAX_RESPONSE_CAP: u64 = 67108864;
+pub const MAX_RETRIES: u8 = 5;
+pub const MAX_REDIRECTS: u8 = 5;
+pub const MAX_ENDPOINTS: usize = 64;
+pub const MAX_REQUEST_HEADERS: usize = 32;
+pub const MAX_REQUEST_BODY: usize = 16777216;
+/// The most bytes of a response head (status line and headers).
+pub const MAX_RESPONSE_HEAD: usize = 16384;
+pub const MAX_RESPONSE_HEADERS: usize = 100;
+
+/// One endpoint an app may call: everything a reviewer needs to see about it.
+#[derive(Drop, Clone)]
+pub struct Endpoint {
+    name: Vec<u8>,
+    scheme: Scheme,
+    host: Host,
+    port: u16,
+    prefix: Vec<u8>,
+    methods: u8,
+    timeout_ms: u32,
+    max_response: u64,
+    retries: u8,
+    redirects: u8,
+    internal: bool,
+    ghost prefix_ok: { specs.all_prefix prefix ≡ true },
+    ghost limits: { (max_response ≤ 67108864) × (0 < max_response) },
+}
+
+impl Endpoint {
+    /// An endpoint with safe defaults: GET only, the scheme's port, a 10 s timeout, at most
+    /// 1 MiB of response, no retries, no redirects, public addresses only. `name` is 1 to 40
+    /// bytes of `a-z`, `0-9`, `_`; `host` a canonical name or IPv4 literal; `prefix` a path.
+    #[total]
+    pub fn new(name: &[u8], scheme: Scheme, host: &[u8], prefix: &[u8]) -> Result<Endpoint, FetchError> {
+        if name.len() == 0 || name.len() > 40 {
+            return Err(FetchError::BadName);
+        }
+        for &b in name {
+            if !is_name_byte(b) {
+                return Err(FetchError::BadName);
+            }
+        }
+        let h = match Host::parse(host) {
+            Some(h) => h,
+            None => return Err(FetchError::BadHost),
+        };
+        if !is_path_prefix(prefix) {
+            return Err(FetchError::BadPathPrefix);
+        }
+        let mut n: Vec<u8> = Vec::new();
+        push_all(&mut n, name);
+        let mut p: Vec<u8> = Vec::new();
+        push_all(&mut p, prefix);
+        Ok(Endpoint {
+            name: n,
+            scheme,
+            host: h,
+            port: default_port(scheme),
+            prefix: p,
+            methods: 1,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            max_response: DEFAULT_MAX_RESPONSE,
+            retries: 0,
+            redirects: 0,
+            internal: false,
+        })
+    }
+
+    /// `Endpoint::new` with `https`.
+    #[total]
+    pub fn https(name: &[u8], host: &[u8], prefix: &[u8]) -> Result<Endpoint, FetchError> {
+        Endpoint::new(name, Scheme::Https, host, prefix)
+    }
+
+    #[total]
+    pub fn port(mut self, port: u16) -> Result<Endpoint, FetchError> {
+        if port == 0 {
+            return Err(FetchError::BadPort);
+        }
+        self.port = port;
+        Ok(self)
+    }
+
+    /// Allows one more method (GET is allowed from the start).
+    #[total]
+    pub fn allow(mut self, m: Method) -> Endpoint {
+        self.methods = self.methods | method_bit(m);
+        self
+    }
+
+    #[total]
+    pub fn timeout_ms(mut self, ms: u32) -> Result<Endpoint, FetchError> {
+        if ms < 100 || ms > MAX_TIMEOUT_MS {
+            return Err(FetchError::BadLimit);
+        }
+        self.timeout_ms = ms;
+        Ok(self)
+    }
+
+    /// The most body bytes a response may have (1 byte to 64 MiB).
+    #[total]
+    pub fn max_response(mut self, bytes: u64) -> Result<Endpoint, FetchError> {
+        if bytes == 0 || bytes > MAX_RESPONSE_CAP {
+            return Err(FetchError::BadLimit);
+        }
+        self.max_response = bytes;
+        Ok(self)
+    }
+
+    /// Retries after a connection failure or a 408, 425, 429, 500, 502, 503 or 504, at most
+    /// 5. Only an idempotent method, or a request with an idempotency key, is retried.
+    #[total]
+    pub fn retries(mut self, n: u8) -> Result<Endpoint, FetchError> {
+        if n > MAX_RETRIES {
+            return Err(FetchError::BadLimit);
+        }
+        self.retries = n;
+        Ok(self)
+    }
+
+    /// Follows at most `n` redirects (at most 5), and only to declared endpoints.
+    #[total]
+    pub fn follow_redirects(mut self, n: u8) -> Result<Endpoint, FetchError> {
+        if n > MAX_REDIRECTS {
+            return Err(FetchError::BadLimit);
+        }
+        self.redirects = n;
+        Ok(self)
+    }
+
+    /// Allows private, loopback and link-local addresses: for a service inside the app's own
+    /// network. `describe` shows it on the endpoint's row.
+    #[total]
+    pub fn internal(mut self) -> Endpoint {
+        self.internal = true;
+        self
+    }
+
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    #[total]
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    #[total]
+    pub fn port_number(&self) -> u16 {
+        self.port
+    }
+
+    #[total]
+    pub fn prefix(&self) -> &[u8] {
+        self.prefix.as_slice()
+    }
+
+    #[total]
+    pub fn allows(&self, m: Method) -> bool {
+        self.methods & method_bit(m) != 0
+    }
+
+    #[total]
+    pub fn timeout(&self) -> u32 {
+        self.timeout_ms
+    }
+
+    #[total]
+    pub fn response_limit(&self) -> u64 {
+        self.max_response
+    }
+
+    #[total]
+    pub fn retry_limit(&self) -> u8 {
+        self.retries
+    }
+
+    #[total]
+    pub fn redirect_limit(&self) -> u8 {
+        self.redirects
+    }
+
+    #[total]
+    pub fn is_internal(&self) -> bool {
+        self.internal
+    }
+}
+
+/// A handle to a declared endpoint. Only `OutboundDecl::add` makes one.
+#[derive(Drop, Clone, Copy)]
+pub struct EndpointId {
+    index: usize,
+}
+
+impl EndpointId {
+    #[total]
+    pub fn index(&self) -> usize {
+        self.index
+    }
+}
+
+/// Every host the app may call. A reviewer reads it as a table (`describe` in the shell).
+#[derive(Drop, Clone)]
+pub struct OutboundDecl {
+    endpoints: Vec<Endpoint>,
+}
+
+impl OutboundDecl {
+    #[total]
+    pub fn new() -> OutboundDecl {
+        OutboundDecl { endpoints: Vec::new() }
+    }
+
+    /// Declares `e`; names are unique, and there are at most 64 endpoints.
+    #[total]
+    pub fn add(&mut self, e: Endpoint) -> Result<EndpointId, FetchError> {
+        if self.endpoints.len() >= MAX_ENDPOINTS {
+            return Err(FetchError::TooManyEndpoints);
+        }
+        for d in self.endpoints.as_slice() {
+            if bytes_equal(d.name.as_slice(), e.name.as_slice()) {
+                return Err(FetchError::DuplicateEndpoint);
+            }
+        }
+        let index = self.endpoints.len();
+        self.endpoints.push(e);
+        Ok(EndpointId { index })
+    }
+
+    #[total]
+    pub fn endpoints(&self) -> &[Endpoint] {
+        self.endpoints.as_slice()
+    }
+
+    /// The endpoint declared under `name` (a queued call stores the name, not the handle, so
+    /// that it still finds its endpoint after the declaration is reordered).
+    #[total]
+    pub fn find(&self, name: &[u8]) -> Option<EndpointId>
+        ensures declared { (e : types.EndpointId) → result ≡ Some e → e.index < length self.now.endpoints }
+    {
+        let n = self.endpoints.len();
+        let mut i: usize = 0;
+        while i < n {
+            if bytes_equal(self.endpoints.as_slice()[i].name.as_slice(), name) {
+                return Some(EndpointId { index: i });
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[total]
+    pub fn endpoint(&self, id: EndpointId) -> Result<&Endpoint, FetchError> {
+        if id.index >= self.endpoints.len() {
+            return Err(FetchError::UnknownEndpoint);
+        }
+        Ok(&self.endpoints.as_slice()[id.index])
+    }
+
+    /// The address `bits` checked for the endpoint `id`: `None` (refused) when the endpoint is
+    /// public and the address is in a reserved range.
+    #[total]
+    pub fn check_address(&self, id: EndpointId, is_v6: bool, bits: u128) -> Option<CheckedAddr>
+        ensures { (c : types.CheckedAddr) → result ≡ Some c → (c.bits ≡ bits) × (c.is_v6 ≡ is_v6) }
+    {
+        if id.index >= self.endpoints.len() {
+            return None;
+        }
+        let e = &self.endpoints.as_slice()[id.index];
+        if !address_allowed(e.internal, is_v6, bits) {
+            return None;
+        }
+        Some(CheckedAddr { is_v6, bits, port: e.port, endpoint: id.index, internal: e.internal })
+    }
+
+    /// Starts a request to a declared endpoint with a method it allows.
+    #[total]
+    pub fn request(&self, id: EndpointId, method: Method) -> Result<RequestBuilder, FetchError> {
+        if id.index >= self.endpoints.len() {
+            return Err(FetchError::UnknownEndpoint);
+        }
+        let e = &self.endpoints.as_slice()[id.index];
+        if !e.allows(method) {
+            return Err(FetchError::MethodNotDeclared);
+        }
+        let mut target: Vec<u8> = Vec::new();
+        let base = e.prefix.as_slice();
+        if !all_target_bytes(base) {
+            return Err(FetchError::BadPathPrefix);
+        }
+        if base.len() > 1 {
+            push_all(&mut target, base);
+        }
+        let mut host: Vec<u8> = Vec::new();
+        push_all(&mut host, e.host.bytes.as_slice());
+        Ok(RequestBuilder {
+            endpoint: id.index,
+            method,
+            secure: match e.scheme {
+                Scheme::Https => true,
+                Scheme::Http => false,
+            },
+            host,
+            port: e.port,
+            default_port: e.port == default_port(e.scheme),
+            target,
+            in_query: false,
+            headers: Vec::new(),
+            content_type: 0,
+            body: Vec::new(),
+            idempotent: method_idempotent(method),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+/// A byte of a request target this crate writes: unreserved, `%`, `/`, `?`, `=`, `&`. None of
+/// them is a space, a control byte or `#`.
+#[total]
+pub fn is_target_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_target_byte b }
+{
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || is_digit(b) || b == 45 || b == 46 || b == 95 || b == 126
+        || b == 37 || b == 47 || b == 63 || b == 61 || b == 38
+}
+
+/// Whether `bytes` equals the lowercase `literal`, ignoring ASCII case.
+#[total]
+pub fn eq_ignore_case(bytes: &[u8], literal: &[u8]) -> bool {
+    if bytes.len() != literal.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if lower(bytes[i]) != literal[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether a request header name is one the serializer owns: framing, routing and connection
+/// headers an app must not set (they are how request smuggling is done).
+#[total]
+pub fn is_reserved_header(name: &[u8]) -> bool {
+    eq_ignore_case(name, b"host")
+        || eq_ignore_case(name, b"content-length")
+        || eq_ignore_case(name, b"transfer-encoding")
+        || eq_ignore_case(name, b"connection")
+        || eq_ignore_case(name, b"keep-alive")
+        || eq_ignore_case(name, b"proxy-connection")
+        || eq_ignore_case(name, b"te")
+        || eq_ignore_case(name, b"trailer")
+        || eq_ignore_case(name, b"upgrade")
+        || eq_ignore_case(name, b"expect")
+        || eq_ignore_case(name, b"content-type")
+        || eq_ignore_case(name, b"idempotency-key")
+}
+
+/// A request header an app set: a token name and a value with no control byte.
+#[derive(Drop, Clone)]
+pub struct HeaderField {
+    name: Vec<u8>,
+    value: Vec<u8>,
+    ghost ok: { (specs.all_token name ≡ true) × (specs.value_ok value ≡ true) },
+}
+
+impl HeaderField {
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn value(&self) -> &[u8] {
+        self.value.as_slice()
+    }
+}
+
+/// Whether every byte of `bytes` is a token byte.
+#[total]
+pub fn all_token_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_token bytes.now }
+{
+    for &b in bytes {
+        if !is_token_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether every byte of `name` is a token byte (and there is at least one).
+#[total]
+pub fn is_token(name: &[u8]) -> bool
+    ensures { result ≡ true → specs.all_token name.now ≡ true }
+{
+    if name.len() == 0 {
+        return false;
+    }
+    all_token_bytes(name)
+}
+
+/// A value with no control byte but tab, and no DEL: so no CR or LF.
+#[total]
+pub fn is_value(value: &[u8]) -> bool
+    ensures { result ≡ specs.value_ok value.now }
+{
+    is_header_value(value)
+}
+
+/// Content types a request body may declare.
+#[derive(Drop, Clone, Copy)]
+pub enum ContentType {
+    Json,
+    Form,
+    Text,
+    OctetStream,
+}
+
+#[total]
+pub fn content_type_bytes(c: ContentType) -> &'static [u8] {
+    match c {
+        ContentType::Json => b"application/json",
+        ContentType::Form => b"application/x-www-form-urlencoded",
+        ContentType::Text => b"text/plain; charset=utf-8",
+        ContentType::OctetStream => b"application/octet-stream",
+    }
+}
+
+/// The upper-case hex digit of a value below 16 (`0-9`, `A-F`).
+#[total]
+pub fn hex_upper(v: u8) -> u8
+    requires { v < 16 }
+    ensures { specs.is_target_byte result ≡ true }
+{
+    if v < 10 { 48 + v } else { 55 + v }
+}
+
+/// Appends `bytes` percent-encoded: unreserved bytes as they are, every other byte as `%XX`
+/// (RFC 3986). Every byte it appends is a target byte.
+#[total]
+pub fn push_encoded(out: &mut Vec<u8>, bytes: &[u8])
+    requires { specs.all_target out.old ≡ true }
+    ensures { specs.all_target out.new ≡ true }
+{
+    for &b in bytes {
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || is_digit(b) || b == 45 || b == 46 || b == 95 || b == 126 {
+            out.push(b);
+        } else {
+            out.push(37);
+            out.push(hex_upper(b / 16));
+            out.push(hex_upper(b % 16));
+        }
+    }
+}
+
+/// A request being built. Its target starts as the endpoint's path prefix; segments are
+/// percent-encoded (so `/`, `?` and `#` in a segment cannot leave it), and `.` and `..` are
+/// refused, so the request cannot leave the declared prefix.
+#[derive(Drop, Clone)]
+pub struct RequestBuilder {
+    endpoint: usize,
+    method: Method,
+    secure: bool,
+    host: Vec<u8>,
+    port: u16,
+    default_port: bool,
+    target: Vec<u8>,
+    in_query: bool,
+    headers: Vec<HeaderField>,
+    content_type: u8,
+    body: Vec<u8>,
+    idempotent: bool,
+    ghost target_ok: { specs.all_target target ≡ true },
+}
+
+impl RequestBuilder {
+    /// Appends `/` and the percent-encoded `segment`. Empty, `.` and `..` are refused, and
+    /// so is a segment after the query has started.
+    #[total]
+    pub fn segment(mut self, segment: &[u8]) -> Result<RequestBuilder, FetchError> {
+        if self.in_query || segment.len() == 0 || bytes_equal(segment, b".") || bytes_equal(segment, b"..") {
+            return Err(FetchError::BadSegment);
+        }
+        self.target.push(47);
+        push_encoded(&mut self.target, segment);
+        Ok(self)
+    }
+
+    /// Appends a query parameter, both parts percent-encoded.
+    #[total]
+    pub fn query(mut self, key: &[u8], value: &[u8]) -> RequestBuilder {
+        if self.in_query {
+            self.target.push(38);
+        } else {
+            if self.target.len() == 0 {
+                self.target.push(47);
+            }
+            self.target.push(63);
+            self.in_query = true;
+        }
+        push_encoded(&mut self.target, key);
+        self.target.push(61);
+        push_encoded(&mut self.target, value);
+        self
+    }
+
+    /// Adds a header. The name must be a token and not one the serializer owns (Host,
+    /// Content-Length, Transfer-Encoding, Connection, ...); the value must hold no control byte.
+    #[total]
+    pub fn header(mut self, name: &[u8], value: &[u8]) -> Result<RequestBuilder, FetchError> {
+        if is_reserved_header(name) {
+            return Err(FetchError::ReservedHeader);
+        }
+        match self.push_header(name, value) {
+            Ok(()) => Ok(self),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Validates and appends one header field.
+    #[total]
+    fn push_header(&mut self, name: &[u8], value: &[u8]) -> Result<(), FetchError> {
+        if !is_token(name) {
+            return Err(FetchError::BadHeaderName);
+        }
+        if !is_value(value) {
+            return Err(FetchError::BadHeaderValue);
+        }
+        if self.headers.len() >= MAX_REQUEST_HEADERS {
+            return Err(FetchError::TooManyHeaders);
+        }
+        let mut n: Vec<u8> = Vec::new();
+        push_all(&mut n, name);
+        let mut v: Vec<u8> = Vec::new();
+        push_all(&mut v, value);
+        self.headers.push(HeaderField { name: n, value: v });
+        Ok(())
+    }
+
+    /// Sets an idempotency key (8 to 64 bytes of letters, digits, `-` and `_`), sent as the
+    /// `Idempotency-Key` header. A POST or PATCH with one may be retried.
+    #[total]
+    pub fn idempotency_key(mut self, key: &[u8]) -> Result<RequestBuilder, FetchError> {
+        if key.len() < 8 || key.len() > 64 {
+            return Err(FetchError::BadHeaderValue);
+        }
+        for &b in key {
+            if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || is_digit(b) || b == 45 || b == 95) {
+                return Err(FetchError::BadHeaderValue);
+            }
+        }
+        match self.push_header(b"Idempotency-Key", key) {
+            Ok(()) => {
+                self.idempotent = true;
+                Ok(self)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sets the body. Only POST, PUT and PATCH carry one, and at most 16 MiB.
+    #[total]
+    pub fn body(mut self, content_type: ContentType, bytes: Vec<u8>) -> Result<RequestBuilder, FetchError> {
+        if !method_has_body(self.method) {
+            return Err(FetchError::BodyNotAllowed);
+        }
+        if bytes.len() > MAX_REQUEST_BODY {
+            return Err(FetchError::RequestTooLarge);
+        }
+        self.content_type = match content_type {
+            ContentType::Json => 1,
+            ContentType::Form => 2,
+            ContentType::Text => 3,
+            ContentType::OctetStream => 4,
+        };
+        self.body = bytes;
+        Ok(self)
+    }
+
+    #[total]
+    pub fn finish(self) -> Request {
+        let RequestBuilder {
+            endpoint, method, secure, host, port, default_port, target, in_query: _, headers, content_type, body,
+            idempotent,
+        } = self;
+        let mut t = target;
+        if t.len() == 0 {
+            t.push(47);
+        }
+        Request { endpoint, method, secure, host, port, default_port, target: t, headers, content_type, body, idempotent }
+    }
+}
+
+/// A request to a declared endpoint, ready to serialize.
+#[derive(Drop, Clone)]
+pub struct Request {
+    endpoint: usize,
+    method: Method,
+    secure: bool,
+    host: Vec<u8>,
+    port: u16,
+    default_port: bool,
+    target: Vec<u8>,
+    headers: Vec<HeaderField>,
+    content_type: u8,
+    body: Vec<u8>,
+    idempotent: bool,
+    ghost target_ok: { (specs.all_target target ≡ true) × (0 < length target) },
+}
+
+impl Request {
+    #[total]
+    pub fn endpoint(&self) -> EndpointId {
+        EndpointId { index: self.endpoint }
+    }
+
+    #[total]
+    pub fn method(&self) -> Method {
+        self.method
+    }
+
+    /// Whether the endpoint is `https`: the shell must not send this over a plain transport.
+    #[total]
+    pub fn needs_tls(&self) -> bool {
+        self.secure
+    }
+
+    #[total]
+    pub fn target(&self) -> &[u8]
+        ensures { specs.all_target result.now ≡ true }
+    {
+        self.target.as_slice()
+    }
+
+    #[total]
+    pub fn host(&self) -> &[u8] {
+        self.host.as_slice()
+    }
+
+    #[total]
+    pub fn body_bytes(&self) -> &[u8] {
+        self.body.as_slice()
+    }
+
+    /// Whether a retry is safe: an idempotent method, or an idempotency key.
+    #[total]
+    pub fn retry_safe(&self) -> bool {
+        self.idempotent
+    }
+
+    /// The same request sent to a redirect's target: the target changes, and after a 301,
+    /// 302 or 303 the method becomes GET (or stays HEAD) and the body is dropped.
+    #[total]
+    pub fn redirected(&self, r: &Redirect) -> Request {
+        let mut target: Vec<u8> = Vec::new();
+        push_all(&mut target, r.target.as_slice());
+        let mut host: Vec<u8> = Vec::new();
+        push_all(&mut host, r.host.as_slice());
+        let keep = r.keep_method;
+        let method = if keep { self.method } else {
+            match self.method {
+                Method::Head => Method::Head,
+                _ => Method::Get,
+            }
+        };
+        let mut body: Vec<u8> = Vec::new();
+        if keep {
+            push_all(&mut body, self.body.as_slice());
+        }
+        Request {
+            endpoint: r.endpoint,
+            method,
+            secure: r.secure,
+            host,
+            port: r.port,
+            default_port: r.default_port,
+            target,
+            headers: self.headers.clone(),
+            content_type: if keep { self.content_type } else { 0 },
+            body,
+            idempotent: method_idempotent(method) || self.idempotent,
+        }
+    }
+}
+
+/// The decimal digits of `n`.
+#[total]
+pub fn push_decimal(out: &mut Vec<u8>, n: u64) {
+    let mut div: u64 = 10000000000000000000;
+    let mut started = false;
+    while div > 0 {
+        let d = (n / div) % 10;
+        if d != 0 || started || div == 1 {
+            out.push(48 + (d as u8));
+            started = true;
+        }
+        div = div / 10;
+    }
+}
+
+/// The bytes on the wire: request line, `Host`, the fixed headers, the app's headers, the
+/// body's `Content-Type` and `Content-Length`, a blank line, and the body. Every byte of the
+/// head between the fixed parts comes from a validated value (a target byte, a token, a
+/// header value), none of which is CR or LF, so the head has exactly these lines.
+#[total]
+pub fn serialize(req: &Request) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, method_bytes(req.method));
+    out.push(32);
+    push_all(&mut out, req.target.as_slice());
+    push_all(&mut out, b" HTTP/1.1\r\nHost: ");
+    push_all(&mut out, req.host.as_slice());
+    if !req.default_port {
+        out.push(58);
+        push_decimal(&mut out, req.port as u64);
+    }
+    push_all(&mut out, b"\r\nUser-Agent: cascabel-fetch\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+    for h in req.headers.as_slice() {
+        push_all(&mut out, h.name.as_slice());
+        push_all(&mut out, b": ");
+        push_all(&mut out, h.value.as_slice());
+        push_all(&mut out, b"\r\n");
+    }
+    if req.content_type == 1 {
+        push_all(&mut out, b"Content-Type: application/json\r\n");
+    } else if req.content_type == 2 {
+        push_all(&mut out, b"Content-Type: application/x-www-form-urlencoded\r\n");
+    } else if req.content_type == 3 {
+        push_all(&mut out, b"Content-Type: text/plain; charset=utf-8\r\n");
+    } else if req.content_type == 4 {
+        push_all(&mut out, b"Content-Type: application/octet-stream\r\n");
+    }
+    if method_has_body(req.method) {
+        push_all(&mut out, b"Content-Length: ");
+        push_decimal(&mut out, req.body.len() as u64);
+        push_all(&mut out, b"\r\n");
+    }
+    push_all(&mut out, b"\r\n");
+    if method_has_body(req.method) {
+        push_all(&mut out, req.body.as_slice());
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Response heads (RFC 9112 §4, §5, §6.3), strict
+// ---------------------------------------------------------------------------
+
+/// How a response body is delimited.
+#[derive(Drop, Clone, Copy)]
+pub enum Framing {
+    /// No body: a HEAD request, or a 204 or 304.
+    Empty,
+    /// Exactly this many bytes (Content-Length).
+    Length(u64),
+    /// Transfer-Encoding: chunked.
+    Chunked,
+    /// Neither header: the body runs until the server closes the connection.
+    UntilClose,
+}
+
+/// A response header, its name lowercased, its value trimmed of spaces and tabs.
+#[derive(Drop, Clone)]
+pub struct ResponseHeader {
+    name: Vec<u8>,
+    value: Vec<u8>,
+}
+
+impl ResponseHeader {
+    #[total]
+    pub fn name(&self) -> &[u8] {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn value(&self) -> &[u8] {
+        self.value.as_slice()
+    }
+}
+
+/// A parsed response head.
+#[derive(Drop, Clone)]
+pub struct ResponseHead {
+    status: u16,
+    headers: Vec<ResponseHeader>,
+    framing: Framing,
+    ghost status_ok: { (200 ≤ status) × (status ≤ 599) },
+}
+
+impl ResponseHead {
+    #[total]
+    pub fn status(&self) -> u16
+        ensures { (200 ≤ result) × (result ≤ 599) }
+    {
+        self.status
+    }
+
+    #[total]
+    pub fn headers(&self) -> &[ResponseHeader] {
+        self.headers.as_slice()
+    }
+
+    #[total]
+    pub fn framing(&self) -> Framing {
+        self.framing
+    }
+
+    /// The value of the first header named `name` (lowercase), if any.
+    #[total]
+    pub fn header(&self, name: &[u8]) -> Option<&[u8]> {
+        for h in self.headers.as_slice() {
+            if bytes_equal(h.name.as_slice(), name) {
+                return Some(h.value.as_slice());
+            }
+        }
+        None
+    }
+}
+
+/// Where the head ends: just past the first CR LF CR LF, if it is within `MAX_RESPONSE_HEAD`.
+#[total]
+pub fn head_end(buffer: &[u8]) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → (4 ≤ i) × (i ≤ length buffer.now) }
+{
+    let mut i: usize = 0;
+    while i < MAX_RESPONSE_HEAD && i + 3 < buffer.len() {
+        if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The end of the line that starts at `from`: the index of its CR, which must be followed by
+/// LF. `None` for a bare CR or LF, or no line end.
+#[total]
+pub fn line_end(head: &[u8], from: usize) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → (from ≤ i) × (i + 1 < length head.now) }
+{
+    let mut i = from;
+    while i < head.len() {
+        let b = head[i];
+        if b == 10 {
+            return None;
+        }
+        if b == 13 {
+            if i + 1 < head.len() && head[i + 1] == 10 {
+                return Some(i);
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The status of `HTTP/1.x SSS reason`: 200 to 599 (1xx and anything else is refused), with
+/// a reason of header-value bytes.
+#[total]
+pub fn parse_status_line(line: &[u8]) -> Option<u16>
+    ensures { (s : ℕ) → result ≡ Some s → (200 ≤ s) × (s ≤ 599) }
+{
+    if line.len() < 12 {
+        return None;
+    }
+    if !(line[0] == 72 && line[1] == 84 && line[2] == 84 && line[3] == 80 && line[4] == 47 && line[5] == 49
+        && line[6] == 46 && (line[7] == 48 || line[7] == 49) && line[8] == 32)
+    {
+        return None;
+    }
+    let a = line[9];
+    let b = line[10];
+    let c = line[11];
+    if !is_digit(a) || !is_digit(b) || !is_digit(c) {
+        return None;
+    }
+    let status = ((a - 48) as u16) * 100 + ((b - 48) as u16) * 10 + ((c - 48) as u16);
+    if status < 200 || status > 599 {
+        return None;
+    }
+    if line.len() > 12 {
+        if line[12] != 32 {
+            return None;
+        }
+        let (_, reason) = line.split_at(13);
+        if !is_header_value(reason) {
+            return None;
+        }
+    }
+    Some(status)
+}
+
+/// Whether `b` is a space or a tab.
+#[total]
+pub fn is_ows(b: u8) -> bool {
+    b == 32 || b == 9
+}
+
+/// Parses a response head (the bytes up to and including the blank line) for a request made
+/// with `method`, whose endpoint allows at most `max_body` body bytes.
+///
+/// Refused: a head over 16 KiB or 100 headers; a status line that is not `HTTP/1.0` or
+/// `HTTP/1.1` with a status 200-599; a bare CR or LF; a folded line; a name that is not a
+/// token or has a space before its colon; a value with a control byte; more than one
+/// Content-Length, more than one Transfer-Encoding, or both (`ConflictingFraming`, the shape
+/// of request smuggling); a Transfer-Encoding other than exactly `chunked`, or one in an
+/// HTTP/1.0 response; a Content-Length that is not 1 to 15 digits; and a declared length
+/// above `max_body`.
+#[total]
+pub fn parse_head(head: &[u8], method: Method, max_body: u64) -> Result<ResponseHead, FetchError> {
+    if head.len() > MAX_RESPONSE_HEAD {
+        return Err(FetchError::HeadTooLarge);
+    }
+    let first = match line_end(head, 0) {
+        Some(e) => e,
+        None => return Err(FetchError::BadStatusLine),
+    };
+    let (status_line, _) = head.split_at(first);
+    let status = match parse_status_line(status_line) {
+        Some(s) => s,
+        None => return Err(FetchError::BadStatusLine),
+    };
+    let http10 = head.len() > 7 && head[7] == 48;
+    let mut headers: Vec<ResponseHeader> = Vec::new();
+    let mut lengths: usize = 0;
+    let mut length: u64 = 0;
+    let mut encodings: usize = 0;
+    let mut chunked = false;
+    let mut at = first + 2;
+    while at < head.len() {
+        let end = match line_end(head, at) {
+            Some(e) => e,
+            None => return Err(FetchError::BadHeaderLine),
+        };
+        if end == at {
+            break;
+        }
+        if headers.len() >= MAX_RESPONSE_HEADERS {
+            return Err(FetchError::TooManyResponseHeaders);
+        }
+        let (upto, _) = head.split_at(end);
+        let (_, line) = upto.split_at(at);
+        at = end + 2;
+        if is_ows(line[0]) {
+            return Err(FetchError::BadHeaderLine);
+        }
+        let mut colon: usize = 0;
+        while colon < line.len() && line[colon] != 58 {
+            colon += 1;
+        }
+        if colon == 0 || colon >= line.len() {
+            return Err(FetchError::BadHeaderLine);
+        }
+        let (name, rest) = line.split_at(colon);
+        if !is_token(name) {
+            return Err(FetchError::BadHeaderLine);
+        }
+        let (_, raw) = rest.split_at(1);
+        let mut s: usize = 0;
+        let mut e = raw.len();
+        while s < e && is_ows(raw[s]) {
+            s += 1;
+        }
+        while e > s && is_ows(raw[e - 1]) {
+            e -= 1;
+        }
+        let (front, _) = raw.split_at(e);
+        let (_, value) = front.split_at(s);
+        if !is_header_value(value) {
+            return Err(FetchError::BadHeaderLine);
+        }
+        if eq_ignore_case(name, b"content-length") {
+            lengths += 1;
+            match parse_decimal(value) {
+                Some(n) => length = n,
+                None => return Err(FetchError::BadContentLength),
+            }
+        } else if eq_ignore_case(name, b"transfer-encoding") {
+            encodings += 1;
+            chunked = eq_ignore_case(value, b"chunked");
+        }
+        let mut n: Vec<u8> = Vec::new();
+        for &b in name {
+            n.push(lower(b));
+        }
+        let mut v: Vec<u8> = Vec::new();
+        push_all(&mut v, value);
+        headers.push(ResponseHeader { name: n, value: v });
+    }
+    if lengths > 1 || encodings > 1 || (lengths > 0 && encodings > 0) {
+        return Err(FetchError::ConflictingFraming);
+    }
+    if encodings == 1 && (!chunked || http10) {
+        return Err(FetchError::BadTransferEncoding);
+    }
+    let no_body = match method {
+        Method::Head => true,
+        _ => status == 204 || status == 304,
+    };
+    let framing = if no_body {
+        Framing::Empty
+    } else if encodings == 1 {
+        Framing::Chunked
+    } else if lengths == 1 {
+        if length > max_body {
+            return Err(FetchError::ResponseTooLarge);
+        }
+        Framing::Length(length)
+    } else {
+        Framing::UntilClose
+    };
+    Ok(ResponseHead { status, headers, framing })
+}
+
+// ---------------------------------------------------------------------------
+// Body decoding: a sans-IO state machine over the bytes after the head
+// ---------------------------------------------------------------------------
+
+/// What `BodyReader::feed` did with its input.
+#[derive(Drop, Clone, Copy)]
+pub enum Feed {
+    /// Every byte was taken; the body is not finished.
+    More,
+    /// The body finished after this many bytes of the input. Any byte after it is not part
+    /// of this response (the shell refuses it as `TrailingBytes`).
+    Done(usize),
+}
+
+// Chunked states.
+pub const CH_SIZE_START: u8 = 0;
+pub const CH_SIZE: u8 = 1;
+pub const CH_EXT: u8 = 2;
+pub const CH_SIZE_LF: u8 = 3;
+pub const CH_DATA: u8 = 4;
+pub const CH_DATA_CR: u8 = 5;
+pub const CH_DATA_LF: u8 = 6;
+pub const CH_TRAILER_START: u8 = 7;
+pub const CH_TRAILER: u8 = 8;
+pub const CH_TRAILER_LF: u8 = 9;
+pub const CH_END_LF: u8 = 10;
+pub const CH_DONE: u8 = 11;
+pub const CH_TRAILER_NAME: u8 = 12;
+/// The most bytes of chunk extensions and trailers, together.
+pub const MAX_CHUNK_META: u64 = 4096;
+
+/// The value of a hex digit (either case), or 16.
+#[total]
+pub fn hex_value(b: u8) -> u8
+    ensures { result ≤ 16 }
+{
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else {
+        16
+    }
+}
+
+/// Decodes a body. `mode` is 0 empty, 1 length, 2 chunked, 3 until close. The body it emits is
+/// never longer than `max`, and once it has failed it stays failed.
+#[derive(Drop, Clone)]
+pub struct BodyReader {
+    mode: u8,
+    remaining: u64,
+    state: u8,
+    size: u64,
+    digits: u8,
+    total: u64,
+    max: u64,
+    meta: u64,
+    failed: bool,
+    ghost bounded: { total ≤ max },
+}
+
+impl BodyReader {
+    #[total]
+    pub fn new(framing: Framing, max: u64) -> BodyReader {
+        match framing {
+            Framing::Empty => BodyReader {
+                mode: 0, remaining: 0, state: CH_DONE, size: 0, digits: 0, total: 0, max, meta: 0, failed: false,
+            },
+            Framing::Length(n) => BodyReader {
+                mode: 1, remaining: if n <= max { n } else { max }, state: 0, size: 0, digits: 0, total: 0, max,
+                meta: 0, failed: n > max,
+            },
+            Framing::Chunked => BodyReader {
+                mode: 2, remaining: 0, state: CH_SIZE_START, size: 0, digits: 0, total: 0, max, meta: 0,
+                failed: false,
+            },
+            Framing::UntilClose => BodyReader {
+                mode: 3, remaining: 0, state: 0, size: 0, digits: 0, total: 0, max, meta: 0, failed: false,
+            },
+        }
+    }
+
+    /// Whether the body is complete.
+    #[total]
+    pub fn done(&self) -> bool {
+        !self.failed
+            && (self.mode == 0 || (self.mode == 1 && self.remaining == 0) || (self.mode == 2 && self.state == CH_DONE))
+    }
+
+    /// How many body bytes it has emitted.
+    #[total]
+    pub fn total(&self) -> u64
+        ensures { result ≤ self.now.max }
+    {
+        self.total
+    }
+
+    /// Takes the next bytes the server sent, appending body bytes to `out`.
+    #[total]
+    pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Feed, FetchError>
+        ensures grows { length out.new ≤ length out.old + length input.now }
+        ensures sticky { self.old.failed ≡ true → self.new.failed ≡ true }
+    {
+        if self.failed {
+            return Err(FetchError::Truncated);
+        }
+        if self.mode == 0 {
+            return Ok(Feed::Done(0));
+        }
+        if self.mode == 1 {
+            let mut i: usize = 0;
+            while i < input.len() && self.remaining > 0 {
+                out.push(input[i]);
+                self.remaining -= 1;
+                if self.total < self.max {
+                    self.total += 1;
+                }
+                i += 1;
+            }
+            if self.remaining == 0 {
+                return Ok(Feed::Done(i));
+            }
+            return Ok(Feed::More);
+        }
+        if self.mode == 3 {
+            if (input.len() as u64) > self.max - self.total {
+                self.failed = true;
+                return Err(FetchError::ResponseTooLarge);
+            }
+            push_all(out, input);
+            self.total += input.len() as u64;
+            return Ok(Feed::More);
+        }
+        let mut i: usize = 0;
+        while i < input.len() {
+            if self.state == CH_DONE {
+                return Ok(Feed::Done(i));
+            }
+            let b = input[i];
+            match self.chunk_step(b, out) {
+                Ok(()) => {}
+                Err(e) => {
+                    self.failed = true;
+                    return Err(e);
+                }
+            }
+            i += 1;
+        }
+        if self.state == CH_DONE {
+            return Ok(Feed::Done(i));
+        }
+        Ok(Feed::More)
+    }
+
+    /// One byte of a chunked body (RFC 9112 §7.1): `size [;ext] CRLF data CRLF ... 0 CRLF
+    /// trailers CRLF`. Line ends must be CR LF; sizes are 1 to 16 hex digits; extensions and
+    /// trailers (each `name:value`) are skipped, at most 4 KiB of them.
+    #[total]
+    fn chunk_step(&mut self, b: u8, out: &mut Vec<u8>) -> Result<(), FetchError>
+        ensures grows { length out.new ≤ length out.old + 1 }
+        ensures same { self.new.failed ≡ self.old.failed }
+    {
+        let s = self.state;
+        if s == CH_SIZE_START || s == CH_SIZE {
+            let v = hex_value(b);
+            if v < 16 {
+                if self.digits >= 16 || self.size >= 1152921504606846976 {
+                    return Err(FetchError::BadChunk);
+                }
+                self.size = self.size * 16 + (v as u64);
+                self.digits += 1;
+                self.state = CH_SIZE;
+                return Ok(());
+            }
+            if s == CH_SIZE_START {
+                return Err(FetchError::BadChunk);
+            }
+            if b == 59 {
+                self.state = CH_EXT;
+                return Ok(());
+            }
+            if b == 13 {
+                self.state = CH_SIZE_LF;
+                return Ok(());
+            }
+            return Err(FetchError::BadChunk);
+        }
+        if s == CH_EXT {
+            if b == 13 {
+                self.state = CH_SIZE_LF;
+                return Ok(());
+            }
+            if (b < 32 && b != 9) || b == 127 || self.meta >= MAX_CHUNK_META {
+                return Err(FetchError::BadChunk);
+            }
+            self.meta += 1;
+            return Ok(());
+        }
+        if s == CH_SIZE_LF {
+            if b != 10 {
+                return Err(FetchError::BadChunk);
+            }
+            if self.size == 0 {
+                self.state = CH_TRAILER_START;
+                return Ok(());
+            }
+            if self.size > self.max - self.total {
+                return Err(FetchError::ResponseTooLarge);
+            }
+            self.remaining = self.size;
+            self.size = 0;
+            self.digits = 0;
+            self.state = CH_DATA;
+            return Ok(());
+        }
+        if s == CH_DATA {
+            if self.remaining == 0 || self.total >= self.max {
+                return Err(FetchError::BadChunk);
+            }
+            out.push(b);
+            self.total += 1;
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.state = CH_DATA_CR;
+            }
+            return Ok(());
+        }
+        if s == CH_DATA_CR {
+            if b != 13 {
+                return Err(FetchError::BadChunk);
+            }
+            self.state = CH_DATA_LF;
+            return Ok(());
+        }
+        if s == CH_DATA_LF {
+            if b != 10 {
+                return Err(FetchError::BadChunk);
+            }
+            self.state = CH_SIZE_START;
+            return Ok(());
+        }
+        if s == CH_TRAILER_START {
+            if b == 13 {
+                self.state = CH_END_LF;
+                return Ok(());
+            }
+            if !is_token_byte(b) || self.meta >= MAX_CHUNK_META {
+                return Err(FetchError::BadChunk);
+            }
+            self.meta += 1;
+            self.state = CH_TRAILER_NAME;
+            return Ok(());
+        }
+        if s == CH_TRAILER_NAME {
+            if self.meta >= MAX_CHUNK_META {
+                return Err(FetchError::BadChunk);
+            }
+            self.meta += 1;
+            if b == 58 {
+                self.state = CH_TRAILER;
+                return Ok(());
+            }
+            if !is_token_byte(b) {
+                return Err(FetchError::BadChunk);
+            }
+            return Ok(());
+        }
+        if s == CH_TRAILER {
+            if b == 13 {
+                self.state = CH_TRAILER_LF;
+                return Ok(());
+            }
+            if (b < 32 && b != 9) || b == 127 || self.meta >= MAX_CHUNK_META {
+                return Err(FetchError::BadChunk);
+            }
+            self.meta += 1;
+            return Ok(());
+        }
+        if s == CH_TRAILER_LF {
+            if b != 10 {
+                return Err(FetchError::BadChunk);
+            }
+            self.state = CH_TRAILER_START;
+            return Ok(());
+        }
+        if s == CH_END_LF {
+            if b != 10 {
+                return Err(FetchError::BadChunk);
+            }
+            self.state = CH_DONE;
+            return Ok(());
+        }
+        Err(FetchError::BadChunk)
+    }
+
+    /// The connection closed. Fine for a close-delimited body or a finished one; otherwise
+    /// the body was cut short.
+    #[total]
+    pub fn at_eof(&self) -> Result<(), FetchError> {
+        if self.failed {
+            return Err(FetchError::Truncated);
+        }
+        if self.mode == 3 || self.done() {
+            return Ok(());
+        }
+        Err(FetchError::Truncated)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Redirects: off by default; when on, only to a declared endpoint
+// ---------------------------------------------------------------------------
+
+/// 301, 302, 303, 307 or 308.
+#[total]
+pub fn is_redirect(status: u16) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+/// Where a redirect goes: a declared endpoint and a target under its prefix.
+#[derive(Drop, Clone)]
+pub struct Redirect {
+    endpoint: usize,
+    secure: bool,
+    host: Vec<u8>,
+    port: u16,
+    default_port: bool,
+    target: Vec<u8>,
+    keep_method: bool,
+    ghost target_ok: { (specs.all_target target ≡ true) × (0 < length target) },
+}
+
+impl Redirect {
+    #[total]
+    pub fn endpoint(&self) -> EndpointId {
+        EndpointId { index: self.endpoint }
+    }
+
+    #[total]
+    pub fn target(&self) -> &[u8] {
+        self.target.as_slice()
+    }
+}
+
+/// Whether `target` starts with `prefix` at a segment boundary (`prefix` "/" matches all).
+#[total]
+pub fn under_prefix(target: &[u8], prefix: &[u8]) -> bool {
+    if prefix.len() <= 1 {
+        return true;
+    }
+    if target.len() < prefix.len() {
+        return false;
+    }
+    let (head, rest) = target.split_at(prefix.len());
+    if !bytes_equal(head, prefix) {
+        return false;
+    }
+    rest.len() == 0 || rest[0] == 47 || rest[0] == 63
+}
+
+/// Whether every byte of `bytes` is a target byte.
+#[total]
+pub fn all_target_bytes(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.all_target bytes.now }
+{
+    for &b in bytes {
+        if !is_target_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a redirect path is safe to send: `/` first, target bytes only, and in the part
+/// before any `?` no empty, `.` or `..` segment and no `%2e`/`%2E`, so it cannot climb out
+/// of a prefix.
+#[total]
+pub fn is_safe_path(path: &[u8]) -> bool
+    ensures { result ≡ true → specs.all_target path.now ≡ true }
+{
+    let n = path.len();
+    if n == 0 || path[0] != 47 || !all_target_bytes(path) {
+        return false;
+    }
+    let mut end: usize = 0;
+    while end < n && path[end] != 63 {
+        end += 1;
+    }
+    let mut seg: usize = 0;
+    let mut dots: usize = 0;
+    let mut i: usize = 1;
+    while i < end {
+        let b = path[i];
+        if b == 47 {
+            if seg == 0 || (seg == dots && seg <= 2) {
+                return false;
+            }
+            seg = 0;
+            dots = 0;
+        } else {
+            if b == 37 && i + 2 < n && path[i + 1] == 50 && (path[i + 2] == 101 || path[i + 2] == 69) {
+                return false;
+            }
+            seg += 1;
+            if b == 46 {
+                dots += 1;
+            }
+        }
+        i += 1;
+    }
+    !(seg > 0 && seg == dots && seg <= 2)
+}
+
+/// Resolves a `Location` header for a response to a request to endpoint `from` with `method`.
+/// The location is an absolute `http`/`https` URL or an absolute path (a `#fragment` is
+/// dropped); it must land on a declared endpoint with the same scheme, host and port, under
+/// that endpoint's prefix, with a method the endpoint allows. Anything else is
+/// `RedirectNotDeclared`; an endpoint that does not follow redirects gives `RedirectsOff`.
+#[total]
+pub fn resolve_redirect(decl: &OutboundDecl, from: EndpointId, method: Method, status: u16, location: &[u8])
+    -> Result<Redirect, FetchError>
+{
+    let eps = decl.endpoints.as_slice();
+    if from.index >= eps.len() {
+        return Err(FetchError::UnknownEndpoint);
+    }
+    let origin = &eps[from.index];
+    if origin.redirects == 0 {
+        return Err(FetchError::RedirectsOff);
+    }
+    let mut loc_end = location.len();
+    let mut k: usize = 0;
+    while k < location.len() {
+        if location[k] == 35 {
+            loc_end = k;
+            break;
+        }
+        k += 1;
+    }
+    let (loc, _) = location.split_at(loc_end);
+    let mut secure = match origin.scheme {
+        Scheme::Https => true,
+        Scheme::Http => false,
+    };
+    let mut host: Vec<u8> = Vec::new();
+    let mut port: u16 = origin.port;
+    let mut path_start: usize = 0;
+    if loc.len() > 0 && loc[0] == 47 {
+        if loc.len() > 1 && loc[1] == 47 {
+            return Err(FetchError::RedirectNotDeclared);
+        }
+        push_all(&mut host, origin.host.bytes.as_slice());
+        path_start = 0;
+    } else {
+        let mut rest_at: usize = 0;
+        if loc.len() >= 8 && eq_ignore_case(loc.split_at(8).0, b"https://") {
+            secure = true;
+            rest_at = 8;
+        } else if loc.len() >= 7 && eq_ignore_case(loc.split_at(7).0, b"http://") {
+            secure = false;
+            rest_at = 7;
+        } else {
+            return Err(FetchError::RedirectNotDeclared);
+        }
+        let (_, rest) = loc.split_at(rest_at);
+        let mut h: usize = 0;
+        while h < rest.len() && rest[h] != 47 && rest[h] != 58 && rest[h] != 63 {
+            host.push(lower(rest[h]));
+            h += 1;
+        }
+        port = if secure { 443 } else { 80 };
+        if h < rest.len() && rest[h] == 58 {
+            h += 1;
+            let mut p: u32 = 0;
+            let mut digits: usize = 0;
+            while h < rest.len() && is_digit(rest[h]) {
+                if p > 6553 {
+                    return Err(FetchError::RedirectNotDeclared);
+                }
+                p = p * 10 + ((rest[h] - 48) as u32);
+                digits += 1;
+                h += 1;
+            }
+            if digits == 0 || p == 0 || p > 65535 {
+                return Err(FetchError::RedirectNotDeclared);
+            }
+            port = p as u16;
+        }
+        if h >= rest.len() || rest[h] != 47 {
+            return Err(FetchError::RedirectNotDeclared);
+        }
+        path_start = rest_at + h;
+    }
+    let (_, path) = loc.split_at(path_start);
+    if !is_safe_path(path) {
+        return Err(FetchError::RedirectNotDeclared);
+    }
+    let keep_method = status == 307 || status == 308;
+    let next = if keep_method { method } else {
+        match method {
+            Method::Head => Method::Head,
+            _ => Method::Get,
+        }
+    };
+    let mut index: usize = 0;
+    while index < eps.len() {
+        let e = &eps[index];
+        let e_secure = match e.scheme {
+            Scheme::Https => true,
+            Scheme::Http => false,
+        };
+        if e_secure == secure && e.port == port && bytes_equal(e.host.bytes.as_slice(), host.as_slice())
+            && under_prefix(path, e.prefix.as_slice()) && e.allows(next)
+        {
+            let mut target: Vec<u8> = Vec::new();
+            push_all(&mut target, path);
+            return Ok(Redirect {
+                endpoint: index,
+                secure,
+                host,
+                port,
+                default_port: port == default_port(e.scheme),
+                target,
+                keep_method,
+            });
+        }
+        index += 1;
+    }
+    Err(FetchError::RedirectNotDeclared)
+}
+
+// ---------------------------------------------------------------------------
+// Retries
+// ---------------------------------------------------------------------------
+
+/// A status worth retrying: 408, 425, 429, 500, 502, 503, 504.
+#[total]
+pub fn retryable_status(status: u16) -> bool {
+    status == 408 || status == 425 || status == 429 || status == 500 || status == 502 || status == 503
+        || status == 504
+}
+
+/// The pause before retry number `attempt` (1, 2, ...): 200 ms doubled each time, at most 5 s.
+#[total]
+pub fn backoff_ms(attempt: u32) -> u64
+    ensures { (100 ≤ result) × (result ≤ 5000) }
+{
+    let mut d: u64 = 200;
+    let mut i: u32 = 1;
+    while i < attempt && d < 5000 {
+        d = d * 2;
+        i += 1;
+    }
+    if d > 5000 { 5000 } else { d }
+}

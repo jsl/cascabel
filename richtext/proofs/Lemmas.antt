@@ -1,0 +1,50 @@
+-- Lemmas for crate `cascabel_richtext`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, not, refl, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use subst, sym
+from Rattle.cascabel_richtext.types use Policy
+from Rattle.cascabel_richtext.specs use
+    IsRich, plain_ok, plain_out_byte, line_ok, line_byte, all_plain, plain_first, plain_input, all_lang, lang_ok
+
+pub plain_ok-snoc : (xs : List ℕ) (b : ℕ) → plain_ok (xs ++ b ∷ []) ≡ (plain_ok xs && plain_out_byte b)
+plain_ok-snoc [] b = grind
+plain_ok-snoc (x ∷ rest) b = let r = plain_ok-snoc rest b in grind (r)
+
+pub line_ok-snoc : (xs : List ℕ) (b : ℕ) → line_ok (xs ++ b ∷ []) ≡ (line_ok xs && line_byte b)
+line_ok-snoc [] b = grind
+line_ok-snoc (x ∷ rest) b = let r = line_ok-snoc rest b in grind (r)
+
+pub line_ok-take : (n : ℕ) (xs : List ℕ) → line_ok xs ≡ true → line_ok (take n xs) ≡ true
+line_ok-take zero xs ok = grind
+line_ok-take (suc n) [] ok = grind
+line_ok-take (suc n) (x ∷ rest) ok = let r = line_ok-take n rest (grind (ok)) in grind (ok, r)
+
+-- Appending rich markup to rich markup.
+pub rich-push : (p : Policy) (a b c : List ℕ) → c ≡ a ++ b → IsRich p a → IsRich p b → IsRich p c
+rich-push p a b c e ra rb = subst (IsRich p) (sym e) (IsRich.sequence a b ra rb)
+
+-- A list whose first byte may start a plain line is plain exactly when every byte is.
+pub plain_input-first : (xs : List ℕ) (v : ℕ) → get_elem? xs 0 ≡ Some v → plain_first v ≡ true
+    → plain_input xs ≡ all_plain xs
+plain_input-first [] v e f = absurd (grind only e)
+plain_input-first (b ∷ rest) v e f = grind (e, f)
+
+pub plain_input-not-first : (xs : List ℕ) (v : ℕ) → get_elem? xs 0 ≡ Some v → plain_first v ≡ false
+    → plain_input xs ≡ false
+plain_input-not-first [] v e f = refl
+plain_input-not-first (b ∷ rest) v e f = grind (e, f)
+
+pub plain_input-nil : (xs : List ℕ) → length xs ≡ 0 → plain_input xs ≡ false
+plain_input-nil [] e = refl
+plain_input-nil (b ∷ rest) e = absurd (grind only e)
+
+pub lang_ok-nonempty : (xs : List ℕ) → ¬ (length xs ≡ 0) → lang_ok xs ≡ all_lang xs
+lang_ok-nonempty [] ne = absurd (ne refl)
+lang_ok-nonempty (b ∷ rest) ne = refl

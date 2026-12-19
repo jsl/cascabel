@@ -1,0 +1,82 @@
+-- How `decode` reads a list from an index on: the steps that the loop of
+-- `percent_decode` takes, stated on `drop i xs`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from std.List use append_assoc
+from native.List use get_elem?, length-drop
+from Rattle.cascabel_core.specs use decode, plus, is_hex, hex_value, path_part
+
+-- The next two bytes are hex digits.
+abbrev pub starts_hex : List ℕ → Bool
+starts_hex [] = false
+starts_hex (h ∷ []) = false
+starts_hex (h ∷ l ∷ rest) = is_hex h && is_hex l
+
+-- Not the start of an escape: one byte, as it is (or `+` as a space).
+pub decode-plain : (p : Bool) (b : ℕ) (rest : List ℕ) → (eqb b 37 && starts_hex rest) ≡ false
+    → decode p (b ∷ rest) ≡ plus p b ∷ decode p rest
+decode-plain p b [] e = refl
+decode-plain p b (h ∷ []) e = refl
+decode-plain p b (h ∷ l ∷ rest) e = grind (e)
+
+pub decode-drop-escape : (p : Bool) (xs : List ℕ) (i h l : ℕ) → get_elem? xs i ≡ Some 37
+    → get_elem? xs (i + 1) ≡ Some h → get_elem? xs (i + 2) ≡ Some l → is_hex h ≡ true → is_hex l ≡ true
+    → decode p (drop i xs) ≡ (hex_value h * 16 + hex_value l) ∷ decode p (drop (i + 3) xs)
+decode-drop-escape p xs i h l e0 e1 e2 hh hl =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let s : drop i xs ≡ 37 ∷ h ∷ l ∷ drop (i + 3) xs = grind (d0, d1, d2) in
+    grind (s, hh, hl)
+
+pub decode-drop-plain : (p : Bool) (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b
+    → (eqb b 37 && starts_hex (drop (i + 1) xs)) ≡ false
+    → decode p (drop i xs) ≡ plus p b ∷ decode p (drop (i + 1) xs)
+decode-drop-plain p xs i b e0 ne =
+    let d0 = drop_next xs i e0 in
+    grind (d0, decode-plain p b (drop (i + 1) xs) ne)
+
+-- The three reasons why a `%` at `i` starts no escape.
+pub short-no-escape : (xs : List ℕ) (i : ℕ) → length xs ≤ i + 2 → starts_hex (drop (i + 1) xs) ≡ false
+short-no-escape xs i short = go (drop (i + 1) xs) (length-drop (i + 1) xs)
+  where
+    go : (ys : List ℕ) → length ys ≡ length xs - (i + 1) → starts_hex ys ≡ false
+    go [] e = refl
+    go (h ∷ []) e = refl
+    go (h ∷ l ∷ rest) e = absurd (omega)
+
+pub first-no-hex : (xs : List ℕ) (i h : ℕ) → get_elem? xs (i + 1) ≡ Some h → is_hex h ≡ false
+    → starts_hex (drop (i + 1) xs) ≡ false
+first-no-hex xs i h e1 nh = go (drop (i + 1 + 1) xs) (drop_next xs (i + 1) e1)
+  where
+    go : (ys : List ℕ) → drop (i + 1) xs ≡ h ∷ ys → starts_hex (drop (i + 1) xs) ≡ false
+    go [] e = grind (e)
+    go (l ∷ rest) e = grind (e, nh)
+
+pub second-no-hex : (xs : List ℕ) (i h l : ℕ) → get_elem? xs (i + 1) ≡ Some h → get_elem? xs (i + 2) ≡ Some l
+    → is_hex l ≡ false → starts_hex (drop (i + 1) xs) ≡ false
+second-no-hex xs i h l e1 e2 nl =
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let s : drop (i + 1) xs ≡ h ∷ l ∷ drop (i + 3) xs = grind (d1, d2) in
+    grind (s, nl)
+
+-- `path_part` read from an index on, as the loop of `path_part` does.
+pub path_part-step : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b → b ≢ 63 → b ≢ 35
+    → take i xs ++ path_part (drop i xs) ≡ take (i + 1) xs ++ path_part (drop (i + 1) xs)
+path_part-step xs i b e n63 n35 =
+    let d = drop_next xs i e in
+    let t = take_next xs i e in
+    let pp : path_part (b ∷ drop (i + 1) xs) ≡ b ∷ path_part (drop (i + 1) xs) = grind (n63, n35) in
+    grind (d, t, pp, append_assoc (take i xs) [ b ] (path_part (drop (i + 1) xs)))
+
+pub path_part-stop : (xs : List ℕ) (i b : ℕ) → get_elem? xs i ≡ Some b → (eqb b 63 || eqb b 35) ≡ true
+    → path_part (drop i xs) ≡ []
+path_part-stop xs i b e stop =
+    let d = drop_next xs i e in
+    grind (d, stop)

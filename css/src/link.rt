@@ -1,0 +1,239 @@
+// Declaring the classes an app uses from one `.css` asset, finalizing the declaration
+// against the asset's bytes, and the class handles the finalized stylesheet issues.
+//
+// The order is fixed by the types: `Declaration::declare` needs the declaration, and
+// `finalize` consumes it, so no class can be declared after finalization (that does not
+// compile: broken/declare_after_finalize.rs). A `Declaration` issues no handle; only
+// `Linked::class` does, and only for a name the finalized declaration holds, every one of
+// which the scan found in the file (`Linked`'s ghost invariant).
+
+use core::marker::PhantomData;
+use cascabel_assets::{fingerprint_path, AssetManifest};
+use cascabel_crypto::sha256;
+use crate::name::{bytes_equal, class_name, contains_name, push_slice};
+use crate::policy::resource_policy;
+use crate::scan::scan_classes;
+use crate::{Class, ClassSet, CssError, Declaration, Linked, Name, Namespace, Refusal, MAX_CLASSES};
+
+/// Whether every name of `names` is in `found`.
+#[total]
+fn all_found_in(names: &[Vec<u8>], found: &ClassSet) -> bool
+    ensures { result ≡ specs.all_mem names.now found.now.names }
+{
+    for n in names {
+        if !found.contains(n.as_slice()) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn refuse(error: CssError) -> Refusal {
+    Refusal { error, missing: Vec::new() }
+}
+
+impl<S> Declaration<S> {
+    /// An empty declaration in namespace `ns`. It takes a value of the marker `S`, so only
+    /// code that can make one (give `S` a private field) can declare `S`'s classes.
+    #[total]
+    pub fn new(marker: &S, ns: &[u8]) -> Result<Declaration<S>, CssError>
+        ensures refused { specs.ns_ok ns.now ≡ false → result ≡ Err types.CssError.InvalidName }
+    {
+        let _ = marker;
+        let namespace = match Namespace::parse(ns) {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        Ok(Declaration { ns: namespace, names: Vec::new(), marker: PhantomData })
+    }
+
+    /// The namespace.
+    #[total]
+    pub fn namespace(&self) -> &[u8]
+        ensures { result.now ≡ self.now.ns.bytes }
+    {
+        self.ns.bytes.as_slice()
+    }
+
+    /// Declares that the app uses class `name` of this namespace (`ns_name` in the file).
+    /// Refused: an invalid name, a name already declared, more than `MAX_CLASSES`.
+    #[total]
+    pub fn declare(&mut self, name: &[u8]) -> Result<(), CssError>
+        ensures invalid { specs.name_ok name.now ≡ false → result ≡ Err types.CssError.InvalidName }
+        ensures declared {
+            (u : _) → result ≡ Ok u
+              → specs.mem_bytes (specs.class_name self.new.ns.bytes name.now) self.new.names ≡ true
+        }
+    {
+        let n = match Name::parse(name) {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        let emitted = class_name(&self.ns, &n);
+        if contains_name(self.names.as_slice(), emitted.as_slice()) {
+            return Err(CssError::DuplicateClass);
+        }
+        if self.names.len() >= MAX_CLASSES {
+            return Err(CssError::TooManyClasses);
+        }
+        self.names.push(emitted);
+        Ok(())
+    }
+
+}
+
+impl<S: Drop> Declaration<S> {
+    /// Checks the declaration against the `.css` asset at `logical_path` (e.g. `b"/app.css"`)
+    /// and consumes it. `css` must be the asset's bytes: their SHA-256 must give the
+    /// fingerprinted path the manifest holds. Refused: `unknown_asset`, `not_css` (the entry
+    /// is not served as `text/css`), `bytes_mismatch`; then the resource policy
+    /// (`resource_policy`: `import_refused`, `off_origin_resource`, `unsupported_syntax`,
+    /// `css_too_large`), before any `Linked` exists; then `css_too_large` from the scan, and
+    /// `missing_classes` with every declared class the scan does not find.
+    #[total]
+    pub fn finalize(self, manifest: &AssetManifest, logical_path: &[u8], css: &[u8]) -> Result<Linked<S>, Refusal> {
+        let idx = match manifest.lookup_logical(logical_path) {
+            Some(i) => i,
+            None => return Err(refuse(CssError::UnknownAsset)),
+        };
+        let entry = manifest.entry(idx);
+        if !bytes_equal(entry.mime(), b"text/css; charset=utf-8") {
+            return Err(refuse(CssError::NotCss));
+        }
+        let digest = sha256(css);
+        let expected = match fingerprint_path(manifest.prefix(), entry.logical_path().as_bytes(), digest.as_slice()) {
+            Ok(p) => p,
+            Err(_) => return Err(refuse(CssError::BytesMismatch)),
+        };
+        if !bytes_equal(expected.as_bytes(), entry.fingerprinted_path().as_bytes()) {
+            return Err(refuse(CssError::BytesMismatch));
+        }
+        let policy = match resource_policy(css) {
+            Ok(p) => p,
+            Err(e) => return Err(refuse(e)),
+        };
+        let found = match scan_classes(css) {
+            Ok(f) => f,
+            Err(e) => return Err(refuse(e)),
+        };
+        if !all_found_in(self.names.as_slice(), &found) {
+            let mut missing: Vec<Vec<u8>> = Vec::new();
+            for n in self.names.as_slice() {
+                if !found.contains(n.as_slice()) {
+                    let mut kept: Vec<u8> = Vec::new();
+                    push_slice(&mut kept, n.as_slice());
+                    missing.push(kept);
+                }
+            }
+            return Err(Refusal { error: CssError::MissingClasses, missing });
+        }
+        let mut url: Vec<u8> = Vec::new();
+        push_slice(&mut url, entry.fingerprinted_path().as_bytes());
+        Ok(Linked { ns: self.ns, url, names: self.names, found, policy, marker: PhantomData })
+    }
+}
+
+impl<S> Linked<S> {
+    /// The handle of declared class `name` (without the namespace). Refused: an invalid name
+    /// (`invalid_name`), a name the finalized declaration does not hold (`unknown_class`).
+    #[total]
+    pub fn class(&self, name: &[u8]) -> Result<Class<S>, CssError>
+        ensures invalid { specs.name_ok name.now ≡ false → result ≡ Err types.CssError.InvalidName }
+        ensures issued {
+            (c : _) → result ≡ Ok c
+              → (c.emitted ≡ specs.class_name self.now.ns.bytes name.now)
+                × (specs.mem_bytes c.emitted self.now.names ≡ true)
+        }
+    {
+        let n = match Name::parse(name) {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        let emitted = class_name(&self.ns, &n);
+        if !contains_name(self.names.as_slice(), emitted.as_slice()) {
+            return Err(CssError::UnknownClass);
+        }
+        Ok(Class { emitted, marker: PhantomData })
+    }
+
+    /// The fingerprinted URL path of the `.css` asset whose bytes were checked (from the
+    /// manifest), for the `<link>`.
+    #[total]
+    pub fn url(&self) -> &[u8]
+        ensures { result.now ≡ self.now.url }
+    {
+        self.url.as_slice()
+    }
+
+    /// The namespace.
+    #[total]
+    pub fn namespace(&self) -> &[u8]
+        ensures { result.now ≡ self.now.ns.bytes }
+        ensures valid { specs.ns_ok result.now ≡ true }
+    {
+        self.ns.bytes.as_slice()
+    }
+
+    /// The declared classes (emitted names, `ns_name`), in declaration order.
+    #[total]
+    pub fn classes(&self) -> &[Vec<u8>]
+        ensures { result.now ≡ self.now.names }
+        ensures present { specs.all_mem result.now self.now.found.names ≡ true }
+    {
+        self.names.as_slice()
+    }
+
+    /// Every class name the scan found in the file.
+    #[total]
+    pub fn found(&self) -> &ClassSet
+        ensures present { specs.all_mem self.now.names result.now.names ≡ true }
+    {
+        &self.found
+    }
+
+    /// The classes found in the file that the declaration does not hold, in file order (a
+    /// report, not an error: the file may hold classes for other code).
+    #[total]
+    pub fn unused(&self) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        for n in self.found.names.as_slice() {
+            if !contains_name(self.names.as_slice(), n.as_slice()) {
+                let mut kept: Vec<u8> = Vec::new();
+                push_slice(&mut kept, n.as_slice());
+                out.push(kept);
+            }
+        }
+        out
+    }
+}
+
+impl<S> Class<S> {
+    /// The emitted class name (`ns_name`).
+    #[total]
+    pub fn name(&self) -> &[u8]
+        ensures valid { specs.class_list_ok result.now ≡ true }
+        ensures one { (specs.words_ok result.now ≡ true) × (specs.is_empty result.now ≡ false) }
+    {
+        self.emitted.as_slice()
+    }
+}
+
+impl Refusal {
+    /// What was refused.
+    #[total]
+    pub fn error(&self) -> CssError
+        ensures { result ≡ self.now.error }
+    {
+        self.error
+    }
+
+    /// For `missing_classes`, the declared classes (emitted names) the file does not hold, in
+    /// declaration order; empty otherwise.
+    #[total]
+    pub fn missing(&self) -> &[Vec<u8>]
+        ensures { result.now ≡ self.now.missing }
+    {
+        self.missing.as_slice()
+    }
+}

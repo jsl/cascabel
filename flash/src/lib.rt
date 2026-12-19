@@ -1,0 +1,346 @@
+// cascabel_flash: signed one-shot flash messages and typed error pages, as plain Rattle with
+// contracts. USAGE.md is the guide for app authors; PROOF-STATUS.md says what a verified build
+// has checked, what is tested, and what is trusted (HMAC-SHA-256 and SHA-256 from
+// cascabel_crypto; core's `Html` invariant from cascabel_core's own proofs).
+//
+// Flash messages ("Saved.", "That link has expired.") are shown once, after a redirect. The app
+// declares a catalogue of messages (name, level, text); a flash carries only catalogue indices
+// and an expiry, signed with HMAC-SHA-256 and bound to the reader's session, in a `__Host-`
+// cookie whose attributes are fixed here. Reading a flash gives a `Taken`, which has no `Drop`:
+// its only ways out are the `Set-Cookie` that clears the cookie or one that replaces it.
+//
+// Error pages map every `ErrorKind` (404, 403, 405, 413, 422, 429, 500, 503) to exactly one
+// page of typed `Html`; the status comes from the kind, never from the caller.
+//
+// Modules:
+//   codec      the payload: version, expiry, catalogue indices (round trip proved)
+//   catalogue  declared messages, levels, rendering through core's `Html`
+//   cookie     the key, the session binding, sealing and opening, `Set-Cookie` values, `Taken`
+//   pages      error kinds, statuses, default pages, overrides, JSON bodies
+//   describe   the review table and JSON
+//   text       small byte helpers
+// Types that contracts cite (`Flash`, `MessageKey`, `SetCookie`, `ErrorKind`, `ErrorResponse`)
+// are defined here, at the crate root.
+
+#![targets("x86_64-linux")]
+
+pub mod text;
+pub mod codec;
+pub mod catalogue;
+pub mod cookie;
+pub mod pages;
+pub mod describe;
+
+pub use codec::{decode_payload, encode_payload, reopen};
+pub use catalogue::{Catalogue, Entry, Level};
+pub use cookie::{clear_cookie, find_cookie, open, seal, set_cookie, take, Binding, FlashKey, Taken, COOKIE_NAME};
+pub use pages::{default_page, kind_index, kind_of_status, respond_json, status_of, ErrorPages, InternalError, ALL_KINDS};
+pub use describe::{describe_json, describe_markdown};
+
+/// The most messages one flash carries.
+pub const MAX_MESSAGES: usize = 4;
+/// The version byte that starts every payload.
+pub const PAYLOAD_VERSION: u8 = 1;
+/// The longest payload: header plus `MAX_MESSAGES` indices.
+pub const MAX_PAYLOAD: usize = 13;
+/// The latest expiry a flash may carry (seconds since 1970; year 10000).
+pub const MAX_EXPIRES: u64 = 253402300800;
+/// The most entries a catalogue declares (a message is one byte on the wire).
+pub const MAX_CATALOGUE: usize = 256;
+/// The longest message text a catalogue accepts, in bytes.
+pub const MAX_TEXT: usize = 200;
+/// The longest message name, in bytes (`[a-z0-9_.-]`).
+pub const MAX_NAME: usize = 40;
+/// Version byte plus the 8-byte expiry.
+pub const HEADER_LEN: usize = 9;
+/// HMAC-SHA-256 tag length.
+pub const TAG_LEN: usize = 32;
+/// The longest cookie value: hex of payload and tag, `2 * (13 + 32)`.
+pub const MAX_COOKIE_VALUE: usize = 90;
+/// The longest `Set-Cookie` value this crate makes: name, value, `; Max-Age=300`, attributes.
+pub const MAX_SET_COOKIE: usize = 156;
+/// How long a flash lives, in seconds (the cookie's `Max-Age` and the signed expiry).
+pub const FLASH_TTL_SECONDS: u64 = 300;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// What can go wrong while declaring a catalogue or making a flash, each with a stable code.
+/// Reading a flash has no error: a cookie that is missing, tampered, expired, bound to another
+/// session or signed with another key is simply "no flash".
+#[derive(Drop, Clone, Copy)]
+pub enum FlashError {
+    /// The flash already holds `MAX_MESSAGES` messages.
+    Full,
+    /// No catalogue entry has this name.
+    UnknownKey,
+    /// A message name is empty, too long, or has a byte outside `[a-z0-9_.-]`.
+    BadName,
+    /// Two catalogue entries have the same name.
+    DuplicateName,
+    /// A message text is empty.
+    EmptyText,
+    /// A message text is longer than `MAX_TEXT`.
+    TextTooLong,
+    /// The catalogue has more than `MAX_CATALOGUE` entries.
+    CatalogueFull,
+    /// The catalogue has no entry.
+    EmptyCatalogue,
+    /// The expiry would pass `MAX_EXPIRES` (the clock is wrong).
+    BadClock,
+}
+
+impl FlashError {
+    /// The stable code of this error, for logs, reports and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            FlashError::Full => "flash.full",
+            FlashError::UnknownKey => "flash.unknown_key",
+            FlashError::BadName => "flash.bad_name",
+            FlashError::DuplicateName => "flash.duplicate_name",
+            FlashError::EmptyText => "flash.empty_text",
+            FlashError::TextTooLong => "flash.text_too_long",
+            FlashError::CatalogueFull => "flash.catalogue_full",
+            FlashError::EmptyCatalogue => "flash.empty_catalogue",
+            FlashError::BadClock => "flash.bad_clock",
+        }
+    }
+
+    /// A sentence for a person.
+    #[total]
+    pub fn message(&self) -> &'static str {
+        match self {
+            FlashError::Full => "a flash holds at most 4 messages",
+            FlashError::UnknownKey => "no catalogue entry has this name",
+            FlashError::BadName => "a message name must be 1 to 40 bytes of a-z, 0-9, _, . or -",
+            FlashError::DuplicateName => "two catalogue entries have the same name",
+            FlashError::EmptyText => "a message text is empty",
+            FlashError::TextTooLong => "a message text is longer than 200 bytes",
+            FlashError::CatalogueFull => "a catalogue has at most 256 entries",
+            FlashError::EmptyCatalogue => "the catalogue declares no message",
+            FlashError::BadClock => "the clock is past the year 9999",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Flash: up to MAX_MESSAGES catalogue indices and an expiry.
+// ---------------------------------------------------------------------------
+
+/// The messages of one flash, as indices into the app's catalogue, and when it expires. The
+/// fields are private: a `Flash` is made by `Catalogue::flash`/`one` and grows by `push`, or is
+/// read back by `open`, so it never holds more than `MAX_MESSAGES` indices.
+
+#[derive(Drop, Clone)]
+pub struct Flash {
+    expires: u64,
+    keys: Vec<u8>,
+    ghost bounded: { (length keys ≤ types.MAX_MESSAGES) × (expires ≤ types.MAX_EXPIRES) },
+}
+
+
+impl Flash {
+    /// An empty flash that expires at `expires` (seconds since 1970).
+    #[total]
+    pub(crate) fn empty(expires: u64) -> Result<Flash, FlashError>
+        ensures { (f : types.Flash) → result ≡ Ok f → (f.expires ≡ expires) × (f.keys ≡ []) }
+    {
+        if expires > MAX_EXPIRES {
+            return Err(FlashError::BadClock);
+        }
+        Ok(Flash { expires, keys: Vec::new() })
+    }
+
+    /// Adds a message; `Full` when the flash already has `MAX_MESSAGES`.
+    #[total]
+    pub fn push(&mut self, key: MessageKey) -> Result<(), FlashError>
+        ensures added { result ≡ Ok tt → self.new.keys ≡ self.old.keys ++ (key.index ∷ []) }
+        ensures full { result ≡ Err types.FlashError.Full ↔ length self.old.keys ≡ types.MAX_MESSAGES }
+        ensures kept { result ≢ Ok tt → self.new.keys ≡ self.old.keys }
+        ensures expiry { self.new.expires ≡ self.old.expires }
+    {
+        if self.keys.len() >= MAX_MESSAGES {
+            return Err(FlashError::Full);
+        }
+        self.keys.push(key.index);
+        Ok(())
+    }
+
+    /// When this flash expires (seconds since 1970).
+    #[total]
+    pub fn expires(&self) -> u64
+        ensures { result ≡ self.now.expires }
+    {
+        self.expires
+    }
+
+    /// How many messages it holds.
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.keys }
+        ensures bounded { result ≤ types.MAX_MESSAGES }
+    {
+        self.keys.len()
+    }
+
+    /// Whether it holds no message.
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ length self.now.keys ≡ 0 }
+    {
+        self.keys.len() == 0
+    }
+
+    /// The catalogue indices, in the order they were pushed.
+    #[total]
+    pub fn indices(&self) -> &[u8]
+        ensures { result.now ≡ self.now.keys }
+    {
+        self.keys.as_slice()
+    }
+}
+
+/// A message: an index into the app's catalogue. Only `Catalogue::key` makes one (from a
+/// declared name), so there is no text message and no way to put request data into a flash.
+#[derive(Drop, Clone, Copy)]
+pub struct MessageKey {
+    index: u8,
+}
+
+impl MessageKey {
+    /// The index in the catalogue.
+    #[total]
+    pub fn index(&self) -> u8
+        ensures { result ≡ self.now.index }
+    {
+        self.index
+    }
+
+    #[total]
+    pub(crate) fn at(index: u8) -> MessageKey
+        ensures { result.index ≡ index }
+    {
+        MessageKey { index }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Set-Cookie values
+// ---------------------------------------------------------------------------
+
+/// A `Set-Cookie` header value for the flash cookie. Only `cookie.rt` makes one, always with
+/// `__Host-flash=`, `Path=/; Secure; HttpOnly; SameSite=Lax`, no control byte (so it cannot
+/// split a header) and at most `MAX_SET_COOKIE` bytes.
+#[derive(Drop, Clone)]
+pub struct SetCookie {
+    bytes: Vec<u8>,
+    ghost clean: { (specs.header_value_ok bytes ≡ true) × (length bytes ≤ types.MAX_SET_COOKIE) },
+}
+
+impl SetCookie {
+    #[total]
+    pub(crate) fn of(bytes: Vec<u8>) -> SetCookie
+        requires { (specs.header_value_ok bytes ≡ true) × (length bytes ≤ types.MAX_SET_COOKIE) }
+        ensures { result.bytes ≡ bytes }
+    {
+        SetCookie { bytes }
+    }
+
+    /// The value, to put after `Set-Cookie: `.
+    #[total]
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now.bytes }
+    {
+        self.bytes.as_slice()
+    }
+
+    /// Appends the whole header line, `Set-Cookie: VALUE\r\n`. The value holds no CR or LF.
+    #[total]
+    pub fn write_header(&self, out: &mut Vec<u8>)
+        ensures { out.new ≡ out.old ++ specs.set_cookie_line self.now.bytes }
+    {
+        cascabel_core::push_all(out, b"Set-Cookie: ");
+        cascabel_core::push_all(out, self.bytes.as_slice());
+        out.push(13);
+        out.push(10);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Error kinds and responses
+// ---------------------------------------------------------------------------
+
+/// The errors a page is declared for. Fieldless: a kind carries no request data and no error
+/// detail, so none can reach a page.
+#[derive(Drop, Clone, Copy)]
+pub enum ErrorKind {
+    /// 404
+    NotFound,
+    /// 403
+    Forbidden,
+    /// 405
+    MethodNotAllowed,
+    /// 413
+    PayloadTooLarge,
+    /// 422
+    Unprocessable,
+    /// 429
+    TooManyRequests,
+    /// 500
+    Internal,
+    /// 503
+    Unavailable,
+}
+
+/// An error response: its kind, and the page (HTML) or JSON body for that kind. There is no
+/// status field: `status()` is computed from the kind, so they cannot disagree.
+#[derive(Drop, Clone)]
+pub struct ErrorResponse {
+    kind: ErrorKind,
+    json: bool,
+    body: Vec<u8>,
+}
+
+impl ErrorResponse {
+    /// The kind it answers.
+    #[total]
+    pub fn kind(&self) -> ErrorKind
+        ensures { result ≡ self.now.kind }
+    {
+        self.kind
+    }
+
+    /// The HTTP status, from the kind.
+    #[total]
+    pub fn status(&self) -> u16
+        ensures { result ≡ specs.status self.now.kind }
+    {
+        pages::status_of(self.kind)
+    }
+
+    /// `text/html; charset=utf-8` or `application/json`.
+    #[total]
+    pub fn content_type(&self) -> &'static [u8] {
+        if self.json {
+            b"application/json"
+        } else {
+            b"text/html; charset=utf-8"
+        }
+    }
+
+    /// The body.
+    #[total]
+    pub fn body(&self) -> &[u8] {
+        self.body.as_slice()
+    }
+
+    /// Whether the body is JSON.
+    #[total]
+    pub fn is_json(&self) -> bool
+        ensures { result ≡ self.now.json }
+    {
+        self.json
+    }
+}

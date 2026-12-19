@@ -1,0 +1,6 @@
+-- The derived rules of specs/Logic.antt (`invoke_mono`, `triple_seq`, `triple_block`), whose
+-- proofs were first checked in this file (lane/wasm-p5-p7) and now live in specs/Logic.antt
+-- itself, so a Rattle build sees them. Re-exported here under the old names for existing
+-- imports in standalone checks.
+
+pub from Rattle.wasm_spec.specs.Logic use exec_mono, invoke_mono, triple_seq, triple_block

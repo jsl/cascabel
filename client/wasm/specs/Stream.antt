@@ -1,0 +1,124 @@
+-- The command stream (WASM-DESIGN.md §6): one constructor per row of §6.2, and
+-- `read_stream`, the twin of src/stream.rt's `read_stream` (the function the
+-- Rattle code's `ensures` names; `embed_cmds` maps its `Vec<Cmd>` to this `List Cmd`).
+--
+-- STATUS: STANDALONE, checked with no holes by check-specs.sh (antt, strict);
+-- proofs/StreamExamples.antt runs `read_stream` by `refl` on a hand-made memory. Nothing
+-- connects it to src/stream.rt yet: no contract is proved.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, true, ℕ,
+    ◌%◌, ◌&&◌, ◌++◌, ◌+◌, ◌*◌, ◌/◌, ◌∷◌
+
+abbrev pub obind : {A B : Type 0} → Option A → (A → Option B) → Option B
+obind None k = None
+obind (Some a) k = k a
+
+-- §6.2. Refs are `inst * 4096 + tok`; strings are their bytes.
+pub data Cmd : Type 0 where
+  c_elem : ℕ → List ℕ → Bool → Cmd                -- 1  ref, tag, slot
+  c_text : ℕ → List ℕ → Cmd                       -- 2  ref, text
+  c_attr : ℕ → List ℕ → List ℕ → Cmd              -- 3  ref, name, value
+  c_flag : ℕ → List ℕ → Bool → Cmd                -- 4  ref, name, on
+  c_on : ℕ → ℕ → ℕ → ℕ → Cmd                      -- 5  ref, event (0..2), tag, mode (0..1)
+  c_append : ℕ → ℕ → Cmd                          -- 6  parent, ref
+  c_before : ℕ → ℕ → Cmd                          -- 7  next, ref
+  c_remove : ℕ → Cmd                              -- 8  ref
+  c_set_text : ℕ → List ℕ → Cmd                   -- 9  ref, text
+  c_inst_ins : ℕ → ℕ → ℕ → Cmd                    -- 10 lo, hi, k
+  c_inst_del : ℕ → ℕ → ℕ → Cmd                    -- 11 lo, hi, k
+  c_inst_reset : ℕ → ℕ → Cmd                      -- 12 lo, hi
+  c_root : ℕ → Cmd                                -- 13 ref
+  c_timer : ℕ → ℕ → ℕ → Cmd                       -- 14 index, ms, tag
+  c_untimer : ℕ → Cmd                             -- 15 index
+  c_dispatch : ℕ → Cmd                            -- 16 tag
+  c_refresh : List ℕ → List ℕ → ℕ → ℕ → Cmd       -- 17 form, target, ok, fail
+  c_call : List ℕ → List ℕ → List ℕ → ℕ → ℕ → Cmd -- 18 path, hash, body, ok, fail
+  c_reload : List ℕ → List ℕ → ℕ → ℕ → Cmd        -- 19 target, href, ok, fail
+  c_listen : ℕ → List ℕ → ℕ → ℕ → Cmd             -- 20 index, key, msg, resync
+  c_unlisten : ℕ → Cmd                            -- 21 index
+
+abbrev pub drop_n : ℕ → List ℕ → List ℕ
+drop_n zero xs = xs
+drop_n (suc n) [] = []
+drop_n (suc n) (_ ∷ xs) = drop_n n xs
+
+abbrev pub take_n : ℕ → List ℕ → Option (List ℕ)
+take_n zero xs = Some []
+take_n (suc n) [] = None
+take_n (suc n) (x ∷ xs) = obind (take_n n xs) (λ r. Some (x ∷ r))
+
+abbrev pub unle : List ℕ → ℕ
+unle [] = 0
+unle (b ∷ bs) = b + 256 * unle bs
+
+-- The u32 at `at`, if all four bytes are in memory.
+abbrev pub word : List ℕ → ℕ → Option ℕ
+word mem at = obind (take_n 4 (drop_n at mem)) (λ w. Some (unle w))
+
+-- The Str object `[len: u32][len bytes]` at `addr`, if it lies in memory.
+abbrev pub string_at : List ℕ → ℕ → Option (List ℕ)
+string_at mem addr = obind (word mem addr) (λ n. take_n n (drop_n (addr + 4) mem))
+
+abbrev pub flag : ℕ → Option Bool
+flag w = cond (eqb w 0) (Some false) (cond (eqb w 1) (Some true) None)
+
+-- Words `k .. 5` of an entry all zero.
+abbrev pub all_zero : List ℕ → Bool
+all_zero [] = true
+all_zero (x ∷ xs) = eqb x 0 && all_zero xs
+
+abbrev pub zeros_from : ℕ → List ℕ → Bool
+zeros_from k ws = all_zero (drop_n k ws)
+
+abbrev pub guard : {A : Type 0} → Bool → Option A → Option A
+guard b x = cond b x None
+
+abbrev pub get0 : ℕ → List ℕ → ℕ
+get0 n [] = 0
+get0 zero (x ∷ _) = x
+get0 (suc n) (_ ∷ xs) = get0 n xs
+
+abbrev pub w : List ℕ → ℕ → ℕ
+w ws k = get0 k ws
+
+-- One entry from its six words. Unknown or reserved op, non-zero unused word, a flag
+-- word above 1, an event above 2, a string leaving memory: None.
+abbrev pub decode_entry : List ℕ → List ℕ → Option Cmd
+decode_entry mem ws =
+    cond (eqb (w ws 0) 1) (guard (zeros_from 4 ws) (obind (flag (w ws 3)) (λ s. obind (string_at mem (w ws 2)) (λ t. Some (c_elem (w ws 1) t s)))))
+    (cond (eqb (w ws 0) 2) (guard (zeros_from 3 ws) (obind (string_at mem (w ws 2)) (λ t. Some (c_text (w ws 1) t))))
+    (cond (eqb (w ws 0) 3) (guard (zeros_from 4 ws) (obind (string_at mem (w ws 2)) (λ n. obind (string_at mem (w ws 3)) (λ v. Some (c_attr (w ws 1) n v)))))
+    (cond (eqb (w ws 0) 4) (guard (zeros_from 4 ws) (obind (flag (w ws 3)) (λ on. obind (string_at mem (w ws 2)) (λ n. Some (c_flag (w ws 1) n on)))))
+    (cond (eqb (w ws 0) 5) (guard (zeros_from 5 ws && leb (w ws 2) 2 && leb (w ws 4) 1) (Some (c_on (w ws 1) (w ws 2) (w ws 3) (w ws 4))))
+    (cond (eqb (w ws 0) 6) (guard (zeros_from 3 ws) (Some (c_append (w ws 1) (w ws 2))))
+    (cond (eqb (w ws 0) 7) (guard (zeros_from 3 ws) (Some (c_before (w ws 1) (w ws 2))))
+    (cond (eqb (w ws 0) 8) (guard (zeros_from 2 ws) (Some (c_remove (w ws 1))))
+    (cond (eqb (w ws 0) 9) (guard (zeros_from 3 ws) (obind (string_at mem (w ws 2)) (λ t. Some (c_set_text (w ws 1) t))))
+    (cond (eqb (w ws 0) 10) (guard (zeros_from 4 ws) (Some (c_inst_ins (w ws 1) (w ws 2) (w ws 3))))
+    (cond (eqb (w ws 0) 11) (guard (zeros_from 4 ws) (Some (c_inst_del (w ws 1) (w ws 2) (w ws 3))))
+    (cond (eqb (w ws 0) 12) (guard (zeros_from 3 ws) (Some (c_inst_reset (w ws 1) (w ws 2))))
+    (cond (eqb (w ws 0) 13) (guard (zeros_from 2 ws) (Some (c_root (w ws 1))))
+    (cond (eqb (w ws 0) 14) (guard (zeros_from 4 ws) (Some (c_timer (w ws 1) (w ws 2) (w ws 3))))
+    (cond (eqb (w ws 0) 15) (guard (zeros_from 2 ws) (Some (c_untimer (w ws 1))))
+    (cond (eqb (w ws 0) 16) (guard (zeros_from 2 ws) (Some (c_dispatch (w ws 1))))
+    (cond (eqb (w ws 0) 17) (guard (zeros_from 5 ws) (obind (string_at mem (w ws 1)) (λ f. obind (string_at mem (w ws 2)) (λ t. Some (c_refresh f t (w ws 3) (w ws 4))))))
+    (cond (eqb (w ws 0) 18) (obind (string_at mem (w ws 1)) (λ p. obind (string_at mem (w ws 2)) (λ h. obind (string_at mem (w ws 3)) (λ b. Some (c_call p h b (w ws 4) (w ws 5))))))
+    (cond (eqb (w ws 0) 19) (guard (zeros_from 5 ws) (obind (string_at mem (w ws 1)) (λ t. obind (string_at mem (w ws 2)) (λ h. Some (c_reload t h (w ws 3) (w ws 4))))))
+    (cond (eqb (w ws 0) 20) (guard (zeros_from 5 ws) (obind (string_at mem (w ws 2)) (λ k. Some (c_listen (w ws 1) k (w ws 3) (w ws 4)))))
+    (cond (eqb (w ws 0) 21) (guard (zeros_from 2 ws) (Some (c_unlisten (w ws 1))))
+    None))))))))))))))))))))
+
+abbrev pub words6 : List ℕ → ℕ → Option (List ℕ)
+words6 mem at =
+    obind (word mem at) (λ a. obind (word mem (at + 4)) (λ b. obind (word mem (at + 8)) (λ c.
+    obind (word mem (at + 12)) (λ d. obind (word mem (at + 16)) (λ e. obind (word mem (at + 20)) (λ f.
+    Some (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ [])))))))
+
+-- `count` entries of 24 bytes at `out_ptr`; None if any is malformed or leaves memory.
+abbrev pub read_stream : List ℕ → ℕ → ℕ → Option (List Cmd)
+read_stream mem out_ptr zero = Some []
+read_stream mem out_ptr (suc n) =
+    obind (words6 mem out_ptr) (λ ws. obind (decode_entry mem ws) (λ c.
+      obind (read_stream mem (out_ptr + 24) n) (λ rest. Some (c ∷ rest))))
