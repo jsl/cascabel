@@ -81,7 +81,7 @@ error), also part of `db/postgres/check-with-rattle.sh`.
 
 `pg_check` (`tests/self_check.rs`), built by `scripts/build-unproved.sh`:
 
-- **Offline, always (231 checks on 2026-12-19 after the sealing follow-up, build machine and locally):** wire message bytes (startup, parse, bind,
+- **Offline, always (232 checks on 2026-12-19 including the readiness probe):** wire message bytes (startup, parse, bind,
   describe, execute, sync) and refusals (NUL in text); the splitter (`Need`, exact frame,
   `TooLarge` refused before reading the body, `Bad` length); every decoder on good and
   truncated or padded input; command-tag counts (overflow refused); error fields; value codecs
@@ -167,8 +167,8 @@ error), also part of `db/postgres/check-with-rattle.sh`.
   foreign key, which must be `Integrity` (SQLSTATE 23503, `fk_item_boss`), rolled back. Every
   successful apply also runs the one-row backup count query against real tables and sequences
   and passes `verify_backup`. Command: `db/postgres/scripts/run-live.sh` with the
-  `CASCABEL_PG_*` variables. Result line: `db_postgres self-check: 7317 checks, 0 failed` (7086
-  live), 2026-12-19 after the sealing follow-up.
+  `CASCABEL_PG_*` variables. Result line: `db_postgres self-check: 7319 checks, 0 failed` (7087
+  live), 2026-12-19 including the readiness probe.
 - **Removed with the public fault hook:** the live backup-fault scenarios
   (`ApplyOptions::empty_backup_copy_of`, now gone) are no longer run. What they caught is now
   covered differently. Ignoring the verdict is ruled out by types (above). Reading the wrong
@@ -295,10 +295,10 @@ defence-in-depth refusal above.
 2. A peer-certificate accessor in `tls/ffi` and `tls/rust` (not this folder), then
    `SCRAM-SHA-256-PLUS` with `tls-server-end-point`.
 
-## Readiness probe candidate
+## Readiness probe
 
-The shell uses the existing read-only connection path and fixed snapshot
-query. A fake peer returning seven after successful setup must fail the
-probe. PostgreSQL 16 accepts the probe without creating its target schema.
-These are behavioral checks for the plain build. No new proof, TLS result
-or deployment guarantee is claimed.
+The shell runs a fixed `SELECT 1` on a fresh read-only connection. A fake
+peer returning seven after successful setup failed the probe as expected.
+PostgreSQL 16 accepted it without creating the target schema. The plain
+build exercises this method. The separate TLS suite checks the adapter
+without calling the probe. The verified wire target excludes the shell.
