@@ -2,5 +2,5 @@
 # The cascabel crate itself is already in the root build; these are the binaries added for
 # exact JSON numbers (GAP-5). check-json-number.sh builds and runs them on its own.
 # Binaries:
-json_number_check $here/server/check/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel
-json_number_example $here/server/examples/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel cascabel_money db_schema cascabel_money_decl
+json_number_check $here/server/check/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel
+json_number_example $here/server/examples/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel cascabel_money db_schema cascabel_money_decl

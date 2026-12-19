@@ -206,3 +206,21 @@ Recheck authorization, bound repeated warnings and close on exhaustion.
 The default and None close with 1008. Rejected first messages also close
 with 1008. Framing errors, invalid UTF-8 and transport size violations
 always follow the transport close policy.
+
+### Error responses and Accept
+
+For ordinary requests, Cascabel prefers HTML on a tie between HTML and
+JSON. A JSON request body selects JSON errors. Some unmapped client errors
+use plain text as the default. RPC errors default to JSON, and a binary
+record request keeps its binary format. Successful RPC calls use the request
+format regardless of Accept.
+
+The server combines Accept lines in arrival order and uses the
+[media type selector](../media_type/USAGE.md) with a 4,096-byte limit and
+at most 64 ranges. A more specific exclusion such as
+`application/json;q=0, */*;q=1` rules out JSON during selection.
+If the header is empty, malformed, over budget, has unsupported parameters
+(such as Chromium's `application/signed-exchange;v=b3`), or excludes every
+offer, the error keeps its original status and uses the endpoint default.
+Cacheable errors that consult Accept include `Vary: Accept`. These rules
+apply to error formatting only.
