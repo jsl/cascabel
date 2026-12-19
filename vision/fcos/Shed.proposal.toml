@@ -1,0 +1,23 @@
+# PROPOSAL, NOT AN ACTIVE MANIFEST. Shed does not package foreign code yet: under the current pure-only policy
+# `shed verify` rejects kind = "foreign-ffi" (that rejection is intended and must stay), and no Bazel target
+# //vision/fcos:fcos_native exists. This file records what the manifest would say once foreign packaging is
+# supported; rename it to Shed.toml only together with a real, independently buildable adapter target.
+# See README "Packaging".
+schema = 1
+
+[package]
+id = "cascabel-adapters/fcos-native"
+crate_name = "fcos_native"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "foreign-ffi"
+source_root = "src/lib.rs"
+bazel_target = "//vision/fcos:fcos_native"
+rattle_std = true
+exclude = []   # the build needs c/, src/, bench/, kernels/ and scripts/; tests/ and tools/ hold the CPU tests and C bench
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "none"
+
+[dependencies]
