@@ -35,3 +35,27 @@ OUT=$CASCABEL_SCRATCH/gaps/json-decimal/money PROVE=0 SWEEP_N=2000 money/check-w
 flock $CASCABEL_SCRATCH/gaps/bazel.lock env RATTLE_CHECKOUT=$RATTLE_CHECKOUT \
     LOGS=$CASCABEL_SCRATCH/gaps/json-decimal/fix/verify ./verify.sh //server:cascabel //money/decl:cascabel_money_decl
 ```
+
+### Duplex JSON routes (2026-12-19)
+
+The incremental peer, typed admission and reactor integration have behavioral
+tests only. Run the server self-check and `python3 -B server/scripts/duplex.py
+/path/to/server_check` for the codec, deadline, routing, isolation, capacity
+and shutdown cases. These tests do not prove callback behavior, fairness,
+memory bounds or application authorization. No proof exclusions changed.
+
+The opt-in duplex worker pool has behavioral evidence only. The same
+loopback suite checks blocked admission, concurrent command dispatch,
+bounded capacity, cancellation of queued work, late replies, timeout
+and reactor shutdown. It does not establish scheduling guarantees or
+interrupt running application callbacks.
+
+The per-peer notification queue is tested behaviorally only. The duplex
+suite exercises private routing, interleaving with pending commands, size
+and capacity limits, handle retirement and close behavior. It does not prove
+application-level authorization, delivery, latency or scheduling fairness.
+
+The duplex loopback suite exercises ordered checks before first-message
+admission and optional handling of bounded binary and malformed JSON
+messages after admission. The checks are behavioral. They establish no
+proof of application policy, authorization or resource use under load.

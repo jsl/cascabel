@@ -109,3 +109,98 @@ OUT=$CASCABEL_SCRATCH/<you>/json-number server/check-json-number.sh
 ```
 
 What is proved, tested and drafted: [PROOF-STATUS.md](PROOF-STATUS.md).
+
+### First-message JSON WebSockets
+
+Register a duplex route with the application router and serve it through the
+epoll reactor. See `server/check/duplex.rs` for a runnable example using two
+synthetic principals. A terminal slash in a duplex pattern is significant.
+The thread-per-connection server rejects duplex upgrades with 501. Existing
+event subscriptions retain their wire format.
+
+The route factory creates a fresh `duplex::Session::new(first, admit, message,
+dispatch)` for each upgrade. Defer privileged work until admission succeeds.
+The first decoder recognizes the application handshake. Admission returns
+evidence owned by this peer. Only subsequent decoded messages reach dispatch
+with that evidence. Use `Refusal::Public` only with safe public JSON and an
+application close code in 4000–4999. Never echo credentials or internal errors.
+Use Refusal::Close for a silent application close in the same range.
+By default all four callbacks run synchronously on the reactor. Keep them bounded and
+free of blocking I/O. The default session replies only to incoming messages.
+
+A pending handshake consumes capacity. Admission has a five-second deadline.
+The peer pauses reads while writing one bounded batch. A partial write does
+not reset its deadline. For an explicit stop signal see `reactor::serve_until`.
+Stopping affects the entire listener, including other protocols. Allow up to
+one second for duplex close frames and pending close writes.
+
+After flushing a duplex close frame the reactor half-closes TCP output,
+releases the subscription permit and any evidence held by the reactor, and discards late
+input without dispatch. This limits TCP resets from unread pipelined bytes.
+The drain ends on EOF, error, 64 KiB of discarded input or a one-second
+deadline, whichever comes first. Delivery beyond those bounds is best effort.
+
+### Offloading blocking duplex callbacks
+
+Construct one shared duplex::Workers::new(threads, capacity, timeout) at
+startup and return session.on_workers(&pool) from the route factory.
+The factory still runs on the reactor. Only the four callbacks transfer
+to workers. Use 1–64 threads, total capacity from the thread count to
+4096 and a positive timeout up to 30 seconds. Configure database and
+network timeouts separately. See server/check/duplex.rs for an example.
+
+A peer submits one job at a time. Its handler and evidence move into that
+job, returning over a private one-result channel. While pending the reactor
+watches for TCP hangup and disables ordinary reads. A completed job wakes
+the reactor via eventfd. No two callbacks run concurrently for one peer.
+Messages already buffered resume after the previous reply has flushed.
+A saturated queue or worker deadline closes the peer with 1011. The
+five-second admission deadline and configured idle limit still apply.
+
+Capacity counts queued and executing jobs. Disconnect, deadline or shutdown
+abandons the response channel. A worker skips a cancelled or expired job
+before starting it. An already running callback can finish after disconnect
+and hold evidence until it returns. There is no interruption or rollback.
+Ensure callbacks return within an independent time bound, authorize every
+mutation and handle ambiguous outcomes. Do not depend on connection liveness
+for correctness. For server-initiated work see the notification API below.
+
+### Per-peer notifications
+
+Use Session::notified(first, admit, message, dispatch, notify) to accept
+server-initiated signals. The admit callback receives the decoded first
+message and a cloneable Notify for this connection. Publish that handle
+only after authorizing the peer. Remove it when the evidence drops.
+Notify::send(&bytes) accepts an application signal of at most 4096 bytes.
+A successful result indicates queue admission only. For a live session
+the notify callback receives mutable admission evidence and the owned
+signal. It returns the same reply or refusal as a command. The signal
+never comes from the wire. Recheck access on delivery and prefer fresh
+reads over private payloads rendered in advance.
+
+A pending operation finishes before the next one begins. A peer can queue
+16 signals in FIFO order. When both are available the reactor alternates
+notifications with client frames. Only inbound frames renew client activity.
+The first queued notice wakes the owning reactor, including across threads.
+A stale handle returns Closed, and TooLarge leaves the queue unchanged.
+Full is terminal and requests a 1011 close after outstanding work or output.
+A disconnected peer cannot transfer its handle to a later connection.
+Use on_workers for handlers that need blocking I/O. A callback already in
+progress may outlive a disconnected peer. Always bound work in destructors.
+See server/check/duplex.rs and server/scripts/duplex.py for a loopback example.
+
+### Connection checks and application message errors
+
+Session::before_first registers a one-time check after upgrade and before
+the first application message. Checks run in registration order on the
+selected executor, even if the client sends nothing. Success provides no
+identity. Admission still requires the normal first message.
+
+Session::with_rejections takes the same callbacks as Session::notified
+plus an optional function receiving mutable admission evidence and a
+RejectedMessage. Use Some(handler) when an established session should
+respond to InvalidJson or Binary. The callback receives only the category.
+Recheck authorization, bound repeated warnings and close on exhaustion.
+The default and None close with 1008. Rejected first messages also close
+with 1008. Framing errors, invalid UTF-8 and transport size violations
+always follow the transport close policy.

@@ -467,6 +467,7 @@ pub struct Response {
     pub extra_headers: Vec<(&'static str, HeaderValue)>,
     pub body: Vec<u8>,
     pub stream: Option<Arc<EventStream>>,
+    pub(crate) duplex: Option<Arc<std::sync::Mutex<Option<crate::duplex::Start>>>>,
     /// Closed, typed cookie slots (`Session`, `Flash`, `OAuthFlow`). Raw `Set-Cookie`
     /// construction is unavailable to ordinary handlers.
     cookies: CookieJar,
@@ -526,7 +527,7 @@ fn value(text: &str) -> HeaderValue {
 
 impl Response {
     pub fn new(status: u16) -> Response {
-        Response { status, headers: Vec::new(), extra_headers: Vec::new(), body: Vec::new(), stream: None, cookies: CookieJar::new() }
+        Response { status, headers: Vec::new(), extra_headers: Vec::new(), body: Vec::new(), stream: None, duplex: None, cookies: CookieJar::new() }
     }
 
     /// A page, with the secure defaults: charset, CSP, Referrer-Policy and

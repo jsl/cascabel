@@ -269,6 +269,17 @@ impl<S> SecureBuilder<S> {
         self.with(|b| b.page_wasm(path.as_str(), page))
     }
 
+    /// Opt in to a reactor WebSocket. A same-origin browser may attempt
+    /// admission. Only the typed first message can establish peer evidence.
+    pub fn duplex<P: RoutePattern>(
+        mut self, path: P, open: fn(&Cx, &S) -> Result<crate::duplex::Session, Error>,
+    ) -> SecureBuilder<S> {
+        let path = path.pattern();
+        self.table.push(Registration { method: "GET".to_string(), path: path.clone(),
+            rule: "duplex, first-message admission".to_string(), skip_csrf: false });
+        self.with(|b| b.add(Method::Get, path, Endpoint::Duplex(open)))
+    }
+
     pub fn public_get<P: RoutePattern>(mut self, path: P, handler: ReadFn<S>) -> SecureBuilder<S> {
         let path = path.pattern();
         self.public("GET", &path);

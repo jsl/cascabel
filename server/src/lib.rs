@@ -48,6 +48,7 @@ pub mod tests_safety;
 pub mod tests_ws;
 pub mod view;
 pub mod ws;
+pub mod duplex;
 
 pub use access::{Access, Audience, Guard, Located, Object, ObjectGuard, PolicyDecl, SessionConfig, SessionCookie, Who};
 pub use cascabel_authz::{Allowed, Tenant};

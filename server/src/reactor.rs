@@ -100,6 +100,7 @@ impl Drop for WakeGuard {
 
 enum ReplyAction {
     WriteClose(Vec<u8>),
+    Duplex(crate::duplex::Start),
     UpgradeSse { head: Vec<u8>, events: Arc<EventStream> },
     UpgradeWs { accept: Vec<u8>, events: Arc<EventStream> },
 }
@@ -110,6 +111,14 @@ fn dispatch_reply<S>(app: &App<S>, req_result: Result<(Request, bool), Error>, t
             let line = crate::server::format_request_log(&request);
             let (response, receipt) = app.router.handle_linear(request, &app.state, tok);
             eprintln!("{} -> {}", line, response.status);
+            if let Some(slot) = response.duplex {
+                let start = slot.lock().ok().and_then(|mut lock| lock.take());
+                let action = match start {
+                    Some(start) => ReplyAction::Duplex(start),
+                    None => ReplyAction::WriteClose(Response::new(500).to_bytes(false)),
+                };
+                return (action, receipt);
+            }
             let action = match response.stream.clone() {
                 None => ReplyAction::WriteClose(response.to_bytes(head_only)),
                 Some(events) => {
@@ -209,9 +218,12 @@ enum Phase {
     },
     Sse(SseConn),
     Ws(WsConn),
+    Duplex(crate::duplex::Peer),
+    DuplexDrain { deadline: Instant, remaining: usize },
 }
 
 struct Conn {
+    wake: std::sync::Arc<OwnedFd>,
     stream: TcpStream,
     peer: Option<std::net::IpAddr>,
     fd: u32,
@@ -222,7 +234,8 @@ struct Conn {
 impl Conn {
     fn wanted_interest(&self) -> u32 {
         match &self.phase {
-            Phase::ReadingHead { .. } => EPOLLIN,
+            Phase::Duplex(peer) => if peer.writing() { EPOLLOUT } else if peer.busy() { EPOLLRDHUP } else { EPOLLIN },
+            Phase::ReadingHead { .. } | Phase::DuplexDrain { .. } => EPOLLIN,
             Phase::ReadingBody { continue_out, continue_pos, .. } => {
                 if *continue_pos < continue_out.len() {
                     EPOLLIN | EPOLLOUT
@@ -258,8 +271,9 @@ fn expects_continue(head: &ParsedHead) -> bool {
     false
 }
 
-fn phase_from_action(action: ReplyAction, now: Instant) -> Phase {
+fn phase_from_action(action: ReplyAction, now: Instant, tail: Vec<u8>) -> Phase {
     match action {
+        ReplyAction::Duplex(start) => Phase::Duplex(crate::duplex::Peer::new(start, tail, now)),
         ReplyAction::WriteClose(out) => {
             Phase::WritingClose { out, pos: 0, deadline: now + Duration::from_secs(WRITE_TIMEOUT_SECS) }
         }
@@ -366,7 +380,7 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                     return true;
                 }
             }
-            Phase::WritingClose { .. } => {}
+            Phase::Duplex(_) | Phase::DuplexDrain { .. } | Phase::WritingClose { .. } => {}
             Phase::Sse(_) => {
                 // Only close SSE on HUP/ERR; a client that half-closed write side stays readable.
                 if (ev_bits & EPOLLHUP) != 0 {
@@ -384,6 +398,39 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
     // 2. Drain any newly queued subscription frames and flush outgoing bytes.
     loop {
         match &mut conn.phase {
+            Phase::Duplex(peer) => {
+                let readable = ev_bits & (EPOLLIN | EPOLLHUP | EPOLLRDHUP) != 0;
+                if peer.busy() && ev_bits & (EPOLLHUP | EPOLLRDHUP) != 0 { return true; }
+                if !peer.drive(&mut conn.stream, readable, &conn.wake) {
+                    return false;
+                }
+                if !peer.close_sent() || conn.stream.shutdown(std::net::Shutdown::Write).is_err() {
+                    return true;
+                }
+                // Dropping a TCP socket with unread input can reset the connection
+                // before the peer observes our close frame. Release all application
+                // state and capacity now, then discard only a bounded amount.
+                conn.phase = Phase::DuplexDrain {
+                    deadline: now + Duration::from_millis(WS_CLOSE_TIMEOUT_MS),
+                    remaining: 65536,
+                };
+            }
+            Phase::DuplexDrain { deadline, remaining } => {
+                if now >= *deadline {
+                    return true;
+                }
+                let mut buf = [0u8; 4096];
+                let limit = (*remaining).min(buf.len());
+                return match conn.stream.read(&mut buf[..limit]) {
+                    Ok(0) => true,
+                    Ok(n) => {
+                        *remaining -= n;
+                        *remaining == 0
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted || e.kind() == ErrorKind::WouldBlock => false,
+                    Err(_) => true,
+                };
+            }
             Phase::ReadingHead { .. } => return false,
             Phase::ReadingBody { continue_out, continue_pos, .. } => {
                 if *continue_pos < continue_out.len() {
@@ -464,6 +511,7 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
 
 fn step_http_read<S>(conn: &mut Conn, app: &App<S>, conn_id: u64, now: Instant) -> bool {
     let body_limit = app.router.body_limit();
+    let mut tail = Vec::new();
     let mut chunk = [0u8; 4096];
 
     loop {
@@ -491,6 +539,9 @@ fn step_http_read<S>(conn: &mut Conn, app: &App<S>, conn_id: u64, now: Instant) 
                             }
                             Some(end) => match http::parse_head(&buf[..end]) {
                                 Err(err) => Action::Complete(Err(err)),
+                                Ok(head) if !buf[..end].split(|b| *b == 13).next().unwrap_or(&[]).ends_with(b" HTTP/1.1")
+                                    && app.router.duplex_path(&head.path) =>
+                                    Action::Complete(Err(Error::bad_request("duplex requires HTTP/1.1"))),
                                 Ok(head) => match http::body_length(&head, body_limit) {
                                     Err(err) => Action::Complete(Err(err)),
                                     Ok(length) => match http::validate_host_header(&head.headers) {
@@ -498,7 +549,7 @@ fn step_http_read<S>(conn: &mut Conn, app: &App<S>, conn_id: u64, now: Instant) 
                                         Ok(()) => {
                                             let mut body = buf[end..].to_vec();
                                             if body.len() >= length {
-                                                body.truncate(length);
+                                                tail = body.split_off(length);
                                                 let head_only = head.method == http::Method::Head;
                                                 let req = Request {
                                                     method: head.method,
@@ -575,7 +626,7 @@ fn step_http_read<S>(conn: &mut Conn, app: &App<S>, conn_id: u64, now: Instant) 
             Action::Complete(req_res) => {
                 let tok = begin_request(conn_id);
                 let (reply_action, _receipt) = dispatch_reply(app, req_res, tok);
-                conn.phase = phase_from_action(reply_action, now);
+                conn.phase = phase_from_action(reply_action, now, tail);
                 return false;
             }
         }
@@ -674,8 +725,10 @@ fn step_ws_read(conn: &mut Conn, now: Instant) -> bool {
 /// Returns `true` if the connection should be closed.
 fn tick_conn(conn: &mut Conn, now: Instant) -> bool {
     match &mut conn.phase {
+        Phase::Duplex(_) => false, // drive_conn checks absolute deadlines even on timer ticks
         Phase::ReadingHead { deadline, .. }
         | Phase::ReadingBody { deadline, .. }
+        | Phase::DuplexDrain { deadline, .. }
         | Phase::WritingClose { deadline, .. } => now >= *deadline,
         Phase::Sse(s) => {
             if let Some(stalled) = s.stalled_since {
@@ -770,10 +823,24 @@ pub(crate) fn run<S>(listener: TcpListener, router: Router<S>, state: S) -> std:
 /// Runs the `epoll` reactor against a borrowed `TcpListener` and `App<S>`.
 /// Shared by `serve` and `serve_supervised`.
 pub(crate) fn run_with_app<S>(listener: &TcpListener, app: &App<S>) -> std::io::Result<()> {
+    run_until(listener, app, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// Opt-in shutdown stops accepting, then bounds the drain of outstanding
+/// writes and duplex close frames. No more request or message dispatch.
+pub fn serve_until<S: Send + Sync + 'static>(
+    listener: TcpListener, router: Router<S>, state: S, stop: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
+    let app = App { router, state: std::sync::RwLock::new(state) };
+    run_until(&listener, &app, stop)
+}
+
+fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::AtomicBool) -> std::io::Result<()> {
+    let mut deadline = None;
     let epfd_raw = sys_ok(linux::epoll_create1(EPOLL_CLOEXEC))?;
     let epfd = unsafe { OwnedFd::from_raw_fd(epfd_raw as RawFd) };
     let wake_raw = sys_ok(linux::eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC))?;
-    let wake = unsafe { OwnedFd::from_raw_fd(wake_raw as RawFd) };
+    let wake = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(wake_raw as RawFd) });
 
     app.router.hub().set_wake_fd(wake.as_raw_fd());
     let _wake_guard = WakeGuard { hub: app.router.hub().clone() };
@@ -805,6 +872,25 @@ pub(crate) fn run_with_app<S>(listener: &TcpListener, app: &App<S>) -> std::io::
         }
 
         let now = Instant::now();
+        if deadline.is_none() && stop.load(std::sync::atomic::Ordering::Acquire) {
+            deadline = Some(now + Duration::from_millis(WS_CLOSE_TIMEOUT_MS));
+            sys_ok(linux::epoll_ctl_del(ep_u32, EPOLL_CTL_DEL, listener_fd))?;
+            let mut discard = Vec::new();
+            for (&id, conn) in conns.iter_mut() {
+                match &mut conn.phase {
+                    Phase::Duplex(peer) => {
+                        peer.shutdown(now);
+                        update_interest(ep_u32, id, conn);
+                    }
+                    Phase::DuplexDrain { .. } | Phase::WritingClose { .. } => {}
+                    _ => discard.push(id),
+                }
+            }
+            for id in discard { close_conn(ep_u32, &mut conns, id); }
+        }
+        if let Some(end) = deadline {
+            if now >= end || conns.is_empty() { return Ok(()); }
+        }
         let count = ready as usize;
         let mut woken = false;
 
@@ -814,7 +900,8 @@ pub(crate) fn run_with_app<S>(listener: &TcpListener, app: &App<S>) -> std::io::
             i += 1;
 
             if tag == TAG_LISTENER {
-                loop {
+                if deadline.is_some() { continue; }
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, peer_addr)) => {
                             if stream.set_nonblocking(true).is_err() {
@@ -831,6 +918,7 @@ pub(crate) fn run_with_app<S>(listener: &TcpListener, app: &App<S>) -> std::io::
                             conns.insert(
                                 id,
                                 Conn {
+                                    wake: wake.clone(),
                                     stream,
                                     peer: Some(peer_addr.ip()),
                                     fd,
@@ -874,7 +962,7 @@ pub(crate) fn run_with_app<S>(listener: &TcpListener, app: &App<S>) -> std::io::
             let mut to_close: Vec<u64> = Vec::new();
             for (&id, conn) in conns.iter_mut() {
                 let is_stream = matches!(&conn.phase, Phase::Sse(_) | Phase::Ws(_));
-                if is_stream {
+                if is_stream || matches!(&conn.phase, Phase::Duplex(peer) if peer.busy() || peer.notified()) {
                     if drive_conn(conn, 0, app, id, now) {
                         to_close.push(id);
                     } else {

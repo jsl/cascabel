@@ -61,6 +61,7 @@ pub(crate) enum Endpoint<S> {
     WritePub(PubWriteFn<S>),
     Proc(ProcEntry<S>),
     Events,
+    Duplex(fn(&Cx, &S) -> Result<crate::duplex::Session, Error>),
     /// `SecureBuilder::page_for` and friends: the router decides, then hands the handler
     /// its `Allowed`. The bool marks Wasm pages (`WASM_HTML_CSP`).
     GuardedPage(Grant, crate::secure::GuardedPageFn<S>, bool),
@@ -260,7 +261,18 @@ impl<S> RouterBuilder<S> {
                 panic!("duplicate route {} {}", method.as_str(), path);
             }
         }
-        self.routes.push(Entry { method, pattern: compile(&path), endpoint, skip_csrf: false });
+        // A WebSocket client may require the literal final slash. Match it
+        // directly instead of depending on the HTTP trailing-slash redirect.
+        let pattern = if matches!(endpoint, Endpoint::Duplex(_)) && path.len() > 2 && path.ends_with('/') {
+            let mut p = compile(&path[..path.len()-1]);
+            if matches!(p.segments.last(), Some(Segment::CatchAll)) {
+                panic!("a catch-all must be the last segment: {:?}", path);
+            }
+            p.segments.push(Segment::Literal(Vec::new()));
+            p.text = path;
+            p
+        } else { compile(&path) };
+        self.routes.push(Entry { method, pattern, endpoint, skip_csrf: false });
         self
     }
 
@@ -611,6 +623,11 @@ fn wants_binary_proc(request: &Request) -> bool {
 }
 
 impl<S> Router<S> {
+    pub(crate) fn duplex_path(&self, path: &str) -> bool {
+        self.routes.iter().any(|route| matches!(route.endpoint, Endpoint::Duplex(_))
+            && pure::match_path(&route.pattern.segments, path.as_bytes()).is_some())
+    }
+
     pub fn body_limit(&self) -> usize {
         self.body_limit
     }
@@ -1092,7 +1109,7 @@ impl<S> Router<S> {
         // Every route under an unsafe method is checked too (a read-locked public POST
         // such as a login form, `SecureBuilder::public_post_read`).
         let checked = match route.endpoint {
-            Endpoint::Write(_) | Endpoint::WritePub(_) | Endpoint::Proc(_) | Endpoint::Events | Endpoint::GuardedWrite(..) | Endpoint::GuardedWriteOn(..) => true,
+            Endpoint::Write(_) | Endpoint::WritePub(_) | Endpoint::Proc(_) | Endpoint::Duplex(_) | Endpoint::Events | Endpoint::GuardedWrite(..) | Endpoint::GuardedWriteOn(..) => true,
             _ => !route.method.is_safe(),
         };
         if checked && self.origin_policy == OriginPolicy::SameOrigin && !origin_allowed(&request) {
@@ -1173,7 +1190,7 @@ impl<S> Router<S> {
             cx.set_verified_sessions(self.session_check.is_some());
             cx.set_second_factor_gate(self.second_factor_gate);
         }
-        let classic = !matches!(route.endpoint, Endpoint::Proc(_) | Endpoint::Events);
+        let classic = !matches!(route.endpoint, Endpoint::Proc(_) | Endpoint::Duplex(_) | Endpoint::Events);
         let setup = match &self.flash {
             Some(setup) if classic => setup.clone(),
             _ => return self.run_endpoint(route, &mut cx, state, l0),
@@ -1222,6 +1239,39 @@ impl<S> Router<S> {
     fn run_endpoint(&self, route: &Entry<S>, cx: &mut Cx, state: &RwLock<S>, l0: &Level0) -> Result<Response, Error> {
         match &route.endpoint {
             Endpoint::Proc(entry) => Ok(self.call(entry, &mut *cx, state, l0)),
+            Endpoint::Duplex(open) => {
+                let req = cx.request();
+                if !req.query.is_empty() || !req.body.is_empty() || !origin_allowed(req) {
+                    return Err(Error::new(403, "duplex request refused"));
+                }
+                for name in ["host", "origin", "connection", "upgrade", "sec-websocket-key",
+                             "sec-websocket-version", "sec-fetch-site"] {
+                    let count = req.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name)).count();
+                    if count > 1 || (name == "origin" && count != 1) {
+                        return Err(Error::new(403, "ambiguous or missing upgrade header"));
+                    }
+                }
+                let accept = match self.upgrade_of(cx)? {
+                    None => return Err(Error::bad_request("WebSocket upgrade required")),
+                    Some(Upgrade::VersionRefused) => return Ok(self.stream_response(&Some(Upgrade::VersionRefused), None, None)),
+                    Some(Upgrade::Accept(bytes)) => bytes,
+                };
+                let l1 = acquire_app(l0);
+                let opened = match state.read() {
+                    Ok(guard) => open(cx, &*guard),
+                    Err(_) => Err(Error::internal("state lock poisoned")),
+                };
+                let cursor = self.hub.cursor_under(&l1);
+                // An empty channel set reserves capacity without subscribing to events.
+                let permit = self.hub.subscribe_with_as_under(&l1, &[], Some(cursor), EventFormat::Json, None);
+                release_app(l1);
+                let session = opened?;
+                let permit = permit.ok_or_else(|| Error::new(503, "too many streams"))?;
+                let start = crate::duplex::Start { accept, session, permit, config: self.hub.config() };
+                let mut response = Response::new(101);
+                response.duplex = Some(Arc::new(std::sync::Mutex::new(Some(start))));
+                Ok(response)
+            }
             Endpoint::Events => self.events(&mut *cx, state, l0),
             Endpoint::Page(..) | Endpoint::GuardedPage(..) | Endpoint::GuardedPageOn(..) => {
                 let (collection_allowed, wasm) = match &route.endpoint {

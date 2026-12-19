@@ -230,7 +230,53 @@ pub fn self_check() -> Vec<String> {
     );
     drop(r_rep);
 
+    duplex_checks(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
+}
+
+fn duplex_checks(c: &mut Checks) {
+    use crate::duplex::{Action, JsonPeer};
+
+    struct Trickle;
+    impl std::io::Write for Trickle {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> { Ok(1) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut pos = 0;
+    let start = std::time::Instant::now();
+    let ms = std::time::Duration::from_millis;
+    for elapsed in [0, 30, 99, 100, 101] {
+        let step = crate::duplex::write_step(&mut Trickle, b"abcde", &mut pos, start, ms(100), start + ms(elapsed));
+        c.ok("partial progress does not reset deadline", step == if elapsed < 100 { Some(true) } else { None });
+    }
+    c.ok("no write after deadline", pos == 3);
+    // Client mask 01 02 03 04. A fragmented "true" with a ping between fragments.
+    let first = [1u8, 130, 1, 2, 3, 4, 117, 112];
+    let mut peer = JsonPeer::new();
+    for i in 0..first.len() {
+        c.ok("retain incomplete frame", matches!(peer.receive(&first[..i]), (0, Action::NeedMore)));
+    }
+    c.ok("fragment", matches!(peer.receive(&first), (8, Action::Continue)));
+    let pair = [137u8, 129, 1, 2, 3, 4, 64, 128, 130, 1, 2, 3, 4, 116, 103];
+    let (used, action) = peer.receive(&pair);
+    c.ok("ping between fragments", matches!(action, Action::Pong(frame) if frame == vec![138, 1, 65]));
+    c.ok("one frame consumed", used == 7);
+    c.ok("one JSON message", matches!(peer.receive(&pair[used..]), (8, Action::Message(cascabel_json::Json::Bool(true)))));
+    c.ok("private reply", peer.reply(b"{}") == Some(vec![129, 2, 123, 125]));
+    c.ok("invalid reply", peer.reply(b"{").is_none());
+    for (bytes, expected) in [
+        (vec![129u8, 0], 1002u16),
+        (vec![130, 128, 1, 2, 3, 4], 1008),
+        (vec![129, 129, 1, 2, 3, 4, 122], 1008),
+        (vec![129, 129, 1, 2, 3, 4, 254], 1007),
+        (vec![129, 254, 16, 1, 1, 2, 3, 4], 1009),
+        (vec![136, 128, 1, 2, 3, 4], 1000),
+    ] {
+        let mut closed = JsonPeer::new();
+        c.ok("terminal frame", matches!(closed.receive(&bytes).1, Action::Close(code, _) if code == expected));
+        c.ok("cannot resume", matches!(closed.receive(&first).1, Action::Ended));
+        c.ok("cannot reply", closed.reply(b"null").is_none());
+    }
 }

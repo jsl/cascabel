@@ -199,6 +199,8 @@ fn handle_connection<S, T: Transport>(mut stream: T, app: &App<S>, peer: Option<
         }
         Err(error) => (Response::from_error(&error), false, "(unparsed)".to_string()),
     };
+    // Duplex state belongs exclusively to the epoll reactor.
+    let response = if response.duplex.is_some() { Response::new(501) } else { response };
     eprintln!("{} -> {}", line, response.status);
     if response.stream.is_some() {
         // An event stream: no Content-Length, and the connection stays with this

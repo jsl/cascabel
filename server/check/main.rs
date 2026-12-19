@@ -18,12 +18,16 @@
 use cascabel::tests_calls::{demo_router_with, duplicate_channel, duplicate_procedure, hub_threads, Laps};
 use cascabel::{Cx, Error, Response, Router};
 
+mod duplex;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = match args.get(1) {
         Some(mode) => mode.clone(),
         None => String::new(),
     };
+    if mode == "--duplex" { duplex::run(false); return; }
+    if mode == "--duplex-workers" { duplex::run(true); return; }
     if mode == "--self-check" {
         let mut failures = cascabel::tests::self_check();
         let existing = failures.len();

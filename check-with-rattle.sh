@@ -65,6 +65,7 @@ set +e; "$out/stopwatch" --unlinked > "$out/unlinked.log" 2>&1; code=$?; set -e
 echo "stopwatch --unlinked: refused to serve, exit 1, $(grep -c 'link error' "$out/unlinked.log") link errors"
 "$out/server_check" --self-check
 "$out/server_check" --hub-threads
+python3 -B "$here/server/scripts/duplex.py" "$out/server_check"
 for flag in --duplicate-proc --duplicate-chan; do
     if { (ulimit -c 0; "$out/server_check" $flag) > "$out/dup.log" 2>&1; } 2> /dev/null; then echo "FAIL: server_check $flag did not panic" >&2; exit 1; fi
     grep -q "duplicate" "$out/dup.log" || { echo "FAIL: $flag: no duplicate message" >&2; cat "$out/dup.log" >&2; exit 1; }
