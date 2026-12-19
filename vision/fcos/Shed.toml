@@ -1,0 +1,18 @@
+schema = 1
+
+[package]
+id = "cascabel-adapters/fcos-native"
+crate_name = "fcos_native"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "foreign-ffi"
+source_root = "src/lib.rs"
+bazel_target = "//vision/fcos:fcos_native"
+rattle_std = true
+exclude = ["bench", "tests", "tools", "scripts"]
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "none"
+
+[dependencies]
