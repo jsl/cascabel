@@ -15,4 +15,5 @@ cp "$here"/pages/SUMMARY.md "$here"/pages/index.md "$here"/pages/llms.txt "$stag
 cp "$root/docs/logo/cascabel.svg" "$stage/logo/"
 python3 -I "$here/stage.py" "$root" "$stage" "$repo_url"
 "$mdbook" build "$here"
+python3 -I "$here/search_metadata.py" "$here/build/html"
 echo "site: $here/build/html/index.html"
