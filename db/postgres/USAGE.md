@@ -287,3 +287,12 @@ prints a `FAIL` line; a broken toolchain is an error (exit 2), never a refusal.
 `_ROOTS` (a PEM file) and `_PASSWORD`.
 
 What is proved, tested and drafted: [PROOF-STATUS.md](PROOF-STATUS.md).
+
+## Database readiness
+
+Call `backend.probe()` to test a fresh read-only session and a fixed
+`SELECT 1`. Success requires exactly one result, one row and the integer
+one as its sole column. The check neither creates a schema nor proves
+write permissions. It uses the backend's configured addresses and timeout
+settings. Keep liveness independent and return generic failure details to
+the caller. Limit probe frequency because each call opens a new connection.

@@ -84,6 +84,20 @@ impl PgBackend {
         &self.config.schema
     }
 
+    /// Fresh read-only connection and fixed SELECT 1. No schema creation or
+    /// table access. This checks session readiness, not permission to write.
+    pub fn probe(&self) -> Result<(), DbError> {
+        let mut conn = self.connect(OpenMode::ReadOnly)?;
+        let result = conn.run(&[Step::fixed(PIN_SNAPSHOT)], "")?;
+        if result.len() == 1 && result[0].rows.len() == 1
+            && matches!(result[0].rows[0].as_slice(), [Value::Int(1)])
+        {
+            Ok(())
+        } else {
+            Err(DbError::Io("unexpected readiness result".to_string()))
+        }
+    }
+
     /// Drops the backend's schema with everything in it (`DROP SCHEMA .. CASCADE`): for test
     /// suites that made a schema of their own. Destroys data; there is no undo.
     pub fn drop_schema_dangerously(&self) -> Result<(), DbError> {

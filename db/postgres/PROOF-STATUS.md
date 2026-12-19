@@ -294,3 +294,11 @@ defence-in-depth refusal above.
    (a prover `planted.json`).
 2. A peer-certificate accessor in `tls/ffi` and `tls/rust` (not this folder), then
    `SCRAM-SHA-256-PLUS` with `tls-server-end-point`.
+
+## Readiness probe candidate
+
+The shell uses the existing read-only connection path and fixed snapshot
+query. A fake peer returning seven after successful setup must fail the
+probe. PostgreSQL 16 accepts the probe without creating its target schema.
+These are behavioral checks for the plain build. No new proof, TLS result
+or deployment guarantee is claimed.

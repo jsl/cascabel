@@ -661,6 +661,17 @@ fn refused_with(r: Result<db_postgres::PgConn, String>, why: &str) -> bool {
 }
 
 fn fake_server_checks(c: &mut Checks) {
+    // This peer completes session setup but returns 7 instead of 1.
+    match fake(Fake::Trust { width: 1 }) {
+        Some(port) => match PgBackend::new(fake_config(port, false)) {
+            Ok(pg) => c.ok(
+                matches!(pg.probe(), Err(DbError::Io(text)) if text == "unexpected readiness result"),
+                "probe refuses an unexpected result after a successful connection",
+            ),
+            Err(_) => c.fail(s("probe configuration")),
+        },
+        None => c.fail(s("probe fake server")),
+    }
     let schema = db_schema::example::schema();
     let count = Statement::Count { entity: TAG, filter: Filter::All };
     // The harness itself: trust without a password connects and reads the fake row.
@@ -731,6 +742,10 @@ fn finish(c: &mut Checks, pg: &PgBackend, what: &str) {
 fn live(c: &mut Checks) -> bool {
     if PgConfig::from_env("cbt_probe").is_none() {
         return false;
+    }
+    match live_backend("probe", 100) {
+        Some(pg) => c.ok(pg.probe().is_ok(), "live: fresh SELECT 1 without creating a schema"),
+        None => c.fail(s("live: probe backend")),
     }
     match live_backend("conf", 100) {
         Some(pg) => {
