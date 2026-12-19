@@ -1,0 +1,18 @@
+schema = 1
+
+[package]
+id = "cascabel-adapters/gpu-cuda"
+crate_name = "gpu_cuda"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "foreign-ffi"
+source_root = "src/lib.rs"
+bazel_target = "//gpu/cuda:gpu_cuda"
+rattle_std = true
+exclude = ["check", "fixtures", "scripts"]
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "none"
+
+[dependencies]
