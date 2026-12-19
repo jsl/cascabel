@@ -1,6 +1,6 @@
 ## Problem and change
 
-<!-- Give a small example. Link the proposal if this changes a public API or default. -->
+<!-- Give a small example. Link any related discussion if one exists. -->
 
 ## Evidence
 

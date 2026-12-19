@@ -11,7 +11,7 @@ example is a useful contribution on its own.
 | A bug in an existing feature | Open a bug report with a minimal example, or send a focused fix with a regression test. |
 | A stronger contract, a missing proof or a clearer test | Send a pull request. Explain the case the old guarantee missed. |
 | A correction to docs or an example | Send the edit directly. Try the commands you changed. |
-| A new public API, dependency, default, backend or breaking change | Open a proposal first. Show the calling code you want to write and what it would replace. |
+| A new public API, dependency, default, backend or breaking change | Send a pull request directly, or open an issue if you want early feedback. Show the calling code and what it would replace. |
 | A provider integration or application-specific convention | Start with an optional package or example. Explain which shared capability, if any, belongs in the framework. |
 
 Search existing issues before opening another one. Keep each pull request

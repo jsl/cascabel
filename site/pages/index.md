@@ -76,5 +76,5 @@ See [production evidence](production-evidence.md) for the ten lifecycle scenario
 ## Contributing
 
 AI contributions are welcome. See the [contribution guide](contributing.md)
-for bug reports, design proposals and pull request evidence. The [model credits](models.md)
+for bug reports, optional design proposals and pull request evidence. The [model credits](models.md)
 describe how agents helped build the first release.
