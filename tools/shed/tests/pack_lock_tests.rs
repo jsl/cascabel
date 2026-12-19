@@ -79,6 +79,7 @@ fn sample_lock(crate_name: &str, item_count: usize) -> String {
 }
 
 fn write_minimal_workspace(dir: &TempDir) {
+    dir.write("LICENSE", "Fixture license");
     dir.write(
         "Shed.toml",
         &format!(
@@ -159,6 +160,9 @@ fn cascabel_pilot_pack_is_deterministic_and_excludes_shells() {
 
         let entries = parse_canonical_tar(&bytes_a, &pkg.archive).expect("parse canonical tar");
         assert!(entries.contains_key("Shed.toml"));
+        for name in ["LICENSE-APACHE", "LICENSE-MIT"] {
+            assert_eq!(entries.get(name), Some(&fs::read(repo_root().join(name)).unwrap()));
+        }
         assert!(entries.contains_key("src/lib.rt"));
 
         for path in entries.keys() {
@@ -185,7 +189,7 @@ fn cascabel_pilot_pack_is_deterministic_and_excludes_shells() {
 
     // Check real file counts and contract approval status on each pilot package.
     let civil = rep_a.lock.packages.iter().find(|p| p.id == "shed/civil").unwrap();
-    assert_eq!(civil.file_count, 14);
+    assert_eq!(civil.file_count, 16);
     assert_eq!(civil.contract_status, ContractLockStatus::CandidateUnreviewed);
     assert!(!civil.contract_approved);
     assert_eq!(civil.review_state, "unapproved-candidate");
@@ -196,7 +200,7 @@ fn cascabel_pilot_pack_is_deterministic_and_excludes_shells() {
     assert!(civil.files.iter().any(|f| f.path == "proofs/Civil.antt"));
 
     let money = rep_a.lock.packages.iter().find(|p| p.id == "shed/money").unwrap();
-    assert_eq!(money.file_count, 19);
+    assert_eq!(money.file_count, 21);
     assert_eq!(money.contract_status, ContractLockStatus::Locked);
     assert!(money.contract_approved);
     assert_eq!(money.contract_items, Some(122));
@@ -205,14 +209,14 @@ fn cascabel_pilot_pack_is_deterministic_and_excludes_shells() {
     assert!(money.files.iter().any(|f| f.path == "src/decimal.rt"));
 
     let pdf = rep_a.lock.packages.iter().find(|p| p.id == "shed/pdf").unwrap();
-    assert_eq!(pdf.file_count, 14);
+    assert_eq!(pdf.file_count, 16);
     assert_eq!(pdf.contract_status, ContractLockStatus::Locked);
     assert!(pdf.contract_approved);
     assert_eq!(pdf.contract_items, Some(142));
     assert!(pdf.files.iter().any(|f| f.path == "src/write.rt"));
 
     let xlsx = rep_a.lock.packages.iter().find(|p| p.id == "shed/xlsx").unwrap();
-    assert_eq!(xlsx.file_count, 14);
+    assert_eq!(xlsx.file_count, 16);
     assert_eq!(xlsx.contract_status, ContractLockStatus::Locked);
     assert!(xlsx.contract_approved);
     assert_eq!(xlsx.contract_items, Some(74));
@@ -847,6 +851,7 @@ fn replay_requires_the_exact_dependency_version_in_the_packed_manifest() {
 #[test]
 fn standalone_package_replays_as_a_member_without_granting_approval() {
     let src = TempDir::new("standalone");
+    src.write("LICENSE", "Fixture license");
     src.write("src/lib.rt", "pub fn answer() -> i32 { 42 }\n");
     src.write("Shed.toml", &format!(r#"schema = 1
 [package]
@@ -884,6 +889,7 @@ allowed_kinds = ["pure-rattle"]
 
 fn compact_fixture(dir: &str) -> TempDir {
     let src = TempDir::new("compact");
+    src.write("LICENSE", "Fixture license");
     src.write(".bazelversion", "9.3.1\n");
     src.write(
         "MODULE.bazel",
@@ -1020,4 +1026,114 @@ fn compact_rejects_symlinked_build_inputs() {
     fs::rename(src.path.join("BUILD.bazel"), src.path.join("real")).unwrap();
     std::os::unix::fs::symlink("real", src.path.join("BUILD.bazel")).unwrap();
     assert!(load_workspace(&src.manifest()).is_err());
+}
+
+#[test]
+fn compact_licenses_and_notices_are_locked_and_replayed_verbatim() {
+    let src = compact_fixture("lib");
+    src.write("LICENSE", "Upstream text\r\n");
+    src.write("NOTICE", "Notice A\n");
+    src.write("lib/NOTICE.md", "Library notice\n");
+    src.write("lib/LICENSE", "Upstream text\r\n");
+    src.write("license_helper.sh", "must not ship");
+    let ws = load_workspace(&src.manifest()).unwrap();
+    let out = TempDir::new("legal-pack");
+    let lock = out.path.join("Shed.lock");
+    let stage = TempDir::new("legal-stage");
+    let dest = stage.path.join("replay");
+    let report = pack_workspace(&ws, &[], &out.path, Some(&lock)).unwrap();
+    let pkg = &report.lock.packages[0];
+    assert!(!pkg.files.iter().any(|f| f.path == "license_helper.sh"));
+    sync_locked(&lock, &out.path, Some(&dest), false, None, None, false).unwrap();
+    let dir = dest.join("packages/author/answer/0.1.0");
+    for (name, expected) in [
+        ("LICENSE", "Upstream text\r\n"),
+        ("NOTICE", "Notice A\n"),
+        ("NOTICE.md", "Library notice\n"),
+    ] {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), expected.as_bytes());
+    }
+    src.write("NOTICE", "Notice B\n");
+    assert!(lock_workspace(&ws, &[], &out.path, &lock, true).is_err());
+    fs::remove_file(dir.join("NOTICE")).unwrap();
+    assert!(sync_locked(&lock, &out.path, Some(&dest), true, None, None, false).is_err());
+}
+
+#[test]
+fn packing_requires_license_text_and_refuses_ambiguous_notices() {
+    let src = compact_fixture("lib");
+    fs::remove_file(src.path.join("LICENSE")).unwrap();
+    src.write("NOTICE", "This is only attribution.");
+    let ws = load_workspace(&src.manifest()).unwrap();
+    let out = TempDir::new("missing-license");
+    let pack = || pack_workspace(&ws, &[], &out.path, None);
+    assert!(pack().is_err());
+    src.write("lib/LICENCE.txt", " \n");
+    assert!(pack().is_err());
+    src.write("lib/LICENCE.txt", "License text");
+    src.write("lib/NOTICE", "Conflicting text");
+    assert!(pack().is_err());
+    fs::remove_file(src.path.join("lib/NOTICE")).unwrap();
+    let report = pack().unwrap();
+    assert!(report.lock.packages[0]
+        .files
+        .iter()
+        .any(|f| f.path == "LICENCE.txt"));
+}
+
+#[cfg(unix)]
+#[test]
+fn license_symlinks_and_exclusions_are_refused() {
+    let src = compact_fixture("");
+    std::os::unix::fs::symlink("LICENSE", src.path.join("NOTICE")).unwrap();
+    let mut ws = load_workspace(&src.manifest()).unwrap();
+    let out = TempDir::new("license-links");
+    assert!(matches!(
+        pack_workspace(&ws, &[], &out.path, None),
+        Err(ShedError::SymlinkNotAllowed { .. })
+    ));
+    fs::remove_file(src.path.join("NOTICE")).unwrap();
+    ws.root_package
+        .as_mut()
+        .unwrap()
+        .exclude
+        .push("LICENSE".into());
+    assert!(matches!(
+        pack_workspace(&ws, &[], &out.path, None),
+        Err(ShedError::ExcludedRequiredFile { .. })
+    ));
+}
+
+#[test]
+fn path_dependency_never_borrows_the_consumer_license() {
+    let src = TempDir::new("path-license");
+    write_minimal_workspace(&src);
+    let root = fs::read_to_string(src.manifest())
+        .unwrap()
+        .replace(r#"["civil", "pdf"]"#, r#"["pdf"]"#);
+    src.write("Shed.toml", &root);
+    let pdf = fs::read_to_string(src.path.join("pdf/Shed.toml"))
+        .unwrap()
+        .replace(
+            r#"source = "workspace""#,
+            r#"source = "path", path = "../civil""#,
+        );
+    src.write("pdf/Shed.toml", &pdf);
+    let ws = load_workspace(&src.manifest()).unwrap();
+    let out = TempDir::new("external-license");
+    assert!(
+        matches!(pack_workspace(&ws, &[], &out.path, None), Err(ShedError::UnexpectedSourceFile { ref package_id, .. }) if package_id == "acme/civil")
+    );
+    src.write("civil/LICENSE", "Dependency license");
+    let report = pack_workspace(&ws, &[], &out.path, None).unwrap();
+    for pkg in report.lock.packages {
+        let bytes = fs::read(out.path.join(&pkg.archive)).unwrap();
+        let files = parse_canonical_tar(&bytes, &pkg.archive).unwrap();
+        let expected = if pkg.id == "acme/civil" {
+            "Dependency license"
+        } else {
+            "Fixture license"
+        };
+        assert_eq!(files["LICENSE"], expected.as_bytes());
+    }
 }

@@ -43,6 +43,7 @@ rattle_library(name = "answer", visibility = ["//visibility:public"])
 /// A simple Bazel Rattle library under `dir` ("" for the repository root).
 fn fixture(dir: &str) -> TempDir {
     let src = TempDir::new("fixture");
+    src.write("LICENSE", "Fixture license");
     src.write(".bazelversion", "9.3.1\n");
     src.write(
         "MODULE.bazel",

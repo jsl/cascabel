@@ -6,6 +6,8 @@
 //! - Explicitly preserves unapproved contract status (e.g. `shed/civil` stays
 //!   `candidate-unreviewed` with `contract_approved = false`).
 
+mod legal;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path};
@@ -561,6 +563,7 @@ fn build_workspace_bundle(
 }
 
 /// Collect the deterministic real Rattle source set for a package:
+/// - license and attribution files from the package and its declaring workspace
 /// - `Shed.toml`
 /// - `CONTRACTS.lock` (only when `contracts.status = "locked"`, validated strictly)
 /// - `src/**/*.rt` (or `source_root`'s parent dir `.rt` files)
@@ -786,6 +789,7 @@ pub fn collect_package_sources(
         }
     }
 
+    legal::collect(pkg, &mut files)?;
     Ok(files)
 }
 

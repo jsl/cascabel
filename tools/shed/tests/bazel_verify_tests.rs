@@ -120,6 +120,7 @@ fn write_seven_pkg_fixture(
     csv_status: &str,
     money_status: &str,
 ) {
+    root.write("LICENSE", "Fixture license");
     root.write(".bazelversion", &format!("{}\n", PINNED_BAZEL));
     // These synthetic packages use a mock lock checker alongside mock Bazel.
     // review_tests exercises the real checker with the Money source.

@@ -87,6 +87,32 @@ Replay installs the package as a workspace member and preserves the toolchain
 and policy in the lock. The short form always sets `candidate-unreviewed`. A successful replay checks the
 archive. It grants no approval, and `shed verify` will refuse this candidate.
 
+## License and notice files
+
+Keep the `license` field in `Shed.toml` and include the actual license
+text in the package directory or its declaring workspace root. For example,
+a dual-licensed library can ship `LICENSE-MIT` and `LICENSE-APACHE`.
+Keep any upstream `NOTICE` alongside them.
+
+New packs and publication previews require at least one nonempty license
+file per package. Shed recognizes `LICENSE`, `LICENCE` and `COPYING` and
+preserves `NOTICE`, `COPYRIGHT` and `THIRD-PARTY-NOTICES`. Common names
+are case insensitive. Plain files, `.txt`, `.md`, `.rst` and names such
+as `LICENSE-Apache-2.0` work. Path and registry dependencies must supply
+their own texts. They cannot inherit a consuming application's license.
+
+Shed includes matching files from both roots at the archive top level.
+Identical files with the same name appear once. Conflicting names, symlinks,
+excluded legal files and empty texts stop packaging. Inspect the file list
+with `shed publish --dry-run`. Other layouts such as nested `LICENSES/`
+directories require manual handling before distribution. Check that every
+applicable license, copyright and attribution notice is present and that
+the declared expression matches the terms. Shed does not interpret them.
+
+Adding these files changes the archive and source tree digests. Repack
+into a fresh directory with a new lock. Keep old archives paired with their
+original locks for offline replay. Review the new digests before distribution.
+
 ## Package names and migration
 
 Use `shed/xlsx` in package declarations and `--root` arguments. The same

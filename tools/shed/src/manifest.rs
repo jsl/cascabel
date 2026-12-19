@@ -177,6 +177,9 @@ pub struct PackageManifest {
     pub abs_dir: PathBuf,
     pub manifest_rel_path: String,
     pub(crate) expanded: Option<Vec<u8>>,
+    // Only actual workspace members inherit root license and attribution files.
+    // A path or registry dependency must never borrow its consumer's terms.
+    pub(crate) legal_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,6 +345,9 @@ pub(crate) fn load_workspace_content(
 
     let root_package = if has_package {
         let mut pkg = parse_package_sections(&table, &root_dir, &segments, &manifest_display)?;
+        if !segments.is_empty() {
+            pkg.legal_root = Some(root_dir.clone());
+        }
         if short {
             pkg.expanded = Some(toml::to_string(&table)
                 .map_err(|err| ShedError::Serialize { message: err.to_string() })?.into_bytes());
@@ -405,7 +411,8 @@ pub(crate) fn load_workspace_content(
             }
             normalized_members.push(posix);
 
-            let pkg = load_member_manifest(&root_dir, &segs)?;
+            let mut pkg = load_member_manifest(&root_dir, &segs)?;
+            pkg.legal_root = Some(root_dir.clone());
             if let Some(first_dir) = id_dirs.get(&pkg.id) {
                 return Err(ShedError::DuplicatePackageId {
                     id: pkg.id.clone(),
@@ -622,6 +629,7 @@ fn parse_package_sections(
         abs_dir,
         manifest_rel_path: manifest_display.to_string(),
         expanded: None,
+        legal_root: None,
     })
 }
 
@@ -1909,6 +1917,7 @@ pub(crate) fn parse_archived_package_manifest(
         abs_dir: PathBuf::new(),
         manifest_rel_path: manifest_display.to_string(),
         expanded: None,
+        legal_root: None,
     })
 }
 
