@@ -141,6 +141,9 @@ impl Drop for ByteLease {
     }
 }
 
+/// Upper bound between disconnect checks while a request waits for its worker. An integer:
+/// a `Duration` constant needs `const_eval` in the verified build.
+const DISCONNECT_CHECK_MS: u64 = 1;
 // On a one-request socket, retire queued work on reset or peer shutdown.
 fn gone(socket: &TcpStream) -> bool {
     match socket.peek(&mut [0u8; 1]) {
@@ -158,7 +161,7 @@ fn receive(mut pending: Poll, socket: &TcpStream) -> Option<Response> {
                     ticket.disconnect();
                     return None;
                 }
-                thread::sleep(Duration::from_millis(1));
+                ticket.slot.settle(Instant::now() + Duration::from_millis(DISCONNECT_CHECK_MS));
                 pending = ticket.poll();
             }
         }
@@ -462,6 +465,8 @@ where S: Send + Sync + 'static, T: Transport + Send + 'static,
             if let Some(io) = transport {
                 s.handle(io, &monitor, id, &live, peer.ip(), &*p);
             }
+            // The accept loop keeps a duplicate descriptor until it reaps this thread. Send FIN now.
+            let _ = monitor.shutdown(Shutdown::Write);
         });
         match spawned {
             Ok(worker) => connections.push(Connection { socket, worker, streaming,

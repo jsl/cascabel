@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 enum State {
     Waiting,
@@ -18,8 +18,28 @@ enum State {
 
 pub(crate) struct Slot {
     state: Mutex<State>,
+    /// Signalled after a worker publishes `Ready`, so a waiting transport thread needs no sleep.
+    /// Shared so the worker can release its slot reference before it signals: capacity counts
+    /// live slots, and a reply the transport has already collected must not still occupy one.
+    settled: Arc<Condvar>,
     deadline: Instant,
     used: Arc<AtomicUsize>,
+}
+
+impl Slot {
+    /// Blocks until a response is published, the slot is retired, `limit` or the deadline passes.
+    /// It may return early. The caller still decides through `Pending::poll`.
+    pub(crate) fn settle(&self, limit: Instant) {
+        let limit = if self.deadline < limit { self.deadline } else { limit };
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if !matches!(*state, State::Waiting | State::Running) { return; }
+            let now = Instant::now();
+            if now >= limit { return; }
+            let left: Duration = limit - now;
+            state = self.settled.wait_timeout(state, left).unwrap().0;
+        }
+    }
 }
 
 impl Drop for Slot {
@@ -116,7 +136,9 @@ impl Shared {
                 *state = State::Ready(response);
             }
             drop(state);
+            let settled = slot.settled.clone();
             drop(slot);
+            settled.notify_all();
             wake();
         }
     }
@@ -171,7 +193,8 @@ impl Dispatch {
         }
         self.shared.used.fetch_add(1, Ordering::SeqCst);
         let slot = Arc::new(Slot {
-            state: Mutex::new(State::Waiting), deadline, used: self.shared.used.clone(),
+            state: Mutex::new(State::Waiting), settled: Arc::new(Condvar::new()), deadline,
+            used: self.shared.used.clone(),
         });
         q.requests.push_back(Work { request, slot: slot.clone() });
         drop(q);

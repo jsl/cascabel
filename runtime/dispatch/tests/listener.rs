@@ -1,12 +1,26 @@
 // Loopback only. The single-key test journal exercises post-commit reply loss.
-use cascabel::{Cx, Error, Router, Response};
-use cascabel_dispatch::listener::{Limits, serve};
+// DISPATCH_LISTENER_PORT picks the port (default 0, ephemeral). DISPATCH_LISTENER_GATE=1 serves
+// through serve_bounded_with_gate with a pass-through gate that answers GET /probe itself.
+use cascabel::{Cx, Error, Request, Router, Response};
+use cascabel_dispatch::listener::{Budgets, Limits, RequestGate, serve, serve_bounded_with_gate};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
 use std::time::Duration;
 use std::io::Write;
 
 struct State { stop: Arc<AtomicBool>, hits: AtomicUsize, journal: String }
+
+struct Gate { executed: Arc<AtomicUsize> }
+
+impl RequestGate for Gate {
+    fn probe(&self, req: &Request) -> Option<Response> {
+        if req.path == "/probe" { Some(Response::new(204)) } else { None }
+    }
+    fn execute(&self, dispatch_fn: &mut dyn FnMut() -> Option<Response>) -> Option<Response> {
+        self.executed.fetch_add(1, Ordering::SeqCst);
+        dispatch_fn()
+    }
+}
 
 fn slow(_: &Cx, _: &State) -> Result<Response, Error> {
     std::thread::sleep(Duration::from_millis(600));
@@ -35,17 +49,28 @@ fn main() {
         .public_get("/large", |_, _| Ok(Response::new(200).body(vec![0;8192])))
         .public_get("/stop", |_, app| { app.stop.store(true, Ordering::SeqCst); Ok(Response::new(200)) })
         .public_post("/commit", write).build().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = std::env::var("DISPATCH_LISTENER_PORT").unwrap_or("0".to_string());
+    let listener = TcpListener::bind(format!("127.0.0.1:{}", port)).unwrap();
     println!("{}", listener.local_addr().unwrap().port());
     let limits = Limits { connections: 8, handshakes: 3, streams: 1, workers: 2, requests: 3,
         reply_bytes: 4096, request_timeout: Duration::from_millis(300),
         transport_timeout: Duration::from_secs(2), grace: Duration::from_secs(2) };
+    let gated = std::env::var("DISPATCH_LISTENER_GATE").map_or(false, |v| v == "1");
+    let budgets = Budgets { max_per_peer_connections: 8, max_request_bytes: 65536,
+        max_aggregate_request_bytes: 262144 };
+    let executed = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate { executed: executed.clone() });
     let drained = if args.len() == 4 {
         let config = cascabel_tls::ServerConfig::from_pem_files(&args[2], &args[3]).unwrap();
-        serve(listener, router, state, limits, stop, move |tcp|
-            cascabel_tls::accept(tcp, &config, &cascabel_tls::Limits::standard()).ok(), |r, _| r)
+        let wrap = move |tcp| cascabel_tls::accept(tcp, &config, &cascabel_tls::Limits::standard()).ok();
+        if gated { serve_bounded_with_gate(listener, router, state, limits, budgets, stop, wrap, |r, _| r, gate) }
+        else { serve(listener, router, state, limits, stop, wrap, |r, _| r) }
+    } else if gated {
+        serve_bounded_with_gate(listener, router, state, limits, budgets, stop, Some, |r, _| r, gate)
     } else {
         serve(listener, router, state, limits, stop, Some, |r, _| r)
     };
     assert!(drained.unwrap());
+    // Every dispatched request went through the gate; probes did not.
+    assert!(gated == (executed.load(Ordering::SeqCst) > 0));
 }

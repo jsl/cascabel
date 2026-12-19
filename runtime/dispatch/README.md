@@ -58,9 +58,13 @@ and wrapped listener entry points retain their existing behavior.
 The accept loop caps connection threads and concurrent wrapping before spawn.
 One duplicate descriptor per connection permits deadline shutdown without
 targeting a recycled descriptor. One socket serves one request. A peer write
-shutdown counts as disconnect. Workers enforce the reply limit before queueing
-a completed response. The bound applies per ordinary reply, including headers,
-after the handler returns. Handler allocations and streaming frames have
+shutdown counts as disconnect. A waiting connection wakes when its worker
+publishes the reply, checks for disconnect at least every 1 ms, and shuts down
+its write side once the reply is written. An idle accept loop still sleeps
+1 ms between attempts, so a new connection can wait up to 1 ms to be accepted.
+Workers enforce the reply limit before queueing a completed response. The
+bound applies per ordinary reply, including headers, after the handler returns.
+Handler allocations and streaming frames have
 separate budgets. Stream admission is limited independently. Size the
 connection cap for idle streams, handshakes and ordinary requests together.
 
@@ -75,3 +79,6 @@ Run `runtime/dispatch/check-listeners.sh` on Linux. The loopback fixture uses
 a single-key file journal solely to check retry after a timed-out reply and
 process restart. Run `check-integrated.sh` and the command suite separately
 for the scoped database path. The listener suite uses temporary TLS credentials.
+It runs over TCP and TLS, each with and without a gate, bounds reply and close
+wakeups, and checks admission at capacity with the server on one CPU. Set
+`DISPATCH_TEST_PORTS=A-B` to keep it on assigned loopback ports.
