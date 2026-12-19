@@ -12,7 +12,7 @@ use cascabel::{
 use cascabel_api::{ApiDecl, EndpointDecl, FieldDecl, FieldType, HttpMethod};
 use cascabel_authz::{Hmac, Policy, Target, authorize};
 use cascabel_deploy_shell::{BackupConfig, restore_backup, sqlite_backup_with};
-use cascabel_files::{Digest, Kind, UploadDecl, Uploads, receive};
+use cascabel_files::{Boundary, Digest, Kind, UploadDecl, Uploads, receive_with_boundary};
 use cascabel_production::{
     ProductionConfig, ProductionPlan, TransportMode, serve_supervised_production,
 };
@@ -241,13 +241,13 @@ fn routes() -> (Router<App>, Policy, String) {
             let uploads = Uploads::new(&[UploadDecl::private(b"file", &[Kind::Pdf], 4096)])
                 .ok()
                 .unwrap();
-            let mut files = receive(
-                &uploads,
-                cx.header("content-type").unwrap_or("").as_bytes(),
-                &cx.request().body,
-            )
-            .map_err(|_| Error::bad_request("file"))?
-            .into_files();
+            let boundary = cx
+                .multipart_boundary()
+                .and_then(Boundary::new)
+                .ok_or_else(|| Error::bad_request("file"))?;
+            let mut files = receive_with_boundary(&uploads, &boundary, &cx.request().body)
+                .map_err(|_| Error::bad_request("file"))?
+                .into_files();
             let file = files
                 .pop()
                 .ok_or_else(|| Error::bad_request("missing file"))?;

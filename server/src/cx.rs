@@ -35,6 +35,9 @@ pub struct Cx {
     verified_sessions: bool,
     /// The router's second-factor gate binding (`SecureBuilder::second_factor_gate`), if any.
     second_factor_gate: Option<u64>,
+    /// Decoded RFC 2046 multipart boundary parsed once by the router for unsafe-method
+    /// `multipart/form-data` requests, shared between CSRF verification and handlers.
+    multipart_boundary: Option<Vec<u8>>,
 }
 
 /// What a session start rests on. Only `Cx::mint` reads it, and only `Cx`'s entry points make
@@ -63,6 +66,7 @@ impl Cx {
             client_ip,
             verified_sessions: false,
             second_factor_gate: None,
+            multipart_boundary: None,
         }
     }
 
@@ -384,6 +388,17 @@ impl Cx {
 
     pub fn method(&self) -> &Method {
         &self.request.method
+    }
+
+    /// Set by the router after parsing `Content-Type` once for CSRF and multipart consumers.
+    pub(crate) fn set_multipart_boundary(&mut self, boundary: Option<Vec<u8>>) {
+        self.multipart_boundary = boundary;
+    }
+
+    /// The decoded RFC 2046 multipart boundary parsed once by the router for an
+    /// unsafe-method `multipart/form-data` request (shared with CSRF verification).
+    pub fn multipart_boundary(&self) -> Option<&[u8]> {
+        self.multipart_boundary.as_deref()
     }
 
     /// The raw (encoded) path.

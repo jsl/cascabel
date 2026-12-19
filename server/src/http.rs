@@ -269,6 +269,21 @@ pub fn validate_host_header(headers: &[(String, String)]) -> Result<(), Error> {
     }
 }
 
+/// Validates that an HTTP header list contains at most one `Content-Type` header.
+/// Duplicates (case-insensitive, including identical values) are rejected with 400.
+pub fn validate_content_type_header(headers: &[(String, String)]) -> Result<(), Error> {
+    let mut seen = false;
+    for (key, _) in headers.iter() {
+        if key.eq_ignore_ascii_case("content-type") {
+            if seen {
+                return Err(Error::bad_request("duplicate Content-Type header"));
+            }
+            seen = true;
+        }
+    }
+    Ok(())
+}
+
 /// Parses a whole request held in memory, as the server does over a socket.
 pub fn parse_request(bytes: &[u8], body_limit: usize) -> Result<Request, Error> {
     let end = match crate::pure::find_head_end(bytes) {
@@ -283,6 +298,7 @@ pub fn parse_request(bytes: &[u8], body_limit: usize) -> Result<Request, Error> 
     let head = parse_head(&bytes[..end])?;
     let length = body_length(&head, body_limit)?;
     validate_host_header(&head.headers)?;
+    validate_content_type_header(&head.headers)?;
     if bytes.len() - end < length {
         return Err(Error::bad_request("incomplete request body"));
     }

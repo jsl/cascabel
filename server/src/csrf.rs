@@ -20,30 +20,73 @@ use crate::content::Form;
 pub const HEADER: &str = "x-cascabel-csrf";
 
 /// The body's kind, from its `Content-Type`.
-enum Kind {
+pub(crate) enum BodyKind {
     Urlencoded,
     Multipart(Vec<u8>),
     Other,
 }
 
-fn kind_of(content_type: &str) -> Kind {
-    let lower = content_type.to_ascii_lowercase();
-    let essence = lower.split(';').next().unwrap_or("").trim().to_string();
-    if essence == "application/x-www-form-urlencoded" {
-        return Kind::Urlencoded;
+impl BodyKind {
+    pub(crate) fn into_multipart_boundary(self) -> Option<Vec<u8>> {
+        match self {
+            BodyKind::Multipart(boundary) => Some(boundary),
+            _ => None,
+        }
     }
-    if essence == "multipart/form-data" {
-        for param in content_type.split(';').skip(1) {
-            let param = param.trim();
-            if param.len() > 9 && param[..9].eq_ignore_ascii_case("boundary=") {
-                let value = param[9..].trim_matches('"');
-                if !value.is_empty() && value.len() <= 70 {
-                    return Kind::Multipart(value.as_bytes().to_vec());
+}
+
+/// RFC 2046 §5.1.1 multipart boundary check: 1..=70 bytes of `bchars`, not ending in space.
+pub(crate) fn is_rfc2046_boundary(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 70 {
+        return false;
+    }
+    if bytes[bytes.len() - 1] == b' ' {
+        return false;
+    }
+    bytes.iter().all(|&b| {
+        matches!(
+            b,
+            b'0'..=b'9'
+                | b'A'..=b'Z'
+                | b'a'..=b'z'
+                | b'\''
+                | b'('
+                | b')'
+                | b'+'
+                | b'_'
+                | b','
+                | b'-'
+                | b'.'
+                | b'/'
+                | b':'
+                | b'='
+                | b'?'
+                | b' '
+        )
+    })
+}
+
+/// Parses `Content-Type` into a `BodyKind` for CSRF handling and multipart dispatch.
+/// Preserves existing `application/x-www-form-urlencoded` detection; parses
+/// `multipart/form-data` via `shed_media_type::ContentType::parse` and validates its
+/// decoded `boundary` against RFC 2046 §5.1.1.
+pub(crate) fn parse_body_kind(content_type: &str) -> BodyKind {
+    let essence = content_type.split(';').next().unwrap_or("").trim();
+    if essence.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+        return BodyKind::Urlencoded;
+    }
+    if essence.eq_ignore_ascii_case("multipart/form-data") {
+        if let Ok(ct) = shed_media_type::ContentType::parse(content_type.as_bytes()) {
+            if ct.is_essence(b"multipart", b"form-data") {
+                if let Some(boundary) = ct.boundary() {
+                    if is_rfc2046_boundary(boundary) {
+                        return BodyKind::Multipart(boundary.to_vec());
+                    }
                 }
             }
         }
     }
-    Kind::Other
+    BodyKind::Other
 }
 
 fn split_segments(body: &[u8]) -> Vec<Vec<u8>> {
@@ -124,11 +167,10 @@ fn part_name(head: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// The token in a body: the first `_csrf` field of a urlencoded body (decoded as `Form`
-/// does), or the content of the first multipart part named `_csrf`.
-pub fn token_from_body(content_type: &str, body: &[u8]) -> Option<String> {
-    match kind_of(content_type) {
-        Kind::Urlencoded => {
+/// The token in a body, given a pre-parsed `BodyKind`.
+pub(crate) fn token_from_body_with(kind: &BodyKind, body: &[u8]) -> Option<String> {
+    match kind {
+        BodyKind::Urlencoded => {
             for segment in split_segments(body) {
                 if cascabel_csrf::names_field(&segment) {
                     let form = Form::parse(&segment).ok()?;
@@ -137,8 +179,8 @@ pub fn token_from_body(content_type: &str, body: &[u8]) -> Option<String> {
             }
             None
         }
-        Kind::Multipart(boundary) => {
-            for part in parts(body, &boundary)? {
+        BodyKind::Multipart(boundary) => {
+            for part in parts(body, boundary)? {
                 if part.name.as_deref() == Some(cascabel_csrf::FIELD) {
                     let (a, b) = part.content;
                     return Some(String::from_utf8_lossy(&body[a..b]).to_string());
@@ -146,17 +188,21 @@ pub fn token_from_body(content_type: &str, body: &[u8]) -> Option<String> {
             }
             None
         }
-        Kind::Other => None,
+        BodyKind::Other => None,
     }
 }
 
-/// The body without its `_csrf` field: every urlencoded segment whose decoded key is
-/// `_csrf` (`cascabel_csrf::strip_segments`), every multipart part named `_csrf`. Other
-/// bodies are returned as they are.
-pub fn strip_body(content_type: &str, body: Vec<u8>) -> Vec<u8> {
-    match kind_of(content_type) {
-        Kind::Urlencoded => join_segments(&cascabel_csrf::strip_segments(&split_segments(&body))),
-        Kind::Multipart(boundary) => match parts(&body, &boundary) {
+/// The token in a body: the first `_csrf` field of a urlencoded body (decoded as `Form`
+/// does), or the content of the first multipart part named `_csrf`.
+pub fn token_from_body(content_type: &str, body: &[u8]) -> Option<String> {
+    token_from_body_with(&parse_body_kind(content_type), body)
+}
+
+/// The body without its `_csrf` field, given a pre-parsed `BodyKind`.
+pub(crate) fn strip_body_with(kind: &BodyKind, body: Vec<u8>) -> Vec<u8> {
+    match kind {
+        BodyKind::Urlencoded => join_segments(&cascabel_csrf::strip_segments(&split_segments(&body))),
+        BodyKind::Multipart(boundary) => match parts(&body, boundary) {
             Some(all) => {
                 let mut out = Vec::with_capacity(body.len());
                 let mut from = 0;
@@ -171,8 +217,15 @@ pub fn strip_body(content_type: &str, body: Vec<u8>) -> Vec<u8> {
             }
             None => body,
         },
-        Kind::Other => body,
+        BodyKind::Other => body,
     }
+}
+
+/// The body without its `_csrf` field: every urlencoded segment whose decoded key is
+/// `_csrf` (`cascabel_csrf::strip_segments`), every multipart part named `_csrf`. Other
+/// bodies are returned as they are.
+pub fn strip_body(content_type: &str, body: Vec<u8>) -> Vec<u8> {
+    strip_body_with(&parse_body_kind(content_type), body)
 }
 
 /// The page with the session's token in it: a hidden `_csrf` input as the first child of

@@ -209,6 +209,7 @@ fn read_request_bounded<T: Transport>(
     };
     let _ = total_bytes;
     cascabel::http::validate_host_header(&head.headers)?;
+    cascabel::http::validate_content_type_header(&head.headers)?;
     let mut body: Vec<u8> = buffer[end..].to_vec();
     if body.len() > length {
         body.truncate(length);

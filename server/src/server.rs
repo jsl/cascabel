@@ -252,6 +252,7 @@ pub fn read_request<T: Transport>(stream: &mut T, body_limit: usize) -> Result<R
     let head = http::parse_head(&buffer[..end])?;
     let length = http::body_length(&head, body_limit)?;
     http::validate_host_header(&head.headers)?;
+    http::validate_content_type_header(&head.headers)?;
     let mut body: Vec<u8> = buffer[end..].to_vec();
     if body.len() > length {
         body.truncate(length);

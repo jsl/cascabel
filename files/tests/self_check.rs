@@ -10,8 +10,8 @@
 
 use cascabel_files::{
     blob_dir, blob_path, boundary_of, content_disposition, display_name, download_headers, encode, is_field_name,
-    next_part, parse, receive, sniff, temp_path, Boundary, DeclError, Digest, Field, Kind, KindSet, Limits, Refusal,
-    Root, Step, UploadDecl, UploadError, Uploads, Visibility, ALL_KINDS, MB,
+    next_part, parse, receive, receive_with_boundary, sniff, temp_path, Boundary, DeclError, Digest, Field, Kind,
+    KindSet, Limits, Refusal, Root, Step, UploadDecl, UploadError, Uploads, Visibility, ALL_KINDS, MB,
 };
 
 struct Checks {
@@ -353,6 +353,7 @@ fn check_boundaries(c: &mut Checks) {
     for b in bad.iter() {
         c.check(Boundary::new(b).is_none(), &format!("boundary refused {:?}", s(b)));
     }
+    let b71_dup = format!("multipart/form-data; boundary={}; boundary=ok", "b".repeat(71));
     let cts: Vec<(&[u8], Option<&[u8]>)> = vec![
         (b"multipart/form-data; boundary=abc", Some(b"abc")),
         (b"Multipart/Form-Data; BOUNDARY=abc", Some(b"abc")),
@@ -361,6 +362,8 @@ fn check_boundaries(c: &mut Checks) {
         (b"multipart/form-data", None),
         (b"multipart/form-data; boundary=", None),
         (b"multipart/form-data; boundary=a; boundary=b", None),
+        (b"multipart/form-data; boundary=\"\"; boundary=ok", None),
+        (b71_dup.as_bytes(), None),
         (b"multipart/mixed; boundary=abc", None),
         (b"multipart/form-datax; boundary=abc", None),
         (b"text/plain; boundary=abc", None),
@@ -824,6 +827,18 @@ fn check_decls(c: &mut Checks) {
         }
         Err(e) => c.check(false, &format!("good upload refused {}", e.code())),
     }
+    match receive_with_boundary(&u, &b, &ok) {
+        Ok(r) => {
+            c.check(r.files().len() == 2 && r.fields().len() == 1, "receive_with_boundary: two files and one field");
+            c.check(r.files()[0].kind().name() == "pdf" && r.files()[0].field() == b"receipt", "receive_with_boundary: receipt is pdf");
+        }
+        Err(e) => c.check(false, &format!("receive_with_boundary refused {}", e.code())),
+    }
+    let wrong_b = boundary(b"other");
+    c.check(
+        upload_code(receive_with_boundary(&u, &wrong_b, &ok)) == "files.multipart.no_opening",
+        "receive_with_boundary: mismatched boundary refused",
+    );
     let cases: Vec<(Vec<u8>, &[u8], &str, &str)> = vec![
         (ok.clone(), b"text/plain", "files.multipart.content_type", "not multipart"),
         (enc(vec![Field::file(b"other", b"x.pdf", &pdf)]), ct, "files.upload.unknown_field", "undeclared file field"),

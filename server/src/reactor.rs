@@ -546,24 +546,27 @@ fn step_http_read<S>(conn: &mut Conn, app: &App<S>, conn_id: u64, now: Instant) 
                                     Err(err) => Action::Complete(Err(err)),
                                     Ok(length) => match http::validate_host_header(&head.headers) {
                                         Err(err) => Action::Complete(Err(err)),
-                                        Ok(()) => {
-                                            let mut body = buf[end..].to_vec();
-                                            if body.len() >= length {
-                                                tail = body.split_off(length);
-                                                let head_only = head.method == http::Method::Head;
-                                                let req = Request {
-                                                    method: head.method,
-                                                    path: head.path,
-                                                    query: head.query,
-                                                    headers: head.headers,
-                                                    body,
-                                                    peer: conn.peer,
-                                                };
-                                                Action::Complete(Ok((req, head_only)))
-                                            } else {
-                                                Action::ToBody(head, body, length)
+                                        Ok(()) => match http::validate_content_type_header(&head.headers) {
+                                            Err(err) => Action::Complete(Err(err)),
+                                            Ok(()) => {
+                                                let mut body = buf[end..].to_vec();
+                                                if body.len() >= length {
+                                                    tail = body.split_off(length);
+                                                    let head_only = head.method == http::Method::Head;
+                                                    let req = Request {
+                                                        method: head.method,
+                                                        path: head.path,
+                                                        query: head.query,
+                                                        headers: head.headers,
+                                                        body,
+                                                        peer: conn.peer,
+                                                    };
+                                                    Action::Complete(Ok((req, head_only)))
+                                                } else {
+                                                    Action::ToBody(head, body, length)
+                                                }
                                             }
-                                        }
+                                        },
                                     },
                                 },
                             },
@@ -991,5 +994,70 @@ fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::
                 close_conn(ep_u32, &mut conns, id);
             }
         }
+    }
+}
+
+/// Self-check helper exercising `step_http_read` directly with duplicate `Content-Type`
+/// headers, `Expect: 100-continue`, and `Content-Length: 10`: verifies immediate 400 close
+/// (`Phase::WritingClose`) without transitioning to `Phase::ReadingBody` or reading the body.
+pub(crate) fn self_check_dup_content_type() -> bool {
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(_) => return false,
+    };
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    let mut client = match TcpStream::connect(addr) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let (server_stream, peer) = match listener.accept() {
+        Ok(pair) => pair,
+        Err(_) => return false,
+    };
+    if server_stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let head = b"POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Type: text/plain\r\nExpect: 100-continue\r\nContent-Length: 10\r\n\r\n";
+    if client.write_all(head).is_err() {
+        return false;
+    }
+    let wake_raw = match sys_ok(linux::eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
+        Ok(fd) => fd,
+        Err(_) => return false,
+    };
+    let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(wake_raw as RawFd) });
+    let fd = server_stream.as_raw_fd() as u32;
+    let now = Instant::now();
+    let mut conn = Conn {
+        wake,
+        stream: server_stream,
+        peer: Some(peer.ip()),
+        fd,
+        interest: EPOLLIN,
+        phase: Phase::ReadingHead {
+            buf: Vec::new(),
+            deadline: now + Duration::from_secs(READ_TIMEOUT_SECS),
+        },
+    };
+    let router = match Router::<()>::public().build() {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    let app = App { router, state: std::sync::RwLock::new(()) };
+    let closed = step_http_read(&mut conn, &app, 1, now);
+    if closed {
+        return false;
+    }
+    match &conn.phase {
+        Phase::WritingClose { out, .. } => {
+            let text = String::from_utf8_lossy(out);
+            text.starts_with("HTTP/1.1 400 ")
+                && text.contains("duplicate Content-Type")
+                && !text.contains("100 Continue")
+        }
+        _ => false,
     }
 }

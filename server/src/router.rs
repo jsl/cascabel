@@ -635,11 +635,17 @@ struct ErrorFormat {
     negotiated_accept: bool,
 }
 
+fn has_duplicate_content_type(request: &Request) -> bool {
+    http::validate_content_type_header(&request.headers).is_err()
+}
+
 fn error_format_for(request: &Request) -> ErrorFormat {
     if request.path.as_bytes().starts_with(b"/_cascabel/rpc/") {
         return ErrorFormat { json: true, negotiated_accept: false };
     }
-    if content_type_essence(request.header("content-type")).eq_ignore_ascii_case("application/json") {
+    if !has_duplicate_content_type(request)
+        && content_type_essence(request.header("content-type")).eq_ignore_ascii_case("application/json")
+    {
         return ErrorFormat { json: true, negotiated_accept: false };
     }
     let json = match select_accept(request, &["text/html", "application/json"]) {
@@ -663,7 +669,8 @@ fn accept_wants_binary(request: &Request) -> bool {
 }
 
 fn wants_binary_proc(request: &Request) -> bool {
-    content_type_essence(request.header("content-type")).eq_ignore_ascii_case(RECORD_CONTENT_TYPE)
+    (!has_duplicate_content_type(request)
+        && content_type_essence(request.header("content-type")).eq_ignore_ascii_case(RECORD_CONTENT_TYPE))
         || accept_wants_binary(request)
 }
 
@@ -1108,6 +1115,7 @@ impl<S> Router<S> {
     fn dispatch(&self, request: Request, state: &RwLock<S>, l0: &Level0, token: &mut Option<String>, fmt: ErrorFormat) -> Result<Response, Error> {
         let mut request = request;
         self.check_host(&request)?;
+        http::validate_content_type_header(&request.headers)?;
         let path = request.path.clone();
         let path_bytes = path.as_bytes();
         // Encoded slashes and dot segments are refused before matching, so
@@ -1199,12 +1207,18 @@ impl<S> Router<S> {
         };
         // CSRF (crate::csrf): the token is read from the header or the body, the `_csrf` field
         // is stripped from every unsafe-method body before anything else sees it, and a
-        // request from a live session must carry its session's token.
+        // request from a live session must carry its session's token. For `multipart/form-data`,
+        // the decoded boundary is parsed once here and passed into `Cx` for handlers.
+        let mut multipart_boundary: Option<Vec<u8>> = None;
         if !route.method.is_safe() {
-            let content_type = request.header("content-type").unwrap_or("").to_string();
-            let from_body = crate::csrf::token_from_body(&content_type, &request.body);
+            let body_kind = match request.header("content-type") {
+                Some(ct) => crate::csrf::parse_body_kind(ct),
+                None => crate::csrf::BodyKind::Other,
+            };
+            let from_body = crate::csrf::token_from_body_with(&body_kind, &request.body);
             let body = std::mem::take(&mut request.body);
-            request.body = crate::csrf::strip_body(&content_type, body);
+            request.body = crate::csrf::strip_body_with(&body_kind, body);
+            multipart_boundary = body_kind.into_multipart_boundary();
             if let (Some(access), Some(identity)) = (&self.access, &identity) {
                 if !route.skip_csrf {
                     let presented = request.header(crate::csrf::HEADER).map(|t| t.to_string()).or(from_body);
@@ -1236,6 +1250,7 @@ impl<S> Router<S> {
         let client = crate::client_ip::client_ip(request.peer, &forwarded, &self.trusted_proxies);
         drop(forwarded);
         let mut cx = Cx::new(request, params);
+        cx.set_multipart_boundary(multipart_boundary);
         cx.set_client_ip(client);
         if let Some(access) = &self.access {
             cx.set_access(access.clone(), identity);

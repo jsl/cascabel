@@ -207,12 +207,14 @@ pub fn boundary_of(content_type: &[u8]) -> Option<Boundary> {
         None => return None,
     };
     let mut found: Option<Boundary> = None;
+    let mut seen = false;
     let mut twice = false;
     for p in params.iter() {
         if same(p.name.as_slice(), b"boundary") {
-            if found.is_some() {
+            if seen {
                 twice = true;
             }
+            seen = true;
             found = Boundary::new(p.value.as_slice());
         }
     }

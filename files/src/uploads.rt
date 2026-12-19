@@ -356,19 +356,15 @@ pub fn accept(d: &UploadDecl, part: &Part, buf: &[u8]) -> Result<Accepted, Uploa
     })
 }
 
-/// Reads a whole request body against the declarations: the boundary from
-/// `content_type`, the parts within `uploads.limits()`, every file part checked by
-/// `accept` against its field's declaration, every plain part within the declared room.
+/// Reads a whole request body against the declarations using a pre-parsed `Boundary`:
+/// the parts within `uploads.limits()`, every file part checked by `accept` against its
+/// field's declaration, every plain part within the declared room.
 /// A declared field that came with no file (a browser sends an empty part when none was
 /// chosen) is simply absent.
 #[total]
-pub fn receive(uploads: &Uploads, content_type: &[u8], body: &[u8]) -> Result<Received, UploadError> {
-    let b = match boundary_of(content_type) {
-        Some(b) => b,
-        None => return Err(UploadError::Multipart(Refusal::BadContentType)),
-    };
+pub fn receive_with_boundary(uploads: &Uploads, boundary: &Boundary, body: &[u8]) -> Result<Received, UploadError> {
     let limits = uploads.limits();
-    let parts = match parse(body, &b, &limits) {
+    let parts = match parse(body, boundary, &limits) {
         Ok(p) => p,
         Err(r) => return Err(UploadError::Multipart(r)),
     };
@@ -419,4 +415,15 @@ pub fn receive(uploads: &Uploads, content_type: &[u8], body: &[u8]) -> Result<Re
         }
     }
     Ok(Received { files, fields })
+}
+
+/// Reads a whole request body against the declarations: the boundary from
+/// `content_type`, then `receive_with_boundary`.
+#[total]
+pub fn receive(uploads: &Uploads, content_type: &[u8], body: &[u8]) -> Result<Received, UploadError> {
+    let b = match boundary_of(content_type) {
+        Some(b) => b,
+        None => return Err(UploadError::Multipart(Refusal::BadContentType)),
+    };
+    receive_with_boundary(uploads, &b, body)
 }

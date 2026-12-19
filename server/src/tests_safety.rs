@@ -106,6 +106,8 @@ pub fn self_check() -> Vec<String> {
     second_factor_gate(&mut c);
     csrf(&mut c);
     accept_and_vary(&mut c);
+    singleton_content_type(&mut c);
+    multipart_boundary_sharing(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -876,4 +878,468 @@ fn accept_and_vary(c: &mut Checks) {
         .header(HeaderName::CacheControl, hv("public, max-age=60"))
         .header(HeaderName::CacheControl, hv("no-store"));
     c.ok("is_cacheable_for_vary: second CC no-store -> false", !multi_cc.is_cacheable_for_vary());
+}
+
+// ---------------------------------------------------------------- 7. D1 singleton Content-Type
+
+struct SliceTransport<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> std::io::Read for SliceTransport<'a> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = &self.data[self.pos..];
+        let n = left.len().min(buf.len());
+        buf[..n].copy_from_slice(&left[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl<'a> std::io::Write for SliceTransport<'a> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> crate::server::Transport for SliceTransport<'a> {
+    fn set_read_timeout(&self, _timeout: Option<std::time::Duration>) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn set_write_timeout(&self, _timeout: Option<std::time::Duration>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn count_and_echo(cx: &Cx, state: &mut App, _a: &Allowed, _o: &mut Outbox) -> Result<Response, Error> {
+    state.count += 1;
+    Ok(Response::plain_text(&s(&cx.request().body)))
+}
+
+fn count_and_ok(_cx: &Cx, state: &App) -> Result<Response, Error> {
+    Ok(Response::plain_text(&format!("count={}", state.count)))
+}
+
+fn singleton_content_type(c: &mut Checks) {
+    // 1. Wire HTTP parser (http::parse_request + server::read_request).
+    let wire_cases: Vec<(&str, &[u8], Option<u16>, &str)> = vec![
+        (
+            "wire dup differing CT",
+            b"POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
+            Some(400),
+            "duplicate Content-Type",
+        ),
+        (
+            "wire dup identical json CT",
+            b"POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+            Some(400),
+            "duplicate Content-Type",
+        ),
+        (
+            "wire dup identical text CT",
+            b"POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n\r\nx",
+            Some(400),
+            "duplicate Content-Type",
+        ),
+        (
+            "wire dup case-variant CT",
+            b"POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\ncontent-type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
+            Some(400),
+            "duplicate Content-Type",
+        ),
+        (
+            "wire single CT accepted",
+            b"POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+            None,
+            "",
+        ),
+        (
+            "wire dup Host beats dup CT",
+            b"POST /x HTTP/1.1\r\nHost: localhost\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
+            Some(400),
+            "duplicate Host",
+        ),
+    ];
+    for (name, raw, want_status, want_msg) in wire_cases {
+        let pr = crate::http::parse_request(raw, 1024);
+        let mut tr = SliceTransport { data: raw, pos: 0 };
+        let rr = crate::server::read_request(&mut tr, 1024);
+        match want_status {
+            None => {
+                c.ok(&format!("{name} (parse_request)"), pr.is_ok());
+                c.ok(&format!("{name} (read_request)"), rr.is_ok());
+            }
+            Some(st) => {
+                let p_ok = match pr {
+                    Err(e) => e.status() == st && e.client_text().contains(want_msg),
+                    Ok(_) => false,
+                };
+                let r_ok = match rr {
+                    Err(e) => e.status() == st && e.client_text().contains(want_msg),
+                    Ok(_) => false,
+                };
+                c.ok(&format!("{name} (parse_request)"), p_ok);
+                c.ok(&format!("{name} (read_request)"), r_ok);
+            }
+        }
+    }
+
+    // 2. Router::handle checks.
+    let state = RwLock::new(App { count: 0 });
+    let router = Router::<App>::secure(test_access())
+        .public_post_read("/login", sign_in_page)
+        .public_get("/get", count_and_ok)
+        .post_for("/notes", Guard::new("note", "create"), count_and_echo)
+        .public_post_read("/_cascabel/rpc/fake", echo_public)
+        .duplex("/ws", |_, _| Err(Error::forbidden()))
+        .build()
+        .expect("d1 router");
+    let login = router.handle(Request::new(Method::Post, "/login").with_header("Host", "localhost"), &state);
+    let session = session_pair(&login);
+
+    let is_json = |r: &Response| r.header_value(HeaderName::ContentType).as_deref() == Some("application/json");
+    let is_plain = |r: &Response| r.header_value(HeaderName::ContentType).as_deref() == Some("text/plain; charset=utf-8");
+
+    // Duplicate differing & identical Content-Type on CSRF-protected POST (no CSRF token):
+    // must return 400 BEFORE CSRF (not 403) and WITHOUT invoking handler.
+    let dup_pairs = [
+        ("differing", "application/json", "text/plain"),
+        ("identical json", "application/json", "application/json"),
+        ("identical form", "application/x-www-form-urlencoded", "application/x-www-form-urlencoded"),
+    ];
+    for (label, ct1, ct2) in dup_pairs {
+        let req = Request::new(Method::Post, "/notes")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("Content-Type", ct1)
+            .with_header("content-type", ct2)
+            .with_body(b"a=1");
+        let r = router.handle(req, &state);
+        c.ok(
+            &format!("router POST CSRF dup CT ({label}) -> 400 before CSRF"),
+            r.status == 400 && s(&r.body).contains("duplicate Content-Type"),
+        );
+    }
+    // GET and RPC path with duplicate Content-Type -> 400.
+    let r = router.handle(
+        Request::new(Method::Get, "/get")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "text/plain")
+            .with_header("Content-Type", "text/plain"),
+        &state,
+    );
+    c.ok("router GET dup CT -> 400", r.status == 400 && s(&r.body).contains("duplicate Content-Type"));
+
+    let r = router.handle(
+        Request::new(Method::Post, "/_cascabel/rpc/fake")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", crate::proc::RECORD_CONTENT_TYPE)
+            .with_header("Content-Type", "application/json")
+            .with_body(b"x"),
+        &state,
+    );
+    c.ok("router RPC dup CT -> 400 JSON", r.status == 400 && is_json(&r));
+
+    // Verify handler was never invoked on any duplicate Content-Type request.
+    let invoked = state.read().map(|st| st.count).unwrap_or(99);
+    c.ok("router dup CT never invokes handler", invoked == 0);
+
+    // Error format negotiation on duplicate Content-Type: json + text/plain.
+    let r = router.handle(
+        Request::new(Method::Post, "/notes")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("Content-Type", "application/json")
+            .with_header("Content-Type", "text/plain")
+            .with_body(b"{}"),
+        &state,
+    );
+    c.ok(
+        "router dup CT (json + text/plain), absent Accept -> 400 text/plain + Vary: Accept",
+        r.status == 400 && is_plain(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"),
+    );
+
+    let r = router.handle(
+        Request::new(Method::Post, "/notes")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("Content-Type", "application/json")
+            .with_header("Content-Type", "text/plain")
+            .with_header("Accept", "application/json")
+            .with_body(b"{}"),
+        &state,
+    );
+    c.ok(
+        "router dup CT (json + text/plain), Accept: application/json -> 400 JSON + Vary: Accept",
+        r.status == 400 && is_json(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"),
+    );
+
+    // Host checks take precedence over duplicate Content-Type.
+    let r = router.handle(
+        Request::new(Method::Get, "/get")
+            .with_header("Host", "localhost")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json")
+            .with_header("Content-Type", "text/plain"),
+        &state,
+    );
+    c.ok("router dup Host + dup CT -> 400 duplicate Host", r.status == 400 && s(&r.body).contains("duplicate Host"));
+
+    let r = router.handle(
+        Request::new(Method::Get, "/get")
+            .with_header("Host", "evil.example")
+            .with_header("Content-Type", "application/json")
+            .with_header("Content-Type", "text/plain"),
+        &state,
+    );
+    c.ok("router disallowed Host + dup CT -> 421 Host error", r.status == 421);
+
+    // Endpoint::Duplex stricter rules preserved on single Content-Type requests,
+    // while duplicate Content-Type is rejected with 400 before Duplex 403.
+    let r = router.handle(
+        Request::new(Method::Get, "/ws")
+            .with_header("Host", "localhost")
+            .with_header("Origin", "http://evil.example")
+            .with_header("Content-Type", "application/json")
+            .with_header("Content-Type", "text/plain")
+            .with_body(b"hi"),
+        &state,
+    );
+    c.ok("duplex dup CT -> 400 before Duplex 403", r.status == 400 && s(&r.body).contains("duplicate Content-Type"));
+
+    // HEAD with duplicate Content-Type -> 400.
+    let r = router.handle(
+        Request::new(Method::Head, "/get")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "text/plain")
+            .with_header("content-type", "text/plain"),
+        &state,
+    );
+    c.ok("router HEAD dup CT -> 400", r.status == 400 && s(&r.body).contains("duplicate Content-Type"));
+
+    // Reactor step_http_read wire test: duplicate Content-Type + Expect: 100-continue + Content-Length: 10
+    // transitions directly to WritingClose 400 without reading body or sending 100 Continue.
+    c.ok("reactor step_http_read dup CT -> 400 close without body read", crate::reactor::self_check_dup_content_type());
+
+    let r = router.handle(
+        Request::new(Method::Get, "/ws")
+            .with_header("Host", "localhost")
+            .with_header("Origin", "http://localhost")
+            .with_header("Content-Type", "text/plain")
+            .with_body(b"hi"),
+        &state,
+    );
+    c.ok("duplex single CT + non-empty body -> 403", r.status == 403);
+
+    let r = router.handle(
+        Request::new(Method::Get, "/ws?a=1")
+            .with_header("Host", "localhost")
+            .with_header("Origin", "http://localhost")
+            .with_header("Content-Type", "text/plain"),
+        &state,
+    );
+    c.ok("duplex single CT + query -> 403", r.status == 403);
+
+    let r = router.handle(
+        Request::new(Method::Get, "/ws")
+            .with_header("Host", "localhost")
+            .with_header("Origin", "http://evil.example")
+            .with_header("Content-Type", "text/plain"),
+        &state,
+    );
+    c.ok("duplex single CT + bad origin -> 403", r.status == 403);
+}
+
+// ---------------------------------------------------------------- 8. D4 shared multipart boundary parsing
+
+fn report_boundary_and_body(cx: &Cx, _s: &mut App, _a: &Allowed, _o: &mut Outbox) -> Result<Response, Error> {
+    let b = cx
+        .multipart_boundary()
+        .map(|bytes| s(bytes))
+        .unwrap_or_else(|| "<none>".to_string());
+    Ok(Response::plain_text(&format!("boundary=[{}]\n{}", b, s(&cx.request().body))))
+}
+
+fn report_boundary_public(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    let b = cx
+        .multipart_boundary()
+        .map(|bytes| s(bytes))
+        .unwrap_or_else(|| "<none>".to_string());
+    Ok(Response::plain_text(&format!("boundary=[{}]\n{}", b, s(&cx.request().body))))
+}
+
+fn multipart_body_for(boundary: &str, token: &str) -> Vec<u8> {
+    format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{t}\r\n--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary,
+        t = token
+    )
+    .into_bytes()
+}
+
+fn multipart_boundary_sharing(c: &mut Checks) {
+    let state = RwLock::new(App { count: 0 });
+    let router = Router::<App>::secure(test_access())
+        .public_post_read("/login", sign_in_page)
+        .post_for("/upload", Guard::new("note", "create"), report_boundary_and_body)
+        .post_for("/upload-skip-csrf", Guard::new("note", "create"), report_boundary_and_body)
+        .dangerously_skip_csrf("/upload-skip-csrf")
+        .public_post_read("/upload-anon", report_boundary_public)
+        .public_get("/upload-get", report_boundary_public)
+        .build()
+        .expect("d4 router");
+    let login = router.handle(Request::new(Method::Post, "/login").with_header("Host", "localhost"), &state);
+    let session = session_pair(&login);
+    let token = router
+        .access()
+        .and_then(|a| {
+            a.identify(
+                &Request::new(Method::Get, "/").with_header("Cookie", &session),
+                crate::access::now_seconds(),
+            )
+            .map(|i| a.csrf_token(&i))
+        })
+        .unwrap_or_default();
+
+    let b70 = "B".repeat(70);
+    let b71 = "B".repeat(71);
+
+    // Valid RFC 2046 §5.1.1 boundaries: accepted, `_csrf` stripped, `cx.multipart_boundary()` matches.
+    let valid_cases: Vec<(&str, String, &str)> = vec![
+        ("basic token", "multipart/form-data; boundary=abc123".to_string(), "abc123"),
+        ("case-preserved param/essence", "Multipart/Form-Data; BOUNDARY=AbC-123".to_string(), "AbC-123"),
+        ("quoted internal space", "multipart/form-data; boundary=\"a b\"".to_string(), "a b"),
+        ("quoted leading space", "multipart/form-data; boundary=\" abc\"".to_string(), " abc"),
+        ("quoted-pair decoded", "multipart/form-data; boundary=\"a\\-b\"".to_string(), "a-b"),
+        ("valid extra charset param", "multipart/form-data; charset=utf-8; boundary=x".to_string(), "x"),
+        ("quoted RFC 2046 separators", "multipart/form-data; boundary=\"a'()+_,-./:=?b\"".to_string(), "a'()+_,-./:=?b"),
+        ("exact 70-byte boundary", format!("multipart/form-data; boundary={}", b70), b70.as_str()),
+    ];
+    for (label, ct, expected_boundary) in valid_cases {
+        let body = multipart_body_for(expected_boundary, &token);
+        let req = Request::new(Method::Post, "/upload")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("Content-Type", &ct)
+            .with_body(&body);
+        let r = router.handle(req, &state);
+        let text = s(&r.body);
+        let want_prefix = format!("boundary=[{}]\n", expected_boundary);
+        c.ok(
+            &format!("multipart valid ({label}): 200, shared boundary, _csrf stripped"),
+            r.status == 200
+                && text.starts_with(&want_prefix)
+                && !text.contains("_csrf")
+                && !text.contains(&token)
+                && text.contains("hello"),
+        );
+    }
+
+    // Rejected boundaries: CSRF `_csrf` part NOT accepted (403 on session route),
+    // and on anonymous route `cx.multipart_boundary()` is None and body is NOT stripped.
+    let dup_71 = format!("multipart/form-data; boundary={}; boundary=ok", b71);
+    let rejected_cases: Vec<(&str, &str, &str)> = vec![
+        ("missing boundary", "multipart/form-data", "ok"),
+        ("duplicate boundary", "multipart/form-data; boundary=a; boundary=b", "b"),
+        ("identical duplicate boundary", "multipart/form-data; boundary=abc; boundary=abc", "abc"),
+        ("duplicate empty first", "multipart/form-data; boundary=\"\"; boundary=ok", "ok"),
+        ("duplicate 71-byte first", dup_71.as_str(), "ok"),
+        ("unsupported extra param", "multipart/form-data; foo=bar; boundary=x", "x"),
+        ("quoted semicolon", "multipart/form-data; boundary=\"a;b\"", "a;b"),
+        ("trailing space", "multipart/form-data; boundary=\"abc \"", "abc "),
+        ("71-byte boundary", "multipart/form-data; boundary=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", b71.as_str()),
+        ("unterminated quote", "multipart/form-data; boundary=\"unterminated", "unterminated"),
+        ("empty quote", "multipart/form-data; boundary=\"\"", "ok"),
+        ("quoted embedded quote", "multipart/form-data; boundary=\"a\\\"b\"", "a\"b"),
+        ("wrong subtype", "multipart/mixed; boundary=abc", "abc"),
+    ];
+    for (label, ct, body_boundary) in rejected_cases {
+        let body = multipart_body_for(body_boundary, &token);
+        let r_sess = router.handle(
+            Request::new(Method::Post, "/upload")
+                .with_header("Host", "localhost")
+                .with_header("Cookie", &session)
+                .with_header("Content-Type", ct)
+                .with_body(&body),
+            &state,
+        );
+        c.ok(&format!("multipart rejected ({label}): session POST -> 403"), r_sess.status == 403);
+
+        let r_anon = router.handle(
+            Request::new(Method::Post, "/upload-anon")
+                .with_header("Host", "localhost")
+                .with_header("Content-Type", ct)
+                .with_body(&body),
+            &state,
+        );
+        let text = s(&r_anon.body);
+        let expected_body = format!("boundary=[<none>]\n{}", s(&body));
+        c.ok(
+            &format!("multipart rejected ({label}): anon POST has None boundary and unstripped body"),
+            r_anon.status == 200 && text == expected_body,
+        );
+    }
+
+    // POST multipart on dangerously_skip_csrf route: boundary is set and _csrf is still stripped.
+    let skip_body = multipart_body_for("skipB", &token);
+    let r = router.handle(
+        Request::new(Method::Post, "/upload-skip-csrf")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("Content-Type", "multipart/form-data; boundary=skipB")
+            .with_body(&skip_body),
+        &state,
+    );
+    let text = s(&r.body);
+    c.ok(
+        "multipart skip_csrf: boundary set and _csrf stripped",
+        r.status == 200 && text.starts_with("boundary=[skipB]\n") && !text.contains("_csrf") && !text.contains(&token) && text.contains("hello"),
+    );
+
+    // Valid POST multipart on unauthenticated route: boundary is set and _csrf is stripped.
+    let anon_body = multipart_body_for("anonB", "tok");
+    let r = router.handle(
+        Request::new(Method::Post, "/upload-anon")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "multipart/form-data; boundary=anonB")
+            .with_body(&anon_body),
+        &state,
+    );
+    let text = s(&r.body);
+    c.ok(
+        "multipart anon valid: boundary set and _csrf stripped",
+        r.status == 200 && text.starts_with("boundary=[anonB]\n") && !text.contains("_csrf") && text.contains("hello"),
+    );
+
+    // Safe method (GET) with multipart Content-Type: cx.multipart_boundary() is None.
+    let r = router.handle(
+        Request::new(Method::Get, "/upload-get")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "multipart/form-data; boundary=abc"),
+        &state,
+    );
+    c.ok(
+        "multipart safe GET: boundary is None",
+        r.status == 200 && s(&r.body).starts_with("boundary=[<none>]\n"),
+    );
+
+    // Direct unit checks for public API & RFC 2046 validator.
+    c.ok("is_rfc2046_boundary: 70 bytes ok", crate::csrf::is_rfc2046_boundary(b70.as_bytes()));
+    c.ok("is_rfc2046_boundary: 71 bytes rejected", !crate::csrf::is_rfc2046_boundary(b71.as_bytes()));
+    c.ok("is_rfc2046_boundary: trailing space rejected", !crate::csrf::is_rfc2046_boundary(b"a "));
+    c.ok("is_rfc2046_boundary: internal space ok", crate::csrf::is_rfc2046_boundary(b"a b"));
+    c.ok("is_rfc2046_boundary: semicolon rejected", !crate::csrf::is_rfc2046_boundary(b"a;b"));
+    c.ok(
+        "token_from_body rejects quoted semicolon",
+        crate::csrf::token_from_body("multipart/form-data; boundary=\"a;b\"", &multipart_body_for("a;b", "tok")).is_none(),
+    );
+    c.ok(
+        "token_from_body accepts quoted internal space",
+        crate::csrf::token_from_body("multipart/form-data; boundary=\"a b\"", &multipart_body_for("a b", "tok")).as_deref()
+            == Some("tok"),
+    );
 }
