@@ -1,0 +1,41 @@
+//! The CUDA driver adapter (c/rattle_cuda.c) as gpu_cuda calls it. Every contract below is an
+//! AXIOM under a verdict: no proof checks foreign code, and no host proof covers a GPU kernel.
+//!
+//! - No CUDA pointer crosses into Rattle: a device, buffer or module is a u64 HANDLE ID that the
+//!   C side validates on every call (RCU_E_HANDLE for 0, stale, forged or wrong-kind ids).
+//! - Host bytes cross only as slices (C gets pointer + length) and are bounds-checked in C.
+//! - No float crosses the ABI: f32 parameters are passed as their bits in a `&[u32]`.
+//! - Out-parameters are `&mut` integers, always written.
+
+use std::ffi::c_int;
+
+pub const RCU_OK: c_int = 0;
+pub const RCU_E_NO_DRIVER: c_int = 1;
+pub const RCU_E_NO_DEVICE: c_int = 2;
+pub const RCU_E_HANDLE: c_int = 3;
+pub const RCU_E_SIZE: c_int = 4;
+pub const RCU_E_ARG: c_int = 5;
+pub const RCU_E_LIMIT: c_int = 6;
+pub const RCU_E_CUDA: c_int = 7;
+pub const RCU_E_PTX: c_int = 8;
+
+unsafe extern "C" {
+    pub safe fn rcu_driver_version(version: &mut i32) -> c_int;
+    pub safe fn rcu_open(ordinal: i32, device: &mut u64) -> c_int;
+    pub safe fn rcu_device_name(device: u64, out: &mut [u8]) -> usize
+        ensures { result ≤ length out.old }
+    ;
+    pub safe fn rcu_device_info(device: u64, cc_major: &mut i32, cc_minor: &mut i32, total: &mut u64) -> c_int;
+    pub safe fn rcu_close(device: u64) -> c_int;
+    pub safe fn rcu_buffer_alloc(device: u64, bytes: u64, buffer: &mut u64) -> c_int;
+    pub safe fn rcu_buffer_free(buffer: u64) -> c_int;
+    pub safe fn rcu_buffer_write(buffer: u64, offset: u64, src: &[u8]) -> c_int;
+    pub safe fn rcu_buffer_read(buffer: u64, offset: u64, dst: &mut [u8]) -> c_int;
+    pub safe fn rcu_module_load(device: u64, ptx: &[u8], module: &mut u64) -> c_int;
+    pub safe fn rcu_bgr_to_chw_rgb_u8(module: u64, src: u64, w: u32, h: u32, stride: u32, dst: u64) -> c_int;
+    pub safe fn rcu_bgr_to_chw_rgb_f32(module: u64, src: u64, w: u32, h: u32, stride: u32, scale_bias_bits: &[u32], dst: u64) -> c_int;
+    pub safe fn rcu_last_cuda_error() -> c_int;
+    pub safe fn rcu_last_jit_log(out: &mut [u8]) -> usize
+        ensures { result ≤ length out.old }
+    ;
+}

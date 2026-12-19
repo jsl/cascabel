@@ -1,0 +1,22 @@
+# PROPOSAL, NOT AN ACTIVE MANIFEST. Shed does not package foreign code yet: under the current pure-only policy
+# `shed verify` rejects kind = "foreign-ffi" (that rejection is intended and must stay), and no Bazel target
+# //gpu/cuda:gpu_cuda exists. This file records what the manifest would say once foreign packaging is supported;
+# rename it to Shed.toml only together with a real, independently buildable adapter target. See README "Packaging".
+schema = 1
+
+[package]
+id = "cascabel-adapters/gpu-cuda"
+crate_name = "gpu_cuda"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "foreign-ffi"
+source_root = "src/lib.rs"
+bazel_target = "//gpu/cuda:gpu_cuda"
+rattle_std = true
+exclude = []   # the build needs c/, src/, check/, fixtures/ and scripts/ (see README "Packaging")
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "none"
+
+[dependencies]
