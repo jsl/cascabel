@@ -10,6 +10,10 @@ pub fn offline(c: &mut Checks) {
     c.ok(page::lookup("public", "directory", &["bad name".to_string()]).is_none(), "lookup identifier");
     c.ok(page::lookup("public", "directory", &["label".to_string()]).is_some_and(|q| q.ends_with(" = $1 LIMIT 2")), "lookup bound");
     let fields = vec!["owner_id".to_string(), "revision".to_string()];
+    c.ok(page::append_returning_sql("public", "journal", &fields, "sequence")
+        .is_some_and(|sql| sql.ends_with(" DO NOTHING RETURNING \"sequence\"")), "quoted identity");
+    c.ok(page::append_returning_sql("public", "journal", &fields, "bad name").is_none(),
+        "invalid identity refused");
     c.ok(page::lock_name("example:", &[17;16]).as_deref() ==
         Some("example:11111111-1111-1111-1111-111111111111"), "canonical per-stream lock");
     c.ok(page::lock_name("", &[17;16]).is_none(), "namespace required");
@@ -60,6 +64,7 @@ pub fn fixture(c: &mut Checks) {
         None => { c.fail("page configuration missing".to_string()); return; }
     };
     native(&pg, c);
+    origins(&pg, c);
     versioned(&pg, c);
     batches(&pg, c);
     let key = [17u8; 16];
@@ -162,6 +167,26 @@ fn native(pg: &PgBackend, c: &mut Checks) {
         ("parent_id", Nullable(PageType::Uuid)),
         ("label", Required(PageType::Text)),
     ];
+    let widths = [
+        ("id", Required(PageType::Uuid)),
+        ("low", Required(PageType::Int2)),
+        ("high", Required(PageType::Int2)),
+    ];
+    let id = [93u8; 16];
+    let limits = [V::Uuid(&id), V::Int2(i16::MIN), V::Int2(i16::MAX)];
+    c.ok(matches!(pg.insert_native("widths", &widths, &[V::Uuid(&id), V::Int4(0), V::Int2(1)]),
+        Err(DbError::Misuse(_))), "no implicit int4 to int2 narrowing");
+    let wrong = [
+        ("id", Required(PageType::Uuid)),
+        ("low", Required(PageType::Int4)),
+        ("high", Required(PageType::Int2)),
+    ];
+    c.ok(matches!(pg.insert_native("widths", &wrong, &[V::Uuid(&id), V::Int4(0), V::Int2(1)]),
+        Err(DbError::Corrupt(_))), "smallint column rejects integer declaration");
+    c.ok(pg.insert_native("widths", &widths, &limits).is_ok(), "signed smallint insert");
+    c.ok(matches!(pg.lookup("widths", "id", LookupKey::Uuid(&id), &widths[1..]),
+        Ok(Some(row)) if matches!(row.as_slice(), [_, Value::Int(-32768), Value::Int(32767)])),
+        "signed smallint bounds round trip");
     let metric = [
         ("measurement_id", Required(PageType::Uuid)),
         ("counter", Required(PageType::Int8)),
@@ -370,4 +395,41 @@ fn batches(pg: &PgBackend, c: &mut Checks) {
     c.ok(matches!(stage(pg, 57, 2, "3", "journal", "other_summary"),
         Err(AppendError::ProjectionMismatch)) && visible(pg, 57, 2, "2"),
         "stale projection rolls back append");
+}
+
+fn origins(pg: &PgBackend, c: &mut Checks) {
+    use db_postgres::{Column::Required, NativeValue as V, LookupKey};
+    let key = [97u8; 16];
+    let fields = [
+        ("owner_id", Required(PageType::Uuid)), ("revision", Required(PageType::Int4)),
+        ("data", Required(PageType::Jsonb)),
+    ];
+    let view = [
+        ("owner_id", Required(PageType::Uuid)), ("revision", Required(PageType::Int4)),
+        ("first_seq", Required(PageType::Int8)),
+    ];
+    let create = |expected: i32, log: &str| {
+        let a = [V::Uuid(&key), V::Int4(expected + 1), V::Jsonb("1")];
+        let b = [V::Uuid(&key), V::Int4(expected + 2), V::Jsonb("2")];
+        let state = [V::Uuid(&key), V::Int4(expected + 2), V::FirstIdentity];
+        pg.stage_versioned("origin:", &key, expected, VersionedRelation { table: log, fields: &fields },
+            &[&a, &b], VersionedRelation { table: "origins", fields: &view }, &state)
+    };
+    let read = || pg.read_page("journal", &[("owner_id", PageType::Uuid),
+        ("revision", PageType::Int4), ("sequence", PageType::Int8)], &key, 0, 4);
+    let lookup = || pg.lookup("origins", "owner_id", LookupKey::Uuid(&key), &view[1..]);
+    c.ok(matches!(create(0, "summary"), Err(AppendError::Database(DbError::Corrupt(_)))), "no generated identity refused");
+    c.ok(create(0, "journal").is_ok_and(|pending| pending.rollback().is_ok()), "origin rollback");
+    c.ok(read().is_ok_and(|rows| rows.is_empty()) && matches!(lookup(), Ok(None)), "origin rollback invisible");
+    c.ok(create(0, "journal").is_ok_and(|pending| pending.commit().is_ok()), "project first identity");
+    c.ok(matches!(create(0, "journal"), Err(AppendError::Conflict)), "duplicate origin conflicts");
+    c.ok(matches!(create(2, "journal"), Err(AppendError::Database(DbError::Misuse(_)))), "origin cannot be replaced on update");
+    let exact = match (read(), lookup()) {
+        (Ok(rows), Ok(Some(view))) if rows.len() == 2 =>
+            matches!((rows[0].as_slice(), rows[1].as_slice(), view.as_slice()),
+                ([_, Value::Int(1), Value::Int(first)], [_, Value::Int(2), Value::Int(second)],
+                 [_, Value::Int(2), Value::Int(projected)]) if first != second && first == projected),
+        _ => false,
+    };
+    c.ok(exact, "first generated identity preserved across multi-row append");
 }

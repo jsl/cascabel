@@ -230,3 +230,13 @@ pub fn project_sql(schema: &str, table: &str, fields: &[String], create: bool) -
     sql.push_str(&db_schema::usize_text(fields.len() + 1));
     Some(sql)
 }
+
+/// Only the first append in a new stream may request a generated identity.
+#[total]
+pub fn append_returning_sql(schema: &str, table: &str, fields: &[String], identity: &str) -> Option<String> {
+    if !valid(identity) { return None; }
+    let mut sql = append_sql(schema, table, fields)?;
+    sql.push_str(" RETURNING ");
+    push_ident(&mut sql, identity);
+    Some(sql)
+}

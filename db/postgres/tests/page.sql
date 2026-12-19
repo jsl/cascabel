@@ -69,4 +69,6 @@ CREATE TABLE cbt_pages.other_journal (LIKE cbt_pages.journal INCLUDING ALL);
 CREATE TABLE cbt_pages.other_summary (LIKE cbt_pages.summary INCLUDING ALL);
 CREATE TABLE cbt_pages.unsafe_journal (LIKE cbt_pages.journal INCLUDING IDENTITY);
 CREATE TABLE cbt_pages.unsafe_summary (LIKE cbt_pages.summary);
+CREATE TABLE cbt_pages.widths (id uuid PRIMARY KEY, low smallint NOT NULL, high smallint NOT NULL);
+CREATE TABLE cbt_pages.origins (owner_id uuid PRIMARY KEY, revision integer NOT NULL, first_seq bigint NOT NULL);
 COMMIT;

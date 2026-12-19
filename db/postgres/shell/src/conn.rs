@@ -559,6 +559,7 @@ pub enum PageType {
     Uuid,
     Jsonb,
     TimestampTz,
+    Int2,
     Int4,
     Int8,
     Varchar,
@@ -573,6 +574,7 @@ impl PageType {
             Self::Uuid => page::UUID,
             Self::Jsonb => page::JSONB,
             Self::TimestampTz => page::TIMESTAMPTZ,
+            Self::Int2 => value::OID_INT2,
             Self::Int4 => value::OID_INT4,
             Self::Int8 => value::OID_INT8,
             Self::Varchar => value::OID_VARCHAR,
@@ -725,11 +727,14 @@ impl PgSnapshot<'_> {
 /// A binary parameter for an explicitly declared PostgreSQL column.
 /// TimestampTz uses finite microseconds relative to the PostgreSQL epoch.
 pub enum NativeValue<'a> {
+    /// Only for a new versioned projection. Copy the first log row's bigint identity.
+    FirstIdentity,
     Null,
     Uuid(&'a [u8; 16]),
     Jsonb(&'a str),
     Bool(bool),
     TimestampTz(i64),
+    Int2(i16),
     Int4(i32),
     Int8(i64),
     Text(&'a str),
@@ -754,6 +759,7 @@ impl Column {
             (PageType::Bool, NativeValue::Bool(v)) => Ok(Value::Blob(vec![if *v { 1 } else { 0 }])),
             (PageType::TimestampTz, NativeValue::TimestampTz(t))
                 if *t != i64::MIN && *t != i64::MAX => Ok(Value::Int(*t)),
+            (PageType::Int2, NativeValue::Int2(n)) => Ok(Value::Blob(n.to_be_bytes().to_vec())),
             (PageType::Int4, NativeValue::Int4(n)) => Ok(Value::Blob(n.to_be_bytes().to_vec())),
             (PageType::Int8, NativeValue::Int8(n)) => Ok(Value::Int(*n)),
             (PageType::Text, NativeValue::Text(s)) | (PageType::Varchar, NativeValue::Varchar(s))
@@ -879,7 +885,7 @@ impl VersionedRelation<'_> {
         Ok(self.fields.iter().map(|(name, _)| name.to_string()).collect())
     }
 
-    fn bind_row(&self, sql: &str, key: &[u8; 16], version: i32, row: &[NativeValue])
+    fn bind_row(&self, sql: &str, key: &[u8; 16], version: i32, row: &[NativeValue], identity: Option<usize>)
         -> Result<Step, DbError>
     {
         if row.len() != self.fields.len() || !matches!(row,
@@ -890,7 +896,12 @@ impl VersionedRelation<'_> {
         let mut params = Vec::new();
         let mut types = Vec::new();
         for ((_, field), value) in self.fields.iter().zip(row.iter()) {
-            params.push(field.bind(value)?);
+            if identity == Some(params.len()) {
+                // Filled from RETURNING before the projection can be submitted.
+                params.push(Value::Null);
+            } else {
+                params.push(field.bind(value)?);
+            }
             types.push(field.native_type().0.oid());
         }
         Ok(Step::with(sql, params, types))
@@ -922,7 +933,17 @@ impl PgBackend {
             .ok_or_else(|| misuse("invalid append declaration"))?;
         let project = page::project_sql(schema, projection.table, &view_names, expected == 0)
             .ok_or_else(|| misuse("invalid projection declaration"))?;
-        let mut view = projection.bind_row(&project, key, head, state)?;
+        let mut identity = None;
+        for (i, value) in state.iter().enumerate() {
+            if matches!(value, NativeValue::FirstIdentity) {
+                if expected != 0 || identity.is_some() ||
+                    !matches!(projection.fields.get(i), Some((_, Column::Required(PageType::Int8)))) {
+                    return Err(misuse("expected one required bigint identity on creation").into());
+                }
+                identity = Some(i);
+            }
+        }
+        let mut view = projection.bind_row(&project, key, head, state, identity)?;
         let mut conn = PgConn::open_session(&self.config, &self.addrs, OpenMode::ReadWrite, false)?;
         let metadata = |sql: &str, table: &str|
             Step::with(sql, vec![text(schema), text(table)], vec![OID_TEXT, OID_TEXT]);
@@ -943,13 +964,24 @@ impl PgBackend {
         {
             return Err(DbError::Corrupt("incompatible projection relation".to_string()).into());
         }
+        let first_append = if identity.is_some() {
+            let name = check[4].rows.iter().find_map(|row| match row.as_slice() {
+                [Value::Text(name), Value::Int(oid), Value::Int(1), Value::Int(1), Value::Int(0), Value::Int(-1)]
+                    if *oid == i64::from(value::OID_INT8) =>
+                    Some(name.as_str()),
+                _ => None,
+            }).ok_or_else(|| DbError::Corrupt("missing bigint identity".to_string()))?;
+            Some(page::append_returning_sql(schema, stream.table, &log_names, name)
+                .ok_or_else(|| misuse("invalid identity name"))?)
+        } else { None };
         // Keep the first head check separate so stale callers receive a
         // conflict before later statements can fail. Pipeline the tail in
         // bounded groups, checking all command tags before the projection.
         let mut group = Vec::new();
         let mut bytes: usize = 0;
         for (offset, row) in rows.iter().enumerate() {
-            let step = stream.bind_row(&append, key, expected + offset as i32 + 1, row)?;
+            let sql = if offset == 0 { first_append.as_ref().unwrap_or(&append) } else { &append };
+            let step = stream.bind_row(sql, key, expected + offset as i32 + 1, row, None)?;
             if !compatible(&check[4].rows, stream.fields, &step.params) {
                 return Err(DbError::Corrupt("incompatible stream relation".to_string()).into());
             }
@@ -969,6 +1001,17 @@ impl PgBackend {
                 if result.len() != group.len() || result.iter().any(|out| out.changed != 1) {
                     conn.rollback()?;
                     return Err(AppendError::Conflict);
+                }
+                if offset == 0 {
+                    if let Some(i) = identity {
+                        view.params[i] = match result[0].rows.as_slice() {
+                            [row] => match row.as_slice() {
+                                [Value::Int(id)] => Value::Int(*id),
+                                _ => return Err(DbError::Corrupt("invalid identity".to_string()).into()),
+                            },
+                            _ => return Err(DbError::Corrupt("expected one identity".to_string()).into()),
+                        };
+                    }
                 }
                 group.clear();
                 bytes = 0;

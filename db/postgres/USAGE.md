@@ -341,6 +341,8 @@ and column names outside client control. See tests/page.rs for examples.
 The table must be ordinary, with 1–32 supplied columns and at most one
 omitted identity. Supply every non-identity column, including nullable ones.
 The adapter checks OIDs and nullability under a row-exclusive table lock.
+Use PageType::Int2 with NativeValue::Int2(i16) for smallint columns.
+The adapter rejects implicit narrowing from Int4.
 UUIDs bind as 16 bytes. JSONB binds as version 1 followed by up to 1 MiB of
 UTF-8, validated by PostgreSQL. NativeValue::Null is SQL NULL. A JSONB
 document containing null remains JSON. TimestampTz takes finite PostgreSQL
@@ -357,6 +359,13 @@ and cross-database schema model unchanged.
 Use `PgBackend::stage_versioned` with a stable application namespace, a UUID,
 a nonnegative expected version, two trusted `VersionedRelation` declarations,
 one to 64 consecutive native rows and the complete new projection row.
+For a new stream only (expected version zero), one required bigint projection
+field may use NativeValue::FirstIdentity. The log must have a bigint identity
+column. The first INSERT returns that identity directly to the transaction,
+even when more events follow. Updates supply an explicit value. The marker
+is rejected in ordinary inserts, log rows and updates. Rolled back attempts
+can leave gaps in the PostgreSQL sequence.
+
 Both declarations and row lists start with a required UUID and int4 version.
 The stream needs an immediate unique pair on those fields. The projection
 needs the UUID as its sole primary key. Supply only ordinary tables under
