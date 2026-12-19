@@ -1,0 +1,59 @@
+-- Specs for crate `cascabel_csv`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers, a field is `List ℕ`, a row is `List (List ℕ)` and a table is
+-- `List (List (List ℕ))`. `d` is the delimiter byte. What the verified build checks against
+-- these is in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+
+-- A delimiter is ASCII and is not `"` (34), CR (13) or LF (10).
+abbrev pub delimiter_ok : ℕ → Bool
+delimiter_ok b = ltb b 128 && not (eqb b 34) && not (eqb b 13) && not (eqb b 10)
+
+-- The byte forces quoting: `"`, the delimiter, CR or LF.
+abbrev pub special : ℕ → ℕ → Bool
+special d c = eqb c 34 || eqb c d || eqb c 13 || eqb c 10
+
+abbrev pub has_special : ℕ → List ℕ → Bool
+has_special d [] = false
+has_special d (c ∷ rest) = special d c || has_special d rest
+
+-- Quoted when empty (so "" differs from a missing field) or when a byte is special.
+abbrev pub needs_quotes : ℕ → List ℕ → Bool
+needs_quotes d text = eqb (length text) 0 || has_special d text
+
+-- Inside quotes: each `"` written twice, every other byte unchanged.
+abbrev pub quote_byte : ℕ → List ℕ
+quote_byte c = cond (eqb c 34) (34 ∷ (34 ∷ [])) (c ∷ [])
+
+abbrev pub doubled : List ℕ → List ℕ
+doubled [] = []
+doubled (c ∷ rest) = quote_byte c ++ doubled rest
+
+-- One field as written.
+abbrev pub field : ℕ → List ℕ → List ℕ
+field d text = cond (needs_quotes d text) (34 ∷ (doubled text ++ (34 ∷ []))) text
+
+-- The fields joined by `d`; `first` says no field has been written yet.
+abbrev pub joined : ℕ → Bool → List (List ℕ) → List ℕ
+joined d first [] = []
+joined d first (f ∷ rest) = cond first [] (d ∷ []) ++ (field d f ++ joined d false rest)
+
+-- One record: the joined fields, then CR LF.
+abbrev pub row : ℕ → List (List ℕ) → List ℕ
+row d fields = joined d true fields ++ (13 ∷ (10 ∷ []))
+
+-- A table: its rows, in order.
+abbrev pub table : ℕ → List (List (List ℕ)) → List ℕ
+table d [] = []
+table d (r ∷ rest) = row d r ++ table d rest
+
+-- The UTF-8 byte order mark.
+abbrev pub utf8_bom : List ℕ
+utf8_bom = 239 ∷ (187 ∷ (191 ∷ []))
+
+-- The first byte is `=`, `+`, `-`, `@`, TAB or CR.
+abbrev pub formula_risk : List ℕ → Bool
+formula_risk [] = false
+formula_risk (c ∷ rest) = eqb c 61 || eqb c 43 || eqb c 45 || eqb c 64 || eqb c 9 || eqb c 13

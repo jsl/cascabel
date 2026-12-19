@@ -1,0 +1,37 @@
+-- Loop invariants for crate `cascabel_csv`. What a build checked of them is in
+-- ../PROOF-STATUS.md. Every loop is a `for` over a slice, so none needs a measure.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, [], cond, false, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from Rattle.cascabel_csv.crate.given use
+    has_special-given, push_doubled-given, push_bytes-given, push_row-given, encode-given
+from Rattle.cascabel_csv.specs use has_special as contains_special, doubled, joined, table
+
+abbrev pub has_special {𝓁} : has_special-given {𝓁, _}
+has_special = record {
+  loop-c = λ now. contains_special now.delim now.c-iterator ≡ contains_special now.delim now.field.now;
+}
+
+abbrev pub push_doubled {𝓁} : push_doubled-given {𝓁, _}
+push_doubled = record {
+  loop-c = λ now. now.out.old ++ doubled now.c-iterator ≡ now.args.out.old ++ doubled now.field.now;
+}
+
+abbrev pub push_bytes {𝓁} : push_bytes-given {𝓁, _}
+push_bytes = record {
+  loop-c = λ now. now.out.old ++ now.c-iterator ≡ now.args.out.old ++ now.field.now;
+}
+
+abbrev pub push_row {𝓁} : push_row-given {𝓁, _}
+push_row = record {
+  loop-f = λ now.
+    now.out.old ++ joined now.delim.byte now.first now.f-iterator
+      ≡ now.args.out.old ++ joined now.delim.byte true now.fields.now;
+}
+
+abbrev pub encode {𝓁} : encode-given {𝓁, _}
+encode = record {
+  loop-r = λ now. now.out ++ table now.delim.byte now.r-iterator ≡ table now.delim.byte now.rows.now;
+}

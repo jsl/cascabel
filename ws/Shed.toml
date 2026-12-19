@@ -1,0 +1,19 @@
+schema = 1
+
+[package]
+id = "shed/ws"
+crate_name = "cascabel_ws"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//ws:cascabel_ws"
+rattle_std = true
+exclude = ["tests", "examples", "broken", "scripts"]
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "locked"
+items = 46
+
+[dependencies]

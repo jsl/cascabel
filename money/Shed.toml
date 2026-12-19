@@ -1,0 +1,19 @@
+schema = 1
+
+[package]
+id = "shed/money"
+crate_name = "cascabel_money"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//money:cascabel_money"
+rattle_std = true
+exclude = ["decl", "tests", "examples", "broken", "scripts"]
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "locked"
+items = 122
+
+[dependencies]

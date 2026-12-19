@@ -1,0 +1,21 @@
+schema = 1
+
+[package]
+id = "shed/xlsx"
+crate_name = "cascabel_xlsx"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//xlsx:cascabel_xlsx"
+rattle_std = true
+exclude = ["lists", "tests", "examples", "broken", "scripts"]
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "locked"
+items = 74
+
+[dependencies]
+"shed/civil" = { version = "0.1.0", source = "workspace" }
+"shed/money" = { version = "0.1.0", source = "workspace" }

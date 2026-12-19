@@ -1,0 +1,19 @@
+schema = 1
+
+[package]
+id = "shed/json"
+crate_name = "cascabel_json"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//json:cascabel_json"
+rattle_std = true
+exclude = ["bench", "demo", "tests", "examples", "broken", "scripts"]
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "locked"
+items = 47
+
+[dependencies]

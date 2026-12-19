@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# A tiny report consumer (Rust dialect, crate root src/main.rs): a month of billed work priced
+# with cascabel_money, dated with cascabel_civil, written as a PDF statement (cascabel_pdf) and a
+# workbook (cascabel_xlsx). It depends on those four packages and std only: no server.
+#
+#   bazel build //examples/shed_reports          verified build (deps proved, or it fails)
+#   bazel test //examples/shed_reports:smoke     runs smoke.sh against the built binary
+rattle_binary(
+    name = "shed_reports",
+    deps = [
+        "//civil:cascabel_civil",
+        "//money:cascabel_money",
+        "//pdf:cascabel_pdf",
+        "//xlsx:cascabel_xlsx",
+        "@rattle//library/std",
+    ],
+)
+
+sh_test(
+    name = "smoke",
+    srcs = ["smoke.sh"],
+    args = ["$(rootpath :shed_reports)"],
+    data = [":shed_reports"],
+)

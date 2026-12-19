@@ -1,0 +1,12 @@
+-- Proofs for crate `cascabel_csv`: the default tactic. Loop invariants are in Invariants.antt.
+-- Checked by `bazel build //csv:cascabel_csv` (tools/agent/check csv runs it). No axiom, no
+-- hole, no trusted lemma.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc)

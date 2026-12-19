@@ -1,0 +1,18 @@
+schema = 1
+
+[package]
+id = "shed/civil"
+crate_name = "cascabel_civil"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//civil:cascabel_civil"
+rattle_std = true
+exclude = ["tz", "shell", "tests", "examples", "broken", "scripts"]
+
+[contracts]
+lock = "CONTRACTS.lock"
+status = "candidate-unreviewed"
+
+[dependencies]

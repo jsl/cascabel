@@ -1,0 +1,21 @@
+schema = 1
+
+# Candidate manifest. Its contracts are
+# not locked: `shed verify` with this package as a root is expected to refuse it until a
+# person reviews and adopts a CONTRACTS.lock (see ../docs/contract-tools.md).
+
+[package]
+id = "shed/csv"
+crate_name = "cascabel_csv"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//csv:cascabel_csv"
+rattle_std = true
+exclude = ["tests", "scripts", "broken"]
+
+[contracts]
+status = "candidate-unreviewed"
+
+[dependencies]

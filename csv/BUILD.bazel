@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# cascabel_csv: a delimited-text (CSV) export writer, plain Rattle with contracts (crate root
+# src/lib.rt, specs in specs/, proofs in proofs/). A build proves it; what is proved is in
+# PROOF-STATUS.md. tests/ (the self-check), scripts/ (the Python reader check) and broken/
+# (must-not-compile demos) are not part of the crate.
+rattle_library(
+    name = "cascabel_csv",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

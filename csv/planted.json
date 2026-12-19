@@ -1,0 +1,23 @@
+[
+  {"name": "has_special ignores LF", "file": "src/lib.rt",
+   "old": "        if c == 34 || c == delim || c == 13 || c == 10 {\n            return true;",
+   "new": "        if c == 34 || c == delim || c == 13 {\n            return true;"},
+  {"name": "push_doubled writes a quote once", "file": "src/lib.rt",
+   "old": "        if c == 34 {\n            out.push(34);\n            out.push(34);",
+   "new": "        if c == 34 {\n            out.push(34);"},
+  {"name": "push_field leaves an empty field unquoted", "file": "src/lib.rt",
+   "old": "    if field.len() == 0 || has_special(delim.byte, field) {\n        out.push(34);",
+   "new": "    if has_special(delim.byte, field) {\n        out.push(34);"},
+  {"name": "push_row ends a record with LF only", "file": "src/lib.rt",
+   "old": "    out.push(13);\n    out.push(10);\n}",
+   "new": "    out.push(10);\n}"},
+  {"name": "push_row puts the delimiter before the first field", "file": "src/lib.rt",
+   "old": "        if !first {\n            out.push(delim.byte);",
+   "new": "        if first {\n            out.push(delim.byte);"},
+  {"name": "Delimiter::new accepts a quote", "file": "src/lib.rt",
+   "old": "if byte >= 128 || byte == 34 || byte == 13 || byte == 10 {",
+   "new": "if byte >= 128 || byte == 13 || byte == 10 {"},
+  {"name": "formula_risk misses @", "file": "src/lib.rt",
+   "old": "c == 61 || c == 43 || c == 45 || c == 64 || c == 9 || c == 13",
+   "new": "c == 61 || c == 43 || c == 45 || c == 9 || c == 13"}
+]

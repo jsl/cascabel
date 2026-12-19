@@ -1,0 +1,3 @@
+# The lines the root build.sh needs for csv/ (NAME PATH DEP...; see tools/agent/README.md).
+crate cascabel_csv csv/src/lib.rt core std
+bin csv_check csv/tests/self_check.rs core std cascabel_csv

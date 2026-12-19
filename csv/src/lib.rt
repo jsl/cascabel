@@ -1,0 +1,212 @@
+// cascabel_csv: a delimited-text (CSV) export writer for reports, as plain Rattle. It writes;
+// it does not read. There is no parser in this crate.
+//
+// Byte semantics. A field is a byte string (`&[u8]`) and is copied byte for byte. The writer
+// never decodes, validates or normalises text: UTF-8 (or any other encoding) passes through
+// unchanged. A field is wrapped in double quotes (34) exactly when it is empty or holds a
+// double quote, the delimiter, CR (13) or LF (10); inside quotes each `"` is written twice
+// and nothing else changes (CR and LF stay as they are, inside the quotes). Fields of a row
+// are joined by the delimiter and every row ends with CR LF (RFC 4180). Because the
+// delimiter is ASCII (below 128) and every byte of a multi-byte UTF-8 sequence is 128 or
+// above, no UTF-8 character is ever split, quoted around or changed.
+//
+// An empty field is always written as `""`, so it is distinguishable from a missing one: a
+// row with one empty field is `""` CR LF, while a row with no fields is a bare CR LF (an
+// empty line, which readers take as no record).
+//
+// Spreadsheet limitations (see ../USAGE.md): no formula neutralisation is applied (a field
+// that starts with `=`, `+`, `-`, `@`, TAB or CR may run as a formula when a spreadsheet
+// opens the file; `formula_risk` reports it so the caller decides), no byte order mark is
+// written unless the caller asks for one (`push_utf8_bom`), and no type, length or row-count
+// limits of any spreadsheet are enforced.
+//
+// Every public function is `#[total]` with `ensures` against specs/Lib.antt; what a verified
+// build has checked is in ../PROOF-STATUS.md. An unproved build skips all of it.
+
+#![targets("x86_64-linux")]
+
+/// What can go wrong, each with a stable machine-readable code.
+#[derive(Drop, Clone, Copy)]
+pub enum Error {
+    /// The delimiter is `"`, CR, LF or not ASCII.
+    BadDelimiter,
+}
+
+impl Error {
+    /// The stable code of this error, for reports and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::BadDelimiter => "csv.bad_delimiter",
+        }
+    }
+}
+
+/// The byte between fields. Its field is private and the constructors check it, so holding a
+/// `Delimiter` is the evidence that it is ASCII and not `"`, CR or LF.
+#[derive(Drop, Clone, Copy)]
+pub struct Delimiter {
+    byte: u8,
+    ghost ok: { specs.delimiter_ok byte ≡ true },
+}
+
+impl Delimiter {
+    /// `Ok` exactly when `byte` is below 128 and is not `"` (34), CR (13) or LF (10).
+    #[total]
+    pub fn new(byte: u8) -> Result<Delimiter, Error>
+        ensures refused { result ≡ Err types.Error.BadDelimiter ↔ specs.delimiter_ok byte ≡ false }
+        ensures kept { (d : types.Delimiter) → result ≡ Ok d → d.byte ≡ byte }
+    {
+        if byte >= 128 || byte == 34 || byte == 13 || byte == 10 {
+            return Err(Error::BadDelimiter);
+        }
+        Ok(Delimiter { byte })
+    }
+
+    /// `,` (44).
+    #[total]
+    pub fn comma() -> Delimiter
+        ensures { result.byte ≡ 44 }
+    {
+        Delimiter { byte: 44 }
+    }
+
+    /// `;` (59), the list separator of many European spreadsheet locales.
+    #[total]
+    pub fn semicolon() -> Delimiter
+        ensures { result.byte ≡ 59 }
+    {
+        Delimiter { byte: 59 }
+    }
+
+    /// TAB (9), for tab-separated values.
+    #[total]
+    pub fn tab() -> Delimiter
+        ensures { result.byte ≡ 9 }
+    {
+        Delimiter { byte: 9 }
+    }
+
+    /// The byte.
+    #[total]
+    pub fn as_byte(self) -> u8
+        ensures { result ≡ self.byte }
+    {
+        self.byte
+    }
+}
+
+/// Some byte of `field` is `"`, `delim`, CR or LF.
+#[total]
+fn has_special(delim: u8, field: &[u8]) -> bool
+    ensures { result ≡ specs.has_special delim field.now }
+{
+    for &c in field {
+        if c == 34 || c == delim || c == 13 || c == 10 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The field must be written inside quotes: it is empty, or holds `"`, the delimiter, CR or LF.
+#[total]
+pub fn needs_quotes(delim: Delimiter, field: &[u8]) -> bool
+    ensures { result ≡ specs.needs_quotes delim.byte field.now }
+{
+    field.len() == 0 || has_special(delim.byte, field)
+}
+
+/// Appends `field` with every `"` written twice.
+#[total]
+fn push_doubled(out: &mut Vec<u8>, field: &[u8])
+    ensures { out.new ≡ out.old ++ specs.doubled field.now }
+{
+    for &c in field {
+        if c == 34 {
+            out.push(34);
+            out.push(34);
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+/// Appends `field` unchanged.
+#[total]
+fn push_bytes(out: &mut Vec<u8>, field: &[u8])
+    ensures { out.new ≡ out.old ++ field.now }
+{
+    for &c in field {
+        out.push(c);
+    }
+}
+
+/// Appends one field: quoted (with `"` doubled) when `needs_quotes`, else unchanged.
+#[total]
+pub fn push_field(out: &mut Vec<u8>, delim: Delimiter, field: &[u8])
+    ensures { out.new ≡ out.old ++ specs.field delim.byte field.now }
+{
+    if field.len() == 0 || has_special(delim.byte, field) {
+        out.push(34);
+        push_doubled(out, field);
+        out.push(34);
+    } else {
+        push_bytes(out, field);
+    }
+}
+
+/// Appends one record: the fields joined by the delimiter, then CR LF. No fields give a
+/// bare CR LF.
+#[total]
+pub fn push_row(out: &mut Vec<u8>, delim: Delimiter, fields: &[Vec<u8>])
+    ensures { out.new ≡ out.old ++ specs.row delim.byte fields.now }
+{
+    let mut first = true;
+    for f in fields {
+        if !first {
+            out.push(delim.byte);
+        }
+        push_field(out, delim, f.as_slice());
+        first = false;
+    }
+    out.push(13);
+    out.push(10);
+}
+
+/// A whole table: each row as `push_row` writes it, in order.
+#[total]
+pub fn encode(delim: Delimiter, rows: &[Vec<Vec<u8>>]) -> Vec<u8>
+    ensures { result ≡ specs.table delim.byte rows.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for r in rows {
+        push_row(&mut out, delim, r.as_slice());
+    }
+    out
+}
+
+/// Appends the UTF-8 byte order mark EF BB BF. Some spreadsheets (Excel on Windows, among
+/// others) read a CSV file as UTF-8 only when it starts with it. Call it once, first.
+#[total]
+pub fn push_utf8_bom(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.utf8_bom }
+{
+    out.push(239);
+    out.push(187);
+    out.push(191);
+}
+
+/// The field starts with `=`, `+`, `-`, `@`, TAB or CR, so a spreadsheet may treat it as a
+/// formula. The writer never changes such a field; the caller decides (for example by
+/// refusing it, or by prefixing `'` to text it controls).
+#[total]
+pub fn formula_risk(field: &[u8]) -> bool
+    ensures { result ≡ specs.formula_risk field.now }
+{
+    if field.len() == 0 {
+        return false;
+    }
+    let c = field[0];
+    c == 61 || c == 43 || c == 45 || c == 64 || c == 9 || c == 13
+}

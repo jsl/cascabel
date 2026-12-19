@@ -1,0 +1,118 @@
+# `shed` (M0/M1 Offline Local Pilot CLI)
+
+Standalone Rust CLI crate for loading Shed manifests, producing deterministic dependency graph plans, validating exact toolchain pins, packing deterministic offline archives, managing immutable source locks (`Shed.lock`), running locked offline replay/checks, and checking release inputs and building the seven pilot libraries with Bazel.
+
+See [docs/shed-design.md](../../docs/shed-design.md) for the full design, trust policy model, hosting boundaries, and M0/M1/M2 roadmap.
+
+## Package names and migration
+
+Use `shed/xlsx` in package declarations and `--root` arguments. The same
+publisher change applies to Civil, CSV, JSON, Money, PDF and WebSocket.
+Rattle imports and Bazel labels stay unchanged. For example, the crate
+is still `cascabel_xlsx`. The framework-specific lists adapter stays separate.
+
+Repack into a fresh directory and generate a new `Shed.lock` using the
+commands below. The publisher is part of package identity and archive paths.
+Keep old archives with their original locks. No aliases redirect old IDs.
+
+## Try the seven local packages
+
+Run from the repository root with a disk-backed `TMPDIR` and a populated Cargo cache.
+Each run creates a fresh staging directory. Keep the lockfile with the archives.
+
+```sh
+run=$(mktemp -d "${TMPDIR:?}/shed.XXXXXXXX")
+CARGO_TARGET_DIR="$run/target" cargo build --offline --locked --manifest-path tools/shed/Cargo.toml
+shed="$run/target/debug/shed"
+"$shed" pack --out-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
+"$shed" lock --check --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
+(
+  cd "$run"
+  "$shed" sync --locked --pack-dir pack --lockfile pack/Shed.lock --stage-dir stage
+  "$shed" sync --locked --check --pack-dir pack --lockfile pack/Shed.lock --stage-dir stage
+  "$shed" plan --manifest-path stage/Shed.toml --root shed/pdf --root shed/xlsx
+  "$shed" verify --manifest-path stage/Shed.toml --root shed/money
+)
+```
+
+The source lock records declarations from the local workspace. It has no independent signature.
+The `verify` command checks manifest and contract-lock structure. Use the repository's
+contract tools to compare locks against source. To run the report example against
+the repository packages, follow [Building](../../docs/building.md) and run
+`bazel test //examples/shed_reports:smoke`.
+
+## Build and test the locked pilot
+
+Follow [Building](../../docs/building.md) to set up the pinned compiler and Bazel.
+Populate Bazel's repository cache first. From the trusted Cascabel checkout, use
+the variables from the previous example and keep the pack outside the repository.
+
+```sh
+"$shed" verify --bazel --locked --pack-dir "$run/pack" \
+  --lockfile "$run/pack/Shed.lock" --allow-candidates > "$run/report.json"
+```
+
+The verifier defaults to the current directory. Use `--trusted-root DIR`
+to run from a different directory with trusted pilot build inputs. The
+older `--cascabel-root` spelling is accepted for CLI compatibility. The
+trusted root needs the pinned Bazel settings, report example, contract
+checker and reviewed locks. Never use files from an unreviewed package
+as the trusted root.
+
+Without `--allow-candidates`, verification requires all seven reviewed locks.
+The flag permits only the Civil and CSV candidates for local testing. For the
+other packages the verifier compares each archived lock with the trusted
+checkout and reruns `tools/contracts/lock.py --check` against the staged files.
+
+The verifier creates a temporary Bazel workspace under `TMPDIR`. It uses
+the checkout's build settings, generated library rules and the trusted report
+consumer. Bazel repository downloads are disabled. This assumes a trusted
+compiler, build tools, local cache and checkout. Use only local pilot inputs.
+The CLI builds all seven libraries and tests the report binary, which exercises
+Civil, Money, PDF and XLSX. Run JSON, WebSocket and CSV runtime tests separately.
+
+The JSON report records the source lock, compiler and tested binary digests.
+Publication requires a separate review. The report is unsigned and does not
+enumerate upstream proof exclusions. Plain `shed verify` remains a preflight.
+
+## Commands
+
+```sh
+# Plan the workspace graph (default: ./Shed.toml)
+shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
+
+# Run local verification preflight (policy, source roots, required contract locks)
+shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
+
+# Validate the pinned toolchain against MODULE.bazel, .bazelversion, and optional expected pins
+shed validate-toolchain [--manifest-path <path>] [--expected-rattle <sha>] [--expected-bazel <ver>] [--format text|toml|json]
+
+# Deterministically pack real package source sets (canonical POSIX ustar .shed.tar) + optional lockfile
+shed pack [--manifest-path <path>] [--root <publisher/name>]... --out-dir <dir> [--lockfile <path>] [--format text|toml|json]
+
+# Write or verify (--check) Shed.lock against workspace sources and packed archives with zero drift
+shed lock [--manifest-path <path>] [--root <publisher/name>]... --pack-dir <dir> --lockfile <path> [--check] [--format text|toml|json]
+
+# Offline locked replay into a local staging directory and/or integrity check (--check) without the source repo
+shed sync --locked --lockfile <path> --pack-dir <dir> [--stage-dir <dir>] [--check] \
+  [--expected-rattle <sha>] [--expected-bazel <ver>] [--require-approved-contracts] [--format text|toml|json]
+```
+
+## Testing Offline (Artifacts Outside Repository)
+
+Keep Cargo build artifacts outside the repository using `CARGO_TARGET_DIR`:
+
+```sh
+CARGO_TARGET_DIR="$TMPDIR/target" \
+  cargo test --offline --manifest-path tools/shed/Cargo.toml
+```
+
+## Scope Limits (M0 + First M1 Vertical Slice)
+
+- After Cargo dependency preparation the pilot runs offline. It uses RustCrypto’s `sha2` for archive and tree digests. Signing and publishing remain out of scope.
+- Local staging (`pack`, `lock`, `sync --locked`) is strictly separate from `verify`:
+  - `pack`, `lock`, and `sync --locked` permit staging `shed/civil` and `shed/csv` alongside `money`, `pdf`, and `xlsx` while explicitly preserving `contract_status = "candidate-unreviewed"` and `contract_approved = false`.
+  - `shed verify` (including on a replayed staged workspace) refuses `shed/civil` and `shed/csv` until their locks are approved. PDF and XLSX also fail strict preflight because both depend on Civil. Money passes independently.
+  - Pass `--require-approved-contracts` to `shed sync --locked` to also refuse unapproved candidates at sync time.
+- Plans, packs, locks, and syncs never authorize publishing and never claim verification (`authorizes_publish = false`, `claims_verified = false`, `signed = false`, `proof_verdict = "not-run"`).
+- Bazel verification is limited to the seven named pilot libraries and the report consumer.
