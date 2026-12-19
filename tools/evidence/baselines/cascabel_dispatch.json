@@ -188,6 +188,21 @@
         "@rattle//library/std:std"
       ]
     },
+    "//media_type:shed_media_type": {
+      "kind": "_library",
+      "requires": [
+        "//media_type:shed_media_type.tests",
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
+    "//media_type:shed_media_type.tests": {
+      "kind": "_library",
+      "requires": [
+        "@rattle//library/core:core",
+        "@rattle//library/std:std"
+      ]
+    },
     "//runtime/dispatch:cascabel_dispatch": {
       "kind": "_library",
       "requires": [
@@ -237,6 +252,7 @@
         "//crypto:cascabel_crypto",
         "//flash:cascabel_flash",
         "//json:cascabel_json",
+        "//media_type:shed_media_type",
         "//server/csrf:cascabel_csrf",
         "//server:cascabel.tests",
         "//ws:cascabel_ws",
@@ -255,6 +271,7 @@
         "//crypto:cascabel_crypto",
         "//flash:cascabel_flash",
         "//json:cascabel_json",
+        "//media_type:shed_media_type",
         "//server/csrf:cascabel_csrf",
         "//ws:cascabel_ws",
         "@rattle//library/core:core",

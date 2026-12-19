@@ -349,7 +349,7 @@ def environment(port=DEFAULT_PORT):
 # Surfaces reachable in these two configured graphs. Some packages contain both a
 # domain library and a separately classified shell. Do not infer one from the other.
 LAYERS = (
-    "core json crypto db/schema concurrency ws",
+    "core json crypto db/schema concurrency ws media_type",
     "authz db/query db/runtime api client/expr files jobs jobs/worker observe scope/rule scope/command server/csrf",
     "server runtime/dispatch runtime/supervision",
     "link/commands link/commands/jobs link/scoped_jobs",
