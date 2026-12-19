@@ -1,0 +1,232 @@
+//! Bounded ordered reads from a pre-existing UUID-keyed relation.
+//! Only identifiers and positional parameters enter the statement.
+use db_query::render::push_ident;
+use db_schema::{is_identifier, Value};
+
+pub const UUID: u32 = 2950;
+pub const JSONB: u32 = 3802;
+pub const TIMESTAMPTZ: u32 = 1184;
+
+#[total]
+fn valid(name: &str) -> bool {
+    is_identifier(name) && crate::pgddl::pg_name_ok(name)
+}
+
+#[total]
+fn projection(schema: &str, table: &str, fields: &[String]) -> Option<String> {
+    if !valid(schema) || !valid(table) || fields.is_empty() || fields.len() > 32 {
+        return None;
+    }
+    let mut sql = String::from("SELECT ");
+    let mut first = true;
+    for field in fields {
+        if !valid(field) {
+            return None;
+        }
+        if !first { sql.push_str(", "); }
+        first = false;
+        push_ident(&mut sql, field);
+    }
+    sql.push_str(" FROM ");
+    push_ident(&mut sql, schema);
+    sql.push('.');
+    push_ident(&mut sql, table);
+    sql.push_str(" WHERE ");
+    Some(sql)
+}
+
+/// Return at most two rows so a non-unique match is distinguishable from a single hit.
+#[total]
+pub fn lookup(schema: &str, table: &str, fields: &[String]) -> Option<String> {
+    if fields.is_empty() { return None; }
+    let mut sql = projection(schema, table, fields)?;
+    push_ident(&mut sql, &fields[0]);
+    sql.push_str(" = $1 LIMIT 2");
+    Some(sql)
+}
+
+/// The first two selected columns are also the UUID filter and integer cursor.
+/// A caller must choose a unique (key, cursor) pair and a non-null cursor.
+#[total]
+pub fn select(schema: &str, table: &str, fields: &[String]) -> Option<String> {
+    if fields.len() < 2 { return None; }
+    let mut sql = projection(schema, table, fields)?;
+    push_ident(&mut sql, &fields[0]);
+    sql.push_str(" = $1 AND ");
+    push_ident(&mut sql, &fields[1]);
+    sql.push_str(" > $2 ORDER BY ");
+    push_ident(&mut sql, &fields[1]);
+    sql.push_str(" ASC LIMIT $3");
+    Some(sql)
+}
+
+/// Additional result formats only for explicitly typed reads. PostgreSQL
+/// validates the JSON value. Applications still validate its document schema.
+#[total]
+pub fn decode(oid: u32, cell: &Option<Vec<u8>>) -> Result<Value, &'static str> {
+    let b = match cell {
+        None => return Err("null in a required field"),
+        Some(bytes) => bytes,
+    };
+    if oid == UUID {
+        if b.len() != 16 { return Err("invalid UUID width"); }
+        return Ok(Value::Blob(b.clone()));
+    }
+    if oid == JSONB {
+        if b.len() < 2 || b[0] != 1 { return Err("invalid jsonb envelope"); }
+        return match String::from_utf8(b[1..].to_vec()) {
+            Ok(text) => Ok(Value::Text(text)),
+            Err(_) => Err("invalid jsonb encoding"),
+        };
+    }
+    if oid == TIMESTAMPTZ {
+        return match crate::value::read_be64(b) {
+            Some(bits) => {
+                let time = crate::value::bits_i64(bits);
+                if time == i64::MIN || time == i64::MAX { return Err("infinite timestamp"); }
+                Ok(Value::Int(time))
+            }
+            None => Err("invalid timestamptz width"),
+        };
+    }
+    crate::value::decode_value(oid, cell)
+}
+
+/// The relation is locked in the same transaction before this catalog check.
+/// Ordinary tables only. Omitted columns must be database-generated identities.
+pub const SHAPE: &str = "SELECT a.attname::text, a.atttypid::bigint, a.attnotnull, a.attidentity <> '', a.attgenerated <> '', a.atttypmod FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum LIMIT 34";
+
+/// Values never enter either SQL string. The row-exclusive lock stabilizes
+/// the relation across catalog validation and the bound insert.
+#[total]
+pub fn insert(schema: &str, table: &str, fields: &[String]) -> Option<(String, String)> {
+    let (lock, mut sql, params) = insert_parts(schema, table, fields)?;
+    sql.push_str(" VALUES (");
+    sql.push_str(&params);
+    sql.push(')');
+    Some((lock, sql))
+}
+
+#[total]
+fn insert_parts(schema: &str, table: &str, fields: &[String]) -> Option<(String, String, String)> {
+    if !valid(schema) || !valid(table) || fields.is_empty() || fields.len() > 32 {
+        return None;
+    }
+    let mut relation = String::new();
+    push_ident(&mut relation, schema);
+    relation.push('.');
+    push_ident(&mut relation, table);
+    let mut lock = String::from("LOCK TABLE ONLY ");
+    lock.push_str(&relation);
+    lock.push_str(" IN ROW EXCLUSIVE MODE");
+    let mut sql = String::from("INSERT INTO ");
+    sql.push_str(&relation);
+    sql.push_str(" (");
+    let mut params = String::new();
+    let mut seen: Vec<String> = Vec::new();
+    for field in fields {
+        if !valid(field) || crate::pgddl::contains(&seen, field) { return None; }
+        if !seen.is_empty() {
+            sql.push_str(", ");
+            params.push_str(", ");
+        }
+        seen.push(field.clone());
+        push_ident(&mut sql, field);
+        params.push('$');
+        params.push_str(&db_schema::usize_text(seen.len()));
+    }
+    sql.push(')');
+    Some((lock, sql, params))
+}
+
+/// jsonb binary format is one version byte followed by UTF-8 JSON.
+/// PostgreSQL validates the document in the transaction.
+#[total]
+pub fn jsonb(text: &str) -> Option<Value> {
+    if text.is_empty() || text.len() > 1048576 { return None; }
+    let mut bytes = Vec::new();
+    bytes.push(1);
+    bytes.extend_from_slice(text.as_bytes());
+    Some(Value::Blob(bytes))
+}
+
+/// Build a transaction-scoped advisory lock parameter from a caller-owned
+/// namespace and the same UUID used as the first bound column.
+#[total]
+pub fn lock_name(prefix: &str, key: &[u8; 16]) -> Option<String> {
+    if prefix.is_empty() || prefix.len() > 128 { return None; }
+    let mut name = String::from(prefix);
+    for (i, b) in key.iter().enumerate() {
+        if i == 4 || i == 6 || i == 8 || i == 10 { name.push('-'); }
+        db_schema::push_hex(&mut name, &[*b]);
+    }
+    Some(name)
+}
+
+pub const LOCK_STREAM: &str = "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))";
+
+/// Only an ordinary table with a single-column, immediate primary key can
+/// be a projection target. The append table's unique pair is independently
+/// checked by PostgreSQL when it resolves ON CONFLICT.
+pub const PROJECTION_KEY: &str = "SELECT a.attname::text FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.conkey[1] WHERE n.nspname = $1 AND c.relname = $2 AND k.contype = 'p' AND NOT k.condeferrable AND pg_catalog.cardinality(k.conkey) = 1";
+
+/// $1 is a UUID and $2 the next positive integer version. The unique
+/// constraint arbitrates races with writers outside the advisory protocol.
+#[total]
+pub fn append_sql(schema: &str, table: &str, fields: &[String]) -> Option<String> {
+    let (_, mut sql, args) = insert_parts(schema, table, fields)?;
+    let key = fields.first()?;
+    let version = fields.get(1)?;
+    sql.push_str(" SELECT ");
+    sql.push_str(&args);
+    sql.push_str(" WHERE COALESCE((SELECT ");
+    push_ident(&mut sql, version);
+    sql.push_str(" FROM ONLY ");
+    push_ident(&mut sql, schema);
+    sql.push('.');
+    push_ident(&mut sql, table);
+    sql.push_str(" WHERE ");
+    push_ident(&mut sql, key);
+    sql.push_str(" = $1 ORDER BY ");
+    push_ident(&mut sql, version);
+    sql.push_str(" DESC LIMIT 1), 0) = $2 - 1 ON CONFLICT (");
+    push_ident(&mut sql, key);
+    sql.push_str(", ");
+    push_ident(&mut sql, version);
+    sql.push_str(") DO NOTHING");
+    Some(sql)
+}
+
+/// The expected previous version is the final, separately bound parameter.
+#[total]
+pub fn project_sql(schema: &str, table: &str, fields: &[String], create: bool) -> Option<String> {
+    // Keep the statement width visible to the verifier at both additions.
+    if fields.len() > 32 { return None; }
+    let (_, mut base) = insert(schema, table, fields)?;
+    let key = fields.first()?;
+    let version = fields.get(1)?;
+    if create {
+        base.push_str(" ON CONFLICT (");
+        push_ident(&mut base, key);
+        base.push_str(") DO NOTHING");
+        return Some(base);
+    }
+    let mut sql = String::from("UPDATE ONLY ");
+    push_ident(&mut sql, schema);
+    sql.push('.');
+    push_ident(&mut sql, table);
+    sql.push_str(" SET ");
+    for i in 1..fields.len() {
+        if i > 1 { sql.push_str(", "); }
+        push_ident(&mut sql, &fields[i]);
+        sql.push_str(" = $");
+        sql.push_str(&db_schema::usize_text(i + 1));
+    }
+    sql.push_str(" WHERE ");
+    push_ident(&mut sql, key);
+    sql.push_str(" = $1 AND ");
+    push_ident(&mut sql, version);
+    sql.push_str(" = $");
+    sql.push_str(&db_schema::usize_text(fields.len() + 1));
+    Some(sql)
+}

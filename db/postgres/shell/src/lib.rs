@@ -10,6 +10,7 @@
 //! `lib_tls.rs` must declare exactly this file's modules and re-exports plus `tls`
 //! (`scripts/build-tls.sh` refuses to build otherwise).
 //!
+//! The typed page reader uses page.rt for its projection and additional result formats.
 //! Everything that decides bytes or SQL text is in the plain-Rattle crate `db_postgres_wire` (`../src`); this crate moves bytes, keeps the
 //! connection state, and decides how each `Statement` maps onto transactions.
 //!
@@ -39,4 +40,4 @@ mod conn;
 pub mod migration;
 
 pub use config::{PgConfig, Password};
-pub use conn::{PgBackend, PgConn};
+pub use conn::{AppendError, Column, PendingAppend, VersionedRelation, LookupKey, NativeValue, PageType, PgBackend, PgConn, PgSnapshot};

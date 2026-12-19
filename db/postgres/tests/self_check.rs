@@ -36,6 +36,7 @@ use db_sqlite::conformance::{conformance_counted, differential, stress, Checks};
 use db_sqlite::MemBackend;
 
 mod evolve_checks;
+mod page;
 
 fn s(t: &str) -> String {
     t.to_string()
@@ -747,6 +748,15 @@ fn live(c: &mut Checks) -> bool {
         Some(pg) => c.ok(pg.probe().is_ok(), "live: fresh SELECT 1 without creating a schema"),
         None => c.fail(s("live: probe backend")),
     }
+    match live_backend("snapshot", 500) {
+        Some(pg) => {
+            if let Err(e) = page::snapshot(&pg, c) {
+                c.fail(format!("snapshot: {}", db_query::describe(&e)));
+            }
+            finish(c, &pg, "snapshot");
+        }
+        None => c.fail(s("live: snapshot backend")),
+    }
     match live_backend("conf", 100) {
         Some(pg) => {
             c.absorb(conformance_counted(&pg, "conformance[postgres]"));
@@ -830,6 +840,7 @@ fn main() {
     let offline_only = std::env::args().any(|a| a == "--offline");
     let mut c = Checks::new("db_postgres");
     wire_checks(&mut c);
+    page::offline(&mut c);
     value_checks(&mut c);
     scram_checks(&mut c);
     sql_checks(&mut c);
@@ -840,6 +851,13 @@ fn main() {
     tls_checks(&mut c);
     evolve_checks::offline_checks(&mut c);
     let offline = c.count;
+    if std::env::args().any(|a| a == "--page-fixture") {
+        if offline_only { c.fail(s("--page-fixture needs a live database")); }
+        else {
+            page::fixture(&mut c);
+            println!("page fixture: {} checks", c.count - offline);
+        }
+    }
     let ran_live = if offline_only { false } else { live(&mut c) };
     for line in &c.failures {
         println!("FAIL {}", line);

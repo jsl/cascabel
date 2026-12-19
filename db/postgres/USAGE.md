@@ -296,3 +296,94 @@ one as its sole column. The check neither creates a schema nor proves
 write permissions. It uses the backend's configured addresses and timeout
 settings. Keep liveness independent and return generic failure details to
 the caller. Limit probe frequency because each call opens a new connection.
+
+## Reading an existing UUID-keyed document stream
+
+Use `PgBackend::read_page` with a trusted table name and ordered list of
+(name, PageType) pairs. The relation must have a unique index on the first
+two fields, a UUID and an increasing Int4 or Int8. The first key is bound
+as 16 bytes. Only rows matching that UUID and strictly above the second key
+are returned, ordered by the second key. Supply a limit of 1 through 64.
+Each call opens a fresh read-only session. Stop at a known high-water mark
+for a bounded replay of an append-only stream. Separate calls do not share
+a transaction snapshot. This API confers no authorization.
+
+All fields are required. Result types are checked even for an empty page.
+UUID becomes a 16-byte Blob. Jsonb becomes Text after version and UTF-8
+checks. Decode the document and check its schema in the application. JSON
+null is text and SQL NULL is an error. TimestampTz becomes signed microseconds
+since 2000-01-01 UTC. Infinite timestamps are refused. Integer and text
+columns use their existing decoders. See tests/page.rs for a complete example.
+
+The full check-with-rattle.sh gate requires Docker and runs
+scripts/check-pages.sh against a pinned PostgreSQL 16 image in a fresh
+container without external networking. No existing database is used for
+that fixture. The fast gate includes the offline page cases. To rerun the
+live fixture directly, pass the path of pg_check to scripts/check-pages.sh.
+For manual testing, run tests/page.sql once in a fresh disposable PostgreSQL database before
+running pg_check --page-fixture with the usual live variables. The fixture
+uses the cbt_pages schema and must never be loaded in a production database.
+
+### Existing PostgreSQL relations
+
+`PgBackend::lookup` takes a typed key, requires at most one matching row
+and distinguishes nullable columns from required ones. Use `snapshot()`
+to share a pinned read-only transaction across lookups and pages. Call
+`finish()` and check its result before using the combined result.
+
+For a trusted writer, `insert_native(table, fields, row)` takes an ordered
+list of (name, Column) declarations and the corresponding NativeValue list.
+It inserts a single row in a fresh transaction, retaining the ordinary
+schema-wide write lock. It never creates the schema. Use an application-owned
+declaration and enforce authorization before calling the backend. Keep table
+and column names outside client control. See tests/page.rs for examples.
+
+The table must be ordinary, with 1–32 supplied columns and at most one
+omitted identity. Supply every non-identity column, including nullable ones.
+The adapter checks OIDs and nullability under a row-exclusive table lock.
+UUIDs bind as 16 bytes. JSONB binds as version 1 followed by up to 1 MiB of
+UTF-8, validated by PostgreSQL. NativeValue::Null is SQL NULL. A JSONB
+document containing null remains JSON. TimestampTz takes finite PostgreSQL
+microseconds and requires full precision. Text and varchar parameters each
+allow up to 1 MiB. PostgreSQL enforces relation constraints.
+
+This candidate does not infer business constraints, inspect trigger behavior,
+create migrations or coordinate multiple writes. A lost commit response can
+leave an unknown outcome. Reconcile before retrying. Keep the default backend
+and cross-database schema model unchanged.
+
+### Opt-in versioned append with a projection
+
+Use `PgBackend::stage_versioned` with a stable application namespace, a UUID,
+a nonnegative expected version, two trusted `VersionedRelation` declarations,
+one to 64 consecutive native rows and the complete new projection row.
+Both declarations and row lists start with a required UUID and int4 version.
+The stream needs an immediate unique pair on those fields. The projection
+needs the UUID as its sole primary key. Supply only ordinary tables under
+one schema, with no row-changing triggers, filtering policies, rewrite rules
+or inheritance. Start with consistent positive versions and a matching
+projection. The adapter does not audit historical continuity.
+
+A fresh READ COMMITTED transaction takes a transaction-scoped advisory lock
+on PostgreSQL's hashtextextended(namespace + lowercase hyphenated UUID, 0).
+Callers writing the same stream must agree on the namespace. Use independent
+namespaces for unrelated tables. Hash collisions can serialize unrelated
+work. Standard backend writes retain their schema lock. Do not mix protocols
+on the same relations. Both table locks are ROW EXCLUSIVE, permitting other
+keys to progress. The first append checks the current version separately.
+Later statements share bounded pipelines of up to 16 rows. SQL checks the
+head for each row and ON CONFLICT requires a unique arbiter.
+
+On success both operations are staged. Promptly consume the returned
+`PendingAppend` with `commit()` or `rollback()`. Drop closes the connection.
+Never hold the transaction open across unrelated work. A stale version or
+a lost insert race produces `AppendError::Conflict`. A missing, stale or
+already existing projection conflicting with the expected revision yields
+`ProjectionMismatch`. Other database errors, including lock timeouts and
+unrelated unique violations, remain database errors. Reconcile unknown
+commit outcomes before retry. Domain validation, event generation and
+projection computation belong to the application.
+
+The disposable page fixture demonstrates two independent physical writers
+with barriers, equal-version competition, rollback on projection errors and
+a late failure in a multi-row pipeline. See tests/page.rs.

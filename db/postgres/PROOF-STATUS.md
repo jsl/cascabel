@@ -9,7 +9,7 @@ command), or **drafted** (written, never checked).
 
 | Crate | Path | Language | Verdict |
 |---|---|---|---|
-| `db_postgres_wire` | `src/` (frame, value, scram, sql, pgddl, errmap, pgevolve) | plain Rattle (.rt) | **verified build passes** (see "Proved") |
+| `db_postgres_wire` | `src/` (frame, value, scram, sql, pgddl, errmap, pgevolve, page) | plain Rattle (.rt) | **verified build passes** (see "Proved") |
 | `db_postgres` (plain build) | `shell/src/lib.rs` (config, stream, wire, conn, migration) | Rust dialect (.rs) | none: Rust-dialect shell, no verified build; no TLS |
 | `db_postgres` (TLS build) | `shell/src/lib_tls.rs` (the same modules plus `tls`: `PgTlsRoots` over `cascabel_tls`) | Rust dialect (.rs) | none; links rustls (foreign code) through `cascabel_tls` |
 
@@ -302,3 +302,24 @@ peer returning seven after successful setup failed the probe as expected.
 PostgreSQL 16 accepted it without creating the target schema. The plain
 build exercises this method. The separate TLS suite checks the adapter
 without calling the probe. The verified wire target excludes the shell.
+
+## Existing relations and versioned writes
+
+On 2026-12-19 the verified build of //db/postgres:db_postgres_wire
+passed with the additional page module using Rattle 3237c149. An earlier
+attempt failed on two overflow goals in project_sql. The update builder now
+iterates over field indices starting at one, with the existing maximum of
+32 fields checked locally. Placeholder indices are bounded by 32 and the
+expected-version placeholder by 33. No contracts, assumptions, proofs,
+baselines or exclusions changed. This establishes totality of the new
+plain Rattle functions. It does not prove SQL semantics, PostgreSQL
+behavior, transaction isolation or any code in shell/.
+
+The full behavioral gate runs scripts/check-pages.sh in an isolated
+PostgreSQL 16 container. The fixture checks UUID, JSONB, timestamps,
+nullability and type drift, migration over existing rows, ordered paging,
+native parameter binding, concurrent progress, equal-version conflicts,
+projection rollback and consistent visibility. PostgreSQL validates JSONB.
+The wire decoder checks its version byte and UTF-8 encoding. These tests
+do not establish application correctness, throughput, fairness or hash
+collision freedom. The TLS shell remains outside the verified wire target.

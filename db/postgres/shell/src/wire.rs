@@ -414,6 +414,10 @@ impl Wire {
     /// ReadyForQuery. Outside BEGIN the steps form one implicit transaction that commits at the
     /// Sync, or rolls back if a step failed; after a failed step the server skips the rest.
     pub fn pipeline(&mut self, steps: &[Step]) -> Result<Vec<StepOut>, PipeError> {
+        self.pipeline_typed(steps, &[])
+    }
+
+    pub(crate) fn pipeline_typed(&mut self, steps: &[Step], types: &[(u32, bool)]) -> Result<Vec<StepOut>, PipeError> {
         let mut out: Vec<u8> = Vec::new();
         for s in steps.iter() {
             let parse = match frame::parse(&s.sql, &s.types) {
@@ -435,14 +439,15 @@ impl Wire {
         if let Err(e) = self.send(&out) {
             return Err(PipeError::Db(e));
         }
-        self.read_results(steps.len())
+        self.read_results(steps.len(), types)
     }
 
-    fn read_results(&mut self, expected: usize) -> Result<Vec<StepOut>, PipeError> {
+    fn read_results(&mut self, expected: usize, types: &[(u32, bool)]) -> Result<Vec<StepOut>, PipeError> {
         let mut outs: Vec<StepOut> = Vec::new();
         let mut columns: Vec<Column> = Vec::new();
         let mut rows: Vec<Vec<Value>> = Vec::new();
         let mut failed: Option<(usize, ErrorFields)> = None;
+        let mut described = false;
         let mut decode_failure: Option<DbError> = None;
         loop {
             let (tag, body) = match self.recv() {
@@ -455,6 +460,14 @@ impl Wire {
                     Some(cols) => {
                         if cols.iter().any(|c| c.format != 1) {
                             decode_failure = Some(io("server sent a result column in text format"));
+                        }
+                        if !types.is_empty() {
+                            if described || cols.len() != types.len()
+                                || cols.iter().zip(types.iter()).any(|(col, (oid, _))| col.type_oid != *oid)
+                            {
+                                decode_failure = Some(DbError::Corrupt("unexpected projection types".to_string()));
+                            }
+                            described = true;
                         }
                         columns = cols;
                     }
@@ -470,8 +483,15 @@ impl Wire {
                         return Err(PipeError::Db(self.fail(io("DataRow width differs from RowDescription"))));
                     }
                     let mut row: Vec<Value> = Vec::new();
-                    for (cell, col) in cells.iter().zip(columns.iter()) {
-                        match decode_value(col.type_oid, cell) {
+                    for (index, (cell, col)) in cells.iter().zip(columns.iter()).enumerate() {
+                        let value = if types.is_empty() {
+                            decode_value(col.type_oid, cell)
+                        } else if cell.is_none() && matches!(types.get(index), Some((_, true))) {
+                            Ok(Value::Null)
+                        } else {
+                            db_postgres_wire::page::decode(col.type_oid, cell)
+                        };
+                        match value {
                             Ok(v) => row.push(v),
                             Err(why) => {
                                 decode_failure = Some(DbError::Corrupt(why.to_string()));
@@ -512,6 +532,9 @@ impl Wire {
                     }
                     if let Some(e) = decode_failure {
                         return Err(PipeError::Db(e));
+                    }
+                    if !types.is_empty() && !described {
+                        return Err(PipeError::Db(DbError::Corrupt("missing projection types".to_string())));
                     }
                     if outs.len() != expected {
                         return Err(PipeError::Db(self.fail(io("server answered a different number of statements"))));

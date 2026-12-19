@@ -141,6 +141,11 @@ enum Kind {
 
 impl PgConn {
     fn open(config: &PgConfig, addrs: &[std::net::SocketAddr], mode: OpenMode) -> Result<PgConn, DbError> {
+        Self::open_session(config, addrs, mode, true)
+    }
+
+    fn open_session(config: &PgConfig, addrs: &[std::net::SocketAddr], mode: OpenMode,
+                    create: bool) -> Result<PgConn, DbError> {
         let wire = Wire::open(config, addrs)?;
         let mut conn = PgConn { wire, mode, tx: None, schema_name: config.schema.clone(), key: lock_key(&config.schema) };
         let mut quoted = String::from("\"");
@@ -156,7 +161,7 @@ impl PgConn {
             setup.push(Step::fixed(SET_READ_ONLY));
         }
         conn.run(&setup, "")?;
-        if mode == OpenMode::ReadWrite {
+        if create && mode == OpenMode::ReadWrite {
             conn.ensure_schema()?;
         }
         Ok(conn)
@@ -544,5 +549,443 @@ impl Connection for PgConn {
 
     fn in_transaction(&self) -> bool {
         self.tx.is_some()
+    }
+}
+
+/// Binary result types in an explicitly typed projection.
+#[derive(Clone, Copy)]
+pub enum PageType {
+    Bool,
+    Uuid,
+    Jsonb,
+    TimestampTz,
+    Int4,
+    Int8,
+    Varchar,
+    Text,
+}
+
+impl PageType {
+    fn oid(self) -> u32 {
+        use db_postgres_wire::{page, value};
+        match self {
+            Self::Bool => value::OID_BOOL,
+            Self::Uuid => page::UUID,
+            Self::Jsonb => page::JSONB,
+            Self::TimestampTz => page::TIMESTAMPTZ,
+            Self::Int4 => value::OID_INT4,
+            Self::Int8 => value::OID_INT8,
+            Self::Varchar => value::OID_VARCHAR,
+            Self::Text => value::OID_TEXT,
+        }
+    }
+}
+
+/// One read-only PostgreSQL transaction. The read snapshot is pinned before
+/// returning to the caller. Drop this handle promptly to release the connection.
+pub struct PgSnapshot<'a> {
+    backend: &'a PgBackend,
+    conn: Option<PgConn>,
+}
+
+impl PgBackend {
+    pub fn snapshot(&self) -> Result<PgSnapshot<'_>, DbError> {
+        let mut conn = self.connect(OpenMode::ReadOnly)?;
+        conn.begin(TxMode::Read)?;
+        Ok(PgSnapshot { backend: self, conn: Some(conn) })
+    }
+
+    // One-shot reads validate identifiers before opening a connection.
+    fn single(&self) -> PgSnapshot<'_> {
+        PgSnapshot { backend: self, conn: None }
+    }
+
+    pub fn read_page(
+        &self, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limit: u16,
+    ) -> Result<Vec<Vec<Value>>, DbError> {
+        self.single().read_page(table, fields, key, after, limit)
+    }
+
+    pub fn lookup(
+        &self, table: &str, key_name: &str, key: LookupKey, fields: &[(&str, Column)],
+    ) -> Result<Option<Vec<Value>>, DbError> {
+        self.single().lookup(table, key_name, key, fields)
+    }
+}
+
+impl PgSnapshot<'_> {
+    fn connection(&mut self) -> Result<&mut PgConn, DbError> {
+        if self.conn.is_none() {
+            self.conn = Some(self.backend.connect(OpenMode::ReadOnly)?);
+        }
+        self.conn.as_mut().ok_or_else(|| misuse("missing reader"))
+    }
+
+    /// End a pinned read explicitly and report any error before using the result.
+    pub fn finish(mut self) -> Result<(), DbError> {
+        self.connection()?.commit()
+    }
+}
+
+impl PgSnapshot<'_> {
+    /// Read a keyset page from an existing relation. The projection is trusted
+    /// application configuration. Its first two fields must form a unique key.
+    pub fn read_page(
+        &mut self, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limit: u16,
+    ) -> Result<Vec<Vec<Value>>, DbError> {
+        use db_postgres_wire::page;
+        if fields.len() < 2 || fields.len() > 32 || limit == 0 || limit > 64
+            || !matches!(fields[0].1, PageType::Uuid)
+            || !matches!(fields[1].1, PageType::Int4 | PageType::Int8)
+        {
+            return Err(misuse("invalid keyset page"));
+        }
+        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
+        let types: Vec<(u32, bool)> = fields.iter().map(|(_, kind)| (kind.oid(), false)).collect();
+        let sql = page::select(self.backend.schema(), table, &names).ok_or_else(|| misuse("invalid page identifiers"))?;
+        let step = Step::with(&sql, vec![Value::Blob(key.to_vec()), Value::Int(after), Value::Int(limit as i64)],
+            vec![page::UUID, OID_INT8, OID_INT8]);
+        let conn = self.connection()?;
+        let mut result = match conn.wire.pipeline_typed(&[step], &types) {
+            Ok(result) => result,
+            Err(e) => return Err(conn.map(e, &Schema::empty(), table)),
+        };
+        let rows = result.remove(0).rows;
+        let mut cursor = after;
+        for row in &rows {
+            match row.as_slice() {
+                [Value::Blob(id), Value::Int(n), ..] if id == key && *n > cursor => cursor = *n,
+                _ => return Err(DbError::Corrupt("unexpected page key or order".to_string())),
+            }
+        }
+        Ok(rows)
+    }
+}
+
+/// Values are always bound as parameters. Text and Varchar have distinct OIDs.
+pub enum LookupKey<'a> {
+    Uuid(&'a [u8; 16]),
+    Varchar(&'a str),
+    Text(&'a str),
+}
+
+pub enum Column {
+    Required(PageType),
+    Nullable(PageType),
+}
+
+impl PgSnapshot<'_> {
+    /// Look up one row in a trusted application projection. The key column is
+    /// returned first, followed by the requested fields. A duplicate is corruption.
+    /// No live schema declarations, migrations or transaction policy are changed.
+    pub fn lookup(
+        &mut self, table: &str, key_name: &str, key: LookupKey, fields: &[(&str, Column)],
+    ) -> Result<Option<Vec<Value>>, DbError> {
+        use db_postgres_wire::page;
+        if fields.len() > 31 {
+            return Err(misuse("too many lookup fields"));
+        }
+        let (value, oid) = match key {
+            LookupKey::Uuid(id) => (Value::Blob(id.to_vec()), page::UUID),
+            LookupKey::Varchar(s) => (Value::Text(s.to_string()), PageType::Varchar.oid()),
+            LookupKey::Text(s) => (Value::Text(s.to_string()), PageType::Text.oid()),
+        };
+        let mut names = vec![key_name.to_string()];
+        let mut types = vec![(oid, false)];
+        for (name, col) in fields {
+            names.push(name.to_string());
+            types.push(match col {
+                Column::Required(kind) => (kind.oid(), false),
+                Column::Nullable(kind) => (kind.oid(), true),
+            });
+        }
+        let sql = page::lookup(self.backend.schema(), table, &names).ok_or_else(|| misuse("invalid lookup identifiers"))?;
+        let step = Step::with(&sql, vec![value.clone()], vec![oid]);
+        let conn = self.connection()?;
+        let mut result = match conn.wire.pipeline_typed(&[step], &types) {
+            Ok(result) => result,
+            Err(e) => return Err(conn.map(e, &Schema::empty(), table)),
+        };
+        let mut rows = result.remove(0).rows;
+        if rows.is_empty() { return Ok(None); }
+        if rows.len() != 1 {
+            return Err(DbError::Corrupt("lookup matched multiple rows".to_string()));
+        }
+        let row = rows.remove(0);
+        let same = match (row.first(), &value) {
+            (Some(Value::Blob(a)), Value::Blob(b)) => a == b,
+            (Some(Value::Text(a)), Value::Text(b)) => a == b,
+            _ => false,
+        };
+        if !same { return Err(DbError::Corrupt("unexpected lookup key".to_string())); }
+        Ok(Some(row))
+    }
+}
+
+/// A binary parameter for an explicitly declared PostgreSQL column.
+/// TimestampTz uses finite microseconds relative to the PostgreSQL epoch.
+pub enum NativeValue<'a> {
+    Null,
+    Uuid(&'a [u8; 16]),
+    Jsonb(&'a str),
+    Bool(bool),
+    TimestampTz(i64),
+    Int4(i32),
+    Int8(i64),
+    Text(&'a str),
+    Varchar(&'a str),
+}
+
+impl Column {
+    fn native_type(&self) -> (PageType, bool) {
+        match self {
+            Column::Required(t) => (*t, false),
+            Column::Nullable(t) => (*t, true),
+        }
+    }
+
+    fn bind(&self, value: &NativeValue) -> Result<Value, DbError> {
+        let (kind, nullable) = self.native_type();
+        match (kind, value) {
+            (_, NativeValue::Null) if nullable => Ok(Value::Null),
+            (PageType::Uuid, NativeValue::Uuid(id)) => Ok(Value::Blob(id.to_vec())),
+            (PageType::Jsonb, NativeValue::Jsonb(doc)) =>
+                db_postgres_wire::page::jsonb(doc).ok_or_else(|| misuse("invalid JSONB size")),
+            (PageType::Bool, NativeValue::Bool(v)) => Ok(Value::Blob(vec![if *v { 1 } else { 0 }])),
+            (PageType::TimestampTz, NativeValue::TimestampTz(t))
+                if *t != i64::MIN && *t != i64::MAX => Ok(Value::Int(*t)),
+            (PageType::Int4, NativeValue::Int4(n)) => Ok(Value::Blob(n.to_be_bytes().to_vec())),
+            (PageType::Int8, NativeValue::Int8(n)) => Ok(Value::Int(*n)),
+            (PageType::Text, NativeValue::Text(s)) | (PageType::Varchar, NativeValue::Varchar(s))
+                if s.len() <= 1048576 => Ok(Value::Text(s.to_string())),
+            _ => Err(misuse("incompatible native parameter")),
+        }
+    }
+}
+
+fn compatible(rows: &[Vec<Value>], fields: &[(&str, Column)], params: &[Value]) -> bool {
+    if rows.len() > 33 { return false; }
+    let mut found = vec![false; fields.len()];
+    let mut identity = false;
+    for row in rows {
+        let (name, oid, required, generated, modifier) = match row.as_slice() {
+            [Value::Text(n), Value::Int(t), Value::Int(r), Value::Int(i), Value::Int(0), Value::Int(m)] =>
+                (n, *t, *r, *i, *m),
+            _ => return false,
+        };
+        if generated == 1 && !identity {
+            identity = true;
+            continue;
+        }
+        if generated != 0 { return false; }
+        let Some(index) = fields.iter().position(|(field, _)| *field == name.as_str()) else {
+            return false;
+        };
+        let (kind, nullable) = fields[index].1.native_type();
+        if found[index] || oid != i64::from(kind.oid()) || required != if nullable { 0 } else { 1 } {
+            return false;
+        }
+        // PostgreSQL rounds timestamps at lower precision and silently
+        // strips over-limit trailing spaces from varchar(n).
+        if modifier != -1 {
+            match kind {
+                PageType::TimestampTz if modifier == 6 => {}
+                PageType::Varchar if modifier >= 5 => {
+                    if let Value::Text(s) = &params[index] {
+                        if s.chars().count() as i64 > modifier - 4 { return false; }
+                    }
+                }
+                _ => return false,
+            }
+        }
+        found[index] = true;
+    }
+    found.iter().all(|v| *v)
+}
+
+impl PgBackend {
+    /// Insert one row into an existing ordinary PostgreSQL table. Supply every
+    /// non-identity column. Retains the standard schema-wide writer lock.
+    pub fn insert_native(&self, table: &str, fields: &[(&str, Column)], row: &[NativeValue])
+        -> Result<(), DbError>
+    {
+        use db_postgres_wire::page;
+        if fields.is_empty() || fields.len() > 32 || fields.len() != row.len() {
+            return Err(misuse("native insert width"));
+        }
+        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
+        let (lock, sql) = page::insert(self.schema(), table, &names)
+            .ok_or_else(|| misuse("invalid native insert names"))?;
+        let mut params = Vec::new();
+        let mut types = Vec::new();
+        for ((_, field), value) in fields.iter().zip(row.iter()) {
+            params.push(field.bind(value)?);
+            types.push(field.native_type().0.oid());
+        }
+        let mut conn = PgConn::open_session(&self.config, &self.addrs, OpenMode::ReadWrite, false)?;
+        conn.begin(TxMode::Write)?;
+        let catalog = Step::with(page::SHAPE, vec![text(self.schema()), text(table)], vec![OID_TEXT, OID_TEXT]);
+        let check = conn.run(&[Step::fixed(&lock), catalog], table)?;
+        if check.len() != 2 || !compatible(&check[1].rows, fields, &params) {
+            conn.rollback()?;
+            return Err(DbError::Corrupt("incompatible native relation".to_string()));
+        }
+        let result = conn.run(&[Step::with(&sql, params, types)], table)?;
+        if result.len() != 1 || result[0].changed != 1 {
+            conn.rollback()?;
+            return Err(DbError::Corrupt("expected one native insert".to_string()));
+        }
+        conn.commit()
+    }
+}
+
+/// A trusted, full native declaration. Columns zero and one must be a
+/// required UUID and a required int4 version, respectively.
+pub struct VersionedRelation<'a> {
+    pub table: &'a str,
+    pub fields: &'a [(&'a str, Column)],
+}
+
+pub enum AppendError {
+    Conflict,
+    ProjectionMismatch,
+    Database(DbError),
+}
+
+impl From<DbError> for AppendError {
+    fn from(error: DbError) -> Self {
+        Self::Database(error)
+    }
+}
+
+/// Both the append and projection have already executed. This handle offers
+/// no further SQL. Dropping the open connection rolls the transaction back.
+pub struct PendingAppend {
+    conn: PgConn,
+}
+
+impl PendingAppend {
+    pub fn commit(mut self) -> Result<(), DbError> { self.conn.commit() }
+    pub fn rollback(mut self) -> Result<(), DbError> { self.conn.rollback() }
+}
+
+impl VersionedRelation<'_> {
+    fn names(&self) -> Result<Vec<String>, DbError> {
+        if self.fields.len() > 32 || !matches!(self.fields,
+            [(_, Column::Required(PageType::Uuid)), (_, Column::Required(PageType::Int4)), ..])
+        {
+            return Err(misuse("versioned relation requires UUID and int4"));
+        }
+        Ok(self.fields.iter().map(|(name, _)| name.to_string()).collect())
+    }
+
+    fn bind_row(&self, sql: &str, key: &[u8; 16], version: i32, row: &[NativeValue])
+        -> Result<Step, DbError>
+    {
+        if row.len() != self.fields.len() || !matches!(row,
+            [NativeValue::Uuid(id), NativeValue::Int4(v), ..] if *id == key && *v == version)
+        {
+            return Err(misuse("versioned row key or version mismatch"));
+        }
+        let mut params = Vec::new();
+        let mut types = Vec::new();
+        for ((_, field), value) in self.fields.iter().zip(row.iter()) {
+            params.push(field.bind(value)?);
+            types.push(field.native_type().0.oid());
+        }
+        Ok(Step::with(sql, params, types))
+    }
+}
+
+impl PgBackend {
+    /// Opt in to one stream-scoped transaction. No change to ordinary writes.
+    /// The caller owns stream naming, payloads and the complete projection.
+    pub fn stage_versioned(
+        &self, namespace: &str, key: &[u8; 16], expected: i32,
+        stream: VersionedRelation, rows: &[&[NativeValue]],
+        projection: VersionedRelation, state: &[NativeValue],
+    ) -> Result<PendingAppend, AppendError> {
+        use db_postgres_wire::{page, value};
+        if expected < 0 || rows.is_empty() || rows.len() > 64 || stream.table == projection.table {
+            return Err(misuse("invalid versioned batch").into());
+        }
+        let head = expected.checked_add(rows.len() as i32).ok_or_else(|| misuse("version overflow"))?;
+        let lock_name = page::lock_name(namespace, key).ok_or_else(|| misuse("missing stream namespace"))?;
+        let schema = self.schema();
+        let log_names = stream.names()?;
+        let view_names = projection.names()?;
+        let (log_lock, _) = page::insert(schema, stream.table, &log_names)
+            .ok_or_else(|| misuse("invalid stream declaration"))?;
+        let (view_lock, _) = page::insert(schema, projection.table, &view_names)
+            .ok_or_else(|| misuse("invalid projection declaration"))?;
+        let append = page::append_sql(schema, stream.table, &log_names)
+            .ok_or_else(|| misuse("invalid append declaration"))?;
+        let project = page::project_sql(schema, projection.table, &view_names, expected == 0)
+            .ok_or_else(|| misuse("invalid projection declaration"))?;
+        let mut view = projection.bind_row(&project, key, head, state)?;
+        let mut conn = PgConn::open_session(&self.config, &self.addrs, OpenMode::ReadWrite, false)?;
+        let metadata = |sql: &str, table: &str|
+            Step::with(sql, vec![text(schema), text(table)], vec![OID_TEXT, OID_TEXT]);
+        let check = conn.run(&[
+            Step::fixed(BEGIN_WRITE),
+            Step::with(page::LOCK_STREAM, vec![text(&lock_name)], vec![OID_TEXT]),
+            Step::fixed(&log_lock), Step::fixed(&view_lock),
+            metadata(page::SHAPE, stream.table), metadata(page::SHAPE, projection.table),
+            metadata(page::PROJECTION_KEY, projection.table),
+        ], stream.table)?;
+        if conn.wire.status != b'T' {
+            return Err(DbError::Io("versioned transaction did not begin".to_string()).into());
+        }
+        conn.tx = Some(TxMode::Write);
+        if check.len() != 7 || !compatible(&check[5].rows, projection.fields, &view.params)
+            || !matches!(check[6].rows.as_slice(), [pk] if matches!(pk.as_slice(),
+                [Value::Text(name)] if name == &view_names[0]))
+        {
+            return Err(DbError::Corrupt("incompatible projection relation".to_string()).into());
+        }
+        // Keep the first head check separate so stale callers receive a
+        // conflict before later statements can fail. Pipeline the tail in
+        // bounded groups, checking all command tags before the projection.
+        let mut group = Vec::new();
+        let mut bytes: usize = 0;
+        for (offset, row) in rows.iter().enumerate() {
+            let step = stream.bind_row(&append, key, expected + offset as i32 + 1, row)?;
+            if !compatible(&check[4].rows, stream.fields, &step.params) {
+                return Err(DbError::Corrupt("incompatible stream relation".to_string()).into());
+            }
+            for param in &step.params {
+                bytes += match param {
+                    Value::Text(s) => s.len(),
+                    Value::Blob(b) => b.len(),
+                    _ => 8,
+                };
+            }
+            group.push(step);
+            if offset == 0 || offset + 1 == rows.len() || bytes >= 1048576 || group.len() == 16 {
+                let result = conn.run(&group, stream.table)?;
+                if conn.wire.status != b'T' {
+                    return Err(DbError::Io("versioned transaction ended early".to_string()).into());
+                }
+                if result.len() != group.len() || result.iter().any(|out| out.changed != 1) {
+                    conn.rollback()?;
+                    return Err(AppendError::Conflict);
+                }
+                group.clear();
+                bytes = 0;
+            }
+        }
+        if expected != 0 {
+            view.params.push(Value::Blob(expected.to_be_bytes().to_vec()));
+            view.types.push(value::OID_INT4);
+        }
+        let result = conn.run(&[view], projection.table)?;
+        if conn.wire.status != b'T' {
+            return Err(DbError::Io("projection transaction ended early".to_string()).into());
+        }
+        if result.len() != 1 || result[0].changed != 1 {
+            conn.rollback()?;
+            return Err(AppendError::ProjectionMismatch);
+        }
+        Ok(PendingAppend { conn })
     }
 }

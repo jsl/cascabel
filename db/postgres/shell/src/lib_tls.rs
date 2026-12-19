@@ -8,6 +8,7 @@
 //! `PgTlsRoots` is the only TLS layer a configuration accepts. Keep the module and re-export
 //! lines identical to `lib.rs` plus the two `tls` lines (`scripts/build-tls.sh` checks it).
 //!
+//! The typed page reader uses page.rt for its projection and additional result formats.
 //! Everything that decides bytes or SQL text is in the plain-Rattle crate `db_postgres_wire` (`../src`); this crate moves bytes, keeps the
 //! connection state, and decides how each `Statement` maps onto transactions.
 //!
@@ -40,5 +41,5 @@ pub mod migration;
 mod tls;
 
 pub use config::{PgConfig, Password};
-pub use conn::{PgBackend, PgConn};
+pub use conn::{AppendError, Column, PendingAppend, VersionedRelation, LookupKey, NativeValue, PageType, PgBackend, PgConn, PgSnapshot};
 pub use tls::PgTlsRoots;

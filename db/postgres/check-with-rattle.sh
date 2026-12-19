@@ -2,7 +2,7 @@
 # Everything for db/postgres/: the unproved build with the real compiler, the self-check
 # (`pg_check`: offline always, the shared live suites when CASCABEL_PG_* are set), the USAGE
 # example, the must-not-compile demos (all through `tools/agent/check --fast`), the USAGE.md
-# sync check, the planted-bug harness self-test, and the planted bugs the self-check must refuse;
+# sync check, isolated PostgreSQL 16 page tests (Docker), the planted-bug harness self-test, and the planted bugs the self-check must refuse;
 # rewrites the tested counts of status.json (scripts/write-status.py; proved claims are kept as
 # committed, never written by this script).
 #
@@ -72,6 +72,9 @@ else
     echo "  skipped (set PG_TLS_BASE and PG_TLS_PKI)"
 fi
 [ "${FAST:-0}" = 1 ] && { echo "db/postgres check (fast): passed"; exit 0; }
+
+echo "== typed pages and versioned operations (isolated PostgreSQL 16)"
+"$here/scripts/check-pages.sh" "$out/bin/pg_check" | tee "$out/pages.out"
 
 echo "== planted-bug harness self-test (a broken build or toolchain never counts as refused)"
 "$here/scripts/planted-selftest.sh" "$out/planted-selftest" | tee "$out/planted-selftest.out" | tail -1

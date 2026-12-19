@@ -22,7 +22,7 @@
 // `db_query::render` produced, and the DDL renderer only names that passed
 // `db_query::statement_check` (identifiers) plus the 63-byte limit of Postgres.
 //
-// Status (PROOF-STATUS.md): `bazel build //db/postgres:db_postgres_wire` passes with no axioms
+// Prior baseline only (page.rt verification pending, see PROOF-STATUS.md): `bazel build //db/postgres:db_postgres_wire` passes with no axioms
 // and no unproved modules: every function is total (termination, no overflow, in-bounds
 // indexing, callee requires) and the written ensures are proved. Most behaviour (translation,
 // frame grammar, DDL and evolve texts, SQLSTATE mapping) has no ensures and is tested only. The
@@ -33,6 +33,7 @@
 
 pub mod frame;
 pub mod value;
+pub mod page;
 pub mod scram;
 pub mod sql;
 pub mod pgddl;
