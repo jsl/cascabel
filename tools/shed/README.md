@@ -11,35 +11,32 @@ or open a PR directly. We can prepare the metadata. A suggestion starts a
 review. Listing requires maintainer consent, license and build checks, AI
 review and human approval.
 
-A standalone library can use a single `Shed.toml` at its repository root.
-For example, for a library with a `//:answer` target and no dependencies
-apart from Rattle's standard library, start with the following manifest.
+For a simple library, add just one file at the repository root, `Shed.toml`.
 
 ```toml
-schema = 1
-
 [package]
 id = "author/answer"
-crate_name = "answer"
 version = "0.1.0"
 license = "MIT"
-kind = "pure-rattle"
-source_root = "src/lib.rt"
 bazel_target = "//:answer"
-rattle_std = true
-
-[contracts]
-status = "candidate-unreviewed"
-
-[toolchain]
-rattle_commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-bazel_version = "9.3.1"
-bazelversion_file = ".bazelversion"
-
-[policy]
-require_contract_locks = true
-allowed_kinds = ["pure-rattle"]
 ```
+
+Run `shed plan --format json` to preview the inferred package and exact
+toolchain offline. Leave out `schema` only for this four-field form.
+For `//encoding:answer`, Shed reads `encoding/BUILD.bazel` and
+`encoding/src/lib.rt`. The target name supplies the crate name.
+Shed recognizes one literal Rattle library with no dependencies or just
+`@rattle//library/std`, optional public visibility and an optional simple
+test rule. The `tests/` subtree is excluded. Use the full schema for
+workspaces, other dependencies, macros, foreign code or reviewed locks.
+
+Shed reads the root `.bazelversion` and looks for a Rattle Git override
+in `MODULE.bazel` or a literal `RATTLE_REV` in `toolchain/pin.env`.
+Conflicting pins fail. If neither specifies a revision, this CLI uses
+`3237c1496bb7566637d2bacf51c67d8c984d4e56` as the review toolchain.
+That default makes no claim about the compiler used upstream. No build
+scripts run during inference. The archive contains an expanded manifest
+so replay does not need to infer these settings again.
 
 From the library root with the CLI on your PATH, run
 
@@ -52,8 +49,7 @@ shed sync --locked --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock" --sta
 ```
 
 Replay installs the package as a workspace member and preserves the toolchain
-and policy in the lock. Keep the status
-at `candidate-unreviewed` during review. A successful replay checks the
+and policy in the lock. The short form always sets `candidate-unreviewed`. A successful replay checks the
 archive. It grants no approval, and `shed verify` will refuse this candidate.
 
 ## Package names and migration

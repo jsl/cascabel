@@ -881,3 +881,143 @@ allowed_kinds = ["pure-rattle"]
     let err = sync_locked(&lock, &pack.path, Some(&dest), true, None, None, true).unwrap_err();
     assert!(matches!(err, ShedError::MissingRequiredContractLock { .. }), "{err}");
 }
+
+fn compact_fixture(dir: &str) -> TempDir {
+    let src = TempDir::new("compact");
+    src.write(".bazelversion", "9.3.1\n");
+    src.write(
+        "MODULE.bazel",
+        "# An override in a comment is not a pin\nbazel_dep(name='rattle')",
+    );
+    src.write(
+        "Shed.toml",
+        &format!(
+            r#"[package]
+id = "author/answer"
+version = "0.1.0"
+license = "MIT"
+bazel_target = "//{dir}:answer"
+"#
+        ),
+    );
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    src.write(
+        &format!("{prefix}src/lib.rt"),
+        "pub fn answer() -> i32 { 42 }",
+    );
+    src.write(
+        &format!("{prefix}BUILD.bazel"),
+        r#"load("@rattle//bazel:rules.bzl", "rattle_library")
+rattle_library(name="answer", visibility=["//visibility:public"])"#,
+    );
+    src
+}
+
+#[test]
+fn compact_candidates_replay_without_build_files_or_approval() {
+    for dir in ["", "packages/answer"] {
+        let src = compact_fixture(dir);
+        if !dir.is_empty() {
+            src.write(
+                "packages/answer/BUILD.bazel",
+                r#"load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+rattle_library(name='answer', deps=['@rattle//library/std',],)
+rattle_test(name="answer_test", crate=":answer")"#,
+            );
+            src.write(
+                "toolchain/pin.env",
+                &format!("RATTLE_REV={}\n", "a".repeat(40)),
+            );
+        }
+        let ws = load_workspace(&src.manifest()).unwrap();
+        let pkg = ws.root_package.as_ref().unwrap();
+        assert_eq!(pkg.rattle_std, !dir.is_empty());
+        assert_eq!(pkg.abs_dir, src.path.join(dir));
+        assert_eq!(
+            ws.toolchain.rattle_commit,
+            if dir.is_empty() {
+                PINNED_RATTLE_COMMIT.to_owned()
+            } else {
+                "a".repeat(40)
+            }
+        );
+        let out = TempDir::new("compact-pack");
+        let lock = out.path.join("Shed.lock");
+        let stage = TempDir::new("compact-stage");
+        let dest = stage.path.join("stage");
+        pack_workspace(&ws, &[], &out.path, Some(&lock)).unwrap();
+        sync_locked(&lock, &out.path, Some(&dest), false, None, None, false).unwrap();
+        let replay = load_workspace(&dest).unwrap();
+        assert_eq!(replay.toolchain.rattle_commit, ws.toolchain.rattle_commit);
+        assert!(matches!(
+            verify_workspace(&replay, &[]),
+            Err(ShedError::MissingRequiredContractLock { .. })
+        ));
+    }
+}
+
+#[test]
+fn compact_requires_literal_dependency_and_target_agreement() {
+    let src = compact_fixture("");
+    for rule in [
+        "rattle_library(name='other')",
+        "rattle_library(name='answer', deps=['//custom:dep'])",
+        "rattle_library(name='answer', deps=select({}))",
+        "rattle_library(name='answer', deps=[], deps=[])",
+        "rattle_library(name='answer')\nother_rule()",
+    ] {
+        src.write(
+            "BUILD.bazel",
+            &format!("load('@rattle//bazel:rules.bzl','rattle_library')\n{rule}"),
+        );
+        assert!(load_workspace(&src.manifest()).is_err(), "{rule}");
+    }
+}
+
+#[test]
+fn compact_rejects_conflicting_pins_and_trust_overrides() {
+    let src = compact_fixture("");
+    src.write(
+        "MODULE.bazel",
+        &format!(
+            "git_override(module_name='rattle', commit='{}')",
+            "b".repeat(40)
+        ),
+    );
+    assert_eq!(
+        load_workspace(&src.manifest())
+            .unwrap()
+            .toolchain
+            .rattle_commit,
+        "b".repeat(40)
+    );
+    src.write(
+        "toolchain/pin.env",
+        &format!("RATTLE_REV={}", "a".repeat(40)),
+    );
+    assert!(load_workspace(&src.manifest()).is_err());
+    let src = compact_fixture("");
+    let body = fs::read_to_string(src.manifest()).unwrap();
+    for extra in [
+        "kind='foreign-ffi'",
+        "rattle_std=true",
+        "[contracts]\nstatus='locked'",
+        "[policy]\nrequire_contract_locks=false",
+    ] {
+        src.write("Shed.toml", &format!("{body}\n{extra}"));
+        assert!(load_workspace(&src.manifest()).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn compact_rejects_symlinked_build_inputs() {
+    let src = compact_fixture("");
+    fs::rename(src.path.join("BUILD.bazel"), src.path.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", src.path.join("BUILD.bazel")).unwrap();
+    assert!(load_workspace(&src.manifest()).is_err());
+}

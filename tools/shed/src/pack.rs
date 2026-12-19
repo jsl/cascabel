@@ -636,11 +636,14 @@ pub fn collect_package_sources(
     }
 
     // 1. Shed.toml
-    let manifest_bytes = read_regular_no_symlink(&pkg.abs_dir, "Shed.toml", &pkg.id)?;
+    let manifest_bytes = match &pkg.expanded {
+        Some(bytes) => bytes.clone(),
+        None => read_regular_no_symlink(&pkg.abs_dir, "Shed.toml", &pkg.id)?,
+    };
     // Replay always installs a member. The root's policy and toolchain are
     // already bound to the source lock and belong only to the staged workspace.
     // Preserve ordinary member manifests byte for byte.
-    let manifest_bytes = if pkg.rel_dir.is_empty() {
+    let manifest_bytes = if pkg.rel_dir.is_empty() || pkg.expanded.is_some() {
         let mut table: toml::Table = toml::from_slice(&manifest_bytes).map_err(
             |err| ShedError::Serialize { message: err.to_string() },
         )?;

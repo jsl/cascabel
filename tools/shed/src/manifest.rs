@@ -1,3 +1,4 @@
+mod compact;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -174,6 +175,7 @@ pub struct PackageManifest {
     pub rel_dir: String,
     pub abs_dir: PathBuf,
     pub manifest_rel_path: String,
+    pub(crate) expanded: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,7 +258,14 @@ pub fn load_workspace(manifest_or_dir: &Path) -> Result<LoadedWorkspace, ShedErr
         message: e.to_string(),
     })?;
 
-    let table = parse_toml_table(&content, &manifest_display)?;
+    let mut table = parse_toml_table(&content, &manifest_display)?;
+    let short = manifest_file_name == "Shed.toml" && !table.contains_key("schema")
+        && table.len() == 1 && table.contains_key("package");
+    let segments = if short {
+        compact::expand(&mut table, &root_dir)?
+    } else {
+        Vec::new()
+    };
 
     reject_unknown_keys(
         &table,
@@ -320,12 +329,11 @@ pub fn load_workspace(manifest_or_dir: &Path) -> Result<LoadedWorkspace, ShedErr
     let mut id_dirs: BTreeMap<String, String> = BTreeMap::new();
 
     let root_package = if has_package {
-        let pkg = parse_package_sections(
-            &table,
-            &root_dir,
-            &[],
-            &manifest_display,
-        )?;
+        let mut pkg = parse_package_sections(&table, &root_dir, &segments, &manifest_display)?;
+        if short {
+            pkg.expanded = Some(toml::to_string(&table)
+                .map_err(|err| ShedError::Serialize { message: err.to_string() })?.into_bytes());
+        }
         id_dirs.insert(pkg.id.clone(), ".".to_string());
         crate_owners.insert(pkg.crate_name.clone(), pkg.id.clone());
         Some(pkg)
@@ -601,6 +609,7 @@ fn parse_package_sections(
         rel_dir: segments_to_posix(pkg_dir_segments),
         abs_dir,
         manifest_rel_path: manifest_display.to_string(),
+        expanded: None,
     })
 }
 
@@ -1116,6 +1125,13 @@ pub fn extract_rattle_commit_from_module_bazel(
     content: &str,
     display_path: &str,
 ) -> Result<String, ShedError> {
+    module_pin(content, display_path, false)?.ok_or_else(|| ShedError::ToolchainInvalid {
+        path: display_path.to_string(),
+        message: "no git_override(module_name = \"rattle\", commit = ...) found".to_string(),
+    })
+}
+
+fn module_pin(content: &str, display_path: &str, compact: bool) -> Result<Option<String>, ShedError> {
     let bytes = content.as_bytes();
     let mut i = 0usize;
     let mut found_commits: Vec<String> = Vec::new();
@@ -1141,6 +1157,12 @@ pub fn extract_rattle_commit_from_module_bazel(
                 i += 1;
             }
             let ident = &content[start..i];
+            if compact && ident.ends_with("_override") && ident != "git_override" {
+                return Err(ShedError::ToolchainInvalid {
+                    path: display_path.to_string(),
+                    message: "use a full manifest for non-Git module overrides".to_string(),
+                });
+            }
             if ident == "git_override" {
                 skip_ws_and_comments(bytes, &mut i);
                 if i < bytes.len() && bytes[i] == b'(' {
@@ -1172,11 +1194,8 @@ pub fn extract_rattle_commit_from_module_bazel(
     }
 
     match found_commits.len() {
-        0 => Err(ShedError::ToolchainInvalid {
-            path: display_path.to_string(),
-            message: "no git_override(module_name = \"rattle\", commit = ...) found".to_string(),
-        }),
-        1 => Ok(found_commits.into_iter().next().unwrap()),
+        0 => Ok(None),
+        1 => Ok(found_commits.pop()),
         _ => Err(ShedError::ToolchainInvalid {
             path: display_path.to_string(),
             message: "multiple git_override entries for module_name = \"rattle\" found".to_string(),
@@ -1877,6 +1896,7 @@ pub(crate) fn parse_archived_package_manifest(
         rel_dir: String::new(),
         abs_dir: PathBuf::new(),
         manifest_rel_path: manifest_display.to_string(),
+        expanded: None,
     })
 }
 
