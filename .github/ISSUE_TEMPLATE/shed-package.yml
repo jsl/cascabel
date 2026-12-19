@@ -1,0 +1,20 @@
+name: Suggest a package for Shed
+description: Share a public Rattle library for review. A repository URL is enough.
+title: "[Shed] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Anyone can suggest a package. We will check licensing and packaging, and ask the maintainer before listing it. Publication also requires AI review and human approval. Please share only public information.
+  - type: input
+    id: repository
+    attributes:
+      label: Public repository URL
+      placeholder: https://github.com/owner/library
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes (optional)
+      description: A preferred revision, Bazel target or subdirectory can help. If you maintain this package, tell us whether you want it listed.

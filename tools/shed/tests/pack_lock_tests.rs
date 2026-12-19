@@ -843,3 +843,41 @@ fn replay_requires_the_exact_dependency_version_in_the_packed_manifest() {
     let err = sync_locked(&lock, &out.path, None, true, None, None, false).unwrap_err();
     assert!(matches!(err, ShedError::ArchiveDrift { .. }), "{err}");
 }
+
+#[test]
+fn standalone_package_replays_as_a_member_without_granting_approval() {
+    let src = TempDir::new("standalone");
+    src.write("src/lib.rt", "pub fn answer() -> i32 { 42 }\n");
+    src.write("Shed.toml", &format!(r#"schema = 1
+[package]
+id = "author/answer"
+crate_name = "answer"
+version = "0.1.0"
+license = "MIT"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//:answer"
+[contracts]
+status = "candidate-unreviewed"
+[toolchain]
+rattle_commit = "{PINNED_RATTLE_COMMIT}"
+bazel_version = "{PINNED_BAZEL_VERSION}"
+[policy]
+require_contract_locks = true
+allowed_kinds = ["pure-rattle"]
+"#));
+    let ws = load_workspace(&src.manifest()).unwrap();
+    let pack = TempDir::new("standalone-pack");
+    let lock = pack.path.join("Shed.lock");
+    let stage = TempDir::new("standalone-stage");
+    let dest = stage.path.join("replay");
+    pack_workspace(&ws, &[], &pack.path, Some(&lock)).unwrap();
+    sync_locked(&lock, &pack.path, Some(&dest), false, None, None, false).unwrap();
+    sync_locked(&lock, &pack.path, Some(&dest), true, None, None, false).unwrap();
+    let replay = load_workspace(&dest).unwrap();
+    assert!(replay.policy.require_contract_locks);
+    assert_eq!(replay.toolchain.rattle_commit, PINNED_RATTLE_COMMIT);
+    assert!(verify_workspace(&replay, &[]).is_err());
+    let err = sync_locked(&lock, &pack.path, Some(&dest), true, None, None, true).unwrap_err();
+    assert!(matches!(err, ShedError::MissingRequiredContractLock { .. }), "{err}");
+}

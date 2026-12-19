@@ -4,6 +4,58 @@ Standalone Rust CLI crate for loading Shed manifests, producing deterministic de
 
 See [docs/shed-design.md](../../docs/shed-design.md) for the full design, trust policy model, hosting boundaries, and M0/M1/M2 roadmap.
 
+## Suggest a library
+
+[Send a public repository URL](https://github.com/jsl/cascabel/issues/new?template=shed-package.yml)
+or open a PR directly. We can prepare the metadata. A suggestion starts a
+review. Listing requires maintainer consent, license and build checks, AI
+review and human approval.
+
+A standalone library can use a single `Shed.toml` at its repository root.
+For example, for a library with a `//:answer` target and no dependencies
+apart from Rattle's standard library, start with the following manifest.
+
+```toml
+schema = 1
+
+[package]
+id = "author/answer"
+crate_name = "answer"
+version = "0.1.0"
+license = "MIT"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//:answer"
+rattle_std = true
+
+[contracts]
+status = "candidate-unreviewed"
+
+[toolchain]
+rattle_commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+bazel_version = "9.3.1"
+bazelversion_file = ".bazelversion"
+
+[policy]
+require_contract_locks = true
+allowed_kinds = ["pure-rattle"]
+```
+
+From the library root with the CLI on your PATH, run
+
+```sh
+run=$(mktemp -d "${TMPDIR:?}/shed.XXXXXXXX")
+shed plan
+shed pack --out-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
+shed lock --check --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
+shed sync --locked --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock" --stage-dir "$run/stage"
+```
+
+Replay installs the package as a workspace member and preserves the toolchain
+and policy in the lock. Keep the status
+at `candidate-unreviewed` during review. A successful replay checks the
+archive. It grants no approval, and `shed verify` will refuse this candidate.
+
 ## Package names and migration
 
 Use `shed/xlsx` in package declarations and `--root` arguments. The same

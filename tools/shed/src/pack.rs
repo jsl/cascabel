@@ -637,6 +637,22 @@ pub fn collect_package_sources(
 
     // 1. Shed.toml
     let manifest_bytes = read_regular_no_symlink(&pkg.abs_dir, "Shed.toml", &pkg.id)?;
+    // Replay always installs a member. The root's policy and toolchain are
+    // already bound to the source lock and belong only to the staged workspace.
+    // Preserve ordinary member manifests byte for byte.
+    let manifest_bytes = if pkg.rel_dir.is_empty() {
+        let mut table: toml::Table = toml::from_slice(&manifest_bytes).map_err(
+            |err| ShedError::Serialize { message: err.to_string() },
+        )?;
+        for key in ["workspace", "toolchain", "policy", "registries"] {
+            table.remove(key);
+        }
+        toml::to_string(&table)
+            .map_err(|err| ShedError::Serialize { message: err.to_string() })?
+            .into_bytes()
+    } else {
+        manifest_bytes
+    };
     files.insert("Shed.toml".to_string(), manifest_bytes);
 
     // 2. Contract lock handling (strictly honest: locked must exist and validate; unapproved must
