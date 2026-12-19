@@ -86,7 +86,8 @@ cascabel_concurrency $root/concurrency/src/lib.rt core std
 client_expr $root/client/expr/src/lib.rt core std cascabel_core
 cascabel_flash $root/flash/src/lib.rt core std cascabel_core cascabel_crypto
 cascabel_csrf $root/server/csrf/src/lib.rt core std cascabel_core cascabel_crypto
-cascabel $root/server/src/lib.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf
+shed_media_type $root/media_type/src/lib.rt core std
+cascabel $root/server/src/lib.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type
 cascabel_jobs $root/jobs/src/lib.rt core std
 cascabel_jobs_worker $root/jobs/worker/src/lib.rs core std cascabel_jobs cascabel_json cascabel_observe db_schema db_query db_runtime
 cascabel_mail $root/mail/src/lib.rt core std cascabel_core

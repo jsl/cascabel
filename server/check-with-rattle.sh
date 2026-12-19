@@ -55,13 +55,14 @@ crates=(
     "cascabel_flash=$root/flash/src/lib.rt,core,std,cascabel_core,cascabel_crypto"
     "cascabel_accounts=$root/accounts/src/lib.rt,core,std,cascabel_crypto"
     "cascabel_csrf=$here/csrf/src/lib.rt,core,std,cascabel_core,cascabel_crypto"
-    "cascabel=$here/src/lib.rs,core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf"
+    "shed_media_type=$root/media_type/src/lib.rt,core,std"
+    "cascabel=$here/src/lib.rs,core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf,shed_media_type"
 )
 build() {   # NAME ROOT
     echo "== rattle build --unproved $1"
     "$RATTLE" build --unproved ${RATTLE_FLAGS:-} --crate-name "$1" --output "$out/$1" \
         --library-crates core,os,access,heap,global,alloc,std \
-        "${crates[@]}" "$1=$2,core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf,cascabel"
+        "${crates[@]}" "$1=$2,core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf,shed_media_type,cascabel"
 }
 build server_check "$here/check/main.rs"
 build hello "$root/examples/hello/src/main.rs"

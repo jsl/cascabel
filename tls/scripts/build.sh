@@ -73,7 +73,7 @@ rustc_opt=(-C opt-level=3)
 
 LIBRARY_CRATES=core,os,access,heap,global,alloc,std
 STD="core os access heap global alloc std"
-CASCABEL="cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel"
+CASCABEL="cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel"
 CLIENT_DEPS="cascabel_observe cascabel_mail cascabel_mailer cascabel_fetch cascabel_webhook cascabel_fetch_shell"
 # name root direct-dependencies
 declare -A ROOT DEPS

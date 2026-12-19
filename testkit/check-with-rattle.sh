@@ -31,7 +31,7 @@ lib_crates=core,os,access,heap,global,alloc,std
 mkdir -p "$out/testkit"
 
 closure() {   # the named crates and the standard library's, in build order
-    local want=" core os access heap global alloc std $* " all=(core os access heap global alloc std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel db_schema cascabel_testkit cascabel_testkit_shell)
+    local want=" core os access heap global alloc std $* " all=(core os access heap global alloc std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel db_schema cascabel_testkit cascabel_testkit_shell)
     for c in "${all[@]}"; do [[ $want == *" $c "* ]] && echo "$c"; done
 }
 step() {   # NAME ROOT DEPS...  (the deps' closure must already be stepped)
@@ -44,7 +44,7 @@ step() {   # NAME ROOT DEPS...  (the deps' closure must already be stepped)
     for c in "$@"; do objects+=("$crates/$c.rtg"); done
     "$RATTLE" object "${common[@]}" --output "$crates/$name.rts" "$crates/$name.rtb" "${objects[@]}"
 }
-shell_deps="core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel db_schema cascabel_testkit"
+shell_deps="core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel db_schema cascabel_testkit"
 echo "== crate cascabel_testkit"
 step cascabel_testkit "$kit/src/lib.rt" $(closure db_schema)
 echo "== crate cascabel_testkit_shell"
@@ -58,10 +58,10 @@ link() {   # BINARY ROOT DIRECT-DEPS...
     "$RATTLE" build --unproved ${RATTLE_FLAGS:-} --crate-name "$bin" --output "$out/$bin" --library-crates "$lib_crates" "${args[@]}" "$spec"
 }
 echo "== rattle build --unproved testkit_check"
-link testkit_check "$kit/tests/self_check.rs" core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel db_schema cascabel_testkit cascabel_testkit_shell
+link testkit_check "$kit/tests/self_check.rs" core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel db_schema cascabel_testkit cascabel_testkit_shell
 
 echo "== rattle build --unproved testkit_minimal (the USAGE.md example)"
-link testkit_minimal "$kit/examples/minimal.rs" core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel db_schema cascabel_testkit cascabel_testkit_shell
+link testkit_minimal "$kit/examples/minimal.rs" core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel db_schema cascabel_testkit cascabel_testkit_shell
 python3 - "$kit/USAGE.md" "$kit/examples/minimal.rs" <<'PY'
 import sys
 usage, example = open(sys.argv[1]).read(), open(sys.argv[2]).read()
@@ -81,7 +81,7 @@ echo "== rattle build --unproved board_kit"
 link_all() {   # like link, but with the board's crates (stepped by build.sh)
     local bin=$1 rootf=$2; shift 2
     local args=() spec="$bin=$rootf" c
-    for c in core os access heap global alloc std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency cascabel_config client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel client_js client_runtime client_wasm client_shim db_schema db_query db_sqlite db_runtime cascabel_forms cascabel_scope_rule cascabel_scope cascabel_testkit cascabel_testkit_shell; do
+    for c in core os access heap global alloc std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency cascabel_config client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel client_js client_runtime client_wasm client_shim db_schema db_query db_sqlite db_runtime cascabel_forms cascabel_scope_rule cascabel_scope cascabel_testkit cascabel_testkit_shell; do
         args+=("$c=$crates/$c.rti")
     done
     for c in "$@"; do spec+=",$c"; done

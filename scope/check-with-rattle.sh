@@ -57,7 +57,8 @@ compile cascabel_crypto "$root/crypto/src/lib.rt" core std
 compile cascabel_flash "$root/flash/src/lib.rt" core std cascabel_core cascabel_crypto
 compile cascabel_accounts "$root/accounts/src/lib.rt" core std cascabel_crypto
 compile cascabel_csrf "$root/server/csrf/src/lib.rt" core std cascabel_core cascabel_crypto
-compile cascabel "$root/server/src/lib.rs" core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf
+compile shed_media_type "$root/media_type/src/lib.rt" core std
+compile cascabel "$root/server/src/lib.rs" core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type
 compile cascabel_scope_rule "$here/rule/src/lib.rt" core std db_schema db_query
 compile cascabel_scope "$here/src/lib.rs" core std cascabel_authz cascabel db_schema db_query db_runtime cascabel_scope_rule
 deps=(core std cascabel_core cascabel_authz cascabel db_schema db_query db_sqlite db_runtime cascabel_scope_rule cascabel_scope)

@@ -588,38 +588,83 @@ fn content_type_essence(header: Option<&str>) -> &str {
     essence.trim()
 }
 
-fn header_has_media_type(header: Option<&str>, target: &str) -> bool {
-    let raw = match header {
-        Some(value) => value,
-        None => return false,
-    };
-    for part in raw.split(',') {
-        let essence = match part.find(';') {
-            Some(at) => &part[..at],
-            None => part,
-        };
-        if essence.trim().eq_ignore_ascii_case(target) {
-            return true;
+fn collect_accept_header(request: &Request) -> Result<Option<Vec<u8>>, shed_media_type::Error> {
+    let mut joined: Option<Vec<u8>> = None;
+    for (name, value) in request.headers.iter() {
+        if !name.eq_ignore_ascii_case("accept") {
+            continue;
+        }
+        let bytes = value.as_bytes();
+        match joined {
+            None => {
+                if bytes.len() > shed_media_type::MAX_HEADER_BYTES {
+                    return Err(shed_media_type::Error::InputTooLong);
+                }
+                joined = Some(bytes.to_vec());
+            }
+            Some(ref mut buf) => {
+                if bytes.len() > shed_media_type::MAX_HEADER_BYTES
+                    || buf.len() + 2 > shed_media_type::MAX_HEADER_BYTES
+                    || buf.len() + 2 + bytes.len() > shed_media_type::MAX_HEADER_BYTES
+                {
+                    return Err(shed_media_type::Error::InputTooLong);
+                }
+                buf.extend_from_slice(b", ");
+                buf.extend_from_slice(bytes);
+            }
         }
     }
-    false
+    Ok(joined)
+}
+
+fn select_accept(request: &Request, offer_strs: &[&str]) -> Result<shed_media_type::Selection, shed_media_type::Error> {
+    let mut offers = Vec::new();
+    for s in offer_strs.iter() {
+        offers.push(shed_media_type::MediaType::parse(s.as_bytes())?);
+    }
+    let collected = collect_accept_header(request)?;
+    match collected {
+        None => shed_media_type::select_header(None, &offers),
+        Some(ref bytes) => shed_media_type::select_header(Some(bytes.as_slice()), &offers),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ErrorFormat {
+    json: bool,
+    negotiated_accept: bool,
+}
+
+fn error_format_for(request: &Request) -> ErrorFormat {
+    if request.path.as_bytes().starts_with(b"/_cascabel/rpc/") {
+        return ErrorFormat { json: true, negotiated_accept: false };
+    }
+    if content_type_essence(request.header("content-type")).eq_ignore_ascii_case("application/json") {
+        return ErrorFormat { json: true, negotiated_accept: false };
+    }
+    let json = match select_accept(request, &["text/html", "application/json"]) {
+        Ok(shed_media_type::Selection::Selected(choice)) => choice.index == 1,
+        Ok(shed_media_type::Selection::NotAcceptable) | Ok(shed_media_type::Selection::NoOffers) | Err(_) => false,
+    };
+    ErrorFormat { json, negotiated_accept: true }
 }
 
 /// Whether errors for this request are answered as JSON: a procedure path, a JSON body, or
-/// an `Accept` that names JSON and not HTML.
+/// an `Accept` that selects JSON over HTML.
 pub(crate) fn wants_json(request: &Request) -> bool {
-    if request.path.as_bytes().starts_with(b"/_cascabel/rpc/") {
-        return true;
+    error_format_for(request).json
+}
+
+fn accept_wants_binary(request: &Request) -> bool {
+    match select_accept(request, &["application/json", RECORD_CONTENT_TYPE]) {
+        Ok(shed_media_type::Selection::Selected(choice)) => choice.index == 1,
+        Ok(shed_media_type::Selection::NotAcceptable) | Ok(shed_media_type::Selection::NoOffers) | Err(_) => false,
     }
-    if content_type_essence(request.header("content-type")).eq_ignore_ascii_case("application/json") {
-        return true;
-    }
-    header_has_media_type(request.header("accept"), "application/json") && !header_has_media_type(request.header("accept"), "text/html")
 }
 
 fn wants_binary_proc(request: &Request) -> bool {
     content_type_essence(request.header("content-type")).eq_ignore_ascii_case(RECORD_CONTENT_TYPE)
-        || header_has_media_type(request.header("accept"), RECORD_CONTENT_TYPE)
+        || accept_wants_binary(request)
 }
 
 impl<S> Router<S> {
@@ -661,7 +706,7 @@ impl<S> Router<S> {
     fn call(&self, entry: &ProcEntry<S>, cx: &mut Cx, state: &RwLock<S>, l0: &Level0) -> Response {
         let essence = content_type_essence(cx.header("content-type"));
         let is_record = essence.eq_ignore_ascii_case(RECORD_CONTENT_TYPE);
-        let wants_binary = is_record || header_has_media_type(cx.header("accept"), RECORD_CONTENT_TYPE);
+        let wants_binary = is_record || accept_wants_binary(cx.request());
         if entry.guarded && cx.subject().is_none() {
             if wants_binary {
                 return binary_err_reply(401, wire::ERR_TRANSPORT, &[]);
@@ -1011,12 +1056,12 @@ impl<S> Router<S> {
     /// by GET routes; the caller leaves the body out.
     pub fn handle(&self, request: Request, state: &RwLock<S>) -> Response {
         let l0 = enter_root();
-        let json = wants_json(&request);
+        let fmt = error_format_for(&request);
         let line = crate::server::format_request_log(&request);
         let mut token: Option<String> = None;
-        let mut response = match self.dispatch(request, state, &l0, &mut token) {
+        let mut response = match self.dispatch(request, state, &l0, &mut token, fmt) {
             Ok(response) => response,
-            Err(error) => self.error_response(&error, json, &line),
+            Err(error) => self.error_response(&error, fmt, &line),
         };
         exit_root(l0);
         // A response that starts a session carries that session's token; one that ends it, none.
@@ -1041,11 +1086,15 @@ impl<S> Router<S> {
     /// The answer to an error: the declared page of its kind (or JSON for API requests), or
     /// its client text for a client status with no page. An internal error's detail goes to
     /// the log, with the request's method and path only (no query, header or body).
-    fn error_response(&self, error: &Error, json: bool, line: &str) -> Response {
+    fn error_response(&self, error: &Error, fmt: ErrorFormat, line: &str) -> Response {
         if error.is_internal() {
             eprintln!("{}", error.log_line(line));
         }
-        Response::for_error(error, &self.error_pages, json)
+        let mut res = Response::for_error(error, &self.error_pages, fmt.json);
+        if fmt.negotiated_accept && res.is_cacheable_for_vary() {
+            res = res.add_vary("Accept");
+        }
+        res
     }
 
     /// Handles one request while threading a linear `ReplyToken` so the type checker
@@ -1056,7 +1105,7 @@ impl<S> Router<S> {
         (response, receipt)
     }
 
-    fn dispatch(&self, request: Request, state: &RwLock<S>, l0: &Level0, token: &mut Option<String>) -> Result<Response, Error> {
+    fn dispatch(&self, request: Request, state: &RwLock<S>, l0: &Level0, token: &mut Option<String>, fmt: ErrorFormat) -> Result<Response, Error> {
         let mut request = request;
         self.check_host(&request)?;
         let path = request.path.clone();
@@ -1092,9 +1141,12 @@ impl<S> Router<S> {
                         Some(value) => value,
                         None => return Err(Error::internal("bad allow list")),
                     };
-                    let json = wants_json(&request);
-                    return Ok(Response::for_error(&Error::new(405, "method not allowed"), &self.error_pages, json)
-                        .header(HeaderName::Allow, value));
+                    let mut res = Response::for_error(&Error::new(405, "method not allowed"), &self.error_pages, fmt.json)
+                        .header(HeaderName::Allow, value);
+                    if fmt.negotiated_accept && res.is_cacheable_for_vary() {
+                        res = res.add_vary("Accept");
+                    }
+                    return Ok(res);
                 }
                 return self.trailing_slash_redirect(&request);
             }

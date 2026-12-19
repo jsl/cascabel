@@ -76,7 +76,8 @@ CRATES=(
     "cascabel_richtext $here/richtext/src/lib.rt core std cascabel_core"
     "cascabel_accounts $here/accounts/src/lib.rt core std cascabel_crypto"
     "cascabel_csrf $here/server/csrf/src/lib.rt core std cascabel_core cascabel_crypto"
-    "cascabel $here/server/src/lib.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf"
+    "shed_media_type $here/media_type/src/lib.rt core std"
+    "cascabel $here/server/src/lib.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type"
     "cascabel_routes $here/link/routes/src/lib.rt core std"
     "cascabel_link $here/link/routes/web/src/lib.rs core std cascabel cascabel_routes"
     "cascabel_dispatch $here/runtime/dispatch/src/lib.rs core std cascabel_concurrency cascabel"
@@ -184,8 +185,8 @@ binary_line() {
     stopwatch_wasm)  echo "$here/examples/stopwatch_wasm/src/main.rs core std cascabel_core cascabel client_expr client_shim" ;;
     todo)            echo "$here/examples/todo/src/main.rs core std cascabel_core client_expr cascabel client_wasm client_shim db_schema db_query db_sqlite db_runtime cascabel_forms" ;;
     topics)          echo "$here/examples/topics/src/main.rs core std cascabel_core cascabel client_expr client_runtime client_shim" ;;
-    json_number_check) echo "$here/server/check/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel" ;;
-    json_number_example) echo "$here/server/examples/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel cascabel_money db_schema cascabel_money_decl" ;;
+    json_number_check) echo "$here/server/check/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel" ;;
+    json_number_example) echo "$here/server/examples/json_number.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel cascabel_money db_schema cascabel_money_decl" ;;
     # Libraries: self-checks and the example each USAGE.md quotes (each folder's crates.txt)
     crypto_check)      echo "$here/crypto/tests/self_check.rs core std cascabel_crypto cascabel_authz" ;;
     crypto_example)    echo "$here/crypto/examples/minimal.rs core std cascabel_crypto cascabel_crypto_shell" ;;

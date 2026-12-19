@@ -38,7 +38,8 @@ crates=(
     "cascabel_flash $here/flash/src/lib.rt core std cascabel_core cascabel_crypto"
     "cascabel_accounts $here/accounts/src/lib.rt core std cascabel_crypto"
     "cascabel_csrf $here/server/csrf/src/lib.rt core std cascabel_core cascabel_crypto"
-    "cascabel $here/server/src/lib.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf"
+    "shed_media_type $here/media_type/src/lib.rt core std"
+    "cascabel $here/server/src/lib.rs core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type"
     "server_boom $here/server/check/main.rs core std cascabel_core cascabel_json client_expr cascabel"
 )
 declare -A below=()

@@ -304,6 +304,7 @@ pub fn self_check() -> Vec<String> {
     events_hex(&mut c);
     hub(&mut c);
     secure_default(&mut c);
+    accept_negotiation(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -1481,4 +1482,166 @@ fn secure_default(c: &mut Checks) {
         &state,
     );
     c.ok("another session's CSRF token refused (403)", cross_session_post.status == 403);
+}
+
+fn accept_negotiation(c: &mut Checks) {
+    let router = demo_router();
+    let state = RwLock::new(Laps { laps: Vec::new() });
+    let sig = sig_of_write(&save_lap());
+    let arg_blob = 123i64.to_le_bytes().to_vec();
+
+    let is_bin_err = |r: &Response| {
+        r.header_value(HeaderName::ContentType).as_deref() == Some(ERROR_CONTENT_TYPE)
+            && r.header_value(HeaderName::Vary).is_none()
+    };
+    let is_json_err = |r: &Response| {
+        r.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && r.header_value(HeaderName::Vary).is_none()
+    };
+
+    let rpc_req = |sig_hdr: &str, ct: &str, accepts: &[&str], origin: Option<&str>, body: &[u8]| {
+        let mut req = Request::new(Method::Post, "/_cascabel/rpc/save_lap")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", ct)
+            .with_header("X-Cascabel-Sig", sig_hdr)
+            .with_body(body);
+        for a in accepts.iter() {
+            req.headers.push(("Accept".to_string(), a.to_string()));
+        }
+        if let Some(o) = origin {
+            req = req.with_header("Origin", o);
+        }
+        req
+    };
+
+    // Valid RPC replies stay tied to request Content-Type (ignoring Accept).
+    let r = router.handle(rpc_req(&sig, RECORD_CONTENT_TYPE, &["application/json"], None, &arg_blob), &state);
+    c.ok(
+        "valid binary RPC ignores Accept: application/json",
+        r.status == 200
+            && r.header_value(HeaderName::ContentType).as_deref() == Some(RECORD_CONTENT_TYPE)
+            && matches!(wire::record_from_blob(save_lap().sig().result(), &r.body), Ok(rec) if rec.int(0) == 1),
+    );
+    let r = router.handle(rpc_req(&sig, "application/json", &[RECORD_CONTENT_TYPE], None, b"{\"elapsed_ms\":45}"), &state);
+    c.ok(
+        "valid JSON RPC ignores Accept: record",
+        r.status == 200
+            && r.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && s(&r.body) == "{\"ok\":{\"count\":2}}",
+    );
+
+    // Pre-body 409 stale and 415 unsupported media type across Accept edge cases.
+    let stale_cases: &[(&str, &[&str], bool)] = &[
+        ("absent", &[], false),
+        ("empty", &[""], false),
+        ("comma-only", &[", ,"], false),
+        ("record", &[RECORD_CONTENT_TYPE], true),
+        ("record+wildcard", &["application/vnd.cascabel.record, */*"], true),
+        ("q0-record-first", &["application/vnd.cascabel.record;q=0, */*;q=1"], false),
+        ("q0-record-second", &["*/*;q=1, application/vnd.cascabel.record;q=0"], false),
+        ("q0-json-first", &["application/json;q=0, */*;q=1"], true),
+        ("q0-json-second", &["*/*;q=1, application/json;q=0"], true),
+        ("unequal-q-record", &["application/json;q=0.5, application/vnd.cascabel.record;q=0.9"], true),
+        ("unequal-q-json", &["application/json;q=0.9, application/vnd.cascabel.record;q=0.5"], false),
+        ("tie-json-first", &["application/json;q=0.8, application/vnd.cascabel.record;q=0.8"], false),
+        ("multi-lines-record", &["text/plain", RECORD_CONTENT_TYPE], true),
+        ("multi-lines-q0", &["application/vnd.cascabel.record;q=0", "*/*;q=1"], false),
+        ("unsupported-param", &["application/vnd.cascabel.record; ext=1"], false),
+        ("malformed", &["application / vnd.cascabel.record"], false),
+        ("browser-firefox", &["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"], false),
+        // NOTE: Chrome's `application/signed-exchange;v=b3;q=0.7` hits `Err(UnsupportedParameter)`
+        // in strict `shed_media_type::Accept::parse` and passes via safe JSON fallback, NOT by matching.
+        ("browser-chrome", &["text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"], false),
+        ("record-plus-chrome-v-b3", &["application/vnd.cascabel.record, application/signed-exchange;v=b3;q=0.7"], false),
+    ];
+    for (label, accepts, want_bin) in stale_cases.iter() {
+        let r409 = router.handle(rpc_req("0000000000000000", "text/plain", accepts, None, &[]), &state);
+        c.ok(
+            &format!("rpc 409 stale Accept {}", label),
+            r409.status == 409
+                && r409.header_named(STALE_HEADER).as_deref() == Some("1")
+                && if *want_bin { is_bin_err(&r409) } else { is_json_err(&r409) },
+        );
+        let r415 = router.handle(rpc_req(&sig, "text/plain", accepts, None, &arg_blob), &state);
+        c.ok(
+            &format!("rpc 415 Accept {}", label),
+            r415.status == 415 && if *want_bin { is_bin_err(&r415) } else { is_json_err(&r415) },
+        );
+    }
+
+    // Aggregate byte cap (> 4096) across multiple Accept lines -> JSON fallback on RPC 409/415.
+    let mut part1 = String::new();
+    while part1.len() < 2048 {
+        if !part1.is_empty() { part1.push_str(", "); }
+        part1.push_str("a/b");
+    }
+    let part2 = format!("{}, {}", "c/d, ".repeat(410), RECORD_CONTENT_TYPE);
+    let r = router.handle(rpc_req("0000000000000000", "text/plain", &[&part1, &part2], None, &[]), &state);
+    c.ok("rpc 409 multi-Accept > 4096 -> JSON fallback", r.status == 409 && is_json_err(&r));
+    let r = router.handle(rpc_req(&sig, "text/plain", &[&part1, &part2], None, &arg_blob), &state);
+    c.ok("rpc 415 multi-Accept > 4096 -> JSON fallback", r.status == 415 && is_json_err(&r));
+
+    // Aggregate range cap (> 64) across multiple Accept lines -> JSON fallback on RPC 409/415.
+    let mut r1 = Vec::new();
+    let mut r2 = Vec::new();
+    for i in 0..35 {
+        r1.push(format!("a/x{}", i));
+        r2.push(format!("b/y{}", i));
+    }
+    r2.push(RECORD_CONTENT_TYPE.to_string());
+    let rs1 = r1.join(", ");
+    let rs2 = r2.join(", ");
+    let r = router.handle(rpc_req("0000000000000000", "text/plain", &[&rs1, &rs2], None, &[]), &state);
+    c.ok("rpc 409 multi-Accept > 64 ranges -> JSON fallback", r.status == 409 && is_json_err(&r));
+    let r = router.handle(rpc_req(&sig, "text/plain", &[&rs1, &rs2], None, &arg_blob), &state);
+    c.ok("rpc 415 multi-Accept > 64 ranges -> JSON fallback", r.status == 415 && is_json_err(&r));
+
+    // Pre-body 403 cross-origin.
+    let r = router.handle(rpc_req(&sig, "text/plain", &["application/vnd.cascabel.record;q=0, */*;q=1"], Some("http://evil.test"), &[]), &state);
+    c.ok("rpc 403 cross-origin q=0 record -> JSON", r.status == 403 && is_json_err(&r));
+    let r = router.handle(rpc_req(&sig, "text/plain", &["application/json;q=0.5, application/vnd.cascabel.record;q=0.9"], Some("http://evil.test"), &[]), &state);
+    c.ok("rpc 403 cross-origin unequal q -> binary", r.status == 403 && is_bin_err(&r));
+    let r = router.handle(rpc_req(&sig, "text/plain", &["text/plain", RECORD_CONTENT_TYPE], Some("http://evil.test"), &[]), &state);
+    c.ok("rpc 403 cross-origin multi-line -> binary", r.status == 403 && is_bin_err(&r));
+
+    // Guarded RPC: 401 auth ordering (before 409 stale and 415) with Accept negotiation.
+    use crate::access::{Access, Guard, PolicyDecl, SessionConfig, Who};
+    use cascabel_authz::{Allowed, Hmac};
+    use crate::pure::Href;
+    fn guarded_save(_cx: &Cx, state: &mut Laps, elapsed: i64, _allowed: &Allowed, _out: &mut Outbox) -> Result<i64, ProcError> {
+        state.laps.push(elapsed);
+        Ok(state.laps.len() as i64)
+    }
+    fn rpc_login(cx: &Cx, _s: &Laps) -> Result<Response, Error> {
+        let cookie = cx.start_session(1, 1, "member")?;
+        Ok(Response::plain_text("ok").with_session(cookie))
+    }
+    let policy = PolicyDecl::new().roles(&["member"]).resource("lap", &["write"]).allow("lap", "write", Who::Member);
+    let key = Hmac::new(b"test_key_32_bytes_for_rpc_accept");
+    let login_href = Href::parse(b"/login").expect("href");
+    let access = Access::new(policy, SessionConfig::new(key, 60).login_page(login_href)).expect("access");
+    let sec_router = Router::<Laps>::secure(access)
+        .public_post_read("/login", rpc_login)
+        .procedure_mut_for(&save_lap(), Guard::new("lap", "write"), guarded_save)
+        .build()
+        .expect("secure rpc router");
+
+    let r = sec_router.handle(rpc_req("0000000000000000", "text/plain", &[RECORD_CONTENT_TYPE], None, &[]), &state);
+    c.ok("guarded rpc 401 before 409/415, binary Accept -> binary 401", r.status == 401 && is_bin_err(&r));
+    let r = sec_router.handle(rpc_req("0000000000000000", "text/plain", &["application/vnd.cascabel.record;q=0, */*;q=1"], None, &[]), &state);
+    c.ok("guarded rpc 401 before 409/415, q=0 record -> JSON 401", r.status == 401 && is_json_err(&r));
+    let r = sec_router.handle(rpc_req(&sig, RECORD_CONTENT_TYPE, &["application/json"], None, &arg_blob), &state);
+    c.ok("guarded rpc 401, binary Content-Type ignores Accept json -> binary 401", r.status == 401 && is_bin_err(&r));
+
+    // 403 CSRF RPC refusal (authenticated session, missing X-Cascabel-Csrf) respects wants_binary_proc.
+    let login = sec_router.handle(Request::new(Method::Post, "/login").with_header("Host", "localhost"), &state);
+    let sess = login.set_cookie().and_then(|v| v.split(';').next().map(|s| s.to_string())).unwrap_or_default();
+    let r = sec_router.handle(rpc_req(&sig, "text/plain", &[], None, &[]).with_header("Cookie", &sess), &state);
+    c.ok("rpc 403 csrf absent Accept -> JSON 403", r.status == 403 && is_json_err(&r));
+    let r = sec_router.handle(rpc_req(&sig, "text/plain", &[RECORD_CONTENT_TYPE], None, &[]).with_header("Cookie", &sess), &state);
+    c.ok("rpc 403 csrf binary Accept -> binary 403", r.status == 403 && is_bin_err(&r));
+    let r = sec_router.handle(rpc_req(&sig, "text/plain", &["application/vnd.cascabel.record;q=0, */*;q=1"], None, &[]).with_header("Cookie", &sess), &state);
+    c.ok("rpc 403 csrf q=0 record -> JSON 403", r.status == 403 && is_json_err(&r));
+    let r = sec_router.handle(rpc_req(&sig, "text/plain", &["application/json;q=0, */*;q=1"], None, &[]).with_header("Cookie", &sess), &state);
+    c.ok("rpc 403 csrf q=0 json -> binary 403", r.status == 403 && is_bin_err(&r));
 }

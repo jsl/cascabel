@@ -105,6 +105,7 @@ pub fn self_check() -> Vec<String> {
     sessions_and_clients(&mut c);
     second_factor_gate(&mut c);
     csrf(&mut c);
+    accept_and_vary(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -631,4 +632,248 @@ fn csrf(c: &mut Checks) {
     let out = s(&crate::csrf::insert_token(b"<html><head><title>t</title></head><body><form method=\"post\" action=\"/a\"><button>x</button></form><form action=\"/s\"></form></body></html>", "T"));
     c.ok("insert_token: meta after <head>, field in the POST form only", out == "<html><head><meta name=\"cascabel-csrf\" content=\"T\"><title>t</title></head><body><form method=\"post\" action=\"/a\"><input type=\"hidden\" name=\"_csrf\" value=\"T\"><button>x</button></form><form action=\"/s\"></form></body></html>");
     c.ok("strip_body: another content type is left alone", crate::csrf::strip_body("application/json", b"{\"_csrf\":1}".to_vec()) == b"{\"_csrf\":1}".to_vec());
+}
+
+// ---------------------------------------------------------------- 6. Accept negotiation & Vary merging
+
+fn count_vary(r: &Response) -> usize {
+    let wanted = crate::pure::header_name(HeaderName::Vary);
+    r.headers.iter().filter(|(k, _)| crate::pure::header_name(*k) == wanted).count()
+}
+
+fn accept_and_vary(c: &mut Checks) {
+    let state = RwLock::new(App { count: 0 });
+    let router = Router::<App>::public()
+        .public_get("/boom", boom)
+        .public_get("/bad", bad)
+        .public_page("/", ok_page)
+        .build()
+        .expect("accept router");
+
+    let is_json = |r: &Response| r.header_value(HeaderName::ContentType).as_deref() == Some("application/json");
+    let is_plain = |r: &Response| r.header_value(HeaderName::ContentType).as_deref() == Some("text/plain; charset=utf-8");
+    let is_html = |r: &Response| r.header_value(HeaderName::ContentType).as_deref() == Some("text/html; charset=utf-8");
+
+    let req_with = |path: &str, accepts: &[&str]| {
+        let mut req = Request::new(Method::Get, path).with_header("Host", "localhost");
+        for a in accepts.iter() {
+            req.headers.push(("Accept".to_string(), a.to_string()));
+        }
+        req
+    };
+
+    // Unmapped 400: text/plain fallback when non-JSON, emits Vary: Accept because not no-store.
+    let r = router.handle(req_with("/bad", &[]), &state);
+    c.ok("400 absent Accept: text/plain + Vary: Accept", r.status == 400 && is_plain(&r) && s(&r.body) == "title is empty" && r.header_value(HeaderName::Vary).as_deref() == Some("Accept") && count_vary(&r) == 1);
+
+    let r = router.handle(req_with("/bad", &[""]), &state);
+    c.ok("400 empty Accept: text/plain + Vary: Accept", r.status == 400 && is_plain(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+
+    let r = router.handle(req_with("/bad", &[", ,"]), &state);
+    c.ok("400 comma-only Accept: text/plain + Vary: Accept", r.status == 400 && is_plain(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+
+    let r = router.handle(req_with("/bad", &["application/json"]), &state);
+    c.ok("400 Accept json: JSON + Vary: Accept", r.status == 400 && is_json(&r) && s(&r.body) == "{\"error\":{\"status\":400,\"code\":\"bad_request\",\"message\":\"title is empty\"}}" && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+
+    // Unmapped 421 bad Host: text/plain fallback + Vary: Accept.
+    let r = router.handle(Request::new(Method::Get, "/").with_header("Host", "evil.example"), &state);
+    c.ok("421 bad Host absent Accept: text/plain + Vary: Accept", r.status == 421 && is_plain(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+
+    // Content-Type: application/json forces JSON without consulting Accept (no Vary: Accept).
+    let r = router.handle(
+        Request::new(Method::Get, "/bad")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json")
+            .with_header("Accept", "text/html"),
+        &state,
+    );
+    c.ok("400 Content-Type json forces JSON, no Vary: Accept", r.status == 400 && is_json(&r) && r.header_value(HeaderName::Vary).is_none());
+
+    let r = router.handle(
+        Request::new(Method::Get, "/bad")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json; charset=utf-8")
+            .with_header("Accept", "text/html"),
+        &state,
+    );
+    c.ok("400 Content-Type json+charset forces JSON, no Vary: Accept", r.status == 400 && is_json(&r) && r.header_value(HeaderName::Vary).is_none());
+
+    // Mapped error pages (404, 403, 500) send Cache-Control: no-store -> no Vary: Accept.
+    let r = router.handle(req_with("/nowhere", &[]), &state);
+    c.ok("404 HTML no-store -> no Vary: Accept", r.status == 404 && is_html(&r) && r.header_value(HeaderName::CacheControl).as_deref() == Some("no-store") && r.header_value(HeaderName::Vary).is_none());
+    let r = router.handle(req_with("/nowhere", &["application/json"]), &state);
+    c.ok("404 JSON no-store -> no Vary: Accept", r.status == 404 && is_json(&r) && r.header_value(HeaderName::CacheControl).as_deref() == Some("no-store") && r.header_value(HeaderName::Vary).is_none());
+    let r = router.handle(req_with("/boom", &["application/json"]), &state);
+    c.ok("500 JSON no-store -> no Vary: Accept", r.status == 500 && is_json(&r) && r.header_value(HeaderName::Vary).is_none());
+    let r = router.handle(
+        Request::new(Method::Post, "/boom")
+            .with_header("Host", "localhost")
+            .with_header("Accept", "text/html;q=0, */*;q=1"),
+        &state,
+    );
+    c.ok("405 with html excluded -> JSON 405 + Allow, no Vary: Accept", r.status == 405 && is_json(&r) && r.header_value(HeaderName::Allow).as_deref() == Some("GET, HEAD") && r.header_value(HeaderName::Vary).is_none());
+
+    // q=0 exclusions in both orders.
+    for hdr in ["application/json;q=0, */*;q=1", "*/*;q=1, application/json;q=0"] {
+        let r = router.handle(req_with("/boom", &[hdr]), &state);
+        c.ok(&format!("500 q=0 json excluded ({}): HTML", hdr), r.status == 500 && is_html(&r));
+        let r = router.handle(req_with("/bad", &[hdr]), &state);
+        c.ok(&format!("400 q=0 json excluded ({}): plain + Vary", hdr), r.status == 400 && is_plain(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+    }
+    for hdr in ["text/html;q=0, */*;q=1", "*/*;q=1, text/html;q=0"] {
+        let r = router.handle(req_with("/boom", &[hdr]), &state);
+        c.ok(&format!("500 q=0 html excluded ({}): JSON", hdr), r.status == 500 && is_json(&r));
+        let r = router.handle(req_with("/bad", &[hdr]), &state);
+        c.ok(&format!("400 q=0 html excluded ({}): JSON + Vary", hdr), r.status == 400 && is_json(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+    }
+
+    // Unequal weights & deterministic ties / specificity.
+    let r = router.handle(req_with("/boom", &["text/html;q=0.5, application/json;q=0.9"]), &state);
+    c.ok("500 unequal q: json 0.9 > html 0.5", r.status == 500 && is_json(&r));
+    let r = router.handle(req_with("/boom", &["text/html;q=0.9, application/json;q=0.5"]), &state);
+    c.ok("500 unequal q: html 0.9 > json 0.5", r.status == 500 && is_html(&r));
+    let r = router.handle(req_with("/boom", &["application/json;q=0.8, text/html;q=0.8"]), &state);
+    c.ok("500 tie q=0.8: html wins (index 0)", r.status == 500 && is_html(&r));
+    let r = router.handle(req_with("/boom", &["application/json, */*"]), &state);
+    c.ok("500 specificity: json beats */*", r.status == 500 && is_json(&r));
+
+    // Multiple Accept headers combined in wire order.
+    let r = router.handle(req_with("/boom", &["text/plain", "application/json"]), &state);
+    c.ok("500 multi-Accept lines: text/plain + json -> JSON", r.status == 500 && is_json(&r));
+    let r = router.handle(req_with("/bad", &["text/plain", "application/json"]), &state);
+    c.ok("400 multi-Accept lines: text/plain + json -> JSON + Vary", r.status == 400 && is_json(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+    let r = router.handle(req_with("/boom", &["application/json;q=0", "*/*;q=1"]), &state);
+    c.ok("500 multi-Accept lines: json q=0 + */* -> HTML", r.status == 500 && is_html(&r));
+    let r = router.handle(req_with("/boom", &["text/html;q=0", "*/*;q=1"]), &state);
+    c.ok("500 multi-Accept lines: html q=0 + */* -> JSON", r.status == 500 && is_json(&r));
+
+    // Exact byte-budget boundaries (MAX_HEADER_BYTES = 4096): 4096 accepted, 4097 rejected.
+    let exact_4096 = format!("{}{}", " ".repeat(4096 - 16), "application/json");
+    let over_4097 = format!("{}{}", " ".repeat(4097 - 16), "application/json");
+    let r = router.handle(req_with("/boom", &[&exact_4096]), &state);
+    c.ok("500 single Accept exact 4096 bytes -> selects JSON", r.status == 500 && is_json(&r));
+    let r = router.handle(req_with("/boom", &[&over_4097]), &state);
+    c.ok("500 single Accept 4097 bytes -> safe fallback (500 HTML)", r.status == 500 && is_html(&r));
+
+    let ml_p1 = " ".repeat(2047);
+    let ml_p2_4096 = format!("{}{}", " ".repeat(2047 - 16), "application/json");
+    let ml_p2_4097 = format!("{}{}", " ".repeat(2048 - 16), "application/json");
+    let r = router.handle(req_with("/boom", &[&ml_p1, &ml_p2_4096]), &state);
+    c.ok("500 multi-Accept exact 4096 bytes -> selects JSON", r.status == 500 && is_json(&r));
+    let r = router.handle(req_with("/boom", &[&ml_p1, &ml_p2_4097]), &state);
+    c.ok("500 multi-Accept 4097 bytes -> safe fallback (500 HTML)", r.status == 500 && is_html(&r));
+
+    // Multi-line empty Accept handling.
+    let r = router.handle(req_with("/bad", &["", ""]), &state);
+    c.ok("400 multi-Accept empty lines -> text/plain + Vary: Accept", r.status == 400 && is_plain(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+    let r = router.handle(req_with("/boom", &["application/json", ""]), &state);
+    c.ok("500 multi-Accept json + empty line -> JSON", r.status == 500 && is_json(&r));
+
+    // Exact range-budget boundaries (MAX_RANGES = 64): 64 accepted, 65 rejected.
+    let mut exact_64 = Vec::new();
+    for i in 0..63 {
+        exact_64.push(format!("a/x{}", i));
+    }
+    exact_64.push("application/json".to_string());
+    let s_64 = exact_64.join(", ");
+    let mut over_65 = Vec::new();
+    for i in 0..64 {
+        over_65.push(format!("a/x{}", i));
+    }
+    over_65.push("application/json".to_string());
+    let s_65 = over_65.join(", ");
+    let r = router.handle(req_with("/boom", &[&s_64]), &state);
+    c.ok("500 Accept exact 64 ranges -> selects JSON", r.status == 500 && is_json(&r));
+    let r = router.handle(req_with("/boom", &[&s_65]), &state);
+    c.ok("500 Accept 65 ranges -> safe fallback (500 HTML)", r.status == 500 && is_html(&r));
+
+    // Aggregate byte cap (> MAX_HEADER_BYTES = 4096) across multiple lines -> safe fallback.
+    let mut part1 = String::new();
+    while part1.len() < 2048 {
+        if !part1.is_empty() { part1.push_str(", "); }
+        part1.push_str("a/b");
+    }
+    let part2 = format!("{}, application/json", "c/d, ".repeat(410));
+    let r = router.handle(req_with("/boom", &[&part1, &part2]), &state);
+    c.ok("500 multi-Accept > 4096 bytes -> safe fallback (500 HTML)", r.status == 500 && is_html(&r));
+
+    // Single header > 4096 bytes -> safe fallback.
+    let too_long = format!("{}, application/json", "a/b, ".repeat(820));
+    let r = router.handle(req_with("/boom", &[&too_long]), &state);
+    c.ok("500 single Accept > 4096 bytes -> safe fallback (500 HTML)", r.status == 500 && is_html(&r));
+
+    // Aggregate range cap (> MAX_RANGES = 64) across multiple lines -> safe fallback.
+    let mut r1 = Vec::new();
+    let mut r2 = Vec::new();
+    for i in 0..35 {
+        r1.push(format!("a/x{}", i));
+        r2.push(format!("b/y{}", i));
+    }
+    r2.push("application/json".to_string());
+    let s1 = r1.join(", ");
+    let s2 = r2.join(", ");
+    let r = router.handle(req_with("/boom", &[&s1, &s2]), &state);
+    c.ok("500 multi-Accept > 64 ranges -> safe fallback (500 HTML)", r.status == 500 && is_html(&r));
+
+    // Malformed & unsupported parameters -> safe fallback (no 406/400 masking original error).
+    for hdr in ["text / html", "application/json;q=1.5", "*/html", "application/json; profile=v2"] {
+        let r = router.handle(req_with("/boom", &[hdr]), &state);
+        c.ok(&format!("500 malformed/unsupported Accept ({}): 500 HTML", hdr), r.status == 500 && is_html(&r));
+    }
+
+    // Common browser Accept headers (Firefox/Safari, Chrome, fetch */*).
+    // NOTE: Chrome's `application/signed-exchange;v=b3;q=0.7` hits `Err(UnsupportedParameter)`
+    // in strict `shed_media_type::Accept::parse` (non-`q` accept-ext parameter), so Chrome's
+    // header passes via safe fallback (`false` / default), NOT by matching `text/html`.
+    for hdr in [
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+        "*/*",
+    ] {
+        let r = router.handle(req_with("/boom", &[hdr]), &state);
+        c.ok(&format!("500 browser Accept ({}): HTML", hdr), r.status == 500 && is_html(&r));
+        let r = router.handle(req_with("/bad", &[hdr]), &state);
+        c.ok(&format!("400 browser Accept ({}): plain + Vary", hdr), r.status == 400 && is_plain(&r) && r.header_value(HeaderName::Vary).as_deref() == Some("Accept"));
+    }
+    // Explicitly demonstrate strict UnsupportedParameter fallback on Chrome's `v=b3` even alongside `application/json`.
+    let r = router.handle(req_with("/boom", &["application/json, application/signed-exchange;v=b3;q=0.7"]), &state);
+    c.ok("500 json + Chrome v=b3 -> UnsupportedParameter safe fallback (500 HTML)", r.status == 500 && is_html(&r));
+
+    // Response::add_vary & is_cacheable_for_vary unit checks.
+    let hv = |t: &str| crate::pure::HeaderValue::new(t.as_bytes()).expect("hv");
+    let r = Response::plain_text("x").add_vary("Accept");
+    c.ok("add_vary on empty -> Accept", r.header_value(HeaderName::Vary).as_deref() == Some("Accept") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("X-Cascabel-Fragment")).add_vary("Accept");
+    c.ok("add_vary appends after existing", r.header_value(HeaderName::Vary).as_deref() == Some("X-Cascabel-Fragment, Accept") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("accept")).add_vary("Accept");
+    c.ok("add_vary dedupes case-insensitively", r.header_value(HeaderName::Vary).as_deref() == Some("accept") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("X-Cascabel-Fragment, ACCEPT")).add_vary("Accept");
+    c.ok("add_vary dedupes in list", r.header_value(HeaderName::Vary).as_deref() == Some("X-Cascabel-Fragment, ACCEPT") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("*")).add_vary("Accept");
+    c.ok("add_vary preserves wildcard *", r.header_value(HeaderName::Vary).as_deref() == Some("*") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("Accept")).add_vary("*");
+    c.ok("add_vary(*) collapses to *", r.header_value(HeaderName::Vary).as_deref() == Some("*") && count_vary(&r) == 1);
+    let r = Response::plain_text("x")
+        .header(HeaderName::Vary, hv("Origin"))
+        .header(HeaderName::Vary, hv("X-Cascabel-Fragment, accept"))
+        .add_vary("Accept");
+    c.ok("add_vary merges multiple Vary headers", r.header_value(HeaderName::Vary).as_deref() == Some("Origin, X-Cascabel-Fragment, accept") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("Origin, origin, Accept-Encoding")).add_vary("Accept");
+    c.ok("add_vary dedupes pre-existing duplicates", r.header_value(HeaderName::Vary).as_deref() == Some("Origin, Accept-Encoding, Accept") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("Origin")).add_vary(" \t ");
+    c.ok("add_vary ignores empty/OWS token", r.header_value(HeaderName::Vary).as_deref() == Some("Origin") && count_vary(&r) == 1);
+    let r = Response::plain_text("x").header(HeaderName::Vary, hv("Origin")).add_vary("Accept\r\nX: 1");
+    c.ok("add_vary rejects control byte without dropping existing Vary", r.header_value(HeaderName::Vary).as_deref() == Some("Origin") && count_vary(&r) == 1);
+
+    c.ok("is_cacheable_for_vary: absent -> true", Response::plain_text("x").is_cacheable_for_vary());
+    c.ok("is_cacheable_for_vary: public -> true", Response::plain_text("x").cache_control("public, max-age=60").is_cacheable_for_vary());
+    c.ok("is_cacheable_for_vary: no-cache -> true", Response::plain_text("x").cache_control("no-cache").is_cacheable_for_vary());
+    c.ok("is_cacheable_for_vary: no-store -> false", !Response::plain_text("x").cache_control("no-store").is_cacheable_for_vary());
+    c.ok("is_cacheable_for_vary: mixed No-Store -> false", !Response::plain_text("x").cache_control("private, No-Store, max-age=0").is_cacheable_for_vary());
+    c.ok("is_cacheable_for_vary: no-store=foo -> false", !Response::plain_text("x").cache_control("private, no-store=foo").is_cacheable_for_vary());
+    c.ok("is_cacheable_for_vary: extra_header Cache-Control no-store -> false", !Response::plain_text("x").extra_header("Cache-Control", hv("no-store")).is_cacheable_for_vary());
+    let multi_cc = Response::plain_text("x")
+        .header(HeaderName::CacheControl, hv("public, max-age=60"))
+        .header(HeaderName::CacheControl, hv("no-store"));
+    c.ok("is_cacheable_for_vary: second CC no-store -> false", !multi_cc.is_cacheable_for_vary());
 }

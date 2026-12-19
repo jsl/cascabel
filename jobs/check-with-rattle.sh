@@ -72,7 +72,7 @@ link_scoped() {   # NAME MAIN DIRECT-DEPS...
     local args=() c direct
     for c in core os access heap global alloc std cascabel_json cascabel_authz cascabel_observe db_schema db_query db_sqlite db_runtime \
         cascabel_jobs cascabel_jobs_worker cascabel_core cascabel_ws cascabel_concurrency client_expr cascabel_crypto cascabel_flash \
-        cascabel_accounts cascabel_csrf cascabel cascabel_scope_rule cascabel_scope; do
+        cascabel_accounts cascabel_csrf shed_media_type cascabel cascabel_scope_rule cascabel_scope; do
         args+=("$c=$crates/$c.rti")
     done
     direct=$(tr ' ' ',' <<< "$*")

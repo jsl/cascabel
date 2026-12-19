@@ -44,12 +44,13 @@ crates_for() {   # SERVER_SRC: the crate list, with cascabel built from SERVER_S
         "cascabel_flash=$root/flash/src/lib.rt,core,std,cascabel_core,cascabel_crypto" \
         "cascabel_accounts=$root/accounts/src/lib.rt,core,std,cascabel_crypto" \
         "cascabel_csrf=$root/server/csrf/src/lib.rt,core,std,cascabel_core,cascabel_crypto" \
-        "cascabel=$1/lib.rs,core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf" \
+        "shed_media_type=$root/media_type/src/lib.rt,core,std" \
+        "cascabel=$1/lib.rs,core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf,shed_media_type" \
         "cascabel_money=$root/money/src/lib.rt,core,std" \
         "db_schema=$root/db/schema/src/lib.rt,core,std" \
         "cascabel_money_decl=$root/money/decl/src/lib.rs,core,std,cascabel_money,cascabel_json,db_schema"
 }
-server_deps=core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf,cascabel
+server_deps=core,std,cascabel_core,cascabel_json,cascabel_ws,cascabel_authz,cascabel_concurrency,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf,shed_media_type,cascabel
 build() {   # NAME ROOT,DEPS [SERVER_SRC]
     local -a crates
     mapfile -t crates < <(crates_for "${3:-$here/src}")

@@ -64,7 +64,7 @@ deps=$tlsout/cargo-target/$profile/deps
 
 LIBRARY_CRATES=core,os,access,heap,global,alloc,std
 STD="core os access heap global alloc std"
-CASCABEL="cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel"
+CASCABEL="cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel"
 declare -A ROOT
 ROOT[db_schema]=$repo/db/schema/src/lib.rt
 ROOT[db_query]=$repo/db/query/src/lib.rt

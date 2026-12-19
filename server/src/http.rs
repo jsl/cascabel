@@ -518,6 +518,19 @@ pub const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'se
 /// The page CSP with `'wasm-unsafe-eval'`: it allows compiling WebAssembly bytes, not `eval`.
 pub const WASM_HTML_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
+fn trim_ascii_ows(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() && (bytes[start] == b' ' || bytes[start] == b'\t') {
+        start += 1;
+    }
+    let mut end = bytes.len();
+    while end > start && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t') {
+        end -= 1;
+    }
+    &s[start..end]
+}
+
 fn value(text: &str) -> HeaderValue {
     match HeaderValue::new(text.as_bytes()) {
         Some(value) => value,
@@ -724,6 +737,117 @@ impl Response {
             }
         }
         self.headers.push((HeaderName::CacheControl, val));
+        self
+    }
+
+    /// Whether a response may carry `Vary: Accept` for caching: `false` if any
+    /// `Cache-Control` header (in `headers` or `extra_headers`) contains the `no-store`
+    /// directive (case-insensitive, trimmed of ASCII OWS; conservatively rejects `no-store=...`).
+    pub(crate) fn is_cacheable_for_vary(&self) -> bool {
+        let wanted = crate::pure::header_name(HeaderName::CacheControl);
+        for (name, val) in self.headers.iter() {
+            if crate::pure::header_name(*name) != wanted {
+                continue;
+            }
+            let text = String::from_utf8_lossy(val.as_bytes());
+            for directive in text.split(',') {
+                let name_part = directive.split('=').next().unwrap_or("");
+                if trim_ascii_ows(name_part).eq_ignore_ascii_case("no-store") {
+                    return false;
+                }
+            }
+        }
+        for (name, val) in self.extra_headers.iter() {
+            if !name.eq_ignore_ascii_case("cache-control") {
+                continue;
+            }
+            let text = String::from_utf8_lossy(val.as_bytes());
+            for directive in text.split(',') {
+                let name_part = directive.split('=').next().unwrap_or("");
+                if trim_ascii_ows(name_part).eq_ignore_ascii_case("no-store") {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Merges `token` into the response's `Vary` header:
+    /// - Validates `token` up front; empty/OWS-only or invalid `HeaderValue` returns `self` untouched.
+    /// - Splits existing `HeaderName::Vary` values on `,`, trims ASCII OWS, skips empties.
+    /// - If any existing token is `"*"` or the trimmed `token` is `"*"`, collapses to `Vary: *`.
+    /// - Otherwise deduplicates case-insensitively (preserving first-seen order and casing)
+    ///   and appends `token` only if no existing token matches case-insensitively.
+    /// - Builds and validates the merged `HeaderValue` before replacing `self.headers`, so
+    ///   pre-existing `Vary` headers are never dropped on failure.
+    pub fn add_vary(mut self, token: &str) -> Response {
+        let new_tok = trim_ascii_ows(token);
+        if new_tok.is_empty() || HeaderValue::new(new_tok.as_bytes()).is_none() {
+            return self;
+        }
+        let wanted = crate::pure::header_name(HeaderName::Vary);
+        let mut has_wildcard = new_tok == "*";
+        let mut tokens: Vec<String> = Vec::new();
+        for (name, val) in self.headers.iter() {
+            if crate::pure::header_name(*name) == wanted {
+                let text = String::from_utf8_lossy(val.as_bytes());
+                for part in text.split(',') {
+                    let tok = trim_ascii_ows(part);
+                    if tok.is_empty() {
+                        continue;
+                    }
+                    if tok == "*" {
+                        has_wildcard = true;
+                        continue;
+                    }
+                    let mut dup = false;
+                    for existing in tokens.iter() {
+                        if existing.eq_ignore_ascii_case(tok) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if !dup {
+                        tokens.push(tok.to_string());
+                    }
+                }
+            }
+        }
+        let merged = if has_wildcard {
+            "*".to_string()
+        } else {
+            let mut present = false;
+            for existing in tokens.iter() {
+                if existing.eq_ignore_ascii_case(new_tok) {
+                    present = true;
+                    break;
+                }
+            }
+            if !present {
+                tokens.push(new_tok.to_string());
+            }
+            tokens.join(", ")
+        };
+        let hv = match HeaderValue::new(merged.as_bytes()) {
+            Some(hv) => hv,
+            None => return self,
+        };
+        let mut kept: Vec<(HeaderName, HeaderValue)> = Vec::with_capacity(self.headers.len());
+        let mut inserted = false;
+        for (name, val) in self.headers.into_iter() {
+            if crate::pure::header_name(name) == wanted {
+                if !inserted {
+                    kept.push((HeaderName::Vary, hv.clone()));
+                    inserted = true;
+                }
+            } else {
+                kept.push((name, val));
+            }
+        }
+        if !inserted {
+            kept.push((HeaderName::Vary, hv));
+        }
+        self.headers = kept;
         self
     }
 

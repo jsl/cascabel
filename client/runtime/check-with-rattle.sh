@@ -52,7 +52,8 @@ crates=(
     "cascabel_flash=$sib/flash/src/lib.rt,core,std,cascabel_core,cascabel_crypto"
     "cascabel_accounts=$sib/accounts/src/lib.rt,core,std,cascabel_crypto"
     "cascabel_csrf=$sib/server/csrf/src/lib.rt,core,std,cascabel_core,cascabel_crypto"
-    "cascabel=$sib/server/src/lib.rs,core,std,cascabel_core,cascabel_json,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf"
+    "shed_media_type=$sib/media_type/src/lib.rt,core,std"
+    "cascabel=$sib/server/src/lib.rs,core,std,cascabel_core,cascabel_json,client_expr,cascabel_crypto,cascabel_flash,cascabel_accounts,cascabel_csrf,shed_media_type"
     "client_js=$sib/client/js/src/lib.rt,core,std,cascabel_core,client_expr"
     "client_runtime=$here/src/lib.rs,core,std,cascabel_core,cascabel_json,cascabel,client_expr,client_js"
 )

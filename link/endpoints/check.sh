@@ -6,7 +6,7 @@ export OUT=${OUT:-$root/build}/endpoints
 REUSE=1 ./build.sh server_check
 compiler=$(cat "$OUT/rattle.path")
 args=()
-for crate in core os access heap global alloc std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf cascabel; do
+for crate in core os access heap global alloc std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type cascabel; do
     args+=("$crate=$OUT/crates/$crate.rti")
 done
 build() {
