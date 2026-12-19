@@ -1,0 +1,106 @@
+-- Proofs for crate `shed_media_type`: default tactic, helper lemmas, and the one goal
+-- (`bytes_equal-returns`) answered explicitly via list extensionality.
+-- Checked by `bazel build //media_type:shed_media_type`. No axiom, no hole, no trusted lemma.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ,
+    ◌&&◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌, ◌++◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_elements
+from std.List use append-nil, append_assoc
+from std.Path use sym, ◌∙◌
+from native.List use elements, lengths, get_elem?, get_elem?-eq-none, length-append
+from Rattle.shed_media_type.specs use all_lower_tchar, effective_quality, is_lower_tchar, is_tchar, list_eqb, lower
+from Rattle.shed_media_type.types use MediaRange, MediaType, Quality, Specificity
+from Rattle.shed_media_type.crate.needs use bytes_equal-returns-goal
+
+pub lower_tchar_ok : (b : ℕ) → is_tchar b ≡ true → is_lower_tchar (lower b) ≡ true
+lower_tchar_ok b h = grind (auto)
+
+pub all_lower_tchar_append : (xs : List ℕ) → (b : ℕ)
+    → all_lower_tchar xs ≡ true → is_lower_tchar b ≡ true
+    → all_lower_tchar (xs ++ (b ∷ [])) ≡ true
+all_lower_tchar_append [] b hxs hb = grind (auto)
+all_lower_tchar_append (x ∷ rest) b hxs hb =
+    grind (auto, all_lower_tchar_append rest b)
+
+pub list_eqb_refl : (xs : List ℕ) → list_eqb xs xs ≡ true
+list_eqb_refl [] = refl
+list_eqb_refl (x ∷ rest) = grind (auto, list_eqb_refl rest)
+
+pub list_eqb_sound : (xs ys : List ℕ) → list_eqb xs ys ≡ true → xs ≡ ys
+list_eqb_sound [] [] h = refl
+list_eqb_sound [] (y ∷ ry) h = grind (auto)
+list_eqb_sound (x ∷ rx) [] h = grind (auto)
+list_eqb_sound (x ∷ rx) (y ∷ ry) h = grind (auto, list_eqb_sound rx ry)
+
+-- RFC 9110 § 12.5.1: an exact q=0 range beats */*;q=1 regardless of header order.
+pub exact_zero_beats_any_first : (o : MediaType)
+    → effective_quality
+        (record { specificity = Specificity.Exact; type_name = o.type_name; subtype = o.subtype; quality = record { thousandths = 0 } }
+         ∷ record { specificity = Specificity.Any; type_name = []; subtype = []; quality = record { thousandths = 1000 } }
+         ∷ [])
+        o ≡ 0
+exact_zero_beats_any_first o = grind (auto, list_eqb_refl o.type_name, list_eqb_refl o.subtype)
+
+pub exact_zero_beats_any_second : (o : MediaType)
+    → effective_quality
+        (record { specificity = Specificity.Any; type_name = []; subtype = []; quality = record { thousandths = 1000 } }
+         ∷ record { specificity = Specificity.Exact; type_name = o.type_name; subtype = o.subtype; quality = record { thousandths = 0 } }
+         ∷ [])
+        o ≡ 0
+exact_zero_beats_any_second o = grind (auto, list_eqb_refl o.type_name, list_eqb_refl o.subtype)
+
+-- RFC 9110 § 12.5.1: a type/* q=0 range beats */*;q=1 regardless of header order.
+pub type_wildcard_zero_beats_any_first : (o : MediaType)
+    → effective_quality
+        (record { specificity = Specificity.TypeWildcard; type_name = o.type_name; subtype = []; quality = record { thousandths = 0 } }
+         ∷ record { specificity = Specificity.Any; type_name = []; subtype = []; quality = record { thousandths = 1000 } }
+         ∷ [])
+        o ≡ 0
+type_wildcard_zero_beats_any_first o = grind (auto, list_eqb_refl o.type_name)
+
+pub type_wildcard_zero_beats_any_second : (o : MediaType)
+    → effective_quality
+        (record { specificity = Specificity.Any; type_name = []; subtype = []; quality = record { thousandths = 1000 } }
+         ∷ record { specificity = Specificity.TypeWildcard; type_name = o.type_name; subtype = []; quality = record { thousandths = 0 } }
+         ∷ [])
+        o ≡ 0
+type_wildcard_zero_beats_any_second o = grind (auto, list_eqb_refl o.type_name)
+
+-- RFC 9110 § 12.5.1: an exact q=0 range beats type/*;q=1 regardless of header order.
+pub exact_zero_beats_type_wildcard_first : (o : MediaType)
+    → effective_quality
+        (record { specificity = Specificity.Exact; type_name = o.type_name; subtype = o.subtype; quality = record { thousandths = 0 } }
+         ∷ record { specificity = Specificity.TypeWildcard; type_name = o.type_name; subtype = []; quality = record { thousandths = 1000 } }
+         ∷ [])
+        o ≡ 0
+exact_zero_beats_type_wildcard_first o = grind (auto, list_eqb_refl o.type_name, list_eqb_refl o.subtype)
+
+pub exact_zero_beats_type_wildcard_second : (o : MediaType)
+    → effective_quality
+        (record { specificity = Specificity.TypeWildcard; type_name = o.type_name; subtype = []; quality = record { thousandths = 1000 } }
+         ∷ record { specificity = Specificity.Exact; type_name = o.type_name; subtype = o.subtype; quality = record { thousandths = 0 } }
+         ∷ [])
+        o ≡ 0
+exact_zero_beats_type_wildcard_second o = grind (auto, list_eqb_refl o.type_name, list_eqb_refl o.subtype)
+
+pub ruleset default_tactic = (
+  auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, length-append,
+  lower_tchar_ok, all_lower_tchar_append, list_eqb_refl, list_eqb_sound
+)
+
+pub bytes_equal-returns {𝓁} : bytes_equal-returns-goal {𝓁}
+bytes_equal-returns known =
+  let inv = known.loop-i.invariant in
+  let at : (j : ℕ) → get_elem? known.args.a.now j ≡ get_elem? known.args.b.now j =
+    λ j. let cases : (j < known.loop-i.i) ⊎ (known.loop-i.i ≤ j) = omega in
+         elim cases [
+           inl lt ↦ inv.2 j lt
+         | inr ge ↦ get_elem?-eq-none known.args.a.now (omega) ∙ sym (get_elem?-eq-none known.args.b.now (omega))
+         ] in
+  (λ _. same_elements known.args.a.now known.args.b.now at, λ _. refl)

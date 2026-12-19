@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# shed_media_type: bounded pure HTTP media type and Accept selector (RFC 9110 §§ 8.3, 12.4.2,
+# 12.5.1), plain Rattle with contracts (crate root src/lib.rt, specs in specs/, proofs in
+# proofs/). Depends on @rattle//library/std only; no framework dependency or host I/O.
+# What a build proves is in PROOF-STATUS.md. tests/, examples/, scripts/ and broken/ are not
+# part of the crate.
+rattle_library(
+    name = "shed_media_type",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,131 @@
+-- Loop invariants and termination measures for crate `shed_media_type`.
+-- Checked by `bazel build //media_type:shed_media_type`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌≡◌, ◌||◌, ◌⊎◌
+from native.List use get_elem?
+from Rattle.shed_media_type.crate.given use
+    bytes_equal-given, bytes_eq_ignore_ascii_case-given,
+    skip_ows-given, trim_trailing_ows-given, find_byte-given, find_comma_outside_quotes-given,
+    scan_param_name_end-given, copy_lower_token-given,
+    parse_token_value-given, parse_quoted_value-given, parse_accept_range-given,
+    impl-ContentType-parse-given, impl-Accept-parse-given, impl-Accept-score_offer-given,
+    impl-Accept-select-given
+from Rattle.shed_media_type.specs use
+    all_lower_tchar, effective_quality, score_quality_from, score_spec_from
+from Rattle.shed_media_type.types use MAX_QUALITY, MAX_RANGES, MediaType
+
+abbrev pub bytes_equal {𝓁} : bytes_equal-given {𝓁, _}
+bytes_equal = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now)
+    × ((j : ℕ) → j < now.i → get_elem? now.a.now j ≡ get_elem? now.b.now j);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub bytes_eq_ignore_ascii_case {𝓁} : bytes_eq_ignore_ascii_case-given {𝓁, _}
+bytes_eq_ignore_ascii_case = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub skip_ows {𝓁} : skip_ows-given {𝓁, _}
+skip_ows = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub trim_trailing_ows {𝓁} : trim_trailing_ows-given {𝓁, _}
+trim_trailing_ows = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.i - now.start;
+}
+
+abbrev pub find_byte {𝓁} : find_byte-given {𝓁, _}
+find_byte = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub find_comma_outside_quotes {𝓁} : find_comma_outside_quotes-given {𝓁, _}
+find_comma_outside_quotes = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub scan_param_name_end {𝓁} : scan_param_name_end-given {𝓁, _}
+scan_param_name_end = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub copy_lower_token {𝓁} : copy_lower_token-given {𝓁, _}
+copy_lower_token = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now)
+    × (now.len ≡ now.end - now.start) × (1 ≤ now.len) × (now.len ≤ 127)
+    × (length now.out ≡ now.i - now.start)
+    × (all_lower_tchar now.out ≡ true);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub parse_token_value {𝓁} : parse_token_value-given {𝓁, _}
+parse_token_value = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub parse_quoted_value {𝓁} : parse_quoted_value-given {𝓁, _}
+parse_quoted_value = record {
+  loop-i = λ now. (now.start < now.i) × (now.i ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub parse_accept_range {𝓁} : parse_accept_range-given {𝓁, _}
+parse_accept_range = record {
+  loop-pos = λ now. (now.start ≤ now.pos) × (now.pos ≤ now.end) × (now.end ≤ length now.bytes.now);
+  loop-pos-measure = λ now. now.end - now.pos;
+}
+
+abbrev pub impl-ContentType-parse {𝓁} : impl-ContentType-parse-given {𝓁, _}
+impl-ContentType-parse = record {
+  loop-pos = λ now. (now.start ≤ now.pos) × (now.pos ≤ now.end) × (now.end ≤ length now.input.now);
+  loop-pos-measure = λ now. now.end - now.pos;
+}
+
+abbrev pub impl-Accept-parse {𝓁} : impl-Accept-parse-given {𝓁, _}
+impl-Accept-parse = record {
+  loop-pos = λ now. (now.pos ≤ now.n) × (now.n ≡ length now.input.now) × (length now.ranges ≤ MAX_RANGES);
+  loop-pos-measure = λ now. now.n - now.pos;
+}
+
+abbrev pub impl-Accept-score_offer {𝓁} : impl-Accept-score_offer-given {𝓁, _}
+impl-Accept-score_offer = record {
+  loop-r = λ now.
+    (now.best_q ≤ MAX_QUALITY)
+    × (now.best_rank ≤ 2)
+    × (score_quality_from now.matched_any now.best_rank now.excluded now.best_q now.r-iterator now.offer.now
+       ≡ effective_quality now.self.now.ranges now.offer.now)
+    × (score_spec_from now.matched_any now.best_rank now.excluded now.best_q now.r-iterator now.offer.now
+       ≡ score_spec_from false 0 false 0 now.self.now.ranges now.offer.now);
+}
+
+abbrev pub impl-Accept-select {𝓁} : impl-Accept-select-given {𝓁, _}
+impl-Accept-select = record {
+  loop-i = λ now.
+    (now.i ≤ length now.offers.now)
+    × (now.found ≡ true →
+        (now.best_idx < now.i)
+        × (1 ≤ now.best_q)
+        × (now.best_q ≤ MAX_QUALITY)
+        × ((o : MediaType) → get_elem? now.offers.now now.best_idx ≡ Some o →
+             effective_quality now.self.now.ranges o ≡ now.best_q)
+        × ((j : ℕ) → (o : MediaType) → j < now.i → get_elem? now.offers.now j ≡ Some o →
+             effective_quality now.self.now.ranges o ≤ now.best_q))
+    × (now.found ≡ false →
+        (j : ℕ) → (o : MediaType) → j < now.i → get_elem? now.offers.now j ≡ Some o →
+          effective_quality now.self.now.ranges o ≡ 0);
+  loop-i-measure = λ now. length now.offers - now.i;
+}

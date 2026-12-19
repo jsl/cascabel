@@ -1,0 +1,171 @@
+-- Specs for crate `shed_media_type`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes are natural numbers; quality values are thousandths (0..=1000). What a verified
+-- build proves against these specs is recorded in ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, max, not, true, ℕ,
+    ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌
+from Rattle.shed_media_type.types use MediaRange, MediaType, Specificity
+
+-- RFC 9110 § 5.6.3 optional whitespace: SP (32) or HTAB (9).
+abbrev pub is_ows : ℕ → Bool
+is_ows b = eqb b 32 || eqb b 9
+
+-- RFC 9110 § 5.6.2 token byte (`tchar`).
+abbrev pub is_tchar : ℕ → Bool
+is_tchar b =
+  (leb 48 b && leb b 57)
+    || (leb 65 b && leb b 90)
+    || (leb 97 b && leb b 122)
+    || eqb b 33 || eqb b 35 || eqb b 36 || eqb b 37 || eqb b 38 || eqb b 39
+    || eqb b 42 || eqb b 43 || eqb b 45 || eqb b 46
+    || eqb b 94 || eqb b 95 || eqb b 96 || eqb b 124 || eqb b 126
+
+-- Lowercases ASCII uppercase letters A..=Z.
+abbrev pub lower : ℕ → ℕ
+lower b = cond (leb 65 b && leb b 90) (b + 32) b
+
+-- Whether every byte in a list is a lowercase ASCII `tchar`.
+abbrev pub is_lower_tchar : ℕ → Bool
+is_lower_tchar b = is_tchar b && not (leb 65 b && leb b 90)
+
+abbrev pub all_lower_tchar : List ℕ → Bool
+all_lower_tchar [] = true
+all_lower_tchar (b ∷ rest) = is_lower_tchar b && all_lower_tchar rest
+
+-- Non-empty lowercase token of length 1..=127 (RFC 6838 § 4.2).
+abbrev pub token_ok : List ℕ → Bool
+token_ok xs = ltb 0 (length xs) && leb (length xs) 127 && all_lower_tchar xs
+
+-- Exact byte-list equality.
+abbrev pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb [] [] = true
+list_eqb [] (_ ∷ _) = false
+list_eqb (_ ∷ _) [] = false
+list_eqb (a ∷ xs) (b ∷ ys) = eqb a b && list_eqb xs ys
+
+-- Single-byte wildcard `"*"`.
+abbrev pub is_star : List ℕ → Bool
+is_star xs = list_eqb xs (42 ∷ [])
+
+-- Concrete media type: both tokens valid and neither is `"*"`.
+abbrev pub concrete_ok : List ℕ → List ℕ → Bool
+concrete_ok t s = token_ok t && token_ok s && not (is_star t) && not (is_star s)
+
+-- Specificity rank: Any=0, TypeWildcard=1, Exact=2.
+abbrev pub spec_rank : Specificity → ℕ
+spec_rank Specificity.Any = 0
+spec_rank Specificity.TypeWildcard = 1
+spec_rank Specificity.Exact = 2
+
+-- Structural validity of a parsed `MediaRange`.
+abbrev pub range_ok : Specificity → List ℕ → List ℕ → Bool
+range_ok Specificity.Any t s = eqb (length t) 0 && eqb (length s) 0
+range_ok Specificity.TypeWildcard t s = token_ok t && not (is_star t) && eqb (length s) 0
+range_ok Specificity.Exact t s = concrete_ok t s
+
+-- Whether `r` matches concrete `offer`.
+abbrev pub range_matches_spec : Specificity → List ℕ → List ℕ → MediaType → Bool
+range_matches_spec Specificity.Any _ _ _ = true
+range_matches_spec Specificity.TypeWildcard t _ o = list_eqb t o.type_name
+range_matches_spec Specificity.Exact t s o = list_eqb t o.type_name && list_eqb s o.subtype
+
+abbrev pub range_matches : MediaRange → MediaType → Bool
+range_matches r o = range_matches_spec r.specificity r.type_name r.subtype o
+
+-- Fold state for scoring one offer across an Accept range list:
+--   matched_any, best_rank, excluded_at_best_rank, best_q_at_best_rank.
+abbrev pub score_step_matched : Bool → ℕ → Bool → ℕ → MediaRange → MediaType → Bool
+score_step_matched matched best_rank excluded best_q r o =
+  cond (range_matches r o) true matched
+
+abbrev pub score_step_rank : Bool → ℕ → Bool → ℕ → MediaRange → MediaType → ℕ
+score_step_rank matched best_rank excluded best_q r o =
+  cond (range_matches r o)
+    (cond (not matched || ltb best_rank (spec_rank r.specificity)) (spec_rank r.specificity) best_rank)
+    best_rank
+
+abbrev pub score_step_excluded : Bool → ℕ → Bool → ℕ → MediaRange → MediaType → Bool
+score_step_excluded matched best_rank excluded best_q r o =
+  cond (range_matches r o)
+    (cond (not matched || ltb best_rank (spec_rank r.specificity))
+      (eqb r.quality.thousandths 0)
+      (cond (eqb (spec_rank r.specificity) best_rank)
+        (cond (eqb r.quality.thousandths 0) true excluded)
+        excluded))
+    excluded
+
+abbrev pub score_step_q : Bool → ℕ → Bool → ℕ → MediaRange → MediaType → ℕ
+score_step_q matched best_rank excluded best_q r o =
+  cond (range_matches r o)
+    (cond (not matched || ltb best_rank (spec_rank r.specificity))
+      r.quality.thousandths
+      (cond (eqb (spec_rank r.specificity) best_rank)
+        (cond (ltb best_q r.quality.thousandths) r.quality.thousandths best_q)
+        best_q))
+    best_q
+
+-- Tail-recursive fold over the remaining ranges in an Accept list, returning effective quality.
+abbrev pub score_quality_from : Bool → ℕ → Bool → ℕ → List MediaRange → MediaType → ℕ
+score_quality_from matched best_rank excluded best_q [] o =
+  cond (not matched || excluded) 0 best_q
+score_quality_from matched best_rank excluded best_q (r ∷ rest) o =
+  score_quality_from
+    (score_step_matched matched best_rank excluded best_q r o)
+    (score_step_rank matched best_rank excluded best_q r o)
+    (score_step_excluded matched best_rank excluded best_q r o)
+    (score_step_q matched best_rank excluded best_q r o)
+    rest o
+
+-- Tail-recursive fold over the remaining ranges, returning matched specificity rank (0 if excluded/unmatched).
+abbrev pub score_spec_from : Bool → ℕ → Bool → ℕ → List MediaRange → MediaType → ℕ
+score_spec_from matched best_rank excluded best_q [] o =
+  cond (not matched || excluded) 0 best_rank
+score_spec_from matched best_rank excluded best_q (r ∷ rest) o =
+  score_spec_from
+    (score_step_matched matched best_rank excluded best_q r o)
+    (score_step_rank matched best_rank excluded best_q r o)
+    (score_step_excluded matched best_rank excluded best_q r o)
+    (score_step_q matched best_rank excluded best_q r o)
+    rest o
+
+-- Effective RFC 9110 § 12.5.1 quality in thousandths (0..=1000) for `o` under `rs`.
+abbrev pub effective_quality : List MediaRange → MediaType → ℕ
+effective_quality rs o = score_quality_from false 0 false 0 rs o
+
+-- Winning specificity rank for `o` under `rs` (0 if unmatched or excluded).
+abbrev pub effective_spec : List MediaRange → MediaType → ℕ
+effective_spec rs o = score_spec_from false 0 false 0 rs o
+
+-- Exact RFC 9110 § 12.4.2 qvalue parser specification (in thousandths 0..=1000).
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub all_zeros_up_to_3 : List ℕ → Bool
+all_zeros_up_to_3 [] = true
+all_zeros_up_to_3 (a ∷ []) = eqb a 48
+all_zeros_up_to_3 (a ∷ b ∷ []) = eqb a 48 && eqb b 48
+all_zeros_up_to_3 (a ∷ b ∷ c ∷ []) = eqb a 48 && eqb b 48 && eqb c 48
+all_zeros_up_to_3 (_ ∷ _ ∷ _ ∷ _ ∷ _) = false
+
+abbrev pub frac_qvalue : List ℕ → Option ℕ
+frac_qvalue [] = Some 0
+frac_qvalue (a ∷ []) = cond (is_digit a) (Some ((a - 48) * 100)) None
+frac_qvalue (a ∷ b ∷ []) =
+  cond (is_digit a && is_digit b) (Some ((a - 48) * 100 + (b - 48) * 10)) None
+frac_qvalue (a ∷ b ∷ c ∷ []) =
+  cond (is_digit a && is_digit b && is_digit c)
+    (Some ((a - 48) * 100 + (b - 48) * 10 + (c - 48)))
+    None
+frac_qvalue (_ ∷ _ ∷ _ ∷ _ ∷ _) = None
+
+abbrev pub qvalue_of : List ℕ → Option ℕ
+qvalue_of [] = None
+qvalue_of (a ∷ []) = cond (eqb a 49) (Some 1000) (cond (eqb a 48) (Some 0) None)
+qvalue_of (a ∷ b ∷ rest) =
+  cond (eqb b 46)
+    (cond (eqb a 49)
+      (cond (all_zeros_up_to_3 rest) (Some 1000) None)
+      (cond (eqb a 48) (frac_qvalue rest) None))
+    None

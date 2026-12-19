@@ -1,0 +1,5 @@
+# Local crate table for media_type/ (used by tools/agent/build and tools/agent/check).
+crate shed_media_type media_type/src/lib.rt core std
+bin media_type_check media_type/tests/self_check.rs core std shed_media_type
+bin media_type_example media_type/examples/negotiate.rs core std shed_media_type
+#! selfcheck media_type_example skip

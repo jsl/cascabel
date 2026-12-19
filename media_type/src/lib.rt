@@ -1,0 +1,1265 @@
+// shed_media_type: bounded, pure HTTP media type and Accept selector (RFC 9110 §§ 8.3,
+// 12.4.2, 12.5.1), as plain Rattle. Depends on Rattle `std` only; no framework dependency
+// and no host I/O.
+//
+// Scope and documented subset:
+//   * Concrete `MediaType` (`type/subtype`, no wildcards, no parameters): lowercase ASCII
+//     RFC 9110 `tchar` tokens, each 1..=127 bytes (RFC 6838 § 4.2).
+//   * Request `ContentType` (RFC 9110 § 8.3): a concrete `MediaType` plus a documented
+//     parameter subset (`charset` and `boundary`, token or RFC 9110 § 5.6.4 quoted-string,
+//     at most once each). Unsupported parameter names return `Error::UnsupportedParameter`
+//     instead of being quietly discarded; wildcards return `Error::WildcardNotAllowed`.
+//   * Response `Accept` (RFC 9110 §§ 12.4.2, 12.5.1): bounded comma-separated list of
+//     media-ranges (`*/*`, `type/*`, `type/subtype`; `*/subtype` is rejected) with optional
+//     case-insensitive `q` weight in thousandths (`0..=1000`, default `1000`). Any non-`q`
+//     parameter (media-type parameter or RFC 9110 § 12.5.1 `accept-ext`, including bare
+//     tokens without `=`) is rejected with `Error::UnsupportedParameter`; duplicate `q`
+//     returns `Error::DuplicateParameter`.
+//     Empty list elements between commas are ignored per RFC 9110 § 5.6.1.2.
+//     Commas inside quoted parameter values are respected per RFC 9110 § 5.6.4.
+//   * Absent vs empty `Accept`: `select_header(None, offers)` treats an absent header as no
+//     preference and selects `offers[0]` at `q=1000` (or `NoOffers` when `offers` is empty).
+//     A present empty header `Some(b"")` parses to 0 ranges and yields `NotAcceptable` for
+//     non-empty offers.
+//   * Precedence & exclusion: for an offered `MediaType`, the most specific matching ranges
+//     win (`Exact` > `TypeWildcard` > `Any`). If any matching range at that winning
+//     specificity has `q=0`, the offer's effective quality is `0` (excluded) — in particular,
+//     `application/json;q=0` beats `*/*;q=1`. Otherwise the maximum `q` at that winning
+//     specificity applies. Selection ranks eligible (`q > 0`) offers by `(effective_quality
+//     DESC, matched_specificity DESC, offer_index ASC)` and never selects an excluded offer.
+//
+// Every public and helper function is `#[total]` with contracts against `specs/Lib.antt`.
+// What a verified build has checked is in ../PROOF-STATUS.md.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+
+// ---------------------------------------------------------------------------
+// Bounds
+// ---------------------------------------------------------------------------
+
+/// Maximum input length accepted for a `Content-Type` or `Accept` header (4 KiB).
+pub const MAX_HEADER_BYTES: usize = 4096;
+/// Maximum length of a type, subtype or parameter name token (RFC 6838 § 4.2).
+pub const MAX_TOKEN_BYTES: usize = 127;
+/// Maximum decoded length of a `Content-Type` parameter value (`charset` / `boundary`).
+pub const MAX_PARAM_VALUE_BYTES: usize = 256;
+/// Maximum number of media ranges parsed from one `Accept` header.
+pub const MAX_RANGES: usize = 64;
+/// Maximum number of offered representations passed to selection.
+pub const MAX_OFFERS: usize = 64;
+/// Maximum quality value in thousandths (`1.000`).
+pub const MAX_QUALITY: u16 = 1000;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Why a media type, `Content-Type`, `Accept` header or offer list was refused.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Header exceeded `MAX_HEADER_BYTES`.
+    InputTooLong,
+    /// `Accept` contained more than `MAX_RANGES` media ranges.
+    TooManyRanges,
+    /// More than `MAX_OFFERS` representations were offered.
+    TooManyOffers,
+    /// Concrete `MediaType` or `Content-Type` input was empty or whitespace-only.
+    EmptyInput,
+    /// Missing `/`, extra `/`, whitespace around `/`, empty or non-`tchar` token, or > 127 bytes.
+    MalformedMediaType,
+    /// `*` used as type or subtype where a concrete media type is required.
+    WildcardNotAllowed,
+    /// Malformed media range in `Accept` (including `*/subtype` with `subtype != "*"`).
+    MalformedMediaRange,
+    /// Malformed `;name=value` parameter syntax, unterminated quote or value > 256 bytes.
+    MalformedParameter,
+    /// Syntactically valid parameter outside the documented subset.
+    UnsupportedParameter,
+    /// Duplicate `q` in an `Accept` range, or duplicate `charset`/`boundary` in `Content-Type`.
+    DuplicateParameter,
+    /// Malformed RFC 9110 § 12.4.2 `qvalue`.
+    InvalidQuality,
+}
+
+impl Error {
+    /// Stable machine-readable error code.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::InputTooLong => "media_type.input_too_long",
+            Error::TooManyRanges => "media_type.too_many_ranges",
+            Error::TooManyOffers => "media_type.too_many_offers",
+            Error::EmptyInput => "media_type.empty_input",
+            Error::MalformedMediaType => "media_type.malformed_media_type",
+            Error::WildcardNotAllowed => "media_type.wildcard_not_allowed",
+            Error::MalformedMediaRange => "media_type.malformed_media_range",
+            Error::MalformedParameter => "media_type.malformed_parameter",
+            Error::UnsupportedParameter => "media_type.unsupported_parameter",
+            Error::DuplicateParameter => "media_type.duplicate_parameter",
+            Error::InvalidQuality => "media_type.invalid_quality",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Low-level ASCII & RFC 9110 byte classification
+// ---------------------------------------------------------------------------
+
+/// Whether `b` is RFC 9110 § 5.6.3 optional whitespace (`SP` or `HTAB`).
+#[total]
+pub fn is_ows(b: u8) -> bool
+    ensures { result ≡ specs.is_ows b }
+{
+    b == 32 || b == 9
+}
+
+/// Whether `b` is an RFC 9110 § 5.6.2 token byte (`tchar`).
+#[total]
+pub fn is_tchar(b: u8) -> bool
+    ensures { result ≡ specs.is_tchar b }
+{
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 33
+        || b == 35
+        || b == 36
+        || b == 37
+        || b == 38
+        || b == 39
+        || b == 42
+        || b == 43
+        || b == 45
+        || b == 46
+        || b == 94
+        || b == 95
+        || b == 96
+        || b == 124
+        || b == 126
+}
+
+/// Lowercases an ASCII uppercase letter (`A..=Z`), leaving all other bytes unchanged.
+#[total]
+pub fn to_ascii_lower(b: u8) -> u8
+    ensures { result ≡ specs.lower b }
+{
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// Whether `b` is valid RFC 9110 § 5.6.4 `qdtext` (HTAB, SP, `!`, `#..=[`, `]..=~`;
+/// obs-text >= 0x80 is excluded in this ASCII-safe subset).
+#[total]
+fn is_qdtext(b: u8) -> bool {
+    b == 9 || b == 32 || b == 33 || (b >= 35 && b <= 91) || (b >= 93 && b <= 126)
+}
+
+/// Whether `b` is valid after `\` in an RFC 9110 § 5.6.4 `quoted-pair` (HTAB, SP, VCHAR).
+#[total]
+fn is_quoted_pair_byte(b: u8) -> bool {
+    b == 9 || b == 32 || (b >= 33 && b <= 126)
+}
+
+/// Whether two byte slices are byte-for-byte equal.
+#[total]
+fn bytes_equal(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `a` equals `b` ignoring ASCII case.
+#[total]
+fn bytes_eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if to_ascii_lower(a[i]) != to_ascii_lower(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `bytes` is the single-byte wildcard `"*"`.
+#[total]
+fn is_star(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.is_star bytes.now }
+{
+    bytes.len() == 1 && bytes[0] == 42
+}
+
+// ---------------------------------------------------------------------------
+// Quality (thousandths 0..=1000) and Specificity
+// ---------------------------------------------------------------------------
+
+/// RFC 9110 § 12.4.2 quality value stored in thousandths (`0..=1000`).
+/// Private field + ghost invariant guarantee every `Quality` is at most 1000.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Quality {
+    thousandths: u16,
+    ghost bounded: { thousandths ≤ types.MAX_QUALITY },
+}
+
+impl Quality {
+    /// Construct a `Quality` from thousandths (`0..=1000`).
+    #[total]
+    pub fn new(thousandths: u16) -> Result<Quality, Error>
+        ensures refused { result ≡ Err types.Error.InvalidQuality ↔ types.MAX_QUALITY < thousandths }
+        ensures kept { (q : types.Quality) → result ≡ Ok q → q.thousandths ≡ thousandths }
+    {
+        if thousandths > MAX_QUALITY {
+            return Err(Error::InvalidQuality);
+        }
+        Ok(Quality { thousandths })
+    }
+
+    /// `q=0` (explicitly not acceptable / excluded).
+    #[total]
+    pub fn zero() -> Quality
+        ensures { result.thousandths ≡ 0 }
+    {
+        Quality { thousandths: 0 }
+    }
+
+    /// `q=1` (`1000` thousandths, the default weight when omitted).
+    #[total]
+    pub fn one() -> Quality
+        ensures { result.thousandths ≡ 1000 }
+    {
+        Quality { thousandths: 1000 }
+    }
+
+    /// The quality value in thousandths (`0..=1000`).
+    #[total]
+    pub fn thousandths(self) -> u16
+        ensures { result ≡ self.thousandths }
+        ensures bounded { result ≤ types.MAX_QUALITY }
+    {
+        self.thousandths
+    }
+
+    /// True iff `thousandths > 0` (`q > 0`).
+    #[total]
+    pub fn is_acceptable(self) -> bool
+        ensures { result ≡ true ↔ 1 ≤ self.thousandths }
+    {
+        self.thousandths > 0
+    }
+}
+
+/// Parse an RFC 9110 § 12.4.2 `qvalue`: `("0" ["." 0*3DIGIT]) / ("1" ["." 0*3("0")])`.
+#[total]
+pub fn parse_qvalue(input: &[u8]) -> Result<Quality, Error>
+    ensures ok_exact { (q : types.Quality) → result ≡ Ok q → specs.qvalue_of input.now ≡ Some q.thousandths }
+    ensures err_exact { result ≡ Err types.Error.InvalidQuality ↔ specs.qvalue_of input.now ≡ None }
+    ensures bounded { (q : types.Quality) → result ≡ Ok q → q.thousandths ≤ types.MAX_QUALITY }
+{
+    let n = input.len();
+    if n == 0 || n > 5 {
+        return Err(Error::InvalidQuality);
+    }
+    let first = input[0];
+    if first == 49 {
+        // "1" [ "." 0*3("0") ]
+        if n == 1 {
+            return Ok(Quality { thousandths: 1000 });
+        }
+        if input[1] != 46 {
+            return Err(Error::InvalidQuality);
+        }
+        if n >= 3 && input[2] != 48 {
+            return Err(Error::InvalidQuality);
+        }
+        if n >= 4 && input[3] != 48 {
+            return Err(Error::InvalidQuality);
+        }
+        if n == 5 && input[4] != 48 {
+            return Err(Error::InvalidQuality);
+        }
+        return Ok(Quality { thousandths: 1000 });
+    }
+    if first == 48 {
+        // "0" [ "." 0*3DIGIT ]
+        if n == 1 {
+            return Ok(Quality { thousandths: 0 });
+        }
+        if input[1] != 46 {
+            return Err(Error::InvalidQuality);
+        }
+        let mut val: u16 = 0;
+        if n >= 3 {
+            let b2 = input[2];
+            if b2 < 48 || b2 > 57 {
+                return Err(Error::InvalidQuality);
+            }
+            val = ((b2 - 48) as u16) * 100;
+        }
+        if n >= 4 {
+            let b3 = input[3];
+            if b3 < 48 || b3 > 57 {
+                return Err(Error::InvalidQuality);
+            }
+            val = val + ((b3 - 48) as u16) * 10;
+        }
+        if n == 5 {
+            let b4 = input[4];
+            if b4 < 48 || b4 > 57 {
+                return Err(Error::InvalidQuality);
+            }
+            val = val + ((b4 - 48) as u16);
+        }
+        return Ok(Quality { thousandths: val });
+    }
+    Err(Error::InvalidQuality)
+}
+
+/// Specificity of an `Accept` media range (RFC 9110 § 12.5.1).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Specificity {
+    /// `*/*` (rank 0).
+    Any,
+    /// `type/*` (rank 1).
+    TypeWildcard,
+    /// `type/subtype` (rank 2).
+    Exact,
+}
+
+impl Specificity {
+    /// Numeric precedence rank (`0` < `1` < `2`).
+    #[total]
+    pub fn rank(self) -> u8
+        ensures { result ≡ specs.spec_rank self }
+    {
+        match self {
+            Specificity::Any => 0,
+            Specificity::TypeWildcard => 1,
+            Specificity::Exact => 2,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Concrete MediaType & Request ContentType (RFC 9110 § 8.3)
+// ---------------------------------------------------------------------------
+
+/// A concrete HTTP media type (`type/subtype`, normalized lowercase ASCII, no wildcards, no
+/// parameters). Used both for offered representations and as the essence of `ContentType`.
+#[derive(Drop, Clone)]
+pub struct MediaType {
+    type_name: Vec<u8>,
+    subtype: Vec<u8>,
+    ghost valid: { specs.concrete_ok type_name subtype ≡ true },
+}
+
+impl MediaType {
+    /// Parse a concrete media type (`OWS type "/" subtype OWS`), rejecting parameters and
+    /// wildcards (`*`).
+    #[total]
+    pub fn parse(input: &[u8]) -> Result<MediaType, Error>
+        ensures too_long { length input.now > types.MAX_HEADER_BYTES → result ≡ Err types.Error.InputTooLong }
+    {
+        if input.len() > MAX_HEADER_BYTES {
+            return Err(Error::InputTooLong);
+        }
+        let start = skip_ows(input, 0, input.len());
+        let end = trim_trailing_ows(input, start, input.len());
+        if start >= end {
+            return Err(Error::EmptyInput);
+        }
+        let slash = find_byte(input, start, end, 47);
+        if slash >= end {
+            return Err(Error::MalformedMediaType);
+        }
+        let type_vec = match copy_lower_token(input, start, slash) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let sub_vec = match copy_lower_token(input, slash + 1, end) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        if is_star(type_vec.as_slice()) || is_star(sub_vec.as_slice()) {
+            return Err(Error::WildcardNotAllowed);
+        }
+        Ok(MediaType {
+            type_name: type_vec,
+            subtype: sub_vec,
+        })
+    }
+
+    /// Lowercase type token (e.g. `b"application"`).
+    #[total]
+    pub fn type_name(&self) -> &[u8] {
+        self.type_name.as_slice()
+    }
+
+    /// Lowercase subtype token (e.g. `b"json"`).
+    #[total]
+    pub fn subtype(&self) -> &[u8] {
+        self.subtype.as_slice()
+    }
+
+    /// Exact equality of two normalized concrete media types.
+    #[total]
+    pub fn equals(&self, other: &MediaType) -> bool
+        ensures {
+            result ≡ true ↔
+                (self.now.type_name ≡ other.now.type_name)
+                × (self.now.subtype ≡ other.now.subtype)
+        }
+    {
+        bytes_equal(self.type_name.as_slice(), other.type_name.as_slice())
+            && bytes_equal(self.subtype.as_slice(), other.subtype.as_slice())
+    }
+
+    /// Case-insensitive comparison against raw `type` and `subtype` byte slices.
+    #[total]
+    pub fn matches_ascii(&self, type_b: &[u8], sub_b: &[u8]) -> bool {
+        bytes_eq_ignore_ascii_case(self.type_name.as_slice(), type_b)
+            && bytes_eq_ignore_ascii_case(self.subtype.as_slice(), sub_b)
+    }
+}
+
+/// A parsed HTTP request `Content-Type` header (RFC 9110 § 8.3), distinct from response
+/// `Accept`. Supports the documented parameter subset `charset` and `boundary`; any other
+/// parameter is rejected with `Error::UnsupportedParameter`.
+#[derive(Drop, Clone)]
+pub struct ContentType {
+    media_type: MediaType,
+    charset: Option<Vec<u8>>,
+    boundary: Option<Vec<u8>>,
+}
+
+impl ContentType {
+    /// Parse a request `Content-Type` header value.
+    #[total]
+    pub fn parse(input: &[u8]) -> Result<ContentType, Error> {
+        if input.len() > MAX_HEADER_BYTES {
+            return Err(Error::InputTooLong);
+        }
+        let end = trim_trailing_ows(input, 0, input.len());
+        let start = skip_ows(input, 0, end);
+        if start >= end {
+            return Err(Error::EmptyInput);
+        }
+        // Essence stops at the first `;` (if any).
+        let semi = find_byte(input, start, end, 59);
+        let essence_end = trim_trailing_ows(input, start, semi);
+        let slash = find_byte(input, start, essence_end, 47);
+        if slash >= essence_end {
+            return Err(Error::MalformedMediaType);
+        }
+        let type_vec = match copy_lower_token(input, start, slash) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let sub_vec = match copy_lower_token(input, slash + 1, essence_end) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        if is_star(type_vec.as_slice()) || is_star(sub_vec.as_slice()) {
+            return Err(Error::WildcardNotAllowed);
+        }
+        let media_type = MediaType {
+            type_name: type_vec,
+            subtype: sub_vec,
+        };
+
+        let mut charset: Option<Vec<u8>> = None;
+        let mut boundary: Option<Vec<u8>> = None;
+        let mut pos = semi;
+
+        while pos < end {
+            // `input[pos]` is `;`.
+            let after_semi = skip_ows(input, pos + 1, end);
+            if after_semi >= end {
+                return Err(Error::MalformedParameter);
+            }
+            let eq = find_byte(input, after_semi, end, 61);
+            if eq >= end {
+                return Err(Error::MalformedParameter);
+            }
+            let name_vec = match copy_lower_token(input, after_semi, eq) {
+                Ok(v) => v,
+                Err(_) => return Err(Error::MalformedParameter),
+            };
+            let val_start = eq + 1;
+            if val_start >= end {
+                return Err(Error::MalformedParameter);
+            }
+            let parsed_val = if input[val_start] == 34 {
+                parse_quoted_value(input, val_start, end)
+            } else {
+                parse_token_value(input, val_start, end)
+            };
+            let pv = match parsed_val {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            let next_pos = skip_ows(input, pv.next, end);
+            if next_pos < end && input[next_pos] != 59 {
+                return Err(Error::MalformedParameter);
+            }
+
+            if bytes_equal(name_vec.as_slice(), b"charset") {
+                if charset.is_some() {
+                    return Err(Error::DuplicateParameter);
+                }
+                charset = Some(pv.value);
+            } else if bytes_equal(name_vec.as_slice(), b"boundary") {
+                if boundary.is_some() {
+                    return Err(Error::DuplicateParameter);
+                }
+                boundary = Some(pv.value);
+            } else {
+                return Err(Error::UnsupportedParameter);
+            }
+            pos = next_pos;
+        }
+
+        Ok(ContentType {
+            media_type,
+            charset,
+            boundary,
+        })
+    }
+
+    /// Parse an optional `Content-Type` header (`None` -> `Ok(None)`, `Some(v)` -> `Ok(Some(ct))`).
+    #[total]
+    pub fn parse_header(header: Option<&[u8]>) -> Result<Option<ContentType>, Error> {
+        match header {
+            None => Ok(None),
+            Some(bytes) => match ContentType::parse(bytes) {
+                Ok(ct) => Ok(Some(ct)),
+                Err(e) => Err(e),
+            },
+        }
+    }
+
+    /// The concrete media type essence (`type/subtype`).
+    #[total]
+    pub fn media_type(&self) -> &MediaType {
+        &self.media_type
+    }
+
+    /// Lowercase type token.
+    #[total]
+    pub fn type_name(&self) -> &[u8] {
+        self.media_type.type_name()
+    }
+
+    /// Lowercase subtype token.
+    #[total]
+    pub fn subtype(&self) -> &[u8] {
+        self.media_type.subtype()
+    }
+
+    /// Decoded `charset` parameter value if present.
+    #[total]
+    pub fn charset(&self) -> Option<&[u8]> {
+        match &self.charset {
+            Some(v) => Some(v.as_slice()),
+            None => None,
+        }
+    }
+
+    /// Decoded `boundary` parameter value if present (case preserved per RFC 2046).
+    #[total]
+    pub fn boundary(&self) -> Option<&[u8]> {
+        match &self.boundary {
+            Some(v) => Some(v.as_slice()),
+            None => None,
+        }
+    }
+
+    /// Case-insensitive comparison of the `Content-Type` essence against `type_b`/`sub_b`.
+    #[total]
+    pub fn is_essence(&self, type_b: &[u8], sub_b: &[u8]) -> bool {
+        self.media_type.matches_ascii(type_b, sub_b)
+    }
+
+    /// Case-insensitive check of the `charset` parameter (false when absent).
+    #[total]
+    pub fn has_charset_ignore_case(&self, expected: &[u8]) -> bool {
+        match &self.charset {
+            Some(v) => bytes_eq_ignore_ascii_case(v.as_slice(), expected),
+            None => false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Response Accept & MediaRange (RFC 9110 §§ 12.4.2, 12.5.1)
+// ---------------------------------------------------------------------------
+
+/// One parsed media-range from an HTTP `Accept` header.
+#[derive(Drop, Clone)]
+pub struct MediaRange {
+    specificity: Specificity,
+    type_name: Vec<u8>,
+    subtype: Vec<u8>,
+    quality: Quality,
+    ghost valid: { specs.range_ok specificity type_name subtype ≡ true },
+}
+
+impl MediaRange {
+    /// Specificity of this range (`Any`, `TypeWildcard`, or `Exact`).
+    #[total]
+    pub fn specificity(&self) -> Specificity
+        ensures { result ≡ self.now.specificity }
+    {
+        self.specificity
+    }
+
+    /// Lowercase type token (`b""` for `*/*`).
+    #[total]
+    pub fn type_name(&self) -> &[u8] {
+        self.type_name.as_slice()
+    }
+
+    /// Lowercase subtype token (`b""` for `*/*` and `type/*`).
+    #[total]
+    pub fn subtype(&self) -> &[u8] {
+        self.subtype.as_slice()
+    }
+
+    /// Quality weight in thousandths (`0..=1000`).
+    #[total]
+    pub fn quality(&self) -> Quality
+        ensures { result ≡ self.now.quality }
+    {
+        self.quality
+    }
+
+    /// Whether this `MediaRange` matches the concrete `offer`.
+    #[total]
+    pub fn matches(&self, offer: &MediaType) -> bool
+        ensures { result ≡ specs.range_matches self.now offer.now }
+    {
+        match self.specificity {
+            Specificity::Any => true,
+            Specificity::TypeWildcard => {
+                bytes_equal(self.type_name.as_slice(), offer.type_name.as_slice())
+            }
+            Specificity::Exact => {
+                bytes_equal(self.type_name.as_slice(), offer.type_name.as_slice())
+                    && bytes_equal(self.subtype.as_slice(), offer.subtype.as_slice())
+            }
+        }
+    }
+}
+
+/// The matched score of one offer against an `Accept` header.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+struct OfferScore {
+    quality: Quality,
+    spec_rank: u8,
+}
+
+/// A winning selection: the index into the caller's `offers` slice and its positive effective
+/// quality (`1..=1000`).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    pub index: usize,
+    pub quality: Quality,
+}
+
+/// Result of selecting among ordered offered representations.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    /// `offers[choice.index]` was selected with positive effective quality `choice.quality`.
+    Selected(Choice),
+    /// Every offered representation was either unmatched or explicitly excluded (`q=0`).
+    NotAcceptable,
+    /// The caller provided an empty offers slice.
+    NoOffers,
+}
+
+/// A parsed HTTP `Accept` header (RFC 9110 § 12.5.1), bounded to `MAX_RANGES` ranges.
+#[derive(Drop, Clone)]
+pub struct Accept {
+    ranges: Vec<MediaRange>,
+    ghost bounded: { length ranges ≤ types.MAX_RANGES },
+}
+
+impl Accept {
+    /// Parse an HTTP `Accept` header value.
+    ///
+    /// Empty comma-separated elements are ignored per RFC 9110 § 5.6.1.2; an empty or
+    /// whitespace-only header produces an `Accept` with 0 ranges (`is_empty() == true`).
+    /// Only the RFC 9110 § 12.4.2 `q` parameter is supported; any other parameter returns
+    /// `Error::UnsupportedParameter`.
+    #[total]
+    pub fn parse(input: &[u8]) -> Result<Accept, Error>
+        ensures too_long { length input.now > types.MAX_HEADER_BYTES → result ≡ Err types.Error.InputTooLong }
+    {
+        if input.len() > MAX_HEADER_BYTES {
+            return Err(Error::InputTooLong);
+        }
+        let mut ranges: Vec<MediaRange> = Vec::new();
+        let n = input.len();
+        let mut pos: usize = 0;
+
+        while pos < n {
+            let comma = find_comma_outside_quotes(input, pos, n);
+            let seg_start = skip_ows(input, pos, comma);
+            let seg_end = trim_trailing_ows(input, seg_start, comma);
+            if seg_start < seg_end {
+                if ranges.len() >= MAX_RANGES {
+                    return Err(Error::TooManyRanges);
+                }
+                let r = match parse_accept_range(input, seg_start, seg_end) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                ranges.push(r);
+            }
+            if comma < n {
+                pos = comma + 1;
+            } else {
+                pos = n;
+            }
+        }
+        Ok(Accept { ranges })
+    }
+
+    /// The parsed media ranges, in header order.
+    #[total]
+    pub fn ranges(&self) -> &[MediaRange] {
+        self.ranges.as_slice()
+    }
+
+    /// Number of parsed media ranges (`0..=MAX_RANGES`).
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.ranges }
+        ensures bounded { result ≤ types.MAX_RANGES }
+    {
+        self.ranges.len()
+    }
+
+    /// True when the `Accept` header contained no media ranges.
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ length self.now.ranges ≡ 0 }
+    {
+        self.ranges.len() == 0
+    }
+
+    /// Compute `(effective_quality, matched_specificity_rank)` for `offer`.
+    ///
+    /// Most specific matching ranges win (`Exact` > `TypeWildcard` > `Any`). If any matching
+    /// range at that winning specificity has `q=0`, the effective quality is `0` (excluded);
+    /// otherwise it is the maximum `q` among matching ranges at that specificity.
+    #[total]
+    fn score_offer(&self, offer: &MediaType) -> OfferScore
+        ensures { result.quality.thousandths ≡ specs.effective_quality self.now.ranges offer.now }
+        ensures spec_match { result.spec_rank ≡ specs.effective_spec self.now.ranges offer.now }
+    {
+        let mut matched_any = false;
+        let mut best_rank: u8 = 0;
+        let mut excluded = false;
+        let mut best_q: u16 = 0;
+
+        for r in self.ranges.as_slice() {
+            if r.matches(offer) {
+                let rank = r.specificity.rank();
+                let q = r.quality.thousandths();
+                if !matched_any || rank > best_rank {
+                    matched_any = true;
+                    best_rank = rank;
+                    excluded = q == 0;
+                    best_q = q;
+                } else if rank == best_rank {
+                    if q == 0 {
+                        excluded = true;
+                    }
+                    if q > best_q {
+                        best_q = q;
+                    }
+                }
+            }
+        }
+
+        if !matched_any || excluded {
+            OfferScore {
+                quality: Quality { thousandths: 0 },
+                spec_rank: 0,
+            }
+        } else {
+            OfferScore {
+                quality: Quality { thousandths: best_q },
+                spec_rank: best_rank,
+            }
+        }
+    }
+
+    /// The RFC 9110 § 12.5.1 effective quality of `offer` under this `Accept` header
+    /// (`0` if unmatched or explicitly excluded at the most specific matching level).
+    #[total]
+    pub fn effective_quality(&self, offer: &MediaType) -> Quality
+        ensures { result.thousandths ≡ specs.effective_quality self.now.ranges offer.now }
+        ensures bounded { result.thousandths ≤ types.MAX_QUALITY }
+    {
+        self.score_offer(offer).quality
+    }
+
+    /// Select the preferred representation from ordered `offers` (server preference order).
+    ///
+    /// Eligible offers (`effective_quality > 0`) are ranked by:
+    ///   1. Higher `effective_quality` (`1..=1000`);
+    ///   2. Higher matched specificity (`Exact` > `TypeWildcard` > `Any`);
+    ///   3. Earlier offer index (server preference order).
+    ///
+    /// Proved: any `Selection::Selected(c)` has `c.index < offers.len()`,
+    /// `1 <= c.quality.thousandths() <= 1000`, and `c.quality` equals `effective_quality` of
+    /// `offers[c.index]` (never an excluded representation).
+    #[total]
+    pub fn select(&self, offers: &[MediaType]) -> Result<Selection, Error>
+        ensures too_many { length offers.now > types.MAX_OFFERS → result ≡ Err types.Error.TooManyOffers }
+        ensures empty_offers { length offers.now ≡ 0 → result ≡ Ok types.Selection.NoOffers }
+        ensures no_offers_only_when_empty { result ≡ Ok types.Selection.NoOffers → length offers.now ≡ 0 }
+        ensures in_range {
+            (c : types.Choice) → result ≡ Ok (types.Selection.Selected c) → c.index < length offers.now
+        }
+        ensures positive_quality {
+            (c : types.Choice) → result ≡ Ok (types.Selection.Selected c) →
+                (1 ≤ c.quality.thousandths) × (c.quality.thousandths ≤ types.MAX_QUALITY)
+        }
+        ensures effective_matches {
+            (c : types.Choice) → (o : types.MediaType) →
+                result ≡ Ok (types.Selection.Selected c) →
+                get_elem? offers.now c.index ≡ Some o →
+                specs.effective_quality self.now.ranges o ≡ c.quality.thousandths
+        }
+        ensures optimal_quality {
+            (c : types.Choice) → (j : ℕ) → (o : types.MediaType) →
+                result ≡ Ok (types.Selection.Selected c) →
+                get_elem? offers.now j ≡ Some o →
+                specs.effective_quality self.now.ranges o ≤ c.quality.thousandths
+        }
+        ensures not_acceptable_sound {
+            (j : ℕ) → (o : types.MediaType) →
+                result ≡ Ok types.Selection.NotAcceptable →
+                get_elem? offers.now j ≡ Some o →
+                specs.effective_quality self.now.ranges o ≡ 0
+        }
+    {
+        if offers.len() > MAX_OFFERS {
+            return Err(Error::TooManyOffers);
+        }
+        if offers.len() == 0 {
+            return Ok(Selection::NoOffers);
+        }
+
+        let mut found = false;
+        let mut best_idx: usize = 0;
+        let mut best_q: u16 = 0;
+        let mut best_rank: u8 = 0;
+        let mut i: usize = 0;
+
+        while i < offers.len() {
+            let score = self.score_offer(&offers[i]);
+            let q = score.quality.thousandths();
+            if q > 0 {
+                if !found || q > best_q || (q == best_q && score.spec_rank > best_rank) {
+                    found = true;
+                    best_idx = i;
+                    best_q = q;
+                    best_rank = score.spec_rank;
+                }
+            }
+            i += 1;
+        }
+
+        if found {
+            Ok(Selection::Selected(Choice {
+                index: best_idx,
+                quality: Quality { thousandths: best_q },
+            }))
+        } else {
+            Ok(Selection::NotAcceptable)
+        }
+    }
+}
+
+/// Negotiate against an optional raw `Accept` header and ordered `offers`.
+///
+/// * `accept_header == None` (absent): RFC 9110 § 12.5.1 implies no preference — selects
+///   `offers[0]` with `q=1000` (or `NoOffers` when `offers` is empty).
+/// * `accept_header == Some(raw)`: parses `Accept::parse(raw)?` and runs `accept.select(offers)`.
+///   An empty header `Some(b"")` yields `NotAcceptable` for non-empty offers.
+#[total]
+pub fn select_header(accept_header: Option<&[u8]>, offers: &[MediaType]) -> Result<Selection, Error>
+    ensures too_many { length offers.now > types.MAX_OFFERS → result ≡ Err types.Error.TooManyOffers }
+    ensures in_range {
+        (c : types.Choice) → result ≡ Ok (types.Selection.Selected c) → c.index < length offers.now
+    }
+    ensures positive_quality {
+        (c : types.Choice) → result ≡ Ok (types.Selection.Selected c) →
+            (1 ≤ c.quality.thousandths) × (c.quality.thousandths ≤ types.MAX_QUALITY)
+    }
+    ensures absent_default {
+        (accept_header ≡ None) → (1 ≤ length offers.now) → (length offers.now ≤ types.MAX_OFFERS) →
+            result ≡ Ok (types.Selection.Selected (record { index = 0; quality = record { thousandths = 1000 } }))
+    }
+    ensures empty_offers_absent {
+        (accept_header ≡ None) → length offers.now ≡ 0 → result ≡ Ok types.Selection.NoOffers
+    }
+    ensures no_offers_only_when_empty {
+        result ≡ Ok types.Selection.NoOffers → length offers.now ≡ 0
+    }
+    ensures too_long {
+        (raw : _) → accept_header ≡ Some raw → length offers.now ≤ types.MAX_OFFERS →
+            length raw.now > types.MAX_HEADER_BYTES → result ≡ Err types.Error.InputTooLong
+    }
+{
+    if offers.len() > MAX_OFFERS {
+        return Err(Error::TooManyOffers);
+    }
+    match accept_header {
+        None => {
+            if offers.len() == 0 {
+                Ok(Selection::NoOffers)
+            } else {
+                Ok(Selection::Selected(Choice {
+                    index: 0,
+                    quality: Quality::one(),
+                }))
+            }
+        }
+        Some(raw) => {
+            let accept = match Accept::parse(raw) {
+                Ok(a) => a,
+                Err(e) => return Err(e),
+            };
+            accept.select(offers)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal bounded scanning & parsing helpers (all #[total])
+// ---------------------------------------------------------------------------
+
+#[derive(Drop)]
+struct ParsedValue {
+    value: Vec<u8>,
+    next: usize,
+}
+
+#[total]
+fn skip_ows(bytes: &[u8], start: usize, end: usize) -> usize
+    requires { start ≤ end }
+    requires { end ≤ length bytes.now }
+    ensures { (start ≤ result) × (result ≤ end) }
+{
+    let mut i = start;
+    while i < end && is_ows(bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
+#[total]
+fn trim_trailing_ows(bytes: &[u8], start: usize, end: usize) -> usize
+    requires { start ≤ end }
+    requires { end ≤ length bytes.now }
+    ensures { (start ≤ result) × (result ≤ end) }
+{
+    let mut i = end;
+    while i > start && is_ows(bytes[i - 1]) {
+        i -= 1;
+    }
+    i
+}
+
+#[total]
+fn find_byte(bytes: &[u8], start: usize, end: usize, target: u8) -> usize
+    requires { start ≤ end }
+    requires { end ≤ length bytes.now }
+    ensures { (start ≤ result) × (result ≤ end) }
+{
+    let mut i = start;
+    while i < end && bytes[i] != target {
+        i += 1;
+    }
+    i
+}
+
+/// Finds the next `,` (44) outside RFC 9110 § 5.6.4 quoted strings, respecting `\` escapes.
+/// Returns `end` if no unquoted comma exists in `bytes[start..end]`.
+#[total]
+fn find_comma_outside_quotes(bytes: &[u8], start: usize, end: usize) -> usize
+    requires { start ≤ end }
+    requires { end ≤ length bytes.now }
+    ensures { (start ≤ result) × (result ≤ end) }
+{
+    let mut i = start;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    while i < end {
+        let b = bytes[i];
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if b == 92 {
+                escaped = true;
+            } else if b == 34 {
+                in_quotes = false;
+            }
+        } else if b == 34 {
+            in_quotes = true;
+        } else if b == 44 {
+            return i;
+        }
+        i += 1;
+    }
+    end
+}
+
+/// Scans forward from `start` until `=`, `;`, OWS, or `end`.
+#[total]
+fn scan_param_name_end(bytes: &[u8], start: usize, end: usize) -> usize
+    requires { start ≤ end }
+    requires { end ≤ length bytes.now }
+    ensures { (start ≤ result) × (result ≤ end) }
+{
+    let mut i = start;
+    while i < end && bytes[i] != 61 && bytes[i] != 59 && !is_ows(bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// Copies `bytes[start..end]` lowercased if it is a non-empty `tchar` token of length <= 127.
+#[total]
+fn copy_lower_token(bytes: &[u8], start: usize, end: usize) -> Result<Vec<u8>, Error>
+    requires { start ≤ end }
+    requires { end ≤ length bytes.now }
+    ensures valid { (v : List ℕ) → result ≡ Ok v → specs.token_ok v ≡ true }
+{
+    let len = end - start;
+    if len == 0 || len > MAX_TOKEN_BYTES {
+        return Err(Error::MalformedMediaType);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = start;
+    while i < end {
+        let b = bytes[i];
+        if !is_tchar(b) {
+            return Err(Error::MalformedMediaType);
+        }
+        out.push(to_ascii_lower(b));
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Parses an unquoted `tchar` parameter value for `Content-Type` starting at `start`.
+#[total]
+fn parse_token_value(bytes: &[u8], start: usize, end: usize) -> Result<ParsedValue, Error>
+    requires { start ≤ end }
+    requires { end ≤ length bytes.now }
+    ensures next_bounds { (pv : types.ParsedValue) → result ≡ Ok pv → (start < pv.next) × (pv.next ≤ end) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = start;
+    while i < end && !is_ows(bytes[i]) && bytes[i] != 59 {
+        let b = bytes[i];
+        if !is_tchar(b) {
+            return Err(Error::MalformedParameter);
+        }
+        if out.len() >= MAX_PARAM_VALUE_BYTES {
+            return Err(Error::MalformedParameter);
+        }
+        out.push(b);
+        i += 1;
+    }
+    if i == start {
+        return Err(Error::MalformedParameter);
+    }
+    Ok(ParsedValue { value: out, next: i })
+}
+
+/// Parses an RFC 9110 § 5.6.4 `quoted-string` parameter value starting at `"` (`bytes[start] == 34`).
+#[total]
+fn parse_quoted_value(bytes: &[u8], start: usize, end: usize) -> Result<ParsedValue, Error>
+    requires { start < end }
+    requires { end ≤ length bytes.now }
+    ensures next_bounds { (pv : types.ParsedValue) → result ≡ Ok pv → (start < pv.next) × (pv.next ≤ end) }
+{
+    if bytes[start] != 34 {
+        return Err(Error::MalformedParameter);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = start + 1;
+    while i < end {
+        let b = bytes[i];
+        if b == 34 {
+            if out.len() == 0 {
+                return Err(Error::MalformedParameter);
+            }
+            return Ok(ParsedValue { value: out, next: i + 1 });
+        }
+        if b == 92 {
+            // quoted-pair: `\` followed by HTAB / SP / VCHAR
+            if i + 1 >= end {
+                return Err(Error::MalformedParameter);
+            }
+            let esc = bytes[i + 1];
+            if !is_quoted_pair_byte(esc) {
+                return Err(Error::MalformedParameter);
+            }
+            if out.len() >= MAX_PARAM_VALUE_BYTES {
+                return Err(Error::MalformedParameter);
+            }
+            out.push(esc);
+            i += 2;
+        } else {
+            if !is_qdtext(b) {
+                return Err(Error::MalformedParameter);
+            }
+            if out.len() >= MAX_PARAM_VALUE_BYTES {
+                return Err(Error::MalformedParameter);
+            }
+            out.push(b);
+            i += 1;
+        }
+    }
+    Err(Error::MalformedParameter)
+}
+
+/// Parses one non-empty comma-delimited segment of an `Accept` header.
+#[total]
+fn parse_accept_range(bytes: &[u8], start: usize, end: usize) -> Result<MediaRange, Error>
+    requires { start < end }
+    requires { end ≤ length bytes.now }
+{
+    let semi = find_byte(bytes, start, end, 59);
+    let range_end = trim_trailing_ows(bytes, start, semi);
+    let slash = find_byte(bytes, start, range_end, 47);
+    if slash >= range_end {
+        return Err(Error::MalformedMediaRange);
+    }
+    let type_vec = match copy_lower_token(bytes, start, slash) {
+        Ok(v) => v,
+        Err(_) => return Err(Error::MalformedMediaRange),
+    };
+    let sub_vec = match copy_lower_token(bytes, slash + 1, range_end) {
+        Ok(v) => v,
+        Err(_) => return Err(Error::MalformedMediaRange),
+    };
+
+    let type_star = is_star(type_vec.as_slice());
+    let sub_star = is_star(sub_vec.as_slice());
+    if type_star && !sub_star {
+        // `*/subtype` is invalid per RFC 9110 § 12.5.1.
+        return Err(Error::MalformedMediaRange);
+    }
+
+    let mut seen_q = false;
+    let mut quality = Quality::one();
+    let mut pos = semi;
+
+    while pos < end {
+        // `bytes[pos]` is `;`.
+        let after_semi = skip_ows(bytes, pos + 1, end);
+        if after_semi >= end {
+            return Err(Error::MalformedParameter);
+        }
+        let name_end = scan_param_name_end(bytes, after_semi, end);
+        let name_vec = match copy_lower_token(bytes, after_semi, name_end) {
+            Ok(v) => v,
+            Err(_) => return Err(Error::MalformedParameter),
+        };
+        if name_end < end && bytes[name_end] == 61 {
+            let val_start = name_end + 1;
+            if val_start >= end {
+                return Err(Error::MalformedParameter);
+            }
+            if bytes_equal(name_vec.as_slice(), b"q") {
+                if seen_q {
+                    return Err(Error::DuplicateParameter);
+                }
+                let next_semi = find_byte(bytes, val_start, end, 59);
+                let val_end = trim_trailing_ows(bytes, val_start, next_semi);
+                if val_start >= val_end {
+                    return Err(Error::InvalidQuality);
+                }
+                let q = match parse_qvalue(&bytes[val_start..val_end]) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                quality = q;
+                seen_q = true;
+                pos = next_semi;
+            } else {
+                // Check parameter value is syntactically valid (token or quoted-string)
+                // before reporting UnsupportedParameter vs MalformedParameter.
+                let check = if bytes[val_start] == 34 {
+                    parse_quoted_value(bytes, val_start, end)
+                } else {
+                    parse_token_value(bytes, val_start, end)
+                };
+                let pv = match check {
+                    Ok(v) => v,
+                    Err(_) => return Err(Error::MalformedParameter),
+                };
+                let next_pos = skip_ows(bytes, pv.next, end);
+                if next_pos < end && bytes[next_pos] != 59 {
+                    return Err(Error::MalformedParameter);
+                }
+                return Err(Error::UnsupportedParameter);
+            }
+        } else {
+            // Bare RFC 9110 § 12.5.1 `accept-ext` token (no `=`).
+            let next_pos = skip_ows(bytes, name_end, end);
+            if next_pos < end && bytes[next_pos] != 59 {
+                return Err(Error::MalformedParameter);
+            }
+            if bytes_equal(name_vec.as_slice(), b"q") {
+                return Err(Error::MalformedParameter);
+            }
+            return Err(Error::UnsupportedParameter);
+        }
+    }
+
+    if type_star {
+        Ok(MediaRange {
+            specificity: Specificity::Any,
+            type_name: Vec::new(),
+            subtype: Vec::new(),
+            quality,
+        })
+    } else if sub_star {
+        Ok(MediaRange {
+            specificity: Specificity::TypeWildcard,
+            type_name: type_vec,
+            subtype: Vec::new(),
+            quality,
+        })
+    } else {
+        Ok(MediaRange {
+            specificity: Specificity::Exact,
+            type_name: type_vec,
+            subtype: sub_vec,
+            quality,
+        })
+    }
+}

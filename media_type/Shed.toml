@@ -1,0 +1,21 @@
+schema = 1
+
+# Candidate manifest for the media negotiation pilot. Its contracts are not
+# locked: `shed verify` with this package as a root is expected to refuse it
+# until a person reviews and adopts a CONTRACTS.lock (see ../docs/contract-tools.md).
+
+[package]
+id = "shed/media-type"
+crate_name = "shed_media_type"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//media_type:shed_media_type"
+rattle_std = true
+exclude = ["tests", "examples", "scripts", "broken"]
+
+[contracts]
+status = "candidate-unreviewed"
+
+[dependencies]

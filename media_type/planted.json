@@ -1,0 +1,62 @@
+[
+  {
+    "name": "Quality::new accepts 1001",
+    "file": "src/lib.rt",
+    "old": "        if thousandths > MAX_QUALITY {\n            return Err(Error::InvalidQuality);",
+    "new": "        if thousandths > MAX_QUALITY + 1 {\n            return Err(Error::InvalidQuality);"
+  },
+  {
+    "name": "score_offer ignores q=0 exclusion at same specificity",
+    "file": "src/lib.rt",
+    "old": "                    if q == 0 {\n                        excluded = true;\n                    }",
+    "new": "                    if q == 0 {\n                        excluded = false;\n                    }"
+  },
+  {
+    "name": "score_offer skips higher specificity override",
+    "file": "src/lib.rt",
+    "old": "                if !matched_any || rank > best_rank {",
+    "new": "                if !matched_any || rank < best_rank {"
+  },
+  {
+    "name": "Accept::select allows choosing q=0 offer",
+    "file": "src/lib.rt",
+    "old": "            let q = score.quality.thousandths();\n            if q > 0 {",
+    "new": "            let q = score.quality.thousandths();\n            if q >= 0 {"
+  },
+  {
+    "name": "Accept::select omits MAX_OFFERS check",
+    "file": "src/lib.rt",
+    "old": "        if offers.len() > MAX_OFFERS {\n            return Err(Error::TooManyOffers);\n        }\n        if offers.len() == 0 {",
+    "new": "        if offers.len() == 0 {"
+  },
+  {
+    "name": "MediaType::parse allows wildcard *",
+    "file": "src/lib.rt",
+    "old": "        if is_star(type_vec.as_slice()) || is_star(sub_vec.as_slice()) {\n            return Err(Error::WildcardNotAllowed);\n        }\n        Ok(MediaType {",
+    "new": "        Ok(MediaType {"
+  },
+  {
+    "name": "select_header returns wrong index for absent Accept",
+    "file": "src/lib.rt",
+    "old": "                Ok(Selection::Selected(Choice {\n                    index: 0,\n                    quality: Quality::one(),\n                }))",
+    "new": "                Ok(Selection::Selected(Choice {\n                    index: 1,\n                    quality: Quality::one(),\n                }))"
+  },
+  {
+    "name": "Accept::select returns NoOffers on non-empty offers",
+    "file": "src/lib.rt",
+    "old": "        } else {\n            Ok(Selection::NotAcceptable)\n        }",
+    "new": "        } else {\n            Ok(Selection::NoOffers)\n        }"
+  },
+  {
+    "name": "parse_qvalue uses * 10 instead of * 100 for tenths digit",
+    "file": "src/lib.rt",
+    "old": "            val = ((b2 - 48) as u16) * 100;",
+    "new": "            val = ((b2 - 48) as u16) * 10;"
+  },
+  {
+    "name": "Accept::parse skips MAX_HEADER_BYTES check",
+    "file": "src/lib.rt",
+    "old": "    pub fn parse(input: &[u8]) -> Result<Accept, Error>\n        ensures too_long { length input.now > types.MAX_HEADER_BYTES → result ≡ Err types.Error.InputTooLong }\n    {\n        if input.len() > MAX_HEADER_BYTES {\n            return Err(Error::InputTooLong);\n        }\n        let mut ranges: Vec<MediaRange> = Vec::new();",
+    "new": "    pub fn parse(input: &[u8]) -> Result<Accept, Error>\n        ensures too_long { length input.now > types.MAX_HEADER_BYTES → result ≡ Err types.Error.InputTooLong }\n    {\n        let mut ranges: Vec<MediaRange> = Vec::new();"
+  }
+]
