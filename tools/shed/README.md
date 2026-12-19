@@ -113,6 +113,32 @@ Adding these files changes the archive and source tree digests. Repack
 into a fresh directory with a new lock. Keep old archives paired with their
 original locks for offline replay. Review the new digests before distribution.
 
+## Catalog license review
+
+Run `shed check-licenses` before submitting a candidate. It uses the same
+offline packing and locked replay as the publication preview. For one package
+and all its dependencies, run `shed check-licenses --root author/name --format json`.
+Omit the root to check the workspace.
+
+| Declared license | Rollout decision |
+| --- | --- |
+| MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib | Standard review |
+| MPL-2.0 | Additional review |
+| Custom or unknown terms | Manual review |
+| LGPL, GPL, AGPL family identifiers | Deferred |
+| Missing declaration or license text, NONE, NOASSERTION, UNLICENSED | Rejected |
+
+Only a graph entirely eligible for standard review exits zero. Packaging errors
+stop the check. Reviewers still need to compare the declarations with the
+actual texts and confirm maintainer consent. This command never approves a
+package, changes a lock or restricts local use.
+
+Use exact SPDX identifiers. Flat `AND` lists take the strictest result.
+Flat `OR` lists with the same review category keep it, including
+`MIT OR Apache-2.0`. Different alternatives require manual review to document
+the choice. Parentheses, mixed operators and exceptions also require manual
+review. This is a limited rollout screen. It does not validate full SPDX syntax.
+
 ## Package names and migration
 
 Use `shed/xlsx` in package declarations and `--root` arguments. The same

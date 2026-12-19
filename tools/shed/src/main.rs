@@ -19,6 +19,7 @@ use shed::verify::verify_workspace;
 fn usage() -> &'static str {
     "Usage:
   shed init --license <spdx> (--id <publisher/name> | --publisher <publisher>) [--dir <repo>] [--package-dir <dir>] [--version <x.y.z>]
+  shed check-licenses [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
   shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
   shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
   shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
@@ -124,7 +125,7 @@ fn main() {
                 i += 2;
             }
             "--root" => {
-                if !matches!(subcommand, "plan" | "verify" | "pack" | "lock" | "publish") {
+                if !matches!(subcommand, "plan" | "verify" | "pack" | "lock" | "publish" | "check-licenses") {
                     eprintln!("error: --root is not valid for {}", subcommand);
                     process::exit(2);
                 }
@@ -290,7 +291,23 @@ fn main() {
     }
 
     let text_or_fmt = format.unwrap_or(OutputFormat::Text);
+    let mut standard_review = true;
     let result = match subcommand {
+        "check-licenses" => {
+            if matches!(text_or_fmt, OutputFormat::Toml) {
+                eprintln!("error: check-licenses supports text or json");
+                process::exit(2);
+            }
+            load_workspace(&manifest_path)
+                .and_then(|ws| publish_dry_run(&ws, &roots))
+                .map(|rep| {
+                    let (output, standard) = shed::licenses::report(
+                        &rep.lock, matches!(text_or_fmt, OutputFormat::Json),
+                    );
+                    standard_review = standard;
+                    output
+                })
+        }
         "init" => init_manifest(&init).map(|rep| {
             format!(
                 "Wrote {} (candidate-unreviewed; toolchain rattle={} bazel={})\n{}",
@@ -422,7 +439,12 @@ Listing requires maintainer consent, license and build checks, review and human 
     };
 
     match result {
-        Ok(output) => print!("{}", output),
+        Ok(output) => {
+            print!("{}", output);
+            if !standard_review {
+                process::exit(1);
+            }
+        }
         Err(err) => {
             eprintln!("error: {}", err);
             process::exit(1);

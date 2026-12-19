@@ -3,6 +3,7 @@ pub mod bazel_verify;
 pub mod error;
 pub mod format;
 pub mod graph;
+pub mod licenses;
 pub mod lockfile;
 pub mod manifest;
 pub mod pack;

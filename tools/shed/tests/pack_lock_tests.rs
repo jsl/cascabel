@@ -1137,3 +1137,31 @@ fn path_dependency_never_borrows_the_consumer_license() {
         assert_eq!(files["LICENSE"], expected.as_bytes());
     }
 }
+
+#[test]
+fn license_review_follows_selected_dependency_closure() {
+    let ws = TempDir::new("license-review");
+    write_minimal_workspace(&ws);
+    let check = |root: &str| {
+        Command::new(env!("CARGO_BIN_EXE_shed"))
+            .current_dir(&ws.path)
+            .args(["check-licenses", "--root", root, "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    assert!(check("acme/pdf").status.success());
+    for package in ["pdf", "civil"] {
+        let path = format!("{package}/Shed.toml");
+        let original = fs::read_to_string(ws.path.join(&path)).unwrap();
+        ws.write(&path, &original.replace("MIT", "GPL-3.0-only"));
+        let output = check("acme/pdf");
+        assert_eq!(output.status.code(), Some(1));
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(report.contains("\"review\":\"deferred\""));
+        assert!(report.contains("\"authorizes_publish\":false"));
+        assert_eq!(check("acme/civil").status.success(), package == "pdf");
+        ws.write(&path, &original);
+    }
+    fs::remove_file(ws.path.join("LICENSE")).unwrap();
+    assert!(!check("acme/pdf").status.success());
+}
