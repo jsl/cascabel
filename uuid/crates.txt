@@ -1,0 +1,4 @@
+# The lines the root build.sh would need for uuid/ (NAME PATH DEP...; see tools/agent/README.md).
+# `core` here is Rattle's own core library, not a Shed crate; shed_uuid depends on no Shed crate.
+crate shed_uuid uuid/src/lib.rt core std
+bin uuid_check uuid/tests/self_check.rs core std shed_uuid

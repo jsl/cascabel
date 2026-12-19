@@ -1,0 +1,15 @@
+-- Lemmas on the spec: hex_digit and hex_value agree. Checked by `bazel build //uuid:shed_uuid`.
+-- No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, true, ℕ, ◌≡◌, ◌+◌, ◌-◌, refl
+from Rattle.shed_uuid.specs use hex_digit, hex_value
+
+-- Format then parse, one digit: every value below 16 is written as a digit that reads back as it.
+pub digit-roundtrip : (n : ℕ) → ltb n 16 ≡ true → hex_value (hex_digit n) ≡ Some n
+digit-roundtrip n h = grind
+
+-- Parse then format, one digit, lower case: a digit that reads as v is written back as itself.
+pub lower-digit-roundtrip : (c : ℕ) → leb 48 c ≡ true → leb c 57 ≡ true → hex_digit (c - 48) ≡ c
+lower-digit-roundtrip c h1 h2 = grind

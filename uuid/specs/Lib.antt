@@ -1,0 +1,27 @@
+-- Specs for crate `shed_uuid`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes and words are natural numbers. What the verified build checks against these is in
+-- ../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, true, ℕ, ◌&&◌, ◌≡◌, ◌+◌, ◌-◌
+from Rattle.shed_uuid.types use Order
+
+-- The value of an ASCII hex digit: `0-9` (48-57), `a-f` (97-102), `A-F` (65-70).
+abbrev pub hex_value : ℕ → Option ℕ
+hex_value c =
+    cond (leb 48 c && leb c 57) (Some (c - 48))
+      (cond (leb 97 c && leb c 102) (Some (c - 87))
+        (cond (leb 65 c && leb c 70) (Some (c - 55)) None))
+
+-- The lower-case digit of a value below 16.
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n = cond (ltb n 10) (n + 48) (n + 87)
+
+-- The order of two numbers.
+abbrev pub order : ℕ → ℕ → Order
+order a b = cond (ltb a b) Order.Less (cond (ltb b a) Order.Greater Order.Equal)
+
+-- The order of two 128-bit numbers given as (high word, low word).
+abbrev pub order128 : ℕ → ℕ → ℕ → ℕ → Order
+order128 h1 l1 h2 l2 = cond (eqb h1 h2) (order l1 l2) (order h1 h2)

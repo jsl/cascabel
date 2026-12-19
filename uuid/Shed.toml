@@ -1,0 +1,21 @@
+schema = 1
+
+# Pilot manifest. Not a member of the root workspace (root Shed.toml is unchanged). Its
+# contracts are not locked: a person must review them and adopt a CONTRACTS.lock first
+# (see ../docs/contract-tools.md).
+
+[package]
+id = "shed/uuid"
+crate_name = "shed_uuid"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//uuid:shed_uuid"
+rattle_std = true
+exclude = ["tests", "scripts", "broken", "vectors"]
+
+[contracts]
+status = "candidate-unreviewed"
+
+[dependencies]

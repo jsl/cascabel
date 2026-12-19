@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# shed_uuid: an exact 16-byte UUID value with a canonical text codec, plain Rattle with
+# contracts (crate root src/lib.rt, specs in specs/, proofs in proofs/). std only: no RNG,
+# clock, database, network or framework. A build proves it; what is proved and what is only
+# tested is in PROOF-STATUS.md. tests/, scripts/, vectors/ and broken/ are not in the crate.
+rattle_library(
+    name = "shed_uuid",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

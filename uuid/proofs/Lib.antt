@@ -1,0 +1,11 @@
+-- Proofs for crate `shed_uuid`: the default tactic. Lemmas on the spec are in Lemmas.antt.
+-- Checked by `bazel build //uuid:shed_uuid`. No axiom, no hole, no trusted lemma.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

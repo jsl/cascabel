@@ -1,0 +1,308 @@
+// shed_uuid: an exact 16-byte UUID value and its canonical text form, as plain Rattle, std
+// only. No random generation, clock, database, network or framework: a caller that wants a
+// fresh UUID makes the 16 bytes itself and calls `Uuid::from_bytes`.
+//
+// Value. A `Uuid` is exactly 16 bytes. It is kept as two private `u64` words, `hi` (bytes 0..8)
+// and `lo` (bytes 8..16), each big-endian, which is a bijection with `[u8; 16]`: `from_bytes`
+// and `as_bytes` convert, and nothing is lost or normalised.
+//
+// Text. `parse` accepts exactly the canonical 8-4-4-4-12 form: 36 bytes, `-` (45) at offsets
+// 8, 13, 18 and 23, and an ASCII hex digit (`0-9`, `a-f`, `A-F`) everywhere else; upper and
+// lower case may be mixed. Nothing else is accepted: no braces, no `urn:uuid:` prefix, no
+// 32-digit form without dashes, no surrounding whitespace, no other length. `format` and
+// `push_to` always write the 36-byte lower-case form. Errors are checked in this order:
+// length, then the four dashes, then the hex digits (left to right).
+//
+// Nil and max. The nil UUID (all zero bits) and the max UUID (all one bits) are ordinary
+// values: `parse` accepts them, `format` writes them, and `Uuid::nil()`/`Uuid::max()` make
+// them. Nothing here treats them as missing or invalid; a caller that wants to refuse them
+// asks `is_nil`/`is_max`. `version` and `variant` report what their bits say (nil: version 0,
+// variant `Ncs`; max: version 15, variant `Future`) and do not judge whether the value is a
+// well-formed RFC 9562 UUID.
+//
+// Order. `compare` is the order of the 16 bytes read as one unsigned big-endian 128-bit number,
+// which is also byte-wise lexicographic order (and the order of Python's `uuid.UUID`).
+//
+// What a verified build proves, and what is only tested, is in ../PROOF-STATUS.md.
+
+#![targets("x86_64-linux")]
+
+/// Why `parse` refused a text, each with a stable machine-readable code.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Error {
+    /// The text is not exactly 36 bytes.
+    BadLength,
+    /// A byte at offset 8, 13, 18 or 23 is not `-`.
+    BadDash,
+    /// A byte that should be a hex digit is not `0-9`, `a-f` or `A-F`.
+    BadHexDigit,
+}
+
+impl Error {
+    /// The stable code of this error, for reports and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::BadLength => "uuid.bad_length",
+            Error::BadDash => "uuid.bad_dash",
+            Error::BadHexDigit => "uuid.bad_hex_digit",
+        }
+    }
+}
+
+/// The result of `compare`.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Order {
+    Less,
+    Equal,
+    Greater,
+}
+
+/// The variant field: the top bits of byte 8 (RFC 9562 section 4.1).
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum Variant {
+    /// `0xxx`: reserved, NCS backward compatibility (the nil UUID has it).
+    Ncs,
+    /// `10xx`: the variant of RFC 9562 (and RFC 4122).
+    Rfc9562,
+    /// `110x`: reserved, Microsoft backward compatibility.
+    Microsoft,
+    /// `111x`: reserved for future definition (the max UUID has it).
+    Future,
+}
+
+/// The value of one ASCII hex digit (`0-9`, `a-f`, `A-F`), or `None`.
+#[total]
+pub fn hex_value(c: u8) -> Option<u8>
+    ensures { result ≡ specs.hex_value c }
+{
+    if c >= 48 && c <= 57 {
+        Some(c - 48)
+    } else if c >= 97 && c <= 102 {
+        Some(c - 87)
+    } else if c >= 65 && c <= 70 {
+        Some(c - 55)
+    } else {
+        None
+    }
+}
+
+/// The lower-case ASCII hex digit of a value below 16.
+#[total]
+pub fn hex_digit(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex_digit n }
+{
+    if n < 10 {
+        n + 48
+    } else {
+        n + 87
+    }
+}
+
+/// Exactly 16 bytes. The words are private, so a `Uuid` is made only by `from_bytes`,
+/// `parse`, `nil` or `max`.
+#[derive(Drop, Clone, Copy)]
+pub struct Uuid {
+    hi: u64,
+    lo: u64,
+}
+
+/// Four hex digits at `text[i..i + 4]` as a number below 65536, or `None`.
+#[total]
+fn hex4(text: &[u8], i: usize) -> Option<u64>
+    requires { i + 4 ≤ length text.now }
+{
+    let a = match hex_value(text[i]) {
+        Some(v) => v,
+        None => return None,
+    };
+    let b = match hex_value(text[i + 1]) {
+        Some(v) => v,
+        None => return None,
+    };
+    let c = match hex_value(text[i + 2]) {
+        Some(v) => v,
+        None => return None,
+    };
+    let d = match hex_value(text[i + 3]) {
+        Some(v) => v,
+        None => return None,
+    };
+    Some(((a as u64) << 12) | ((b as u64) << 8) | ((c as u64) << 4) | (d as u64))
+}
+
+/// Appends the low 16 bits of `v` as four lower-case hex digits.
+#[total]
+fn push_hex4(out: &mut Vec<u8>, v: u64)
+    ensures { length out.new ≡ length out.old + 4 }
+{
+    out.push(hex_digit(((v >> 12) & 15) as u8));
+    out.push(hex_digit(((v >> 8) & 15) as u8));
+    out.push(hex_digit(((v >> 4) & 15) as u8));
+    out.push(hex_digit((v & 15) as u8));
+}
+
+/// The order of two unsigned words.
+#[total]
+fn order_u64(a: u64, b: u64) -> Order
+    ensures { result ≡ specs.order a b }
+{
+    if a < b {
+        Order::Less
+    } else if a > b {
+        Order::Greater
+    } else {
+        Order::Equal
+    }
+}
+
+impl Uuid {
+    /// The UUID of these 16 bytes, unchanged.
+    #[total]
+    pub fn from_bytes(b: [u8; 16]) -> Uuid {
+        let hi = ((b[0] as u64) << 56) | ((b[1] as u64) << 48) | ((b[2] as u64) << 40) | ((b[3] as u64) << 32)
+            | ((b[4] as u64) << 24) | ((b[5] as u64) << 16) | ((b[6] as u64) << 8) | (b[7] as u64);
+        let lo = ((b[8] as u64) << 56) | ((b[9] as u64) << 48) | ((b[10] as u64) << 40) | ((b[11] as u64) << 32)
+            | ((b[12] as u64) << 24) | ((b[13] as u64) << 16) | ((b[14] as u64) << 8) | (b[15] as u64);
+        Uuid { hi, lo }
+    }
+
+    /// The 16 bytes, in order.
+    #[total]
+    pub fn as_bytes(&self) -> [u8; 16] {
+        let h = self.hi;
+        let l = self.lo;
+        [
+            ((h >> 56) & 255) as u8, ((h >> 48) & 255) as u8, ((h >> 40) & 255) as u8, ((h >> 32) & 255) as u8,
+            ((h >> 24) & 255) as u8, ((h >> 16) & 255) as u8, ((h >> 8) & 255) as u8, (h & 255) as u8,
+            ((l >> 56) & 255) as u8, ((l >> 48) & 255) as u8, ((l >> 40) & 255) as u8, ((l >> 32) & 255) as u8,
+            ((l >> 24) & 255) as u8, ((l >> 16) & 255) as u8, ((l >> 8) & 255) as u8, (l & 255) as u8,
+        ]
+    }
+
+    /// The nil UUID, all 128 bits zero: `00000000-0000-0000-0000-000000000000`.
+    #[total]
+    pub fn nil() -> Uuid
+        ensures { (result.hi ≡ 0) × (result.lo ≡ 0) }
+    {
+        Uuid { hi: 0, lo: 0 }
+    }
+
+    /// The max UUID, all 128 bits one: `ffffffff-ffff-ffff-ffff-ffffffffffff`.
+    #[total]
+    pub fn max() -> Uuid
+        ensures { (result.hi ≡ 18446744073709551615) × (result.lo ≡ 18446744073709551615) }
+    {
+        Uuid { hi: 18446744073709551615, lo: 18446744073709551615 }
+    }
+
+    /// All 128 bits are zero.
+    #[total]
+    pub fn is_nil(&self) -> bool
+        ensures { result ≡ (eqb self.now.hi 0 && eqb self.now.lo 0) }
+    {
+        self.hi == 0 && self.lo == 0
+    }
+
+    /// All 128 bits are one.
+    #[total]
+    pub fn is_max(&self) -> bool
+        ensures { result ≡ (eqb self.now.hi 18446744073709551615 && eqb self.now.lo 18446744073709551615) }
+    {
+        self.hi == 18446744073709551615 && self.lo == 18446744073709551615
+    }
+
+    /// The same 16 bytes.
+    #[total]
+    pub fn equals(&self, other: &Uuid) -> bool
+        ensures { result ≡ (eqb self.now.hi other.now.hi && eqb self.now.lo other.now.lo) }
+    {
+        self.hi == other.hi && self.lo == other.lo
+    }
+
+    /// The order of the 16 bytes as one unsigned big-endian number (byte-wise lexicographic).
+    #[total]
+    pub fn compare(&self, other: &Uuid) -> Order
+        ensures { result ≡ specs.order128 self.now.hi self.now.lo other.now.hi other.now.lo }
+    {
+        match order_u64(self.hi, other.hi) {
+            Order::Equal => order_u64(self.lo, other.lo),
+            o => o,
+        }
+    }
+
+    /// The version field: the high four bits of byte 6, whatever they are (0 to 15).
+    #[total]
+    pub fn version(&self) -> u8
+        ensures { result < 16 }
+    {
+        ((self.hi >> 12) & 15) as u8
+    }
+
+    /// The variant field: the high bits of byte 8.
+    #[total]
+    pub fn variant(&self) -> Variant {
+        let top = (self.lo >> 61) as u8;
+        if top < 4 {
+            Variant::Ncs
+        } else if top < 6 {
+            Variant::Rfc9562
+        } else if top < 7 {
+            Variant::Microsoft
+        } else {
+            Variant::Future
+        }
+    }
+
+    /// The UUID written as `text` in the canonical 8-4-4-4-12 form, either case.
+    #[total]
+    pub fn parse(text: &[u8]) -> Result<Uuid, Error>
+        ensures length { length text.now ≢ 36 → result ≡ Err types.Error.BadLength }
+    {
+        if text.len() != 36 {
+            return Err(Error::BadLength);
+        }
+        if text[8] != 45 || text[13] != 45 || text[18] != 45 || text[23] != 45 {
+            return Err(Error::BadDash);
+        }
+        let g0 = match hex4(text, 0) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        let g1 = match hex4(text, 4) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        let g2 = match hex4(text, 9) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        let g3 = match hex4(text, 14) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        let g4 = match hex4(text, 19) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        let g5 = match hex4(text, 24) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        let g6 = match hex4(text, 28) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        let g7 = match hex4(text, 32) { Some(v) => v, None => return Err(Error::BadHexDigit) };
+        Ok(Uuid { hi: (g0 << 48) | (g1 << 32) | (g2 << 16) | g3, lo: (g4 << 48) | (g5 << 32) | (g6 << 16) | g7 })
+    }
+
+    /// Appends the canonical lower-case form, 36 bytes.
+    #[total]
+    pub fn push_to(&self, out: &mut Vec<u8>)
+        ensures { length out.new ≡ length out.old + 36 }
+    {
+        push_hex4(out, self.hi >> 48);
+        push_hex4(out, self.hi >> 32);
+        out.push(45);
+        push_hex4(out, self.hi >> 16);
+        out.push(45);
+        push_hex4(out, self.hi);
+        out.push(45);
+        push_hex4(out, self.lo >> 48);
+        out.push(45);
+        push_hex4(out, self.lo >> 32);
+        push_hex4(out, self.lo >> 16);
+        push_hex4(out, self.lo);
+    }
+
+    /// The canonical lower-case form, 36 bytes.
+    #[total]
+    pub fn format(&self) -> Vec<u8>
+        ensures { length result ≡ 36 }
+    {
+        let mut out: Vec<u8> = Vec::new();
+        self.push_to(&mut out);
+        out
+    }
+}

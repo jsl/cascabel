@@ -1,0 +1,14 @@
+[
+  {"name": "hex_value accepts g", "file": "src/lib.rt",
+   "old": "    } else if c >= 97 && c <= 102 {",
+   "new": "    } else if c >= 97 && c <= 103 {"},
+  {"name": "hex_digit writes upper case", "file": "src/lib.rt",
+   "old": "        n + 87\n",
+   "new": "        n + 55\n"},
+  {"name": "compare ignores the low word", "file": "src/lib.rt",
+   "old": "            Order::Equal => order_u64(self.lo, other.lo),",
+   "new": "            Order::Equal => Order::Equal,"},
+  {"name": "format writes 35 bytes", "file": "src/lib.rt",
+   "old": "        push_hex4(out, self.lo >> 48);\n        out.push(45);",
+   "new": "        push_hex4(out, self.lo >> 48);"}
+]
