@@ -176,6 +176,7 @@ evidence. Details in [docs/building.md](docs/building.md).
 - Full designs: [client](client/DESIGN.md), [server calls and push](DESIGN-SERVER-CALLS.md), [persistence](db/DESIGN.md)
 - [SQLite: what is verified, and what is trusted](docs/sqlite-verification.md)
 - [Release evidence tools](tools/evidence/README.md) and [the ordered architecture work](docs/architecture-roadmap.md)
+- [A reference application: RealWorld on Cascabel, with parity and benchmark results](docs/realworld-reference.md)
 - [Models](MODELS.md)
 - [Influences and differences](docs/influences.md)
 - [What we learned about Rattle](RATTLE-FINDINGS.md)
