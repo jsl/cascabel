@@ -9,37 +9,49 @@ import re
 import sys
 
 PAGES = [
+    "api-layer", "assets", "richtext",
     "quickstart", "release-notes", "philosophy", "influences", "api", "features", "access-control",
     "concurrency", "wasm", "building", "contracts", "contract-tools",
     "guarantees", "status", "production-evidence", "architecture-roadmap", "css", "mfa",
 ]
-LINK = re.compile(r"\]\(([^)\s]+)\)")
+ROOT_PAGES = {"CONTRIBUTING.md": "contributing.md", "MODELS.md": "models.md"}
+LINK = re.compile(r"`[^`\n]*`|\]\(([^)\s]+)\)")
 
 
-def rewrite(target, repo_root, repo_url, published):
+def rewrite(target, repo_root, repo_url, published, source_dir):
     if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
         return target
     path, _, anchor = target.partition("#")
-    if path in published:
-        return target
-    resolved = os.path.normpath(os.path.join(repo_root, "docs", path))
+    resolved = os.path.normpath(os.path.join(source_dir, path))
     rel = os.path.relpath(resolved, repo_root)
     if rel.startswith(".."):
         sys.exit(f"link leaves the repository: {target}")
+    if rel in published:
+        return published[rel] + ("#" + anchor if anchor else "")
+    if not os.path.exists(resolved):
+        sys.exit(f"missing source for {target}")
     kind = "tree" if path.endswith("/") or os.path.isdir(resolved) else "blob"
-    url = f"{repo_url}/{kind}/main/{rel}"
+    url = f"{repo_url}/{kind}/v0.1.0/{rel}"
     return url + ("#" + anchor if anchor else "")
 
 
 def main():
     repo_root, stage, repo_url = sys.argv[1], sys.argv[2], sys.argv[3].rstrip("/")
-    published = {p + ".md" for p in PAGES}
-    for page in PAGES:
-        with open(os.path.join(repo_root, "docs", page + ".md"), encoding="utf-8") as f:
+    published = {f"docs/{p}.md": p + ".md" for p in PAGES}
+    published.update(ROOT_PAGES)
+    for source, page in published.items():
+        source = os.path.join(repo_root, source)
+        with open(source, encoding="utf-8") as f:
             text = f.read()
-        text = LINK.sub(lambda m: "](" + rewrite(m.group(1), repo_root, repo_url, published) + ")", text)
-        with open(os.path.join(stage, page + ".md"), "w", encoding="utf-8") as f:
-            f.write(text)
+
+        def link(match):
+            if match[1] is None:
+                return match[0]
+            dest = rewrite(match[1], repo_root, repo_url, published, os.path.dirname(source))
+            return "](" + dest + ")"
+
+        with open(os.path.join(stage, page), "w", encoding="utf-8") as f:
+            f.write(LINK.sub(link, text))
 
 
 if __name__ == "__main__":

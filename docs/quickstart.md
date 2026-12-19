@@ -6,6 +6,8 @@ a working Rattle compiler. You can try it without Bazel, a database server or Sh
 
 ## Get the release
 
+Cloning and following source links requires access to [jsl/cascabel](https://github.com/jsl/cascabel). If GitHub returns 404, check that you are signed in with an account that has access.
+
 Run these commands from a directory where you keep source checkouts. Leave
 the terminal in the Cascabel checkout for the remaining steps.
 

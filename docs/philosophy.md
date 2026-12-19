@@ -73,8 +73,8 @@ build counts as proof. See [guarantees](guarantees.md) and each crate's
 
 | Path | What it is |
 |---|---|
-| `core/` | Crate `cascabel_core`. Plain Rattle (`src/lib.rt`) with `ensures` contracts, specs in `specs/Lib.antt`, and drafted proofs in `proofs/`. It holds escaping, percent-coding, HTTP head parsing, path matching and JSON strings. It also holds the abstract types `Html`, `Attrs`, `Href`, `PathBuilder`/`QueryBuilder`, `Node<C>` (typed table and form nesting) and `HeaderValue`, which have private fields and ghost invariants. It does no IO. |
-| `server/` | Crate `cascabel`. The shell, in Rattle's Rust dialect (`.rs`): sockets, one thread per connection, the router table, typed routes (`route.rs`), the request context `Cx`, forms, JSON values, fragment and static responses, and view helpers. |
+| `core/` | Crate `cascabel_core`. Plain Rattle (`src/lib.rt`) with `ensures` contracts, specs in `specs/Lib.antt`, and proofs in `proofs/`. It holds escaping, percent-coding, HTTP head parsing, path matching and JSON strings. It also holds the abstract types `Html`, `Attrs`, `Href`, `PathBuilder`/`QueryBuilder`, `Node<C>` (typed table and form nesting) and `HeaderValue`, which have private fields and ghost invariants. It does no IO. |
+| `server/` | Crate `cascabel`. The shell, in Rattle's Rust dialect (`.rs`): sockets, the reactor, the router table, typed routes (`route.rs`), the request context `Cx`, forms, JSON values, fragment and static responses, and view helpers. |
 | `json/` | Crate `cascabel_json`. A hardened RFC 8259 decoder and encoder in plain Rattle, every public function `#[total]`, with an iterative parser over a linear explicit stack, limits in the contract, a grammar spec (`specs/Grammar.antt`) and checked spec-level proofs. The server re-exports it. |
 | `client/DESIGN.md` | The client-side design: the island language, the emitted JavaScript, the runtime, and the differential test. |
 | `client/expr/` | Crate `client_expr` (plain Rattle). The island language: a `Builder` of typed handles, `finish` → `Checked`, and the server evaluator (`step`, `render`, `active_subs`, `model_json`). Spec twins in AnTT. |
@@ -85,12 +85,12 @@ build counts as proof. See [guarantees](guarantees.md) and each crate's
 | `examples/stopwatch/` | The island demo: a stopwatch (start/stop/reset, a ticking clock) and a counter, with a server fragment refresh when the stopwatch stops; a Lap button calls the typed procedure `save_lap`, and every open tab's lap list follows over the `laps` channel. No hand-written app JavaScript. `smoke-with-rattle.sh` checks the Rattle-built server live. |
 | `examples/board/` | A cards board persisted through cascabel-db (in memory by default; SQLite via `build-sqlite.sh`): schema-derived create and edit forms, typed procedures `card_create`, `card_update`, `card_move`, `card_delete`, and live updates in every tab over the `cards` channel. No hand-written app JavaScript. |
 | `DESIGN-SERVER-CALLS.md` | The design of procedures, push and forms, with §14 recording where the build differs. |
-| `build.sh` | One command builds every crate and all 12 binaries with real Rattle, unproved (no Bazel). It reuses built crates: std once per compiler, each Cascabel crate once per run. cascabel-db's crates come from `CASCABEL_DB` (default `$CASCABEL_ROOT`, read only). |
+| `build.sh` | Builds the default binaries or selected examples in unproved mode. Database sources default to `db/` and can be selected with `CASCABEL_DB`. |
 | `check-with-rattle.sh` | Builds with `build.sh`, runs every self-check, checks the linearity regression (`json/broken`), and runs the Node side and the differential tests on Rattle-built output (islands, decoders, form islands). |
 | `live-with-rattle.sh` | Serves the Rattle-built stopwatch and board and checks procedures and the event stream with curl, then runs the two-tab headless-Chromium tests. |
 | `RATTLE-FINDINGS.md` | Everything real Rattle did differently from the docs or our guesses (merged from the per-crate `RATTLE-COMPILE.md` files). |
 | `check-with-rustc.sh`, `proxy_strip.py` | The rustc proxy check of every crate and example, plus the Node side and the differential test. |
-| `MODULE.bazel`, `.bazelrc`, `.bazelversion`, `*/BUILD.bazel` | Layout for a proved Bazel build. Analysis (`bazel build --nobuild //...`) passes; nothing has been built. |
+| `MODULE.bazel`, `.bazelrc`, `.bazelversion`, `*/BUILD.bazel` | Bazel module and toolchain configuration for the [verified build](building.md). See [project status](status.md) for the release results. |
 
 The crate names (`cascabel`, `cascabel_core`, `cascabel_json`, `client_expr`, `client_js`, `client_runtime`, `cascabel_forms`, and cascabel-db's `db_schema`, `db_query`, `db_sqlite`, `db_runtime`) appear in:
 - `build.sh` (the `CRATES` table at the top)

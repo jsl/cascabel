@@ -1,39 +1,31 @@
 <div class="hero">
 <img src="logo/cascabel.svg" alt="Cascabel logo: a rattlesnake curled into the letter C, striking, its rattle shaking at the tail" width="168">
 <div>
-<h1 class="hero-title">Cascabel</h1>
+<h1 class="hero-title">Cascabel <span class="release-version">0.1.0</span></h1>
 <p class="hero-tagline">Web software we can trust.</p>
 </div>
 </div>
 
-AI shouldn't just make web apps quick to write; it should make them fast to
-run and easy to trust. Cascabel is a web framework that brings the guarantees
-of [Rattle](https://github.com/anthropics/rattle) to web programming: typed
-pages, routes, forms, procedures and push, compiled to small native binaries
-and a WebAssembly client with no hand-written JavaScript.
+Cascabel is an experimental web framework for [Rattle](https://github.com/anthropics/rattle).
+Define a route once, use it to serve a page and link to it from a typed view.
+Compile interactive parts of the page to WebAssembly or JavaScript.
 
-**People review declarations and contracts. Agents help write the code and proofs. The proof checker checks implementations against the stated contracts.**
+[Run the notes app](quickstart.md) · [Read the release notes](release-notes.md) · [Check the build](building.md)
 
 <div class="status-note">
 
-**Experimental.** See [Guarantees](guarantees.md) for the exact scope of the
-proofs and [Project status](status.md) for outstanding work.
+**102 of 114 Bazel targets proved.** The [verification report](status.md)
+lists the remaining twelve. [Guarantees](guarantees.md) explains which
+properties are checked, which rely on foreign code and which are tested.
 
 </div>
-
-## Try Cascabel 0.1.0
-
-[Run the notes example](quickstart.md) on x86-64 Linux. The guide covers
-the pinned Rattle compiler, a live request, the verified build and creating
-your own application. [Release notes](release-notes.md) list the
-tested configurations and open proof obligations.
 
 ## What it does
 
 | | |
 |---|---|
 | **Server pages** | Typed constructors escape text and validate links and headers. |
-| **Typed routes** | Declared once. Registration and links both come from the declaration, so links cannot go dead. |
+| **Typed routes** | Registration and links share the same declaration and parameter types. |
 | **Read and write handlers** | Read handlers receive `&S`. Write handlers receive `&mut S`. Secure routes also check request authority. |
 | **Procedures and push** | Declared once; the server handler, client call and wire codec all come from the declaration. Push runs over WebSockets. |
 | **Client islands** | Written as Rattle values and compiled, to JavaScript or to WebAssembly modules run by a fixed 140-line shim. |
@@ -54,8 +46,8 @@ pub fn escape_text(text: &[u8]) -> Vec<u8>
     ensures safe { specs.text_safe result ≡ true }       // no raw < or > survives
 ```
 
-Any body that passes the verified build against this contract is acceptable,
-whoever or whatever wrote it. See [Writing contracts](contracts.md).
+The first clause specifies the exact output. The second rules out raw angle brackets.
+When the implementation changes, the verified build checks both clauses again. See [Writing contracts](contracts.md).
 
 ## What is proved
 
@@ -83,5 +75,6 @@ See [production evidence](production-evidence.md) for the ten lifecycle scenario
 
 ## Contributing
 
-AI contributions are welcome. See the [contribution guide](https://github.com/jsl/cascabel/blob/main/CONTRIBUTING.md)
-for bug reports, design proposals and pull request evidence.
+AI contributions are welcome. See the [contribution guide](contributing.md)
+for bug reports, design proposals and pull request evidence. The [model credits](models.md)
+describe how agents helped build the first release.

@@ -1,7 +1,7 @@
 # Access control and configuration
 
 Status: first building blocks, 2026-12-18. The status of every guarantee is in
-[the table at the end](#what-holds-and-why); read it before relying on any line above it.
+[the table at the end](#10-what-holds-and-why); read it before relying on any line above it.
 
 Cascabel's doctrine says to declare the app and derive the rest. For access control
 that means an application author (usually an agent) writes three declarations, and a

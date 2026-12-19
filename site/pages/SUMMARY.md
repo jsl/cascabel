@@ -14,6 +14,9 @@
 
 - [API overview](api.md)
 - [Client, server calls, push, forms and JSON](features.md)
+- [JSON APIs, CORS and OpenAPI](api-layer.md)
+- [Static assets](assets.md)
+- [Rich text](richtext.md)
 - [Access control and configuration](access-control.md)
 - [Concurrency and state](concurrency.md)
 - [Client on WebAssembly](wasm.md)
@@ -32,3 +35,5 @@
 - [Project status](status.md)
 - [Production evidence](production-evidence.md)
 - [Architecture roadmap](architecture-roadmap.md)
+- [Contributing](contributing.md)
+- [Model credits](models.md)
