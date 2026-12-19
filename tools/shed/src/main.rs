@@ -10,12 +10,16 @@ use shed::format::{
     OutputFormat,
 };
 use shed::graph::build_plan;
+use shed::manifest::init::{init_manifest, InitOptions};
 use shed::manifest::{load_workspace, validate_toolchain};
+use shed::publish::{publish_dry_run, render_publish_dry_run};
 use shed::pack::{lock_workspace, pack_workspace, sync_locked};
 use shed::verify::verify_workspace;
 
 fn usage() -> &'static str {
     "Usage:
+  shed init --license <spdx> (--id <publisher/name> | --publisher <publisher>) [--dir <repo>] [--package-dir <dir>] [--version <x.y.z>]
+  shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
   shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
   shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
   shed verify --bazel --locked --pack-dir <dir> --lockfile <path> [--trusted-root <dir>] [--allow-candidates] [--format json]
@@ -25,7 +29,7 @@ fn usage() -> &'static str {
   shed sync --locked --lockfile <path> --pack-dir <dir> [--stage-dir <dir>] [--check] [--expected-rattle <sha>] [--expected-bazel <ver>] [--require-approved-contracts] [--format text|toml|json]
   shed --help
 
-M0/M1 offline local-only CLI. Plain verify is preflight only; verify --bazel runs locked offline Bazel verification without authorizing publication."
+M0/M1 offline local-only CLI. init writes a new four-field Shed.toml and never overwrites; publish only previews (--dry-run). Plain verify is preflight only; verify --bazel runs locked offline Bazel verification without authorizing publication."
 }
 
 fn main() {
@@ -54,6 +58,11 @@ fn main() {
     let mut require_approved_contracts = false;
     let mut bazel_mode = false;
     let mut allow_candidates = false;
+    let mut dry_run = false;
+    let mut init = InitOptions {
+        dir: PathBuf::from("."),
+        ..InitOptions::default()
+    };
 
     let mut i = 0usize;
     while i < rest.len() {
@@ -62,7 +71,46 @@ fn main() {
                 println!("{}", usage());
                 return;
             }
+            flag @ ("--dir" | "--id" | "--publisher" | "--license" | "--package-dir" | "--version") => {
+                if subcommand != "init" {
+                    eprintln!("error: {} is only valid for init", flag);
+                    process::exit(2);
+                }
+                let Some(val) = rest.get(i + 1) else {
+                    eprintln!("error: {} requires a value", flag);
+                    process::exit(2);
+                };
+                let slot = match flag {
+                    "--dir" => {
+                        init.dir = PathBuf::from(val);
+                        i += 2;
+                        continue;
+                    }
+                    "--id" => &mut init.id,
+                    "--publisher" => &mut init.publisher,
+                    "--license" => &mut init.license,
+                    "--package-dir" => &mut init.package_dir,
+                    _ => &mut init.version,
+                };
+                if slot.replace(val.clone()).is_some() {
+                    eprintln!("error: {} given more than once", flag);
+                    process::exit(2);
+                }
+                i += 2;
+            }
+            "--dry-run" => {
+                if subcommand != "publish" {
+                    eprintln!("error: --dry-run is only valid for publish");
+                    process::exit(2);
+                }
+                dry_run = true;
+                i += 1;
+            }
             "--manifest-path" => {
+                if subcommand == "init" {
+                    eprintln!("error: --manifest-path is not valid for init (use --dir)");
+                    process::exit(2);
+                }
                 if subcommand == "sync" {
                     eprintln!("error: --manifest-path is not valid for sync (sync reads --lockfile only)");
                     process::exit(2);
@@ -76,7 +124,7 @@ fn main() {
                 i += 2;
             }
             "--root" => {
-                if !matches!(subcommand, "plan" | "verify" | "pack" | "lock") {
+                if !matches!(subcommand, "plan" | "verify" | "pack" | "lock" | "publish") {
                     eprintln!("error: --root is not valid for {}", subcommand);
                     process::exit(2);
                 }
@@ -88,6 +136,10 @@ fn main() {
                 i += 2;
             }
             "--format" => {
+                if subcommand == "init" {
+                    eprintln!("error: --format is not valid for init");
+                    process::exit(2);
+                }
                 let Some(val) = rest.get(i + 1) else {
                     eprintln!("error: --format requires a value (text, toml, or json)");
                     process::exit(2);
@@ -239,6 +291,27 @@ fn main() {
 
     let text_or_fmt = format.unwrap_or(OutputFormat::Text);
     let result = match subcommand {
+        "init" => init_manifest(&init).map(|rep| {
+            format!(
+                "Wrote {} (candidate-unreviewed; toolchain rattle={} bazel={})\n{}",
+                rep.manifest_path.display(),
+                rep.workspace.toolchain.rattle_commit,
+                rep.workspace.toolchain.bazel_version,
+                rep.content
+            )
+        }),
+        "publish" => {
+            if !dry_run {
+                eprintln!(
+                    "error: shed publish is not available; only `shed publish --dry-run` (an offline preview) is supported. \
+Listing requires maintainer consent, license and build checks, review and human approval."
+                );
+                process::exit(2);
+            }
+            load_workspace(&manifest_path)
+                .and_then(|ws| publish_dry_run(&ws, &roots))
+                .and_then(|rep| render_publish_dry_run(&rep, text_or_fmt))
+        }
         "plan" => load_workspace(&manifest_path)
             .and_then(|ws| build_plan(&ws, &roots))
             .and_then(|plan| render_plan(&plan, text_or_fmt)),

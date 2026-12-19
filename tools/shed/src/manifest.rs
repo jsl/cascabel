@@ -1,4 +1,5 @@
 mod compact;
+pub mod init;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -251,18 +252,29 @@ pub fn load_workspace(manifest_or_dir: &Path) -> Result<LoadedWorkspace, ShedErr
         .and_then(|n| n.to_str())
         .unwrap_or("Shed.toml");
     let canonical_manifest_path = root_dir.join(manifest_file_name);
-    let manifest_display = manifest_file_name.to_string();
-
     let content = fs::read_to_string(&canonical_manifest_path).map_err(|e| ShedError::Io {
         path: canonical_manifest_path.display().to_string(),
         message: e.to_string(),
     })?;
+    load_workspace_content(root_dir, manifest_file_name, &content, true)
+}
 
-    let mut table = parse_toml_table(&content, &manifest_display)?;
+/// Validate manifest text as if it were `root_dir/<manifest_file_name>`. `on_disk = false` lets
+/// `shed init` check a manifest before it creates the file; every other check is identical.
+pub(crate) fn load_workspace_content(
+    root_dir: PathBuf,
+    manifest_file_name: &str,
+    content: &str,
+    on_disk: bool,
+) -> Result<LoadedWorkspace, ShedError> {
+    let canonical_manifest_path = root_dir.join(manifest_file_name);
+    let manifest_display = manifest_file_name.to_string();
+
+    let mut table = parse_toml_table(content, &manifest_display)?;
     let short = manifest_file_name == "Shed.toml" && !table.contains_key("schema")
         && table.len() == 1 && table.contains_key("package");
     let segments = if short {
-        compact::expand(&mut table, &root_dir)?
+        compact::expand(&mut table, &root_dir, on_disk)?
     } else {
         Vec::new()
     };

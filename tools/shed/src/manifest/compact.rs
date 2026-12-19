@@ -4,7 +4,7 @@ use toml::Value;
 
 const DEFAULT_RATTLE: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
 
-fn unsupported(reason: &str) -> ShedError {
+pub(super) fn unsupported(reason: &str) -> ShedError {
     ShedError::InvalidFieldValue {
         path: "Shed.toml".into(),
         section: "package".into(),
@@ -13,7 +13,7 @@ fn unsupported(reason: &str) -> ShedError {
     }
 }
 
-fn regular(path: &Path) -> Result<String, ShedError> {
+pub(super) fn regular(path: &Path) -> Result<String, ShedError> {
     let io = |e: std::io::Error| ShedError::Io {
         path: path.display().to_string(),
         message: e.to_string(),
@@ -24,7 +24,7 @@ fn regular(path: &Path) -> Result<String, ShedError> {
     fs::read_to_string(path).map_err(io)
 }
 
-fn present(path: &Path) -> Result<bool, ShedError> {
+pub(super) fn present(path: &Path) -> Result<bool, ShedError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -72,6 +72,11 @@ fn compiler(root: &Path) -> Result<String, ShedError> {
 // Recognize a single literal library and optional test rule. Refuse macros,
 // computed attributes and unknown dependencies instead of guessing the graph.
 fn uses_std(build: &str, name: &str) -> Option<bool> {
+    simple_library(build).and_then(|(found, std)| (found == name).then_some(std))
+}
+
+/// Name of the single literal `rattle_library` and whether it uses the standard library.
+pub(super) fn simple_library(build: &str) -> Option<(String, bool)> {
     let mut tokens = Vec::new();
     let mut i = 0;
     let bytes = build.as_bytes();
@@ -124,13 +129,17 @@ fn uses_std(build: &str, name: &str) -> Option<bool> {
     }
     let mut seen = BTreeSet::new();
     let mut std = false;
+    let mut name = String::new();
     while t.peek() != Some(&")") {
         let key = t.next()?;
         if !seen.insert(key) || t.next()? != "=" {
             return None;
         }
         match key {
-            "name" if t.next()? == format!("\"{name}\"") => (),
+            "name" => {
+                let v = t.next()?;
+                name = v.strip_prefix('"')?.strip_suffix('"')?.to_owned();
+            }
             "deps" | "visibility" => {
                 if t.next()? != "[" {
                     return None;
@@ -176,12 +185,16 @@ fn uses_std(build: &str, name: &str) -> Option<bool> {
         }
         t.next()?;
     }
-    t.next().is_none().then_some(std)
+    t.next().is_none().then_some((name, std))
 }
 
-pub(super) fn expand(table: &mut toml::Table, root: &Path) -> Result<Vec<String>, ShedError> {
+pub(super) fn expand(
+    table: &mut toml::Table,
+    root: &Path,
+    on_disk: bool,
+) -> Result<Vec<String>, ShedError> {
     let file = "Shed.toml";
-    if !fs::symlink_metadata(root.join(file)).is_ok_and(|m| m.is_file()) {
+    if on_disk && !fs::symlink_metadata(root.join(file)).is_ok_and(|m| m.is_file()) {
         return Err(unsupported("Expected a regular Shed.toml"));
     }
     reject_unknown_keys(table, &["package"], file, "root")?;

@@ -7,5 +7,6 @@ pub mod lockfile;
 pub mod manifest;
 pub mod pack;
 pub mod paths;
+pub mod publish;
 pub mod sha256;
 pub mod verify;

@@ -4,6 +4,13 @@ Standalone Rust CLI crate for loading Shed manifests, producing deterministic de
 
 See [docs/shed-design.md](../../docs/shed-design.md) for the full design, trust policy model, hosting boundaries, and M0/M1/M2 roadmap.
 
+## Install the CLI
+
+From a Cascabel checkout with Rust and Cargo installed, run
+`cargo install --locked --path tools/shed`. Then run `shed --help` from
+your library checkout. Set `TMPDIR` to a scratch directory outside the
+project for previews.
+
 ## Suggest a library
 
 [Send a public repository URL](https://github.com/jsl/cascabel/issues/new?template=shed-package.yml)
@@ -20,6 +27,24 @@ version = "0.1.0"
 license = "MIT"
 bazel_target = "//:answer"
 ```
+
+Or let `shed init` write it. Run **one** of these commands from your
+library root. Supply the publisher or full ID and the license.
+
+```sh
+shed init --publisher author --license MIT      # id = author/<module name>
+shed init --id author/answer --license MIT      # explicit id
+```
+
+`init` reads the literal `module(name = ..., version = ...)` call in
+`MODULE.bazel` and finds the one `BUILD.bazel` that declares a
+`rattle_library`. If several do, pass `--package-dir encoding`. If the
+module has no literal version, pass `--version 0.1.0`. A conflicting
+`--version` fails. The five-line manifest is validated like `shed plan`
+before it is created. `init` never overwrites an existing `Shed.toml`,
+rejects symlinked package directories and runs no build files or scripts.
+Use a stable local checkout. Check the license against the upstream files
+yourself. The CLI accepts a label without validating the license terms.
 
 Run `shed plan --format json` to preview the inferred package and exact
 toolchain offline. Leave out `schema` only for this four-field form.
@@ -47,6 +72,16 @@ shed pack --out-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
 shed lock --check --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
 shed sync --locked --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock" --stage-dir "$run/stage"
 ```
+
+To preview a publication, run `shed publish --dry-run`. Add `--format json` for automation. It packs
+into a private directory under `TMPDIR`, checks the archives replay against
+the lock and removes the directory afterwards. It reports the included files,
+package identity, toolchain, archive and lock digests, contract approval and
+the `shed verify` preflight result. A zero exit code means the preview
+completed, even if preflight failed. Use `shed verify` for a blocking check. Nothing is written to the project or
+uploaded, and `TMPDIR` must be outside the project. The preview always reports
+`would_publish = false`. Plain `shed publish` is refused because publishing is
+not implemented.
 
 Replay installs the package as a workspace member and preserves the toolchain
 and policy in the lock. The short form always sets `candidate-unreviewed`. A successful replay checks the
@@ -126,6 +161,12 @@ enumerate upstream proof exclusions. Plain `shed verify` remains a preflight.
 ## Commands
 
 ```sh
+# Write a new four-field Shed.toml for one simple Bazel Rattle library (never overwrites)
+shed init --license <spdx> (--id <publisher/name> | --publisher <publisher>) [--dir <repo>] [--package-dir <dir>] [--version <x.y.z>]
+
+# Offline publication preview in private TMPDIR staging; actual publishing is refused
+shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
+
 # Plan the workspace graph (default: ./Shed.toml)
 shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
 
@@ -162,5 +203,6 @@ CARGO_TARGET_DIR="$TMPDIR/target" \
   - `pack`, `lock`, and `sync --locked` permit staging `shed/civil` and `shed/csv` alongside `money`, `pdf`, and `xlsx` while explicitly preserving `contract_status = "candidate-unreviewed"` and `contract_approved = false`.
   - `shed verify` (including on a replayed staged workspace) refuses `shed/civil` and `shed/csv` until their locks are approved. PDF and XLSX also fail strict preflight because both depend on Civil. Money passes independently.
   - Pass `--require-approved-contracts` to `shed sync --locked` to also refuse unapproved candidates at sync time.
+- `shed publish --dry-run` only previews. It reuses `pack` and a check-only locked sync and reports the unchanged `verify` result. It relaxes no gate.
 - Plans, packs, locks, and syncs never authorize publishing and never claim verification (`authorizes_publish = false`, `claims_verified = false`, `signed = false`, `proof_verdict = "not-run"`).
 - Bazel verification is limited to the seven named pilot libraries and the report consumer.

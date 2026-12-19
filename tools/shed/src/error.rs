@@ -209,6 +209,11 @@ pub enum ShedError {
         field: &'static str,
         path: String,
     },
+    /// `shed init` or `shed publish` declined to act. Nothing was written.
+    Refused {
+        command: &'static str,
+        message: String,
+    },
     VerificationFailed {
         stage: &'static str,
         message: String,
@@ -580,6 +585,9 @@ impl fmt::Display for ShedError {
                     "required {} '{}' of '{}' falls under package.exclude",
                     field, path, package_id
                 )
+            }
+            ShedError::Refused { command, message } => {
+                write!(f, "{} refused: {}", command, message)
             }
             ShedError::VerificationFailed { stage, message } => {
                 write!(f, "verification failed ({}): {}", stage, message)
