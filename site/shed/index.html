@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shed | Package manager for Rattle</title>
+<meta name="description" content="Explore Rattle packages in the Shed pilot, run an invoice example and learn how to check contract locks or submit a library for review.">
+<link rel="canonical" href="https://shedpkg.dev/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Shed | Package manager for Rattle">
+<meta property="og:url" content="https://shedpkg.dev/">
+<meta property="og:description" content="Browse Rattle libraries, see their dependencies and try an invoice example with Money.">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="og:image:alt" content="Shed and Cascabel rattlesnake mascots">
+<meta property="og:image" content="https://shedpkg.dev/rattlers.png">
+<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/shed.css"><script defer src="/shed.js"></script></head>
+<body id="top"><header><nav><a class="brand" href="#top"><img src="/rattlers.png" width="2172" height="724" alt="Shed"></a><a href="#top-packages">Packages</a><a href="#guide">Quickstart</a><a href="#design">Design</a><a href="#contribute">Contribute</a><a class="git" href="https://github.com/jsl/cascabel/tree/main/tools/shed">GitHub ↗</a></nav></header>
+<main>
+<section class="intro"><div><small><i></i> PUBLIC PREVIEW</small>
+<h1>Packages for<br>Rattle.</h1>
+<p>Shed is a package manager for <a href="https://github.com/anthropics/rattle">Rattle</a>. Explore a library, see its dependencies and check what its contracts cover.</p>
+<div class="actions"><a href="#guide">Try the CLI ↓</a><a href="#with-cascabel">Use with Cascabel →</a></div></div>
+<div class="terminal"><div class="bar"><b>Dependency plan</b><span>LOCAL</span></div><pre><em>$</em> shed plan --root shed/xlsx</pre>
+<div class="tree"><strong>shed/xlsx</strong> <span>0.1.0</span>
+<div><b>shed/civil</b><span>0.1.0</span></div><div><b>shed/money</b><span>0.1.0</span></div></div>
+<div class="bar foot">3 packages <span>2 locked · 1 candidate</span></div></div></section>
+<section id="top-packages">
+<div class="line"><h2>Top packages</h2><a href="#packages">Browse all packages ↓</a></div>
+<p>Editor’s picks.</p>
+<div class="picks">
+<a href="#xlsx"><span class="mark">X</span><b>XLSX</b><span>Export dates and exact amounts to a spreadsheet.</span><small>Civil + Money</small></a>
+<a href="#pdf"><span class="mark">P</span><b>PDF</b><span>Turn a table of records into a printable statement.</span><small>Civil</small></a>
+<a href="#money"><span class="mark">$</span><b>Money</b><span>Calculate tax and split a bill down to the cent.</span><small>Standard library only</small></a>
+</div>
+</section>
+<section id="packages"><div class="line"><h2>Explore packages</h2><input type="search" aria-label="Filter packages" placeholder="Filter by name or use…"></div>
+<p>Choose a package for its source and build target. The local CLI handles seven libraries. Source-only entries build directly from the repository.</p>
+<div class="packages">
+<details id="cascabel"><summary><span><b>Cascabel</b> <code>shed/cascabel</code></span><span>Experimental web server and framework for Rattle</span><span class="Source">Source only</span></summary>
+  <div class="info"><code>0.1.0 · cascabel</code><p>Bazel target <code>//server:cascabel</code></p><a href="https://cascabel.dev/">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/server">Source ↗</a> <a href="https://cascabel.dev/quickstart.html">Quickstart ↗</a> <a href="#with-cascabel">Use with Shed ↓</a></div></details>
+<details id="civil"><summary><span><b>Civil</b> <code>shed/civil</code></span><span>Calendar dates, time and instants</span><span class="Candidate">Candidate</span></summary>
+  <div class="info"><code>0.1.0 · cascabel_civil</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//civil:cascabel_civil</code></p><a href="https://github.com/jsl/cascabel/blob/main/civil/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/civil">Source ↗</a></div></details>
+<details id="csv"><summary><span><b>CSV</b> <code>shed/csv</code></span><span>Delimited text export</span><span class="Candidate">Candidate</span></summary>
+  <div class="info"><code>0.1.0 · cascabel_csv</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//csv:cascabel_csv</code></p><a href="https://github.com/jsl/cascabel/blob/main/csv/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/csv">Source ↗</a></div></details>
+<details id="json"><summary><span><b>JSON</b> <code>shed/json</code></span><span>Parse and serialize JSON</span><span class="Locked">Locked</span></summary>
+  <div class="info"><code>0.1.0 · cascabel_json</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//json:cascabel_json</code></p><a href="https://github.com/jsl/cascabel/blob/main/json/README.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/json">Source ↗</a></div></details>
+<details id="money"><summary><span><b>Money</b> <code>shed/money</code></span><span>Exact decimals, tax and currency</span><span class="Locked">Locked</span></summary>
+  <div class="info"><code>0.1.0 · cascabel_money</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//money:cascabel_money</code></p><a href="https://github.com/jsl/cascabel/blob/main/money/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/money">Source ↗</a></div></details>
+<details id="pdf"><summary><span><b>PDF</b> <code>shed/pdf</code></span><span>Generate printable documents</span><span class="Locked">Locked</span></summary>
+  <div class="info"><code>0.1.0 · cascabel_pdf</code><p>Dependencies — shed/civil</p><p>Bazel target <code>//pdf:cascabel_pdf</code></p><a href="https://github.com/jsl/cascabel/blob/main/pdf/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/pdf">Source ↗</a></div></details>
+<details id="postgres"><summary><span><b>PostgreSQL</b> <code>shed/postgres</code></span><span>Typed PostgreSQL queries and transactions</span><span class="Source">Source only</span></summary>
+  <div class="info"><code>0.1.0 · db_postgres</code><p>Uses db_schema, db_query and cascabel_crypto. The wire library is verified. The connection driver is tested separately.</p><a href="https://github.com/jsl/cascabel/blob/main/db/postgres/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/db/postgres">Source ↗</a> <a href="https://github.com/jsl/cascabel/blob/main/db/postgres/PROOF-STATUS.md">Verification ↗</a></div></details>
+<details id="sqlite"><summary><span><b>SQLite</b> <code>shed/sqlite</code></span><span>Embedded SQL storage and transactions</span><span class="Source">Source only</span></summary>
+  <div class="info"><code>0.1.0 · db_sqlite</code><p>Uses db_schema, db_query and native SQLite. Verification depends on the documented C interface assumptions.</p><a href="https://github.com/jsl/cascabel/blob/main/db/sqlite/README.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/db/sqlite">Source ↗</a> <a href="https://github.com/jsl/cascabel/blob/main/db/sqlite/PROOF-STATUS.md">Verification ↗</a></div></details>
+<details id="ws"><summary><span><b>WebSocket</b> <code>shed/ws</code></span><span>Frames and message handling</span><span class="Locked">Locked</span></summary>
+  <div class="info"><code>0.1.0 · cascabel_ws</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//ws:cascabel_ws</code></p><a href="https://github.com/jsl/cascabel/blob/main/ws/PROOF-STATUS.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/ws">Source ↗</a></div></details>
+<details id="xlsx"><summary><span><b>XLSX</b> <code>shed/xlsx</code></span><span>Write spreadsheet workbooks</span><span class="Locked">Locked</span></summary>
+  <div class="info"><code>0.1.0 · cascabel_xlsx</code><p>Dependencies — shed/civil, shed/money</p><p>Bazel target <code>//xlsx:cascabel_xlsx</code></p>
+<p><a href="https://github.com/jsl/cascabel/blob/main/xlsx/examples/export.rs">Spreadsheet example ↗</a></p><a href="https://github.com/jsl/cascabel/blob/main/xlsx/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/xlsx">Source ↗</a></div></details>
+</div><p id="empty" hidden>No matching packages. Try “tax” or “spreadsheet”.</p>
+<p class="note"><b>Locked</b> means a reviewed contract snapshot exists. <b>Candidate</b> means it awaits review. Neither label certifies every use of a library. <a href="#checks">How checks work ↓</a></p></section>
+<section id="guide"><small>01 &nbsp; / &nbsp; QUICKSTART</small><h2>Run Shed locally</h2>
+<p>Use Git and stable Rust with Cargo on Linux. The <a href="https://github.com/jsl/cascabel/tree/main/tools/shed">Shed CLI</a> lives on Cascabel’s <code>main</code> branch. The older <code>v0.1.0</code> tag predates Shed. The first build downloads Rust dependencies.</p>
+<pre class="cmd">git clone --branch main --depth 1 https://github.com/jsl/cascabel.git cascabel-shed
+cd cascabel-shed
+export TMPDIR="$HOME/.cache/shed-demo"
+mkdir -p "$TMPDIR"
+run=$(mktemp -d "$TMPDIR/pilot.XXXXXXXX")
+export CARGO_TARGET_DIR="$run/target"
+cargo build --locked --manifest-path tools/shed/Cargo.toml
+shed="$CARGO_TARGET_DIR/debug/shed"
+"$shed" plan --root shed/xlsx</pre>
+<p>Expect Civil and Money before XLSX in the build order. <code>shed/xlsx</code> identifies the package. Use <code>cascabel_xlsx</code> in Rattle imports.</p>
+<h3>Read the dependency declaration</h3><p>Open <code>xlsx/Shed.toml</code>. Its dependency section pins both libraries to the local workspace. Compare it with <code>xlsx/BUILD.bazel</code> to see which targets the compiler uses.</p>
+<pre>[dependencies]
+"shed/civil" = { version = "0.1.0", source = "workspace" }
+"shed/money" = { version = "0.1.0", source = "workspace" }</pre>
+<p>The package manifest describes the graph. The consuming target still needs Bazel dependencies. Fetching a package from a public registry is outside this pilot.</p>
+<h3 id="standalone">Stage XLSX</h3>
+<p>Select XLSX and Shed includes Civil and Money automatically.</p>
+<pre class="cmd">"$shed" pack --root shed/xlsx --out-dir "$run/xlsx-pack" \
+  --lockfile "$run/xlsx-pack/Shed.lock"
+"$shed" sync --locked --pack-dir "$run/xlsx-pack" \
+  --lockfile "$run/xlsx-pack/Shed.lock" --stage-dir "$run/xlsx-stage"
+"$shed" plan --manifest-path "$run/xlsx-stage/Shed.toml" --root shed/xlsx</pre>
+<p>Expect three packages. The <a href="https://github.com/jsl/cascabel/blob/main/xlsx/examples/export.rs">spreadsheet example</a> shows how to write a workbook. Civil’s contract lock still awaits review.</p>
+<h3>Pack and replay offline</h3><p>Keep this shell open. Pack the whole workspace, then extract it into a fresh folder using the exact source lock.</p>
+<pre class="cmd">"$shed" pack --out-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
+"$shed" sync --locked --pack-dir "$run/pack" \
+  --lockfile "$run/pack/Shed.lock" --stage-dir "$run/stage"
+"$shed" verify --manifest-path "$run/stage/Shed.toml" --root shed/money</pre>
+
+<p>Money passes this metadata check. Civil and CSV await contract review, so strict checks for those packages and their dependents will stop.</p>
+<h3>Run an invoice example</h3>
+<p>Use Money to calculate tax, split a bill and convert dollars to euros. For this and the web app you need x86-64 Linux, Bash, Python 3.11+, a C compiler and a bootstrapped Rattle compiler. Follow the <a href="https://cascabel.dev/building.html">build guide</a> and set <code>RATTLE_CHECKOUT</code> to the folder containing <code>build/rattle</code> and <code>library/</code>. Stay in the same checkout.</p>
+<pre class="cmd">export OUT="$(mktemp -d "$TMPDIR/money.XXXXXXXX")"
+PROVE=0 SWEEP_N=100 money/check-with-rattle.sh
+"$OUT/money_invoice"</pre>
+<p>Look for these lines in the output. The last share gets the extra cent.</p>
+<pre>net 19.99 tax 4.20 gross 24.19
+split 8.06 + 8.06 + 8.07
+in EUR 22.29</pre>
+<p>This is a runtime test. <code>PROVE=0</code> skips the proof build. Read the <a href="https://github.com/jsl/cascabel/blob/main/money/examples/invoice.rs">invoice source</a> and the <a href="https://github.com/jsl/cascabel/blob/main/money/USAGE.md">Money guide</a> to adapt the example.</p>
+</section>
+<section id="with-cascabel"><small>02 &nbsp; / &nbsp; WEB APPS</small><h2>Use Shed with Cascabel</h2>
+<p>Find <a href="#cascabel">shed/cascabel</a> in the catalog. Cascabel is an experimental web server and framework written in <a href="https://github.com/anthropics/rattle">Rattle</a>. The server builds from source. Use Shed to check its optional libraries in the same checkout.</p>
+<h3>Run the notes app</h3>
+<p>Complete the <a href="#guide">CLI setup and compiler steps</a> above. From the repository root, check the Money dependency, then run the unmodified server example.</p>
+<pre class="cmd">"$shed" plan --root shed/money
+"$shed" verify --root shed/money
+OUT="$PWD/build" ./build.sh hello
+./build/hello --self-check
+HOST=127.0.0.1 PORT=39279 ./build/hello</pre>
+<p>Visit <code>http://127.0.0.1:39279/hello/world</code> and look for “Hello, world!” Stop the server with Ctrl+C. The <a href="https://cascabel.dev/quickstart.html">Cascabel quickstart</a> walks through the routes.</p>
+<h3>Add Money to a Cascabel target</h3>
+<p>Open <a href="#money">shed/money</a> and copy its Bazel target. In your app’s <code>BUILD.bazel</code>, add it alongside the server in <code>deps</code>. For the <a href="https://github.com/jsl/cascabel/blob/main/examples/hello/BUILD.bazel">notes app</a>, the list becomes</p>
+<pre>deps = [
+    "//core:cascabel_core",
+    "//money:cascabel_money",
+    "//server:cascabel",
+    "@rattle//library/std",
+],</pre>
+<p>Import the crate at the top of the Rattle source file. In your handler, parse the amount and handle the result before using it.</p>
+<pre>use cascabel_money::{Money, USD};</pre><pre>
+
+let amount = Money::&lt;USD&gt;::parse(b"19.99");</pre>
+<p>With Bazel 9.3.1, check the underlying library separately. Build the edited app with Bazel so it reads your updated dependencies. The quick build script uses a fixed list.</p>
+<pre class="cmd">bazel build --override_module=rattle="$RATTLE_CHECKOUT" //money:cascabel_money //examples/hello:hello</pre></section>
+<section><h2>Run the report application</h2><p>Follow the <a href="https://cascabel.dev/building.html">Cascabel build guide</a> to configure the compiler and Bazel. Run the workspace example below. It uses Civil, Money, PDF and XLSX to generate a statement and workbook and checks that repeated runs produce identical files.</p>
+<pre class="cmd">bazel test --override_module=rattle="$RATTLE_CHECKOUT" //examples/shed_reports:smoke</pre>
+<h3>Check the locked packages</h3>
+<p>Plain <code>verify</code> checks package metadata. To build the staged sources, use the command below with a populated Bazel cache and a clean, pinned Rattle checkout. Run it only on trusted local inputs.</p>
+<pre class="cmd">"$shed" verify --bazel --locked --pack-dir "$run/pack" \
+  --lockfile "$run/pack/Shed.lock" --allow-candidates --format json</pre>
+<p>The pilot builds all seven libraries. The report exercises four. CSV, JSON and WebSocket are build-only in this check. The flag permits local tests of Civil and CSV while their locks await review. Omit it to require reviewed locks. The resulting report is unsigned and grants no publication approval.</p>
+<p class="note"><b>Stuck?</b> Use a fresh staging directory for each run. For a missing Bazel repository, build the dependencies online first. If a lock differs, inspect the source and contract changes before regenerating anything.</p></section>
+<section id="checks"><h2>What the checks cover</h2>
+<p>A contract lock records the reviewed specifications for a package. Tests run examples. Proofs check code against those specifications. A library’s lock does not cover your app or all its dependencies. See <a href="https://cascabel.dev/guarantees.html">Cascabel’s guarantees</a> for the scope of verification.</p></section>
+<section id="design"><small>03 &nbsp; / &nbsp; DESIGN</small><h2>Why Shed works this way</h2>
+<p>A developer editing an invoice needs a quick answer to “did I declare the right packages?” A maintainer shipping the library needs to know which code was actually checked. Shed separates those two jobs.</p>
+<h3>A readable manifest and an exact lock</h3>
+<p>We took inspiration from <a href="https://doc.rust-lang.org/cargo/guide/dependencies.html">Cargo</a> and <a href="https://hex.pm/docs/usage">Elixir’s Hex</a>. The pilot reads dependencies from <code>Shed.toml</code> and records source hashes and the resolved graph in <code>Shed.lock</code>. The pilot uses one version per crate name so Rattle imports stay unambiguous.</p>
+<h3>Fast feedback while editing</h3>
+<p>In the pilot, <code>shed plan</code> displays the dependency graph. Plain <code>shed verify</code> checks the declarations and lock structure without compiling. A passing preflight says nothing about whether the proofs succeed.</p>
+<h3>Bazel for the full build</h3>
+<p><a href="https://bazel.build/remote/caching">Bazel</a> tracks the inputs to each build step so a configured cache can reuse unchanged work. Rattle checks the contracts. Keeping these jobs in Bazel lets Shed focus on package selection and evidence. The locked pilot creates a fresh workspace, so a full verification can still take time.</p>
+</section>
+<section id="contribute"><small>04 &nbsp; / &nbsp; CONTRIBUTORS</small><h2>Submit a package</h2>
+<p><b>Open a pull request directly.</b> Include your library or link to its source.</p>
+<ol><li><b>Show the use case.</b> Include a small Rattle example, a source revision, the license and the maintainer.</li><li><b>List dependencies.</b> Include the package ID, crate name, version, compiler revision and exact direct dependencies.</li><li><b>Make the checks reproducible.</b> Give build and test commands, describe the contracts and flag assumptions, native code or unproved modules. Include an example that should fail. AI-assisted contributions are welcome. Tell us what you checked yourself.</li></ol>
+<div class="actions"><a href="https://github.com/jsl/cascabel/compare">Open a pull request ↗</a><a href="https://github.com/jsl/cascabel/blob/main/CONTRIBUTING.md">Contribution guide ↗</a></div>
+<h3>Review before listing</h3>
+<p>Every dependency, including transitive dependencies and new versions, will receive AI review before listing. Maintainers make the final decision.</p>
+<p>Contract locks, tests and AI reviews are separate checks. Public uploads are closed.</p></section>
+<footer>Shed · Public preview <a href="https://github.com/anthropics/rattle">Rattle ↗</a></footer>
+</main></body></html>

@@ -1,20 +1,17 @@
 <div class="hero">
-<img src="logo/cascabel.svg" alt="Cascabel logo: a rattlesnake curled into the letter C, striking, its rattle shaking at the tail" width="168">
-<div>
-<h1 class="hero-title">Cascabel <span class="release-version">0.1.0</span></h1>
-<p class="hero-tagline">Web software we can trust.</p>
-</div>
+<h1 class="hero-title"><span class="brand-window"><img src="logo/rattlers.png" alt="Cascabel" width="2172" height="724"></span></h1>
+<p class="hero-tagline"><span class="release-version">0.1.0</span> Web software we can trust.</p>
 </div>
 
 Cascabel is an experimental web server and framework written in [Rattle](https://github.com/anthropics/rattle).
 Define a route once, use it to serve a page and link to it from a typed view.
 Compile interactive parts of the page to WebAssembly or JavaScript.
 
-[Run the notes app](quickstart.md) · [Read the release notes](release-notes.md) · [Check the build](building.md)
+[Run the notes app](quickstart.md) · [Read the release notes](release-notes.md) · [Check the build](building.md) · [Use Shed with Cascabel](https://shedpkg.dev/#with-cascabel)
 
 <div class="status-note">
 
-**102 of 114 Bazel targets proved.** The [verification report](status.md)
+**The pre-Shed verification run proved 102 of 114 Bazel targets.** The [verification report](status.md)
 lists the remaining twelve. [Guarantees](guarantees.md) explains which
 properties are checked, which rely on foreign code and which are tested.
 

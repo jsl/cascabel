@@ -159,7 +159,7 @@ Shed keeps compiler and standard-library assumptions strictly separate from pack
 ## Hosting and Origin-Isolation Decision
 
 The pilot works offline after dependency preparation. The public site at
-`shedpkg.dev` serves a holding page. The planned read-only index is
+`shedpkg.dev` hosts the package catalog and CLI guide. The planned read-only index is
 `index.shedpkg.dev`. Publisher sessions will stay on `publish.shedpkg.dev`
 with host-only cookies. Keep signing credentials off public origins.
 

@@ -1,76 +1,38 @@
-/* Cascabel brand on top of mdBook's themes. Colours come from docs/logo/cascabel.svg:
-   navy #14274E and the rattle's orange ramp #D6562B to #F4B03F. */
+/* Both sites display their half of the approved 2172 by 724 artwork. */
 :root {
-  --cascabel-navy: #14274e;
-  --cascabel-orange: #d6562b;
-  --cascabel-amber: #f4b03f;
+  --cascabel-green: #143e31;
+  --cascabel-orange: #da671a;
+  --cascabel-amber: #ffd371;
 }
-
 .light, .rust {
-  --links: #b8461f;
-  --sidebar-bg: var(--cascabel-navy);
-  --sidebar-fg: #d8deea;
-  --sidebar-non-existant: #8792a8;
+  --links: #146047;
+  --sidebar-bg: var(--cascabel-green);
+  --sidebar-fg: #f2f4e9;
+  --sidebar-non-existant: #adbfba;
   --sidebar-active: var(--cascabel-amber);
-  --sidebar-spacer: #22386a;
-  --scrollbar: #5b6b8c;
+  --sidebar-spacer: #43695d;
+  --scrollbar: #759a88;
   --quote-border: var(--cascabel-orange);
 }
-
+.light { --bg: #fffaf0; --fg: #183830; }
 .navy {
-  --bg: #0f1d3b;
-  --sidebar-bg: #0b1630;
+  --bg: #112820;
+  --sidebar-bg: #0b2019;
   --links: var(--cascabel-amber);
   --sidebar-active: var(--cascabel-amber);
   --quote-border: var(--cascabel-orange);
 }
-
-.menu-title { font-weight: 700; letter-spacing: 0.02em; }
-
-.hero {
-  display: flex;
-  align-items: center;
-  gap: 1.75rem;
-  margin: 1.5rem 0 1.25rem;
-}
-.hero img { flex: none; }
-.hero-title {
-  margin: 0;
-  font-size: 3.2rem;
-  line-height: 1.05;
-  color: var(--cascabel-navy);
-}
-.navy .hero-title, .coal .hero-title, .ayu .hero-title { color: var(--fg); }
-.release-version {
-  display: inline-block;
-  vertical-align: middle;
-  font-size: 0.46em;
-  letter-spacing: .03em;
-  padding: .18em .42em;
-  color: var(--links);
-  border: 1px solid currentColor;
-  border-radius: .35em;
-}
-.hero-tagline {
-  margin: 0.35rem 0 0;
-  font-size: 1.45rem;
-  font-weight: 600;
-  background: linear-gradient(90deg, var(--cascabel-orange), var(--cascabel-amber));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
+.menu-title { font-weight: 700; letter-spacing: .02em; }
+.hero { margin: 1.5rem 0 1.25rem; }
+.hero-title { margin: 0; }
+.brand-window { display:block; width:min(100%, 440px); aspect-ratio:1086/465; overflow:hidden; border-radius:16px; }
+.brand-window img { display:block; width:200%; max-width:none; height:auto; transform:translate(-50%,-18%); }
+.hero-tagline { margin: .8rem 0; font-weight:600; }
+.release-version { color:var(--links); margin-right:.5em; }
 .status-note {
   border-left: 4px solid var(--cascabel-orange);
   background: rgba(244, 176, 63, 0.12);
   padding: 0.1rem 1rem;
   margin: 1.25rem 0;
   border-radius: 0 6px 6px 0;
-}
-
-@media (max-width: 560px) {
-  .hero { flex-direction: column; align-items: flex-start; gap: 0.75rem; }
-  .hero img { width: 120px; }
-  .hero-title { font-size: 2.6rem; }
 }

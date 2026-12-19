@@ -6,7 +6,7 @@ a working Rattle compiler. You can try it without Bazel, a database server or Sh
 
 ## Get the release
 
-Cloning and following source links requires access to [jsl/cascabel](https://github.com/jsl/cascabel). If GitHub returns 404, check that you are signed in with an account that has access.
+[Shed’s Cascabel guide](https://shedpkg.dev/#with-cascabel) shows how to find libraries and use their Bazel targets. For the [Shed CLI](https://github.com/jsl/cascabel/tree/main/tools/shed), use a separate checkout of `main` and follow the [CLI setup](https://shedpkg.dev/#guide). From its root, run `"$shed" plan --root shed/money`. The release tag below predates the CLI.
 
 Run these commands from a directory where you keep source checkouts. Leave
 the terminal in the Cascabel checkout for the remaining steps.

@@ -1,6 +1,6 @@
 # Cascabel
 
-<img src="docs/logo/cascabel.svg" align="right" width="190" alt="Cascabel logo: a rattlesnake curled into the letter C, striking, its rattle shaking at the tail">
+[![Shed and Cascabel](site/shed/rattlers.png)](https://shedpkg.dev/)
 
 **Web software we can trust.** AI shouldn't just make web apps quick to
 write; it should make them fast to run and easy to trust.
@@ -10,7 +10,7 @@ Cascabel is a web framework that brings the guarantees of
 pages, routes, forms, procedures and push, compiled to small native binaries
 and a WebAssembly client with no hand-written JavaScript.
 
-**[Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
+**[Shed CLI](tools/shed/README.md) · [Use Shed with Cascabel](https://shedpkg.dev/#with-cascabel) · [Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
 
 **People review declarations and contracts. Agents help write the code and proofs. The proof checker checks implementations against the stated contracts.**
 
@@ -100,7 +100,7 @@ More in [docs/contracts.md](docs/contracts.md).
 
 ## What is proved
 
-The latest recorded `./verify.sh` run proved **102 of 114** Bazel targets.
+The recorded `./verify.sh` run before the Shed pilot proved **102 of 114** Bazel targets.
 
 | Crate | Verified build |
 |---|---|

@@ -60,7 +60,9 @@ def build(root):
                 f'<meta property="og:title" content="{title}">',
                 f'<meta property="og:description" content="{description}">',
                 '<meta property="og:type" content="website">',
-                '<meta name="twitter:card" content="summary">',
+                '<meta property="og:image" content="https://cascabel.dev/logo/rattlers.png">',
+                '<meta property="og:image:alt" content="Shed and Cascabel rattlesnake mascots">',
+                '<meta name="twitter:card" content="summary_large_image">',
             ]
             page, count = re.subn(r'<meta name="description"[^>]*>', lambda _: "\n        ".join(tags), page)
             if count != 1:
