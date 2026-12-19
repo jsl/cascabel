@@ -20,7 +20,7 @@ use crate::cx::Cx;
 use crate::flashes::{binding_after, binding_of, FlashSetup};
 use cascabel_flash::ErrorPages;
 use crate::error::Error;
-use crate::http::{self, Method, Request, Response};
+use crate::http::{self, Method, Request, RequestContentType, Response};
 use crate::proc::{
     binary_err_reply, err_reply, invalid_reply, proc_binary_response, proc_response, record_from_json, stale_reply,
     wire_issues, wire, ChanSig, Codec, Issue, ProcError, ProcFormat, ProcReadFn, ProcSig, ProcWriteFn, ReadProc,
@@ -576,18 +576,6 @@ pub fn origin_allowed(request: &Request) -> bool {
     true
 }
 
-fn content_type_essence(header: Option<&str>) -> &str {
-    let content_type = match header {
-        Some(value) => value,
-        None => "",
-    };
-    let essence = match content_type.find(';') {
-        Some(at) => &content_type[..at],
-        None => content_type,
-    };
-    essence.trim()
-}
-
 fn collect_accept_header(request: &Request) -> Result<Option<Vec<u8>>, shed_media_type::Error> {
     let mut joined: Option<Vec<u8>> = None;
     for (name, value) in request.headers.iter() {
@@ -643,10 +631,12 @@ fn error_format_for(request: &Request) -> ErrorFormat {
     if request.path.as_bytes().starts_with(b"/_cascabel/rpc/") {
         return ErrorFormat { json: true, negotiated_accept: false };
     }
-    if !has_duplicate_content_type(request)
-        && content_type_essence(request.header("content-type")).eq_ignore_ascii_case("application/json")
-    {
-        return ErrorFormat { json: true, negotiated_accept: false };
+    if !has_duplicate_content_type(request) {
+        if let RequestContentType::Valid(ct) = http::parse_request_content_type(request.header("content-type")) {
+            if ct.is_essence("application", "json") {
+                return ErrorFormat { json: true, negotiated_accept: false };
+            }
+        }
     }
     let json = match select_accept(request, &["text/html", "application/json"]) {
         Ok(shed_media_type::Selection::Selected(choice)) => choice.index == 1,
@@ -669,9 +659,14 @@ fn accept_wants_binary(request: &Request) -> bool {
 }
 
 fn wants_binary_proc(request: &Request) -> bool {
-    (!has_duplicate_content_type(request)
-        && content_type_essence(request.header("content-type")).eq_ignore_ascii_case(RECORD_CONTENT_TYPE))
-        || accept_wants_binary(request)
+    if !has_duplicate_content_type(request) {
+        if let RequestContentType::Valid(ct) = http::parse_request_content_type(request.header("content-type")) {
+            if ct.is_essence("application", "vnd.cascabel.record") {
+                return true;
+            }
+        }
+    }
+    accept_wants_binary(request)
 }
 
 impl<S> Router<S> {
@@ -711,8 +706,8 @@ impl<S> Router<S> {
 
     /// §5.1 steps 3 to 5, then the procedure's own steps 6 to 9.
     fn call(&self, entry: &ProcEntry<S>, cx: &mut Cx, state: &RwLock<S>, l0: &Level0) -> Response {
-        let essence = content_type_essence(cx.header("content-type"));
-        let is_record = essence.eq_ignore_ascii_case(RECORD_CONTENT_TYPE);
+        let parsed_ct = http::parse_request_content_type(cx.header("content-type"));
+        let is_record = matches!(&parsed_ct, RequestContentType::Valid(ct) if ct.is_essence("application", "vnd.cascabel.record"));
         let wants_binary = is_record || accept_wants_binary(cx.request());
         if entry.guarded && cx.subject().is_none() {
             if wants_binary {
@@ -727,35 +722,49 @@ impl<S> Router<S> {
         if !sig_ok {
             return stale_reply(wants_binary);
         }
-        if is_record {
-            if cx.request().body.len() > ARG_MAX_INPUT {
-                return binary_err_reply(400, wire::ERR_TRANSPORT, &[]);
-            }
-            let record = match wire::record_from_blob(entry.sig.args(), &cx.request().body) {
-                Ok(record) => record,
-                Err(wire::BlobDecodeError::Malformed) => return binary_err_reply(400, wire::ERR_TRANSPORT, &[]),
-                Err(wire::BlobDecodeError::Invalid(issues)) => {
-                    return binary_err_reply(422, wire::ERR_INVALID, &wire_issues(&issues))
+        match parsed_ct {
+            RequestContentType::Malformed => {
+                if wants_binary {
+                    binary_err_reply(400, wire::ERR_TRANSPORT, &[])
+                } else {
+                    err_reply(400, "bad_request")
                 }
-            };
-            return (entry.run)(cx, &record, state, &self.hub, ProcFormat::Record, l0);
-        }
-        if !essence.eq_ignore_ascii_case("application/json") {
-            if wants_binary {
-                return binary_err_reply(415, wire::ERR_TRANSPORT, &[]);
             }
-            return err_reply(415, "bad_request");
+            RequestContentType::Valid(ct) if ct.is_essence("application", "vnd.cascabel.record") => {
+                if cx.request().body.len() > ARG_MAX_INPUT {
+                    return binary_err_reply(400, wire::ERR_TRANSPORT, &[]);
+                }
+                let record = match wire::record_from_blob(entry.sig.args(), &cx.request().body) {
+                    Ok(record) => record,
+                    Err(wire::BlobDecodeError::Malformed) => return binary_err_reply(400, wire::ERR_TRANSPORT, &[]),
+                    Err(wire::BlobDecodeError::Invalid(issues)) => {
+                        return binary_err_reply(422, wire::ERR_INVALID, &wire_issues(&issues))
+                    }
+                };
+                (entry.run)(cx, &record, state, &self.hub, ProcFormat::Record, l0)
+            }
+            RequestContentType::Valid(ct) if ct.is_essence("application", "json") => {
+                let limits = cascabel_json::Limits::new().with_max_depth(ARG_MAX_DEPTH).with_max_input(ARG_MAX_INPUT);
+                let json = match cascabel_json::decode_with(&cx.request().body, limits) {
+                    Ok(json) => json,
+                    Err(_) => return err_reply(400, "bad_request"),
+                };
+                let record = match record_from_json(entry.sig.args(), &json) {
+                    Ok(record) => record,
+                    Err(issues) => return invalid_reply(&wire_issues(&issues)),
+                };
+                (entry.run)(cx, &record, state, &self.hub, ProcFormat::Json, l0)
+            }
+            RequestContentType::Missing
+            | RequestContentType::Wildcard
+            | RequestContentType::Valid(_) => {
+                if wants_binary {
+                    binary_err_reply(415, wire::ERR_TRANSPORT, &[])
+                } else {
+                    err_reply(415, "bad_request")
+                }
+            }
         }
-        let limits = cascabel_json::Limits::new().with_max_depth(ARG_MAX_DEPTH).with_max_input(ARG_MAX_INPUT);
-        let json = match cascabel_json::decode_with(&cx.request().body, limits) {
-            Ok(json) => json,
-            Err(_) => return err_reply(400, "bad_request"),
-        };
-        let record = match record_from_json(entry.sig.args(), &json) {
-            Ok(record) => record,
-            Err(issues) => return invalid_reply(&wire_issues(&issues)),
-        };
-        (entry.run)(cx, &record, state, &self.hub, ProcFormat::Json, l0)
     }
 
     /// The stream's response. Over SSE: 200 `text/event-stream`, and `refusal` (if any)

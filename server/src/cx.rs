@@ -448,29 +448,33 @@ impl Cx {
     }
 
     /// Topcoat's `Form`: the query on GET/HEAD, the urlencoded body otherwise
-    /// (415 for another content type).
+    /// (400 for malformed Content-Type, 415 for another content type).
     pub fn form(&self) -> Result<Form, Error> {
         if self.request.method.is_safe() {
             return self.query();
         }
-        let content_type = match self.request.header("content-type") {
-            Some(value) => value,
-            None => "",
-        };
-        let essence = match content_type.find(';') {
-            Some(at) => &content_type[..at],
-            None => content_type,
-        };
-        if !essence.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded") {
-            return Err(Error::new(415, "expected application/x-www-form-urlencoded"));
+        match crate::http::parse_request_content_type(self.request.header("content-type")) {
+            crate::http::RequestContentType::Malformed => {
+                Err(Error::bad_request("malformed Content-Type header"))
+            }
+            crate::http::RequestContentType::Valid(ct)
+                if ct.is_essence("application", "x-www-form-urlencoded") =>
+            {
+                Form::parse(&self.request.body)
+            }
+            crate::http::RequestContentType::Missing
+            | crate::http::RequestContentType::Wildcard
+            | crate::http::RequestContentType::Valid(_) => {
+                Err(Error::new(415, "expected application/x-www-form-urlencoded"))
+            }
         }
-        Form::parse(&self.request.body)
     }
 
     /// The request body as JSON, decoded by `cascabel_json` with its default
     /// `Limits` (depth 64, 1 MiB, 64-byte numbers, 65 536 entries, duplicate
-    /// keys refused). 415 unless the content type is `application/json`; 400
-    /// with the error kind and byte offset if the decoder refuses the body.
+    /// keys refused). 400 for malformed Content-Type; 415 unless the content
+    /// type is `application/json`; 400 with the error kind and byte offset if
+    /// the decoder refuses the body (strictly UTF-8, regardless of `charset`).
     /// The decoder is iterative, so a deep document can't exhaust the stack.
     pub fn json(&self) -> Result<cascabel_json::Json, Error> {
         self.json_with(cascabel_json::Limits::new())
@@ -478,16 +482,17 @@ impl Cx {
 
     /// `json` with the caller's limits.
     pub fn json_with(&self, limits: cascabel_json::Limits) -> Result<cascabel_json::Json, Error> {
-        let content_type = match self.request.header("content-type") {
-            Some(value) => value,
-            None => "",
-        };
-        let essence = match content_type.find(';') {
-            Some(at) => &content_type[..at],
-            None => content_type,
-        };
-        if !essence.trim().eq_ignore_ascii_case("application/json") {
-            return Err(Error::new(415, "expected application/json"));
+        match crate::http::parse_request_content_type(self.request.header("content-type")) {
+            crate::http::RequestContentType::Malformed => {
+                return Err(Error::bad_request("malformed Content-Type header"));
+            }
+            crate::http::RequestContentType::Valid(ct)
+                if ct.is_essence("application", "json") => {}
+            crate::http::RequestContentType::Missing
+            | crate::http::RequestContentType::Wildcard
+            | crate::http::RequestContentType::Valid(_) => {
+                return Err(Error::new(415, "expected application/json"));
+            }
         }
         match cascabel_json::decode_with(&self.request.body, limits) {
             Ok(value) => Ok(value),

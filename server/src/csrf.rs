@@ -67,26 +67,40 @@ pub(crate) fn is_rfc2046_boundary(bytes: &[u8]) -> bool {
 }
 
 /// Parses `Content-Type` into a `BodyKind` for CSRF handling and multipart dispatch.
-/// Preserves existing `application/x-www-form-urlencoded` detection; parses
-/// `multipart/form-data` via `shed_media_type::ContentType::parse` and validates its
-/// decoded `boundary` against RFC 2046 §5.1.1.
+/// Parses `multipart/form-data` once via `shed_media_type::ContentType::parse` and
+/// validates its decoded `boundary` against RFC 2046 §5.1.1; falls back to
+/// `http::parse_request_content_type` only to recognize `application/x-www-form-urlencoded`
+/// with legal unconsumed parameters (or empty quoted non-`charset`/non-`boundary` values)
+/// so CSRF and `Cx::form` stay aligned.
 pub(crate) fn parse_body_kind(content_type: &str) -> BodyKind {
-    let essence = content_type.split(';').next().unwrap_or("").trim();
-    if essence.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
-        return BodyKind::Urlencoded;
-    }
-    if essence.eq_ignore_ascii_case("multipart/form-data") {
-        if let Ok(ct) = shed_media_type::ContentType::parse(content_type.as_bytes()) {
-            if ct.is_essence(b"multipart", b"form-data") {
-                if let Some(boundary) = ct.boundary() {
-                    if is_rfc2046_boundary(boundary) {
-                        return BodyKind::Multipart(boundary.to_vec());
+    match shed_media_type::ContentType::parse(content_type.as_bytes()) {
+        Ok(ct) => {
+            if ct.is_essence(b"application", b"x-www-form-urlencoded") {
+                BodyKind::Urlencoded
+            } else if ct.is_essence(b"multipart", b"form-data") {
+                match ct.boundary() {
+                    Some(boundary) if is_rfc2046_boundary(boundary) => {
+                        BodyKind::Multipart(boundary.to_vec())
                     }
+                    _ => BodyKind::Other,
                 }
+            } else {
+                BodyKind::Other
             }
         }
+        Err(shed_media_type::Error::UnsupportedParameter)
+        | Err(shed_media_type::Error::MalformedParameter) => {
+            match crate::http::parse_request_content_type(Some(content_type)) {
+                crate::http::RequestContentType::Valid(ct)
+                    if ct.is_essence("application", "x-www-form-urlencoded") =>
+                {
+                    BodyKind::Urlencoded
+                }
+                _ => BodyKind::Other,
+            }
+        }
+        Err(_) => BodyKind::Other,
     }
-    BodyKind::Other
 }
 
 fn split_segments(body: &[u8]) -> Vec<Vec<u8>> {

@@ -284,6 +284,251 @@ pub fn validate_content_type_header(headers: &[(String, String)]) -> Result<(), 
     Ok(())
 }
 
+/// Maximum number of parameters accepted by the RFC 9110 §8.3.1 fallback parser.
+const MAX_CONTENT_TYPE_PARAMS: usize = 32;
+
+/// Parsed essence and optional `charset` metadata from a syntactically valid
+/// HTTP request `Content-Type` header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedContentType {
+    type_name: String,
+    subtype: String,
+    charset: Option<Vec<u8>>,
+}
+
+impl ParsedContentType {
+    pub(crate) fn is_essence(&self, t: &str, s: &str) -> bool {
+        self.type_name.eq_ignore_ascii_case(t) && self.subtype.eq_ignore_ascii_case(s)
+    }
+
+    pub(crate) fn charset(&self) -> Option<&[u8]> {
+        self.charset.as_deref()
+    }
+}
+
+/// Outcome of bounded RFC 9110 §8.3.1 request `Content-Type` parsing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RequestContentType {
+    Missing,
+    Valid(ParsedContentType),
+    Wildcard,
+    Malformed,
+}
+
+fn is_qdtext(b: u8) -> bool {
+    b == b'\t' || b == b' ' || b == 0x21 || (0x23..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b)
+}
+
+fn is_quoted_pair_byte(b: u8) -> bool {
+    b == b'\t' || b == b' ' || (0x21..=0x7e).contains(&b)
+}
+
+fn skip_ows(bytes: &[u8], mut i: usize, end: usize) -> usize {
+    while i < end && shed_media_type::is_ows(bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
+fn trim_trailing_ows(bytes: &[u8], start: usize, mut end: usize) -> usize {
+    while end > start && shed_media_type::is_ows(bytes[end - 1]) {
+        end -= 1;
+    }
+    end
+}
+
+fn find_byte(bytes: &[u8], start: usize, end: usize, needle: u8) -> usize {
+    let mut i = start;
+    while i < end {
+        if bytes[i] == needle {
+            return i;
+        }
+        i += 1;
+    }
+    end
+}
+
+fn parse_lower_token(bytes: &[u8], start: usize, end: usize) -> Option<String> {
+    let len = end - start;
+    if len == 0 || len > shed_media_type::MAX_TOKEN_BYTES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len);
+    for &b in &bytes[start..end] {
+        if !shed_media_type::is_tchar(b) {
+            return None;
+        }
+        out.push(shed_media_type::to_ascii_lower(b));
+    }
+    String::from_utf8(out).ok()
+}
+
+fn parse_param_quoted_value(bytes: &[u8], start: usize, end: usize, allow_empty: bool) -> Option<(Vec<u8>, usize)> {
+    if start >= end || bytes[start] != b'"' {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = start + 1;
+    while i < end {
+        let b = bytes[i];
+        if b == b'"' {
+            if out.is_empty() && !allow_empty {
+                return None;
+            }
+            return Some((out, i + 1));
+        }
+        if b == b'\\' {
+            if i + 1 >= end {
+                return None;
+            }
+            let esc = bytes[i + 1];
+            if !is_quoted_pair_byte(esc) || out.len() >= shed_media_type::MAX_PARAM_VALUE_BYTES {
+                return None;
+            }
+            out.push(esc);
+            i += 2;
+        } else {
+            if !is_qdtext(b) || out.len() >= shed_media_type::MAX_PARAM_VALUE_BYTES {
+                return None;
+            }
+            out.push(b);
+            i += 1;
+        }
+    }
+    None
+}
+
+fn parse_param_token_value(bytes: &[u8], start: usize, end: usize) -> Option<(Vec<u8>, usize)> {
+    let mut out = Vec::new();
+    let mut i = start;
+    while i < end && !shed_media_type::is_ows(bytes[i]) && bytes[i] != b';' {
+        let b = bytes[i];
+        if !shed_media_type::is_tchar(b) || out.len() >= shed_media_type::MAX_PARAM_VALUE_BYTES {
+            return None;
+        }
+        out.push(b);
+        i += 1;
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some((out, i))
+}
+
+fn parse_request_content_type_full(bytes: &[u8]) -> RequestContentType {
+    if bytes.len() > shed_media_type::MAX_HEADER_BYTES {
+        return RequestContentType::Malformed;
+    }
+    let end = trim_trailing_ows(bytes, 0, bytes.len());
+    let start = skip_ows(bytes, 0, end);
+    if start >= end {
+        return RequestContentType::Malformed;
+    }
+    let semi = find_byte(bytes, start, end, b';');
+    let essence_end = trim_trailing_ows(bytes, start, semi);
+    let slash = find_byte(bytes, start, essence_end, b'/');
+    if slash >= essence_end {
+        return RequestContentType::Malformed;
+    }
+    let type_name = match parse_lower_token(bytes, start, slash) {
+        Some(t) => t,
+        None => return RequestContentType::Malformed,
+    };
+    let subtype = match parse_lower_token(bytes, slash + 1, essence_end) {
+        Some(s) => s,
+        None => return RequestContentType::Malformed,
+    };
+    if type_name == "*" && subtype != "*" {
+        return RequestContentType::Malformed;
+    }
+    let is_wildcard = type_name == "*" || subtype == "*";
+
+    let mut seen_names: Vec<String> = Vec::new();
+    let mut charset: Option<Vec<u8>> = None;
+    let mut pos = semi;
+    while pos < end {
+        if seen_names.len() >= MAX_CONTENT_TYPE_PARAMS {
+            return RequestContentType::Malformed;
+        }
+        let after_semi = skip_ows(bytes, pos + 1, end);
+        if after_semi >= end {
+            return RequestContentType::Malformed;
+        }
+        let eq = find_byte(bytes, after_semi, end, b'=');
+        if eq >= end {
+            return RequestContentType::Malformed;
+        }
+        let name = match parse_lower_token(bytes, after_semi, eq) {
+            Some(n) => n,
+            None => return RequestContentType::Malformed,
+        };
+        if seen_names.iter().any(|seen| seen == &name) {
+            return RequestContentType::Malformed;
+        }
+        seen_names.push(name.clone());
+        let val_start = eq + 1;
+        if val_start >= end {
+            return RequestContentType::Malformed;
+        }
+        let allow_empty = name != "charset" && name != "boundary";
+        let (value, next) = if bytes[val_start] == b'"' {
+            match parse_param_quoted_value(bytes, val_start, end, allow_empty) {
+                Some(v) => v,
+                None => return RequestContentType::Malformed,
+            }
+        } else {
+            match parse_param_token_value(bytes, val_start, end) {
+                Some(v) => v,
+                None => return RequestContentType::Malformed,
+            }
+        };
+        let next_pos = skip_ows(bytes, next, end);
+        if next_pos < end && bytes[next_pos] != b';' {
+            return RequestContentType::Malformed;
+        }
+        if name == "charset" {
+            charset = Some(value);
+        }
+        pos = next_pos;
+    }
+
+    if is_wildcard {
+        RequestContentType::Wildcard
+    } else {
+        RequestContentType::Valid(ParsedContentType { type_name, subtype, charset })
+    }
+}
+
+/// Bounded RFC 9110 §8.3.1 request `Content-Type` parser.
+///
+/// Uses `shed_media_type::ContentType::parse` on the fast path, and falls through to a
+/// bounded full-parameter RFC 9110 parser for `UnsupportedParameter`,
+/// `WildcardNotAllowed`, and `MalformedParameter` so parameter validation is
+/// order-independent, legal unconsumed parameters (including empty quoted values on
+/// non-`charset`/non-`boundary` params) are preserved, valid wildcards (`*/*`, `type/*`)
+/// are distinguished from malformed syntax (including `*/subtype`), and all parameters
+/// are checked for syntax errors and case-insensitive duplicates.
+pub(crate) fn parse_request_content_type(raw: Option<&str>) -> RequestContentType {
+    let s = match raw {
+        Some(s) => s,
+        None => return RequestContentType::Missing,
+    };
+    match shed_media_type::ContentType::parse(s.as_bytes()) {
+        Ok(ct) => {
+            let type_name = String::from_utf8_lossy(ct.type_name()).into_owned();
+            let subtype = String::from_utf8_lossy(ct.subtype()).into_owned();
+            let charset = ct.charset().map(|b| b.to_vec());
+            RequestContentType::Valid(ParsedContentType { type_name, subtype, charset })
+        }
+        Err(shed_media_type::Error::UnsupportedParameter)
+        | Err(shed_media_type::Error::WildcardNotAllowed)
+        | Err(shed_media_type::Error::MalformedParameter) => {
+            parse_request_content_type_full(s.as_bytes())
+        }
+        Err(_) => RequestContentType::Malformed,
+    }
+}
+
 /// Parses a whole request held in memory, as the server does over a socket.
 pub fn parse_request(bytes: &[u8], body_limit: usize) -> Result<Request, Error> {
     let end = match crate::pure::find_head_end(bytes) {

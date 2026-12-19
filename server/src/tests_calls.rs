@@ -305,6 +305,7 @@ pub fn self_check() -> Vec<String> {
     hub(&mut c);
     secure_default(&mut c);
     accept_negotiation(&mut c);
+    content_type_d2_d3_rpc(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -1644,4 +1645,210 @@ fn accept_negotiation(c: &mut Checks) {
     c.ok("rpc 403 csrf q=0 record -> JSON 403", r.status == 403 && is_json_err(&r));
     let r = sec_router.handle(rpc_req(&sig, "text/plain", &["application/json;q=0, */*;q=1"], None, &[]).with_header("Cookie", &sess), &state);
     c.ok("rpc 403 csrf q=0 json -> binary 403", r.status == 403 && is_bin_err(&r));
+}
+
+fn content_type_d2_d3_rpc(c: &mut Checks) {
+    use crate::access::{Access, Guard, PolicyDecl, SessionConfig, Who};
+    use crate::pure::Href;
+    use cascabel_authz::{Allowed, Hmac};
+
+    let name_codec = codec::record(codec::shape(&[("name", Bound::Str { max_bytes: 16 })]));
+    let echo_name: ReadProc<Record, Record> = Procedure::read("echo_name", name_codec.clone(), name_codec);
+    let echo_sig = s(echo_name.sig().hash());
+    let save_sig = sig_of_write(&save_lap());
+
+    fn guarded_save(_cx: &Cx, state: &mut Laps, elapsed: i64, _allowed: &Allowed, _out: &mut Outbox) -> Result<i64, ProcError> {
+        state.laps.push(elapsed);
+        Ok(state.laps.len() as i64)
+    }
+
+    let state = RwLock::new(Laps { laps: Vec::new() });
+    let router = Router::<Laps>::public()
+        .public_procedure_mut(&save_lap(), save_lap_handler)
+        .public_procedure(&echo_name, echo_handler)
+        .public_channel(&laps(), allow_all)
+        .build()
+        .expect("rpc d2/d3 router");
+
+    let arg_blob = 45i64.to_le_bytes().to_vec();
+    let is_json_err = |r: &Response, code: &str| {
+        r.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && s(&r.body) == format!("{{\"err\":\"{}\"}}", code)
+    };
+    let is_bin_err = |r: &Response, want_code: i64| {
+        r.header_value(HeaderName::ContentType).as_deref() == Some(ERROR_CONTENT_TYPE)
+            && r.body.len() >= 12
+            && r.body[..8] == want_code.to_le_bytes()
+    };
+
+    let rpc_req = |path: &str, sig_hdr: &str, ct: Option<&str>, accepts: &[&str], body: &[u8]| {
+        let mut req = Request::new(Method::Post, path)
+            .with_header("Host", "localhost")
+            .with_header("X-Cascabel-Sig", sig_hdr)
+            .with_body(body);
+        if let Some(val) = ct {
+            req = req.with_header("Content-Type", val);
+        }
+        for a in accepts.iter() {
+            req.headers.push(("Accept".to_string(), a.to_string()));
+        }
+        req
+    };
+
+    // D2: malformed & duplicate parameters -> 400 on Router::call (JSON or binary via Accept).
+    let over_4096 = format!("application/json; note={}", "a".repeat(4096));
+    let malformed_cases: Vec<(&str, &str)> = vec![
+        ("trailing semicolon json", "application/json;"),
+        ("trailing semicolon after charset", "application/json; charset=utf-8;"),
+        ("ows around equals", "application/json; charset = utf-8"),
+        ("ows around slash", "text / plain"),
+        ("missing slash", "not-a-type"),
+        ("empty header", ""),
+        ("unterminated quote", "application/json; charset=\"unterminated"),
+        ("empty charset quote", "application/json; charset=\"\""),
+        ("empty boundary quote", "application/json; boundary=\"\""),
+        ("invalid wildcard */json", "*/json"),
+        ("trailing semicolon form", "application/x-www-form-urlencoded;"),
+        ("trailing semicolon record", "application/vnd.cascabel.record;"),
+        ("trailing semicolon text", "text/plain;"),
+        ("trailing semicolon wildcard", "*/*;"),
+        ("over 4096 bytes", over_4096.as_str()),
+        ("dup charset json", "application/json; charset=utf-8; charset=latin1"),
+        ("dup case-insensitive unconsumed", "application/json; version=1; VERSION=2"),
+        ("dup unconsumed around charset", "application/json; foo=1; charset=utf-8; foo=2"),
+        ("dup charset record", "application/vnd.cascabel.record; charset=binary; charset=utf-8"),
+        ("dup unconsumed wildcard", "*/*; a=1; a=2"),
+    ];
+    for (label, ct) in malformed_cases.iter() {
+        let r = router.handle(rpc_req("/_cascabel/rpc/save_lap", &save_sig, Some(ct), &[], b"{\"elapsed_ms\":45}"), &state);
+        c.ok(&format!("rpc d2 malformed {} -> 400 JSON", label), r.status == 400 && is_json_err(&r, "bad_request"));
+
+        let r_bin = router.handle(
+            rpc_req("/_cascabel/rpc/save_lap", &save_sig, Some(ct), &[RECORD_CONTENT_TYPE], b"{\"elapsed_ms\":45}"),
+            &state,
+        );
+        c.ok(
+            &format!("rpc d2 malformed {} with record Accept -> 400 binary ERR_TRANSPORT", label),
+            r_bin.status == 400 && is_bin_err(&r_bin, wire::ERR_TRANSPORT),
+        );
+    }
+
+    // D2: legal unconsumed parameters -> 200.
+    for (label, ct) in [
+        ("json version=2", "application/json; version=2"),
+        ("json profile+charset", "application/json; profile=\"https://example.com/v1\"; charset=utf-8"),
+    ] {
+        let r = router.handle(rpc_req("/_cascabel/rpc/save_lap", &save_sig, Some(ct), &[], b"{\"elapsed_ms\":45}"), &state);
+        c.ok(
+            &format!("rpc d2 valid unconsumed {} -> 200 JSON", label),
+            r.status == 200 && r.header_value(HeaderName::ContentType).as_deref() == Some("application/json"),
+        );
+    }
+    let r = router.handle(
+        rpc_req("/_cascabel/rpc/save_lap", &save_sig, Some("application/vnd.cascabel.record; version=2"), &[], &arg_blob),
+        &state,
+    );
+    c.ok(
+        "rpc d2 valid unconsumed record version=2 -> 200 binary",
+        r.status == 200 && r.header_value(HeaderName::ContentType).as_deref() == Some(RECORD_CONTENT_TYPE),
+    );
+    let r = router.handle(
+        rpc_req("/_cascabel/rpc/save_lap", &save_sig, Some("application/vnd.cascabel.record; note=\"\""), &[], &arg_blob),
+        &state,
+    );
+    c.ok(
+        "rpc d2 valid unconsumed record note=\"\" -> 200 binary",
+        r.status == 200 && r.header_value(HeaderName::ContentType).as_deref() == Some(RECORD_CONTENT_TYPE),
+    );
+
+    // D2: well-formed unsupported representations -> 415 (JSON or binary via Accept).
+    for (label, ct) in [
+        ("text/plain", Some("text/plain")),
+        ("application/xml", Some("application/xml")),
+        ("*/*", Some("*/*")),
+        ("application/*", Some("application/*")),
+        ("missing", None),
+    ] {
+        let r = router.handle(rpc_req("/_cascabel/rpc/save_lap", &save_sig, ct, &[], &arg_blob), &state);
+        c.ok(&format!("rpc d2 unsupported {} -> 415 JSON", label), r.status == 415 && is_json_err(&r, "bad_request"));
+
+        let r_bin = router.handle(
+            rpc_req("/_cascabel/rpc/save_lap", &save_sig, ct, &[RECORD_CONTENT_TYPE], &arg_blob),
+            &state,
+        );
+        c.ok(
+            &format!("rpc d2 unsupported {} with record Accept -> 415 binary ERR_TRANSPORT", label),
+            r_bin.status == 415 && is_bin_err(&r_bin, wire::ERR_TRANSPORT),
+        );
+    }
+
+    // D2: 401 and 409 ordering preserved for guarded RPC.
+    let policy = PolicyDecl::new().roles(&["member"]).resource("lap", &["write"]).allow("lap", "write", Who::Member);
+    let key = Hmac::new(b"test_key_32_bytes_for_d2_d3_ord!");
+    let login_href = Href::parse(b"/login").expect("href");
+    let access = Access::new(policy, SessionConfig::new(key, 60).login_page(login_href)).expect("access");
+    let sec_router = Router::<Laps>::secure(access)
+        .procedure_mut_for(&save_lap(), Guard::new("lap", "write"), guarded_save)
+        .build()
+        .expect("secure d2/d3 router");
+
+    for (label, ct, accepts, want_bin) in [
+        ("record version=2", "application/vnd.cascabel.record; version=2", &[][..], true),
+        ("json version=2", "application/json; version=2", &[][..], false),
+        ("wrong type text/plain", "text/plain", &[][..], false),
+        ("malformed application/json;", "application/json;", &[][..], false),
+        ("malformed record; no Accept", "application/vnd.cascabel.record;", &[][..], false),
+        ("malformed record; with record Accept", "application/vnd.cascabel.record;", &[RECORD_CONTENT_TYPE][..], true),
+    ] {
+        let r401 = sec_router.handle(rpc_req("/_cascabel/rpc/save_lap", "0000000000000000", Some(ct), accepts, &[]), &state);
+        c.ok(
+            &format!("rpc d2 guarded 401 before 409/415/400 ({})", label),
+            r401.status == 401 && if want_bin { is_bin_err(&r401, wire::ERR_TRANSPORT) } else { is_json_err(&r401, "unauthenticated") },
+        );
+        let r409 = router.handle(rpc_req("/_cascabel/rpc/save_lap", "0000000000000000", Some(ct), accepts, &[]), &state);
+        c.ok(
+            &format!("rpc d2 409 before 415/400 ({})", label),
+            r409.status == 409
+                && r409.header_named(STALE_HEADER).as_deref() == Some("1")
+                && if want_bin { is_bin_err(&r409, wire::ERR_TRANSPORT) } else { is_json_err(&r409, "stale") },
+        );
+    }
+
+    // D3: record charset=binary preserved.
+    let r = router.handle(
+        rpc_req("/_cascabel/rpc/save_lap", &save_sig, Some("Application/Vnd.Cascabel.Record; charset=binary"), &[], &arg_blob),
+        &state,
+    );
+    c.ok(
+        "rpc d3 record charset=binary -> 200 binary",
+        r.status == 200 && r.header_value(HeaderName::ContentType).as_deref() == Some(RECORD_CONTENT_TYPE),
+    );
+
+    // D3: JSON RPC strictly UTF-8 regardless of charset label.
+    let r = router.handle(
+        rpc_req("/_cascabel/rpc/echo_name", &echo_sig, Some("application/json; charset=iso-8859-1"), &[], "{\"name\":\"café\"}".as_bytes()),
+        &state,
+    );
+    c.ok(
+        "rpc d3 json iso-8859-1 label on UTF-8 body -> 200 preserving café",
+        r.status == 200 && s(&r.body) == "{\"ok\":{\"name\":\"café\"}}",
+    );
+
+    let r = router.handle(
+        rpc_req("/_cascabel/rpc/echo_name", &echo_sig, Some("application/json; charset=iso-8859-1"), &[], b"{\"name\":\"caf\xe9\"}"),
+        &state,
+    );
+    c.ok(
+        "rpc d3 json iso-8859-1 label on Latin-1 non-UTF-8 bytes -> 400",
+        r.status == 400 && is_json_err(&r, "bad_request"),
+    );
+
+    let r = router.handle(
+        rpc_req("/_cascabel/rpc/echo_name", &echo_sig, Some("application/json; charset=utf-8"), &[], b"{\"name\":\"\xff\"}"),
+        &state,
+    );
+    c.ok(
+        "rpc d3 json utf-8 label on invalid UTF-8 bytes -> 400",
+        r.status == 400 && is_json_err(&r, "bad_request"),
+    );
 }

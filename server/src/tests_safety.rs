@@ -108,6 +108,7 @@ pub fn self_check() -> Vec<String> {
     accept_and_vary(&mut c);
     singleton_content_type(&mut c);
     multipart_boundary_sharing(&mut c);
+    content_type_d2_d3(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -1341,5 +1342,438 @@ fn multipart_boundary_sharing(c: &mut Checks) {
         "token_from_body accepts quoted internal space",
         crate::csrf::token_from_body("multipart/form-data; boundary=\"a b\"", &multipart_body_for("a b", "tok")).as_deref()
             == Some("tok"),
+    );
+}
+
+// ---------------------------------------------------------------- 9. D2 (400 vs 415) & D3 (charset / UTF-8 JSON)
+
+fn form_echo(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    let form = cx.form()?;
+    let name = form.get_named("name").unwrap_or("");
+    Ok(Response::plain_text(&format!("name={}", name)))
+}
+
+fn json_name_field(val: &cascabel_json::Json) -> String {
+    if let cascabel_json::Json::Object(members) = val {
+        for member in members.iter() {
+            if member.key.as_slice() == b"name" {
+                if let cascabel_json::Json::Str(bytes) = &member.value {
+                    return s(bytes);
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn json_name_echo(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    let val = cx.json()?;
+    Ok(Response::plain_text(&format!("name={}", json_name_field(&val))))
+}
+
+fn json_limited_echo(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    let limits = cascabel_json::Limits::new().with_max_depth(8).with_max_input(1024);
+    let val = cx.json_with(limits)?;
+    Ok(Response::plain_text(&format!("name={}", json_name_field(&val))))
+}
+
+fn content_type_d2_d3(c: &mut Checks) {
+    let state = RwLock::new(App { count: 0 });
+    let router = Router::<App>::public()
+        .public_post_read("/form", form_echo)
+        .public_post_read("/json", json_name_echo)
+        .public_post_read("/json-with", json_limited_echo)
+        .build()
+        .expect("d2/d3 router");
+
+    let over_4096 = format!("application/json; note={}", "a".repeat(4096));
+    let params_32 = (0..32).map(|i| format!("p{}=1", i)).collect::<Vec<_>>().join("; ");
+    let params_33 = (0..33).map(|i| format!("p{}=1", i)).collect::<Vec<_>>().join("; ");
+    let ct_32 = format!("application/json; {}", params_32);
+    let ct_33 = format!("application/json; {}", params_33);
+
+    // Malformed syntax -> 400 on Cx::form, Cx::json, and Cx::json_with.
+    let malformed_cases: Vec<(&str, &str)> = vec![
+        ("trailing semicolon json", "application/json;"),
+        ("trailing semicolon after charset", "application/json; charset=utf-8;"),
+        ("ows around equals", "application/json; charset = utf-8"),
+        ("ows around slash", "text / plain"),
+        ("missing slash", "not-a-type"),
+        ("empty header", ""),
+        ("unterminated quote", "application/json; charset=\"unterminated"),
+        ("empty charset quote", "application/json; charset=\"\""),
+        ("empty boundary quote", "application/json; boundary=\"\""),
+        ("empty charset after unconsumed", "application/json; version=2; charset=\"\""),
+        ("empty charset after note", "application/json; note=\"\"; charset=\"\""),
+        ("empty boundary after note", "application/json; note=\"\"; boundary=\"\""),
+        ("invalid wildcard */json", "*/json"),
+        ("trailing semicolon form", "application/x-www-form-urlencoded;"),
+        ("trailing semicolon record", "application/vnd.cascabel.record;"),
+        ("trailing semicolon text", "text/plain;"),
+        ("trailing semicolon wildcard", "*/*;"),
+        ("empty parameter segment", "application/json; ; version=2"),
+        ("bare parameter without equals", "application/json; version"),
+        ("over 4096 bytes", over_4096.as_str()),
+        ("33 parameters (>32)", ct_33.as_str()),
+        // Duplicate parameters -> 400.
+        ("dup charset", "application/json; charset=utf-8; charset=latin1"),
+        ("dup case-insensitive unconsumed", "application/json; version=1; VERSION=2"),
+        ("dup unconsumed around charset", "application/json; foo=1; charset=utf-8; foo=2"),
+        ("dup unconsumed form", "application/x-www-form-urlencoded; a=1; a=2"),
+        ("dup charset record", "application/vnd.cascabel.record; charset=binary; charset=utf-8"),
+        ("dup unconsumed wildcard", "*/*; a=1; a=2"),
+    ];
+    for (label, ct) in malformed_cases.iter() {
+        for (path, body) in [
+            ("/form", b"name=alice".as_slice()),
+            ("/json", b"{\"name\":\"alice\"}".as_slice()),
+            ("/json-with", b"{\"name\":\"alice\"}".as_slice()),
+        ] {
+            let r = router.handle(
+                Request::new(Method::Post, path)
+                    .with_header("Host", "localhost")
+                    .with_header("Content-Type", ct)
+                    .with_body(body),
+                &state,
+            );
+            c.ok(
+                &format!("d2 malformed {} on {} -> 400 (got {})", label, path, r.status),
+                r.status == 400 && s(&r.body).contains("malformed Content-Type"),
+            );
+        }
+    }
+
+    // Legal unconsumed parameters -> 200 (NOT 400 or 415), including order-independent note="".
+    for (label, ct) in [
+        ("json version=2", "application/json; version=2"),
+        ("json profile+charset", "application/json; profile=\"https://example.com/v1\"; charset=utf-8"),
+        ("json profile semicolon", "application/json; profile=\"a;b\""),
+        ("json note empty alone", "application/json; note=\"\""),
+        ("json note empty before version", "application/json; note=\"\"; version=2"),
+        ("json note empty after charset", "application/json; charset=utf-8; note=\"\""),
+        ("json version + empty note", "application/json; version=2; note=\"\""),
+        ("json exact 32 params", ct_32.as_str()),
+    ] {
+        let r = router.handle(
+            Request::new(Method::Post, "/json-with")
+                .with_header("Host", "localhost")
+                .with_header("Content-Type", ct)
+                .with_body(b"{\"name\":\"ok\"}"),
+            &state,
+        );
+        c.ok(
+            &format!("d2 valid unconsumed {} -> 200 (got {})", label, r.status),
+            r.status == 200 && s(&r.body) == "name=ok",
+        );
+    }
+
+    let r = router.handle(
+        Request::new(Method::Post, "/form")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/x-www-form-urlencoded; version=2")
+            .with_body(b"name=ok"),
+        &state,
+    );
+    c.ok("d2 form version=2 -> 200", r.status == 200 && s(&r.body) == "name=ok");
+
+    let r = router.handle(
+        Request::new(Method::Post, "/form")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/x-www-form-urlencoded; note=\"\"")
+            .with_body(b"name=ok"),
+        &state,
+    );
+    c.ok("d2 form note=\"\" -> 200", r.status == 200 && s(&r.body) == "name=ok");
+
+    // Well-formed unsupported representation (including wildcards & missing) -> 415.
+    let unsupported_cases: &[(&str, Option<&str>)] = &[
+        ("text/plain", Some("text/plain")),
+        ("application/xml", Some("application/xml")),
+        ("*/*", Some("*/*")),
+        ("application/*", Some("application/*")),
+        ("missing", None),
+    ];
+    for (label, ct) in unsupported_cases.iter() {
+        for (path, body) in [
+            ("/form", b"name=alice".as_slice()),
+            ("/json", b"{\"name\":\"alice\"}".as_slice()),
+            ("/json-with", b"{\"name\":\"alice\"}".as_slice()),
+        ] {
+            let mut req = Request::new(Method::Post, path)
+                .with_header("Host", "localhost")
+                .with_body(body);
+            if let Some(val) = ct {
+                req = req.with_header("Content-Type", val);
+            }
+            let r = router.handle(req, &state);
+            c.ok(
+                &format!("d2 unsupported {} on {} -> 415 (got {})", label, path, r.status),
+                r.status == 415,
+            );
+        }
+    }
+
+    // Error format on malformed `application/json;` falls through to `Accept` negotiation.
+    let r_plain = router.handle(
+        Request::new(Method::Post, "/json")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json;")
+            .with_body(b"{\"name\":\"alice\"}"),
+        &state,
+    );
+    c.ok(
+        "d2 malformed application/json; without Accept -> 400 text/plain + Vary: Accept",
+        r_plain.status == 400
+            && r_plain.header_value(HeaderName::ContentType).as_deref() == Some("text/plain; charset=utf-8")
+            && r_plain.header_value(HeaderName::Vary).as_deref() == Some("Accept"),
+    );
+
+    let r_json = router.handle(
+        Request::new(Method::Post, "/json")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json;")
+            .with_header("Accept", "application/json")
+            .with_body(b"{\"name\":\"alice\"}"),
+        &state,
+    );
+    c.ok(
+        "d2 malformed application/json; with Accept: application/json -> 400 JSON + Vary: Accept",
+        r_json.status == 400
+            && r_json.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && r_json.header_value(HeaderName::Vary).as_deref() == Some("Accept")
+            && s(&r_json.body).contains("\"code\":\"bad_request\""),
+    );
+
+    // csrf.rs agrees with Cx::form on malformed/duplicate/valid-unconsumed urlencoded Content-Type.
+    c.ok(
+        "csrf agrees: malformed urlencoded -> Other",
+        matches!(crate::csrf::parse_body_kind("application/x-www-form-urlencoded;"), crate::csrf::BodyKind::Other),
+    );
+    c.ok(
+        "csrf agrees: duplicate param urlencoded -> Other",
+        matches!(crate::csrf::parse_body_kind("application/x-www-form-urlencoded; a=1; a=2"), crate::csrf::BodyKind::Other),
+    );
+    c.ok(
+        "csrf agrees: version=2 urlencoded -> Urlencoded",
+        matches!(crate::csrf::parse_body_kind("application/x-www-form-urlencoded; version=2"), crate::csrf::BodyKind::Urlencoded),
+    );
+
+    // D3: form charset compatibility (utf-8 and iso-8859-1 on valid UTF-8 body).
+    for cs in ["utf-8", "iso-8859-1"] {
+        let ct = format!("application/x-www-form-urlencoded; charset={}", cs);
+        let r = router.handle(
+            Request::new(Method::Post, "/form")
+                .with_header("Host", "localhost")
+                .with_header("Content-Type", &ct)
+                .with_body("name=café".as_bytes()),
+            &state,
+        );
+        c.ok(
+            &format!("d3 form charset={} valid UTF-8 -> 200", cs),
+            r.status == 200 && s(&r.body) == "name=café",
+        );
+    }
+
+    // D3: Cx::json decodes strictly as UTF-8 regardless of charset label.
+    let r = router.handle(
+        Request::new(Method::Post, "/json")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json; charset=iso-8859-1")
+            .with_body("{\"name\":\"café\"}".as_bytes()),
+        &state,
+    );
+    c.ok(
+        "d3 Cx::json iso-8859-1 label on UTF-8 body -> 200 preserving café",
+        r.status == 200 && s(&r.body) == "name=café",
+    );
+
+    let r = router.handle(
+        Request::new(Method::Post, "/json")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json; charset=iso-8859-1")
+            .with_body(b"{\"name\":\"caf\xe9\"}"),
+        &state,
+    );
+    c.ok(
+        "d3 Cx::json iso-8859-1 label on Latin-1 non-UTF-8 bytes -> 400",
+        r.status == 400 && s(&r.body).contains("invalid JSON"),
+    );
+
+    let r = router.handle(
+        Request::new(Method::Post, "/json")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json; charset=utf-8")
+            .with_body(b"{\"name\":\"\xff\"}"),
+        &state,
+    );
+    c.ok(
+        "d3 Cx::json utf-8 label on invalid UTF-8 bytes -> 400",
+        r.status == 400 && s(&r.body).contains("invalid JSON"),
+    );
+
+    // D3: charset=binary compatibility on form and UTF-8-only JSON.
+    let r = router.handle(
+        Request::new(Method::Post, "/form")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/x-www-form-urlencoded; charset=binary")
+            .with_body(b"name=ok"),
+        &state,
+    );
+    c.ok("d3 form charset=binary -> 200", r.status == 200 && s(&r.body) == "name=ok");
+
+    let r = router.handle(
+        Request::new(Method::Post, "/json")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json; charset=binary")
+            .with_body("{\"name\":\"café\"}".as_bytes()),
+        &state,
+    );
+    c.ok("d3 Cx::json charset=binary on valid UTF-8 -> 200", r.status == 200 && s(&r.body) == "name=café");
+
+    let r = router.handle(
+        Request::new(Method::Post, "/json")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json; charset=binary")
+            .with_body(b"{\"name\":\"caf\xe9\"}"),
+        &state,
+    );
+    c.ok("d3 Cx::json charset=binary on non-UTF-8 -> 400", r.status == 400 && s(&r.body).contains("invalid JSON"));
+
+    // 415 error format check for wildcards (*/* and application/*): text/plain vs JSON + Vary: Accept.
+    for wild in ["*/*", "application/*"] {
+        let r_plain = router.handle(
+            Request::new(Method::Post, "/json")
+                .with_header("Host", "localhost")
+                .with_header("Content-Type", wild)
+                .with_body(b"{}"),
+            &state,
+        );
+        c.ok(
+            &format!("d2 wildcard {} without Accept -> 415 text/plain + Vary: Accept", wild),
+            r_plain.status == 415
+                && r_plain.header_value(HeaderName::ContentType).as_deref() == Some("text/plain; charset=utf-8")
+                && r_plain.header_value(HeaderName::Vary).as_deref() == Some("Accept"),
+        );
+        let r_json = router.handle(
+            Request::new(Method::Post, "/json")
+                .with_header("Host", "localhost")
+                .with_header("Content-Type", wild)
+                .with_header("Accept", "application/json")
+                .with_body(b"{}"),
+            &state,
+        );
+        c.ok(
+            &format!("d2 wildcard {} with Accept: application/json -> 415 JSON + Vary: Accept", wild),
+            r_json.status == 415
+                && r_json.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+                && r_json.header_value(HeaderName::Vary).as_deref() == Some("Accept")
+                && s(&r_json.body).contains("\"code\":\"unsupported_media_type\""),
+        );
+    }
+
+    // Direct parse_request_content_type unit checks: charset metadata, quoted-pair, qdtext, exact bounds.
+    use crate::http::{parse_request_content_type, RequestContentType};
+    let charset_of = |raw: &str| match parse_request_content_type(Some(raw)) {
+        RequestContentType::Valid(ct) => ct.charset().map(|b| b.to_vec()),
+        _ => None,
+    };
+    c.ok("parse_ct charset=utf-8", charset_of("application/json; charset=utf-8").as_deref() == Some(b"utf-8"));
+    c.ok("parse_ct charset=iso-8859-1", charset_of("application/json; charset=iso-8859-1").as_deref() == Some(b"iso-8859-1"));
+    c.ok("parse_ct charset=binary", charset_of("application/vnd.cascabel.record; charset=binary").as_deref() == Some(b"binary"));
+    c.ok("parse_ct charset preserved with note=\"\"", charset_of("application/json; note=\"\"; charset=iso-8859-1").as_deref() == Some(b"iso-8859-1"));
+    c.ok("parse_ct */json is Malformed", matches!(parse_request_content_type(Some("*/json")), RequestContentType::Malformed));
+    c.ok("parse_ct */* is Wildcard", matches!(parse_request_content_type(Some("*/*")), RequestContentType::Wildcard));
+    c.ok("parse_ct application/* is Wildcard", matches!(parse_request_content_type(Some("application/*")), RequestContentType::Wildcard));
+
+    // quoted-pair & qdtext checks on fallback path.
+    c.ok("parse_ct quoted-pair \\\"", matches!(parse_request_content_type(Some("application/json; note=\"a\\\"b\"")), RequestContentType::Valid(_)));
+    c.ok("parse_ct quoted-pair \\\\", matches!(parse_request_content_type(Some("application/json; note=\"a\\\\b\"")), RequestContentType::Valid(_)));
+    c.ok("parse_ct quoted-pair \\t", matches!(parse_request_content_type(Some("application/json; note=\"a\\\tb\"")), RequestContentType::Valid(_)));
+    c.ok("parse_ct quoted-pair invalid CTL \\x01", matches!(parse_request_content_type(Some("application/json; note=\"a\\\x01b\"")), RequestContentType::Malformed));
+    c.ok("parse_ct quoted-pair trailing backslash", matches!(parse_request_content_type(Some("application/json; note=\"abc\\")), RequestContentType::Malformed));
+    c.ok("parse_ct qdtext CTL 0x01 rejected", matches!(parse_request_content_type(Some("application/json; note=\"a\x01b\"")), RequestContentType::Malformed));
+    c.ok("parse_ct qdtext DEL 0x7f rejected", matches!(parse_request_content_type(Some("application/json; note=\"a\x7fb\"")), RequestContentType::Malformed));
+    c.ok("parse_ct qdtext obs-text 0x80 rejected", matches!(parse_request_content_type(Some("application/json; note=\"a\u{0080}b\"")), RequestContentType::Malformed));
+
+    // Exact bounds: token 127 vs 128, param value 256 vs 257, header 4096 vs 4097.
+    let tok_127 = "a".repeat(127);
+    let tok_128 = "a".repeat(128);
+    c.ok("parse_ct token 127 ok", matches!(parse_request_content_type(Some(&format!("application/json; {}=1", tok_127))), RequestContentType::Valid(_)));
+    c.ok("parse_ct token 128 malformed", matches!(parse_request_content_type(Some(&format!("application/json; {}=1", tok_128))), RequestContentType::Malformed));
+    let val_256 = "v".repeat(256);
+    let val_257 = "v".repeat(257);
+    c.ok("parse_ct param value 256 ok", matches!(parse_request_content_type(Some(&format!("application/json; note={}", val_256))), RequestContentType::Valid(_)));
+    c.ok("parse_ct param value 257 malformed", matches!(parse_request_content_type(Some(&format!("application/json; note={}", val_257))), RequestContentType::Malformed));
+    c.ok("parse_ct quoted param value 256 ok", matches!(parse_request_content_type(Some(&format!("application/json; note=\"{}\"", val_256))), RequestContentType::Valid(_)));
+    c.ok("parse_ct quoted param value 257 malformed", matches!(parse_request_content_type(Some(&format!("application/json; note=\"{}\"", val_257))), RequestContentType::Malformed));
+    let prefix = "application/json; note=ok";
+    let hdr_4096 = format!("{}{}", prefix, " ".repeat(4096 - prefix.len()));
+    let hdr_4097 = format!("{}{}", prefix, " ".repeat(4097 - prefix.len()));
+    c.ok("parse_ct header 4096 ok", matches!(parse_request_content_type(Some(&hdr_4096)), RequestContentType::Valid(_)));
+    c.ok("parse_ct header 4097 malformed", matches!(parse_request_content_type(Some(&hdr_4097)), RequestContentType::Malformed));
+
+    // End-to-end secure-router CSRF test with urlencoded Content-Type.
+    fn form_csrf_echo(cx: &Cx, _s: &mut App, _a: &Allowed, _o: &mut Outbox) -> Result<Response, Error> {
+        let form = cx.form()?;
+        let name = form.get_named("name").unwrap_or("");
+        Ok(Response::plain_text(&format!("name={}|body={}", name, s(&cx.request().body))))
+    }
+    let sec_router = Router::<App>::secure(test_access())
+        .public_post_read("/login", sign_in_page)
+        .post_for("/csrf-form", Guard::new("note", "create"), form_csrf_echo)
+        .build()
+        .expect("d2 csrf router");
+    let login = sec_router.handle(Request::new(Method::Post, "/login").with_header("Host", "localhost"), &state);
+    let session = session_pair(&login);
+    let token = sec_router
+        .access()
+        .and_then(|a| {
+            a.identify(
+                &Request::new(Method::Get, "/").with_header("Cookie", &session),
+                crate::access::now_seconds(),
+            )
+            .map(|i| a.csrf_token(&i))
+        })
+        .unwrap_or_default();
+    let form_body = format!("_csrf={}&name=ok", token);
+
+    let r_v2 = sec_router.handle(
+        Request::new(Method::Post, "/csrf-form")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("Content-Type", "application/x-www-form-urlencoded; version=2")
+            .with_body(form_body.as_bytes()),
+        &state,
+    );
+    c.ok(
+        "d2 secure CSRF urlencoded version=2 -> 200 and _csrf stripped",
+        r_v2.status == 200 && s(&r_v2.body) == "name=ok|body=name=ok",
+    );
+
+    let r_mal_no_hdr = sec_router.handle(
+        Request::new(Method::Post, "/csrf-form")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("Content-Type", "application/x-www-form-urlencoded;")
+            .with_body(form_body.as_bytes()),
+        &state,
+    );
+    c.ok(
+        "d2 secure CSRF malformed urlencoded; without X-Cascabel-Csrf -> 403",
+        r_mal_no_hdr.status == 403,
+    );
+
+    let r_mal_with_hdr = sec_router.handle(
+        Request::new(Method::Post, "/csrf-form")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &session)
+            .with_header("X-Cascabel-Csrf", &token)
+            .with_header("Content-Type", "application/x-www-form-urlencoded;")
+            .with_body(form_body.as_bytes()),
+        &state,
+    );
+    c.ok(
+        "d2 secure CSRF malformed urlencoded; with X-Cascabel-Csrf -> 400",
+        r_mal_with_hdr.status == 400 && s(&r_mal_with_hdr.body).contains("malformed Content-Type"),
     );
 }
