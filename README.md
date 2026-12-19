@@ -10,6 +10,8 @@ Cascabel is a web framework that brings the guarantees of
 pages, routes, forms, procedures and push, compiled to small native binaries
 and a WebAssembly client with no hand-written JavaScript.
 
+**[Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
+
 **People review declarations and contracts. Agents help write the code and proofs. The proof checker checks implementations against the stated contracts.**
 
 **Experimental.** See [what is proved](#what-is-proved) for the distinction between type checks, contract proofs, foreign assumptions and tests.
