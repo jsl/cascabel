@@ -860,6 +860,10 @@ impl Response {
     /// The bytes on the wire. With `head_only`, the body is left out but
     /// `Content-Length` still gives its length, as HEAD requires.
     pub fn to_bytes(&self, head_only: bool) -> Vec<u8> {
+        // Only the reactor can consume the pending upgrade and write its handshake.
+        if self.duplex.is_some() {
+            return Response::new(501).to_bytes(head_only);
+        }
         let mut out = Vec::new();
         self.push_status_and_headers(&mut out);
         out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\nContent-Length: ");

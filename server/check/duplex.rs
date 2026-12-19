@@ -277,5 +277,20 @@ pub fn run(workers: bool) {
             hub: router.hub().clone(),
         });
     }
-    cascabel::reactor::serve_until(listener, router, Arc::new(counts), &stop).expect("reactor");
+    let state = Arc::new(counts);
+    // A transport using ordinary HTTP serialization cannot take over this socket.
+    let req = cascabel::Request::new(cascabel::Method::Get, "/example")
+        .with_header("Host", "localhost")
+        .with_header("Origin", "https://localhost")
+        .with_header("Upgrade", "websocket")
+        .with_header("Connection", "Upgrade")
+        .with_header("Sec-WebSocket-Version", "13")
+        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+    let response = router.handle(req, &std::sync::RwLock::new(state.clone()));
+    assert_eq!(response.status, 101);
+    for head in [false, true] {
+        assert!(response.to_bytes(head).starts_with(b"HTTP/1.1 501 Not Implemented\r\n"));
+    }
+    drop(response);
+    cascabel::reactor::serve_until(listener, router, state, &stop).expect("reactor");
 }

@@ -115,8 +115,10 @@ What is proved, tested and drafted: [PROOF-STATUS.md](PROOF-STATUS.md).
 Register a duplex route with the application router and serve it through the
 epoll reactor. See `server/check/duplex.rs` for a runnable example using two
 synthetic principals. A terminal slash in a duplex pattern is significant.
-The thread-per-connection server rejects duplex upgrades with 501. Existing
-event subscriptions retain their wire format.
+The thread-per-connection server and the runtime dispatch listener return 501
+for duplex upgrades, including when dispatch handles TLS. For WSS use a TLS
+terminator that forwards WebSocket upgrades to the epoll reactor, preserving
+the public Host and Origin. Existing event subscriptions retain their wire format.
 
 The route factory creates a fresh `duplex::Session::new(first, admit, message,
 dispatch)` for each upgrade. Defer privileged work until admission succeeds.
