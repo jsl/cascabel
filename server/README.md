@@ -101,7 +101,7 @@ server check: all passed
    - a non-object argument gives one base issue `["","wrong_type","wrong_type"]`;
    - unknown keys are reported first, then fields in shape order. Type issues stop the bounds check, so `Record::new` runs only on well-typed values;
    - `max_event_bytes` limits the `record_json` data, not the whole frame.
-6. **Dead clients** are noticed at the **second** heartbeat write after they go away. The first write after the peer closes still lands in the kernel buffer. The design said "within one heartbeat". The live test waits for two.
+6. **Dead clients.** A client that closes its socket (or calls `shutdown(SHUT_RDWR)`) sends a FIN. The reactor watches `EPOLLRDHUP` and not `EPOLLIN`, so the stream does not spin. On the first FIN it writes one SSE comment (`:\n\n`) when nothing else is queued. A closed peer answers with a reset, and the slot is freed within about one round trip. A client that only half-closed (`shutdown(SHUT_WR)`) ignores the comment and keeps its stream. A client that half-closed earlier and then closes sends no second FIN. It is noticed when the next published frame or heartbeat draws a reset. A client that only calls `shutdown(SHUT_RD)` sends no FIN and is likewise noticed only on the next write or heartbeat. The live test still allows two heartbeats for killed clients. The design said "within one heartbeat".
 7. **A `Hub` always exists**, even with no channels, so `hub()` and `Cx::event_cursor` work everywhere. Without channels there is no events route (404).
 8. **Extras, all additive:**
    - `Hub::{epoch, config, channels, channel_index, unsubscribe}`

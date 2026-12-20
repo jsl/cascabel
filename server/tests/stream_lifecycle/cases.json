@@ -1,0 +1,341 @@
+{
+  "about": "Stream lifecycle conformance cases. kind: guarantee (documented; must hold), limit (documented limit an app designs around; asserted so a change is noticed), gap (desired change; reported KNOWN-GAP until the framework provides it; none open after Outbox::end_streams). S = SSE, W = WebSocket, H = in-process hub. See README.md.",
+  "cases": [
+    {
+      "id": "H-U1",
+      "kind": "guarantee",
+      "title": "Hub::unsubscribe(id) stops delivery and removes the subscriber",
+      "source": "server/README.md (hub checks: unsubscribe on drop and by id); push.rs Hub::unsubscribe"
+    },
+    {
+      "id": "H-U2",
+      "kind": "guarantee",
+      "title": "an unsubscribed Subscription ends: final Idle at its safe cursor, then is_ended and is_finished",
+      "source": "push.rs Hub::unsubscribe, Subscription::is_finished"
+    },
+    {
+      "id": "H-U3",
+      "kind": "guarantee",
+      "title": "resuming from the frozen cursor replays exactly the missed events",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 Replay; server/README.md heartbeat id is the safe cursor"
+    },
+    {
+      "id": "H-U4",
+      "kind": "guarantee",
+      "title": "dropping a Subscription unsubscribes it",
+      "source": "push.rs impl Drop for Subscription"
+    },
+    {
+      "id": "H-C1",
+      "kind": "guarantee",
+      "title": "ending a stream (unsubscribe) frees its max_subscribers slot at once",
+      "source": "push.rs Hub::unsubscribe"
+    },
+    {
+      "id": "H-R1",
+      "kind": "guarantee",
+      "title": "cursor from another epoch -> resync at head, no replay",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 Replay"
+    },
+    {
+      "id": "H-R2",
+      "kind": "guarantee",
+      "title": "cursor ahead of the head -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 Replay"
+    },
+    {
+      "id": "H-R3",
+      "kind": "guarantee",
+      "title": "cursor older than the ring -> resync, no partial replay",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 Replay"
+    },
+    {
+      "id": "H-R4",
+      "kind": "guarantee",
+      "title": "no cursor -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 Replay"
+    },
+    {
+      "id": "H-R5",
+      "kind": "guarantee",
+      "title": "cursor at the oldest retained edge -> exact replay",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 Replay"
+    },
+    {
+      "id": "S-U1",
+      "kind": "guarantee",
+      "title": "SSE: Hub::unsubscribe on a live socket stops delivery (harness infers the id)",
+      "source": "push.rs Hub::unsubscribe"
+    },
+    {
+      "id": "S-U2",
+      "kind": "guarantee",
+      "title": "SSE: an unsubscribed stream ends (EOF) instead of heartbeating at a frozen cursor",
+      "source": "push.rs Hub::unsubscribe; reactor drain_sse_sub"
+    },
+    {
+      "id": "S-U3",
+      "kind": "guarantee",
+      "title": "SSE: reconnect with the frozen cursor (Last-Event-ID) replays exactly",
+      "source": "DESIGN-SERVER-CALLS.md §5.3"
+    },
+    {
+      "id": "S-R1",
+      "kind": "guarantee",
+      "title": "SSE: close, writes, reconnect with Last-Event-ID -> exact replay, no resync",
+      "source": "DESIGN-SERVER-CALLS.md §5.3"
+    },
+    {
+      "id": "S-R2",
+      "kind": "guarantee",
+      "title": "SSE: another-epoch cursor -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §5.3"
+    },
+    {
+      "id": "S-R3",
+      "kind": "guarantee",
+      "title": "SSE: cursor ahead of the head -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §5.3"
+    },
+    {
+      "id": "S-R4",
+      "kind": "guarantee",
+      "title": "SSE: unparsable cursor -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 (Cursor::parse None = no cursor)"
+    },
+    {
+      "id": "S-R5",
+      "kind": "guarantee",
+      "title": "SSE: cursor older than the ring -> resync, no partial replay",
+      "source": "DESIGN-SERVER-CALLS.md §5.3"
+    },
+    {
+      "id": "S-R6",
+      "kind": "guarantee",
+      "title": "SSE: wrong channel hash -> 200, in-band stale, close",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 handshake"
+    },
+    {
+      "id": "S-R7",
+      "kind": "guarantee",
+      "title": "SSE: old cursor after a restart (new epoch) -> resync",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 (EPOCH is the hub's creation time)"
+    },
+    {
+      "id": "S-M1",
+      "kind": "guarantee",
+      "title": "SSE: a write that removes membership ends the member's open allow-checked stream (final resync, EOF)",
+      "source": "push.rs Outbox::end_streams / EndStreams / StreamSubject; Hub::unsubscribe ends the stream (transport patch: reactor, sse::run, ws::run)"
+    },
+    {
+      "id": "S-M2",
+      "kind": "guarantee",
+      "title": "SSE: the same write ends the member's open channel_for stream",
+      "source": "push.rs Outbox::end_streams / EndStreams / StreamSubject; Hub::unsubscribe ends the stream (transport patch: reactor, sse::run, ws::run)"
+    },
+    {
+      "id": "S-M3",
+      "kind": "guarantee",
+      "title": "SSE: the removed member reconnecting on the allow-checked channel gets denied, zero frames",
+      "source": "DESIGN-SERVER-CALLS.md §5.3 handshake (allow Err -> denied)"
+    },
+    {
+      "id": "S-M4",
+      "kind": "limit",
+      "title": "SSE: channel_for checks only the session and the collection rule, so a removed but signed-in member is admitted",
+      "source": "docs/access-control.md §3 table (channel_for: session and guard at the handshake)"
+    },
+    {
+      "id": "S-M5",
+      "kind": "guarantee",
+      "title": "SSE: another member's open stream is unaffected by the membership write",
+      "source": "DESIGN-SERVER-CALLS.md §10 (an event reaches every authorised listener)"
+    },
+    {
+      "id": "S-M6",
+      "kind": "guarantee",
+      "title": "SSE: a re-admitted member reconnects and is admitted (resync first)",
+      "source": "DESIGN-SERVER-CALLS.md §5.3"
+    },
+    {
+      "id": "S-M7",
+      "kind": "guarantee",
+      "title": "SSE: the kick write frees the ended streams' max_subscribers slots before it returns",
+      "source": "push.rs Outbox::end_streams (removed under the hub lock at flush)"
+    },
+    {
+      "id": "S-M8",
+      "kind": "guarantee",
+      "title": "SSE: the same principal number in another account is not matched (no global identity)",
+      "source": "push.rs StreamSubject (account and principal together)"
+    },
+    {
+      "id": "S-M9",
+      "kind": "guarantee",
+      "title": "SSE: EndStreams .on(channel) ends only the member's streams on that channel",
+      "source": "push.rs EndStreams::on"
+    },
+    {
+      "id": "S-V1",
+      "kind": "guarantee",
+      "title": "SSE: revoking a principal's sessions in a write ends that principal's open streams (final resync, EOF)",
+      "source": "push.rs Outbox::end_streams / EndStreams / StreamSubject; Hub::unsubscribe ends the stream (transport patch: reactor, sse::run, ws::run)"
+    },
+    {
+      "id": "S-V2",
+      "kind": "guarantee",
+      "title": "SSE: reconnecting with the revoked cookie -> denied on both channels",
+      "source": "docs/access-control.md §3 (no valid session -> in-band denied)"
+    },
+    {
+      "id": "S-V3",
+      "kind": "guarantee",
+      "title": "SSE run: guarded HTTP read with the revoked cookie -> 401",
+      "source": "docs/access-control.md §3, §5"
+    },
+    {
+      "id": "S-V4",
+      "kind": "guarantee",
+      "title": "SSE: another principal's open stream is unaffected by the revocation",
+      "source": "cx.rs revoke_sessions_of (sessions of `user` only)"
+    },
+    {
+      "id": "W-U1",
+      "kind": "guarantee",
+      "title": "WS: Hub::unsubscribe on a live socket stops delivery (harness infers the id)",
+      "source": "push.rs Hub::unsubscribe"
+    },
+    {
+      "id": "W-U2",
+      "kind": "guarantee",
+      "title": "WS: an unsubscribed stream ends (close) instead of heartbeat+ping forever",
+      "source": "push.rs Hub::unsubscribe; reactor drain_ws_sub"
+    },
+    {
+      "id": "W-U3",
+      "kind": "guarantee",
+      "title": "WS: reconnect with the frozen cursor (since=) replays exactly",
+      "source": "DESIGN-SERVER-CALLS.md §5.3, §15"
+    },
+    {
+      "id": "W-R1",
+      "kind": "guarantee",
+      "title": "WS: close, writes, reconnect with since= -> exact replay, no resync",
+      "source": "DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-R2",
+      "kind": "guarantee",
+      "title": "WS: another-epoch cursor -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-R3",
+      "kind": "guarantee",
+      "title": "WS: cursor ahead of the head -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-R4",
+      "kind": "guarantee",
+      "title": "WS: unparsable cursor -> resync at head",
+      "source": "DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-R5",
+      "kind": "guarantee",
+      "title": "WS: cursor older than the ring -> resync, no partial replay",
+      "source": "DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-R6",
+      "kind": "guarantee",
+      "title": "WS: wrong channel hash -> 101, one stale message, close 1008",
+      "source": "DESIGN-SERVER-CALLS.md §15 handshake"
+    },
+    {
+      "id": "W-R7",
+      "kind": "guarantee",
+      "title": "WS: old cursor after a restart (new epoch) -> resync",
+      "source": "DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-M1",
+      "kind": "guarantee",
+      "title": "WS: a write that removes membership ends the member's open allow-checked stream (final resync, close)",
+      "source": "push.rs Outbox::end_streams / EndStreams / StreamSubject; Hub::unsubscribe ends the stream (transport patch: reactor, sse::run, ws::run)"
+    },
+    {
+      "id": "W-M2",
+      "kind": "guarantee",
+      "title": "WS: the same write ends the member's open channel_for stream",
+      "source": "push.rs Outbox::end_streams / EndStreams / StreamSubject; Hub::unsubscribe ends the stream (transport patch: reactor, sse::run, ws::run)"
+    },
+    {
+      "id": "W-M3",
+      "kind": "guarantee",
+      "title": "WS: the removed member reconnecting on the allow-checked channel -> 101, denied, close 1008",
+      "source": "DESIGN-SERVER-CALLS.md §15 handshake"
+    },
+    {
+      "id": "W-M4",
+      "kind": "limit",
+      "title": "WS: channel_for admits a removed but signed-in member",
+      "source": "docs/access-control.md §3 table"
+    },
+    {
+      "id": "W-M5",
+      "kind": "guarantee",
+      "title": "WS: another member's open stream is unaffected by the membership write",
+      "source": "DESIGN-SERVER-CALLS.md §10"
+    },
+    {
+      "id": "W-M6",
+      "kind": "guarantee",
+      "title": "WS: a re-admitted member reconnects and is admitted (resync first)",
+      "source": "DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-M7",
+      "kind": "guarantee",
+      "title": "WS: the kick write frees the ended streams' max_subscribers slots before it returns",
+      "source": "push.rs Outbox::end_streams (removed under the hub lock at flush)"
+    },
+    {
+      "id": "W-M8",
+      "kind": "guarantee",
+      "title": "WS: the same principal number in another account is not matched (no global identity)",
+      "source": "push.rs StreamSubject (account and principal together)"
+    },
+    {
+      "id": "W-M9",
+      "kind": "guarantee",
+      "title": "WS: EndStreams .on(channel) ends only the member's streams on that channel",
+      "source": "push.rs EndStreams::on"
+    },
+    {
+      "id": "W-V1",
+      "kind": "guarantee",
+      "title": "WS: revoking a principal's sessions in a write ends that principal's open streams (final resync, close)",
+      "source": "push.rs Outbox::end_streams / EndStreams / StreamSubject; Hub::unsubscribe ends the stream (transport patch: reactor, sse::run, ws::run)"
+    },
+    {
+      "id": "W-V2",
+      "kind": "guarantee",
+      "title": "WS: reconnecting with the revoked cookie -> 101, denied, close 1008 on both channels",
+      "source": "docs/access-control.md §3; DESIGN-SERVER-CALLS.md §15"
+    },
+    {
+      "id": "W-V3",
+      "kind": "guarantee",
+      "title": "WS run: guarded HTTP read with the revoked cookie -> 401",
+      "source": "docs/access-control.md §3, §5"
+    },
+    {
+      "id": "W-V4",
+      "kind": "guarantee",
+      "title": "WS: another principal's open stream is unaffected by the revocation",
+      "source": "cx.rs revoke_sessions_of"
+    }
+  ]
+}

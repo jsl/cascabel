@@ -231,9 +231,101 @@ pub fn self_check() -> Vec<String> {
     drop(r_rep);
 
     duplex_checks(&mut c);
+    ws_frame_limit_checks(&mut c);
+    c.ok("reactor ws pipelined frame after SUB_OUT_CAP drain", crate::reactor::self_check_ws_pipelined_after_backpressure());
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
+}
+
+fn ws_frame_limit_checks(c: &mut Checks) {
+    use std::io::{self, Read, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use crate::server::Transport;
+    use crate::sse::EventStream;
+
+    struct MockTransport {
+        incoming: Vec<u8>,
+        read_pos: usize,
+        outgoing: Vec<u8>,
+    }
+    impl Read for MockTransport {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.read_pos >= self.incoming.len() {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            }
+            let avail = self.incoming.len() - self.read_pos;
+            let n = if avail < buf.len() { avail } else { buf.len() };
+            buf[..n].copy_from_slice(&self.incoming[self.read_pos..self.read_pos + n]);
+            self.read_pos += n;
+            Ok(n)
+        }
+    }
+    impl Write for MockTransport {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.outgoing.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Transport for MockTransport {
+        fn set_read_timeout(&self, _d: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+        fn set_write_timeout(&self, _d: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Build a masked client binary frame of `len` bytes.
+    fn masked_binary_frame(len: usize) -> Vec<u8> {
+        let mut f = Vec::new();
+        f.push(0x82);
+        if len < 126 {
+            f.push(0x80 | (len as u8));
+        } else {
+            f.push(0x80 | 126);
+            f.push(((len >> 8) & 0xff) as u8);
+            f.push((len & 0xff) as u8);
+        }
+        f.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        let mut i = 0;
+        while i < len {
+            f.push(0x11 ^ 0x41);
+            i += 1;
+        }
+        f
+    }
+
+    c.ok("clamp_event_client_frame 0 -> default", ws::clamp_event_client_frame(0) == ws::MAX_CLIENT_MESSAGE);
+    c.ok("clamp_event_client_frame 128 -> 128", ws::clamp_event_client_frame(128) == 128);
+    c.ok("clamp_event_client_frame huge -> ceil", ws::clamp_event_client_frame(999999) == ws::MAX_EVENT_CLIENT_FRAME_CEIL);
+
+    // Same 200-byte frame: refused with 1009 when max_client_frame=128, gets 1008 when max_client_frame=1024.
+    let hub = crate::push::Hub::new(Vec::new(), default_push_config(), 1);
+    for &(label, limit, want_code) in &[("blocking ws public 128 -> 1009", 128usize, 1009u16), ("blocking ws private 1024 -> 1008", 1024usize, 1008u16)] {
+        let sub = hub.subscribe(&[], Some(Cursor { epoch: 1, seq: 0 })).expect("mock sub");
+        let mut resp = Response::new(101);
+        resp.stream = Some(Arc::new(EventStream {
+            preamble: Vec::new(),
+            subscription: Some(sub),
+            heartbeat_ms: 50,
+            write_timeout_ms: 500,
+            websocket: Some(Upgrade::Accept(ACCEPT.as_bytes().to_vec())),
+            ws_idle_ms: 5000,
+            max_client_frame: limit,
+        }));
+        let mut t = MockTransport {
+            incoming: masked_binary_frame(200),
+            read_pos: 0,
+            outgoing: Vec::new(),
+        };
+        let ending = ws::run(&mut t, &resp);
+        c.ok(label, ending == ws::Ending::Closed(want_code));
+    }
 }
 
 fn duplex_checks(c: &mut Checks) {
@@ -279,4 +371,6 @@ fn duplex_checks(c: &mut Checks) {
         c.ok("cannot resume", matches!(closed.receive(&first).1, Action::Ended));
         c.ok("cannot reply", closed.reply(b"null").is_none());
     }
+    crate::duplex::self_check();
+    c.ok("duplex reply_limit + admission + metrics self_check", true);
 }

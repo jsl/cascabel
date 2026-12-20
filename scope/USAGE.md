@@ -34,7 +34,7 @@ Every way in takes a `Tenant` or an `Allowed`, which only `cascabel_authz::autho
 
 | Method | Takes | Does |
 |---|---|---|
-| `list(&Tenant, filter, order)` | a tenant (`allowed.tenant()`) | selects `account = tenant AND filter` (id ascending when `order` is empty) |
+| `list(&Tenant, filter, order)` | a tenant (`allowed.tenant()`) | selects `account = tenant AND filter` (id ascending when `order` is empty); does **not** add an `owner` predicate for `owner_only` rules — pass an explicit owner filter when using `TenantTable`, or use `cascabel_command::ScopedDb` (see `scope/command/README.md`) |
 | `for_insert(&Allowed)` | collection evidence | a `Changeset` with account and owner already put |
 | `insert(&Allowed, ValidRow)` | the same evidence | inserts, returns the id; refuses an update, another entity's row or another account's row (`NotFound`) |
 | `get(&Allowed)` | object evidence | the row `allowed.object()`, if it is in the evidence's account |

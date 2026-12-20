@@ -17,6 +17,9 @@
 //   errmap   SQLSTATE + error fields -> `db_query::DbError`, matching the shared suites
 //   pgevolve the Postgres texts of a `db_query::evolve` plan (probes, rebuilds, foreign keys,
 //            the backup schema), for the shell's migration executor
+//   pool_policy
+//            pure connection-reuse, commit-error, and protocol-taint disposition policy shared
+//            with the shell's `PgConn` and `PgPool`
 //
 // No function here accepts SQL text from a caller: the scanner only accepts what
 // `db_query::render` produced, and the DDL renderer only names that passed
@@ -39,6 +42,7 @@ pub mod sql;
 pub mod pgddl;
 pub mod errmap;
 pub mod pgevolve;
+pub mod pool_policy;
 
 pub use frame::{
     bind, decode_auth, decode_data_row, decode_error, decode_parameter_status, decode_ready, decode_row_description,
@@ -55,3 +59,8 @@ pub use pgddl::{
 };
 pub use errmap::{map_error, statement_entity};
 pub use pgevolve::{pg_plan_sql, pg_probe_text, PgPlanSql};
+pub use pool_policy::{
+    acquire_disposition, apply_counter_step, commit_error_disposition, is_idle_clean,
+    post_open_disposition, protocol_error_taints, reuse_disposition, waiter_enter, waiter_leave,
+    AcquireAction, CounterStep, PoolCounters, PostOpenAction, ReuseAction, STATUS_IDLE,
+};

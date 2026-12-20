@@ -1,0 +1,261 @@
+-- Checked AnTT safety theorems for `PgPool` acquisition deadline precedence,
+-- post-open handoff disposition, bounded occupancy conservation, and waiter bounds.
+--
+-- Elaborated and type-checked by `bazel build //db/postgres:db_postgres_wire`
+-- (via `pub mod PoolAcquireLemmas` in `proofs/Lib.antt`).
+-- Every theorem targets `specs.*`, which `src/pool_policy.rt`'s `ensures matches_spec`
+-- clauses tie directly to the executable plain-Rattle functions called by `shell/src/pool.rs`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod PoolAcquireLemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌, refl
+from RattleGenerated.Prelude use None, Option, Some, ◌≢◌
+from Rattle.db_postgres_wire.types use
+    pool_policy-AcquireAction,
+    pool_policy-CounterStep,
+    pool_policy-PoolCounters,
+    pool_policy-PostOpenAction
+from Rattle.db_postgres_wire.specs use
+    acquire_disposition_spec,
+    counter_step_spec,
+    pool_active_opening,
+    pool_total,
+    post_open_disposition_spec,
+    waiter_enter_spec,
+    waiter_leave_spec
+
+-- ---- 1. Shutdown precedence ----------------------------------------------------------------
+
+-- Shutdown takes strict precedence over expiry, idle handoff, opening, queue-full, and waiting.
+pub acquire_closed_always_returns_closed :
+    (expired : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec true expired has_idle act_open max_conns already_waiting waiters max_waiters
+    ≡ pool_policy-AcquireAction.ReturnClosed
+acquire_closed_always_returns_closed expired has_idle act_open max_conns already_waiting waiters max_waiters = refl
+
+pub post_open_closed_always_returns_closed_discard :
+    (expired : Bool) (clean : Bool) →
+    post_open_disposition_spec true expired clean ≡ pool_policy-PostOpenAction.ReturnClosedDiscard
+post_open_closed_always_returns_closed_discard expired clean = refl
+
+pub post_open_closed_never_hands_off :
+    (expired : Bool) (clean : Bool) →
+    post_open_disposition_spec true expired clean ≢ pool_policy-PostOpenAction.HandOff
+post_open_closed_never_hands_off expired clean = grind
+
+-- ---- 2. Deadline precedence & impossible handoff after observed expiry ---------------------
+
+pub acquire_expired_always_timeouts_when_open :
+    (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec false true has_idle act_open max_conns already_waiting waiters max_waiters
+    ≡ pool_policy-AcquireAction.ReturnTimeout
+acquire_expired_always_timeouts_when_open has_idle act_open max_conns already_waiting waiters max_waiters = refl
+
+pub acquire_expired_never_takes_idle :
+    (closed : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec closed true has_idle act_open max_conns already_waiting waiters max_waiters
+    ≢ pool_policy-AcquireAction.TakeIdle
+acquire_expired_never_takes_idle true has_idle act_open max_conns already_waiting waiters max_waiters = grind
+acquire_expired_never_takes_idle false has_idle act_open max_conns already_waiting waiters max_waiters = grind
+
+pub acquire_expired_never_opens :
+    (closed : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec closed true has_idle act_open max_conns already_waiting waiters max_waiters
+    ≢ pool_policy-AcquireAction.OpenNew
+acquire_expired_never_opens true has_idle act_open max_conns already_waiting waiters max_waiters = grind
+acquire_expired_never_opens false has_idle act_open max_conns already_waiting waiters max_waiters = grind
+
+pub acquire_expired_never_rejects_full :
+    (closed : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec closed true has_idle act_open max_conns already_waiting waiters max_waiters
+    ≢ pool_policy-AcquireAction.RejectQueueFull
+acquire_expired_never_rejects_full true has_idle act_open max_conns already_waiting waiters max_waiters = grind
+acquire_expired_never_rejects_full false has_idle act_open max_conns already_waiting waiters max_waiters = grind
+
+pub acquire_expired_never_waits :
+    (closed : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec closed true has_idle act_open max_conns already_waiting waiters max_waiters
+    ≢ pool_policy-AcquireAction.Wait
+acquire_expired_never_waits true has_idle act_open max_conns already_waiting waiters max_waiters = grind
+acquire_expired_never_waits false has_idle act_open max_conns already_waiting waiters max_waiters = grind
+
+pub post_open_expired_always_timeouts_when_open :
+    (clean : Bool) →
+    post_open_disposition_spec false true clean ≡ pool_policy-PostOpenAction.ReturnTimeoutDiscard
+post_open_expired_always_timeouts_when_open clean = refl
+
+pub post_open_expired_never_hands_off :
+    (closed : Bool) (clean : Bool) →
+    post_open_disposition_spec closed true clean ≢ pool_policy-PostOpenAction.HandOff
+post_open_expired_never_hands_off true clean = grind
+post_open_expired_never_hands_off false clean = grind
+
+-- ---- 3. Exact characterizations of TakeIdle, OpenNew, RejectQueueFull, Wait, HandOff -------
+
+pub acquire_take_idle_exact :
+    (act_open : ℕ) (max_conns : ℕ) (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec false false true act_open max_conns already_waiting waiters max_waiters
+    ≡ pool_policy-AcquireAction.TakeIdle
+acquire_take_idle_exact act_open max_conns already_waiting waiters max_waiters = refl
+
+pub acquire_take_idle_implies_open_fresh_idle :
+    (closed : Bool) (expired : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec closed expired has_idle act_open max_conns already_waiting waiters max_waiters
+    ≡ pool_policy-AcquireAction.TakeIdle →
+    (closed ≡ false) × (expired ≡ false) × (has_idle ≡ true)
+acquire_take_idle_implies_open_fresh_idle true expired has_idle act_open max_conns already_waiting waiters max_waiters h = grind
+acquire_take_idle_implies_open_fresh_idle false true has_idle act_open max_conns already_waiting waiters max_waiters h = grind
+acquire_take_idle_implies_open_fresh_idle false false false act_open max_conns already_waiting waiters max_waiters h = grind
+acquire_take_idle_implies_open_fresh_idle false false true act_open max_conns already_waiting waiters max_waiters h = (refl, refl, refl)
+
+pub acquire_open_new_implies_below_cap :
+    (closed : Bool) (expired : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec closed expired has_idle act_open max_conns already_waiting waiters max_waiters
+    ≡ pool_policy-AcquireAction.OpenNew →
+    (closed ≡ false) × (expired ≡ false) × (has_idle ≡ false) × (act_open < max_conns)
+acquire_open_new_implies_below_cap closed expired has_idle act_open max_conns already_waiting waiters max_waiters h = grind
+
+pub acquire_reject_full_implies_at_cap_and_full_queue :
+    (closed : Bool) (expired : Bool) (has_idle : Bool) (act_open : ℕ) (max_conns : ℕ)
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    acquire_disposition_spec closed expired has_idle act_open max_conns already_waiting waiters max_waiters
+    ≡ pool_policy-AcquireAction.RejectQueueFull →
+    (closed ≡ false) × (expired ≡ false) × (has_idle ≡ false)
+    × (max_conns ≤ act_open) × (already_waiting ≡ false) × (max_waiters ≤ waiters)
+acquire_reject_full_implies_at_cap_and_full_queue closed expired has_idle act_open max_conns already_waiting waiters max_waiters h = grind
+
+pub acquire_wait_when_already_waiting :
+    (act_open : ℕ) (max_conns : ℕ) (waiters : ℕ) (max_waiters : ℕ) →
+    max_conns ≤ act_open →
+    acquire_disposition_spec false false false act_open max_conns true waiters max_waiters
+    ≡ pool_policy-AcquireAction.Wait
+acquire_wait_when_already_waiting act_open max_conns waiters max_waiters h = grind
+
+pub acquire_wait_when_room :
+    (act_open : ℕ) (max_conns : ℕ) (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    max_conns ≤ act_open →
+    waiters < max_waiters →
+    acquire_disposition_spec false false false act_open max_conns already_waiting waiters max_waiters
+    ≡ pool_policy-AcquireAction.Wait
+acquire_wait_when_room act_open max_conns already_waiting waiters max_waiters hcap hroom = grind
+
+pub post_open_handoff_implies_open_fresh_clean :
+    (closed : Bool) (expired : Bool) (clean : Bool) →
+    post_open_disposition_spec closed expired clean ≡ pool_policy-PostOpenAction.HandOff →
+    (closed ≡ false) × (expired ≡ false) × (clean ≡ true)
+post_open_handoff_implies_open_fresh_clean true expired clean h = grind
+post_open_handoff_implies_open_fresh_clean false true clean h = grind
+post_open_handoff_implies_open_fresh_clean false false false h = grind
+post_open_handoff_implies_open_fresh_clean false false true h = (refl, refl, refl)
+
+pub post_open_corrupt_when_dirty_and_live :
+    post_open_disposition_spec false false false ≡ pool_policy-PostOpenAction.ReturnCorruptDiscard
+post_open_corrupt_when_dirty_and_live = refl
+
+-- ---- 4. Waiter admission bounds & departure ------------------------------------------------
+
+pub waiter_enter_admits_within_bound :
+    (waiters : ℕ) (max_waiters : ℕ) →
+    waiters < max_waiters →
+    (waiter_enter_spec false waiters max_waiters ≡ Some (waiters + 1))
+    × (waiters + 1 ≤ max_waiters)
+waiter_enter_admits_within_bound waiters max_waiters h = grind
+
+pub waiter_enter_rejects_already_waiting :
+    (waiters : ℕ) (max_waiters : ℕ) →
+    waiter_enter_spec true waiters max_waiters ≡ None
+waiter_enter_rejects_already_waiting waiters max_waiters = refl
+
+pub waiter_enter_rejects_at_cap :
+    (already_waiting : Bool) (waiters : ℕ) (max_waiters : ℕ) →
+    max_waiters ≤ waiters →
+    waiter_enter_spec already_waiting waiters max_waiters ≡ None
+waiter_enter_rejects_at_cap already_waiting waiters max_waiters h = grind
+
+pub waiter_leave_decrements :
+    (waiters : ℕ) →
+    0 < waiters →
+    waiter_leave_spec waiters ≡ Some (waiters - 1)
+waiter_leave_decrements waiters h = grind
+
+pub waiter_leave_empty_none :
+    waiter_leave_spec 0 ≡ None
+waiter_leave_empty_none = refl
+
+-- ---- 5. Bounded occupancy counter conservation ---------------------------------------------
+
+pub counter_step_preserves_cap :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (step : pool_policy-CounterStep)
+    (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns step ≡ Some next →
+    pool_total next ≤ max_conns
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.TakeIdle next h = grind
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.ReserveOpen next h = grind
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.OpenToInUse next h = grind
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.OpenToIdle next h = grind
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.OpenDiscard next h = grind
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.ReleaseToIdle next h = grind
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.ReleaseDiscard next h = grind
+counter_step_preserves_cap c max_conns pool_policy-CounterStep.EvictIdle next h = grind
+
+pub reserve_open_respects_cap :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.ReserveOpen ≡ Some next →
+    (next.in_use ≡ c.in_use) × (next.opening ≡ c.opening + 1) × (next.idle ≡ c.idle)
+    × (pool_active_opening next ≤ max_conns)
+reserve_open_respects_cap c max_conns next h = grind
+
+pub open_handoff_conserves_active :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.OpenToInUse ≡ Some next →
+    (pool_active_opening next ≡ pool_active_opening c)
+    × (pool_total next ≡ pool_total c)
+open_handoff_conserves_active c max_conns next h = grind
+
+pub take_idle_conserves_total :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.TakeIdle ≡ Some next →
+    (next.in_use ≡ c.in_use + 1) × (pool_total next ≡ pool_total c)
+take_idle_conserves_total c max_conns next h = grind
+
+pub open_to_idle_conserves_total :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.OpenToIdle ≡ Some next →
+    (next.idle ≡ c.idle + 1) × (pool_total next ≡ pool_total c)
+open_to_idle_conserves_total c max_conns next h = grind
+
+pub open_discard_decreases_active :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.OpenDiscard ≡ Some next →
+    pool_active_opening next + 1 ≡ pool_active_opening c
+open_discard_decreases_active c max_conns next h = grind
+
+pub release_to_idle_conserves_total :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.ReleaseToIdle ≡ Some next →
+    pool_total next ≡ pool_total c
+release_to_idle_conserves_total c max_conns next h = grind
+
+pub release_discard_decreases_total :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.ReleaseDiscard ≡ Some next →
+    pool_total next + 1 ≡ pool_total c
+release_discard_decreases_total c max_conns next h = grind
+
+pub evict_idle_decreases_total :
+    (c : pool_policy-PoolCounters) (max_conns : ℕ) (next : pool_policy-PoolCounters) →
+    counter_step_spec c max_conns pool_policy-CounterStep.EvictIdle ≡ Some next →
+    pool_total next + 1 ≡ pool_total c
+evict_idle_decreases_total c max_conns next h = grind

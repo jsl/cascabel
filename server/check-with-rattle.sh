@@ -77,6 +77,8 @@ for flag in --duplicate-proc --duplicate-chan; do
 done
 "$out/hello" --self-check
 if [ "${LIVE:-1}" = 1 ]; then
+    python3 "$here/scripts/http_pool.py" "$out/server_check"
+    python3 "$here/scripts/membership_live.py" "$out/server_check"
     BIN="$out/server_check" OUT="$out" PORT="${PORT:-4711}" "$here/scripts/live-with-rattle.sh"
     HELLO="$out/hello" OUT="$out/smoke" "$here/scripts/smoke-with-rattle.sh" "${SMOKE_PORT:-4712}" | tail -1
 fi

@@ -94,6 +94,10 @@ fi
 echo "readonly_job_writes.rs refused as expected"
 else
 ./delivery_check memory
+./delivery_check sqlite_keys
+./delivery_check sqlite_concurrent
+run_until_exit crash_commit 43
+./delivery_check crash_replay
 run_until_exit committed 41
 run_until_exit forwarded 42
 ./delivery_check resume

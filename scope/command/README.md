@@ -43,6 +43,11 @@ unique to the call. A propagated `DbError::Busy` retries the entire callback.
 A callback that catches an error and returns success chooses to commit.
 Keep network calls, mail, push and other irreversible operations outside the
 callback. Durable delivery and client retry deduplication are separate work.
+Because `db_runtime::Db::transaction` retries `DbError::Busy`, `ScopedDb::command`
+(and `link/commands::Commands::execute`) require **`Fn`**, whereas `ScopedDb::read`
+takes **`FnOnce`** (see [db/runtime/README.md](../../db/runtime/README.md#transaction-closures-fn-vs-fnonce-across-backends)).
+Extract `Clone` fields or wrap non-`Clone` values (such as `cascabel_json::Json`)
+in `Arc` before entering a command closure.
 
 ## Boundaries
 
@@ -62,6 +67,31 @@ callback. Durable delivery and client retry deduplication are separate work.
 - This protects operations through the scoped API. Application code, session
   verification, policy declarations, database rules and backend behavior
   remain trusted. Reads and writes block the calling thread.
+
+## Owner-only collection reads and optional receipts
+
+- **Owner-only grants:** `cascabel_authz::own_collection` sets `owner: 0`, so
+  `authorize(policy, who, own_collection(&who, resource, action))` returns
+  `None` when a role's only rule for `(resource, action)` is `owner_only: true`.
+  Do not add a collection-wide rule or borrow an unrelated `create` grant.
+  Instead, authorize the owner-scoped collection target
+  `Target { resource, action, object: 0, account: who.account(), owner: who.principal() }`
+  against the real policy. It preserves deny-by-default (ungranted roles,
+  other owners and other accounts return `None`) and still works for read-only
+  roles without `create`. Inside `ScopedDb::read` and `ScopedDb::command`,
+  `owner_restricted` applies `account = ? AND owner = ?` before ordering,
+  pagination and counts, and `update`/`delete` re-check each row's real `id`
+  and `owner`.
+- **Receipt-free sibling handle:** `ScopedDb::new` requires every entity in
+  the schema in order, including a command-receipt table when used alongside
+  `link/commands`. Instead of declaring a dummy resource-255 `Table`, call
+  `raw.split()` before binding receipts and build the keyless handle with
+  `ScopedDb::strict(keyless_raw, policy).owned(...).system("cascabel_receipt").finish()`.
+  Route idempotent requests (with a client key) through `Commands::execute`, and
+  keyless writes/reads through the strict sibling. Do not invent throwaway
+  random keys. Every direct and `global_*` access to a `.system(...)` table
+  fails with `DbError::Misuse`. Both patterns are covered by
+  `scope/tests/conformance.rs` on memory and SQLite.
 
 ## Reproduce
 

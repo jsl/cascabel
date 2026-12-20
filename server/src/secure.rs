@@ -344,6 +344,16 @@ impl<S> SecureBuilder<S> {
         self.with(|b| b.layout(prefix, layout))
     }
 
+    /// Omit all request paths from built-in access and error summaries.
+    /// Use when a path segment may carry private data. Application logs
+    /// and error detail supplied by the caller remain its responsibility.
+    pub fn omit_log_paths(self) -> SecureBuilder<S> {
+        self.with(|mut b| {
+            b.omit_log_paths = true;
+            b
+        })
+    }
+
     /// The most bytes a request body may have (default 2 MiB). Larger requests are refused
     /// before their body is read; an app taking uploads sets the declared upload total here
     /// (files/USAGE.md: `uploads.limits().max_total()`).
@@ -440,6 +450,17 @@ impl<S> SecureBuilder<S> {
         })
     }
 
+    /// Registers an opt-in typed HTTP error formatter for router error responses.
+    ///
+    /// Returning `Some(FormattedError)` replaces only `Content-Type` and `body`; the router
+    /// preserves status, `Allow`, `WWW-Authenticate`, `Cache-Control`, `Vary`, security
+    /// headers, HSTS, and `HEAD` semantics. Returning `None` keeps Cascabel's default error
+    /// response. Does not intercept `303` login redirects, RPC procedure replies, SSE/WS
+    /// in-band stream refusals, or unparsed wire-level rejections.
+    pub fn error_formatter(self, formatter: crate::router::ErrorFormatter) -> SecureBuilder<S> {
+        self.with(|b| b.error_formatter(formatter))
+    }
+
     /// The reverse proxies in front of the server, by IP address. Only a request whose TCP
     /// peer is one of them has its `X-Forwarded-For` read, and only the hops these proxies
     /// appended are skipped: `Cx::client_ip` is the first address from the right that a
@@ -489,6 +510,20 @@ impl<S> SecureBuilder<S> {
 
     pub fn push_config(self, config: PushConfig) -> SecureBuilder<S> {
         self.with(|b| b.push_config(config))
+    }
+
+    /// Sets distinct outbound event payload limits (JSON and hex byte lengths) for
+    /// public (`public_channel`) and private (`channel_for`) channels.
+    pub fn event_frame_limits(self, public_max_bytes: usize, private_max_bytes: usize) -> SecureBuilder<S> {
+        self.with(|b| b.event_frame_limits(public_max_bytes, private_max_bytes))
+    }
+
+    /// Sets distinct inbound WebSocket client frame limits on `/_cascabel/events` for
+    /// public (`public_channel`) and private (`channel_for`) streams. Each limit is
+    /// clamped by `ws::clamp_event_client_frame` (default `ws::MAX_CLIENT_MESSAGE`,
+    /// 4096 bytes; ceiling 65536 bytes).
+    pub fn ws_client_frame_limits(self, public_max_bytes: usize, private_max_bytes: usize) -> SecureBuilder<S> {
+        self.with(|b| b.ws_client_frame_limits(public_max_bytes, private_max_bytes))
     }
 
     /// The registrations so far, for review.

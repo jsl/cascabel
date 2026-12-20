@@ -153,6 +153,19 @@ fn main() {
     upper[10] = b'A';
     c.check(!verify_password(&upper, b"correct horse"), "verify_password refuses non-canonical hex");
     c.check(PBKDF2_ITERATIONS == 600000, "PBKDF2_ITERATIONS is 600,000");
+    // Salt-length boundary checks (0, 1, 15, 16, 17, 32 bytes):
+    // In proved builds, `requires { length salt.now == 16 }` rejects non-16-byte salts statically.
+    // In unproved builds today, `hash_password` and `Secret::password_hash` do not panic at runtime;
+    // they return `74 + 2 * salt.len()` hex bytes, and `verify_password` rejects every non-16-byte
+    // output (only 16-byte salts produce 106 bytes and verify).
+    for &slen in &[0usize, 1, 15, 16, 17, 32] {
+        let s = vec![0x42u8; slen];
+        let h = hash_password(b"pw", &s);
+        let hs = Secret::new(b"pw".to_vec()).password_hash(&s);
+        let want_len = 74 + 2 * slen;
+        c.check(h.len() == want_len && hs == h, &format!("hash_password salt len={slen} output len={want_len}"));
+        c.check(verify_password(&h, b"pw") == (slen == 16), &format!("verify_password salt len={slen} accepted only for 16"));
+    }
     println!("authz: hash_password at 600,000 iterations took {} ms", elapsed);
 
     // Hex: round trips, and every other spelling refused.

@@ -21,6 +21,10 @@ fn field(name: &str, ty: FieldType) -> FieldDef {
 }
 
 /// Append this entity last. Never recycle its IDs while a receiver remembers delivery keys.
+///
+/// Field length bounds are measured in UTF-8 **bytes** (not Unicode scalar values):
+/// `operation` and `request_key` are `1..=128` bytes; `canonical_input`, `outcome`,
+/// and `effect` are `0..=65536` bytes.
 pub fn receipt_entity() -> EntityDef {
     let positive = FieldType::Int { min: 1, max: i64::MAX };
     let blob = FieldType::Blob { max_len: LIMIT };
@@ -188,6 +192,13 @@ pub fn bind<B: Backend>(db: Db<B>, policy: Policy, mut tables: Vec<Table>) -> Re
 impl<B: Backend> Commands<B> {
     /// Re-check current authorization inside every attempt, including a cached reply.
     /// The caller supplies versioned operation names and canonical, non-secret input bytes.
+    ///
+    /// Identity and input bounds are checked in UTF-8 **bytes** (not characters):
+    /// `name` must be `1..=64` bytes, `key` must be `1..=128` bytes, and `input` must be
+    /// `0..=65536` bytes. On baseline, any violation returns
+    /// `Failure::Database(DbError::Misuse("invalid request identity or size"))` before
+    /// opening a transaction; validate client-supplied keys at the input boundary so
+    /// input mistakes do not surface as internal database failures.
     pub fn execute<E, A, F>(&mut self, allowed: &Allowed, name: &'static str, key: &str,
                             input: Vec<u8>, authorize: A, apply: F) -> Result<Reply, Failure<E>>
     where

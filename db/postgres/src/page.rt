@@ -240,3 +240,12 @@ pub fn append_returning_sql(schema: &str, table: &str, fields: &[String], identi
     push_ident(&mut sql, identity);
     Some(sql)
 }
+
+/// The caller must hold the write transaction until the guarded append ends.
+/// A miss locks no row. Enforce new claims with a unique constraint.
+#[total]
+pub fn lock_lookup(schema: &str, table: &str, fields: &[String]) -> Option<String> {
+    let mut sql = lookup(schema, table, fields)?;
+    sql.push_str(" FOR UPDATE");
+    Some(sql)
+}

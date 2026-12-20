@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use cascabel_ws::{
     close_payload, parse_close, parse_header, server_frame, unmask, Assembler, Close, Event, Parsed, CLOSE_GOING_AWAY,
-    CLOSE_NORMAL, CLOSE_POLICY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT,
+    CLOSE_NORMAL, CLOSE_POLICY, CLOSE_PROTOCOL, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT,
 };
 
 use crate::http::Response;
@@ -47,8 +47,22 @@ pub enum Upgrade {
 /// The most bytes one client frame may carry. Clients send only control frames
 /// (≤ 125 bytes), so this bounds what a misbehaving client can make us buffer.
 pub const MAX_CLIENT_MESSAGE: usize = 4096;
+/// Hard ceiling for opt-in `ws_client_frame_limits` on `/_cascabel/events`.
+pub const MAX_EVENT_CLIENT_FRAME_CEIL: usize = 65536;
 /// How long the loop waits on the subscription before it looks at the socket.
 pub const POLL_MS: u64 = 200;
+
+/// Resolves an event-stream inbound client frame limit (`0` → `MAX_CLIENT_MESSAGE`,
+/// capped at `MAX_EVENT_CLIENT_FRAME_CEIL`).
+pub fn clamp_event_client_frame(bytes: usize) -> usize {
+    if bytes == 0 {
+        MAX_CLIENT_MESSAGE
+    } else if bytes > MAX_EVENT_CLIENT_FRAME_CEIL {
+        MAX_EVENT_CLIENT_FRAME_CEIL
+    } else {
+        bytes
+    }
+}
 
 /// The head written for `Upgrade::VersionRefused`.
 pub const VERSION_REFUSED: &[u8] =
@@ -107,6 +121,7 @@ struct Conn<'a, T: Transport> {
     stream: &'a mut T,
     input: Vec<u8>,
     assembler: Assembler,
+    max_client_frame: usize,
     last_heard: Instant,
 }
 
@@ -139,26 +154,39 @@ impl<'a, T: Transport> Conn<'a, T> {
     /// Reads what the client has sent (waiting at most a millisecond) and acts on every
     /// whole frame. `Some(ending)` when the connection is over.
     fn pump(&mut self) -> Option<Ending> {
-        let mut chunk = [0u8; 4096];
-        match self.stream.read(&mut chunk) {
-            Ok(0) => return Some(Ending::Gone),
-            Ok(n) => {
-                self.input.extend_from_slice(&chunk[..n]);
-                self.last_heard = Instant::now();
-            }
-            Err(e) => {
-                if e.kind() != ErrorKind::WouldBlock && e.kind() != ErrorKind::TimedOut {
-                    return Some(Ending::Gone);
+        let input_cap = self.max_client_frame.saturating_add(14);
+        if self.input.len() < input_cap {
+            let mut chunk = [0u8; 4096];
+            let room = input_cap - self.input.len();
+            let take = if room < chunk.len() { room } else { chunk.len() };
+            match self.stream.read(&mut chunk[..take]) {
+                Ok(0) => return Some(Ending::Gone),
+                Ok(n) => {
+                    self.input.extend_from_slice(&chunk[..n]);
+                    self.last_heard = Instant::now();
+                }
+                Err(e) => {
+                    if e.kind() != ErrorKind::WouldBlock && e.kind() != ErrorKind::TimedOut {
+                        return Some(Ending::Gone);
+                    }
                 }
             }
         }
         loop {
-            let header = match parse_header(&self.input, MAX_CLIENT_MESSAGE as u64, true) {
-                Parsed::Incomplete => return None,
-                Parsed::Refused(code) => return Some(self.close(code)),
+            let header = match parse_header(&self.input, self.max_client_frame as u64, true) {
+                Parsed::Incomplete => {
+                    if self.input.len() >= input_cap {
+                        return Some(self.close(CLOSE_PROTOCOL));
+                    }
+                    return None;
+                }
+                Parsed::Refused(code) => {
+                    self.input.clear();
+                    return Some(self.close(code));
+                }
                 Parsed::Frame(h) => h,
             };
-            // parse_header bounds len by MAX_CLIENT_MESSAGE, so this cannot overflow.
+            // parse_header bounds len by max_client_frame, so this cannot overflow.
             let end = header.size + header.len as usize;
             if self.input.len() < end {
                 return None;
@@ -167,8 +195,14 @@ impl<'a, T: Transport> Conn<'a, T> {
             self.input.drain(..end);
             match self.assembler.push(&header, payload) {
                 Event::Partial => {}
-                Event::Fail(code) => return Some(self.close(code)),
-                Event::Message(_, _) => return Some(self.close(CLOSE_POLICY)),
+                Event::Fail(code) => {
+                    self.input.clear();
+                    return Some(self.close(code));
+                }
+                Event::Message(_, _) => {
+                    self.input.clear();
+                    return Some(self.close(CLOSE_POLICY));
+                }
                 Event::Control(op, data) => {
                     if op == OP_PING {
                         if !self.send(OP_PONG, &data) {
@@ -214,7 +248,14 @@ pub fn run<T: Transport>(stream: &mut T, response: &Response) -> Ending {
     if stream.write_all(&switching_head(&accept)).is_err() || stream.flush().is_err() {
         return Ending::Gone;
     }
-    let mut conn = Conn { stream, input: Vec::new(), assembler: Assembler::new(MAX_CLIENT_MESSAGE), last_heard: Instant::now() };
+    let max_client_frame = clamp_event_client_frame(events.max_client_frame);
+    let mut conn = Conn {
+        stream,
+        input: Vec::new(),
+        assembler: Assembler::new(max_client_frame),
+        max_client_frame,
+        last_heard: Instant::now(),
+    };
     if events.preamble.len() > 0 && !conn.send(OP_TEXT, &events.preamble) {
         return Ending::Gone;
     }
@@ -229,10 +270,14 @@ pub fn run<T: Transport>(stream: &mut T, response: &Response) -> Ending {
     let idle = Duration::from_millis(if events.ws_idle_ms == 0 { 45000 } else { events.ws_idle_ms });
     let mut last_sent = Instant::now();
     loop {
+        // Ended by the hub and everything written: close normally.
+        if subscription.is_finished() {
+            return conn.close(CLOSE_NORMAL);
+        }
         let wait = if heartbeat.as_millis() < POLL_MS as u128 { heartbeat.as_millis() as u64 } else { POLL_MS };
         let delivery = subscription.next(wait);
         let due = match delivery {
-            Delivery::Idle(_) => last_sent.elapsed() >= heartbeat,
+            Delivery::Idle(_) => subscription.is_ended() || last_sent.elapsed() >= heartbeat,
             _ => true,
         };
         if due {
@@ -241,7 +286,7 @@ pub fn run<T: Transport>(stream: &mut T, response: &Response) -> Ending {
                 return Ending::Gone;
             }
             if let Delivery::Idle(_) = delivery {
-                if !conn.send(OP_PING, b"") {
+                if !subscription.is_ended() && !conn.send(OP_PING, b"") {
                     return Ending::Gone;
                 }
             }

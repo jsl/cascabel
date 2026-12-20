@@ -604,6 +604,7 @@ pub fn migration_checks() -> Checks {
     preview_checks(&mut c);
     failure_checks(&mut c);
     old_behaviour_checks(&mut c);
+    wal_backup_restore_checks(&mut c);
     c
 }
 
@@ -775,4 +776,242 @@ fn old_behaviour_checks(c: &mut Checks) {
     let r = preview(db2.path(), &target, &Evolution::none());
     c.ok(matches!(r, Err(MigrationError::Planning(_))), "new path: the same undeclared rename is refused");
     let _ = b;
+}
+
+/// Online WAL backup and restore regression (matching `migration::backup()`'s `VACUUM INTO`).
+/// Verifies that the default `WAL+NORMAL` durability settings remain intact, that committed
+/// rows residing solely in uncheckpointed `-wal` frames are preserved alongside base pages,
+/// that `PRAGMA integrity_check` returns `"ok"`, and that replaying committed command-receipt
+/// keys against the restored single-file database returns the exact stored outcome with zero
+/// duplicate execution.
+fn wal_backup_restore_checks(c: &mut Checks) {
+    let src = match ScratchFile::new("wal-backup-src") {
+        Ok(f) => f,
+        Err(e) => {
+            c.fail(format!("wal-backup: scratch src: {}", e));
+            return;
+        }
+    };
+    let backup = match ScratchFile::new("wal-backup-dst") {
+        Ok(f) => f,
+        Err(e) => {
+            c.fail(format!("wal-backup: scratch dst: {}", e));
+            return;
+        }
+    };
+    let restored = match ScratchFile::new("wal-backup-restored") {
+        Ok(f) => f,
+        Err(e) => {
+            c.fail(format!("wal-backup: scratch restored: {}", e));
+            return;
+        }
+    };
+
+    let mut base = match SqliteConn::open_path(&src.path, OpenMode::ReadWrite) {
+        Ok(conn) => conn,
+        Err(e) => {
+            c.fail(format!("wal-backup: open src: {}", db_query::describe(&e)));
+            return;
+        }
+    };
+    let jm = base.raw_query("PRAGMA journal_mode", &[]);
+    c.ok(
+        matches!(jm.as_ref().map(|r| r.as_slice()), Ok([row]) if matches!(row.as_slice(), [Value::Text(t)] if t.eq_ignore_ascii_case("wal"))),
+        "wal-backup: default journal_mode is WAL",
+    );
+    let sync = base.raw_query("PRAGMA synchronous", &[]);
+    c.ok(
+        matches!(sync.as_ref().map(|r| r.as_slice()), Ok([row]) if matches!(row.as_slice(), [Value::Int(1)])),
+        "wal-backup: default synchronous is NORMAL (1)",
+    );
+
+    let ddl_ok = base
+        .raw_execute(
+            "CREATE TABLE \"work_item\" (\"id\" INTEGER PRIMARY KEY, \"name\" TEXT NOT NULL, \"amount\" INTEGER NOT NULL)",
+            &[],
+        )
+        .is_ok()
+        && base
+            .raw_execute(
+                "CREATE TABLE \"command_receipt\" (\
+                    \"account\" INTEGER NOT NULL, \
+                    \"principal\" INTEGER NOT NULL, \
+                    \"operation\" TEXT NOT NULL, \
+                    \"request_key\" TEXT NOT NULL, \
+                    \"outcome\" TEXT NOT NULL, \
+                    \"entity_id\" INTEGER NOT NULL, \
+                    PRIMARY KEY (\"account\", \"principal\", \"operation\", \"request_key\"))",
+                &[],
+            )
+            .is_ok();
+    c.ok(ddl_ok, "wal-backup: create synthetic tables");
+    if !ddl_ok {
+        return;
+    }
+
+    let insert_pair = |conn: &mut SqliteConn, id: i64| -> bool {
+        let name = format!("item-{:02}", id);
+        let key = format!("req-{:02}", id);
+        let outcome = format!("created:{}", id);
+        conn.raw_execute(
+            "INSERT INTO \"work_item\" (\"id\", \"name\", \"amount\") VALUES (?1, ?2, ?3)",
+            &[Value::Int(id), Value::Text(name), Value::Int(id * 100)],
+        )
+        .is_ok()
+            && conn
+                .raw_execute(
+                    "INSERT INTO \"command_receipt\" (\"account\", \"principal\", \"operation\", \"request_key\", \"outcome\", \"entity_id\") VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    &[Value::Int(7), Value::Int(42), Value::Text("create_item".into()), Value::Text(key), Value::Text(outcome), Value::Int(id)],
+                )
+                .is_ok()
+    };
+
+    // Seed rows 1..=20 and truncate them into the main database file.
+    let mut seed_ok = true;
+    for id in 1..=20i64 {
+        seed_ok &= insert_pair(&mut base, id);
+    }
+    c.ok(seed_ok, "wal-backup: seed base rows 1..=20 and receipts");
+    c.ok(base.raw_query("PRAGMA wal_checkpoint(TRUNCATE)", &[]).is_ok(), "wal-backup: checkpoint base rows");
+
+    // Hold a live writer connection with uncheckpointed WAL frames (rows 21..=35) and an active
+    // read snapshot pinning the WAL file so frames remain in `-wal` while `VACUUM INTO` runs.
+    let mut writer = match SqliteConn::open_path(&src.path, OpenMode::ReadWrite) {
+        Ok(conn) => conn,
+        Err(e) => {
+            c.fail(format!("wal-backup: open writer: {}", db_query::describe(&e)));
+            return;
+        }
+    };
+    let _ = writer.raw_execute("PRAGMA wal_autocheckpoint=0", &[]);
+    let mut reader = match SqliteConn::open_path(&src.path, OpenMode::ReadOnly) {
+        Ok(conn) => conn,
+        Err(e) => {
+            c.fail(format!("wal-backup: open pinning reader: {}", db_query::describe(&e)));
+            return;
+        }
+    };
+    let pin_ok = db_query::Connection::begin(&mut reader, db_query::TxMode::Read).is_ok();
+    c.ok(pin_ok, "wal-backup: open pinning read snapshot");
+
+    let mut wal_ok = true;
+    for id in 21..=35i64 {
+        wal_ok &= insert_pair(&mut writer, id);
+    }
+    c.ok(wal_ok, "wal-backup: commit WAL rows 21..=35 and receipts");
+
+    // Open an uncommitted write transaction on a separate connection? SQLite allows one writer,
+    // so keep `writer` open with an uncommitted insert 99 (which must NOT appear in the backup).
+    let uncommitted_ok = db_query::Connection::begin(&mut writer, db_query::TxMode::Write).is_ok()
+        && writer
+            .raw_execute(
+                "INSERT INTO \"work_item\" (\"id\", \"name\", \"amount\") VALUES (99, 'uncommitted', 9900)",
+                &[],
+            )
+            .is_ok();
+    c.ok(uncommitted_ok, "wal-backup: hold uncommitted row 99 on active writer");
+
+    let wal_bytes = std::fs::metadata(format!("{}-wal", src.path)).map(|m| m.len()).unwrap_or(0);
+    c.ok(wal_bytes > 0, &format!("wal-backup: active -wal is non-empty ({} bytes)", wal_bytes));
+
+    let expected_items = base.raw_query("SELECT \"id\", \"name\", \"amount\" FROM \"work_item\" ORDER BY \"id\"", &[]).unwrap_or_default();
+    let expected_receipts = base
+        .raw_query(
+            "SELECT \"account\", \"principal\", \"operation\", \"request_key\", \"outcome\", \"entity_id\" FROM \"command_receipt\" ORDER BY \"entity_id\"",
+            &[],
+        )
+        .unwrap_or_default();
+    c.ok(expected_items.len() == 35 && expected_receipts.len() == 35, "wal-backup: source snapshot sees 35 committed rows/receipts (excludes uncommitted row 99)");
+
+    // Take the online backup via VACUUM INTO while `writer` holds the active WAL + open txn.
+    let vac = base.raw_execute("VACUUM INTO ?1", &[Value::Text(backup.path.clone())]);
+    c.ok(vac.is_ok(), &format!("wal-backup: VACUUM INTO succeeded while writer active: {:?}", vac.as_ref().err().map(db_query::describe)));
+    let _ = db_query::Connection::rollback(&mut writer);
+    let _ = db_query::Connection::rollback(&mut reader);
+    drop(writer);
+    drop(reader);
+    drop(base);
+
+    // Restore strictly from the single backup file (no `-wal`/`-shm` siblings).
+    let copy_ok = std::fs::copy(&backup.path, &restored.path).is_ok();
+    c.ok(copy_ok, "wal-backup: copy single-file backup to restore target");
+    if !copy_ok {
+        return;
+    }
+    let mut rconn = match SqliteConn::open_path(&restored.path, OpenMode::ReadWrite) {
+        Ok(conn) => conn,
+        Err(e) => {
+            c.fail(format!("wal-backup: open restored: {}", db_query::describe(&e)));
+            return;
+        }
+    };
+    let ic = rconn.raw_query("PRAGMA integrity_check", &[]);
+    c.ok(
+        matches!(ic.as_ref().map(|r| r.as_slice()), Ok([row]) if matches!(row.as_slice(), [Value::Text(t)] if t == "ok")),
+        "wal-backup: restored integrity_check is ok",
+    );
+    let got_items = rconn.raw_query("SELECT \"id\", \"name\", \"amount\" FROM \"work_item\" ORDER BY \"id\"", &[]).unwrap_or_default();
+    let got_receipts = rconn
+        .raw_query(
+            "SELECT \"account\", \"principal\", \"operation\", \"request_key\", \"outcome\", \"entity_id\" FROM \"command_receipt\" ORDER BY \"entity_id\"",
+            &[],
+        )
+        .unwrap_or_default();
+    c.ok(
+        same_rows(&expected_items, &got_items, &identity(2)).is_ok() && got_items.len() == 35,
+        &format!("wal-backup: restored work_item parity ({}/35 rows)", got_items.len()),
+    );
+    c.ok(
+        same_rows(&expected_receipts, &got_receipts, &identity(5)).is_ok() && got_receipts.len() == 35,
+        &format!("wal-backup: restored command_receipt parity ({}/35 receipts)", got_receipts.len()),
+    );
+
+    // Command-receipt replay check on the restored database.
+    fn run_idempotent(rconn: &mut SqliteConn, executions: &mut i64, key: &str, new_id: i64) -> Result<(String, bool), DbError> {
+        let existing = rconn.raw_query(
+            "SELECT \"outcome\" FROM \"command_receipt\" WHERE \"account\" = 7 AND \"principal\" = 42 AND \"operation\" = 'create_item' AND \"request_key\" = ?1",
+            &[Value::Text(key.to_string())],
+        )?;
+        if let [row] = existing.as_slice() {
+            if let [Value::Text(outcome)] = row.as_slice() {
+                return Ok((outcome.clone(), true));
+            }
+        }
+        *executions += 1;
+        let outcome = format!("created:{}", new_id);
+        rconn.raw_execute(
+            "INSERT INTO \"work_item\" (\"id\", \"name\", \"amount\") VALUES (?1, ?2, ?3)",
+            &[Value::Int(new_id), Value::Text(format!("item-{:02}", new_id)), Value::Int(new_id * 100)],
+        )?;
+        rconn.raw_execute(
+            "INSERT INTO \"command_receipt\" (\"account\", \"principal\", \"operation\", \"request_key\", \"outcome\", \"entity_id\") VALUES (7, 42, 'create_item', ?1, ?2, ?3)",
+            &[Value::Text(key.to_string()), Value::Text(outcome.clone()), Value::Int(new_id)],
+        )?;
+        Ok((outcome, false))
+    }
+
+    let mut executions: i64 = 0;
+    let r_base = run_idempotent(&mut rconn, &mut executions, "req-05", 905);
+    c.ok(
+        matches!(&r_base, Ok((out, true)) if out == "created:5") && executions == 0,
+        "wal-backup: replay base receipt req-05 returns stored outcome with 0 executions",
+    );
+    let r_wal = run_idempotent(&mut rconn, &mut executions, "req-32", 932);
+    c.ok(
+        matches!(&r_wal, Ok((out, true)) if out == "created:32") && executions == 0,
+        "wal-backup: replay uncheckpointed-WAL receipt req-32 returns stored outcome with 0 executions",
+    );
+    let r_new = run_idempotent(&mut rconn, &mut executions, "req-36", 36);
+    let r_new_replay = run_idempotent(&mut rconn, &mut executions, "req-36", 936);
+    let final_count = rconn
+        .raw_query("SELECT count(*) FROM \"work_item\"", &[])
+        .ok()
+        .and_then(|rows| rows.first().and_then(|r| r.first()).cloned());
+    c.ok(
+        matches!(&r_new, Ok((out, false)) if out == "created:36")
+            && matches!(&r_new_replay, Ok((out, true)) if out == "created:36")
+            && executions == 1
+            && matches!(final_count, Some(Value::Int(36))),
+        "wal-backup: new key req-36 executes once, replay returns stored outcome with 0 duplicates (36 rows)",
+    );
 }

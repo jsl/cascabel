@@ -454,4 +454,71 @@ pub fn run_all<B: Backend>(c: &mut Checks, fresh: &dyn Fn(&str) -> B) {
         c.check(jobs.all(&db).unwrap_or_default().iter().all(|j| j.state == 2 && j.attempts == 1), "worker threads: every job done on its first attempt");
         db.shutdown();
     }
+
+    // ---- periodic work sharing Arc<Plain> + Db::split() via Scheduler / start_workers
+    {
+        let mut db = open(fresh("writing_periodic"));
+        let clock = ManualClock::at(t0);
+        let sweep_decl = JobDecl::<u64>::new("periodic_sweep", 3, Backoff::fixed(1000).ok().unwrap(), 30000, Unique::ByPayload)
+            .ok()
+            .unwrap();
+        let entry = cascabel_jobs::ScheduleEntry::new(
+            "periodic_sweep_1s",
+            &sweep_decl,
+            &7u64,
+            cascabel_jobs::Schedule::every(1000).ok().unwrap(),
+        )
+        .ok()
+        .unwrap();
+        let reg = WriteRegistry::<Plain, B>::new()
+            .register_write(&sweep_decl, delegated, |app, payload, cx, claim| {
+                app.runs.fetch_add(1, Ordering::SeqCst);
+                let attempt = cx.attempt();
+                match cx.complete_in(claim, move |tx| {
+                    insert_mark(tx, payload, attempt)?;
+                    Ok(())
+                }) {
+                    Ok((settled, ())) => settled,
+                    Err((claim, _)) => claim.retry(),
+                }
+            })
+            .schedule(entry);
+        let jobs = reg.open(db.schema(), Arc::new(clock.clone()), Arc::new(NoLog)).ok().unwrap();
+        let app = Arc::new(Plain::new(clock.clone()));
+        // 1. Missed ticks: jumping 60 intervals fires exactly 1 tick and skips the rest.
+        // Start at t0 - 60000 (matching Workers' restart lookback) so the scheduler thread
+        // spawned by start_workers sees the same tick and is deduplicated by the tick table.
+        let mut sched = Scheduler::from_entries(reg.schedules(), t0 - 60000);
+        let first = sched.poll(&mut db, &jobs, t0);
+        let second = sched.poll(&mut db, &jobs, t0);
+        let dup_restart = Scheduler::from_entries(reg.schedules(), t0 - 60000).poll(&mut db, &jobs, t0);
+        c.check(
+            first.len() == 1
+                && matches!(first[0], Ok(JobEvent::Fired { duplicate: false, .. }))
+                && second.is_empty()
+                && dup_restart.len() == 1
+                && matches!(dup_restart[0], Ok(JobEvent::Fired { duplicate: true, .. })),
+            "periodic: missed ticks skip without burst and restart deduplicates via tick table",
+        );
+        // 2. Duplicate enqueue collapses via Unique::ByPayload while scheduled job is queued.
+        let dup_enq = enqueue(&mut db, &jobs, sweep_decl.clone(), 7);
+        let first_id = jobs.all(&db).unwrap_or_default().first().map(|j| j.id).unwrap_or(-1);
+        c.check(dup_enq == first_id, "periodic: Unique::ByPayload prevents duplicate overlapping enqueue");
+        // 3. start_workers shares Arc<Plain> + Db::split() and shuts down cleanly after settling.
+        let workers = reg.start_workers(db.split(), jobs.clone(), app.clone(), WorkerConfig::new(2, 2).ok().unwrap());
+        let mut waited = 0;
+        while app.runs.load(Ordering::SeqCst) < 1 && waited < 5000 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            waited += 5;
+        }
+        let ran = workers.shutdown();
+        c.check(
+            ran >= 1
+                && app.runs.load(Ordering::SeqCst) == 1
+                && marks(&db) == vec![(7, 1)]
+                && jobs.all(&db).unwrap_or_default().iter().all(|j| j.state == 2),
+            "periodic: shared Arc<S> + Db::split() runs once and shuts down cleanly",
+        );
+        db.shutdown();
+    }
 }

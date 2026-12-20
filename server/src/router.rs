@@ -185,14 +185,20 @@ pub(crate) struct RouterBuilder<S> {
     routes: Vec<Entry<S>>,
     layouts: Vec<Layout<S>>,
     body_limit: usize,
+    pub(crate) omit_log_paths: bool,
     origin_policy: OriginPolicy,
     pub(crate) host_policy: HostPolicy,
     pub(crate) hsts: Option<bool>,
     pub(crate) channels: Vec<ChanEntry<S>>,
     push_config: PushConfig,
+    public_event_limit: Option<usize>,
+    private_event_limit: Option<usize>,
+    public_ws_frame_limit: usize,
+    private_ws_frame_limit: usize,
     pub(crate) access: Option<Arc<Access>>,
     pub(crate) flash: Option<Arc<FlashSetup>>,
     pub(crate) error_pages: ErrorPages,
+    pub(crate) error_formatter: Option<ErrorFormatter>,
     pub(crate) trusted_proxies: Vec<std::net::IpAddr>,
     pub(crate) session_check: Option<SessionCheck<S>>,
     /// The binding of the `GateKey` that `SecureBuilder::second_factor_gate` handed out.
@@ -204,21 +210,123 @@ pub(crate) struct RouterBuilder<S> {
 /// (`SecureBuilder::session_check`; `cascabel_accounts_web` declares it).
 pub type SessionCheck<S> = fn(&S, u64, u64) -> bool;
 
+/// Optional test-only barrier inserted between session identification in `dispatch`
+/// and `state.read()` in `Router::events`. Always `None` in production.
+pub(crate) struct EventsPreLockBarrier {
+    state: std::sync::Mutex<PreLockBarrierState>,
+    cv: std::sync::Condvar,
+}
+
+struct PreLockBarrierState {
+    armed: bool,
+    reached: bool,
+    released: bool,
+}
+
+impl EventsPreLockBarrier {
+    pub(crate) fn new() -> Arc<EventsPreLockBarrier> {
+        Arc::new(EventsPreLockBarrier {
+            state: std::sync::Mutex::new(PreLockBarrierState {
+                armed: false,
+                reached: false,
+                released: false,
+            }),
+            cv: std::sync::Condvar::new(),
+        })
+    }
+
+    pub(crate) fn arm(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.armed = true;
+            s.reached = false;
+            s.released = false;
+        }
+    }
+
+    pub(crate) fn disarm(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.armed = false;
+            s.reached = false;
+            s.released = true;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Called by `Router::events` after `dispatch` has identified the session and
+    /// immediately before acquiring `state.read()`. No lock is held on entry.
+    fn enter(&self) {
+        let mut s = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if !s.armed {
+            return;
+        }
+        s.reached = true;
+        self.cv.notify_all();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while s.armed && !s.released {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            s = match self.cv.wait_timeout(s, deadline - now) {
+                Ok((g, _)) => g,
+                Err(_) => return,
+            };
+        }
+    }
+
+    /// Waits until a handshake thread has passed `dispatch` and parked before `state.read()`.
+    pub(crate) fn wait_reached(&self) -> bool {
+        let mut s = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !s.reached {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            s = match self.cv.wait_timeout(s, deadline - now) {
+                Ok((g, _)) => g,
+                Err(_) => return false,
+            };
+        }
+        true
+    }
+
+    /// Releases the parked handshake thread and resets armed state.
+    pub(crate) fn release(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.armed = false;
+            s.released = true;
+            self.cv.notify_all();
+        }
+    }
+}
+
 pub struct Router<S> {
     routes: Vec<Entry<S>>,
     layouts: Vec<Layout<S>>,
     body_limit: usize,
+    pub(crate) omit_log_paths: bool,
     origin_policy: OriginPolicy,
     host_policy: HostPolicy,
     hsts: Option<bool>,
     channels: Vec<ChanEntry<S>>,
     hub: Arc<Hub>,
+    public_ws_frame_limit: usize,
+    private_ws_frame_limit: usize,
     access: Option<Arc<Access>>,
     flash: Option<Arc<FlashSetup>>,
     error_pages: ErrorPages,
+    error_formatter: Option<ErrorFormatter>,
     trusted_proxies: Vec<std::net::IpAddr>,
     session_check: Option<SessionCheck<S>>,
     second_factor_gate: Option<u64>,
+    events_pre_lock_barrier: Option<Arc<EventsPreLockBarrier>>,
 }
 
 impl<S> Router<S> {
@@ -227,14 +335,20 @@ impl<S> Router<S> {
             routes: Vec::new(),
             layouts: Vec::new(),
             body_limit: pure::DEFAULT_BODY_LIMIT,
+            omit_log_paths: false,
             origin_policy: OriginPolicy::SameOrigin,
             host_policy: HostPolicy::Local,
             hsts: None,
             channels: Vec::new(),
             push_config: default_push_config(),
+            public_event_limit: None,
+            private_event_limit: None,
+            public_ws_frame_limit: ws::MAX_CLIENT_MESSAGE,
+            private_ws_frame_limit: ws::MAX_CLIENT_MESSAGE,
             access: None,
             flash: None,
             error_pages: ErrorPages::defaults(),
+            error_formatter: None,
             trusted_proxies: Vec::new(),
             session_check: None,
             second_factor_gate: None,
@@ -344,8 +458,38 @@ impl<S> RouterBuilder<S> {
         self
     }
 
+    /// Registers an opt-in typed HTTP error formatter for router error responses.
+    ///
+    /// Returning `Some(FormattedError)` replaces only `Content-Type` and `body`; the router
+    /// preserves status, `Allow`, `WWW-Authenticate`, `Cache-Control`, `Vary`, security
+    /// headers, HSTS, and `HEAD` semantics. Returning `None` keeps Cascabel's default error
+    /// response. Does not intercept `303` login redirects, RPC procedure replies, SSE/WS
+    /// in-band stream refusals, or unparsed wire-level rejections.
+    pub fn error_formatter(mut self, formatter: ErrorFormatter) -> RouterBuilder<S> {
+        self.error_formatter = Some(formatter);
+        self
+    }
+
     pub fn push_config(mut self, config: PushConfig) -> RouterBuilder<S> {
         self.push_config = config;
+        self
+    }
+
+    /// Sets distinct outbound event payload limits (JSON and hex byte lengths) for
+    /// public (`public_channel`) and private (`channel_for`) channels.
+    pub fn event_frame_limits(mut self, public_max_bytes: usize, private_max_bytes: usize) -> RouterBuilder<S> {
+        self.public_event_limit = Some(public_max_bytes);
+        self.private_event_limit = Some(private_max_bytes);
+        self
+    }
+
+    /// Sets distinct inbound WebSocket client frame limits on `/_cascabel/events` for
+    /// public (`public_channel`) and private (`channel_for`) streams. Each limit is
+    /// clamped by `ws::clamp_event_client_frame` (default `ws::MAX_CLIENT_MESSAGE`,
+    /// 4096 bytes; ceiling 65536 bytes).
+    pub fn ws_client_frame_limits(mut self, public_max_bytes: usize, private_max_bytes: usize) -> RouterBuilder<S> {
+        self.public_ws_frame_limit = ws::clamp_event_client_frame(public_max_bytes);
+        self.private_ws_frame_limit = ws::clamp_event_client_frame(private_max_bytes);
         self
     }
 
@@ -355,8 +499,10 @@ impl<S> RouterBuilder<S> {
         let mut builder = self;
         let mut sigs: Vec<ChanSig> = Vec::new();
         let mut partitioned: Vec<bool> = Vec::new();
+        let mut private_channels: Vec<bool> = Vec::new();
         for entry in builder.channels.iter() {
             partitioned.push(matches!(entry.guard, Some((_, Audience::Tenant))));
+            private_channels.push(entry.guard.is_some());
             for seen in sigs.iter() {
                 if seen.name().as_bytes() == entry.sig.name().as_bytes() {
                     panic!("duplicate channel {}", String::from_utf8_lossy(seen.name().as_bytes()));
@@ -368,22 +514,35 @@ impl<S> RouterBuilder<S> {
             let path = String::from_utf8_lossy(client_expr::wire::EVENTS_PATH).to_string();
             builder = builder.add(Method::Get, path, Endpoint::Events);
         }
-        let hub = Arc::new(Hub::partitioned(sigs, partitioned, builder.push_config, epoch_now()));
+        let hub = Arc::new(Hub::partitioned_with_limits(
+            sigs,
+            partitioned,
+            private_channels,
+            builder.public_event_limit,
+            builder.private_event_limit,
+            builder.push_config,
+            epoch_now(),
+        ));
         Router {
             routes: builder.routes,
             layouts: builder.layouts,
             body_limit: builder.body_limit,
+            omit_log_paths: builder.omit_log_paths,
             origin_policy: builder.origin_policy,
             host_policy: builder.host_policy,
             hsts: builder.hsts,
             channels: builder.channels,
             hub,
+            public_ws_frame_limit: builder.public_ws_frame_limit,
+            private_ws_frame_limit: builder.private_ws_frame_limit,
             access: builder.access,
             flash: builder.flash,
             error_pages: builder.error_pages,
+            error_formatter: builder.error_formatter,
             trusted_proxies: builder.trusted_proxies,
             session_check: builder.session_check,
             second_factor_gate: builder.second_factor_gate,
+            events_pre_lock_barrier: None,
         }
     }
 }
@@ -623,6 +782,194 @@ struct ErrorFormat {
     negotiated_accept: bool,
 }
 
+/// The default representation selected for an HTTP error response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorMedia {
+    /// HTML error document (`text/html; charset=utf-8`).
+    Html,
+    /// JSON error body (`application/json`).
+    Json,
+    /// Plain-text error body (`text/plain; charset=utf-8`) for unmapped client statuses.
+    Text,
+}
+
+/// Generic framework classification of an HTTP error passed to an opt-in formatter.
+/// Distinct from `cascabel_flash::ErrorKind`, which covers only the eight HTML error pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpErrorKind {
+    NotFound,
+    MethodNotAllowed,
+    InvalidInput,
+    UnsupportedMediaType,
+    NotAcceptable,
+    MisdirectedRequest,
+    PayloadTooLarge,
+    TooManyRequests,
+    Conflict,
+    Unauthorized,
+    Forbidden,
+    Internal,
+    Unavailable,
+    Other,
+}
+
+/// Read-only context passed to an opt-in [`ErrorFormatter`].
+///
+/// Carries only safe public metadata: never request headers, cookies, query strings,
+/// request bodies, or internal 5xx error details.
+pub struct ErrorContext<'a> {
+    pub status: u16,
+    pub kind: HttpErrorKind,
+    pub message: &'a str,
+    pub media: ErrorMedia,
+    pub negotiated_accept: bool,
+    pub method: &'a Method,
+    pub path: &'a str,
+}
+
+/// Custom error body and validated `Content-Type` returned by an opt-in [`ErrorFormatter`].
+///
+/// Fields are private so `content_type` is always a valid non-wildcard media type with no
+/// control bytes (CR/LF header injection is unrepresentable). The router preserves status,
+/// `Allow`, `WWW-Authenticate`, `Cache-Control`, `Vary`, security headers, HSTS, and `HEAD`
+/// semantics.
+#[derive(Clone)]
+pub struct FormattedError {
+    content_type: HeaderValue,
+    body: Vec<u8>,
+}
+
+impl FormattedError {
+    /// Creates a custom error response body with a validated RFC 9110 media type.
+    ///
+    /// Returns `None` if `content_type` is empty, contains control bytes (CR/LF), is a
+    /// wildcard (`*/*`, `type/*`), or fails media-type syntax validation.
+    pub fn new(content_type: &str, body: Vec<u8>) -> Option<FormattedError> {
+        let trimmed = content_type.trim_matches(|c| c == ' ' || c == '\t');
+        let hv = HeaderValue::new(trimmed.as_bytes())?;
+        match http::parse_request_content_type(Some(trimmed)) {
+            RequestContentType::Valid(_) => Some(FormattedError { content_type: hv, body }),
+            RequestContentType::Missing
+            | RequestContentType::Wildcard
+            | RequestContentType::Malformed => None,
+        }
+    }
+
+    /// Convenience constructor for `application/json` error bodies built with `Json`.
+    pub fn json(json: &crate::json::Json) -> FormattedError {
+        FormattedError {
+            content_type: header_value("application/json"),
+            body: json.to_bytes(),
+        }
+    }
+
+    /// Convenience constructor for `text/plain; charset=utf-8` error bodies.
+    pub fn plain_text(text: &str) -> FormattedError {
+        FormattedError {
+            content_type: header_value("text/plain; charset=utf-8"),
+            body: text.as_bytes().to_vec(),
+        }
+    }
+
+    /// Convenience constructor for `text/html; charset=utf-8` error bodies.
+    pub fn html(markup: Html) -> FormattedError {
+        FormattedError {
+            content_type: header_value("text/html; charset=utf-8"),
+            body: markup.into_bytes(),
+        }
+    }
+
+    pub fn content_type(&self) -> &HeaderValue {
+        &self.content_type
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+/// Opt-in hook for formatting HTTP error bodies without replacing Cascabel's status,
+/// authentication challenges, caching headers, negotiation headers, or default HTML pages.
+///
+/// Return `Some(FormattedError)` to replace only `Content-Type` and body; return `None` to
+/// fall back to Cascabel's default error response.
+pub type ErrorFormatter = fn(&ErrorContext<'_>) -> Option<FormattedError>;
+
+fn http_error_kind(status: u16) -> HttpErrorKind {
+    match status {
+        400 | 422 => HttpErrorKind::InvalidInput,
+        401 => HttpErrorKind::Unauthorized,
+        403 => HttpErrorKind::Forbidden,
+        404 => HttpErrorKind::NotFound,
+        405 => HttpErrorKind::MethodNotAllowed,
+        406 => HttpErrorKind::NotAcceptable,
+        409 => HttpErrorKind::Conflict,
+        413 => HttpErrorKind::PayloadTooLarge,
+        415 => HttpErrorKind::UnsupportedMediaType,
+        421 => HttpErrorKind::MisdirectedRequest,
+        429 => HttpErrorKind::TooManyRequests,
+        503 => HttpErrorKind::Unavailable,
+        s if s >= 500 => HttpErrorKind::Internal,
+        _ => HttpErrorKind::Other,
+    }
+}
+
+fn error_media_for(status: u16, fmt: ErrorFormat) -> ErrorMedia {
+    if fmt.json {
+        ErrorMedia::Json
+    } else if status >= 500 || cascabel_flash::kind_of_status(status).is_some() {
+        ErrorMedia::Html
+    } else {
+        ErrorMedia::Text
+    }
+}
+
+fn safe_error_message<'a>(error: &'a Error, status: u16) -> &'a str {
+    if error.is_internal() || status >= 500 {
+        let kind = match cascabel_flash::kind_of_status(status) {
+            Some(kind) => kind,
+            None => cascabel_flash::ErrorKind::Internal,
+        };
+        return kind.explanation();
+    }
+    let text = error.client_text();
+    if !text.is_empty() {
+        text
+    } else {
+        match cascabel_flash::kind_of_status(status) {
+            Some(kind) => kind.explanation(),
+            None => http::reason_phrase(status),
+        }
+    }
+}
+
+pub(crate) fn apply_error_formatter(
+    formatter: ErrorFormatter,
+    res: &mut Response,
+    error: &Error,
+    fmt: ErrorFormat,
+    method: &Method,
+    path: &str,
+) {
+    let status = res.status;
+    let clean_path = match std::str::from_utf8(pure::path_part(path.as_bytes())) {
+        Ok(s) => s,
+        Err(_) => "",
+    };
+    let ctx = ErrorContext {
+        status,
+        kind: http_error_kind(status),
+        message: safe_error_message(error, status),
+        media: error_media_for(status, fmt),
+        negotiated_accept: fmt.negotiated_accept,
+        method,
+        path: clean_path,
+    };
+    if let Some(formatted) = formatter(&ctx) {
+        res.apply_formatted_error(formatted.content_type, formatted.body);
+    }
+}
+
 fn has_duplicate_content_type(request: &Request) -> bool {
     http::validate_content_type_header(&request.headers).is_err()
 }
@@ -704,6 +1051,16 @@ impl<S> Router<S> {
         &self.hub
     }
 
+    /// Maximum inbound WebSocket client frame payload bytes for public event streams.
+    pub fn public_ws_frame_limit(&self) -> usize {
+        self.public_ws_frame_limit
+    }
+
+    /// Maximum inbound WebSocket client frame payload bytes for private event streams.
+    pub fn private_ws_frame_limit(&self) -> usize {
+        self.private_ws_frame_limit
+    }
+
     /// §5.1 steps 3 to 5, then the procedure's own steps 6 to 9.
     fn call(&self, entry: &ProcEntry<S>, cx: &mut Cx, state: &RwLock<S>, l0: &Level0) -> Response {
         let parsed_ct = http::parse_request_content_type(cx.header("content-type"));
@@ -776,6 +1133,16 @@ impl<S> Router<S> {
         refusal: Option<&str>,
         subscription: Option<crate::push::Subscription>,
     ) -> Response {
+        self.stream_response_with_limit(upgrade, refusal, subscription, self.public_ws_frame_limit)
+    }
+
+    fn stream_response_with_limit(
+        &self,
+        upgrade: &Option<Upgrade>,
+        refusal: Option<&str>,
+        subscription: Option<crate::push::Subscription>,
+        max_client_frame: usize,
+    ) -> Response {
         let config = self.hub.config();
         let (mut response, preamble) = match upgrade {
             None => {
@@ -804,6 +1171,7 @@ impl<S> Router<S> {
             write_timeout_ms: config.write_timeout_ms,
             websocket: upgrade.clone(),
             ws_idle_ms: config.ws_idle_ms,
+            max_client_frame,
         }));
         response
     }
@@ -896,6 +1264,9 @@ impl<S> Router<S> {
                 None => None,
             },
         };
+        if let Some(barrier) = &self.events_pre_lock_barrier {
+            barrier.enter();
+        }
         let l1 = acquire_app(l0);
         let guard = match state.read() {
             Ok(guard) => guard,
@@ -904,6 +1275,34 @@ impl<S> Router<S> {
                 return Err(Error::internal("state lock poisoned"));
             }
         };
+        // Recheck session liveness and account epoch under `state.read()` so a revoking
+        // write holding `state.write()` cannot slip between `dispatch` and hub registration
+        // below. `access.live` is a leaf mutex; no I/O runs under the lock.
+        if let (Some(access), Some(prior)) = (&self.access, cx.identity_cloned()) {
+            let live = match access.identify(cx.request(), now_seconds()) {
+                Some(current) => {
+                    current.session_id == prior.session_id
+                        && current.nonce == prior.nonce
+                        && current.subject.principal() == prior.subject.principal()
+                        && current.subject.account() == prior.subject.account()
+                        && current.subject.role() == prior.subject.role()
+                }
+                None => false,
+            };
+            let epoch_ok = match (live, self.session_check) {
+                (true, Some(check)) => check(&*guard, prior.subject.principal(), prior.epoch()),
+                (true, None) => true,
+                (false, _) => false,
+            };
+            if !epoch_ok {
+                if live {
+                    access.revoke(&prior.nonce);
+                }
+                drop(guard);
+                release_app(l1);
+                return Ok(self.stream_response(&upgrade, Some("denied"), None));
+            }
+        }
         cx.set_event_cursor(self.hub.cursor_under(&l1).text());
         let mut account: Option<u64> = None;
         for &i in wanted.iter() {
@@ -927,11 +1326,22 @@ impl<S> Router<S> {
                 }
             }
         }
-        let subscription = self.hub.subscribe_with_as_under(&l1, &wanted, cursor, fmt, account);
+        // The verified listener and opaque session id, so a later write can end this stream
+        // by account-scoped membership (`EndStreams::of`), session-wide logout
+        // (`EndStreams::of_session`), or explicit epoch revocation (`EndStreams::of_revoked`).
+        let subject = cx.subject().map(|s| crate::push::StreamSubject::of(&s));
+        let session = cx.session_id();
+        let is_private_stream = wanted.iter().any(|&i| self.channels[i].guard.is_some());
+        let max_client_frame = if is_private_stream {
+            self.private_ws_frame_limit
+        } else {
+            self.public_ws_frame_limit
+        };
+        let subscription = self.hub.subscribe_session_under(&l1, &wanted, cursor, fmt, account, subject, session);
         drop(guard);
         release_app(l1);
         match subscription {
-            Some(subscription) => Ok(self.stream_response(&upgrade, None, Some(subscription))),
+            Some(subscription) => Ok(self.stream_response_with_limit(&upgrade, None, Some(subscription), max_client_frame)),
             None => Err(Error::new(503, "too many event streams")),
         }
     }
@@ -991,6 +1401,12 @@ impl<S> Router<S> {
     /// The access table of a secure router, if it has one.
     pub fn access(&self) -> Option<&Arc<Access>> {
         self.access.as_ref()
+    }
+
+    /// Test-only hook: installs a barrier between session identification in `dispatch`
+    /// and `state.read()` in `Router::events`. `None` in production.
+    pub(crate) fn set_events_pre_lock_barrier(&mut self, barrier: Option<Arc<EventsPreLockBarrier>>) {
+        self.events_pre_lock_barrier = barrier;
     }
 
     /// The CSRF token that this router's pages carry for the session in `cookie_header` (a
@@ -1068,16 +1484,27 @@ impl<S> Router<S> {
         Ok(())
     }
 
+    // Decide before dispatch so unmatched paths (404/405) and handler errors
+    // follow the same policy as successful requests on either listener.
+    pub(crate) fn request_log(&self, request: &Request) -> String {
+        if self.omit_log_paths {
+            format!("{} [redacted]", request.method.as_str())
+        } else {
+            crate::server::format_request_log(request)
+        }
+    }
+
     /// Handles one request against the state in `state`. HEAD is answered
     /// by GET routes; the caller leaves the body out.
     pub fn handle(&self, request: Request, state: &RwLock<S>) -> Response {
         let l0 = enter_root();
         let fmt = error_format_for(&request);
-        let line = crate::server::format_request_log(&request);
+        let req_meta = self.error_formatter.map(|_| (request.method.clone(), request.path.clone()));
+        let line = self.request_log(&request);
         let mut token: Option<String> = None;
         let mut response = match self.dispatch(request, state, &l0, &mut token, fmt) {
             Ok(response) => response,
-            Err(error) => self.error_response(&error, fmt, &line),
+            Err(error) => self.error_response(&error, fmt, req_meta, &line),
         };
         exit_root(l0);
         // A response that starts a session carries that session's token; one that ends it, none.
@@ -1100,15 +1527,19 @@ impl<S> Router<S> {
     }
 
     /// The answer to an error: the declared page of its kind (or JSON for API requests), or
-    /// its client text for a client status with no page. An internal error's detail goes to
-    /// the log, with the request's method and path only (no query, header or body).
-    fn error_response(&self, error: &Error, fmt: ErrorFormat, line: &str) -> Response {
+    /// its client text for a client status with no page, optionally shaped by the router's
+    /// `error_formatter`. An internal error's detail goes to the log only, with the request's
+    /// method and path (no query, header or body).
+    fn error_response(&self, error: &Error, fmt: ErrorFormat, req_meta: Option<(Method, String)>, line: &str) -> Response {
         if error.is_internal() {
             eprintln!("{}", error.log_line(line));
         }
         let mut res = Response::for_error(error, &self.error_pages, fmt.json);
         if fmt.negotiated_accept && res.is_cacheable_for_vary() {
             res = res.add_vary("Accept");
+        }
+        if let (Some(formatter), Some((method, path))) = (self.error_formatter, req_meta) {
+            apply_error_formatter(formatter, &mut res, error, fmt, &method, &path);
         }
         res
     }
@@ -1158,10 +1589,14 @@ impl<S> Router<S> {
                         Some(value) => value,
                         None => return Err(Error::internal("bad allow list")),
                     };
-                    let mut res = Response::for_error(&Error::new(405, "method not allowed"), &self.error_pages, fmt.json)
+                    let err = Error::new(405, "method not allowed");
+                    let mut res = Response::for_error(&err, &self.error_pages, fmt.json)
                         .header(HeaderName::Allow, value);
                     if fmt.negotiated_accept && res.is_cacheable_for_vary() {
                         res = res.add_vary("Accept");
+                    }
+                    if let Some(formatter) = self.error_formatter {
+                        apply_error_formatter(formatter, &mut res, &err, fmt, &request.method, &request.path);
                     }
                     return Ok(res);
                 }
@@ -1259,6 +1694,7 @@ impl<S> Router<S> {
         let client = crate::client_ip::client_ip(request.peer, &forwarded, &self.trusted_proxies);
         drop(forwarded);
         let mut cx = Cx::new(request, params);
+        cx.set_route(&route.pattern.text);
         cx.set_multipart_boundary(multipart_boundary);
         cx.set_client_ip(client);
         if let Some(access) = &self.access {

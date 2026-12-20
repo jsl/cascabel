@@ -243,6 +243,7 @@ fn make_sse_response(status: u16, preamble: &[u8], smuggle_te: bool, leak_hdr: b
         write_timeout_ms: 1000,
         websocket: None,
         ws_idle_ms: 1000,
+        max_client_frame: 0,
     }));
     r
 }

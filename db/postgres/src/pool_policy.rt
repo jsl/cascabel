@@ -1,0 +1,513 @@
+//! Pure connection-reuse and commit/protocol-error disposition policy for `PgConn` and `PgPool`.
+//! Plain Rattle, no IO. Checked by the verified build (`//db/postgres:db_postgres_wire`).
+//!
+//! Safety-critical decisions shared with the compiled shell (`db/postgres/shell/src/{conn,pool}.rs`)
+//! so the real adapter path executes these proved total functions directly rather than duplicating
+//! hand-written boolean checks:
+//!
+//! - `is_idle_clean`: true iff `!broken && !tainted && !in_tx && wire_status == b'I' (73)`.
+//! - `reuse_disposition`: returns `Discard` for any broken, tainted, closed-pool,
+//!   mode-mismatched, or disabled-idle-TTL session; returns `RollbackThenRecheck` for an eligible
+//!   session still inside a transaction or not at `ReadyForQuery` `'I'`; returns `Reuse` if and
+//!   only if all seven cleanliness and eligibility guards hold.
+//! - `commit_error_disposition`: returns `Reuse` iff `COMMIT` completed with no error, valid
+//!   `COMMIT` command tag, healthy wire, and `ReadyForQuery` `'I'`; any error or ambiguity ALWAYS
+//!   yields `Discard` (never `Reuse`, never `RollbackThenRecheck`, zero auto-retry).
+//! - `protocol_error_taints`: true iff `error` is `DbError::Io` or `DbError::Corrupt`.
+//! - `acquire_disposition`: total precedence policy for `PgPool::acquire` (shutdown > deadline
+//!   expiry > idle handoff > open new > reject queue full > wait).
+//! - `post_open_disposition`: total precedence policy right after `open_session_with_deadline`
+//!   returns `Ok(conn)` (shutdown > deadline expiry > corrupt/dirty > handoff).
+//! - `apply_counter_step`, `waiter_enter`, `waiter_leave`: bounded occupancy and waiter-queue
+//!   transition functions proving cap preservation, conservation, and underflow freedom.
+//!
+//! What this module does NOT prove: socket I/O, `Mutex`/`Condvar` fairness or scheduling,
+//! `Instant` monotonicity, or PostgreSQL server semantics. Those stay in `db/postgres/shell`.
+
+use db_query::DbError;
+
+/// `ReadyForQuery` status byte for an idle session outside any transaction (`'I'`).
+pub const STATUS_IDLE: u8 = 73;
+
+/// Disposition for a pooled PostgreSQL session at release, checkout, or commit completion.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum ReuseAction {
+    /// Clean, idle, matching mode, and eligible for the pool idle list.
+    Reuse,
+    /// Healthy and eligible, but still inside a transaction or not at `ReadyForQuery` `'I'`.
+    /// Callers must send `ROLLBACK` outside the pool mutex and re-evaluate `reuse_disposition`.
+    RollbackThenRecheck,
+    /// Must be tainted/closed (`Terminate`) and never returned to the idle list.
+    Discard,
+}
+
+/// True iff the session is neither broken nor tainted, not in a transaction, and idle (`'I'`).
+#[total]
+pub fn is_idle_clean(wire_status: u8, in_tx: bool, tainted: bool, broken: bool) -> bool
+    ensures {
+        result ≡ true ↔
+            (broken ≡ false) × (tainted ≡ false) × (in_tx ≡ false) × (wire_status ≡ 73)
+    }
+{
+    if broken || tainted || in_tx || wire_status != STATUS_IDLE {
+        false
+    } else {
+        true
+    }
+}
+
+/// Pure connection-reuse state-machine decision.
+///
+/// Safety properties proved for all inputs:
+/// 1. Any `broken`, `tainted`, `pool_closed`, `!mode_matches`, or `!idle_ttl_positive` input
+///    ALWAYS yields `Discard`.
+/// 2. `Reuse` is returned if and only if `!broken && !tainted && !pool_closed && mode_matches &&
+///    idle_ttl_positive && !in_tx && wire_status == b'I'`.
+/// 3. An otherwise eligible session with `in_tx == true` or `wire_status != b'I'` ALWAYS yields
+///    `RollbackThenRecheck` (never `Reuse`).
+#[total]
+pub fn reuse_disposition(
+    wire_status: u8,
+    in_tx: bool,
+    tainted: bool,
+    broken: bool,
+    pool_closed: bool,
+    mode_matches: bool,
+    idle_ttl_positive: bool,
+) -> ReuseAction
+    ensures {
+        (broken ≡ true → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (tainted ≡ true → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (pool_closed ≡ true → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (mode_matches ≡ false → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (idle_ttl_positive ≡ false → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (result ≡ types.pool_policy-ReuseAction.Reuse ↔
+            (broken ≡ false) × (tainted ≡ false) × (pool_closed ≡ false)
+            × (mode_matches ≡ true) × (idle_ttl_positive ≡ true)
+            × (in_tx ≡ false) × (wire_status ≡ 73))
+        × ((broken ≡ false) × (tainted ≡ false) × (pool_closed ≡ false)
+            × (mode_matches ≡ true) × (idle_ttl_positive ≡ true)
+            × (in_tx ≡ true)
+            → result ≡ types.pool_policy-ReuseAction.RollbackThenRecheck)
+        × ((broken ≡ false) × (tainted ≡ false) × (pool_closed ≡ false)
+            × (mode_matches ≡ true) × (idle_ttl_positive ≡ true)
+            × (specs.is_idle_status wire_status ≡ false)
+            → result ≡ types.pool_policy-ReuseAction.RollbackThenRecheck)
+    }
+{
+    if broken || tainted || pool_closed || !mode_matches || !idle_ttl_positive {
+        ReuseAction::Discard
+    } else if in_tx || wire_status != STATUS_IDLE {
+        ReuseAction::RollbackThenRecheck
+    } else {
+        ReuseAction::Reuse
+    }
+}
+
+/// Disposition after attempting `COMMIT`. Any error, unexpected/missing tag, broken wire, or
+/// non-`'I'` `ReadyForQuery` status ALWAYS yields `Discard` (zero auto-retry; never `Reuse` or
+/// `RollbackThenRecheck`).
+#[total]
+pub fn commit_error_disposition(
+    err_present: bool,
+    tag_ok: bool,
+    wire_status: u8,
+    broken: bool,
+) -> ReuseAction
+    ensures {
+        (err_present ≡ true → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (tag_ok ≡ false → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (broken ≡ true → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (specs.is_idle_status wire_status ≡ false → result ≡ types.pool_policy-ReuseAction.Discard)
+        × (result ≡ types.pool_policy-ReuseAction.Reuse ↔
+            (err_present ≡ false) × (tag_ok ≡ true) × (broken ≡ false) × (wire_status ≡ 73))
+    }
+{
+    if err_present || !tag_ok || broken || wire_status != STATUS_IDLE {
+        ReuseAction::Discard
+    } else {
+        ReuseAction::Reuse
+    }
+}
+
+/// True iff `error` is a transport/protocol failure (`Io` or `Corrupt`) that must taint the
+/// session so it is never returned to a `PgPool`.
+#[total]
+pub fn protocol_error_taints(error: &DbError) -> bool
+    ensures { result ≡ specs.is_protocol_error error.now }
+{
+    match error {
+        DbError::Io(_) => true,
+        DbError::Corrupt(_) => true,
+        _ => false,
+    }
+}
+
+/// Disposition for the queue/slot acquisition decision inside `PgPool::acquire`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum AcquireAction {
+    /// Pool is closed; abort immediately with `DbError::Closed`.
+    ReturnClosed,
+    /// Pool is open and the monotonic checkout deadline has expired; return `DbError::Timeout`.
+    ReturnTimeout,
+    /// A clean, non-expired idle session is available; hand it off immediately.
+    TakeIdle,
+    /// No idle session is available and `active + opening < max_conns`; reserve an opening slot.
+    OpenNew,
+    /// At capacity, caller is not yet queued, and `waiters >= max_waiters`; reject immediately.
+    RejectQueueFull,
+    /// At capacity and either already waiting or below `max_waiters`; wait on the queue condvar.
+    Wait,
+}
+
+/// Pure slot/queue acquisition policy for `PgPool::acquire`.
+///
+/// Exact precedence (strictly ordered):
+/// 1. `pool_closed == true` -> `ReturnClosed` (overrides expiry, idle, open, queue-full, wait).
+/// 2. `!pool_closed && deadline_expired` -> `ReturnTimeout` (impossible to take idle or open
+///    after observed expiry).
+/// 3. `!pool_closed && !deadline_expired && has_idle` -> `TakeIdle`.
+/// 4. `!pool_closed && !deadline_expired && !has_idle && active_plus_opening < max_conns` -> `OpenNew`.
+/// 5. `!pool_closed && !deadline_expired && !has_idle && active_plus_opening >= max_conns &&
+///    !already_waiting && waiters >= max_waiters` -> `RejectQueueFull`.
+/// 6. Otherwise -> `Wait`.
+#[total]
+pub fn acquire_disposition(
+    pool_closed: bool,
+    deadline_expired: bool,
+    has_idle: bool,
+    active_plus_opening: u64,
+    max_conns: u64,
+    already_waiting: bool,
+    waiters: u64,
+    max_waiters: u64,
+) -> AcquireAction
+    ensures matches_spec {
+        result ≡ specs.acquire_disposition_spec
+            pool_closed deadline_expired has_idle active_plus_opening max_conns
+            already_waiting waiters max_waiters
+    }
+    ensures closed {
+        result ≡ types.pool_policy-AcquireAction.ReturnClosed ↔ pool_closed ≡ true
+    }
+    ensures timeout {
+        result ≡ types.pool_policy-AcquireAction.ReturnTimeout ↔
+            (pool_closed ≡ false) × (deadline_expired ≡ true)
+    }
+    ensures take_idle {
+        result ≡ types.pool_policy-AcquireAction.TakeIdle ↔
+            (pool_closed ≡ false) × (deadline_expired ≡ false) × (has_idle ≡ true)
+    }
+    ensures open_new {
+        result ≡ types.pool_policy-AcquireAction.OpenNew ↔
+            (pool_closed ≡ false) × (deadline_expired ≡ false) × (has_idle ≡ false)
+            × (active_plus_opening < max_conns)
+    }
+    ensures reject_full {
+        result ≡ types.pool_policy-AcquireAction.RejectQueueFull ↔
+            (pool_closed ≡ false) × (deadline_expired ≡ false) × (has_idle ≡ false)
+            × (max_conns ≤ active_plus_opening) × (already_waiting ≡ false)
+            × (max_waiters ≤ waiters)
+    }
+    ensures wait_already {
+        (pool_closed ≡ false) × (deadline_expired ≡ false) × (has_idle ≡ false)
+            × (max_conns ≤ active_plus_opening) × (already_waiting ≡ true)
+            → result ≡ types.pool_policy-AcquireAction.Wait
+    }
+    ensures wait_room {
+        (pool_closed ≡ false) × (deadline_expired ≡ false) × (has_idle ≡ false)
+            × (max_conns ≤ active_plus_opening) × (waiters < max_waiters)
+            → result ≡ types.pool_policy-AcquireAction.Wait
+    }
+{
+    if pool_closed {
+        AcquireAction::ReturnClosed
+    } else if deadline_expired {
+        AcquireAction::ReturnTimeout
+    } else if has_idle {
+        AcquireAction::TakeIdle
+    } else if active_plus_opening < max_conns {
+        AcquireAction::OpenNew
+    } else if !already_waiting && waiters >= max_waiters {
+        AcquireAction::RejectQueueFull
+    } else {
+        AcquireAction::Wait
+    }
+}
+
+/// Disposition right after `PgConn::open_session_with_deadline` returns `Ok(conn)`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum PostOpenAction {
+    /// Pool closed while opening; discard session and return `DbError::Closed`.
+    ReturnClosedDiscard,
+    /// Monotonic deadline expired before handoff; never hand off a late lease.
+    ReturnTimeoutDiscard,
+    /// Newly opened session is not idle-clean or wrong mode; discard and return error.
+    ReturnCorruptDiscard,
+    /// Pool open, deadline not expired, and session is idle-clean; hand off lease.
+    HandOff,
+}
+
+/// Pure post-open handoff policy for `PgPool::acquire` (`Slot::NeedOpen`).
+///
+/// Exact precedence:
+/// 1. `pool_closed == true` -> `ReturnClosedDiscard` (never `HandOff`).
+/// 2. `!pool_closed && deadline_expired` -> `ReturnTimeoutDiscard` (impossible handoff after
+///    observed expiry).
+/// 3. `!pool_closed && !deadline_expired && !conn_idle_clean` -> `ReturnCorruptDiscard`.
+/// 4. `HandOff` iff `!pool_closed && !deadline_expired && conn_idle_clean`.
+#[total]
+pub fn post_open_disposition(
+    pool_closed: bool,
+    deadline_expired: bool,
+    conn_idle_clean: bool,
+) -> PostOpenAction
+    ensures matches_spec {
+        result ≡ specs.post_open_disposition_spec pool_closed deadline_expired conn_idle_clean
+    }
+    ensures closed {
+        result ≡ types.pool_policy-PostOpenAction.ReturnClosedDiscard ↔ pool_closed ≡ true
+    }
+    ensures timeout {
+        result ≡ types.pool_policy-PostOpenAction.ReturnTimeoutDiscard ↔
+            (pool_closed ≡ false) × (deadline_expired ≡ true)
+    }
+    ensures corrupt {
+        result ≡ types.pool_policy-PostOpenAction.ReturnCorruptDiscard ↔
+            (pool_closed ≡ false) × (deadline_expired ≡ false) × (conn_idle_clean ≡ false)
+    }
+    ensures handoff {
+        result ≡ types.pool_policy-PostOpenAction.HandOff ↔
+            (pool_closed ≡ false) × (deadline_expired ≡ false) × (conn_idle_clean ≡ true)
+    }
+{
+    if pool_closed {
+        PostOpenAction::ReturnClosedDiscard
+    } else if deadline_expired {
+        PostOpenAction::ReturnTimeoutDiscard
+    } else if !conn_idle_clean {
+        PostOpenAction::ReturnCorruptDiscard
+    } else {
+        PostOpenAction::HandOff
+    }
+}
+
+/// Bounded occupancy counters for one `PgPool` sub-pool role.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct PoolCounters {
+    pub in_use: u64,
+    pub opening: u64,
+    pub idle: u64,
+}
+
+/// Single-step occupancy transition for one `PgPool` sub-pool role.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum CounterStep {
+    /// Hand off one clean idle session (`idle - 1`, `in_use + 1`).
+    TakeIdle,
+    /// Reserve one opening slot when total occupancy is below `max_conns` (`opening + 1`).
+    ReserveOpen,
+    /// Promote a newly opened clean session to an active lease (`opening - 1`, `in_use + 1`).
+    OpenToInUse,
+    /// Return a newly opened clean session to idle after deadline expiry (`opening - 1`, `idle + 1`).
+    OpenToIdle,
+    /// Discard a failed, closed, or corrupt opening slot (`opening - 1`).
+    OpenDiscard,
+    /// Return a clean released lease to idle (`in_use - 1`, `idle + 1`).
+    ReleaseToIdle,
+    /// Discard a dirty, expired, or closed released lease (`in_use - 1`).
+    ReleaseDiscard,
+    /// Drop or evict one idle session (`idle - 1`).
+    EvictIdle,
+}
+
+/// Applies one bounded occupancy transition, returning `None` if the input violates the cap
+/// invariant or the transition precondition.
+#[total]
+pub fn apply_counter_step(
+    c: PoolCounters,
+    max_conns: u64,
+    step: CounterStep,
+) -> Option<PoolCounters>
+    ensures matches_spec {
+        result ≡ specs.counter_step_spec c max_conns step
+    }
+    ensures bounded {
+        (next : types.pool_policy-PoolCounters) → result ≡ Some next →
+            next.in_use + next.opening + next.idle ≤ max_conns
+    }
+    ensures take_idle {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.TakeIdle →
+            result ≡ Some next →
+            (next.in_use ≡ c.in_use + 1) × (next.opening ≡ c.opening) × (next.idle + 1 ≡ c.idle)
+            × (next.in_use + next.opening + next.idle ≡ c.in_use + c.opening + c.idle)
+    }
+    ensures reserve_open {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.ReserveOpen →
+            result ≡ Some next →
+            (next.in_use ≡ c.in_use) × (next.opening ≡ c.opening + 1) × (next.idle ≡ c.idle)
+            × (next.in_use + next.opening ≤ max_conns)
+    }
+    ensures open_to_in_use {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.OpenToInUse →
+            result ≡ Some next →
+            (next.in_use ≡ c.in_use + 1) × (next.opening + 1 ≡ c.opening) × (next.idle ≡ c.idle)
+            × (next.in_use + next.opening ≡ c.in_use + c.opening)
+            × (next.in_use + next.opening + next.idle ≡ c.in_use + c.opening + c.idle)
+    }
+    ensures open_to_idle {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.OpenToIdle →
+            result ≡ Some next →
+            (next.in_use ≡ c.in_use) × (next.opening + 1 ≡ c.opening) × (next.idle ≡ c.idle + 1)
+            × (next.in_use + next.opening + next.idle ≡ c.in_use + c.opening + c.idle)
+    }
+    ensures open_discard {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.OpenDiscard →
+            result ≡ Some next →
+            (next.in_use ≡ c.in_use) × (next.opening + 1 ≡ c.opening) × (next.idle ≡ c.idle)
+            × (next.in_use + next.opening + 1 ≡ c.in_use + c.opening)
+    }
+    ensures release_to_idle {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.ReleaseToIdle →
+            result ≡ Some next →
+            (next.in_use + 1 ≡ c.in_use) × (next.opening ≡ c.opening) × (next.idle ≡ c.idle + 1)
+            × (next.in_use + next.opening + next.idle ≡ c.in_use + c.opening + c.idle)
+    }
+    ensures release_discard {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.ReleaseDiscard →
+            result ≡ Some next →
+            (next.in_use + 1 ≡ c.in_use) × (next.opening ≡ c.opening) × (next.idle ≡ c.idle)
+            × (next.in_use + next.opening + next.idle + 1 ≡ c.in_use + c.opening + c.idle)
+    }
+    ensures evict_idle {
+        (next : types.pool_policy-PoolCounters) →
+            step ≡ types.pool_policy-CounterStep.EvictIdle →
+            result ≡ Some next →
+            (next.in_use ≡ c.in_use) × (next.opening ≡ c.opening) × (next.idle + 1 ≡ c.idle)
+            × (next.in_use + next.opening + next.idle + 1 ≡ c.in_use + c.opening + c.idle)
+    }
+{
+    if c.in_use > max_conns
+        || c.opening > max_conns - c.in_use
+        || c.idle > max_conns - c.in_use - c.opening
+    {
+        None
+    } else {
+        let total = c.in_use + c.opening + c.idle;
+        match step {
+            CounterStep::TakeIdle => {
+                if c.idle == 0 {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use + 1, opening: c.opening, idle: c.idle - 1 })
+                }
+            }
+            CounterStep::ReserveOpen => {
+                if total >= max_conns {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use, opening: c.opening + 1, idle: c.idle })
+                }
+            }
+            CounterStep::OpenToInUse => {
+                if c.opening == 0 {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use + 1, opening: c.opening - 1, idle: c.idle })
+                }
+            }
+            CounterStep::OpenToIdle => {
+                if c.opening == 0 {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use, opening: c.opening - 1, idle: c.idle + 1 })
+                }
+            }
+            CounterStep::OpenDiscard => {
+                if c.opening == 0 {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use, opening: c.opening - 1, idle: c.idle })
+                }
+            }
+            CounterStep::ReleaseToIdle => {
+                if c.in_use == 0 {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use - 1, opening: c.opening, idle: c.idle + 1 })
+                }
+            }
+            CounterStep::ReleaseDiscard => {
+                if c.in_use == 0 {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use - 1, opening: c.opening, idle: c.idle })
+                }
+            }
+            CounterStep::EvictIdle => {
+                if c.idle == 0 {
+                    None
+                } else {
+                    Some(PoolCounters { in_use: c.in_use, opening: c.opening, idle: c.idle - 1 })
+                }
+            }
+        }
+    }
+}
+
+/// Admits a new waiter iff `!already_waiting && waiters < max_waiters`, preserving
+/// `next <= max_waiters` with zero overflow.
+#[total]
+pub fn waiter_enter(already_waiting: bool, waiters: u64, max_waiters: u64) -> Option<u64>
+    ensures matches_spec {
+        result ≡ specs.waiter_enter_spec already_waiting waiters max_waiters
+    }
+    ensures admit {
+        (already_waiting ≡ false) × (waiters < max_waiters) → result ≡ Some (waiters + 1)
+    }
+    ensures reject_already {
+        already_waiting ≡ true → result ≡ None
+    }
+    ensures reject_full {
+        max_waiters ≤ waiters → result ≡ None
+    }
+    ensures bound {
+        (next : ℕ) → result ≡ Some next → (next ≡ waiters + 1) × (next ≤ max_waiters)
+    }
+{
+    if already_waiting || waiters >= max_waiters {
+        None
+    } else {
+        Some(waiters + 1)
+    }
+}
+
+/// Removes one waiter when `waiters > 0`, returning `None` on zero to prevent underflow.
+#[total]
+pub fn waiter_leave(waiters: u64) -> Option<u64>
+    ensures matches_spec {
+        result ≡ specs.waiter_leave_spec waiters
+    }
+    ensures leave {
+        0 < waiters → result ≡ Some (waiters - 1)
+    }
+    ensures empty {
+        waiters ≡ 0 → result ≡ None
+    }
+    ensures dec {
+        (next : ℕ) → result ≡ Some next → next + 1 ≡ waiters
+    }
+{
+    if waiters == 0 {
+        None
+    } else {
+        Some(waiters - 1)
+    }
+}

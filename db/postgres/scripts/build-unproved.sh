@@ -8,7 +8,7 @@
 #
 # RATTLE          the compiler (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle)
 # RATTLE_LIBRARY  the library folder (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/library)
-# ONLY            build only this binary (pg_check or pg_example)
+# ONLY            build only this binary (pg_check, pg_example, or pg_pool_example)
 # PG_DIR          the db/postgres folder to build from (default: this script's)
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -47,4 +47,8 @@ fi
 if [ "$only" = all ] || [ "$only" = pg_example ]; then
     build pg_example "$here/examples/minimal.rs" core,std,db_schema,db_query,db_runtime,db_postgres
     echo "built $out/pg_example"
+fi
+if [ "$only" = all ] || [ "$only" = pg_pool_example ]; then
+    build pg_pool_example "$here/examples/pool.rs" core,std,db_schema,db_query,db_postgres
+    echo "built $out/pg_pool_example"
 fi

@@ -1,11 +1,17 @@
 -- Specs for crate `db_postgres_wire`. Contracts in src/*.rt name these as `specs.NAME`.
--- DRAFTED, NOT CHECKED: no verified build of this crate has been run (PROOF-STATUS.md), so
--- neither these definitions nor the clauses that name them have been elaborated.
 -- Bytes are natural numbers below 256; byte strings are `List ℕ`.
 
 from Prim.Native.Nat use suc, zero
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from RattleGenerated.Prelude use
-    List, [], ℕ, ◌%◌, ◌/◌, ◌∷◌
+    List, None, Option, Some, [], ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌
+from Rattle.db_query.types use error-DbError
+from Rattle.db_postgres_wire.types use
+    pool_policy-AcquireAction,
+    pool_policy-CounterStep,
+    pool_policy-PoolCounters,
+    pool_policy-PostOpenAction
 
 -- `v` (below 2^32) as four big-endian bytes.
 abbrev pub be32 : ℕ → List ℕ
@@ -14,3 +20,110 @@ be32 v = (v / 16777216) ∷ ((v / 65536) % 256) ∷ ((v / 256) % 256) ∷ (v % 2
 -- `v` (below 2^16) as two big-endian bytes.
 abbrev pub be16 : ℕ → List ℕ
 be16 v = (v / 256) ∷ (v % 256) ∷ []
+
+-- True iff `b` is PostgreSQL's `ReadyForQuery` idle status byte (`'I'`, 73).
+abbrev pub is_idle_status : ℕ → Bool
+is_idle_status b = eqb b 73
+
+-- True for `DbError::Io` and `DbError::Corrupt` (protocol/transport errors that taint a session).
+abbrev pub is_protocol_error : error-DbError → Bool
+is_protocol_error (error-DbError.Io s) = true
+is_protocol_error (error-DbError.Corrupt s) = true
+is_protocol_error e = false
+
+-- Exact precedence specification for `pool_policy::acquire_disposition`:
+-- shutdown > deadline expiry > idle handoff > open new > reject queue full > wait.
+abbrev pub acquire_disposition_spec :
+    Bool → Bool → Bool → ℕ → ℕ → Bool → ℕ → ℕ → pool_policy-AcquireAction
+acquire_disposition_spec
+    pool_closed deadline_expired has_idle active_plus_opening max_conns already_waiting waiters max_waiters =
+  cond pool_closed
+    pool_policy-AcquireAction.ReturnClosed
+    (cond deadline_expired
+      pool_policy-AcquireAction.ReturnTimeout
+      (cond has_idle
+        pool_policy-AcquireAction.TakeIdle
+        (cond (ltb active_plus_opening max_conns)
+          pool_policy-AcquireAction.OpenNew
+          (cond (not already_waiting && leb max_waiters waiters)
+            pool_policy-AcquireAction.RejectQueueFull
+            pool_policy-AcquireAction.Wait))))
+
+-- Exact precedence specification for `pool_policy::post_open_disposition`:
+-- shutdown > deadline expiry > corrupt/dirty > handoff.
+abbrev pub post_open_disposition_spec :
+    Bool → Bool → Bool → pool_policy-PostOpenAction
+post_open_disposition_spec pool_closed deadline_expired conn_idle_clean =
+  cond pool_closed
+    pool_policy-PostOpenAction.ReturnClosedDiscard
+    (cond deadline_expired
+      pool_policy-PostOpenAction.ReturnTimeoutDiscard
+      (cond conn_idle_clean
+        pool_policy-PostOpenAction.HandOff
+        pool_policy-PostOpenAction.ReturnCorruptDiscard))
+
+-- Total live + opening occupancy.
+abbrev pub pool_total : pool_policy-PoolCounters → ℕ
+pool_total c = c.in_use + c.opening + c.idle
+
+-- Active + opening occupancy.
+abbrev pub pool_active_opening : pool_policy-PoolCounters → ℕ
+pool_active_opening c = c.in_use + c.opening
+
+-- Single-step bounded counter transition helper (assumes input already satisfies `pool_total c ≤ max_conns`).
+abbrev pub counter_step_unchecked :
+    pool_policy-PoolCounters → ℕ → pool_policy-CounterStep → Option pool_policy-PoolCounters
+counter_step_unchecked c max_conns pool_policy-CounterStep.TakeIdle =
+  cond (eqb c.idle 0)
+    None
+    (Some (record { in_use = c.in_use + 1; opening = c.opening; idle = c.idle - 1 }))
+counter_step_unchecked c max_conns pool_policy-CounterStep.ReserveOpen =
+  cond (leb max_conns (pool_total c))
+    None
+    (Some (record { in_use = c.in_use; opening = c.opening + 1; idle = c.idle }))
+counter_step_unchecked c max_conns pool_policy-CounterStep.OpenToInUse =
+  cond (eqb c.opening 0)
+    None
+    (Some (record { in_use = c.in_use + 1; opening = c.opening - 1; idle = c.idle }))
+counter_step_unchecked c max_conns pool_policy-CounterStep.OpenToIdle =
+  cond (eqb c.opening 0)
+    None
+    (Some (record { in_use = c.in_use; opening = c.opening - 1; idle = c.idle + 1 }))
+counter_step_unchecked c max_conns pool_policy-CounterStep.OpenDiscard =
+  cond (eqb c.opening 0)
+    None
+    (Some (record { in_use = c.in_use; opening = c.opening - 1; idle = c.idle }))
+counter_step_unchecked c max_conns pool_policy-CounterStep.ReleaseToIdle =
+  cond (eqb c.in_use 0)
+    None
+    (Some (record { in_use = c.in_use - 1; opening = c.opening; idle = c.idle + 1 }))
+counter_step_unchecked c max_conns pool_policy-CounterStep.ReleaseDiscard =
+  cond (eqb c.in_use 0)
+    None
+    (Some (record { in_use = c.in_use - 1; opening = c.opening; idle = c.idle }))
+counter_step_unchecked c max_conns pool_policy-CounterStep.EvictIdle =
+  cond (eqb c.idle 0)
+    None
+    (Some (record { in_use = c.in_use; opening = c.opening; idle = c.idle - 1 }))
+
+-- Exact specification for `pool_policy::apply_counter_step`.
+abbrev pub counter_step_spec :
+    pool_policy-PoolCounters → ℕ → pool_policy-CounterStep → Option pool_policy-PoolCounters
+counter_step_spec c max_conns step =
+  cond (leb (pool_total c) max_conns)
+    (counter_step_unchecked c max_conns step)
+    None
+
+-- Exact specification for `pool_policy::waiter_enter`.
+abbrev pub waiter_enter_spec : Bool → ℕ → ℕ → Option ℕ
+waiter_enter_spec already_waiting waiters max_waiters =
+  cond (already_waiting || leb max_waiters waiters)
+    None
+    (Some (waiters + 1))
+
+-- Exact specification for `pool_policy::waiter_leave`.
+abbrev pub waiter_leave_spec : ℕ → Option ℕ
+waiter_leave_spec waiters =
+  cond (eqb waiters 0)
+    None
+    (Some (waiters - 1))

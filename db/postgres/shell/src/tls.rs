@@ -29,7 +29,7 @@ use std::time::Duration;
 use cascabel_tls::{ClientConfig, Limits, TlsError, TlsStream};
 
 use crate::config::PgConfig;
-use crate::stream::{PgStream, PgTls};
+use crate::stream::{HandshakeError, PgStream, PgTls};
 
 /// Verifying TLS: roots required, chain and server name always checked.
 #[derive(Clone)]
@@ -77,17 +77,22 @@ impl PgStream for PgTlsStream {
     fn set_read_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
         self.inner.set_read_timeout(Some(timeout))
     }
+    fn set_write_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        self.inner.set_write_timeout(Some(timeout))
+    }
     fn encrypted(&self) -> bool {
         self.inner.is_encrypted()
     }
 }
 
 impl PgTls for PgTlsRoots {
-    fn handshake(&self, tcp: TcpStream, server_name: &str, timeout: Duration) -> Result<Box<dyn PgStream>, String> {
+    fn handshake(&self, tcp: TcpStream, server_name: &str, timeout: Duration) -> Result<Box<dyn PgStream>, HandshakeError> {
         let limits = Limits { handshake: timeout, io: timeout };
         match cascabel_tls::connect(tcp, &self.config, server_name, &limits) {
             Ok(inner) => Ok(Box::new(PgTlsStream { inner })),
-            Err(e) => Err(e.to_string()),
+            // cascabel_tls_pure::HANDSHAKE_TIMEOUT == 42 (tls/pure/src/lib.rt).
+            Err(e) if e.code == 42 => Err(HandshakeError::Timeout),
+            Err(e) => Err(HandshakeError::Other(e.to_string())),
         }
     }
 }

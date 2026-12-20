@@ -257,8 +257,11 @@ store.
 - **SCRAM channel binding** (`-PLUS`): needs a peer-certificate accessor in `cascabel_tls`
   (§2a).
 - **Client certificates** (TLS client authentication) and the system root store.
-- Connection pooling beyond `db_runtime`'s one-connection-per-thread, `LISTEN/NOTIFY`, `COPY`,
-  and cancellation of a running statement.
+- `LISTEN/NOTIFY`, `COPY`, and cancellation of a running statement.
+- Pooling for generic `db_runtime` `Backend`/`Connection` operations remains one connection per
+  thread; for native operations (`snapshot`, `read_page`, `lookup`, `insert_native`,
+  `guard_append`, `stage_versioned`), use the opt-in bounded `PgPool` (§"Bounded lease pooling
+  (`PgPool`)").
 - A bound on a whole result: each server message is bounded (`max_message_bytes`), the number
   of rows a query returns is not (use `Select.limit`).
 
@@ -323,6 +326,69 @@ live fixture directly, pass the path of pg_check to scripts/check-pages.sh.
 For manual testing, run tests/page.sql once in a fresh disposable PostgreSQL database before
 running pg_check --page-fixture with the usual live variables. The fixture
 uses the cbt_pages schema and must never be loaded in a production database.
+
+### Bounded lease pooling (`PgPool`)
+
+Use `PgPool::new(backend, PgPoolConfig { .. })` to bound and reuse PostgreSQL sessions for
+native operations (`snapshot`, `read_page`, `lookup`, `insert_native`, `guard_append`, and
+`stage_versioned`). Sessions are opened with `create = false`, so the schema must already exist.
+See [`examples/pool.rs`](examples/pool.rs) (built as `pg_pool_example` by
+`db/postgres/scripts/build-unproved.sh`).
+
+- **Separate read and write caps.** `max_read_conns` caps `ReadOnly` sessions and
+  `max_write_conns` caps `ReadWrite` sessions (`active + opening + idle <= cap` in each
+  sub-pool; max 128 per sub-pool, and at least one of the two must be non-zero). Setting either
+  cap to `0` refuses operations of that mode with `Misuse` without opening a connection. Read-only
+  and read-write authority never mix. `max_waiters` (up to 1024) bounds concurrent waiters per
+  sub-pool; callers beyond `max_waiters` receive `DbError::QueueFull` immediately.
+- **Monotonic checkout deadline (`acquire_timeout_ms`).** Each checkout sets one monotonic
+  `Instant` deadline spanning queue wait, TCP connect, SSLRequest/TLS handshake, startup/SCRAM
+  authentication, and session `set_config` setup through clean lease handoff. Socket read, write,
+  and handshake timeouts during open are clamped to the remaining time (no detached opener
+  threads). An expired waiter returns `DbError::Timeout` without taking a late-returned idle
+  slot or starting a new open (and notifies another waiter). Once startup and `set_config`
+  succeed, ordinary post-checkout read/write timeouts (`PgConfig::read_timeout_ms`) are restored
+  before the lease is returned. If a clean session finishes opening right at or after expiry,
+  the caller still receives `DbError::Timeout` (the clean session is kept idle when
+  `max_idle_ms > 0`, or discarded otherwise).
+- **Discard rules (`pool_policy.rt`).** A lease is returned to idle only when it is not broken,
+  not tainted, matches the sub-pool's mode, the pool is not closed (`shutdown()` or last `PgPool`
+  clone dropped), idle reuse is enabled (`max_idle_ms > 0`), and `ReadyForQuery` is `'I'` outside
+  any transaction. Eligible leases still inside a transaction attempt one `ROLLBACK` on return
+  and are reused only if rollback succeeds and leaves `'I'`. Idle entries older than
+  `max_idle_ms` are discarded on checkout; `max_idle_ms == 0` discards every lease immediately
+  without sending `ROLLBACK`. Protocol or decode errors (`Io`, `Corrupt`) taint and discard the
+  session.
+- **Unknown commit outcomes.** Any `COMMIT` error, missing or unexpected `COMMIT` command tag,
+  broken wire, or non-idle `ReadyForQuery` status discards the session immediately and **never
+  auto-retries**. Reconcile the outcome via durable application identity before issuing another
+  write.
+- **Additive contention telemetry (`PgPool::metrics()`).** Existing `PgPool::stats()` and
+  `PgPoolStats` are unchanged. For per-role contention and outcome visibility, call
+  `PgPool::metrics() -> PgPoolMetrics`, which returns `read` and `write` `PgPoolRoleMetrics`
+  (plus `PgPoolMetrics::total()` for saturating sums; `total().peak_waiters` is the sum of the
+  two independent role peaks, not a joint cross-role peak). No per-user or per-tenant data is
+  recorded. All durations (`queue_wait_ns`, `open_ns`) are in **nanoseconds** (`u64`) and all
+  cumulative counters use saturating arithmetic (`saturating_add`):
+  - `current_waiters` / `peak_waiters`: live waiter gauge and high-water mark per role.
+  - `wait_count`: acquisitions that entered the waiter queue, counted **at most once per
+    acquisition** even across multiple spurious wakeups or retries inside the acquire loop.
+  - `queue_wait_ns` vs `open_ns`: strictly separated. `queue_wait_ns` counts only queue wait
+    time; `open_ns` counts only TCP connect, SSLRequest/TLS handshake, authentication, and
+    initial `set_config` setup. Post-checkout SQL execution time is never included in either.
+  - `timeouts_queue` vs `timeouts_open`: queue expiries (including refusing a late slot) are
+    counted in `timeouts_queue`; expiries during session open/setup or at the post-open deadline
+    check are counted in `timeouts_open`. `wake_timed_out == timeouts_queue + timeouts_open`.
+  - Outcome conservation (for enabled roles with `max_*_conns > 0`):
+    `wake_idle_hit + wake_opened + wake_timed_out + wake_closed + rejects_queue_full +
+    open_errors` equals completed checkout attempts. At quiescence, `PgPool::stats()` matches:
+    `stats.wait_timeouts == read.wake_timed_out + write.wake_timed_out`,
+    `stats.waiter_rejects == read.rejects_queue_full + write.rejects_queue_full`,
+    `stats.reuses == read.wake_idle_hit + write.wake_idle_hit`, and
+    `stats.discards == read.discards + write.discards`.
+  - Shutdown semantics: acquisitions that observe a closed pool (immediately, while queued, or
+    when an in-flight open completes after shutdown) increment `wake_closed` and never
+    `wake_timed_out` or `open_errors`.
 
 ### Existing PostgreSQL relations
 
@@ -396,3 +462,133 @@ projection computation belong to the application.
 The disposable page fixture demonstrates two independent physical writers
 with barriers, equal-version competition, rollback on projection errors and
 a late failure in a multi-row pipeline. See tests/page.rs.
+
+### Guarded append and dependent insert
+
+Use guard_append() to open an optional READ COMMITTED transaction before
+the stream lock. The consuming lock_row method takes the same declaration
+as lookup and returns the guard plus the current typed row or a miss.
+An existing row stays locked FOR UPDATE through stage_versioned and commit
+or rollback. A miss reserves nothing. Use a database unique constraint to
+arbitrate claims. Recheck application preconditions under the locks. Never
+hold a guard while waiting on a user or remote service.
+
+Use a consistent application order for keyed rows across writers, followed
+by the stream, the primary projection and finally the dependent relation.
+Call stage_versioned on the guard to transfer ownership of the transaction.
+The ordinary stage_versioned entry point still needs no preliminary reads.
+PendingAppend::commit_with_insert consumes the pending transaction and
+commits exactly one additional typed row on a distinct relation. It uses
+the same schema and 1–32 column limits as insert_native. The caller supplies
+the row values. FirstIdentity remains limited to the primary projection.
+
+A failed lookup, append or dependent insert consumes its handle. No partial
+transaction can then be committed. Closing an uncommitted session discards
+its writes. A lost commit response remains ambiguous. Reconcile against
+durable state before deciding what to do next.
+
+### Two streams in one transaction
+
+Use AppendGuard::commit_pair when a primary append and its projection
+must commit with one DependentInsert and one CompanionAppend. The companion
+has a distinct UUID in the same log and namespace, an independent expected
+revision, and exactly one row at that revision plus one. Both streams use
+the primary VersionedRelation declaration. Only the primary projection
+changes. A consumer that requires a second projection cannot use this API.
+
+The guard acquires both advisory locks in ascending UUID byte order, then
+checks the primary head and writes the primary batch and projection. It
+inserts the dependent row before checking and appending the companion.
+A conflict on either head returns AppendError::Conflict and discards all
+writes. Database sequences can still advance. Keep application row locks
+in consistent order across writers, including writers using other clients.
+A successful return means COMMIT was acknowledged. The operation consumes
+the guard on every path and never automatically retries a lost reply.
+
+### Unprojected streams and two companion events
+
+Use AppendGuard::commit_event for one event without a projection. It
+consumes a CompanionAppend declaration, takes the stream advisory lock
+after prior row locks, checks the relation and appends at expected + 1.
+There is no generated identity result or dependent write.
+
+Use AppendGuard::commit_pair_two when the companion transition needs
+two events in the same transaction. Pass the same arguments as commit_pair
+and one final row with the same companion UUID and revision expected + 2.
+The first companion append must succeed before the second is sent. Either
+failure aborts the primary batch, projection, dependent insert and both
+companion events. Reconcile a lost commit response before further writes.
+
+### Preceding event and dependent cleanup
+
+AppendGuard::stage_after places a single companion event before the primary
+batch. The two streams share a log and a namespace. Their UUID locks are
+taken in key order. The companion has no projection. A stale or failed
+primary write rolls the companion back. The returned PendingAppend owns
+the transaction, just as for stage_versioned.
+
+PendingAppend::commit_with_cleanup removes rows from a separate ordinary
+two-column table. Declare a required UUID owner column and the other
+column with its type. The owner value always comes from the primary
+stream UUID. Pass the exact expected number of rows from zero through
+64. At most 65 matches are targeted. A mismatched count aborts the entire
+transaction. Use a dedicated relation without triggers, cascading effects
+or row security. Serialize ownership changes through the same guard and
+index the owner column. The row bound does not bound scan cost. An
+ambiguous commit still requires reconciliation by the application.
+
+### Three related events with two projections
+
+Use AppendGuard::commit_three when one transition ends two projected
+lifecycles and records a linking event in a third stream. Take the
+application's ownership locks with lock_row first. Supply one namespace
+and log, then a ProjectedCleanup, a CompanionAppend and a second
+ProjectedCleanup. Each event supplies its own key, expected revision
+and next row. All three keys must differ.
+
+The guard takes the three stream locks in UUID order. It appends events
+in argument order. Each outer event projects its state and removes an
+exact number of dependent rows owned by that event's key. The middle
+event has no projection. The five relations must be distinct. The
+two-column restrictions and zero through 64 row limit above apply to
+each cleanup independently. Use the same ownership and relation order
+in competing writers.
+
+A stale head, failed projection or incorrect cleanup count rolls back
+the whole transition. A lost commit response requires reconciliation
+of all three streams before another write. No automatic retry is made.
+
+### Multi-stream creation and pooled guarded reuse
+
+Use AppendGuard::create_three to create two projected streams, one
+dependent row and one final unprojected stream (expected 0) in one
+transaction. Use AppendGuard::create_linked to create one or two
+projected batches (with optional dependent rows), one unprojected
+companion stream (expected 0), and link them by appending to an existing
+source stream (expected >= 1) in the first projection relation.
+
+All guarded multi-stream methods are also exposed on PooledAppendGuard
+and PooledPendingAppend from PgPool::guard_append(), delegating to the
+same internal helpers and taking schema scope strictly from the leased
+connection. Healthy rollbacks and conflicts return the idle session to
+the pool; any commit error or protocol mismatch discards the lease and
+never auto-retries.
+
+Intentionally unsupported combinations fail closed with Misuse or
+Corrupt before commit (leaving no partial writes): duplicate stream keys
+within one call, duplicate table names across stream/projection/dependent
+relations (except create_linked's source updating the first projection
+relation), expected_rows > 64, mismatched cleanup row counts, and
+unprojected creation (expected 0) passed as create_linked's source.
+
+### Filtered projection snapshots
+
+Use ProjectionFilter with count_matching and read_matching on PgSnapshot
+or PooledSnapshot to query a trusted projection inside one pinned
+REPEATABLE READ READ ONLY snapshot. Every equality must hold; when
+contains_any is nonempty at least one JSONB containment (@>) test must
+also hold. All values are bound as binary parameters and all identifiers
+are validated as unqualified PostgreSQL names. Limits: 1..=8 equalities
+or 1..=16 JSONB alternatives (at least one predicate required), JSONB
+document length <= 4096 bytes, 0..=32 fields starting with a required
+UUID or Int8 order key, offset >= 0, and limit in 1..=64.

@@ -1157,6 +1157,47 @@ impl Response {
         self
     }
 
+    /// Replaces only `Content-Type` and `body`, keeping status and all other headers
+    /// (`Allow`, `WWW-Authenticate`, `Cache-Control`, `Vary`, CSP, HSTS, cookies, etc.).
+    /// If the formatted `Content-Type` has essence `text/html`, ensures `Content-Security-Policy`,
+    /// `Referrer-Policy`, and `X-Frame-Options` are present.
+    pub(crate) fn apply_formatted_error(&mut self, content_type: HeaderValue, body: Vec<u8>) {
+        let is_html = match std::str::from_utf8(content_type.as_bytes()) {
+            Ok(text) => matches!(parse_request_content_type(Some(text)), RequestContentType::Valid(ct) if ct.is_essence("text", "html")),
+            Err(_) => false,
+        };
+        let ct_name = crate::pure::header_name(HeaderName::ContentType);
+        let mut kept: Vec<(HeaderName, HeaderValue)> = Vec::with_capacity(self.headers.len() + 1);
+        let mut replaced = false;
+        for (name, val) in std::mem::take(&mut self.headers).into_iter() {
+            if crate::pure::header_name(name) == ct_name {
+                if !replaced {
+                    kept.push((HeaderName::ContentType, content_type.clone()));
+                    replaced = true;
+                }
+            } else {
+                kept.push((name, val));
+            }
+        }
+        if !replaced {
+            kept.push((HeaderName::ContentType, content_type));
+        }
+        self.headers = kept;
+        self.extra_headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        if is_html {
+            if self.header_named("content-security-policy").is_none() {
+                self.headers.push((HeaderName::ContentSecurityPolicy, value(HTML_CSP)));
+            }
+            if self.header_named("referrer-policy").is_none() {
+                self.headers.push((HeaderName::ReferrerPolicy, value("strict-origin-when-cross-origin")));
+            }
+            if self.header_named("x-frame-options").is_none() {
+                self.headers.push((HeaderName::XFrameOptions, value("DENY")));
+            }
+        }
+        self.body = body;
+    }
+
     /// Sets (or clears) the session cookie made by `Cx::start_session`/`end_session`, and
     /// marks the response `no-store` so no cache keeps it.
     pub fn with_session(mut self, cookie: crate::access::SessionCookie) -> Response {

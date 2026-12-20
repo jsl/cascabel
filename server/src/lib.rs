@@ -50,7 +50,7 @@ pub mod view;
 pub mod ws;
 pub mod duplex;
 
-pub use access::{Access, Audience, Guard, Located, Object, ObjectGuard, PolicyDecl, SessionConfig, SessionCookie, Who};
+pub use access::{Access, Audience, Guard, Located, Object, ObjectGuard, PolicyDecl, RevokedSessions, SessionConfig, SessionCookie, SessionId, Who};
 pub use cascabel_authz::{Allowed, Tenant};
 /// Keys and MACs (`crypto/`, proved): an app makes its `FlashKey` from a `HmacKey`.
 pub use cascabel_crypto;
@@ -76,7 +76,10 @@ pub use proc::{
     ERROR_CONTENT_TYPE, RECORD_CONTENT_TYPE, STALE_HEADER,
 };
 pub use push::{default_push_config, Channel, Cursor, Delivery, EventFormat, Hub, HubStats, Outbox, PushConfig, Subscription};
-pub use router::{AllowFn, HostPolicy, LayoutFn, OriginPolicy, PageFn, PubWriteFn, ReadFn, Router, WriteFn};
+pub use router::{
+    AllowFn, ErrorContext, ErrorFormatter, ErrorMedia, FormattedError, HostPolicy, HttpErrorKind, LayoutFn,
+    OriginPolicy, PageFn, PubWriteFn, ReadFn, Router, WriteFn,
+};
 pub use sse::EventStream;
 pub use secure::{
     registration_table, GuardedPageFn, GuardedProcReadFn, GuardedProcWriteFn, GuardedReadFn, GuardedWriteFn,

@@ -113,6 +113,8 @@ pub fn self_check() -> Vec<String> {
     response_header_ownership(&mut c);
     request_body_length(&mut c);
     fixed_response_wire_crosscheck(&mut c);
+    http_error_formatter(&mut c);
+    log_paths_and_route_pattern(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -165,6 +167,12 @@ fn error_pages(c: &mut Checks) {
     let mut q = Request::new(Method::Get, "/boom?token=abc123");
     q.headers.push(("Cookie".to_string(), "s=1".to_string()));
     c.ok("log line: the request part has no query string", !crate::server::format_request_log(&q).contains("abc123"));
+    let quiet = Router::<App>::public().omit_log_paths().build().expect("quiet router");
+    let ordinary = Router::<App>::public().build().expect("ordinary router");
+    let sample = Request::new(Method::Post, "/private/sample?extra=1");
+    c.ok("path logging defaults to query-free summaries", ordinary.request_log(&sample) == "POST /private/sample");
+    c.ok("path omission covers unmatched targets", quiet.request_log(&sample) == "POST [redacted]");
+    c.ok("internal error summary follows path omission", e.log_line(&quiet.request_log(&sample)).starts_with("error 500 POST [redacted]:"));
     c.ok("Error Debug: no internal detail", !format!("{:?}", Error::internal(SECRET_DETAIL)).contains("hunter2"));
     c.ok("Error::client_text of an internal error is empty", Error::internal(SECRET_DETAIL).client_text().is_empty() && Error::internal("x").is_internal());
     c.ok("Error::new(400, ..) keeps its client text", Error::new(400, "bad id").client_text() == "bad id" && !Error::new(400, "x").is_internal());
@@ -1965,6 +1973,7 @@ fn response_framing(c: &mut Checks) {
         heartbeat_ms: 1000,
         write_timeout_ms: 1000,
         ws_idle_ms: 1000,
+        max_client_frame: 0,
         websocket: None,
     }));
     let sse_head_wire = s(&sse_head.stream_head());
@@ -2155,6 +2164,7 @@ fn response_header_ownership(c: &mut Checks) {
             heartbeat_ms: 1000,
             write_timeout_ms: 1000,
             ws_idle_ms: 1000,
+            max_client_frame: 0,
             websocket: None,
         })
     };
@@ -2470,4 +2480,801 @@ fn fixed_response_wire_crosscheck(c: &mut Checks) {
         .body(b"head\r\n\r\ntail".to_vec());
     check_core_wire_parity(c, "multi-header GET", &multi, false);
     check_core_wire_parity(c, "multi-header HEAD", &multi, true);
+}
+
+// ---------------------------------------------------------------- 8. D5 opt-in HTTP error formatter
+
+fn fmt_err_415(_cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Err(Error::new(415, "unsupported media type"))
+}
+
+fn fmt_err_422(_cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Err(Error::new(422, "invalid field"))
+}
+
+fn fmt_err_401(_cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Err(Error::new(401, "missing credentials"))
+}
+
+fn fmt_err_403(_cx: &Cx, _s: &App) -> Result<Response, Error> {
+    Err(Error::forbidden())
+}
+
+fn fmt_guarded_get(_cx: &Cx, _s: &App, _a: &Allowed) -> Result<Response, Error> {
+    Ok(Response::plain_text("secret"))
+}
+
+fn fmt_guarded_post(_cx: &Cx, _s: &mut App, _a: &Allowed, _o: &mut Outbox) -> Result<Response, Error> {
+    Ok(Response::plain_text("posted"))
+}
+
+fn fmt_guarded_page(_cx: &Cx, _s: &App, _a: &Allowed) -> Result<Html, Error> {
+    Ok(text("dashboard"))
+}
+
+fn fmt_admin_login(cx: &Cx, _s: &App) -> Result<Response, Error> {
+    let role = cx.param("role").unwrap_or("viewer");
+    let cookie = cx.start_session(1, 1, role)?;
+    Ok(Response::see_other(&href("/")).with_session(cookie))
+}
+
+fn fmt_rpc_fail(_cx: &Cx, _s: &App, _args: ()) -> Result<i64, crate::proc::ProcError> {
+    Err(crate::proc::ProcError::Forbidden)
+}
+
+fn fmt_allow_none(_cx: &Cx, _s: &App) -> Result<(), crate::proc::ProcError> {
+    Err(crate::proc::ProcError::Forbidden)
+}
+
+fn test_json_error_formatter(ctx: &crate::router::ErrorContext<'_>) -> Option<crate::router::FormattedError> {
+    // Only customize when JSON was selected (or on explicit plain-text opt-in via path),
+    // returning None otherwise so Cascabel's HTML/default responses remain untouched.
+    if ctx.media != crate::router::ErrorMedia::Json && ctx.path != "/bad" && ctx.path != "/auth-err" && ctx.path != "/umt" {
+        return None;
+    }
+    let kind_label = match ctx.kind {
+        crate::router::HttpErrorKind::NotFound => "not_found",
+        crate::router::HttpErrorKind::MethodNotAllowed => "method_not_allowed",
+        crate::router::HttpErrorKind::InvalidInput => "invalid_input",
+        crate::router::HttpErrorKind::UnsupportedMediaType => "unsupported_media_type",
+        crate::router::HttpErrorKind::NotAcceptable => "not_acceptable",
+        crate::router::HttpErrorKind::MisdirectedRequest => "misdirected_request",
+        crate::router::HttpErrorKind::PayloadTooLarge => "payload_too_large",
+        crate::router::HttpErrorKind::TooManyRequests => "too_many_requests",
+        crate::router::HttpErrorKind::Conflict => "conflict",
+        crate::router::HttpErrorKind::Unauthorized => "unauthorized",
+        crate::router::HttpErrorKind::Forbidden => "forbidden",
+        crate::router::HttpErrorKind::Internal => "internal",
+        crate::router::HttpErrorKind::Unavailable => "unavailable",
+        crate::router::HttpErrorKind::Other => "other",
+    };
+    let doc = crate::json::Json::object()
+        .field("status", crate::json::Json::Int(ctx.status as i64))
+        .field("kind", crate::json::Json::str(kind_label))
+        .field("message", crate::json::Json::str(ctx.message))
+        .field("method", crate::json::Json::str(ctx.method.as_str()))
+        .field("path", crate::json::Json::str(ctx.path))
+        .field("negotiated", crate::json::Json::Bool(ctx.negotiated_accept));
+    if ctx.media == crate::router::ErrorMedia::Json {
+        crate::router::FormattedError::new("application/problem+json", doc.to_bytes())
+    } else {
+        Some(crate::router::FormattedError::plain_text(&format!(
+            "custom:{}:{}:{}",
+            ctx.status, kind_label, ctx.message
+        )))
+    }
+}
+
+fn test_noop_error_formatter(_ctx: &crate::router::ErrorContext<'_>) -> Option<crate::router::FormattedError> {
+    None
+}
+
+fn http_error_formatter(c: &mut Checks) {
+    let make_access = |with_login: bool| {
+        let policy = PolicyDecl::new()
+            .roles(&["viewer", "admin"])
+            .resource("item", &["view", "write"])
+            .allow("item", "view", Who::Member)
+            .allow("item", "write", Who::Role("admin"));
+        let mut cfg = SessionConfig::new(Hmac::new(b"error formatter test key 1234567890!"), 3600);
+        if with_login {
+            cfg = cfg.login_page(href("/login/form"));
+        }
+        Access::new(policy, cfg).expect("fmt access")
+    };
+
+    let rpc_proc = crate::proc::Procedure::read("fmt_denied", crate::proc::codec::unit(), crate::proc::codec::int("n", 0, 10));
+    let ch = crate::push::Channel::new("fmt_ch", crate::proc::codec::int("n", 0, 10));
+
+    let make_router = |access: Access, fmt: Option<crate::router::ErrorFormatter>, hsts: bool| {
+        let mut b = Router::<App>::secure(access)
+            .public_post_read("/login/{role}", fmt_admin_login)
+            .public_page("/", ok_page)
+            .public_get("/bad", bad)
+            .public_get("/boom", boom)
+            .public_get("/busy", busy)
+            .public_get("/umt", fmt_err_415)
+            .public_get("/invalid", fmt_err_422)
+            .public_get("/auth-err", fmt_err_401)
+            .public_get("/deny", fmt_err_403)
+            .get_for("/api/item", Guard::new("item", "view"), fmt_guarded_get)
+            .post_for("/api/item", Guard::new("item", "write"), fmt_guarded_post)
+            .page_for("/dashboard", Guard::new("item", "view"), fmt_guarded_page)
+            .public_procedure(&rpc_proc, fmt_rpc_fail)
+            .public_channel(&ch, fmt_allow_none)
+            .hsts(hsts);
+        if let Some(f) = fmt {
+            b = b.error_formatter(f);
+        }
+        b.build().expect("fmt router")
+    };
+
+    let default_router = make_router(make_access(false), None, true);
+    let noop_router = make_router(make_access(false), Some(test_noop_error_formatter), true);
+    let custom_router = make_router(make_access(false), Some(test_json_error_formatter), true);
+    let login_router = make_router(make_access(true), Some(test_json_error_formatter), false);
+    let state = RwLock::new(App { count: 0 });
+
+    // 1. Default & None-returning formatter produce byte-exact identical responses.
+    let baseline_cases = vec![
+        Request::new(Method::Get, "/missing").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/missing").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        Request::new(Method::Get, "/bad").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/bad").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        Request::new(Method::Get, "/api/item").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/deny").with_header("Host", "localhost"),
+        Request::new(Method::Post, "/bad").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/umt").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/invalid").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/boom").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/boom").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        Request::new(Method::Get, "/busy").with_header("Host", "localhost"),
+        Request::new(Method::Get, "/busy").with_header("Host", "localhost").with_header("Accept", "application/json"),
+    ];
+    let mut all_identical = true;
+    for req in baseline_cases.iter() {
+        let a = default_router.handle(req.clone(), &state).to_bytes(false);
+        let b = noop_router.handle(req.clone(), &state).to_bytes(false);
+        if a != b {
+            all_identical = false;
+        }
+    }
+    c.ok("d5: None formatter matches default responses byte-for-byte", all_identical);
+
+    // 2. Missing route (404): custom problem+json on Accept: json, HTML default fallback on Accept: html.
+    let r404_json = custom_router.handle(
+        Request::new(Method::Get, "/missing?token=secret_q").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    let b404_json = s(&r404_json.body);
+    c.ok(
+        "d5: 404 Accept json uses custom formatter, preserves 404/no-store/HSTS and strips query",
+        r404_json.status == 404
+            && r404_json.header_value(HeaderName::ContentType).as_deref() == Some("application/problem+json")
+            && r404_json.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && r404_json.header_value(HeaderName::Vary).is_none()
+            && r404_json.header_named("strict-transport-security").is_some()
+            && b404_json.contains("\"kind\":\"not_found\"")
+            && b404_json.contains("\"path\":\"/missing\"")
+            && b404_json.contains("\"negotiated\":true")
+            && !b404_json.contains("secret_q"),
+    );
+    let r404_html = custom_router.handle(
+        Request::new(Method::Get, "/missing").with_header("Host", "localhost").with_header("Accept", "text/html"),
+        &state,
+    );
+    let r404_def = default_router.handle(
+        Request::new(Method::Get, "/missing").with_header("Host", "localhost").with_header("Accept", "text/html"),
+        &state,
+    );
+    c.ok(
+        "d5: 404 Accept html returns None and keeps default HTML byte-for-byte",
+        r404_html.status == 404
+            && r404_html.to_bytes(false) == r404_def.to_bytes(false),
+    );
+    let r404_any = custom_router.handle(
+        Request::new(Method::Get, "/missing").with_header("Host", "localhost").with_header("Accept", "*/*"),
+        &state,
+    );
+    c.ok(
+        "d5: 404 Accept */* keeps HTML default tie-break",
+        r404_any.status == 404
+            && r404_any.header_value(HeaderName::ContentType).as_deref() == Some("text/html; charset=utf-8"),
+    );
+
+    // 3. Invalid input: 400 (cacheable -> Vary: Accept), 400 forced by CT json (no Vary), 415, 422.
+    let r400_plain = custom_router.handle(Request::new(Method::Get, "/bad").with_header("Host", "localhost"), &state);
+    c.ok(
+        "d5: 400 default Accept formats text and preserves Vary: Accept",
+        r400_plain.status == 400
+            && r400_plain.header_value(HeaderName::ContentType).as_deref() == Some("text/plain; charset=utf-8")
+            && r400_plain.header_value(HeaderName::Vary).as_deref() == Some("Accept")
+            && s(&r400_plain.body) == "custom:400:invalid_input:title is empty",
+    );
+    let r400_ct_json = custom_router.handle(
+        Request::new(Method::Get, "/bad")
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 400 Content-Type json skips Accept negotiation (no Vary, negotiated=false)",
+        r400_ct_json.status == 400
+            && r400_ct_json.header_value(HeaderName::ContentType).as_deref() == Some("application/problem+json")
+            && r400_ct_json.header_value(HeaderName::Vary).is_none()
+            && s(&r400_ct_json.body).contains("\"negotiated\":false")
+            && s(&r400_ct_json.body).contains("\"kind\":\"invalid_input\""),
+    );
+    let r415 = custom_router.handle(
+        Request::new(Method::Get, "/umt").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 415 preserves status and Vary: Accept",
+        r415.status == 415
+            && r415.header_value(HeaderName::ContentType).as_deref() == Some("application/problem+json")
+            && r415.header_value(HeaderName::Vary).as_deref() == Some("Accept")
+            && s(&r415.body).contains("\"kind\":\"unsupported_media_type\""),
+    );
+    let r422 = custom_router.handle(
+        Request::new(Method::Get, "/invalid").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 422 preserves status and Cache-Control: no-store",
+        r422.status == 422
+            && r422.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && s(&r422.body).contains("\"kind\":\"invalid_input\"")
+            && s(&r422.body).contains("\"message\":\"invalid field\""),
+    );
+
+    // 4. Unauthorized (401): guarded route, handler 401, login redirect untouched, WWW-Authenticate preserved.
+    let r401_guard = custom_router.handle(
+        Request::new(Method::Get, "/api/item").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 401 unauthenticated guarded get_for formatted with status and Vary preserved",
+        r401_guard.status == 401
+            && r401_guard.header_value(HeaderName::ContentType).as_deref() == Some("application/problem+json")
+            && r401_guard.header_value(HeaderName::Vary).as_deref() == Some("Accept")
+            && s(&r401_guard.body).contains("\"kind\":\"unauthorized\""),
+    );
+    let r401_post = custom_router.handle(
+        Request::new(Method::Post, "/api/item").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok("d5: 401 unauthenticated guarded post_for formatted", r401_post.status == 401 && s(&r401_post.body).contains("\"kind\":\"unauthorized\""));
+    let r401_handler = custom_router.handle(
+        Request::new(Method::Get, "/auth-err").with_header("Host", "localhost"),
+        &state,
+    );
+    c.ok(
+        "d5: 401 handler text formatted with Vary: Accept",
+        r401_handler.status == 401
+            && r401_handler.header_value(HeaderName::Vary).as_deref() == Some("Accept")
+            && s(&r401_handler.body) == "custom:401:unauthorized:missing credentials",
+    );
+    // 303 browser login redirect on guarded page_for is NOT intercepted.
+    let r303 = login_router.handle(
+        Request::new(Method::Get, "/dashboard").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 303 login redirect on page_for is not intercepted",
+        r303.status == 303
+            && r303.header_value(HeaderName::Location).as_deref() == Some("/login/form")
+            && r303.header_value(HeaderName::CacheControl).as_deref() == Some("no-store"),
+    );
+    // Direct preservation check for WWW-Authenticate + Cache-Control + Vary + duplicate Content-Type cleanup.
+    let hv = |t: &str| crate::pure::HeaderValue::new(t.as_bytes()).expect("hv");
+    let mut challenge_res = Response::new(401)
+        .header(HeaderName::ContentType, hv("text/plain; charset=utf-8"))
+        .header(HeaderName::CacheControl, hv("no-store"))
+        .header(HeaderName::Vary, hv("Accept"))
+        .extra_header("WWW-Authenticate", hv("Bearer realm=\"api\""))
+        .extra_header("Content-Type", hv("text/stale"))
+        .body(b"unauthenticated".to_vec());
+    challenge_res.apply_formatted_error(hv("application/problem+json"), b"{\"error\":\"auth\"}".to_vec());
+    let challenge_wire = s(&challenge_res.to_bytes(false));
+    c.ok(
+        "d5: apply_formatted_error preserves 401, WWW-Authenticate, Cache-Control, Vary and replaces duplicate Content-Type",
+        challenge_res.status == 401
+            && challenge_res.header_named("WWW-Authenticate").as_deref() == Some("Bearer realm=\"api\"")
+            && challenge_res.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && challenge_res.header_value(HeaderName::Vary).as_deref() == Some("Accept")
+            && challenge_wire.matches("Content-Type:").count() == 1
+            && challenge_wire.contains("Content-Type: application/problem+json\r\n")
+            && !challenge_wire.contains("text/stale"),
+    );
+
+    // 5. Forbidden (403): policy refusal, cross-origin refusal, missing CSRF.
+    let login = custom_router.handle(Request::new(Method::Post, "/login/viewer").with_header("Host", "localhost"), &state);
+    let viewer_cookie = session_pair(&login);
+    let r403_csrf = custom_router.handle(
+        Request::new(Method::Post, "/api/item")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &viewer_cookie)
+            .with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 403 missing CSRF formatted with status and no-store preserved",
+        r403_csrf.status == 403
+            && r403_csrf.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && s(&r403_csrf.body).contains("\"kind\":\"forbidden\""),
+    );
+    let viewer_csrf = custom_router.csrf_token_for_cookie(&viewer_cookie).unwrap_or_default();
+    let r403_role = custom_router.handle(
+        Request::new(Method::Post, "/api/item")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &viewer_cookie)
+            .with_header("X-Cascabel-Csrf", &viewer_csrf)
+            .with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 403 denied role formatted with status and no-store preserved",
+        r403_role.status == 403
+            && r403_role.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && s(&r403_role.body).contains("\"kind\":\"forbidden\""),
+    );
+    let r403_origin = custom_router.handle(
+        Request::new(Method::Post, "/api/item")
+            .with_header("Host", "localhost")
+            .with_header("Sec-Fetch-Site", "cross-site")
+            .with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 403 cross-origin formatted with status and no-store preserved",
+        r403_origin.status == 403
+            && r403_origin.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && s(&r403_origin.body).contains("\"kind\":\"forbidden\""),
+    );
+
+    // 6. Method Not Allowed (405): preserves Allow header!
+    let r405 = custom_router.handle(
+        Request::new(Method::Post, "/bad").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: 405 preserves status, Allow: GET, HEAD, and Cache-Control: no-store",
+        r405.status == 405
+            && r405.header_value(HeaderName::Allow).as_deref() == Some("GET, HEAD")
+            && r405.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && r405.header_value(HeaderName::ContentType).as_deref() == Some("application/problem+json")
+            && s(&r405.body).contains("\"kind\":\"method_not_allowed\""),
+    );
+
+    // 7. Internal errors (500 & 503): never leak internal detail!
+    let r500 = custom_router.handle(
+        Request::new(Method::Get, "/boom").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    let b500 = s(&r500.body);
+    c.ok(
+        "d5: 500 formatter receives only safe generic message, never internal detail",
+        r500.status == 500
+            && r500.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && b500.contains("\"kind\":\"internal\"")
+            && b500.contains(ErrorKind::Internal.explanation())
+            && !b500.contains("poisoned")
+            && !b500.contains("hunter2")
+            && !b500.contains("app.db"),
+    );
+    let r503 = custom_router.handle(
+        Request::new(Method::Get, "/busy").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    let b503 = s(&r503.body);
+    c.ok(
+        "d5: 503 formatter receives only safe Unavailable message, never internal detail",
+        r503.status == 503
+            && b503.contains("\"kind\":\"unavailable\"")
+            && b503.contains(ErrorKind::Unavailable.explanation())
+            && !b503.contains("hunter2"),
+    );
+
+    // 8. HEAD semantics, Content-Type validation, RPC/stream isolation.
+    let head_res = custom_router.handle(
+        Request::new(Method::Head, "/missing").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    let head_wire = s(&head_res.to_bytes(true));
+    let expected_len = format!("Content-Length: {}\r\n", head_res.body.len());
+    let head_split = head_wire.split("\r\n\r\n").nth(1).unwrap_or("NONEMPTY");
+    c.ok(
+        "d5: HEAD keeps formatted Content-Type and Content-Length with empty body",
+        head_res.status == 404
+            && head_res.body.len() > 0
+            && head_wire.contains("Content-Type: application/problem+json\r\n")
+            && head_wire.contains(&expected_len)
+            && head_wire.contains("X-Content-Type-Options: nosniff\r\n")
+            && head_split.is_empty(),
+    );
+
+    c.ok("d5: FormattedError::new rejects CRLF", crate::router::FormattedError::new("application/json\r\nX-Evil: 1", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects CR", crate::router::FormattedError::new("application/json\rx", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects LF", crate::router::FormattedError::new("application/json\nx", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects NUL", crate::router::FormattedError::new("application/json\0x", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects 0x01", crate::router::FormattedError::new("application/json\x01x", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects DEL 0x7f", crate::router::FormattedError::new("application/json\x7fx", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects empty", crate::router::FormattedError::new("", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects wildcard */*", crate::router::FormattedError::new("*/*", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects wildcard application/*", crate::router::FormattedError::new("application/*", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects wildcard */json", crate::router::FormattedError::new("*/json", b"{}".to_vec()).is_none());
+    c.ok("d5: FormattedError::new rejects malformed media type", crate::router::FormattedError::new("not a type", b"{}".to_vec()).is_none());
+    c.ok(
+        "d5: FormattedError::new accepts valid media type with param",
+        crate::router::FormattedError::new(" application/problem+json; charset=utf-8 ", b"{}".to_vec())
+            .map(|fe| s(fe.content_type().as_bytes()) == "application/problem+json; charset=utf-8")
+            == Some(true),
+    );
+    let fe_json = crate::router::FormattedError::json(&crate::json::Json::object().field("ok", crate::json::Json::Bool(false)));
+    c.ok("d5: FormattedError::json helper", s(fe_json.content_type().as_bytes()) == "application/json" && s(fe_json.body()) == "{\"ok\":false}");
+    let fe_html = crate::router::FormattedError::html(text("<b>err</b>"));
+    c.ok("d5: FormattedError::html helper", s(fe_html.content_type().as_bytes()) == "text/html; charset=utf-8" && s(fe_html.body()) == "&lt;b&gt;err&lt;/b&gt;");
+
+    // Formatting a non-HTML base error as text/html attaches CSP, Referrer-Policy, and X-Frame-Options.
+    fn always_html_formatter(_ctx: &crate::router::ErrorContext<'_>) -> Option<crate::router::FormattedError> {
+        Some(crate::router::FormattedError::html(text("custom html")))
+    }
+    fn upper_html_formatter(_ctx: &crate::router::ErrorContext<'_>) -> Option<crate::router::FormattedError> {
+        crate::router::FormattedError::new("TEXT/HTML; charset=utf-8", b"<p>hi</p>".to_vec())
+    }
+    let html_on_plain_router = make_router(make_access(false), Some(always_html_formatter), false);
+    let r_html_400 = html_on_plain_router.handle(Request::new(Method::Get, "/bad").with_header("Host", "localhost"), &state);
+    c.ok(
+        "d5: FormattedError::html on 400 attaches CSP, Referrer-Policy, X-Frame-Options and keeps 400 + Vary: Accept",
+        r_html_400.status == 400
+            && r_html_400.header_value(HeaderName::ContentType).as_deref() == Some("text/html; charset=utf-8")
+            && r_html_400.header_value(HeaderName::ContentSecurityPolicy).as_deref() == Some(crate::http::HTML_CSP)
+            && r_html_400.header_value(HeaderName::ReferrerPolicy).as_deref() == Some("strict-origin-when-cross-origin")
+            && r_html_400.header_value(HeaderName::XFrameOptions).as_deref() == Some("DENY")
+            && r_html_400.header_value(HeaderName::Vary).as_deref() == Some("Accept"),
+    );
+    let upper_html_router = make_router(make_access(false), Some(upper_html_formatter), false);
+    let r_html_404_json = upper_html_router.handle(
+        Request::new(Method::Get, "/missing").with_header("Host", "localhost").with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: TEXT/HTML formatted on JSON 404 attaches CSP, Referrer-Policy, X-Frame-Options and keeps 404 + no-store",
+        r_html_404_json.status == 404
+            && r_html_404_json.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && r_html_404_json.header_value(HeaderName::ContentSecurityPolicy).as_deref() == Some(crate::http::HTML_CSP)
+            && r_html_404_json.header_value(HeaderName::ReferrerPolicy).as_deref() == Some("strict-origin-when-cross-origin")
+            && r_html_404_json.header_value(HeaderName::XFrameOptions).as_deref() == Some("DENY"),
+    );
+
+    // RPC error keeps structured RPC protocol (not formatted by error_formatter).
+    let rpc_path = String::from_utf8_lossy(&rpc_proc.sig.path()).to_string();
+    let rpc_res = custom_router.handle(
+        Request::new(Method::Post, &rpc_path)
+            .with_header("Host", "localhost")
+            .with_header("Content-Type", "application/json")
+            .with_header(crate::proc::SIG_HEADER, &String::from_utf8_lossy(rpc_proc.sig.hash()))
+            .with_body(b"{}"),
+        &state,
+    );
+    c.ok(
+        "d5: RPC error keeps structured application/json envelope",
+        rpc_res.status == 403
+            && rpc_res.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && !s(&rpc_res.body).contains("\"negotiated\""),
+    );
+
+    // Event stream in-band refusal stays text/event-stream (not formatted by error_formatter).
+    let ch_key = String::from_utf8_lossy(&ch.sig().key()).to_string();
+    let sse_res = custom_router.handle(
+        Request::new(Method::Get, &format!("/_cascabel/events?ch={}", ch_key))
+            .with_header("Host", "localhost")
+            .with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "d5: SSE in-band refusal stays text/event-stream",
+        sse_res.status == 200
+            && sse_res.stream.is_some()
+            && sse_res.header_value(HeaderName::ContentType).as_deref() == Some("text/event-stream"),
+    );
+}
+
+// ---------------------------------------------------------------- B4. omit_log_paths + Cx::route()
+
+fn log_paths_and_route_pattern(c: &mut Checks) {
+    struct State {
+        seen_routes: std::sync::Mutex<Vec<Option<String>>>,
+        layout_routes: std::sync::Mutex<Vec<Option<String>>>,
+    }
+    fn item_get(cx: &Cx, st: &State) -> Result<Response, Error> {
+        let route = cx.route().map(|s| s.to_string());
+        st.seen_routes.lock().unwrap().push(route.clone());
+        Ok(Response::plain_text(&route.unwrap_or_else(|| "NONE".to_string())))
+    }
+    fn item_post(cx: &Cx, st: &mut State) -> Result<Response, Error> {
+        let route = cx.route().map(|s| s.to_string());
+        st.seen_routes.lock().unwrap().push(route.clone());
+        Ok(Response::plain_text(&route.unwrap_or_else(|| "NONE".to_string())))
+    }
+    fn item_page(cx: &Cx, st: &State) -> Result<Html, Error> {
+        st.seen_routes.lock().unwrap().push(cx.route().map(|s| s.to_string()));
+        Ok(text(cx.route().unwrap_or("NONE")))
+    }
+    fn item_layout(cx: &Cx, st: &State, inner: Html) -> Result<Html, Error> {
+        st.layout_routes.lock().unwrap().push(cx.route().map(|s| s.to_string()));
+        Ok(inner)
+    }
+    fn files_get(cx: &Cx, _st: &State) -> Result<Response, Error> {
+        Ok(Response::plain_text(cx.route().unwrap_or("NONE")))
+    }
+    fn static_get(cx: &Cx, _st: &State) -> Result<Response, Error> {
+        Ok(Response::plain_text(cx.route().unwrap_or("NONE")))
+    }
+    fn boom_get(_cx: &Cx, _st: &State) -> Result<Response, Error> {
+        Err(Error::internal("db_secret_value"))
+    }
+    fn login_ok(cx: &Cx, _st: &State) -> Result<Response, Error> {
+        let cookie = cx.start_session(42, 7, "member")?;
+        Ok(Response::plain_text("signed-in").with_session(cookie))
+    }
+    fn guarded_post(cx: &Cx, _st: &mut State, _a: &Allowed, _o: &mut Outbox) -> Result<Response, Error> {
+        Ok(Response::plain_text(cx.route().unwrap_or("NONE")))
+    }
+    fn fmt_with_path(ctx: &crate::router::ErrorContext<'_>) -> Option<crate::router::FormattedError> {
+        if ctx.media != crate::router::ErrorMedia::Json {
+            return None;
+        }
+        let body = crate::json::Json::object()
+            .field("status", crate::json::Json::Int(ctx.status as i64))
+            .field("path", crate::json::Json::str(ctx.path));
+        Some(crate::router::FormattedError::json(&body))
+    }
+
+    let sentinel_id = "tok_9f8e7d6c5b4a_SECRETID";
+    let sentinel_query = "secret_q=hunter2_query_token";
+    let sentinel_tail = "private_dir/ssn_000_00_0000.txt";
+
+    // Hand-built Cx has no matched route pattern.
+    let manual = Cx::new(Request::new(Method::Get, &format!("/items/{}?{}", sentinel_id, sentinel_query)), Vec::new());
+    c.ok("b4: hand-built Cx::route() is None", manual.route().is_none());
+
+    let policy = PolicyDecl::new()
+        .roles(&["member"])
+        .resource("item", &["edit"])
+        .allow("item", "edit", Who::Member);
+    let access = Access::new(policy, SessionConfig::new(Hmac::new(b"b4 route and log paths test key!!"), 3600)).expect("access");
+
+    let quiet = Router::<State>::secure(access)
+        .omit_log_paths()
+        .allowed_hosts(&["allowed.example"])
+        .error_formatter(fmt_with_path)
+        .layout("/pages", item_layout)
+        .public_get("/items/{id}", item_get)
+        .public_post("/items/{id}", item_post)
+        .public_page("/pages/{id}", item_page)
+        .public_get("/files/{*rest}", files_get)
+        .public_get("/static", static_get)
+        .public_get("/boom/{id}", boom_get)
+        .public_post_read("/login", login_ok)
+        .post_for("/guarded/{id}", Guard::new("item", "edit"), guarded_post)
+        .build()
+        .expect("b4 quiet router");
+
+    let ordinary = Router::<State>::public()
+        .public_get("/items/{id}", item_get)
+        .build()
+        .expect("b4 ordinary router");
+
+    let state = RwLock::new(State {
+        seen_routes: std::sync::Mutex::new(Vec::new()),
+        layout_routes: std::sync::Mutex::new(Vec::new()),
+    });
+
+    // Matched GET, HEAD, POST, page+layout, catch-all, and static routes return exact templates.
+    let r_get = quiet.handle(
+        Request::new(Method::Get, &format!("/items/{}?{}", sentinel_id, sentinel_query))
+            .with_header("Host", "allowed.example"),
+        &state,
+    );
+    let body_get = s(&r_get.body);
+    c.ok(
+        "b4: GET /items/{id} exposes template only, never raw id or query",
+        r_get.status == 200
+            && body_get == "/items/{id}"
+            && !body_get.contains(sentinel_id)
+            && !body_get.contains("hunter2"),
+    );
+
+    let r_head = quiet.handle(
+        Request::new(Method::Head, &format!("/items/{}", sentinel_id))
+            .with_header("Host", "allowed.example"),
+        &state,
+    );
+    c.ok("b4: HEAD /items/{id} matches GET template", r_head.status == 200);
+
+    let r_post = quiet.handle(
+        Request::new(Method::Post, &format!("/items/{}?{}", sentinel_id, sentinel_query))
+            .with_header("Host", "allowed.example")
+            .with_header("Origin", "http://allowed.example"),
+        &state,
+    );
+    c.ok("b4: POST /items/{id} exposes template only", r_post.status == 200 && s(&r_post.body) == "/items/{id}");
+
+    let r_page = quiet.handle(
+        Request::new(Method::Get, &format!("/pages/{}?{}", sentinel_id, sentinel_query))
+            .with_header("Host", "allowed.example"),
+        &state,
+    );
+    let layout_seen = state.read().unwrap().layout_routes.lock().unwrap().clone();
+    c.ok(
+        "b4: page and layout both see /pages/{id}",
+        r_page.status == 200
+            && s(&r_page.body) == "/pages/{id}"
+            && layout_seen.len() == 1
+            && layout_seen[0].as_deref() == Some("/pages/{id}"),
+    );
+
+    let r_files = quiet.handle(
+        Request::new(Method::Get, &format!("/files/{}?{}", sentinel_tail, sentinel_query))
+            .with_header("Host", "allowed.example"),
+        &state,
+    );
+    c.ok(
+        "b4: catch-all route returns /files/{*rest} without raw tail",
+        r_files.status == 200 && s(&r_files.body) == "/files/{*rest}" && !s(&r_files.body).contains("ssn_000"),
+    );
+
+    let r_static = quiet.handle(
+        Request::new(Method::Get, &format!("/static?{}", sentinel_query))
+            .with_header("Host", "allowed.example"),
+        &state,
+    );
+    c.ok("b4: static route returns /static without query", r_static.status == 200 && s(&r_static.body) == "/static");
+
+    // Log redaction on matched, 404, 405, and 500 requests.
+    let req_match = Request::new(Method::Get, &format!("/items/{}?{}", sentinel_id, sentinel_query));
+    let req_404 = Request::new(Method::Get, &format!("/missing/{}?{}", sentinel_id, sentinel_query));
+    let req_405 = Request::new(Method::Delete, &format!("/items/{}?{}", sentinel_id, sentinel_query));
+    let req_500 = Request::new(Method::Get, &format!("/boom/{}?{}", sentinel_id, sentinel_query));
+    c.ok(
+        "b4: ordinary router keeps query-free path in request_log",
+        ordinary.request_log(&req_match) == format!("GET /items/{}", sentinel_id)
+            && !ordinary.request_log(&req_match).contains("hunter2"),
+    );
+    for (label, req, expected) in [
+        ("matched", &req_match, "GET [redacted]"),
+        ("404", &req_404, "GET [redacted]"),
+        ("405", &req_405, "DELETE [redacted]"),
+        ("500", &req_500, "GET [redacted]"),
+    ] {
+        let line = quiet.request_log(req);
+        c.ok(
+            &format!("b4: omit_log_paths redacts {}", label),
+            line == expected && !line.contains(sentinel_id) && !line.contains("hunter2"),
+        );
+    }
+    let err_line = Error::internal("db_secret_value").log_line(&quiet.request_log(&req_500));
+    c.ok(
+        "b4: internal 500 error log line redacts path and query",
+        err_line.starts_with("error 500 GET [redacted]:")
+            && !err_line.contains(sentinel_id)
+            && !err_line.contains("hunter2"),
+    );
+
+    // Unmatched 404 and 405 preserve status, Allow, Cache-Control: no-store, negotiated JSON, and error_formatter path.
+    let count_before = state.read().unwrap().seen_routes.lock().unwrap().len();
+    let r_404 = quiet.handle(
+        Request::new(Method::Get, &format!("/missing/{}?{}", sentinel_id, sentinel_query))
+            .with_header("Host", "allowed.example")
+            .with_header("Accept", "application/json"),
+        &state,
+    );
+    let b_404 = s(&r_404.body);
+    c.ok(
+        "b4: 404 preserves status, JSON Content-Type, Cache-Control: no-store, and error_formatter path",
+        r_404.status == 404
+            && r_404.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && r_404.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && b_404.contains(&format!("/missing/{}", sentinel_id))
+            && !b_404.contains("hunter2"),
+    );
+
+    let r_405 = quiet.handle(
+        Request::new(Method::Delete, &format!("/items/{}?{}", sentinel_id, sentinel_query))
+            .with_header("Host", "allowed.example")
+            .with_header("Accept", "application/json"),
+        &state,
+    );
+    let b_405 = s(&r_405.body);
+    c.ok(
+        "b4: 405 preserves status, Allow, Cache-Control: no-store, and error_formatter path",
+        r_405.status == 405
+            && r_405.header_value(HeaderName::Allow).as_deref() == Some("GET, POST, HEAD")
+            && r_405.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && r_405.header_value(HeaderName::CacheControl).as_deref() == Some("no-store")
+            && b_405.contains(&format!("/items/{}", sentinel_id))
+            && !b_405.contains("hunter2"),
+    );
+    let r_vary = quiet.handle(
+        Request::new(Method::Post, &format!("/items/{}", sentinel_id))
+            .with_header("Host", "allowed.example")
+            .with_header("Origin", "http://allowed.example")
+            .with_header("Accept", "application/json")
+            .with_header("Content-Type", "application/json")
+            .with_header("Content-Type", "text/plain"),
+        &state,
+    );
+    c.ok(
+        "b4: cacheable negotiated 400 preserves Vary: Accept with omit_log_paths",
+        r_vary.status == 400
+            && r_vary.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && r_vary.header_value(HeaderName::Vary).as_deref() == Some("Accept"),
+    );
+    c.ok(
+        "b4: unmatched 404 and 405 never invoke handlers",
+        state.read().unwrap().seen_routes.lock().unwrap().len() == count_before,
+    );
+
+    // Host, duplicate Content-Type, CSRF, and 500 redaction remain intact.
+    let r_host = quiet.handle(
+        Request::new(Method::Get, &format!("/items/{}", sentinel_id))
+            .with_header("Host", "evil.example"),
+        &state,
+    );
+    c.ok("b4: Host allowlist still rejects with 421", r_host.status == 421);
+
+    let r_ct = quiet.handle(
+        Request::new(Method::Post, &format!("/items/{}", sentinel_id))
+            .with_header("Host", "allowed.example")
+            .with_header("Origin", "http://allowed.example")
+            .with_header("Content-Type", "application/json")
+            .with_header("Content-Type", "text/plain"),
+        &state,
+    );
+    c.ok("b4: duplicate Content-Type still rejects with 400", r_ct.status == 400);
+
+    let r_login = quiet.handle(
+        Request::new(Method::Post, "/login")
+            .with_header("Host", "allowed.example")
+            .with_header("Origin", "http://allowed.example"),
+        &state,
+    );
+    let cookie = session_pair(&r_login);
+    c.ok("b4: login succeeded for CSRF check", r_login.status == 200 && !cookie.is_empty());
+
+    let r_no_csrf = quiet.handle(
+        Request::new(Method::Post, &format!("/guarded/{}", sentinel_id))
+            .with_header("Host", "allowed.example")
+            .with_header("Origin", "http://allowed.example")
+            .with_header("Cookie", &cookie),
+        &state,
+    );
+    c.ok("b4: missing CSRF still rejects with 403", r_no_csrf.status == 403);
+
+    let r_csrf_ok = quiet.handle(
+        quiet.with_csrf(
+            Request::new(Method::Post, &format!("/guarded/{}", sentinel_id))
+                .with_header("Host", "allowed.example")
+                .with_header("Origin", "http://allowed.example")
+                .with_header("Cookie", &cookie),
+        ),
+        &state,
+    );
+    c.ok("b4: valid CSRF allows guarded POST and returns template", r_csrf_ok.status == 200 && s(&r_csrf_ok.body) == "/guarded/{id}");
+
+    let r_500 = quiet.handle(
+        Request::new(Method::Get, &format!("/boom/{}?{}", sentinel_id, sentinel_query))
+            .with_header("Host", "allowed.example")
+            .with_header("Accept", "application/json"),
+        &state,
+    );
+    c.ok(
+        "b4: 500 response never leaks internal detail and preserves JSON format",
+        r_500.status == 500
+            && r_500.header_value(HeaderName::ContentType).as_deref() == Some("application/json")
+            && !s(&r_500.body).contains("db_secret_value")
+            && !s(&r_500.body).contains("hunter2"),
+    );
 }

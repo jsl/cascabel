@@ -224,6 +224,17 @@ fn password(c: &mut Checks) {
     let a = cascabel_authz::hash_password(b"pw", &[9u8; 16]);
     c.check("authz", PasswordHash::parse(&a).map(|p| p.verify(b"pw") && !p.verify(b"px")).unwrap_or(false), "authz hash verifies here");
     c.check("authz", cascabel_authz::verify_password(h.as_text(), b"correct horse"), "this hash verifies in authz");
+    // Salt-length boundary checks: `PasswordHash::new` requires type-enforced 16-byte `Salt`,
+    // while `PasswordHash::parse` rejects malformed outputs from non-16-byte salts (0, 1, 15, 17, 32).
+    for &slen in &[0usize, 1, 15, 16, 17, 32] {
+        let s = vec![0x42u8; slen];
+        let ah = cascabel_authz::hash_password(b"pw", &s);
+        let ok = PasswordHash::parse(&ah).map(|p| p.verify(b"pw")).unwrap_or(false);
+        c.check("password", ok == (slen == 16), &format!("PasswordHash::parse salt len={slen}"));
+        if slen != 16 {
+            c.check("password", matches!(PasswordHash::parse(&ah), Err(CryptoError::BadLength)), &format!("PasswordHash::parse rejects salt len={slen} as BadLength"));
+        }
+    }
     c.check("authz", hex(&cascabel_authz::sha256(b"abc")) == hex(&sha256(b"abc"))
         && cascabel_authz::hmac_sha256(b"k", b"m") == hmac_sha256(b"k", b"m"), "sha256/hmac agree with authz");
 }

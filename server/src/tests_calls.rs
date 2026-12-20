@@ -306,6 +306,11 @@ pub fn self_check() -> Vec<String> {
     secure_default(&mut c);
     accept_negotiation(&mut c);
     content_type_d2_d3_rpc(&mut c);
+    revocation_ordering(&mut c);
+    revocation_barrier_checks(&mut c);
+    session_logout_and_revocation_checks(&mut c);
+    membership_aware_lifecycle_checks(&mut c);
+    backpressure_and_limits(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -1341,6 +1346,10 @@ pub fn hub_threads() -> Vec<String> {
         );
     }
     drop(r);
+    let race_failures = revocation_race_threads();
+    for f in race_failures.into_iter() {
+        failures.push(f);
+    }
     failures
 }
 
@@ -1850,5 +1859,1681 @@ fn content_type_d2_d3_rpc(c: &mut Checks) {
     c.ok(
         "rpc d3 json utf-8 label on invalid UTF-8 bytes -> 400",
         r.status == 400 && is_json_err(&r, "bad_request"),
+    );
+}
+
+// ---------------------------------------------------------------- revocation ordering (B2)
+
+struct RevApp {
+    version: i64,
+    /// Per-principal session epoch (for `session_check`).
+    epochs: Vec<(u64, u64)>,
+    /// Allowed `(account, principal)` pairs for the `allow`-checked channel.
+    members: Vec<(u64, u64)>,
+}
+
+impl RevApp {
+    fn new() -> RevApp {
+        RevApp {
+            version: 0,
+            epochs: vec![(1, 1), (2, 1), (3, 1), (4, 1)],
+            members: vec![(1, 1), (2, 1), (1, 2), (1, 3), (1, 4)],
+        }
+    }
+
+    fn epoch_of(&self, principal: u64) -> u64 {
+        for &(p, e) in self.epochs.iter() {
+            if p == principal {
+                return e;
+            }
+        }
+        0
+    }
+
+    fn bump_epoch(&mut self, principal: u64) -> u64 {
+        let mut i = 0;
+        while i < self.epochs.len() {
+            if self.epochs[i].0 == principal {
+                self.epochs[i].1 += 1;
+                return self.epochs[i].1;
+            }
+            i += 1;
+        }
+        self.epochs.push((principal, 2));
+        2
+    }
+
+    fn is_member(&self, account: u64, principal: u64) -> bool {
+        self.members.iter().any(|&(a, p)| a == account && p == principal)
+    }
+
+    fn remove_member(&mut self, account: u64, principal: u64) {
+        self.members.retain(|&(a, p)| !(a == account && p == principal));
+    }
+}
+
+fn rev_ch_a() -> Channel<i64> {
+    Channel::new("rev_a", codec::int("v", 0, 10000000))
+}
+
+fn rev_ch_b() -> Channel<i64> {
+    Channel::new("rev_b", codec::int("v", 0, 10000000))
+}
+
+fn rev_session_current(state: &RevApp, principal: u64, epoch: u64) -> bool {
+    let cur = state.epoch_of(principal);
+    cur > 0 && cur == epoch
+}
+
+fn rev_allow_member(cx: &Cx, state: &RevApp) -> Result<(), ProcError> {
+    match cx.subject() {
+        Some(subj) if state.is_member(subj.account(), subj.principal()) => Ok(()),
+        _ => Err(ProcError::Forbidden),
+    }
+}
+
+fn rev_verified(principal: u64, epoch: u64) -> cascabel_accounts::Verified {
+    match cascabel_accounts::Account::restore(principal, true, epoch, 0, 0)
+        .and_then(|a| a.sign_in(cascabel_accounts::SignInPolicy::VerifiedOnly))
+    {
+        Some(v) => v,
+        None => panic!("rev_verified"),
+    }
+}
+
+fn rev_query_u64(cx: &Cx, name: &str) -> Result<u64, Error> {
+    let form = cx.query()?;
+    match form.get_named(name) {
+        Some(text) => text.parse::<u64>().map_err(|_| Error::bad_request("bad number")),
+        None => Err(Error::bad_request("missing param")),
+    }
+}
+
+fn rev_login(cx: &Cx, state: &RevApp) -> Result<Response, Error> {
+    let p = rev_query_u64(cx, "p")?;
+    let a = rev_query_u64(cx, "a").unwrap_or(1);
+    let epoch = state.epoch_of(p);
+    let cookie = cx.start_session_verified(&rev_verified(p, epoch), a, "member")?;
+    Ok(Response::plain_text("ok").with_session(cookie))
+}
+
+fn rev_publish(state: &mut RevApp, out: &mut Outbox, val: i64) -> Result<(), Error> {
+    state.version = val;
+    if out.publish(&rev_ch_a(), &val).is_err() || out.publish(&rev_ch_b(), &val).is_err() {
+        return Err(Error::internal("publish"));
+    }
+    Ok(())
+}
+
+fn rev_pub_write(cx: &Cx, state: &mut RevApp, out: &mut Outbox) -> Result<Response, Error> {
+    let v = rev_query_u64(cx, "v")? as i64;
+    rev_publish(state, out, v)?;
+    Ok(Response::plain_text("ok"))
+}
+
+fn rev_kick(cx: &Cx, state: &mut RevApp, allowed: &cascabel_authz::Allowed, out: &mut Outbox) -> Result<Response, Error> {
+    let p = rev_query_u64(cx, "p")?;
+    let v = rev_query_u64(cx, "v")? as i64;
+    let only_b = rev_query_u64(cx, "only_b").unwrap_or(0) == 1;
+    let fail = rev_query_u64(cx, "fail").unwrap_or(0) == 1;
+    let target_account = allowed.tenant().account();
+    if fail {
+        // Queue both a publish and end_streams before failing so rollback drops the Outbox
+        // without mutating membership state.
+        rev_publish(state, out, v)?;
+        let mut target = crate::push::EndStreams::of(crate::push::StreamSubject::member(&allowed.tenant(), p));
+        if only_b {
+            target = target.on(&rev_ch_b());
+        }
+        if out.end_streams(target).is_err() {
+            return Err(Error::internal("end_streams"));
+        }
+        return Err(Error::new(409, "rollback"));
+    }
+    state.remove_member(target_account, p);
+    rev_publish(state, out, v)?;
+    let mut target = crate::push::EndStreams::of(crate::push::StreamSubject::member(&allowed.tenant(), p));
+    if only_b {
+        target = target.on(&rev_ch_b());
+    }
+    if out.end_streams(target).is_err() {
+        return Err(Error::internal("end_streams"));
+    }
+    Ok(Response::plain_text("ok"))
+}
+
+fn rev_logout(cx: &Cx, state: &mut RevApp, _allowed: &cascabel_authz::Allowed, out: &mut Outbox) -> Result<Response, Error> {
+    let v = rev_query_u64(cx, "v").unwrap_or(0) as i64;
+    let subj = match cx.subject() {
+        Some(subj) => subj,
+        None => return Err(Error::new(401, "unauthenticated")),
+    };
+    let cookie = cx.end_session()?;
+    if v > 0 {
+        rev_publish(state, out, v)?;
+    }
+    if out.end_streams(crate::push::EndStreams::of(crate::push::StreamSubject::of(&subj))).is_err() {
+        return Err(Error::internal("end_streams"));
+    }
+    Ok(Response::plain_text("logged out").with_session(cookie))
+}
+
+fn rev_bump_epoch(cx: &Cx, state: &mut RevApp, allowed: &cascabel_authz::Allowed, out: &mut Outbox) -> Result<Response, Error> {
+    let p = rev_query_u64(cx, "p")?;
+    let v = rev_query_u64(cx, "v")? as i64;
+    let also_revoke = rev_query_u64(cx, "revoke").unwrap_or(0) == 1;
+    let new_epoch = state.bump_epoch(p);
+    if also_revoke {
+        let _ = cx.revoke_sessions_of(p, new_epoch);
+    }
+    rev_publish(state, out, v)?;
+    if out.end_streams(crate::push::EndStreams::of(crate::push::StreamSubject::member(&allowed.tenant(), p))).is_err() {
+        return Err(Error::internal("end_streams"));
+    }
+    Ok(Response::plain_text(&format!("epoch={}", new_epoch)))
+}
+
+fn rev_cookie_of(resp: &Response) -> String {
+    resp.set_cookie().and_then(|v| v.split(';').next().map(|x| x.to_string())).unwrap_or_default()
+}
+
+fn rev_chan_key(router: &Router<RevApp>, name: &str) -> String {
+    for sig in router.channels().iter() {
+        if sig.name().as_bytes() == name.as_bytes() {
+            return String::from_utf8_lossy(&sig.key()).to_string();
+        }
+    }
+    String::new()
+}
+
+fn rev_sse_req(query: &str, cookie: &str) -> Request {
+    Request::new(Method::Get, &format!("/_cascabel/events?{}", query))
+        .with_header("Host", "localhost")
+        .with_header("Cookie", cookie)
+}
+
+fn rev_ws_req(query: &str, cookie: &str) -> Request {
+    Request::new(Method::Get, &format!("/_cascabel/events?{}", query))
+        .with_header("Host", "localhost")
+        .with_header("Cookie", cookie)
+        .with_header("Upgrade", "websocket")
+        .with_header("Connection", "Upgrade")
+        .with_header("Sec-WebSocket-Version", "13")
+        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+}
+
+fn rev_logout_session(cx: &Cx, state: &mut RevApp, _allowed: &cascabel_authz::Allowed, out: &mut Outbox) -> Result<Response, Error> {
+    let v = rev_query_u64(cx, "v").unwrap_or(0) as i64;
+    let fail = rev_query_u64(cx, "fail").unwrap_or(0) == 1;
+    let dup = rev_query_u64(cx, "dup").unwrap_or(0) == 1;
+    let only_b = rev_query_u64(cx, "only_b").unwrap_or(0) == 1;
+    let sid = match cx.session_id() {
+        Some(sid) => sid,
+        None => return Err(Error::new(401, "unauthenticated")),
+    };
+    if fail {
+        if v > 0 {
+            rev_publish(state, out, v)?;
+        }
+        if out.end_streams(crate::push::EndStreams::of_session(sid)).is_err() {
+            return Err(Error::internal("end_streams"));
+        }
+        return Err(Error::new(409, "rollback"));
+    }
+    let cookie = cx.end_session()?;
+    if v > 0 {
+        rev_publish(state, out, v)?;
+    }
+    let mut target = crate::push::EndStreams::of_session(sid);
+    if only_b {
+        target = target.on(&rev_ch_b());
+    }
+    if out.end_streams(target).is_err() {
+        return Err(Error::internal("end_streams"));
+    }
+    if dup {
+        if out.end_streams(crate::push::EndStreams::of_session(sid)).is_err() {
+            return Err(Error::internal("end_streams"));
+        }
+    }
+    Ok(Response::plain_text("logged out session").with_session(cookie))
+}
+
+fn rev_revoke_receipt(cx: &Cx, state: &mut RevApp, _allowed: &cascabel_authz::Allowed, out: &mut Outbox) -> Result<Response, Error> {
+    let p = rev_query_u64(cx, "p")?;
+    let v = rev_query_u64(cx, "v").unwrap_or(0) as i64;
+    let target_epoch = rev_query_u64(cx, "epoch").unwrap_or(u64::MAX);
+    let bump = rev_query_u64(cx, "bump").unwrap_or(0) == 1;
+    let fail = rev_query_u64(cx, "fail").unwrap_or(0) == 1;
+    if fail {
+        // Stage an event and end_streams with current caller's session id, then roll back.
+        if v > 0 {
+            rev_publish(state, out, v)?;
+        }
+        if let Some(sid) = cx.session_id() {
+            if out.end_streams(crate::push::EndStreams::of_session(sid)).is_err() {
+                return Err(Error::internal("end_streams"));
+            }
+        }
+        return Err(Error::new(409, "rollback"));
+    }
+    let effective_epoch = if bump {
+        state.bump_epoch(p)
+    } else {
+        target_epoch
+    };
+    let revoked = cx.revoke_sessions_of_receipt(p, effective_epoch);
+    if v > 0 {
+        rev_publish(state, out, v)?;
+    }
+    if out.end_streams(crate::push::EndStreams::of_revoked(&revoked)).is_err() {
+        return Err(Error::internal("end_streams"));
+    }
+    Ok(Response::plain_text(&format!("revoked={}", revoked.len())))
+}
+
+fn rev_router() -> Router<RevApp> {
+    use crate::access::{Access, Guard, PolicyDecl, SessionConfig, Who};
+    use cascabel_authz::Hmac;
+    let policy = PolicyDecl::new()
+        .roles(&["member"])
+        .resource("room", &["view"])
+        .allow("room", "view", Who::Member);
+    let key = Hmac::new(b"revocation-ordering-test-key!!!!");
+    let access = Access::new(policy, SessionConfig::new(key, 600).dangerously_insecure_cookies()).expect("rev access");
+    let mut cfg = default_push_config();
+    cfg.replay_events = 32;
+    cfg.queue_events = 32;
+    cfg.heartbeat_ms = 50;
+    Router::<RevApp>::secure(access)
+        .push_config(cfg)
+        .session_check(rev_session_current)
+        .public_post_read("/login", rev_login)
+        .public_post_pub("/pub", rev_pub_write)
+        .post_for("/kick", Guard::new("room", "view"), rev_kick)
+        .post_for("/logout", Guard::new("room", "view"), rev_logout)
+        .post_for("/logout_session", Guard::new("room", "view"), rev_logout_session)
+        .post_for("/revoke_receipt", Guard::new("room", "view"), rev_revoke_receipt)
+        .post_for("/bump", Guard::new("room", "view"), rev_bump_epoch)
+        .dangerously_skip_csrf("/kick")
+        .dangerously_skip_csrf("/logout")
+        .dangerously_skip_csrf("/logout_session")
+        .dangerously_skip_csrf("/revoke_receipt")
+        .dangerously_skip_csrf("/bump")
+        .channel_for(&rev_ch_a(), Guard::new("room", "view"), crate::access::Audience::All)
+        .public_channel(&rev_ch_b(), rev_allow_member)
+        .build()
+        .expect("rev router")
+}
+
+fn rev_login_cookie(router: &Router<RevApp>, state: &RwLock<RevApp>, principal: u64, account: u64) -> String {
+    let req = Request::new(Method::Post, &format!("/login?p={}&a={}", principal, account))
+        .with_header("Host", "localhost");
+    rev_cookie_of(&router.handle(req, state))
+}
+
+fn rev_drain_all(resp: &Response) -> (Vec<Delivery>, bool, bool) {
+    let sub = match &resp.stream {
+        Some(stream) => match &stream.subscription {
+            Some(sub) => sub,
+            None => return (Vec::new(), false, false),
+        },
+        None => return (Vec::new(), false, false),
+    };
+    let mut out = Vec::new();
+    while let Some(d) = sub.try_next() {
+        out.push(d);
+    }
+    (out, sub.is_ended(), sub.is_finished())
+}
+
+fn rev_is_resync_only(items: &[Delivery], epoch: u64, want_min_seq: u64) -> bool {
+    if items.len() != 1 {
+        return false;
+    }
+    match &items[0] {
+        Delivery::Resync(c) => {
+            let sse_bytes = s(&sse::delivery_bytes(&items[0]));
+            let ws_bytes = s(&crate::ws::delivery_text(&items[0]));
+            let want_sse = format!("id: {}.{}\nevent: resync\ndata: 1\n\n", epoch, c.seq);
+            let want_ws = format!("id: {}.{}\nevent: resync\ndata: 1", epoch, c.seq);
+            c.epoch == epoch && c.seq >= want_min_seq && sse_bytes == want_sse && ws_bytes == want_ws
+        }
+        _ => false,
+    }
+}
+
+fn rev_frame_has_val(d: &Delivery, val: i64) -> bool {
+    match d {
+        Delivery::Frame(b) => s(b).contains(&format!("\"v\":{}", val)),
+        _ => false,
+    }
+}
+
+fn rev_is_denied_sse(r: &Response) -> bool {
+    r.status == 200
+        && !has_subscription(r)
+        && preamble(r) == "retry: 2000\n\nevent: denied\ndata: 1\n\n"
+}
+
+fn rev_is_denied_ws(r: &Response) -> bool {
+    r.status == 101
+        && !has_subscription(r)
+        && preamble(r) == "event: denied\ndata: 1"
+}
+
+fn revocation_ordering(c: &mut Checks) {
+    let router = rev_router();
+    let state = RwLock::new(RevApp::new());
+    let epoch = router.hub().epoch();
+    let key_a = rev_chan_key(&router, "rev_a");
+    let key_b = rev_chan_key(&router, "rev_b");
+    let q_a = format!("ch={}&since={}.0", key_a, epoch);
+    let q_b = format!("ch={}&since={}.0", key_b, epoch);
+
+    let c_a1_p1 = rev_login_cookie(&router, &state, 1, 1);
+    let c_a2_p1 = rev_login_cookie(&router, &state, 1, 2);
+    let c_a1_p2 = rev_login_cookie(&router, &state, 2, 1);
+    let c_a1_p3 = rev_login_cookie(&router, &state, 3, 1);
+    let c_a1_p4 = rev_login_cookie(&router, &state, 4, 1);
+
+    // 1) Open streams: same user (p=1) in two accounts, multi-tab (p=2), unaffected (p=3), channel-scoped (p=4).
+    let s_a1_p1_sse = router.handle(rev_sse_req(&q_a, &c_a1_p1), &state);
+    let s_a1_p1_ws = router.handle(rev_ws_req(&q_b, &c_a1_p1), &state);
+    let s_a2_p1_sse = router.handle(rev_sse_req(&q_a, &c_a2_p1), &state);
+    let s_a1_p2_t1 = router.handle(rev_sse_req(&q_a, &c_a1_p2), &state);
+    let s_a1_p2_t2 = router.handle(rev_ws_req(&q_a, &c_a1_p2), &state);
+    let s_a1_p2_t3 = router.handle(rev_sse_req(&q_b, &c_a1_p2), &state);
+    let s_a1_p3_obs = router.handle(rev_sse_req(&q_a, &c_a1_p3), &state);
+    let s_a1_p4_a = router.handle(rev_sse_req(&q_a, &c_a1_p4), &state);
+    let s_a1_p4_b = router.handle(rev_sse_req(&q_b, &c_a1_p4), &state);
+
+    // Drain initial empty queues (since=epoch.0 at head 0).
+    let _ = rev_drain_all(&s_a1_p1_sse);
+    let _ = rev_drain_all(&s_a1_p1_ws);
+    let _ = rev_drain_all(&s_a2_p1_sse);
+    let _ = rev_drain_all(&s_a1_p2_t1);
+    let _ = rev_drain_all(&s_a1_p2_t2);
+    let _ = rev_drain_all(&s_a1_p2_t3);
+    let _ = rev_drain_all(&s_a1_p3_obs);
+    let _ = rev_drain_all(&s_a1_p4_a);
+    let _ = rev_drain_all(&s_a1_p4_b);
+    c.ok("rev: 9 initial streams subscribed", router.hub().stats().subscribers == 9);
+
+    // 2) Already transmitted event (dequeued before revocation) vs queued (undelivered) output.
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=101").with_header("Host", "localhost"), &state);
+    let (tx_items, _, _) = rev_drain_all(&s_a1_p1_sse);
+    c.ok("rev: already-transmitted event delivered before revoke", tx_items.iter().any(|d| rev_frame_has_val(d, 101)));
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=102").with_header("Host", "localhost"), &state);
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=103").with_header("Host", "localhost"), &state);
+
+    // 3) Rollback: returning Err drops Outbox — ends no stream, publishes nothing.
+    let before_head = router.hub().stats().head;
+    let rb = router.handle(
+        Request::new(Method::Post, "/kick?p=1&v=999&fail=1")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_a1_p3),
+        &state,
+    );
+    c.ok("rev: rollback handler returns 409", rb.status == 409);
+    c.ok("rev: rollback keeps subscriber count and head", router.hub().stats().subscribers == 9 && router.hub().stats().head == before_head);
+    let (rb_items, rb_ended, _) = rev_drain_all(&s_a1_p1_sse);
+    c.ok("rev: rollback leaves stream open with queued 102,103 only", !rb_ended && rb_items.len() == 2 && rev_frame_has_val(&rb_items[0], 102) && rev_frame_has_val(&rb_items[1], 103));
+    // Re-queue 104 (undelivered) on s_a1_p1_sse before committing kick.
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=104").with_header("Host", "localhost"), &state);
+
+    // 4) Committing kick on (account=1, p=1) with same-write event 200:
+    //    - clears queued 104 on s_a1_p1_sse and s_a1_p1_ws (only Resync(post_write_head), no 104, no 200)
+    //    - leaves (account=2, p=1) and observer (account=1, p=3) open and delivering 200!
+    let k1 = router.handle(
+        Request::new(Method::Post, "/kick?p=1&v=200")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_a1_p3),
+        &state,
+    );
+    c.ok("rev: kick (a=1,p=1) -> 200", k1.status == 200 && router.hub().stats().subscribers == 7);
+    let post_head = router.hub().stats().head;
+    let (p1_sse_d, p1_sse_end, p1_sse_fin) = rev_drain_all(&s_a1_p1_sse);
+    let (p1_ws_d, p1_ws_end, p1_ws_fin) = rev_drain_all(&s_a1_p1_ws);
+    c.ok("rev: (a=1,p=1) SSE queue cleared, final Resync only (no private state)", p1_sse_end && p1_sse_fin && rev_is_resync_only(&p1_sse_d, epoch, post_head));
+    c.ok("rev: (a=1,p=1) WS queue cleared, final Resync only (no private state)", p1_ws_end && p1_ws_fin && rev_is_resync_only(&p1_ws_d, epoch, post_head));
+
+    // Same principal number (p=1) in account=2 unaffected!
+    let (a2_d, a2_end, _) = rev_drain_all(&s_a2_p1_sse);
+    c.ok("rev: (a=2,p=1) unaffected and receives same-write event 200", !a2_end && a2_d.iter().any(|d| rev_frame_has_val(d, 200)));
+
+    // Unaffected observer (a=1, p=3) receives same-write event 200!
+    let (obs_d, obs_end, _) = rev_drain_all(&s_a1_p3_obs);
+    c.ok("rev: observer (a=1,p=3) unaffected and receives same-write event 200", !obs_end && obs_d.iter().any(|d| rev_frame_has_val(d, 200)));
+
+    // 5) Multi-tab: kick (a=1, p=2) ends all 3 tabs together with only final Resync.
+    let k2 = router.handle(
+        Request::new(Method::Post, "/kick?p=2&v=300")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_a1_p3),
+        &state,
+    );
+    let head_300 = router.hub().stats().head;
+    c.ok("rev: multi-tab kick drops 3 subscribers", k2.status == 200 && router.hub().stats().subscribers == 4);
+    let (t1_d, t1_e, t1_f) = rev_drain_all(&s_a1_p2_t1);
+    let (t2_d, t2_e, t2_f) = rev_drain_all(&s_a1_p2_t2);
+    let (t3_d, t3_e, t3_f) = rev_drain_all(&s_a1_p2_t3);
+    c.ok("rev: tab1 ended with Resync only", t1_e && t1_f && rev_is_resync_only(&t1_d, epoch, head_300));
+    c.ok("rev: tab2 (WS) ended with Resync only", t2_e && t2_f && rev_is_resync_only(&t2_d, epoch, head_300));
+    c.ok("rev: tab3 (ch_b) ended with Resync only", t3_e && t3_f && rev_is_resync_only(&t3_d, epoch, head_300));
+
+    // 6) Channel-scoped .on(&rev_ch_b()): ends p=4's ch_b stream, keeps ch_a stream open.
+    let k4 = router.handle(
+        Request::new(Method::Post, "/kick?p=4&v=400&only_b=1")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_a1_p3),
+        &state,
+    );
+    let head_400 = router.hub().stats().head;
+    c.ok("rev: channel-scoped kick drops only 1 subscriber", k4.status == 200 && router.hub().stats().subscribers == 3);
+    let (p4b_d, p4b_e, p4b_f) = rev_drain_all(&s_a1_p4_b);
+    let (p4a_d, p4a_e, _) = rev_drain_all(&s_a1_p4_a);
+    c.ok("rev: p=4 ch_b ended with Resync only", p4b_e && p4b_f && rev_is_resync_only(&p4b_d, epoch, head_400));
+    c.ok("rev: p=4 ch_a stays open and receives 400", !p4a_e && p4a_d.iter().any(|d| rev_frame_has_val(d, 400)));
+
+    // 7) Contrast Hub::unsubscribe: preserves already-queued frames, appends final Idle(safe) with no private data.
+    let sub_u = router.hub().subscribe(&[0], Some(Cursor { epoch, seq: head_400 })).expect("sub_u");
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=501").with_header("Host", "localhost"), &state);
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=502").with_header("Host", "localhost"), &state);
+    router.hub().unsubscribe(sub_u.id());
+    let mut u_items = Vec::new();
+    while let Some(d) = sub_u.try_next() {
+        u_items.push(d);
+    }
+    let u_idle_ok = match u_items.last() {
+        Some(Delivery::Idle(cur)) => {
+            s(&sse::delivery_bytes(&Delivery::Idle(*cur))) == format!("id: {}.{}\nevent: hb\ndata: 1\n\n", epoch, cur.seq)
+        }
+        _ => false,
+    };
+    c.ok(
+        "rev: Hub::unsubscribe keeps queued 501,502 then final Idle(safe) with no private state",
+        u_items.len() == 3 && rev_frame_has_val(&u_items[0], 501) && rev_frame_has_val(&u_items[1], 502) && u_idle_ok && sub_u.is_ended() && sub_u.is_finished(),
+    );
+
+    // 8) Logout (write handler holding state.write(): cx.end_session + out.end_streams).
+    let s_obs_ws = router.handle(rev_ws_req(&q_a, &c_a1_p3), &state);
+    let _ = rev_drain_all(&s_obs_ws);
+    let _ = rev_drain_all(&s_a1_p3_obs);
+    let lo = router.handle(
+        Request::new(Method::Post, "/logout?v=600")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_a1_p3),
+        &state,
+    );
+    let head_600 = router.hub().stats().head;
+    c.ok("rev: logout -> 200 and ends both observer tabs", lo.status == 200 && router.hub().stats().subscribers == 2);
+    let (lo_sse_d, lo_sse_e, lo_sse_f) = rev_drain_all(&s_a1_p3_obs);
+    let (lo_ws_d, lo_ws_e, lo_ws_f) = rev_drain_all(&s_obs_ws);
+    c.ok("rev: logout SSE ended with Resync only", lo_sse_e && lo_sse_f && rev_is_resync_only(&lo_sse_d, epoch, head_600));
+    c.ok("rev: logout WS ended with Resync only", lo_ws_e && lo_ws_f && rev_is_resync_only(&lo_ws_d, epoch, head_600));
+    // Reconnect after logout -> denied on both SSE and WS, zero subscription, zero private state.
+    c.ok("rev: reconnect after logout SSE -> denied", rev_is_denied_sse(&router.handle(rev_sse_req(&q_a, &c_a1_p3), &state)));
+    c.ok("rev: reconnect after logout WS -> denied", rev_is_denied_ws(&router.handle(rev_ws_req(&q_b, &c_a1_p3), &state)));
+
+    // 9) Epoch bump without revoke_sessions_of -> ends open s_a1_p4_a and refuses reconnect
+    //    on both SSE and WS independently via session_check.
+    let c_a1_p4_ws = rev_login_cookie(&router, &state, 4, 1);
+    let c_a1_p3_new = rev_login_cookie(&router, &state, 3, 1);
+    let b_resp = router.handle(
+        Request::new(Method::Post, "/bump?p=4&v=700&revoke=0")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_a1_p3_new),
+        &state,
+    );
+    let head_700 = router.hub().stats().head;
+    c.ok("rev: epoch-bump-only write -> 200 and drops s_a1_p4_a", b_resp.status == 200 && router.hub().stats().subscribers == 1);
+    let (p4a_end_d, p4a_end_e, p4a_end_f) = rev_drain_all(&s_a1_p4_a);
+    c.ok("rev: epoch-bump-only ends open p=4 ch_a with Resync only", p4a_end_e && p4a_end_f && rev_is_resync_only(&p4a_end_d, epoch, head_700));
+    c.ok("rev: epoch-bump-only SSE reconnect -> denied", rev_is_denied_sse(&router.handle(rev_sse_req(&q_a, &c_a1_p4), &state)));
+    c.ok("rev: epoch-bump-only WS reconnect -> denied", rev_is_denied_ws(&router.handle(rev_ws_req(&q_a, &c_a1_p4_ws), &state)));
+
+    drop(s_a1_p1_sse);
+    drop(s_a1_p1_ws);
+    drop(s_a2_p1_sse);
+    drop(s_a1_p2_t1);
+    drop(s_a1_p2_t2);
+    drop(s_a1_p2_t3);
+    drop(s_a1_p3_obs);
+    drop(s_a1_p4_a);
+    drop(s_a1_p4_b);
+    drop(s_obs_ws);
+    drop(sub_u);
+}
+
+/// B2: Comprehensive checks for opaque monotonic `SessionId`, session-wide logout
+/// across accounts (`EndStreams::of_session`), account-scoped membership removal
+/// (`EndStreams::of`), explicit principal-wide epoch revocation (`EndStreams::of_revoked`),
+/// same-write events, queued-vs-written output, rollback, reconnect denial, unsubscribe,
+/// duplicate end idempotence, id non-reuse, empty receipt no-op, and channel scoping.
+fn session_logout_and_revocation_checks(c: &mut Checks) {
+    let router = rev_router();
+    let state = RwLock::new(RevApp::new());
+    {
+        let mut g = state.write().expect("seed b2 principals");
+        for p in [10u64, 20, 21, 22, 30, 31, 32, 33] {
+            g.epochs.push((p, 1));
+        }
+        for (a, p) in [(1u64, 20u64), (2, 20), (1, 21), (1, 22), (1, 32), (2, 32), (1, 33), (2, 2)] {
+            g.members.push((a, p));
+        }
+    }
+    let epoch = router.hub().epoch();
+    let access = router.access().expect("rev access");
+    let key_a = rev_chan_key(&router, "rev_a");
+    let key_b = rev_chan_key(&router, "rev_b");
+    let q_a = format!("ch={}&since={}.0", key_a, epoch);
+    let q_b = format!("ch={}&since={}.0", key_b, epoch);
+
+    // 1) Monotonic non-reused SessionId across login -> logout -> login and rotation.
+    let ck1 = rev_login_cookie(&router, &state, 10, 1);
+    let id1 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck1), crate::access::now_seconds()).expect("id1").session_id;
+    let ck2 = rev_login_cookie(&router, &state, 10, 1);
+    let id2 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck2), crate::access::now_seconds()).expect("id2").session_id;
+    c.ok("b2: two independent logins get distinct SessionIds", id1 != id2);
+    let _ = router.handle(
+        Request::new(Method::Post, "/logout_session").with_header("Host", "localhost").with_header("Cookie", &ck1),
+        &state,
+    );
+    let ck3 = rev_login_cookie(&router, &state, 10, 1);
+    let id3 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck3), crate::access::now_seconds()).expect("id3").session_id;
+    c.ok("b2: SessionId never reused after logout", id3 != id1 && id3 != id2);
+    let _ = access.revoke_principal_sessions(10, None);
+    let ck4 = rev_login_cookie(&router, &state, 10, 1);
+    let id4 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck4), crate::access::now_seconds()).expect("id4").session_id;
+    c.ok("b2: SessionId never reused after revoke_principal_sessions", id4 != id1 && id4 != id2 && id4 != id3);
+
+    // 2) Session-wide logout via EndStreams::of_session across TWO accounts on the same SessionId
+    //    (in-process Hub binding) while preserving a second independent session of the SAME
+    //    principal and an unrelated principal.
+    {
+        let hub = router.hub();
+        let ck_s1 = rev_login_cookie(&router, &state, 20, 1);
+        let ck_s1_a2 = rev_login_cookie(&router, &state, 20, 2);
+        let ck_s2 = rev_login_cookie(&router, &state, 20, 1);
+        let ck_other = rev_login_cookie(&router, &state, 21, 1);
+        let ident_s1 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck_s1), crate::access::now_seconds()).expect("s1");
+        let ident_s1_a2 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck_s1_a2), crate::access::now_seconds()).expect("s1_a2");
+        let ident_s2 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck_s2), crate::access::now_seconds()).expect("s2");
+        let ident_other = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck_other), crate::access::now_seconds()).expect("other");
+        let id_s1 = ident_s1.session_id;
+        let id_s2 = ident_s2.session_id;
+        let id_other = ident_other.session_id;
+        let subj_a1 = ident_s1.subject;
+        let subj_a2 = ident_s1_a2.subject;
+        let subj_other = ident_other.subject;
+        let cur0 = hub.cursor();
+        let sub_s1_a1 = hub.subscribe_for_session(&[0], Some(cur0), crate::push::EventFormat::Json, &subj_a1, id_s1).expect("sub_s1_a1");
+        let sub_s1_a2 = hub.subscribe_for_session(&[0], Some(cur0), crate::push::EventFormat::Json, &subj_a2, id_s1).expect("sub_s1_a2");
+        let sub_s2_a1 = hub.subscribe_for_session(&[0], Some(cur0), crate::push::EventFormat::Json, &subj_a1, id_s2).expect("sub_s2_a1");
+        let sub_other = hub.subscribe_for_session(&[0], Some(cur0), crate::push::EventFormat::Json, &subj_other, id_other).expect("sub_other");
+
+        // Already-written event (dequeued before logout) vs queued undelivered event.
+        let _ = router.handle(Request::new(Method::Post, "/pub?v=1001").with_header("Host", "localhost"), &state);
+        let mut pre_s1 = Vec::new();
+        while let Some(d) = sub_s1_a1.try_next() {
+            pre_s1.push(d);
+        }
+        c.ok("b2: already-delivered event precedes session logout", pre_s1.iter().any(|d| rev_frame_has_val(d, 1001)));
+        let _ = router.handle(Request::new(Method::Post, "/pub?v=1002").with_header("Host", "localhost"), &state);
+
+        // Rollback: failed write with EndStreams::of_session ends nothing and publishes nothing.
+        let head_before_rb = hub.stats().head;
+        let rb = router.handle(
+            Request::new(Method::Post, "/logout_session?v=9999&fail=1")
+                .with_header("Host", "localhost")
+                .with_header("Cookie", &ck_s1),
+            &state,
+        );
+        c.ok(
+            "b2: rollback on of_session leaves all 4 streams open and head unchanged",
+            rb.status == 409 && hub.stats().subscribers == 4 && hub.stats().head == head_before_rb && !sub_s1_a1.is_ended() && !sub_s1_a2.is_ended(),
+        );
+
+        // Commit logout of id_s1 with duplicate end_streams call (idempotent) and same-write event 1003.
+        let ended_before = hub.ended_streams();
+        let lo = router.handle(
+            Request::new(Method::Post, "/logout_session?v=1003&dup=1")
+                .with_header("Host", "localhost")
+                .with_header("Cookie", &ck_s1),
+            &state,
+        );
+        let post_head = hub.stats().head;
+        let mut d_a1 = Vec::new();
+        while let Some(d) = sub_s1_a1.try_next() { d_a1.push(d); }
+        let mut d_a2 = Vec::new();
+        while let Some(d) = sub_s1_a2.try_next() { d_a2.push(d); }
+        let mut d_s2 = Vec::new();
+        while let Some(d) = sub_s2_a1.try_next() { d_s2.push(d); }
+        let mut d_oth = Vec::new();
+        while let Some(d) = sub_other.try_next() { d_oth.push(d); }
+        c.ok(
+            "b2: of_session ends same session across BOTH accounts (dropped 1002, no 1003, final Resync only)",
+            lo.status == 200
+                && hub.stats().subscribers == 2
+                && hub.ended_streams() == ended_before + 2
+                && sub_s1_a1.is_ended() && sub_s1_a1.is_finished() && rev_is_resync_only(&d_a1, epoch, post_head)
+                && sub_s1_a2.is_ended() && sub_s1_a2.is_finished() && rev_is_resync_only(&d_a2, epoch, post_head),
+        );
+        c.ok(
+            "b2: second independent session of SAME principal and unrelated principal stay OPEN and get 1003",
+            !sub_s2_a1.is_ended() && d_s2.iter().any(|d| rev_frame_has_val(d, 1003))
+                && !sub_other.is_ended() && d_oth.iter().any(|d| rev_frame_has_val(d, 1003)),
+        );
+        // Duplicate end across a subsequent write is idempotent.
+        let mut out_dup = Outbox::new(hub.clone());
+        let _ = out_dup.end_streams(crate::push::EndStreams::of_session(id_s1));
+        out_dup.flush();
+        c.ok("b2: duplicate end_streams across writes is idempotent", hub.ended_streams() == ended_before + 2);
+        // Reconnect with logged-out cookie -> denied on SSE & WS.
+        c.ok("b2: reconnect after of_session logout SSE denied", rev_is_denied_sse(&router.handle(rev_sse_req(&q_a, &ck_s1), &state)));
+        c.ok("b2: reconnect after of_session logout WS denied", rev_is_denied_ws(&router.handle(rev_ws_req(&q_b, &ck_s1), &state)));
+        drop(sub_s1_a1);
+        drop(sub_s1_a2);
+        drop(sub_s2_a1);
+        drop(sub_other);
+    }
+
+    // 3) Router HTTP flow: two independent logins of the same principal; logout of s1
+    //    ends s1's SSE + WS streams only; s2 stays open!
+    {
+        let ck_s1 = rev_login_cookie(&router, &state, 22, 1);
+        let ck_s2 = rev_login_cookie(&router, &state, 22, 1);
+        let s1_sse = router.handle(rev_sse_req(&q_a, &ck_s1), &state);
+        let s1_ws = router.handle(rev_ws_req(&q_b, &ck_s1), &state);
+        let s2_sse = router.handle(rev_sse_req(&q_a, &ck_s2), &state);
+        let _ = rev_drain_all(&s1_sse);
+        let _ = rev_drain_all(&s1_ws);
+        let _ = rev_drain_all(&s2_sse);
+        let lo = router.handle(
+            Request::new(Method::Post, "/logout_session?v=1100").with_header("Host", "localhost").with_header("Cookie", &ck_s1),
+            &state,
+        );
+        let post_head = router.hub().stats().head;
+        let (d1, e1, f1) = rev_drain_all(&s1_sse);
+        let (d2, e2, f2) = rev_drain_all(&s1_ws);
+        let (d3, e3, _) = rev_drain_all(&s2_sse);
+        c.ok(
+            "b2: router logout_session ends s1 SSE+WS only; s2 of same principal receives 1100",
+            lo.status == 200
+                && router.hub().stats().subscribers == 1
+                && e1 && f1 && rev_is_resync_only(&d1, epoch, post_head)
+                && e2 && f2 && rev_is_resync_only(&d2, epoch, post_head)
+                && !e3 && d3.iter().any(|d| rev_frame_has_val(d, 1100)),
+        );
+        // Channel-scoped .on(&rev_ch_b()) with of_session ends only ch_b stream of s2.
+        let s2_ws_b = router.handle(rev_ws_req(&q_b, &ck_s2), &state);
+        let _ = rev_drain_all(&s2_ws_b);
+        let lo_b = router.handle(
+            Request::new(Method::Post, "/logout_session?v=1101&only_b=1").with_header("Host", "localhost").with_header("Cookie", &ck_s2),
+            &state,
+        );
+        let head_b = router.hub().stats().head;
+        let (db, eb, fb) = rev_drain_all(&s2_ws_b);
+        let (da, ea, _) = rev_drain_all(&s2_sse);
+        c.ok(
+            "b2: of_session.on(ch_b) ends only ch_b stream, leaves ch_a open with 1101",
+            lo_b.status == 200 && eb && fb && rev_is_resync_only(&db, epoch, head_b) && !ea && da.iter().any(|d| rev_frame_has_val(d, 1101)),
+        );
+        drop(s1_sse);
+        drop(s1_ws);
+        drop(s2_sse);
+        drop(s2_ws_b);
+    }
+
+    // 4) Principal-wide epoch revocation across two accounts using RevokedSessions receipt:
+    //    ends revoked epoch-1 sessions in BOTH account 1 and account 2, while preserving
+    //    a newer epoch-2 session of the SAME principal and an unrelated principal!
+    {
+        let admin = rev_login_cookie(&router, &state, 3, 1);
+        let ck_e1_a1 = rev_login_cookie(&router, &state, 32, 1);
+        let ck_e1_a2 = rev_login_cookie(&router, &state, 32, 2);
+        let ck_other2 = rev_login_cookie(&router, &state, 33, 1);
+        let st_e1_a1 = router.handle(rev_sse_req(&q_a, &ck_e1_a1), &state);
+        let st_e1_a2 = router.handle(rev_ws_req(&q_a, &ck_e1_a2), &state);
+        let st_other2 = router.handle(rev_sse_req(&q_a, &ck_other2), &state);
+        // Also subscribe a newer-epoch (epoch=2) session for p=32 BEFORE revoking < 2.
+        let ck_e2_a2 = {
+            let mut g = state.write().expect("state write");
+            let new_ep = g.bump_epoch(32);
+            let nonce_cookie = access.start(None, 32, 2, 0, crate::access::now_seconds(), Some(new_ep));
+            nonce_cookie.value().as_bytes().to_vec()
+        };
+        let ck_e2_hdr = String::from_utf8_lossy(&ck_e2_a2).split(';').next().unwrap_or("").to_string();
+        let id_e2 = access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck_e2_hdr), crate::access::now_seconds()).expect("id_e2").session_id;
+        let st_e2_a2 = router.handle(rev_sse_req(&q_a, &ck_e2_hdr), &state);
+        let _ = rev_drain_all(&st_e1_a1);
+        let _ = rev_drain_all(&st_e1_a2);
+        let _ = rev_drain_all(&st_e2_a2);
+        let _ = rev_drain_all(&st_other2);
+
+        // Queue undelivered event 1200 before revoking < 2.
+        let _ = router.handle(Request::new(Method::Post, "/pub?v=1200").with_header("Host", "localhost"), &state);
+        let rr = router.handle(
+            Request::new(Method::Post, "/revoke_receipt?p=32&epoch=2&v=1201")
+                .with_header("Host", "localhost")
+                .with_header("Cookie", &admin),
+            &state,
+        );
+        let post_head = router.hub().stats().head;
+        let (d_e1_a1, e_e1_a1, f_e1_a1) = rev_drain_all(&st_e1_a1);
+        let (d_e1_a2, e_e1_a2, f_e1_a2) = rev_drain_all(&st_e1_a2);
+        let (d_e2_a2, e_e2_a2, _) = rev_drain_all(&st_e2_a2);
+        let (d_oth2, e_oth2, _) = rev_drain_all(&st_other2);
+        c.ok(
+            "b2: revoke_receipt ends BOTH epoch-1 sessions across acct1 & acct2 with Resync only (no 1200/1201)",
+            rr.status == 200
+                && s(&rr.body) == "revoked=2"
+                && router.hub().stats().subscribers == 2
+                && e_e1_a1 && f_e1_a1 && rev_is_resync_only(&d_e1_a1, epoch, post_head)
+                && e_e1_a2 && f_e1_a2 && rev_is_resync_only(&d_e1_a2, epoch, post_head),
+        );
+        c.ok(
+            "b2: revoke_receipt preserves newer epoch-2 session of SAME principal and unrelated principal",
+            !e_e2_a2 && d_e2_a2.iter().any(|d| rev_frame_has_val(d, 1201))
+                && !e_oth2 && d_oth2.iter().any(|d| rev_frame_has_val(d, 1201))
+                && access.identify(&Request::new(Method::Get, "/").with_header("Cookie", &ck_e2_hdr), crate::access::now_seconds()).map(|i| i.session_id) == Some(id_e2),
+        );
+        // Empty receipt is a clean no-op.
+        let rr_empty = router.handle(
+            Request::new(Method::Post, "/revoke_receipt?p=32&epoch=2&v=1202")
+                .with_header("Host", "localhost")
+                .with_header("Cookie", &admin),
+            &state,
+        );
+        c.ok(
+            "b2: empty RevokedSessions receipt ends 0 streams (no-op)",
+            rr_empty.status == 200 && s(&rr_empty.body) == "revoked=0" && router.hub().stats().subscribers == 2,
+        );
+        // Reconnect with old epoch-1 cookies denied on both SSE and WS.
+        c.ok("b2: old epoch-1 reconnect SSE denied", rev_is_denied_sse(&router.handle(rev_sse_req(&q_a, &ck_e1_a1), &state)));
+        c.ok("b2: old epoch-1 reconnect WS denied", rev_is_denied_ws(&router.handle(rev_ws_req(&q_a, &ck_e1_a2), &state)));
+        drop(st_e1_a1);
+        drop(st_e1_a2);
+        drop(st_e2_a2);
+        drop(st_other2);
+    }
+
+    // 5) Account-scoped membership removal preserves same principal in another account.
+    {
+        let admin = rev_login_cookie(&router, &state, 3, 1);
+        let b1 = rev_login_cookie(&router, &state, 2, 1);
+        let b2 = rev_login_cookie(&router, &state, 2, 2);
+        let s1 = router.handle(rev_sse_req(&q_a, &b1), &state);
+        let s2 = router.handle(rev_sse_req(&q_a, &b2), &state);
+        let _ = rev_drain_all(&s1);
+        let _ = rev_drain_all(&s2);
+        let k = router.handle(
+            Request::new(Method::Post, "/kick?p=2&v=1300").with_header("Host", "localhost").with_header("Cookie", &admin),
+            &state,
+        );
+        let post_head = router.hub().stats().head;
+        let (d1, e1, f1) = rev_drain_all(&s1);
+        let (d2, e2, _) = rev_drain_all(&s2);
+        c.ok(
+            "b2: account-scoped kick ends (acct=1, p=2) only; (acct=2, p=2) stays open with 1300",
+            k.status == 200
+                && e1 && f1 && rev_is_resync_only(&d1, epoch, post_head)
+                && !e2 && d2.iter().any(|d| rev_frame_has_val(d, 1300)),
+        );
+        drop(s1);
+        drop(s2);
+    }
+
+    // 6) Unsubscribe contrast: preserves queued frames then appends final Idle(safe).
+    {
+        let hub = router.hub();
+        let sub_u = hub.subscribe(&[0], Some(hub.cursor())).expect("b2 sub_u");
+        let _ = router.handle(Request::new(Method::Post, "/pub?v=1401").with_header("Host", "localhost"), &state);
+        let head_u = hub.stats().head;
+        hub.unsubscribe(sub_u.id());
+        let mut items = Vec::new();
+        while let Some(d) = sub_u.try_next() { items.push(d); }
+        let ok_idle = matches!(items.last(), Some(Delivery::Idle(cur)) if cur.epoch == epoch && cur.seq == head_u);
+        c.ok(
+            "b2: Hub::unsubscribe preserves queued 1401 then appends final Idle(safe)",
+            items.len() == 2 && rev_frame_has_val(&items[0], 1401) && ok_idle && sub_u.is_ended() && sub_u.is_finished(),
+        );
+        drop(sub_u);
+    }
+}
+
+/// Deterministic pre-lock barrier checks proving revocation:
+/// (1) before handshake -> denied, 0 leaked streams, 0 frames;
+/// (2) during handshake (parked right between `dispatch`'s `access.identify` and
+///     `Router::events`'s `state.read()` while a revoking write commits
+///     `end_session` / `revoke_sessions_of` + epoch bump / epoch-bump-only +
+///     `end_streams`) -> deterministically denied on both SSE and WS, both
+///     `channel_for` and `public_channel`, with 0 leaked streams and 0 frames;
+/// (3) after registration -> already-registered stream ends cleanly with single
+///     final Resync(post_write_head);
+/// (4) positive control -> parked handshake with no revocation is admitted cleanly.
+fn revocation_barrier_checks(c: &mut Checks) {
+    let barrier = crate::router::EventsPreLockBarrier::new();
+    let mut router_owned = rev_router();
+    router_owned.set_events_pre_lock_barrier(Some(barrier.clone()));
+    let router = Arc::new(router_owned);
+    let state = Arc::new(RwLock::new(RevApp::new()));
+    let epoch = router.hub().epoch();
+    let key_a = rev_chan_key(&router, "rev_a");
+    let key_b = rev_chan_key(&router, "rev_b");
+
+    // 4) Positive control: parked at barrier with NO revocation -> admitted cleanly.
+    {
+        let cookie = rev_login_cookie(&router, &state, 1, 1);
+        barrier.arm();
+        let r = router.clone();
+        let s = state.clone();
+        let k = key_a.clone();
+        let ck = cookie.clone();
+        let th = std::thread::spawn(move || r.handle(rev_sse_req(&format!("ch={}", k), &ck), &s));
+        let reached = barrier.wait_reached();
+        barrier.release();
+        let resp = th.join().expect("barrier positive control thread");
+        c.ok(
+            "barrier: positive control (no revoke) admits stream",
+            reached && has_subscription(&resp) && router.hub().stats().subscribers == 1,
+        );
+        drop(resp);
+    }
+
+    // 1) Revocation BEFORE handshake (both SSE and WS, channel_for and public_channel).
+    for mode in 0..3 {
+        let victim = rev_login_cookie(&router, &state, 1, 1);
+        let admin = rev_login_cookie(&router, &state, 3, 1);
+        barrier.disarm();
+        let rev_req = if mode == 0 {
+            Request::new(Method::Post, "/bump?p=1&v=10&revoke=0").with_header("Host", "localhost").with_header("Cookie", &admin)
+        } else if mode == 1 {
+            Request::new(Method::Post, "/bump?p=1&v=11&revoke=1").with_header("Host", "localhost").with_header("Cookie", &admin)
+        } else {
+            Request::new(Method::Post, "/logout?v=12").with_header("Host", "localhost").with_header("Cookie", &victim)
+        };
+        let wr = router.handle(rev_req, &state);
+        let sse_a = router.handle(rev_sse_req(&format!("ch={}", key_a), &victim), &state);
+        let ws_b = router.handle(rev_ws_req(&format!("ch={}", key_b), &victim), &state);
+        c.ok(
+            &format!("barrier: before-handshake mode {} denied, 0 leaked", mode),
+            wr.status == 200
+                && rev_is_denied_sse(&sse_a)
+                && rev_is_denied_ws(&ws_b)
+                && router.hub().stats().subscribers == 0,
+        );
+    }
+
+    // 2) Revocation DURING handshake: parked at pre-lock barrier AFTER dispatch accepted cookie.
+    //    Test all 3 revocation modes x both transports (SSE/WS) x both channel kinds (rev_a/rev_b).
+    let mut mode = 0usize;
+    while mode < 3 {
+        let mut combo = 0usize;
+        while combo < 4 {
+            let use_ws = combo % 2 == 1;
+            let use_pub = combo >= 2;
+            let ch = if use_pub { key_b.clone() } else { key_a.clone() };
+            let victim = rev_login_cookie(&router, &state, 1, 1);
+            let admin = rev_login_cookie(&router, &state, 3, 1);
+            barrier.arm();
+            let r = router.clone();
+            let s = state.clone();
+            let ck = victim.clone();
+            let q = format!("ch={}&since={}.0", ch, epoch);
+            let hs = std::thread::spawn(move || {
+                let req = if use_ws { rev_ws_req(&q, &ck) } else { rev_sse_req(&q, &ck) };
+                r.handle(req, &s)
+            });
+            let reached = barrier.wait_reached();
+            let rev_val = 9000 + (mode as i64) * 10 + (combo as i64);
+            let rev_req = if mode == 0 {
+                Request::new(Method::Post, &format!("/bump?p=1&v={}&revoke=0", rev_val))
+                    .with_header("Host", "localhost")
+                    .with_header("Cookie", &admin)
+            } else if mode == 1 {
+                Request::new(Method::Post, &format!("/bump?p=1&v={}&revoke=1", rev_val))
+                    .with_header("Host", "localhost")
+                    .with_header("Cookie", &admin)
+            } else {
+                Request::new(Method::Post, &format!("/logout?v={}", rev_val))
+                    .with_header("Host", "localhost")
+                    .with_header("Cookie", &victim)
+            };
+            let wr = router.handle(rev_req, &state);
+            barrier.release();
+            let resp = hs.join().expect("barrier during handshake thread");
+            let denied = if use_ws { rev_is_denied_ws(&resp) } else { rev_is_denied_sse(&resp) };
+            let label = format!("barrier: during mode {} ws={} pub={}", mode, use_ws, use_pub);
+            c.ok(
+                &label,
+                reached
+                    && wr.status == 200
+                    && denied
+                    && !has_subscription(&resp)
+                    && router.hub().stats().subscribers == 0,
+            );
+            combo += 1;
+        }
+        mode += 1;
+    }
+
+    // 3) Revocation AFTER registration: already-registered stream ends cleanly with Resync only.
+    {
+        barrier.disarm();
+        let victim = rev_login_cookie(&router, &state, 1, 1);
+        let admin = rev_login_cookie(&router, &state, 3, 1);
+        let s_sse = router.handle(rev_sse_req(&format!("ch={}&since={}.0", key_a, epoch), &victim), &state);
+        let s_ws = router.handle(rev_ws_req(&format!("ch={}&since={}.0", key_b, epoch), &victim), &state);
+        let _ = rev_drain_all(&s_sse);
+        let _ = rev_drain_all(&s_ws);
+        let _ = router.handle(Request::new(Method::Post, "/pub?v=55").with_header("Host", "localhost"), &state);
+        let wr = router.handle(
+            Request::new(Method::Post, "/bump?p=1&v=56&revoke=1")
+                .with_header("Host", "localhost")
+                .with_header("Cookie", &admin),
+            &state,
+        );
+        let post_head = router.hub().stats().head;
+        let (ds, es, fs) = rev_drain_all(&s_sse);
+        let (dw, ew, fw) = rev_drain_all(&s_ws);
+        c.ok(
+            "barrier: after-registration revoke ends SSE & WS cleanly (queued 55 dropped, final Resync only)",
+            wr.status == 200
+                && router.hub().stats().subscribers == 0
+                && es && fs && rev_is_resync_only(&ds, epoch, post_head)
+                && ew && fw && rev_is_resync_only(&dw, epoch, post_head),
+        );
+        drop(s_sse);
+        drop(s_ws);
+    }
+}
+
+/// Deterministic 8-thread handshake-vs-revoke race test:
+/// 7 threads hammer SSE and WS handshakes on both `channel_for` and `public_channel`
+/// while 1 thread performs a revoking write (epoch-bump-only, `revoke_sessions_of` +
+/// epoch bump, or atomic `logout` via `cx.end_session`) with `Outbox::end_streams`.
+/// Asserts 0 leaked open streams and 0 post-revocation event deliveries across 500 rounds.
+pub fn revocation_race_threads() -> Vec<String> {
+    let mut failures = Vec::new();
+    let router = Arc::new(rev_router());
+    let state = Arc::new(RwLock::new(RevApp::new()));
+    let epoch = router.hub().epoch();
+    let key_a = rev_chan_key(&router, "rev_a");
+    let key_b = rev_chan_key(&router, "rev_b");
+
+    // 500 rounds: 200 epoch-bump-only, 200 revoke_sessions_of+bump, 100 logout.
+    let rounds: usize = 500;
+    let mut total_handshakes: usize = 0;
+    let mut admitted_total: usize = 0;
+    let mut refused_total: usize = 0;
+    let mut leaked_total: usize = 0;
+    let mut post_rev_frames: usize = 0;
+
+    let mut r_idx: usize = 0;
+    while r_idx < rounds {
+        let mode = if r_idx < 200 { 0 } else if r_idx < 400 { 1 } else { 2 };
+        let victim_cookie = rev_login_cookie(&router, &state, 1, 1);
+        let admin_cookie = rev_login_cookie(&router, &state, 3, 1);
+        if victim_cookie.is_empty() || admin_cookie.is_empty() {
+            failures.push(format!("race round {}: login failed", r_idx));
+            break;
+        }
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut hs_handles = Vec::new();
+        let mut t: usize = 0;
+        while t < 7 {
+            let router = router.clone();
+            let state = state.clone();
+            let cookie = victim_cookie.clone();
+            let barrier = barrier.clone();
+            let ch = if t % 2 == 0 { key_a.clone() } else { key_b.clone() };
+            let query = if t % 3 == 0 {
+                format!("ch={}&since={}.0", ch, epoch)
+            } else {
+                format!("ch={}", ch)
+            };
+            let use_ws = t % 2 == 1;
+            hs_handles.push(std::thread::spawn(move || {
+                let _ = barrier.wait();
+                let req = if use_ws {
+                    rev_ws_req(&query, &cookie)
+                } else {
+                    rev_sse_req(&query, &cookie)
+                };
+                let resp = router.handle(req, &state);
+                if has_subscription(&resp) {
+                    Ok(resp.stream)
+                } else {
+                    let denied = if use_ws { rev_is_denied_ws(&resp) } else { rev_is_denied_sse(&resp) };
+                    if denied {
+                        Ok(None)
+                    } else {
+                        Err(format!(
+                            "unexpected refusal status={} ws={} preamble={:?}",
+                            resp.status,
+                            use_ws,
+                            preamble(&resp)
+                        ))
+                    }
+                }
+            }));
+            t += 1;
+        }
+
+        let w_router = router.clone();
+        let w_state = state.clone();
+        let w_barrier = barrier.clone();
+        let w_cookie = if mode == 2 { victim_cookie.clone() } else { admin_cookie.clone() };
+        let w_val = 777000 + r_idx;
+        let writer = std::thread::spawn(move || {
+            let _ = w_barrier.wait();
+            let req = if mode == 0 {
+                Request::new(Method::Post, &format!("/bump?p=1&v={}&revoke=0", w_val))
+                    .with_header("Host", "localhost")
+                    .with_header("Cookie", &w_cookie)
+            } else if mode == 1 {
+                Request::new(Method::Post, &format!("/bump?p=1&v={}&revoke=1", w_val))
+                    .with_header("Host", "localhost")
+                    .with_header("Cookie", &w_cookie)
+            } else {
+                Request::new(Method::Post, &format!("/logout?v={}", w_val))
+                    .with_header("Host", "localhost")
+                    .with_header("Cookie", &w_cookie)
+            };
+            w_router.handle(req, &w_state).status
+        });
+
+        let w_status = writer.join().unwrap_or(500);
+        if w_status != 200 {
+            failures.push(format!("race round {} (mode {}): revoking write status {}", r_idx, mode, w_status));
+            break;
+        }
+        let mut admitted = Vec::new();
+        for h in hs_handles.into_iter() {
+            total_handshakes += 1;
+            match h.join() {
+                Ok(Ok(Some(stream))) => {
+                    admitted_total += 1;
+                    admitted.push(stream);
+                }
+                Ok(Ok(None)) => {
+                    refused_total += 1;
+                }
+                Ok(Err(msg)) => {
+                    failures.push(format!("race round {} (mode {}): {}", r_idx, mode, msg));
+                }
+                Err(_) => failures.push(format!("race round {}: handshake thread panicked", r_idx)),
+            }
+        }
+
+        // Capture post-revocation head before publishing the sentinel event.
+        let stats = router.hub().stats();
+        let post_head = stats.head;
+        let open = stats.subscribers;
+        if open != 0 {
+            leaked_total += open;
+            failures.push(format!("race round {} (mode {}): {} leaked open streams", r_idx, mode, open));
+        }
+
+        // Publish a post-revocation sentinel event and confirm ZERO admitted streams receive any frame.
+        let sentinel = 888000 + r_idx;
+        let sent_resp = router.handle(
+            Request::new(Method::Post, &format!("/pub?v={}", sentinel))
+                .with_header("Host", "localhost"),
+            &state,
+        );
+        if sent_resp.status != 200 {
+            failures.push(format!("race round {} (mode {}): sentinel /pub status {}", r_idx, mode, sent_resp.status));
+        }
+        for stream in admitted.into_iter() {
+            if let Some(sub) = &stream.subscription {
+                if !sub.is_ended() {
+                    leaked_total += 1;
+                    failures.push(format!("race round {} (mode {}): admitted stream not ended", r_idx, mode));
+                }
+                let mut seen = Vec::new();
+                while let Some(d) = sub.try_next() {
+                    if let Delivery::Frame(_) = &d {
+                        post_rev_frames += 1;
+                    }
+                    seen.push(d);
+                }
+                if !rev_is_resync_only(&seen, epoch, post_head) || !sub.is_finished() {
+                    failures.push(format!("race round {} (mode {}): admitted stream did not end with single Resync >= {}", r_idx, mode, post_head));
+                }
+            }
+        }
+
+        // Reconnect with the revoked cookie must be denied with zero subscription.
+        let reconn = router.handle(rev_sse_req(&format!("ch={}", key_a), &victim_cookie), &state);
+        if !rev_is_denied_sse(&reconn) {
+            failures.push(format!("race round {} (mode {}): post-revocation reconnect not denied", r_idx, mode));
+        }
+
+        r_idx += 1;
+    }
+
+    if failures.is_empty() {
+        println!(
+            "revocation-race: {} rounds (200 epoch-bump + 200 revoke+bump + 100 logout), {} concurrent handshakes ({} admitted-then-ended, {} refused), {} leaked streams, {} post-revocation frames",
+            rounds, total_handshakes, admitted_total, refused_total, leaked_total, post_rev_frames
+        );
+    }
+    failures
+}
+
+fn bp_text_ch(name: &'static str) -> Channel<String> {
+    Channel::new(name, codec::text("m", 4096))
+}
+
+fn backpressure_and_limits(c: &mut Checks) {
+    use crate::access::{Access, Audience, Guard, PolicyDecl, SessionConfig, Who};
+    use cascabel_authz::Hmac;
+
+    // ------------------------------------------------------------------
+    // 1. Final-event ordering under hub queue saturation & lag
+    // ------------------------------------------------------------------
+    {
+        let policy = PolicyDecl::new()
+            .roles(&["member"])
+            .resource("room", &["view"])
+            .allow("room", "view", Who::Member);
+        let key = Hmac::new(b"bp-saturation-test-key-12345678!");
+        let access = Access::new(policy, SessionConfig::new(key, 600).dangerously_insecure_cookies()).expect("bp access");
+        let mut cfg = default_push_config();
+        cfg.replay_events = 8;
+        cfg.queue_events = 3;
+        cfg.max_subscribers = 8;
+        cfg.heartbeat_ms = 50;
+
+        let router = Router::<RevApp>::secure(access)
+            .push_config(cfg)
+            .session_check(rev_session_current)
+            .public_post_read("/login", rev_login)
+            .public_post_pub("/pub", rev_pub_write)
+            .post_for("/kick", Guard::new("room", "view"), rev_kick)
+            .dangerously_skip_csrf("/kick")
+            .channel_for(&rev_ch_a(), Guard::new("room", "view"), Audience::All)
+            .public_channel(&rev_ch_b(), rev_allow_member)
+            .build()
+            .expect("bp router");
+        let state = RwLock::new(RevApp::new());
+        let epoch = router.hub().epoch();
+        let key_a = rev_chan_key(&router, "rev_a");
+        let key_b = rev_chan_key(&router, "rev_b");
+        let q_a = format!("ch={}&since={}.0", key_a, epoch);
+        let q_b = format!("ch={}&since={}.0", key_b, epoch);
+
+        let c_p1 = rev_login_cookie(&router, &state, 1, 1);
+        let c_p2 = rev_login_cookie(&router, &state, 2, 1);
+        let c_p3 = rev_login_cookie(&router, &state, 3, 1);
+
+        // 1a. Queue ALREADY FULL (len == queue_events == 3) when end_streams fires with a same-write event.
+        let s_full = router.handle(rev_sse_req(&q_a, &c_p1), &state);
+        let _ = rev_drain_all(&s_full);
+        for v in 1..=3 {
+            let _ = router.handle(Request::new(Method::Post, &format!("/pub?v={}", v)).with_header("Host", "localhost"), &state);
+        }
+        let full_len = s_full.stream.as_ref().and_then(|e| e.subscription.as_ref()).map(|sub| sub.queued()).unwrap_or(99);
+        c.ok("bp: queue full at queue_events=3 before end_streams", full_len == 3);
+        let k1 = router.handle(
+            Request::new(Method::Post, "/kick?p=1&v=999").with_header("Host", "localhost").with_header("Cookie", &c_p3),
+            &state,
+        );
+        let head_k1 = router.hub().stats().head;
+        let (k1_d, k1_e, k1_f) = rev_drain_all(&s_full);
+        c.ok("bp: end_streams on full queue -> 200", k1.status == 200 && router.hub().stats().subscribers == 0);
+        c.ok(
+            "bp: end_streams clears full queue, delivers single Resync(post_write_head), no 999",
+            k1_e && k1_f && rev_is_resync_only(&k1_d, epoch, head_k1),
+        );
+        drop(s_full);
+
+        // 1b. Queue ALREADY LAGGED ([Resync(old), f_after]) when end_streams fires with a same-write event.
+        let s_lag = router.handle(rev_ws_req(&q_a, &c_p2), &state);
+        let _ = rev_drain_all(&s_lag);
+        let lag_before = router.hub().stats().lagged;
+        for v in 10..=14 {
+            let _ = router.handle(Request::new(Method::Post, &format!("/pub?v={}", v)).with_header("Host", "localhost"), &state);
+        }
+        let lag_after = router.hub().stats().lagged;
+        let lag_len = s_lag.stream.as_ref().and_then(|e| e.subscription.as_ref()).map(|sub| sub.queued()).unwrap_or(99);
+        c.ok("bp: queue lagged with bounded len <= queue_events", lag_after > lag_before && lag_len <= 3);
+        let k2 = router.handle(
+            Request::new(Method::Post, "/kick?p=2&v=888").with_header("Host", "localhost").with_header("Cookie", &c_p3),
+            &state,
+        );
+        let head_k2 = router.hub().stats().head;
+        let (k2_d, k2_e, k2_f) = rev_drain_all(&s_lag);
+        c.ok("bp: end_streams on lagged queue -> 200", k2.status == 200 && router.hub().stats().subscribers == 0);
+        c.ok(
+            "bp: end_streams replaces stale lag Resync with single post-write Resync, no 888",
+            k2_e && k2_f && rev_is_resync_only(&k2_d, epoch, head_k2),
+        );
+        drop(s_lag);
+
+        // 1c. Queue ALREADY FULL (len == queue_events == 3) when Hub::unsubscribe fires.
+        let cur_u1 = router.hub().cursor();
+        let sub_u1 = router.hub().subscribe(&[0], Some(cur_u1)).expect("sub_u1");
+        for v in 21..=23 {
+            let _ = router.handle(Request::new(Method::Post, &format!("/pub?v={}", v)).with_header("Host", "localhost"), &state);
+        }
+        let head_u1 = router.hub().stats().head;
+        c.ok("bp: sub_u1 full at queue_events=3 before unsubscribe", sub_u1.queued() == 3);
+        router.hub().unsubscribe(sub_u1.id());
+        let mut u1_items = Vec::new();
+        while let Some(d) = sub_u1.try_next() {
+            u1_items.push(d);
+        }
+        let u1_idle_ok = match u1_items.last() {
+            Some(Delivery::Idle(cur)) => cur.epoch == epoch && cur.seq == head_u1,
+            _ => false,
+        };
+        c.ok(
+            "bp: unsubscribe on full queue keeps 21..23 then appends final Idle(safe) (never dropped)",
+            u1_items.len() == 4
+                && rev_frame_has_val(&u1_items[0], 21)
+                && rev_frame_has_val(&u1_items[1], 22)
+                && rev_frame_has_val(&u1_items[2], 23)
+                && u1_idle_ok
+                && sub_u1.is_ended()
+                && sub_u1.is_finished()
+                && router.hub().stats().subscribers == 0,
+        );
+        drop(sub_u1);
+
+        // 1d. Queue ALREADY LAGGED when Hub::unsubscribe fires.
+        let cur_u2 = router.hub().cursor();
+        let sub_u2 = router.hub().subscribe(&[0], Some(cur_u2)).expect("sub_u2");
+        for v in 30..=34 {
+            let _ = router.handle(Request::new(Method::Post, &format!("/pub?v={}", v)).with_header("Host", "localhost"), &state);
+        }
+        let head_u2 = router.hub().stats().head;
+        router.hub().unsubscribe(sub_u2.id());
+        let mut u2_items = Vec::new();
+        while let Some(d) = sub_u2.try_next() {
+            u2_items.push(d);
+        }
+        let u2_starts_resync = matches!(u2_items.first(), Some(Delivery::Resync(_)));
+        let u2_ends_idle = matches!(u2_items.last(), Some(Delivery::Idle(cur)) if cur.epoch == epoch && cur.seq == head_u2);
+        c.ok(
+            "bp: unsubscribe on lagged queue preserves Resync then ends with Idle(safe)",
+            u2_starts_resync && u2_ends_idle && sub_u2.is_ended() && sub_u2.is_finished(),
+        );
+        drop(sub_u2);
+
+        // 1e. Sustained overflow (500 events, queue_events=3) keeps queue strictly bounded O(1).
+        let sub_ov = router.hub().subscribe(&[0], Some(router.hub().cursor())).expect("sub_ov");
+        let lag_ov_before = router.hub().stats().lagged;
+        let mut max_seen_len = 0usize;
+        let mut j = 0i64;
+        while j < 500 {
+            router.hub().publish_all(vec![(0, format!("{{\"v\":{}}}", j).into_bytes(), b"00".to_vec())]);
+            let qlen = sub_ov.queued();
+            if qlen > max_seen_len {
+                max_seen_len = qlen;
+            }
+            j += 1;
+        }
+        c.ok(
+            "bp: sustained overflow keeps queue <= queue_events and increments lagged",
+            max_seen_len <= 3 && router.hub().stats().lagged > lag_ov_before,
+        );
+        drop(sub_ov);
+
+        // 1f. Channel fairness: noisy flood on ch 0 (200 events) does not lag or drop
+        //     live ch 1 (5 events in a queue_events=6 hub), even without draining ch 1
+        //     during the flood — while evicting ch 1's old entries from the shared ring.
+        let mut fair_cfg = default_push_config();
+        fair_cfg.replay_events = 8;
+        fair_cfg.queue_events = 6;
+        fair_cfg.max_subscribers = 8;
+        let hub_fair = Hub::new(vec![rev_ch_a().sig().clone(), rev_ch_b().sig().clone()], fair_cfg, epoch);
+        let cur_fair = hub_fair.cursor();
+        let sub_quiet = hub_fair.subscribe(&[1], Some(cur_fair)).expect("sub_quiet");
+        let sub_noisy = hub_fair.subscribe(&[0], Some(cur_fair)).expect("sub_noisy");
+        let lag_fair_before = hub_fair.stats().lagged;
+        let mut k = 0i64;
+        while k < 200 {
+            hub_fair.publish_all(vec![(0, format!("{{\"v\":{}}}", k).into_bytes(), b"00".to_vec())]);
+            if k % 40 == 0 {
+                hub_fair.publish_all(vec![(1, format!("{{\"v\":{}}}", 1000 + k).into_bytes(), b"01".to_vec())]);
+            }
+            k += 1;
+        }
+        let mut quiet_vals = Vec::new();
+        while let Some(d) = sub_quiet.try_next() {
+            if let Delivery::Frame(b) = d {
+                quiet_vals.push(s(&b));
+            } else {
+                quiet_vals.push("NON_FRAME".to_string());
+            }
+        }
+        c.ok(
+            "bp: channel fairness live quiet subscriber receives all 5 frames gap-free with no resync",
+            quiet_vals.len() == 5
+                && quiet_vals[0].contains("\"v\":1000")
+                && quiet_vals[1].contains("\"v\":1040")
+                && quiet_vals[2].contains("\"v\":1080")
+                && quiet_vals[3].contains("\"v\":1120")
+                && quiet_vals[4].contains("\"v\":1160")
+                && hub_fair.stats().lagged > lag_fair_before,
+        );
+        // Reconnecting quiet subscriber from pre-flood cursor sees Resync (shared replay ring).
+        let sub_quiet_re = hub_fair.subscribe(&[1], Some(cur_fair)).expect("sub_quiet_re");
+        let re_first = sub_quiet_re.try_next();
+        c.ok(
+            "bp: shared replay ring evicted by noisy flood forces resync on stale quiet cursor",
+            matches!(re_first, Some(Delivery::Resync(cur)) if cur.seq == hub_fair.stats().head),
+        );
+        drop(sub_quiet);
+        drop(sub_noisy);
+        drop(sub_quiet_re);
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Distinct private vs public outbound event & inbound WS frame limits
+    // ------------------------------------------------------------------
+    {
+        let policy = PolicyDecl::new()
+            .roles(&["member"])
+            .resource("room", &["view"])
+            .allow("room", "view", Who::Member);
+        let key = Hmac::new(b"bp-limits-test-key-123456789012!");
+        let access = Access::new(policy, SessionConfig::new(key, 600).dangerously_insecure_cookies()).expect("lim access");
+        let ch_pub = bp_text_ch("pub_ev");
+        let ch_priv = bp_text_ch("priv_ev");
+        let router = Router::<RevApp>::secure(access)
+            .event_frame_limits(32, 256)
+            .ws_client_frame_limits(128, 1024)
+            .session_check(rev_session_current)
+            .public_post_read("/login", rev_login)
+            .public_channel(&ch_pub, rev_allow_member)
+            .channel_for(&ch_priv, Guard::new("room", "view"), Audience::All)
+            .build()
+            .expect("lim router");
+        let state = RwLock::new(RevApp::new());
+        let hub = router.hub();
+        c.ok("lim: public event limit is 32", hub.event_limit_for(0) == 32);
+        c.ok("lim: private event limit is 256", hub.event_limit_for(1) == 256);
+        c.ok("lim: router ws limits distinct", router.public_ws_frame_limit() == 128 && router.private_ws_frame_limit() == 1024);
+
+        let mut out = Outbox::new(hub.clone());
+        // Public channel: 10 B JSON fits ({"m":"aaa"} -> 11 B, hex -> 10 B), 40 B rejected.
+        c.ok("lim: pub small event ok", out.publish(&ch_pub, &"aaa".to_string()).is_ok());
+        c.ok("lim: pub 40B event refused", out.publish(&ch_pub, &"a".repeat(40)).is_err());
+        // Private channel: 80 B event accepted (exceeds public 32 B!), 300 B rejected.
+        c.ok("lim: priv 80B event ok (> pub 32B)", out.publish(&ch_priv, &"b".repeat(80)).is_ok());
+        c.ok("lim: priv 300B event refused (> priv 256B)", out.publish(&ch_priv, &"b".repeat(300)).is_err());
+        drop(out);
+
+        // Inbound WS frame limits: public channel uses 128 (even with session cookie!), private uses 1024.
+        let cookie = rev_login_cookie(&router, &state, 1, 1);
+        let pub_key = rev_chan_key(&router, "pub_ev");
+        let priv_key = rev_chan_key(&router, "priv_ev");
+        let r_pub_anon = router.handle(rev_ws_req(&format!("ch={}", pub_key), ""), &state);
+        let r_pub_auth = router.handle(rev_ws_req(&format!("ch={}", pub_key), &cookie), &state);
+        let r_priv_auth = router.handle(rev_ws_req(&format!("ch={}", priv_key), &cookie), &state);
+        c.ok(
+            "lim: public WS (anon) gets max_client_frame=128",
+            r_pub_anon.stream.as_ref().map(|e| e.max_client_frame) == Some(128),
+        );
+        c.ok(
+            "lim: public WS (authed) still gets max_client_frame=128",
+            r_pub_auth.stream.as_ref().map(|e| e.max_client_frame) == Some(128),
+        );
+        c.ok(
+            "lim: private WS (authed) gets max_client_frame=1024",
+            r_priv_auth.stream.as_ref().map(|e| e.max_client_frame) == Some(1024),
+        );
+        drop(r_pub_anon);
+        drop(r_pub_auth);
+        drop(r_priv_auth);
+
+        // Default router (no explicit override): both tiers use PushConfig::max_event_bytes and ws::MAX_CLIENT_MESSAGE.
+        let def_router = demo_router();
+        c.ok(
+            "lim: defaults fall back to max_event_bytes and MAX_CLIENT_MESSAGE",
+            def_router.hub().event_limit_for(0) == default_push_config().max_event_bytes
+                && def_router.public_ws_frame_limit() == crate::ws::MAX_CLIENT_MESSAGE
+                && def_router.private_ws_frame_limit() == crate::ws::MAX_CLIENT_MESSAGE,
+        );
+    }
+}
+
+/// Exercises the membership-aware channel pattern documented in `server/USAGE.md`:
+/// `public_channel` with a live `state.is_member(...)` `allow` check paired with
+/// `Outbox::end_streams(EndStreams::of(StreamSubject::member(&allowed.tenant(), p)))`.
+/// Unlike `channel_for` (general fixture limits `S-M4`/`W-M4`), a removed-but-still-
+/// signed-in member is denied on both SSE and WS reconnect, then allowed again once
+/// re-admitted, while an unrelated member stays open and keeps receiving events.
+fn membership_aware_lifecycle_checks(c: &mut Checks) {
+    struct TeamApp {
+        version: i64,
+        members: Vec<(u64, u64)>,
+    }
+    impl TeamApp {
+        fn is_member(&self, account: u64, principal: u64) -> bool {
+            self.members.iter().any(|&(a, p)| a == account && p == principal)
+        }
+        fn remove_member(&mut self, account: u64, principal: u64) {
+            self.members.retain(|&(a, p)| !(a == account && p == principal));
+        }
+        fn add_member(&mut self, account: u64, principal: u64) {
+            if !self.is_member(account, principal) {
+                self.members.push((account, principal));
+            }
+        }
+    }
+
+    fn team_ch() -> Channel<i64> {
+        Channel::new("team_events", codec::int("v", 0, 10000000))
+    }
+
+    fn allow_team_member(cx: &Cx, state: &TeamApp) -> Result<(), ProcError> {
+        match cx.subject() {
+            Some(subj) if state.is_member(subj.account(), subj.principal()) => Ok(()),
+            _ => Err(ProcError::Forbidden),
+        }
+    }
+
+    fn team_login(cx: &Cx, _state: &TeamApp) -> Result<Response, Error> {
+        let p = rev_query_u64(cx, "p")?;
+        let a = rev_query_u64(cx, "a").unwrap_or(1);
+        let cookie = cx.start_session(p, a, "member")?;
+        Ok(Response::plain_text("ok").with_session(cookie))
+    }
+
+    fn team_whoami(_cx: &Cx, _state: &TeamApp, allowed: &cascabel_authz::Allowed) -> Result<Response, Error> {
+        Ok(Response::plain_text(&format!("p={}", allowed.subject().principal())))
+    }
+
+    fn team_pub(cx: &Cx, state: &mut TeamApp, out: &mut Outbox) -> Result<Response, Error> {
+        let v = rev_query_u64(cx, "v")? as i64;
+        state.version = v;
+        if out.publish(&team_ch(), &v).is_err() {
+            return Err(Error::internal("publish"));
+        }
+        Ok(Response::plain_text("ok"))
+    }
+
+    fn team_remove(
+        cx: &Cx,
+        state: &mut TeamApp,
+        allowed: &cascabel_authz::Allowed,
+        out: &mut Outbox,
+    ) -> Result<Response, Error> {
+        let p = rev_query_u64(cx, "p")?;
+        let v = rev_query_u64(cx, "v")? as i64;
+        state.remove_member(allowed.tenant().account(), p);
+        state.version = v;
+        if out.publish(&team_ch(), &v).is_err() {
+            return Err(Error::internal("publish"));
+        }
+        let target = crate::push::EndStreams::of(crate::push::StreamSubject::member(&allowed.tenant(), p));
+        if out.end_streams(target).is_err() {
+            return Err(Error::internal("end_streams"));
+        }
+        Ok(Response::plain_text("removed"))
+    }
+
+    fn team_add(
+        cx: &Cx,
+        state: &mut TeamApp,
+        allowed: &cascabel_authz::Allowed,
+        out: &mut Outbox,
+    ) -> Result<Response, Error> {
+        let p = rev_query_u64(cx, "p")?;
+        let v = rev_query_u64(cx, "v")? as i64;
+        state.add_member(allowed.tenant().account(), p);
+        state.version = v;
+        if out.publish(&team_ch(), &v).is_err() {
+            return Err(Error::internal("publish"));
+        }
+        Ok(Response::plain_text("added"))
+    }
+
+    let policy = crate::access::PolicyDecl::new()
+        .roles(&["member"])
+        .resource("team", &["view", "manage"])
+        .allow("team", "view", crate::access::Who::Member)
+        .allow("team", "manage", crate::access::Who::Member);
+    let key = cascabel_authz::Hmac::new(b"membership-aware-test-key-12345!");
+    let access = crate::access::Access::new(policy, crate::access::SessionConfig::new(key, 600).dangerously_insecure_cookies())
+        .expect("team access");
+    let router = Router::<TeamApp>::secure(access)
+        .public_post_read("/login", team_login)
+        .get_for("/whoami", crate::access::Guard::new("team", "view"), team_whoami)
+        .public_post_pub("/pub", team_pub)
+        .post_for("/members/remove", crate::access::Guard::new("team", "manage"), team_remove)
+        .post_for("/members/add", crate::access::Guard::new("team", "manage"), team_add)
+        .dangerously_skip_csrf("/members/remove")
+        .dangerously_skip_csrf("/members/add")
+        .public_channel(&team_ch(), allow_team_member)
+        .build()
+        .expect("team router");
+
+    let state = RwLock::new(TeamApp { version: 0, members: vec![(1, 1), (1, 2), (1, 3)] });
+    let epoch = router.hub().epoch();
+    let ch_key = s(&team_ch().sig().key());
+    let q = format!("ch={}&since={}.0", ch_key, epoch);
+
+    let c_p1 = rev_cookie_of(&router.handle(
+        Request::new(Method::Post, "/login?p=1&a=1").with_header("Host", "localhost"),
+        &state,
+    ));
+    let c_p2 = rev_cookie_of(&router.handle(
+        Request::new(Method::Post, "/login?p=2&a=1").with_header("Host", "localhost"),
+        &state,
+    ));
+    let c_admin = rev_cookie_of(&router.handle(
+        Request::new(Method::Post, "/login?p=3&a=1").with_header("Host", "localhost"),
+        &state,
+    ));
+
+    // Open SSE + WS streams for member p=1 and unrelated member p=2.
+    let s1_sse = router.handle(rev_sse_req(&q, &c_p1), &state);
+    let s1_ws = router.handle(rev_ws_req(&q, &c_p1), &state);
+    let s2_sse = router.handle(rev_sse_req(&q, &c_p2), &state);
+    let s2_ws = router.handle(rev_ws_req(&q, &c_p2), &state);
+    let _ = rev_drain_all(&s1_sse);
+    let _ = rev_drain_all(&s1_ws);
+    let _ = rev_drain_all(&s2_sse);
+    let _ = rev_drain_all(&s2_ws);
+    c.ok("mem: 4 initial streams subscribed", router.hub().stats().subscribers == 4);
+
+    // Queue an undelivered event (499) before removal to prove queued output is cleared too.
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=499").with_header("Host", "localhost"), &state);
+
+    // Remove p=1 via Outbox::end_streams WITHOUT logging out p=1's session.
+    let rm = router.handle(
+        Request::new(Method::Post, "/members/remove?p=1&v=500")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_admin),
+        &state,
+    );
+    let post_rm_head = router.hub().stats().head;
+    c.ok("mem: remove returns 200 and drops p=1 slots", rm.status == 200 && router.hub().stats().subscribers == 2);
+
+    // 1) Open SSE & WS streams for p=1 ended cleanly with terminal Resync only (0 post-removal events).
+    let (d1_sse, end1_sse, fin1_sse) = rev_drain_all(&s1_sse);
+    let (d1_ws, end1_ws, fin1_ws) = rev_drain_all(&s1_ws);
+    c.ok(
+        "mem: p=1 SSE closed with single terminal Resync and 0 post-removal events",
+        end1_sse && fin1_sse && rev_is_resync_only(&d1_sse, epoch, post_rm_head),
+    );
+    c.ok(
+        "mem: p=1 WS closed with single terminal Resync and 0 post-removal events",
+        end1_ws && fin1_ws && rev_is_resync_only(&d1_ws, epoch, post_rm_head),
+    );
+
+    // Verify p=1's cookie session is STILL logged in (we did NOT log out p=1).
+    let who = router.handle(
+        Request::new(Method::Get, "/whoami")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_p1),
+        &state,
+    );
+    c.ok("mem: p=1 session cookie remains signed in", who.status == 200 && s(&who.body) == "p=1");
+
+    // 2) Removed-but-still-signed-in p=1 reconnects: DENIED on both SSE and WS, 0 events.
+    let re_sse = router.handle(rev_sse_req(&format!("ch={}", ch_key), &c_p1), &state);
+    let re_ws = router.handle(rev_ws_req(&format!("ch={}", ch_key), &c_p1), &state);
+    c.ok("mem: removed signed-in p=1 SSE reconnect denied (0 events)", rev_is_denied_sse(&re_sse));
+    c.ok("mem: removed signed-in p=1 WS reconnect denied (0 events)", rev_is_denied_ws(&re_ws));
+    c.ok("mem: denied reconnects leave subscriber count unchanged", router.hub().stats().subscribers == 2);
+
+    // 3) Unrelated member p=2 remained open and received 499 and 500.
+    let (d2_sse, end2_sse, _) = rev_drain_all(&s2_sse);
+    let (d2_ws, end2_ws, _) = rev_drain_all(&s2_ws);
+    c.ok(
+        "mem: unrelated p=2 SSE stayed open and received 499 and 500",
+        !end2_sse && d2_sse.iter().any(|d| rev_frame_has_val(d, 499)) && d2_sse.iter().any(|d| rev_frame_has_val(d, 500)),
+    );
+    c.ok(
+        "mem: unrelated p=2 WS stayed open and received 499 and 500",
+        !end2_ws && d2_ws.iter().any(|d| rev_frame_has_val(d, 499)) && d2_ws.iter().any(|d| rev_frame_has_val(d, 500)),
+    );
+
+    // 4) Re-admit p=1: reconnect succeeds on SSE and WS with Resync first.
+    let add = router.handle(
+        Request::new(Method::Post, "/members/add?p=1&v=501")
+            .with_header("Host", "localhost")
+            .with_header("Cookie", &c_admin),
+        &state,
+    );
+    let add_head = router.hub().stats().head;
+    c.ok("mem: re-admit returns 200", add.status == 200);
+
+    let ok_sse = router.handle(rev_sse_req(&format!("ch={}", ch_key), &c_p1), &state);
+    let ok_ws = router.handle(rev_ws_req(&format!("ch={}", ch_key), &c_p1), &state);
+    c.ok(
+        "mem: re-admitted p=1 SSE and WS admitted",
+        ok_sse.status == 200 && has_subscription(&ok_sse) && ok_ws.status == 101 && has_subscription(&ok_ws),
+    );
+    let (ok_d_sse, ok_end_sse, _) = rev_drain_all(&ok_sse);
+    let (ok_d_ws, ok_end_ws, _) = rev_drain_all(&ok_ws);
+    c.ok(
+        "mem: re-admitted p=1 SSE starts with Resync(head)",
+        !ok_end_sse && rev_is_resync_only(&ok_d_sse, epoch, add_head),
+    );
+    c.ok(
+        "mem: re-admitted p=1 WS starts with Resync(head)",
+        !ok_end_ws && rev_is_resync_only(&ok_d_ws, epoch, add_head),
+    );
+
+    // Subsequent publish reaches both re-admitted p=1 and unrelated p=2.
+    let _ = router.handle(Request::new(Method::Post, "/pub?v=502").with_header("Host", "localhost"), &state);
+    let (p1_live, _, _) = rev_drain_all(&ok_sse);
+    let (p1_ws_live, _, _) = rev_drain_all(&ok_ws);
+    let (p2_live, p2_end, _) = rev_drain_all(&s2_sse);
+    c.ok(
+        "mem: post-readmit event 502 delivered to p=1 (SSE+WS) and p=2 (SSE)",
+        p1_live.iter().any(|d| rev_frame_has_val(d, 502))
+            && p1_ws_live.iter().any(|d| rev_frame_has_val(d, 502))
+            && !p2_end
+            && p2_live.iter().any(|d| rev_frame_has_val(d, 502)),
     );
 }

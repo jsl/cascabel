@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use cascabel_concurrency::{begin_request, send_reply, ReplyReceipt, ReplyToken};
 use cascabel_ws::{
     close_payload, parse_close, parse_header, server_frame, unmask, Assembler, Close, Event, Parsed, CLOSE_GOING_AWAY,
-    CLOSE_NORMAL, CLOSE_POLICY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT,
+    CLOSE_NORMAL, CLOSE_POLICY, CLOSE_PROTOCOL, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT,
 };
 
 use crate::error::Error;
@@ -57,6 +57,8 @@ const READ_TIMEOUT_SECS: u64 = 10;
 const WRITE_TIMEOUT_SECS: u64 = 10;
 const WS_CLOSE_TIMEOUT_MS: u64 = 1000;
 const SUB_OUT_CAP: usize = 64 * 1024;
+const WS_READ_TURNS: usize = 8;
+const STREAM_FLUSH_TURNS: usize = 4;
 
 fn sys_ok(answer: isize) -> std::io::Result<u32> {
     if answer < 0 {
@@ -108,7 +110,7 @@ enum ReplyAction {
 fn dispatch_reply<S>(app: &App<S>, req_result: Result<(Request, bool), Error>, tok: ReplyToken) -> (ReplyAction, ReplyReceipt) {
     match req_result {
         Ok((request, head_only)) => {
-            let line = crate::server::format_request_log(&request);
+            let line = app.router.request_log(&request);
             let (response, receipt) = app.router.handle_linear(request, &app.state, tok);
             eprintln!("{} -> {}", line, response.status);
             if let Some(slot) = response.duplex {
@@ -187,6 +189,7 @@ struct SseConn {
     last_sent: Instant,
     stalled_since: Option<Instant>,
     close_after_drain: bool,
+    peer_eof: bool,
 }
 
 struct WsConn {
@@ -195,6 +198,7 @@ struct WsConn {
     pos: usize,
     input: Vec<u8>,
     assembler: Assembler,
+    max_client_frame: usize,
     heartbeat: Duration,
     idle: Duration,
     write_timeout: Duration,
@@ -251,14 +255,19 @@ impl Conn {
             }
             Phase::WritingClose { .. } => EPOLLOUT,
             Phase::Sse(s) => {
+                let base = if s.peer_eof { 0 } else { EPOLLRDHUP };
                 if s.pos < s.out.len() {
-                    EPOLLIN | EPOLLOUT
+                    base | EPOLLOUT
                 } else {
-                    EPOLLIN
+                    base
                 }
             }
             Phase::Ws(w) => {
-                if w.pos < w.out.len() {
+                let writing = w.pos < w.out.len();
+                let read_paused = w.state == WsState::Open && w.out.len() >= SUB_OUT_CAP;
+                if read_paused {
+                    EPOLLOUT
+                } else if writing {
                     EPOLLIN | EPOLLOUT
                 } else {
                     EPOLLIN
@@ -298,6 +307,7 @@ fn phase_from_action(action: ReplyAction, now: Instant, tail: Vec<u8>) -> Phase 
                 last_sent: now,
                 stalled_since: None,
                 close_after_drain,
+                peer_eof: false,
             };
             drain_sse_sub(&mut sse, now);
             Phase::Sse(sse)
@@ -317,12 +327,14 @@ fn phase_from_action(action: ReplyAction, now: Instant, tail: Vec<u8>) -> Phase 
             let idle = Duration::from_millis(if events.ws_idle_ms == 0 { 45000 } else { events.ws_idle_ms });
             let write_timeout =
                 Duration::from_millis(if events.write_timeout_ms == 0 { 5000 } else { events.write_timeout_ms });
+            let max_client_frame = ws::clamp_event_client_frame(events.max_client_frame);
             let mut w = WsConn {
                 events,
                 out,
                 pos: 0,
                 input: Vec::new(),
-                assembler: Assembler::new(ws::MAX_CLIENT_MESSAGE),
+                assembler: Assembler::new(max_client_frame),
+                max_client_frame,
                 heartbeat,
                 idle,
                 write_timeout,
@@ -348,6 +360,10 @@ fn drain_sse_sub(sse: &mut SseConn, now: Instant) {
                 None => break,
             }
         }
+        // Ended by the hub and fully queued for writing: end the response after the flush.
+        if sub.is_finished() {
+            sse.close_after_drain = true;
+        }
     }
 }
 
@@ -355,6 +371,7 @@ fn drain_ws_sub(w: &mut WsConn, now: Instant) {
     if w.state != WsState::Open {
         return;
     }
+    let mut finished = false;
     if let Some(sub) = &w.events.subscription {
         while w.out.len() < SUB_OUT_CAP {
             match sub.try_next() {
@@ -362,13 +379,22 @@ fn drain_ws_sub(w: &mut WsConn, now: Instant) {
                     let text = ws::delivery_text(&delivery);
                     w.out.extend_from_slice(&server_frame(OP_TEXT, &text));
                     if let Delivery::Idle(_) = delivery {
-                        w.out.extend_from_slice(&server_frame(OP_PING, b""));
+                        if !sub.is_ended() {
+                            w.out.extend_from_slice(&server_frame(OP_PING, b""));
+                        }
                     }
                     w.last_sent = now;
                 }
                 None => break,
             }
         }
+        finished = sub.is_finished();
+    }
+    // Ended by the hub and fully queued: close normally after the last delivery.
+    if finished {
+        w.input.clear();
+        w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_NORMAL)));
+        w.state = WsState::Closing(now);
     }
 }
 
@@ -387,10 +413,23 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                 }
             }
             Phase::Duplex(_) | Phase::DuplexDrain { .. } | Phase::WritingClose { .. } => {}
-            Phase::Sse(_) => {
-                // Only close SSE on HUP/ERR; a client that half-closed write side stays readable.
+            Phase::Sse(s) => {
                 if (ev_bits & EPOLLHUP) != 0 {
                     return true;
+                }
+                // A peer TCP FIN arrives as EPOLLRDHUP for both a full disconnect
+                // (close) and a graceful write half-close (shutdown(SHUT_WR)).
+                // Disarm EPOLLRDHUP so level-triggered epoll cannot spin, and if
+                // nothing is queued on an open stream, emit one WHATWG SSE comment
+                // probe (":\n\n"): a closed peer answers with RST (EPOLLERR/EPOLLHUP
+                // immediately), while a half-closed reader ACKs it and keeps reading.
+                if (ev_bits & EPOLLRDHUP) != 0 && !s.peer_eof {
+                    s.peer_eof = true;
+                    drain_sse_sub(s, now);
+                    let ended = s.events.subscription.as_ref().map(|sub| sub.is_ended()).unwrap_or(false);
+                    if !s.close_after_drain && !ended && s.pos >= s.out.len() {
+                        s.out.extend_from_slice(b":\n\n");
+                    }
                 }
             }
             Phase::Ws(_) => {
@@ -402,6 +441,7 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
     }
 
     // 2. Drain any newly queued subscription frames and flush outgoing bytes.
+    let mut stream_turns = 0usize;
     loop {
         match &mut conn.phase {
             Phase::Duplex(peer) => {
@@ -453,7 +493,6 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
             Phase::Sse(s) => {
                 drain_sse_sub(s, now);
                 if s.pos < s.out.len() {
-                    let prev_pos = s.pos;
                     match flush_buf(&mut conn.stream, &mut s.out, &mut s.pos) {
                         FlushStatus::Closed => return true,
                         FlushStatus::Drained => {
@@ -461,14 +500,19 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                             if s.close_after_drain {
                                 return true;
                             }
-                            // Loop once more in case subscription received more while draining.
+                            // Loop up to STREAM_FLUSH_TURNS times; yield via wake_fd beyond that
+                            // so a fast noisy stream cannot starve other streams on the reactor.
                             if s.events.subscription.as_ref().map(|sub| sub.queued()).unwrap_or(0) > 0 {
-                                continue;
+                                stream_turns += 1;
+                                if stream_turns < STREAM_FLUSH_TURNS {
+                                    continue;
+                                }
+                                let _ = linux::write(conn.wake.as_raw_fd() as u32, &1u64.to_le_bytes());
                             }
                             return false;
                         }
                         FlushStatus::Blocked => {
-                            if s.pos > prev_pos || s.stalled_since.is_none() {
+                            if s.stalled_since.is_none() {
                                 s.stalled_since = Some(now);
                             }
                             return false;
@@ -483,7 +527,6 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
             Phase::Ws(w) => {
                 drain_ws_sub(w, now);
                 if w.pos < w.out.len() {
-                    let prev_pos = w.pos;
                     match flush_buf(&mut conn.stream, &mut w.out, &mut w.pos) {
                         FlushStatus::Closed => return true,
                         FlushStatus::Drained => {
@@ -491,15 +534,33 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                             if w.state == WsState::CloseAfterDrain {
                                 return true;
                             }
+                            if w.state == WsState::Open && !w.input.is_empty() {
+                                let _ = parse_ws_input(w, now);
+                                if w.pos < w.out.len() {
+                                    stream_turns += 1;
+                                    if stream_turns < STREAM_FLUSH_TURNS {
+                                        continue;
+                                    }
+                                    let _ = linux::write(conn.wake.as_raw_fd() as u32, &1u64.to_le_bytes());
+                                    return false;
+                                }
+                            }
+                            if w.state == WsState::CloseAfterDrain {
+                                return true;
+                            }
                             if w.state == WsState::Open
                                 && w.events.subscription.as_ref().map(|sub| sub.queued()).unwrap_or(0) > 0
                             {
-                                continue;
+                                stream_turns += 1;
+                                if stream_turns < STREAM_FLUSH_TURNS {
+                                    continue;
+                                }
+                                let _ = linux::write(conn.wake.as_raw_fd() as u32, &1u64.to_le_bytes());
                             }
                             return false;
                         }
                         FlushStatus::Blocked => {
-                            if w.pos > prev_pos || w.stalled_since.is_none() {
+                            if w.stalled_since.is_none() {
                                 w.stalled_since = Some(now);
                             }
                             return false;
@@ -642,6 +703,73 @@ fn step_http_read<S>(conn: &mut Conn, app: &App<S>, conn_id: u64, now: Instant) 
     }
 }
 
+/// Parses complete client frames already buffered in `w.input`.
+/// Returns `true` when parsing stopped early because an `OP_PONG` pushed `w.out`
+/// to `SUB_OUT_CAP` (leaving any trailing frames in `w.input` to be parsed after drain).
+fn parse_ws_input(w: &mut WsConn, now: Instant) -> bool {
+    let max_frame = w.max_client_frame;
+    let input_cap = max_frame.saturating_add(14);
+    while w.state == WsState::Open {
+        let header = match parse_header(&w.input, max_frame as u64, true) {
+            Parsed::Incomplete => {
+                if w.input.len() >= input_cap {
+                    w.input.clear();
+                    w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_PROTOCOL)));
+                    w.state = WsState::Closing(now);
+                }
+                return false;
+            }
+            Parsed::Refused(code) => {
+                w.input.clear();
+                w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(code)));
+                w.state = WsState::Closing(now);
+                return false;
+            }
+            Parsed::Frame(h) => h,
+        };
+        let end = header.size + header.len as usize;
+        if w.input.len() < end {
+            return false;
+        }
+        let payload = unmask(&w.input[header.size..end], header.mask, 0);
+        w.input.drain(..end);
+        match w.assembler.push(&header, payload) {
+            Event::Partial => {}
+            Event::Fail(code) => {
+                w.input.clear();
+                w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(code)));
+                w.state = WsState::Closing(now);
+                return false;
+            }
+            Event::Message(_, _) => {
+                w.input.clear();
+                w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_POLICY)));
+                w.state = WsState::Closing(now);
+                return false;
+            }
+            Event::Control(op, data) => {
+                if op == OP_PING {
+                    w.out.extend_from_slice(&server_frame(OP_PONG, &data));
+                    if w.out.len() >= SUB_OUT_CAP {
+                        return true;
+                    }
+                } else if op == OP_CLOSE {
+                    let reply = match parse_close(&data) {
+                        Close::NoCode => CLOSE_NORMAL,
+                        Close::Code(_) => CLOSE_NORMAL,
+                        Close::Bad(code) => code,
+                    };
+                    w.input.clear();
+                    w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(reply)));
+                    w.state = WsState::CloseAfterDrain;
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn step_ws_read(conn: &mut Conn, now: Instant) -> bool {
     let w = match &mut conn.phase {
         Phase::Ws(w) => w,
@@ -650,25 +778,25 @@ fn step_ws_read(conn: &mut Conn, now: Instant) -> bool {
 
     let mut chunk = [0u8; 4096];
     let mut eof = false;
-    loop {
-        match conn.stream.read(&mut chunk) {
-            Ok(0) => {
-                eof = true;
-                break;
-            }
-            Ok(n) => {
-                w.input.extend_from_slice(&chunk[..n]);
-                w.last_heard = now;
-            }
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-            Err(_) => return true,
-        }
-    }
 
     if w.state != WsState::Open {
-        // In Closing/CloseAfterDrain: once peer closes (EOF) or sends any bytes (close frame),
-        // we can finish draining and close.
+        // In Closing/CloseAfterDrain: discard up to a bounded slice without buffering into w.input.
+        let mut turns = 0usize;
+        while turns < WS_READ_TURNS {
+            turns += 1;
+            match conn.stream.read(&mut chunk) {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(_) => {
+                    w.last_heard = now;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => return true,
+            }
+        }
         if eof && w.pos >= w.out.len() {
             return true;
         }
@@ -678,52 +806,44 @@ fn step_ws_read(conn: &mut Conn, now: Instant) -> bool {
         return false;
     }
 
-    if eof && w.input.is_empty() {
-        return true;
+    // Apply backpressure when the outbound buffer is already saturated so a ping flood
+    // from a slow reader cannot grow w.out without bound.
+    if w.out.len() >= SUB_OUT_CAP {
+        return false;
     }
 
-    loop {
-        let header = match parse_header(&w.input, ws::MAX_CLIENT_MESSAGE as u64, true) {
-            Parsed::Incomplete => break,
-            Parsed::Refused(code) => {
-                w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(code)));
-                w.state = WsState::Closing(now);
-                return false;
-            }
-            Parsed::Frame(h) => h,
-        };
-        let end = header.size + header.len as usize;
-        if w.input.len() < end {
+    let input_cap = w.max_client_frame.saturating_add(14);
+    let mut turns = 0usize;
+    while turns < WS_READ_TURNS {
+        turns += 1;
+        if w.out.len() >= SUB_OUT_CAP {
             break;
         }
-        let payload = unmask(&w.input[header.size..end], header.mask, 0);
-        w.input.drain(..end);
-        match w.assembler.push(&header, payload) {
-            Event::Partial => {}
-            Event::Fail(code) => {
-                w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(code)));
-                w.state = WsState::Closing(now);
-                return false;
-            }
-            Event::Message(_, _) => {
-                w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_POLICY)));
-                w.state = WsState::Closing(now);
-                return false;
-            }
-            Event::Control(op, data) => {
-                if op == OP_PING {
-                    w.out.extend_from_slice(&server_frame(OP_PONG, &data));
-                } else if op == OP_CLOSE {
-                    let reply = match parse_close(&data) {
-                        Close::NoCode => CLOSE_NORMAL,
-                        Close::Code(_) => CLOSE_NORMAL,
-                        Close::Bad(code) => code,
-                    };
-                    w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(reply)));
-                    w.state = WsState::CloseAfterDrain;
-                    return false;
+        if w.input.len() < input_cap {
+            let room = input_cap - w.input.len();
+            let take = if room < chunk.len() { room } else { chunk.len() };
+            match conn.stream.read(&mut chunk[..take]) {
+                Ok(0) => {
+                    eof = true;
                 }
+                Ok(n) => {
+                    w.input.extend_from_slice(&chunk[..n]);
+                    w.last_heard = now;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => return true,
             }
+        }
+
+        // Parse immediately after each bounded read so oversized frames (1009) are
+        // rejected on the first chunk without buffering the remainder of the payload.
+        if parse_ws_input(w, now) {
+            return false;
+        }
+
+        if w.state != WsState::Open || eof {
+            break;
         }
     }
 
@@ -747,9 +867,11 @@ fn tick_conn(conn: &mut Conn, now: Instant) -> bool {
             }
             if !s.close_after_drain && s.pos >= s.out.len() && now.duration_since(s.last_sent) >= s.heartbeat {
                 if let Some(sub) = &s.events.subscription {
-                    if let Some(delivery) = sub.poll_or_idle(true) {
-                        s.out.extend_from_slice(&sse::delivery_bytes(&delivery));
-                        s.last_sent = now;
+                    if !sub.is_finished() {
+                        if let Some(delivery) = sub.poll_or_idle(true) {
+                            s.out.extend_from_slice(&sse::delivery_bytes(&delivery));
+                            s.last_sent = now;
+                        }
                     }
                 }
             }
@@ -773,20 +895,25 @@ fn tick_conn(conn: &mut Conn, now: Instant) -> bool {
                     }
                 }
                 WsState::Open => {
-                    if now.duration_since(w.last_heard) >= w.idle {
-                        w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_GOING_AWAY)));
-                        w.state = WsState::Closing(now);
-                        return false;
-                    }
-                    if w.pos >= w.out.len() && now.duration_since(w.last_sent) >= w.heartbeat {
-                        if let Some(sub) = &w.events.subscription {
-                            if let Some(delivery) = sub.poll_or_idle(true) {
-                                let text = ws::delivery_text(&delivery);
-                                w.out.extend_from_slice(&server_frame(OP_TEXT, &text));
-                                if let Delivery::Idle(_) = delivery {
-                                    w.out.extend_from_slice(&server_frame(OP_PING, b""));
+                    let ended = w.events.subscription.as_ref().map(|sub| sub.is_ended()).unwrap_or(false);
+                    if !ended {
+                        if now.duration_since(w.last_heard) >= w.idle {
+                            w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_GOING_AWAY)));
+                            w.state = WsState::Closing(now);
+                            return false;
+                        }
+                        if w.pos >= w.out.len() && now.duration_since(w.last_sent) >= w.heartbeat {
+                            if let Some(sub) = &w.events.subscription {
+                                if let Some(delivery) = sub.poll_or_idle(true) {
+                                    let text = ws::delivery_text(&delivery);
+                                    w.out.extend_from_slice(&server_frame(OP_TEXT, &text));
+                                    if let Delivery::Idle(_) = delivery {
+                                        if !sub.is_ended() {
+                                            w.out.extend_from_slice(&server_frame(OP_PING, b""));
+                                        }
+                                    }
+                                    w.last_sent = now;
                                 }
-                                w.last_sent = now;
                             }
                         }
                     }
@@ -832,35 +959,72 @@ pub(crate) fn run<S>(listener: TcpListener, router: Router<S>, state: S) -> std:
 /// Runs the `epoll` reactor against a borrowed `TcpListener` and `App<S>`.
 /// Shared by `serve` and `serve_supervised`.
 pub(crate) fn run_with_app<S>(listener: &TcpListener, app: &App<S>) -> std::io::Result<()> {
-    run_until(listener, app, &std::sync::atomic::AtomicBool::new(false))
+    let _clean = run_until_inner(None, Some(listener), app, &std::sync::atomic::AtomicBool::new(false))?;
+    Ok(())
 }
 
-/// Opt-in shutdown stops accepting, then bounds the drain of outstanding
-/// writes and duplex close frames. No more request or message dispatch.
+/// Opt-in shutdown stops accepting, closes idle SSE and held HTTP reads, sends
+/// WebSocket 1001 Going Away close frames on open event and duplex streams, then
+/// bounds the drain of outstanding writes and close frames. No more request or
+/// message dispatch. Reports unclean (timed-out) exits explicitly to stderr.
 pub fn serve_until<S: Send + Sync + 'static>(
     listener: TcpListener, router: Router<S>, state: S, stop: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
-    let app = App { router, state: std::sync::RwLock::new(state) };
-    run_until(&listener, &app, stop)
+    let _clean = serve_until_report(listener, router, state, stop)?;
+    Ok(())
 }
 
-fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::AtomicBool) -> std::io::Result<()> {
+/// Like `serve_until`, returning `Ok(true)` if all connections drained cleanly
+/// within `WS_CLOSE_TIMEOUT_MS`, or `Ok(false)` if the drain deadline expired
+/// with connections still open (explicit unclean drain).
+pub fn serve_until_report<S: Send + Sync + 'static>(
+    listener: TcpListener, router: Router<S>, state: S, stop: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<bool> {
+    let app = App { router, state: std::sync::RwLock::new(state) };
+    run_until_inner(Some(listener), None, &app, stop)
+}
+
+// The blocking HTTP pool watches only the listener. The duplex reactor
+// registers its wake descriptor and connections on the same kind of set.
+pub(crate) fn watch_listener(listener: &TcpListener) -> std::io::Result<OwnedFd> {
+    let raw = sys_ok(linux::epoll_create1(EPOLL_CLOEXEC))?;
+    let epfd = unsafe { OwnedFd::from_raw_fd(raw as RawFd) };
+    listener.set_nonblocking(true)?;
+    let event = encode_event(EPOLLIN, TAG_LISTENER);
+    sys_ok(linux::epoll_ctl_add(raw, EPOLL_CTL_ADD, listener.as_raw_fd() as u32, Some(&event)))?;
+    Ok(epfd)
+}
+
+pub(crate) fn listener_ready(epfd: &OwnedFd, timeout_ms: u32) -> std::io::Result<bool> {
+    let mut event = [0u8; 12];
+    let n = linux::epoll_wait(epfd.as_raw_fd() as u32, &mut event, 1, timeout_ms);
+    if n == -(EINTR as isize) { return Ok(false); }
+    Ok(sys_ok(n)? != 0)
+}
+
+fn run_until_inner<S>(
+    mut owned_listener: Option<TcpListener>,
+    borrowed_listener: Option<&TcpListener>,
+    app: &App<S>,
+    stop: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<bool> {
     let mut deadline = None;
-    let epfd_raw = sys_ok(linux::epoll_create1(EPOLL_CLOEXEC))?;
-    let epfd = unsafe { OwnedFd::from_raw_fd(epfd_raw as RawFd) };
+    let (epfd, listener_fd) = {
+        let listener = match owned_listener.as_ref().or(borrowed_listener) {
+            Some(l) => l,
+            None => return Err(std::io::Error::new(ErrorKind::InvalidInput, "missing listener")),
+        };
+        (watch_listener(listener)?, listener.as_raw_fd() as u32)
+    };
     let wake_raw = sys_ok(linux::eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC))?;
     let wake = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(wake_raw as RawFd) });
 
     app.router.hub().set_wake_fd(wake.as_raw_fd());
     let _wake_guard = WakeGuard { hub: app.router.hub().clone() };
 
-    listener.set_nonblocking(true)?;
-    let listener_fd = listener.as_raw_fd() as u32;
     let wake_fd = wake.as_raw_fd() as u32;
     let ep_u32 = epfd.as_raw_fd() as u32;
 
-    let listener_ev = encode_event(EPOLLIN, TAG_LISTENER);
-    sys_ok(linux::epoll_ctl_add(ep_u32, EPOLL_CTL_ADD, listener_fd, Some(&listener_ev)))?;
     let wake_ev = encode_event(EPOLLIN, TAG_WAKE);
     sys_ok(linux::epoll_ctl_add(ep_u32, EPOLL_CTL_ADD, wake_fd, Some(&wake_ev)))?;
 
@@ -871,7 +1035,28 @@ fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::
     let tick_interval = Duration::from_millis(TICK_MS as u64);
 
     loop {
-        let ready = linux::epoll_wait(ep_u32, &mut events_buf, MAX_EVENTS as u32, TICK_MS);
+        let mut wait_ms = TICK_MS;
+        let scan_now = Instant::now();
+        for conn in conns.values() {
+            if let Phase::Duplex(peer) = &conn.phase {
+                if !peer.writing() && !peer.busy() {
+                    if let Some(d) = peer.next_deadline() {
+                        if d <= scan_now {
+                            wait_ms = 0;
+                            break;
+                        }
+                        let ms = d.duration_since(scan_now).as_millis();
+                        if ms < wait_ms as u128 {
+                            let clamped = (ms as u32).max(1);
+                            if clamped < wait_ms {
+                                wait_ms = clamped;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ready = linux::epoll_wait(ep_u32, &mut events_buf, MAX_EVENTS as u32, wait_ms);
         if ready < 0 {
             let err = (-ready) as i32;
             if err == EINTR {
@@ -884,12 +1069,27 @@ fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::
         if deadline.is_none() && stop.load(std::sync::atomic::Ordering::Acquire) {
             deadline = Some(now + Duration::from_millis(WS_CLOSE_TIMEOUT_MS));
             sys_ok(linux::epoll_ctl_del(ep_u32, EPOLL_CTL_DEL, listener_fd))?;
+            // Close owned listener immediately so new TCP connects fail closed
+            // (ECONNREFUSED) instead of queuing in the kernel accept backlog.
+            drop(owned_listener.take());
             let mut discard = Vec::new();
             for (&id, conn) in conns.iter_mut() {
                 match &mut conn.phase {
                     Phase::Duplex(peer) => {
                         peer.shutdown(now);
                         update_interest(ep_u32, id, conn);
+                    }
+                    Phase::Ws(w) => {
+                        if w.state == WsState::Open {
+                            w.input.clear();
+                            w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_GOING_AWAY)));
+                        }
+                        w.state = WsState::CloseAfterDrain;
+                        if drive_conn(conn, 0, app, id, now) {
+                            discard.push(id);
+                        } else {
+                            update_interest(ep_u32, id, conn);
+                        }
                     }
                     Phase::DuplexDrain { .. } | Phase::WritingClose { .. } => {}
                     _ => discard.push(id),
@@ -898,7 +1098,16 @@ fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::
             for id in discard { close_conn(ep_u32, &mut conns, id); }
         }
         if let Some(end) = deadline {
-            if now >= end || conns.is_empty() { return Ok(()); }
+            if conns.is_empty() { return Ok(true); }
+            if now >= end {
+                eprintln!(
+                    "reactor drain: timed out after {}ms with {} connection(s) remaining; forcing close (unclean drain)",
+                    WS_CLOSE_TIMEOUT_MS,
+                    conns.len()
+                );
+                conns.clear();
+                return Ok(false);
+            }
         }
         let count = ready as usize;
         let mut woken = false;
@@ -910,6 +1119,10 @@ fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::
 
             if tag == TAG_LISTENER {
                 if deadline.is_some() { continue; }
+                let listener = match owned_listener.as_ref().or(borrowed_listener) {
+                    Some(l) => l,
+                    None => continue,
+                };
                 while !stop.load(std::sync::atomic::Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, peer_addr)) => {
@@ -984,6 +1197,22 @@ fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::
             }
         }
 
+        {
+            let mut due_close: Vec<u64> = Vec::new();
+            for (&id, conn) in conns.iter_mut() {
+                if matches!(&conn.phase, Phase::Duplex(peer) if !peer.writing() && !peer.busy() && peer.next_deadline().is_some_and(|d| now >= d)) {
+                    if drive_conn(conn, 0, app, id, now) {
+                        due_close.push(id);
+                    } else {
+                        update_interest(ep_u32, id, conn);
+                    }
+                }
+            }
+            for id in due_close {
+                close_conn(ep_u32, &mut conns, id);
+            }
+        }
+
         if now.duration_since(last_tick) >= tick_interval {
             last_tick = now;
             let mut to_close: Vec<u64> = Vec::new();
@@ -999,6 +1228,10 @@ fn run_until<S>(listener: &TcpListener, app: &App<S>, stop: &std::sync::atomic::
             for id in to_close {
                 close_conn(ep_u32, &mut conns, id);
             }
+        }
+
+        if deadline.is_some() && conns.is_empty() {
+            return Ok(true);
         }
     }
 }
@@ -1066,4 +1299,159 @@ pub(crate) fn self_check_dup_content_type() -> bool {
         }
         _ => false,
     }
+}
+
+/// Deterministic regression check for pipelined frames stranded in `w.input` when a
+/// preceding `OP_PING` reply pushes `w.out.len() >= SUB_OUT_CAP`: verifies both
+/// `[PING, CLOSE(1000)]` and `[PING, oversized(1009)]` are parsed and answered right
+/// after `FlushStatus::Drained` without waiting for another `EPOLLIN` or `ws_idle_ms`.
+pub(crate) fn self_check_ws_pipelined_after_backpressure() -> bool {
+    fn masked(first: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(first);
+        let len = payload.len();
+        if len < 126 {
+            out.push(0x80 | (len as u8));
+        } else {
+            out.push(0x80 | 126);
+            out.push(((len >> 8) & 0xff) as u8);
+            out.push((len & 0xff) as u8);
+        }
+        let key = [0x11u8, 0x22, 0x33, 0x44];
+        out.extend_from_slice(&key);
+        for (i, &b) in payload.iter().enumerate() {
+            out.push(b ^ key[i % 4]);
+        }
+        out
+    }
+
+    let router = match Router::<()>::public().build() {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    let hub = router.hub().clone();
+    let app = App { router, state: std::sync::RwLock::new(()) };
+
+    for &(is_oversized, want_code) in &[(false, CLOSE_NORMAL), (true, 1009u16)] {
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(_) => return false,
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(_) => return false,
+        };
+        let mut client = match TcpStream::connect(addr) {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let (server_stream, peer) = match listener.accept() {
+            Ok(pair) => pair,
+            Err(_) => return false,
+        };
+        if server_stream.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let _ = client.set_read_timeout(Some(Duration::from_millis(500)));
+
+        let mut wire_in = masked(0x89, &[b'p'; 16]); // 18-byte PONG pushes SUB_OUT_CAP - 10 -> SUB_OUT_CAP + 8
+        if is_oversized {
+            wire_in.extend_from_slice(&masked(0x82, &[b'x'; 500])); // > 128 -> 1009
+        } else {
+            wire_in.extend_from_slice(&masked(0x88, &close_payload(CLOSE_NORMAL))); // -> 1000
+        }
+        if client.write_all(&wire_in).is_err() {
+            return false;
+        }
+
+        let wake_raw = match sys_ok(linux::eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
+            Ok(fd) => fd,
+            Err(_) => return false,
+        };
+        let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(wake_raw as RawFd) });
+        let fd = server_stream.as_raw_fd() as u32;
+        let now = Instant::now();
+        let sub = match hub.subscribe(&[], Some(hub.cursor())) {
+            Some(s) => s,
+            None => return false,
+        };
+        let events = Arc::new(EventStream {
+            preamble: Vec::new(),
+            subscription: Some(sub),
+            heartbeat_ms: 15000,
+            write_timeout_ms: 5000,
+            websocket: Some(ws::Upgrade::Accept(Vec::new())),
+            ws_idle_ms: 45000,
+            max_client_frame: 128,
+        });
+        let mut conn = Conn {
+            wake,
+            stream: server_stream,
+            peer: Some(peer.ip()),
+            fd,
+            interest: EPOLLIN,
+            phase: Phase::Ws(WsConn {
+                events,
+                out: vec![b'x'; SUB_OUT_CAP - 10],
+                pos: 0,
+                input: Vec::new(),
+                assembler: Assembler::new(128),
+                max_client_frame: 128,
+                heartbeat: Duration::from_secs(15),
+                idle: Duration::from_secs(45),
+                write_timeout: Duration::from_secs(5),
+                last_sent: now,
+                last_heard: now,
+                stalled_since: None,
+                state: WsState::Open,
+            }),
+        };
+
+        // Step 1: read both frames in one chunk; PONG hits SUB_OUT_CAP and leaves frame #2 in w.input.
+        if step_ws_read(&mut conn, now) {
+            return false;
+        }
+        let stranded_ok = match &conn.phase {
+            Phase::Ws(w) => w.state == WsState::Open && !w.input.is_empty() && w.out.len() >= SUB_OUT_CAP,
+            _ => false,
+        };
+        if !stranded_ok {
+            return false;
+        }
+
+        // Step 2: drive_conn with ev_bits=0 (NO EPOLLIN!) drains w.out and must immediately
+        // parse the stranded frame from w.input and flush the matching close frame.
+        let closed = drive_conn(&mut conn, 0, &app, 1, now);
+        if is_oversized {
+            if closed {
+                return false;
+            }
+            match &conn.phase {
+                Phase::Ws(w) => {
+                    if !matches!(w.state, WsState::Closing(_)) || !w.input.is_empty() {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        } else if !closed {
+            return false;
+        }
+
+        let mut received = Vec::new();
+        let want_bytes = SUB_OUT_CAP - 10 + 18 + 4;
+        let mut buf = [0u8; 8192];
+        while received.len() < want_bytes {
+            match client.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => received.extend_from_slice(&buf[..n]),
+                Err(_) => break,
+            }
+        }
+        let close_tail = server_frame(OP_CLOSE, &close_payload(want_code));
+        if received.len() != want_bytes || !received.ends_with(&close_tail) {
+            return false;
+        }
+    }
+    true
 }

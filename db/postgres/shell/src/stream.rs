@@ -20,8 +20,16 @@ pub(crate) trait PgStream: Send {
     fn recv(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
     /// The most the next `recv` may wait.
     fn set_read_timeout(&mut self, timeout: Duration) -> std::io::Result<()>;
+    /// The most the next `send_all` may wait.
+    fn set_write_timeout(&mut self, timeout: Duration) -> std::io::Result<()>;
     /// True only for a stream whose TLS handshake completed and verified the server.
     fn encrypted(&self) -> bool;
+}
+
+/// Failure from a TLS handshake, distinguishing deadline expiry from other errors.
+pub(crate) enum HandshakeError {
+    Timeout,
+    Other(String),
 }
 
 /// Turns a TCP connection on which the server has just answered `S` to SSLRequest into an
@@ -29,7 +37,7 @@ pub(crate) trait PgStream: Send {
 /// (`PgConfig::with_tls_server_name`, else the configured host); an implementation must
 /// verify the certificate chain against its roots and that name, and fail otherwise.
 pub(crate) trait PgTls: Send + Sync {
-    fn handshake(&self, tcp: TcpStream, server_name: &str, timeout: Duration) -> Result<Box<dyn PgStream>, String>;
+    fn handshake(&self, tcp: TcpStream, server_name: &str, timeout: Duration) -> Result<Box<dyn PgStream>, HandshakeError>;
 }
 
 /// Plain TCP: nothing is encrypted.
@@ -52,6 +60,9 @@ impl PgStream for PlainStream {
     }
     fn set_read_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
         self.tcp.set_read_timeout(Some(timeout))
+    }
+    fn set_write_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        self.tcp.set_write_timeout(Some(timeout))
     }
     fn encrypted(&self) -> bool {
         false

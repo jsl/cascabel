@@ -23,7 +23,7 @@ use db_postgres_wire::scram::client_first;
 use db_postgres_wire::value::{decode_value, encode_param};
 
 use crate::config::PgConfig;
-use crate::stream::{PgStream, PlainStream};
+use crate::stream::{HandshakeError, PgStream, PlainStream};
 
 /// One statement of a pipeline: its text (rendered from a `Statement`, or one of the fixed
 /// texts), its parameters, and each parameter's type OID.
@@ -90,25 +90,67 @@ pub(crate) struct Wire {
     read_timeout: Duration,
     /// When the current call's reply must be complete; set by `arm`.
     deadline: Instant,
+    /// When set, every connect/negotiate/startup/setup read and write shares this monotonic
+    /// deadline and maps expiry to `DbError::Timeout`. Cleared by `finish_open` once the
+    /// session is ready for ordinary post-checkout calls.
+    open_deadline: Option<Instant>,
 }
 
 fn io(text: &str) -> DbError {
     DbError::Io(text.to_string())
 }
 
+fn is_timeout_err(e: &std::io::Error) -> bool {
+    let k = e.kind();
+    k == std::io::ErrorKind::WouldBlock || k == std::io::ErrorKind::TimedOut
+}
+
+fn remaining_until(deadline: Instant) -> Result<Duration, DbError> {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        Err(DbError::Timeout)
+    } else {
+        // Avoid sub-microsecond durations truncating to {0, 0} (infinite wait in POSIX SO_RCVTIMEO/SO_SNDTIMEO).
+        Ok(rem.max(Duration::from_micros(1)))
+    }
+}
+
 impl Wire {
     /// Connects, authenticates and waits for the first ReadyForQuery.
     pub fn open(config: &PgConfig, addrs: &[SocketAddr]) -> Result<Wire, DbError> {
-        let timeout = Duration::from_millis(u64::from(config.connect_timeout_ms));
+        Self::open_with_deadline(config, addrs, None)
+    }
+
+    /// Connects, authenticates and waits for the first ReadyForQuery under an optional
+    /// monotonic `outer_deadline`. When `outer_deadline` is set, every blocking connect,
+    /// TLS, startup, and subsequent setup step until `finish_open()` is bounded by the
+    /// remaining time and returns `DbError::Timeout` on expiry.
+    pub fn open_with_deadline(
+        config: &PgConfig,
+        addrs: &[SocketAddr],
+        outer_deadline: Option<Instant>,
+    ) -> Result<Wire, DbError> {
+        let base_connect = Duration::from_millis(u64::from(config.connect_timeout_ms));
         let mut last = String::from("no address");
         let mut stream: Option<TcpStream> = None;
         for a in addrs.iter() {
+            let timeout = match outer_deadline {
+                Some(dl) => base_connect.min(remaining_until(dl)?),
+                None => base_connect,
+            };
             match TcpStream::connect_timeout(a, timeout) {
                 Ok(s) => {
                     stream = Some(s);
                     break;
                 }
-                Err(e) => last = format!("cannot connect to the database server: {}", e),
+                Err(e) => {
+                    if let Some(dl) = outer_deadline {
+                        if is_timeout_err(&e) || Instant::now() >= dl {
+                            return Err(DbError::Timeout);
+                        }
+                    }
+                    last = format!("cannot connect to the database server: {}", e);
+                }
             }
         }
         let tcp = match stream {
@@ -117,10 +159,18 @@ impl Wire {
         };
         let _ = tcp.set_nodelay(true);
         let read = Duration::from_millis(u64::from(config.read_timeout_ms));
-        if tcp.set_read_timeout(Some(read)).is_err() || tcp.set_write_timeout(Some(read)).is_err() {
+        let io_timeout = match outer_deadline {
+            Some(dl) => read.min(remaining_until(dl)?),
+            None => read,
+        };
+        if tcp.set_read_timeout(Some(io_timeout)).is_err() || tcp.set_write_timeout(Some(io_timeout)).is_err() {
             return Err(io("cannot set socket timeouts"));
         }
-        let (stream, encrypted) = Wire::negotiate(config, tcp, read)?;
+        let (stream, encrypted) = Wire::negotiate(config, tcp, read, outer_deadline)?;
+        let initial_deadline = match outer_deadline {
+            Some(dl) => dl.min(Instant::now() + read),
+            None => Instant::now() + read,
+        };
         let mut wire = Wire {
             stream,
             encrypted,
@@ -129,27 +179,57 @@ impl Wire {
             broken: false,
             status: b'I',
             read_timeout: read,
-            deadline: Instant::now() + read,
+            deadline: initial_deadline,
+            open_deadline: outer_deadline,
         };
         wire.start(config)?;
         Ok(wire)
     }
 
     /// SSLRequest and the handshake when TLS is configured; otherwise the TCP stream as is.
-    fn negotiate(config: &PgConfig, mut tcp: TcpStream, read: Duration) -> Result<(Box<dyn PgStream>, bool), DbError> {
+    fn negotiate(
+        config: &PgConfig,
+        mut tcp: TcpStream,
+        read: Duration,
+        outer_deadline: Option<Instant>,
+    ) -> Result<(Box<dyn PgStream>, bool), DbError> {
         let tls = match &config.tls {
             Some(t) => t.clone(),
             None => return Ok((Box::new(PlainStream::new(tcp)), false)),
         };
+        if let Some(dl) = outer_deadline {
+            let rem = remaining_until(dl)?;
+            if tcp.set_write_timeout(Some(read.min(rem))).is_err() {
+                return Err(io("cannot set socket timeouts"));
+            }
+        }
         if let Err(e) = tcp.write_all(&frame::ssl_request()) {
+            if let Some(dl) = outer_deadline {
+                if is_timeout_err(&e) || Instant::now() >= dl {
+                    return Err(DbError::Timeout);
+                }
+            }
             return Err(DbError::Io(format!("write to the database server: {}", e)));
+        }
+        if let Some(dl) = outer_deadline {
+            let rem = remaining_until(dl)?;
+            if tcp.set_read_timeout(Some(read.min(rem))).is_err() {
+                return Err(io("cannot set socket timeouts"));
+            }
         }
         // Exactly one byte: anything after it belongs to the TLS handshake.
         let mut answer = [0u8; 1];
         match tcp.read(&mut answer) {
             Ok(1) => {}
             Ok(_) => return Err(io("the database server closed the connection at SSLRequest")),
-            Err(e) => return Err(DbError::Io(format!("no answer to SSLRequest: {}", e))),
+            Err(e) => {
+                if let Some(dl) = outer_deadline {
+                    if is_timeout_err(&e) || Instant::now() >= dl {
+                        return Err(DbError::Timeout);
+                    }
+                }
+                return Err(DbError::Io(format!("no answer to SSLRequest: {}", e)));
+            }
         }
         match frame::ssl_answer(answer[0]) {
             SslAnswer::Accept => {}
@@ -161,14 +241,46 @@ impl Wire {
             }
             SslAnswer::Bad => return Err(io("the database server gave no valid answer to SSLRequest; refused")),
         }
-        let stream = match tls.handshake(tcp, config.tls_server_name(), read) {
+        let hs_timeout = match outer_deadline {
+            Some(dl) => read.min(remaining_until(dl)?),
+            None => read,
+        };
+        let stream = match tls.handshake(tcp, config.tls_server_name(), hs_timeout) {
             Ok(s) => s,
-            Err(e) => return Err(DbError::Io(format!("TLS handshake with the database server failed: {}", e))),
+            Err(HandshakeError::Timeout) if outer_deadline.is_some() => {
+                return Err(DbError::Timeout);
+            }
+            Err(HandshakeError::Timeout) => {
+                return Err(io("TLS handshake with the database server timed out"));
+            }
+            Err(HandshakeError::Other(e)) => {
+                if outer_deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    return Err(DbError::Timeout);
+                }
+                return Err(DbError::Io(format!("TLS handshake with the database server failed: {}", e)));
+            }
         };
         if !stream.encrypted() {
             return Err(io("the TLS layer returned a stream that is not encrypted; refused"));
         }
+        if outer_deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return Err(DbError::Timeout);
+        }
         Ok((stream, true))
+    }
+
+    /// Ends the deadline-bounded open phase and restores the configured ordinary
+    /// post-checkout read and write timeouts on the underlying stream.
+    pub fn finish_open(&mut self) -> Result<(), DbError> {
+        let had_deadline = self.open_deadline.take().is_some();
+        self.deadline = Instant::now() + self.read_timeout;
+        if had_deadline
+            && (self.stream.set_read_timeout(self.read_timeout).is_err()
+                || self.stream.set_write_timeout(self.read_timeout).is_err())
+        {
+            return Err(self.fail(io("cannot set socket timeouts")));
+        }
+        Ok(())
     }
 
     /// Whether the connection is encrypted (TLS handshake completed and verified).
@@ -176,9 +288,14 @@ impl Wire {
         self.encrypted
     }
 
-    /// Starts the clock for one call: its whole reply must arrive within `read_timeout`.
+    /// Starts the clock for one call: its whole reply must arrive within `read_timeout`
+    /// (and never past `open_deadline` while opening).
     fn arm(&mut self) {
-        self.deadline = Instant::now() + self.read_timeout;
+        let op_dl = Instant::now() + self.read_timeout;
+        self.deadline = match self.open_deadline {
+            Some(dl) => dl.min(op_dl),
+            None => op_dl,
+        };
     }
 
     pub fn is_broken(&self) -> bool {
@@ -194,9 +311,25 @@ impl Wire {
         if self.broken {
             return Err(io("the database connection is broken"));
         }
+        if let Some(dl) = self.open_deadline {
+            let left = match remaining_until(dl) {
+                Ok(d) => d,
+                Err(e) => return Err(self.fail(e)),
+            };
+            if self.stream.set_write_timeout(left.min(self.read_timeout)).is_err() {
+                return Err(self.fail(io("cannot set socket timeouts")));
+            }
+        }
         match self.stream.send_all(bytes) {
             Ok(()) => Ok(()),
-            Err(e) => Err(self.fail(DbError::Io(format!("write to the database server: {}", e)))),
+            Err(e) => {
+                if let Some(dl) = self.open_deadline {
+                    if is_timeout_err(&e) || Instant::now() >= dl {
+                        return Err(self.fail(DbError::Timeout));
+                    }
+                }
+                Err(self.fail(DbError::Io(format!("write to the database server: {}", e))))
+            }
         }
     }
 
@@ -220,10 +353,13 @@ impl Wire {
             // trickles bytes or sends endless notices cannot hold the call past it.
             let now = Instant::now();
             if now >= self.deadline {
-                return Err(self.fail(io("timed out waiting for the database server")));
+                return Err(if self.open_deadline.is_some() {
+                    self.fail(DbError::Timeout)
+                } else {
+                    self.fail(io("timed out waiting for the database server"))
+                });
             }
-            let left = self.deadline - now;
-            let left = if left < Duration::from_millis(1) { Duration::from_millis(1) } else { left };
+            let left = (self.deadline - now).max(Duration::from_micros(1));
             if self.stream.set_read_timeout(left).is_err() {
                 return Err(self.fail(io("cannot set socket timeouts")));
             }
@@ -232,13 +368,13 @@ impl Wire {
                 Ok(0) => return Err(self.fail(io("the database server closed the connection"))),
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                 Err(e) => {
-                    let k = e.kind();
-                    let what = if k == std::io::ErrorKind::WouldBlock || k == std::io::ErrorKind::TimedOut {
-                        "timed out waiting for the database server".to_string()
-                    } else {
-                        format!("read from the database server: {}", e)
-                    };
-                    return Err(self.fail(DbError::Io(what)));
+                    if is_timeout_err(&e) {
+                        if self.open_deadline.is_some() {
+                            return Err(self.fail(DbError::Timeout));
+                        }
+                        return Err(self.fail(io("timed out waiting for the database server")));
+                    }
+                    return Err(self.fail(DbError::Io(format!("read from the database server: {}", e))));
                 }
             }
         }
@@ -566,17 +702,22 @@ impl Wire {
             match tag {
                 b'C' => {
                     let text = match frame::read_cstr(&body, 0) {
-                        Some((t, _)) => String::from_utf8(t).unwrap_or_default(),
-                        None => String::new(),
+                        Some((t, end)) if end == body.len() => match String::from_utf8(t) {
+                            Ok(s) => s,
+                            Err(_) => return Err(PipeError::Db(self.fail(io("malformed CommandComplete")))),
+                        },
+                        _ => return Err(PipeError::Db(self.fail(io("malformed CommandComplete")))),
                     };
                     tags.push(text);
                 }
                 b'T' | b'D' | b'I' | b'N' | b'S' | b'A' => {}
                 b'E' => {
+                    let f = match frame::decode_error(&body) {
+                        Some(f) => f,
+                        None => return Err(PipeError::Db(self.fail(io("malformed ErrorResponse")))),
+                    };
                     if failed.is_none() {
-                        if let Some(f) = frame::decode_error(&body) {
-                            failed = Some((tags.len(), f));
-                        }
+                        failed = Some((tags.len(), f));
                     }
                 }
                 b'Z' => {

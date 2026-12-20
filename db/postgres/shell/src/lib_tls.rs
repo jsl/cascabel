@@ -24,6 +24,7 @@
 //!   (SCRAM-SHA-256, required whenever a password is configured; trust only without a password;
 //!   cleartext only when explicitly allowed; MD5 refused)
 //! - `conn`: `PgBackend`, `PgConn`, the transaction and error discipline of the Backend contract
+//! - `pool`: opt-in bounded lease pool (`PgPool`) for `PgBackend`'s native operations
 //! - `tls`: `PgTlsRoots` (roots required; chain and server name always verified) and
 //!   `PgConfig::with_tls`
 //! - `migration`: `db_query::evolve` plans on PostgreSQL (preview, then apply that plan after a
@@ -37,9 +38,11 @@ mod config;
 mod stream;
 mod wire;
 mod conn;
+mod pool;
 pub mod migration;
 mod tls;
 
 pub use config::{PgConfig, Password};
-pub use conn::{AppendError, Column, PendingAppend, VersionedRelation, LookupKey, NativeValue, PageType, PgBackend, PgConn, PgSnapshot};
+pub use conn::{AppendError, AppendGuard, Column, CompanionAppend, DependentInsert, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, VersionedRelation};
+pub use pool::{PgPool, PgPoolConfig, PgPoolMetrics, PgPoolRoleMetrics, PgPoolStats, PooledAppendGuard, PooledPendingAppend, PooledSnapshot};
 pub use tls::PgTlsRoots;

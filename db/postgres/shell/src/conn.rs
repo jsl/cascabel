@@ -32,6 +32,7 @@ use db_postgres_wire::pgddl::{
     catalog_needed, ddl_texts, insert_text, lock_key, schema_texts, update_types, Catalog, CATALOG_SQL, META_GET_SQL,
     SCHEMA_PRESENT_SQL,
 };
+use db_postgres_wire::pool_policy::{self, ReuseAction};
 use db_postgres_wire::sql::{select_text, translate};
 use db_postgres_wire::value::{param_type, OID_INT8, OID_TEXT};
 
@@ -64,6 +65,9 @@ pub struct PgConn {
     tx: Option<TxMode>,
     schema_name: String,
     key: i64,
+    /// Set whenever a commit/rollback fails, returns an unexpected status, or is explicitly
+    /// invalidated; a tainted connection is never returned to a `PgPool`.
+    tainted: bool,
 }
 
 fn misuse(text: &str) -> DbError {
@@ -73,6 +77,10 @@ fn misuse(text: &str) -> DbError {
 impl PgBackend {
     pub(crate) fn config(&self) -> &PgConfig {
         &self.config
+    }
+
+    pub(crate) fn addrs(&self) -> &[std::net::SocketAddr] {
+        &self.addrs
     }
 
     /// Validates the configuration (schema name, host policy, timeouts); no network yet.
@@ -145,10 +153,27 @@ impl PgConn {
         Self::open_session(config, addrs, mode, true)
     }
 
-    fn open_session(config: &PgConfig, addrs: &[std::net::SocketAddr], mode: OpenMode,
+    pub(crate) fn open_session(config: &PgConfig, addrs: &[std::net::SocketAddr], mode: OpenMode,
                     create: bool) -> Result<PgConn, DbError> {
-        let wire = Wire::open(config, addrs)?;
-        let mut conn = PgConn { wire, mode, tx: None, schema_name: config.schema.clone(), key: lock_key(&config.schema) };
+        Self::open_session_with_deadline(config, addrs, mode, create, None)
+    }
+
+    pub(crate) fn open_session_with_deadline(
+        config: &PgConfig,
+        addrs: &[std::net::SocketAddr],
+        mode: OpenMode,
+        create: bool,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<PgConn, DbError> {
+        let wire = Wire::open_with_deadline(config, addrs, deadline)?;
+        let mut conn = PgConn {
+            wire,
+            mode,
+            tx: None,
+            schema_name: config.schema.clone(),
+            key: lock_key(&config.schema),
+            tainted: false,
+        };
         let mut quoted = String::from("\"");
         quoted.push_str(&config.schema);
         quoted.push('"');
@@ -165,6 +190,7 @@ impl PgConn {
         if create && mode == OpenMode::ReadWrite {
             conn.ensure_schema()?;
         }
+        conn.wire.finish_open()?;
         Ok(conn)
     }
 
@@ -217,14 +243,23 @@ impl PgConn {
     /// Ends an open or failed transaction block left by a failed pipeline (best effort).
     fn abandon(&mut self) {
         if !self.wire.is_broken() && self.wire.status != b'I' {
-            let _ = self.wire.simple(ROLLBACK);
+            match self.wire.simple(ROLLBACK) {
+                Ok(_) if !self.wire.is_broken() && self.wire.status == b'I' => {}
+                _ => self.tainted = true,
+            }
         }
     }
 
     /// Undoes the failed statement inside the caller's transaction; the transaction stays open.
     fn undo_statement(&mut self) -> Result<(), DbError> {
         match self.wire.simple(UNDO_STATEMENT) {
-            Ok(_) => Ok(()),
+            Ok(_) if !self.wire.is_broken() && self.wire.status == b'T' => Ok(()),
+            Ok(_) => {
+                self.tainted = true;
+                self.abandon();
+                self.tx = None;
+                Err(DbError::Io("ROLLBACK TO SAVEPOINT did not leave transaction open".to_string()))
+            }
             Err(e) => {
                 // The transaction cannot be repaired: end it, so the state is never half-known.
                 self.abandon();
@@ -397,6 +432,16 @@ impl PgConn {
         self.wire.is_encrypted()
     }
 
+    /// Checks PostgreSQL's own `default_transaction_read_only` setting on this session.
+    /// Returns `true` when the server reports `"on"`.
+    pub fn server_read_only(&mut self) -> Result<bool, DbError> {
+        let result = self.run(&[Step::fixed("SELECT pg_catalog.current_setting('default_transaction_read_only')")], "")?;
+        match result.first().and_then(|o| o.rows.first()).and_then(|r| r.as_slice().first()) {
+            Some(Value::Text(v)) => Ok(v == "on"),
+            _ => Err(DbError::Io("unexpected read-only setting result".to_string())),
+        }
+    }
+
     /// The migration executor's access to the pipeline (crate-private: no public interface
     /// takes SQL text; the texts come from db_postgres_wire's renderers).
     pub(crate) fn pipeline(&mut self, steps: &[Step]) -> Result<Vec<StepOut>, PipeError> {
@@ -405,6 +450,92 @@ impl PgConn {
 
     pub(crate) fn schema_name(&self) -> &str {
         &self.schema_name
+    }
+
+    pub(crate) fn mode(&self) -> OpenMode {
+        self.mode
+    }
+
+    pub(crate) fn is_broken(&self) -> bool {
+        self.wire.is_broken() || self.tainted
+    }
+
+    pub(crate) fn wire_status(&self) -> u8 {
+        self.wire.status
+    }
+
+    pub(crate) fn is_tainted(&self) -> bool {
+        self.tainted
+    }
+
+    pub(crate) fn is_wire_broken(&self) -> bool {
+        self.wire.is_broken()
+    }
+
+    pub(crate) fn is_idle_clean(&self) -> bool {
+        pool_policy::is_idle_clean(
+            self.wire.status,
+            self.tx.is_some(),
+            self.tainted,
+            self.wire.is_broken(),
+        )
+    }
+
+    pub(crate) fn taint(&mut self) {
+        self.tainted = true;
+    }
+
+    /// Best-effort rollback of an open or aborted transaction before returning a connection
+    /// to a pool. Marks the connection tainted if rollback fails or does not leave the
+    /// session idle (`ReadyForQuery` `'I'`).
+    pub(crate) fn reset_for_pool(&mut self) {
+        let pre = pool_policy::reuse_disposition(
+            self.wire.status,
+            self.tx.is_some(),
+            self.tainted,
+            self.wire.is_broken(),
+            false,
+            true,
+            true,
+        );
+        if pre != ReuseAction::RollbackThenRecheck {
+            return;
+        }
+        self.tx = None;
+        match self.wire.simple(ROLLBACK) {
+            Ok(_)
+                if pool_policy::is_idle_clean(
+                    self.wire.status,
+                    false,
+                    self.tainted,
+                    self.wire.is_broken(),
+                ) => {}
+            _ => self.tainted = true,
+        }
+    }
+
+    /// Starts a READ COMMITTED READ WRITE transaction without taking the schema-wide
+    /// advisory lock. Used by `guard_append` so callers can acquire typed row locks
+    /// before taking stream-scoped advisory locks.
+    pub(crate) fn begin_write_unlocked(&mut self) -> Result<(), DbError> {
+        if self.mode == OpenMode::ReadOnly {
+            return Err(misuse("write transaction on a read-only connection"));
+        }
+        if self.tx.is_some() {
+            return Err(misuse("begin inside a transaction"));
+        }
+        if let Err(e) = self.run(&[Step::fixed(BEGIN_WRITE)], "") {
+            taint_if_protocol_err(self, &e);
+            self.abandon();
+            return Err(e);
+        }
+        if self.wire.status != b'T' {
+            self.taint();
+            self.abandon();
+            return Err(DbError::Io("guarded transaction did not begin".to_string()));
+        }
+        self.tx = Some(TxMode::Write);
+        Ok(())
     }
 }
 
@@ -506,6 +637,10 @@ impl Connection for PgConn {
         };
         match self.wire.pipeline(&steps) {
             Ok(_) => {
+                if self.wire.status != b'T' {
+                    self.tainted = true;
+                    return Err(DbError::Io("transaction did not begin".to_string()));
+                }
                 self.tx = Some(mode);
                 Ok(())
             }
@@ -524,19 +659,41 @@ impl Connection for PgConn {
         self.tx = None;
         if self.wire.status == b'E' {
             // Never let COMMIT turn into a silent ROLLBACK.
+            let _ = pool_policy::commit_error_disposition(
+                false,
+                false,
+                self.wire.status,
+                self.wire.is_broken(),
+            );
+            self.tainted = true;
             self.abandon();
             return Err(DbError::Io("the transaction had failed and was rolled back".to_string()));
         }
         match self.wire.simple(COMMIT) {
             Ok(tags) => {
-                if tags.len() == 1 && tags[0] == "COMMIT" && self.wire.status == b'I' {
+                let tag_ok = tags.len() == 1 && tags[0] == "COMMIT";
+                let action = pool_policy::commit_error_disposition(
+                    false,
+                    tag_ok,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                if action == ReuseAction::Reuse {
                     Ok(())
                 } else {
+                    self.tainted = true;
                     self.abandon();
                     Err(DbError::Io("COMMIT did not commit".to_string()))
                 }
             }
             Err(e) => {
+                let _ = pool_policy::commit_error_disposition(
+                    true,
+                    false,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                self.tainted = true;
                 let mapped = self.map(e, &Schema::empty(), "");
                 self.abandon();
                 Err(mapped)
@@ -550,8 +707,26 @@ impl Connection for PgConn {
         }
         self.tx = None;
         match self.wire.simple(ROLLBACK) {
-            Ok(_) => Ok(()),
-            Err(e) => Err(self.map(e, &Schema::empty(), "")),
+            Ok(tags)
+                if tags.len() == 1
+                    && tags[0] == "ROLLBACK"
+                    && pool_policy::is_idle_clean(
+                        self.wire.status,
+                        false,
+                        self.tainted,
+                        self.wire.is_broken(),
+                    ) =>
+            {
+                Ok(())
+            }
+            Ok(_) => {
+                self.tainted = true;
+                Err(DbError::Io("ROLLBACK did not return to idle".to_string()))
+            }
+            Err(e) => {
+                self.tainted = true;
+                Err(self.map(e, &Schema::empty(), ""))
+            }
         }
     }
 
@@ -637,38 +812,78 @@ impl PgSnapshot<'_> {
     }
 }
 
+pub(crate) struct PreparedPage {
+    table: String,
+    step: Step,
+    types: Vec<(u32, bool)>,
+    key: [u8; 16],
+    after: i64,
+}
+
+pub(crate) fn prepare_page(
+    schema: &str, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limit: u16,
+) -> Result<PreparedPage, DbError> {
+    use db_postgres_wire::page;
+    if fields.len() < 2 || fields.len() > 32 || limit == 0 || limit > 64
+        || !matches!(fields[0].1, PageType::Uuid)
+        || !matches!(fields[1].1, PageType::Int4 | PageType::Int8)
+    {
+        return Err(misuse("invalid keyset page"));
+    }
+    let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
+    let types: Vec<(u32, bool)> = fields.iter().map(|(_, kind)| (kind.oid(), false)).collect();
+    let sql = page::select(schema, table, &names).ok_or_else(|| misuse("invalid page identifiers"))?;
+    let step = Step::with(
+        &sql,
+        vec![Value::Blob(key.to_vec()), Value::Int(after), Value::Int(limit as i64)],
+        vec![page::UUID, OID_INT8, OID_INT8],
+    );
+    Ok(PreparedPage { table: table.to_string(), step, types, key: *key, after })
+}
+
+fn taint_if_protocol_err(conn: &mut PgConn, err: &DbError) {
+    if pool_policy::protocol_error_taints(err) {
+        conn.taint();
+    }
+}
+
+pub(crate) fn exec_page_on(conn: &mut PgConn, prepared: PreparedPage) -> Result<Vec<Vec<Value>>, DbError> {
+    let was_in_tx = conn.tx.is_some();
+    let mut result = match conn.wire.pipeline_typed(&[prepared.step], &prepared.types) {
+        Ok(result) => result,
+        Err(e) => {
+            let mapped = conn.map(e, &Schema::empty(), &prepared.table);
+            taint_if_protocol_err(conn, &mapped);
+            return Err(mapped);
+        }
+    };
+    if was_in_tx && conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("snapshot transaction ended early".to_string()));
+    }
+    let rows = result.remove(0).rows;
+    let mut cursor = prepared.after;
+    for row in &rows {
+        match row.as_slice() {
+            [Value::Blob(id), Value::Int(n), ..] if id.as_slice() == prepared.key && *n > cursor => cursor = *n,
+            _ => {
+                conn.taint();
+                return Err(DbError::Corrupt("unexpected page key or order".to_string()));
+            }
+        }
+    }
+    Ok(rows)
+}
+
 impl PgSnapshot<'_> {
     /// Read a keyset page from an existing relation. The projection is trusted
     /// application configuration. Its first two fields must form a unique key.
     pub fn read_page(
         &mut self, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limit: u16,
     ) -> Result<Vec<Vec<Value>>, DbError> {
-        use db_postgres_wire::page;
-        if fields.len() < 2 || fields.len() > 32 || limit == 0 || limit > 64
-            || !matches!(fields[0].1, PageType::Uuid)
-            || !matches!(fields[1].1, PageType::Int4 | PageType::Int8)
-        {
-            return Err(misuse("invalid keyset page"));
-        }
-        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
-        let types: Vec<(u32, bool)> = fields.iter().map(|(_, kind)| (kind.oid(), false)).collect();
-        let sql = page::select(self.backend.schema(), table, &names).ok_or_else(|| misuse("invalid page identifiers"))?;
-        let step = Step::with(&sql, vec![Value::Blob(key.to_vec()), Value::Int(after), Value::Int(limit as i64)],
-            vec![page::UUID, OID_INT8, OID_INT8]);
+        let prepared = prepare_page(self.backend.schema(), table, fields, key, after, limit)?;
         let conn = self.connection()?;
-        let mut result = match conn.wire.pipeline_typed(&[step], &types) {
-            Ok(result) => result,
-            Err(e) => return Err(conn.map(e, &Schema::empty(), table)),
-        };
-        let rows = result.remove(0).rows;
-        let mut cursor = after;
-        for row in &rows {
-            match row.as_slice() {
-                [Value::Blob(id), Value::Int(n), ..] if id == key && *n > cursor => cursor = *n,
-                _ => return Err(DbError::Corrupt("unexpected page key or order".to_string())),
-            }
-        }
-        Ok(rows)
+        exec_page_on(conn, prepared)
     }
 }
 
@@ -684,6 +899,89 @@ pub enum Column {
     Nullable(PageType),
 }
 
+pub(crate) struct PreparedLookup {
+    table: String,
+    step: Step,
+    types: Vec<(u32, bool)>,
+    key_value: Value,
+    lock: bool,
+}
+
+pub(crate) fn prepare_lookup(
+    schema: &str, table: &str, key_name: &str, key: LookupKey, fields: &[(&str, Column)], lock: bool,
+) -> Result<PreparedLookup, DbError> {
+    use db_postgres_wire::page;
+    if fields.len() > 31 {
+        return Err(misuse("too many lookup fields"));
+    }
+    let (value, oid) = match key {
+        LookupKey::Uuid(id) => (Value::Blob(id.to_vec()), page::UUID),
+        LookupKey::Varchar(s) => (Value::Text(s.to_string()), PageType::Varchar.oid()),
+        LookupKey::Text(s) => (Value::Text(s.to_string()), PageType::Text.oid()),
+    };
+    let mut names = vec![key_name.to_string()];
+    let mut types = vec![(oid, false)];
+    for (name, col) in fields {
+        names.push(name.to_string());
+        types.push(match col {
+            Column::Required(kind) => (kind.oid(), false),
+            Column::Nullable(kind) => (kind.oid(), true),
+        });
+    }
+    let sql = if lock {
+        page::lock_lookup(schema, table, &names)
+    } else {
+        page::lookup(schema, table, &names)
+    }.ok_or_else(|| misuse("invalid lookup identifiers"))?;
+    let step = Step::with(&sql, vec![value.clone()], vec![oid]);
+    Ok(PreparedLookup { table: table.to_string(), step, types, key_value: value, lock })
+}
+
+pub(crate) fn exec_lookup_on(conn: &mut PgConn, prepared: PreparedLookup) -> Result<Option<Vec<Value>>, DbError> {
+    let was_in_tx = conn.tx.is_some();
+    if prepared.lock && (conn.tx != Some(TxMode::Write) || conn.wire.status != b'T') {
+        conn.taint();
+        return Err(DbError::Io("guarded lookup requires active write transaction".to_string()));
+    }
+    let mut result = match conn.wire.pipeline_typed(&[prepared.step], &prepared.types) {
+        Ok(result) => result,
+        Err(e) => {
+            let mapped = conn.map(e, &Schema::empty(), &prepared.table);
+            taint_if_protocol_err(conn, &mapped);
+            return Err(mapped);
+        }
+    };
+    if (was_in_tx || prepared.lock) && conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io(if prepared.lock {
+            "guarded lookup ended transaction"
+        } else {
+            "snapshot transaction ended early"
+        }.to_string()));
+    }
+    if result.len() != 1 {
+        conn.taint();
+        return Err(DbError::Corrupt("unexpected lookup result count".to_string()));
+    }
+    let mut rows = result.remove(0).rows;
+    if rows.is_empty() { return Ok(None); }
+    if rows.len() != 1 {
+        conn.taint();
+        return Err(DbError::Corrupt("lookup matched multiple rows".to_string()));
+    }
+    let row = rows.remove(0);
+    let same = match (row.first(), &prepared.key_value) {
+        (Some(Value::Blob(a)), Value::Blob(b)) => a == b,
+        (Some(Value::Text(a)), Value::Text(b)) => a == b,
+        _ => false,
+    };
+    if !same {
+        conn.taint();
+        return Err(DbError::Corrupt("unexpected lookup key".to_string()));
+    }
+    Ok(Some(row))
+}
+
 impl PgSnapshot<'_> {
     /// Look up one row in a trusted application projection. The key column is
     /// returned first, followed by the requested fields. A duplicate is corruption.
@@ -691,44 +989,9 @@ impl PgSnapshot<'_> {
     pub fn lookup(
         &mut self, table: &str, key_name: &str, key: LookupKey, fields: &[(&str, Column)],
     ) -> Result<Option<Vec<Value>>, DbError> {
-        use db_postgres_wire::page;
-        if fields.len() > 31 {
-            return Err(misuse("too many lookup fields"));
-        }
-        let (value, oid) = match key {
-            LookupKey::Uuid(id) => (Value::Blob(id.to_vec()), page::UUID),
-            LookupKey::Varchar(s) => (Value::Text(s.to_string()), PageType::Varchar.oid()),
-            LookupKey::Text(s) => (Value::Text(s.to_string()), PageType::Text.oid()),
-        };
-        let mut names = vec![key_name.to_string()];
-        let mut types = vec![(oid, false)];
-        for (name, col) in fields {
-            names.push(name.to_string());
-            types.push(match col {
-                Column::Required(kind) => (kind.oid(), false),
-                Column::Nullable(kind) => (kind.oid(), true),
-            });
-        }
-        let sql = page::lookup(self.backend.schema(), table, &names).ok_or_else(|| misuse("invalid lookup identifiers"))?;
-        let step = Step::with(&sql, vec![value.clone()], vec![oid]);
+        let prepared = prepare_lookup(self.backend.schema(), table, key_name, key, fields, false)?;
         let conn = self.connection()?;
-        let mut result = match conn.wire.pipeline_typed(&[step], &types) {
-            Ok(result) => result,
-            Err(e) => return Err(conn.map(e, &Schema::empty(), table)),
-        };
-        let mut rows = result.remove(0).rows;
-        if rows.is_empty() { return Ok(None); }
-        if rows.len() != 1 {
-            return Err(DbError::Corrupt("lookup matched multiple rows".to_string()));
-        }
-        let row = rows.remove(0);
-        let same = match (row.first(), &value) {
-            (Some(Value::Blob(a)), Value::Blob(b)) => a == b,
-            (Some(Value::Text(a)), Value::Text(b)) => a == b,
-            _ => false,
-        };
-        if !same { return Err(DbError::Corrupt("unexpected lookup key".to_string())); }
-        Ok(Some(row))
+        exec_lookup_on(conn, prepared)
     }
 }
 
@@ -817,39 +1080,104 @@ fn compatible(rows: &[Vec<Value>], fields: &[(&str, Column)], params: &[Value]) 
     found.iter().all(|v| *v)
 }
 
+pub(crate) struct PreparedInsert<'a> {
+    table: String,
+    fields: &'a [(&'a str, Column)],
+    lock: String,
+    sql: String,
+    params: Vec<Value>,
+    types: Vec<u32>,
+}
+
+pub(crate) fn prepare_insert_native<'a>(
+    schema: &str, table: &str, fields: &'a [(&'a str, Column)], row: &[NativeValue],
+) -> Result<PreparedInsert<'a>, DbError> {
+    use db_postgres_wire::page;
+    if fields.is_empty() || fields.len() > 32 || fields.len() != row.len() {
+        return Err(misuse("native insert width"));
+    }
+    let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
+    let (lock, sql) = page::insert(schema, table, &names)
+        .ok_or_else(|| misuse("invalid native insert names"))?;
+    let mut params = Vec::new();
+    let mut types = Vec::new();
+    for ((_, field), value) in fields.iter().zip(row.iter()) {
+        params.push(field.bind(value)?);
+        types.push(field.native_type().0.oid());
+    }
+    Ok(PreparedInsert { table: table.to_string(), fields, lock, sql, params, types })
+}
+
+pub(crate) fn exec_insert_in_tx_on(conn: &mut PgConn, prepared: PreparedInsert) -> Result<(), DbError> {
+    use db_postgres_wire::page;
+    if conn.tx != Some(TxMode::Write) || conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("native insert requires active write transaction".to_string()));
+    }
+    let catalog = Step::with(
+        page::SHAPE,
+        vec![text(conn.schema_name()), text(&prepared.table)],
+        vec![OID_TEXT, OID_TEXT],
+    );
+    let check = match conn.run(&[Step::fixed(&prepared.lock), catalog], &prepared.table) {
+        Ok(c) => c,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e);
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("native insert transaction ended early".to_string()));
+    }
+    if check.len() != 2 {
+        conn.taint();
+        return Err(DbError::Corrupt("incompatible native relation".to_string()));
+    }
+    if !compatible(&check[1].rows, prepared.fields, &prepared.params) {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("incompatible native relation".to_string()));
+    }
+    let result = match conn.run(&[Step::with(&prepared.sql, prepared.params, prepared.types)], &prepared.table) {
+        Ok(r) => r,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e);
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("native insert transaction ended early".to_string()));
+    }
+    if result.len() != 1 {
+        conn.taint();
+        return Err(DbError::Corrupt("expected one native insert".to_string()));
+    }
+    if result[0].changed != 1 {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("expected one native insert".to_string()));
+    }
+    Ok(())
+}
+
+pub(crate) fn exec_insert_native_on(conn: &mut PgConn, prepared: PreparedInsert) -> Result<(), DbError> {
+    if let Err(e) = conn.begin(TxMode::Write) {
+        taint_if_protocol_err(conn, &e);
+        return Err(e);
+    }
+    exec_insert_in_tx_on(conn, prepared)?;
+    conn.commit()
+}
+
 impl PgBackend {
     /// Insert one row into an existing ordinary PostgreSQL table. Supply every
     /// non-identity column. Retains the standard schema-wide writer lock.
     pub fn insert_native(&self, table: &str, fields: &[(&str, Column)], row: &[NativeValue])
         -> Result<(), DbError>
     {
-        use db_postgres_wire::page;
-        if fields.is_empty() || fields.len() > 32 || fields.len() != row.len() {
-            return Err(misuse("native insert width"));
-        }
-        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_string()).collect();
-        let (lock, sql) = page::insert(self.schema(), table, &names)
-            .ok_or_else(|| misuse("invalid native insert names"))?;
-        let mut params = Vec::new();
-        let mut types = Vec::new();
-        for ((_, field), value) in fields.iter().zip(row.iter()) {
-            params.push(field.bind(value)?);
-            types.push(field.native_type().0.oid());
-        }
+        let prepared = prepare_insert_native(self.schema(), table, fields, row)?;
         let mut conn = PgConn::open_session(&self.config, &self.addrs, OpenMode::ReadWrite, false)?;
-        conn.begin(TxMode::Write)?;
-        let catalog = Step::with(page::SHAPE, vec![text(self.schema()), text(table)], vec![OID_TEXT, OID_TEXT]);
-        let check = conn.run(&[Step::fixed(&lock), catalog], table)?;
-        if check.len() != 2 || !compatible(&check[1].rows, fields, &params) {
-            conn.rollback()?;
-            return Err(DbError::Corrupt("incompatible native relation".to_string()));
-        }
-        let result = conn.run(&[Step::with(&sql, params, types)], table)?;
-        if result.len() != 1 || result[0].changed != 1 {
-            conn.rollback()?;
-            return Err(DbError::Corrupt("expected one native insert".to_string()));
-        }
-        conn.commit()
+        exec_insert_native_on(&mut conn, prepared)
     }
 }
 
@@ -872,13 +1200,143 @@ impl From<DbError> for AppendError {
     }
 }
 
-/// Both the append and projection have already executed. This handle offers
-/// no further SQL. Dropping the open connection rolls the transaction back.
+/// Both the append and projection have already executed. The final operation
+/// may include one typed dependent insert or exact dependent cleanup.
+/// Dropping the open connection rolls the transaction back.
 pub struct PendingAppend {
+    key: [u8; 16],
     conn: PgConn,
+    stream: String,
+    projection: String,
+}
+
+pub(crate) struct PreparedCleanup<'a> {
+    table: String,
+    fields: [(&'a str, Column); 2],
+    lock: String,
+    delete_sql: String,
+    key: Value,
+    expected: u8,
+}
+
+pub(crate) fn prepare_cleanup<'a>(
+    schema: &str, stream: &str, projection: &str, key: &[u8; 16],
+    table: &str, owner: &'a str, other: (&'a str, Column), expected: u8,
+) -> Result<PreparedCleanup<'a>, DbError> {
+    use db_postgres_wire::page;
+    if table == stream || table == projection || expected > 64 {
+        return Err(misuse("invalid dependent cleanup"));
+    }
+    let names = [owner.to_string(), other.0.to_string()];
+    // Validate every identifier with the existing page renderer before quoting.
+    let (lock, _) = page::insert(schema, table, &names)
+        .ok_or_else(|| misuse("invalid dependent relation"))?;
+    let mut relation = String::new();
+    render::push_ident(&mut relation, schema);
+    relation.push('.');
+    render::push_ident(&mut relation, table);
+    let mut column = String::new();
+    render::push_ident(&mut column, owner);
+    // A 65th match always forces rollback. ONLY excludes inherited rows.
+    let delete_sql = format!(
+        "DELETE FROM ONLY {} WHERE {} = $1 AND ctid IN (SELECT ctid FROM ONLY {} WHERE {} = $1 LIMIT 65)",
+        relation, column, relation, column,
+    );
+    Ok(PreparedCleanup {
+        table: table.to_string(),
+        fields: [(owner, Column::Required(PageType::Uuid)), other],
+        lock,
+        delete_sql,
+        key: Value::Blob(key.to_vec()),
+        expected,
+    })
+}
+
+pub(crate) fn exec_delete_owned_in_tx_on(
+    conn: &mut PgConn, prepared: PreparedCleanup,
+) -> Result<(), DbError> {
+    use db_postgres_wire::page;
+    if conn.tx != Some(TxMode::Write) || conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("dependent cleanup requires active write transaction".to_string()));
+    }
+    let schema = conn.schema_name().to_string();
+    let catalog = Step::with(
+        page::SHAPE,
+        vec![text(&schema), text(&prepared.table)],
+        vec![OID_TEXT, OID_TEXT],
+    );
+    let check = match conn.run(&[Step::fixed(&prepared.lock), catalog], &prepared.table) {
+        Ok(c) => c,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e);
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("dependent cleanup transaction ended early".to_string()));
+    }
+    if check.len() != 2 {
+        conn.taint();
+        return Err(DbError::Corrupt("incompatible dependent relation".to_string()));
+    }
+    if check[1].rows.len() != 2
+        || !compatible(&check[1].rows, &prepared.fields, &[prepared.key.clone(), Value::Null])
+    {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("incompatible dependent relation".to_string()));
+    }
+    let step = Step::with(&prepared.delete_sql, vec![prepared.key], vec![page::UUID]);
+    let result = match conn.run(&[step], &prepared.table) {
+        Ok(r) => r,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e);
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("dependent cleanup transaction ended early".to_string()));
+    }
+    if result.len() != 1 {
+        conn.taint();
+        return Err(DbError::Corrupt("unexpected dependent cleanup result count".to_string()));
+    }
+    if result[0].changed != u64::from(prepared.expected) {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("dependent count mismatch".to_string()));
+    }
+    Ok(())
 }
 
 impl PendingAppend {
+    /// Consume the transaction even on local validation failure.
+    pub fn commit_with_insert(mut self, table: &str, fields: &[(&str, Column)], row: &[NativeValue])
+        -> Result<(), DbError>
+    {
+        if table == self.stream || table == self.projection {
+            return Err(misuse("dependent insert requires a distinct relation"));
+        }
+        let prepared = prepare_insert_native(self.conn.schema_name(), table, fields, row)?;
+        exec_insert_in_tx_on(&mut self.conn, prepared)?;
+        self.conn.commit()
+    }
+
+    /// Remove an exact number of dependent rows owned by the primary stream.
+    /// Only ordinary two-column relations with a required UUID owner are supported.
+    /// The caller must serialize changes of ownership through the same guard.
+    pub fn commit_with_cleanup(mut self, table: &str, owner: &str, other: (&str, Column), expected: u8)
+        -> Result<(), DbError>
+    {
+        let prepared = prepare_cleanup(
+            self.conn.schema_name(), &self.stream, &self.projection, &self.key,
+            table, owner, other, expected,
+        )?;
+        exec_delete_owned_in_tx_on(&mut self.conn, prepared)?;
+        self.conn.commit()
+    }
+
     pub fn commit(mut self) -> Result<(), DbError> { self.conn.commit() }
     pub fn rollback(mut self) -> Result<(), DbError> { self.conn.rollback() }
 }
@@ -916,7 +1374,770 @@ impl VersionedRelation<'_> {
     }
 }
 
+pub(crate) struct PreparedVersioned<'a> {
+    namespace: String,
+    key: [u8; 16],
+    expected: i32,
+    lock_name: String,
+    log_names: Vec<String>,
+    view_names: Vec<String>,
+    log_lock: String,
+    view_lock: String,
+    append: String,
+    identity: Option<usize>,
+    view: Step,
+    stream: VersionedRelation<'a>,
+    projection: VersionedRelation<'a>,
+    rows: &'a [&'a [NativeValue<'a>]],
+}
+
+pub(crate) fn prepare_versioned<'a>(
+    schema: &str, namespace: &str, key: &[u8; 16], expected: i32,
+    stream: VersionedRelation<'a>, rows: &'a [&'a [NativeValue<'a>]],
+    projection: VersionedRelation<'a>, state: &[NativeValue],
+) -> Result<PreparedVersioned<'a>, AppendError> {
+    use db_postgres_wire::page;
+    if expected < 0 || rows.is_empty() || rows.len() > 64 || stream.table == projection.table {
+        return Err(misuse("invalid versioned batch").into());
+    }
+    let head = expected.checked_add(rows.len() as i32).ok_or_else(|| misuse("version overflow"))?;
+    let lock_name = page::lock_name(namespace, key).ok_or_else(|| misuse("missing stream namespace"))?;
+    let log_names = stream.names()?;
+    let view_names = projection.names()?;
+    let (log_lock, _) = page::insert(schema, stream.table, &log_names)
+        .ok_or_else(|| misuse("invalid stream declaration"))?;
+    let (view_lock, _) = page::insert(schema, projection.table, &view_names)
+        .ok_or_else(|| misuse("invalid projection declaration"))?;
+    let append = page::append_sql(schema, stream.table, &log_names)
+        .ok_or_else(|| misuse("invalid append declaration"))?;
+    let project = page::project_sql(schema, projection.table, &view_names, expected == 0)
+        .ok_or_else(|| misuse("invalid projection declaration"))?;
+    let mut identity = None;
+    for (i, value) in state.iter().enumerate() {
+        if matches!(value, NativeValue::FirstIdentity) {
+            if expected != 0 || identity.is_some() ||
+                !matches!(projection.fields.get(i), Some((_, Column::Required(PageType::Int8)))) {
+                return Err(misuse("expected one required bigint identity on creation").into());
+            }
+            identity = Some(i);
+        }
+    }
+    let view = projection.bind_row(&project, key, head, state, identity)?;
+    Ok(PreparedVersioned {
+        namespace: namespace.to_string(),
+        key: *key,
+        expected,
+        lock_name,
+        log_names,
+        view_names,
+        log_lock,
+        view_lock,
+        append,
+        identity,
+        view,
+        stream,
+        projection,
+        rows,
+    })
+}
+
+pub(crate) struct PreparedCompanion {
+    pub(crate) key: [u8; 16],
+    pub(crate) table: String,
+    pub(crate) steps: Vec<Step>,
+}
+
+pub(crate) struct PreparedEvent<'a> {
+    table: String,
+    fields: &'a [(&'a str, Column)],
+    lock_name: String,
+    table_lock: String,
+    step: Step,
+}
+
+pub(crate) fn lock_stream_set_in_tx_on(
+    conn: &mut PgConn, namespace: &str, table: &str, mut keys: Vec<&[u8; 16]>,
+) -> Result<(), AppendError> {
+    use db_postgres_wire::page;
+    if conn.tx != Some(TxMode::Write) || conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("stream lock requires active write transaction".to_string()).into());
+    }
+    keys.sort_unstable();
+    if keys.is_empty() || keys.windows(2).any(|p| p[0] == p[1]) {
+        return Err(misuse("duplicate stream key").into());
+    }
+    // Acquire the union in ascending UUID byte order before any stream write.
+    let mut locks = Vec::new();
+    for key in keys {
+        let name = page::lock_name(namespace, key).ok_or_else(|| misuse("missing stream namespace"))?;
+        locks.push(Step::with(page::LOCK_STREAM, vec![text(&name)], vec![OID_TEXT]));
+    }
+    let result = match conn.run(&locks, table) {
+        Ok(r) => r,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e.into());
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("stream lock transaction ended early".to_string()).into());
+    }
+    if result.len() != locks.len() {
+        conn.taint();
+        return Err(DbError::Corrupt("unexpected stream lock result count".to_string()).into());
+    }
+    Ok(())
+}
+
+pub(crate) fn append_events_in_tx(
+    conn: &mut PgConn, table: &str, steps: &[Step],
+) -> Result<(), AppendError> {
+    if conn.tx != Some(TxMode::Write) || conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("stream append requires active write transaction".to_string()).into());
+    }
+    for i in 0..steps.len() {
+        // Stop at a stale head before attempting a subsequent revision.
+        let result = match conn.run(&steps[i..i + 1], table) {
+            Ok(r) => r,
+            Err(e) => {
+                taint_if_protocol_err(conn, &e);
+                return Err(e.into());
+            }
+        };
+        if conn.wire.status != b'T' {
+            conn.taint();
+            return Err(DbError::Io("stream append transaction ended early".to_string()).into());
+        }
+        if result.len() != 1 {
+            conn.taint();
+            return Err(DbError::Corrupt("unexpected stream append result count".to_string()).into());
+        }
+        if result[0].changed != 1 {
+            conn.rollback()?;
+            return Err(AppendError::Conflict);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_single_event<'a>(
+    schema: &str, namespace: &str, stream: VersionedRelation<'a>, event: CompanionAppend<'a>,
+) -> Result<PreparedEvent<'a>, AppendError> {
+    use db_postgres_wire::page;
+    if event.expected < 0 {
+        return Err(misuse("negative revision").into());
+    }
+    let next = event.expected.checked_add(1).ok_or_else(|| misuse("version overflow"))?;
+    let lock_name = page::lock_name(namespace, event.key).ok_or_else(|| misuse("missing stream namespace"))?;
+    let names = stream.names()?;
+    let (table_lock, _) = page::insert(schema, stream.table, &names)
+        .ok_or_else(|| misuse("invalid stream declaration"))?;
+    let sql = page::append_sql(schema, stream.table, &names)
+        .ok_or_else(|| misuse("invalid append declaration"))?;
+    let step = stream.bind_row(&sql, event.key, next, event.row, None)?;
+    Ok(PreparedEvent {
+        table: stream.table.to_string(),
+        fields: stream.fields,
+        lock_name,
+        table_lock,
+        step,
+    })
+}
+
+pub(crate) fn exec_single_event_in_tx_on(
+    conn: &mut PgConn, prepared: PreparedEvent,
+) -> Result<(), AppendError> {
+    use db_postgres_wire::page;
+    if conn.tx != Some(TxMode::Write) || conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("event append requires active write transaction".to_string()).into());
+    }
+    let schema = conn.schema_name().to_string();
+    let check = match conn.run(&[
+        Step::with(page::LOCK_STREAM, vec![text(&prepared.lock_name)], vec![OID_TEXT]),
+        Step::fixed(&prepared.table_lock),
+        Step::with(page::SHAPE, vec![text(&schema), text(&prepared.table)], vec![OID_TEXT, OID_TEXT]),
+    ], &prepared.table) {
+        Ok(c) => c,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e.into());
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("event transaction ended early".to_string()).into());
+    }
+    if check.len() != 3 {
+        conn.taint();
+        return Err(DbError::Corrupt("incompatible event relation".to_string()).into());
+    }
+    if !compatible(&check[2].rows, prepared.fields, &prepared.step.params) {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("incompatible event relation".to_string()).into());
+    }
+    append_events_in_tx(conn, &prepared.table, &[prepared.step])
+}
+
+pub(crate) fn prepare_companion<'a>(
+    schema: &str, stream: VersionedRelation<'a>, second: CompanionAppend<'a>,
+    followup: Option<&[NativeValue]>,
+) -> Result<PreparedCompanion, AppendError> {
+    use db_postgres_wire::page;
+    if second.expected < 0 {
+        return Err(misuse("invalid companion append").into());
+    }
+    let next = second.expected.checked_add(1).ok_or_else(|| misuse("version overflow"))?;
+    let sql = page::append_sql(schema, stream.table, &stream.names()?)
+        .ok_or_else(|| misuse("invalid companion declaration"))?;
+    let mut steps = vec![stream.bind_row(&sql, second.key, next, second.row, None)?];
+    if let Some(row) = followup {
+        let last = next.checked_add(1).ok_or_else(|| misuse("version overflow"))?;
+        steps.push(stream.bind_row(&sql, second.key, last, row, None)?);
+    }
+    Ok(PreparedCompanion { key: *second.key, table: stream.table.to_string(), steps })
+}
+
+pub(crate) fn prepare_pair<'a>(
+    schema: &str, namespace: &str, key: &[u8; 16], expected: i32,
+    stream: VersionedRelation<'a>, rows: &'a [&'a [NativeValue<'a>]],
+    projection: VersionedRelation<'a>, state: &[NativeValue],
+    dependent: DependentInsert<'a>, second: CompanionAppend<'a>,
+    followup: Option<&[NativeValue]>,
+) -> Result<(PreparedVersioned<'a>, PreparedInsert<'a>, PreparedCompanion), AppendError> {
+    if second.key == key || dependent.table == stream.table || dependent.table == projection.table {
+        return Err(misuse("invalid paired append").into());
+    }
+    let companion = prepare_companion(schema, VersionedRelation { table: stream.table, fields: stream.fields }, second, followup)?;
+    let insert = prepare_insert_native(schema, dependent.table, dependent.fields, dependent.row)?;
+    let relation = VersionedRelation { table: stream.table, fields: stream.fields };
+    let versioned = prepare_versioned(schema, namespace, key, expected, relation, rows, projection, state)?;
+    Ok((versioned, insert, companion))
+}
+
+pub(crate) fn exec_pair_on(
+    conn: &mut PgConn,
+    versioned: PreparedVersioned,
+    dependent: PreparedInsert,
+    companion: PreparedCompanion,
+) -> Result<(), AppendError> {
+    exec_versioned_on(conn, versioned, true, Some((&companion.key, &companion.steps, false)))?;
+    exec_insert_in_tx_on(conn, dependent)?;
+    append_events_in_tx(conn, &companion.table, &companion.steps)
+}
+
+pub(crate) fn exec_versioned_on(
+    conn: &mut PgConn,
+    mut prepared: PreparedVersioned,
+    already_in_tx: bool,
+    companion: Option<(&[u8; 16], &[Step], bool)>,
+) -> Result<(), AppendError> {
+    use db_postgres_wire::{page, value};
+    let begin = !already_in_tx;
+    if already_in_tx && (conn.tx != Some(TxMode::Write) || conn.wire.status != b'T') {
+        conn.taint();
+        return Err(DbError::Io("guarded transaction is not active".to_string()).into());
+    }
+    if begin && conn.tx.is_some() {
+        return Err(misuse("versioned append started inside a transaction").into());
+    }
+    if companion.is_some_and(|(other, steps, _)| other == &prepared.key || steps.is_empty()) {
+        return Err(misuse("invalid companion stream").into());
+    }
+    let schema = conn.schema_name().to_string();
+    let metadata = |sql: &str, table: &str|
+        Step::with(sql, vec![text(&schema), text(table)], vec![OID_TEXT, OID_TEXT]);
+    let mut steps = vec![
+        Step::fixed(BEGIN_WRITE),
+        Step::with(page::LOCK_STREAM, vec![text(&prepared.lock_name)], vec![OID_TEXT]),
+        Step::fixed(&prepared.log_lock), Step::fixed(&prepared.view_lock),
+        metadata(page::SHAPE, prepared.stream.table), metadata(page::SHAPE, prepared.projection.table),
+        metadata(page::PROJECTION_KEY, prepared.projection.table),
+    ];
+    let extra = usize::from(companion.is_some());
+    if let Some((other, _, _)) = companion {
+        let name = page::lock_name(&prepared.namespace, other).ok_or_else(|| misuse("missing stream namespace"))?;
+        let position = if other < &prepared.key { 1 } else { 2 };
+        steps.insert(position, Step::with(page::LOCK_STREAM, vec![text(&name)], vec![OID_TEXT]));
+    }
+    let results = match conn.run(if begin { &steps } else { &steps[1..] }, prepared.stream.table) {
+        Ok(c) => c,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e.into());
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("versioned transaction did not begin".to_string()).into());
+    }
+    conn.tx = Some(TxMode::Write);
+    // Skip BEGIN (if sent) and stream advisory locks when locating table metadata.
+    let base = usize::from(begin) + 1 + extra;
+    if results.len() != base + 5 {
+        conn.taint();
+        return Err(DbError::Corrupt("incompatible projection relation".to_string()).into());
+    }
+    let check = &results[base..];
+    if !compatible(&check[3].rows, prepared.projection.fields, &prepared.view.params)
+        || !matches!(check[4].rows.as_slice(), [pk] if matches!(pk.as_slice(),
+            [Value::Text(name)] if name == &prepared.view_names[0]))
+    {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("incompatible projection relation".to_string()).into());
+    }
+    if companion.is_some_and(|(_, steps, _)| steps.iter().any(|step|
+        !compatible(&check[2].rows, prepared.stream.fields, &step.params)))
+    {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("incompatible companion relation".to_string()).into());
+    }
+    if let Some((_, comp_steps, true)) = companion {
+        append_events_in_tx(conn, prepared.stream.table, comp_steps)?;
+    }
+    let first_append = if prepared.identity.is_some() {
+        let name = match check[2].rows.iter().find_map(|row| match row.as_slice() {
+            [Value::Text(name), Value::Int(oid), Value::Int(1), Value::Int(1), Value::Int(0), Value::Int(-1)]
+                if *oid == i64::from(value::OID_INT8) =>
+                Some(name.as_str()),
+            _ => None,
+        }) {
+            Some(n) => n,
+            None => {
+                conn.rollback()?;
+                return Err(DbError::Corrupt("missing bigint identity".to_string()).into());
+            }
+        };
+        Some(page::append_returning_sql(&schema, prepared.stream.table, &prepared.log_names, name)
+            .ok_or_else(|| misuse("invalid identity name"))?)
+    } else { None };
+    // Keep the first head check separate so stale callers receive a
+    // conflict before later statements can fail. Pipeline the tail in
+    // bounded groups, checking all command tags before the projection.
+    let mut group = Vec::new();
+    let mut bytes: usize = 0;
+    for (offset, row) in prepared.rows.iter().enumerate() {
+        let sql = if offset == 0 { first_append.as_ref().unwrap_or(&prepared.append) } else { &prepared.append };
+        let step = prepared.stream.bind_row(sql, &prepared.key, prepared.expected + offset as i32 + 1, row, None)?;
+        if !compatible(&check[2].rows, prepared.stream.fields, &step.params) {
+            conn.rollback()?;
+            return Err(DbError::Corrupt("incompatible stream relation".to_string()).into());
+        }
+        for param in &step.params {
+            bytes += match param {
+                Value::Text(s) => s.len(),
+                Value::Blob(b) => b.len(),
+                _ => 8,
+            };
+        }
+        group.push(step);
+        if offset == 0 || offset + 1 == prepared.rows.len() || bytes >= 1048576 || group.len() == 16 {
+            let result = match conn.run(&group, prepared.stream.table) {
+                Ok(r) => r,
+                Err(e) => {
+                    taint_if_protocol_err(conn, &e);
+                    return Err(e.into());
+                }
+            };
+            if conn.wire.status != b'T' {
+                conn.taint();
+                return Err(DbError::Io("versioned transaction ended early".to_string()).into());
+            }
+            if result.len() != group.len() {
+                conn.taint();
+                return Err(DbError::Corrupt("unexpected versioned batch result count".to_string()).into());
+            }
+            if result.iter().any(|out| out.changed != 1) {
+                conn.rollback()?;
+                return Err(AppendError::Conflict);
+            }
+            if offset == 0 {
+                if let Some(i) = prepared.identity {
+                    prepared.view.params[i] = match result[0].rows.as_slice() {
+                        [row] => match row.as_slice() {
+                            [Value::Int(id)] => Value::Int(*id),
+                            _ => {
+                                conn.taint();
+                                return Err(DbError::Corrupt("invalid identity".to_string()).into());
+                            }
+                        },
+                        _ => {
+                            conn.taint();
+                            return Err(DbError::Corrupt("expected one identity".to_string()).into());
+                        }
+                    };
+                }
+            }
+            group.clear();
+            bytes = 0;
+        }
+    }
+    if prepared.expected != 0 {
+        prepared.view.params.push(Value::Blob(prepared.expected.to_be_bytes().to_vec()));
+        prepared.view.types.push(value::OID_INT4);
+    }
+    let result = match conn.run(&[prepared.view], prepared.projection.table) {
+        Ok(r) => r,
+        Err(e) => {
+            taint_if_protocol_err(conn, &e);
+            return Err(e.into());
+        }
+    };
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("projection transaction ended early".to_string()).into());
+    }
+    if result.len() != 1 {
+        conn.taint();
+        return Err(DbError::Corrupt("unexpected projection result count".to_string()).into());
+    }
+    if result[0].changed != 1 {
+        conn.rollback()?;
+        return Err(AppendError::ProjectionMismatch);
+    }
+    Ok(())
+}
+
+/// Exactly one ordinary insert into a distinct relation.
+pub struct DependentInsert<'a> {
+    pub table: &'a str,
+    pub fields: &'a [(&'a str, Column)],
+    pub row: &'a [NativeValue<'a>],
+}
+
+/// One event in a distinct stream of the same log. No second projection.
+pub struct CompanionAppend<'a> {
+    pub key: &'a [u8; 16],
+    pub expected: i32,
+    pub row: &'a [NativeValue<'a>],
+}
+
+/// One new stream batch and the projection of its final revision.
+pub struct NewProjection<'a> {
+    pub key: &'a [u8; 16],
+    pub rows: &'a [&'a [NativeValue<'a>]],
+    pub projection: VersionedRelation<'a>,
+    pub state: &'a [NativeValue<'a>],
+}
+
+/// A projected event with an exact dependent cleanup under its own stream key.
+pub struct ProjectedCleanup<'a> {
+    pub event: CompanionAppend<'a>,
+    pub projection: VersionedRelation<'a>,
+    pub state: &'a [NativeValue<'a>],
+    pub table: &'a str,
+    pub owner: &'a str,
+    pub other: (&'a str, Column),
+    pub expected_rows: u8,
+}
+
+pub(crate) fn exec_stage_after_on(
+    conn: &mut PgConn, namespace: &str, key: &[u8; 16], expected: i32,
+    stream: VersionedRelation, rows: &[&[NativeValue]],
+    projection: VersionedRelation, state: &[NativeValue], first: CompanionAppend,
+) -> Result<(String, String), AppendError> {
+    if first.key == key {
+        return Err(misuse("invalid preceding append").into());
+    }
+    let schema = conn.schema_name().to_string();
+    let stream_name = stream.table.to_string();
+    let projection_name = projection.table.to_string();
+    let companion = prepare_companion(
+        &schema, VersionedRelation { table: stream.table, fields: stream.fields }, first, None,
+    )?;
+    let versioned = prepare_versioned(
+        &schema, namespace, key, expected, stream, rows, projection, state,
+    )?;
+    exec_versioned_on(conn, versioned, true, Some((&companion.key, &companion.steps, true)))?;
+    Ok((stream_name, projection_name))
+}
+
+pub(crate) fn exec_commit_three_on(
+    conn: &mut PgConn, namespace: &str, stream: VersionedRelation,
+    first: ProjectedCleanup, middle: CompanionAppend, last: ProjectedCleanup,
+) -> Result<(), AppendError> {
+    let mut tables = [stream.table, first.projection.table, first.table, last.projection.table, last.table];
+    tables.sort_unstable();
+    if tables.windows(2).any(|p| p[0] == p[1])
+        || first.expected_rows > 64 || last.expected_rows > 64
+    {
+        return Err(misuse("invalid three-stream append").into());
+    }
+    let schema = conn.schema_name().to_string();
+    let first_stream = VersionedRelation { table: stream.table, fields: stream.fields };
+    let last_stream = VersionedRelation { table: stream.table, fields: stream.fields };
+    let first_proj_name = first.projection.table;
+    let last_proj_name = last.projection.table;
+    let first_key = first.event.key;
+    let first_row = [first.event.row];
+    let first_ver = prepare_versioned(
+        &schema, namespace, first_key, first.event.expected,
+        first_stream, &first_row, first.projection, first.state,
+    )?;
+    let first_clean = prepare_cleanup(
+        &schema, stream.table, first_proj_name, first_key,
+        first.table, first.owner, first.other, first.expected_rows,
+    )?;
+    let last_key = last.event.key;
+    let last_row = [last.event.row];
+    let last_comp = prepare_companion(
+        &schema, VersionedRelation { table: stream.table, fields: stream.fields }, middle, None,
+    )?;
+    let last_ver = prepare_versioned(
+        &schema, namespace, last_key, last.event.expected,
+        last_stream, &last_row, last.projection, last.state,
+    )?;
+    let last_clean = prepare_cleanup(
+        &schema, stream.table, last_proj_name, last_key,
+        last.table, last.owner, last.other, last.expected_rows,
+    )?;
+    lock_stream_set_in_tx_on(conn, namespace, stream.table, vec![first_key, &last_comp.key, last_key])?;
+    exec_versioned_on(conn, first_ver, true, None)?;
+    exec_delete_owned_in_tx_on(conn, first_clean)?;
+    exec_versioned_on(conn, last_ver, true, Some((&last_comp.key, &last_comp.steps, true)))?;
+    exec_delete_owned_in_tx_on(conn, last_clean)?;
+    Ok(())
+}
+
+pub(crate) fn exec_create_three_on(
+    conn: &mut PgConn, namespace: &str, stream: VersionedRelation,
+    first: NewProjection, second: NewProjection, dependent: DependentInsert,
+    last: CompanionAppend,
+) -> Result<(), AppendError> {
+    let mut tables = [stream.table, first.projection.table, second.projection.table, dependent.table];
+    tables.sort_unstable();
+    if last.expected != 0 || tables.windows(2).any(|p| p[0] == p[1]) {
+        return Err(misuse("invalid three-stream creation").into());
+    }
+    let schema = conn.schema_name().to_string();
+    let first_ver = prepare_versioned(
+        &schema, namespace, first.key, 0,
+        VersionedRelation { table: stream.table, fields: stream.fields },
+        first.rows, first.projection, first.state,
+    )?;
+    let (second_ver, insert, companion) = prepare_pair(
+        &schema, namespace, second.key, 0,
+        stream, second.rows, second.projection, second.state, dependent, last, None,
+    )?;
+    lock_stream_set_in_tx_on(conn, namespace, first_ver.stream.table, vec![first.key, second.key, &companion.key])?;
+    exec_versioned_on(conn, first_ver, true, None)?;
+    exec_pair_on(conn, second_ver, insert, companion)?;
+    Ok(())
+}
+
+fn exec_stage_new_in_tx_on(
+    conn: &mut PgConn, namespace: &str, stream: VersionedRelation,
+    batch: NewProjection, dependent: Option<DependentInsert>,
+) -> Result<(), AppendError> {
+    let schema = conn.schema_name().to_string();
+    let versioned = prepare_versioned(
+        &schema, namespace, batch.key, 0, stream, batch.rows, batch.projection, batch.state,
+    )?;
+    exec_versioned_on(conn, versioned, true, None)?;
+    if let Some(item) = dependent {
+        let insert = prepare_insert_native(&schema, item.table, item.fields, item.row)?;
+        exec_insert_in_tx_on(conn, insert)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn exec_create_linked_on(
+    conn: &mut PgConn, namespace: &str, stream: VersionedRelation,
+    first: NewProjection, dependent: Option<DependentInsert>,
+    second: Option<(NewProjection, DependentInsert)>,
+    companion: CompanionAppend, source: CompanionAppend, updated: &[NativeValue],
+) -> Result<(), AppendError> {
+    let mut keys = vec![first.key, companion.key, source.key];
+    let mut tables = vec![stream.table, first.projection.table];
+    if let Some(item) = &dependent { tables.push(item.table); }
+    if let Some((batch, item)) = &second {
+        keys.push(batch.key);
+        tables.push(batch.projection.table);
+        tables.push(item.table);
+    }
+    tables.sort_unstable();
+    if companion.expected != 0 || source.expected < 1 || tables.windows(2).any(|p| p[0] == p[1]) {
+        return Err(misuse("invalid linked creation").into());
+    }
+    let schema = conn.schema_name().to_string();
+    let source_projection = VersionedRelation {
+        table: first.projection.table,
+        fields: first.projection.fields,
+    };
+    let source_row = [source.row];
+    let source_comp = prepare_companion(
+        &schema, VersionedRelation { table: stream.table, fields: stream.fields }, companion, None,
+    )?;
+    let source_ver = prepare_versioned(
+        &schema, namespace, source.key, source.expected,
+        VersionedRelation { table: stream.table, fields: stream.fields },
+        &source_row, source_projection, updated,
+    )?;
+    lock_stream_set_in_tx_on(conn, namespace, stream.table, keys)?;
+    exec_stage_new_in_tx_on(
+        conn, namespace, VersionedRelation { table: stream.table, fields: stream.fields },
+        first, dependent,
+    )?;
+    if let Some((batch, item)) = second {
+        exec_stage_new_in_tx_on(
+            conn, namespace, VersionedRelation { table: stream.table, fields: stream.fields },
+            batch, Some(item),
+        )?;
+    }
+    exec_versioned_on(conn, source_ver, true, Some((&source_comp.key, &source_comp.steps, true)))?;
+    Ok(())
+}
+
+/// Holds row locks in a read-committed transaction before the stream lock.
+/// Every operation consumes the guard so an error cannot leave a committable handle.
+pub struct AppendGuard<'a> {
+    backend: &'a PgBackend,
+    conn: PgConn,
+}
+
+impl AppendGuard<'_> {
+    /// Lock both stream names in UUID order before touching either log head.
+    /// The projection and dependent insert belong to the primary stream.
+    /// A failed or lost commit response must be reconciled by the caller.
+    pub fn commit_pair(
+        mut self, namespace: &str, key: &[u8; 16], expected: i32,
+        stream: VersionedRelation, rows: &[&[NativeValue]],
+        projection: VersionedRelation, state: &[NativeValue],
+        dependent: DependentInsert, second: CompanionAppend,
+    ) -> Result<(), AppendError> {
+        let schema = self.conn.schema_name().to_string();
+        let (versioned, insert, companion) = prepare_pair(
+            &schema, namespace, key, expected, stream, rows, projection, state, dependent, second, None,
+        )?;
+        exec_pair_on(&mut self.conn, versioned, insert, companion)?;
+        self.conn.commit()?;
+        Ok(())
+    }
+
+    /// As commit_pair, with exactly two sequential events in the companion stream.
+    pub fn commit_pair_two(
+        mut self, namespace: &str, key: &[u8; 16], expected: i32,
+        stream: VersionedRelation, rows: &[&[NativeValue]],
+        projection: VersionedRelation, state: &[NativeValue],
+        dependent: DependentInsert, second: CompanionAppend, followup: &[NativeValue],
+    ) -> Result<(), AppendError> {
+        let schema = self.conn.schema_name().to_string();
+        let (versioned, insert, companion) = prepare_pair(
+            &schema, namespace, key, expected, stream, rows, projection, state, dependent, second, Some(followup),
+        )?;
+        exec_pair_on(&mut self.conn, versioned, insert, companion)?;
+        self.conn.commit()?;
+        Ok(())
+    }
+
+    /// Append exactly one event to an unprojected stream under the guard's row locks.
+    pub fn commit_event(mut self, namespace: &str, stream: VersionedRelation, event: CompanionAppend)
+        -> Result<(), AppendError>
+    {
+        let schema = self.conn.schema_name().to_string();
+        let prepared = prepare_single_event(&schema, namespace, stream, event)?;
+        exec_single_event_in_tx_on(&mut self.conn, prepared)?;
+        self.conn.commit()?;
+        Ok(())
+    }
+
+    /// Stage one unprojected companion event BEFORE the primary batch.
+    /// Both heads are protected by the same UUID-ordered stream locks as commit_pair.
+    pub fn stage_after(
+        mut self, namespace: &str, key: &[u8; 16], expected: i32,
+        stream: VersionedRelation, rows: &[&[NativeValue]],
+        projection: VersionedRelation, state: &[NativeValue], first: CompanionAppend,
+    ) -> Result<PendingAppend, AppendError> {
+        let (stream_name, projection_name) = exec_stage_after_on(
+            &mut self.conn, namespace, key, expected, stream, rows, projection, state, first,
+        )?;
+        Ok(PendingAppend {
+            key: *key,
+            conn: self.conn,
+            stream: stream_name,
+            projection: projection_name,
+        })
+    }
+
+    /// Exactly three events in one log, in caller order. The two outer
+    /// streams each update one projection and release their own dependents.
+    /// Serialize ownership changes with lock_row before this call.
+    pub fn commit_three(
+        mut self, namespace: &str, stream: VersionedRelation, first: ProjectedCleanup,
+        middle: CompanionAppend, last: ProjectedCleanup,
+    ) -> Result<(), AppendError> {
+        exec_commit_three_on(&mut self.conn, namespace, stream, first, middle, last)?;
+        self.conn.commit()?;
+        Ok(())
+    }
+
+    /// Create two projected streams, one dependent row and a final
+    /// unprojected stream in one transaction. Lock the owner row first
+    /// and recheck application preconditions under that lock.
+    pub fn create_three(
+        mut self, namespace: &str, stream: VersionedRelation,
+        first: NewProjection, second: NewProjection, dependent: DependentInsert,
+        last: CompanionAppend,
+    ) -> Result<(), AppendError> {
+        exec_create_three_on(&mut self.conn, namespace, stream, first, second, dependent, last)?;
+        self.conn.commit()?;
+        Ok(())
+    }
+
+    /// Create one or two projected batches, an unprojected stream, then
+    /// link them from one existing stream in the first projection relation.
+    /// The caller locks the source row before checking authorization and
+    /// any existing link. Only the last operation can commit.
+    pub fn create_linked(
+        mut self, namespace: &str, stream: VersionedRelation, first: NewProjection,
+        dependent: Option<DependentInsert>, second: Option<(NewProjection, DependentInsert)>,
+        companion: CompanionAppend, source: CompanionAppend, updated: &[NativeValue],
+    ) -> Result<(), AppendError> {
+        exec_create_linked_on(
+            &mut self.conn, namespace, stream, first, dependent, second, companion, source, updated,
+        )?;
+        self.conn.commit()?;
+        Ok(())
+    }
+
+    pub fn lock_row(mut self, table: &str, key_name: &str, key: LookupKey, fields: &[(&str, Column)])
+        -> Result<(Self, Option<Vec<Value>>), DbError>
+    {
+        let prepared = prepare_lookup(self.conn.schema_name(), table, key_name, key, fields, true)?;
+        let row = exec_lookup_on(&mut self.conn, prepared)?;
+        Ok((self, row))
+    }
+
+    pub fn stage_versioned(
+        mut self, namespace: &str, key: &[u8; 16], expected: i32,
+        stream: VersionedRelation, rows: &[&[NativeValue]],
+        projection: VersionedRelation, state: &[NativeValue],
+    ) -> Result<PendingAppend, AppendError> {
+        let stream_name = stream.table.to_string();
+        let projection_name = projection.table.to_string();
+        let prepared = prepare_versioned(
+            self.conn.schema_name(), namespace, key, expected, stream, rows, projection, state,
+        )?;
+        exec_versioned_on(&mut self.conn, prepared, true, None)?;
+        Ok(PendingAppend {
+            key: *key,
+            conn: self.conn,
+            stream: stream_name,
+            projection: projection_name,
+        })
+    }
+}
+
 impl PgBackend {
+    pub fn guard_append(&self) -> Result<AppendGuard<'_>, DbError> {
+        let mut conn = PgConn::open_session(&self.config, &self.addrs, OpenMode::ReadWrite, false)?;
+        conn.begin_write_unlocked()?;
+        Ok(AppendGuard { backend: self, conn })
+    }
+
     /// Opt in to one stream-scoped transaction. No change to ordinary writes.
     /// The caller owns stream naming, payloads and the complete projection.
     pub fn stage_versioned(
@@ -924,119 +2145,195 @@ impl PgBackend {
         stream: VersionedRelation, rows: &[&[NativeValue]],
         projection: VersionedRelation, state: &[NativeValue],
     ) -> Result<PendingAppend, AppendError> {
-        use db_postgres_wire::{page, value};
-        if expected < 0 || rows.is_empty() || rows.len() > 64 || stream.table == projection.table {
-            return Err(misuse("invalid versioned batch").into());
-        }
-        let head = expected.checked_add(rows.len() as i32).ok_or_else(|| misuse("version overflow"))?;
-        let lock_name = page::lock_name(namespace, key).ok_or_else(|| misuse("missing stream namespace"))?;
-        let schema = self.schema();
-        let log_names = stream.names()?;
-        let view_names = projection.names()?;
-        let (log_lock, _) = page::insert(schema, stream.table, &log_names)
-            .ok_or_else(|| misuse("invalid stream declaration"))?;
-        let (view_lock, _) = page::insert(schema, projection.table, &view_names)
-            .ok_or_else(|| misuse("invalid projection declaration"))?;
-        let append = page::append_sql(schema, stream.table, &log_names)
-            .ok_or_else(|| misuse("invalid append declaration"))?;
-        let project = page::project_sql(schema, projection.table, &view_names, expected == 0)
-            .ok_or_else(|| misuse("invalid projection declaration"))?;
-        let mut identity = None;
-        for (i, value) in state.iter().enumerate() {
-            if matches!(value, NativeValue::FirstIdentity) {
-                if expected != 0 || identity.is_some() ||
-                    !matches!(projection.fields.get(i), Some((_, Column::Required(PageType::Int8)))) {
-                    return Err(misuse("expected one required bigint identity on creation").into());
-                }
-                identity = Some(i);
-            }
-        }
-        let mut view = projection.bind_row(&project, key, head, state, identity)?;
+        let stream_name = stream.table.to_string();
+        let projection_name = projection.table.to_string();
+        let prepared = prepare_versioned(self.schema(), namespace, key, expected, stream, rows, projection, state)?;
         let mut conn = PgConn::open_session(&self.config, &self.addrs, OpenMode::ReadWrite, false)?;
-        let metadata = |sql: &str, table: &str|
-            Step::with(sql, vec![text(schema), text(table)], vec![OID_TEXT, OID_TEXT]);
-        let check = conn.run(&[
-            Step::fixed(BEGIN_WRITE),
-            Step::with(page::LOCK_STREAM, vec![text(&lock_name)], vec![OID_TEXT]),
-            Step::fixed(&log_lock), Step::fixed(&view_lock),
-            metadata(page::SHAPE, stream.table), metadata(page::SHAPE, projection.table),
-            metadata(page::PROJECTION_KEY, projection.table),
-        ], stream.table)?;
-        if conn.wire.status != b'T' {
-            return Err(DbError::Io("versioned transaction did not begin".to_string()).into());
-        }
-        conn.tx = Some(TxMode::Write);
-        if check.len() != 7 || !compatible(&check[5].rows, projection.fields, &view.params)
-            || !matches!(check[6].rows.as_slice(), [pk] if matches!(pk.as_slice(),
-                [Value::Text(name)] if name == &view_names[0]))
+        exec_versioned_on(&mut conn, prepared, false, None)?;
+        Ok(PendingAppend {
+            key: *key,
+            conn,
+            stream: stream_name,
+            projection: projection_name,
+        })
+    }
+}
+
+/// Filters for a trusted projection, always bound as binary parameters.
+/// Each equality must hold. When `contains_any` is nonempty at least one
+/// JSONB containment test must also hold. No raw SQL or caller expressions.
+pub struct ProjectionFilter<'a> {
+    pub equals: &'a [(&'a str, PageType, NativeValue<'a>)],
+    pub contains_any: &'a [(&'a str, &'a str)],
+}
+
+fn projection_ident(sql: &mut String, name: &str) -> Result<(), DbError> {
+    if !db_schema::is_identifier(name) || !db_postgres_wire::pgddl::pg_name_ok(name) {
+        return Err(misuse("invalid projection identifier"));
+    }
+    db_query::render::push_ident(sql, name);
+    Ok(())
+}
+
+pub(crate) struct PreparedFiltered {
+    table: String,
+    step: Step,
+    types: Vec<(u32, bool)>,
+    limit: Option<u16>,
+}
+
+pub(crate) fn prepare_filtered(
+    schema: &str, table: &str, filter: &ProjectionFilter,
+    page: Option<(&[(&str, Column)], i64, u16)>,
+) -> Result<PreparedFiltered, DbError> {
+    if filter.equals.len() > 8 || filter.contains_any.len() > 16
+        || (filter.equals.is_empty() && filter.contains_any.is_empty())
+    {
+        return Err(misuse("invalid projection filter width"));
+    }
+    if let Some((fields, offset, limit)) = page {
+        if !(1..=64).contains(&limit) || offset < 0 || fields.len() > 32
+            || !matches!(fields.first(), Some((_, Column::Required(PageType::Uuid | PageType::Int8))))
         {
-            return Err(DbError::Corrupt("incompatible projection relation".to_string()).into());
+            return Err(misuse("invalid projection page"));
         }
-        let first_append = if identity.is_some() {
-            let name = check[4].rows.iter().find_map(|row| match row.as_slice() {
-                [Value::Text(name), Value::Int(oid), Value::Int(1), Value::Int(1), Value::Int(0), Value::Int(-1)]
-                    if *oid == i64::from(value::OID_INT8) =>
-                    Some(name.as_str()),
-                _ => None,
-            }).ok_or_else(|| DbError::Corrupt("missing bigint identity".to_string()))?;
-            Some(page::append_returning_sql(schema, stream.table, &log_names, name)
-                .ok_or_else(|| misuse("invalid identity name"))?)
-        } else { None };
-        // Keep the first head check separate so stale callers receive a
-        // conflict before later statements can fail. Pipeline the tail in
-        // bounded groups, checking all command tags before the projection.
-        let mut group = Vec::new();
-        let mut bytes: usize = 0;
-        for (offset, row) in rows.iter().enumerate() {
-            let sql = if offset == 0 { first_append.as_ref().unwrap_or(&append) } else { &append };
-            let step = stream.bind_row(sql, key, expected + offset as i32 + 1, row, None)?;
-            if !compatible(&check[4].rows, stream.fields, &step.params) {
-                return Err(DbError::Corrupt("incompatible stream relation".to_string()).into());
+    }
+    let mut sql = String::from("SELECT ");
+    let mut types = Vec::new();
+    if let Some((fields, _, _)) = page {
+        for (i, (name, col)) in fields.iter().enumerate() {
+            if i != 0 { sql.push_str(", "); }
+            projection_ident(&mut sql, name)?;
+            let (kind, nullable) = col.native_type();
+            types.push((kind.oid(), nullable));
+        }
+    } else {
+        sql.push_str("COUNT(*)");
+        types.push((OID_INT8, false));
+    }
+    sql.push_str(" FROM ");
+    projection_ident(&mut sql, schema)?;
+    sql.push('.');
+    projection_ident(&mut sql, table)?;
+    sql.push_str(" WHERE ");
+    let mut params = Vec::new();
+    let mut oids = Vec::new();
+    for (name, kind, value) in filter.equals {
+        if !params.is_empty() { sql.push_str(" AND "); }
+        projection_ident(&mut sql, name)?;
+        params.push(Column::Required(*kind).bind(value)?);
+        oids.push(kind.oid());
+        sql.push_str(&format!(" = ${}", params.len()));
+    }
+    if !filter.contains_any.is_empty() {
+        if !params.is_empty() { sql.push_str(" AND "); }
+        sql.push('(');
+        for (i, (name, doc)) in filter.contains_any.iter().enumerate() {
+            if doc.len() > 4096 {
+                return Err(misuse("projection containment argument too long"));
             }
-            for param in &step.params {
-                bytes += match param {
-                    Value::Text(s) => s.len(),
-                    Value::Blob(b) => b.len(),
-                    _ => 8,
-                };
+            if i != 0 { sql.push_str(" OR "); }
+            projection_ident(&mut sql, name)?;
+            params.push(Column::Required(PageType::Jsonb).bind(&NativeValue::Jsonb(doc))?);
+            oids.push(PageType::Jsonb.oid());
+            sql.push_str(&format!(" @> ${}", params.len()));
+        }
+        sql.push(')');
+    }
+    let limit_opt = if let Some((fields, offset, limit)) = page {
+        sql.push_str(" ORDER BY ");
+        projection_ident(&mut sql, fields[0].0)?;
+        sql.push_str(&format!(" ASC LIMIT ${} OFFSET ${}", params.len() + 1, params.len() + 2));
+        params.extend([Value::Int(limit as i64), Value::Int(offset)]);
+        oids.extend([OID_INT8, OID_INT8]);
+        Some(limit)
+    } else {
+        None
+    };
+    Ok(PreparedFiltered {
+        table: table.to_string(),
+        step: Step::with(&sql, params, oids),
+        types,
+        limit: limit_opt,
+    })
+}
+
+pub(crate) fn exec_filtered_on(
+    conn: &mut PgConn, prepared: PreparedFiltered,
+) -> Result<Vec<Vec<Value>>, DbError> {
+    let was_in_tx = conn.tx.is_some();
+    let mut result = match conn.wire.pipeline_typed(&[prepared.step], &prepared.types) {
+        Ok(result) => result,
+        Err(e) => {
+            let mapped = conn.map(e, &Schema::empty(), &prepared.table);
+            taint_if_protocol_err(conn, &mapped);
+            return Err(mapped);
+        }
+    };
+    if was_in_tx && conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("snapshot transaction ended early".to_string()));
+    }
+    if result.len() != 1 {
+        conn.taint();
+        return Err(DbError::Corrupt("unexpected projection result count".to_string()));
+    }
+    let rows = result.remove(0).rows;
+    if let Some(limit) = prepared.limit {
+        if rows.len() > limit as usize || rows.windows(2).any(|pair| match (pair[0].first(), pair[1].first()) {
+            (Some(Value::Int(a)), Some(Value::Int(b))) => a >= b,
+            (Some(Value::Blob(a)), Some(Value::Blob(b))) => a >= b,
+            _ => true,
+        }) {
+            conn.taint();
+            return Err(DbError::Corrupt("unexpected projection page order or length".to_string()));
+        }
+    }
+    Ok(rows)
+}
+
+pub(crate) fn exec_count_matching_on(
+    conn: &mut PgConn, table: &str, filter: &ProjectionFilter,
+) -> Result<i64, DbError> {
+    let prepared = prepare_filtered(conn.schema_name(), table, filter, None)?;
+    let rows = exec_filtered_on(conn, prepared)?;
+    match rows.as_slice() {
+        [row] => match row.as_slice() {
+            [Value::Int(n)] if *n >= 0 => Ok(*n),
+            _ => {
+                conn.taint();
+                Err(DbError::Corrupt("invalid projection count".to_string()))
             }
-            group.push(step);
-            if offset == 0 || offset + 1 == rows.len() || bytes >= 1048576 || group.len() == 16 {
-                let result = conn.run(&group, stream.table)?;
-                if conn.wire.status != b'T' {
-                    return Err(DbError::Io("versioned transaction ended early".to_string()).into());
-                }
-                if result.len() != group.len() || result.iter().any(|out| out.changed != 1) {
-                    conn.rollback()?;
-                    return Err(AppendError::Conflict);
-                }
-                if offset == 0 {
-                    if let Some(i) = identity {
-                        view.params[i] = match result[0].rows.as_slice() {
-                            [row] => match row.as_slice() {
-                                [Value::Int(id)] => Value::Int(*id),
-                                _ => return Err(DbError::Corrupt("invalid identity".to_string()).into()),
-                            },
-                            _ => return Err(DbError::Corrupt("expected one identity".to_string()).into()),
-                        };
-                    }
-                }
-                group.clear();
-                bytes = 0;
-            }
+        },
+        _ => {
+            conn.taint();
+            Err(DbError::Corrupt("missing or duplicate projection count".to_string()))
         }
-        if expected != 0 {
-            view.params.push(Value::Blob(expected.to_be_bytes().to_vec()));
-            view.types.push(value::OID_INT4);
-        }
-        let result = conn.run(&[view], projection.table)?;
-        if conn.wire.status != b'T' {
-            return Err(DbError::Io("projection transaction ended early".to_string()).into());
-        }
-        if result.len() != 1 || result[0].changed != 1 {
-            conn.rollback()?;
-            return Err(AppendError::ProjectionMismatch);
-        }
-        Ok(PendingAppend { conn })
+    }
+}
+
+pub(crate) fn exec_read_matching_on(
+    conn: &mut PgConn, table: &str, fields: &[(&str, Column)],
+    filter: &ProjectionFilter, offset: i64, limit: u16,
+) -> Result<Vec<Vec<Value>>, DbError> {
+    let prepared = prepare_filtered(conn.schema_name(), table, filter, Some((fields, offset, limit)))?;
+    exec_filtered_on(conn, prepared)
+}
+
+impl PgSnapshot<'_> {
+    /// Count independently of the page size, inside the same pinned snapshot.
+    pub fn count_matching(&mut self, table: &str, filter: &ProjectionFilter) -> Result<i64, DbError> {
+        let conn = self.connection()?;
+        exec_count_matching_on(conn, table, filter)
+    }
+
+    /// Select at most 64 rows, ascending by the first column. The caller
+    /// must supply an indexed, unique, non-null UUID or bigint as that key.
+    pub fn read_matching(
+        &mut self, table: &str, fields: &[(&str, Column)],
+        filter: &ProjectionFilter, offset: i64, limit: u16,
+    ) -> Result<Vec<Vec<Value>>, DbError> {
+        let conn = self.connection()?;
+        exec_read_matching_on(conn, table, fields, filter, offset, limit)
     }
 }

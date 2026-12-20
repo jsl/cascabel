@@ -19,6 +19,8 @@ use cascabel::tests_calls::{demo_router_with, duplicate_channel, duplicate_proce
 use cascabel::{Cx, Error, Response, Router};
 
 mod duplex;
+mod http_pool;
+mod membership;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -26,6 +28,8 @@ fn main() {
         Some(mode) => mode.clone(),
         None => String::new(),
     };
+    if mode == "--http-pool" { http_pool::run(); return; }
+    if mode == "--membership" { membership::run(); return; }
     if mode == "--duplex" { duplex::run(false); return; }
     if mode == "--duplex-workers" { duplex::run(true); return; }
     if mode == "--self-check" {

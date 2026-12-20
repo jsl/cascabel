@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::access::{now_seconds, Access, Guard, Identity, Object, SessionCookie};
+use crate::access::{now_seconds, Access, Guard, Identity, Object, RevokedSessions, SessionCookie, SessionId};
 use crate::flashes::FlashSetup;
 use crate::content::{Form, CSRF_FIELD};
 use crate::error::Error;
@@ -35,6 +35,9 @@ pub struct Cx {
     verified_sessions: bool,
     /// The router's second-factor gate binding (`SecureBuilder::second_factor_gate`), if any.
     second_factor_gate: Option<u64>,
+    /// Matched route pattern template (e.g. `/items/{id}`), set by the router on match.
+    /// Always `None` for hand-built contexts or unmatched paths.
+    route: Option<String>,
     /// Decoded RFC 2046 multipart boundary parsed once by the router for unsafe-method
     /// `multipart/form-data` requests, shared between CSRF verification and handlers.
     multipart_boundary: Option<Vec<u8>>,
@@ -66,6 +69,7 @@ impl Cx {
             client_ip,
             verified_sessions: false,
             second_factor_gate: None,
+            route: None,
             multipart_boundary: None,
         }
     }
@@ -166,14 +170,26 @@ impl Cx {
     }
 
     /// Ends, in this process, every live session of `user` older than `epoch` (the epoch a
+    /// password reset just stored) and returns an opaque receipt of the exact ended session
+    /// ids for `Outbox::end_streams(EndStreams::of_revoked(&revoked))`.
+    pub fn revoke_sessions_of_receipt(&self, user: u64, epoch: u64) -> RevokedSessions {
+        match &self.access {
+            Some(access) => access.revoke_principal_sessions(user, Some(epoch)),
+            None => RevokedSessions::empty(),
+        }
+    }
+
+    /// Ends, in this process, every live session of `user` older than `epoch` (the epoch a
     /// password reset just stored): `cascabel_accounts_shell::SessionRevoker`, implemented
     /// in `cascabel_accounts_web`. Other workers and later restarts refuse those sessions
     /// through the router's `session_check`. Returns how many were ended here.
     pub fn revoke_sessions_of(&self, user: u64, epoch: u64) -> usize {
-        match &self.access {
-            Some(access) => access.revoke_principal(user, Some(epoch)),
-            None => 0,
-        }
+        self.revoke_sessions_of_receipt(user, epoch).len()
+    }
+
+    /// Opaque monotonic id of this request's verified live session, if any.
+    pub fn session_id(&self) -> Option<SessionId> {
+        self.identity.as_ref().map(|i| i.session_id)
     }
 
     pub(crate) fn set_access(&mut self, access: Arc<Access>, identity: Option<Identity>) {
@@ -388,6 +404,18 @@ impl Cx {
 
     pub fn method(&self) -> &Method {
         &self.request.method
+    }
+
+    /// Set by the router to the matched route's registered pattern template.
+    pub(crate) fn set_route(&mut self, pattern: &str) {
+        self.route = Some(pattern.to_string());
+    }
+
+    /// The registered route pattern template that matched this request (for example,
+    /// `Some("/items/{id}")`), without raw path segments, query text, or identifiers.
+    /// Returns `None` for unmatched paths (404/405) or hand-built `Cx` values.
+    pub fn route(&self) -> Option<&str> {
+        self.route.as_deref()
     }
 
     /// Set by the router after parsing `Content-Type` once for CSRF and multipart consumers.

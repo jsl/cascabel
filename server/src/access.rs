@@ -297,13 +297,56 @@ impl SessionCookie {
     }
 }
 
+/// Opaque, monotonic, non-reused identifier for one live session in this process.
+/// Never exposes raw session nonces or cookie bytes and cannot be constructed by callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionId(u64);
+
+/// Opaque receipt naming the exact live sessions ended by a revocation call on `Access`.
+/// Fields are private so callers cannot forge session ids or pass a principal wildcard.
+#[derive(Clone, Debug)]
+pub struct RevokedSessions {
+    ids: Vec<SessionId>,
+}
+
+impl RevokedSessions {
+    /// An empty receipt (no session was ended).
+    pub(crate) fn empty() -> RevokedSessions {
+        RevokedSessions { ids: Vec::new() }
+    }
+
+    /// How many live sessions in this process were ended.
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Whether no live session was ended.
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub(crate) fn ids(&self) -> &[SessionId] {
+        self.ids.as_slice()
+    }
+
+    pub(crate) fn contains(&self, id: SessionId) -> bool {
+        self.ids.contains(&id)
+    }
+}
+
 /// The most live sessions kept; past it, a login evicts the session closest to expiry.
 pub const MAX_SESSIONS: usize = 100000;
 
 struct Live {
+    id: SessionId,
     nonce: Vec<u8>,
     expires: u64,
     principal: u64,
+}
+
+struct LiveSessions {
+    next_id: u64,
+    entries: Vec<Live>,
 }
 
 /// The installed policy plus sessions: what `Router::secure` takes.
@@ -314,7 +357,7 @@ pub struct Access {
     ttl_seconds: u64,
     secure: bool,
     login: Option<Href>,
-    live: Mutex<Vec<Live>>,
+    live: Mutex<LiveSessions>,
 }
 
 /// Who a request is, once its cookie was verified and found live.
@@ -322,6 +365,8 @@ pub struct Access {
 pub struct Identity {
     pub subject: Subject,
     pub nonce: Vec<u8>,
+    /// Opaque monotonic id of this live session in this process.
+    pub session_id: SessionId,
 }
 
 /// The random half of a verified session's nonce; the other half is the account's session
@@ -377,7 +422,15 @@ impl Access {
     pub fn new(decl: PolicyDecl, sessions: SessionConfig) -> Result<Access, Vec<String>> {
         let policy = decl.compile()?;
         let SessionConfig { key, ttl_seconds, secure, login } = sessions;
-        Ok(Access { decl, policy, key, ttl_seconds, secure, login, live: Mutex::new(Vec::new()) })
+        Ok(Access {
+            decl,
+            policy,
+            key,
+            ttl_seconds,
+            secure,
+            login,
+            live: Mutex::new(LiveSessions { next_id: 1, entries: Vec::new() }),
+        })
     }
 
     pub fn policy(&self) -> &Policy {
@@ -468,14 +521,52 @@ impl Access {
             Ok(guard) => guard,
             Err(_) => return None,
         };
-        let found = live.iter().any(|l| l.nonce.as_slice() == opened.nonce() && l.expires == opened.expires());
+        let found = live
+            .entries
+            .iter()
+            .find(|l| l.nonce.as_slice() == opened.nonce() && l.expires == opened.expires())
+            .map(|l| l.id);
         drop(live);
-        if found { Some(Identity { subject: opened.subject(), nonce: opened.nonce().to_vec() }) } else { None }
+        match found {
+            Some(session_id) => Some(Identity { subject: opened.subject(), nonce: opened.nonce().to_vec(), session_id }),
+            None => None,
+        }
     }
 
-    pub(crate) fn revoke(&self, nonce: &[u8]) {
+    pub(crate) fn revoke(&self, nonce: &[u8]) -> Option<SessionId> {
         if let Ok(mut live) = self.live.lock() {
-            live.retain(|l| l.nonce.as_slice() != nonce);
+            let mut i = 0;
+            while i < live.entries.len() {
+                if live.entries[i].nonce.as_slice() == nonce {
+                    return Some(live.entries.remove(i).id);
+                }
+                i += 1;
+            }
+        }
+        None
+    }
+
+    /// Ends every live session of `principal` in this process whose epoch is below
+    /// `new_epoch` (all of them for `None`) and returns an opaque receipt naming the exact
+    /// sessions ended so `Outbox::end_streams(EndStreams::of_revoked(&revoked))` can close
+    /// only those sessions' open streams across all accounts.
+    pub fn revoke_principal_sessions(&self, principal: u64, new_epoch: Option<u64>) -> RevokedSessions {
+        match self.live.lock() {
+            Ok(mut live) => {
+                let mut ids = Vec::new();
+                let mut i = 0;
+                while i < live.entries.len() {
+                    let drop_it = live.entries[i].principal == principal
+                        && new_epoch.map(|e| nonce_epoch(&live.entries[i].nonce) < e).unwrap_or(true);
+                    if drop_it {
+                        ids.push(live.entries.remove(i).id);
+                    } else {
+                        i += 1;
+                    }
+                }
+                RevokedSessions { ids }
+            }
+            Err(_) => RevokedSessions::empty(),
         }
     }
 
@@ -485,14 +576,7 @@ impl Access {
     /// router's `session_check`, which compares each session's epoch with the account's
     /// stored epoch on every request.
     pub fn revoke_principal(&self, principal: u64, new_epoch: Option<u64>) -> usize {
-        match self.live.lock() {
-            Ok(mut live) => {
-                let before = live.len();
-                live.retain(|l| !(l.principal == principal && new_epoch.map(|e| nonce_epoch(&l.nonce) < e).unwrap_or(true)));
-                before - live.len()
-            }
-            Err(_) => 0,
-        }
+        self.revoke_principal_sessions(principal, new_epoch).len()
     }
 
     /// A new session for a principal the app has just authenticated. Any session the
@@ -512,17 +596,19 @@ impl Access {
         let expires = now + self.ttl_seconds;
         let cookie = issue_session(&self.key, &nonce, principal, account, role, expires);
         if let Ok(mut live) = self.live.lock() {
-            live.retain(|l| l.expires > now);
-            if live.len() >= MAX_SESSIONS {
+            live.entries.retain(|l| l.expires > now);
+            if live.entries.len() >= MAX_SESSIONS {
                 let mut soonest = 0;
-                for (i, l) in live.iter().enumerate() {
-                    if l.expires < live[soonest].expires {
+                for (i, l) in live.entries.iter().enumerate() {
+                    if l.expires < live.entries[soonest].expires {
                         soonest = i;
                     }
                 }
-                live.remove(soonest);
+                live.entries.remove(soonest);
             }
-            live.push(Live { nonce: nonce.clone(), expires, principal });
+            let id = SessionId(live.next_id);
+            live.next_id = live.next_id.checked_add(1).expect("session id overflow");
+            live.entries.push(Live { id, nonce: nonce.clone(), expires, principal });
         }
         self.cookie(&String::from_utf8_lossy(&cookie), self.ttl_seconds, Some(nonce))
     }
@@ -538,7 +624,7 @@ impl Access {
     /// How many sessions are live (for tests).
     pub fn live_sessions(&self) -> usize {
         match self.live.lock() {
-            Ok(live) => live.len(),
+            Ok(live) => live.entries.len(),
             Err(_) => 0,
         }
     }

@@ -44,6 +44,38 @@ let w: Db<_> = db.split();                                       // another writ
   from inside a transaction closure on the same `Db` deadlocks, because the single writer is busy
   running the closure. The same holds for reads when every reader is busy.
 
+## Transaction closures: `Fn` vs `FnOnce` across backends
+
+All write transaction entry points take **`Fn`** (not `FnOnce`) because `run_write`
+(`src/tx.rs`) rolls back and reruns the closure whenever `begin(TxMode::Write)`, `work`,
+`check_rules`, or `commit` returns `DbError::Busy`. Read entry points take **`FnOnce`** because
+`run_read` retries `Busy` only at `begin(TxMode::Read)` and runs the closure at most once.
+
+| Entry point | Trait | Retries closure on `Busy`? |
+|---|---|---|
+| `Db::read`, `Db::submit_read`, `Db::try_submit_read` | `FnOnce` | No (`begin` only) |
+| `DbReader::read`, `DbReader::submit_read`, `DbReader::try_submit_read` | `FnOnce` | No (`begin` only) |
+| `ScopedDb::read`, `scoped_read` | `FnOnce` | No (`begin` only) |
+| `Db::transaction`, `Db::transaction_with` | `Fn` | Yes (up to `RetryPolicy::max_attempts`) |
+| `Db::submit_transaction`, `Db::try_submit_transaction` | `Fn` | Yes |
+| `scoped_transaction`, `ScopedDb::command`, `Commands::execute` | `Fn` | Yes |
+
+Backend contention sources that trigger `DbError::Busy`:
+- **`MemBackend`** (`db/sqlite/src/mem.rs`): in-memory write-vs-write lock contention across pools sharing a backend.
+- **`SqliteBackend`** (`db/sqlite/src/conn.rs`): `BEGIN IMMEDIATE` for writes (`SQLITE_BUSY` and `SQLITE_LOCKED` after `busy_timeout_ms`); `BEGIN DEFERRED` + `SELECT count(*) FROM "sqlite_master"` snapshot pin for reads.
+- **`PgBackend`** (`db/postgres/shell/src/conn.rs`, `db/postgres/src/errmap.rt`): write lock acquired in `begin`; SQLSTATE `55P03` (`lock_not_available`), `40001` (`serialization_failure`), and `40P01` (`deadlock_detected`) all map to `DbError::Busy`.
+
+Caller guidance:
+- Capture `Clone` values or `Arc<T>` into write closures; do not move single-use values directly.
+  In particular, `cascabel_json::Json` currently derives `Drop` only (not `Clone`), so extract
+  typed `Clone` fields (or wrap the payload in `Arc` / encoded bytes) before entering
+  `Db::transaction`, `ScopedDb::command`, or `Commands::execute`.
+- Keep irreversible external side effects outside write closures; dispatch them after commit
+  (or via the jobs outbox / `link/commands`).
+- Do **not** relax `Db::transaction` to `FnOnce` while `run_write` retries `Busy`. If a future
+  caller needs a single-attempt write closure, prefer an additive non-retrying helper (separate
+  API/contract decision) or adding `Clone` to `cascabel_json::Json` (separate `json/` lock review).
+
 ## Tokio comparison
 
 These tokio ideas are used:

@@ -71,4 +71,12 @@ CREATE TABLE cbt_pages.unsafe_journal (LIKE cbt_pages.journal INCLUDING IDENTITY
 CREATE TABLE cbt_pages.unsafe_summary (LIKE cbt_pages.summary);
 CREATE TABLE cbt_pages.widths (id uuid PRIMARY KEY, low smallint NOT NULL, high smallint NOT NULL);
 CREATE TABLE cbt_pages.origins (owner_id uuid PRIMARY KEY, revision integer NOT NULL, first_seq bigint NOT NULL);
+CREATE TABLE cbt_pages.leases (subject uuid PRIMARY KEY, stream_id uuid NOT NULL);
+CREATE TABLE cbt_pages.claims (subject uuid PRIMARY KEY, stream_id uuid NOT NULL);
+CREATE TABLE cbt_pages.listings (seq bigint PRIMARY KEY, item uuid UNIQUE NOT NULL, closed boolean NOT NULL, tags jsonb, refs jsonb);
+INSERT INTO cbt_pages.listings VALUES
+ (3, UUID'00000000-0000-0000-0000-000000000001', false, NULL, '[2]'),
+ (1, UUID'00000000-0000-0000-0000-000000000002', false, '[1]', NULL),
+ (2, UUID'00000000-0000-0000-0000-000000000003', true, NULL, '[2]');
 COMMIT;
+ALTER TABLE cbt_pages.journal ADD CONSTRAINT reject_tail CHECK (data <> '-777'::jsonb);

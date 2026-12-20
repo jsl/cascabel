@@ -3,6 +3,9 @@
 //! and `Transport` + `serve_with` for wrapped listeners such as `cascabel_tls::TlsStream`
 //! (`docs/tls.md`).
 
+mod pool;
+pub use pool::serve_http_until;
+
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, RwLock};
@@ -182,25 +185,25 @@ where
         let wrap = wrap.clone();
         thread::spawn(move || {
             if let Some(connection) = (*wrap)(stream) {
-                handle_connection(connection, &app, Some(peer.ip()));
+                handle_connection(connection, &app, Some(peer.ip()), true);
             }
         });
     }
 }
 
-fn handle_connection<S, T: Transport>(mut stream: T, app: &App<S>, peer: Option<std::net::IpAddr>) {
+fn handle_connection<S, T: Transport>(mut stream: T, app: &App<S>, peer: Option<std::net::IpAddr>, allow_stream: bool) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(READ_TIMEOUT_SECONDS)));
     let (response, head_only, line) = match read_request(&mut stream, app.router.body_limit()) {
         Ok(mut request) => {
             request.peer = peer;
             let head_only = request.method == Method::Head;
-            let line = format_request_log(&request);
+            let line = app.router.request_log(&request);
             (app.router.handle(request, &app.state), head_only, line)
         }
         Err(error) => (Response::from_error(&error), false, "(unparsed)".to_string()),
     };
-    // Duplex state belongs exclusively to the epoll reactor.
-    let response = if response.duplex.is_some() { Response::new(501) } else { response };
+    // Duplex state belongs exclusively to the epoll reactor; serve_http_until refuses streams too.
+    let response = if response.duplex.is_some() || (!allow_stream && response.stream.is_some()) { Response::new(501) } else { response };
     eprintln!("{} -> {}", line, response.status);
     if response.stream.is_some() {
         // An event stream: no Content-Length, and the connection stays with this

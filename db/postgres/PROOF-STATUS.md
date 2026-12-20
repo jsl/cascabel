@@ -9,13 +9,70 @@ command), or **drafted** (written, never checked).
 
 | Crate | Path | Language | Verdict |
 |---|---|---|---|
-| `db_postgres_wire` | `src/` (frame, value, scram, sql, pgddl, errmap, pgevolve, page) | plain Rattle (.rt) | **verified build passes** (see "Proved") |
-| `db_postgres` (plain build) | `shell/src/lib.rs` (config, stream, wire, conn, migration) | Rust dialect (.rs) | none: Rust-dialect shell, no verified build; no TLS |
+| `db_postgres_wire` | `src/` (frame, value, page, scram, sql, pgddl, errmap, pgevolve, pool_policy) | plain Rattle (.rt) | **verified build passes** (see "Proved" and "`PgPool` acquisition deadline & handoff disposition") |
+| `db_postgres` (plain build) | `shell/src/lib.rs` (config, stream, wire, conn, pool, migration) | Rust dialect (.rs) | none: Rust-dialect shell, no verified build; no TLS |
 | `db_postgres` (TLS build) | `shell/src/lib_tls.rs` (the same modules plus `tls`: `PgTlsRoots` over `cascabel_tls`) | Rust dialect (.rs) | none; links rustls (foreign code) through `cascabel_tls` |
 
-No axioms, no `proved = False`, no unproved modules. `proofs/` holds only loop invariants and
+No axioms, no `proved = False`, no unproved modules. `proofs/` holds loop invariants and
 measures, the recursion size of `push_check`/`push_check_junction`, one list lemma
-(`cback_sizes`, the same proof as `db/query/proofs/Sizes.antt`), and the default tactic.
+(`cback_sizes`, the same proof as `db/query/proofs/Sizes.antt`), the checked `PgPool`
+acquisition/handoff/counter lemmas (`proofs/PoolAcquireLemmas.antt`), and the default tactic.
+
+## `PgPool` acquisition deadline & handoff disposition (plain Rattle, 2026-12-20)
+
+`bazel build //db/postgres:db_postgres_wire` (Rattle `3237c149`, 0 axioms, 0 holes) proves
+the pure acquisition, post-open handoff, bounded occupancy counter, and waiter-queue policy
+functions in `src/pool_policy.rt`, tied by `ensures matches_spec` clauses directly to their
+AnTT specifications in `specs/Lib.antt` and accompanied by 32 checked AnTT lemmas in
+`proofs/PoolAcquireLemmas.antt`:
+
+- **`acquire_disposition`** (`AcquireAction`: `ReturnClosed`, `ReturnTimeout`, `TakeIdle`,
+  `OpenNew`, `RejectQueueFull`, `Wait`): exact strict precedence `pool_closed` >
+  `deadline_expired` > `has_idle` > `active_plus_opening < max_conns` >
+  `!already_waiting && waiters >= max_waiters` > `Wait`.
+- **`post_open_disposition`** (`PostOpenAction`: `ReturnClosedDiscard`,
+  `ReturnTimeoutDiscard`, `ReturnCorruptDiscard`, `HandOff`): exact strict precedence
+  `pool_closed` > `deadline_expired` > `!conn_idle_clean` > `HandOff`.
+- **`apply_counter_step`** (`PoolCounters { in_use, opening, idle }`, `CounterStep`): total
+  overflow-safe transition function preserving `in_use + opening + idle <= max_conns`, exact
+  active/total conservation for `TakeIdle`, `OpenToInUse`, `OpenToIdle`, `ReleaseToIdle`,
+  strict cap preservation for `ReserveOpen`, and strict decrement for `OpenDiscard`,
+  `ReleaseDiscard`, `EvictIdle`.
+- **`waiter_enter` / `waiter_leave`**: admits a waiter iff `!already_waiting && waiters <
+  max_waiters` (keeping `next <= max_waiters`, no overflow) and decrements only when
+  `waiters > 0` (no underflow).
+- **Checked AnTT lemmas (`proofs/PoolAcquireLemmas.antt`)**: shutdown precedence
+  (`acquire_closed_always_returns_closed`, `post_open_closed_always_returns_closed_discard`,
+  `post_open_closed_never_hands_off`), deadline precedence and impossible handoff after
+  observed expiry (`acquire_expired_always_timeouts_when_open`,
+  `acquire_expired_never_takes_idle`, `acquire_expired_never_opens`,
+  `acquire_expired_never_rejects_full`, `acquire_expired_never_waits`,
+  `post_open_expired_always_timeouts_when_open`, `post_open_expired_never_hands_off`), exact
+  branch characterizations (`TakeIdle`, `OpenNew`, `RejectQueueFull`, `Wait`, `HandOff`,
+  `ReturnCorruptDiscard`), waiter bounds, and bounded counter conservation theorems.
+
+**Shell wiring (`shell/src/pool.rs`):** `PgPool::acquire` refreshes `now = Instant::now()`
+inside the mutex on every iteration (including iteration 1) and executes `acquire_disposition`
+for both the pre-drain shutdown/deadline check and the final dispatch; `Slot::NeedOpen`
+evaluates `is_idle_clean` and `post_open_disposition`, refusing any late or dirty handoff.
+
+**Trusted observations (outside the theorem):** `Instant::now() >= deadline`, monotonicity
+of `std::time::Instant`, and the `sub.state` fields read under `sub.state`'s `Mutex`.
+
+**Explicit non-claims:** this does NOT prove OS scheduling, thread fairness, `Mutex`/`Condvar`
+wake ordering, socket I/O, DNS/TLS handshakes, PostgreSQL server behavior, or liveness.
+
+**Mutation falsification (strict Bazel `//db/postgres:db_postgres_wire`):** 5/5 refused:
+- M1 (`active_plus_opening < max_conns` → `<=`): failed
+  `pool_policy-acquire_disposition-returns-clause-{open_new,reject_full,wait_already,wait_room,matches_spec}`.
+- M2 (`waiters >= max_waiters` → `>`): failed
+  `pool_policy-acquire_disposition-returns-clause-{reject_full,matches_spec}`.
+- M3 (drop `deadline_expired` in `acquire_disposition`): failed
+  `pool_policy-acquire_disposition-returns-clause-{timeout,take_idle,open_new,reject_full,matches_spec}`.
+- M4 (drop `deadline_expired` in `post_open_disposition`): failed
+  `pool_policy-post_open_disposition-returns-clause-{timeout,corrupt,handoff,matches_spec}`.
+- M5 (false theorem in `proofs/PoolAcquireLemmas.antt`): failed type-checking at
+  `acquire_expired_always_timeouts_when_open` (`ReturnTimeout ≡ TakeIdle` vs `ReturnTimeout ≡ ReturnTimeout`).
 
 ## Ordered reads
 

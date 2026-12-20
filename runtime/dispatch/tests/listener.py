@@ -92,7 +92,8 @@ def run(tls, gated, journal):
         for _ in range(3 if tls else 8):
             held.append(socket.create_connection(("127.0.0.1", port), timeout=2))
             time.sleep(.015)
-        assert len(list(Path(f"/proc/{child.pid}/task").iterdir())) <= 3 + len(held)
+        # main + accept + 2 dispatch workers + held connection threads
+        assert len(list(Path(f"/proc/{child.pid}/task").iterdir())) <= 4 + len(held)
         with socket.create_connection(("127.0.0.1", port), timeout=1) as extra:
             try:
                 assert extra.recv(1) == b""
