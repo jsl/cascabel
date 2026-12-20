@@ -10,7 +10,7 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_take, drop_next
 from native.List use get_elem?, length-drop, length-take, length-append
 from std.List use append_assoc, append-nil
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, FixedLengthError, FixedLengthFold
 from Rattle.cascabel_core.specs use
     cut, free_of, is_token_byte, all_token_bytes, is_token_span,
     is_ows, all_ows, find_colon_from, skip_ows_left, trim_ows_right_acc,
@@ -24,6 +24,8 @@ from Rattle.cascabel_core.specs use
     on_header, parse_headers_from, finish_head, parse_head_with_rl, parse_head_lines, parse_head,
     transfer_encoding_bytes, content_length_bytes, parse_decimal_spec, span_in_bounds_bool,
     fixed_cl_step, fixed_body_length_finish, fixed_body_length_from, fixed_body_length,
+    fixed_length_error_status, fixed_length_fold_cl_step, fixed_length_fold_step,
+    fixed_length_fold_finish_opt, fixed_length_fold_finish,
     decimal_ok, decimal
 from Rattle.cascabel_core.crate.proofs.Paths use cut-empty, cut-snoc
 from Rattle.cascabel_core.crate.proofs.Spans use cut-cons, finish_line-cut
@@ -1838,3 +1840,209 @@ pub fixed_body_length-witness-oob-key-skip :
       (record { key = record { start = 0; end = 20 }; value = record { start = 0; end = 0 } } ∷ []) 100
       ≡ Ok 0
 fixed_body_length-witness-oob-key-skip = refl
+
+-- ---------------------------------------------------------------------------
+-- Slice 4: `FixedLengthFold` bridge theorem and distinct-error witnesses
+-- ---------------------------------------------------------------------------
+
+abbrev pub map_err_fixed_length : Result ℕ FixedLengthError → Result ℕ ℕ
+map_err_fixed_length (Ok n) = Ok n
+map_err_fixed_length (Err e) = Err (fixed_length_error_status e)
+
+abbrev pub fixed_length_fold_bind : Result FixedLengthFold FixedLengthError
+    → (FixedLengthFold → Result ℕ FixedLengthError) → Result ℕ FixedLengthError
+fixed_length_fold_bind (Ok next) k = k next
+fixed_length_fold_bind (Err e) _ = Err e
+
+abbrev pub fixed_length_fold_pair_val : List ℕ → Span → List ℕ
+fixed_length_fold_pair_val head_bytes val =
+    cond (span_in_bounds_bool head_bytes val) (cut head_bytes val.start val.end) []
+
+abbrev pub fixed_length_fold_run_pairs : List ℕ → FixedLengthFold → List Pair → ℕ → Result ℕ FixedLengthError
+fixed_length_fold_run_pairs _ state [] limit = fixed_length_fold_finish state limit
+fixed_length_fold_run_pairs head_bytes state (p ∷ rest) limit =
+    cond (span_in_bounds_bool head_bytes p.key)
+      (fixed_length_fold_bind
+        (fixed_length_fold_step state (cut head_bytes p.key.start p.key.end)
+          (fixed_length_fold_pair_val head_bytes p.value))
+        (λ next. fixed_length_fold_run_pairs head_bytes next rest limit))
+      (fixed_length_fold_run_pairs head_bytes state rest limit)
+
+pub fixed_length_fold_finish-map-err : (found : Option ℕ) (limit : ℕ)
+    → map_err_fixed_length (fixed_length_fold_finish (record { found = found }) limit)
+        ≡ fixed_body_length_finish found limit
+fixed_length_fold_finish-map-err None _ = refl
+fixed_length_fold_finish-map-err (Some n) limit =
+    let cases : (leb n limit ≡ true) ⊎ (leb n limit ≡ false) = grind in
+    elim cases [
+      inl le ↦ grind (le)
+    | inr gt ↦ grind (gt)
+    ]
+
+pub fixed_length_fold_step-pair-bridge : (head_bytes : List ℕ) (found : Option ℕ)
+    (p : Pair) (rest : List Pair) (limit : ℕ)
+    → ((next : FixedLengthFold)
+        → map_err_fixed_length (fixed_length_fold_run_pairs head_bytes next rest limit)
+            ≡ fixed_body_length_from head_bytes next.found rest limit)
+    → map_err_fixed_length (fixed_length_fold_run_pairs head_bytes (record { found = found }) (p ∷ rest) limit)
+        ≡ fixed_body_length_from head_bytes found (p ∷ rest) limit
+fixed_length_fold_step-pair-bridge head_bytes found p rest limit ih =
+    let kb-cases : (span_in_bounds_bool head_bytes p.key ≡ true)
+                 ⊎ (span_in_bounds_bool head_bytes p.key ≡ false) = grind in
+    elim kb-cases [
+      inr koob ↦
+        let nte : span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ false = grind (koob) in
+        let ncl : span_equals_ignore_case head_bytes p.key content_length_bytes ≡ false = grind (koob) in
+        grind (koob, nte, ncl, ih (record { found = found }))
+    | inl kinb ↦
+        let te-cases : (bytes_eq_ignore_case (cut head_bytes p.key.start p.key.end) transfer_encoding_bytes ≡ true)
+                     ⊎ (bytes_eq_ignore_case (cut head_bytes p.key.start p.key.end) transfer_encoding_bytes ≡ false) = grind in
+        elim te-cases [
+          inl te ↦
+            let ste : span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ true = grind (kinb, te) in
+            grind (kinb, te, ste)
+        | inr nte ↦
+            let snte : span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ false = grind (kinb, nte) in
+            let cl-cases : (bytes_eq_ignore_case (cut head_bytes p.key.start p.key.end) content_length_bytes ≡ true)
+                         ⊎ (bytes_eq_ignore_case (cut head_bytes p.key.start p.key.end) content_length_bytes ≡ false) = grind in
+            elim cl-cases [
+              inr ncl ↦
+                let sncl : span_equals_ignore_case head_bytes p.key content_length_bytes ≡ false = grind (kinb, ncl) in
+                grind (kinb, nte, ncl, snte, sncl, ih (record { found = found }))
+            | inl cl ↦
+                let scl : span_equals_ignore_case head_bytes p.key content_length_bytes ≡ true = grind (kinb, cl) in
+                let vb-cases : (span_in_bounds_bool head_bytes p.value ≡ true)
+                             ⊎ (span_in_bounds_bool head_bytes p.value ≡ false) = grind in
+                elim vb-cases [
+                  inr voob ↦ grind (kinb, nte, cl, snte, scl, voob)
+                | inl vinb ↦
+                    let dec = parse_decimal_spec (cut head_bytes p.value.start p.value.end) in
+                    grind (kinb, nte, cl, snte, scl, vinb, cl-bridge found dec)
+                ]
+            ]
+        ]
+    ]
+  where
+    cl-bridge : (f : Option ℕ) (o : Option ℕ)
+        → map_err_fixed_length (fixed_length_fold_bind (fixed_length_fold_cl_step f o)
+            (λ next. fixed_length_fold_run_pairs head_bytes next rest limit))
+          ≡ fixed_cl_step f o (λ nf. fixed_body_length_from head_bytes nf rest limit)
+    cl-bridge _ None = refl
+    cl-bridge None (Some n) = ih (record { found = Some n })
+    cl-bridge (Some prev) (Some n) =
+        let eqc : (eqb prev n ≡ true) ⊎ (eqb prev n ≡ false) = grind in
+        elim eqc [
+          inl eq-yes ↦ grind (eq-yes, ih (record { found = Some n }))
+        | inr eq-no ↦ grind (eq-no)
+        ]
+
+pub fixed_length_fold_run_pairs-eq-fixed_body_length_from : (head_bytes : List ℕ) (found : Option ℕ)
+    (headers : List Pair) (limit : ℕ)
+    → map_err_fixed_length (fixed_length_fold_run_pairs head_bytes (record { found = found }) headers limit)
+        ≡ fixed_body_length_from head_bytes found headers limit
+fixed_length_fold_run_pairs-eq-fixed_body_length_from head_bytes found [] limit =
+    fixed_length_fold_finish-map-err found limit
+fixed_length_fold_run_pairs-eq-fixed_body_length_from head_bytes found (p ∷ rest) limit =
+    fixed_length_fold_step-pair-bridge head_bytes found p rest limit
+      (λ next. fixed_length_fold_run_pairs-eq-fixed_body_length_from head_bytes next.found rest limit)
+
+pub fixed_length_fold-eq-fixed_body_length : (head_bytes : List ℕ) (headers : List Pair) (limit : ℕ)
+    → map_err_fixed_length (fixed_length_fold_run_pairs head_bytes (record { found = None }) headers limit)
+        ≡ fixed_body_length head_bytes headers limit
+fixed_length_fold-eq-fixed_body_length head_bytes headers limit =
+    fixed_length_fold_run_pairs-eq-fixed_body_length_from head_bytes None headers limit
+
+-- Distinct-error and precedence witnesses by `refl`
+pub fixed_length_fold-witness-malformed-abc :
+    fixed_length_fold_step (record { found = None }) content_length_bytes (97 ∷ 98 ∷ 99 ∷ [])
+      ≡ Err FixedLengthError.MalformedContentLength
+fixed_length_fold-witness-malformed-abc = refl
+
+pub fixed_length_fold-witness-malformed-empty :
+    fixed_length_fold_step (record { found = None }) content_length_bytes []
+      ≡ Err FixedLengthError.MalformedContentLength
+fixed_length_fold-witness-malformed-empty = refl
+
+pub fixed_length_fold-witness-malformed-plus5 :
+    fixed_length_fold_step (record { found = None }) content_length_bytes (43 ∷ 53 ∷ [])
+      ≡ Err FixedLengthError.MalformedContentLength
+fixed_length_fold-witness-malformed-plus5 = refl
+
+pub fixed_length_fold-witness-malformed-16digits :
+    fixed_length_fold_step (record { found = None }) content_length_bytes
+      (49 ∷ 50 ∷ 51 ∷ 52 ∷ 53 ∷ 54 ∷ 55 ∷ 56 ∷ 57 ∷ 48 ∷ 49 ∷ 50 ∷ 51 ∷ 52 ∷ 53 ∷ 54 ∷ [])
+      ≡ Err FixedLengthError.MalformedContentLength
+fixed_length_fold-witness-malformed-16digits = refl
+
+pub fixed_length_fold-witness-malformed-status :
+    fixed_length_error_status FixedLengthError.MalformedContentLength ≡ 400
+fixed_length_fold-witness-malformed-status = refl
+
+pub fixed_length_fold-witness-conflicting :
+    fixed_length_fold_step (record { found = Some 5 }) content_length_bytes (54 ∷ [])
+      ≡ Err FixedLengthError.ConflictingContentLength
+fixed_length_fold-witness-conflicting = refl
+
+pub fixed_length_fold-witness-conflicting-status :
+    fixed_length_error_status FixedLengthError.ConflictingContentLength ≡ 400
+fixed_length_fold-witness-conflicting-status = refl
+
+pub fixed_length_fold-witness-agreeing-05-5 :
+    fixed_length_fold_run_pairs m5_agree_buf (record { found = None }) m5_agree_hdrs 5
+      ≡ Ok 5
+fixed_length_fold-witness-agreeing-05-5 = refl
+
+pub fixed_length_fold-witness-too-large :
+    fixed_length_fold_finish (record { found = Some 6 }) 5
+      ≡ Err FixedLengthError.TooLarge
+fixed_length_fold-witness-too-large = refl
+
+pub fixed_length_fold-witness-too-large-status :
+    fixed_length_error_status FixedLengthError.TooLarge ≡ 413
+fixed_length_fold-witness-too-large-status = refl
+
+pub fixed_length_fold-witness-te :
+    fixed_length_fold_step (record { found = None }) transfer_encoding_bytes (99 ∷ 104 ∷ 117 ∷ 110 ∷ 107 ∷ 101 ∷ 100 ∷ [])
+      ≡ Err FixedLengthError.TransferEncodingNotSupported
+fixed_length_fold-witness-te = refl
+
+pub fixed_length_fold-witness-te-status :
+    fixed_length_error_status FixedLengthError.TransferEncodingNotSupported ≡ 501
+fixed_length_fold-witness-te-status = refl
+
+pub fixed_length_fold-witness-te-before-bad-cl :
+    map_err_fixed_length
+      (fixed_length_fold_run_pairs (m5_te_key ++ m5_cl_key ++ (97 ∷ [])) (record { found = None })
+        (record { key = record { start = 0; end = 17 }; value = record { start = 0; end = 0 } }
+         ∷ record { key = record { start = 17; end = 31 }; value = record { start = 31; end = 32 } }
+         ∷ []) 100)
+      ≡ Err 501
+fixed_length_fold-witness-te-before-bad-cl = refl
+
+pub fixed_length_fold-witness-bad-cl-before-te :
+    map_err_fixed_length
+      (fixed_length_fold_run_pairs (m5_cl_key ++ (97 ∷ []) ++ m5_te_key) (record { found = None })
+        (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 15 } }
+         ∷ record { key = record { start = 15; end = 32 }; value = record { start = 15; end = 15 } }
+         ∷ []) 100)
+      ≡ Err 400
+fixed_length_fold-witness-bad-cl-before-te = refl
+
+pub fixed_length_fold-witness-conflict-cl-before-te :
+    map_err_fixed_length
+      (fixed_length_fold_run_pairs (m5_conflict_buf ++ m5_te_key) (record { found = None })
+        (record { key = record { start = 0; end = 14 }; value = record { start = 16; end = 17 } }
+         ∷ record { key = record { start = 19; end = 33 }; value = record { start = 35; end = 36 } }
+         ∷ record { key = record { start = 36; end = 53 }; value = record { start = 36; end = 36 } }
+         ∷ []) 100)
+      ≡ Err 400
+fixed_length_fold-witness-conflict-cl-before-te = refl
+
+pub fixed_length_fold-witness-oversize-cl-before-te :
+    map_err_fixed_length
+      (fixed_length_fold_run_pairs (m5_cl_key ++ (53 ∷ 48 ∷ []) ++ m5_te_key) (record { found = None })
+        (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 16 } }
+         ∷ record { key = record { start = 16; end = 33 }; value = record { start = 16; end = 16 } }
+         ∷ []) 10)
+      ≡ Err 501
+fixed_length_fold-witness-oversize-cl-before-te = refl

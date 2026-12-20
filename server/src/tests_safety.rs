@@ -111,6 +111,7 @@ pub fn self_check() -> Vec<String> {
     content_type_d2_d3(&mut c);
     response_framing(&mut c);
     response_header_ownership(&mut c);
+    request_body_length(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -2087,4 +2088,47 @@ fn response_header_ownership(c: &mut Checks) {
     let mut t_smug = SinkTransport { written: Vec::new() };
     crate::sse::run(&mut t_smug, &sse_smug);
     c.ok("sse::run smuggled -> canonical 500 with zero preamble", s(&t_smug.written) == canonical_stream_500);
+}
+
+// ---------------------------------------------------------------- request body_length (Slice 4)
+
+fn request_body_length(c: &mut Checks) {
+    let head_with = |pairs: &[(&str, &str)]| crate::http::ParsedHead {
+        method: Method::Post,
+        path: "/upload".to_string(),
+        query: String::new(),
+        headers: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+    };
+    let expect_err = |c: &mut Checks, name: &str, pairs: &[(&str, &str)], limit: usize, want_status: u16, want_text: &str| {
+        match crate::http::body_length(&head_with(pairs), limit) {
+            Ok(n) => c.ok(&format!("{} (unexpected Ok({}))", name, n), false),
+            Err(e) => {
+                let text_ok = if want_status >= 500 {
+                    e.client_text().is_empty() && e.log_line("POST /upload") == format!("error {} POST /upload: {}", want_status, want_text)
+                } else {
+                    e.client_text() == want_text
+                };
+                c.ok(name, e.status() == want_status && text_ok);
+            }
+        }
+    };
+
+    c.ok("bl absent -> 0 (limit 0)", crate::http::body_length(&head_with(&[("Host", "example.com")]), 0).ok() == Some(0));
+    c.ok("bl single valid -> 5", crate::http::body_length(&head_with(&[("Content-Length", "5")]), 10).ok() == Some(5));
+    c.ok("bl numeric dup 05+5 -> 5", crate::http::body_length(&head_with(&[("Content-Length", "05"), ("content-length", "5")]), 5).ok() == Some(5));
+    expect_err(c, "bl conflicting 5+6 -> 400", &[("Content-Length", "5"), ("content-length", "6")], 100, 400, "conflicting content-length");
+    expect_err(c, "bl malformed abc -> 400", &[("Content-Length", "abc")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed empty -> 400", &[("Content-Length", "")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed +5 -> 400", &[("Content-Length", "+5")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed comma -> 400", &[("Content-Length", "5, 5")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed 16 digits -> 400", &[("Content-Length", "1234567890123456")], usize::MAX, 400, "malformed content-length");
+    c.ok("bl 15-digit exact -> ok", crate::http::body_length(&head_with(&[("Content-Length", "999999999999999")]), 999999999999999).ok() == Some(999999999999999));
+    expect_err(c, "bl 15-digit over -> 413", &[("Content-Length", "999999999999999")], 999999999999998, 413, "request body too large");
+    c.ok("bl exact limit -> 5", crate::http::body_length(&head_with(&[("Content-Length", "5")]), 5).ok() == Some(5));
+    expect_err(c, "bl limit+1 -> 413", &[("Content-Length", "6")], 5, 413, "request body too large");
+    expect_err(c, "bl transfer-encoding -> 501", &[("Transfer-Encoding", "chunked")], 100, 501, "transfer-encoding is not supported");
+    expect_err(c, "bl bad cl before te -> 400", &[("Content-Length", "abc"), ("Transfer-Encoding", "chunked")], 100, 400, "malformed content-length");
+    expect_err(c, "bl conflict cl before te -> 400", &[("Content-Length", "5"), ("Content-Length", "6"), ("Transfer-Encoding", "chunked")], 100, 400, "conflicting content-length");
+    expect_err(c, "bl te before bad cl -> 501", &[("Transfer-Encoding", "chunked"), ("Content-Length", "abc")], 100, 501, "transfer-encoding is not supported");
+    expect_err(c, "bl oversize cl before te -> 501", &[("Content-Length", "50"), ("Transfer-Encoding", "chunked")], 10, 501, "transfer-encoding is not supported");
 }

@@ -735,6 +735,88 @@ pub fn parse_head(head: &[u8]) -> Result<HeadSpans, u16>
     Ok(HeadSpans { line, headers })
 }
 
+/// Distinct failure reasons when resolving a fixed request body length.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum FixedLengthError {
+    MalformedContentLength,
+    ConflictingContentLength,
+    TooLarge,
+    TransferEncodingNotSupported,
+}
+
+impl FixedLengthError {
+    /// The HTTP status code corresponding to this framing error.
+    #[total]
+    pub fn status(self) -> u16
+        ensures { result ≡ specs.fixed_length_error_status self }
+    {
+        match self {
+            FixedLengthError::MalformedContentLength => 400,
+            FixedLengthError::ConflictingContentLength => 400,
+            FixedLengthError::TooLarge => 413,
+            FixedLengthError::TransferEncodingNotSupported => 501,
+        }
+    }
+}
+
+/// Incremental single-header fold for fixed-length request framing.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct FixedLengthFold {
+    found: Option<u64>,
+}
+
+impl FixedLengthFold {
+    /// Starts a fresh fold with no `Content-Length` observed yet.
+    #[total]
+    pub fn new() -> FixedLengthFold
+        ensures { result.found ≡ None }
+    {
+        FixedLengthFold { found: None }
+    }
+
+    /// Processes a single `(name, value)` header pair in wire order.
+    #[total]
+    pub fn step(self, name: &[u8], value: &[u8]) -> Result<FixedLengthFold, FixedLengthError>
+        ensures exact { result ≡ specs.fixed_length_fold_step self name.now value.now }
+    {
+        if bytes_equal_ignore_case(name, b"transfer-encoding") {
+            return Err(FixedLengthError::TransferEncodingNotSupported);
+        }
+        if bytes_equal_ignore_case(name, b"content-length") {
+            let len = match parse_decimal(value) {
+                Some(n) => n,
+                None => return Err(FixedLengthError::MalformedContentLength),
+            };
+            match self.found {
+                Some(earlier) => {
+                    if earlier != len {
+                        return Err(FixedLengthError::ConflictingContentLength);
+                    }
+                }
+                None => {}
+            }
+            return Ok(FixedLengthFold { found: Some(len) });
+        }
+        Ok(self)
+    }
+
+    /// Finalizes the fold against `limit`; absent length defaults to `0`.
+    #[total]
+    pub fn finish(self, limit: u64) -> Result<u64, FixedLengthError>
+        ensures exact { result ≡ specs.fixed_length_fold_finish self limit }
+        ensures bounded { (n : ℕ) → result ≡ Ok n → n ≤ limit }
+    {
+        let len = match self.found {
+            Some(n) => n,
+            None => 0,
+        };
+        if len > limit {
+            return Err(FixedLengthError::TooLarge);
+        }
+        Ok(len)
+    }
+}
+
 /// Resolves a fixed request body length from parsed header spans in wire order,
 /// matching `server/src/http.rs::body_length`:
 /// - any `Transfer-Encoding` header fails immediately with 501;
@@ -749,40 +831,27 @@ pub fn fixed_body_length(head: &[u8], headers: &[Pair], limit: u64) -> Result<u6
     ensures bounded { (n : ℕ) → result ≡ Ok n → n ≤ limit }
     ensures statuses { (status : ℕ) → result ≡ Err status → (status ≡ 400) ⊎ (status ≡ 413) ⊎ (status ≡ 501) }
 {
-    let mut found: Option<u64> = None;
+    let mut fold = FixedLengthFold::new();
     let mut i = 0;
     while i < headers.len() {
         let pair = headers[i];
-        if span_equals_ignore_case(head, pair.key, b"transfer-encoding") {
-            return Err(501);
-        } else if span_equals_ignore_case(head, pair.key, b"content-length") {
-            if pair.value.start > pair.value.end || pair.value.end > head.len() {
-                return Err(400);
-            }
-            let len = match parse_decimal(&head[pair.value.start..pair.value.end]) {
-                Some(n) => n,
-                None => return Err(400),
+        if pair.key.start <= pair.key.end && pair.key.end <= head.len() {
+            let val = if pair.value.start <= pair.value.end && pair.value.end <= head.len() {
+                &head[pair.value.start..pair.value.end]
+            } else {
+                b""
             };
-            match found {
-                Some(earlier) => {
-                    if earlier != len {
-                        return Err(400);
-                    }
-                }
-                None => {}
+            match fold.step(&head[pair.key.start..pair.key.end], val) {
+                Ok(next) => fold = next,
+                Err(err) => return Err(err.status()),
             }
-            found = Some(len);
         }
         i += 1;
     }
-    let len = match found {
-        Some(n) => n,
-        None => 0,
-    };
-    if len > limit {
-        return Err(413);
+    match fold.finish(limit) {
+        Ok(len) => Ok(len),
+        Err(err) => Err(err.status()),
     }
-    Ok(len)
 }
 
 // ---------------------------------------------------------------------------

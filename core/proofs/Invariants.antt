@@ -221,7 +221,7 @@ parse_head = record {
 abbrev pub fixed_body_length {𝓁} : fixed_body_length-given {𝓁, _}
 fixed_body_length = record {
   loop-i = λ now. (now.i ≤ length now.headers.now)
-    × (fixed_body_length_from now.head.now now.found (drop now.i now.headers.now) now.limit
+    × (fixed_body_length_from now.head.now now.fold.found (drop now.i now.headers.now) now.limit
        ≡ specs-fixed_body_length now.head.now now.headers.now now.limit);
   loop-i-measure = λ now. length now.headers - now.i;
 }

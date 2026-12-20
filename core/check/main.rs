@@ -827,6 +827,37 @@ fn main() {
         ti += 1;
     }
 
+    // Slice 4: FixedLengthError & FixedLengthFold direct checks.
+    c.truth("flf err malformed status", FixedLengthError::MalformedContentLength.status() == 400);
+    c.truth("flf err conflicting status", FixedLengthError::ConflictingContentLength.status() == 400);
+    c.truth("flf err too large status", FixedLengthError::TooLarge.status() == 413);
+    c.truth("flf err te status", FixedLengthError::TransferEncodingNotSupported.status() == 501);
+    c.truth("flf absent limit 0", FixedLengthFold::new().finish(0) == Ok(0));
+    let flf_other = FixedLengthFold::new().step(b"Host", b"example.com");
+    c.truth("flf ignores non-framing header", flf_other == Ok(FixedLengthFold::new()));
+    let flf_one = FixedLengthFold::new().step(b"Content-Length", b"05");
+    c.truth("flf valid cl 05", matches!(flf_one, Ok(_)));
+    if let Ok(f) = flf_one {
+        c.truth("flf dup numeric 05+5", matches!(f.step(b"content-length", b"5"), Ok(_)));
+        if let Ok(f2) = f.step(b"content-length", b"5") {
+            c.truth("flf dup finish exact limit", f2.finish(5) == Ok(5));
+            c.truth("flf dup finish too large", f2.finish(4) == Err(FixedLengthError::TooLarge));
+        }
+        c.truth("flf conflict 05+6", f.step(b"Content-Length", b"6") == Err(FixedLengthError::ConflictingContentLength));
+        c.truth("flf te after cl", f.step(b"tRaNsFeR-eNcOdInG", b"chunked") == Err(FixedLengthError::TransferEncodingNotSupported));
+    }
+    c.truth("flf malformed abc", FixedLengthFold::new().step(b"content-length", b"abc") == Err(FixedLengthError::MalformedContentLength));
+    c.truth("flf malformed empty", FixedLengthFold::new().step(b"content-length", b"") == Err(FixedLengthError::MalformedContentLength));
+    c.truth("flf malformed +5", FixedLengthFold::new().step(b"content-length", b"+5") == Err(FixedLengthError::MalformedContentLength));
+    c.truth("flf malformed comma", FixedLengthFold::new().step(b"content-length", b"5, 5") == Err(FixedLengthError::MalformedContentLength));
+    c.truth("flf malformed 16 digits", FixedLengthFold::new().step(b"content-length", b"1234567890123456") == Err(FixedLengthError::MalformedContentLength));
+    if let Ok(f15) = FixedLengthFold::new().step(b"content-length", b"999999999999999") {
+        c.truth("flf 15 digits exact", f15.finish(999999999999999) == Ok(999999999999999));
+        c.truth("flf 15 digits over", f15.finish(999999999999998) == Err(FixedLengthError::TooLarge));
+    } else {
+        c.truth("flf 15 digits step", false);
+    }
+
     std::println!("cascabel_core self-check: {} checks, {} failed", c.run, c.failed);
     if c.failed > 0 {
         std::process::exit(1);

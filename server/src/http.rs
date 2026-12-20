@@ -149,32 +149,34 @@ pub fn parse_head(head: &[u8]) -> Result<ParsedHead, Error> {
 /// The body's length from `Content-Length`; chunked bodies get 501 and a
 /// body over `limit` gets 413.
 pub fn body_length(head: &ParsedHead, limit: usize) -> Result<usize, Error> {
-    let mut found: Option<u64> = None;
+    let mut fold = crate::pure::FixedLengthFold::new();
     for (key, value) in head.headers.iter() {
-        if key.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(Error::new(501, "transfer-encoding is not supported"));
+        fold = match fold.step(key.as_bytes(), value.as_bytes()) {
+            Ok(next) => next,
+            Err(err) => return Err(fixed_length_error(err)),
+        };
+    }
+    match fold.finish(limit as u64) {
+        Ok(length) => Ok(length as usize),
+        Err(err) => Err(fixed_length_error(err)),
+    }
+}
+
+fn fixed_length_error(err: crate::pure::FixedLengthError) -> Error {
+    match err {
+        crate::pure::FixedLengthError::TransferEncodingNotSupported => {
+            Error::new(501, "transfer-encoding is not supported")
         }
-        if key.eq_ignore_ascii_case("content-length") {
-            let length = match crate::pure::parse_decimal(value.as_bytes()) {
-                Some(length) => length,
-                None => return Err(Error::bad_request("malformed content-length")),
-            };
-            if let Some(earlier) = found {
-                if earlier != length {
-                    return Err(Error::bad_request("conflicting content-length"));
-                }
-            }
-            found = Some(length);
+        crate::pure::FixedLengthError::MalformedContentLength => {
+            Error::bad_request("malformed content-length")
+        }
+        crate::pure::FixedLengthError::ConflictingContentLength => {
+            Error::bad_request("conflicting content-length")
+        }
+        crate::pure::FixedLengthError::TooLarge => {
+            Error::new(413, "request body too large")
         }
     }
-    let length = match found {
-        Some(length) => length,
-        None => 0,
-    };
-    if length > limit as u64 {
-        return Err(Error::new(413, "request body too large"));
-    }
-    Ok(length as usize)
 }
 
 /// Parses a `Host` header value into `(lowercase_host, optional_port)`.

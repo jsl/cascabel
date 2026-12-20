@@ -60,6 +60,7 @@ from Rattle.cascabel_core.specs use
     span_equals_ignore_case,
     transfer_encoding_bytes, content_length_bytes, parse_decimal_spec, span_in_bounds_bool,
     fixed_cl_step, fixed_body_length_from, fixed_body_length as specs-fixed_body_length,
+    fixed_length_error_status, fixed_length_fold_cl_step, fixed_length_fold_step,
     decimal_ok, decimal
 from Rattle.cascabel_core.crate.proofs.Spans use
     all-snoc, spans-snoc, pairs-snoc, spans-nil, pairs-nil,
@@ -120,10 +121,7 @@ from Rattle.cascabel_core.crate.needs use path_part-loop-end-preserved-goal, pat
     parse_request_line-returns-clause-exact-goal,
     parse_head-returns-then-len-ge100-clause-exact-goal,
     parse_head-returns-in-None-clause-exact-goal,
-    fixed_body_length-returns-then-span_equals_ignore_case-clause-exact-goal,
-    fixed_body_length-returns-then-end-len-clause-exact-goal,
-    fixed_body_length-returns-in-None-clause-exact-goal,
-    fixed_body_length-returns-then-earlier-len-clause-exact-goal,
+    fixed_body_length-returns-in-Err-clause-exact-goal,
     fixed_body_length-loop-i-preserved-goal
 from Rattle.cascabel_core.crate.proofs.Safety use
     escape_text-append, escape_attribute-append, encode-append, json_escape-append,
@@ -1507,132 +1505,216 @@ impl-PathBuilder-push_segment-invariant_of-self known =
     record { safe = rw (eq) (push-segment-ok xs s v known.ranges.self-invariant.safe at sv bs) }
 
 -- ---------------------------------------------------------------------------
--- M5: `fixed_body_length` loop and early-return proofs
+-- M5: `fixed_body_length` loop and early-return proofs (via `FixedLengthFold`)
 -- ---------------------------------------------------------------------------
 
-pub fixed_body_length-returns-then-span_equals_ignore_case-clause-exact {𝓁} :
-    fixed_body_length-returns-then-span_equals_ignore_case-clause-exact-goal {𝓁}
-fixed_body_length-returns-then-span_equals_ignore_case-clause-exact known =
+pub fixed_body_length-returns-in-Err-clause-exact {𝓁} :
+    fixed_body_length-returns-in-Err-clause-exact-goal {𝓁}
+fixed_body_length-returns-in-Err-clause-exact known =
     let inv = known.loop-i.invariant in
     let hs = known.args.headers.now in
+    let h = known.args.head.now in
     let i = known.loop-i.i in
     let p = known.element-headers.value in
-    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
-    let te : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ true =
-        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
-    sym (grind (step, te)) ∙ inv.1
-
-pub fixed_body_length-returns-then-end-len-clause-exact {𝓁} :
-    fixed_body_length-returns-then-end-len-clause-exact-goal {𝓁}
-fixed_body_length-returns-then-end-len-clause-exact known =
-    let inv = known.loop-i.invariant in
-    let hs = known.args.headers.now in
-    let i = known.loop-i.i in
-    let p = known.element-headers.value in
-    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
-    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
-        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
-    let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
-        grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
-               known.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
-    let oob : span_in_bounds_bool known.args.head.now p.value ≡ false =
-        elim known.after-if-start-end-then-span_equals_ignore_case.branch [
-          inl way ↦ grind (way.if-start-end.is)
-        | inr way ↦ grind (way.len-else-start-end.ensures.value, way.if-end-len.is)
-        ] in
-    sym (grind (step, nte, cl, oob)) ∙ inv.1
-
-pub fixed_body_length-returns-in-None-clause-exact {𝓁} :
-    fixed_body_length-returns-in-None-clause-exact-goal {𝓁}
-fixed_body_length-returns-in-None-clause-exact known =
-    let inv = known.loop-i.invariant in
-    let hs = known.args.headers.now in
-    let i = known.loop-i.i in
-    let p = known.element-headers.value in
-    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
-    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
-        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
-    let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
-        grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
-               known.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
-    let inb : span_in_bounds_bool known.args.head.now p.value ≡ true =
-        grind (known.if-start-end.is, known.len-else-start-end.ensures.value, known.if-end-len.is) in
-    let bad : decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ false =
-        grind (known.index.ensures.value, known.parse_decimal.ensures.unnamed-2, known.in-None.is) in
-    sym (grind (step, nte, cl, inb, bad)) ∙ inv.1
-
-pub fixed_body_length-returns-then-earlier-len-clause-exact {𝓁} :
-    fixed_body_length-returns-then-earlier-len-clause-exact-goal {𝓁}
-fixed_body_length-returns-then-earlier-len-clause-exact known =
-    let inv = known.loop-i.invariant in
-    let hs = known.args.headers.now in
-    let i = known.loop-i.i in
-    let p = known.element-headers.value in
-    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
-    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
-        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
-    let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
-        grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
-               known.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
-    let inb : span_in_bounds_bool known.args.head.now p.value ≡ true =
-        grind (known.if-start-end.is, known.len-else-start-end.ensures.value, known.if-end-len.is) in
-    let n-val = known.in-Some.field-0 in
-    let n-eq : n-val ≡ decimal 0 (cut known.args.head.now p.value.start p.value.end) =
-        grind (known.index.ensures.value, known.parse_decimal.ensures.value n-val known.in-Some.is) in
-    let ok : decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true =
-        let cases : (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true)
-                  ⊎ (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ false) = grind in
-        elim cases [
-          inl t ↦ t
-        | inr f ↦ absurd (grind (known.parse_decimal.ensures.unnamed-2, known.index.ensures.value, known.in-Some.is, f))
-        ] in
-    let dec : parse_decimal_spec (cut known.args.head.now p.value.start p.value.end) ≡ Some n-val =
-        grind (ok, n-eq) in
-    sym (grind (step, nte, cl, inb, dec, known.in-Some-found.is, known.if-earlier-len.is)) ∙ inv.1
+    let f = known.loop-i.fold.found in
+    let step-drop : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
+    let kinb : span_in_bounds_bool h p.key ≡ true =
+        grind (known.if-start-end.is, known.len-then-start-end.ensures.value, known.if-end-len.is) in
+    let key-eq : known.index.result.now ≡ cut h p.key.start p.key.end =
+        grind (known.index.ensures.value) in
+    let val-eq : known.after-if-start-end-then-end-len.val.now
+               ≡ cond (span_in_bounds_bool h p.value) (cut h p.value.start p.value.end) [] =
+      elim known.after-if-start-end-then-end-len.branch [
+        inl way ↦
+          let vinb : span_in_bounds_bool h p.value ≡ true =
+              grind (way.if-start-end-then-end-len.is, way.len-then-start-end-2.ensures.value, way.if-end-len-then-start-end.is) in
+          grind (way.val-is, way.index-val.ensures.value, vinb)
+      | inr way ↦
+          let voob : span_in_bounds_bool h p.value ≡ false =
+            elim way.not-then-start-end-then-end-len.branch [
+              inl w ↦ grind (w.if-start-end-then-end-len.is)
+            | inr w ↦ grind (w.len-then-start-end-2.ensures.value, w.if-end-len-then-start-end.is)
+            ] in
+          grind (way.val-is, voob)
+      ] in
+    let err = known.in-Err.field-0 in
+    let st-eq : known.status.result ≡ fixed_length_error_status err = known.status.ensures.value in
+    let fold-err : fixed_length_fold_step known.loop-i.fold (cut h p.key.start p.key.end)
+                     (cond (span_in_bounds_bool h p.value) (cut h p.value.start p.value.end) [])
+                   ≡ Err err =
+        grind (known.step.ensures.exact, known.in-Err.is, key-eq, val-eq) in
+    let te-cases : (bytes_eq_ignore_case (cut h p.key.start p.key.end) transfer_encoding_bytes ≡ true)
+                 ⊎ (bytes_eq_ignore_case (cut h p.key.start p.key.end) transfer_encoding_bytes ≡ false) = grind in
+    let match-err : fixed_body_length_from h f (p ∷ drop (i + 1) hs) known.args.limit
+                  ≡ Err (fixed_length_error_status err) =
+      elim te-cases [
+        inl te ↦
+          let ste : span_equals_ignore_case h p.key transfer_encoding_bytes ≡ true = grind (kinb, te) in
+          let e-eq : err ≡ Rattle.cascabel_core.types.FixedLengthError.TransferEncodingNotSupported =
+              grind (fold-err, te) in
+          grind (ste, e-eq)
+      | inr nte ↦
+          let snte : span_equals_ignore_case h p.key transfer_encoding_bytes ≡ false = grind (kinb, nte) in
+          let cl-cases : (bytes_eq_ignore_case (cut h p.key.start p.key.end) content_length_bytes ≡ true)
+                       ⊎ (bytes_eq_ignore_case (cut h p.key.start p.key.end) content_length_bytes ≡ false) = grind in
+          elim cl-cases [
+            inr ncl ↦ absurd (grind (fold-err, nte, ncl))
+          | inl cl ↦
+              let scl : span_equals_ignore_case h p.key content_length_bytes ≡ true = grind (kinb, cl) in
+              let vb-cases : (span_in_bounds_bool h p.value ≡ true)
+                           ⊎ (span_in_bounds_bool h p.value ≡ false) = grind in
+              elim vb-cases [
+                inr voob ↦
+                  let e-eq : err ≡ Rattle.cascabel_core.types.FixedLengthError.MalformedContentLength =
+                      grind (fold-err, nte, cl, voob) in
+                  grind (snte, scl, voob, e-eq)
+              | inl vinb ↦
+                  let cl-err : fixed_length_fold_cl_step f (parse_decimal_spec (cut h p.value.start p.value.end)) ≡ Err err =
+                      grind (fold-err, nte, cl, vinb) in
+                  let dec-cases : (parse_decimal_spec (cut h p.value.start p.value.end) ≡ None)
+                                ⊎ (decimal_ok (cut h p.value.start p.value.end) ≡ true) =
+                    let bcs : (decimal_ok (cut h p.value.start p.value.end) ≡ true)
+                            ⊎ (decimal_ok (cut h p.value.start p.value.end) ≡ false) = grind in
+                    elim bcs [ inl t ↦ inr t | inr fb ↦ inl (grind (fb)) ] in
+                  elim dec-cases [
+                    inl dn ↦
+                      let e-eq : err ≡ Rattle.cascabel_core.types.FixedLengthError.MalformedContentLength =
+                          grind (cl-err, dn) in
+                      grind (snte, scl, vinb, dn, e-eq)
+                  | inr dok ↦
+                      let nval = decimal 0 (cut h p.value.start p.value.end) in
+                      let dsome : parse_decimal_spec (cut h p.value.start p.value.end) ≡ Some nval = grind (dok) in
+                      cl-err-match f nval cl-err dsome snte scl vinb
+                  ]
+              ]
+          ]
+      ] in
+    sym (grind (st-eq, match-err, step-drop)) ∙ inv.1
+  where
+    cl-err-match : (fo : Option ℕ) (nval : ℕ)
+        → fixed_length_fold_cl_step fo (parse_decimal_spec (cut known.args.head.now known.element-headers.value.value.start known.element-headers.value.value.end)) ≡ Err known.in-Err.field-0
+        → parse_decimal_spec (cut known.args.head.now known.element-headers.value.value.start known.element-headers.value.value.end) ≡ Some nval
+        → span_equals_ignore_case known.args.head.now known.element-headers.value.key transfer_encoding_bytes ≡ false
+        → span_equals_ignore_case known.args.head.now known.element-headers.value.key content_length_bytes ≡ true
+        → span_in_bounds_bool known.args.head.now known.element-headers.value.value ≡ true
+        → fixed_body_length_from known.args.head.now fo (known.element-headers.value ∷ drop (known.loop-i.i + 1) known.args.headers.now) known.args.limit
+            ≡ Err (fixed_length_error_status known.in-Err.field-0)
+    cl-err-match None nval cl-err dsome _ _ _ = absurd (grind (cl-err, dsome))
+    cl-err-match (Some prev) nval cl-err dsome snte scl vinb =
+        let eqc : (eqb prev nval ≡ true) ⊎ (eqb prev nval ≡ false) = grind in
+        elim eqc [
+          inl eq-yes ↦ absurd (grind (cl-err, dsome, eq-yes))
+        | inr eq-no ↦
+            let e-eq : known.in-Err.field-0 ≡ Rattle.cascabel_core.types.FixedLengthError.ConflictingContentLength =
+                grind (cl-err, dsome, eq-no) in
+            grind (snte, scl, vinb, dsome, eq-no, e-eq)
+        ]
 
 pub fixed_body_length-loop-i-preserved {𝓁} : fixed_body_length-loop-i-preserved-goal {𝓁}
 fixed_body_length-loop-i-preserved known =
     let inv = known.loop-i.invariant in
     let hs = known.args.headers.now in
+    let h = known.args.head.now in
     let i = known.loop-i.i in
     let i' = known.i.result in
     let p = known.element-headers.value in
-    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
-    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
-        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
+    let step-drop : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
     let i'-eq : i' ≡ suc i = omega (known.i.is) in
     let i'-le : i' ≤ length hs = omega (known.i.is, known.loop-i-test.is, known.len.ensures.value) in
-    let kept : fixed_body_length_from known.args.head.now known.if-span_equals_ignore_case-else-span_equals_ignore_case.found (drop i' hs) known.args.limit
-             ≡ specs-fixed_body_length known.args.head.now hs known.args.limit =
-        elim known.if-span_equals_ignore_case-else-span_equals_ignore_case.branch [
-          inr way ↦
-            let ncl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ false =
-                grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
-                       way.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
-            grind (inv.1, step, nte, ncl, way.found-is, i'-eq)
-        | inl way ↦
-            let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
-                grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
-                       way.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
-            let inb : span_in_bounds_bool known.args.head.now p.value ≡ true =
-                grind (way.if-start-end.is, way.len-else-start-end.ensures.value, way.if-end-len.is) in
-            let n-val = way.in-Some.field-0 in
-            let n-eq : n-val ≡ decimal 0 (cut known.args.head.now p.value.start p.value.end) =
-                grind (way.index.ensures.value, way.parse_decimal.ensures.value n-val way.in-Some.is) in
-            let ok : decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true =
-                let cases : (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true)
-                          ⊎ (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ false) = grind in
-                elim cases [
-                  inl t ↦ t
-                | inr f ↦ absurd (grind (way.parse_decimal.ensures.unnamed-2, way.index.ensures.value, way.in-Some.is, f))
-                ] in
-            let dec : parse_decimal_spec (cut known.args.head.now p.value.start p.value.end) ≡ Some n-val =
-                grind (ok, n-eq) in
-            elim way.match-found.branch [
-              inl ms ↦
-                grind (inv.1, step, nte, cl, inb, dec, ms.in-Some-found.is, ms.if-earlier-len.is, way.found-is, i'-eq)
-            | inr mn ↦
-                grind (inv.1, step, nte, cl, inb, dec, mn.in-None-found.is, way.found-is, i'-eq)
-            ]
-        ] in
+    let kept : fixed_body_length_from h known.after-if-start-end.fold.found (drop i' hs) known.args.limit
+             ≡ specs-fixed_body_length h hs known.args.limit =
+      elim known.after-if-start-end.branch [
+        inr way ↦
+          let koob : span_in_bounds_bool h p.key ≡ false =
+            elim way.not-then-start-end.branch [
+              inl w ↦ grind (w.if-start-end.is)
+            | inr w ↦ grind (w.len-then-start-end.ensures.value, w.if-end-len.is)
+            ] in
+          let snte : span_equals_ignore_case h p.key transfer_encoding_bytes ≡ false = grind (koob) in
+          let sncl : span_equals_ignore_case h p.key content_length_bytes ≡ false = grind (koob) in
+          grind (inv.1, step-drop, snte, sncl, way.fold-is, i'-eq)
+      | inl way ↦
+          let kinb : span_in_bounds_bool h p.key ≡ true =
+              grind (way.if-start-end.is, way.len-then-start-end.ensures.value, way.if-end-len.is) in
+          let key-eq : way.index.result.now ≡ cut h p.key.start p.key.end =
+              grind (way.index.ensures.value) in
+          let val-eq : way.after-if-start-end-then-end-len.val.now
+                     ≡ cond (span_in_bounds_bool h p.value) (cut h p.value.start p.value.end) [] =
+            elim way.after-if-start-end-then-end-len.branch [
+              inl vw ↦
+                let vinb : span_in_bounds_bool h p.value ≡ true =
+                    grind (vw.if-start-end-then-end-len.is, vw.len-then-start-end-2.ensures.value, vw.if-end-len-then-start-end.is) in
+                grind (vw.val-is, vw.index-val.ensures.value, vinb)
+            | inr vw ↦
+                let voob : span_in_bounds_bool h p.value ≡ false =
+                  elim vw.not-then-start-end-then-end-len.branch [
+                    inl w ↦ grind (w.if-start-end-then-end-len.is)
+                  | inr w ↦ grind (w.len-then-start-end-2.ensures.value, w.if-end-len-then-start-end.is)
+                  ] in
+                grind (vw.val-is, voob)
+            ] in
+          let next = way.in-Ok.field-0 in
+          let fold-ok : fixed_length_fold_step known.loop-i.fold (cut h p.key.start p.key.end)
+                          (cond (span_in_bounds_bool h p.value) (cut h p.value.start p.value.end) [])
+                        ≡ Ok next =
+              grind (way.step.ensures.exact, way.in-Ok.is, key-eq, val-eq) in
+          let te-cases : (bytes_eq_ignore_case (cut h p.key.start p.key.end) transfer_encoding_bytes ≡ true)
+                       ⊎ (bytes_eq_ignore_case (cut h p.key.start p.key.end) transfer_encoding_bytes ≡ false) = grind in
+          let step-eq : fixed_body_length_from h next.found (drop (i + 1) hs) known.args.limit
+                      ≡ fixed_body_length_from h known.loop-i.fold.found (p ∷ drop (i + 1) hs) known.args.limit =
+            elim te-cases [
+              inl te ↦ absurd (grind (fold-ok, te))
+            | inr nte ↦
+                let snte : span_equals_ignore_case h p.key transfer_encoding_bytes ≡ false = grind (kinb, nte) in
+                let cl-cases : (bytes_eq_ignore_case (cut h p.key.start p.key.end) content_length_bytes ≡ true)
+                             ⊎ (bytes_eq_ignore_case (cut h p.key.start p.key.end) content_length_bytes ≡ false) = grind in
+                elim cl-cases [
+                  inr ncl ↦
+                    let sncl : span_equals_ignore_case h p.key content_length_bytes ≡ false = grind (kinb, ncl) in
+                    let n-eq : next ≡ known.loop-i.fold = grind (fold-ok, nte, ncl) in
+                    grind (snte, sncl, n-eq)
+                | inl cl ↦
+                    let scl : span_equals_ignore_case h p.key content_length_bytes ≡ true = grind (kinb, cl) in
+                    let vb-cases : (span_in_bounds_bool h p.value ≡ true)
+                                 ⊎ (span_in_bounds_bool h p.value ≡ false) = grind in
+                    elim vb-cases [
+                      inr voob ↦ absurd (grind (fold-ok, nte, cl, voob))
+                    | inl vinb ↦
+                        let cl-ok : fixed_length_fold_cl_step known.loop-i.fold.found
+                                      (parse_decimal_spec (cut h p.value.start p.value.end)) ≡ Ok next =
+                            grind (fold-ok, nte, cl, vinb) in
+                        let bcs : (decimal_ok (cut h p.value.start p.value.end) ≡ true)
+                                ⊎ (decimal_ok (cut h p.value.start p.value.end) ≡ false) = grind in
+                        elim bcs [
+                          inr fb ↦ absurd (grind (cl-ok, fb))
+                        | inl dok ↦
+                            let nval = decimal 0 (cut h p.value.start p.value.end) in
+                            let dsome : parse_decimal_spec (cut h p.value.start p.value.end) ≡ Some nval = grind (dok) in
+                            cl-ok-match known.loop-i.fold.found next nval cl-ok dsome snte scl vinb
+                        ]
+                    ]
+                ]
+            ] in
+          grind (inv.1, step-drop, step-eq, way.fold-is, i'-eq)
+      ] in
     (i'-le, kept)
+  where
+    cl-ok-match : (fo : Option ℕ) (next : Rattle.cascabel_core.types.FixedLengthFold) (nval : ℕ)
+        → fixed_length_fold_cl_step fo (parse_decimal_spec (cut known.args.head.now known.element-headers.value.value.start known.element-headers.value.value.end)) ≡ Ok next
+        → parse_decimal_spec (cut known.args.head.now known.element-headers.value.value.start known.element-headers.value.value.end) ≡ Some nval
+        → span_equals_ignore_case known.args.head.now known.element-headers.value.key transfer_encoding_bytes ≡ false
+        → span_equals_ignore_case known.args.head.now known.element-headers.value.key content_length_bytes ≡ true
+        → span_in_bounds_bool known.args.head.now known.element-headers.value.value ≡ true
+        → fixed_body_length_from known.args.head.now next.found (drop (known.loop-i.i + 1) known.args.headers.now) known.args.limit
+            ≡ fixed_body_length_from known.args.head.now fo (known.element-headers.value ∷ drop (known.loop-i.i + 1) known.args.headers.now) known.args.limit
+    cl-ok-match None next nval cl-ok dsome snte scl vinb =
+        let n-eq : next.found ≡ Some nval = grind (cl-ok, dsome) in
+        grind (snte, scl, vinb, dsome, n-eq)
+    cl-ok-match (Some prev) next nval cl-ok dsome snte scl vinb =
+        let eqc : (eqb prev nval ≡ true) ⊎ (eqb prev nval ≡ false) = grind in
+        elim eqc [
+          inr eq-no ↦ absurd (grind (cl-ok, dsome, eq-no))
+        | inl eq-yes ↦
+            let n-eq : next.found ≡ Some nval = grind (cl-ok, dsome, eq-yes) in
+            grind (snte, scl, vinb, dsome, eq-yes, n-eq)
+        ]

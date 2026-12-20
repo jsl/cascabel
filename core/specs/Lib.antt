@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?, get_or
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseHeaderClass, ResponseMode, ResponseFraming
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseHeaderClass, ResponseMode, ResponseFraming, FixedLengthError, FixedLengthFold
 
 -- ---------------------------------------------------------------------------
 -- HTML escaping
@@ -662,6 +662,37 @@ fixed_body_length_from head_bytes found (p ∷ rest) limit =
             (λ nf. fixed_body_length_from head_bytes nf rest limit))
           (Err 400))
         (fixed_body_length_from head_bytes found rest limit))
+
+abbrev pub fixed_length_error_status : FixedLengthError → ℕ
+fixed_length_error_status FixedLengthError.MalformedContentLength = 400
+fixed_length_error_status FixedLengthError.ConflictingContentLength = 400
+fixed_length_error_status FixedLengthError.TooLarge = 413
+fixed_length_error_status FixedLengthError.TransferEncodingNotSupported = 501
+
+abbrev pub fixed_length_fold_cl_step : Option ℕ → Option ℕ → Result FixedLengthFold FixedLengthError
+fixed_length_fold_cl_step _ None = Err FixedLengthError.MalformedContentLength
+fixed_length_fold_cl_step None (Some n) = Ok (record { found = Some n })
+fixed_length_fold_cl_step (Some prev) (Some n) =
+    cond (eqb prev n)
+      (Ok (record { found = Some n }))
+      (Err FixedLengthError.ConflictingContentLength)
+
+abbrev pub fixed_length_fold_step : FixedLengthFold → List ℕ → List ℕ → Result FixedLengthFold FixedLengthError
+fixed_length_fold_step state name value =
+    cond (bytes_eq_ignore_case name transfer_encoding_bytes)
+      (Err FixedLengthError.TransferEncodingNotSupported)
+      (cond (bytes_eq_ignore_case name content_length_bytes)
+        (fixed_length_fold_cl_step state.found (parse_decimal_spec value))
+        (Ok state))
+
+abbrev pub fixed_length_fold_finish_opt : Option ℕ → ℕ → Result ℕ FixedLengthError
+fixed_length_fold_finish_opt None _ = Ok 0
+fixed_length_fold_finish_opt (Some n) limit =
+    cond (leb n limit) (Ok n) (Err FixedLengthError.TooLarge)
+
+abbrev pub fixed_length_fold_finish : FixedLengthFold → ℕ → Result ℕ FixedLengthError
+fixed_length_fold_finish state limit =
+    fixed_length_fold_finish_opt state.found limit
 
 abbrev pub fixed_body_length : List ℕ → List Pair → ℕ → Result ℕ ℕ
 fixed_body_length head_bytes headers limit =
