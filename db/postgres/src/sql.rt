@@ -1,5 +1,8 @@
-//! Turns the text `db_query::render` produced for a data statement (Update, Delete, Select,
-//! Count) into PostgreSQL text. Plain Rattle, no IO. Checked by the verified build (PROOF-STATUS.md).
+//! Turns `db_query::render`'s text for data statements into PostgreSQL text, and renders
+//! `db_query::Select` directly from the typed AST so `Col::Id` ordering avoids the redundant
+//! `NULLS FIRST`/`NULLS LAST` modifiers and duplicate `"id" ASC` tie-breaker that defeat the
+//! primary-key B-tree index in PostgreSQL. Plain Rattle, no IO. Checked by the verified build
+//! (PROOF-STATUS.md).
 //!
 //! A total scanner, one pass, working outside `"quoted identifiers"` and `'literals'` (copied
 //! verbatim). Outside them:
@@ -16,6 +19,10 @@
 //! value behind a placeholder, so one would mean the text did not come from render), `$`, `;`,
 //! `--`, `/*`, a backslash, a `?` without digits, a non-ASCII byte outside quotes, an
 //! unterminated quote, and `LIMIT` not followed by a placeholder.
+
+use db_query::render::{check_filter, cmp_op_text, col_type, data_entity, push_col, push_ident, push_u64, usize_to_u64};
+use db_query::{Col, DbError, Dir, Filter, Rendered, Select, MAX_FILTER_DEPTH, MAX_PARAMS};
+use db_schema::{EntityDef, Schema, Value};
 
 #[derive(Drop, Clone, Copy, PartialEq, Eq)]
 pub enum TranslateError {
@@ -217,4 +224,203 @@ pub fn translate(sql: &str) -> Result<String, TranslateError> {
         Ok(s) => Ok(s),
         Err(_) => Err(TranslateError::Forbidden),
     }
+}
+
+// ---- typed Select renderer ----------------------------------------------------------------------
+
+#[total]
+fn push_pg_param(out: &mut Rendered, value: &Value) {
+    out.params.push(value.clone());
+    out.sql.push('$');
+    push_u64(&mut out.sql, usize_to_u64(out.params.len()));
+}
+
+#[total]
+fn emit_pg_junction(
+    def: &EntityDef,
+    parts: &[Filter],
+    joiner: &str,
+    empty: &str,
+    remaining: usize,
+    out: &mut Rendered,
+) -> Result<(), DbError> {
+    if remaining == 0 {
+        return Err(DbError::Misuse(String::from("filter nested too deep")));
+    }
+    if parts.is_empty() {
+        out.sql.push_str(empty);
+        return Ok(());
+    }
+    out.sql.push('(');
+    let mut first = true;
+    for part in parts.iter() {
+        if !first {
+            out.sql.push_str(joiner);
+        }
+        first = false;
+        emit_pg_filter(def, part, remaining - 1, out)?;
+    }
+    out.sql.push(')');
+    Ok(())
+}
+
+#[total]
+fn emit_pg_filter(
+    def: &EntityDef,
+    filter: &Filter,
+    remaining: usize,
+    out: &mut Rendered,
+) -> Result<(), DbError> {
+    if remaining == 0 {
+        return Err(DbError::Misuse(String::from("filter nested too deep")));
+    }
+    match filter {
+        Filter::All => out.sql.push_str("TRUE"),
+        Filter::Cmp { col, op, value } => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push(' ');
+            out.sql.push_str(cmp_op_text(*op));
+            out.sql.push(' ');
+            push_pg_param(out, value);
+            out.sql.push(')');
+        }
+        Filter::In { col, values } => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push_str(" IN (");
+            let mut first = true;
+            for value in values.iter() {
+                if !first {
+                    out.sql.push_str(", ");
+                }
+                first = false;
+                push_pg_param(out, value);
+            }
+            out.sql.push_str("))");
+        }
+        Filter::IsNull(col) => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push_str(" IS NULL)");
+        }
+        Filter::NotNull(col) => {
+            out.sql.push('(');
+            push_col(&mut out.sql, def, col);
+            out.sql.push_str(" IS NOT NULL)");
+        }
+        Filter::And(parts) => emit_pg_junction(def, parts, " AND ", "TRUE", remaining, out)?,
+        Filter::Or(parts) => emit_pg_junction(def, parts, " OR ", "FALSE", remaining, out)?,
+        Filter::Not(inner) => {
+            out.sql.push_str("(NOT ");
+            emit_pg_filter(def, inner, remaining - 1, out)?;
+            out.sql.push(')');
+        }
+    }
+    Ok(())
+}
+
+#[total]
+fn check_pg_select(def: &EntityDef, select: &Select) -> Result<(), DbError> {
+    let mut count: usize = 0;
+    check_filter(def, &select.filter, 0, &mut count)?;
+    for item in select.order.iter() {
+        if col_type(def, &item.0).is_none() {
+            return Err(DbError::Misuse(String::from("field index out of range")));
+        }
+    }
+    match select.limit {
+        Some(n) => {
+            if i64::try_from(n).is_err() {
+                return Err(DbError::Misuse(String::from("limit above i64::MAX")));
+            }
+        }
+        None => {}
+    }
+    if i64::try_from(select.offset).is_err() {
+        return Err(DbError::Misuse(String::from("offset above i64::MAX")));
+    }
+    match count.checked_add(2) {
+        Some(n) => {
+            if n > MAX_PARAMS {
+                return Err(DbError::Misuse(String::from("too many parameters")));
+            }
+            Ok(())
+        }
+        None => Err(DbError::Misuse(String::from("too many parameters"))),
+    }
+}
+
+/// Renders a validated `Select` directly to PostgreSQL SQL and bound parameters.
+///
+/// Provenance: `Col::Id` comes from the typed `db_query::Select` AST after `data_entity` and
+/// `check_pg_select` succeed (mirroring `db_query::render::statement_check` without cloning
+/// `select`), never from string matching. `db_schema` forbids any user field named `"id"`, and
+/// `pgddl::create_table` defines `"id"` as `BIGINT ... PRIMARY KEY` (`NOT NULL` and unique with
+/// B-tree index `"_pk_<entity>"`). Therefore `ORDER BY "id" ASC` and `ORDER BY "id" DESC` match
+/// PostgreSQL's primary-key index scan order without `NULLS FIRST` / `NULLS LAST` and need no
+/// trailing sort keys or tie-breaker. Every `Col::Field(_)` keeps SQLite-compatible
+/// `ASC NULLS FIRST` / `DESC NULLS LAST` ordering.
+#[total]
+pub fn select_text(schema: &Schema, select: &Select) -> Result<Rendered, DbError> {
+    let def = data_entity(schema, select.entity)?;
+    check_pg_select(def, select)?;
+    let mut out = Rendered { sql: String::new(), params: Vec::new() };
+    out.sql.push_str("SELECT \"id\"");
+    for field in def.fields.iter() {
+        out.sql.push_str(", ");
+        push_ident(&mut out.sql, &field.name);
+    }
+    out.sql.push_str(" FROM ");
+    push_ident(&mut out.sql, &def.name);
+    out.sql.push_str(" WHERE ");
+    emit_pg_filter(def, &select.filter, MAX_FILTER_DEPTH + 1, &mut out)?;
+    out.sql.push_str(" ORDER BY ");
+    let mut seen_id = false;
+    let mut first = true;
+    for item in select.order.iter() {
+        if !first {
+            out.sql.push_str(", ");
+        }
+        first = false;
+        match item.0 {
+            Col::Id => {
+                match item.1 {
+                    Dir::Asc => out.sql.push_str("\"id\" ASC"),
+                    Dir::Desc => out.sql.push_str("\"id\" DESC"),
+                }
+                seen_id = true;
+                break;
+            }
+            Col::Field(_) => {
+                push_col(&mut out.sql, def, &item.0);
+                match item.1 {
+                    Dir::Asc => out.sql.push_str(" ASC NULLS FIRST"),
+                    Dir::Desc => out.sql.push_str(" DESC NULLS LAST"),
+                }
+            }
+        }
+    }
+    if !seen_id {
+        if !first {
+            out.sql.push_str(", ");
+        }
+        out.sql.push_str("\"id\" ASC");
+    }
+    out.sql.push_str(" LIMIT NULLIF(");
+    let limit = match select.limit {
+        Some(n) => match i64::try_from(n) {
+            Ok(v) => v,
+            Err(_) => -1,
+        },
+        None => -1,
+    };
+    push_pg_param(&mut out, &Value::Int(limit));
+    out.sql.push_str(", -1) OFFSET ");
+    let offset = match i64::try_from(select.offset) {
+        Ok(v) => v,
+        Err(_) => 0,
+    };
+    push_pg_param(&mut out, &Value::Int(offset));
+    Ok(out)
 }

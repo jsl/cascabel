@@ -19,8 +19,9 @@
 //!   named sequence (`_seq_<entity>`). Ids are strictly monotonic and never reused after delete;
 //!   failed or rolled-back inserts advance the sequence, as standard PostgreSQL does.
 //!
-//! The only SQL texts sent are rendered from a `Statement` (db_query::render translated by
-//! db_postgres_wire::translate, or db_postgres_wire's DDL renderer), or the fixed texts below.
+//! The only SQL texts sent are rendered from a `Statement` (db_postgres_wire::select_text for
+//! Select, db_query::render translated by db_postgres_wire::translate for Count/Update/Delete,
+//! or db_postgres_wire's DDL renderer), or the fixed texts below.
 
 use db_query::{
     is_query, render, statement_check, Backend, Connection, DbError, OpenMode, Outcome, Statement, TxMode,
@@ -31,7 +32,7 @@ use db_postgres_wire::pgddl::{
     catalog_needed, ddl_texts, insert_text, lock_key, schema_texts, update_types, Catalog, CATALOG_SQL, META_GET_SQL,
     SCHEMA_PRESENT_SQL,
 };
-use db_postgres_wire::sql::translate;
+use db_postgres_wire::sql::{select_text, translate};
 use db_postgres_wire::value::{param_type, OID_INT8, OID_TEXT};
 
 use crate::config::PgConfig;
@@ -361,16 +362,23 @@ impl PgConn {
 
     /// The text of a query statement (MetaGet, Select, Count).
     fn query_step(schema: &Schema, statement: &Statement) -> Result<Step, DbError> {
-        if let Statement::MetaGet = statement {
-            return Ok(Step::fixed(META_GET_SQL));
+        match statement {
+            Statement::MetaGet => Ok(Step::fixed(META_GET_SQL)),
+            Statement::Select(select) => {
+                let rendered = select_text(schema, select)?;
+                let types = types_of(&rendered.params);
+                Ok(Step { sql: rendered.sql, params: rendered.params, types })
+            }
+            _ => {
+                let rendered = render(schema, statement)?;
+                let sql = match translate(&rendered.sql) {
+                    Ok(s) => s,
+                    Err(e) => return Err(DbError::Misuse(format!("rendered SQL refused by the Postgres translation: {}", e.code()))),
+                };
+                let types = types_of(&rendered.params);
+                Ok(Step { sql, params: rendered.params, types })
+            }
         }
-        let rendered = render(schema, statement)?;
-        let sql = match translate(&rendered.sql) {
-            Ok(s) => s,
-            Err(e) => return Err(DbError::Misuse(format!("rendered SQL refused by the Postgres translation: {}", e.code()))),
-        };
-        let types = types_of(&rendered.params);
-        Ok(Step { sql, params: rendered.params, types })
     }
 
     fn is_undefined_table(e: &PipeError) -> bool {

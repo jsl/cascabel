@@ -17,6 +17,19 @@ No axioms, no `proved = False`, no unproved modules. `proofs/` holds only loop i
 measures, the recursion size of `push_check`/`push_check_junction`, one list lemma
 (`cback_sizes`, the same proof as `db/query/proofs/Sizes.antt`), and the default tactic.
 
+## Ordered reads
+
+The verified wire build also passed on 2026-12-20 with the typed
+`sql::select_text` renderer. Its totality proof covers termination, checked
+arithmetic, indexing and callee preconditions. The shell uses this renderer
+for SELECT. It preserves explicit null placement for field keys and ends
+the order at the first unique, non-null ID key. This lets PostgreSQL use
+the primary-key index when its planner chooses that path.
+
+SQL and parameter equivalence are tested in `tests/select_order.rs`, including
+live ordered-row comparisons. The build does not prove SQL equivalence,
+a particular query plan, or the shell's behavior.
+
 ## Proved (verified build of `db_postgres_wire`, 2026-12-19)
 
 Command: `$CASCABEL_SCRATCH/gaps2/rb postgres-tls bz build //db/postgres:db_postgres_wire`

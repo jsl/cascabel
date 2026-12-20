@@ -47,7 +47,7 @@ pub use frame::{
 };
 pub use value::{bits_i64, column_oid, decode_value, encode_param, i64_bits, param_type, OID_BOOL, OID_BYTEA, OID_FLOAT8, OID_INT2, OID_INT4, OID_INT8, OID_TEXT, OID_UNKNOWN, OID_VARCHAR};
 pub use scram::{client_first, ScramClient, ScramError, ScramVerifier};
-pub use sql::{translate, TranslateError};
+pub use sql::{select_text, translate, TranslateError};
 pub use pgddl::{
     catalog_needed, ddl_texts, fk_name, insert_text, lock_key, pg_name_ok, pk_name, schema_texts, seq_name,
     update_types, Catalog, CATALOG_SQL, META_GET_SQL, META_INIT_SQL, META_PUT_SQL, PG_MAX_NAME_BYTES,

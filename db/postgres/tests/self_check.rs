@@ -37,6 +37,7 @@ use db_sqlite::MemBackend;
 
 mod evolve_checks;
 mod page;
+mod select_order;
 
 fn s(t: &str) -> String {
     t.to_string()
@@ -833,6 +834,9 @@ fn live(c: &mut Checks) -> bool {
     let mut m = Checks::new("migration");
     evolve_checks::live_checks(&mut m);
     c.absorb(m);
+    let mut so = Checks::new("select_order");
+    select_order::live_checks(&mut so);
+    c.absorb(so);
     true
 }
 
@@ -850,6 +854,7 @@ fn main() {
     fake_server_checks(&mut c);
     tls_checks(&mut c);
     evolve_checks::offline_checks(&mut c);
+    select_order::offline_checks(&mut c);
     let offline = c.count;
     if std::env::args().any(|a| a == "--page-fixture") {
         if offline_only { c.fail(s("--page-fixture needs a live database")); }

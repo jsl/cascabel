@@ -19,6 +19,16 @@ pgddl-push_check-size out def check = 2 * check_size check.now
 abbrev pub pgddl-push_check_junction-size {𝓁} : given.pgddl-push_check_junction-size-type {𝓁}
 pgddl-push_check_junction-size out def parts joiner empty = 2 * sizes parts.now + 1
 
+-- Typed Select emission: `emit_pg_filter` calls `emit_pg_junction` with the same `remaining`
+-- and `emit_pg_junction` calls `emit_pg_filter` with `remaining - 1` (after checking
+-- `remaining == 0`), so both measures strictly decrease at every recursive call.
+
+abbrev pub sql-emit_pg_filter-size {𝓁} : given.sql-emit_pg_filter-size-type {𝓁}
+sql-emit_pg_filter-size def filter remaining out = 2 * remaining + 1
+
+abbrev pub sql-emit_pg_junction-size {𝓁} : given.sql-emit_pg_junction-size-type {𝓁}
+sql-emit_pg_junction-size def parts joiner empty remaining out = 2 * remaining
+
 -- ---- Loops ----------------------------------------------------------------------------------
 
 abbrev pub pgddl-push_check_junction {𝓁} : given.pgddl-push_check_junction-given {𝓁, _}
