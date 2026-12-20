@@ -26,7 +26,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use shed::catalog::QueryResponse;
+use shed::catalog::{CatalogMode, QueryResponse};
 use tower_http::{set_header::SetResponseHeaderLayer, timeout::TimeoutLayer};
 
 use crate::queries::{
@@ -73,6 +73,8 @@ pub struct SearchArgs {
     pub impl_id: Option<String>,
     /// Include synthetic/fixture packages in search results (default: false, matching CLI).
     pub include_synthetic: Option<bool>,
+    /// Include yanked/unavailable historical releases in search results (default: false; never recommended for new locks).
+    pub include_unavailable: Option<bool>,
     /// Maximum results to return (1..=25, default: 20, matching CLI).
     pub limit: Option<u32>,
     /// Opaque pagination cursor from a previous search response.
@@ -212,8 +214,10 @@ impl ShedMcpServer {
                     "proof_scope": {
                         "approved_for_use": false,
                         "authorizes_publish": false,
-                        "signed": false,
-                        "claims_verified": false
+                        "claims_verified": false,
+                        "origin_authenticated": self.snapshot.validation.origin_authenticated,
+                        "origin_trust_root": self.snapshot.validation.origin_trust_root,
+                        "signed": false
                     },
                     "data": Value::Null
                 });
@@ -251,6 +255,7 @@ impl ShedMcpServer {
                 target_platform: args.target_platform,
                 impl_id: args.impl_id,
                 include_synthetic: args.include_synthetic,
+                include_unavailable: args.include_unavailable,
                 limit: args.limit,
                 cursor: args.cursor,
             },
@@ -370,8 +375,15 @@ impl ServerHandler for ShedMcpServer {
 #[derive(Clone)]
 struct HealthState {
     snapshot_sha256: String,
-    catalog_mode: &'static str,
+    catalog_mode: CatalogMode,
     admission_authoritative: bool,
+    evidence_graph_verified: bool,
+    origin_authenticated: bool,
+    origin_trust_root: &'static str,
+    trust_root_note: &'static str,
+    package_count: usize,
+    active_package_count: usize,
+    empty_catalog: bool,
 }
 
 async fn healthz(State(state): State<HealthState>) -> impl IntoResponse {
@@ -379,9 +391,59 @@ async fn healthz(State(state): State<HealthState>) -> impl IntoResponse {
         StatusCode::OK,
         Json(json!({
             "status": "ok",
-            "catalog_mode": state.catalog_mode,
+            "catalog_mode": state.catalog_mode.as_str(),
             "admission_authoritative": state.admission_authoritative,
-            "snapshot_sha256": state.snapshot_sha256
+            "snapshot_sha256": state.snapshot_sha256,
+            "evidence_graph_verified": state.evidence_graph_verified,
+            "origin_authenticated": state.origin_authenticated,
+            "origin_trust_root": state.origin_trust_root,
+            "trust_root_note": state.trust_root_note,
+            "package_count": state.package_count,
+            "active_package_count": state.active_package_count,
+            "empty_catalog": state.empty_catalog
+        })),
+    )
+}
+
+async fn readyz(State(state): State<HealthState>) -> impl IntoResponse {
+    let (code, ready, reason) = if !state.evidence_graph_verified {
+        (StatusCode::SERVICE_UNAVAILABLE, false, "validation_failed")
+    } else if state.catalog_mode == CatalogMode::PublicDeployed {
+        if state.empty_catalog {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                false,
+                "empty_public_catalog",
+            )
+        } else if state.active_package_count == 0 {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                false,
+                "no_active_public_packages",
+            )
+        } else {
+            (StatusCode::OK, true, "ok")
+        }
+    } else {
+        (StatusCode::OK, true, "ok")
+    };
+
+    (
+        code,
+        Json(json!({
+            "status": if ready { "ready" } else { "not_ready" },
+            "ready": ready,
+            "reason": reason,
+            "catalog_mode": state.catalog_mode.as_str(),
+            "admission_authoritative": state.admission_authoritative,
+            "snapshot_sha256": state.snapshot_sha256,
+            "evidence_graph_verified": state.evidence_graph_verified,
+            "origin_authenticated": state.origin_authenticated,
+            "origin_trust_root": state.origin_trust_root,
+            "trust_root_note": state.trust_root_note,
+            "package_count": state.package_count,
+            "active_package_count": state.active_package_count,
+            "empty_catalog": state.empty_catalog
         })),
     )
 }
@@ -405,13 +467,21 @@ pub fn build_router(snapshot: Arc<LoadedSnapshot>, options: ServerOptions) -> Ro
 
     let health_state = HealthState {
         snapshot_sha256: snapshot.sha256.clone(),
-        catalog_mode: snapshot.snapshot.catalog_mode.as_str(),
+        catalog_mode: snapshot.snapshot.catalog_mode,
         admission_authoritative: snapshot.snapshot.catalog_mode.admission_authoritative(),
+        evidence_graph_verified: snapshot.validation.evidence_graph_verified,
+        origin_authenticated: snapshot.validation.origin_authenticated,
+        origin_trust_root: snapshot.validation.origin_trust_root,
+        trust_root_note: snapshot.validation.trust_root_note,
+        package_count: snapshot.validation.package_count,
+        active_package_count: snapshot.validation.active_package_count,
+        empty_catalog: snapshot.validation.empty_catalog,
     };
 
     Router::new()
         .nest_service("/mcp", service)
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .with_state(health_state)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,

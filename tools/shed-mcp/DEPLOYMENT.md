@@ -1,6 +1,6 @@
 # Deployment Note: `shed-mcp` (`https://mcp.shedpkg.dev/mcp`)
 
-Status: Local prototype for evaluation. Before hosting, check every admission and verdict reference against its source evidence and verify the complete dependency graph. The current loader checks snapshot structure and required fields. It does not independently establish the provenance of a supplied snapshot.
+Status: Local prototype for evaluation. The loader validates structural, referential, review-level, and closed-graph integrity of the supplied snapshot offline (`evidence_graph_verified: true`). It does **not** authenticate snapshot origin (`origin_authenticated: false`); cryptographic origin authentication (such as a signed snapshot, TUF metadata, or a transparency log) remains an external trust root enforced at publication and deployment.
 
 ## Service Profile
 
@@ -13,7 +13,9 @@ Status: Local prototype for evaluation. Before hosting, check every admission an
 - **Session state:** None (`NeverSessionManager`, `legacy_session_mode = false`).
 - **Response mode:** `application/json` primary (`with_json_response(true)`), `with_sse_keep_alive(None)`. `GET /mcp` and `DELETE /mcp` return `405 Method Not Allowed`.
 - **Bounds:** `16 KiB` streaming request body limit (`413`), `64 KiB` serialized JSON response cap, `5s` handler timeout, strict `Host` and `Origin` allowlists.
-- **Health endpoint:** `GET /healthz` returns `{"status":"ok","catalog_mode":"...","admission_authoritative":...,"snapshot_sha256":"<64-hex>"}`.
+- **Health & readiness endpoints:**
+  - `GET /healthz` returns `200 OK` (liveness) with `catalog_mode`, `admission_authoritative`, `snapshot_sha256`, `evidence_graph_verified`, `origin_authenticated` (`false`), `origin_trust_root`, `trust_root_note`, `package_count`, `active_package_count`, and `empty_catalog`.
+  - `GET /readyz` returns `200 OK` only after successful validation and, in `public-deployed` mode, when at least one `active` admitted release exists. Empty public snapshots return `503 Service Unavailable` with `reason: "empty_public_catalog"`; all-yanked/unavailable catalogs return `503` with `reason: "no_active_public_packages"`.
 
 ## Architecture Comparison: API Gateway + AWS Lambda vs Small Persistent Service
 

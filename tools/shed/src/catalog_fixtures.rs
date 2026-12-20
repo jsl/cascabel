@@ -13,12 +13,12 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::{
-    AxiomInventory, CapabilityDef, CatalogMode, CatalogSnapshot, CheckedExample,
-    CompilerImplementation, DependencyEdge, EvidenceSummary, ImplClassification, ImplVerdictRecord,
-    LicenseInfo, MaintainerInfo, OptionalAttributes, PackageCapabilities, PackageRelease,
-    PrivateHelper, PublicExport, ReviewLevel, SourceEvidenceRef, SourcePin, UnsupportedCapability,
-    VerdictSet, VerdictState, ALLOWED_REVIEW_LEVEL_LABELS, CATALOG_SNAPSHOT_KIND,
-    CATALOG_SNAPSHOT_SCHEMA,
+    compute_private_helper_digest, AxiomInventory, CapabilityDef, CatalogMode, CatalogSnapshot,
+    CheckedExample, CompilerImplementation, DependencyEdge, EvidenceSummary, ImplClassification,
+    ImplVerdictRecord, LicenseInfo, MaintainerInfo, OptionalAttributes, PackageCapabilities,
+    PackageRelease, PrivateHelper, PublicExport, ReleaseAvailability, ReviewLevel,
+    SourceEvidenceRef, SourcePin, UnsupportedCapability, VerdictSet, VerdictState,
+    ALLOWED_REVIEW_LEVEL_LABELS, CATALOG_SNAPSHOT_KIND, CATALOG_SNAPSHOT_SCHEMA,
 };
 use crate::sha256::sha256_hex;
 
@@ -45,6 +45,8 @@ fn reference_impl() -> CompilerImplementation {
             "--mode=bazel-libraries".to_string(),
         ],
         build_rules_id: "rattle-bazel@3237c1496bb7/rules.bzl".to_string(),
+        rules_digest: None,
+        assumptions_digest: None,
         synthetic: false,
     }
 }
@@ -65,6 +67,8 @@ fn synthetic_alt_impl() -> CompilerImplementation {
         checker_id: None,
         flags: vec!["--compile-only".to_string(), "--no-proofs".to_string()],
         build_rules_id: "synth-rules@0.1.0".to_string(),
+        rules_digest: None,
+        assumptions_digest: None,
         synthetic: true,
     }
 }
@@ -93,6 +97,8 @@ fn verdict_record(
         checker_id: imp.checker_id.clone(),
         flags: imp.flags.clone(),
         build_rules_id: imp.build_rules_id.clone(),
+        rules_digest: imp.rules_digest.clone(),
+        assumptions_digest: imp.assumptions_digest.clone(),
         synthetic: imp.synthetic,
         verdicts,
         verdict_notes,
@@ -118,6 +124,42 @@ fn build_mini_report_release(
     synth_imp: &CompilerImplementation,
 ) -> PackageRelease {
     let shared_contract_digest = sha256_hex(b"pub fn combined_report(v: u64) -> u64");
+    let helpers = vec![
+        PrivateHelper {
+            name: "shared_fmt".to_string(),
+            crate_name: "demo_shared_fmt".to_string(),
+            source_root: "crates/shared_fmt/src/lib.rt".to_string(),
+            content_sha256: sha256_hex(shared_fmt_body),
+            used_by: vec!["report".to_string()],
+            unused: false,
+        },
+        PrivateHelper {
+            name: "csv_row".to_string(),
+            crate_name: "demo_csv_row".to_string(),
+            source_root: "crates/csv_row/src/lib.rt".to_string(),
+            content_sha256: sha256_hex(b"pub fn fmt_row(v: u64) -> u64 { v + 3 }"),
+            used_by: vec!["report".to_string()],
+            unused: false,
+        },
+        PrivateHelper {
+            name: "summary_line".to_string(),
+            crate_name: "demo_summary_line".to_string(),
+            source_root: "crates/summary_line/src/lib.rt".to_string(),
+            content_sha256: sha256_hex(b"pub fn fmt_summary(v: u64) -> u64 { v + 5 }"),
+            used_by: vec!["report".to_string()],
+            unused: false,
+        },
+        PrivateHelper {
+            name: "unused_audit".to_string(),
+            crate_name: "demo_unused_audit".to_string(),
+            source_root: "crates/unused_audit/src/lib.rt".to_string(),
+            content_sha256: sha256_hex(b"pub fn audit_tag() -> u64 { 0 }"),
+            used_by: Vec::new(),
+            unused: true,
+        },
+    ];
+    let helpers_digest = compute_private_helper_digest(&helpers);
+    let helpers_count = helpers.len() as u32;
     PackageRelease {
         package_id: "demo/mini-report".to_string(),
         version: version.to_string(),
@@ -125,6 +167,8 @@ fn build_mini_report_release(
             .to_string(),
         admitted: false,
         listed: false,
+        availability: ReleaseAvailability::Active,
+        availability_reason: None,
         demo_visible: true,
         synthetic: true,
         fixture: true,
@@ -139,8 +183,10 @@ fn build_mini_report_release(
             } else {
                 "1111111111111111111111111111111111111111".to_string()
             },
+            tree_sha256: None,
             subdir: "demo/mini-report".to_string(),
             archive_sha256: Some(archive_sha256.to_string()),
+            closure_sha256: None,
             lockfile_sha256: Some(sha256_hex(format!("demo-mini-report-lock-{}", version).as_bytes())),
             contract_lock_sha256: Some(shared_contract_digest.clone()),
             contract_lock_status: "synthetic-fixture".to_string(),
@@ -168,7 +214,7 @@ fn build_mini_report_release(
             },
         },
         multi_crate: true,
-        default_export: "report".to_string(),
+        default_export: Some("report".to_string()),
         public_exports: vec![PublicExport {
             name: "report".to_string(),
             crate_name: "demo_mini_report".to_string(),
@@ -178,40 +224,9 @@ fn build_mini_report_release(
             api_symbols: vec!["combined_report".to_string()],
             public_contract_digest: Some(shared_contract_digest),
         }],
-        private_helpers: vec![
-            PrivateHelper {
-                name: "shared_fmt".to_string(),
-                crate_name: "demo_shared_fmt".to_string(),
-                source_root: "crates/shared_fmt/src/lib.rt".to_string(),
-                content_sha256: sha256_hex(shared_fmt_body),
-                used_by: vec!["report".to_string()],
-                unused: false,
-            },
-            PrivateHelper {
-                name: "csv_row".to_string(),
-                crate_name: "demo_csv_row".to_string(),
-                source_root: "crates/csv_row/src/lib.rt".to_string(),
-                content_sha256: sha256_hex(b"pub fn fmt_row(v: u64) -> u64 { v + 3 }"),
-                used_by: vec!["report".to_string()],
-                unused: false,
-            },
-            PrivateHelper {
-                name: "summary_line".to_string(),
-                crate_name: "demo_summary_line".to_string(),
-                source_root: "crates/summary_line/src/lib.rt".to_string(),
-                content_sha256: sha256_hex(b"pub fn fmt_summary(v: u64) -> u64 { v + 5 }"),
-                used_by: vec!["report".to_string()],
-                unused: false,
-            },
-            PrivateHelper {
-                name: "unused_audit".to_string(),
-                crate_name: "demo_unused_audit".to_string(),
-                source_root: "crates/unused_audit/src/lib.rt".to_string(),
-                content_sha256: sha256_hex(b"pub fn audit_tag() -> u64 { 0 }"),
-                used_by: Vec::new(),
-                unused: true,
-            },
-        ],
+        private_helpers: helpers,
+        private_helper_count: helpers_count,
+        private_helper_digest: helpers_digest,
         capabilities: PackageCapabilities {
             supported: vec!["report-summary".to_string()],
             unsupported: Vec::new(),
@@ -316,6 +331,8 @@ pub fn builtin_catalog_snapshot() -> CatalogSnapshot {
         summary: "RFC 4180 delimited writer/export only (no CSV parser or import API).".to_string(),
         admitted: false,
         listed: false,
+        availability: ReleaseAvailability::Active,
+        availability_reason: None,
         demo_visible: true,
         synthetic: false,
         fixture: true,
@@ -326,10 +343,12 @@ pub fn builtin_catalog_snapshot() -> CatalogSnapshot {
         source_pin: SourcePin {
             repository_url: "https://github.com/jsl/cascabel".to_string(),
             revision: "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16".to_string(),
+            tree_sha256: None,
             subdir: "csv".to_string(),
             archive_sha256: Some(
                 "f73691f12fb7144f40acd261f1b3ff590a4d14f8e89ff196423835e5ac36069e".to_string(),
             ),
+            closure_sha256: None,
             lockfile_sha256: Some(
                 "dc87f36f8f9c02a4b62bc05f0a23a9bb961644e554c86fabeef13de0383f0da5".to_string(),
             ),
@@ -356,7 +375,7 @@ pub fn builtin_catalog_snapshot() -> CatalogSnapshot {
             },
         },
         multi_crate: false,
-        default_export: "cascabel_csv".to_string(),
+        default_export: Some("cascabel_csv".to_string()),
         public_exports: vec![PublicExport {
             name: "csv".to_string(),
             crate_name: "cascabel_csv".to_string(),
@@ -377,6 +396,8 @@ pub fn builtin_catalog_snapshot() -> CatalogSnapshot {
             ),
         }],
         private_helpers: Vec::new(),
+        private_helper_count: 0,
+        private_helper_digest: None,
         capabilities: PackageCapabilities {
             supported: vec!["csv-export".to_string()],
             unsupported: vec![UnsupportedCapability {
@@ -498,6 +519,8 @@ fn main() {\n\
         summary: "Exact fixed-point decimal and money arithmetic (no floats).".to_string(),
         admitted: false,
         listed: false,
+        availability: ReleaseAvailability::Active,
+        availability_reason: None,
         demo_visible: true,
         synthetic: false,
         fixture: true,
@@ -508,8 +531,10 @@ fn main() {\n\
         source_pin: SourcePin {
             repository_url: "https://github.com/jsl/cascabel".to_string(),
             revision: "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16".to_string(),
+            tree_sha256: None,
             subdir: "money".to_string(),
             archive_sha256: None,
+            closure_sha256: None,
             lockfile_sha256: Some(
                 "2703bdfd00000000000000000000000000000000000000000000000000000000".to_string(),
             ),
@@ -536,7 +561,7 @@ fn main() {\n\
             },
         },
         multi_crate: false,
-        default_export: "cascabel_money".to_string(),
+        default_export: Some("cascabel_money".to_string()),
         public_exports: vec![PublicExport {
             name: "money".to_string(),
             crate_name: "cascabel_money".to_string(),
@@ -557,6 +582,8 @@ fn main() {\n\
             ),
         }],
         private_helpers: Vec::new(),
+        private_helper_count: 0,
+        private_helper_digest: None,
         capabilities: PackageCapabilities {
             supported: vec!["money-exact".to_string()],
             unsupported: Vec::new(),
@@ -665,6 +692,8 @@ fn main() {\n\
         summary: "XLSX workbook export from declared sheets (strict check blocked pending dependency review).".to_string(),
         admitted: false,
         listed: false,
+        availability: ReleaseAvailability::Active,
+        availability_reason: None,
         demo_visible: true,
         synthetic: false,
         fixture: true,
@@ -675,8 +704,10 @@ fn main() {\n\
         source_pin: SourcePin {
             repository_url: "https://github.com/jsl/cascabel".to_string(),
             revision: "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16".to_string(),
+            tree_sha256: None,
             subdir: "xlsx".to_string(),
             archive_sha256: None,
+            closure_sha256: None,
             lockfile_sha256: Some(
                 "8746b40300000000000000000000000000000000000000000000000000000000".to_string(),
             ),
@@ -703,7 +734,7 @@ fn main() {\n\
             },
         },
         multi_crate: false,
-        default_export: "cascabel_xlsx".to_string(),
+        default_export: Some("cascabel_xlsx".to_string()),
         public_exports: vec![PublicExport {
             name: "xlsx".to_string(),
             crate_name: "cascabel_xlsx".to_string(),
@@ -721,6 +752,8 @@ fn main() {\n\
             ),
         }],
         private_helpers: Vec::new(),
+        private_helper_count: 0,
+        private_helper_digest: None,
         capabilities: PackageCapabilities {
             supported: vec!["spreadsheet-export".to_string()],
             unsupported: Vec::new(),
@@ -735,11 +768,15 @@ fn main() {\n\
                 package_id: "shed/civil".to_string(),
                 version: "0.1.0".to_string(),
                 source: "workspace".to_string(),
+                selected_export: None,
+                targets: Vec::new(),
             },
             DependencyEdge {
                 package_id: "shed/money".to_string(),
                 version: "0.1.0".to_string(),
                 source: "workspace".to_string(),
+                selected_export: None,
+                targets: Vec::new(),
             },
         ],
         examples: Vec::new(),
@@ -806,6 +843,8 @@ fn main() {\n\
         summary: "INTERNAL CANDIDATE ONLY (unreviewed calendar/date crate).".to_string(),
         admitted: false,
         listed: false,
+        availability: ReleaseAvailability::Active,
+        availability_reason: None,
         demo_visible: false,
         synthetic: false,
         fixture: true,
@@ -816,8 +855,10 @@ fn main() {\n\
         source_pin: SourcePin {
             repository_url: "https://github.com/jsl/cascabel".to_string(),
             revision: "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16".to_string(),
+            tree_sha256: None,
             subdir: "civil".to_string(),
             archive_sha256: None,
+            closure_sha256: None,
             lockfile_sha256: None,
             contract_lock_sha256: None,
             contract_lock_status: "candidate-unreviewed".to_string(),
@@ -840,9 +881,11 @@ fn main() {\n\
             },
         },
         multi_crate: false,
-        default_export: "cascabel_civil".to_string(),
+        default_export: Some("cascabel_civil".to_string()),
         public_exports: Vec::new(),
         private_helpers: Vec::new(),
+        private_helper_count: 0,
+        private_helper_digest: None,
         capabilities: PackageCapabilities {
             supported: Vec::new(),
             unsupported: Vec::new(),
@@ -890,6 +933,7 @@ fn main() {\n\
             .iter()
             .map(|s| (*s).to_string())
             .collect(),
+        evidence_records: Vec::new(),
         source_evidence: vec![
             SourceEvidenceRef {
                 evidence_id: "writer.json".to_string(),

@@ -711,6 +711,7 @@ fn review_nb_regression_money_bytes_impl_diff_validation_and_platform_gap() {
             target_platform: Some("x86_64-linux".into()),
             impl_id: Some("unknown/impl@9.9.9".into()),
             include_synthetic: false,
+            include_unavailable: false,
             limit: None,
             cursor: None,
         },
@@ -793,14 +794,27 @@ fn demo_and_public_admission_are_strictly_separated() {
     assert!(public_proj.source_evidence.iter().all(|e| !e.synthetic));
     assert!(public_proj.validate().is_ok());
 
-    // Build a minimal valid PublicDeployed snapshot to test every rejection rule.
+    // Build a minimal valid PublicDeployed snapshot to test every rejection rule
+    // (strictly synthetic test fixture data, never emitted in production).
+    let rules_digest = "a".repeat(64);
+    let assumptions_digest = "b".repeat(64);
+    let tree_sha = "c".repeat(64);
+    let closure_sha = "d".repeat(64);
+
     let mut valid_pub = public_proj.clone();
+    let mut ref_imp = demo.find_implementation(REFERENCE_IMPL_ID).unwrap().clone();
+    ref_imp.rules_digest = Some(rules_digest.clone());
+    ref_imp.assumptions_digest = Some(assumptions_digest.clone());
+    valid_pub.reference_impl_id = ref_imp.impl_id.clone();
+    valid_pub.implementations = vec![ref_imp.clone()];
+
     let mut admitted_pkg = demo
         .packages
         .iter()
         .find(|p| p.package_id == "shed/csv")
         .unwrap()
         .clone();
+    admitted_pkg.package_id = "acme/sample-csv".into();
     admitted_pkg.admitted = true;
     admitted_pkg.listed = true;
     admitted_pkg.demo_visible = false;
@@ -808,17 +822,57 @@ fn demo_and_public_admission_are_strictly_separated() {
     admitted_pkg.synthetic = false;
     admitted_pkg.review_level = Some(ReviewLevel::Tested);
     admitted_pkg.illustrative_review_level = None;
-    admitted_pkg.admission_evidence_ref = Some("review/2026-csv-001".into());
+    admitted_pkg.admission_evidence_ref = Some("ev-test-adm".into());
     admitted_pkg.attributes.maintainer.consent_recorded = true;
+    admitted_pkg.source_pin.tree_sha256 = Some(tree_sha.clone());
+    admitted_pkg.source_pin.closure_sha256 = Some(closure_sha.clone());
+    let archive_sha = admitted_pkg.source_pin.archive_sha256.clone().unwrap();
+    admitted_pkg.evidence_summary.evidence_refs = vec!["ev-test-build".into(), "ev-test-ai".into()];
     admitted_pkg.implementations.retain(|r| !r.synthetic);
+    admitted_pkg.implementations[0].rules_digest = Some(rules_digest.clone());
+    admitted_pkg.implementations[0].assumptions_digest = Some(assumptions_digest.clone());
+    admitted_pkg.implementations[0].verdicts.run = VerdictState::Pass;
+    admitted_pkg.implementations[0].verdicts.contract_check = VerdictState::Untested;
+    admitted_pkg.implementations[0].evidence_refs = vec!["ev-test-build".into()];
     admitted_pkg.examples.retain(|e| !e.synthetic);
+
+    let make_ev = |id: &str, kind: shed::catalog::EvidenceKind, with_impl: bool| {
+        shed::catalog::EvidenceRecord {
+            evidence_id: id.into(),
+            kind,
+            package_id: admitted_pkg.package_id.clone(),
+            version: admitted_pkg.version.clone(),
+            source_pin_revision: admitted_pkg.source_pin.revision.clone(),
+            source_pin_tree_sha256: tree_sha.clone(),
+            source_pin_subdir: admitted_pkg.source_pin.subdir.clone(),
+            archive_sha256: archive_sha.clone(),
+            closure_sha256: closure_sha.clone(),
+            impl_id: if with_impl { Some(ref_imp.impl_id.clone()) } else { None },
+            impl_revision: if with_impl { Some(ref_imp.revision.clone()) } else { None },
+            impl_binary_sha256: if with_impl { Some(ref_imp.binary_sha256.clone()) } else { None },
+            impl_flags: if with_impl { ref_imp.flags.clone() } else { Vec::new() },
+            rules_digest: if with_impl { Some(rules_digest.clone()) } else { None },
+            assumptions_digest: if with_impl { Some(assumptions_digest.clone()) } else { None },
+            target_triple: if with_impl { Some(ref_imp.target_triple.clone()) } else { None },
+            checker_id: None,
+            checker_version: None,
+            result: VerdictState::Pass,
+            digest_sha256: "e".repeat(64),
+            synthetic: false,
+        }
+    };
+    valid_pub.evidence_records = vec![
+        make_ev("ev-test-adm", shed::catalog::EvidenceKind::HumanAdmission, false),
+        make_ev("ev-test-build", shed::catalog::EvidenceKind::BuildTest, true),
+        make_ev("ev-test-ai", shed::catalog::EvidenceKind::AiReview, false),
+    ];
     valid_pub.packages.push(admitted_pkg);
-    assert!(valid_pub.validate().is_ok());
+    assert!(valid_pub.validate().is_ok(), "{:?}", valid_pub.validate());
 
     let q_pub = query_inspect(
         &valid_pub,
         &InspectQuery {
-            package_id: "shed/csv".into(),
+            package_id: "acme/sample-csv".into(),
             version: Some("0.1.0".into()),
             include_synthetic: false,
         },
@@ -886,6 +940,8 @@ fn cli_catalog_help_is_concise_and_subcommand_specific() {
         "explain",
         "corpus",
         "export-snapshot",
+        "build-snapshot",
+        "validate-snapshot",
     ];
     let mut seen = std::collections::BTreeSet::new();
     for sub in subcommands {

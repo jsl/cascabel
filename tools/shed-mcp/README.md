@@ -38,7 +38,11 @@ cargo run --locked --offline -- --demo --bind 127.0.0.1:39246
 `--mode public` is the default and **fails closed**:
 
 - Starting `shed-mcp` without `--demo` and without `--snapshot <path>` exits non-zero.
-- Passing a `fixture-demo` snapshot, a file with unknown fields, or a snapshot containing synthetic, fixture, unadmitted, unlisted, unconsented, or un-evidenced records exits non-zero.
+- Passing a `fixture-demo` snapshot, a file with unknown or duplicate fields, or a snapshot containing synthetic, fixture, unadmitted, unlisted, unconsented, private-helper-leaking, or un-evidenced records exits non-zero.
+- Every public admission (`admission_evidence_ref`) and compatibility verdict (`evidence_refs`) must resolve to structured `evidence_records` matching exact package, version, source pin (`revision`, `tree_sha256`, `subdir`), `archive_sha256`, transitive `closure_sha256`, toolchain identity (`impl_id`, `revision`, `binary_sha256`, `flags`, `rules_digest`, `assumptions_digest`), and `target_triple`.
+- Public snapshots must form a closed dependency and export graph (no orphan, candidate, yanked/unavailable edge from an active release, ambiguous export, cyclic, or mismatched-platform edges).
+- Private helper crate names and internal paths are stripped from public projections, leaving only `private_helper_count`, opaque `private_helper_digest`, and `source_pin.closure_sha256`.
+- Local filesystem paths, `file://` URIs, Windows drive paths, and demo/internal markers are rejected across all public fields, including top-level `source_evidence` and `examples`.
 
 ```sh
 shed-mcp --mode public \
@@ -51,8 +55,25 @@ shed-mcp --mode public \
 In public mode:
 
 - Every response includes `"catalog_mode": "public-deployed"` and `"admission_authoritative": true`.
-- Every release must have `admitted: true`, `listed: true`, `fixture: false`, `synthetic: false`, `consent_recorded: true`, a non-null `review_level`, `illustrative_review_level: null`, and explicit `admission_evidence_ref` plus non-empty `evidence_refs`.
-- Unknown JSON fields are rejected at every object level when parsing external snapshots.
+- Every release must have `admitted: true`, `listed: true`, `demo_visible: false`, `fixture: false`, `synthetic: false`, `consent_recorded: true`, a non-null `review_level`, `illustrative_review_level: null`, explicit `admission_evidence_ref`, non-empty `evidence_refs`, and complete `source_pin` digests (`tree_sha256`, `archive_sha256`, `closure_sha256`).
+- Review levels are cross-checked against recorded evidence: `Listed` requires passing source/authorship/license and human admission; `Tested` requires passing build, tests, AI review, and human admission; `Proved` additionally requires a passing contract proof with non-empty `checker_id` and `checker_version`.
+- Availability (`active`, `yanked`, `unavailable`) is separate from historical evidence: historical releases remain inspectable while `available_for_new_locks` is `false` and default `search` omits them (opt in via `include_unavailable: true`).
+- Unknown JSON fields and duplicate object keys are rejected at every level using the shared `shed::catalog_io` parser.
+
+### Trust-root separation
+
+Offline validation checks **evidence-graph integrity** (`evidence_graph_verified: true`) — structural correctness, referential integrity, exact digest matching, review-level consistency, and closed-graph rules.
+
+It does **not** perform cryptographic **origin authentication** (`origin_authenticated: false`). Authenticating who published a snapshot (for example via detached signatures, TUF metadata, or a transparency log) remains an external trust root enforced at publication and deployment time. Both `/healthz`, `/readyz`, and `shed catalog validate-snapshot` expose these fields explicitly alongside `origin_trust_root` and `trust_root_note`, and tool responses include `proof_scope.origin_authenticated: false`.
+
+### Deterministic snapshot builder & validator
+
+```sh
+shed catalog build-snapshot --input ./catalog-input --output ./snapshot.json --mode public
+shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
+```
+
+Empty real input directories stay empty (`packages: []`, `empty_catalog: true`) without inventing releases, reviews, consent, signatures, or approvals.
 
 ## Synthetic records (`include_synthetic`)
 
@@ -64,11 +85,14 @@ All 7 tools omit synthetic packages, implementations, verdicts, and examples by 
 
 ## Client quickstart
 
-1. Check health and snapshot metadata:
+1. Check liveness (`/healthz`), readiness (`/readyz`), and snapshot metadata:
 
 ```sh
 curl -s http://127.0.0.1:39246/healthz
+curl -s http://127.0.0.1:39246/readyz
 ```
+
+`/healthz` reports process liveness with `evidence_graph_verified`, `origin_authenticated`, and snapshot counts. `/readyz` returns `200 OK` only after successful validation and, in public mode, when at least one active admitted release exists; an empty valid public snapshot (`0` packages) returns `503 Service Unavailable` with `"reason": "empty_public_catalog"`.
 
 2. Initialize an MCP session (`POST /mcp`, stateless, no `Mcp-Session-Id`):
 

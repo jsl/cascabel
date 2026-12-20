@@ -1,0 +1,1496 @@
+//! Deterministic offline catalog snapshot parser, canonicalizer, validator, and builder.
+//!
+//! Shared directly between the `shed` CLI and `tools/shed-mcp` so both enforce the exact
+//! same strict JSON schema checks (zero unknown fields, zero duplicate object keys) and
+//! `CatalogSnapshot::validate` evidence-graph and closed-graph rules.
+//!
+//! Uses zero external crates beyond `std` and `crate::sha256`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::catalog::{
+    compute_private_helper_digest, render_snapshot_json, validate_review_level_label,
+    AxiomInventory, CapabilityDef, CatalogMode, CatalogSnapshot, CheckedExample,
+    CompilerImplementation, DependencyEdge, EvidenceKind, EvidenceRecord, EvidenceSummary,
+    ImplClassification, ImplVerdictRecord, JsonValue, LicenseInfo, MaintainerInfo,
+    OptionalAttributes, PackageCapabilities, PackageRelease, PrivateHelper, PublicExport,
+    ReleaseAvailability, SnapshotValidationReport, SourceEvidenceRef, SourcePin,
+    UnsupportedCapability, VerdictSet, VerdictState, ALLOWED_REVIEW_LEVEL_LABELS,
+    CATALOG_SNAPSHOT_KIND, CATALOG_SNAPSHOT_SCHEMA, ORIGIN_TRUST_ROOT, ORIGIN_TRUST_ROOT_NOTE,
+};
+use crate::sha256::sha256_hex;
+
+/// Output of the deterministic offline snapshot builder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltSnapshot {
+    pub snapshot: CatalogSnapshot,
+    pub canonical_json: String,
+    pub snapshot_sha256: String,
+    pub report: SnapshotValidationReport,
+}
+
+// ============================================================================
+// Strict Minimal JSON Parser (zero external deps, rejects duplicate keys)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq)]
+enum RawJson {
+    Null,
+    Bool(bool),
+    UInt(u64),
+    NegInt(i64),
+    Float,
+    Str(String),
+    Arr(Vec<RawJson>),
+    Obj(BTreeMap<String, RawJson>),
+}
+
+const MAX_JSON_DEPTH: usize = 64;
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+            depth: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+
+    fn parse_root(&mut self) -> Result<RawJson, String> {
+        let v = self.parse_value()?;
+        self.skip_ws();
+        if self.pos != self.bytes.len() {
+            return Err(format!("trailing bytes in JSON at offset {}", self.pos));
+        }
+        Ok(v)
+    }
+
+    fn parse_value(&mut self) -> Result<RawJson, String> {
+        self.skip_ws();
+        if self.depth > MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeded".to_string());
+        }
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err("unexpected EOF in JSON".to_string());
+        };
+        match b {
+            b'n' => {
+                self.expect_lit(b"null")?;
+                Ok(RawJson::Null)
+            }
+            b't' => {
+                self.expect_lit(b"true")?;
+                Ok(RawJson::Bool(true))
+            }
+            b'f' => {
+                self.expect_lit(b"false")?;
+                Ok(RawJson::Bool(false))
+            }
+            b'"' => Ok(RawJson::Str(self.parse_string()?)),
+            b'[' => self.parse_array(),
+            b'{' => self.parse_object(),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => Err(format!(
+                "unexpected byte '{}' at JSON offset {}",
+                b as char, self.pos
+            )),
+        }
+    }
+
+    fn expect_lit(&mut self, lit: &[u8]) -> Result<(), String> {
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err(format!(
+                "invalid literal at JSON offset {}",
+                self.pos
+            ))
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or_else(|| format!("truncated unicode escape at offset {}", self.pos))?;
+        let s = std::str::from_utf8(slice)
+            .map_err(|_| format!("invalid unicode escape at offset {}", self.pos))?;
+        let code = u16::from_str_radix(s, 16)
+            .map_err(|_| format!("invalid hex in unicode escape at offset {}", self.pos))?;
+        self.pos += 4;
+        Ok(code)
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return Err(format!("expected '\"' at offset {}", self.pos));
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let Some(&esc) = self.bytes.get(self.pos) else {
+                        return Err("unterminated escape sequence in JSON string".to_string());
+                    };
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                    return Err("unpaired high surrogate in JSON string".to_string());
+                                }
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err("invalid low surrogate in JSON string".to_string());
+                                }
+                                let cp = 0x10000
+                                    + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                let ch = char::from_u32(cp)
+                                    .ok_or_else(|| "invalid surrogate scalar".to_string())?;
+                                out.push(ch);
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err("unexpected low surrogate in JSON string".to_string());
+                            } else {
+                                let ch = char::from_u32(code as u32)
+                                    .ok_or_else(|| "invalid unicode scalar".to_string())?;
+                                out.push(ch);
+                            }
+                        }
+                        other => {
+                            return Err(format!("invalid JSON escape '\\{}'", other as char));
+                        }
+                    }
+                }
+                0x00..=0x1F => {
+                    return Err("unescaped control character in JSON string".to_string());
+                }
+                _ => {
+                    let start = self.pos - 1;
+                    while self.pos < self.bytes.len()
+                        && self.bytes[self.pos] != b'"'
+                        && self.bytes[self.pos] != b'\\'
+                        && self.bytes[self.pos] >= 0x20
+                    {
+                        self.pos += 1;
+                    }
+                    let slice = std::str::from_utf8(&self.bytes[start..self.pos])
+                        .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                    out.push_str(slice);
+                }
+            }
+        }
+        Err("unterminated JSON string".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<RawJson, String> {
+        let start = self.pos;
+        let is_neg = if self.bytes.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let digits_start = self.pos;
+        match self.bytes.get(self.pos) {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                    return Err(format!("leading zero in JSON number at offset {}", start));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid JSON number at offset {}", start)),
+        }
+        if self.pos == digits_start {
+            return Err(format!("invalid JSON number at offset {}", start));
+        }
+        let mut is_float = false;
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            is_float = true;
+            self.pos += 1;
+            let frac_start = self.pos;
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err(format!("invalid fraction in JSON number at offset {}", start));
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(format!("invalid exponent in JSON number at offset {}", start));
+            }
+        }
+        if is_float {
+            return Ok(RawJson::Float);
+        }
+        let slice = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid UTF-8 in JSON number".to_string())?;
+        if is_neg {
+            let n = slice
+                .parse::<i64>()
+                .map_err(|_| format!("integer out of range: '{}'", slice))?;
+            Ok(RawJson::NegInt(n))
+        } else {
+            let n = slice
+                .parse::<u64>()
+                .map_err(|_| format!("unsigned integer out of range: '{}'", slice))?;
+            Ok(RawJson::UInt(n))
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<RawJson, String> {
+        self.depth += 1;
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            self.depth -= 1;
+            return Ok(RawJson::Arr(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.bytes.get(self.pos).copied() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Ok(RawJson::Arr(items));
+                }
+                _ => {
+                    return Err(format!(
+                        "expected ',' or ']' in JSON array at offset {}",
+                        self.pos
+                    ));
+                }
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<RawJson, String> {
+        self.depth += 1;
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            self.depth -= 1;
+            return Ok(RawJson::Obj(map));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return Err(format!(
+                    "expected ':' after object key '{}' at offset {}",
+                    key, self.pos
+                ));
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            if map.insert(key.clone(), val).is_some() {
+                return Err(format!("duplicate JSON object key '{}'", key));
+            }
+            self.skip_ws();
+            match self.bytes.get(self.pos).copied() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Ok(RawJson::Obj(map));
+                }
+                _ => {
+                    return Err(format!(
+                        "expected ',' or '}}' in JSON object at offset {}",
+                        self.pos
+                    ));
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Typed Snapshot Deserialization (rejects unknown fields at every level)
+// ============================================================================
+
+fn as_obj<'a>(v: &'a RawJson, ctx: &str) -> Result<&'a BTreeMap<String, RawJson>, String> {
+    match v {
+        RawJson::Obj(m) => Ok(m),
+        _ => Err(format!("{ctx}: expected JSON object")),
+    }
+}
+
+fn reject_unknown(
+    m: &BTreeMap<String, RawJson>,
+    allowed: &[&str],
+    ctx: &str,
+) -> Result<(), String> {
+    for k in m.keys() {
+        if !allowed.contains(&k.as_str()) {
+            return Err(format!("{ctx}: unknown field '{k}'"));
+        }
+    }
+    Ok(())
+}
+
+fn req<'a>(m: &'a BTreeMap<String, RawJson>, key: &str, ctx: &str) -> Result<&'a RawJson, String> {
+    m.get(key)
+        .ok_or_else(|| format!("{ctx}: missing required field '{key}'"))
+}
+
+fn req_str(m: &BTreeMap<String, RawJson>, key: &str, ctx: &str) -> Result<String, String> {
+    match req(m, key, ctx)? {
+        RawJson::Str(s) => Ok(s.clone()),
+        _ => Err(format!("{ctx}.{key}: expected string")),
+    }
+}
+
+fn req_opt_str(
+    m: &BTreeMap<String, RawJson>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<String>, String> {
+    match req(m, key, ctx)? {
+        RawJson::Null => Ok(None),
+        RawJson::Str(s) => Ok(Some(s.clone())),
+        _ => Err(format!("{ctx}.{key}: expected string or null")),
+    }
+}
+
+fn req_bool(m: &BTreeMap<String, RawJson>, key: &str, ctx: &str) -> Result<bool, String> {
+    match req(m, key, ctx)? {
+        RawJson::Bool(b) => Ok(*b),
+        _ => Err(format!("{ctx}.{key}: expected boolean")),
+    }
+}
+
+fn req_u32(m: &BTreeMap<String, RawJson>, key: &str, ctx: &str) -> Result<u32, String> {
+    match req(m, key, ctx)? {
+        RawJson::UInt(n) => {
+            u32::try_from(*n).map_err(|_| format!("{ctx}.{key}: integer out of range for u32"))
+        }
+        _ => Err(format!("{ctx}.{key}: expected unsigned integer")),
+    }
+}
+
+fn req_opt_u32(
+    m: &BTreeMap<String, RawJson>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<u32>, String> {
+    match req(m, key, ctx)? {
+        RawJson::Null => Ok(None),
+        RawJson::UInt(n) => u32::try_from(*n)
+            .map(Some)
+            .map_err(|_| format!("{ctx}.{key}: integer out of range for u32")),
+        _ => Err(format!("{ctx}.{key}: expected unsigned integer or null")),
+    }
+}
+
+fn req_opt_usize(
+    m: &BTreeMap<String, RawJson>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<usize>, String> {
+    match req(m, key, ctx)? {
+        RawJson::Null => Ok(None),
+        RawJson::UInt(n) => usize::try_from(*n)
+            .map(Some)
+            .map_err(|_| format!("{ctx}.{key}: integer out of range for usize")),
+        _ => Err(format!("{ctx}.{key}: expected unsigned integer or null")),
+    }
+}
+
+fn req_arr<'a>(
+    m: &'a BTreeMap<String, RawJson>,
+    key: &str,
+    ctx: &str,
+) -> Result<&'a [RawJson], String> {
+    match req(m, key, ctx)? {
+        RawJson::Arr(a) => Ok(a.as_slice()),
+        _ => Err(format!("{ctx}.{key}: expected array")),
+    }
+}
+
+fn req_str_vec(m: &BTreeMap<String, RawJson>, key: &str, ctx: &str) -> Result<Vec<String>, String> {
+    let arr = req_arr(m, key, ctx)?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        match item {
+            RawJson::Str(s) => out.push(s.clone()),
+            _ => return Err(format!("{ctx}.{key}[{idx}]: expected string")),
+        }
+    }
+    Ok(out)
+}
+
+fn req_str_map(
+    m: &BTreeMap<String, RawJson>,
+    key: &str,
+    ctx: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let obj = as_obj(req(m, key, ctx)?, &format!("{ctx}.{key}"))?;
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        match v {
+            RawJson::Str(s) => {
+                out.insert(k.clone(), s.clone());
+            }
+            _ => return Err(format!("{ctx}.{key}.{k}: expected string")),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_classification(raw: &str, ctx: &str) -> Result<ImplClassification, String> {
+    ImplClassification::parse(raw).ok_or_else(|| format!("{ctx}: invalid classification '{raw}'"))
+}
+
+fn parse_verdict(raw: &str, ctx: &str) -> Result<VerdictState, String> {
+    VerdictState::parse(raw).ok_or_else(|| format!("{ctx}: invalid verdict state '{raw}'"))
+}
+
+fn parse_availability(raw: &str, ctx: &str) -> Result<ReleaseAvailability, String> {
+    ReleaseAvailability::parse(raw).ok_or_else(|| {
+        format!("{ctx}: invalid availability '{raw}' (expected 'active', 'yanked', or 'unavailable')")
+    })
+}
+
+fn parse_evidence_kind(raw: &str, ctx: &str) -> Result<EvidenceKind, String> {
+    EvidenceKind::parse(raw).ok_or_else(|| format!("{ctx}: invalid evidence kind '{raw}'"))
+}
+
+fn parse_verdict_set(v: &RawJson, ctx: &str) -> Result<VerdictSet, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(
+        m,
+        &[
+            "parse_build",
+            "run",
+            "behavioral_parity",
+            "contract_check",
+            "artifact_recheck",
+        ],
+        ctx,
+    )?;
+    Ok(VerdictSet {
+        parse_build: parse_verdict(
+            &req_str(m, "parse_build", ctx)?,
+            &format!("{ctx}.parse_build"),
+        )?,
+        run: parse_verdict(&req_str(m, "run", ctx)?, &format!("{ctx}.run"))?,
+        behavioral_parity: parse_verdict(
+            &req_str(m, "behavioral_parity", ctx)?,
+            &format!("{ctx}.behavioral_parity"),
+        )?,
+        contract_check: parse_verdict(
+            &req_str(m, "contract_check", ctx)?,
+            &format!("{ctx}.contract_check"),
+        )?,
+        artifact_recheck: parse_verdict(
+            &req_str(m, "artifact_recheck", ctx)?,
+            &format!("{ctx}.artifact_recheck"),
+        )?,
+    })
+}
+
+fn parse_source_evidence(v: &RawJson, ctx: &str) -> Result<SourceEvidenceRef, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(m, &["evidence_id", "path_label", "sha256", "synthetic"], ctx)?;
+    Ok(SourceEvidenceRef {
+        evidence_id: req_str(m, "evidence_id", ctx)?,
+        path_label: req_str(m, "path_label", ctx)?,
+        sha256: req_str(m, "sha256", ctx)?,
+        synthetic: req_bool(m, "synthetic", ctx)?,
+    })
+}
+
+fn parse_evidence_record(v: &RawJson, ctx: &str) -> Result<EvidenceRecord, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(
+        m,
+        &[
+            "evidence_id",
+            "kind",
+            "package_id",
+            "version",
+            "source_pin_revision",
+            "source_pin_tree_sha256",
+            "source_pin_subdir",
+            "archive_sha256",
+            "closure_sha256",
+            "impl_id",
+            "impl_revision",
+            "impl_binary_sha256",
+            "impl_flags",
+            "rules_digest",
+            "assumptions_digest",
+            "target_triple",
+            "checker_id",
+            "checker_version",
+            "result",
+            "digest_sha256",
+            "synthetic",
+        ],
+        ctx,
+    )?;
+    Ok(EvidenceRecord {
+        evidence_id: req_str(m, "evidence_id", ctx)?,
+        kind: parse_evidence_kind(&req_str(m, "kind", ctx)?, &format!("{ctx}.kind"))?,
+        package_id: req_str(m, "package_id", ctx)?,
+        version: req_str(m, "version", ctx)?,
+        source_pin_revision: req_str(m, "source_pin_revision", ctx)?,
+        source_pin_tree_sha256: req_str(m, "source_pin_tree_sha256", ctx)?,
+        source_pin_subdir: req_str(m, "source_pin_subdir", ctx)?,
+        archive_sha256: req_str(m, "archive_sha256", ctx)?,
+        closure_sha256: req_str(m, "closure_sha256", ctx)?,
+        impl_id: req_opt_str(m, "impl_id", ctx)?,
+        impl_revision: req_opt_str(m, "impl_revision", ctx)?,
+        impl_binary_sha256: req_opt_str(m, "impl_binary_sha256", ctx)?,
+        impl_flags: req_str_vec(m, "impl_flags", ctx)?,
+        rules_digest: req_opt_str(m, "rules_digest", ctx)?,
+        assumptions_digest: req_opt_str(m, "assumptions_digest", ctx)?,
+        target_triple: req_opt_str(m, "target_triple", ctx)?,
+        checker_id: req_opt_str(m, "checker_id", ctx)?,
+        checker_version: req_opt_str(m, "checker_version", ctx)?,
+        result: parse_verdict(&req_str(m, "result", ctx)?, &format!("{ctx}.result"))?,
+        digest_sha256: req_str(m, "digest_sha256", ctx)?,
+        synthetic: req_bool(m, "synthetic", ctx)?,
+    })
+}
+
+fn parse_capability_def(v: &RawJson, ctx: &str) -> Result<CapabilityDef, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(m, &["id", "status", "description"], ctx)?;
+    Ok(CapabilityDef {
+        id: req_str(m, "id", ctx)?,
+        status: req_str(m, "status", ctx)?,
+        description: req_str(m, "description", ctx)?,
+    })
+}
+
+fn parse_compiler_impl(v: &RawJson, ctx: &str) -> Result<CompilerImplementation, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(
+        m,
+        &[
+            "impl_id",
+            "project",
+            "upstream_url",
+            "classification",
+            "revision",
+            "binary_sha256",
+            "host_triple",
+            "target_triple",
+            "backend",
+            "stdlib_id",
+            "checker_id",
+            "flags",
+            "build_rules_id",
+            "rules_digest",
+            "assumptions_digest",
+            "synthetic",
+        ],
+        ctx,
+    )?;
+    Ok(CompilerImplementation {
+        impl_id: req_str(m, "impl_id", ctx)?,
+        project: req_str(m, "project", ctx)?,
+        upstream_url: req_str(m, "upstream_url", ctx)?,
+        classification: parse_classification(
+            &req_str(m, "classification", ctx)?,
+            &format!("{ctx}.classification"),
+        )?,
+        revision: req_str(m, "revision", ctx)?,
+        binary_sha256: req_str(m, "binary_sha256", ctx)?,
+        host_triple: req_str(m, "host_triple", ctx)?,
+        target_triple: req_str(m, "target_triple", ctx)?,
+        backend: req_str(m, "backend", ctx)?,
+        stdlib_id: req_str(m, "stdlib_id", ctx)?,
+        checker_id: req_opt_str(m, "checker_id", ctx)?,
+        flags: req_str_vec(m, "flags", ctx)?,
+        build_rules_id: req_str(m, "build_rules_id", ctx)?,
+        rules_digest: req_opt_str(m, "rules_digest", ctx)?,
+        assumptions_digest: req_opt_str(m, "assumptions_digest", ctx)?,
+        synthetic: req_bool(m, "synthetic", ctx)?,
+    })
+}
+
+fn parse_impl_verdict_record(v: &RawJson, ctx: &str) -> Result<ImplVerdictRecord, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(
+        m,
+        &[
+            "impl_id",
+            "project",
+            "upstream_url",
+            "classification",
+            "revision",
+            "binary_sha256",
+            "host_triple",
+            "target_triple",
+            "backend",
+            "stdlib_id",
+            "checker_id",
+            "flags",
+            "build_rules_id",
+            "rules_digest",
+            "assumptions_digest",
+            "synthetic",
+            "verdicts",
+            "verdict_notes",
+            "evidence_refs",
+            "inherited_from",
+        ],
+        ctx,
+    )?;
+    Ok(ImplVerdictRecord {
+        impl_id: req_str(m, "impl_id", ctx)?,
+        project: req_str(m, "project", ctx)?,
+        upstream_url: req_str(m, "upstream_url", ctx)?,
+        classification: parse_classification(
+            &req_str(m, "classification", ctx)?,
+            &format!("{ctx}.classification"),
+        )?,
+        revision: req_str(m, "revision", ctx)?,
+        binary_sha256: req_str(m, "binary_sha256", ctx)?,
+        host_triple: req_str(m, "host_triple", ctx)?,
+        target_triple: req_str(m, "target_triple", ctx)?,
+        backend: req_str(m, "backend", ctx)?,
+        stdlib_id: req_str(m, "stdlib_id", ctx)?,
+        checker_id: req_opt_str(m, "checker_id", ctx)?,
+        flags: req_str_vec(m, "flags", ctx)?,
+        build_rules_id: req_str(m, "build_rules_id", ctx)?,
+        rules_digest: req_opt_str(m, "rules_digest", ctx)?,
+        assumptions_digest: req_opt_str(m, "assumptions_digest", ctx)?,
+        synthetic: req_bool(m, "synthetic", ctx)?,
+        verdicts: parse_verdict_set(req(m, "verdicts", ctx)?, &format!("{ctx}.verdicts"))?,
+        verdict_notes: req_str_map(m, "verdict_notes", ctx)?,
+        evidence_refs: req_str_vec(m, "evidence_refs", ctx)?,
+        inherited_from: req_opt_str(m, "inherited_from", ctx)?,
+    })
+}
+
+fn parse_package_release(v: &RawJson, ctx: &str) -> Result<PackageRelease, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(
+        m,
+        &[
+            "package_id",
+            "version",
+            "summary",
+            "admitted",
+            "listed",
+            "availability",
+            "availability_reason",
+            "demo_visible",
+            "synthetic",
+            "fixture",
+            "grounded_in_real_inputs",
+            "review_level",
+            "illustrative_review_level",
+            "admission_evidence_ref",
+            "source_pin",
+            "license",
+            "attributes",
+            "multi_crate",
+            "default_export",
+            "public_exports",
+            "private_helpers",
+            "private_helper_count",
+            "private_helper_digest",
+            "capabilities",
+            "limitations",
+            "dependencies",
+            "examples",
+            "evidence_summary",
+            "implementations",
+            "blocker_refs",
+        ],
+        ctx,
+    )?;
+    let review_level = validate_review_level_label(req_opt_str(m, "review_level", ctx)?.as_deref())?;
+    let illustrative_review_level =
+        validate_review_level_label(req_opt_str(m, "illustrative_review_level", ctx)?.as_deref())?;
+
+    let pin_ctx = format!("{ctx}.source_pin");
+    let pin_m = as_obj(req(m, "source_pin", ctx)?, &pin_ctx)?;
+    reject_unknown(
+        pin_m,
+        &[
+            "repository_url",
+            "revision",
+            "tree_sha256",
+            "subdir",
+            "archive_sha256",
+            "closure_sha256",
+            "lockfile_sha256",
+            "contract_lock_sha256",
+            "contract_lock_status",
+            "contract_items",
+            "human_approved_contract_digest",
+        ],
+        &pin_ctx,
+    )?;
+    let source_pin = SourcePin {
+        repository_url: req_str(pin_m, "repository_url", &pin_ctx)?,
+        revision: req_str(pin_m, "revision", &pin_ctx)?,
+        tree_sha256: req_opt_str(pin_m, "tree_sha256", &pin_ctx)?,
+        subdir: req_str(pin_m, "subdir", &pin_ctx)?,
+        archive_sha256: req_opt_str(pin_m, "archive_sha256", &pin_ctx)?,
+        closure_sha256: req_opt_str(pin_m, "closure_sha256", &pin_ctx)?,
+        lockfile_sha256: req_opt_str(pin_m, "lockfile_sha256", &pin_ctx)?,
+        contract_lock_sha256: req_opt_str(pin_m, "contract_lock_sha256", &pin_ctx)?,
+        contract_lock_status: req_str(pin_m, "contract_lock_status", &pin_ctx)?,
+        contract_items: req_opt_u32(pin_m, "contract_items", &pin_ctx)?,
+        human_approved_contract_digest: req_bool(
+            pin_m,
+            "human_approved_contract_digest",
+            &pin_ctx,
+        )?,
+    };
+
+    let lic_ctx = format!("{ctx}.license");
+    let lic_m = as_obj(req(m, "license", ctx)?, &lic_ctx)?;
+    reject_unknown(lic_m, &["expression", "review_bucket", "notice_files"], &lic_ctx)?;
+    let license = LicenseInfo {
+        expression: req_str(lic_m, "expression", &lic_ctx)?,
+        review_bucket: req_str(lic_m, "review_bucket", &lic_ctx)?,
+        notice_files: req_str_vec(lic_m, "notice_files", &lic_ctx)?,
+    };
+
+    let attr_ctx = format!("{ctx}.attributes");
+    let attr_m = as_obj(req(m, "attributes", ctx)?, &attr_ctx)?;
+    reject_unknown(
+        attr_m,
+        &[
+            "pure_rattle",
+            "native_deps",
+            "experimental_features",
+            "axiom_inventory",
+            "maintainer",
+        ],
+        &attr_ctx,
+    )?;
+    let ax_ctx = format!("{attr_ctx}.axiom_inventory");
+    let ax_m = as_obj(req(attr_m, "axiom_inventory", &attr_ctx)?, &ax_ctx)?;
+    reject_unknown(
+        ax_m,
+        &[
+            "scope",
+            "package_axioms",
+            "stdlib_exclusions",
+            "zero_axioms_claim",
+        ],
+        &ax_ctx,
+    )?;
+    let mt_ctx = format!("{attr_ctx}.maintainer");
+    let mt_m = as_obj(req(attr_m, "maintainer", &attr_ctx)?, &mt_ctx)?;
+    reject_unknown(mt_m, &["display", "consent_recorded"], &mt_ctx)?;
+    let attributes = OptionalAttributes {
+        pure_rattle: req_bool(attr_m, "pure_rattle", &attr_ctx)?,
+        native_deps: req_str_vec(attr_m, "native_deps", &attr_ctx)?,
+        experimental_features: req_str_vec(attr_m, "experimental_features", &attr_ctx)?,
+        axiom_inventory: AxiomInventory {
+            scope: req_str(ax_m, "scope", &ax_ctx)?,
+            package_axioms: req_str_vec(ax_m, "package_axioms", &ax_ctx)?,
+            stdlib_exclusions: req_str_vec(ax_m, "stdlib_exclusions", &ax_ctx)?,
+            zero_axioms_claim: req_bool(ax_m, "zero_axioms_claim", &ax_ctx)?,
+        },
+        maintainer: MaintainerInfo {
+            display: req_str(mt_m, "display", &mt_ctx)?,
+            consent_recorded: req_bool(mt_m, "consent_recorded", &mt_ctx)?,
+        },
+    };
+
+    let mut public_exports = Vec::new();
+    for (idx, item) in req_arr(m, "public_exports", ctx)?.iter().enumerate() {
+        let ectx = format!("{ctx}.public_exports[{idx}]");
+        let em = as_obj(item, &ectx)?;
+        reject_unknown(
+            em,
+            &[
+                "name",
+                "crate_name",
+                "export",
+                "source_root",
+                "declared_targets",
+                "api_symbols",
+                "public_contract_digest",
+            ],
+            &ectx,
+        )?;
+        public_exports.push(PublicExport {
+            name: req_str(em, "name", &ectx)?,
+            crate_name: req_str(em, "crate_name", &ectx)?,
+            export: req_str(em, "export", &ectx)?,
+            source_root: req_str(em, "source_root", &ectx)?,
+            declared_targets: req_str_vec(em, "declared_targets", &ectx)?,
+            api_symbols: req_str_vec(em, "api_symbols", &ectx)?,
+            public_contract_digest: req_opt_str(em, "public_contract_digest", &ectx)?,
+        });
+    }
+
+    let mut private_helpers = Vec::new();
+    for (idx, item) in req_arr(m, "private_helpers", ctx)?.iter().enumerate() {
+        let hctx = format!("{ctx}.private_helpers[{idx}]");
+        let hm = as_obj(item, &hctx)?;
+        reject_unknown(
+            hm,
+            &[
+                "name",
+                "crate_name",
+                "export",
+                "source_root",
+                "content_sha256",
+                "used_by",
+                "unused",
+            ],
+            &hctx,
+        )?;
+        let export_label = req_str(hm, "export", &hctx)?;
+        if export_label != "private" {
+            return Err(format!(
+                "{hctx}.export: expected 'private', got '{export_label}'"
+            ));
+        }
+        private_helpers.push(PrivateHelper {
+            name: req_str(hm, "name", &hctx)?,
+            crate_name: req_str(hm, "crate_name", &hctx)?,
+            source_root: req_str(hm, "source_root", &hctx)?,
+            content_sha256: req_str(hm, "content_sha256", &hctx)?,
+            used_by: req_str_vec(hm, "used_by", &hctx)?,
+            unused: req_bool(hm, "unused", &hctx)?,
+        });
+    }
+
+    let cap_ctx = format!("{ctx}.capabilities");
+    let cap_m = as_obj(req(m, "capabilities", ctx)?, &cap_ctx)?;
+    reject_unknown(cap_m, &["supported", "unsupported"], &cap_ctx)?;
+    let mut unsupported = Vec::new();
+    for (idx, item) in req_arr(cap_m, "unsupported", &cap_ctx)?.iter().enumerate() {
+        let uctx = format!("{cap_ctx}.unsupported[{idx}]");
+        let um = as_obj(item, &uctx)?;
+        reject_unknown(um, &["capability", "reason"], &uctx)?;
+        unsupported.push(UnsupportedCapability {
+            capability: req_str(um, "capability", &uctx)?,
+            reason: req_str(um, "reason", &uctx)?,
+        });
+    }
+    let capabilities = PackageCapabilities {
+        supported: req_str_vec(cap_m, "supported", &cap_ctx)?,
+        unsupported,
+    };
+
+    let mut dependencies = Vec::new();
+    for (idx, item) in req_arr(m, "dependencies", ctx)?.iter().enumerate() {
+        let dctx = format!("{ctx}.dependencies[{idx}]");
+        let dm = as_obj(item, &dctx)?;
+        reject_unknown(
+            dm,
+            &["package_id", "version", "source", "selected_export", "targets"],
+            &dctx,
+        )?;
+        dependencies.push(DependencyEdge {
+            package_id: req_str(dm, "package_id", &dctx)?,
+            version: req_str(dm, "version", &dctx)?,
+            source: req_str(dm, "source", &dctx)?,
+            selected_export: req_opt_str(dm, "selected_export", &dctx)?,
+            targets: req_str_vec(dm, "targets", &dctx)?,
+        });
+    }
+
+    let mut examples = Vec::new();
+    for (idx, item) in req_arr(m, "examples", ctx)?.iter().enumerate() {
+        let xctx = format!("{ctx}.examples[{idx}]");
+        let xm = as_obj(item, &xctx)?;
+        reject_unknown(
+            xm,
+            &[
+                "example_id",
+                "export",
+                "package_id",
+                "version",
+                "pin_sha256",
+                "target_platform",
+                "impl_id",
+                "synthetic",
+                "title",
+                "source_code",
+                "expected_stdout",
+                "expected_output_bytes_len",
+                "expected_output_sha256",
+                "expected_output_base64",
+                "limitations",
+                "run_mode",
+            ],
+            &xctx,
+        )?;
+        examples.push(CheckedExample {
+            example_id: req_str(xm, "example_id", &xctx)?,
+            export: req_str(xm, "export", &xctx)?,
+            package_id: req_str(xm, "package_id", &xctx)?,
+            version: req_str(xm, "version", &xctx)?,
+            pin_sha256: req_str(xm, "pin_sha256", &xctx)?,
+            target_platform: req_str(xm, "target_platform", &xctx)?,
+            impl_id: req_str(xm, "impl_id", &xctx)?,
+            synthetic: req_bool(xm, "synthetic", &xctx)?,
+            title: req_str(xm, "title", &xctx)?,
+            source_code: req_str(xm, "source_code", &xctx)?,
+            expected_stdout: req_str(xm, "expected_stdout", &xctx)?,
+            expected_output_bytes_len: req_opt_usize(xm, "expected_output_bytes_len", &xctx)?,
+            expected_output_sha256: req_opt_str(xm, "expected_output_sha256", &xctx)?,
+            expected_output_base64: req_opt_str(xm, "expected_output_base64", &xctx)?,
+            limitations: req_str_vec(xm, "limitations", &xctx)?,
+            run_mode: req_str(xm, "run_mode", &xctx)?,
+        });
+    }
+
+    let ev_ctx = format!("{ctx}.evidence_summary");
+    let ev_m = as_obj(req(m, "evidence_summary", ctx)?, &ev_ctx)?;
+    reject_unknown(
+        ev_m,
+        &[
+            "proved_claims",
+            "assumptions_remaining",
+            "platforms_tested",
+            "evidence_refs",
+            "approved_for_use",
+            "authorizes_publish",
+            "signed",
+        ],
+        &ev_ctx,
+    )?;
+    let evidence_summary = EvidenceSummary {
+        proved_claims: req_str_vec(ev_m, "proved_claims", &ev_ctx)?,
+        assumptions_remaining: req_str_vec(ev_m, "assumptions_remaining", &ev_ctx)?,
+        platforms_tested: req_str_vec(ev_m, "platforms_tested", &ev_ctx)?,
+        evidence_refs: req_str_vec(ev_m, "evidence_refs", &ev_ctx)?,
+        approved_for_use: req_bool(ev_m, "approved_for_use", &ev_ctx)?,
+        authorizes_publish: req_bool(ev_m, "authorizes_publish", &ev_ctx)?,
+        signed: req_bool(ev_m, "signed", &ev_ctx)?,
+    };
+
+    let mut implementations = Vec::new();
+    for (idx, item) in req_arr(m, "implementations", ctx)?.iter().enumerate() {
+        implementations.push(parse_impl_verdict_record(
+            item,
+            &format!("{ctx}.implementations[{idx}]"),
+        )?);
+    }
+
+    Ok(PackageRelease {
+        package_id: req_str(m, "package_id", ctx)?,
+        version: req_str(m, "version", ctx)?,
+        summary: req_str(m, "summary", ctx)?,
+        admitted: req_bool(m, "admitted", ctx)?,
+        listed: req_bool(m, "listed", ctx)?,
+        availability: parse_availability(
+            &req_str(m, "availability", ctx)?,
+            &format!("{ctx}.availability"),
+        )?,
+        availability_reason: req_opt_str(m, "availability_reason", ctx)?,
+        demo_visible: req_bool(m, "demo_visible", ctx)?,
+        synthetic: req_bool(m, "synthetic", ctx)?,
+        fixture: req_bool(m, "fixture", ctx)?,
+        grounded_in_real_inputs: req_bool(m, "grounded_in_real_inputs", ctx)?,
+        review_level,
+        illustrative_review_level,
+        admission_evidence_ref: req_opt_str(m, "admission_evidence_ref", ctx)?,
+        source_pin,
+        license,
+        attributes,
+        multi_crate: req_bool(m, "multi_crate", ctx)?,
+        default_export: req_opt_str(m, "default_export", ctx)?,
+        public_exports,
+        private_helpers,
+        private_helper_count: req_u32(m, "private_helper_count", ctx)?,
+        private_helper_digest: req_opt_str(m, "private_helper_digest", ctx)?,
+        capabilities,
+        limitations: req_str_vec(m, "limitations", ctx)?,
+        dependencies,
+        examples,
+        evidence_summary,
+        implementations,
+        blocker_refs: req_str_vec(m, "blocker_refs", ctx)?,
+    })
+}
+
+/// Strictly parses a `CatalogSnapshot` JSON string, rejecting unknown fields at every level,
+/// duplicate object keys, invalid literals, and trailing bytes.
+pub fn parse_catalog_snapshot_json(raw: &str) -> Result<CatalogSnapshot, String> {
+    let val = Parser::new(raw).parse_root()?;
+    let ctx = "snapshot";
+    let m = as_obj(&val, ctx)?;
+    reject_unknown(
+        m,
+        &[
+            "schema",
+            "kind",
+            "catalog_mode",
+            "snapshot_id",
+            "generated_at",
+            "synthetic_data_present",
+            "reference_impl_id",
+            "review_levels_allowed",
+            "source_evidence",
+            "evidence_records",
+            "capabilities",
+            "implementations",
+            "packages",
+        ],
+        ctx,
+    )?;
+    let mut source_evidence = Vec::new();
+    for (idx, item) in req_arr(m, "source_evidence", ctx)?.iter().enumerate() {
+        source_evidence.push(parse_source_evidence(
+            item,
+            &format!("{ctx}.source_evidence[{idx}]"),
+        )?);
+    }
+    let mut evidence_records = Vec::new();
+    for (idx, item) in req_arr(m, "evidence_records", ctx)?.iter().enumerate() {
+        evidence_records.push(parse_evidence_record(
+            item,
+            &format!("{ctx}.evidence_records[{idx}]"),
+        )?);
+    }
+    let mut capabilities = Vec::new();
+    for (idx, item) in req_arr(m, "capabilities", ctx)?.iter().enumerate() {
+        capabilities.push(parse_capability_def(
+            item,
+            &format!("{ctx}.capabilities[{idx}]"),
+        )?);
+    }
+    let mut implementations = Vec::new();
+    for (idx, item) in req_arr(m, "implementations", ctx)?.iter().enumerate() {
+        implementations.push(parse_compiler_impl(
+            item,
+            &format!("{ctx}.implementations[{idx}]"),
+        )?);
+    }
+    let mut packages = Vec::new();
+    for (idx, item) in req_arr(m, "packages", ctx)?.iter().enumerate() {
+        packages.push(parse_package_release(
+            item,
+            &format!("{ctx}.packages[{idx}]"),
+        )?);
+    }
+    let catalog_mode_raw = req_str(m, "catalog_mode", ctx)?;
+    let catalog_mode = CatalogMode::parse(&catalog_mode_raw).ok_or_else(|| {
+        format!(
+            "{ctx}.catalog_mode: invalid catalog_mode '{catalog_mode_raw}' (expected 'fixture-demo' or 'public-deployed')"
+        )
+    })?;
+    Ok(CatalogSnapshot {
+        schema: req_u32(m, "schema", ctx)?,
+        kind: req_str(m, "kind", ctx)?,
+        catalog_mode,
+        snapshot_id: req_str(m, "snapshot_id", ctx)?,
+        generated_at: req_str(m, "generated_at", ctx)?,
+        synthetic_data_present: req_bool(m, "synthetic_data_present", ctx)?,
+        reference_impl_id: req_str(m, "reference_impl_id", ctx)?,
+        review_levels_allowed: req_str_vec(m, "review_levels_allowed", ctx)?,
+        source_evidence,
+        evidence_records,
+        capabilities,
+        implementations,
+        packages,
+    })
+}
+
+// ============================================================================
+// Canonicalization, Validation Report & Deterministic Offline Builder
+// ============================================================================
+
+/// Computes the canonical SHA-256 digest of a snapshot's deterministic JSON representation.
+pub fn compute_snapshot_sha256(snapshot: &CatalogSnapshot) -> String {
+    sha256_hex(render_snapshot_json(snapshot).as_bytes())
+}
+
+/// Validates a snapshot and returns a structured report explicitly separating offline
+/// evidence-graph validation from external cryptographic origin authentication.
+pub fn validate_snapshot(snapshot: &CatalogSnapshot) -> SnapshotValidationReport {
+    let snapshot_sha256 = compute_snapshot_sha256(snapshot);
+    let package_count = snapshot.packages.len();
+    let active_package_count = snapshot
+        .packages
+        .iter()
+        .filter(|p| p.available_for_new_locks())
+        .count();
+    let empty_catalog = package_count == 0;
+    match snapshot.validate() {
+        Ok(()) => SnapshotValidationReport {
+            valid: true,
+            catalog_mode: snapshot.catalog_mode,
+            snapshot_id: snapshot.snapshot_id.clone(),
+            snapshot_sha256,
+            evidence_graph_verified: true,
+            origin_authenticated: false,
+            origin_trust_root: ORIGIN_TRUST_ROOT,
+            trust_root_note: ORIGIN_TRUST_ROOT_NOTE,
+            package_count,
+            active_package_count,
+            empty_catalog,
+            errors: Vec::new(),
+        },
+        Err(err) => SnapshotValidationReport {
+            valid: false,
+            catalog_mode: snapshot.catalog_mode,
+            snapshot_id: snapshot.snapshot_id.clone(),
+            snapshot_sha256,
+            evidence_graph_verified: false,
+            origin_authenticated: false,
+            origin_trust_root: ORIGIN_TRUST_ROOT,
+            trust_root_note: ORIGIN_TRUST_ROOT_NOTE,
+            package_count,
+            active_package_count,
+            empty_catalog,
+            errors: vec![err],
+        },
+    }
+}
+
+pub fn render_validation_report_json(report: &SnapshotValidationReport) -> String {
+    let mut m = JsonValue::obj();
+    m.insert(
+        "active_package_count".into(),
+        JsonValue::UInt(report.active_package_count as u64),
+    );
+    m.insert(
+        "catalog_mode".into(),
+        JsonValue::from_str(report.catalog_mode.as_str()),
+    );
+    m.insert(
+        "empty_catalog".into(),
+        JsonValue::Bool(report.empty_catalog),
+    );
+    m.insert("errors".into(), JsonValue::str_array(&report.errors));
+    m.insert(
+        "evidence_graph_verified".into(),
+        JsonValue::Bool(report.evidence_graph_verified),
+    );
+    m.insert(
+        "origin_authenticated".into(),
+        JsonValue::Bool(report.origin_authenticated),
+    );
+    m.insert(
+        "origin_trust_root".into(),
+        JsonValue::from_str(report.origin_trust_root),
+    );
+    m.insert(
+        "package_count".into(),
+        JsonValue::UInt(report.package_count as u64),
+    );
+    m.insert("snapshot_id".into(), JsonValue::from_str(&report.snapshot_id));
+    m.insert(
+        "snapshot_sha256".into(),
+        JsonValue::from_str(&report.snapshot_sha256),
+    );
+    m.insert(
+        "trust_root_note".into(),
+        JsonValue::from_str(report.trust_root_note),
+    );
+    m.insert("valid".into(), JsonValue::Bool(report.valid));
+    JsonValue::Obj(m).to_json_pretty()
+}
+
+/// Returns a canonically sorted copy of `snapshot` so serialization and `snapshot_sha256`
+/// are completely independent of input file traversal or collection order.
+pub fn canonicalize_snapshot(mut snapshot: CatalogSnapshot) -> CatalogSnapshot {
+    snapshot
+        .source_evidence
+        .sort_by(|a, b| a.evidence_id.cmp(&b.evidence_id));
+    snapshot
+        .evidence_records
+        .sort_by(|a, b| a.evidence_id.cmp(&b.evidence_id));
+    snapshot.capabilities.sort_by(|a, b| a.id.cmp(&b.id));
+    snapshot
+        .implementations
+        .sort_by(|a, b| a.impl_id.cmp(&b.impl_id));
+    for pkg in &mut snapshot.packages {
+        pkg.public_exports.sort_by(|a, b| a.name.cmp(&b.name));
+        pkg.private_helpers
+            .sort_by(|a, b| (&a.name, &a.crate_name).cmp(&(&b.name, &b.crate_name)));
+        if !pkg.private_helpers.is_empty() {
+            pkg.private_helper_count = pkg.private_helpers.len() as u32;
+            pkg.private_helper_digest = compute_private_helper_digest(&pkg.private_helpers);
+        }
+        pkg.dependencies.sort_by(|a, b| {
+            (&a.package_id, &a.version, &a.selected_export).cmp(&(
+                &b.package_id,
+                &b.version,
+                &b.selected_export,
+            ))
+        });
+        for dep in &mut pkg.dependencies {
+            dep.targets.sort();
+            dep.targets.dedup();
+        }
+        pkg.examples.sort_by(|a, b| a.example_id.cmp(&b.example_id));
+        pkg.implementations
+            .sort_by(|a, b| (&a.impl_id, &a.target_triple).cmp(&(&b.impl_id, &b.target_triple)));
+        pkg.capabilities.supported.sort();
+        pkg.capabilities.supported.dedup();
+        pkg.capabilities
+            .unsupported
+            .sort_by(|a, b| a.capability.cmp(&b.capability));
+        pkg.evidence_summary.evidence_refs.sort();
+        pkg.evidence_summary.evidence_refs.dedup();
+        pkg.evidence_summary.platforms_tested.sort();
+        pkg.evidence_summary.platforms_tested.dedup();
+        pkg.blocker_refs.sort();
+        pkg.blocker_refs.dedup();
+    }
+    snapshot
+        .packages
+        .sort_by(|a, b| (&a.package_id, &a.version).cmp(&(&b.package_id, &b.version)));
+    snapshot
+}
+
+/// Constructs an empty, structurally valid snapshot containing zero fabricated packages,
+/// implementations, reviews, consent, signatures, or badge approvals.
+pub fn empty_snapshot(mode: CatalogMode, snapshot_id: &str, generated_at: &str) -> CatalogSnapshot {
+    CatalogSnapshot {
+        schema: CATALOG_SNAPSHOT_SCHEMA,
+        kind: CATALOG_SNAPSHOT_KIND.to_string(),
+        catalog_mode: mode,
+        snapshot_id: snapshot_id.to_string(),
+        generated_at: generated_at.to_string(),
+        synthetic_data_present: false,
+        reference_impl_id: String::new(),
+        review_levels_allowed: ALLOWED_REVIEW_LEVEL_LABELS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        source_evidence: Vec::new(),
+        evidence_records: Vec::new(),
+        capabilities: Vec::new(),
+        implementations: Vec::new(),
+        packages: Vec::new(),
+    }
+}
+
+fn sorted_json_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("failed to read directory '{}': {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|e| format!("failed to read entry in '{}': {e}", dir.display()))?;
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn read_json_file(path: &Path) -> Result<RawJson, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    Parser::new(&raw)
+        .parse_root()
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn load_snapshot_input_dir(dir: &Path, mode: CatalogMode) -> Result<CatalogSnapshot, String> {
+    let snapshot_json = dir.join("snapshot.json");
+    if snapshot_json.is_file() {
+        let raw = fs::read_to_string(&snapshot_json)
+            .map_err(|e| format!("failed to read '{}': {e}", snapshot_json.display()))?;
+        let mut snap = parse_catalog_snapshot_json(&raw)?;
+        snap.catalog_mode = mode;
+        return Ok(snap);
+    }
+
+    // Check optional meta.json; otherwise synthesize an empty header (zero fabricated releases/reviews).
+    let mut snap = empty_snapshot(mode, "empty-snapshot", "1970-01-01T00:00:00Z");
+    let meta_json = dir.join("meta.json");
+    if meta_json.is_file() {
+        let raw = read_json_file(&meta_json)?;
+        let m = as_obj(&raw, "meta.json")?;
+        reject_unknown(
+            m,
+            &[
+                "snapshot_id",
+                "generated_at",
+                "reference_impl_id",
+                "synthetic_data_present",
+            ],
+            "meta.json",
+        )?;
+        if m.contains_key("snapshot_id") {
+            snap.snapshot_id = req_str(m, "snapshot_id", "meta.json")?;
+        }
+        if m.contains_key("generated_at") {
+            snap.generated_at = req_str(m, "generated_at", "meta.json")?;
+        }
+        if m.contains_key("reference_impl_id") {
+            snap.reference_impl_id = req_str(m, "reference_impl_id", "meta.json")?;
+        }
+        if m.contains_key("synthetic_data_present") {
+            snap.synthetic_data_present = req_bool(m, "synthetic_data_present", "meta.json")?;
+        }
+    }
+
+    for p in sorted_json_files(&dir.join("capabilities"))? {
+        snap.capabilities
+            .push(parse_capability_def(&read_json_file(&p)?, &p.display().to_string())?);
+    }
+    for p in sorted_json_files(&dir.join("source_evidence"))? {
+        snap.source_evidence
+            .push(parse_source_evidence(&read_json_file(&p)?, &p.display().to_string())?);
+    }
+    for p in sorted_json_files(&dir.join("evidence"))? {
+        snap.evidence_records
+            .push(parse_evidence_record(&read_json_file(&p)?, &p.display().to_string())?);
+    }
+    for p in sorted_json_files(&dir.join("implementations"))? {
+        snap.implementations
+            .push(parse_compiler_impl(&read_json_file(&p)?, &p.display().to_string())?);
+    }
+    for p in sorted_json_files(&dir.join("packages"))? {
+        snap.packages
+            .push(parse_package_release(&read_json_file(&p)?, &p.display().to_string())?);
+    }
+
+    Ok(snap)
+}
+
+/// Deterministically builds, projects (when `mode == PublicDeployed`), canonicalizes,
+/// and validates a catalog snapshot from either a single JSON file or an input directory.
+///
+/// An empty real input directory produces a valid empty snapshot (`packages: []`,
+/// `empty_catalog: true`) without inventing any packages, reviews, consent, or approvals.
+pub fn build_snapshot_from_input(input: &Path, mode: CatalogMode) -> Result<BuiltSnapshot, String> {
+    if !input.exists() {
+        return Err(format!("snapshot input path does not exist: '{}'", input.display()));
+    }
+    let raw_snapshot = if input.is_file() {
+        let raw = fs::read_to_string(input)
+            .map_err(|e| format!("failed to read '{}': {e}", input.display()))?;
+        let mut s = parse_catalog_snapshot_json(&raw)?;
+        if mode == CatalogMode::PublicDeployed {
+            s = s.to_public_projection();
+        } else {
+            s.catalog_mode = mode;
+        }
+        s
+    } else if input.is_dir() {
+        let mut s = load_snapshot_input_dir(input, mode)?;
+        if mode == CatalogMode::PublicDeployed {
+            s = s.to_public_projection();
+        }
+        s
+    } else {
+        return Err(format!(
+            "snapshot input '{}' is neither a file nor a directory",
+            input.display()
+        ));
+    };
+
+    let snapshot = canonicalize_snapshot(raw_snapshot);
+    let report = validate_snapshot(&snapshot);
+    if !report.valid {
+        return Err(report.errors.join("; "));
+    }
+    let canonical_json = render_snapshot_json(&snapshot);
+    let snapshot_sha256 = sha256_hex(canonical_json.as_bytes());
+    Ok(BuiltSnapshot {
+        snapshot,
+        canonical_json,
+        snapshot_sha256,
+        report,
+    })
+}
+
+/// Writes `contents` atomically to `output` using a sibling temp file and rename.
+pub fn write_file_atomic(output: &Path, contents: &[u8]) -> Result<(), String> {
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() && !parent.exists() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create output directory '{}': {e}", parent.display()))?;
+    }
+    let file_name = output
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("snapshot.json");
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
+    fs::write(&tmp_path, contents)
+        .map_err(|e| format!("failed to write temp file '{}': {e}", tmp_path.display()))?;
+    if let Err(e) = fs::rename(&tmp_path, output) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to rename '{}' to '{}': {e}",
+            tmp_path.display(),
+            output.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Ensures there are no duplicate keys when inspecting a raw directory snapshot build.
+#[allow(dead_code)]
+fn _check_no_duplicate_ids(ids: &[&str], label: &str) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        if !seen.insert(*id) {
+            return Err(format!("duplicate {label} id '{id}'"));
+        }
+    }
+    Ok(())
+}

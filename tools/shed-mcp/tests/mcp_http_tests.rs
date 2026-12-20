@@ -1172,14 +1172,29 @@ fn scratch_file(name: &str, content: &str) -> std::path::PathBuf {
 }
 
 fn build_valid_minimal_public_snapshot_json() -> String {
+    use shed::catalog::{EvidenceKind, EvidenceRecord, VerdictState};
+
     let demo = builtin_catalog_snapshot();
+    let rules_digest = "a".repeat(64);
+    let assumptions_digest = "b".repeat(64);
+    let tree_sha = "c".repeat(64);
+    let closure_sha = "d".repeat(64);
+
     let mut pub_snap = demo.to_public_projection();
+    let mut ref_imp = demo.find_implementation(REF_IMPL).unwrap().clone();
+    ref_imp.rules_digest = Some(rules_digest.clone());
+    ref_imp.assumptions_digest = Some(assumptions_digest.clone());
+    pub_snap.reference_impl_id = ref_imp.impl_id.clone();
+    pub_snap.implementations = vec![ref_imp.clone()];
+
+    // Strictly synthetic acceptance record for integration test only.
     let mut pkg = demo
         .packages
         .iter()
         .find(|p| p.package_id == "shed/csv")
         .unwrap()
         .clone();
+    pkg.package_id = "acme/sample-csv".into();
     pkg.admitted = true;
     pkg.listed = true;
     pkg.demo_visible = false;
@@ -1187,10 +1202,80 @@ fn build_valid_minimal_public_snapshot_json() -> String {
     pkg.synthetic = false;
     pkg.review_level = Some(ReviewLevel::Tested);
     pkg.illustrative_review_level = None;
-    pkg.admission_evidence_ref = Some("review/2026-csv-001".into());
+    pkg.admission_evidence_ref = Some("ev-test-adm".into());
+    pkg.attributes.maintainer.display = "Acme Test Maintainer".into();
     pkg.attributes.maintainer.consent_recorded = true;
+    pkg.source_pin.tree_sha256 = Some(tree_sha.clone());
+    pkg.source_pin.closure_sha256 = Some(closure_sha.clone());
+    let archive_sha = pkg.source_pin.archive_sha256.clone().unwrap();
+    pkg.evidence_summary.evidence_refs = vec!["ev-test-build".into(), "ev-test-ai".into()];
     pkg.implementations.retain(|r| !r.synthetic);
+    pkg.implementations[0].rules_digest = Some(rules_digest.clone());
+    pkg.implementations[0].assumptions_digest = Some(assumptions_digest.clone());
+    pkg.implementations[0].verdicts.run = VerdictState::Pass;
+    pkg.implementations[0].verdicts.contract_check = VerdictState::Untested;
+    pkg.implementations[0].evidence_refs = vec!["ev-test-build".into()];
     pkg.examples.retain(|e| !e.synthetic);
+    for ex in &mut pkg.examples {
+        ex.package_id = "acme/sample-csv".into();
+    }
+
+    let make_ev = |id: &str, kind: EvidenceKind, with_impl: bool| EvidenceRecord {
+        evidence_id: id.into(),
+        kind,
+        package_id: pkg.package_id.clone(),
+        version: pkg.version.clone(),
+        source_pin_revision: pkg.source_pin.revision.clone(),
+        source_pin_tree_sha256: tree_sha.clone(),
+        source_pin_subdir: pkg.source_pin.subdir.clone(),
+        archive_sha256: archive_sha.clone(),
+        closure_sha256: closure_sha.clone(),
+        impl_id: if with_impl {
+            Some(ref_imp.impl_id.clone())
+        } else {
+            None
+        },
+        impl_revision: if with_impl {
+            Some(ref_imp.revision.clone())
+        } else {
+            None
+        },
+        impl_binary_sha256: if with_impl {
+            Some(ref_imp.binary_sha256.clone())
+        } else {
+            None
+        },
+        impl_flags: if with_impl {
+            ref_imp.flags.clone()
+        } else {
+            Vec::new()
+        },
+        rules_digest: if with_impl {
+            Some(rules_digest.clone())
+        } else {
+            None
+        },
+        assumptions_digest: if with_impl {
+            Some(assumptions_digest.clone())
+        } else {
+            None
+        },
+        target_triple: if with_impl {
+            Some(ref_imp.target_triple.clone())
+        } else {
+            None
+        },
+        checker_id: None,
+        checker_version: None,
+        result: VerdictState::Pass,
+        digest_sha256: "e".repeat(64),
+        synthetic: false,
+    };
+    pub_snap.evidence_records = vec![
+        make_ev("ev-test-adm", EvidenceKind::HumanAdmission, false),
+        make_ev("ev-test-build", EvidenceKind::BuildTest, true),
+        make_ev("ev-test-ai", EvidenceKind::AiReview, false),
+    ];
     pub_snap.packages.push(pkg);
     pub_snap.validate().expect("valid public test snapshot");
     render_snapshot_json(&pub_snap)
@@ -1198,6 +1283,9 @@ fn build_valid_minimal_public_snapshot_json() -> String {
 
 #[tokio::test]
 async fn binary_fail_closed_public_mode_vs_demo_mode() {
+    use shed::catalog::{CatalogMode, ReleaseAvailability};
+    use shed::catalog_io::empty_snapshot;
+
     let bin = env!("CARGO_BIN_EXE_shed-mcp");
 
     // 1. Default (public mode) with no --snapshot MUST fail closed.
@@ -1233,6 +1321,108 @@ async fn binary_fail_closed_public_mode_vs_demo_mode() {
         "unexpected stderr: {stderr_dip}"
     );
 
+    // 2b. Public mode given a valid empty snapshot (0 packages) serves /healthz=200
+    //     and fails closed on /readyz with 503 empty_public_catalog.
+    let empty_pub = empty_snapshot(
+        CatalogMode::PublicDeployed,
+        "empty-pub-test",
+        "2026-12-20T00:00:00Z",
+    );
+    let empty_path = scratch_file("public-snapshot-empty.json", &render_snapshot_json(&empty_pub));
+    let empty_port = free_loopback_port();
+    let empty_addr = format!("127.0.0.1:{empty_port}");
+    let mut empty_child = Command::new(bin)
+        .args([
+            "--mode",
+            "public",
+            "--snapshot",
+            empty_path.to_str().unwrap(),
+            "--bind",
+            &empty_addr,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn shed-mcp public empty mode");
+
+    let hz_empty = wait_for_healthz(&empty_addr).await;
+    assert_eq!(hz_empty["catalog_mode"], "public-deployed");
+    assert_eq!(hz_empty["evidence_graph_verified"], true);
+    assert_eq!(hz_empty["origin_authenticated"], false);
+    assert_eq!(hz_empty["empty_catalog"], true);
+    let rz_empty = http_request(&empty_addr, "GET", "/readyz", &[], "").await;
+    assert_eq!(rz_empty.status, 503, "empty public catalog must fail /readyz");
+    let rz_empty_j: Value = serde_json::from_str(&rz_empty.body).unwrap();
+    assert_eq!(rz_empty_j["ready"], false);
+    assert_eq!(rz_empty_j["reason"], "empty_public_catalog");
+    assert_eq!(rz_empty_j["empty_catalog"], true);
+    assert_eq!(rz_empty_j["origin_authenticated"], false);
+    let _ = empty_child.kill();
+    let _ = empty_child.wait();
+
+    // 2c. Public mode given a tampered evidence snapshot exits non-zero.
+    let tampered = build_valid_minimal_public_snapshot_json()
+        .replace("\"ev-test-adm\"", "\"ev-missing-adm\"");
+    let tampered_path = scratch_file("public-snapshot-tampered.json", &tampered);
+    let out_tampered = Command::new(bin)
+        .args([
+            "--mode",
+            "public",
+            "--snapshot",
+            tampered_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run shed-mcp public mode with tampered snapshot");
+    assert!(
+        !out_tampered.status.success(),
+        "expected non-zero exit for tampered evidence graph"
+    );
+
+    // 2d. Public mode given an all-yanked catalog serves /healthz=200 and /readyz=503 no_active_public_packages.
+    let mut yanked_snap = shed::catalog_io::parse_catalog_snapshot_json(
+        &build_valid_minimal_public_snapshot_json(),
+    )
+    .unwrap();
+    yanked_snap.packages[0].availability = ReleaseAvailability::Yanked;
+    yanked_snap.packages[0].availability_reason = Some("superseded in test".into());
+    yanked_snap.validate().expect("yanked historical release stays valid");
+    let yanked_path = scratch_file(
+        "public-snapshot-yanked.json",
+        &render_snapshot_json(&yanked_snap),
+    );
+    let yanked_port = free_loopback_port();
+    let yanked_addr = format!("127.0.0.1:{yanked_port}");
+    let mut yanked_child = Command::new(bin)
+        .args([
+            "--mode",
+            "public",
+            "--snapshot",
+            yanked_path.to_str().unwrap(),
+            "--bind",
+            &yanked_addr,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn shed-mcp public yanked mode");
+    let _ = wait_for_healthz(&yanked_addr).await;
+    let rz_yanked = http_request(&yanked_addr, "GET", "/readyz", &[], "").await;
+    assert_eq!(rz_yanked.status, 503);
+    let rz_yanked_j: Value = serde_json::from_str(&rz_yanked.body).unwrap();
+    assert_eq!(rz_yanked_j["reason"], "no_active_public_packages");
+    let (_, insp_yanked) = call_tool(
+        &yanked_addr,
+        10,
+        "inspect",
+        json!({ "package_id": "acme/sample-csv" }),
+    )
+    .await;
+    assert_eq!(insp_yanked["outcome"], "ok");
+    assert_eq!(insp_yanked["data"]["availability"], "yanked");
+    assert_eq!(insp_yanked["data"]["available_for_new_locks"], false);
+    let _ = yanked_child.kill();
+    let _ = yanked_child.wait();
+
     // 3. Public mode given a valid minimal public-deployed snapshot succeeds with authoritative=true.
     let pub_json = build_valid_minimal_public_snapshot_json();
     let pub_path = scratch_file("public-snapshot-valid.json", &pub_json);
@@ -1255,17 +1445,27 @@ async fn binary_fail_closed_public_mode_vs_demo_mode() {
     let hz_pub = wait_for_healthz(&pub_addr).await;
     assert_eq!(hz_pub["catalog_mode"], "public-deployed");
     assert_eq!(hz_pub["admission_authoritative"], true);
+    assert_eq!(hz_pub["evidence_graph_verified"], true);
+    assert_eq!(hz_pub["origin_authenticated"], false);
+    let rz_pub = http_request(&pub_addr, "GET", "/readyz", &[], "").await;
+    assert_eq!(rz_pub.status, 200, "valid non-empty public snapshot must be ready: {}", rz_pub.body);
+    let rz_pub_j: Value = serde_json::from_str(&rz_pub.body).unwrap();
+    assert_eq!(rz_pub_j["ready"], true);
+    assert_eq!(rz_pub_j["evidence_graph_verified"], true);
+    assert_eq!(rz_pub_j["origin_authenticated"], false);
     let (_, insp_pub) = call_tool(
         &pub_addr,
         1,
         "inspect",
-        json!({ "package_id": "shed/csv" }),
+        json!({ "package_id": "acme/sample-csv" }),
     )
     .await;
     assert_eq!(insp_pub["catalog_mode"], "public-deployed");
     assert_eq!(insp_pub["admission_authoritative"], true);
     assert_eq!(insp_pub["data"]["admitted"], true);
     assert_eq!(insp_pub["data"]["review_level"], "Tested");
+    assert_eq!(insp_pub["data"]["available_for_new_locks"], true);
+    assert_eq!(insp_pub["proof_scope"]["origin_authenticated"], false);
     assert_synthetic_truthfulness("public_inspect_csv", &insp_pub);
     let (_, insp_pub_synth) = call_tool(
         &pub_addr,
@@ -1291,6 +1491,10 @@ async fn binary_fail_closed_public_mode_vs_demo_mode() {
     let hz_demo = wait_for_healthz(&demo_addr).await;
     assert_eq!(hz_demo["catalog_mode"], "fixture-demo");
     assert_eq!(hz_demo["admission_authoritative"], false);
+    assert_eq!(hz_demo["evidence_graph_verified"], true);
+    assert_eq!(hz_demo["origin_authenticated"], false);
+    let rz_demo = http_request(&demo_addr, "GET", "/readyz", &[], "").await;
+    assert_eq!(rz_demo.status, 200);
     let (_, insp_demo) = call_tool(
         &demo_addr,
         3,

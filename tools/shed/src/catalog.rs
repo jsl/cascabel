@@ -25,6 +25,9 @@ pub const MAX_CURSOR_BYTES: usize = 128;
 
 pub const ALLOWED_REVIEW_LEVEL_LABELS: [&str; 3] = ["Listed", "Tested", "Proved"];
 
+pub const ORIGIN_TRUST_ROOT: &str = "external-snapshot-signature-or-tuf-required";
+pub const ORIGIN_TRUST_ROOT_NOTE: &str = "Structural and referential integrity of the evidence graph is validated offline. Cryptographic origin authentication (such as a signed snapshot, TUF metadata, or transparency log) is not verified by this loader and must be enforced at publication/deployment.";
+
 // ============================================================================
 // Minimal deterministic sorted-key JSON value & renderer (zero external deps)
 // ============================================================================
@@ -354,6 +357,7 @@ pub enum QueryReason {
     InvalidArgument,
     CheckerUnavailable,
     BehavioralDivergence,
+    ReleaseUnavailable,
 }
 
 impl QueryReason {
@@ -370,8 +374,273 @@ impl QueryReason {
             QueryReason::InvalidArgument => "invalid_argument",
             QueryReason::CheckerUnavailable => "checker_unavailable",
             QueryReason::BehavioralDivergence => "behavioral_divergence",
+            QueryReason::ReleaseUnavailable => "release_unavailable",
         }
     }
+}
+
+/// Availability status for new dependency locks, distinct from historical evidence presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseAvailability {
+    Active,
+    Yanked,
+    Unavailable,
+}
+
+impl ReleaseAvailability {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ReleaseAvailability::Active => "active",
+            ReleaseAvailability::Yanked => "yanked",
+            ReleaseAvailability::Unavailable => "unavailable",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "active" => Some(ReleaseAvailability::Active),
+            "yanked" => Some(ReleaseAvailability::Yanked),
+            "unavailable" => Some(ReleaseAvailability::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+/// Structured evidence record categories for public snapshot graph verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EvidenceKind {
+    SourceAuthorshipLicense,
+    HumanAdmission,
+    BuildTest,
+    AiReview,
+    ContractProof,
+    CompatibilityVerdict,
+}
+
+impl EvidenceKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EvidenceKind::SourceAuthorshipLicense => "source_authorship_license",
+            EvidenceKind::HumanAdmission => "human_admission",
+            EvidenceKind::BuildTest => "build_test",
+            EvidenceKind::AiReview => "ai_review",
+            EvidenceKind::ContractProof => "contract_proof",
+            EvidenceKind::CompatibilityVerdict => "compatibility_verdict",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "source_authorship_license" => Some(EvidenceKind::SourceAuthorshipLicense),
+            "human_admission" => Some(EvidenceKind::HumanAdmission),
+            "build_test" => Some(EvidenceKind::BuildTest),
+            "ai_review" => Some(EvidenceKind::AiReview),
+            "contract_proof" => Some(EvidenceKind::ContractProof),
+            "compatibility_verdict" => Some(EvidenceKind::CompatibilityVerdict),
+            _ => None,
+        }
+    }
+}
+
+/// Structured evidence entry binding a claim or verdict to exact package, pin, archive,
+/// transitive closure, toolchain, and target coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceRecord {
+    pub evidence_id: String,
+    pub kind: EvidenceKind,
+    pub package_id: String,
+    pub version: String,
+    pub source_pin_revision: String,
+    pub source_pin_tree_sha256: String,
+    pub source_pin_subdir: String,
+    pub archive_sha256: String,
+    pub closure_sha256: String,
+    pub impl_id: Option<String>,
+    pub impl_revision: Option<String>,
+    pub impl_binary_sha256: Option<String>,
+    pub impl_flags: Vec<String>,
+    pub rules_digest: Option<String>,
+    pub assumptions_digest: Option<String>,
+    pub target_triple: Option<String>,
+    pub checker_id: Option<String>,
+    pub checker_version: Option<String>,
+    pub result: VerdictState,
+    pub digest_sha256: String,
+    pub synthetic: bool,
+}
+
+impl EvidenceRecord {
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = JsonValue::obj();
+        m.insert(
+            "archive_sha256".into(),
+            JsonValue::from_str(&self.archive_sha256),
+        );
+        m.insert(
+            "assumptions_digest".into(),
+            JsonValue::from_opt_str(&self.assumptions_digest),
+        );
+        m.insert(
+            "checker_id".into(),
+            JsonValue::from_opt_str(&self.checker_id),
+        );
+        m.insert(
+            "checker_version".into(),
+            JsonValue::from_opt_str(&self.checker_version),
+        );
+        m.insert(
+            "closure_sha256".into(),
+            JsonValue::from_str(&self.closure_sha256),
+        );
+        m.insert(
+            "digest_sha256".into(),
+            JsonValue::from_str(&self.digest_sha256),
+        );
+        m.insert("evidence_id".into(), JsonValue::from_str(&self.evidence_id));
+        m.insert(
+            "impl_binary_sha256".into(),
+            JsonValue::from_opt_str(&self.impl_binary_sha256),
+        );
+        m.insert(
+            "impl_flags".into(),
+            JsonValue::str_array(&self.impl_flags),
+        );
+        m.insert("impl_id".into(), JsonValue::from_opt_str(&self.impl_id));
+        m.insert(
+            "impl_revision".into(),
+            JsonValue::from_opt_str(&self.impl_revision),
+        );
+        m.insert("kind".into(), JsonValue::from_str(self.kind.as_str()));
+        m.insert("package_id".into(), JsonValue::from_str(&self.package_id));
+        m.insert("result".into(), JsonValue::from_str(self.result.as_str()));
+        m.insert(
+            "rules_digest".into(),
+            JsonValue::from_opt_str(&self.rules_digest),
+        );
+        m.insert(
+            "source_pin_revision".into(),
+            JsonValue::from_str(&self.source_pin_revision),
+        );
+        m.insert(
+            "source_pin_subdir".into(),
+            JsonValue::from_str(&self.source_pin_subdir),
+        );
+        m.insert(
+            "source_pin_tree_sha256".into(),
+            JsonValue::from_str(&self.source_pin_tree_sha256),
+        );
+        m.insert("synthetic".into(), JsonValue::Bool(self.synthetic));
+        m.insert(
+            "target_triple".into(),
+            JsonValue::from_opt_str(&self.target_triple),
+        );
+        m.insert("version".into(), JsonValue::from_str(&self.version));
+        JsonValue::Obj(m)
+    }
+}
+
+/// Structured offline snapshot validation result separating graph integrity from origin auth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotValidationReport {
+    pub valid: bool,
+    pub catalog_mode: CatalogMode,
+    pub snapshot_id: String,
+    pub snapshot_sha256: String,
+    pub evidence_graph_verified: bool,
+    pub origin_authenticated: bool,
+    pub origin_trust_root: &'static str,
+    pub trust_root_note: &'static str,
+    pub package_count: usize,
+    pub active_package_count: usize,
+    pub empty_catalog: bool,
+    pub errors: Vec<String>,
+}
+
+/// Computes an opaque deterministic SHA-256 digest over a package's private helpers
+/// without exposing helper crate names or internal paths in public projections.
+pub fn compute_private_helper_digest(helpers: &[PrivateHelper]) -> Option<String> {
+    if helpers.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&PrivateHelper> = helpers.iter().collect();
+    sorted.sort_by(|a, b| (&a.name, &a.crate_name).cmp(&(&b.name, &b.crate_name)));
+    let mut h = crate::sha256::Sha256::new();
+    h.update(b"shed-private-helper-digest-v1\n");
+    for helper in sorted {
+        let mut used = helper.used_by.clone();
+        used.sort();
+        for (label, val) in [
+            (b"name".as_slice(), helper.name.as_bytes()),
+            (b"crate_name".as_slice(), helper.crate_name.as_bytes()),
+            (b"source_root".as_slice(), helper.source_root.as_bytes()),
+            (
+                b"content_sha256".as_slice(),
+                helper.content_sha256.as_bytes(),
+            ),
+            (
+                b"unused".as_slice(),
+                if helper.unused { b"true" } else { b"false" },
+            ),
+        ] {
+            h.update(label);
+            h.update(b":");
+            h.update(&(val.len() as u64).to_be_bytes());
+            h.update(b":");
+            h.update(val);
+            h.update(b"\n");
+        }
+        for u in &used {
+            h.update(b"used_by:");
+            h.update(&(u.len() as u64).to_be_bytes());
+            h.update(b":");
+            h.update(u.as_bytes());
+            h.update(b"\n");
+        }
+    }
+    Some(h.finalize_hex())
+}
+
+/// Checks whether a string contains forbidden local paths, file URIs, Windows drive paths,
+/// or private/demo markers that must never appear in `public-deployed` snapshots.
+pub fn contains_forbidden_public_pattern(s: &str) -> Option<&'static str> {
+    for pat in [
+        "/data/",
+        "/home/",
+        "/Users/",
+        "/tmp/",
+        "rattle-inbox",
+        "shed-admission-z20",
+        "synthetic-fixture",
+        "demo/mini-report",
+        "synth/rattle-alt-llvm",
+        "example.invalid/synthetic",
+    ] {
+        if s.contains(pat) {
+            return Some(pat);
+        }
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("file://") {
+        return Some("file://");
+    }
+    if lower.contains("synthetic fixture") {
+        return Some("synthetic fixture");
+    }
+    // Windows drive paths such as `C:\foo` or `D:/bar` at token boundaries.
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+        {
+            let prev_ok = i == 0
+                || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+            if prev_ok {
+                return Some("windows-drive-path");
+            }
+        }
+    }
+    None
 }
 
 // ============================================================================
@@ -408,6 +677,8 @@ pub struct CompilerImplementation {
     pub checker_id: Option<String>,
     pub flags: Vec<String>,
     pub build_rules_id: String,
+    pub rules_digest: Option<String>,
+    pub assumptions_digest: Option<String>,
     pub synthetic: bool,
 }
 
@@ -423,10 +694,16 @@ impl CompilerImplementation {
             && self.checker_id == other.checker_id
             && self.flags == other.flags
             && self.build_rules_id == other.build_rules_id
+            && self.rules_digest == other.rules_digest
+            && self.assumptions_digest == other.assumptions_digest
     }
 
     pub fn to_json(&self) -> JsonValue {
         let mut m = JsonValue::obj();
+        m.insert(
+            "assumptions_digest".into(),
+            JsonValue::from_opt_str(&self.assumptions_digest),
+        );
         m.insert("backend".into(), JsonValue::from_str(&self.backend));
         m.insert(
             "binary_sha256".into(),
@@ -452,6 +729,10 @@ impl CompilerImplementation {
         m.insert("impl_id".into(), JsonValue::from_str(&self.impl_id));
         m.insert("project".into(), JsonValue::from_str(&self.project));
         m.insert("revision".into(), JsonValue::from_str(&self.revision));
+        m.insert(
+            "rules_digest".into(),
+            JsonValue::from_opt_str(&self.rules_digest),
+        );
         m.insert("stdlib_id".into(), JsonValue::from_str(&self.stdlib_id));
         m.insert("synthetic".into(), JsonValue::Bool(self.synthetic));
         m.insert(
@@ -524,6 +805,8 @@ pub struct ImplVerdictRecord {
     pub checker_id: Option<String>,
     pub flags: Vec<String>,
     pub build_rules_id: String,
+    pub rules_digest: Option<String>,
+    pub assumptions_digest: Option<String>,
     pub synthetic: bool,
     pub verdicts: VerdictSet,
     pub verdict_notes: BTreeMap<String, String>,
@@ -544,10 +827,16 @@ impl ImplVerdictRecord {
             && self.checker_id == imp.checker_id
             && self.flags == imp.flags
             && self.build_rules_id == imp.build_rules_id
+            && self.rules_digest == imp.rules_digest
+            && self.assumptions_digest == imp.assumptions_digest
     }
 
     pub fn to_json(&self) -> JsonValue {
         let mut m = JsonValue::obj();
+        m.insert(
+            "assumptions_digest".into(),
+            JsonValue::from_opt_str(&self.assumptions_digest),
+        );
         m.insert("backend".into(), JsonValue::from_str(&self.backend));
         m.insert(
             "binary_sha256".into(),
@@ -581,6 +870,10 @@ impl ImplVerdictRecord {
         );
         m.insert("project".into(), JsonValue::from_str(&self.project));
         m.insert("revision".into(), JsonValue::from_str(&self.revision));
+        m.insert(
+            "rules_digest".into(),
+            JsonValue::from_opt_str(&self.rules_digest),
+        );
         m.insert("stdlib_id".into(), JsonValue::from_str(&self.stdlib_id));
         m.insert("synthetic".into(), JsonValue::Bool(self.synthetic));
         m.insert(
@@ -605,8 +898,10 @@ impl ImplVerdictRecord {
 pub struct SourcePin {
     pub repository_url: String,
     pub revision: String,
+    pub tree_sha256: Option<String>,
     pub subdir: String,
     pub archive_sha256: Option<String>,
+    pub closure_sha256: Option<String>,
     pub lockfile_sha256: Option<String>,
     pub contract_lock_sha256: Option<String>,
     pub contract_lock_status: String,
@@ -626,6 +921,10 @@ impl SourcePin {
         m.insert(
             "archive_sha256".into(),
             JsonValue::from_opt_str(&self.archive_sha256),
+        );
+        m.insert(
+            "closure_sha256".into(),
+            JsonValue::from_opt_str(&self.closure_sha256),
         );
         m.insert(
             "contract_items".into(),
@@ -656,6 +955,10 @@ impl SourcePin {
         );
         m.insert("revision".into(), JsonValue::from_str(&self.revision));
         m.insert("subdir".into(), JsonValue::from_str(&self.subdir));
+        m.insert(
+            "tree_sha256".into(),
+            JsonValue::from_opt_str(&self.tree_sha256),
+        );
         JsonValue::Obj(m)
     }
 }
@@ -855,13 +1158,20 @@ pub struct DependencyEdge {
     pub package_id: String,
     pub version: String,
     pub source: String,
+    pub selected_export: Option<String>,
+    pub targets: Vec<String>,
 }
 
 impl DependencyEdge {
     pub fn to_json(&self) -> JsonValue {
         let mut m = JsonValue::obj();
         m.insert("package_id".into(), JsonValue::from_str(&self.package_id));
+        m.insert(
+            "selected_export".into(),
+            JsonValue::from_opt_str(&self.selected_export),
+        );
         m.insert("source".into(), JsonValue::from_str(&self.source));
+        m.insert("targets".into(), JsonValue::str_array(&self.targets));
         m.insert("version".into(), JsonValue::from_str(&self.version));
         JsonValue::Obj(m)
     }
@@ -981,6 +1291,8 @@ pub struct PackageRelease {
     pub summary: String,
     pub admitted: bool,
     pub listed: bool,
+    pub availability: ReleaseAvailability,
+    pub availability_reason: Option<String>,
     pub demo_visible: bool,
     pub synthetic: bool,
     pub fixture: bool,
@@ -992,9 +1304,11 @@ pub struct PackageRelease {
     pub license: LicenseInfo,
     pub attributes: OptionalAttributes,
     pub multi_crate: bool,
-    pub default_export: String,
+    pub default_export: Option<String>,
     pub public_exports: Vec<PublicExport>,
     pub private_helpers: Vec<PrivateHelper>,
+    pub private_helper_count: u32,
+    pub private_helper_digest: Option<String>,
     pub capabilities: PackageCapabilities,
     pub limitations: Vec<String>,
     pub dependencies: Vec<DependencyEdge>,
@@ -1009,6 +1323,26 @@ impl PackageRelease {
         match mode {
             CatalogMode::FixtureDemo => self.demo_visible,
             CatalogMode::PublicDeployed => self.admitted && self.listed,
+        }
+    }
+
+    pub fn available_for_new_locks(&self) -> bool {
+        self.admitted && self.listed && self.availability == ReleaseAvailability::Active
+    }
+
+    pub fn effective_private_helper_count(&self) -> u32 {
+        if !self.private_helpers.is_empty() {
+            self.private_helpers.len() as u32
+        } else {
+            self.private_helper_count
+        }
+    }
+
+    pub fn effective_private_helper_digest(&self) -> Option<String> {
+        if !self.private_helpers.is_empty() {
+            compute_private_helper_digest(&self.private_helpers)
+        } else {
+            self.private_helper_digest.clone()
         }
     }
 
@@ -1047,13 +1381,21 @@ impl PackageRelease {
         m.insert("admitted".into(), JsonValue::Bool(self.admitted));
         m.insert("attributes".into(), self.attributes.to_json());
         m.insert(
+            "availability".into(),
+            JsonValue::from_str(self.availability.as_str()),
+        );
+        m.insert(
+            "availability_reason".into(),
+            JsonValue::from_opt_str(&self.availability_reason),
+        );
+        m.insert(
             "blocker_refs".into(),
             JsonValue::str_array(&self.blocker_refs),
         );
         m.insert("capabilities".into(), self.capabilities.to_json());
         m.insert(
             "default_export".into(),
-            JsonValue::from_str(&self.default_export),
+            JsonValue::from_opt_str(&self.default_export),
         );
         m.insert("demo_visible".into(), JsonValue::Bool(self.demo_visible));
         m.insert(
@@ -1090,6 +1432,14 @@ impl PackageRelease {
         m.insert("multi_crate".into(), JsonValue::Bool(self.multi_crate));
         m.insert("package_id".into(), JsonValue::from_str(&self.package_id));
         m.insert(
+            "private_helper_count".into(),
+            JsonValue::UInt(self.effective_private_helper_count() as u64),
+        );
+        m.insert(
+            "private_helper_digest".into(),
+            JsonValue::from_opt_str(&self.effective_private_helper_digest()),
+        );
+        m.insert(
             "private_helpers".into(),
             JsonValue::Arr(
                 self.private_helpers
@@ -1124,10 +1474,22 @@ impl PackageRelease {
         );
         m.insert("admitted".into(), JsonValue::Bool(self.admitted));
         m.insert("attributes".into(), self.attributes.to_json());
+        m.insert(
+            "availability".into(),
+            JsonValue::from_str(self.availability.as_str()),
+        );
+        m.insert(
+            "availability_reason".into(),
+            JsonValue::from_opt_str(&self.availability_reason),
+        );
+        m.insert(
+            "available_for_new_locks".into(),
+            JsonValue::Bool(self.available_for_new_locks()),
+        );
         m.insert("capabilities".into(), self.capabilities.to_json());
         m.insert(
             "default_export".into(),
-            JsonValue::from_str(&self.default_export),
+            JsonValue::from_opt_str(&self.default_export),
         );
         m.insert("demo_visible".into(), JsonValue::Bool(self.demo_visible));
         m.insert(
@@ -1141,6 +1503,9 @@ impl PackageRelease {
         let mut unknowns = Vec::new();
         if !self.admitted {
             unknowns.push("not_admitted".to_string());
+        }
+        if self.availability != ReleaseAvailability::Active {
+            unknowns.push(format!("release_{}", self.availability.as_str()));
         }
         if !self.evidence_summary.approved_for_use {
             unknowns.push("not_approved_for_use".to_string());
@@ -1182,7 +1547,11 @@ impl PackageRelease {
         m.insert("package_id".into(), JsonValue::from_str(&self.package_id));
         m.insert(
             "private_helper_count".into(),
-            JsonValue::UInt(self.private_helpers.len() as u64),
+            JsonValue::UInt(self.effective_private_helper_count() as u64),
+        );
+        m.insert(
+            "private_helper_digest".into(),
+            JsonValue::from_opt_str(&self.effective_private_helper_digest()),
         );
         m.insert(
             "public_exports".into(),
@@ -1208,15 +1577,134 @@ pub struct CatalogSnapshot {
     pub reference_impl_id: String,
     pub review_levels_allowed: Vec<String>,
     pub source_evidence: Vec<SourceEvidenceRef>,
+    pub evidence_records: Vec<EvidenceRecord>,
     pub capabilities: Vec<CapabilityDef>,
     pub implementations: Vec<CompilerImplementation>,
     pub packages: Vec<PackageRelease>,
 }
 
+fn check_no_forbidden_public_str(field: &str, value: &str) -> Result<(), String> {
+    if let Some(pat) = contains_forbidden_public_pattern(value) {
+        return Err(format!(
+            "public-deployed snapshot field '{}' contains forbidden private/local/demo pattern '{}'",
+            field, pat
+        ));
+    }
+    Ok(())
+}
+
+fn check_evidence_record_matches_pin(
+    rec: &EvidenceRecord,
+    pkg: &PackageRelease,
+    tree_sha256: &str,
+    archive_sha256: &str,
+    closure_sha256: &str,
+    context: &str,
+) -> Result<(), String> {
+    if rec.package_id != pkg.package_id {
+        return Err(format!(
+            "{} references evidence '{}' for package '{}', expected '{}'",
+            context, rec.evidence_id, rec.package_id, pkg.package_id
+        ));
+    }
+    if rec.version != pkg.version {
+        return Err(format!(
+            "{} references evidence '{}' for version '{}', expected '{}'",
+            context, rec.evidence_id, rec.version, pkg.version
+        ));
+    }
+    if rec.source_pin_revision != pkg.source_pin.revision {
+        return Err(format!(
+            "{} references stale evidence '{}' with source_pin_revision '{}', expected '{}'",
+            context, rec.evidence_id, rec.source_pin_revision, pkg.source_pin.revision
+        ));
+    }
+    if rec.source_pin_tree_sha256 != tree_sha256 {
+        return Err(format!(
+            "{} references stale evidence '{}' with source_pin_tree_sha256 '{}', expected '{}'",
+            context, rec.evidence_id, rec.source_pin_tree_sha256, tree_sha256
+        ));
+    }
+    if rec.source_pin_subdir != pkg.source_pin.subdir {
+        return Err(format!(
+            "{} references stale evidence '{}' with source_pin_subdir '{}', expected '{}'",
+            context, rec.evidence_id, rec.source_pin_subdir, pkg.source_pin.subdir
+        ));
+    }
+    if rec.archive_sha256 != archive_sha256 {
+        return Err(format!(
+            "{} references stale evidence '{}' with archive_sha256 '{}', expected '{}'",
+            context, rec.evidence_id, rec.archive_sha256, archive_sha256
+        ));
+    }
+    if rec.closure_sha256 != closure_sha256 {
+        return Err(format!(
+            "{} references stale evidence '{}' with closure_sha256 '{}', expected '{}'",
+            context, rec.evidence_id, rec.closure_sha256, closure_sha256
+        ));
+    }
+    Ok(())
+}
+
+fn check_evidence_record_matches_impl(
+    rec: &EvidenceRecord,
+    imp: &CompilerImplementation,
+    expected_target: Option<&str>,
+    context: &str,
+) -> Result<(), String> {
+    if rec.impl_id.as_deref() != Some(imp.impl_id.as_str()) {
+        return Err(format!(
+            "{} references evidence '{}' with impl_id {:?}, expected '{}'",
+            context, rec.evidence_id, rec.impl_id, imp.impl_id
+        ));
+    }
+    if rec.impl_revision.as_deref() != Some(imp.revision.as_str()) {
+        return Err(format!(
+            "{} references evidence '{}' with impl_revision {:?}, expected '{}'",
+            context, rec.evidence_id, rec.impl_revision, imp.revision
+        ));
+    }
+    if rec.impl_binary_sha256.as_deref() != Some(imp.binary_sha256.as_str()) {
+        return Err(format!(
+            "{} references evidence '{}' with impl_binary_sha256 {:?}, expected '{}'",
+            context, rec.evidence_id, rec.impl_binary_sha256, imp.binary_sha256
+        ));
+    }
+    if rec.impl_flags != imp.flags {
+        return Err(format!(
+            "{} references evidence '{}' with impl_flags {:?}, expected {:?}",
+            context, rec.evidence_id, rec.impl_flags, imp.flags
+        ));
+    }
+    if rec.rules_digest != imp.rules_digest {
+        return Err(format!(
+            "{} references evidence '{}' with rules_digest {:?}, expected {:?}",
+            context, rec.evidence_id, rec.rules_digest, imp.rules_digest
+        ));
+    }
+    if rec.assumptions_digest != imp.assumptions_digest {
+        return Err(format!(
+            "{} references evidence '{}' with assumptions_digest {:?}, expected {:?}",
+            context, rec.evidence_id, rec.assumptions_digest, imp.assumptions_digest
+        ));
+    }
+    if let Some(target) = expected_target {
+        if rec.target_triple.as_deref() != Some(target) {
+            return Err(format!(
+                "{} references evidence '{}' with target_triple {:?}, expected '{}'",
+                context, rec.evidence_id, rec.target_triple, target
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl CatalogSnapshot {
     /// Strict snapshot invariant check. Rejects invalid schema, bad badges,
     /// inherited verdicts, duplicate IDs, missing reference impl, review levels on unlisted entries,
-    /// and any synthetic/fixture/unadmitted/unconsented entry in `PublicDeployed` mode.
+    /// and in `PublicDeployed` mode enforces full evidence-graph integrity, review-level
+    /// consistency, closed dependency & export graph validation, private-helper stripping,
+    /// and forbidden local-path / private-ref / demo-metadata filtering.
     pub fn validate(&self) -> Result<(), String> {
         if self.schema != CATALOG_SNAPSHOT_SCHEMA {
             return Err(format!(
@@ -1240,43 +1728,197 @@ impl CatalogSnapshot {
                     .to_string(),
             );
         }
-        if self.catalog_mode == CatalogMode::PublicDeployed {
+
+        let is_public = self.catalog_mode == CatalogMode::PublicDeployed;
+        if is_public {
             if self.synthetic_data_present {
                 return Err(
                     "public-deployed snapshot must have synthetic_data_present = false".to_string(),
                 );
             }
-            for ev in &self.source_evidence {
+            check_no_forbidden_public_str("snapshot_id", &self.snapshot_id)?;
+        }
+
+        // Duplicate source_evidence IDs + public hygiene check.
+        let mut source_ev_ids = BTreeSet::new();
+        for ev in &self.source_evidence {
+            if ev.evidence_id.trim().is_empty() {
+                return Err("source_evidence entry has empty evidence_id".to_string());
+            }
+            if !source_ev_ids.insert(ev.evidence_id.as_str()) {
+                return Err(format!(
+                    "duplicate source_evidence id '{}'",
+                    ev.evidence_id
+                ));
+            }
+            if is_public {
                 if ev.synthetic {
                     return Err(format!(
                         "public-deployed snapshot must not contain synthetic source_evidence '{}'",
                         ev.evidence_id
                     ));
                 }
+                check_no_forbidden_public_str(
+                    &format!("source_evidence.{}.evidence_id", ev.evidence_id),
+                    &ev.evidence_id,
+                )?;
+                check_no_forbidden_public_str(
+                    &format!("source_evidence.{}.path_label", ev.evidence_id),
+                    &ev.path_label,
+                )?;
             }
         }
-        let mut impl_ids = BTreeSet::new();
-        for imp in &self.implementations {
-            if self.catalog_mode == CatalogMode::PublicDeployed && imp.synthetic {
+
+        // Duplicate structured evidence_records IDs + public hygiene check.
+        let mut ev_map: BTreeMap<&str, &EvidenceRecord> = BTreeMap::new();
+        for rec in &self.evidence_records {
+            if rec.evidence_id.trim().is_empty() {
+                return Err("evidence_records entry has empty evidence_id".to_string());
+            }
+            if ev_map.insert(rec.evidence_id.as_str(), rec).is_some() {
                 return Err(format!(
-                    "public-deployed snapshot must not contain synthetic implementation '{}'",
-                    imp.impl_id
+                    "duplicate evidence_records id '{}'",
+                    rec.evidence_id
                 ));
             }
-            if !impl_ids.insert(imp.impl_id.as_str()) {
+            if is_public {
+                if rec.synthetic {
+                    return Err(format!(
+                        "public-deployed snapshot must not contain synthetic evidence record '{}'",
+                        rec.evidence_id
+                    ));
+                }
+                check_no_forbidden_public_str(
+                    &format!("evidence_records.{}.evidence_id", rec.evidence_id),
+                    &rec.evidence_id,
+                )?;
+                check_no_forbidden_public_str(
+                    &format!("evidence_records.{}.package_id", rec.evidence_id),
+                    &rec.package_id,
+                )?;
+                check_no_forbidden_public_str(
+                    &format!("evidence_records.{}.source_pin_subdir", rec.evidence_id),
+                    &rec.source_pin_subdir,
+                )?;
+                if let Some(ref cid) = rec.checker_id {
+                    check_no_forbidden_public_str(
+                        &format!("evidence_records.{}.checker_id", rec.evidence_id),
+                        cid,
+                    )?;
+                }
+                if let Some(ref cv) = rec.checker_version {
+                    check_no_forbidden_public_str(
+                        &format!("evidence_records.{}.checker_version", rec.evidence_id),
+                        cv,
+                    )?;
+                }
+                if rec.kind == EvidenceKind::ContractProof && rec.result == VerdictState::Pass {
+                    if rec
+                        .checker_id
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                        || rec
+                            .checker_version
+                            .as_deref()
+                            .is_none_or(|s| s.trim().is_empty())
+                    {
+                        return Err(format!(
+                            "public-deployed proof evidence '{}' with result=pass requires non-empty checker_id and checker_version",
+                            rec.evidence_id
+                        ));
+                    }
+                }
+            }
+        }
+
+        if is_public {
+            for cap in &self.capabilities {
+                check_no_forbidden_public_str(&format!("capabilities.{}.id", cap.id), &cap.id)?;
+                check_no_forbidden_public_str(
+                    &format!("capabilities.{}.description", cap.id),
+                    &cap.description,
+                )?;
+            }
+        }
+
+        let mut impl_map: BTreeMap<&str, &CompilerImplementation> = BTreeMap::new();
+        for imp in &self.implementations {
+            if imp.impl_id.trim().is_empty() {
+                return Err("implementation entry has empty impl_id".to_string());
+            }
+            if is_public {
+                if imp.synthetic {
+                    return Err(format!(
+                        "public-deployed snapshot must not contain synthetic implementation '{}'",
+                        imp.impl_id
+                    ));
+                }
+                if imp
+                    .rules_digest
+                    .as_deref()
+                    .is_none_or(|d| !crate::sha256::is_valid_sha256_hex(d))
+                {
+                    return Err(format!(
+                        "public-deployed implementation '{}' requires valid 64-hex rules_digest",
+                        imp.impl_id
+                    ));
+                }
+                if imp
+                    .assumptions_digest
+                    .as_deref()
+                    .is_none_or(|d| !crate::sha256::is_valid_sha256_hex(d))
+                {
+                    return Err(format!(
+                        "public-deployed implementation '{}' requires valid 64-hex assumptions_digest",
+                        imp.impl_id
+                    ));
+                }
+                for (field, val) in [
+                    ("impl_id", imp.impl_id.as_str()),
+                    ("project", imp.project.as_str()),
+                    ("upstream_url", imp.upstream_url.as_str()),
+                    ("backend", imp.backend.as_str()),
+                    ("stdlib_id", imp.stdlib_id.as_str()),
+                    ("build_rules_id", imp.build_rules_id.as_str()),
+                ] {
+                    check_no_forbidden_public_str(
+                        &format!("implementations.{}.{}", imp.impl_id, field),
+                        val,
+                    )?;
+                }
+                if let Some(ref cid) = imp.checker_id {
+                    check_no_forbidden_public_str(
+                        &format!("implementations.{}.checker_id", imp.impl_id),
+                        cid,
+                    )?;
+                }
+                for flag in &imp.flags {
+                    check_no_forbidden_public_str(
+                        &format!("implementations.{}.flags", imp.impl_id),
+                        flag,
+                    )?;
+                }
+            }
+            if impl_map.insert(imp.impl_id.as_str(), imp).is_some() {
                 return Err(format!("duplicate implementation id '{}'", imp.impl_id));
             }
         }
-        if !impl_ids.contains(self.reference_impl_id.as_str()) {
+
+        // Allow a truly empty catalog (zero packages, zero implementations, empty reference_impl_id).
+        let truly_empty = self.packages.is_empty()
+            && self.implementations.is_empty()
+            && self.reference_impl_id.is_empty();
+        if !truly_empty && !impl_map.contains_key(self.reference_impl_id.as_str()) {
             return Err(format!(
                 "reference_impl_id '{}' not found in implementations",
                 self.reference_impl_id
             ));
         }
-        let mut seen_releases = BTreeSet::new();
+
+        let mut pkg_map: BTreeMap<(&str, &str), &PackageRelease> = BTreeMap::new();
         for pkg in &self.packages {
             let key = (pkg.package_id.as_str(), pkg.version.as_str());
-            if !seen_releases.insert(key) {
+            if pkg_map.insert(key, pkg).is_some() {
                 return Err(format!(
                     "duplicate package release '{}@{}'",
                     pkg.package_id, pkg.version
@@ -1300,110 +1942,791 @@ impl CatalogSnapshot {
                     pkg.package_id, pkg.version
                 ));
             }
-            if self.catalog_mode == CatalogMode::PublicDeployed {
-                if pkg.synthetic {
-                    return Err(format!(
-                        "public-deployed snapshot must not contain synthetic package '{}@{}'",
-                        pkg.package_id, pkg.version
-                    ));
-                }
-                if pkg.fixture {
-                    return Err(format!(
-                        "public-deployed snapshot must not contain fixture package '{}@{}'",
-                        pkg.package_id, pkg.version
-                    ));
-                }
-                if !pkg.admitted || !pkg.listed {
-                    return Err(format!(
-                        "public-deployed snapshot must not contain unadmitted/unlisted package '{}@{}'",
-                        pkg.package_id, pkg.version
-                    ));
-                }
-                if pkg.illustrative_review_level.is_some() {
-                    return Err(format!(
-                        "public-deployed snapshot package '{}@{}' must have illustrative_review_level = null",
-                        pkg.package_id, pkg.version
-                    ));
-                }
-                if !pkg.attributes.maintainer.consent_recorded {
-                    return Err(format!(
-                        "public-deployed snapshot package '{}@{}' requires consent_recorded = true",
-                        pkg.package_id, pkg.version
-                    ));
-                }
-                if pkg.review_level.is_none() {
-                    return Err(format!(
-                        "public-deployed snapshot package '{}@{}' requires an explicit review_level",
-                        pkg.package_id, pkg.version
-                    ));
-                }
-                if pkg
-                    .admission_evidence_ref
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty())
-                    || pkg.evidence_summary.evidence_refs.is_empty()
-                {
-                    return Err(format!(
-                        "public-deployed snapshot package '{}@{}' requires explicit admission_evidence_ref and non-empty evidence_refs",
-                        pkg.package_id, pkg.version
-                    ));
-                }
-                for ex in &pkg.examples {
-                    if ex.synthetic {
-                        return Err(format!(
-                            "public-deployed snapshot package '{}@{}' must not contain synthetic example '{}'",
-                            pkg.package_id, pkg.version, ex.example_id
-                        ));
-                    }
-                }
-            }
+
+            let pkg_label = format!("{}@{}", pkg.package_id, pkg.version);
+
+            // Check duplicate verdict (impl_id, target_triple) records within each release.
+            let mut seen_verdicts = BTreeSet::new();
             for rec in &pkg.implementations {
-                if self.catalog_mode == CatalogMode::PublicDeployed && rec.synthetic {
+                let vkey = (rec.impl_id.as_str(), rec.target_triple.as_str());
+                if !seen_verdicts.insert(vkey) {
                     return Err(format!(
-                        "public-deployed snapshot package '{}@{}' must not contain synthetic verdict '{}'",
-                        pkg.package_id, pkg.version, rec.impl_id
+                        "duplicate verdict record for '{}' on ({}, {})",
+                        pkg_label, rec.impl_id, rec.target_triple
                     ));
                 }
                 if rec.inherited_from.is_some() {
                     return Err(format!(
-                        "verdict record for '{}@{}' on '{}' violates non-inheritance (inherited_from must be null)",
-                        pkg.package_id, pkg.version, rec.impl_id
+                        "verdict record for '{}' on '{}' violates non-inheritance (inherited_from must be null)",
+                        pkg_label, rec.impl_id
                     ));
                 }
-                if rec.checker_id.is_none() && rec.verdicts.contract_check == VerdictState::Pass {
+                if rec
+                    .checker_id
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+                    && rec.verdicts.contract_check == VerdictState::Pass
+                {
                     return Err(format!(
-                        "verdict record for '{}@{}' on '{}' claims contract_check=pass with checker_id=null",
-                        pkg.package_id, pkg.version, rec.impl_id
+                        "verdict record for '{}' on '{}' claims contract_check=pass with checker_id=null",
+                        pkg_label, rec.impl_id
                     ));
                 }
-                if !impl_ids.contains(rec.impl_id.as_str()) {
+                if !impl_map.contains_key(rec.impl_id.as_str()) {
                     return Err(format!(
-                        "verdict record for '{}@{}' references unknown implementation '{}'",
-                        pkg.package_id, pkg.version, rec.impl_id
+                        "verdict record for '{}' references unknown implementation '{}'",
+                        pkg_label, rec.impl_id
                     ));
                 }
             }
+
+            if !is_public {
+                continue;
+            }
+
+            // ---- PublicDeployed strict checks ----
+            if pkg.synthetic {
+                return Err(format!(
+                    "public-deployed snapshot must not contain synthetic package '{}'",
+                    pkg_label
+                ));
+            }
+            if pkg.fixture {
+                return Err(format!(
+                    "public-deployed snapshot must not contain fixture package '{}'",
+                    pkg_label
+                ));
+            }
+            if pkg.demo_visible {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' must have demo_visible = false",
+                    pkg_label
+                ));
+            }
+            if !pkg.admitted || !pkg.listed {
+                return Err(format!(
+                    "public-deployed snapshot must not contain unadmitted/unlisted package '{}'",
+                    pkg_label
+                ));
+            }
+            if pkg.illustrative_review_level.is_some() {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' must have illustrative_review_level = null",
+                    pkg_label
+                ));
+            }
+            if !pkg.attributes.maintainer.consent_recorded {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' requires consent_recorded = true",
+                    pkg_label
+                ));
+            }
+            let Some(review_level) = pkg.review_level else {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' requires an explicit review_level",
+                    pkg_label
+                ));
+            };
+            if !pkg.private_helpers.is_empty() {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' must strip private_helpers identities (keep only private_helper_count, private_helper_digest, and closure_sha256)",
+                    pkg_label
+                ));
+            }
+            if pkg.private_helper_count > 0
+                && pkg
+                    .private_helper_digest
+                    .as_deref()
+                    .is_none_or(|d| !crate::sha256::is_valid_sha256_hex(d))
+            {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' with private_helper_count > 0 requires valid 64-hex private_helper_digest",
+                    pkg_label
+                ));
+            }
+
+            // Required digests on source_pin.
+            let tree_sha = pkg
+                .source_pin
+                .tree_sha256
+                .as_deref()
+                .filter(|d| crate::sha256::is_valid_sha256_hex(d))
+                .ok_or_else(|| {
+                    format!(
+                        "public-deployed snapshot package '{}' requires valid 64-hex source_pin.tree_sha256",
+                        pkg_label
+                    )
+                })?;
+            let archive_sha = pkg
+                .source_pin
+                .archive_sha256
+                .as_deref()
+                .filter(|d| crate::sha256::is_valid_sha256_hex(d))
+                .ok_or_else(|| {
+                    format!(
+                        "public-deployed snapshot package '{}' requires valid 64-hex source_pin.archive_sha256",
+                        pkg_label
+                    )
+                })?;
+            let closure_sha = pkg
+                .source_pin
+                .closure_sha256
+                .as_deref()
+                .filter(|d| crate::sha256::is_valid_sha256_hex(d))
+                .ok_or_else(|| {
+                    format!(
+                        "public-deployed snapshot package '{}' requires valid 64-hex source_pin.closure_sha256",
+                        pkg_label
+                    )
+                })?;
+
+            // Public export sanity & default_export consistency.
+            if pkg.public_exports.is_empty() {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' must declare at least one public_export",
+                    pkg_label
+                ));
+            }
+            let mut export_names = BTreeSet::new();
+            for exp in &pkg.public_exports {
+                if exp.name.trim().is_empty() || !export_names.insert(exp.name.as_str()) {
+                    return Err(format!(
+                        "public-deployed snapshot package '{}' has empty or duplicate public export '{}'",
+                        pkg_label, exp.name
+                    ));
+                }
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.public_exports.{}.name", pkg_label, exp.name),
+                    &exp.name,
+                )?;
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.public_exports.{}.crate_name", pkg_label, exp.name),
+                    &exp.crate_name,
+                )?;
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.public_exports.{}.source_root", pkg_label, exp.name),
+                    &exp.source_root,
+                )?;
+                for sym in &exp.api_symbols {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.public_exports.{}.api_symbols", pkg_label, exp.name),
+                        sym,
+                    )?;
+                }
+            }
+            if let Some(ref def) = pkg.default_export {
+                if !pkg.is_public_export(def) {
+                    return Err(format!(
+                        "public-deployed snapshot package '{}' default_export '{}' does not match any declared public export",
+                        pkg_label, def
+                    ));
+                }
+            }
+
+            // Public string hygiene scan across package metadata, limitations, examples, notes.
+            for (field, val) in [
+                ("package_id", pkg.package_id.as_str()),
+                ("summary", pkg.summary.as_str()),
+                ("source_pin.repository_url", pkg.source_pin.repository_url.as_str()),
+                ("source_pin.subdir", pkg.source_pin.subdir.as_str()),
+                (
+                    "source_pin.contract_lock_status",
+                    pkg.source_pin.contract_lock_status.as_str(),
+                ),
+                ("license.expression", pkg.license.expression.as_str()),
+                ("license.review_bucket", pkg.license.review_bucket.as_str()),
+                (
+                    "attributes.axiom_inventory.scope",
+                    pkg.attributes.axiom_inventory.scope.as_str(),
+                ),
+                (
+                    "attributes.maintainer.display",
+                    pkg.attributes.maintainer.display.as_str(),
+                ),
+            ] {
+                check_no_forbidden_public_str(&format!("packages.{}.{}", pkg_label, field), val)?;
+            }
+            if let Some(ref reason) = pkg.availability_reason {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.availability_reason", pkg_label),
+                    reason,
+                )?;
+            }
+            for s in &pkg.license.notice_files {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.license.notice_files", pkg_label),
+                    s,
+                )?;
+            }
+            for s in &pkg.attributes.native_deps {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.attributes.native_deps", pkg_label),
+                    s,
+                )?;
+            }
+            for s in &pkg.attributes.experimental_features {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.attributes.experimental_features", pkg_label),
+                    s,
+                )?;
+            }
+            for s in &pkg.attributes.axiom_inventory.package_axioms {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.attributes.axiom_inventory.package_axioms", pkg_label),
+                    s,
+                )?;
+            }
+            for s in &pkg.attributes.axiom_inventory.stdlib_exclusions {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.attributes.axiom_inventory.stdlib_exclusions", pkg_label),
+                    s,
+                )?;
+            }
+            for s in &pkg.capabilities.supported {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.capabilities.supported", pkg_label),
+                    s,
+                )?;
+            }
+            for u in &pkg.capabilities.unsupported {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.capabilities.unsupported", pkg_label),
+                    &u.capability,
+                )?;
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.capabilities.unsupported.reason", pkg_label),
+                    &u.reason,
+                )?;
+            }
+            for s in &pkg.limitations {
+                check_no_forbidden_public_str(&format!("packages.{}.limitations", pkg_label), s)?;
+            }
+            for s in &pkg.blocker_refs {
+                check_no_forbidden_public_str(&format!("packages.{}.blocker_refs", pkg_label), s)?;
+            }
+            for s in &pkg.evidence_summary.proved_claims {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.evidence_summary.proved_claims", pkg_label),
+                    s,
+                )?;
+            }
+            for s in &pkg.evidence_summary.assumptions_remaining {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.evidence_summary.assumptions_remaining", pkg_label),
+                    s,
+                )?;
+            }
+            for ex in &pkg.examples {
+                if ex.synthetic {
+                    return Err(format!(
+                        "public-deployed snapshot package '{}' must not contain synthetic example '{}'",
+                        pkg_label, ex.example_id
+                    ));
+                }
+                for (efield, eval) in [
+                    ("example_id", ex.example_id.as_str()),
+                    ("export", ex.export.as_str()),
+                    ("title", ex.title.as_str()),
+                    ("source_code", ex.source_code.as_str()),
+                    ("expected_stdout", ex.expected_stdout.as_str()),
+                    ("run_mode", ex.run_mode.as_str()),
+                ] {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.examples.{}.{}", pkg_label, ex.example_id, efield),
+                        eval,
+                    )?;
+                }
+                for l in &ex.limitations {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.examples.{}.limitations", pkg_label, ex.example_id),
+                        l,
+                    )?;
+                }
+            }
+
+            // 1. Validate admission_evidence_ref resolves to passing HumanAdmission record.
+            let adm_ref = pkg
+                .admission_evidence_ref
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "public-deployed snapshot package '{}' requires explicit admission_evidence_ref",
+                        pkg_label
+                    )
+                })?;
+            check_no_forbidden_public_str(
+                &format!("packages.{}.admission_evidence_ref", pkg_label),
+                adm_ref,
+            )?;
+            let adm_rec = ev_map.get(adm_ref).copied().ok_or_else(|| {
+                format!(
+                    "public-deployed snapshot package '{}' admission_evidence_ref '{}' unresolved in evidence_records",
+                    pkg_label, adm_ref
+                )
+            })?;
+            if adm_rec.kind != EvidenceKind::HumanAdmission || adm_rec.result != VerdictState::Pass {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' admission_evidence_ref '{}' must be a passing human_admission record (got {:?}/{:?})",
+                    pkg_label, adm_ref, adm_rec.kind, adm_rec.result
+                ));
+            }
+            check_evidence_record_matches_pin(
+                adm_rec,
+                pkg,
+                tree_sha,
+                archive_sha,
+                closure_sha,
+                &format!("package '{}' admission_evidence_ref", pkg_label),
+            )?;
+            if let Some(ref imp_id) = adm_rec.impl_id {
+                let imp = impl_map.get(imp_id.as_str()).ok_or_else(|| {
+                    format!(
+                        "package '{}' admission evidence '{}' references unknown impl '{}'",
+                        pkg_label, adm_ref, imp_id
+                    )
+                })?;
+                check_evidence_record_matches_impl(
+                    adm_rec,
+                    imp,
+                    None,
+                    &format!("package '{}' admission_evidence_ref", pkg_label),
+                )?;
+            }
+
+            // 2. Validate pkg.evidence_summary.evidence_refs (must be non-empty & all resolve).
+            if pkg.evidence_summary.evidence_refs.is_empty() {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' requires non-empty evidence_summary.evidence_refs",
+                    pkg_label
+                ));
+            }
+            let mut linked_records: Vec<&EvidenceRecord> = vec![adm_rec];
+            for ev_id in &pkg.evidence_summary.evidence_refs {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.evidence_summary.evidence_refs", pkg_label),
+                    ev_id,
+                )?;
+                let ev_rec = ev_map.get(ev_id.as_str()).copied().ok_or_else(|| {
+                    format!(
+                        "public-deployed snapshot package '{}' references unresolved evidence '{}'",
+                        pkg_label, ev_id
+                    )
+                })?;
+                check_evidence_record_matches_pin(
+                    ev_rec,
+                    pkg,
+                    tree_sha,
+                    archive_sha,
+                    closure_sha,
+                    &format!("package '{}' evidence_summary", pkg_label),
+                )?;
+                if let Some(ref imp_id) = ev_rec.impl_id {
+                    let imp = impl_map.get(imp_id.as_str()).ok_or_else(|| {
+                        format!(
+                            "package '{}' evidence '{}' references unknown impl '{}'",
+                            pkg_label, ev_id, imp_id
+                        )
+                    })?;
+                    check_evidence_record_matches_impl(
+                        ev_rec,
+                        imp,
+                        None,
+                        &format!("package '{}' evidence_summary", pkg_label),
+                    )?;
+                }
+                linked_records.push(ev_rec);
+            }
+
+            // 3. Validate every ImplVerdictRecord against registered impl AND evidence_records.
+            for rec in &pkg.implementations {
+                if rec.synthetic {
+                    return Err(format!(
+                        "public-deployed snapshot package '{}' must not contain synthetic verdict '{}'",
+                        pkg_label, rec.impl_id
+                    ));
+                }
+                let imp = impl_map.get(rec.impl_id.as_str()).copied().unwrap();
+                if !rec.matches_implementation_identity(imp) {
+                    return Err(format!(
+                        "verdict record for '{}' on '{}' does not match registered implementation identity (revision/binary/flags/rules/assumptions/target mismatch)",
+                        pkg_label, rec.impl_id
+                    ));
+                }
+                if rec.evidence_refs.is_empty() {
+                    return Err(format!(
+                        "public-deployed verdict for '{}' on ({}, {}) requires non-empty evidence_refs",
+                        pkg_label, rec.impl_id, rec.target_triple
+                    ));
+                }
+                for (nk, nv) in &rec.verdict_notes {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.implementations.{}.verdict_notes.{}", pkg_label, rec.impl_id, nk),
+                        nv,
+                    )?;
+                }
+                let mut rec_has_passing_proof = false;
+                for ev_id in &rec.evidence_refs {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.implementations.{}.evidence_refs", pkg_label, rec.impl_id),
+                        ev_id,
+                    )?;
+                    let ev_rec = ev_map.get(ev_id.as_str()).copied().ok_or_else(|| {
+                        format!(
+                            "verdict for '{}' on ({}, {}) references unresolved evidence '{}'",
+                            pkg_label, rec.impl_id, rec.target_triple, ev_id
+                        )
+                    })?;
+                    let ctx = format!(
+                        "verdict for '{}' on ({}, {})",
+                        pkg_label, rec.impl_id, rec.target_triple
+                    );
+                    check_evidence_record_matches_pin(
+                        ev_rec,
+                        pkg,
+                        tree_sha,
+                        archive_sha,
+                        closure_sha,
+                        &ctx,
+                    )?;
+                    check_evidence_record_matches_impl(
+                        ev_rec,
+                        imp,
+                        Some(rec.target_triple.as_str()),
+                        &ctx,
+                    )?;
+                    if ev_rec.kind == EvidenceKind::ContractProof
+                        && ev_rec.result == VerdictState::Pass
+                    {
+                        if ev_rec.checker_id.as_deref() == rec.checker_id.as_deref()
+                            && ev_rec
+                                .checker_id
+                                .as_deref()
+                                .is_some_and(|s| !s.trim().is_empty())
+                            && ev_rec
+                                .checker_version
+                                .as_deref()
+                                .is_some_and(|s| !s.trim().is_empty())
+                        {
+                            rec_has_passing_proof = true;
+                        }
+                    }
+                    linked_records.push(ev_rec);
+                }
+                if rec.verdicts.contract_check == VerdictState::Pass && !rec_has_passing_proof {
+                    return Err(format!(
+                        "verdict for '{}' on ({}, {}) claims contract_check=pass without matching passing contract_proof evidence and non-empty checker_id/checker_version",
+                        pkg_label, rec.impl_id, rec.target_triple
+                    ));
+                }
+            }
+
+            // 4. Enforce review-level consistency.
+            let has_passing_kind = |kind: EvidenceKind| -> bool {
+                linked_records
+                    .iter()
+                    .any(|r| r.kind == kind && r.result == VerdictState::Pass)
+            };
+            let has_passing_proof_with_checker = linked_records.iter().any(|r| {
+                r.kind == EvidenceKind::ContractProof
+                    && r.result == VerdictState::Pass
+                    && r.checker_id
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    && r.checker_version
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+            });
+            let has_passing_build_and_run = pkg
+                .implementations
+                .iter()
+                .any(|r| r.verdicts.parse_build == VerdictState::Pass && r.verdicts.run == VerdictState::Pass);
+            let has_passing_full_proof_verdict = pkg.implementations.iter().any(|r| {
+                r.verdicts.parse_build == VerdictState::Pass
+                    && r.verdicts.run == VerdictState::Pass
+                    && r.verdicts.contract_check == VerdictState::Pass
+                    && r.checker_id
+                        .as_deref()
+                        .is_some_and(|cid| !cid.trim().is_empty())
+            });
+
+            match review_level {
+                ReviewLevel::Listed => {
+                    if !has_passing_kind(EvidenceKind::SourceAuthorshipLicense) {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Listed requires passing source_authorship_license evidence",
+                            pkg_label
+                        ));
+                    }
+                }
+                ReviewLevel::Tested => {
+                    if !has_passing_kind(EvidenceKind::BuildTest) {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Tested requires passing build_test evidence",
+                            pkg_label
+                        ));
+                    }
+                    if !has_passing_kind(EvidenceKind::AiReview) {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Tested requires passing ai_review evidence",
+                            pkg_label
+                        ));
+                    }
+                    if !has_passing_build_and_run {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Tested requires at least one verdict with parse_build=pass and run=pass",
+                            pkg_label
+                        ));
+                    }
+                }
+                ReviewLevel::Proved => {
+                    if !has_passing_kind(EvidenceKind::BuildTest) {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Proved requires passing build_test evidence",
+                            pkg_label
+                        ));
+                    }
+                    if !has_passing_kind(EvidenceKind::AiReview) {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Proved requires passing ai_review evidence",
+                            pkg_label
+                        ));
+                    }
+                    if !has_passing_proof_with_checker {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Proved requires passing contract_proof evidence with non-empty checker_id and checker_version",
+                            pkg_label
+                        ));
+                    }
+                    if !has_passing_full_proof_verdict {
+                        return Err(format!(
+                            "public-deployed package '{}' with review_level=Proved requires a verdict with parse_build=pass, run=pass, contract_check=pass, and non-empty checker_id",
+                            pkg_label
+                        ));
+                    }
+                }
+            }
         }
+
+        // ---- Closed Dependency & Export Graph validation (PublicDeployed) ----
+        if is_public {
+            for pkg in &self.packages {
+                let pkg_label = format!("{}@{}", pkg.package_id, pkg.version);
+                let passing_targets: Vec<&str> = pkg
+                    .implementations
+                    .iter()
+                    .filter(|r| r.verdicts.parse_build == VerdictState::Pass)
+                    .map(|r| r.target_triple.as_str())
+                    .collect();
+
+                for dep in &pkg.dependencies {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.dependencies.package_id", pkg_label),
+                        &dep.package_id,
+                    )?;
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.dependencies.source", pkg_label),
+                        &dep.source,
+                    )?;
+                    if let Some(ref sel) = dep.selected_export {
+                        check_no_forbidden_public_str(
+                            &format!("packages.{}.dependencies.selected_export", pkg_label),
+                            sel,
+                        )?;
+                    }
+
+                    // 1. Orphan edge check.
+                    let dep_key = (dep.package_id.as_str(), dep.version.as_str());
+                    let target = pkg_map.get(&dep_key).copied().ok_or_else(|| {
+                        format!(
+                            "closed graph violation (orphan edge): '{}' depends on missing '{}@{}'",
+                            pkg_label, dep.package_id, dep.version
+                        )
+                    })?;
+
+                    // 2. Candidate edge check.
+                    if !target.admitted || !target.listed || target.synthetic || target.fixture {
+                        return Err(format!(
+                            "closed graph violation (candidate edge): '{}' depends on unadmitted/non-public '{}@{}'",
+                            pkg_label, dep.package_id, dep.version
+                        ));
+                    }
+
+                    // 3. Yanked / unavailable dependency edge from Active release.
+                    if pkg.availability == ReleaseAvailability::Active
+                        && target.availability != ReleaseAvailability::Active
+                    {
+                        return Err(format!(
+                            "closed graph violation ({} edge): active release '{}' depends on {} release '{}@{}'",
+                            target.availability.as_str(),
+                            pkg_label,
+                            target.availability.as_str(),
+                            dep.package_id,
+                            dep.version
+                        ));
+                    }
+
+                    // 4. Ambiguous / invalid export edge check.
+                    let resolved_export = if let Some(ref sel) = dep.selected_export {
+                        target
+                            .public_exports
+                            .iter()
+                            .find(|e| e.name == *sel || e.crate_name == *sel)
+                            .ok_or_else(|| {
+                                format!(
+                                    "closed graph violation (ambiguous/invalid export edge): '{}' selects unknown or non-public export '{}' on '{}@{}'",
+                                    pkg_label, sel, dep.package_id, dep.version
+                                )
+                            })?
+                    } else if target.public_exports.len() == 1 {
+                        &target.public_exports[0]
+                    } else if let Some(ref def) = target.default_export {
+                        target
+                            .public_exports
+                            .iter()
+                            .find(|e| e.name == *def || e.crate_name == *def)
+                            .ok_or_else(|| {
+                                format!(
+                                    "closed graph violation (ambiguous edge): '{}@{}' default_export '{}' does not resolve to a public export",
+                                    dep.package_id, dep.version, def
+                                )
+                            })?
+                    } else {
+                        return Err(format!(
+                            "closed graph violation (ambiguous edge): '{}' depends on multi-export '{}@{}' without selected_export or default_export",
+                            pkg_label, dep.package_id, dep.version
+                        ));
+                    };
+
+                    // 5. Mismatched platform edge check.
+                    let required_targets: Vec<&str> = if !dep.targets.is_empty() {
+                        dep.targets.iter().map(|s| s.as_str()).collect()
+                    } else {
+                        passing_targets.clone()
+                    };
+                    for req_target in required_targets {
+                        if !resolved_export.declared_targets.is_empty()
+                            && !resolved_export
+                                .declared_targets
+                                .iter()
+                                .any(|t| t == req_target)
+                        {
+                            return Err(format!(
+                                "closed graph violation (mismatched platform edge): '{}' requires target '{}' on '{}@{}#{}', which only declares {:?}",
+                                pkg_label,
+                                req_target,
+                                dep.package_id,
+                                dep.version,
+                                resolved_export.name,
+                                resolved_export.declared_targets
+                            ));
+                        }
+                        let dep_supports_target = target.implementations.iter().any(|r| {
+                            r.target_triple == req_target && r.verdicts.parse_build == VerdictState::Pass
+                        });
+                        if !dep_supports_target {
+                            return Err(format!(
+                                "closed graph violation (mismatched platform edge): '{}' requires target '{}' on '{}@{}', which lacks passing build support for that target",
+                                pkg_label, req_target, dep.package_id, dep.version
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // 6. Cyclic dependency graph check (self-cycles and multi-node cycles).
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum Color {
+                Unvisited,
+                Visiting,
+                Visited,
+            }
+            let mut color: BTreeMap<(&str, &str), Color> = pkg_map
+                .keys()
+                .map(|k| (*k, Color::Unvisited))
+                .collect();
+            let mut stack: Vec<(&str, &str)> = Vec::new();
+            fn dfs<'a>(
+                node: (&'a str, &'a str),
+                pkg_map: &BTreeMap<(&'a str, &'a str), &'a PackageRelease>,
+                color: &mut BTreeMap<(&'a str, &'a str), Color>,
+                stack: &mut Vec<(&'a str, &'a str)>,
+            ) -> Result<(), String> {
+                color.insert(node, Color::Visiting);
+                stack.push(node);
+                if let Some(pkg) = pkg_map.get(&node) {
+                    for dep in &pkg.dependencies {
+                        let next = (dep.package_id.as_str(), dep.version.as_str());
+                        match color.get(&next).copied().unwrap_or(Color::Visited) {
+                            Color::Visiting => {
+                                let start = stack.iter().position(|n| *n == next).unwrap_or(0);
+                                let mut cycle: Vec<String> = stack[start..]
+                                    .iter()
+                                    .map(|(id, v)| format!("{id}@{v}"))
+                                    .collect();
+                                cycle.push(format!("{}@{}", next.0, next.1));
+                                return Err(format!(
+                                    "closed graph violation (cyclic edge): dependency cycle detected: {}",
+                                    cycle.join(" -> ")
+                                ));
+                            }
+                            Color::Unvisited => dfs(next, pkg_map, color, stack)?,
+                            Color::Visited => {}
+                        }
+                    }
+                }
+                stack.pop();
+                color.insert(node, Color::Visited);
+                Ok(())
+            }
+            let all_nodes: Vec<(&str, &str)> = pkg_map.keys().copied().collect();
+            for node in all_nodes {
+                if color.get(&node).copied() == Some(Color::Unvisited) {
+                    dfs(node, &pkg_map, &mut color, &mut stack)?;
+                }
+            }
+        }
+
         Ok(())
     }
 
     /// Produces the strict public projection suitable for deployed serving.
-    /// Drops all synthetic, fixture, and unadmitted/unlisted records and sets
-    /// `catalog_mode = PublicDeployed`.
+    /// Drops all synthetic, fixture, and unadmitted/unlisted records, strips private helper
+    /// identities (preserving opaque `private_helper_count` and `private_helper_digest`),
+    /// drops top-level `source_evidence` entries containing synthetic flags or private paths,
+    /// and sets `catalog_mode = PublicDeployed`.
     pub fn to_public_projection(&self) -> CatalogSnapshot {
         let source_evidence = self
             .source_evidence
             .iter()
-            .filter(|e| !e.synthetic)
+            .filter(|e| {
+                !e.synthetic
+                    && contains_forbidden_public_pattern(&e.evidence_id).is_none()
+                    && contains_forbidden_public_pattern(&e.path_label).is_none()
+            })
             .cloned()
             .collect();
-        let implementations = self
+        let evidence_records = self
+            .evidence_records
+            .iter()
+            .filter(|r| !r.synthetic)
+            .cloned()
+            .collect();
+        let implementations: Vec<CompilerImplementation> = self
             .implementations
             .iter()
-            .filter(|i| !i.synthetic)
+            .filter(|i| {
+                !i.synthetic
+                    && i.rules_digest
+                        .as_deref()
+                        .is_some_and(crate::sha256::is_valid_sha256_hex)
+                    && i.assumptions_digest
+                        .as_deref()
+                        .is_some_and(crate::sha256::is_valid_sha256_hex)
+            })
             .cloned()
             .collect();
-        let packages = self
+        let packages: Vec<PackageRelease> = self
             .packages
             .iter()
             .filter(|p| !p.synthetic && !p.fixture && p.admitted && p.listed)
@@ -1411,11 +2734,30 @@ impl CatalogSnapshot {
                 let mut cloned = p.clone();
                 cloned.illustrative_review_level = None;
                 cloned.demo_visible = false;
+                cloned.private_helper_count = cloned.effective_private_helper_count();
+                cloned.private_helper_digest = cloned.effective_private_helper_digest();
+                cloned.private_helpers.clear();
                 cloned.examples.retain(|e| !e.synthetic);
                 cloned.implementations.retain(|r| !r.synthetic);
                 cloned
             })
             .collect();
+        let capabilities = self
+            .capabilities
+            .iter()
+            .filter(|c| {
+                contains_forbidden_public_pattern(&c.id).is_none()
+                    && contains_forbidden_public_pattern(&c.description).is_none()
+                    && (!packages.is_empty()
+                        || !c.description.to_ascii_lowercase().contains("synthetic"))
+            })
+            .cloned()
+            .collect();
+        let reference_impl_id = if implementations.is_empty() && packages.is_empty() {
+            String::new()
+        } else {
+            self.reference_impl_id.clone()
+        };
         CatalogSnapshot {
             schema: self.schema,
             kind: self.kind.clone(),
@@ -1423,10 +2765,11 @@ impl CatalogSnapshot {
             snapshot_id: self.snapshot_id.clone(),
             generated_at: self.generated_at.clone(),
             synthetic_data_present: false,
-            reference_impl_id: self.reference_impl_id.clone(),
+            reference_impl_id,
             review_levels_allowed: self.review_levels_allowed.clone(),
             source_evidence,
-            capabilities: self.capabilities.clone(),
+            evidence_records,
+            capabilities,
             implementations,
             packages,
         }
@@ -1523,6 +2866,10 @@ impl CatalogSnapshot {
         m.insert(
             "catalog_mode".into(),
             JsonValue::from_str(self.catalog_mode.as_str()),
+        );
+        m.insert(
+            "evidence_records".into(),
+            JsonValue::Arr(self.evidence_records.iter().map(|r| r.to_json()).collect()),
         );
         m.insert(
             "generated_at".into(),
@@ -1710,6 +3057,11 @@ impl QueryProofScope {
         m.insert(
             "claims_verified".into(),
             JsonValue::Bool(self.claims_verified),
+        );
+        m.insert("origin_authenticated".into(), JsonValue::Bool(false));
+        m.insert(
+            "origin_trust_root".into(),
+            JsonValue::from_str(ORIGIN_TRUST_ROOT),
         );
         m.insert("signed".into(), JsonValue::Bool(self.signed));
         JsonValue::Obj(m)
@@ -1946,6 +3298,7 @@ pub struct SearchQuery {
     pub target_platform: Option<String>,
     pub impl_id: Option<String>,
     pub include_synthetic: bool,
+    pub include_unavailable: bool,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
 }
@@ -2095,11 +3448,14 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
     let target = req.target_platform.as_deref().unwrap_or("x86_64-linux");
 
     // STRICT: Only packages visible in snapshot.catalog_mode are visible to search.
+    // Yanked/Unavailable releases are excluded from default recommendations for new locks
+    // unless include_unavailable=true is explicitly requested.
     let mut listed_pkgs: Vec<&PackageRelease> = snapshot
         .packages
         .iter()
         .filter(|p| p.is_visible_in_mode(snapshot.catalog_mode))
         .filter(|p| req.include_synthetic || !p.synthetic)
+        .filter(|p| req.include_unavailable || p.availability == ReleaseAvailability::Active)
         .collect();
     // Sort deterministically by (package_id, version).
     listed_pkgs.sort_by(|a, b| (&a.package_id, &a.version).cmp(&(&b.package_id, &b.version)));
@@ -2418,12 +3774,24 @@ fn build_search_ok(
                 JsonValue::Bool(p.evidence_summary.approved_for_use),
             );
             m.insert(
+                "availability".into(),
+                JsonValue::from_str(p.availability.as_str()),
+            );
+            m.insert(
+                "availability_reason".into(),
+                JsonValue::from_opt_str(&p.availability_reason),
+            );
+            m.insert(
+                "available_for_new_locks".into(),
+                JsonValue::Bool(p.available_for_new_locks()),
+            );
+            m.insert(
                 "capabilities".into(),
                 JsonValue::str_array(&p.capabilities.supported),
             );
             m.insert(
                 "default_export".into(),
-                JsonValue::from_str(&p.default_export),
+                JsonValue::from_opt_str(&p.default_export),
             );
             m.insert("fixture".into(), JsonValue::Bool(p.fixture));
             m.insert(
@@ -2599,7 +3967,10 @@ pub fn query_example(snapshot: &CatalogSnapshot, req: &ExampleQuery) -> QueryRes
                 proof_scope: QueryProofScope::conservative(false),
                 next_action: QueryNextAction {
                     kind: "use_public_export",
-                    target: Some(format!("{}#{}", pkg.package_id, pkg.default_export)),
+                    target: Some(match pkg.default_export.as_deref() {
+                        Some(def) => format!("{}#{}", pkg.package_id, def),
+                        None => pkg.package_id.clone(),
+                    }),
                     requires_human: false,
                     summary: format!(
                         "Export '{}' is a private helper inside '{}' and cannot be imported or fetched as a public example.",
@@ -2627,7 +3998,7 @@ pub fn query_example(snapshot: &CatalogSnapshot, req: &ExampleQuery) -> QueryRes
                 e.export == exp
                     || e.example_id == exp
                     || mapped.is_some_and(|m| e.export == m)
-                    || (pkg.default_export == exp && visible_examples.len() == 1)
+                    || (pkg.default_export.as_deref() == Some(exp) && visible_examples.len() == 1)
             })
         }
         None => visible_examples.first().copied(),
@@ -2803,8 +4174,11 @@ pub fn query_evidence(snapshot: &CatalogSnapshot, req: &EvidenceQuery) -> QueryR
         em.insert("source_root".into(), JsonValue::from_str(&exp.source_root));
         closure.push(JsonValue::Obj(em));
     }
-    for helper in &pkg.private_helpers {
-        closure.push(helper.to_evidence_json());
+    let expose_helper_identities = snapshot.catalog_mode == CatalogMode::FixtureDemo;
+    if expose_helper_identities {
+        for helper in &pkg.private_helpers {
+            closure.push(helper.to_evidence_json());
+        }
     }
 
     let mut data = JsonValue::obj();
@@ -2812,6 +4186,18 @@ pub fn query_evidence(snapshot: &CatalogSnapshot, req: &EvidenceQuery) -> QueryR
     data.insert(
         "assumptions_remaining".into(),
         JsonValue::str_array(&pkg.evidence_summary.assumptions_remaining),
+    );
+    data.insert(
+        "availability".into(),
+        JsonValue::from_str(pkg.availability.as_str()),
+    );
+    data.insert(
+        "availability_reason".into(),
+        JsonValue::from_opt_str(&pkg.availability_reason),
+    );
+    data.insert(
+        "available_for_new_locks".into(),
+        JsonValue::Bool(pkg.available_for_new_locks()),
     );
     data.insert(
         "available_targets_for_impl".into(),
@@ -2824,6 +4210,10 @@ pub fn query_evidence(snapshot: &CatalogSnapshot, req: &EvidenceQuery) -> QueryR
     data.insert(
         "checker_id".into(),
         JsonValue::from_opt_str(&checker_id_opt),
+    );
+    data.insert(
+        "closure_sha256".into(),
+        JsonValue::from_opt_str(&pkg.source_pin.closure_sha256),
     );
     data.insert("evidence_closure".into(), JsonValue::Arr(closure));
     data.insert(
@@ -2855,12 +4245,24 @@ pub fn query_evidence(snapshot: &CatalogSnapshot, req: &EvidenceQuery) -> QueryR
     );
     data.insert(
         "private_helper_closure".into(),
-        JsonValue::Arr(
-            pkg.private_helpers
-                .iter()
-                .map(|h| h.to_evidence_json())
-                .collect(),
-        ),
+        if expose_helper_identities {
+            JsonValue::Arr(
+                pkg.private_helpers
+                    .iter()
+                    .map(|h| h.to_evidence_json())
+                    .collect(),
+            )
+        } else {
+            JsonValue::Arr(Vec::new())
+        },
+    );
+    data.insert(
+        "private_helper_count".into(),
+        JsonValue::UInt(pkg.effective_private_helper_count() as u64),
+    );
+    data.insert(
+        "private_helper_digest".into(),
+        JsonValue::from_opt_str(&pkg.effective_private_helper_digest()),
     );
     data.insert(
         "proved_claims".into(),
@@ -2949,6 +4351,9 @@ pub fn query_compare(snapshot: &CatalogSnapshot, req: &CompareQuery) -> QueryRes
             };
 
             let archive_changed = from_pkg.source_pin.archive_sha256 != to_pkg.source_pin.archive_sha256;
+            let closure_changed = from_pkg.source_pin.closure_sha256 != to_pkg.source_pin.closure_sha256;
+            let private_helper_digest_changed = from_pkg.effective_private_helper_digest()
+                != to_pkg.effective_private_helper_digest();
             let contract_lock_changed = from_pkg.source_pin.contract_lock_sha256
                 != to_pkg.source_pin.contract_lock_sha256;
             let public_exports_changed = from_pkg.public_exports != to_pkg.public_exports;
@@ -2981,10 +4386,13 @@ pub fn query_compare(snapshot: &CatalogSnapshot, req: &CompareQuery) -> QueryRes
                 }
             }
 
-            let helper_only_invalidation = !changed_helpers.is_empty()
+            let helper_only_invalidation = (!changed_helpers.is_empty()
+                || private_helper_digest_changed)
                 && !public_exports_changed
                 && !contract_lock_changed;
             let reverification_required = archive_changed
+                || closure_changed
+                || private_helper_digest_changed
                 || contract_lock_changed
                 || public_exports_changed
                 || !changed_helpers.is_empty()
@@ -3012,9 +4420,14 @@ pub fn query_compare(snapshot: &CatalogSnapshot, req: &CompareQuery) -> QueryRes
                 "changed_private_helpers".into(),
                 JsonValue::str_array(&changed_helpers),
             );
+            data.insert("closure_changed".into(), JsonValue::Bool(closure_changed));
             data.insert(
                 "contract_lock_changed".into(),
                 JsonValue::Bool(contract_lock_changed),
+            );
+            data.insert(
+                "private_helper_digest_changed".into(),
+                JsonValue::Bool(private_helper_digest_changed),
             );
             data.insert(
                 "from_archive_sha256".into(),
@@ -3436,7 +4849,46 @@ pub fn query_plan(snapshot: &CatalogSnapshot, req: &PlanQuery) -> QueryResponse 
         }
     };
 
-    let (outcome, reason, ok, shortest_path, next_action) = if let Some(first) = dep_blockers.first() {
+    let (outcome, reason, ok, shortest_path, next_action) = if root.availability != ReleaseAvailability::Active {
+        let mut bm = JsonValue::obj();
+        bm.insert(
+            "reason".into(),
+            JsonValue::from_str(QueryReason::ReleaseUnavailable.as_str()),
+        );
+        bm.insert("requires_human".into(), JsonValue::Bool(false));
+        bm.insert(
+            "shortest_path".into(),
+            JsonValue::str_array(&[root.package_id.clone()]),
+        );
+        bm.insert(
+            "summary".into(),
+            JsonValue::from_str(&format!(
+                "release '{}@{}' is {} and unavailable for new locks (historical evidence remains inspectable)",
+                root.package_id,
+                root.version,
+                root.availability.as_str()
+            )),
+        );
+        bm.insert("target".into(), JsonValue::from_str(&root.package_id));
+        blocker_values.insert(0, JsonValue::Obj(bm));
+        (
+            QueryOutcome::Blocked,
+            QueryReason::ReleaseUnavailable,
+            false,
+            vec![root.package_id.clone()],
+            QueryNextAction {
+                kind: "choose_active_release",
+                target: Some(root.package_id.clone()),
+                requires_human: false,
+                summary: format!(
+                    "Release '{}@{}' is {} and cannot be selected for new locks.",
+                    root.package_id,
+                    root.version,
+                    root.availability.as_str()
+                ),
+            },
+        )
+    } else if let Some(first) = dep_blockers.first() {
         (
             QueryOutcome::Blocked,
             first.reason,
@@ -3482,21 +4934,43 @@ pub fn query_plan(snapshot: &CatalogSnapshot, req: &PlanQuery) -> QueryResponse 
 
     let mut data = JsonValue::obj();
     data.insert("allow_candidates".into(), JsonValue::Bool(false));
+    data.insert(
+        "availability".into(),
+        JsonValue::from_str(root.availability.as_str()),
+    );
+    data.insert(
+        "availability_reason".into(),
+        JsonValue::from_opt_str(&root.availability_reason),
+    );
+    data.insert(
+        "available_for_new_locks".into(),
+        JsonValue::Bool(root.available_for_new_locks()),
+    );
     data.insert("blockers".into(), JsonValue::Arr(blocker_values));
     data.insert("build_order".into(), JsonValue::str_array(&build_order));
     data.insert("impl_id".into(), JsonValue::from_str(impl_id));
     data.insert("package_id".into(), JsonValue::from_str(&root.package_id));
     data.insert("platform_gap".into(), JsonValue::Bool(platform_gap));
     data.insert(
-        "private_helpers".into(),
-        JsonValue::str_array(
-            &root
-                .private_helpers
-                .iter()
-                .map(|h| h.name.clone())
-                .collect::<Vec<_>>(),
-        ),
+        "private_helper_count".into(),
+        JsonValue::UInt(root.effective_private_helper_count() as u64),
     );
+    data.insert(
+        "private_helper_digest".into(),
+        JsonValue::from_opt_str(&root.effective_private_helper_digest()),
+    );
+    if snapshot.catalog_mode == CatalogMode::FixtureDemo {
+        data.insert(
+            "private_helpers".into(),
+            JsonValue::str_array(
+                &root
+                    .private_helpers
+                    .iter()
+                    .map(|h| h.name.clone())
+                    .collect::<Vec<_>>(),
+            ),
+        );
+    }
     data.insert(
         "public_exports".into(),
         JsonValue::str_array(
@@ -3687,7 +5161,48 @@ pub fn query_explain(snapshot: &CatalogSnapshot, req: &ExplainQuery) -> QueryRes
         }
     }
 
-    let (ok, outcome, reason, next_action) = if let Some(b) = dep_blockers.first() {
+    if root.availability != ReleaseAvailability::Active {
+        let mut bm = JsonValue::obj();
+        bm.insert(
+            "reason".into(),
+            JsonValue::from_str(QueryReason::ReleaseUnavailable.as_str()),
+        );
+        bm.insert("requires_human".into(), JsonValue::Bool(false));
+        bm.insert(
+            "shortest_path".into(),
+            JsonValue::str_array(&[root.package_id.clone()]),
+        );
+        bm.insert(
+            "summary".into(),
+            JsonValue::from_str(&format!(
+                "release '{}@{}' is {} and unavailable for new locks (historical evidence remains inspectable)",
+                root.package_id,
+                root.version,
+                root.availability.as_str()
+            )),
+        );
+        bm.insert("target".into(), JsonValue::from_str(&root.package_id));
+        blockers_json.insert(0, JsonValue::Obj(bm));
+    }
+
+    let (ok, outcome, reason, next_action) = if root.availability != ReleaseAvailability::Active {
+        (
+            false,
+            QueryOutcome::Blocked,
+            QueryReason::ReleaseUnavailable,
+            QueryNextAction {
+                kind: "choose_active_release",
+                target: Some(root.package_id.clone()),
+                requires_human: false,
+                summary: format!(
+                    "Release '{}@{}' is {} and unavailable for new locks; historical evidence remains inspectable.",
+                    root.package_id,
+                    root.version,
+                    root.availability.as_str()
+                ),
+            },
+        )
+    } else if let Some(b) = dep_blockers.first() {
         (
             false,
             QueryOutcome::Blocked,
@@ -3759,6 +5274,18 @@ pub fn query_explain(snapshot: &CatalogSnapshot, req: &ExplainQuery) -> QueryRes
     };
 
     let mut data = JsonValue::obj();
+    data.insert(
+        "availability".into(),
+        JsonValue::from_str(root.availability.as_str()),
+    );
+    data.insert(
+        "availability_reason".into(),
+        JsonValue::from_opt_str(&root.availability_reason),
+    );
+    data.insert(
+        "available_for_new_locks".into(),
+        JsonValue::Bool(root.available_for_new_locks()),
+    );
     data.insert(
         "behavioral_divergence".into(),
         JsonValue::Bool(behavioral_divergence),

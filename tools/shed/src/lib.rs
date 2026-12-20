@@ -2,6 +2,7 @@ pub mod archive;
 pub mod bazel_verify;
 pub mod catalog;
 pub mod catalog_fixtures;
+pub mod catalog_io;
 pub mod error;
 pub mod evidence;
 pub mod format;

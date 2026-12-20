@@ -204,9 +204,14 @@ async fn main() {
     };
     let local_addr = listener.local_addr().unwrap_or(cfg.bind);
     eprintln!(
-        "{{\"event\":\"server_started\",\"bind\":\"{local_addr}\",\"catalog_mode\":\"{}\",\"admission_authoritative\":{},\"snapshot_id\":\"{}\",\"snapshot_sha256\":\"{}\"}}",
+        "{{\"event\":\"server_started\",\"bind\":\"{local_addr}\",\"catalog_mode\":\"{}\",\"admission_authoritative\":{},\"evidence_graph_verified\":{},\"origin_authenticated\":{},\"package_count\":{},\"active_package_count\":{},\"empty_catalog\":{},\"snapshot_id\":\"{}\",\"snapshot_sha256\":\"{}\"}}",
         snapshot.snapshot.catalog_mode.as_str(),
         snapshot.snapshot.catalog_mode.admission_authoritative(),
+        snapshot.validation.evidence_graph_verified,
+        snapshot.validation.origin_authenticated,
+        snapshot.validation.package_count,
+        snapshot.validation.active_package_count,
+        snapshot.validation.empty_catalog,
         snapshot.snapshot.snapshot_id,
         snapshot.sha256
     );

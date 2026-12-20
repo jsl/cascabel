@@ -31,7 +31,7 @@ fn usage() -> &'static str {
   shed pack [--manifest-path <path>] [--root <publisher/name>]... --out-dir <dir> [--lockfile <path>] [--format text|toml|json]
   shed lock [--manifest-path <path>] [--root <publisher/name>]... --pack-dir <dir> --lockfile <path> [--check] [--format text|toml|json]
   shed sync --locked --lockfile <path> --pack-dir <dir> [--stage-dir <dir>] [--check] [--expected-rattle <sha>] [--expected-bazel <ver>] [--require-approved-contracts] [--format text|toml|json]
-  shed catalog <search|inspect|example|evidence|compare|plan|explain|corpus|export-snapshot> [options]
+  shed catalog <search|inspect|example|evidence|compare|plan|explain|corpus|export-snapshot|build-snapshot|validate-snapshot> [options]
   shed --help
 
 M0/M1 offline local-only CLI. init writes a new four-field Shed.toml and never overwrites; publish only previews (--dry-run). Plain verify is preflight only; verify --bazel runs locked offline Bazel verification without authorizing publication."
@@ -513,13 +513,15 @@ SUBCOMMANDS:\n\
   plan             Compute a strict read-only dependency and build plan (allow_candidates=false)\n\
   explain          Explain why a package is blocked, untested, or divergent\n\
   corpus           Run the 18-case compatibility corpus against the built-in snapshot\n\
-  export-snapshot  Print the canonical built-in fixture-demo snapshot JSON\n\n\
+  export-snapshot  Print the canonical built-in fixture-demo snapshot JSON\n\
+  build-snapshot   Build and validate a deterministic canonical snapshot from a file or directory\n\
+  validate-snapshot  Strictly parse and validate a snapshot JSON file offline\n\n\
 Run `shed catalog <subcommand> --help` for flags and examples.";
 
     let subcommand_help = |name: &str| -> Option<&'static str> {
         match name {
             "search" => Some(
-                "Usage: shed catalog search [--capability <cap>] [--query <text>] [--target <triple>] [--impl <id>] [--include-synthetic] [--limit <n>] [--cursor <c>] [--format json|text]\n\
+                "Usage: shed catalog search [--capability <cap>] [--query <text>] [--target <triple>] [--impl <id>] [--include-synthetic] [--include-unavailable] [--limit <n>] [--cursor <c>] [--format json|text]\n\
 Search visible catalog packages. Synthetic records are omitted unless --include-synthetic is set.\n\
 Example: shed catalog search --capability csv-export --target x86_64-linux --format json",
             ),
@@ -565,6 +567,18 @@ Example: shed catalog corpus --format json",
 Emit the canonical built-in fixture-demo snapshot JSON (not a public-deployed projection).\n\
 Example: shed catalog export-snapshot > catalog-snapshot.demo.json",
             ),
+            "build-snapshot" => Some(
+                "Usage: shed catalog build-snapshot --input <dir-or-file> --output <path> [--mode public|demo]\n\
+Deterministically build, canonicalize, and validate a catalog snapshot JSON (atomic write).\n\
+Empty real input directories stay empty (0 packages, zero invented approvals or reviews).\n\
+Example: shed catalog build-snapshot --input ./catalog-input --output ./snapshot.json --mode public",
+            ),
+            "validate-snapshot" => Some(
+                "Usage: shed catalog validate-snapshot --snapshot <path> [--mode public|demo]\n\
+Strictly parse and validate a snapshot JSON file offline, separating evidence-graph integrity\n\
+from external cryptographic origin authentication (origin_authenticated=false).\n\
+Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public",
+            ),
             _ => None,
         }
     };
@@ -576,6 +590,251 @@ Example: shed catalog export-snapshot > catalog-snapshot.demo.json",
     if matches!(op, "--help" | "-h" | "help") {
         println!("{}", catalog_usage);
         process::exit(0);
+    }
+
+    if op == "build-snapshot" {
+        use shed::catalog::{CatalogMode, JsonValue};
+        use shed::catalog_io::{build_snapshot_from_input, write_file_atomic};
+
+        let mut input: Option<PathBuf> = None;
+        let mut output: Option<PathBuf> = None;
+        let mut mode = CatalogMode::PublicDeployed;
+        let rest = &args[1..];
+        let mut idx = 0usize;
+        while idx < rest.len() {
+            match rest[idx].as_str() {
+                "--help" | "-h" => {
+                    println!("{}", subcommand_help("build-snapshot").unwrap());
+                    process::exit(0);
+                }
+                "--input" => {
+                    let Some(v) = rest.get(idx + 1) else {
+                        eprintln!("error: --input requires a path");
+                        process::exit(2);
+                    };
+                    input = Some(PathBuf::from(v));
+                    idx += 2;
+                }
+                "--output" => {
+                    let Some(v) = rest.get(idx + 1) else {
+                        eprintln!("error: --output requires a path");
+                        process::exit(2);
+                    };
+                    output = Some(PathBuf::from(v));
+                    idx += 2;
+                }
+                "--mode" => {
+                    let Some(v) = rest.get(idx + 1) else {
+                        eprintln!("error: --mode requires 'public' or 'demo'");
+                        process::exit(2);
+                    };
+                    mode = match v.as_str() {
+                        "public" => CatalogMode::PublicDeployed,
+                        "demo" => CatalogMode::FixtureDemo,
+                        other => {
+                            eprintln!(
+                                "error: invalid --mode '{}' (expected 'public' or 'demo')",
+                                other
+                            );
+                            process::exit(2);
+                        }
+                    };
+                    idx += 2;
+                }
+                other => {
+                    eprintln!(
+                        "error: unknown build-snapshot argument '{}'\n\n{}",
+                        other,
+                        subcommand_help("build-snapshot").unwrap()
+                    );
+                    process::exit(2);
+                }
+            }
+        }
+        let Some(input_path) = input else {
+            eprintln!("error: build-snapshot requires --input <dir-or-file>");
+            process::exit(2);
+        };
+        let Some(output_path) = output else {
+            eprintln!("error: build-snapshot requires --output <path>");
+            process::exit(2);
+        };
+        match build_snapshot_from_input(&input_path, mode) {
+            Ok(built) => {
+                if let Err(err) = write_file_atomic(&output_path, built.canonical_json.as_bytes()) {
+                    eprintln!("error: {}", err);
+                    process::exit(1);
+                }
+                let mut m = JsonValue::obj();
+                m.insert(
+                    "active_package_count".into(),
+                    JsonValue::UInt(built.report.active_package_count as u64),
+                );
+                m.insert(
+                    "catalog_mode".into(),
+                    JsonValue::from_str(built.report.catalog_mode.as_str()),
+                );
+                m.insert(
+                    "empty_catalog".into(),
+                    JsonValue::Bool(built.report.empty_catalog),
+                );
+                m.insert(
+                    "evidence_graph_verified".into(),
+                    JsonValue::Bool(built.report.evidence_graph_verified),
+                );
+                m.insert(
+                    "origin_authenticated".into(),
+                    JsonValue::Bool(built.report.origin_authenticated),
+                );
+                m.insert(
+                    "origin_trust_root".into(),
+                    JsonValue::from_str(built.report.origin_trust_root),
+                );
+                m.insert(
+                    "output".into(),
+                    JsonValue::from_str(&output_path.display().to_string()),
+                );
+                m.insert(
+                    "package_count".into(),
+                    JsonValue::UInt(built.report.package_count as u64),
+                );
+                m.insert(
+                    "snapshot_id".into(),
+                    JsonValue::from_str(&built.report.snapshot_id),
+                );
+                m.insert(
+                    "snapshot_sha256".into(),
+                    JsonValue::from_str(&built.snapshot_sha256),
+                );
+                m.insert(
+                    "trust_root_note".into(),
+                    JsonValue::from_str(built.report.trust_root_note),
+                );
+                print!("{}", JsonValue::Obj(m).to_json_pretty());
+                process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("error: build-snapshot failed validation: {}", err);
+                process::exit(1);
+            }
+        }
+    }
+
+    if op == "validate-snapshot" {
+        use shed::catalog::{
+            CatalogMode, SnapshotValidationReport, ORIGIN_TRUST_ROOT, ORIGIN_TRUST_ROOT_NOTE,
+        };
+        use shed::catalog_io::{
+            parse_catalog_snapshot_json, render_validation_report_json, validate_snapshot,
+        };
+        use shed::sha256::sha256_hex;
+
+        let mut snap_path: Option<PathBuf> = None;
+        let mut expected_mode: Option<CatalogMode> = None;
+        let rest = &args[1..];
+        let mut idx = 0usize;
+        while idx < rest.len() {
+            match rest[idx].as_str() {
+                "--help" | "-h" => {
+                    println!("{}", subcommand_help("validate-snapshot").unwrap());
+                    process::exit(0);
+                }
+                "--snapshot" => {
+                    let Some(v) = rest.get(idx + 1) else {
+                        eprintln!("error: --snapshot requires a path");
+                        process::exit(2);
+                    };
+                    snap_path = Some(PathBuf::from(v));
+                    idx += 2;
+                }
+                "--mode" => {
+                    let Some(v) = rest.get(idx + 1) else {
+                        eprintln!("error: --mode requires 'public' or 'demo'");
+                        process::exit(2);
+                    };
+                    expected_mode = match v.as_str() {
+                        "public" => Some(CatalogMode::PublicDeployed),
+                        "demo" => Some(CatalogMode::FixtureDemo),
+                        other => {
+                            eprintln!(
+                                "error: invalid --mode '{}' (expected 'public' or 'demo')",
+                                other
+                            );
+                            process::exit(2);
+                        }
+                    };
+                    idx += 2;
+                }
+                other => {
+                    eprintln!(
+                        "error: unknown validate-snapshot argument '{}'\n\n{}",
+                        other,
+                        subcommand_help("validate-snapshot").unwrap()
+                    );
+                    process::exit(2);
+                }
+            }
+        }
+        let Some(path) = snap_path else {
+            eprintln!("error: validate-snapshot requires --snapshot <path>");
+            process::exit(2);
+        };
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                let rep = SnapshotValidationReport {
+                    valid: false,
+                    catalog_mode: expected_mode.unwrap_or(CatalogMode::PublicDeployed),
+                    snapshot_id: String::new(),
+                    snapshot_sha256: String::new(),
+                    evidence_graph_verified: false,
+                    origin_authenticated: false,
+                    origin_trust_root: ORIGIN_TRUST_ROOT,
+                    trust_root_note: ORIGIN_TRUST_ROOT_NOTE,
+                    package_count: 0,
+                    active_package_count: 0,
+                    empty_catalog: true,
+                    errors: vec![format!("failed to read snapshot '{}': {}", path.display(), e)],
+                };
+                print!("{}", render_validation_report_json(&rep));
+                process::exit(1);
+            }
+        };
+        let parsed = match parse_catalog_snapshot_json(&raw) {
+            Ok(s) => s,
+            Err(err) => {
+                let rep = SnapshotValidationReport {
+                    valid: false,
+                    catalog_mode: expected_mode.unwrap_or(CatalogMode::PublicDeployed),
+                    snapshot_id: String::new(),
+                    snapshot_sha256: sha256_hex(raw.as_bytes()),
+                    evidence_graph_verified: false,
+                    origin_authenticated: false,
+                    origin_trust_root: ORIGIN_TRUST_ROOT,
+                    trust_root_note: ORIGIN_TRUST_ROOT_NOTE,
+                    package_count: 0,
+                    active_package_count: 0,
+                    empty_catalog: true,
+                    errors: vec![err],
+                };
+                print!("{}", render_validation_report_json(&rep));
+                process::exit(1);
+            }
+        };
+        let mut rep = validate_snapshot(&parsed);
+        if let Some(exp) = expected_mode {
+            if parsed.catalog_mode != exp {
+                rep.valid = false;
+                rep.evidence_graph_verified = false;
+                rep.errors.push(format!(
+                    "catalog_mode mismatch: snapshot is '{}', expected '{}'",
+                    parsed.catalog_mode.as_str(),
+                    exp.as_str()
+                ));
+            }
+        }
+        print!("{}", render_validation_report_json(&rep));
+        process::exit(if rep.valid { 0 } else { 1 });
     }
 
     let snapshot = builtin_catalog_snapshot();
@@ -606,6 +865,7 @@ Example: shed catalog export-snapshot > catalog-snapshot.demo.json",
     let mut target: Option<String> = None;
     let mut impl_id: Option<String> = None;
     let mut include_synthetic = false;
+    let mut include_unavailable = false;
     let mut limit: Option<usize> = None;
     let mut cursor: Option<String> = None;
     let mut package_id: Option<String> = None;
@@ -659,6 +919,10 @@ Example: shed catalog export-snapshot > catalog-snapshot.demo.json",
             }
             "--include-synthetic" => {
                 include_synthetic = true;
+                i += 1;
+            }
+            "--include-unavailable" => {
+                include_unavailable = true;
                 i += 1;
             }
             "--limit" => {
@@ -734,6 +998,7 @@ Example: shed catalog export-snapshot > catalog-snapshot.demo.json",
                 target_platform: target,
                 impl_id,
                 include_synthetic,
+                include_unavailable,
                 limit,
                 cursor,
             },

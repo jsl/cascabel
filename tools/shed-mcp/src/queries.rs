@@ -27,6 +27,7 @@ pub struct SearchParams {
     pub target_platform: Option<String>,
     pub impl_id: Option<String>,
     pub include_synthetic: Option<bool>,
+    pub include_unavailable: Option<bool>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }
@@ -171,6 +172,7 @@ pub fn run_search(loaded: &LoadedSnapshot, params: SearchParams) -> QueryRespons
             target_platform,
             impl_id,
             include_synthetic: params.include_synthetic.unwrap_or(false),
+            include_unavailable: params.include_unavailable.unwrap_or(false),
             limit,
             cursor,
         },
