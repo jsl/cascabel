@@ -174,6 +174,8 @@ struct RawDeclaredEdge {
 struct RawWorkspaceDecls {
     roots: BTreeSet<String>,
     private_helpers: BTreeSet<String>,
+    used_helpers: BTreeSet<String>,
+    unused_helpers: BTreeSet<String>,
     local_edges: BTreeSet<(String, String)>,
     cross_edges: BTreeSet<RawDeclaredEdge>,
 }
@@ -266,7 +268,54 @@ fn independent_parse_workspace_decls(ws_dir: &Path, members: &[&str], root_pkgs:
         }
     }
 
-    // BFS local reachability for private helpers.
+    // BFS reachability from roots across local AND resolved external edges.
+    // For private-helper usage within the workspace, also follow default/explicit cross-package
+    // targets declared in `Shed.toml` so `used_helpers` vs `unused_helpers` are computed
+    // independently of `shed::graph::resolve_plan`.
+    let mut pkg_defaults: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut pkg_publics: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for m in members {
+        let text = fs::read_to_string(ws_dir.join(m).join("Shed.toml")).unwrap();
+        let val: toml::Value = toml::from_str(&text).unwrap();
+        let pkg_id = val["package"]["id"].as_str().unwrap().to_string();
+        if let Some(crates_arr) = val.get("crates").and_then(|v| v.as_array()) {
+            let def = val["package"]
+                .get("default_export")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            pkg_defaults.insert(pkg_id.clone(), def);
+            let pubs: Vec<String> = crates_arr
+                .iter()
+                .filter(|ct| ct["export"].as_str().unwrap() == "public")
+                .map(|ct| ct["name"].as_str().unwrap().to_string())
+                .collect();
+            pkg_publics.insert(pkg_id, pubs);
+        } else {
+            let cname = val["package"]["crate_name"].as_str().unwrap().to_string();
+            pkg_defaults.insert(pkg_id.clone(), None);
+            pkg_publics.insert(pkg_id, vec![cname]);
+        }
+    }
+    for edge in &decls.cross_edges {
+        let from_cid = format!("{}#{}", edge.from_pkg, edge.from_crate);
+        let chosen = if let Some(ref exp) = edge.explicit_export {
+            Some(exp.clone())
+        } else if let Some(pubs) = pkg_publics.get(&edge.to_pkg) {
+            if pubs.len() == 1 {
+                Some(pubs[0].clone())
+            } else {
+                pkg_defaults.get(&edge.to_pkg).and_then(|d| d.clone())
+            }
+        } else {
+            None
+        };
+        if let Some(target_name) = chosen {
+            adj.entry(from_cid)
+                .or_default()
+                .push(format!("{}#{}", edge.to_pkg, target_name));
+        }
+    }
+
     let mut changed = true;
     while changed {
         changed = false;
@@ -282,6 +331,11 @@ fn independent_parse_workspace_decls(ws_dir: &Path, members: &[&str], root_pkgs:
         }
     }
     for priv_cid in all_private {
+        if reachable.contains(&priv_cid) {
+            decls.used_helpers.insert(priv_cid.clone());
+        } else {
+            decls.unused_helpers.insert(priv_cid.clone());
+        }
         decls.private_helpers.insert(priv_cid);
     }
     decls
@@ -823,13 +877,67 @@ fn item5b_export_intent_default_ambiguity_and_independent_cli_control() {
 
     assert_eq!(raw_a.roots, BTreeSet::from(["org/app#main".to_string()]));
     assert_eq!(raw_a.private_helpers.len(), 2);
+    assert_eq!(raw_a.used_helpers, BTreeSet::from(["org/libpkg#used_helper".to_string()]));
+    assert_eq!(raw_a.unused_helpers, BTreeSet::from(["org/libpkg#unused_helper".to_string()]));
+    assert_eq!(raw_a.local_edges, BTreeSet::from([("org/libpkg#alpha".to_string(), "org/libpkg#used_helper".to_string())]));
     assert_eq!(raw_a.cross_edges.len(), 1);
     assert_eq!(parsed_a.export_checks.len(), 1);
     assert!(!parsed_a.export_checks[0].4, "implicit declaration must emit has_requested_export=false");
     assert_eq!(norm_a.check_counts.executed_tags(), vec!["G", "E", "C", "P"]);
-    // Unused helper in libpkg must NOT be in transitive closure; used_helper MUST be in closure.
-    let closure_true_count = parsed_a.in_closure.iter().filter(|&&b| b).count();
-    assert_eq!(closure_true_count, 3, "app#main, libpkg#alpha, libpkg#used_helper only");
+
+    // Exact set equality between independent raw declarations and emitted SG1 payload.
+    let plan_a = shed::graph::build_plan(&ws_a, &["org/app".to_string()]).unwrap();
+    let idx_to_id_a: Vec<String> = plan_a.crates.iter().map(|c| c.canonical_id()).collect();
+    let sg1_roots_a: BTreeSet<String> = parsed_a.roots.iter().map(|&i| idx_to_id_a[i].clone()).collect();
+    assert_eq!(sg1_roots_a, raw_a.roots);
+    let sg1_local_a: BTreeSet<(String, String)> = parsed_a
+        .edges
+        .iter()
+        .filter(|&&(u, v)| plan_a.crates[u].package_id == plan_a.crates[v].package_id)
+        .map(|&(u, v)| (idx_to_id_a[u].clone(), idx_to_id_a[v].clone()))
+        .collect();
+    assert_eq!(sg1_local_a, raw_a.local_edges);
+    let sg1_used_a: BTreeSet<String> = parsed_a
+        .in_closure
+        .iter()
+        .enumerate()
+        .filter(|&(i, &b)| b && plan_a.crates[i].export == shed::manifest::CrateExportPolicy::Private)
+        .map(|(i, _)| idx_to_id_a[i].clone())
+        .collect();
+    let sg1_unused_a: BTreeSet<String> = parsed_a
+        .in_closure
+        .iter()
+        .enumerate()
+        .filter(|&(i, &b)| !b && plan_a.crates[i].export == shed::manifest::CrateExportPolicy::Private)
+        .map(|(i, _)| idx_to_id_a[i].clone())
+        .collect();
+    assert_eq!(sg1_used_a, raw_a.used_helpers);
+    assert_eq!(sg1_unused_a, raw_a.unused_helpers);
+    let sg1_cross_a: BTreeSet<(String, String, bool, Option<String>)> = plan_a
+        .crates
+        .iter()
+        .flat_map(|c| {
+            c.external_deps.iter().map(|ext| {
+                let (to_pkg, _) = ext.split_once('#').unwrap();
+                (c.package_id.clone(), c.name.clone(), to_pkg.to_string())
+            })
+        })
+        .zip(parsed_a.export_checks.iter())
+        .map(|((from_pkg, from_crate, to_pkg), ec)| {
+            let chosen_name = if ec.4 {
+                Some(plan_a.crates[ec.6 as usize].name.clone())
+            } else {
+                None
+            };
+            (format!("{}#{}", from_pkg, from_crate), to_pkg, ec.4, chosen_name)
+        })
+        .collect();
+    let raw_cross_a: BTreeSet<(String, String, bool, Option<String>)> = raw_a
+        .cross_edges
+        .iter()
+        .map(|e| (format!("{}#{}", e.from_pkg, e.from_crate), e.to_pkg.clone(), e.has_explicit_export, e.explicit_export.clone()))
+        .collect();
+    assert_eq!(sg1_cross_a, raw_cross_a);
 
     // 2. Changing default_export to "beta" changes the target choice & payload digest.
     let dir_def_b = make_temp_dir("item5b_def_b");
@@ -837,10 +945,31 @@ fn item5b_export_intent_default_ambiguity_and_independent_cli_control() {
     let ws_b = load_workspace(&dir_def_b.join("Shed.toml")).unwrap();
     let norm_b = normalize_workspace_to_sg1(&ws_b, &["org/app".to_string()]).unwrap();
     let parsed_b = parse_sg1(&norm_b.payload);
+    let raw_b = independent_parse_workspace_decls(&dir_def_b, &["libpkg", "app"], &["org/app"]);
+    let plan_b = shed::graph::build_plan(&ws_b, &["org/app".to_string()]).unwrap();
+    let idx_to_id_b: Vec<String> = plan_b.crates.iter().map(|c| c.canonical_id()).collect();
     assert_ne!(norm_a.payload_sha256, norm_b.payload_sha256);
     assert!(!parsed_b.export_checks[0].4, "implicit declaration must remain implicit");
-    // beta has no helper dep, so only app#main + libpkg#beta are in closure.
-    assert_eq!(parsed_b.in_closure.iter().filter(|&&b| b).count(), 2);
+    // beta has no helper dep, so BOTH private helpers are unused.
+    assert!(raw_b.used_helpers.is_empty());
+    assert_eq!(
+        raw_b.unused_helpers,
+        BTreeSet::from([
+            "org/libpkg#used_helper".to_string(),
+            "org/libpkg#unused_helper".to_string()
+        ])
+    );
+    let sg1_in_closure_b: BTreeSet<String> = parsed_b
+        .in_closure
+        .iter()
+        .enumerate()
+        .filter(|&(_, &b)| b)
+        .map(|(i, _)| idx_to_id_b[i].clone())
+        .collect();
+    assert_eq!(
+        sg1_in_closure_b,
+        BTreeSet::from(["org/app#main".to_string(), "org/libpkg#beta".to_string()])
+    );
 
     // 3. Explicit selection ("org/libpkg#beta") emits has_requested_export=true even without default_export.
     let dir_exp = make_temp_dir("item5b_explicit");
@@ -848,7 +977,11 @@ fn item5b_export_intent_default_ambiguity_and_independent_cli_control() {
     let ws_exp = load_workspace(&dir_exp.join("Shed.toml")).unwrap();
     let norm_exp = normalize_workspace_to_sg1(&ws_exp, &["org/app".to_string()]).unwrap();
     let parsed_exp = parse_sg1(&norm_exp.payload);
+    let raw_exp = independent_parse_workspace_decls(&dir_exp, &["libpkg", "app"], &["org/app"]);
+    let plan_exp = shed::graph::build_plan(&ws_exp, &["org/app".to_string()]).unwrap();
     assert!(parsed_exp.export_checks[0].4, "explicit declaration must emit has_requested_export=true");
+    assert_eq!(plan_exp.crates[parsed_exp.export_checks[0].6 as usize].canonical_id(), "org/libpkg#beta");
+    assert_eq!(raw_exp.cross_edges.iter().next().unwrap().explicit_export.as_deref(), Some("beta"));
 
     // 4. Implicit selection with NO default_export is refused as AmbiguousPackageExport.
     let dir_nodef = make_temp_dir("item5b_nodef");
@@ -996,6 +1129,11 @@ fn item5b_independent_diamond_declaration_control_and_dropped_edge_refusal() {
     let raw = independent_parse_workspace_decls(&dir, &["base", "left", "right", "app"], &["org/app"]);
     let parsed = parse_sg1(&norm.payload);
 
+    // Exact set equality between independent raw declarations and SG1 diamond payload.
+    let plan = shed::graph::build_plan(&ws, &["org/app".to_string()]).unwrap();
+    let idx_to_id: Vec<String> = plan.crates.iter().map(|c| c.canonical_id()).collect();
+    let sg1_roots: BTreeSet<String> = parsed.roots.iter().map(|&i| idx_to_id[i].clone()).collect();
+    assert_eq!(sg1_roots, raw.roots);
     assert_eq!(raw.cross_edges.len(), 4);
     assert_eq!(parsed.n_crates, 4);
     assert_eq!(parsed.n_edges, 4);
@@ -1003,9 +1141,22 @@ fn item5b_independent_diamond_declaration_control_and_dropped_edge_refusal() {
     assert!(parsed.export_checks.iter().all(|e| !e.4), "diamond deps are unqualified/implicit");
     assert!(parsed.in_closure.iter().all(|&b| b));
 
-    // Verify independent declaration diff catches a dropped real edge in the SG1 payload,
-    // AND real shed_proved_gate refuses both dropped edge in `C` (`MissingTransitiveDep`) and
-    // dropped `E` check (protocol check count mismatch).
+    let raw_edge_set: BTreeSet<(String, String)> = raw
+        .cross_edges
+        .iter()
+        .map(|e| (e.from_pkg.clone(), e.to_pkg.clone()))
+        .collect();
+    let sg1_pkg_edges: BTreeSet<(String, String)> = parsed
+        .edges
+        .iter()
+        .map(|&(u, v)| (plan.crates[u].package_id.clone(), plan.crates[v].package_id.clone()))
+        .collect();
+    assert_eq!(sg1_pkg_edges, raw_edge_set);
+
+    // Drop the exact real edge (`org/right` -> `org/base`) from `C` and verify independent
+    // declaration diff names that exact edge.
+    let right_idx = plan.crates.iter().position(|c| c.package_id == "org/right").unwrap();
+    let base_idx = plan.crates.iter().position(|c| c.package_id == "org/base").unwrap();
     let mut dropped_c_lines: Vec<String> = Vec::new();
     let mut in_c = false;
     let mut c_line_idx = 0usize;
@@ -1013,7 +1164,6 @@ fn item5b_independent_diamond_declaration_control_and_dropped_edge_refusal() {
         if line.starts_with("C ") {
             in_c = true;
             c_line_idx = 0;
-            // Drop one edge from C header (ne=3 instead of 4) while keeping G=4 edges.
             let mut cols: Vec<&str> = line.split_whitespace().collect();
             cols[2] = "3";
             dropped_c_lines.push(cols.join(" "));
@@ -1022,9 +1172,17 @@ fn item5b_independent_diamond_declaration_control_and_dropped_edge_refusal() {
         if in_c {
             c_line_idx += 1;
             if c_line_idx == 1 {
-                // Drop the last edge pair from C's edge list.
                 let cols: Vec<&str> = line.split_whitespace().collect();
-                dropped_c_lines.push(cols[..cols.len() - 2].join(" "));
+                let mut kept = Vec::new();
+                for pair in cols.chunks_exact(2) {
+                    let u: usize = pair[0].parse().unwrap();
+                    let v: usize = pair[1].parse().unwrap();
+                    if !(u == right_idx && v == base_idx) {
+                        kept.push(pair[0]);
+                        kept.push(pair[1]);
+                    }
+                }
+                dropped_c_lines.push(kept.join(" "));
                 continue;
             }
             if line.starts_with("P ") {
@@ -1035,12 +1193,17 @@ fn item5b_independent_diamond_declaration_control_and_dropped_edge_refusal() {
     }
     let dropped_payload = dropped_c_lines.join("\n") + "\n";
     let parsed_drop = parse_sg1(&dropped_payload);
-    // In `G`, 4 edges remain, while `C` now omits one; independent check sees discrepancy.
-    assert_eq!(raw.cross_edges.len(), 4);
-    assert_eq!(parsed_drop.edges.len(), 4);
-    assert_eq!(parsed_drop.closure_edges.len(), 3);
-    let dropped_from_c: Vec<_> = parsed.closure_edges.difference(&parsed_drop.closure_edges).collect();
-    assert_eq!(dropped_from_c.len(), 1);
+    let dropped_pkg_edges: BTreeSet<(String, String)> = parsed_drop
+        .closure_edges
+        .iter()
+        .map(|&(u, v)| (plan.crates[u].package_id.clone(), plan.crates[v].package_id.clone()))
+        .collect();
+    let missing_edges: Vec<_> = raw_edge_set.difference(&dropped_pkg_edges).collect();
+    assert_eq!(
+        missing_edges,
+        vec![&("org/right".to_string(), "org/base".to_string())],
+        "independent declaration diff must name exact dropped edge"
+    );
 
     if let Ok(bin) = std::env::var("SHED_PROVED_GATE_BIN") {
         let gate_path = Path::new(&bin);
@@ -1063,6 +1226,47 @@ fn item5b_independent_diamond_declaration_control_and_dropped_edge_refusal() {
         assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
         let json = String::from_utf8(out.stdout).unwrap();
         assert!(json.contains("\"checks_run\":7"), "{}", json);
+
+        // Dropping both edges to `base` in `C` while keeping `base` in closure -> MissingWitness.
+        let mut lines_missing_witness: Vec<String> = Vec::new();
+        let mut mw_c = false;
+        let mut mw_off = 0usize;
+        for line in norm.payload.lines() {
+            if line.starts_with("C ") {
+                mw_c = true;
+                mw_off = 0;
+                let mut cols: Vec<&str> = line.split_whitespace().collect();
+                cols[2] = "2";
+                lines_missing_witness.push(cols.join(" "));
+                continue;
+            }
+            if mw_c {
+                mw_off += 1;
+                if mw_off == 1 {
+                    let cols: Vec<&str> = line.split_whitespace().collect();
+                    let mut kept = Vec::new();
+                    for pair in cols.chunks_exact(2) {
+                        let v: usize = pair[1].parse().unwrap();
+                        if v != base_idx {
+                            kept.push(pair[0]);
+                            kept.push(pair[1]);
+                        }
+                    }
+                    lines_missing_witness.push(kept.join(" "));
+                    continue;
+                }
+                if line.starts_with("P ") {
+                    mw_c = false;
+                }
+            }
+            lines_missing_witness.push(line.to_string());
+        }
+        let norm_mw = NormalizedGateInput {
+            payload: lines_missing_witness.join("\n") + "\n",
+            ..norm.clone()
+        };
+        let err = run_proved_gate(gate_path, &norm_mw).unwrap_err();
+        assert!(err.to_string().contains("MissingWitness"), "{}", err);
 
         // Mutate C witness to drop `base` (in_closure=0) -> gate refuses with MissingTransitiveDep.
         let mut lines_bad_c: Vec<String> = Vec::new();

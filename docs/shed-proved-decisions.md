@@ -31,7 +31,7 @@ Shed.toml / Shed.lock
     │       ├─► verify.rs      verify_workspace, parse_and_check_contracts_lock_content
     │       ├─► proved_gate.rs (opt-in --proved-gate <bin> only) SG1 normalization + fail-closed exec
     │       │       └─► tools/shed/proved/gate/src/main.rt (proved binary verdict)
-    │       │               └─► tools/shed/proved/src/{graph,export,closure,reuse,policy}.rt
+    │       │               └─► tools/shed/proved/src/{graph,export,closure,reuse,policy,coverage_check}.rt
     │       ├─► lockfile.rs    parse/render Shed.lock v1/v2, local crate evidence key
     │       ├─► evidence.rs    compute_transitive_evidence, verify_proof_reuse_key
     │       ├─► pack.rs        pack_workspace, lock_workspace, sync_locked
@@ -110,7 +110,7 @@ Facts not observable during workspace preflight are explicitly emitted in `unkno
 
 ### Artifact Layers (Reported Separately)
 
-1. **Library proof:** `shed_proved.contracts`, `shed_proved.theorem`, `shed_proved.typing` covering the five decision kernels and all AnTT theorems.
+1. **Library proof:** `shed_proved.contracts`, `shed_proved.theorem`, `shed_proved.typing` covering the six decision kernels and all AnTT theorems.
 2. **Binary verdict:** `shed_proved_gate.verdict` emitted by Rattle when verifying and linking `//tools/shed/proved/gate:shed_proved_gate`.
 3. **Executed artifact:** Standalone native Linux executable invoked via stdin/stdout, identified by its SHA-256 digest (`gate_bin_sha256`).
 4. **Rust bridge:** `tools/shed/src/proved_gate.rs` normalizing real Shed plans and failing closed on any disagreement or error.

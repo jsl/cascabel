@@ -1477,6 +1477,15 @@ pub fn run_proved_gate_with_timeout(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = writer_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err(ShedError::VerificationFailed {
                     stage: "proved-gate",
                     message: format!("failed waiting for proved gate binary: {}", e),
