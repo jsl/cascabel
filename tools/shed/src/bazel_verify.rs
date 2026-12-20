@@ -17,9 +17,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::ShedError;
 use crate::format::{json_quote, push_json_string_array};
+use crate::lockfile::{
+    crate_source_and_base_dir, file_belongs_to_crate, LockedPackage, SourceLock,
+    LOCK_SCHEMA_VERSION_V2,
+};
 use crate::manifest::{
-    extract_rattle_commit_from_module_bazel, is_valid_bazel_version, ContractLockStatus,
-    PackageKind,
+    extract_rattle_commit_from_module_bazel, is_valid_bazel_version, validate_crate_name,
+    ContractLockStatus, CrateExportPolicy, PackageKind,
 };
 use crate::pack::{staged_package_rel_dir, sync_locked};
 use crate::sha256::sha256_file;
@@ -245,29 +249,86 @@ fn verify_locked(opts: &BazelVerifyOptions<'_>, libraries_only: bool) -> Result<
     if packages.is_empty() {
         return Err(fail("libraries", "empty package graph"));
     }
-    let mut dirs = BTreeMap::new();
+    let is_v2_lock = sync.lock.schema == LOCK_SCHEMA_VERSION_V2;
+    let mut dirs: BTreeMap<&str, (String, String)> = BTreeMap::new();
+    let mut targets: Vec<String> = Vec::new();
     if libraries_only {
         let ws = crate::manifest::load_workspace(&canon_root.join("Shed.toml"))?;
         let expected = crate::pack::lock_workspace(
             &ws, &sync.lock.roots, opts.pack_dir, opts.lockfile, true,
         )?;
-        if expected.lock != sync.lock || !crate::licenses::report(&sync.lock, false).1 {
-            return Err(fail("libraries", "trusted graph or license check failed"));
+        if expected.lock != sync.lock {
+            return Err(fail("libraries", "trusted graph check failed"));
+        }
+        if !crate::licenses::report(&sync.lock, false).1 {
+            return Err(fail("libraries", "license check failed"));
         }
         for pkg in packages {
             let member = ws.members.get(&pkg.id)
                 .ok_or_else(|| fail("libraries", "only trusted workspace members are supported"))?;
-            if pkg.contract_status != ContractLockStatus::Locked
-                || pkg.kind != PackageKind::PureRattle || pkg.source_root != "src/lib.rt"
-            {
-                return Err(fail("libraries", "expected a locked pure library rooted at src/lib.rt"));
-            }
-            // Crate names are validated identifiers. No archive-supplied labels
-            // or directory names are interpolated into generated Bazel files.
-            crate::manifest::validate_crate_name(&pkg.crate_name, "Shed.lock")?;
-            dirs.insert(pkg.id.as_str(), (format!("lib_{}", pkg.crate_name), member.rel_dir.clone()));
+            let dir = if is_v2_lock {
+                if pkg.crates.is_empty() {
+                    return Err(fail("libraries", format!("v2 package '{}' has no crates", pkg.id)));
+                }
+                if pkg.contract_status != ContractLockStatus::Locked || !pkg.contract_approved {
+                    return Err(fail(
+                        "libraries",
+                        format!("package '{}' is not contract-approved (status={})", pkg.id, pkg.contract_status),
+                    ));
+                }
+                validate_crate_name(&pkg.crate_name, "Shed.lock")?;
+                let dir = format!("lib_{}", pkg.crate_name);
+                for krate in &pkg.crates {
+                    if krate.kind != PackageKind::PureRattle {
+                        return Err(fail(
+                            "libraries",
+                            format!(
+                                "crate '{}#{}' has non-pure kind '{}' (cannot hide foreign/dialect/binary crate under a pure parent)",
+                                pkg.id, krate.name, krate.kind
+                            ),
+                        ));
+                    }
+                    if krate.const_eval {
+                        return Err(fail(
+                            "libraries",
+                            format!(
+                                "crate '{}#{}' uses const_eval = true, which is not supported in --libraries-only yet",
+                                pkg.id, krate.name
+                            ),
+                        ));
+                    }
+                    if krate.contract_status != ContractLockStatus::Locked || !krate.contract_approved {
+                        return Err(fail(
+                            "libraries",
+                            format!(
+                                "crate '{}#{}' is not contract-approved (status={})",
+                                pkg.id, krate.name, krate.contract_status
+                            ),
+                        ));
+                    }
+                    validate_crate_name(&krate.crate_name, "Shed.lock")?;
+                    targets.push(format!("//{}:{}", dir, krate.crate_name));
+                }
+                dir
+            } else {
+                if pkg.contract_status != ContractLockStatus::Locked
+                    || pkg.kind != PackageKind::PureRattle || pkg.source_root != "src/lib.rt"
+                {
+                    return Err(fail("libraries", "expected a locked pure library rooted at src/lib.rt"));
+                }
+                // Crate names are validated identifiers. No archive-supplied labels
+                // or directory names are interpolated into generated Bazel files.
+                validate_crate_name(&pkg.crate_name, "Shed.lock")?;
+                let dir = format!("lib_{}", pkg.crate_name);
+                targets.push(format!("//{}:{}", dir, pkg.crate_name));
+                dir
+            };
+            dirs.insert(pkg.id.as_str(), (dir, member.rel_dir.clone()));
         }
     } else {
+        if is_v2_lock {
+            return Err(fail("pilot", "seven-package consumer rehearsal requires lock schema = 1"));
+        }
         if packages.len() != PILOT_SPECS.len() {
             return Err(fail("pilot", format!(
                 "expected exactly {} pilot packages in lockfile, found {}",
@@ -284,11 +345,15 @@ fn verify_locked(opts: &BazelVerifyOptions<'_>, libraries_only: bool) -> Result<
                 return Err(fail("pilot", format!("package '{}' metadata does not match fixed pilot mapping", pkg.id)));
             }
             dirs.insert(pkg.id.as_str(), (spec.dir.to_string(), spec.dir.to_string()));
+            targets.push(format!("//{}:{}", spec.dir, pkg.crate_name));
         }
     }
-    let labels: BTreeMap<_, _> = packages.iter().map(|pkg| {
-        (pkg.id.as_str(), format!("//{}:{}", dirs[pkg.id.as_str()].0, pkg.crate_name))
-    }).collect();
+    let pkg_dirs_by_id: BTreeMap<&str, &str> = dirs
+        .iter()
+        .map(|(id, (dir, _))| (*id, dir.as_str()))
+        .collect();
+    let pkgs_by_id: BTreeMap<&str, &LockedPackage> =
+        packages.iter().map(|pkg| (pkg.id.as_str(), pkg)).collect();
 
     // Validate RATTLE_CHECKOUT commit, cleanliness (read-only), and compiler SHA256.
     let (canon_rattle, compiler_sha256) = validate_rattle_checkout(&root_rattle)?;
@@ -305,13 +370,27 @@ fn verify_locked(opts: &BazelVerifyOptions<'_>, libraries_only: bool) -> Result<
         let (dir, reviewed_dir) = &dirs[pkg.id.as_str()];
         let src_pkg_dir = stage_dir.join(staged_package_rel_dir(pkg));
         copy_staged_pkg_no_build(&src_pkg_dir, &ws_dir.join(dir), &pkg.id)?;
-        let dep_targets = pkg.dependencies.iter().map(|id| {
-            labels.get(id.as_str()).map(String::as_str)
-                .ok_or_else(|| fail("libraries", format!("unknown dependency '{id}'")))
-        }).collect::<Result<Vec<_>, _>>()?;
-        let build_text = render_fixed_library_build(&pkg.crate_name, &dep_targets, pkg.rattle_std);
+        let build_text =
+            render_trusted_package_build(pkg, dir, &pkgs_by_id, &pkg_dirs_by_id, true)?;
         write_ws_file(&ws_dir, &format!("{dir}/BUILD.bazel"), build_text.as_bytes())?;
-        if pkg.contract_status == ContractLockStatus::Locked {
+        if is_v2_lock {
+            for krate in &pkg.crates {
+                if krate.contract_status == ContractLockStatus::Locked {
+                    let lock_rel = krate.contract_lock.as_deref().ok_or_else(|| {
+                        fail("contracts", format!("locked crate '{}#{}' missing contract_lock", pkg.id, krate.name))
+                    })?;
+                    let (_, base_dir) = crate_source_and_base_dir(&krate.source_root);
+                    check_reviewed_crate_lock(
+                        &canon_root,
+                        &ws_dir,
+                        dir,
+                        reviewed_dir,
+                        &base_dir,
+                        lock_rel,
+                    )?;
+                }
+            }
+        } else if pkg.contract_status == ContractLockStatus::Locked {
             check_reviewed_lock(&canon_root, &ws_dir, dir, reviewed_dir)?;
         }
     }
@@ -322,7 +401,8 @@ fn verify_locked(opts: &BazelVerifyOptions<'_>, libraries_only: bool) -> Result<
         .unwrap_or_else(|| "bazel".to_string());
     check_bazel_version(&bazel_bin, &ws_dir, &guard.bazel_tmp, &root_bazel)?;
 
-    let mut targets: Vec<String> = labels.values().cloned().collect();
+    targets.sort();
+    targets.dedup();
     if !libraries_only { targets.push(CONSUMER_TARGET.to_string()); }
     let override_flag = format!("--override_module=rattle={}", canon_rattle.display());
     let out_base_flag = format!("--output_base={}", guard.output_base.display());
@@ -342,11 +422,14 @@ fn verify_locked(opts: &BazelVerifyOptions<'_>, libraries_only: bool) -> Result<
     run_cmd("bazel-build", &bazel_bin, &build_args, &ws_dir, &[("TMPDIR", &guard.bazel_tmp)])?;
 
     if libraries_only {
+        let mut built_only_packages: Vec<String> =
+            packages.iter().map(|pkg| pkg.id.clone()).collect();
+        built_only_packages.sort();
         return Ok(BazelVerificationReport {
             lockfile_sha256, rattle_commit: root_rattle, compiler_sha256, bazel_version: root_bazel,
             libraries_only, allow_candidates: false, built: targets, tested_target: String::new(),
             smoke_script: String::new(), binary_sha256: String::new(), exercised_packages: vec![],
-            built_only_packages: labels.keys().map(|id| id.to_string()).collect(),
+            built_only_packages,
             all_contracts_approved: true, unapproved_candidates: vec![],
             approved_for_release: false, authorizes_publish: false, signed: false,
         });
@@ -489,19 +572,36 @@ pub fn render_bazel_verification_json(r: &BazelVerificationReport) -> String {
 // A publisher's declaration alone cannot establish review. Compare with the
 // trusted pilot copy, then recompute the contract hashes over the staged tree.
 fn check_reviewed_lock(root: &Path, staged: &Path, dir: &str, reviewed_dir: &str) -> Result<(), ShedError> {
-    let rel = format!("{dir}/CONTRACTS.lock");
-    if read_regular_no_symlink(root, &format!("{reviewed_dir}/CONTRACTS.lock"))? != read_regular_no_symlink(staged, &rel)? {
-        return Err(fail("contracts", format!("{dir} differs from the reviewed contract lock")));
+    check_reviewed_crate_lock(root, staged, dir, reviewed_dir, "", "CONTRACTS.lock")
+}
+
+fn check_reviewed_crate_lock(
+    root: &Path,
+    staged: &Path,
+    dir: &str,
+    reviewed_dir: &str,
+    crate_base_dir: &str,
+    lock_rel: &str,
+) -> Result<(), ShedError> {
+    let staged_lock_rel = format!("{dir}/{lock_rel}");
+    let trusted_lock_rel = format!("{reviewed_dir}/{lock_rel}");
+    if read_regular_no_symlink(root, &trusted_lock_rel)? != read_regular_no_symlink(staged, &staged_lock_rel)? {
+        return Err(fail("contracts", format!("{staged_lock_rel} differs from the reviewed contract lock")));
     }
-    let package = staged.join(dir);
-    run_cmd(
-        "contracts",
-        "python3",
-        &["-I", "-B", "tools/contracts/lock.py",
-          package.to_str().ok_or_else(|| fail("contracts", "non-UTF-8 package path"))?, "--check"],
-        root,
-        &[],
-    )?;
+    let crate_dir = if crate_base_dir.is_empty() {
+        staged.join(dir)
+    } else {
+        staged.join(dir).join(crate_base_dir)
+    };
+    let lock_path = staged.join(dir).join(lock_rel);
+    let crate_str = crate_dir.to_str().ok_or_else(|| fail("contracts", "non-UTF-8 crate path"))?;
+    let lock_str = lock_path.to_str().ok_or_else(|| fail("contracts", "non-UTF-8 lock path"))?;
+    let args: Vec<&str> = if crate_base_dir.is_empty() && lock_rel == "CONTRACTS.lock" {
+        vec!["-I", "-B", "tools/contracts/lock.py", crate_str, "--check"]
+    } else {
+        vec!["-I", "-B", "tools/contracts/lock.py", crate_str, "--lock", lock_str, "--check"]
+    };
+    run_cmd("contracts", "python3", &args, root, &[])?;
     Ok(())
 }
 
@@ -509,7 +609,259 @@ fn find_pilot_spec(id: &str) -> Option<&'static PilotSpec> {
     PILOT_SPECS.iter().find(|s| s.id == id)
 }
 
+fn validate_bazel_pkg_dir(pkg_dir: &str) -> Result<(), ShedError> {
+    if pkg_dir.is_empty()
+        || pkg_dir.starts_with('/')
+        || pkg_dir.ends_with('/')
+        || pkg_dir.contains("//")
+        || pkg_dir.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        || !pkg_dir
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/'))
+    {
+        return Err(fail(
+            "bazel-build",
+            format!("invalid Bazel package directory '{}'", pkg_dir),
+        ));
+    }
+    Ok(())
+}
+
+/// Render a trusted `BUILD.bazel` for a locked package (v1 single-crate or v2 multi-crate).
+///
+/// - Enforces explicit visibility on every `rattle_library`:
+///   - `CrateExportPolicy::Public` -> `["//visibility:public"]`
+///   - `CrateExportPolicy::Private` -> `["//<pkg_dir>:__pkg__"]`
+/// - Wires same-package internal `deps` to `":<dep_crate_name>"` and cross-package
+///   `external_deps` only to validated public targets `"//<dep_pkg_dir>:<dep_crate_name>"`.
+/// - Explicitly passes `root`, `srcs`, `specs`, and `proofs` for v2 crates so multi-crate
+///   packages never rely on package-wide `native.glob(...)` defaults.
+/// - Never reads or executes publisher `BUILD` files or package scripts.
+pub fn render_trusted_package_build(
+    pkg: &LockedPackage,
+    pkg_dir: &str,
+    all_pkgs_by_id: &BTreeMap<&str, &LockedPackage>,
+    pkg_dirs_by_id: &BTreeMap<&str, &str>,
+    proved: bool,
+) -> Result<String, ShedError> {
+    validate_bazel_pkg_dir(pkg_dir)?;
+    if pkg.crates.is_empty() {
+        // Legacy v1 single-crate package: preserve exact generated BUILD.bazel.
+        validate_crate_name(&pkg.crate_name, "Shed.lock")?;
+        let dep_targets = pkg
+            .dependencies
+            .iter()
+            .map(|id| {
+                let dep_pkg = all_pkgs_by_id
+                    .get(id.as_str())
+                    .ok_or_else(|| fail("libraries", format!("unknown dependency '{id}'")))?;
+                let dep_dir = pkg_dirs_by_id
+                    .get(id.as_str())
+                    .ok_or_else(|| fail("libraries", format!("missing package dir for '{id}'")))?;
+                validate_bazel_pkg_dir(dep_dir)?;
+                validate_crate_name(&dep_pkg.crate_name, "Shed.lock")?;
+                Ok(format!("//{}:{}", dep_dir, dep_pkg.crate_name))
+            })
+            .collect::<Result<Vec<_>, ShedError>>()?;
+        let dep_refs: Vec<&str> = dep_targets.iter().map(String::as_str).collect();
+        return Ok(render_fixed_library_build_with_proved(
+            &pkg.crate_name,
+            &dep_refs,
+            pkg.rattle_std,
+            proved,
+        ));
+    }
+
+    let mut out = String::from("load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\n");
+    for krate in &pkg.crates {
+        validate_crate_name(&krate.crate_name, "Shed.lock")?;
+        if krate.kind != PackageKind::PureRattle {
+            return Err(fail(
+                "bazel-build",
+                format!(
+                    "refusing to generate pure rattle_library for non-pure crate '{}#{}' (kind={})",
+                    pkg.id, krate.name, krate.kind
+                ),
+            ));
+        }
+
+        let (_, base_dir) = crate_source_and_base_dir(&krate.source_root);
+        let mut srcs: Vec<&str> = Vec::new();
+        let mut specs: Vec<&str> = Vec::new();
+        let mut proofs: Vec<&str> = Vec::new();
+        for f in &pkg.files {
+            if !file_belongs_to_crate(&f.path, &krate.source_root, None) {
+                continue;
+            }
+            if f.path.ends_with(".rt") {
+                srcs.push(f.path.as_str());
+            } else if f.path.ends_with(".antt") {
+                let rel_in_crate = if base_dir.is_empty() {
+                    f.path.as_str()
+                } else {
+                    f.path
+                        .strip_prefix(&base_dir)
+                        .and_then(|r| r.strip_prefix('/'))
+                        .unwrap_or(f.path.as_str())
+                };
+                if rel_in_crate.starts_with("specs/") || rel_in_crate.starts_with("lemmas/") {
+                    specs.push(f.path.as_str());
+                } else if rel_in_crate.starts_with("proofs/") {
+                    proofs.push(f.path.as_str());
+                }
+            }
+        }
+        if srcs.is_empty() {
+            return Err(fail(
+                "bazel-build",
+                format!("crate '{}#{}' has no .rt source files", pkg.id, krate.name),
+            ));
+        }
+
+        let mut dep_labels: Vec<String> = Vec::new();
+        for local_dep in &krate.deps {
+            let dep_crate = pkg
+                .crates
+                .iter()
+                .find(|c| c.name == *local_dep)
+                .ok_or_else(|| {
+                    fail(
+                        "bazel-build",
+                        format!(
+                            "crate '{}#{}' references missing local crate '{}'",
+                            pkg.id, krate.name, local_dep
+                        ),
+                    )
+                })?;
+            validate_crate_name(&dep_crate.crate_name, "Shed.lock")?;
+            dep_labels.push(format!(":{}", dep_crate.crate_name));
+        }
+        for ext_dep in &krate.external_deps {
+            let (dep_pkg_id, dep_export_name) = ext_dep.split_once('#').ok_or_else(|| {
+                fail(
+                    "bazel-build",
+                    format!(
+                        "invalid external_dep '{}' on crate '{}#{}'",
+                        ext_dep, pkg.id, krate.name
+                    ),
+                )
+            })?;
+            let dep_pkg = all_pkgs_by_id.get(dep_pkg_id).ok_or_else(|| {
+                fail(
+                    "bazel-build",
+                    format!(
+                        "crate '{}#{}' references missing package '{}'",
+                        pkg.id, krate.name, dep_pkg_id
+                    ),
+                )
+            })?;
+            let dep_dir = pkg_dirs_by_id.get(dep_pkg_id).ok_or_else(|| {
+                fail(
+                    "bazel-build",
+                    format!("missing package dir for '{}'", dep_pkg_id),
+                )
+            })?;
+            validate_bazel_pkg_dir(dep_dir)?;
+            let dep_crate = dep_pkg
+                .crates
+                .iter()
+                .find(|c| c.name == dep_export_name)
+                .ok_or_else(|| {
+                    fail(
+                        "bazel-build",
+                        format!(
+                            "crate '{}#{}' references missing export '{}#{}'",
+                            pkg.id, krate.name, dep_pkg_id, dep_export_name
+                        ),
+                    )
+                })?;
+            if dep_crate.export != CrateExportPolicy::Public {
+                return Err(ShedError::PrivateCrateDependency {
+                    requester: format!("{}#{}", pkg.id, krate.name),
+                    package_id: dep_pkg_id.to_string(),
+                    crate_name: dep_export_name.to_string(),
+                });
+            }
+            validate_crate_name(&dep_crate.crate_name, "Shed.lock")?;
+            dep_labels.push(format!("//{}:{}", dep_dir, dep_crate.crate_name));
+        }
+        dep_labels.sort();
+        dep_labels.dedup();
+        if krate.rattle_std {
+            dep_labels.push("@rattle//library/std".to_string());
+        }
+
+        let vis = match krate.export {
+            CrateExportPolicy::Public => "//visibility:public".to_string(),
+            CrateExportPolicy::Private => format!("//{}:__pkg__", pkg_dir),
+        };
+
+        out.push_str("\nrattle_library(\n");
+        out.push_str(&format!("    name = \"{}\",\n", krate.crate_name));
+        out.push_str(&format!("    root = \"{}\",\n", krate.source_root));
+        push_starlark_str_list(&mut out, "srcs", &srcs);
+        push_starlark_str_list(&mut out, "specs", &specs);
+        push_starlark_str_list(&mut out, "proofs", &proofs);
+        let dep_refs: Vec<&str> = dep_labels.iter().map(String::as_str).collect();
+        push_starlark_str_list(&mut out, "deps", &dep_refs);
+        if !proved {
+            out.push_str("    proved = False,\n");
+        }
+        out.push_str(&format!("    visibility = [\"{}\"],\n", vis));
+        out.push_str(")\n");
+    }
+    Ok(out)
+}
+
+/// Render trusted `BUILD.bazel` contents for every package in a validated `SourceLock`.
+/// Returns a map from Bazel package directory (`lib_<crate_name>`) to `BUILD.bazel` text.
+pub fn render_trusted_workspace_builds(
+    lock: &SourceLock,
+    proved: bool,
+) -> Result<BTreeMap<String, String>, ShedError> {
+    let mut pkgs_by_id: BTreeMap<&str, &LockedPackage> = BTreeMap::new();
+    let mut pkg_dirs_by_id: BTreeMap<&str, String> = BTreeMap::new();
+    for pkg in &lock.packages {
+        validate_crate_name(&pkg.crate_name, "Shed.lock")?;
+        pkgs_by_id.insert(pkg.id.as_str(), pkg);
+        pkg_dirs_by_id.insert(pkg.id.as_str(), format!("lib_{}", pkg.crate_name));
+    }
+    let dir_refs: BTreeMap<&str, &str> = pkg_dirs_by_id
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+    let mut out = BTreeMap::new();
+    for pkg in &lock.packages {
+        let dir = &pkg_dirs_by_id[pkg.id.as_str()];
+        let text = render_trusted_package_build(pkg, dir, &pkgs_by_id, &dir_refs, proved)?;
+        out.insert(dir.clone(), text);
+    }
+    Ok(out)
+}
+
+fn push_starlark_str_list(out: &mut String, attr: &str, items: &[&str]) {
+    if items.is_empty() {
+        out.push_str(&format!("    {} = [],\n", attr));
+        return;
+    }
+    out.push_str(&format!("    {} = [\n", attr));
+    for item in items {
+        out.push_str(&format!("        \"{}\",\n", item));
+    }
+    out.push_str("    ],\n");
+}
+
+#[cfg(test)]
 fn render_fixed_library_build(crate_name: &str, deps: &[&str], rattle_std: bool) -> String {
+    render_fixed_library_build_with_proved(crate_name, deps, rattle_std, true)
+}
+
+fn render_fixed_library_build_with_proved(
+    crate_name: &str,
+    deps: &[&str],
+    rattle_std: bool,
+    proved: bool,
+) -> String {
     let mut out = String::from("load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\n\nrattle_library(\n");
     out.push_str(&format!("    name = \"{}\",\n    deps = [\n", crate_name));
     for dep in deps {
@@ -518,7 +870,11 @@ fn render_fixed_library_build(crate_name: &str, deps: &[&str], rattle_std: bool)
     if rattle_std {
         out.push_str("        \"@rattle//library/std\",\n");
     }
-    out.push_str("    ],\n    visibility = [\"//visibility:public\"],\n)\n");
+    out.push_str("    ],\n");
+    if !proved {
+        out.push_str("    proved = False,\n");
+    }
+    out.push_str("    visibility = [\"//visibility:public\"],\n)\n");
     out
 }
 
@@ -696,6 +1052,10 @@ fn copy_staged_pkg_no_build(src: &Path, dst: &Path, pkg_id: &str) -> Result<(), 
                 || name_str.ends_with(".bzl")
                 || name_str.ends_with(".sh")
                 || name_str.ends_with(".rs")
+                || name_str.ends_with(".c")
+                || name_str.ends_with(".cc")
+                || name_str.ends_with(".h")
+                || name_str.ends_with(".py")
             {
                 return Err(fail(
                     "stage",
@@ -808,5 +1168,21 @@ mod review_tests {
         fs::write(lock, "unreviewed").unwrap();
         assert!(check_reviewed_lock(root, &scratch, "money", "money").is_err());
         fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn copy_staged_pkg_no_build_refuses_all_build_and_script_extensions() {
+        for bad in ["BUILD", "BUILD.bazel", "defs.bzl", "run.sh", "lib.rs", "x.c", "x.cc", "x.h", "gen.py"] {
+            let base = create_unique_scratch(&env::temp_dir()).unwrap();
+            let src = base.join("src");
+            let dst = base.join("dst");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join(bad), b"x").unwrap();
+            assert!(
+                copy_staged_pkg_no_build(&src, &dst, "acme/pkg").is_err(),
+                "expected copy_staged_pkg_no_build to refuse {bad}"
+            );
+            remove_scratch(&base).unwrap();
+        }
     }
 }

@@ -739,3 +739,462 @@ fn libraries_only_replays_a_trusted_transitive_subset_and_detects_drift() {
     assert!(!run(&["--libraries-only"]).status.success());
     assert_eq!(calls, fs::read_to_string(record).unwrap());
 }
+
+fn write_multicrate_v2_fixture(
+    root: &TempDir,
+    rattle_commit: &str,
+    license: &str,
+    helper_kind: &str,
+    helper_status: &str,
+    helper_const_eval: bool,
+) {
+    root.write("LICENSE", "Fixture MIT License\n");
+    root.write(".bazelversion", &format!("{}\n", PINNED_BAZEL));
+    root.write(
+        "tools/contracts/lock.py",
+        "import sys, pathlib\nassert sys.argv[-1] == '--check'\nlock = pathlib.Path(sys.argv[sys.argv.index('--lock') + 1]) if '--lock' in sys.argv else (pathlib.Path(sys.argv[1]) / 'CONTRACTS.lock')\nassert lock.is_file(), f'missing {lock}'\n",
+    );
+    root.write(
+        "MODULE.bazel",
+        &format!(
+            "module(name = \"cascabel\")\nbazel_dep(name = \"rattle\")\ngit_override(\n    module_name = \"rattle\",\n    commit = \"{}\",\n    strip_prefix = \"rattle\",\n)\n",
+            rattle_commit
+        ),
+    );
+    root.write(
+        ".bazelrc",
+        "build --experimental_convenience_symlinks=ignore\n",
+    );
+    let allowed_kinds = if helper_kind == "pure-rattle" {
+        "[\"pure-rattle\"]"
+    } else {
+        "[\"pure-rattle\", \"foreign-ffi\"]"
+    };
+    let require_locks = helper_status == "locked";
+    root.write(
+        "Shed.toml",
+        &format!(
+            "schema = 2\n\n[workspace]\nname = \"mc-verify\"\nmembers = [\"report\", \"consumer\"]\n\n[toolchain]\nrattle_commit = \"{}\"\nbazel_version = \"{}\"\nmodule_bazel = \"MODULE.bazel\"\nbazelversion_file = \".bazelversion\"\n\n[policy]\nrequire_contract_locks = {}\nallow_package_axioms = false\nallow_package_unproved_modules = false\nallowed_kinds = {}\n",
+            rattle_commit, PINNED_BAZEL, require_locks, allowed_kinds
+        ),
+    );
+
+    let helper_contract = if helper_status == "locked" {
+        root.write(
+            "report/crates/shared/CONTRACTS.lock",
+            &sample_lock("mc_shared"),
+        );
+        "contracts = { lock = \"crates/shared/CONTRACTS.lock\", status = \"locked\", items = 1 }"
+    } else {
+        "contracts = { status = \"candidate-unreviewed\" }"
+    };
+    root.write(
+        "report/Shed.toml",
+        &format!(
+            r#"schema = 2
+
+[package]
+id = "acme/report"
+version = "0.1.0"
+license = "{license}"
+default_export = "api"
+
+[[crates]]
+name = "shared"
+crate_name = "mc_shared"
+export = "private"
+kind = "{helper_kind}"
+source_root = "crates/shared/src/lib.rt"
+bazel_target = "//report/crates/shared:mc_shared"
+const_eval = {helper_const_eval}
+{helper_contract}
+
+[[crates]]
+name = "left"
+crate_name = "mc_left"
+export = "private"
+kind = "pure-rattle"
+source_root = "crates/left/src/lib.rt"
+bazel_target = "//report/crates/left:mc_left"
+deps = ["shared"]
+contracts = {{ lock = "crates/left/CONTRACTS.lock", status = "locked", items = 1 }}
+
+[[crates]]
+name = "right"
+crate_name = "mc_right"
+export = "private"
+kind = "pure-rattle"
+source_root = "crates/right/src/lib.rt"
+bazel_target = "//report/crates/right:mc_right"
+deps = ["shared"]
+contracts = {{ lock = "crates/right/CONTRACTS.lock", status = "locked", items = 1 }}
+
+[[crates]]
+name = "unused_helper"
+crate_name = "mc_unused"
+export = "private"
+kind = "pure-rattle"
+source_root = "crates/unused_helper/src/lib.rt"
+bazel_target = "//report/crates/unused_helper:mc_unused"
+contracts = {{ lock = "crates/unused_helper/CONTRACTS.lock", status = "locked", items = 1 }}
+
+[[crates]]
+name = "api"
+crate_name = "mc_report_api"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/api/src/lib.rt"
+bazel_target = "//report/crates/api:mc_report_api"
+deps = ["left", "right"]
+contracts = {{ lock = "crates/api/CONTRACTS.lock", status = "locked", items = 1 }}
+"#
+        ),
+    );
+    root.write("report/crates/shared/src/lib.rt", "pub fn s() -> u64 { 1 }\n");
+    root.write("report/crates/left/src/lib.rt", "pub fn l() -> u64 { 2 }\n");
+    root.write("report/crates/left/specs/Left.antt", "spec left_ok {}\n");
+    root.write("report/crates/right/src/lib.rt", "pub fn r() -> u64 { 3 }\n");
+    root.write("report/crates/right/proofs/Right.antt", "proof right_ok {}\n");
+    root.write(
+        "report/crates/unused_helper/src/lib.rt",
+        "pub fn u() -> u64 { 4 }\n",
+    );
+    root.write("report/crates/api/src/lib.rt", "pub fn api() -> u64 { 5 }\n");
+    root.write("report/crates/left/CONTRACTS.lock", &sample_lock("mc_left"));
+    root.write("report/crates/right/CONTRACTS.lock", &sample_lock("mc_right"));
+    root.write(
+        "report/crates/unused_helper/CONTRACTS.lock",
+        &sample_lock("mc_unused"),
+    );
+    root.write("report/crates/api/CONTRACTS.lock", &sample_lock("mc_report_api"));
+
+    root.write(
+        "consumer/Shed.toml",
+        r#"schema = 2
+
+[package]
+id = "acme/consumer"
+version = "0.1.0"
+license = "MIT"
+
+[[crates]]
+name = "app_lib"
+crate_name = "mc_consumer"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/app_lib/src/lib.rt"
+bazel_target = "//consumer/crates/app_lib:mc_consumer"
+external_deps = ["acme/report#api"]
+contracts = { lock = "crates/app_lib/CONTRACTS.lock", status = "locked", items = 1 }
+
+[dependencies]
+"acme/report" = { version = "0.1.0", source = "workspace", exports = ["api"] }
+"#,
+    );
+    root.write(
+        "consumer/crates/app_lib/src/lib.rt",
+        "pub fn run() -> u64 { 9 }\n",
+    );
+    root.write(
+        "consumer/crates/app_lib/CONTRACTS.lock",
+        &sample_lock("mc_consumer"),
+    );
+}
+
+fn write_mc_fake_bazel(dir: &TempDir, record_file: &Path) -> PathBuf {
+    let script = format!(
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+echo "ARGS:$*" >> "{record}"
+if [ "${{1:-}}" = "--version" ]; then
+    echo "bazel {ver}"
+    exit 0
+fi
+out_base=""
+if [[ "${{1:-}}" == --output_base=* ]]; then
+    out_base="${{1#--output_base=}}"
+    shift
+fi
+sub="${{1:-}}"
+shift || true
+case "$sub" in
+    build)
+        for d in lib_*; do
+            if [ -f "$d/BUILD.bazel" ]; then
+                echo "=== $d/BUILD.bazel ===" >> "{record}"
+                cat "$d/BUILD.bazel" >> "{record}"
+            fi
+        done
+        ;;
+    shutdown)
+        echo "SHUTDOWN:$out_base" >> "{record}"
+        ;;
+    *)
+        echo "unexpected subcommand: $sub" >&2
+        exit 2
+        ;;
+esac
+"#,
+        record = record_file.display(),
+        ver = PINNED_BAZEL,
+    );
+    let path = dir.write("fake-mc-bazel.sh", &script);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn multicrate_v2_libraries_only_generates_explicit_visibility_and_builds_all_helpers() {
+    let td = TempDir::new("mc-libs-ok");
+    let checkout = td.path.join("rattle");
+    let commit = init_fake_rattle_checkout(&checkout);
+    let root = TempDir::new("mc-libs-root");
+    write_multicrate_v2_fixture(&root, &commit, "MIT OR Apache-2.0", "pure-rattle", "locked", false);
+
+    let pack = td.path.join("pack");
+    let lock = pack.join("Shed.lock");
+    let ws = load_workspace(&root.path.join("Shed.toml")).unwrap();
+    let packed = pack_workspace(&ws, &["acme/consumer".into()], &pack, Some(&lock)).unwrap();
+    assert_eq!(packed.lock.schema, 2);
+
+    // Direct API test: render_trusted_workspace_builds emits explicit specs/proofs/visibility.
+    let rendered = shed::bazel_verify::render_trusted_workspace_builds(&packed.lock, true).unwrap();
+    let report_build = &rendered["lib_mc_report_api"];
+    assert!(report_build.contains("name = \"mc_shared\""));
+    assert!(report_build.contains("visibility = [\"//lib_mc_report_api:__pkg__\"]"));
+    assert!(report_build.contains("name = \"mc_report_api\""));
+    assert!(report_build.contains("visibility = [\"//visibility:public\"]"));
+    assert!(report_build.contains("name = \"mc_unused\""));
+    assert!(report_build.contains("specs = [\n        \"crates/left/specs/Left.antt\",\n    ],"));
+    assert!(report_build.contains("proofs = [\n        \"crates/right/proofs/Right.antt\",\n    ],"));
+    assert!(!report_build.contains("proved = False"));
+    let consumer_build = &rendered["lib_mc_consumer"];
+    assert!(consumer_build.contains("\"//lib_mc_report_api:mc_report_api\""));
+
+    // End-to-end CLI `verify --bazel --locked --libraries-only` on v2 lock.
+    let record = td.path.join("bazel.log");
+    let bazel = write_mc_fake_bazel(&td, &record);
+    let out = Command::new(shed_bin())
+        .args([
+            "verify",
+            "--bazel",
+            "--locked",
+            "--libraries-only",
+            "--pack-dir",
+            pack.to_str().unwrap(),
+            "--lockfile",
+            lock.to_str().unwrap(),
+            "--trusted-root",
+            root.path.to_str().unwrap(),
+        ])
+        .env("TMPDIR", &td.path)
+        .env("RATTLE_CHECKOUT", &checkout)
+        .env("BAZEL", &bazel)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let _ = parse_json_via_python(&stdout);
+    assert!(stdout.contains("\"mode\": \"bazel-libraries\""));
+    assert!(stdout.contains("\"passed\": null"));
+    assert!(stdout.contains("\"approved_for_release\": false"));
+    assert!(stdout.contains("\"authorizes_publish\": false"));
+    assert!(stdout.contains("\"signed\": false"));
+    // Every shipped crate (public + all private helpers including unused) must be built!
+    for tgt in [
+        "//lib_mc_report_api:mc_shared",
+        "//lib_mc_report_api:mc_left",
+        "//lib_mc_report_api:mc_right",
+        "//lib_mc_report_api:mc_unused",
+        "//lib_mc_report_api:mc_report_api",
+        "//lib_mc_consumer:mc_consumer",
+    ] {
+        assert!(stdout.contains(&format!("\"{}\"", tgt)), "missing target {tgt} in {stdout}");
+    }
+
+    let log = fs::read_to_string(&record).unwrap();
+    assert!(log.contains("--output_groups=default"));
+    assert!(log.contains("--repository_disable_download"));
+    assert!(log.contains("visibility = [\"//lib_mc_report_api:__pkg__\"]"));
+    assert!(log.contains("visibility = [\"//visibility:public\"]"));
+    assert!(log.contains("\":mc_shared\""));
+    assert!(log.contains("\":mc_left\""));
+    assert!(log.contains("\":mc_right\""));
+    assert!(log.contains("\"//lib_mc_report_api:mc_report_api\""));
+    assert!(log.contains("SHUTDOWN:"));
+
+    // Altered helper CONTRACTS.lock (same source, mismatched lock vs trusted root) must fail.
+    let mut altered = fs::read_to_string(root.path.join("report/crates/shared/CONTRACTS.lock")).unwrap();
+    altered.push_str("# tampered\n");
+    root.write("report/crates/shared/CONTRACTS.lock", &altered);
+    let bad_lock = Command::new(shed_bin())
+        .args([
+            "verify",
+            "--bazel",
+            "--locked",
+            "--libraries-only",
+            "--pack-dir",
+            pack.to_str().unwrap(),
+            "--lockfile",
+            lock.to_str().unwrap(),
+            "--trusted-root",
+            root.path.to_str().unwrap(),
+        ])
+        .env("TMPDIR", &td.path)
+        .env("RATTLE_CHECKOUT", &checkout)
+        .env("BAZEL", &bazel)
+        .output()
+        .unwrap();
+    assert_eq!(bad_lock.status.code(), Some(1));
+}
+
+#[test]
+fn multicrate_v2_libraries_only_refuses_hidden_foreign_unreviewed_licensed_and_allow_candidates() {
+    let td = TempDir::new("mc-libs-refuse");
+    let checkout = td.path.join("rattle");
+    let commit = init_fake_rattle_checkout(&checkout);
+    let record = td.path.join("bazel.log");
+    let bazel = write_mc_fake_bazel(&td, &record);
+
+    let run_verify = |root: &Path, pack: &Path, lock: &Path, extra: &[&str]| {
+        Command::new(shed_bin())
+            .args(["verify", "--bazel", "--locked", "--libraries-only"])
+            .args(extra)
+            .args([
+                "--pack-dir",
+                pack.to_str().unwrap(),
+                "--lockfile",
+                lock.to_str().unwrap(),
+                "--trusted-root",
+                root.to_str().unwrap(),
+            ])
+            .env("TMPDIR", &td.path)
+            .env("RATTLE_CHECKOUT", &checkout)
+            .env("BAZEL", &bazel)
+            .output()
+            .unwrap()
+    };
+
+    // (a) Hidden foreign-ffi private helper under a pure-rattle public crate.
+    let r_ffi = TempDir::new("mc-ffi");
+    write_multicrate_v2_fixture(&r_ffi, &commit, "MIT", "foreign-ffi", "locked", false);
+    let p_ffi = td.path.join("pack-ffi");
+    let l_ffi = p_ffi.join("Shed.lock");
+    let ws_ffi = load_workspace(&r_ffi.path.join("Shed.toml")).unwrap();
+    pack_workspace(&ws_ffi, &["acme/consumer".into()], &p_ffi, Some(&l_ffi)).unwrap();
+    let out_ffi = run_verify(&r_ffi.path, &p_ffi, &l_ffi, &[]);
+    assert_eq!(out_ffi.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out_ffi.stderr).contains("foreign-ffi"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_ffi.stderr)
+    );
+
+    // (b) Unreviewed private helper under a locked public crate (and --allow-candidates refused!).
+    let r_unrev = TempDir::new("mc-unrev");
+    write_multicrate_v2_fixture(&r_unrev, &commit, "MIT", "pure-rattle", "candidate-unreviewed", false);
+    let p_unrev = td.path.join("pack-unrev");
+    let l_unrev = p_unrev.join("Shed.lock");
+    let ws_unrev = load_workspace(&r_unrev.path.join("Shed.toml")).unwrap();
+    pack_workspace(&ws_unrev, &["acme/consumer".into()], &p_unrev, Some(&l_unrev)).unwrap();
+    let out_unrev = run_verify(&r_unrev.path, &p_unrev, &l_unrev, &[]);
+    assert_eq!(out_unrev.status.code(), Some(1));
+    let out_unrev_cand = run_verify(&r_unrev.path, &p_unrev, &l_unrev, &["--allow-candidates"]);
+    assert_eq!(out_unrev_cand.status.code(), Some(1));
+
+    // (c) License-blocked (GPL-3.0-only and MPL-2.0) packages.
+    for bad_lic in ["GPL-3.0-only", "MPL-2.0"] {
+        let r_lic = TempDir::new("mc-lic");
+        write_multicrate_v2_fixture(&r_lic, &commit, bad_lic, "pure-rattle", "locked", false);
+        let p_lic = td.path.join(format!("pack-{}", bad_lic.replace('.', "_")));
+        let l_lic = p_lic.join("Shed.lock");
+        let ws_lic = load_workspace(&r_lic.path.join("Shed.toml")).unwrap();
+        pack_workspace(&ws_lic, &["acme/consumer".into()], &p_lic, Some(&l_lic)).unwrap();
+        let out_lic = run_verify(&r_lic.path, &p_lic, &l_lic, &[]);
+        assert_eq!(out_lic.status.code(), Some(1), "license {bad_lic} should be refused");
+    }
+
+    // (d) const_eval = true helper refused in --libraries-only.
+    let r_ce = TempDir::new("mc-ce");
+    write_multicrate_v2_fixture(&r_ce, &commit, "MIT", "pure-rattle", "locked", true);
+    let p_ce = td.path.join("pack-ce");
+    let l_ce = p_ce.join("Shed.lock");
+    let ws_ce = load_workspace(&r_ce.path.join("Shed.toml")).unwrap();
+    pack_workspace(&ws_ce, &["acme/consumer".into()], &p_ce, Some(&l_ce)).unwrap();
+    let out_ce = run_verify(&r_ce.path, &p_ce, &l_ce, &[]);
+    assert_eq!(out_ce.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out_ce.stderr).contains("const_eval"));
+
+    // Bazel must NEVER have been invoked for any of the refused cases!
+    assert!(!record.exists(), "fake Bazel should not have been called");
+}
+
+#[test]
+fn multicrate_v2_refuses_publisher_build_and_script_files_in_stage() {
+    let td = TempDir::new("mc-build-refuse");
+    let checkout = td.path.join("rattle");
+    let commit = init_fake_rattle_checkout(&checkout);
+    let root = TempDir::new("mc-build-root");
+    write_multicrate_v2_fixture(&root, &commit, "MIT", "pure-rattle", "locked", false);
+    let pack = td.path.join("pack");
+    let lock = pack.join("Shed.lock");
+    let ws = load_workspace(&root.path.join("Shed.toml")).unwrap();
+    let rep = pack_workspace(&ws, &["acme/consumer".into()], &pack, Some(&lock)).unwrap();
+
+    // Inject forbidden files into forged archive + lock and confirm sync_locked / verify refuse.
+    for forbidden in [
+        "crates/shared/src/BUILD.bazel",
+        "crates/shared/src/helper.bzl",
+        "crates/shared/src/run.sh",
+        "crates/shared/src/gen.py",
+        "crates/shared/src/shim.c",
+        "crates/shared/src/shim.cc",
+        "crates/shared/src/shim.h",
+    ] {
+        let forged_pack = TempDir::new("mc-forged");
+        let mut l = rep.lock.clone();
+        for pkg in &l.packages {
+            if pkg.id != "acme/report" {
+                let dst = forged_pack.path.join(&pkg.archive);
+                fs::create_dir_all(dst.parent().unwrap()).unwrap();
+                fs::copy(pack.join(&pkg.archive), &dst).unwrap();
+            }
+        }
+        let report_pkg = l.packages.iter_mut().find(|p| p.id == "acme/report").unwrap();
+        let orig_tar = fs::read(pack.join(&report_pkg.archive)).unwrap();
+        let mut entries = shed::archive::parse_canonical_tar(&orig_tar, &report_pkg.archive).unwrap();
+        let payload = b"# injected\n";
+        entries.insert(forbidden.to_string(), payload.to_vec());
+        let forged_tar = shed::archive::build_canonical_tar(&entries, &report_pkg.archive).unwrap();
+        let dst = forged_pack.path.join(&report_pkg.archive);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&dst, &forged_tar).unwrap();
+        report_pkg.archive_bytes = forged_tar.len() as u64;
+        report_pkg.archive_sha256 = shed::sha256::sha256_hex(&forged_tar);
+        report_pkg.files.push(shed::lockfile::LockedFileEntry {
+            path: forbidden.to_string(),
+            bytes: payload.len() as u64,
+            sha256: shed::sha256::sha256_hex(payload),
+        });
+        report_pkg.files.sort_by(|a, b| a.path.cmp(&b.path));
+        report_pkg.file_count = report_pkg.files.len() as u64;
+        report_pkg.source_tree_sha256 = shed::lockfile::compute_source_tree_sha256(&report_pkg.files);
+        let forged_lock = forged_pack.path.join("Shed.lock");
+        fs::write(&forged_lock, shed::lockfile::render_source_lock_toml(&l).unwrap()).unwrap();
+
+        let err = shed::pack::sync_locked(
+            &forged_lock,
+            &forged_pack.path,
+            None,
+            true,
+            Some(&commit),
+            Some(PINNED_BAZEL),
+            true,
+        );
+        assert!(err.is_err(), "expected refusal for forged file '{forbidden}'");
+    }
+}
