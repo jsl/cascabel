@@ -40,7 +40,965 @@ fn span_bytes<'a>(bytes: &'a [u8], span: Span) -> &'a [u8] {
     &bytes[span.start..span.end]
 }
 
+struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        let s = if seed == 0 { 0x9e37_79b9_7f4a_7c15u64 } else { seed };
+        Rng { state: s }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x
+    }
+
+    fn range(&mut self, n: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        (self.next_u64() % (n as u64)) as usize
+    }
+}
+
+fn parse_seed(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() > 2 && bytes[0] == b'0' && (bytes[1] == b'x' || bytes[1] == b'X') {
+        let mut acc: u64 = 0;
+        let mut i = 2;
+        while i < bytes.len() {
+            let b = bytes[i];
+            let d = if b >= b'0' && b <= b'9' {
+                (b - b'0') as u64
+            } else if b >= b'a' && b <= b'f' {
+                (b - b'a' + 10) as u64
+            } else if b >= b'A' && b <= b'F' {
+                (b - b'A' + 10) as u64
+            } else if b == b'_' {
+                i += 1;
+                continue;
+            } else {
+                return None;
+            };
+            acc = acc.wrapping_mul(16).wrapping_add(d);
+            i += 1;
+        }
+        return Some(acc);
+    }
+    let mut acc: u64 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as u64);
+        i += 1;
+    }
+    Some(acc)
+}
+
+fn oracle_lower(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' { b + 32 } else { b }
+}
+
+fn oracle_eq_ic(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if oracle_lower(a[i]) != oracle_lower(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn oracle_is_token_byte(b: u8) -> bool {
+    if (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') {
+        return true;
+    }
+    let extra = b"!#$%&'*+-.^_`|~";
+    let mut i = 0;
+    while i < extra.len() {
+        if extra[i] == b {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn oracle_is_token_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if !oracle_is_token_byte(bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn oracle_is_header_value(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (b < 0x20 && b != b'\t') || b == 0x7f {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn oracle_classify_header(name: &[u8]) -> ResponseHeaderClass {
+    if !oracle_is_token_bytes(name) {
+        return ResponseHeaderClass::InvalidName;
+    }
+    let reserved: [&[u8]; 6] = [
+        b"content-length",
+        b"transfer-encoding",
+        b"connection",
+        b"upgrade",
+        b"trailer",
+        b"set-cookie",
+    ];
+    let mut i = 0;
+    while i < reserved.len() {
+        if oracle_eq_ic(name, reserved[i]) {
+            return ResponseHeaderClass::Reserved;
+        }
+        i += 1;
+    }
+    ResponseHeaderClass::Allowed
+}
+
+fn oracle_decide_response_framing(
+    status: u16,
+    body_len: usize,
+    head_only: bool,
+    mode: ResponseMode,
+) -> ResponseFraming {
+    let is_fixed = mode == ResponseMode::Fixed;
+    if status < 200 || status > 599 {
+        ResponseFraming {
+            status: 500,
+            status_valid: false,
+            emit_content_length: is_fixed,
+            content_length: 0,
+            emit_body: false,
+        }
+    } else if status == 204 || status == 304 {
+        ResponseFraming {
+            status,
+            status_valid: true,
+            emit_content_length: false,
+            content_length: 0,
+            emit_body: false,
+        }
+    } else if status == 205 {
+        ResponseFraming {
+            status: 205,
+            status_valid: true,
+            emit_content_length: is_fixed,
+            content_length: 0,
+            emit_body: false,
+        }
+    } else {
+        ResponseFraming {
+            status,
+            status_valid: true,
+            emit_content_length: is_fixed,
+            content_length: if is_fixed { body_len } else { 0 },
+            emit_body: !head_only,
+        }
+    }
+}
+
+fn oracle_find_head_end(buf: &[u8]) -> Option<usize> {
+    if buf.len() < 4 {
+        return None;
+    }
+    let mut i = 0;
+    while i <= buf.len() - 4 {
+        if buf[i] == b'\r' && buf[i + 1] == b'\n' && buf[i + 2] == b'\r' && buf[i + 3] == b'\n' {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn oracle_parse_decimal(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() || bytes.len() > 15 {
+        return None;
+    }
+    let mut val: u64 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < b'0' || b > b'9' {
+            return None;
+        }
+        val = val * 10 + ((b - b'0') as u64);
+        i += 1;
+    }
+    Some(val)
+}
+
+fn oracle_parse_request_line(bytes: &[u8], line: Span) -> Result<(usize, usize, usize, usize, u8), u16> {
+    if line.start > line.end || line.end > bytes.len() {
+        return Err(400);
+    }
+    let mut space_positions = Vec::new();
+    let mut i = line.start;
+    while i < line.end {
+        if bytes[i] == b' ' {
+            space_positions.push(i);
+        }
+        i += 1;
+    }
+    if space_positions.len() != 2 {
+        return Err(400);
+    }
+    let s1 = space_positions[0];
+    let s2 = space_positions[1];
+    let method = &bytes[line.start..s1];
+    let target = &bytes[s1 + 1..s2];
+    let version = &bytes[s2 + 1..line.end];
+    if !oracle_is_token_bytes(method) {
+        return Err(400);
+    }
+    if target.is_empty() || target[0] != b'/' {
+        return Err(400);
+    }
+    let mut ti = 0;
+    while ti < target.len() {
+        if target[ti] <= 0x20 || target[ti] == 0x7f {
+            return Err(400);
+        }
+        ti += 1;
+    }
+    if oracle_eq_ic(version, b"HTTP/1.1") {
+        Ok((line.start, s1, s1 + 1, s2, 1))
+    } else if oracle_eq_ic(version, b"HTTP/1.0") {
+        Ok((line.start, s1, s1 + 1, s2, 0))
+    } else {
+        Err(505)
+    }
+}
+
+fn oracle_parse_header_line(bytes: &[u8], line: Span) -> Option<(usize, usize, usize, usize)> {
+    if line.start > line.end || line.end > bytes.len() {
+        return None;
+    }
+    let mut colon = line.start;
+    while colon < line.end && bytes[colon] != b':' {
+        colon += 1;
+    }
+    if colon == line.end {
+        return None;
+    }
+    if !oracle_is_token_bytes(&bytes[line.start..colon]) {
+        return None;
+    }
+    let mut vs = colon + 1;
+    let mut ve = line.end;
+    while vs < ve && (bytes[vs] == b' ' || bytes[vs] == b'\t') {
+        vs += 1;
+    }
+    while ve > vs && (bytes[ve - 1] == b' ' || bytes[ve - 1] == b'\t') {
+        ve -= 1;
+    }
+    if !oracle_is_header_value(&bytes[vs..ve]) {
+        return None;
+    }
+    Some((line.start, colon, vs, ve))
+}
+
+fn oracle_parse_head(head: &[u8]) -> Result<(usize, usize, usize, usize, u8, Vec<(usize, usize, usize, usize)>), u16> {
+    if head.len() > MAX_HEAD_BYTES {
+        return Err(431);
+    }
+    let mut lines: Vec<Span> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < head.len() {
+        if i + 1 < head.len() && head[i] == b'\r' && head[i + 1] == b'\n' {
+            lines.push(Span { start, end: i });
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < head.len() {
+        lines.push(Span { start, end: head.len() });
+    }
+    if lines.is_empty() {
+        return Err(400);
+    }
+    let rl = match oracle_parse_request_line(head, lines[0]) {
+        Ok(v) => v,
+        Err(st) => return Err(st),
+    };
+    let mut headers = Vec::new();
+    let mut li = 1;
+    while li < lines.len() {
+        let sp = lines[li];
+        if sp.end > sp.start {
+            if headers.len() >= MAX_HEADERS {
+                return Err(431);
+            }
+            match oracle_parse_header_line(head, sp) {
+                Some(p) => headers.push(p),
+                None => return Err(400),
+            }
+        }
+        li += 1;
+    }
+    Ok((rl.0, rl.1, rl.2, rl.3, rl.4, headers))
+}
+
+fn oracle_fixed_length_fold(pairs: &[(&[u8], &[u8])], limit: u64) -> Result<u64, FixedLengthError> {
+    let mut found: Option<u64> = None;
+    let mut i = 0;
+    while i < pairs.len() {
+        let (name, value) = pairs[i];
+        if oracle_eq_ic(name, b"transfer-encoding") {
+            return Err(FixedLengthError::TransferEncodingNotSupported);
+        }
+        if oracle_eq_ic(name, b"content-length") {
+            let n = match oracle_parse_decimal(value) {
+                Some(v) => v,
+                None => return Err(FixedLengthError::MalformedContentLength),
+            };
+            match found {
+                Some(prev) => {
+                    if prev != n {
+                        return Err(FixedLengthError::ConflictingContentLength);
+                    }
+                }
+                None => found = Some(n),
+            }
+        }
+        i += 1;
+    }
+    let total = match found {
+        Some(n) => n,
+        None => 0,
+    };
+    if total > limit {
+        Err(FixedLengthError::TooLarge)
+    } else {
+        Ok(total)
+    }
+}
+
+fn check_parse_head_oracle(c: &mut Checks, name: &str, head: &[u8]) {
+    let got = parse_head(head);
+    let want = oracle_parse_head(head);
+    match (got, want) {
+        (Ok(g), Ok(w)) => {
+            let mut same = g.line.method.start == w.0
+                && g.line.method.end == w.1
+                && g.line.target.start == w.2
+                && g.line.target.end == w.3
+                && g.line.minor == w.4
+                && g.headers.len() == w.5.len();
+            let mut i = 0;
+            while same && i < g.headers.len() {
+                let p = g.headers[i];
+                let q = w.5[i];
+                if p.key.start != q.0 || p.key.end != q.1 || p.value.start != q.2 || p.value.end != q.3 {
+                    same = false;
+                }
+                i += 1;
+            }
+            c.truth(name, same);
+        }
+        (Err(gs), Err(ws)) => c.truth(name, gs == ws),
+        _ => c.truth(name, false),
+    }
+}
+
+fn check_fold_equivalence(c: &mut Checks, name: &str, pairs: &[(&[u8], &[u8])], limit: u64) {
+    let mut head = Vec::new();
+    let mut spans = Vec::new();
+    let mut fold = FixedLengthFold::new();
+    let mut fold_res: Option<FixedLengthError> = None;
+    let mut i = 0;
+    while i < pairs.len() {
+        let (k, v) = pairs[i];
+        let ks = head.len();
+        head.extend_from_slice(k);
+        let ke = head.len();
+        head.extend_from_slice(b": ");
+        let vs = head.len();
+        head.extend_from_slice(v);
+        let ve = head.len();
+        head.extend_from_slice(b"\r\n");
+        spans.push(Pair {
+            key: Span { start: ks, end: ke },
+            value: Span { start: vs, end: ve },
+        });
+        if fold_res.is_none() {
+            match fold.step(k, v) {
+                Ok(next) => fold = next,
+                Err(err) => fold_res = Some(err),
+            }
+        }
+        i += 1;
+    }
+    let fold_final = match fold_res {
+        Some(err) => Err(err),
+        None => fold.finish(limit),
+    };
+    let oracle_final = oracle_fixed_length_fold(pairs, limit);
+    let fold_status = match fold_final {
+        Ok(n) => Ok(n),
+        Err(err) => Err(err.status()),
+    };
+    let fbl = fixed_body_length(head.as_slice(), spans.as_slice(), limit);
+    c.truth(name, fold_final == oracle_final && fbl == fold_status);
+}
+
+fn random_case_flip(rng: &mut Rng, src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0;
+    while i < src.len() {
+        let b = src[i];
+        if b >= b'a' && b <= b'z' && rng.range(2) == 1 {
+            out.push(b - 32);
+        } else if b >= b'A' && b <= b'Z' && rng.range(2) == 1 {
+            out.push(b + 32);
+        } else {
+            out.push(b);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn run_fast_oracles(c: &mut Checks) {
+    // 1. M4 find_head_end oracle across curated buffers and all split boundaries.
+    let split_bufs: [&[u8]; 5] = [
+        b"",
+        b"\r\n\r",
+        b"\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"POST /x HTTP/1.1\r\nContent-Length: 4\r\n\r\nbodyGET /2 HTTP/1.1\r\n\r\n",
+    ];
+    let mut bi = 0;
+    while bi < split_bufs.len() {
+        let buf = split_bufs[bi];
+        let want = oracle_find_head_end(buf);
+        c.truth("oracle find_head_end full", find_head_end(buf) == want);
+        let mut s = 0;
+        while s <= buf.len() {
+            let left = &buf[..s];
+            let right = &buf[s..];
+            let got = match find_head_end(left) {
+                Some(idx) => Some(idx),
+                None => {
+                    let mut combined = Vec::with_capacity(buf.len());
+                    combined.extend_from_slice(left);
+                    combined.extend_from_slice(right);
+                    find_head_end(combined.as_slice())
+                }
+            };
+            c.truth("oracle find_head_end split", got == want);
+            s += 1;
+        }
+        bi += 1;
+    }
+
+    // 2. M1-M3 parse_request_line, parse_header_line, parse_head oracle parity.
+    let rl_cases: [&[u8]; 12] = [
+        b"GET / HTTP/1.1",
+        b"POST /a/b?c=1 HTTP/1.0",
+        b"HEAD /x hTtP/1.1",
+        b"GET / HTTP/2.0",
+        b"GET bad HTTP/2.0",
+        b"B@D / HTTP/2.0",
+        b"GET /  HTTP/1.1",
+        b"GET /",
+        b"GET /\x7f HTTP/1.1",
+        b"GET /\t HTTP/1.1",
+        b"",
+        b"PUT /\x80\xff HTTP/1.0",
+    ];
+    let mut rli = 0;
+    while rli < rl_cases.len() {
+        let line = rl_cases[rli];
+        let sp = Span { start: 0, end: line.len() };
+        let ok = match (parse_request_line(line, sp), oracle_parse_request_line(line, sp)) {
+            (Ok(g), Ok(w)) => {
+                g.method.start == w.0 && g.method.end == w.1 && g.target.start == w.2 && g.target.end == w.3 && g.minor == w.4
+            }
+            (Err(gs), Err(ws)) => gs == ws,
+            _ => false,
+        };
+        c.truth("oracle parse_request_line", ok);
+        rli += 1;
+    }
+
+    let hl_cases: [&[u8]; 12] = [
+        b"Host: example.com",
+        b"X-Pad: \t a \t b \t ",
+        b"X-Empty:",
+        b"X-All-Ows:  \t ",
+        b"X-Col: a:b:c",
+        b"NoColon",
+        b": noval",
+        b"Bad Name: v",
+        b"X-Bad: a\rb",
+        b"X-Bad: a\nb",
+        b"X-Bad: a\x7fb",
+        b"X-Obs: \x80\xff",
+    ];
+    let mut hli = 0;
+    while hli < hl_cases.len() {
+        let line = hl_cases[hli];
+        let sp = Span { start: 0, end: line.len() };
+        let ok = match (parse_header_line(line, sp), oracle_parse_header_line(line, sp)) {
+            (Some(g), Some(w)) => g.key.start == w.0 && g.key.end == w.1 && g.value.start == w.2 && g.value.end == w.3,
+            (None, None) => true,
+            _ => false,
+        };
+        c.truth("oracle parse_header_line", ok);
+        hli += 1;
+    }
+
+    let ph_cases: [&[u8]; 8] = [
+        b"",
+        b"\r\n\r\n",
+        b"GET / HTTP/1.1\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: x\r\nX-A:  1 \t\r\n\r\n",
+        b"GET / HTTP/2.0\r\nbad\r\n\r\n",
+        b"GET / HTTP/1.1\r\nX-Bad: \r\n\r\n",
+        b"GET / HTTP/1.1\r\nBad Header\r\n\r\n",
+        b"GET / HTTP/1.0\r\nHost: a\r\nX: \x80\r\n\r\n",
+    ];
+    let mut phi = 0;
+    while phi < ph_cases.len() {
+        check_parse_head_oracle(c, "oracle parse_head", ph_cases[phi]);
+        phi += 1;
+    }
+
+    // 3. M5 fixed_body_length == FixedLengthFold == oracle_fixed_length_fold.
+    check_fold_equivalence(c, "oracle fold absent", &[(b"Host", b"localhost")], 0);
+    check_fold_equivalence(c, "oracle fold single", &[(b"Content-Length", b"5")], 5);
+    check_fold_equivalence(c, "oracle fold over", &[(b"Content-Length", b"6")], 5);
+    check_fold_equivalence(c, "oracle fold dup numeric", &[(b"Content-Length", b"05"), (b"content-length", b"5")], 5);
+    check_fold_equivalence(c, "oracle fold conflict", &[(b"Content-Length", b"5"), (b"Content-Length", b"6")], 100);
+    check_fold_equivalence(c, "oracle fold te", &[(b"Transfer-Encoding", b"chunked")], 100);
+    check_fold_equivalence(c, "oracle fold te before bad cl", &[(b"tRaNsFeR-eNcOdInG", b"chunked"), (b"Content-Length", b"abc")], 100);
+    check_fold_equivalence(c, "oracle fold bad cl before te", &[(b"Content-Length", b"abc"), (b"Transfer-Encoding", b"chunked")], 100);
+    check_fold_equivalence(c, "oracle fold over cl before te", &[(b"Content-Length", b"50"), (b"Transfer-Encoding", b"chunked")], 10);
+    check_fold_equivalence(c, "oracle fold 15 digits ok", &[(b"Content-Length", b"999999999999999")], 999999999999999);
+    check_fold_equivalence(c, "oracle fold 16 digits bad", &[(b"Content-Length", b"1234567890123456")], 9999999999999999);
+
+    // 4. decide_response_framing oracle across 0..=610 + 999 + 1000 x {Fixed, Stream} x {false, true}.
+    let mut st: u16 = 0;
+    loop {
+        let modes = [ResponseMode::Fixed, ResponseMode::Stream];
+        let mut mi = 0;
+        while mi < modes.len() {
+            let heads = [false, true];
+            let mut hi = 0;
+            while hi < heads.len() {
+                let got = decide_response_framing(st, 42, heads[hi], modes[mi]);
+                let want = oracle_decide_response_framing(st, 42, heads[hi], modes[mi]);
+                c.truth("oracle decide_response_framing", got == want);
+                hi += 1;
+            }
+            mi += 1;
+        }
+        if st <= 609 {
+            st += 1;
+        } else if st == 610 {
+            st = 999;
+        } else if st == 999 {
+            st = 1000;
+        } else {
+            break;
+        }
+    }
+
+    // 5. All 256 byte values for is_token_byte, single-byte classify_response_header_name, HeaderValue::new.
+    let mut b_val: u16 = 0;
+    while b_val <= 255 {
+        let b = b_val as u8;
+        let single = [b];
+        c.truth("oracle is_token_byte 0..=255", is_token_byte(b) == oracle_is_token_byte(b));
+        c.truth(
+            "oracle classify single byte 0..=255",
+            classify_response_header_name(&single) == oracle_classify_header(&single),
+        );
+        c.truth(
+            "oracle HeaderValue single byte 0..=255",
+            HeaderValue::new(&single).is_some() == oracle_is_header_value(&single),
+        );
+        b_val += 1;
+    }
+
+    // 6. Reserved headers in mixed case + near-misses.
+    let reserved_base: [&[u8]; 6] = [
+        b"content-length",
+        b"transfer-encoding",
+        b"connection",
+        b"upgrade",
+        b"trailer",
+        b"set-cookie",
+    ];
+    let mut rng = Rng::new(0x1234_5678_9abc_def0u64);
+    let mut rbi = 0;
+    while rbi < reserved_base.len() {
+        let base = reserved_base[rbi];
+        let mut p = 0;
+        while p < 8 {
+            let mixed = random_case_flip(&mut rng, base);
+            c.truth(
+                "oracle classify reserved mixed-case",
+                classify_response_header_name(mixed.as_slice()) == ResponseHeaderClass::Reserved,
+            );
+            p += 1;
+        }
+        let mut near = base.to_vec();
+        near.push(b'x');
+        c.truth(
+            "oracle classify reserved near-miss",
+            classify_response_header_name(near.as_slice()) == ResponseHeaderClass::Allowed,
+        );
+        rbi += 1;
+    }
+
+    // 7. Wire invariant for extra header lines (valid token + clean HeaderValue round-trips through parse_header_line).
+    let extra_pairs: [(&[u8], &[u8]); 5] = [
+        (b"X-Cascabel-Stale", b"1"),
+        (b"Retry-After", b"30"),
+        (b"Strict-Transport-Security", b"max-age=63072000"),
+        (b"X-Tab", b"a\tb"),
+        (b"X-Empty", b""),
+    ];
+    let mut ei = 0;
+    while ei < extra_pairs.len() {
+        let (name, val) = extra_pairs[ei];
+        c.truth("extra allowed class", classify_response_header_name(name) == ResponseHeaderClass::Allowed);
+        match HeaderValue::new(val) {
+            Some(hv) => {
+                let mut line = Vec::new();
+                line.extend_from_slice(name);
+                line.extend_from_slice(b": ");
+                line.extend_from_slice(hv.as_bytes());
+                line.extend_from_slice(b"\r\n");
+                let body = &line[..line.len() - 2];
+                match parse_header_line(body, Span { start: 0, end: body.len() }) {
+                    Some(p) => {
+                        c.bytes("extra roundtrip name", span_bytes(body, p.key), name);
+                        c.bytes("extra roundtrip val", span_bytes(body, p.value), val);
+                    }
+                    None => c.truth("extra roundtrip parse", false),
+                }
+            }
+            None => c.truth("extra HeaderValue::new", false),
+        }
+        ei += 1;
+    }
+}
+
+fn run_exhaustive_oracles(c: &mut Checks, seed: u64) {
+    let mut rng = Rng::new(seed);
+
+    // 1. Seeded find_head_end across all 2-way splits of 200 random buffers.
+    let alphabet_head = b"\r\n\r\nGET / HTTP/1.1\r\nX: a";
+    let mut i = 0;
+    while i < 200 {
+        let len = rng.range(48);
+        let mut buf = Vec::with_capacity(len);
+        let mut j = 0;
+        while j < len {
+            let pick = rng.range(10);
+            if pick < 3 {
+                buf.push(b'\r');
+            } else if pick < 6 {
+                buf.push(b'\n');
+            } else {
+                buf.push(alphabet_head[rng.range(alphabet_head.len())]);
+            }
+            j += 1;
+        }
+        let want = oracle_find_head_end(buf.as_slice());
+        c.truth("exh find_head_end full", find_head_end(buf.as_slice()) == want);
+        let mut s = 0;
+        while s <= buf.len() {
+            let left = &buf[..s];
+            let right = &buf[s..];
+            let got = match find_head_end(left) {
+                Some(idx) => Some(idx),
+                None => {
+                    let mut acc = Vec::with_capacity(buf.len());
+                    acc.extend_from_slice(left);
+                    acc.extend_from_slice(right);
+                    find_head_end(acc.as_slice())
+                }
+            };
+            c.truth("exh find_head_end split", got == want);
+            s += 1;
+        }
+        i += 1;
+    }
+
+    // 2. Seeded parse_request_line oracle (500 random inputs).
+    let rl_pool: [&[u8]; 9] = [b"GET", b"POST", b"B@D", b"", b"/", b"/a?b=1", b"bad", b"/\x7f", b"HTTP/1.1"];
+    let ver_pool: [&[u8]; 5] = [b"HTTP/1.1", b"hTtP/1.0", b"HTTP/2.0", b"HTTP/1.2", b""];
+    let mut rli = 0;
+    while rli < 500 {
+        let mut line = Vec::new();
+        if rng.range(5) == 0 {
+            let len = rng.range(24);
+            let mut j = 0;
+            while j < len {
+                let kind = rng.range(6);
+                if kind == 0 {
+                    line.push(b' ');
+                } else if kind == 1 {
+                    line.push(b'/');
+                } else if kind == 2 {
+                    line.push((rng.range(33)) as u8);
+                } else if kind == 3 {
+                    line.push(0x7f);
+                } else {
+                    line.push(b'A' + (rng.range(26) as u8));
+                }
+                j += 1;
+            }
+        } else {
+            line.extend_from_slice(rl_pool[rng.range(rl_pool.len())]);
+            let sp1 = rng.range(3);
+            let mut s = 0;
+            while s < sp1 {
+                line.push(b' ');
+                s += 1;
+            }
+            line.extend_from_slice(rl_pool[rng.range(rl_pool.len())]);
+            line.push(b' ');
+            line.extend_from_slice(ver_pool[rng.range(ver_pool.len())]);
+            if rng.range(8) == 0 {
+                line.push(b' ');
+            }
+        }
+        let sp = Span { start: 0, end: line.len() };
+        let ok = match (parse_request_line(line.as_slice(), sp), oracle_parse_request_line(line.as_slice(), sp)) {
+            (Ok(g), Ok(w)) => {
+                g.method.start == w.0 && g.method.end == w.1 && g.target.start == w.2 && g.target.end == w.3 && g.minor == w.4
+            }
+            (Err(gs), Err(ws)) => gs == ws,
+            _ => false,
+        };
+        c.truth("exh parse_request_line", ok);
+        rli += 1;
+    }
+
+    // 3. Seeded parse_header_line oracle (500 random inputs).
+    let mut hli = 0;
+    while hli < 500 {
+        let len = rng.range(32);
+        let mut line = Vec::with_capacity(len);
+        let mut j = 0;
+        while j < len {
+            let pick = rng.range(12);
+            if pick == 0 {
+                line.push(b':');
+            } else if pick == 1 {
+                line.push(b' ');
+            } else if pick == 2 {
+                line.push(b'\t');
+            } else if pick == 3 {
+                line.push(b'\r');
+            } else if pick == 4 {
+                line.push(b'\n');
+            } else if pick == 5 {
+                line.push(0x7f);
+            } else if pick == 6 {
+                line.push(0x80 + (rng.range(128) as u8));
+            } else if pick == 7 {
+                line.push(rng.range(32) as u8);
+            } else {
+                line.push(0x21 + (rng.range(94) as u8));
+            }
+            j += 1;
+        }
+        let sp = Span { start: 0, end: line.len() };
+        let ok = match (parse_header_line(line.as_slice(), sp), oracle_parse_header_line(line.as_slice(), sp)) {
+            (Some(g), Some(w)) => g.key.start == w.0 && g.key.end == w.1 && g.value.start == w.2 && g.value.end == w.3,
+            (None, None) => true,
+            _ => false,
+        };
+        c.truth("exh parse_header_line", ok);
+        hli += 1;
+    }
+
+    // 4. Seeded parse_head oracle (200 random multi-line heads, including near-100 header counts).
+    let mut phi = 0;
+    while phi < 200 {
+        let mut head = Vec::new();
+        let rl_choice = rng.range(5);
+        if rl_choice == 0 {
+            head.extend_from_slice(b"GET / HTTP/2.0\r\n");
+        } else if rl_choice == 1 {
+            head.extend_from_slice(b"BAD\r\n");
+        } else if rl_choice == 2 {
+            head.extend_from_slice(b"POST /x HTTP/1.0\r\n");
+        } else {
+            head.extend_from_slice(b"GET /x HTTP/1.1\r\n");
+        }
+        let n_hdr = if phi < 20 { 98 + rng.range(5) } else { rng.range(12) };
+        let mut hi = 0;
+        while hi < n_hdr {
+            let kind = rng.range(8);
+            if kind == 0 {
+                head.extend_from_slice(b"\r\n");
+            } else if kind == 1 && phi >= 20 {
+                head.extend_from_slice(b"bad header\r\n");
+            } else {
+                head.extend_from_slice(b"X-H: v\r\n");
+            }
+            hi += 1;
+        }
+        head.extend_from_slice(b"\r\n");
+        check_parse_head_oracle(c, "exh parse_head", head.as_slice());
+        phi += 1;
+    }
+
+    // 5. Seeded FixedLengthFold == fixed_body_length == oracle across 600 randomized multi-header inputs.
+    let cl_vals: [&[u8]; 12] = [
+        b"0", b"00", b"5", b"05", b"6", b"10", b"", b"abc", b"+5", b"5, 5",
+        b"999999999999999", b"1234567890123456",
+    ];
+    let limits: [u64; 6] = [0, 4, 5, 10, 100, 999999999999999];
+    let mut fi = 0;
+    while fi < 600 {
+        let count = rng.range(6);
+        let mut owned_k: Vec<Vec<u8>> = Vec::with_capacity(count);
+        let mut owned_v: Vec<Vec<u8>> = Vec::with_capacity(count);
+        let mut j = 0;
+        while j < count {
+            let kind = rng.range(6);
+            if kind < 3 {
+                owned_k.push(random_case_flip(&mut rng, b"content-length"));
+                owned_v.push(cl_vals[rng.range(cl_vals.len())].to_vec());
+            } else if kind == 3 {
+                owned_k.push(random_case_flip(&mut rng, b"transfer-encoding"));
+                owned_v.push(b"chunked".to_vec());
+            } else {
+                owned_k.push(b"Host".to_vec());
+                owned_v.push(b"localhost".to_vec());
+            }
+            j += 1;
+        }
+        let mut refs: Vec<(&[u8], &[u8])> = Vec::with_capacity(count);
+        let mut ri = 0;
+        while ri < count {
+            refs.push((owned_k[ri].as_slice(), owned_v[ri].as_slice()));
+            ri += 1;
+        }
+        let limit = limits[rng.range(limits.len())];
+        check_fold_equivalence(c, "exh fold equivalence", refs.as_slice(), limit);
+        fi += 1;
+    }
+
+    // 6. Exhaustive decide_response_framing across all statuses 0..=1024 x {Fixed, Stream} x {false, true} x {0, 1, 42}.
+    let body_lens: [usize; 3] = [0, 1, 42];
+    let mut st: u16 = 0;
+    while st <= 1024 {
+        let mut bli = 0;
+        while bli < body_lens.len() {
+            let bl = body_lens[bli];
+            let f_get = decide_response_framing(st, bl, false, ResponseMode::Fixed);
+            let f_head = decide_response_framing(st, bl, true, ResponseMode::Fixed);
+            let s_get = decide_response_framing(st, bl, false, ResponseMode::Stream);
+            let s_head = decide_response_framing(st, bl, true, ResponseMode::Stream);
+            c.truth("exh rf fixed get", f_get == oracle_decide_response_framing(st, bl, false, ResponseMode::Fixed));
+            c.truth("exh rf fixed head", f_head == oracle_decide_response_framing(st, bl, true, ResponseMode::Fixed));
+            c.truth("exh rf stream get", s_get == oracle_decide_response_framing(st, bl, false, ResponseMode::Stream));
+            c.truth("exh rf stream head", s_head == oracle_decide_response_framing(st, bl, true, ResponseMode::Stream));
+            bli += 1;
+        }
+        st += 1;
+    }
+
+    // 7. Seeded classify_response_header_name fuzz (500 random names).
+    let mut ci = 0;
+    while ci < 500 {
+        let len = rng.range(24);
+        let mut name = Vec::with_capacity(len);
+        let mut j = 0;
+        while j < len {
+            let pick = rng.range(8);
+            if pick == 0 {
+                name.push(b' ');
+            } else if pick == 1 {
+                name.push(b':');
+            } else if pick == 2 {
+                name.push(b'-');
+            } else {
+                name.push(rng.range(256) as u8);
+            }
+            j += 1;
+        }
+        c.truth(
+            "exh classify random name",
+            classify_response_header_name(name.as_slice()) == oracle_classify_header(name.as_slice()),
+        );
+        ci += 1;
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut exhaustive = false;
+    let mut seed: u64 = 0xC45C_AB31_0006_5EEDu64;
+    let mut ai = 1;
+    while ai < args.len() {
+        if args[ai] == "--exhaustive" {
+            exhaustive = true;
+        } else if args[ai] == "--seed" {
+            if ai + 1 >= args.len() {
+                std::println!("missing value for --seed");
+                std::process::exit(2);
+            }
+            match parse_seed(args[ai + 1].as_str()) {
+                Some(v) => seed = v,
+                None => {
+                    std::println!("invalid --seed value: {}", args[ai + 1]);
+                    std::process::exit(2);
+                }
+            }
+            ai += 1;
+        } else {
+            std::println!("unknown argument: {}", args[ai]);
+            std::process::exit(2);
+        }
+        ai += 1;
+    }
+
     let mut c = Checks { run: 0, failed: 0 };
 
     // Escaping.
@@ -858,7 +1816,13 @@ fn main() {
         c.truth("flf 15 digits step", false);
     }
 
-    std::println!("cascabel_core self-check: {} checks, {} failed", c.run, c.failed);
+    run_fast_oracles(&mut c);
+    if exhaustive {
+        run_exhaustive_oracles(&mut c, seed);
+        std::println!("cascabel_core self-check (exhaustive, seed=0x{:x}): {} checks, {} failed", seed, c.run, c.failed);
+    } else {
+        std::println!("cascabel_core self-check: {} checks, {} failed", c.run, c.failed);
+    }
     if c.failed > 0 {
         std::process::exit(1);
     }
