@@ -919,11 +919,9 @@ sub="${{1:-}}"
 shift || true
 case "$sub" in
     build)
-        for d in lib_*; do
-            if [ -f "$d/BUILD.bazel" ]; then
-                echo "=== $d/BUILD.bazel ===" >> "{record}"
-                cat "$d/BUILD.bazel" >> "{record}"
-            fi
+        find lib_* -name BUILD.bazel | sort | while read -r bf; do
+            echo "=== $bf ===" >> "{record}"
+            cat "$bf" >> "{record}"
         done
         ;;
     shutdown)
@@ -957,19 +955,29 @@ fn multicrate_v2_libraries_only_generates_explicit_visibility_and_builds_all_hel
     let packed = pack_workspace(&ws, &["acme/consumer".into()], &pack, Some(&lock)).unwrap();
     assert_eq!(packed.lock.schema, 2);
 
-    // Direct API test: render_trusted_workspace_builds emits explicit specs/proofs/visibility.
+    // Direct API test: render_trusted_workspace_builds emits per-crate subpackage BUILD.bazel
+    // files with crate-relative specs/proofs and strict sibling-only private visibility.
     let rendered = shed::bazel_verify::render_trusted_workspace_builds(&packed.lock, true).unwrap();
-    let report_build = &rendered["lib_mc_report_api"];
-    assert!(report_build.contains("name = \"mc_shared\""));
-    assert!(report_build.contains("visibility = [\"//lib_mc_report_api:__pkg__\"]"));
-    assert!(report_build.contains("name = \"mc_report_api\""));
-    assert!(report_build.contains("visibility = [\"//visibility:public\"]"));
-    assert!(report_build.contains("name = \"mc_unused\""));
-    assert!(report_build.contains("specs = [\n        \"crates/left/specs/Left.antt\",\n    ],"));
-    assert!(report_build.contains("proofs = [\n        \"crates/right/proofs/Right.antt\",\n    ],"));
-    assert!(!report_build.contains("proved = False"));
-    let consumer_build = &rendered["lib_mc_consumer"];
-    assert!(consumer_build.contains("\"//lib_mc_report_api:mc_report_api\""));
+    let shared_build = &rendered["lib_mc_report_api/crates/shared"];
+    assert!(shared_build.contains("name = \"mc_shared\""));
+    assert!(shared_build.contains("root = \"src/lib.rt\""));
+    assert!(shared_build.contains("visibility = [\"//lib_mc_report_api/crates/left:__pkg__\", \"//lib_mc_report_api/crates/right:__pkg__\"]"));
+    let api_build = &rendered["lib_mc_report_api/crates/api"];
+    assert!(api_build.contains("name = \"mc_report_api\""));
+    assert!(api_build.contains("visibility = [\"//visibility:public\"]"));
+    assert!(api_build.contains("\"//lib_mc_report_api/crates/left:mc_left\""));
+    assert!(api_build.contains("\"//lib_mc_report_api/crates/right:mc_right\""));
+    let unused_build = &rendered["lib_mc_report_api/crates/unused_helper"];
+    assert!(unused_build.contains("name = \"mc_unused\""));
+    assert!(unused_build.contains("visibility = [\"//lib_mc_report_api/crates/unused_helper:__pkg__\"]"));
+    let left_build = &rendered["lib_mc_report_api/crates/left"];
+    assert!(left_build.contains("specs = [\n        \"specs/Left.antt\",\n    ],"));
+    let right_build = &rendered["lib_mc_report_api/crates/right"];
+    assert!(right_build.contains("proofs = [\n        \"proofs/Right.antt\",\n    ],"));
+    assert!(!api_build.contains("proved = False"));
+    let consumer_build = &rendered["lib_mc_consumer/crates/app_lib"];
+    assert!(consumer_build.contains("\"//lib_mc_report_api/crates/api:mc_report_api\""));
+    assert!(rendered["lib_mc_report_api"].contains("crates live in subpackages"));
 
     // End-to-end CLI `verify --bazel --locked --libraries-only` on v2 lock.
     let record = td.path.join("bazel.log");
@@ -1006,12 +1014,12 @@ fn multicrate_v2_libraries_only_generates_explicit_visibility_and_builds_all_hel
     assert!(stdout.contains("\"signed\": false"));
     // Every shipped crate (public + all private helpers including unused) must be built!
     for tgt in [
-        "//lib_mc_report_api:mc_shared",
-        "//lib_mc_report_api:mc_left",
-        "//lib_mc_report_api:mc_right",
-        "//lib_mc_report_api:mc_unused",
-        "//lib_mc_report_api:mc_report_api",
-        "//lib_mc_consumer:mc_consumer",
+        "//lib_mc_report_api/crates/shared:mc_shared",
+        "//lib_mc_report_api/crates/left:mc_left",
+        "//lib_mc_report_api/crates/right:mc_right",
+        "//lib_mc_report_api/crates/unused_helper:mc_unused",
+        "//lib_mc_report_api/crates/api:mc_report_api",
+        "//lib_mc_consumer/crates/app_lib:mc_consumer",
     ] {
         assert!(stdout.contains(&format!("\"{}\"", tgt)), "missing target {tgt} in {stdout}");
     }
@@ -1019,12 +1027,13 @@ fn multicrate_v2_libraries_only_generates_explicit_visibility_and_builds_all_hel
     let log = fs::read_to_string(&record).unwrap();
     assert!(log.contains("--output_groups=default"));
     assert!(log.contains("--repository_disable_download"));
-    assert!(log.contains("visibility = [\"//lib_mc_report_api:__pkg__\"]"));
+    assert!(log.contains("visibility = [\"//lib_mc_report_api/crates/left:__pkg__\", \"//lib_mc_report_api/crates/right:__pkg__\"]"));
+    assert!(log.contains("visibility = [\"//lib_mc_report_api/crates/unused_helper:__pkg__\"]"));
     assert!(log.contains("visibility = [\"//visibility:public\"]"));
-    assert!(log.contains("\":mc_shared\""));
-    assert!(log.contains("\":mc_left\""));
-    assert!(log.contains("\":mc_right\""));
-    assert!(log.contains("\"//lib_mc_report_api:mc_report_api\""));
+    assert!(log.contains("\"//lib_mc_report_api/crates/shared:mc_shared\""));
+    assert!(log.contains("\"//lib_mc_report_api/crates/left:mc_left\""));
+    assert!(log.contains("\"//lib_mc_report_api/crates/right:mc_right\""));
+    assert!(log.contains("\"//lib_mc_report_api/crates/api:mc_report_api\""));
     assert!(log.contains("SHUTDOWN:"));
 
     // Altered helper CONTRACTS.lock (same source, mismatched lock vs trusted root) must fail.

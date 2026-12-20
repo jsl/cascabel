@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::ShedError;
 use crate::format::{json_quote, push_json_string_array, OutputFormat};
 use crate::lockfile::SourceLock;
-use crate::manifest::LoadedWorkspace;
+use crate::manifest::{ContractLockStatus, LoadedWorkspace, PackageKind};
 use crate::pack::{pack_workspace, sync_locked};
 use crate::sha256::sha256_hex;
 use crate::verify::verify_workspace;
@@ -97,13 +97,28 @@ pub fn publish_dry_run(
         .map_err(|e| e.to_string());
     drop(staging);
 
+    let has_unlocked_rust_dialect = packed.lock.packages.iter().any(|p| {
+        if p.crates.is_empty() {
+            p.kind == PackageKind::RustDialect && p.contract_status != ContractLockStatus::Locked
+        } else {
+            p.crates.iter().any(|c| {
+                c.kind == PackageKind::RustDialect
+                    && c.contract_status != ContractLockStatus::Locked
+            })
+        }
+    });
+    let proof_verdict = if has_unlocked_rust_dialect {
+        "unproved-rust-dialect"
+    } else {
+        packed.proof_verdict
+    };
     Ok(PublishDryRunReport {
         dry_run: true,
         published: false,
         would_publish: false,
         authorizes_publish: packed.authorizes_publish,
         signed: packed.signed,
-        proof_verdict: packed.proof_verdict,
+        proof_verdict,
         lock_sha256: sha256_hex(&lock_text),
         verify_preflight,
         unapproved_packages: packed.unapproved_packages,

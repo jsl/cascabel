@@ -354,6 +354,7 @@ pub fn verify_outcome(ws: &LoadedWorkspace, requested_roots: &[String]) -> Outco
     let shortest_paths = compute_shortest_paths(&plan);
     let mut contract_locks_checked: BTreeMap<String, VerifiedLockInfo> = BTreeMap::new();
     let mut blockers: Vec<Blocker> = Vec::new();
+    let mut has_unlocked_rust_dialect = false;
 
     for planned in &plan.packages {
         let pkg = &resolved_pkgs[&planned.id];
@@ -390,6 +391,7 @@ pub fn verify_outcome(ws: &LoadedWorkspace, requested_roots: &[String]) -> Outco
 
             let requires_lock =
                 ws.policy.require_contract_locks && krate.kind == PackageKind::PureRattle;
+            let mut crate_lock_checked = false;
 
             match &krate.contracts {
                 None => {
@@ -499,6 +501,7 @@ pub fn verify_outcome(ws: &LoadedWorkspace, requested_roots: &[String]) -> Outco
                                     ) {
                                         Ok(info) => {
                                             contract_locks_checked.insert(label.clone(), info);
+                                            crate_lock_checked = true;
                                         }
                                         Err(err) => {
                                             blockers.push(blocker_for_crate(
@@ -515,6 +518,9 @@ pub fn verify_outcome(ws: &LoadedWorkspace, requested_roots: &[String]) -> Outco
                     },
                 },
             }
+            if krate.kind == PackageKind::RustDialect && !crate_lock_checked {
+                has_unlocked_rust_dialect = true;
+            }
         }
     }
 
@@ -523,8 +529,28 @@ pub fn verify_outcome(ws: &LoadedWorkspace, requested_roots: &[String]) -> Outco
     let packages = plan.packages;
     let crates = plan.crates;
     let locks_checked = contract_locks_checked.len();
+    let proof_verdict = if has_unlocked_rust_dialect {
+        "unproved-rust-dialect"
+    } else {
+        "not-run-in-m0"
+    };
 
     if blockers.is_empty() {
+        let next_action = if has_unlocked_rust_dialect {
+            NextAction {
+                kind: "review_unproved_rust_dialect",
+                target: None,
+                requires_human: true,
+                summary: "Experimental rust-dialect preflight checked no contract locks for one or more crates; no proof was run and this result does not approve the package for use or publication.".to_string(),
+            }
+        } else {
+            NextAction {
+                kind: "await_proof_and_review",
+                target: None,
+                requires_human: true,
+                summary: "Preflight checks passed only; proofs have not run and this result does not approve the package for use or publication.".to_string(),
+            }
+        };
         OutcomeReport {
             schema: OUTCOME_SCHEMA,
             kind: OUTCOME_KIND,
@@ -538,7 +564,7 @@ pub fn verify_outcome(ws: &LoadedWorkspace, requested_roots: &[String]) -> Outco
             blockers: Vec::new(),
             proof_scope: ProofScope {
                 mode: "preflight-only",
-                proof_verdict: "not-run-in-m0",
+                proof_verdict,
                 claims_verified: false,
                 authorizes_publish: false,
                 signed: false,
@@ -546,12 +572,7 @@ pub fn verify_outcome(ws: &LoadedWorkspace, requested_roots: &[String]) -> Outco
                 platform_evidence: Vec::new(),
                 contract_locks_checked: locks_checked,
             },
-            next_action: NextAction {
-                kind: "await_proof_and_review",
-                target: None,
-                requires_human: true,
-                summary: "Preflight checks passed only; proofs have not run and this result does not approve the package for use or publication.".to_string(),
-            },
+            next_action,
             roots,
             toolchain: Some(tc),
             data: Some(OutcomeData::Verify {

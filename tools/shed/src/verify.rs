@@ -32,6 +32,7 @@ pub fn verify_workspace(
 ) -> Result<VerificationReport, ShedError> {
     let (plan, resolved_pkgs) = resolve_plan(ws, requested_roots)?;
     let mut contract_locks_checked = BTreeMap::new();
+    let mut has_unlocked_rust_dialect = false;
 
     for planned in &plan.packages {
         let pkg = &resolved_pkgs[&planned.id];
@@ -60,6 +61,7 @@ pub fn verify_workspace(
 
             let requires_lock =
                 ws.policy.require_contract_locks && krate.kind == PackageKind::PureRattle;
+            let mut crate_lock_checked = false;
 
             match &krate.contracts {
                 None => {
@@ -113,17 +115,27 @@ pub fn verify_workspace(
                             ct.items,
                         )?;
                         contract_locks_checked.insert(label, info);
+                        crate_lock_checked = true;
                     }
                 },
             }
+            if krate.kind == PackageKind::RustDialect && !crate_lock_checked {
+                has_unlocked_rust_dialect = true;
+            }
         }
     }
+
+    let proof_verdict = if has_unlocked_rust_dialect {
+        "unproved-rust-dialect"
+    } else {
+        "not-run-in-m0"
+    };
 
     Ok(VerificationReport {
         plan,
         policy_checked: true,
         contract_locks_checked,
-        proof_verdict: "not-run-in-m0",
+        proof_verdict,
         signed: false,
         authorizes_publish: false,
     })

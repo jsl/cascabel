@@ -181,15 +181,20 @@ fn multicrate_data_pack_lock_offline_replay_preserves_data_and_unicode_license()
     let dry = publish_dry_run(&ws, &[]).unwrap();
     assert!(dry.lock.packages[0].files.iter().any(|f| f.path == "data/lookup.txt"));
 
-    // Trusted Bazel BUILD generation exposes shared data to both crates and crate data to helper only.
+    // Trusted Bazel BUILD generation exports shared package data from the root package and
+    // keeps crate-owned data local to the owning subpackage.
     let builds = render_trusted_workspace_builds(&p1.lock, true).unwrap();
-    let build_txt = &builds["lib_demo_table_pub"];
-    let (_, after_api) = build_txt.split_once("name = \"demo_table_pub\"").unwrap();
-    let (api_section, helper_section) = after_api.split_once("name = \"demo_table_helper\"").unwrap();
-    assert!(helper_section.contains("\"data/lookup.txt\""), "helper section missing shared data: {helper_section}");
-    assert!(helper_section.contains("\"crates/helper/data/helper.csv\""), "helper section missing crate data: {helper_section}");
-    assert!(api_section.contains("\"data/lookup.txt\""), "api section missing shared data: {api_section}");
-    assert!(!api_section.contains("\"crates/helper/data/helper.csv\""), "api section unexpectedly contains helper data: {api_section}");
+    let root_txt = &builds["lib_demo_table_pub"];
+    assert!(root_txt.contains("exports_files("), "root BUILD missing exports_files: {root_txt}");
+    assert!(root_txt.contains("\"data/lookup.txt\""), "root BUILD missing shared data: {root_txt}");
+    assert!(root_txt.contains("\"//lib_demo_table_pub/crates/api:__pkg__\""), "root BUILD missing api vis: {root_txt}");
+    assert!(root_txt.contains("\"//lib_demo_table_pub/crates/helper:__pkg__\""), "root BUILD missing helper vis: {root_txt}");
+    let api_section = &builds["lib_demo_table_pub/crates/api"];
+    let helper_section = &builds["lib_demo_table_pub/crates/helper"];
+    assert!(helper_section.contains("\"//lib_demo_table_pub:data/lookup.txt\""), "helper section missing shared data: {helper_section}");
+    assert!(helper_section.contains("\"data/helper.csv\""), "helper section missing crate data: {helper_section}");
+    assert!(api_section.contains("\"//lib_demo_table_pub:data/lookup.txt\""), "api section missing shared data: {api_section}");
+    assert!(!api_section.contains("helper.csv"), "api section unexpectedly contains helper data: {api_section}");
 
     // Delete original source checkout completely, then replay strictly offline!
     let src_path = src.path.clone();
