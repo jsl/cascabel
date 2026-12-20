@@ -596,6 +596,242 @@ class CoverageDiffTest(unittest.TestCase):
             self.assertEqual(coverage.main(["diff", "--base", inv_a, "--candidate", inv_a, "--exit-code"]), 0)
             self.assertEqual(coverage.main(["diff", "--base", inv_a, "--candidate", inv_b, "--exit-code"]), 1)
 
+    def test_diff_detects_type_invariant_and_trait_method_changes(self):
+        base = {
+            "schema": "shed-contract-coverage-v1",
+            "package": "p",
+            "crate": "p",
+            "release": "0.1.0",
+            "target": "x86_64-linux",
+            "evidence_identity": "id-a",
+            "scan_completeness": "complete",
+            "unknown_exports": [],
+            "counts": {},
+            "functions": [],
+            "types": [
+                {
+                    "canonical_id": "Buf",
+                    "kind": "struct",
+                    "export_paths": ["Buf"],
+                    "has_ghost_invariant": True,
+                    "ghost_invariants": [{"name": "ok", "text": "len ≤ 64"}],
+                }
+            ],
+            "traits": [
+                {
+                    "canonical_id": "Codec",
+                    "export_paths": ["Codec"],
+                    "methods": [
+                        {
+                            "canonical_id": "Codec::decode",
+                            "name": "decode",
+                            "signature": "fn decode(&self, b: &[u8]) -> u8",
+                            "requires_clauses": ["length b.now ≤ 16"],
+                            "ensures_clauses": ["result ≤ 16"],
+                            "totality": "total",
+                        }
+                    ],
+                }
+            ],
+        }
+        cand = {
+            "schema": "shed-contract-coverage-v1",
+            "package": "p",
+            "crate": "p",
+            "release": "0.2.0",
+            "target": "x86_64-linux",
+            "evidence_identity": "id-b",
+            "scan_completeness": "complete",
+            "unknown_exports": [],
+            "counts": {},
+            "functions": [],
+            "types": [
+                {
+                    "canonical_id": "Buf",
+                    "kind": "struct",
+                    "export_paths": ["Buf", "Buffer"],
+                    "has_ghost_invariant": True,
+                    "ghost_invariants": [{"name": "ok", "text": "len ≤ 128"}],
+                }
+            ],
+            "traits": [
+                {
+                    "canonical_id": "Codec",
+                    "export_paths": ["Codec"],
+                    "methods": [
+                        {
+                            "canonical_id": "Codec::decode",
+                            "name": "decode",
+                            "signature": "fn decode(&self, b: &[u8]) -> u16",
+                            "requires_clauses": ["length b.now ≤ 8"],
+                            "ensures_clauses": [],
+                            "totality": "partial",
+                        }
+                    ],
+                }
+            ],
+        }
+        d = coverage.diff_inventories(base, cand)
+        self.assertTrue(d["needs_review"])
+        kinds = {ch["change_kind"] for ch in d["changes"]}
+        self.assertIn("type_export_paths_changed", kinds)
+        self.assertIn("type_invariant_text_changed_needs_review", kinds)
+        self.assertIn("trait_method_signature_changed", kinds)
+        self.assertIn("trait_method_postcondition_removed", kinds)
+        self.assertIn("trait_method_contract_text_changed_needs_review", kinds)
+        self.assertIn("trait_method_totality_changed", kinds)
+        self.assertGreater(d["summary"]["type_changes_count"], 0)
+        self.assertGreater(d["summary"]["trait_changes_count"], 0)
+        self.assertNotIn("formal weakening", json.dumps(d).lower())
+
+
+class ReviewRegressionTest(unittest.TestCase):
+    """Targeted regression tests for edge cases in macro_rules!, .rti parsing, generics, quals, limits, and super::super."""
+
+    def setUp(self):
+        self.tmp = _scratch()
+        rt._BUILD_CACHE.clear()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        rt._BUILD_CACHE.clear()
+
+    def test_private_and_macro_export_macro_rules(self):
+        c_priv = os.path.join(self.tmp, "priv_macro")
+        _write(c_priv, "src/lib.rt", "macro_rules! helper { () => {}; }\n")
+        inv_priv = coverage.scan_crate(c_priv)
+        self.assertEqual(inv_priv["scan_completeness"], "complete")
+        self.assertTrue(inv_priv["known_empty_api"])
+        self.assertEqual([m["name"] for m in inv_priv["diagnostics"]["macro_definitions"]], ["helper"])
+        self.assertFalse(inv_priv["diagnostics"]["macro_definitions"][0]["macro_export"])
+
+        c_exp = os.path.join(self.tmp, "exp_macro")
+        _write(c_exp, "src/lib.rt", "#[macro_export]\nmacro_rules! exported_mac { () => {}; }\n")
+        inv_exp = coverage.scan_crate(c_exp)
+        self.assertEqual(inv_exp["scan_completeness"], "incomplete")
+        self.assertFalse(inv_exp["known_empty_api"])
+        self.assertTrue(any(u["kind"] == "macro_export" and u["path"] == "exported_mac" for u in inv_exp["unknown_exports"]))
+
+    def test_header_only_rti_and_empty_exports_never_reconciled(self):
+        c = os.path.join(self.tmp, "rti_check")
+        _write(c, "src/lib.rt", "pub fn real_fn() -> u8 { 1 }\n")
+
+        # Valid .rti header + crate name, NO export table
+        rti_hdr = os.path.join(self.tmp, "hdr_only.rti")
+        with open(rti_hdr, "wb") as fh:
+            fh.write(b"rattle 178810e5606b0129 interface\n")
+            fh.write(b"\x01\x00\x00\x00\x00\x00\x00\x00\x01")
+            fh.write(b"\x09rti_check")
+            fh.write(b"\x00" * 16)
+        inv_rti = coverage.scan_crate(c, interface_path=rti_hdr)
+        self.assertEqual(inv_rti["compiler_reconciliation"]["status"], "unavailable")
+        self.assertNotEqual(inv_rti["compiler_reconciliation"]["status"], "reconciled")
+
+        # Valid JSON export metadata with empty `exports` against a crate with `real_fn`
+        json_empty = os.path.join(self.tmp, "empty_iface.json")
+        with open(json_empty, "w", encoding="utf-8") as fh:
+            json.dump({"schema": "test-iface-1", "crate": "rti_check", "exports": []}, fh)
+        inv_empty = coverage.scan_crate(c, interface_path=json_empty)
+        self.assertEqual(inv_empty["compiler_reconciliation"]["status"], "mismatch")
+        self.assertEqual(inv_empty["compiler_reconciliation"]["missing_from_compiler"], ["real_fn"])
+
+    def test_nested_generics_in_inherent_and_trait_impls(self):
+        c = os.path.join(self.tmp, "nested_gen")
+        _write(
+            c,
+            "src/lib.rt",
+            (
+                "pub trait MyTrait { fn run(&self) -> u8; }\n"
+                "pub struct Boxed<T> { val: T }\n"
+                "impl<T: Into<Vec<u8>>> Boxed<T> {\n"
+                "    pub fn get(&self) -> u8 { 1 }\n"
+                "}\n"
+                "impl<T: Into<Vec<u8>>> MyTrait for Boxed<T> {\n"
+                "    fn run(&self) -> u8 { 2 }\n"
+                "}\n"
+            ),
+        )
+        inv = coverage.scan_crate(c)
+        self.assertEqual(inv["scan_completeness"], "complete")
+        fns = _fn_map(inv)
+        self.assertIn("Boxed<T>::get", fns)
+        self.assertIn("MyTrait for Boxed<T>::run", fns)
+        self.assertEqual(fns["Boxed<T>::get"]["export_paths"], ["Boxed::get"])
+        self.assertEqual(fns["MyTrait for Boxed<T>::run"]["export_paths"], ["Boxed::run"])
+
+    def test_extern_c_qualifier_preserved_in_explicit_trust(self):
+        c = os.path.join(self.tmp, "extern_c")
+        _write(c, "src/lib.rt", 'pub unsafe extern "C" fn ffi_call(x: u32) -> u32 { x }\n')
+        inv = coverage.scan_crate(c)
+        fn = _fn_map(inv)["ffi_call"]
+        self.assertIn("extern:C", fn["explicit_trust"])
+        self.assertIn("unsafe", fn["explicit_trust"])
+
+    def test_multi_level_super_reexport(self):
+        c = os.path.join(self.tmp, "multi_super")
+        _write(
+            c,
+            "src/lib.rt",
+            (
+                "mod top {\n"
+                "    pub fn from_top() -> u8 { 42 }\n"
+                "    pub mod a {\n"
+                "        pub mod b {\n"
+                "            pub use super::super::from_top;\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+                "pub use top::a::b::from_top as exposed;\n"
+            ),
+        )
+        inv = coverage.scan_crate(c)
+        self.assertEqual(inv["scan_completeness"], "complete")
+        fns = _fn_map(inv)
+        self.assertEqual(set(fns), {"top::from_top"})
+        self.assertEqual(fns["top::from_top"]["export_paths"], ["exposed"])
+
+    def test_expansion_cap_marks_incomplete(self):
+        c = os.path.join(self.tmp, "exp_cap")
+        _write(
+            c,
+            "src/lib.rt",
+            (
+                "mod inner { pub fn f() -> u8 { 1 } }\n"
+                "pub use inner as a1;\n"
+                "pub use inner as a2;\n"
+                "pub use inner as a3;\n"
+            ),
+        )
+        orig = ad.MAX_REEXPORT_EXPANSIONS_PER_MOD
+        ad.MAX_REEXPORT_EXPANSIONS_PER_MOD = 2
+        try:
+            inv = coverage.scan_crate(c)
+        finally:
+            ad.MAX_REEXPORT_EXPANSIONS_PER_MOD = orig
+        self.assertEqual(inv["scan_completeness"], "incomplete")
+        self.assertTrue(any(u["kind"] == "expansion_limit" for u in inv["unknown_exports"]))
+
+    def test_fixed_point_limit_marks_incomplete(self):
+        c = os.path.join(self.tmp, "fp_cap")
+        _write(
+            c,
+            "src/lib.rt",
+            (
+                "mod m1 { pub fn f() -> u8 { 1 } }\n"
+                "mod m2 { pub use super::m1::f; }\n"
+                "mod m3 { pub use super::m2::f; }\n"
+                "pub use m3::f;\n"
+            ),
+        )
+        orig = ad.MAX_FIXED_POINT_ITERS
+        ad.MAX_FIXED_POINT_ITERS = 1
+        try:
+            inv = coverage.scan_crate(c)
+        finally:
+            ad.MAX_FIXED_POINT_ITERS = orig
+        self.assertEqual(inv["scan_completeness"], "incomplete")
+        self.assertTrue(any(u["kind"] == "fixed_point_limit" for u in inv["unknown_exports"]))
+
 
 if __name__ == "__main__":
     unittest.main()

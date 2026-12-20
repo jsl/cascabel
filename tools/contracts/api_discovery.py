@@ -108,7 +108,7 @@ _CFG_BARE_FLAGS = {"unix", "windows", "test", "debug_assertions"}
 _ITEM_KW = re.compile(
     r"(?P<vis>pub(?:\s*\([^)]*\))?\s+)?"
     r"(?P<quals>(?:(?:const|unsafe|async|default|extern(?:\s*\"[^\"]*\")?)\s+)*)"
-    r"(?P<kw>fn|struct|enum|union|const|static|trait|impl|mod|type|use|ghost|macro_rules!|extern\s+crate)\b"
+    r"(?P<kw>(?:fn|struct|enum|union|const|static|trait|impl|mod|type|use|ghost|extern\s+crate)\b|macro_rules!(?=\s|$))"
 )
 
 _MACRO_INVOC = re.compile(r"((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*!\s*([(\[{])")
@@ -402,6 +402,48 @@ def _parse_use_tree(text: str, prefix: tuple[str, ...] = (), leading_colons: boo
 # ---------------------------------------------------------------------------
 # Data model for discovery
 # ---------------------------------------------------------------------------
+
+def _strip_impl_generics(header: str) -> str:
+    """Strip leading qualifiers, `impl`, and a balanced `<...>` generic parameter list."""
+    m = re.search(r"\bimpl\b\s*", header)
+    if not m:
+        return header.strip()
+    rest = header[m.end():].lstrip()
+    if rest.startswith("<"):
+        depth = 0
+        i = 0
+        while i < len(rest):
+            ch = rest[i]
+            if ch == "<":
+                depth += 1
+            elif ch == ">" and (i == 0 or rest[i - 1] != "-"):
+                depth -= 1
+                if depth == 0:
+                    rest = rest[i + 1:].lstrip()
+                    break
+            i += 1
+    return rest
+
+
+def _split_top_level_for(own: str) -> tuple[str, str] | None:
+    """Split `Trait<...> for Type<...>` on ` for ` at angle/paren depth 0."""
+    depth = 0
+    i = 0
+    n = len(own)
+    while i < n:
+        ch = own[i]
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            if ch == ">" and i > 0 and own[i - 1] == "-":
+                i += 1
+                continue
+            depth = max(0, depth - 1)
+        elif depth == 0 and own.startswith(" for ", i):
+            return own[:i].strip(), own[i + 5:].strip()
+        i += 1
+    return None
+
 
 def _strip_generics(type_name: str) -> str:
     s = type_name.strip()
@@ -763,7 +805,7 @@ class ApiDiscoverer:
 
             vis = (kw.group("vis") or "").strip()
             is_pub = vis == "pub"
-            quals = rt.norm(kw.group("quals") or "")
+            quals = rt.norm(lx.nocomment[kw.start("quals"):kw.end("quals")])
             kind = kw.group("kw")
             j = kw.end()
 
@@ -1220,11 +1262,12 @@ class ApiDiscoverer:
             return None, min(k + 1, end)
         close = rt.match_close(m, k)
         if kind == "impl":
-            h = re.sub(r"^.*?\bimpl\b\s*(<[^{]*?>)?\s*", "", header)
+            h = _strip_impl_generics(header)
             h = re.sub(r"\s+where\b.*$", "", h)
             own = rt.norm(h)
-            if " for " in f" {own} ":
-                tr_part, ty_part = own.split(" for ", 1)
+            split = _split_top_level_for(own)
+            if split is not None:
+                tr_part, ty_part = split
                 impl_trait = _strip_generics(tr_part)
                 owner_type = _strip_generics(ty_part)
             else:
@@ -1280,9 +1323,18 @@ class ApiDiscoverer:
         elif first == "self":
             current_mods.add(mod.path)
         elif first == "super":
-            if not mod.path:
+            cur = mod.path
+            if not cur:
                 return out
-            current_mods.add(mod.path[:-1])
+            cur = cur[:-1]
+            idx_r = 0
+            while idx_r < len(rest) and rest[idx_r] == "super":
+                if not cur:
+                    return out
+                cur = cur[:-1]
+                idx_r += 1
+            rest = rest[idx_r:]
+            current_mods.add(cur)
         else:
             # First look in local defs / imports of `mod`
             src_maps = (mod.all_imports,) if allow_private_import else (mod.pub_exports,)
@@ -1309,6 +1361,13 @@ class ApiDiscoverer:
         for seg in rest[:-1]:
             nxt: set[tuple[str, ...]] = set()
             for mp in current_mods:
+                if seg == "self":
+                    nxt.add(mp)
+                    continue
+                if seg == "super":
+                    if mp:
+                        nxt.add(mp[:-1])
+                    continue
                 mobj = self.modules.get(mp)
                 if mobj is None:
                     continue
@@ -1334,6 +1393,7 @@ class ApiDiscoverer:
 
     def _resolve_exports(self):
         iters = min(MAX_FIXED_POINT_ITERS, max(64, len(self.modules) * 8 + 16))
+        converged = False
         for _ in range(iters):
             changed = False
             for us in self.use_stmts:
@@ -1373,7 +1433,16 @@ class ApiDiscoverer:
                                     mod.pub_exports[ns].setdefault(ename, set()).add(ref)
                                     changed = True
             if not changed:
+                converged = True
                 break
+        if not converged:
+            self._add_unknown(
+                "fixed_point_limit",
+                self.crate_name,
+                self._loaded_files_by_mod.get((), self.crate_dir),
+                0,
+                f"export resolution fixed-point limit ({iters} iterations) reached before convergence",
+            )
 
         # Audit unresolved `use` leaves after convergence
         for us in self.use_stmts:
@@ -1473,7 +1542,16 @@ class ApiDiscoverer:
                         continue
                     new_prefix = prefix + (ename,)
                     seen = seen_mod_prefixes.setdefault(child_mp, set())
-                    if new_prefix in seen or len(seen) >= MAX_REEXPORT_EXPANSIONS_PER_MOD:
+                    if new_prefix in seen:
+                        continue
+                    if len(seen) >= MAX_REEXPORT_EXPANSIONS_PER_MOD:
+                        self._add_unknown(
+                            "expansion_limit",
+                            "::".join(new_prefix),
+                            mod.file,
+                            0,
+                            f"re-export expansion cap ({MAX_REEXPORT_EXPANSIONS_PER_MOD}) reached for module `{'::'.join(child_mp) or '(root)'}`",
+                        )
                         continue
                     seen.add(new_prefix)
                     queue.append((child_mp, new_prefix, active | {child_mp}))
@@ -1604,10 +1682,10 @@ def parse_rti_interface(path: str) -> dict:
     except (ValueError, UnicodeDecodeError) as exc:
         return {"status": "unavailable", "source": "rattle-rti", "format_version": fmt_ver, "reason": str(exc)}
 
-    # Scan for export table right after the repeated crate name header if present,
-    # otherwise fall back to safe UTF-8 identifier scanning for `<crate>::...`.
+    # Scan for export table right after the repeated crate name header.
     exports: list[str] = []
     canonical_items: list[str] = []
+    export_table_parsed = False
 
     pat = re.escape(crate_name.encode("utf-8")) + rb"\x01\x00\x00(.)"
     m_exp = re.search(pat, data[pos:pos + 128], re.S)
@@ -1616,7 +1694,7 @@ def parse_rti_interface(path: str) -> dict:
         epos = pos + m_exp.end()
         parsed_ok = True
         for _ in range(count):
-            # 8B module DefId, u8 name_len, name, u8 kind/tag, u8 flag, 8B target DefId, u8 trailing
+            # 8B module DefId, u8 name_len, name, 2B kind/vis tag, 8B target DefId, optional 0x00 trailing byte
             if epos + 9 > len(data):
                 parsed_ok = False
                 break
@@ -1636,15 +1714,27 @@ def parse_rti_interface(path: str) -> dict:
                 break
             exports.append(ename)
             epos += nlen
-            # Skip 2-byte kind/visibility tag, 8B target DefId, optional 0x00 trailing byte
             if epos + 10 > len(data):
                 parsed_ok = False
                 break
             epos += 2 + 8
             if epos < len(data) and data[epos] == 0x00:
                 epos += 1
-        if not parsed_ok:
+        if parsed_ok:
+            export_table_parsed = True
+        else:
             exports = []
+
+    if not export_table_parsed:
+        return {
+            "status": "unavailable",
+            "source": "rattle-rti",
+            "format_version": fmt_ver,
+            "crate_name": crate_name,
+            "exports": [],
+            "canonical_items": [],
+            "reason": "export table missing or unparseable in binary .rti interface",
+        }
 
     # Scan for canonical paths `<crate>::...` (handles both length-prefixed and packed string tables)
     prefix_bytes = (crate_name + "::").encode("utf-8")
@@ -1687,6 +1777,13 @@ def load_interface_metadata(path: str) -> dict:
                 doc = json.load(fh)
         except (OSError, json.JSONDecodeError) as exc:
             return {"status": "unavailable", "source": "json-interface", "reason": str(exc)}
+        if not isinstance(doc, dict) or "exports" not in doc or not isinstance(doc.get("exports"), list):
+            return {
+                "status": "unavailable",
+                "source": "json-interface",
+                "format_version": str(doc.get("schema", "unknown")) if isinstance(doc, dict) else None,
+                "reason": "JSON interface metadata missing required `exports` list",
+            }
         exports = sorted({str(x) for x in doc.get("exports", [])})
         canon = sorted({str(x) for x in doc.get("canonical_items", [])})
         return {
@@ -1753,7 +1850,7 @@ def reconcile_with_interface(result: DiscoveryResult, interface_path: str | None
     }
 
     missing_from_source = sorted(compiler_exports - source_root_exports)
-    missing_from_compiler = sorted(source_root_exports - compiler_exports) if compiler_exports else []
+    missing_from_compiler = sorted(source_root_exports - compiler_exports)
 
     if missing_from_source:
         for ename in missing_from_source:

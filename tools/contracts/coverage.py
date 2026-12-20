@@ -783,17 +783,173 @@ def diff_inventories(
                 cf["bucket"],
             )
 
+    # Diff reachable types and their ghost invariants
+    base_types = {t["canonical_id"]: t for t in base.get("types", [])}
+    cand_types = {t["canonical_id"]: t for t in candidate.get("types", [])}
+    for tid in sorted(set(base_types) | set(cand_types)):
+        bt = base_types.get(tid)
+        ct = cand_types.get(tid)
+        if bt is None and ct is not None:
+            add_change(
+                tid,
+                "public_type_added",
+                False,
+                f"added reachable public {ct.get('kind', 'type')} (export_paths={ct.get('export_paths', [])})",
+            )
+            continue
+        if bt is not None and ct is None:
+            add_change(
+                tid,
+                "public_type_removed",
+                True,
+                f"removed reachable public {bt.get('kind', 'type')} (was export_paths={bt.get('export_paths', [])})",
+            )
+            continue
+        assert bt is not None and ct is not None
+        if bt.get("export_paths", []) != ct.get("export_paths", []):
+            add_change(
+                tid,
+                "type_export_paths_changed",
+                True,
+                f"type export paths changed: {bt.get('export_paths', [])} -> {ct.get('export_paths', [])}",
+                extra={"base_export_paths": bt.get("export_paths", []), "candidate_export_paths": ct.get("export_paths", [])},
+            )
+        b_inv_map = {g["name"]: g["text"] for g in bt.get("ghost_invariants", [])}
+        c_inv_map = {g["name"]: g["text"] for g in ct.get("ghost_invariants", [])}
+        for gname in sorted(set(b_inv_map) | set(c_inv_map)):
+            if gname not in c_inv_map:
+                add_change(
+                    tid,
+                    "type_invariant_removed",
+                    True,
+                    f"ghost invariant `{gname}` removed from `{tid}`",
+                    extra={"invariant": gname, "removed_text": b_inv_map[gname]},
+                )
+            elif gname not in b_inv_map:
+                add_change(
+                    tid,
+                    "type_invariant_added",
+                    False,
+                    f"ghost invariant `{gname}` added to `{tid}`",
+                    extra={"invariant": gname, "added_text": c_inv_map[gname]},
+                )
+            elif b_inv_map[gname] != c_inv_map[gname]:
+                add_change(
+                    tid,
+                    "type_invariant_text_changed_needs_review",
+                    True,
+                    f"ghost invariant `{gname}` text changed on `{tid}` (textual difference only; manual/proof review required)",
+                    extra={"invariant": gname, "base_text": b_inv_map[gname], "candidate_text": c_inv_map[gname]},
+                )
+
+    # Diff reachable traits and their method signatures/contracts
+    base_traits = {t["canonical_id"]: t for t in base.get("traits", [])}
+    cand_traits = {t["canonical_id"]: t for t in candidate.get("traits", [])}
+    for tr_id in sorted(set(base_traits) | set(cand_traits)):
+        btr = base_traits.get(tr_id)
+        ctr = cand_traits.get(tr_id)
+        if btr is None and ctr is not None:
+            add_change(
+                tr_id,
+                "public_trait_added",
+                False,
+                f"added reachable public trait (export_paths={ctr.get('export_paths', [])})",
+            )
+            continue
+        if btr is not None and ctr is None:
+            add_change(
+                tr_id,
+                "public_trait_removed",
+                True,
+                f"removed reachable public trait (was export_paths={btr.get('export_paths', [])})",
+            )
+            continue
+        assert btr is not None and ctr is not None
+        if btr.get("export_paths", []) != ctr.get("export_paths", []):
+            add_change(
+                tr_id,
+                "trait_export_paths_changed",
+                True,
+                f"trait export paths changed: {btr.get('export_paths', [])} -> {ctr.get('export_paths', [])}",
+                extra={"base_export_paths": btr.get("export_paths", []), "candidate_export_paths": ctr.get("export_paths", [])},
+            )
+        b_methods = {m["name"]: m for m in btr.get("methods", [])}
+        c_methods = {m["name"]: m for m in ctr.get("methods", [])}
+        for mname in sorted(set(b_methods) | set(c_methods)):
+            mid = f"{tr_id}::{mname}"
+            bm = b_methods.get(mname)
+            cm = c_methods.get(mname)
+            if bm is None and cm is not None:
+                add_change(mid, "trait_method_added", False, f"added trait method `{mid}`")
+                continue
+            if bm is not None and cm is None:
+                add_change(mid, "trait_method_removed", True, f"removed trait method `{mid}`")
+                continue
+            assert bm is not None and cm is not None
+            if bm.get("signature") != cm.get("signature"):
+                add_change(
+                    mid,
+                    "trait_method_signature_changed",
+                    True,
+                    f"trait method signature changed: `{bm.get('signature')}` -> `{cm.get('signature')}`",
+                )
+            b_ens = bm.get("ensures_clauses", [])
+            c_ens = cm.get("ensures_clauses", [])
+            b_req = bm.get("requires_clauses", [])
+            c_req = cm.get("requires_clauses", [])
+            if b_ens and not c_ens:
+                add_change(
+                    mid,
+                    "trait_method_postcondition_removed",
+                    True,
+                    f"trait method `{mid}` removed {len(b_ens)} ensures clause(s)",
+                    extra={"removed_ensures": b_ens},
+                )
+            elif not b_ens and c_ens:
+                add_change(
+                    mid,
+                    "trait_method_postcondition_added",
+                    False,
+                    f"trait method `{mid}` added {len(c_ens)} ensures clause(s)",
+                    extra={"added_ensures": c_ens},
+                )
+            elif b_ens != c_ens:
+                add_change(
+                    mid,
+                    "trait_method_contract_text_changed_needs_review",
+                    True,
+                    f"trait method `{mid}` ensures clause text changed (textual difference only; manual/proof review required)",
+                    extra={"base_ensures": b_ens, "candidate_ensures": c_ens},
+                )
+            if b_req != c_req:
+                add_change(
+                    mid,
+                    "trait_method_contract_text_changed_needs_review",
+                    True,
+                    f"trait method `{mid}` requires clause text changed (textual difference only; manual/proof review required)",
+                    extra={"base_requires": b_req, "candidate_requires": c_req},
+                )
+            if bm.get("totality") != cm.get("totality"):
+                add_change(
+                    mid,
+                    "trait_method_totality_changed",
+                    cm.get("totality") != "total",
+                    f"trait method `{mid}` totality changed: `{bm.get('totality')}` -> `{cm.get('totality')}`",
+                )
+
     summary = {
         "total_changes": len(changes),
         "needs_review_count": sum(1 for c in changes if c["needs_review"]),
-        "postcondition_removed_count": sum(1 for c in changes if c["change_kind"] == "postcondition_removed"),
-        "contract_text_changed_count": sum(1 for c in changes if c["change_kind"] == "contract_text_changed_needs_review"),
+        "postcondition_removed_count": sum(1 for c in changes if c["change_kind"] in ("postcondition_removed", "trait_method_postcondition_removed")),
+        "contract_text_changed_count": sum(1 for c in changes if c["change_kind"] in ("contract_text_changed_needs_review", "trait_method_contract_text_changed_needs_review", "type_invariant_text_changed_needs_review")),
         "newly_uncovered_count": sum(1 for c in changes if c["change_kind"] == "newly_uncovered_function"),
-        "alias_changes_count": sum(1 for c in changes if c["change_kind"] == "export_paths_changed"),
+        "alias_changes_count": sum(1 for c in changes if c["change_kind"] in ("export_paths_changed", "type_export_paths_changed", "trait_export_paths_changed")),
         "trust_added_count": sum(1 for c in changes if c["change_kind"] == "trust_assumption_added"),
-        "totality_changes_count": sum(1 for c in changes if c["change_kind"] == "totality_changed"),
+        "totality_changes_count": sum(1 for c in changes if c["change_kind"] in ("totality_changed", "trait_method_totality_changed")),
         "proof_regressions_count": sum(1 for c in changes if c["change_kind"] == "proof_status_regressed"),
         "legacy_lock_blind_spots_count": sum(1 for c in changes if c["change_kind"] == "legacy_lock_blind_spot"),
+        "type_changes_count": sum(1 for c in changes if c["change_kind"].startswith(("public_type_", "type_"))),
+        "trait_changes_count": sum(1 for c in changes if c["change_kind"].startswith(("public_trait_", "trait_"))),
     }
 
     result = {
