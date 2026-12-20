@@ -255,6 +255,41 @@ abbrev pub scan_chunks_bounded : ℕ → List (List ℕ) → HeadScanStatus
 scan_chunks_bounded limit chunks =
     (scan_chunks_bounded_from [] (head_scanner_init limit) chunks).status
 
+-- Exact number of 4-byte window checks (`is_blank_line_head`) performed by
+-- `find_head_end_from_bounded k limit len ys`, stopping on hit, `limit < k + 4`,
+-- or fewer than 4 remaining bytes.
+abbrev pub find_head_end_from_bounded_work : ℕ → ℕ → List ℕ → ℕ
+find_head_end_from_bounded_work k limit (a ∷ b ∷ c ∷ d ∷ rest) =
+    cond (leb (k + 4) limit)
+      (cond (is_blank_line_head a b c d)
+        1
+        (suc (find_head_end_from_bounded_work (suc k) limit (b ∷ c ∷ d ∷ rest))))
+      0
+find_head_end_from_bounded_work _ _ _ = 0
+
+abbrev pub find_head_end_from_offset_work : List ℕ → ℕ → ℕ → ℕ
+find_head_end_from_offset_work buf start limit =
+    find_head_end_from_bounded_work start limit (drop start buf)
+
+-- Exact window-inspection work of `head_scanner_advance`: zero in terminal
+-- states (`Found _` or `TooLarge`).
+abbrev pub head_scanner_advance_work : HeadScanStatus → ℕ → ℕ → List ℕ → ℕ
+head_scanner_advance_work HeadScanStatus.Pending scanned limit buf =
+    find_head_end_from_offset_work buf (cond (leb scanned (length buf)) (head_scan_overlap_start scanned) 0) limit
+head_scanner_advance_work (HeadScanStatus.Found _) _ _ _ = 0
+head_scanner_advance_work HeadScanStatus.TooLarge _ _ _ = 0
+
+abbrev pub scan_chunks_work_from : List ℕ → HeadScanner → List (List ℕ) → ℕ
+scan_chunks_work_from _ _ [] = 0
+scan_chunks_work_from acc s (c ∷ rest) =
+    let acc' = acc ++ c in
+    head_scanner_advance_work s.status s.scanned s.limit acc'
+      + scan_chunks_work_from acc' (head_scanner_step s acc') rest
+
+abbrev pub scan_chunks_work : ℕ → List (List ℕ) → ℕ
+scan_chunks_work limit chunks =
+    scan_chunks_work_from [] (head_scanner_init limit) chunks
+
 abbrev pub is_digit : ℕ → Bool
 is_digit b = in_range 48 57 b
 

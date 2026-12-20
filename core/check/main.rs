@@ -675,6 +675,60 @@ fn run_fast_oracles(c: &mut Checks) {
         s8_bi += 1;
     }
 
+    // 1c. Slice 4: HeadScanner terminal absorption, empty-chunk idempotence, and reset.
+    let mut s4_found = HeadScanner::new(64);
+    let s4_head = b"GET / HTTP/1.1\r\n\r\n";
+    c.truth("s4 found init", s4_found.advance(s4_head) == HeadScanStatus::Found(18));
+    let s4_found_snap = s4_found;
+    let s4_other_bufs: [&[u8]; 4] = [
+        b"",
+        b"\r\n\r\n",
+        b"POST /x HTTP/1.1\r\n\r\nbody",
+        b"GET / HTTP/1.1\r\n\r\nGET /2 HTTP/1.1\r\n\r\n",
+    ];
+    let mut s4_i = 0;
+    while s4_i < s4_other_bufs.len() {
+        let st = s4_found.advance(s4_other_bufs[s4_i]);
+        c.truth("s4 found absorbs subsequent", st == HeadScanStatus::Found(18) && s4_found == s4_found_snap);
+        s4_i += 1;
+    }
+
+    let mut s4_tl = HeadScanner::new(14);
+    c.truth("s4 toolarge init", s4_tl.advance(b"GET / HTTP/1.1\r") == HeadScanStatus::TooLarge);
+    let s4_tl_snap = s4_tl;
+    let mut s4_j = 0;
+    while s4_j < s4_other_bufs.len() {
+        let st = s4_tl.advance(s4_other_bufs[s4_j]);
+        c.truth("s4 toolarge absorbs subsequent", st == HeadScanStatus::TooLarge && s4_tl == s4_tl_snap);
+        s4_j += 1;
+    }
+
+    // Empty-chunk idempotence while Pending.
+    let mut s4_emp = HeadScanner::new(64);
+    let mut s4_emp_buf = Vec::new();
+    c.truth("s4 empty chunk on empty", s4_emp.advance(s4_emp_buf.as_slice()) == HeadScanStatus::Pending && s4_emp.scanned() == 0);
+    s4_emp_buf.extend_from_slice(b"GET / HTTP/1.1\r");
+    c.truth("s4 empty chunk pre", s4_emp.advance(s4_emp_buf.as_slice()) == HeadScanStatus::Pending && s4_emp.scanned() == 15);
+    let s4_emp_snap = s4_emp;
+    let mut s4_k = 0;
+    while s4_k < 3 {
+        c.truth("s4 empty chunk idempotent", s4_emp.advance(s4_emp_buf.as_slice()) == HeadScanStatus::Pending && s4_emp == s4_emp_snap);
+        s4_k += 1;
+    }
+    s4_emp_buf.extend_from_slice(b"\n\r\nbody");
+    c.truth("s4 empty chunk finishes", s4_emp.advance(s4_emp_buf.as_slice()) == HeadScanStatus::Found(18));
+
+    // Buffer reset via fresh HeadScanner::new ignores prior buffer state.
+    let mut s4_reset = HeadScanner::new(64);
+    let mut s4_rbuf = Vec::new();
+    s4_rbuf.extend_from_slice(b"POST /first HTTP/1.1\r\n\r\n");
+    c.truth("s4 reset prior found", s4_reset.advance(s4_rbuf.as_slice()) == HeadScanStatus::Found(24));
+    s4_reset = HeadScanner::new(64);
+    s4_rbuf.clear();
+    c.truth("s4 reset fresh state", s4_reset.status() == HeadScanStatus::Pending && s4_reset.scanned() == 0 && s4_reset.limit() == 64);
+    s4_rbuf.extend_from_slice(b"GET /a\r\n\r\n");
+    c.truth("s4 reset second found", s4_reset.advance(s4_rbuf.as_slice()) == HeadScanStatus::Found(10));
+
     // 2. M1-M3 parse_request_line, parse_header_line, parse_head oracle parity.
     let rl_cases: [&[u8]; 12] = [
         b"GET / HTTP/1.1",

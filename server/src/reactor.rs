@@ -211,6 +211,7 @@ struct WsConn {
 enum Phase {
     ReadingHead {
         buf: Vec<u8>,
+        scanner: pure::HeadScanner,
         deadline: Instant,
     },
     ReadingBody {
@@ -590,21 +591,18 @@ fn step_http_read<S>(conn: &mut Conn, app: &App<S>, conn_id: u64, now: Instant) 
         }
 
         let action = match &mut conn.phase {
-            Phase::ReadingHead { buf, deadline } => {
+            Phase::ReadingHead { buf, scanner, deadline } => {
                 match conn.stream.read(&mut chunk) {
                     Ok(0) => Action::Complete(Err(Error::bad_request("connection closed before the head ended"))),
                     Ok(n) => {
                         buf.extend_from_slice(&chunk[..n]);
                         *deadline = now + Duration::from_secs(READ_TIMEOUT_SECS);
-                        match pure::find_head_end(buf) {
-                            None => {
-                                if buf.len() > pure::MAX_HEAD_BYTES {
-                                    Action::Complete(Err(Error::new(431, "request head too large")))
-                                } else {
-                                    Action::Continue
-                                }
+                        match scanner.advance(buf) {
+                            pure::HeadScanStatus::Pending => Action::Continue,
+                            pure::HeadScanStatus::TooLarge => {
+                                Action::Complete(Err(Error::new(431, "request head too large")))
                             }
-                            Some(end) => match http::parse_head(&buf[..end]) {
+                            pure::HeadScanStatus::Found(end) => match http::parse_head(&buf[..end]) {
                                 Err(err) => Action::Complete(Err(err)),
                                 Ok(head) if !buf[..end].split(|b| *b == 13).next().unwrap_or(&[]).ends_with(b" HTTP/1.1")
                                     && app.router.duplex_path(&head.path) =>
@@ -1147,6 +1145,7 @@ fn run_until_inner<S>(
                                     interest: EPOLLIN,
                                     phase: Phase::ReadingHead {
                                         buf: Vec::new(),
+                                        scanner: pure::HeadScanner::new(pure::MAX_HEAD_BYTES),
                                         deadline: now + Duration::from_secs(READ_TIMEOUT_SECS),
                                     },
                                 },
@@ -1278,6 +1277,7 @@ pub(crate) fn self_check_dup_content_type() -> bool {
         interest: EPOLLIN,
         phase: Phase::ReadingHead {
             buf: Vec::new(),
+            scanner: pure::HeadScanner::new(pure::MAX_HEAD_BYTES),
             deadline: now + Duration::from_secs(READ_TIMEOUT_SECS),
         },
     };

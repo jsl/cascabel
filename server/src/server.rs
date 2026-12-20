@@ -236,13 +236,8 @@ fn handle_connection<S, T: Transport>(mut stream: T, app: &App<S>, peer: Option<
 pub fn read_request<T: Transport>(stream: &mut T, body_limit: usize) -> Result<Request, Error> {
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
+    let mut scanner = pure::HeadScanner::new(pure::MAX_HEAD_BYTES);
     let end = loop {
-        if let Some(end) = pure::find_head_end(&buffer) {
-            break end;
-        }
-        if buffer.len() > pure::MAX_HEAD_BYTES {
-            return Err(Error::new(431, "request head too large"));
-        }
         let n = match stream.read(&mut chunk) {
             Ok(n) => n,
             Err(_) => return Err(Error::new(408, "request timeout")),
@@ -251,6 +246,11 @@ pub fn read_request<T: Transport>(stream: &mut T, body_limit: usize) -> Result<R
             return Err(Error::bad_request("connection closed before the head ended"));
         }
         buffer.extend_from_slice(&chunk[..n]);
+        match scanner.advance(&buffer) {
+            pure::HeadScanStatus::Found(end) => break end,
+            pure::HeadScanStatus::TooLarge => return Err(Error::new(431, "request head too large")),
+            pure::HeadScanStatus::Pending => {}
+        }
     };
     let head = http::parse_head(&buffer[..end])?;
     let length = http::body_length(&head, body_limit)?;

@@ -182,16 +182,8 @@ fn read_request_bounded<T: Transport>(
     let mut lease = ByteLease::new(Arc::clone(bb));
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
+    let mut scanner = cascabel::pure::HeadScanner::new(cascabel::pure::MAX_HEAD_BYTES);
     let end = loop {
-        if let Some(end) = cascabel::pure::find_head_end(&buffer) {
-            break end;
-        }
-        if buffer.len() > cascabel::pure::MAX_HEAD_BYTES {
-            return Err(Error::new(431, "request head too large"));
-        }
-        if buffer.len() > b.max_request_bytes {
-            return Err(Error::new(413, "request exceeds byte budget"));
-        }
         let n = match stream.read(&mut chunk) {
             Ok(n) => n,
             Err(_) => return Err(Error::new(408, "request timeout")),
@@ -203,6 +195,17 @@ fn read_request_bounded<T: Transport>(
             return Err(Error::new(503, "aggregate request byte budget exceeded"));
         }
         buffer.extend_from_slice(&chunk[..n]);
+        match scanner.advance(&buffer) {
+            cascabel::pure::HeadScanStatus::Found(end) => break end,
+            cascabel::pure::HeadScanStatus::TooLarge => {
+                return Err(Error::new(431, "request head too large"));
+            }
+            cascabel::pure::HeadScanStatus::Pending => {
+                if buffer.len() > b.max_request_bytes {
+                    return Err(Error::new(413, "request exceeds byte budget"));
+                }
+            }
+        }
     };
     let head = cascabel::http::parse_head(&buffer[..end])?;
     let effective_body_limit = body_limit.min(b.max_request_bytes);

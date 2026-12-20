@@ -134,6 +134,7 @@ pub struct ParsedHead {
 pub fn parse_head(head: &[u8]) -> Result<ParsedHead, Error> {
     let spans = match crate::pure::parse_head(head) {
         Ok(spans) => spans,
+        Err(431) => return Err(Error::new(431, "request head too large")),
         Err(status) => return Err(Error::new(status, "malformed request head")),
     };
     let method = Method::parse(&span_text(head, spans.line.method)?);

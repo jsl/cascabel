@@ -28,3 +28,5 @@ for file in lost twice; do
     grep -Fxq "found 1 error" "$OUT/$file.log"
 done
 OUT="$out_base" "$root/runtime/dispatch/check-http-conformance.sh"
+OUT="$out_base" INCR_PORT_BASE="${INCR_PORT_BASE:-${CONFORMANCE_PORT_BASE:-0}}" "$root/runtime/dispatch/check-incremental-scan.sh"
+OUT="$out_base" BUDGET_TRACE_PORT="${BUDGET_TRACE_PORT:-0}" "$root/runtime/dispatch/check-budget-trace.sh"

@@ -26,6 +26,8 @@ from Rattle.cascabel_core.specs use
     find_head_end_bounded_opt, find_head_end_bounded,
     head_scanner_init, head_scanner_advance_status, head_scanner_advance_scanned,
     head_scanner_advance, head_scanner_step, scan_chunks_bounded_from, scan_chunks_bounded,
+    find_head_end_from_bounded_work, find_head_end_from_offset_work,
+    head_scanner_advance_work, scan_chunks_work_from, scan_chunks_work,
     is_digit, all_digits, decimal_ok, decimal, bytes_eq_ignore_case, parse_head,
     parse_decimal_spec, fixed_body_length
 from Rattle.cascabel_core.crate.proofs.Http use length-cut, take-take, take-append-left, fixed_body_length-le
@@ -1271,3 +1273,359 @@ find_head_end_bounded-witness-delimiter-over-limit = refl
 pub find_head_end_bounded-witness-no-delim-over-limit :
     find_head_end_bounded s8_4way_c1 14 ≡ HeadScanStatus.TooLarge
 find_head_end_bounded-witness-no-delim-over-limit = refl
+
+-- ---------------------------------------------------------------------------
+-- 7. Bounded work, terminal absorption, prefix monotonicity, and reset
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_terminal_head_scan : HeadScanStatus → Bool
+is_terminal_head_scan HeadScanStatus.Pending = false
+is_terminal_head_scan (HeadScanStatus.Found _) = true
+is_terminal_head_scan HeadScanStatus.TooLarge = true
+
+-- 7a. Exact loop-iteration bounds for `find_head_end_from_bounded_work`.
+pub find_head_end_from_bounded_work-limit-lt-zero : (k limit : ℕ) (ys : List ℕ)
+    → limit < k
+    → find_head_end_from_bounded_work k limit ys ≡ 0
+find_head_end_from_bounded_work-limit-lt-zero _ _ [] _ = refl
+find_head_end_from_bounded_work-limit-lt-zero _ _ (_ ∷ []) _ = refl
+find_head_end_from_bounded_work-limit-lt-zero _ _ (_ ∷ _ ∷ []) _ = refl
+find_head_end_from_bounded_work-limit-lt-zero _ _ (_ ∷ _ ∷ _ ∷ []) _ = refl
+find_head_end_from_bounded_work-limit-lt-zero k limit (a ∷ b ∷ c ∷ d ∷ rest) lt = grind (lt)
+
+pub find_head_end_from_bounded_work-pos-le : (k limit : ℕ) (ys : List ℕ)
+    → 0 < find_head_end_from_bounded_work k limit ys
+    → k + find_head_end_from_bounded_work k limit ys + 3 ≤ min (k + length ys) limit
+find_head_end_from_bounded_work-pos-le _ _ [] h = absurd (omega h)
+find_head_end_from_bounded_work-pos-le _ _ (_ ∷ []) h = absurd (omega h)
+find_head_end_from_bounded_work-pos-le _ _ (_ ∷ _ ∷ []) h = absurd (omega h)
+find_head_end_from_bounded_work-pos-le _ _ (_ ∷ _ ∷ _ ∷ []) h = absurd (omega h)
+find_head_end_from_bounded_work-pos-le k limit (a ∷ b ∷ c ∷ d ∷ rest) h =
+    let lim-cases : (k + 4 ≤ limit) ⊎ (limit < k + 4) = omega in
+    elim lim-cases [
+      inl le ↦
+        let hit-cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+        elim hit-cases [
+          inl hit ↦
+            let w1 : find_head_end_from_bounded_work k limit (a ∷ b ∷ c ∷ d ∷ rest) ≡ 1 = grind (le, hit) in
+            omega (w1, le)
+        | inr miss ↦
+            let w-eq : find_head_end_from_bounded_work k limit (a ∷ b ∷ c ∷ d ∷ rest)
+                     ≡ suc (find_head_end_from_bounded_work (suc k) limit (b ∷ c ∷ d ∷ rest)) =
+                grind (le, miss) in
+            let w' = find_head_end_from_bounded_work (suc k) limit (b ∷ c ∷ d ∷ rest) in
+            let w'-cases : (w' ≡ 0) ⊎ (0 < w') = omega in
+            elim w'-cases [
+              inl z ↦ omega (w-eq, z, le)
+            | inr wpos ↦
+                let ih = find_head_end_from_bounded_work-pos-le (suc k) limit (b ∷ c ∷ d ∷ rest) wpos in
+                omega (w-eq, ih)
+            ]
+        ]
+    | inr gt ↦ absurd (grind (h, gt))
+    ]
+
+pub find_head_end_from_bounded_work-le : (k limit : ℕ) (ys : List ℕ)
+    → find_head_end_from_bounded_work k limit ys ≤ min (length ys) (limit - k)
+find_head_end_from_bounded_work-le k limit ys =
+    let w = find_head_end_from_bounded_work k limit ys in
+    let w-cases : (w ≡ 0) ⊎ (0 < w) = omega in
+    elim w-cases [
+      inl z ↦ omega (z)
+    | inr wpos ↦
+        let bnd = find_head_end_from_bounded_work-pos-le k limit ys wpos in
+        omega (bnd)
+    ]
+
+-- 7b. Per-step offset work bounds (overlap + new bytes, never proportional to `|prev|`).
+pub find_head_end_from_offset_work-le-new-plus-overlap : (prev more : List ℕ) (limit : ℕ)
+    → let start = head_scan_overlap_start (length prev) in
+      find_head_end_from_offset_work (prev ++ more) start limit
+        ≤ min (length (prev ++ more)) limit - start
+find_head_end_from_offset_work-le-new-plus-overlap prev more limit =
+    let start = head_scan_overlap_start (length prev) in
+    let bnd = find_head_end_from_bounded_work-le start limit (drop start (prev ++ more)) in
+    let dlen : length (drop start (prev ++ more)) ≡ length (prev ++ more) - start =
+        length-drop start (prev ++ more) in
+    omega (bnd, dlen)
+
+pub find_head_end_from_offset_work-le-more : (prev more : List ℕ) (limit : ℕ)
+    → find_head_end_from_offset_work (prev ++ more) (head_scan_overlap_start (length prev)) limit
+        ≤ length more
+find_head_end_from_offset_work-le-more prev more limit =
+    let start = head_scan_overlap_start (length prev) in
+    let ov = head_scan_overlap_start-bounded (length prev) in
+    let w = find_head_end_from_bounded_work start limit (drop start (prev ++ more)) in
+    let dlen : length (drop start (prev ++ more)) ≡ length (prev ++ more) - start =
+        length-drop start (prev ++ more) in
+    let alen : length (prev ++ more) ≡ length prev + length more = length-append prev more in
+    let w-cases : (w ≡ 0) ⊎ (0 < w) = omega in
+    elim w-cases [
+      inl z ↦ omega (z)
+    | inr wpos ↦
+        let bnd = find_head_end_from_bounded_work-pos-le start limit (drop start (prev ++ more)) wpos in
+        omega (bnd, dlen, alen, ov.0, ov.1)
+    ]
+
+pub find_head_end_from_offset_work-le-more-plus-3 : (prev more : List ℕ) (limit : ℕ)
+    → find_head_end_from_offset_work (prev ++ more) (head_scan_overlap_start (length prev)) limit
+        ≤ length more + 3
+find_head_end_from_offset_work-le-more-plus-3 prev more limit =
+    omega (find_head_end_from_offset_work-le-more prev more limit)
+
+pub find_head_end_from_offset_work-telescopes : (prev more : List ℕ) (limit : ℕ)
+    → length prev ≤ limit
+    → length prev
+        + find_head_end_from_offset_work (prev ++ more) (head_scan_overlap_start (length prev)) limit
+        ≤ min (length (prev ++ more)) limit
+find_head_end_from_offset_work-telescopes prev more limit len-le =
+    let start = head_scan_overlap_start (length prev) in
+    let ov = head_scan_overlap_start-bounded (length prev) in
+    let w = find_head_end_from_bounded_work start limit (drop start (prev ++ more)) in
+    let dlen : length (drop start (prev ++ more)) ≡ length (prev ++ more) - start =
+        length-drop start (prev ++ more) in
+    let alen : length (prev ++ more) ≡ length prev + length more = length-append prev more in
+    let w-cases : (w ≡ 0) ⊎ (0 < w) = omega in
+    elim w-cases [
+      inl z ↦ omega (z, len-le, alen)
+    | inr wpos ↦
+        let bnd = find_head_end_from_bounded_work-pos-le start limit (drop start (prev ++ more)) wpos in
+        omega (bnd, dlen, alen, ov.0, ov.1)
+    ]
+
+-- 7c. Terminal states (`Found _` and `TooLarge`) are absorbing and perform zero work.
+pub head_scanner_advance-terminal-absorbing : (s : HeadScanner) (buf : List ℕ)
+    → is_terminal_head_scan s.status ≡ true
+    → head_scanner_advance s buf ≡ s
+head_scanner_advance-terminal-absorbing s buf term = go s.status refl term
+  where
+    go : (st : HeadScanStatus) → s.status ≡ st → is_terminal_head_scan st ≡ true
+        → head_scanner_advance s buf ≡ s
+    go HeadScanStatus.Pending _ bad = absurd (grind (bad))
+    go (HeadScanStatus.Found _) st-eq _ = grind (st-eq)
+    go HeadScanStatus.TooLarge st-eq _ = grind (st-eq)
+
+pub head_scanner_advance_work-terminal-zero : (s : HeadScanner) (buf : List ℕ)
+    → is_terminal_head_scan s.status ≡ true
+    → head_scanner_advance_work s.status s.scanned s.limit buf ≡ 0
+head_scanner_advance_work-terminal-zero s buf term = go s.status refl term
+  where
+    go : (st : HeadScanStatus) → s.status ≡ st → is_terminal_head_scan st ≡ true
+        → head_scanner_advance_work s.status s.scanned s.limit buf ≡ 0
+    go HeadScanStatus.Pending _ bad = absurd (grind (bad))
+    go (HeadScanStatus.Found _) st-eq _ = grind (st-eq)
+    go HeadScanStatus.TooLarge st-eq _ = grind (st-eq)
+
+pub scan_chunks_work_from-terminal-zero : (prev : List ℕ) (s : HeadScanner) (rest : List (List ℕ))
+    → is_terminal_head_scan s.status ≡ true
+    → scan_chunks_work_from prev s rest ≡ 0
+scan_chunks_work_from-terminal-zero _ _ [] _ = refl
+scan_chunks_work_from-terminal-zero prev s (c ∷ rest) term =
+    let acc' = prev ++ c in
+    let w0 : head_scanner_advance_work s.status s.scanned s.limit acc' ≡ 0 =
+        head_scanner_advance_work-terminal-zero s acc' term in
+    let absorb : head_scanner_step s acc' ≡ s =
+        head_scanner_advance-terminal-absorbing s acc' term in
+    let ih : scan_chunks_work_from acc' (head_scanner_step s acc') rest ≡ 0 =
+        ap (λ sc. scan_chunks_work_from acc' sc rest) absorb
+          ∙ scan_chunks_work_from-terminal-zero acc' s rest term in
+    grind (w0, ih)
+
+-- 7d. Prefix monotonicity when stepping from `Pending`.
+pub data StepProgress (prev_scanned len limit : ℕ) (s' : HeadScanner) : Type 0 where
+  StillPending : s'.status ≡ HeadScanStatus.Pending
+    → s'.scanned ≡ len
+    → prev_scanned ≤ s'.scanned
+    → s'.scanned ≤ limit
+    → StepProgress prev_scanned len limit s'
+  BecameFound : (end : ℕ)
+    → s'.status ≡ HeadScanStatus.Found end
+    → 4 ≤ end
+    → end ≤ min len limit
+    → StepProgress prev_scanned len limit s'
+  BecameTooLarge : s'.status ≡ HeadScanStatus.TooLarge
+    → limit < len
+    → StepProgress prev_scanned len limit s'
+
+pub head_scanner_step-prefix-monotone : (prev more : List ℕ) (limit : ℕ) (s : HeadScanner)
+    → head_scanner_inv prev limit s
+    → s.status ≡ HeadScanStatus.Pending
+    → StepProgress s.scanned (length (prev ++ more)) limit (head_scanner_step s (prev ++ more))
+head_scanner_step-prefix-monotone prev more limit s inv pend =
+    let inv' = head_scanner_step-inv prev more limit s inv in
+    go (head_scanner_step s (prev ++ more)).status refl inv'.1 inv'.2
+  where
+    go-none : find_head_end (prev ++ more) ≡ None
+        → find_head_end_bounded (prev ++ more) limit ≡ HeadScanStatus.TooLarge
+        → limit < length (prev ++ more)
+    go-none feq tl =
+        let cases : (limit < length (prev ++ more)) ⊎ (length (prev ++ more) ≤ limit) = omega in
+        elim cases [
+          inl lt ↦ lt
+        | inr le ↦ absurd (grind (feq, tl, le))
+        ]
+
+    go-some : (end : ℕ) → find_head_end (prev ++ more) ≡ Some end
+        → find_head_end_bounded (prev ++ more) limit ≡ HeadScanStatus.TooLarge
+        → limit < length (prev ++ more)
+    go-some end feq tl =
+        let cases : (limit < end) ⊎ (end ≤ limit) = omega in
+        elim cases [
+          inl gt ↦
+            let e = find_head_end-earliest (prev ++ more) end feq in
+            omega (gt, e.1)
+        | inr le ↦ absurd (grind (feq, tl, le))
+        ]
+
+    elim_opt : (o : Option ℕ) → find_head_end (prev ++ more) ≡ o
+        → find_head_end_bounded (prev ++ more) limit ≡ HeadScanStatus.TooLarge
+        → limit < length (prev ++ more)
+    elim_opt None feq tl = go-none feq tl
+    elim_opt (Some end) feq tl = go-some end feq tl
+
+    go : (st : HeadScanStatus) → (head_scanner_step s (prev ++ more)).status ≡ st
+        → (head_scanner_step s (prev ++ more)).status ≡ find_head_end_bounded (prev ++ more) limit
+        → ((head_scanner_step s (prev ++ more)).status ≡ HeadScanStatus.Pending
+            → (head_scanner_step s (prev ++ more)).scanned ≡ length (prev ++ more))
+        → StepProgress s.scanned (length (prev ++ more)) limit (head_scanner_step s (prev ++ more))
+    go HeadScanStatus.Pending st-eq bnd-eq sc-eq =
+        let s' = head_scanner_step s (prev ++ more) in
+        let full = prev ++ more in
+        let prev_sc : s.scanned ≡ length prev = inv.2 pend in
+        let alen : length full ≡ length prev + length more = length-append prev more in
+        let sc' : s'.scanned ≡ length full = sc-eq st-eq in
+        let bnd_p : find_head_end_bounded full limit ≡ HeadScanStatus.Pending = sym bnd-eq ∙ st-eq in
+        let pe = find_head_end_bounded-pending-elim full limit bnd_p in
+        StepProgress.StillPending st-eq sc' (omega (prev_sc, sc', alen)) (omega (sc', pe.1))
+    go (HeadScanStatus.Found end) st-eq bnd-eq _ =
+        let full = prev ++ more in
+        let bnd_f : find_head_end_bounded full limit ≡ HeadScanStatus.Found end = sym bnd-eq ∙ st-eq in
+        let ear = find_head_end_bounded-earliest full limit end bnd_f in
+        StepProgress.BecameFound end st-eq ear.0 (omega (ear.1, ear.2))
+    go HeadScanStatus.TooLarge st-eq bnd-eq _ =
+        let tl : find_head_end_bounded (prev ++ more) limit ≡ HeadScanStatus.TooLarge = sym bnd-eq ∙ st-eq in
+        StepProgress.BecameTooLarge st-eq (elim_opt (find_head_end (prev ++ more)) refl tl)
+
+-- 7e. Empty chunk leaves a valid `Pending` scanner unchanged.
+pub head_scanner_step-empty-chunk : (prev : List ℕ) (limit : ℕ) (s : HeadScanner)
+    → head_scanner_inv prev limit s
+    → s.status ≡ HeadScanStatus.Pending
+    → head_scanner_step s (prev ++ []) ≡ s
+head_scanner_step-empty-chunk prev limit s inv pend =
+    let inv' = head_scanner_step-inv prev [] limit s inv in
+    let s' = head_scanner_step s (prev ++ []) in
+    let bnd_eq : find_head_end_bounded (prev ++ []) limit ≡ HeadScanStatus.Pending =
+        ap (λ xs. find_head_end_bounded xs limit) (append-nil prev) ∙ sym inv.1 ∙ pend in
+    let st' : s'.status ≡ HeadScanStatus.Pending = inv'.1 ∙ bnd_eq in
+    let sc' : s'.scanned ≡ length prev = inv'.2 st' ∙ ap length (append-nil prev) in
+    let sc_orig : s.scanned ≡ length prev = inv.2 pend in
+    grind (inv'.0, inv.0, st', pend, sc', sc_orig)
+
+-- 7f. Headline unconditional linear bounded-work theorem (no side conditions!).
+pub scan_chunks_work_from-tight-bound : (acc : List ℕ) (limit : ℕ) (s : HeadScanner) (chunks : List (List ℕ))
+    → head_scanner_inv acc limit s
+    → scan_chunks_work_from acc s chunks
+        ≤ min (length (acc ++ concat_chunks chunks)) limit - min (length acc) limit
+scan_chunks_work_from-tight-bound _ _ _ [] _ = omega
+scan_chunks_work_from-tight-bound acc limit s (c ∷ rest) inv =
+    let inv' = head_scanner_step-inv acc c limit s inv in
+    let ih = scan_chunks_work_from-tight-bound (acc ++ c) limit (head_scanner_step s (acc ++ c)) rest inv' in
+    go s.status refl ih
+  where
+    go : (st : HeadScanStatus) → s.status ≡ st
+        → scan_chunks_work_from (acc ++ c) (head_scanner_step s (acc ++ c)) rest
+            ≤ min (length ((acc ++ c) ++ concat_chunks rest)) limit - min (length (acc ++ c)) limit
+        → scan_chunks_work_from acc s (c ∷ rest)
+            ≤ min (length (acc ++ (c ++ concat_chunks rest))) limit - min (length acc) limit
+    go (HeadScanStatus.Found _) st-eq _ =
+        let z = scan_chunks_work_from-terminal-zero acc s (c ∷ rest) (grind (st-eq)) in
+        omega (z)
+    go HeadScanStatus.TooLarge st-eq _ =
+        let z = scan_chunks_work_from-terminal-zero acc s (c ∷ rest) (grind (st-eq)) in
+        omega (z)
+    go HeadScanStatus.Pending st-eq ih =
+        let acc' = acc ++ c in
+        let sc_eq : s.scanned ≡ length acc = inv.2 st-eq in
+        let lim_eq : s.limit ≡ limit = inv.0 in
+        let pend : find_head_end_bounded acc limit ≡ HeadScanStatus.Pending = sym inv.1 ∙ st-eq in
+        let len_le_lim : length acc ≤ limit = (find_head_end_bounded-pending-elim acc limit pend).1 in
+        let le_acc' : length acc ≤ length acc' = omega (length-append acc c) in
+        let step_eq : head_scanner_advance_work s.status s.scanned s.limit acc'
+                    ≡ find_head_end_from_offset_work acc' (head_scan_overlap_start (length acc)) limit =
+            grind (st-eq, sc_eq, lim_eq, le_acc') in
+        let step_bnd : length acc + head_scanner_advance_work s.status s.scanned s.limit acc'
+                     ≤ min (length acc') limit =
+            omega (step_eq, find_head_end_from_offset_work-telescopes acc c limit len_le_lim) in
+        let assoc_len : length (acc' ++ concat_chunks rest) ≡ length (acc ++ (c ++ concat_chunks rest)) =
+            ap length (append_assoc acc c (concat_chunks rest)) in
+        let tot_ge : length acc' ≤ length (acc' ++ concat_chunks rest) =
+            omega (length-append acc' (concat_chunks rest)) in
+        omega (step_bnd, ih, assoc_len, tot_ge, len_le_lim)
+
+pub scan_chunks_work-tight-bound : (limit : ℕ) (chunks : List (List ℕ))
+    → scan_chunks_work limit chunks ≤ min (length (concat_chunks chunks)) limit
+scan_chunks_work-tight-bound limit chunks =
+    let init-inv : head_scanner_inv [] limit (head_scanner_init limit) =
+        (refl, sym (grind), λ _. refl) in
+    let h = scan_chunks_work_from-tight-bound [] limit (head_scanner_init limit) chunks init-inv in
+    omega (h)
+
+pub scan_chunks_work-linear-bound : (limit : ℕ) (chunks : List (List ℕ))
+    → scan_chunks_work limit chunks ≤ min (length (concat_chunks chunks)) limit + 3 * length chunks
+scan_chunks_work-linear-bound limit chunks =
+    omega (scan_chunks_work-tight-bound limit chunks)
+
+-- 7g. Buffer-reset cleanliness: initializing fresh `head_scanner_init limit`
+-- depends only on the new chunk list and obeys the exact linear work bound.
+pub head_scanner_reset-clean : (limit : ℕ) (chunks2 : List (List ℕ))
+    → (scan_chunks_bounded limit chunks2 ≡ find_head_end_bounded (concat_chunks chunks2) limit)
+      × (scan_chunks_work limit chunks2 ≤ min (length (concat_chunks chunks2)) limit + 3 * length chunks2)
+head_scanner_reset-clean limit chunks2 =
+    (scan_chunks_bounded-eq-bounded limit chunks2,
+     scan_chunks_work-linear-bound limit chunks2)
+
+-- 7h. Concrete non-vacuous instantiation witnesses (`refl` + direct theorem calls).
+pub scan_chunks_work-witness-4way-split :
+    scan_chunks_work 64 (s8_4way_c1 ∷ s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ []) ≡ 15
+scan_chunks_work-witness-4way-split = refl
+
+pub scan_chunks_work-witness-4way-split-bound :
+    scan_chunks_work 64 (s8_4way_c1 ∷ s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ [])
+      ≤ min (length (concat_chunks (s8_4way_c1 ∷ s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ []))) 64
+        + 3 * length (s8_4way_c1 ∷ s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ [])
+scan_chunks_work-witness-4way-split-bound =
+    scan_chunks_work-linear-bound 64 (s8_4way_c1 ∷ s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ [])
+
+pub scan_chunks_work-witness-post-terminal-zero :
+    (scan_chunks_work_from
+       (s8_4way_c1 ++ s8_4way_c2 ++ s8_4way_c3 ++ s8_4way_c4)
+       (record { scanned = 13; limit = 64; status = HeadScanStatus.Found 18 })
+       (s8_4way_c4 ∷ s8_4way_c1 ∷ [])
+       ≡ 0)
+      × (scan_chunks_work_from
+           s8_4way_c1
+           (record { scanned = 0; limit = 14; status = HeadScanStatus.TooLarge })
+           (s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ [])
+           ≡ 0)
+      × (scan_chunks_work 64
+           (s8_4way_c1 ∷ s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ s8_4way_c1 ∷ s8_4way_c4 ∷ [])
+           ≡ 15)
+scan_chunks_work-witness-post-terminal-zero = (refl , refl , refl)
+
+pub scan_chunks_work-witness-empty-chunks :
+    (scan_chunks_bounded 64
+       ([] ∷ s8_4way_c1 ∷ [] ∷ s8_4way_c2 ∷ [] ∷ s8_4way_c3 ∷ [] ∷ s8_4way_c4 ∷ [])
+       ≡ HeadScanStatus.Found 18)
+      × (scan_chunks_work 64
+           ([] ∷ s8_4way_c1 ∷ [] ∷ s8_4way_c2 ∷ [] ∷ s8_4way_c3 ∷ [] ∷ s8_4way_c4 ∷ [])
+           ≡ 15)
+scan_chunks_work-witness-empty-chunks = (refl , refl)
+
+pub scan_chunks_work-witness-empty-chunks-bound :
+    scan_chunks_work 64
+      ([] ∷ s8_4way_c1 ∷ [] ∷ s8_4way_c2 ∷ [] ∷ s8_4way_c3 ∷ [] ∷ s8_4way_c4 ∷ [])
+      ≤ min (length (concat_chunks ([] ∷ s8_4way_c1 ∷ [] ∷ s8_4way_c2 ∷ [] ∷ s8_4way_c3 ∷ [] ∷ s8_4way_c4 ∷ []))) 64
+        + 3 * length ([] ∷ s8_4way_c1 ∷ [] ∷ s8_4way_c2 ∷ [] ∷ s8_4way_c3 ∷ [] ∷ s8_4way_c4 ∷ [])
+scan_chunks_work-witness-empty-chunks-bound =
+    scan_chunks_work-linear-bound 64
+      ([] ∷ s8_4way_c1 ∷ [] ∷ s8_4way_c2 ∷ [] ∷ s8_4way_c3 ∷ [] ∷ s8_4way_c4 ∷ [])
