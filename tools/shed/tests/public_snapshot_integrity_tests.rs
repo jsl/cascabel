@@ -254,6 +254,7 @@ fn base_release(
         },
         implementations: Vec::new(),
         blocker_refs: Vec::new(),
+        contract_coverage: None,
     }
 }
 
@@ -1452,4 +1453,202 @@ fn changing_one_private_helper_or_toolchain_assumption_invalidates_only_affected
         "unrelated release on unchanged toolchain must remain valid: {:?}",
         delta_only.validate()
     );
+}
+
+#[test]
+fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness() {
+    use shed::catalog::{
+        query_contracts, query_search, ContractBucket, ContractCoverage, ContractCoverageCounts,
+        ContractFunctionRecord, ContractsQuery, JsonValue, QueryOutcome, QueryReason,
+        ScanCompleteness, SearchQuery, CONTRACT_COVERAGE_SCHEMA,
+    };
+
+    let base = acceptance_snapshot();
+    let mut with_cov = base.clone();
+    let alpha_idx = with_cov
+        .packages
+        .iter()
+        .position(|p| p.package_id == "acme/alpha")
+        .unwrap();
+    let alpha_tree = with_cov.packages[alpha_idx]
+        .source_pin
+        .tree_sha256
+        .clone()
+        .unwrap();
+    let alpha_ev_id = with_cov.packages[alpha_idx].evidence_summary.evidence_refs[0].clone();
+    let alpha_lock = with_cov.packages[alpha_idx]
+        .source_pin
+        .contract_lock_sha256
+        .clone();
+
+    let valid_cov = ContractCoverage {
+        schema_version: CONTRACT_COVERAGE_SCHEMA.to_string(),
+        package: "acme/alpha".to_string(),
+        crate_name: "acme_alpha".to_string(),
+        release: with_cov.packages[alpha_idx].version.clone(),
+        implementation: PRIMARY_IMPL.to_string(),
+        target: "x86_64-linux".to_string(),
+        evidence_identity: alpha_ev_id.clone(),
+        source_tree_sha256: alpha_tree.clone(),
+        lock_sha256: alpha_lock.clone(),
+        scan_completeness: ScanCompleteness::Complete,
+        known_denominators: true,
+        known_empty_api: false,
+        incomplete_reasons: Vec::new(),
+        unknown_exports: Vec::new(),
+        counts: ContractCoverageCounts {
+            reachable_canonical_total: 2,
+            ensures_present: 1,
+            requires_only: 1,
+            neither: 0,
+            unresolved: 0,
+            defined_public_total: 2,
+            duplicate_export_aliases: 0,
+        },
+        functions: vec![
+            ContractFunctionRecord {
+                canonical_id: "acme_alpha::f1".to_string(),
+                export_paths: vec!["acme_alpha::f1".to_string()],
+                file: "src/lib.rt".to_string(),
+                line: 10,
+                signature: "pub fn f1(x: u64) -> u64".to_string(),
+                bucket: ContractBucket::EnsuresPresent,
+                requires_clauses: vec!["x < 100".to_string()],
+                ensures_clauses: vec!["result >= x".to_string()],
+                totality: Some("total".to_string()),
+                type_invariants: Vec::new(),
+                explicit_trust: Vec::new(),
+                proof_status: "proved".to_string(),
+                exclusions: Vec::new(),
+            },
+            ContractFunctionRecord {
+                canonical_id: "acme_alpha::f2".to_string(),
+                export_paths: vec!["acme_alpha::f2".to_string()],
+                file: "src/lib.rt".to_string(),
+                line: 20,
+                signature: "pub fn f2(x: u64) -> u64".to_string(),
+                bucket: ContractBucket::RequiresOnly,
+                requires_clauses: vec!["x > 0".to_string()],
+                ensures_clauses: Vec::new(),
+                totality: Some("total".to_string()),
+                type_invariants: Vec::new(),
+                explicit_trust: Vec::new(),
+                proof_status: "unproved".to_string(),
+                exclusions: Vec::new(),
+            },
+        ],
+    };
+
+    with_cov.packages[alpha_idx].contract_coverage = Some(valid_cov.clone());
+    assert!(
+        with_cov.validate().is_ok(),
+        "valid bound contract_coverage must pass: {:?}",
+        with_cov.validate()
+    );
+
+    // 1. Mismatched package rejected in PublicDeployed
+    let mut bad_pkg = with_cov.clone();
+    bad_pkg.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .package = "acme/beta".to_string();
+    assert!(bad_pkg.validate().unwrap_err().contains("does not match package_id"));
+
+    // 2. Mismatched release rejected in PublicDeployed
+    let mut bad_rel = with_cov.clone();
+    bad_rel.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .release = "9.9.9".to_string();
+    assert!(bad_rel.validate().unwrap_err().contains("does not match version"));
+
+    // 3. Stale source_tree_sha256 rejected in PublicDeployed
+    let mut bad_tree = with_cov.clone();
+    bad_tree.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .source_tree_sha256 = "0".repeat(64);
+    assert!(bad_tree
+        .validate()
+        .unwrap_err()
+        .contains("source_tree_sha256 does not match"));
+
+    // 4. Unlinked evidence_identity rejected in PublicDeployed
+    let mut bad_ev = with_cov.clone();
+    bad_ev.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .evidence_identity = "missing-ev-ref".to_string();
+    assert!(bad_ev
+        .validate()
+        .unwrap_err()
+        .contains("not linked in evidence_summary.evidence_refs"));
+
+    // 5. Forbidden host path inside verbatim ensures clause rejected in PublicDeployed
+    let mut bad_path = with_cov.clone();
+    bad_path.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .functions[0]
+        .ensures_clauses
+        .push("loaded(/data/private/secret)".to_string());
+    assert!(bad_path.validate().unwrap_err().contains("/data/"));
+
+    // 6. Cross-snapshot cursor staleness (rollout invalidates cursor!)
+    let p1 = query_search(
+        &base,
+        &SearchQuery {
+            limit: Some(1),
+            ..SearchQuery::default()
+        },
+    );
+    let cursor = match &p1.data {
+        JsonValue::Obj(m) => match m.get("next_cursor") {
+            Some(JsonValue::Str(s)) => s.clone(),
+            other => panic!("expected next_cursor string, got {other:?}"),
+        },
+        _ => panic!("expected object data"),
+    };
+    let stale_rollout = query_search(
+        &with_cov,
+        &SearchQuery {
+            limit: Some(1),
+            cursor: Some(cursor),
+            ..SearchQuery::default()
+        },
+    );
+    assert_eq!(stale_rollout.outcome, QueryOutcome::InvalidRequest);
+    assert_eq!(stale_rollout.reason, QueryReason::StaleCursor);
+
+    // 7. Cross-operation cursor staleness
+    let cp1 = query_contracts(
+        &with_cov,
+        &ContractsQuery {
+            package_id: "acme/alpha".into(),
+            limit: Some(1),
+            ..ContractsQuery::default()
+        },
+    );
+    let c_cursor = match &cp1.data {
+        JsonValue::Obj(m) => match m.get("next_cursor") {
+            Some(JsonValue::Str(s)) => s.clone(),
+            other => panic!("expected contracts next_cursor, got {other:?}"),
+        },
+        _ => panic!("expected object data"),
+    };
+    let cross_op = query_search(
+        &with_cov,
+        &SearchQuery {
+            limit: Some(1),
+            cursor: Some(c_cursor),
+            ..SearchQuery::default()
+        },
+    );
+    assert_eq!(cross_op.outcome, QueryOutcome::InvalidRequest);
+    assert_eq!(cross_op.reason, QueryReason::StaleCursor);
 }

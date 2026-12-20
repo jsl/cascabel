@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use crate::catalog::{
     compute_private_helper_digest, render_snapshot_json, validate_review_level_label,
     AxiomInventory, CapabilityDef, CatalogMode, CatalogSnapshot, CheckedExample,
-    CompilerImplementation, DependencyEdge, EvidenceKind, EvidenceRecord, EvidenceSummary,
+    CompilerImplementation, ContractBucket, ContractCoverage, ContractCoverageCounts,
+    ContractFunctionRecord, DependencyEdge, EvidenceKind, EvidenceRecord, EvidenceSummary,
     ImplClassification, ImplVerdictRecord, JsonValue, LicenseInfo, MaintainerInfo,
     OptionalAttributes, PackageCapabilities, PackageRelease, PrivateHelper, PublicExport,
-    ReleaseAvailability, SnapshotValidationReport, SourceEvidenceRef, SourcePin,
+    ReleaseAvailability, ScanCompleteness, SnapshotValidationReport, SourceEvidenceRef, SourcePin,
     UnsupportedCapability, VerdictSet, VerdictState, ALLOWED_REVIEW_LEVEL_LABELS,
     CATALOG_SNAPSHOT_KIND, CATALOG_SNAPSHOT_SCHEMA, ORIGIN_TRUST_ROOT, ORIGIN_TRUST_ROOT_NOTE,
 };
@@ -726,6 +727,128 @@ fn parse_impl_verdict_record(v: &RawJson, ctx: &str) -> Result<ImplVerdictRecord
     })
 }
 
+fn parse_scan_completeness(raw: &str, ctx: &str) -> Result<ScanCompleteness, String> {
+    ScanCompleteness::parse(raw).ok_or_else(|| {
+        format!("{ctx}: invalid scan_completeness '{raw}' (expected 'complete', 'incomplete', or 'unavailable')")
+    })
+}
+
+fn parse_contract_bucket(raw: &str, ctx: &str) -> Result<ContractBucket, String> {
+    ContractBucket::parse(raw).ok_or_else(|| {
+        format!("{ctx}: invalid bucket '{raw}' (expected 'ensures_present', 'requires_only', 'neither', or 'unresolved')")
+    })
+}
+
+fn parse_contract_coverage(v: &RawJson, ctx: &str) -> Result<ContractCoverage, String> {
+    let m = as_obj(v, ctx)?;
+    reject_unknown(
+        m,
+        &[
+            "schema_version",
+            "package",
+            "crate_name",
+            "release",
+            "implementation",
+            "target",
+            "evidence_identity",
+            "source_tree_sha256",
+            "lock_sha256",
+            "scan_completeness",
+            "known_denominators",
+            "known_empty_api",
+            "incomplete_reasons",
+            "unknown_exports",
+            "counts",
+            "functions",
+        ],
+        ctx,
+    )?;
+    let counts_ctx = format!("{ctx}.counts");
+    let cm = as_obj(req(m, "counts", ctx)?, &counts_ctx)?;
+    reject_unknown(
+        cm,
+        &[
+            "reachable_canonical_total",
+            "ensures_present",
+            "requires_only",
+            "neither",
+            "unresolved",
+            "defined_public_total",
+            "duplicate_export_aliases",
+        ],
+        &counts_ctx,
+    )?;
+    let counts = ContractCoverageCounts {
+        reachable_canonical_total: req_u32(cm, "reachable_canonical_total", &counts_ctx)?,
+        ensures_present: req_u32(cm, "ensures_present", &counts_ctx)?,
+        requires_only: req_u32(cm, "requires_only", &counts_ctx)?,
+        neither: req_u32(cm, "neither", &counts_ctx)?,
+        unresolved: req_u32(cm, "unresolved", &counts_ctx)?,
+        defined_public_total: req_u32(cm, "defined_public_total", &counts_ctx)?,
+        duplicate_export_aliases: req_u32(cm, "duplicate_export_aliases", &counts_ctx)?,
+    };
+    let mut functions = Vec::new();
+    for (idx, item) in req_arr(m, "functions", ctx)?.iter().enumerate() {
+        let fctx = format!("{ctx}.functions[{idx}]");
+        let fm = as_obj(item, &fctx)?;
+        reject_unknown(
+            fm,
+            &[
+                "canonical_id",
+                "export_paths",
+                "file",
+                "line",
+                "signature",
+                "bucket",
+                "requires_clauses",
+                "ensures_clauses",
+                "totality",
+                "type_invariants",
+                "explicit_trust",
+                "proof_status",
+                "exclusions",
+            ],
+            &fctx,
+        )?;
+        functions.push(ContractFunctionRecord {
+            canonical_id: req_str(fm, "canonical_id", &fctx)?,
+            export_paths: req_str_vec(fm, "export_paths", &fctx)?,
+            file: req_str(fm, "file", &fctx)?,
+            line: req_u32(fm, "line", &fctx)?,
+            signature: req_str(fm, "signature", &fctx)?,
+            bucket: parse_contract_bucket(&req_str(fm, "bucket", &fctx)?, &format!("{fctx}.bucket"))?,
+            requires_clauses: req_str_vec(fm, "requires_clauses", &fctx)?,
+            ensures_clauses: req_str_vec(fm, "ensures_clauses", &fctx)?,
+            totality: req_opt_str(fm, "totality", &fctx)?,
+            type_invariants: req_str_vec(fm, "type_invariants", &fctx)?,
+            explicit_trust: req_str_vec(fm, "explicit_trust", &fctx)?,
+            proof_status: req_str(fm, "proof_status", &fctx)?,
+            exclusions: req_str_vec(fm, "exclusions", &fctx)?,
+        });
+    }
+    Ok(ContractCoverage {
+        schema_version: req_str(m, "schema_version", ctx)?,
+        package: req_str(m, "package", ctx)?,
+        crate_name: req_str(m, "crate_name", ctx)?,
+        release: req_str(m, "release", ctx)?,
+        implementation: req_str(m, "implementation", ctx)?,
+        target: req_str(m, "target", ctx)?,
+        evidence_identity: req_str(m, "evidence_identity", ctx)?,
+        source_tree_sha256: req_str(m, "source_tree_sha256", ctx)?,
+        lock_sha256: req_opt_str(m, "lock_sha256", ctx)?,
+        scan_completeness: parse_scan_completeness(
+            &req_str(m, "scan_completeness", ctx)?,
+            &format!("{ctx}.scan_completeness"),
+        )?,
+        known_denominators: req_bool(m, "known_denominators", ctx)?,
+        known_empty_api: req_bool(m, "known_empty_api", ctx)?,
+        incomplete_reasons: req_str_vec(m, "incomplete_reasons", ctx)?,
+        unknown_exports: req_str_vec(m, "unknown_exports", ctx)?,
+        counts,
+        functions,
+    })
+}
+
 fn parse_package_release(v: &RawJson, ctx: &str) -> Result<PackageRelease, String> {
     let m = as_obj(v, ctx)?;
     reject_unknown(
@@ -761,6 +884,7 @@ fn parse_package_release(v: &RawJson, ctx: &str) -> Result<PackageRelease, Strin
             "evidence_summary",
             "implementations",
             "blocker_refs",
+            "contract_coverage",
         ],
         ctx,
     )?;
@@ -1034,6 +1158,14 @@ fn parse_package_release(v: &RawJson, ctx: &str) -> Result<PackageRelease, Strin
         )?);
     }
 
+    let contract_coverage = match m.get("contract_coverage") {
+        None | Some(RawJson::Null) => None,
+        Some(raw_cov) => Some(parse_contract_coverage(
+            raw_cov,
+            &format!("{ctx}.contract_coverage"),
+        )?),
+    };
+
     Ok(PackageRelease {
         package_id: req_str(m, "package_id", ctx)?,
         version: req_str(m, "version", ctx)?,
@@ -1068,6 +1200,7 @@ fn parse_package_release(v: &RawJson, ctx: &str) -> Result<PackageRelease, Strin
         evidence_summary,
         implementations,
         blocker_refs: req_str_vec(m, "blocker_refs", ctx)?,
+        contract_coverage,
     })
 }
 
@@ -1307,6 +1440,23 @@ pub fn canonicalize_snapshot(mut snapshot: CatalogSnapshot) -> CatalogSnapshot {
         pkg.evidence_summary.platforms_tested.dedup();
         pkg.blocker_refs.sort();
         pkg.blocker_refs.dedup();
+        if let Some(ref mut cov) = pkg.contract_coverage {
+            cov.incomplete_reasons.sort();
+            cov.incomplete_reasons.dedup();
+            cov.unknown_exports.sort();
+            cov.unknown_exports.dedup();
+            for f in &mut cov.functions {
+                f.export_paths.sort();
+                f.export_paths.dedup();
+                f.type_invariants.sort();
+                f.type_invariants.dedup();
+                f.explicit_trust.sort();
+                f.explicit_trust.dedup();
+                f.exclusions.sort();
+                f.exclusions.dedup();
+            }
+            cov.functions.sort_by(|a, b| a.canonical_id.cmp(&b.canonical_id));
+        }
     }
     snapshot
         .packages

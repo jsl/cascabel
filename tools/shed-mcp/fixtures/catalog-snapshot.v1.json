@@ -799,6 +799,111 @@
         ],
         "unsupported": []
       },
+      "contract_coverage": {
+        "counts": {
+          "defined_public_total": 4,
+          "duplicate_export_aliases": 0,
+          "ensures_present": 2,
+          "neither": 1,
+          "reachable_canonical_total": 4,
+          "requires_only": 1,
+          "unresolved": 0
+        },
+        "crate_name": "mini_report",
+        "evidence_identity": "synthetic-mini-report-cov-0.1.0",
+        "functions": [
+          {
+            "bucket": "neither",
+            "canonical_id": "mini_report::format_row",
+            "ensures_clauses": [],
+            "exclusions": [],
+            "explicit_trust": [
+              "synthetic-fixture-note"
+            ],
+            "export_paths": [
+              "mini_report::format_row"
+            ],
+            "file": "src/format.rt",
+            "line": 14,
+            "proof_status": "unknown",
+            "requires_clauses": [],
+            "signature": "pub fn format_row(idx: u64, val: u64) -> String",
+            "totality": "total",
+            "type_invariants": []
+          },
+          {
+            "bucket": "requires_only",
+            "canonical_id": "mini_report::normalize_header",
+            "ensures_clauses": [],
+            "exclusions": [],
+            "explicit_trust": [],
+            "export_paths": [
+              "mini_report::normalize_header"
+            ],
+            "file": "src/format.rt",
+            "line": 5,
+            "proof_status": "unproved",
+            "requires_clauses": [
+              "!raw.is_empty()"
+            ],
+            "signature": "pub fn normalize_header(raw: &str) -> String",
+            "totality": "total",
+            "type_invariants": []
+          },
+          {
+            "bucket": "ensures_present",
+            "canonical_id": "mini_report::render",
+            "ensures_clauses": [
+              "result.len() >= 1"
+            ],
+            "exclusions": [],
+            "explicit_trust": [],
+            "export_paths": [
+              "mini_report::render"
+            ],
+            "file": "src/lib.rt",
+            "line": 12,
+            "proof_status": "proved",
+            "requires_clauses": [
+              "rows.len() <= 1024"
+            ],
+            "signature": "pub fn render(rows: &[u64]) -> String",
+            "totality": null,
+            "type_invariants": []
+          },
+          {
+            "bucket": "ensures_present",
+            "canonical_id": "mini_report::sum_cents",
+            "ensures_clauses": [
+              "result >= 0"
+            ],
+            "exclusions": [],
+            "explicit_trust": [],
+            "export_paths": [
+              "mini_report::sum_cents"
+            ],
+            "file": "src/lib.rt",
+            "line": 28,
+            "proof_status": "proved",
+            "requires_clauses": [],
+            "signature": "pub fn sum_cents(rows: &[u64]) -> u64",
+            "totality": "total",
+            "type_invariants": []
+          }
+        ],
+        "implementation": "anthropics/rattle@3237c1496bb7",
+        "incomplete_reasons": [],
+        "known_denominators": true,
+        "known_empty_api": false,
+        "lock_sha256": "87d43dfeec79e4a0a162ffe6eaf34bf46d8db19ef309de01742a9cab1a1a9022",
+        "package": "demo/mini-report",
+        "release": "0.1.0",
+        "scan_completeness": "complete",
+        "schema_version": "shed-contract-coverage-v1",
+        "source_tree_sha256": "fbdaf8a491904b4316a283439d5be8c03ad129ec9870db5d1dbe4548131f28ca",
+        "target": "x86_64-linux",
+        "unknown_exports": []
+      },
       "default_export": "report",
       "demo_visible": true,
       "dependencies": [],
@@ -1034,6 +1139,137 @@
           "report-summary"
         ],
         "unsupported": []
+      },
+      "contract_coverage": {
+        "counts": {
+          "defined_public_total": 5,
+          "duplicate_export_aliases": 1,
+          "ensures_present": 1,
+          "neither": 2,
+          "reachable_canonical_total": 5,
+          "requires_only": 2,
+          "unresolved": 0
+        },
+        "crate_name": "mini_report",
+        "evidence_identity": "synthetic-mini-report-cov-0.1.1",
+        "functions": [
+          {
+            "bucket": "neither",
+            "canonical_id": "mini_report::export_summary",
+            "ensures_clauses": [],
+            "exclusions": [
+              "unproved-module:export"
+            ],
+            "explicit_trust": [],
+            "export_paths": [
+              "mini_report::export_summary"
+            ],
+            "file": "src/export.rt",
+            "line": 8,
+            "proof_status": "unproved",
+            "requires_clauses": [],
+            "signature": "pub fn export_summary(rows: &[u64]) -> String",
+            "totality": null,
+            "type_invariants": []
+          },
+          {
+            "bucket": "neither",
+            "canonical_id": "mini_report::format_row",
+            "ensures_clauses": [],
+            "exclusions": [],
+            "explicit_trust": [
+              "synthetic-fixture-note"
+            ],
+            "export_paths": [
+              "mini_report::format_row"
+            ],
+            "file": "src/format.rt",
+            "line": 14,
+            "proof_status": "unknown",
+            "requires_clauses": [],
+            "signature": "pub fn format_row(idx: u64, val: u64) -> String",
+            "totality": "total",
+            "type_invariants": []
+          },
+          {
+            "bucket": "requires_only",
+            "canonical_id": "mini_report::normalize_header",
+            "ensures_clauses": [],
+            "exclusions": [],
+            "explicit_trust": [],
+            "export_paths": [
+              "mini_report::normalize_header"
+            ],
+            "file": "src/format.rt",
+            "line": 5,
+            "proof_status": "unproved",
+            "requires_clauses": [
+              "!raw.is_empty()"
+            ],
+            "signature": "pub fn normalize_header(raw: &str) -> String",
+            "totality": "total",
+            "type_invariants": []
+          },
+          {
+            "bucket": "ensures_present",
+            "canonical_id": "mini_report::render",
+            "ensures_clauses": [
+              "result.len() > 0"
+            ],
+            "exclusions": [],
+            "explicit_trust": [],
+            "export_paths": [
+              "mini_report::prelude::render",
+              "mini_report::render"
+            ],
+            "file": "src/lib.rt",
+            "line": 12,
+            "proof_status": "proved",
+            "requires_clauses": [
+              "rows.len() <= 1024"
+            ],
+            "signature": "pub fn render(rows: &[u64]) -> String",
+            "totality": null,
+            "type_invariants": []
+          },
+          {
+            "bucket": "requires_only",
+            "canonical_id": "mini_report::sum_cents",
+            "ensures_clauses": [],
+            "exclusions": [],
+            "explicit_trust": [
+              "axiom:unchecked_cast"
+            ],
+            "export_paths": [
+              "mini_report::sum_cents"
+            ],
+            "file": "src/lib.rt",
+            "line": 28,
+            "proof_status": "unproved",
+            "requires_clauses": [
+              "rows.len() > 0"
+            ],
+            "signature": "pub fn sum_cents(rows: &[u64]) -> u64",
+            "totality": "total",
+            "type_invariants": []
+          }
+        ],
+        "implementation": "anthropics/rattle@3237c1496bb7",
+        "incomplete_reasons": [
+          "macro_expansion_unknown: emit_row!"
+        ],
+        "known_denominators": false,
+        "known_empty_api": false,
+        "lock_sha256": "87d43dfeec79e4a0a162ffe6eaf34bf46d8db19ef309de01742a9cab1a1a9022",
+        "package": "demo/mini-report",
+        "release": "0.1.1",
+        "scan_completeness": "incomplete",
+        "schema_version": "shed-contract-coverage-v1",
+        "source_tree_sha256": "cd6ea064323fa2be947405ea69cb1866504928aa85798471d3ba270ff73ed429",
+        "target": "x86_64-linux",
+        "unknown_exports": [
+          "pub use mini_report::generated::*"
+        ]
       },
       "default_export": "report",
       "demo_visible": true,

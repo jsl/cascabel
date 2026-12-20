@@ -248,13 +248,25 @@ pub fn validate_cursor(raw: Option<&str>) -> Result<Option<String>, ValidationEr
                 ));
             }
             check_common_injection("cursor", value)?;
-            let num_str = value
-                .strip_prefix("offset:")
+            let rest = value
+                .strip_prefix("v1:")
                 .ok_or_else(|| ValidationError::new("cursor", "invalid pagination cursor"))?;
+            let (hash, num_str) = rest
+                .split_once(':')
+                .ok_or_else(|| ValidationError::new("cursor", "invalid pagination cursor"))?;
+            if hash.len() != 16
+                || !hash
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                || num_str.is_empty()
+                || !num_str.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(ValidationError::new("cursor", "invalid pagination cursor"));
+            }
             let offset = num_str
                 .parse::<usize>()
                 .map_err(|_| ValidationError::new("cursor", "invalid pagination cursor"))?;
-            Ok(Some(format!("offset:{offset}")))
+            Ok(Some(format!("v1:{hash}:{offset}")))
         }
     }
 }
@@ -324,9 +336,12 @@ mod tests {
         assert!(validate_limit(Some(26)).is_err());
         assert!(validate_limit(Some(0)).is_err());
         assert_eq!(
-            validate_cursor(Some("offset:10")).unwrap(),
-            Some("offset:10".to_string())
+            validate_cursor(Some("v1:0123456789abcdef:10")).unwrap(),
+            Some("v1:0123456789abcdef:10".to_string())
         );
+        assert!(validate_cursor(Some("offset:10")).is_err());
+        assert!(validate_cursor(Some("v1:0123456789ABCDEF:10")).is_err());
+        assert!(validate_cursor(Some("v1:short:10")).is_err());
         assert!(validate_cursor(Some("off_10")).is_err());
         assert!(validate_cursor(Some("../secret")).is_err());
     }

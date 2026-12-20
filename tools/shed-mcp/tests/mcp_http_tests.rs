@@ -290,7 +290,18 @@ async fn healthz_and_protocol_negotiation() {
     names.sort_unstable();
     assert_eq!(
         names,
-        vec!["compare", "evidence", "example", "explain", "inspect", "plan", "search"]
+        vec![
+            "compare",
+            "evidence",
+            "example",
+            "explain",
+            "inspect",
+            "plan",
+            "search",
+            "shed_compare_contracts",
+            "shed_contracts",
+            "shed_gaps"
+        ]
     );
 }
 
@@ -1528,4 +1539,208 @@ async fn binary_fail_closed_public_mode_vs_demo_mode() {
     assert_synthetic_truthfulness("demo_inspect_csv", &insp_demo);
     let _ = demo_child.kill();
     let _ = demo_child.wait();
+}
+
+#[tokio::test]
+async fn contract_coverage_tools_parity_cursors_and_nondisclosure() {
+    use shed::catalog::{
+        query_compare_contracts, query_contracts, query_gaps, render_query_response_json,
+        CompareContractsQuery, ContractsQuery, GapsQuery,
+    };
+    use shed::catalog_fixtures::builtin_catalog_snapshot;
+
+    let server = TestServer::start().await;
+    let snap = builtin_catalog_snapshot();
+
+    // 1. shed_contracts: missing on shed/csv, complete + bucket + pagination on demo/mini-report@0.1.0
+    let (_, raw_csv, j_csv) = call_tool_raw(
+        &server.addr,
+        201,
+        "shed_contracts",
+        json!({ "package_id": "shed/csv", "version": "0.1.0" }),
+    )
+    .await;
+    assert_eq!(j_csv["outcome"], "blocked");
+    assert_eq!(j_csv["reason"], "coverage_missing");
+    assert_eq!(j_csv["data"]["coverage_status"], "missing");
+    let cli_csv = render_query_response_json(&query_contracts(
+        &snap,
+        &ContractsQuery {
+            package_id: "shed/csv".into(),
+            version: Some("0.1.0".into()),
+            ..ContractsQuery::default()
+        },
+    ));
+    assert_eq!(raw_csv, cli_csv);
+
+    let (_, raw_c1, j_c1) = call_tool_raw(
+        &server.addr,
+        202,
+        "shed_contracts",
+        json!({
+            "package_id": "demo/mini-report",
+            "version": "0.1.0",
+            "include_synthetic": true,
+            "limit": 2
+        }),
+    )
+    .await;
+    assert_eq!(j_c1["outcome"], "ok");
+    assert_eq!(j_c1["data"]["coverage_status"], "complete");
+    assert_eq!(j_c1["data"]["functions"].as_array().unwrap().len(), 2);
+    let cursor = j_c1["data"]["next_cursor"].as_str().unwrap().to_string();
+    assert!(cursor.starts_with("v1:"));
+    let cli_c1 = render_query_response_json(&query_contracts(
+        &snap,
+        &ContractsQuery {
+            package_id: "demo/mini-report".into(),
+            version: Some("0.1.0".into()),
+            include_synthetic: true,
+            limit: Some(2),
+            ..ContractsQuery::default()
+        },
+    ));
+    assert_eq!(raw_c1, cli_c1);
+
+    // Next page traversal produces zero duplicates and terminates cleanly.
+    let (_, j_c2) = call_tool(
+        &server.addr,
+        203,
+        "shed_contracts",
+        json!({
+            "package_id": "demo/mini-report",
+            "version": "0.1.0",
+            "include_synthetic": true,
+            "limit": 2,
+            "cursor": cursor
+        }),
+    )
+    .await;
+    assert_eq!(j_c2["outcome"], "ok");
+    assert_eq!(j_c2["data"]["functions"].as_array().unwrap().len(), 2);
+    assert!(j_c2["data"]["next_cursor"].is_null());
+    let mut ids: Vec<&str> = j_c1["data"]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(j_c2["data"]["functions"].as_array().unwrap().iter())
+        .map(|f| f["canonical_id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 4);
+
+    // Reusing cursor with a different filter (bucket=ensures_present) -> stale_cursor!
+    let (_, j_stale) = call_tool(
+        &server.addr,
+        204,
+        "shed_contracts",
+        json!({
+            "package_id": "demo/mini-report",
+            "version": "0.1.0",
+            "bucket": "ensures_present",
+            "include_synthetic": true,
+            "limit": 2,
+            "cursor": cursor
+        }),
+    )
+    .await;
+    assert_eq!(j_stale["outcome"], "invalid_request");
+    assert_eq!(j_stale["reason"], "stale_cursor");
+
+    // 2. shed_gaps: incomplete on demo/mini-report@0.1.1 (exact parity with CLI)
+    let (_, raw_g, j_g) = call_tool_raw(
+        &server.addr,
+        205,
+        "shed_gaps",
+        json!({
+            "package_id": "demo/mini-report",
+            "version": "0.1.1",
+            "include_synthetic": true
+        }),
+    )
+    .await;
+    assert_eq!(j_g["outcome"], "ok");
+    assert_eq!(j_g["reason"], "coverage_incomplete");
+    assert_eq!(j_g["data"]["coverage_status"], "incomplete");
+    assert!(!j_g["data"]["unknown_exports"].as_array().unwrap().is_empty());
+    let cli_g = render_query_response_json(&query_gaps(
+        &snap,
+        &GapsQuery {
+            package_id: "demo/mini-report".into(),
+            version: Some("0.1.1".into()),
+            include_synthetic: true,
+            ..GapsQuery::default()
+        },
+    ));
+    assert_eq!(raw_g, cli_g);
+
+    // 3. shed_compare_contracts: drift 0.1.0 -> 0.1.1 (exact parity, zero 'formal weakening')
+    let (_, raw_cc, j_cc) = call_tool_raw(
+        &server.addr,
+        206,
+        "shed_compare_contracts",
+        json!({
+            "package_id": "demo/mini-report",
+            "from_version": "0.1.0",
+            "to_version": "0.1.1",
+            "include_synthetic": true
+        }),
+    )
+    .await;
+    assert_eq!(j_cc["outcome"], "ok");
+    assert_eq!(j_cc["data"]["needs_review"], true);
+    assert!(!raw_cc.to_ascii_lowercase().contains("formal weakening"));
+    let cli_cc = render_query_response_json(&query_compare_contracts(
+        &snap,
+        &CompareContractsQuery {
+            package_id: "demo/mini-report".into(),
+            from_version: "0.1.0".into(),
+            to_version: "0.1.1".into(),
+            include_synthetic: true,
+            ..CompareContractsQuery::default()
+        },
+    ));
+    assert_eq!(raw_cc, cli_cc);
+
+    // 4. Unlisted non-disclosure across contracts, gaps, compare-contracts (byte-identical!)
+    for (tool, args_unlisted, args_missing) in [
+        (
+            "shed_contracts",
+            json!({ "package_id": "shed/civil" }),
+            json!({ "package_id": "nonexistent/missing-pkg" }),
+        ),
+        (
+            "shed_gaps",
+            json!({ "package_id": "shed/civil" }),
+            json!({ "package_id": "nonexistent/missing-pkg" }),
+        ),
+        (
+            "shed_compare_contracts",
+            json!({ "package_id": "shed/civil", "from_version": "0.1.0", "to_version": "0.1.1" }),
+            json!({ "package_id": "nonexistent/missing-pkg", "from_version": "0.1.0", "to_version": "0.1.1" }),
+        ),
+    ] {
+        let (_, r_u, j_u) = call_tool_raw(&server.addr, 210, tool, args_unlisted).await;
+        let (_, r_m, j_m) = call_tool_raw(&server.addr, 211, tool, args_missing).await;
+        assert_eq!(j_u["outcome"], "not_found", "{tool} unlisted");
+        assert_eq!(j_m["outcome"], "not_found", "{tool} nonexistent");
+        assert_eq!(r_u, r_m, "{tool} must not leak existence of unlisted package");
+    }
+
+    // 5. Target non-inheritance on shed_contracts (x86_64-windows -> platform_gap)
+    let (_, j_win) = call_tool(
+        &server.addr,
+        212,
+        "shed_contracts",
+        json!({
+            "package_id": "demo/mini-report",
+            "version": "0.1.0",
+            "target_platform": "x86_64-windows",
+            "include_synthetic": true
+        }),
+    )
+    .await;
+    assert_eq!(j_win["outcome"], "blocked");
+    assert_eq!(j_win["reason"], "platform_gap");
 }

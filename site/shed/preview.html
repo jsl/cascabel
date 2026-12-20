@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Shed | Local Synthetic Catalog Preview</title>
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="icon" href="./icon.svg">
+  <link rel="stylesheet" href="./preview.css">
+</head>
+<body>
+  <div class="banner" role="region" aria-label="Preview notice">
+    <div class="inner">
+      <strong>Local Synthetic Preview Only</strong>
+      <span>Synthetic <code>acme/*</code> fixture data rendered from the public-projection snapshot schema. Not a live registry. Hosted MCP is not live.</span>
+    </div>
+  </div>
+
+  <header>
+    <div class="inner">
+      <a class="brand" href="./index.html">
+        <img src="./icon.svg" alt="">
+        <span>Shed Catalog Preview</span>
+      </a>
+      <nav class="nav-links" aria-label="Preview navigation">
+        <a href="./index.html">Shed overview</a>
+        <a href="#catalog">Packages</a>
+        <a href="#scope-note">Proof scope</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="eyebrow">Public-Projection Schema Preview · Offline</div>
+      <h1>Contract Coverage Explorer</h1>
+      <p>
+        This local preview reads the same <code>shed-catalog-snapshot</code> public-projection JSON format used by
+        the <code>shed catalog</code> CLI and read-only MCP adapter. Every package below is synthetic (<code>acme/*</code>)
+        for layout and accessibility checks only.
+      </p>
+      <dl class="meta-strip" id="snapshot-meta" aria-label="Snapshot metadata"></dl>
+    </section>
+
+    <section id="catalog" aria-label="Catalog packages">
+      <div class="controls">
+        <div class="search-wrap">
+          <input id="filter-input" type="search" aria-label="Filter synthetic packages" placeholder="Filter by package, capability, or function…">
+          <label class="check-label">
+            <input id="include-yanked" type="checkbox" checked>
+            Show yanked historical releases
+          </label>
+        </div>
+        <div class="toggle-group" role="group" aria-label="Preview view state">
+          <button type="button" class="toggle-btn" data-mode="normal" aria-pressed="true">Populated fixture</button>
+          <button type="button" class="toggle-btn" data-mode="incomplete" aria-pressed="false">Incomplete / unknown only</button>
+          <button type="button" class="toggle-btn" data-mode="empty" aria-pressed="false">Empty catalog state</button>
+        </div>
+      </div>
+
+      <div id="state-banner" aria-live="polite"></div>
+      <div id="package-list" class="pkg-list" aria-live="polite"></div>
+    </section>
+
+    <section id="scope-note" class="status-box" aria-label="Proof scope and trust root">
+      <h2>Proof scope &amp; deployment status</h2>
+      <p>
+        Structural and referential checks run offline; <code>origin_authenticated</code> is <code>false</code> because
+        external cryptographic origin verification (signed snapshot, TUF metadata, or transparency log) is not verified here.
+        No package badge certifies freedom from bugs outside its stated specifications.
+        Hosted MCP service is <strong>not live</strong>; query locally via <code>shed catalog contracts</code>,
+        <code>shed catalog gaps</code>, or <code>shed catalog compare-contracts</code>.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="inner">
+      <span>Shed local synthetic preview · <code>acme/*</code> fixture only</span>
+      <span>Zero network calls · Hosted MCP is not live</span>
+    </div>
+  </footer>
+
+  <script defer src="./preview.js"></script>
+</body>
+</html>

@@ -31,7 +31,7 @@ fn usage() -> &'static str {
   shed pack [--manifest-path <path>] [--root <publisher/name>]... --out-dir <dir> [--lockfile <path>] [--format text|toml|json]
   shed lock [--manifest-path <path>] [--root <publisher/name>]... --pack-dir <dir> --lockfile <path> [--check] [--format text|toml|json]
   shed sync --locked --lockfile <path> --pack-dir <dir> [--stage-dir <dir>] [--check] [--expected-rattle <sha>] [--expected-bazel <ver>] [--require-approved-contracts] [--format text|toml|json]
-  shed catalog <search|inspect|example|evidence|compare|plan|explain|corpus|export-snapshot|build-snapshot|validate-snapshot> [options]
+  shed catalog <search|inspect|example|evidence|compare|plan|explain|contracts|gaps|compare-contracts|corpus|export-snapshot|build-snapshot|validate-snapshot> [options]
   shed --help
 
 M0/M1 offline local-only CLI. init writes a new four-field Shed.toml and never overwrites; publish only previews (--dry-run). Plain verify is preflight only; verify --bazel runs locked offline Bazel verification without authorizing publication."
@@ -493,11 +493,12 @@ Listing requires maintainer consent, license and build checks, review and human 
 
 fn run_catalog(args: &[String]) -> ! {
     use shed::catalog::{
-        evaluate_compatibility_corpus, query_compare, query_evidence, query_example, query_explain,
-        query_inspect, query_plan, query_search, render_corpus_json, render_corpus_text,
-        render_query_response_json, render_query_response_text, render_snapshot_json,
-        CompareEndpoint, CompareQuery, EvidenceQuery, ExampleQuery, ExplainQuery, InspectQuery,
-        PlanQuery, QueryOutcome, SearchQuery,
+        evaluate_compatibility_corpus, query_compare, query_compare_contracts, query_contracts,
+        query_evidence, query_example, query_explain, query_gaps, query_inspect, query_plan,
+        query_search, render_corpus_json, render_corpus_text, render_query_response_json,
+        render_query_response_text, render_snapshot_json, CompareContractsQuery, CompareEndpoint,
+        CompareQuery, ContractsQuery, EvidenceQuery, ExampleQuery, ExplainQuery, GapsQuery,
+        InspectQuery, PlanQuery, QueryOutcome, SearchQuery,
     };
     use shed::catalog_fixtures::builtin_catalog_snapshot;
 
@@ -513,7 +514,10 @@ SUBCOMMANDS:\n\
   compare          Diff two releases (helper invalidation) or two implementations\n\
   plan             Compute a strict read-only dependency and build plan (allow_candidates=false)\n\
   explain          Explain why a package is blocked, untested, or divergent\n\
-  corpus           Run the 18-case compatibility corpus against the built-in snapshot\n\
+  contracts        Inspect contract coverage inventory and verbatim clauses for a release\n\
+  gaps             List missing postconditions, total-only functions, exclusions, and unknown exports\n\
+  compare-contracts  Compare contract coverage inventories between two releases\n\
+  corpus           Run the compatibility corpus (18 baseline + contract coverage cases)\n\
   export-snapshot  Print the canonical built-in fixture-demo snapshot JSON\n\
   build-snapshot   Build and validate a deterministic canonical snapshot from a file or directory\n\
   validate-snapshot  Strictly parse and validate a snapshot JSON file offline\n\n\
@@ -558,9 +562,24 @@ Example: shed catalog plan --package shed/xlsx --format json",
 Explain why a package is blocked, missing evidence, missing a checker, or divergent.\n\
 Example: shed catalog explain --package shed/xlsx --format json",
             ),
+            "contracts" => Some(
+                "Usage: shed catalog contracts [--snapshot <path>] --package <id> [--version <ver>] [--impl <id>] [--target <triple>] [--bucket <ensures_present|requires_only|neither|unresolved>] [--include-synthetic] [--limit <n>] [--cursor <c>] [--format json|text]\n\
+Inspect the contract coverage inventory for a release, including counts, completeness, and paginated verbatim clauses.\n\
+Example: shed catalog contracts --package demo/mini-report --version 0.1.0 --include-synthetic --format json",
+            ),
+            "gaps" => Some(
+                "Usage: shed catalog gaps [--snapshot <path>] --package <id> [--version <ver>] [--impl <id>] [--target <triple>] [--include-synthetic] [--limit <n>] [--cursor <c>] [--format json|text]\n\
+List concrete contract coverage gaps: missing postconditions, total-only functions, unknown exports, incomplete reasons, exclusions, and trust assumptions.\n\
+Example: shed catalog gaps --package demo/mini-report --version 0.1.1 --include-synthetic --format json",
+            ),
+            "compare-contracts" => Some(
+                "Usage: shed catalog compare-contracts [--snapshot <path>] --package <id> --from <v1> --to <v2> [--include-synthetic] [--limit <n>] [--cursor <c>] [--format json|text]\n\
+Compare contract coverage inventories between two releases of a package (textual diffs are never labeled formal weakening).\n\
+Example: shed catalog compare-contracts --package demo/mini-report --from 0.1.0 --to 0.1.1 --include-synthetic --format json",
+            ),
             "corpus" => Some(
                 "Usage: shed catalog corpus [--format json|text]\n\
-Evaluate the 18-case compatibility corpus against the built-in fixture-demo snapshot.\n\
+Evaluate the compatibility corpus (18 baseline + contract coverage cases) against the built-in fixture-demo snapshot.\n\
 Example: shed catalog corpus --format json",
             ),
             "export-snapshot" => Some(
@@ -883,6 +902,7 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
     let mut to_ver: Option<String> = None;
     let mut impl_a: Option<String> = None;
     let mut impl_b: Option<String> = None;
+    let mut bucket: Option<String> = None;
 
     let rest = &args[1..];
     let mut i = 0usize;
@@ -981,6 +1001,10 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
             }
             "--impl-b" => {
                 impl_b = Some(take_val("--impl-b", i));
+                i += 2;
+            }
+            "--bucket" => {
+                bucket = Some(take_val("--bucket", i));
                 i += 2;
             }
             other => {
@@ -1160,6 +1184,68 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
                     target_platform: target,
                     impl_id,
                     include_synthetic,
+                },
+            )
+        }
+        "contracts" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog contracts requires --package <id>");
+                process::exit(2);
+            };
+            query_contracts(
+                &snapshot,
+                &ContractsQuery {
+                    package_id: pkg,
+                    version,
+                    impl_id,
+                    target_platform: target,
+                    bucket,
+                    include_synthetic,
+                    limit,
+                    cursor,
+                },
+            )
+        }
+        "gaps" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog gaps requires --package <id>");
+                process::exit(2);
+            };
+            query_gaps(
+                &snapshot,
+                &GapsQuery {
+                    package_id: pkg,
+                    version,
+                    impl_id,
+                    target_platform: target,
+                    include_synthetic,
+                    limit,
+                    cursor,
+                },
+            )
+        }
+        "compare-contracts" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog compare-contracts requires --package <id>");
+                process::exit(2);
+            };
+            let Some(fv) = from_ver else {
+                eprintln!("error: catalog compare-contracts requires --from <ver>");
+                process::exit(2);
+            };
+            let Some(tv) = to_ver else {
+                eprintln!("error: catalog compare-contracts requires --to <ver>");
+                process::exit(2);
+            };
+            query_compare_contracts(
+                &snapshot,
+                &CompareContractsQuery {
+                    package_id: pkg,
+                    from_version: fv,
+                    to_version: tv,
+                    include_synthetic,
+                    limit,
+                    cursor,
                 },
             )
         }

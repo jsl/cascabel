@@ -1,7 +1,7 @@
 //! Stateless Streamable HTTP MCP server (`rmcp = "=3.16.0"`).
 //!
-//! Exposes exactly 7 read-only catalog tools with strict input validation,
-//! `#[serde(deny_unknown_fields)]`, zero sessions (`NeverSessionManager`),
+//! Exposes 10 read-only catalog tools (7 core + 3 additive contract coverage tools) with
+//! strict input validation, `#[serde(deny_unknown_fields)]`, zero sessions (`NeverSessionManager`),
 //! 16 KiB request body cap, 64 KiB response JSON cap, and Host/Origin enforcement.
 
 use std::sync::Arc;
@@ -30,8 +30,9 @@ use shed::catalog::{CatalogMode, QueryResponse};
 use tower_http::{set_header::SetResponseHeaderLayer, timeout::TimeoutLayer};
 
 use crate::queries::{
-    render_response_json, run_compare, run_evidence, run_example, run_explain, run_inspect,
-    run_plan, run_search, CompareParams, EvidenceParams, ExampleParams, ExplainParams,
+    render_response_json, run_compare, run_compare_contracts, run_contracts, run_evidence,
+    run_example, run_explain, run_gaps, run_inspect, run_plan, run_search, CompareContractsParams,
+    CompareParams, ContractsParams, EvidenceParams, ExampleParams, ExplainParams, GapsParams,
     InspectParams, PlanParams, SearchParams,
 };
 use crate::snapshot::LoadedSnapshot;
@@ -167,6 +168,63 @@ pub struct ExplainArgs {
     pub impl_id: Option<String>,
     /// Include synthetic/fixture packages and implementations (default: false, matching CLI).
     pub include_synthetic: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContractsArgs {
+    /// Catalog package ID (`namespace/name`).
+    pub package_id: String,
+    /// Optional exact SemVer release version.
+    pub version: Option<String>,
+    /// Optional exact implementation ID.
+    pub impl_id: Option<String>,
+    /// Optional exact target triple (never inherits across targets).
+    pub target_platform: Option<String>,
+    /// Optional bucket filter: ensures_present | requires_only | neither | unresolved.
+    pub bucket: Option<String>,
+    /// Include synthetic/fixture packages (default: false, matching CLI).
+    pub include_synthetic: Option<bool>,
+    /// Maximum functions per page (1..=25, default: 20).
+    pub limit: Option<u32>,
+    /// Opaque pagination cursor bound to snapshot and query filters.
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GapsArgs {
+    /// Catalog package ID (`namespace/name`).
+    pub package_id: String,
+    /// Optional exact SemVer release version.
+    pub version: Option<String>,
+    /// Optional exact implementation ID.
+    pub impl_id: Option<String>,
+    /// Optional exact target triple (never inherits across targets).
+    pub target_platform: Option<String>,
+    /// Include synthetic/fixture packages (default: false, matching CLI).
+    pub include_synthetic: Option<bool>,
+    /// Maximum gap functions per page (1..=25, default: 20).
+    pub limit: Option<u32>,
+    /// Opaque pagination cursor bound to snapshot and query filters.
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompareContractsArgs {
+    /// Catalog package ID (`namespace/name`).
+    pub package_id: String,
+    /// Base SemVer release version.
+    pub from_version: String,
+    /// Candidate SemVer release version.
+    pub to_version: String,
+    /// Include synthetic/fixture packages (default: false, matching CLI).
+    pub include_synthetic: Option<bool>,
+    /// Maximum diff entries per page (1..=25, default: 20).
+    pub limit: Option<u32>,
+    /// Opaque pagination cursor bound to snapshot and query filters.
+    pub cursor: Option<String>,
 }
 
 #[derive(Clone)]
@@ -356,6 +414,63 @@ impl ShedMcpServer {
             },
         );
         self.finish_tool("explain", started, out)
+    }
+
+    #[tool(name = "shed_contracts", description = "Inspect contract coverage inventory (`shed-contract-coverage-v1`) for a listed catalog release, including per-bucket counts, completeness, and paginated verbatim clauses. Unlisted and nonexistent IDs return identical not_found responses.")]
+    async fn shed_contracts(&self, Parameters(args): Parameters<ContractsArgs>) -> String {
+        let started = Instant::now();
+        let out = run_contracts(
+            &self.snapshot,
+            ContractsParams {
+                package_id: args.package_id,
+                version: args.version,
+                impl_id: args.impl_id,
+                target_platform: args.target_platform,
+                bucket: args.bucket,
+                include_synthetic: args.include_synthetic,
+                limit: args.limit,
+                cursor: args.cursor,
+            },
+        );
+        self.finish_tool("contracts", started, out)
+    }
+
+    #[tool(name = "shed_gaps", description = "List concrete contract coverage gaps for a listed release: functions lacking postconditions, total-only functions, unknown exports, incomplete reasons, exclusions, and explicit trust assumptions. Distinguishes complete, incomplete, unavailable, missing, mismatched, and stale.")]
+    async fn shed_gaps(&self, Parameters(args): Parameters<GapsArgs>) -> String {
+        let started = Instant::now();
+        let out = run_gaps(
+            &self.snapshot,
+            GapsParams {
+                package_id: args.package_id,
+                version: args.version,
+                impl_id: args.impl_id,
+                target_platform: args.target_platform,
+                include_synthetic: args.include_synthetic,
+                limit: args.limit,
+                cursor: args.cursor,
+            },
+        );
+        self.finish_tool("gaps", started, out)
+    }
+
+    #[tool(name = "shed_compare_contracts", description = "Compare contract coverage inventories between two releases of a listed package. Reports newly uncovered functions, removed postconditions, textual diffs (labeled contract_text_changed_needs_review, never formal weakening), alias shifts, and completeness changes.")]
+    async fn shed_compare_contracts(
+        &self,
+        Parameters(args): Parameters<CompareContractsArgs>,
+    ) -> String {
+        let started = Instant::now();
+        let out = run_compare_contracts(
+            &self.snapshot,
+            CompareContractsParams {
+                package_id: args.package_id,
+                from_version: args.from_version,
+                to_version: args.to_version,
+                include_synthetic: args.include_synthetic,
+                limit: args.limit,
+                cursor: args.cursor,
+            },
+        );
+        self.finish_tool("compare-contracts", started, out)
     }
 }
 

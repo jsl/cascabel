@@ -16,6 +16,7 @@ pub const CATALOG_QUERY_SCHEMA: u32 = 2;
 pub const CATALOG_QUERY_KIND: &str = "shed-catalog-query";
 pub const CORPUS_SCHEMA: u32 = 1;
 pub const CORPUS_KIND: &str = "shed-compatibility-corpus";
+pub const CONTRACT_COVERAGE_SCHEMA: &str = "shed-contract-coverage-v1";
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 20;
 pub const MAX_SEARCH_LIMIT: usize = 25;
@@ -307,6 +308,9 @@ pub enum QueryOperation {
     Compare,
     Plan,
     Explain,
+    Contracts,
+    Gaps,
+    CompareContracts,
 }
 
 impl QueryOperation {
@@ -319,6 +323,9 @@ impl QueryOperation {
             QueryOperation::Compare => "compare",
             QueryOperation::Plan => "plan",
             QueryOperation::Explain => "explain",
+            QueryOperation::Contracts => "contracts",
+            QueryOperation::Gaps => "gaps",
+            QueryOperation::CompareContracts => "compare-contracts",
         }
     }
 }
@@ -358,6 +365,12 @@ pub enum QueryReason {
     CheckerUnavailable,
     BehavioralDivergence,
     ReleaseUnavailable,
+    StaleCursor,
+    CoverageMissing,
+    CoverageIncomplete,
+    CoverageUnavailable,
+    CoverageMismatched,
+    CoverageStale,
 }
 
 impl QueryReason {
@@ -375,6 +388,12 @@ impl QueryReason {
             QueryReason::CheckerUnavailable => "checker_unavailable",
             QueryReason::BehavioralDivergence => "behavioral_divergence",
             QueryReason::ReleaseUnavailable => "release_unavailable",
+            QueryReason::StaleCursor => "stale_cursor",
+            QueryReason::CoverageMissing => "coverage_missing",
+            QueryReason::CoverageIncomplete => "coverage_incomplete",
+            QueryReason::CoverageUnavailable => "coverage_unavailable",
+            QueryReason::CoverageMismatched => "coverage_mismatched",
+            QueryReason::CoverageStale => "coverage_stale",
         }
     }
 }
@@ -1282,6 +1301,241 @@ impl EvidenceSummary {
     }
 }
 
+/// Completeness classification of a contract coverage scan (`shed-contract-coverage-v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanCompleteness {
+    Complete,
+    Incomplete,
+    Unavailable,
+}
+
+impl ScanCompleteness {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ScanCompleteness::Complete => "complete",
+            ScanCompleteness::Incomplete => "incomplete",
+            ScanCompleteness::Unavailable => "unavailable",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "complete" => Some(ScanCompleteness::Complete),
+            "incomplete" => Some(ScanCompleteness::Incomplete),
+            "unavailable" => Some(ScanCompleteness::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+/// Coverage bucket for a canonical reachable public function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractBucket {
+    EnsuresPresent,
+    RequiresOnly,
+    Neither,
+    Unresolved,
+}
+
+impl ContractBucket {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContractBucket::EnsuresPresent => "ensures_present",
+            ContractBucket::RequiresOnly => "requires_only",
+            ContractBucket::Neither => "neither",
+            ContractBucket::Unresolved => "unresolved",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "ensures_present" => Some(ContractBucket::EnsuresPresent),
+            "requires_only" => Some(ContractBucket::RequiresOnly),
+            "neither" => Some(ContractBucket::Neither),
+            "unresolved" => Some(ContractBucket::Unresolved),
+            _ => None,
+        }
+    }
+}
+
+/// Summary counts from a `shed-contract-coverage-v1` inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractCoverageCounts {
+    pub reachable_canonical_total: u32,
+    pub ensures_present: u32,
+    pub requires_only: u32,
+    pub neither: u32,
+    pub unresolved: u32,
+    pub defined_public_total: u32,
+    pub duplicate_export_aliases: u32,
+}
+
+impl ContractCoverageCounts {
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = JsonValue::obj();
+        m.insert(
+            "defined_public_total".into(),
+            JsonValue::UInt(self.defined_public_total as u64),
+        );
+        m.insert(
+            "duplicate_export_aliases".into(),
+            JsonValue::UInt(self.duplicate_export_aliases as u64),
+        );
+        m.insert(
+            "ensures_present".into(),
+            JsonValue::UInt(self.ensures_present as u64),
+        );
+        m.insert("neither".into(), JsonValue::UInt(self.neither as u64));
+        m.insert(
+            "reachable_canonical_total".into(),
+            JsonValue::UInt(self.reachable_canonical_total as u64),
+        );
+        m.insert(
+            "requires_only".into(),
+            JsonValue::UInt(self.requires_only as u64),
+        );
+        m.insert("unresolved".into(), JsonValue::UInt(self.unresolved as u64));
+        JsonValue::Obj(m)
+    }
+}
+
+/// Canonical reachable public function record within a `shed-contract-coverage-v1` inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractFunctionRecord {
+    pub canonical_id: String,
+    pub export_paths: Vec<String>,
+    pub file: String,
+    pub line: u32,
+    pub signature: String,
+    pub bucket: ContractBucket,
+    pub requires_clauses: Vec<String>,
+    pub ensures_clauses: Vec<String>,
+    pub totality: Option<String>,
+    pub type_invariants: Vec<String>,
+    pub explicit_trust: Vec<String>,
+    pub proof_status: String,
+    pub exclusions: Vec<String>,
+}
+
+impl ContractFunctionRecord {
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = JsonValue::obj();
+        m.insert("bucket".into(), JsonValue::from_str(self.bucket.as_str()));
+        m.insert(
+            "canonical_id".into(),
+            JsonValue::from_str(&self.canonical_id),
+        );
+        m.insert(
+            "ensures_clauses".into(),
+            JsonValue::str_array(&self.ensures_clauses),
+        );
+        m.insert("exclusions".into(), JsonValue::str_array(&self.exclusions));
+        m.insert(
+            "explicit_trust".into(),
+            JsonValue::str_array(&self.explicit_trust),
+        );
+        m.insert(
+            "export_paths".into(),
+            JsonValue::str_array(&self.export_paths),
+        );
+        m.insert("file".into(), JsonValue::from_str(&self.file));
+        m.insert("line".into(), JsonValue::UInt(self.line as u64));
+        m.insert(
+            "proof_status".into(),
+            JsonValue::from_str(&self.proof_status),
+        );
+        m.insert(
+            "requires_clauses".into(),
+            JsonValue::str_array(&self.requires_clauses),
+        );
+        m.insert("signature".into(), JsonValue::from_str(&self.signature));
+        m.insert("totality".into(), JsonValue::from_opt_str(&self.totality));
+        m.insert(
+            "type_invariants".into(),
+            JsonValue::str_array(&self.type_invariants),
+        );
+        JsonValue::Obj(m)
+    }
+}
+
+/// Optional typed contract coverage inventory attached to a `PackageRelease`.
+/// Modeled directly on `shed-contract-coverage-v1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractCoverage {
+    pub schema_version: String,
+    pub package: String,
+    pub crate_name: String,
+    pub release: String,
+    pub implementation: String,
+    pub target: String,
+    pub evidence_identity: String,
+    pub source_tree_sha256: String,
+    pub lock_sha256: Option<String>,
+    pub scan_completeness: ScanCompleteness,
+    pub known_denominators: bool,
+    pub known_empty_api: bool,
+    pub incomplete_reasons: Vec<String>,
+    pub unknown_exports: Vec<String>,
+    pub counts: ContractCoverageCounts,
+    pub functions: Vec<ContractFunctionRecord>,
+}
+
+impl ContractCoverage {
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = JsonValue::obj();
+        m.insert("counts".into(), self.counts.to_json());
+        m.insert("crate_name".into(), JsonValue::from_str(&self.crate_name));
+        m.insert(
+            "evidence_identity".into(),
+            JsonValue::from_str(&self.evidence_identity),
+        );
+        m.insert(
+            "functions".into(),
+            JsonValue::Arr(self.functions.iter().map(|f| f.to_json()).collect()),
+        );
+        m.insert(
+            "implementation".into(),
+            JsonValue::from_str(&self.implementation),
+        );
+        m.insert(
+            "incomplete_reasons".into(),
+            JsonValue::str_array(&self.incomplete_reasons),
+        );
+        m.insert(
+            "known_denominators".into(),
+            JsonValue::Bool(self.known_denominators),
+        );
+        m.insert(
+            "known_empty_api".into(),
+            JsonValue::Bool(self.known_empty_api),
+        );
+        m.insert(
+            "lock_sha256".into(),
+            JsonValue::from_opt_str(&self.lock_sha256),
+        );
+        m.insert("package".into(), JsonValue::from_str(&self.package));
+        m.insert("release".into(), JsonValue::from_str(&self.release));
+        m.insert(
+            "scan_completeness".into(),
+            JsonValue::from_str(self.scan_completeness.as_str()),
+        );
+        m.insert(
+            "schema_version".into(),
+            JsonValue::from_str(&self.schema_version),
+        );
+        m.insert(
+            "source_tree_sha256".into(),
+            JsonValue::from_str(&self.source_tree_sha256),
+        );
+        m.insert("target".into(), JsonValue::from_str(&self.target));
+        m.insert(
+            "unknown_exports".into(),
+            JsonValue::str_array(&self.unknown_exports),
+        );
+        JsonValue::Obj(m)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageRelease {
     pub package_id: String,
@@ -1314,6 +1568,7 @@ pub struct PackageRelease {
     pub evidence_summary: EvidenceSummary,
     pub implementations: Vec<ImplVerdictRecord>,
     pub blocker_refs: Vec<String>,
+    pub contract_coverage: Option<ContractCoverage>,
 }
 
 impl PackageRelease {
@@ -1391,6 +1646,9 @@ impl PackageRelease {
             JsonValue::str_array(&self.blocker_refs),
         );
         m.insert("capabilities".into(), self.capabilities.to_json());
+        if let Some(ref cov) = self.contract_coverage {
+            m.insert("contract_coverage".into(), cov.to_json());
+        }
         m.insert(
             "default_export".into(),
             JsonValue::from_opt_str(&self.default_export),
@@ -2623,6 +2881,14 @@ impl CatalogSnapshot {
             }
         }
 
+        // ---- Contract coverage validation (all modes; release binding & hygiene in PublicDeployed) ----
+        for pkg in &self.packages {
+            if let Some(ref cov) = pkg.contract_coverage {
+                let pkg_label = format!("{}@{}", pkg.package_id, pkg.version);
+                validate_contract_coverage(pkg, cov, &pkg_label, is_public, &ev_map)?;
+            }
+        }
+
         // ---- Closed Dependency & Export Graph validation (PublicDeployed) ----
         if is_public {
             for pkg in &self.packages {
@@ -3303,10 +3569,313 @@ fn not_found_response(snapshot: &CatalogSnapshot, op: QueryOperation) -> QueryRe
             kind: "check_catalog_id",
             target: None,
             requires_human: false,
-            summary: "Verify the package ID and version via catalog search; unlisted candidates and unknown packages are not directly readable.".to_string(),
+            summary: "No matching visible package release found in this catalog snapshot. Use catalog search to browse available packages.".to_string(),
         },
         data: JsonValue::Null,
     }
+}
+
+fn stale_cursor_response(snapshot: &CatalogSnapshot, op: QueryOperation) -> QueryResponse {
+    let mut data = JsonValue::obj();
+    data.insert(
+        "message".into(),
+        JsonValue::from_str(
+            "Pagination cursor is bound to a different catalog snapshot or query filter set.",
+        ),
+    );
+    QueryResponse {
+        schema: CATALOG_QUERY_SCHEMA,
+        kind: CATALOG_QUERY_KIND,
+        operation: op,
+        catalog_schema: snapshot.schema,
+        catalog_mode: snapshot.catalog_mode,
+        admission_authoritative: snapshot.catalog_mode.admission_authoritative(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        ok: false,
+        outcome: QueryOutcome::InvalidRequest,
+        reason: QueryReason::StaleCursor,
+        synthetic_included: false,
+        proof_scope: QueryProofScope::conservative(false),
+        next_action: QueryNextAction {
+            kind: "restart_pagination",
+            target: None,
+            requires_human: false,
+            summary: "Restart pagination from the first page without a cursor.".to_string(),
+        },
+        data: JsonValue::Obj(data),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CursorParseError {
+    Malformed,
+    Stale,
+}
+
+pub fn encode_bound_cursor(
+    snapshot: &CatalogSnapshot,
+    operation: QueryOperation,
+    query_fingerprint: &str,
+    offset: usize,
+) -> String {
+    let snap_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
+    let payload = format!("v1|{}|{}|{}", snap_sha, operation.as_str(), query_fingerprint);
+    let token_hash = &crate::sha256::sha256_hex(payload.as_bytes())[..16];
+    format!("v1:{token_hash}:{offset}")
+}
+
+fn decode_bound_cursor(
+    raw: Option<&str>,
+    snapshot: &CatalogSnapshot,
+    operation: QueryOperation,
+    query_fingerprint: &str,
+) -> Result<usize, CursorParseError> {
+    match raw {
+        None | Some("") => Ok(0),
+        Some(tok) => {
+            let Some(rest) = tok.strip_prefix("v1:") else {
+                return Err(CursorParseError::Malformed);
+            };
+            let Some((hash, offset_str)) = rest.split_once(':') else {
+                return Err(CursorParseError::Malformed);
+            };
+            if hash.len() != 16
+                || !hash
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                || offset_str.is_empty()
+                || !offset_str.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(CursorParseError::Malformed);
+            }
+            let Ok(offset) = offset_str.parse::<usize>() else {
+                return Err(CursorParseError::Malformed);
+            };
+            let snap_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
+            let payload = format!("v1|{}|{}|{}", snap_sha, operation.as_str(), query_fingerprint);
+            let expected_hash = &crate::sha256::sha256_hex(payload.as_bytes())[..16];
+            if hash != expected_hash {
+                return Err(CursorParseError::Stale);
+            }
+            Ok(offset)
+        }
+    }
+}
+
+fn validate_contract_coverage(
+    pkg: &PackageRelease,
+    cov: &ContractCoverage,
+    pkg_label: &str,
+    is_public: bool,
+    ev_map: &BTreeMap<&str, &EvidenceRecord>,
+) -> Result<(), String> {
+    if cov.schema_version != CONTRACT_COVERAGE_SCHEMA {
+        return Err(format!(
+            "package '{}' contract_coverage.schema_version must be '{}' (got '{}')",
+            pkg_label, CONTRACT_COVERAGE_SCHEMA, cov.schema_version
+        ));
+    }
+    let expected_known = cov.scan_completeness == ScanCompleteness::Complete;
+    if cov.known_denominators != expected_known {
+        return Err(format!(
+            "package '{}' contract_coverage.known_denominators ({}) must match scan_completeness=='complete' ({})",
+            pkg_label, cov.known_denominators, expected_known
+        ));
+    }
+    let expected_empty = cov.known_denominators && cov.counts.reachable_canonical_total == 0;
+    if cov.known_empty_api != expected_empty {
+        return Err(format!(
+            "package '{}' contract_coverage.known_empty_api ({}) inconsistent with known_denominators/total ({})",
+            pkg_label, cov.known_empty_api, expected_empty
+        ));
+    }
+    let bucket_sum = cov
+        .counts
+        .ensures_present
+        .saturating_add(cov.counts.requires_only)
+        .saturating_add(cov.counts.neither)
+        .saturating_add(cov.counts.unresolved);
+    if bucket_sum != cov.counts.reachable_canonical_total {
+        return Err(format!(
+            "package '{}' contract_coverage bucket counts sum ({}) != reachable_canonical_total ({})",
+            pkg_label, bucket_sum, cov.counts.reachable_canonical_total
+        ));
+    }
+    let mut seen_ids = BTreeSet::new();
+    let mut ensures_n = 0u32;
+    let mut req_n = 0u32;
+    let mut neither_n = 0u32;
+    let mut unresolved_n = 0u32;
+    for f in &cov.functions {
+        if f.canonical_id.trim().is_empty() {
+            return Err(format!(
+                "package '{}' contract_coverage function has empty canonical_id",
+                pkg_label
+            ));
+        }
+        if !seen_ids.insert(f.canonical_id.as_str()) {
+            return Err(format!(
+                "package '{}' contract_coverage has duplicate canonical_id '{}'",
+                pkg_label, f.canonical_id
+            ));
+        }
+        match f.bucket {
+            ContractBucket::EnsuresPresent => ensures_n += 1,
+            ContractBucket::RequiresOnly => req_n += 1,
+            ContractBucket::Neither => neither_n += 1,
+            ContractBucket::Unresolved => unresolved_n += 1,
+        }
+    }
+    if !cov.functions.is_empty() || cov.scan_completeness == ScanCompleteness::Complete {
+        if cov.functions.len() as u32 != cov.counts.reachable_canonical_total
+            || ensures_n != cov.counts.ensures_present
+            || req_n != cov.counts.requires_only
+            || neither_n != cov.counts.neither
+            || unresolved_n != cov.counts.unresolved
+        {
+            return Err(format!(
+                "package '{}' contract_coverage function list counts do not match declared counts",
+                pkg_label
+            ));
+        }
+    }
+
+    if is_public {
+        if cov.package != pkg.package_id {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.package '{}' does not match package_id",
+                pkg_label, cov.package
+            ));
+        }
+        if cov.release != pkg.version {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.release '{}' does not match version",
+                pkg_label, cov.release
+            ));
+        }
+        if !crate::sha256::is_valid_sha256_hex(&cov.source_tree_sha256) {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.source_tree_sha256 is not a valid SHA-256 hex digest",
+                pkg_label
+            ));
+        }
+        match pkg.source_pin.tree_sha256.as_deref() {
+            Some(pin_sha) if pin_sha == cov.source_tree_sha256 => {}
+            _ => {
+                return Err(format!(
+                    "public-deployed package '{}' contract_coverage.source_tree_sha256 does not match source_pin.tree_sha256",
+                    pkg_label
+                ));
+            }
+        }
+        if let Some(ref lock_sha) = cov.lock_sha256 {
+            if !crate::sha256::is_valid_sha256_hex(lock_sha) {
+                return Err(format!(
+                    "public-deployed package '{}' contract_coverage.lock_sha256 is not a valid SHA-256 hex digest",
+                    pkg_label
+                ));
+            }
+            if let Some(ref pin_lock) = pkg.source_pin.contract_lock_sha256 {
+                if pin_lock != lock_sha {
+                    return Err(format!(
+                        "public-deployed package '{}' contract_coverage.lock_sha256 does not match source_pin.contract_lock_sha256",
+                        pkg_label
+                    ));
+                }
+            }
+        }
+        if cov.evidence_identity.trim().is_empty() {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.evidence_identity must be non-empty",
+                pkg_label
+            ));
+        }
+        if !pkg
+            .evidence_summary
+            .evidence_refs
+            .iter()
+            .any(|r| r == &cov.evidence_identity)
+        {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.evidence_identity '{}' is not linked in evidence_summary.evidence_refs",
+                pkg_label, cov.evidence_identity
+            ));
+        }
+        let Some(ev_rec) = ev_map.get(cov.evidence_identity.as_str()) else {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.evidence_identity '{}' not found in evidence_records",
+                pkg_label, cov.evidence_identity
+            ));
+        };
+        if ev_rec.package_id != pkg.package_id
+            || ev_rec.version != pkg.version
+            || ev_rec.source_pin_tree_sha256 != cov.source_tree_sha256
+        {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.evidence_identity '{}' is bound to different release coordinates",
+                pkg_label, cov.evidence_identity
+            ));
+        }
+        if let Some(ref ev_target) = ev_rec.target_triple {
+            if ev_target != &cov.target {
+                return Err(format!(
+                    "public-deployed package '{}' contract_coverage.target '{}' does not match evidence record target '{}'",
+                    pkg_label, cov.target, ev_target
+                ));
+            }
+        }
+        for (field, val) in [
+            ("package", cov.package.as_str()),
+            ("crate_name", cov.crate_name.as_str()),
+            ("release", cov.release.as_str()),
+            ("implementation", cov.implementation.as_str()),
+            ("target", cov.target.as_str()),
+            ("evidence_identity", cov.evidence_identity.as_str()),
+        ] {
+            check_no_forbidden_public_str(
+                &format!("packages.{}.contract_coverage.{}", pkg_label, field),
+                val,
+            )?;
+        }
+        for s in &cov.incomplete_reasons {
+            check_no_forbidden_public_str(
+                &format!("packages.{}.contract_coverage.incomplete_reasons", pkg_label),
+                s,
+            )?;
+        }
+        for s in &cov.unknown_exports {
+            check_no_forbidden_public_str(
+                &format!("packages.{}.contract_coverage.unknown_exports", pkg_label),
+                s,
+            )?;
+        }
+        for f in &cov.functions {
+            let fctx = format!("packages.{}.contract_coverage.functions.{}", pkg_label, f.canonical_id);
+            for (field, val) in [
+                ("canonical_id", f.canonical_id.as_str()),
+                ("file", f.file.as_str()),
+                ("signature", f.signature.as_str()),
+                ("proof_status", f.proof_status.as_str()),
+            ] {
+                check_no_forbidden_public_str(&format!("{fctx}.{field}"), val)?;
+            }
+            if let Some(ref tot) = f.totality {
+                check_no_forbidden_public_str(&format!("{fctx}.totality"), tot)?;
+            }
+            for s in f
+                .export_paths
+                .iter()
+                .chain(f.requires_clauses.iter())
+                .chain(f.ensures_clauses.iter())
+                .chain(f.type_invariants.iter())
+                .chain(f.explicit_trust.iter())
+                .chain(f.exclusions.iter())
+            {
+                check_no_forbidden_public_str(&fctx, s)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn invalid_arg_response(
@@ -3540,24 +4109,32 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
         .limit
         .unwrap_or(DEFAULT_SEARCH_LIMIT)
         .clamp(1, MAX_SEARCH_LIMIT);
-    let offset: usize = match req.cursor.as_deref() {
-        None | Some("") => 0,
-        Some(raw) => match raw.strip_prefix("offset:").and_then(|n| n.parse::<usize>().ok()) {
-            Some(n) => n,
-            None => {
-                return invalid_arg_response(
-                    snapshot,
-                    QueryOperation::Search,
-                    "invalid cursor format".to_string(),
-                );
-            }
-        },
-    };
 
     let impl_id = req
         .impl_id
         .as_deref()
         .unwrap_or(snapshot.reference_impl_id.as_str());
+    let target = req.target_platform.as_deref().unwrap_or("x86_64-linux");
+    let query_fp = search_query_fingerprint(req, impl_id, target);
+    let offset: usize = match decode_bound_cursor(
+        req.cursor.as_deref(),
+        snapshot,
+        QueryOperation::Search,
+        &query_fp,
+    ) {
+        Ok(n) => n,
+        Err(CursorParseError::Stale) => {
+            return stale_cursor_response(snapshot, QueryOperation::Search);
+        }
+        Err(CursorParseError::Malformed) => {
+            return invalid_arg_response(
+                snapshot,
+                QueryOperation::Search,
+                "invalid cursor format".to_string(),
+            );
+        }
+    };
+
     if let Some(resp) = reject_if_synthetic_impl(
         snapshot,
         QueryOperation::Search,
@@ -3566,7 +4143,6 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
     ) {
         return resp;
     }
-    let target = req.target_platform.as_deref().unwrap_or("x86_64-linux");
 
     // STRICT: Only packages visible in snapshot.catalog_mode are visible to search.
     // Yanked/Unavailable releases are excluded from default recommendations for new locks
@@ -3685,6 +4261,7 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
                 impl_id,
                 target,
                 Some(cap),
+                &query_fp,
                 rejected_unsupported,
             );
         }
@@ -3828,7 +4405,24 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
         impl_id,
         target,
         None,
+        &query_fp,
         Vec::new(),
+    )
+}
+
+fn search_query_fingerprint(req: &SearchQuery, impl_id: &str, target: &str) -> String {
+    format!(
+        "q={}|cap={}|impl={}|target={}|synth={}|unavail={}",
+        req.query
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase(),
+        req.capability.as_deref().unwrap_or(""),
+        impl_id,
+        target,
+        req.include_synthetic,
+        req.include_unavailable,
     )
 }
 
@@ -3863,6 +4457,7 @@ fn build_search_ok(
     impl_id: &str,
     target: &str,
     capability: Option<&str>,
+    query_fp: &str,
     rejected_candidates: Vec<JsonValue>,
 ) -> QueryResponse {
     let total = matched.len();
@@ -3873,7 +4468,12 @@ fn build_search_ok(
         .copied()
         .collect();
     let next_cursor = if offset + page.len() < total {
-        Some(format!("offset:{}", offset + page.len()))
+        Some(encode_bound_cursor(
+            snapshot,
+            QueryOperation::Search,
+            query_fp,
+            offset + page.len(),
+        ))
     } else {
         None
     };
@@ -5441,7 +6041,1251 @@ pub fn query_explain(snapshot: &CatalogSnapshot, req: &ExplainQuery) -> QueryRes
 }
 
 // ============================================================================
-// Reusable 18-Case Compatibility Corpus
+// 8. query_contracts, 9. query_gaps, 10. query_compare_contracts (Additive v1)
+// ============================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct ContractsQuery {
+    pub package_id: String,
+    pub version: Option<String>,
+    pub impl_id: Option<String>,
+    pub target_platform: Option<String>,
+    pub bucket: Option<String>,
+    pub include_synthetic: bool,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GapsQuery {
+    pub package_id: String,
+    pub version: Option<String>,
+    pub impl_id: Option<String>,
+    pub target_platform: Option<String>,
+    pub include_synthetic: bool,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CompareContractsQuery {
+    pub package_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub include_synthetic: bool,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoverageStatus {
+    Complete,
+    Incomplete,
+    Unavailable,
+    Missing,
+    Mismatched,
+    Stale,
+}
+
+impl CoverageStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            CoverageStatus::Complete => "complete",
+            CoverageStatus::Incomplete => "incomplete",
+            CoverageStatus::Unavailable => "unavailable",
+            CoverageStatus::Missing => "missing",
+            CoverageStatus::Mismatched => "mismatched",
+            CoverageStatus::Stale => "stale",
+        }
+    }
+
+    fn reason(self) -> QueryReason {
+        match self {
+            CoverageStatus::Complete => QueryReason::Ok,
+            CoverageStatus::Incomplete => QueryReason::CoverageIncomplete,
+            CoverageStatus::Unavailable => QueryReason::CoverageUnavailable,
+            CoverageStatus::Missing => QueryReason::CoverageMissing,
+            CoverageStatus::Mismatched => QueryReason::CoverageMismatched,
+            CoverageStatus::Stale => QueryReason::CoverageStale,
+        }
+    }
+}
+
+fn evaluate_release_coverage_status<'a>(
+    pkg: &'a PackageRelease,
+    impl_filter: Option<&str>,
+    target_filter: Option<&str>,
+) -> (CoverageStatus, Option<&'a ContractCoverage>, &'static str) {
+    let Some(ref cov) = pkg.contract_coverage else {
+        return (
+            CoverageStatus::Missing,
+            None,
+            "No contract coverage inventory is attached to this release.",
+        );
+    };
+    if cov.package != pkg.package_id || cov.release != pkg.version {
+        return (
+            CoverageStatus::Mismatched,
+            Some(cov),
+            "Attached contract coverage package or release identity does not match this release.",
+        );
+    }
+    if let Some(ref pin_sha) = pkg.source_pin.tree_sha256 {
+        if *pin_sha != cov.source_tree_sha256 {
+            return (
+                CoverageStatus::Stale,
+                Some(cov),
+                "Attached contract coverage source_tree_sha256 does not match the release source pin.",
+            );
+        }
+    }
+    if let (Some(ref pin_lock), Some(ref cov_lock)) =
+        (&pkg.source_pin.contract_lock_sha256, &cov.lock_sha256)
+    {
+        if pin_lock != cov_lock {
+            return (
+                CoverageStatus::Stale,
+                Some(cov),
+                "Attached contract coverage lock_sha256 does not match the release contract lock pin.",
+            );
+        }
+    }
+    if let Some(target) = target_filter {
+        if cov.target != target {
+            return (
+                CoverageStatus::Missing,
+                None,
+                "No contract coverage inventory exists for the requested target platform.",
+            );
+        }
+    }
+    if let Some(imp) = impl_filter {
+        if cov.implementation != imp {
+            return (
+                CoverageStatus::Missing,
+                None,
+                "No contract coverage inventory exists for the requested implementation.",
+            );
+        }
+    }
+    match cov.scan_completeness {
+        ScanCompleteness::Unavailable => (
+            CoverageStatus::Unavailable,
+            Some(cov),
+            "Contract coverage scan is unavailable for this release.",
+        ),
+        ScanCompleteness::Incomplete => (
+            CoverageStatus::Incomplete,
+            Some(cov),
+            "Contract coverage scan is incomplete; counts and functions may omit unknown exports or unexpanded items.",
+        ),
+        ScanCompleteness::Complete => (
+            CoverageStatus::Complete,
+            Some(cov),
+            "Complete contract coverage inventory for this release.",
+        ),
+    }
+}
+
+fn coverage_blocked_response(
+    snapshot: &CatalogSnapshot,
+    op: QueryOperation,
+    pkg: &PackageRelease,
+    status: CoverageStatus,
+    cov: Option<&ContractCoverage>,
+    detail: &str,
+    target_filter: Option<&str>,
+    impl_filter: Option<&str>,
+) -> QueryResponse {
+    let mut data = JsonValue::obj();
+    data.insert("coverage_status".into(), JsonValue::from_str(status.as_str()));
+    data.insert("detail".into(), JsonValue::from_str(detail));
+    data.insert("package_id".into(), JsonValue::from_str(&pkg.package_id));
+    data.insert("version".into(), JsonValue::from_str(&pkg.version));
+    data.insert("impl_filter".into(), JsonValue::from_opt_str(&impl_filter.map(str::to_string)));
+    data.insert("target_filter".into(), JsonValue::from_opt_str(&target_filter.map(str::to_string)));
+    if let Some(c) = cov {
+        data.insert("counts".into(), c.counts.to_json());
+        data.insert("crate_name".into(), JsonValue::from_str(&c.crate_name));
+        data.insert(
+            "evidence_identity".into(),
+            JsonValue::from_str(&c.evidence_identity),
+        );
+        data.insert(
+            "implementation".into(),
+            JsonValue::from_str(&c.implementation),
+        );
+        data.insert(
+            "incomplete_reasons".into(),
+            JsonValue::str_array(&c.incomplete_reasons),
+        );
+        data.insert(
+            "known_denominators".into(),
+            JsonValue::Bool(c.known_denominators),
+        );
+        data.insert("known_empty_api".into(), JsonValue::Bool(c.known_empty_api));
+        data.insert(
+            "scan_completeness".into(),
+            JsonValue::from_str(c.scan_completeness.as_str()),
+        );
+        data.insert(
+            "schema_version".into(),
+            JsonValue::from_str(&c.schema_version),
+        );
+        data.insert(
+            "source_tree_sha256".into(),
+            JsonValue::from_str(&c.source_tree_sha256),
+        );
+        data.insert("target".into(), JsonValue::from_str(&c.target));
+        data.insert(
+            "unknown_exports".into(),
+            JsonValue::str_array(&c.unknown_exports),
+        );
+    }
+    let next_kind = match status {
+        CoverageStatus::Missing => "run_coverage_scan",
+        CoverageStatus::Stale | CoverageStatus::Mismatched => "refresh_coverage_inventory",
+        CoverageStatus::Unavailable => "check_implementation_support",
+        _ => "review_incomplete_coverage",
+    };
+    let reason = if status == CoverageStatus::Missing && target_filter.is_some() && pkg.contract_coverage.is_some() {
+        QueryReason::PlatformGap
+    } else {
+        status.reason()
+    };
+    QueryResponse {
+        schema: CATALOG_QUERY_SCHEMA,
+        kind: CATALOG_QUERY_KIND,
+        operation: op,
+        catalog_schema: snapshot.schema,
+        catalog_mode: snapshot.catalog_mode,
+        admission_authoritative: snapshot.catalog_mode.admission_authoritative(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        ok: false,
+        outcome: QueryOutcome::Blocked,
+        reason,
+        synthetic_included: pkg.synthetic,
+        proof_scope: QueryProofScope::conservative(false),
+        next_action: QueryNextAction {
+            kind: next_kind,
+            target: Some(format!("{}@{}", pkg.package_id, pkg.version)),
+            requires_human: matches!(status, CoverageStatus::Mismatched | CoverageStatus::Stale),
+            summary: detail.to_string(),
+        },
+        data: JsonValue::Obj(data),
+    }
+}
+
+pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> QueryResponse {
+    if let Err(e) = validate_catalog_id_syntax(&req.package_id) {
+        return invalid_arg_response(snapshot, QueryOperation::Contracts, e);
+    }
+    if let Some(ref v) = req.version {
+        if let Err(e) = validate_query_text(v, "version", 64) {
+            return invalid_arg_response(snapshot, QueryOperation::Contracts, e);
+        }
+    }
+    if let Some(ref i) = req.impl_id {
+        if let Err(e) = validate_query_text(i, "impl_id", 128) {
+            return invalid_arg_response(snapshot, QueryOperation::Contracts, e);
+        }
+    }
+    if let Some(ref t) = req.target_platform {
+        if let Err(e) = validate_query_text(t, "target_platform", 128) {
+            return invalid_arg_response(snapshot, QueryOperation::Contracts, e);
+        }
+    }
+    if let Some(ref c) = req.cursor {
+        if let Err(e) = validate_query_text(c, "cursor", MAX_CURSOR_BYTES) {
+            return invalid_arg_response(snapshot, QueryOperation::Contracts, e);
+        }
+    }
+    let bucket_filter = match req.bucket.as_deref() {
+        None | Some("") => None,
+        Some(raw) => match ContractBucket::parse(raw) {
+            Some(b) => Some(b),
+            None => {
+                return invalid_arg_response(
+                    snapshot,
+                    QueryOperation::Contracts,
+                    format!(
+                        "invalid bucket '{}' (expected ensures_present, requires_only, neither, or unresolved)",
+                        raw
+                    ),
+                );
+            }
+        },
+    };
+    let limit = req
+        .limit
+        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+        .clamp(1, MAX_SEARCH_LIMIT);
+    let fp = format!(
+        "pkg={}|ver={}|impl={}|target={}|bucket={}|synth={}",
+        req.package_id,
+        req.version.as_deref().unwrap_or(""),
+        req.impl_id.as_deref().unwrap_or(""),
+        req.target_platform.as_deref().unwrap_or(""),
+        bucket_filter.map(|b| b.as_str()).unwrap_or(""),
+        req.include_synthetic,
+    );
+    let offset = match decode_bound_cursor(
+        req.cursor.as_deref(),
+        snapshot,
+        QueryOperation::Contracts,
+        &fp,
+    ) {
+        Ok(n) => n,
+        Err(CursorParseError::Stale) => {
+            return stale_cursor_response(snapshot, QueryOperation::Contracts);
+        }
+        Err(CursorParseError::Malformed) => {
+            return invalid_arg_response(
+                snapshot,
+                QueryOperation::Contracts,
+                "invalid cursor format".to_string(),
+            );
+        }
+    };
+
+    let Some(pkg) = snapshot.find_listed_release_with_synthetic(
+        &req.package_id,
+        req.version.as_deref(),
+        req.include_synthetic,
+    ) else {
+        return not_found_response(snapshot, QueryOperation::Contracts);
+    };
+
+    let (status, cov_opt, detail) = evaluate_release_coverage_status(
+        pkg,
+        req.impl_id.as_deref(),
+        req.target_platform.as_deref(),
+    );
+    if matches!(
+        status,
+        CoverageStatus::Missing
+            | CoverageStatus::Mismatched
+            | CoverageStatus::Stale
+            | CoverageStatus::Unavailable
+    ) {
+        return coverage_blocked_response(
+            snapshot,
+            QueryOperation::Contracts,
+            pkg,
+            status,
+            cov_opt,
+            detail,
+            req.target_platform.as_deref(),
+            req.impl_id.as_deref(),
+        );
+    }
+
+    let cov = cov_opt.expect("coverage present for complete/incomplete");
+    let mut funcs: Vec<&ContractFunctionRecord> = cov
+        .functions
+        .iter()
+        .filter(|f| bucket_filter.is_none_or(|b| f.bucket == b))
+        .collect();
+    funcs.sort_by(|a, b| a.canonical_id.cmp(&b.canonical_id));
+    let total = funcs.len();
+    let page: Vec<&ContractFunctionRecord> = funcs.into_iter().skip(offset).take(limit).collect();
+    let next_cursor = if offset + page.len() < total {
+        Some(encode_bound_cursor(
+            snapshot,
+            QueryOperation::Contracts,
+            &fp,
+            offset + page.len(),
+        ))
+    } else {
+        None
+    };
+
+    let mut data = JsonValue::obj();
+    data.insert(
+        "bucket_filter".into(),
+        JsonValue::from_opt_str(&bucket_filter.map(|b| b.as_str().to_string())),
+    );
+    data.insert("counts".into(), cov.counts.to_json());
+    data.insert("coverage_status".into(), JsonValue::from_str(status.as_str()));
+    data.insert("crate_name".into(), JsonValue::from_str(&cov.crate_name));
+    data.insert(
+        "evidence_identity".into(),
+        JsonValue::from_str(&cov.evidence_identity),
+    );
+    data.insert(
+        "functions".into(),
+        JsonValue::Arr(page.iter().map(|f| f.to_json()).collect()),
+    );
+    data.insert(
+        "implementation".into(),
+        JsonValue::from_str(&cov.implementation),
+    );
+    data.insert(
+        "incomplete_reasons".into(),
+        JsonValue::str_array(&cov.incomplete_reasons),
+    );
+    data.insert(
+        "known_denominators".into(),
+        JsonValue::Bool(cov.known_denominators),
+    );
+    data.insert("known_empty_api".into(), JsonValue::Bool(cov.known_empty_api));
+    data.insert("lock_sha256".into(), JsonValue::from_opt_str(&cov.lock_sha256));
+    data.insert("next_cursor".into(), JsonValue::from_opt_str(&next_cursor));
+    data.insert("package_id".into(), JsonValue::from_str(&pkg.package_id));
+    data.insert(
+        "scan_completeness".into(),
+        JsonValue::from_str(cov.scan_completeness.as_str()),
+    );
+    data.insert(
+        "schema_version".into(),
+        JsonValue::from_str(&cov.schema_version),
+    );
+    data.insert(
+        "source_tree_sha256".into(),
+        JsonValue::from_str(&cov.source_tree_sha256),
+    );
+    data.insert("target".into(), JsonValue::from_str(&cov.target));
+    data.insert("total_matched".into(), JsonValue::UInt(total as u64));
+    data.insert(
+        "unknown_exports".into(),
+        JsonValue::str_array(&cov.unknown_exports),
+    );
+    data.insert("version".into(), JsonValue::from_str(&pkg.version));
+
+    let next_action = if status == CoverageStatus::Incomplete {
+        QueryNextAction {
+            kind: "review_incomplete_coverage",
+            target: Some(format!("{}@{}", pkg.package_id, pkg.version)),
+            requires_human: true,
+            summary: "Scan is incomplete; inspect unknown_exports and incomplete_reasons before treating denominators as complete.".to_string(),
+        }
+    } else {
+        QueryNextAction {
+            kind: "inspect_gaps",
+            target: Some(format!("{}@{}", pkg.package_id, pkg.version)),
+            requires_human: false,
+            summary: "Run catalog gaps to list functions lacking postconditions, total-only items, exclusions, and trust assumptions.".to_string(),
+        }
+    };
+
+    QueryResponse {
+        schema: CATALOG_QUERY_SCHEMA,
+        kind: CATALOG_QUERY_KIND,
+        operation: QueryOperation::Contracts,
+        catalog_schema: snapshot.schema,
+        catalog_mode: snapshot.catalog_mode,
+        admission_authoritative: snapshot.catalog_mode.admission_authoritative(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        ok: true,
+        outcome: QueryOutcome::Ok,
+        reason: status.reason(),
+        synthetic_included: pkg.synthetic,
+        proof_scope: QueryProofScope::conservative(false),
+        next_action,
+        data: JsonValue::Obj(data),
+    }
+}
+
+pub fn query_gaps(snapshot: &CatalogSnapshot, req: &GapsQuery) -> QueryResponse {
+    if let Err(e) = validate_catalog_id_syntax(&req.package_id) {
+        return invalid_arg_response(snapshot, QueryOperation::Gaps, e);
+    }
+    if let Some(ref v) = req.version {
+        if let Err(e) = validate_query_text(v, "version", 64) {
+            return invalid_arg_response(snapshot, QueryOperation::Gaps, e);
+        }
+    }
+    if let Some(ref i) = req.impl_id {
+        if let Err(e) = validate_query_text(i, "impl_id", 128) {
+            return invalid_arg_response(snapshot, QueryOperation::Gaps, e);
+        }
+    }
+    if let Some(ref t) = req.target_platform {
+        if let Err(e) = validate_query_text(t, "target_platform", 128) {
+            return invalid_arg_response(snapshot, QueryOperation::Gaps, e);
+        }
+    }
+    if let Some(ref c) = req.cursor {
+        if let Err(e) = validate_query_text(c, "cursor", MAX_CURSOR_BYTES) {
+            return invalid_arg_response(snapshot, QueryOperation::Gaps, e);
+        }
+    }
+    let limit = req
+        .limit
+        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+        .clamp(1, MAX_SEARCH_LIMIT);
+    let fp = format!(
+        "pkg={}|ver={}|impl={}|target={}|synth={}",
+        req.package_id,
+        req.version.as_deref().unwrap_or(""),
+        req.impl_id.as_deref().unwrap_or(""),
+        req.target_platform.as_deref().unwrap_or(""),
+        req.include_synthetic,
+    );
+    let offset = match decode_bound_cursor(
+        req.cursor.as_deref(),
+        snapshot,
+        QueryOperation::Gaps,
+        &fp,
+    ) {
+        Ok(n) => n,
+        Err(CursorParseError::Stale) => {
+            return stale_cursor_response(snapshot, QueryOperation::Gaps);
+        }
+        Err(CursorParseError::Malformed) => {
+            return invalid_arg_response(
+                snapshot,
+                QueryOperation::Gaps,
+                "invalid cursor format".to_string(),
+            );
+        }
+    };
+
+    let Some(pkg) = snapshot.find_listed_release_with_synthetic(
+        &req.package_id,
+        req.version.as_deref(),
+        req.include_synthetic,
+    ) else {
+        return not_found_response(snapshot, QueryOperation::Gaps);
+    };
+
+    let (status, cov_opt, detail) = evaluate_release_coverage_status(
+        pkg,
+        req.impl_id.as_deref(),
+        req.target_platform.as_deref(),
+    );
+    if matches!(
+        status,
+        CoverageStatus::Missing
+            | CoverageStatus::Mismatched
+            | CoverageStatus::Stale
+            | CoverageStatus::Unavailable
+    ) {
+        return coverage_blocked_response(
+            snapshot,
+            QueryOperation::Gaps,
+            pkg,
+            status,
+            cov_opt,
+            detail,
+            req.target_platform.as_deref(),
+            req.impl_id.as_deref(),
+        );
+    }
+
+    let cov = cov_opt.expect("coverage present for complete/incomplete");
+    let mut missing_post_n = 0u64;
+    let mut total_only_n = 0u64;
+    let mut exclusion_n = 0u64;
+    let mut trust_n = 0u64;
+
+    let mut gap_rows: Vec<(&ContractFunctionRecord, Vec<&'static str>)> = Vec::new();
+    let mut sorted_fns: Vec<&ContractFunctionRecord> = cov.functions.iter().collect();
+    sorted_fns.sort_by(|a, b| a.canonical_id.cmp(&b.canonical_id));
+    for f in sorted_fns {
+        let mut kinds = Vec::new();
+        match f.bucket {
+            ContractBucket::RequiresOnly | ContractBucket::Neither => {
+                kinds.push("missing_postcondition");
+                missing_post_n += 1;
+            }
+            ContractBucket::Unresolved => {
+                kinds.push("unresolved_function");
+                missing_post_n += 1;
+            }
+            ContractBucket::EnsuresPresent => {}
+        }
+        if f.totality.as_deref() == Some("total") && f.ensures_clauses.is_empty() {
+            kinds.push("total_only_without_ensures");
+            total_only_n += 1;
+        }
+        if !f.exclusions.is_empty() {
+            kinds.push("explicit_exclusion");
+            exclusion_n += 1;
+        }
+        if !f.explicit_trust.is_empty() {
+            kinds.push("explicit_trust_assumption");
+            trust_n += 1;
+        }
+        if !kinds.is_empty() {
+            gap_rows.push((f, kinds));
+        }
+    }
+
+    let total = gap_rows.len();
+    let page: Vec<(&ContractFunctionRecord, Vec<&'static str>)> =
+        gap_rows.into_iter().skip(offset).take(limit).collect();
+    let next_cursor = if offset + page.len() < total {
+        Some(encode_bound_cursor(
+            snapshot,
+            QueryOperation::Gaps,
+            &fp,
+            offset + page.len(),
+        ))
+    } else {
+        None
+    };
+
+    let gap_functions_json: Vec<JsonValue> = page
+        .into_iter()
+        .map(|(f, kinds)| {
+            let mut m = JsonValue::obj();
+            m.insert("bucket".into(), JsonValue::from_str(f.bucket.as_str()));
+            m.insert("canonical_id".into(), JsonValue::from_str(&f.canonical_id));
+            m.insert(
+                "ensures_clauses".into(),
+                JsonValue::str_array(&f.ensures_clauses),
+            );
+            m.insert("exclusions".into(), JsonValue::str_array(&f.exclusions));
+            m.insert(
+                "explicit_trust".into(),
+                JsonValue::str_array(&f.explicit_trust),
+            );
+            m.insert(
+                "export_paths".into(),
+                JsonValue::str_array(&f.export_paths),
+            );
+            m.insert("file".into(), JsonValue::from_str(&f.file));
+            m.insert(
+                "gap_kinds".into(),
+                JsonValue::Arr(kinds.into_iter().map(JsonValue::from_str).collect()),
+            );
+            m.insert("line".into(), JsonValue::UInt(f.line as u64));
+            m.insert("proof_status".into(), JsonValue::from_str(&f.proof_status));
+            m.insert(
+                "requires_clauses".into(),
+                JsonValue::str_array(&f.requires_clauses),
+            );
+            m.insert("signature".into(), JsonValue::from_str(&f.signature));
+            m.insert("totality".into(), JsonValue::from_opt_str(&f.totality));
+            JsonValue::Obj(m)
+        })
+        .collect();
+
+    let mut summary = JsonValue::obj();
+    summary.insert(
+        "explicit_exclusion_count".into(),
+        JsonValue::UInt(exclusion_n),
+    );
+    summary.insert("explicit_trust_count".into(), JsonValue::UInt(trust_n));
+    summary.insert(
+        "incomplete_reason_count".into(),
+        JsonValue::UInt(cov.incomplete_reasons.len() as u64),
+    );
+    summary.insert(
+        "missing_postcondition_count".into(),
+        JsonValue::UInt(missing_post_n),
+    );
+    summary.insert(
+        "total_only_without_ensures_count".into(),
+        JsonValue::UInt(total_only_n),
+    );
+    summary.insert(
+        "unknown_export_count".into(),
+        JsonValue::UInt(cov.unknown_exports.len() as u64),
+    );
+
+    let mut data = JsonValue::obj();
+    data.insert("counts".into(), cov.counts.to_json());
+    data.insert("coverage_status".into(), JsonValue::from_str(status.as_str()));
+    data.insert(
+        "evidence_identity".into(),
+        JsonValue::from_str(&cov.evidence_identity),
+    );
+    data.insert("gap_functions".into(), JsonValue::Arr(gap_functions_json));
+    data.insert("gap_summary".into(), JsonValue::Obj(summary));
+    data.insert(
+        "incomplete_reasons".into(),
+        JsonValue::str_array(&cov.incomplete_reasons),
+    );
+    data.insert(
+        "known_denominators".into(),
+        JsonValue::Bool(cov.known_denominators),
+    );
+    data.insert("next_cursor".into(), JsonValue::from_opt_str(&next_cursor));
+    data.insert("package_id".into(), JsonValue::from_str(&pkg.package_id));
+    data.insert(
+        "scan_completeness".into(),
+        JsonValue::from_str(cov.scan_completeness.as_str()),
+    );
+    data.insert(
+        "source_tree_sha256".into(),
+        JsonValue::from_str(&cov.source_tree_sha256),
+    );
+    data.insert("target".into(), JsonValue::from_str(&cov.target));
+    data.insert("total_gap_functions".into(), JsonValue::UInt(total as u64));
+    data.insert(
+        "unknown_exports".into(),
+        JsonValue::str_array(&cov.unknown_exports),
+    );
+    data.insert("version".into(), JsonValue::from_str(&pkg.version));
+
+    let next_action = if status == CoverageStatus::Incomplete {
+        QueryNextAction {
+            kind: "resolve_incomplete_scan",
+            target: Some(format!("{}@{}", pkg.package_id, pkg.version)),
+            requires_human: true,
+            summary: "Resolve incomplete_reasons and unknown_exports before treating the remaining gap list as exhaustive.".to_string(),
+        }
+    } else if total > 0 {
+        QueryNextAction {
+            kind: "review_contract_gaps",
+            target: Some(format!("{}@{}", pkg.package_id, pkg.version)),
+            requires_human: true,
+            summary: "Review functions lacking postconditions, total-only items, exclusions, and explicit trust assumptions.".to_string(),
+        }
+    } else {
+        QueryNextAction {
+            kind: "none",
+            target: Some(format!("{}@{}", pkg.package_id, pkg.version)),
+            requires_human: false,
+            summary: "No contract gaps reported in this complete inventory (does not certify absence of bugs outside stated specs).".to_string(),
+        }
+    };
+
+    QueryResponse {
+        schema: CATALOG_QUERY_SCHEMA,
+        kind: CATALOG_QUERY_KIND,
+        operation: QueryOperation::Gaps,
+        catalog_schema: snapshot.schema,
+        catalog_mode: snapshot.catalog_mode,
+        admission_authoritative: snapshot.catalog_mode.admission_authoritative(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        ok: true,
+        outcome: QueryOutcome::Ok,
+        reason: status.reason(),
+        synthetic_included: pkg.synthetic,
+        proof_scope: QueryProofScope::conservative(false),
+        next_action,
+        data: JsonValue::Obj(data),
+    }
+}
+
+pub fn query_compare_contracts(
+    snapshot: &CatalogSnapshot,
+    req: &CompareContractsQuery,
+) -> QueryResponse {
+    if let Err(e) = validate_catalog_id_syntax(&req.package_id) {
+        return invalid_arg_response(snapshot, QueryOperation::CompareContracts, e);
+    }
+    if let Err(e) = validate_query_text(&req.from_version, "from_version", 64) {
+        return invalid_arg_response(snapshot, QueryOperation::CompareContracts, e);
+    }
+    if let Err(e) = validate_query_text(&req.to_version, "to_version", 64) {
+        return invalid_arg_response(snapshot, QueryOperation::CompareContracts, e);
+    }
+    if let Some(ref c) = req.cursor {
+        if let Err(e) = validate_query_text(c, "cursor", MAX_CURSOR_BYTES) {
+            return invalid_arg_response(snapshot, QueryOperation::CompareContracts, e);
+        }
+    }
+    let limit = req
+        .limit
+        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+        .clamp(1, MAX_SEARCH_LIMIT);
+    let fp = format!(
+        "pkg={}|from={}|to={}|synth={}",
+        req.package_id, req.from_version, req.to_version, req.include_synthetic,
+    );
+    let offset = match decode_bound_cursor(
+        req.cursor.as_deref(),
+        snapshot,
+        QueryOperation::CompareContracts,
+        &fp,
+    ) {
+        Ok(n) => n,
+        Err(CursorParseError::Stale) => {
+            return stale_cursor_response(snapshot, QueryOperation::CompareContracts);
+        }
+        Err(CursorParseError::Malformed) => {
+            return invalid_arg_response(
+                snapshot,
+                QueryOperation::CompareContracts,
+                "invalid cursor format".to_string(),
+            );
+        }
+    };
+
+    let Some(from_pkg) = snapshot.find_listed_release_with_synthetic(
+        &req.package_id,
+        Some(&req.from_version),
+        req.include_synthetic,
+    ) else {
+        return not_found_response(snapshot, QueryOperation::CompareContracts);
+    };
+    let Some(to_pkg) = snapshot.find_listed_release_with_synthetic(
+        &req.package_id,
+        Some(&req.to_version),
+        req.include_synthetic,
+    ) else {
+        return not_found_response(snapshot, QueryOperation::CompareContracts);
+    };
+
+    let (from_status, from_cov_opt, from_detail) =
+        evaluate_release_coverage_status(from_pkg, None, None);
+    let (to_status, to_cov_opt, to_detail) = evaluate_release_coverage_status(to_pkg, None, None);
+
+    let is_blocked = |s: CoverageStatus| {
+        matches!(
+            s,
+            CoverageStatus::Missing
+                | CoverageStatus::Mismatched
+                | CoverageStatus::Stale
+                | CoverageStatus::Unavailable
+        )
+    };
+    if is_blocked(from_status) || is_blocked(to_status) {
+        let primary_status = if is_blocked(from_status) {
+            from_status
+        } else {
+            to_status
+        };
+        let mut data = JsonValue::obj();
+        data.insert(
+            "from_coverage_status".into(),
+            JsonValue::from_str(from_status.as_str()),
+        );
+        data.insert("from_detail".into(), JsonValue::from_str(from_detail));
+        data.insert("from_version".into(), JsonValue::from_str(&from_pkg.version));
+        data.insert("package_id".into(), JsonValue::from_str(&req.package_id));
+        data.insert(
+            "to_coverage_status".into(),
+            JsonValue::from_str(to_status.as_str()),
+        );
+        data.insert("to_detail".into(), JsonValue::from_str(to_detail));
+        data.insert("to_version".into(), JsonValue::from_str(&to_pkg.version));
+        return QueryResponse {
+            schema: CATALOG_QUERY_SCHEMA,
+            kind: CATALOG_QUERY_KIND,
+            operation: QueryOperation::CompareContracts,
+            catalog_schema: snapshot.schema,
+            catalog_mode: snapshot.catalog_mode,
+            admission_authoritative: snapshot.catalog_mode.admission_authoritative(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            ok: false,
+            outcome: QueryOutcome::Blocked,
+            reason: primary_status.reason(),
+            synthetic_included: from_pkg.synthetic || to_pkg.synthetic,
+            proof_scope: QueryProofScope::conservative(false),
+            next_action: QueryNextAction {
+                kind: "refresh_coverage_inventory",
+                target: Some(req.package_id.clone()),
+                requires_human: true,
+                summary: "Both releases must have comparable contract coverage inventories (complete or explicitly incomplete).".to_string(),
+            },
+            data: JsonValue::Obj(data),
+        };
+    }
+
+    let from_cov = from_cov_opt.expect("from coverage present");
+    let to_cov = to_cov_opt.expect("to coverage present");
+
+    let mut changes: Vec<JsonValue> = Vec::new();
+    let mut needs_review_count = 0u64;
+    let mut newly_uncovered_count = 0u64;
+    let mut post_removed_count = 0u64;
+    let mut text_changed_count = 0u64;
+    let mut alias_changed_count = 0u64;
+    let mut trust_shifted_count = 0u64;
+    let mut totality_shifted_count = 0u64;
+    let mut proof_shifted_count = 0u64;
+
+    let mut push_change = |cid: &str,
+                           kind: &str,
+                           needs_review: bool,
+                           details: String,
+                           from_bucket: Option<&str>,
+                           to_bucket: Option<&str>| {
+        if needs_review {
+            needs_review_count += 1;
+        }
+        let mut cm = JsonValue::obj();
+        cm.insert("canonical_id".into(), JsonValue::from_str(cid));
+        cm.insert("change_kind".into(), JsonValue::from_str(kind));
+        cm.insert("details".into(), JsonValue::from_str(&details));
+        cm.insert(
+            "from_bucket".into(),
+            JsonValue::from_opt_str(&from_bucket.map(str::to_string)),
+        );
+        cm.insert("needs_review".into(), JsonValue::Bool(needs_review));
+        cm.insert(
+            "to_bucket".into(),
+            JsonValue::from_opt_str(&to_bucket.map(str::to_string)),
+        );
+        changes.push(JsonValue::Obj(cm));
+    };
+
+    if from_cov.scan_completeness != to_cov.scan_completeness {
+        push_change(
+            "(crate)",
+            "scan_completeness_changed",
+            to_cov.scan_completeness != ScanCompleteness::Complete,
+            format!(
+                "scan_completeness changed: {} -> {}",
+                from_cov.scan_completeness.as_str(),
+                to_cov.scan_completeness.as_str()
+            ),
+            None,
+            None,
+        );
+    }
+    if from_cov.unknown_exports != to_cov.unknown_exports {
+        push_change(
+            "(crate)",
+            "unknown_exports_changed",
+            !to_cov.unknown_exports.is_empty(),
+            format!(
+                "unknown_exports changed: {} -> {}",
+                from_cov.unknown_exports.len(),
+                to_cov.unknown_exports.len()
+            ),
+            None,
+            None,
+        );
+    }
+
+    let from_map: BTreeMap<&str, &ContractFunctionRecord> = from_cov
+        .functions
+        .iter()
+        .map(|f| (f.canonical_id.as_str(), f))
+        .collect();
+    let to_map: BTreeMap<&str, &ContractFunctionRecord> = to_cov
+        .functions
+        .iter()
+        .map(|f| (f.canonical_id.as_str(), f))
+        .collect();
+    let mut all_ids: BTreeSet<&str> = BTreeSet::new();
+    all_ids.extend(from_map.keys().copied());
+    all_ids.extend(to_map.keys().copied());
+
+    for cid in all_ids {
+        match (from_map.get(cid).copied(), to_map.get(cid).copied()) {
+            (None, Some(tf)) => {
+                push_change(
+                    cid,
+                    "public_function_added",
+                    false,
+                    format!("added reachable public function (bucket={})", tf.bucket.as_str()),
+                    None,
+                    Some(tf.bucket.as_str()),
+                );
+                if tf.bucket != ContractBucket::EnsuresPresent {
+                    newly_uncovered_count += 1;
+                    push_change(
+                        cid,
+                        "newly_uncovered_function",
+                        true,
+                        format!(
+                            "newly added public function has bucket '{}' (no ensures clause)",
+                            tf.bucket.as_str()
+                        ),
+                        None,
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+            }
+            (Some(ff), None) => {
+                push_change(
+                    cid,
+                    "public_function_removed",
+                    true,
+                    format!(
+                        "removed reachable public function (was bucket={})",
+                        ff.bucket.as_str()
+                    ),
+                    Some(ff.bucket.as_str()),
+                    None,
+                );
+            }
+            (Some(ff), Some(tf)) => {
+                if ff.signature != tf.signature {
+                    push_change(
+                        cid,
+                        "signature_changed",
+                        true,
+                        format!("signature changed: `{}` -> `{}`", ff.signature, tf.signature),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                if ff.export_paths != tf.export_paths {
+                    alias_changed_count += 1;
+                    push_change(
+                        cid,
+                        "export_paths_changed",
+                        true,
+                        format!(
+                            "export paths changed: {:?} -> {:?}",
+                            ff.export_paths, tf.export_paths
+                        ),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                if ff.bucket == ContractBucket::EnsuresPresent
+                    && tf.bucket != ContractBucket::EnsuresPresent
+                {
+                    post_removed_count += 1;
+                    push_change(
+                        cid,
+                        "postcondition_removed",
+                        true,
+                        format!(
+                            "postcondition removed: bucket '{}' -> '{}' ({} ensures removed)",
+                            ff.bucket.as_str(),
+                            tf.bucket.as_str(),
+                            ff.ensures_clauses.len()
+                        ),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                } else if ff.bucket != ContractBucket::EnsuresPresent
+                    && tf.bucket == ContractBucket::EnsuresPresent
+                {
+                    push_change(
+                        cid,
+                        "postcondition_added",
+                        false,
+                        format!(
+                            "postcondition added: bucket '{}' -> '{}' ({} ensures added)",
+                            ff.bucket.as_str(),
+                            tf.bucket.as_str(),
+                            tf.ensures_clauses.len()
+                        ),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                } else if ff.ensures_clauses != tf.ensures_clauses {
+                    text_changed_count += 1;
+                    if tf.ensures_clauses.len() < ff.ensures_clauses.len() {
+                        post_removed_count += 1;
+                        push_change(
+                            cid,
+                            "postcondition_removed",
+                            true,
+                            format!(
+                                "fewer ensures clauses: {} -> {}",
+                                ff.ensures_clauses.len(),
+                                tf.ensures_clauses.len()
+                            ),
+                            Some(ff.bucket.as_str()),
+                            Some(tf.bucket.as_str()),
+                        );
+                    }
+                    push_change(
+                        cid,
+                        "contract_text_changed_needs_review",
+                        true,
+                        "ensures clause text changed (textual difference only; manual/proof review required)".to_string(),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                if ff.requires_clauses != tf.requires_clauses {
+                    text_changed_count += 1;
+                    push_change(
+                        cid,
+                        "contract_text_changed_needs_review",
+                        true,
+                        "requires clause text changed (textual difference only; manual/proof review required)".to_string(),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                if ff.type_invariants != tf.type_invariants {
+                    text_changed_count += 1;
+                    push_change(
+                        cid,
+                        "contract_text_changed_needs_review",
+                        true,
+                        "linked type invariants changed (textual difference only; manual/proof review required)".to_string(),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                if ff.totality != tf.totality {
+                    totality_shifted_count += 1;
+                    push_change(
+                        cid,
+                        "totality_changed",
+                        tf.totality.as_deref() != Some("total"),
+                        format!(
+                            "totality changed: {:?} -> {:?}",
+                            ff.totality, tf.totality
+                        ),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                let f_trust: BTreeSet<&str> = ff.explicit_trust.iter().map(String::as_str).collect();
+                let t_trust: BTreeSet<&str> = tf.explicit_trust.iter().map(String::as_str).collect();
+                let added_trust: Vec<&str> = t_trust.difference(&f_trust).copied().collect();
+                let removed_trust: Vec<&str> = f_trust.difference(&t_trust).copied().collect();
+                if !added_trust.is_empty() {
+                    trust_shifted_count += 1;
+                    push_change(
+                        cid,
+                        "trust_assumption_added",
+                        true,
+                        format!("new trust assumption(s): {}", added_trust.join(", ")),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                if !removed_trust.is_empty() {
+                    trust_shifted_count += 1;
+                    push_change(
+                        cid,
+                        "trust_assumption_removed",
+                        false,
+                        format!("removed trust assumption(s): {}", removed_trust.join(", ")),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+                if ff.proof_status != tf.proof_status {
+                    proof_shifted_count += 1;
+                    push_change(
+                        cid,
+                        "proof_status_changed",
+                        tf.proof_status != "proved",
+                        format!(
+                            "proof_status changed: '{}' -> '{}'",
+                            ff.proof_status, tf.proof_status
+                        ),
+                        Some(ff.bucket.as_str()),
+                        Some(tf.bucket.as_str()),
+                    );
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    let total_changes = changes.len();
+    let page: Vec<JsonValue> = changes.into_iter().skip(offset).take(limit).collect();
+    let next_cursor = if offset + page.len() < total_changes {
+        Some(encode_bound_cursor(
+            snapshot,
+            QueryOperation::CompareContracts,
+            &fp,
+            offset + page.len(),
+        ))
+    } else {
+        None
+    };
+
+    let any_incomplete = from_status == CoverageStatus::Incomplete
+        || to_status == CoverageStatus::Incomplete;
+    let needs_review = needs_review_count > 0 || any_incomplete;
+
+    let mut summary = JsonValue::obj();
+    summary.insert(
+        "alias_changes_count".into(),
+        JsonValue::UInt(alias_changed_count),
+    );
+    summary.insert(
+        "contract_text_changed_count".into(),
+        JsonValue::UInt(text_changed_count),
+    );
+    summary.insert(
+        "needs_review_count".into(),
+        JsonValue::UInt(needs_review_count),
+    );
+    summary.insert(
+        "newly_uncovered_count".into(),
+        JsonValue::UInt(newly_uncovered_count),
+    );
+    summary.insert(
+        "postcondition_removed_count".into(),
+        JsonValue::UInt(post_removed_count),
+    );
+    summary.insert(
+        "proof_status_changes_count".into(),
+        JsonValue::UInt(proof_shifted_count),
+    );
+    summary.insert(
+        "totality_changes_count".into(),
+        JsonValue::UInt(totality_shifted_count),
+    );
+    summary.insert(
+        "total_changes".into(),
+        JsonValue::UInt(total_changes as u64),
+    );
+    summary.insert(
+        "trust_changes_count".into(),
+        JsonValue::UInt(trust_shifted_count),
+    );
+
+    let mut data = JsonValue::obj();
+    data.insert("changes".into(), JsonValue::Arr(page));
+    data.insert("from_counts".into(), from_cov.counts.to_json());
+    data.insert(
+        "from_coverage_status".into(),
+        JsonValue::from_str(from_status.as_str()),
+    );
+    data.insert(
+        "from_evidence_identity".into(),
+        JsonValue::from_str(&from_cov.evidence_identity),
+    );
+    data.insert("from_version".into(), JsonValue::from_str(&from_pkg.version));
+    data.insert("needs_review".into(), JsonValue::Bool(needs_review));
+    data.insert("next_cursor".into(), JsonValue::from_opt_str(&next_cursor));
+    data.insert("package_id".into(), JsonValue::from_str(&req.package_id));
+    data.insert("summary".into(), JsonValue::Obj(summary));
+    data.insert("to_counts".into(), to_cov.counts.to_json());
+    data.insert(
+        "to_coverage_status".into(),
+        JsonValue::from_str(to_status.as_str()),
+    );
+    data.insert(
+        "to_evidence_identity".into(),
+        JsonValue::from_str(&to_cov.evidence_identity),
+    );
+    data.insert("to_version".into(), JsonValue::from_str(&to_pkg.version));
+    data.insert("total_changes".into(), JsonValue::UInt(total_changes as u64));
+
+    let reason = if any_incomplete {
+        QueryReason::CoverageIncomplete
+    } else {
+        QueryReason::Ok
+    };
+    let next_action = if needs_review {
+        QueryNextAction {
+            kind: "review_contract_diff",
+            target: Some(req.package_id.clone()),
+            requires_human: true,
+            summary: "Review contract text changes, removed postconditions, newly uncovered functions, alias shifts, and completeness changes (textual diff only; manual or proof review required).".to_string(),
+        }
+    } else {
+        QueryNextAction {
+            kind: "none",
+            target: Some(req.package_id.clone()),
+            requires_human: false,
+            summary: "No contract coverage regressions or review items detected between these complete inventories.".to_string(),
+        }
+    };
+
+    QueryResponse {
+        schema: CATALOG_QUERY_SCHEMA,
+        kind: CATALOG_QUERY_KIND,
+        operation: QueryOperation::CompareContracts,
+        catalog_schema: snapshot.schema,
+        catalog_mode: snapshot.catalog_mode,
+        admission_authoritative: snapshot.catalog_mode.admission_authoritative(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        ok: true,
+        outcome: QueryOutcome::Ok,
+        reason,
+        synthetic_included: from_pkg.synthetic || to_pkg.synthetic,
+        proof_scope: QueryProofScope::conservative(false),
+        next_action,
+        data: JsonValue::Obj(data),
+    }
+}
+
+// ============================================================================
+// Reusable Compatibility Corpus (18 baseline + contract coverage cases)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5931,6 +7775,189 @@ pub fn evaluate_compatibility_corpus(snapshot: &CatalogSnapshot) -> CorpusReport
             expected: "rejects manifest_path, url, command, files",
             actual: format!("passed={}", rejected),
             detail: "Shared input validator rejects paths, URLs, commands, and uploads".into(),
+        });
+    }
+
+    // 19. pos-contracts-complete-and-missing
+    {
+        let r_missing = query_contracts(
+            snapshot,
+            &ContractsQuery {
+                package_id: "shed/csv".into(),
+                version: Some("0.1.0".into()),
+                ..ContractsQuery::default()
+            },
+        );
+        let r_demo = query_contracts(
+            snapshot,
+            &ContractsQuery {
+                package_id: "demo/mini-report".into(),
+                version: Some("0.1.0".into()),
+                include_synthetic: true,
+                ..ContractsQuery::default()
+            },
+        );
+        let ok = r_missing.outcome == QueryOutcome::Blocked
+            && r_missing.reason == QueryReason::CoverageMissing
+            && r_demo.outcome == QueryOutcome::Ok
+            && r_demo.reason == QueryReason::Ok
+            && r_demo
+                .to_json_value()
+                .to_json_compact()
+                .contains("\"coverage_status\":\"complete\"");
+        cases.push(CorpusCaseResult {
+            id: "pos-contracts-complete-and-missing",
+            case_type: "positive",
+            passed: ok,
+            expected: "missing coverage blocked on shed/csv; complete returned on demo/mini-report@0.1.0",
+            actual: format!(
+                "csv={} / {}, demo={} / {}",
+                r_missing.outcome.as_str(),
+                r_missing.reason.as_str(),
+                r_demo.outcome.as_str(),
+                r_demo.reason.as_str()
+            ),
+            detail: "Distinguishes missing coverage from complete coverage inventory".into(),
+        });
+    }
+
+    // 20. pos-gaps-incomplete-and-total-only
+    {
+        let r = query_gaps(
+            snapshot,
+            &GapsQuery {
+                package_id: "demo/mini-report".into(),
+                version: Some("0.1.1".into()),
+                include_synthetic: true,
+                ..GapsQuery::default()
+            },
+        );
+        let compact = r.to_json_value().to_json_compact();
+        let ok = r.ok
+            && r.outcome == QueryOutcome::Ok
+            && r.reason == QueryReason::CoverageIncomplete
+            && compact.contains("\"coverage_status\":\"incomplete\"")
+            && compact.contains("missing_postcondition")
+            && compact.contains("unknown_exports");
+        cases.push(CorpusCaseResult {
+            id: "pos-gaps-incomplete-and-total-only",
+            case_type: "positive",
+            passed: ok,
+            expected: "ok / coverage_incomplete with missing_postcondition and unknown_exports",
+            actual: format!("{} / {}", r.outcome.as_str(), r.reason.as_str()),
+            detail: "Surfaces incomplete scan reasons, unknown exports, and uncovered functions".into(),
+        });
+    }
+
+    // 21. pos-compare-contracts-drift
+    {
+        let r = query_compare_contracts(
+            snapshot,
+            &CompareContractsQuery {
+                package_id: "demo/mini-report".into(),
+                from_version: "0.1.0".into(),
+                to_version: "0.1.1".into(),
+                include_synthetic: true,
+                ..CompareContractsQuery::default()
+            },
+        );
+        let compact = r.to_json_value().to_json_compact();
+        let ok = r.ok
+            && r.outcome == QueryOutcome::Ok
+            && compact.contains("contract_text_changed_needs_review")
+            && compact.contains("postcondition_removed")
+            && compact.contains("newly_uncovered_function")
+            && !compact.to_ascii_lowercase().contains("formal weakening");
+        cases.push(CorpusCaseResult {
+            id: "pos-compare-contracts-drift",
+            case_type: "positive",
+            passed: ok,
+            expected: "reports text change, removed postcondition, newly uncovered; zero 'formal weakening' claims",
+            actual: format!("{} / {}", r.outcome.as_str(), r.reason.as_str()),
+            detail: "Compares two release inventories accurately without claiming formal weakening".into(),
+        });
+    }
+
+    // 22. neg-stale-cursor-binding
+    {
+        let p1 = query_search(
+            snapshot,
+            &SearchQuery {
+                include_synthetic: true,
+                limit: Some(1),
+                ..SearchQuery::default()
+            },
+        );
+        let cursor = match &p1.data {
+            JsonValue::Obj(m) => match m.get("next_cursor") {
+                Some(JsonValue::Str(s)) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let bad = query_search(
+            snapshot,
+            &SearchQuery {
+                query: Some("csv".into()),
+                include_synthetic: true,
+                limit: Some(1),
+                cursor,
+                ..SearchQuery::default()
+            },
+        );
+        let ok = bad.outcome == QueryOutcome::InvalidRequest
+            && bad.reason == QueryReason::StaleCursor;
+        cases.push(CorpusCaseResult {
+            id: "neg-stale-cursor-binding",
+            case_type: "negative",
+            passed: ok,
+            expected: "invalid_request / stale_cursor when query filters change",
+            actual: format!("{} / {}", bad.outcome.as_str(), bad.reason.as_str()),
+            detail: "Pagination cursors are bound to snapshot SHA-256, operation, and query filters".into(),
+        });
+    }
+
+    // 23. neg-contracts-unlisted-nondisclosure
+    {
+        let unlisted = query_contracts(
+            snapshot,
+            &ContractsQuery {
+                package_id: "shed/civil".into(),
+                ..ContractsQuery::default()
+            },
+        );
+        let nonexistent = query_contracts(
+            snapshot,
+            &ContractsQuery {
+                package_id: "nonexistent/missing-pkg".into(),
+                ..ContractsQuery::default()
+            },
+        );
+        let unlisted_g = query_gaps(
+            snapshot,
+            &GapsQuery {
+                package_id: "shed/civil".into(),
+                ..GapsQuery::default()
+            },
+        );
+        let nonexistent_g = query_gaps(
+            snapshot,
+            &GapsQuery {
+                package_id: "nonexistent/missing-pkg".into(),
+                ..GapsQuery::default()
+            },
+        );
+        let ok = unlisted.outcome == QueryOutcome::NotFound
+            && unlisted == nonexistent
+            && unlisted_g.outcome == QueryOutcome::NotFound
+            && unlisted_g == nonexistent_g;
+        cases.push(CorpusCaseResult {
+            id: "neg-contracts-unlisted-nondisclosure",
+            case_type: "negative",
+            passed: ok,
+            expected: "byte-identical not_found for unlisted shed/civil and nonexistent package",
+            actual: format!("contracts_eq={} gaps_eq={}", unlisted == nonexistent, unlisted_g == nonexistent_g),
+            detail: "Unlisted packages are indistinguishable from nonexistent packages across contracts and gaps".into(),
         });
     }
 

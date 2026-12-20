@@ -14,11 +14,13 @@ use std::collections::BTreeMap;
 
 use crate::catalog::{
     compute_private_helper_digest, AxiomInventory, CapabilityDef, CatalogMode, CatalogSnapshot,
-    CheckedExample, CompilerImplementation, DependencyEdge, EvidenceSummary, ImplClassification,
-    ImplVerdictRecord, LicenseInfo, MaintainerInfo, OptionalAttributes, PackageCapabilities,
-    PackageRelease, PrivateHelper, PublicExport, ReleaseAvailability, ReviewLevel,
-    SourceEvidenceRef, SourcePin, UnsupportedCapability, VerdictSet, VerdictState,
-    ALLOWED_REVIEW_LEVEL_LABELS, CATALOG_SNAPSHOT_KIND, CATALOG_SNAPSHOT_SCHEMA,
+    CheckedExample, CompilerImplementation, ContractBucket, ContractCoverage,
+    ContractCoverageCounts, ContractFunctionRecord, DependencyEdge, EvidenceSummary,
+    ImplClassification, ImplVerdictRecord, LicenseInfo, MaintainerInfo, OptionalAttributes,
+    PackageCapabilities, PackageRelease, PrivateHelper, PublicExport, ReleaseAvailability,
+    ReviewLevel, ScanCompleteness, SourceEvidenceRef, SourcePin, UnsupportedCapability, VerdictSet,
+    VerdictState, ALLOWED_REVIEW_LEVEL_LABELS, CATALOG_SNAPSHOT_KIND, CATALOG_SNAPSHOT_SCHEMA,
+    CONTRACT_COVERAGE_SCHEMA,
 };
 use crate::sha256::sha256_hex;
 
@@ -113,6 +115,204 @@ fn std_axiom_inventory() -> AxiomInventory {
         package_axioms: Vec::new(),
         stdlib_exclusions: vec!["alloc".to_string(), "core".to_string(), "std".to_string()],
         zero_axioms_claim: false,
+    }
+}
+
+fn synthetic_mini_report_coverage(version: &str, contract_lock_sha256: &str) -> ContractCoverage {
+    if version == "0.1.0" {
+        ContractCoverage {
+            schema_version: CONTRACT_COVERAGE_SCHEMA.to_string(),
+            package: "demo/mini-report".to_string(),
+            crate_name: "mini_report".to_string(),
+            release: "0.1.0".to_string(),
+            implementation: REFERENCE_IMPL_ID.to_string(),
+            target: DEFAULT_TARGET_TRIPLE.to_string(),
+            evidence_identity: "synthetic-mini-report-cov-0.1.0".to_string(),
+            source_tree_sha256: sha256_hex(b"demo/mini-report@0.1.0:synthetic-tree"),
+            lock_sha256: Some(contract_lock_sha256.to_string()),
+            scan_completeness: ScanCompleteness::Complete,
+            known_denominators: true,
+            known_empty_api: false,
+            incomplete_reasons: Vec::new(),
+            unknown_exports: Vec::new(),
+            counts: ContractCoverageCounts {
+                reachable_canonical_total: 4,
+                ensures_present: 2,
+                requires_only: 1,
+                neither: 1,
+                unresolved: 0,
+                defined_public_total: 4,
+                duplicate_export_aliases: 0,
+            },
+            functions: vec![
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::format_row".to_string(),
+                    export_paths: vec!["mini_report::format_row".to_string()],
+                    file: "src/format.rt".to_string(),
+                    line: 14,
+                    signature: "pub fn format_row(idx: u64, val: u64) -> String".to_string(),
+                    bucket: ContractBucket::Neither,
+                    requires_clauses: Vec::new(),
+                    ensures_clauses: Vec::new(),
+                    totality: Some("total".to_string()),
+                    type_invariants: Vec::new(),
+                    explicit_trust: vec!["synthetic-fixture-note".to_string()],
+                    proof_status: "unknown".to_string(),
+                    exclusions: Vec::new(),
+                },
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::normalize_header".to_string(),
+                    export_paths: vec!["mini_report::normalize_header".to_string()],
+                    file: "src/format.rt".to_string(),
+                    line: 5,
+                    signature: "pub fn normalize_header(raw: &str) -> String".to_string(),
+                    bucket: ContractBucket::RequiresOnly,
+                    requires_clauses: vec!["!raw.is_empty()".to_string()],
+                    ensures_clauses: Vec::new(),
+                    totality: Some("total".to_string()),
+                    type_invariants: Vec::new(),
+                    explicit_trust: Vec::new(),
+                    proof_status: "unproved".to_string(),
+                    exclusions: Vec::new(),
+                },
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::render".to_string(),
+                    export_paths: vec!["mini_report::render".to_string()],
+                    file: "src/lib.rt".to_string(),
+                    line: 12,
+                    signature: "pub fn render(rows: &[u64]) -> String".to_string(),
+                    bucket: ContractBucket::EnsuresPresent,
+                    requires_clauses: vec!["rows.len() <= 1024".to_string()],
+                    ensures_clauses: vec!["result.len() >= 1".to_string()],
+                    totality: None,
+                    type_invariants: Vec::new(),
+                    explicit_trust: Vec::new(),
+                    proof_status: "proved".to_string(),
+                    exclusions: Vec::new(),
+                },
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::sum_cents".to_string(),
+                    export_paths: vec!["mini_report::sum_cents".to_string()],
+                    file: "src/lib.rt".to_string(),
+                    line: 28,
+                    signature: "pub fn sum_cents(rows: &[u64]) -> u64".to_string(),
+                    bucket: ContractBucket::EnsuresPresent,
+                    requires_clauses: Vec::new(),
+                    ensures_clauses: vec!["result >= 0".to_string()],
+                    totality: Some("total".to_string()),
+                    type_invariants: Vec::new(),
+                    explicit_trust: Vec::new(),
+                    proof_status: "proved".to_string(),
+                    exclusions: Vec::new(),
+                },
+            ],
+        }
+    } else {
+        ContractCoverage {
+            schema_version: CONTRACT_COVERAGE_SCHEMA.to_string(),
+            package: "demo/mini-report".to_string(),
+            crate_name: "mini_report".to_string(),
+            release: version.to_string(),
+            implementation: REFERENCE_IMPL_ID.to_string(),
+            target: DEFAULT_TARGET_TRIPLE.to_string(),
+            evidence_identity: format!("synthetic-mini-report-cov-{version}"),
+            source_tree_sha256: sha256_hex(format!("demo/mini-report@{version}:synthetic-tree").as_bytes()),
+            lock_sha256: Some(contract_lock_sha256.to_string()),
+            scan_completeness: ScanCompleteness::Incomplete,
+            known_denominators: false,
+            known_empty_api: false,
+            incomplete_reasons: vec!["macro_expansion_unknown: emit_row!".to_string()],
+            unknown_exports: vec!["pub use mini_report::generated::*".to_string()],
+            counts: ContractCoverageCounts {
+                reachable_canonical_total: 5,
+                ensures_present: 1,
+                requires_only: 2,
+                neither: 2,
+                unresolved: 0,
+                defined_public_total: 5,
+                duplicate_export_aliases: 1,
+            },
+            functions: vec![
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::export_summary".to_string(),
+                    export_paths: vec!["mini_report::export_summary".to_string()],
+                    file: "src/export.rt".to_string(),
+                    line: 8,
+                    signature: "pub fn export_summary(rows: &[u64]) -> String".to_string(),
+                    bucket: ContractBucket::Neither,
+                    requires_clauses: Vec::new(),
+                    ensures_clauses: Vec::new(),
+                    totality: None,
+                    type_invariants: Vec::new(),
+                    explicit_trust: Vec::new(),
+                    proof_status: "unproved".to_string(),
+                    exclusions: vec!["unproved-module:export".to_string()],
+                },
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::format_row".to_string(),
+                    export_paths: vec!["mini_report::format_row".to_string()],
+                    file: "src/format.rt".to_string(),
+                    line: 14,
+                    signature: "pub fn format_row(idx: u64, val: u64) -> String".to_string(),
+                    bucket: ContractBucket::Neither,
+                    requires_clauses: Vec::new(),
+                    ensures_clauses: Vec::new(),
+                    totality: Some("total".to_string()),
+                    type_invariants: Vec::new(),
+                    explicit_trust: vec!["synthetic-fixture-note".to_string()],
+                    proof_status: "unknown".to_string(),
+                    exclusions: Vec::new(),
+                },
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::normalize_header".to_string(),
+                    export_paths: vec!["mini_report::normalize_header".to_string()],
+                    file: "src/format.rt".to_string(),
+                    line: 5,
+                    signature: "pub fn normalize_header(raw: &str) -> String".to_string(),
+                    bucket: ContractBucket::RequiresOnly,
+                    requires_clauses: vec!["!raw.is_empty()".to_string()],
+                    ensures_clauses: Vec::new(),
+                    totality: Some("total".to_string()),
+                    type_invariants: Vec::new(),
+                    explicit_trust: Vec::new(),
+                    proof_status: "unproved".to_string(),
+                    exclusions: Vec::new(),
+                },
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::render".to_string(),
+                    export_paths: vec![
+                        "mini_report::prelude::render".to_string(),
+                        "mini_report::render".to_string(),
+                    ],
+                    file: "src/lib.rt".to_string(),
+                    line: 12,
+                    signature: "pub fn render(rows: &[u64]) -> String".to_string(),
+                    bucket: ContractBucket::EnsuresPresent,
+                    requires_clauses: vec!["rows.len() <= 1024".to_string()],
+                    ensures_clauses: vec!["result.len() > 0".to_string()],
+                    totality: None,
+                    type_invariants: Vec::new(),
+                    explicit_trust: Vec::new(),
+                    proof_status: "proved".to_string(),
+                    exclusions: Vec::new(),
+                },
+                ContractFunctionRecord {
+                    canonical_id: "mini_report::sum_cents".to_string(),
+                    export_paths: vec!["mini_report::sum_cents".to_string()],
+                    file: "src/lib.rt".to_string(),
+                    line: 28,
+                    signature: "pub fn sum_cents(rows: &[u64]) -> u64".to_string(),
+                    bucket: ContractBucket::RequiresOnly,
+                    requires_clauses: vec!["rows.len() > 0".to_string()],
+                    ensures_clauses: Vec::new(),
+                    totality: Some("total".to_string()),
+                    type_invariants: Vec::new(),
+                    explicit_trust: vec!["axiom:unchecked_cast".to_string()],
+                    proof_status: "unproved".to_string(),
+                    exclusions: Vec::new(),
+                },
+            ],
+        }
     }
 }
 
@@ -222,7 +422,7 @@ fn build_mini_report_release(
             source_root: "crates/report/src/lib.rt".to_string(),
             declared_targets: vec!["x86_64-linux".to_string()],
             api_symbols: vec!["combined_report".to_string()],
-            public_contract_digest: Some(shared_contract_digest),
+            public_contract_digest: Some(shared_contract_digest.clone()),
         }],
         private_helpers: helpers,
         private_helper_count: helpers_count,
@@ -317,6 +517,7 @@ fn build_mini_report_release(
             ),
         ],
         blocker_refs: Vec::new(),
+        contract_coverage: Some(synthetic_mini_report_coverage(version, &shared_contract_digest)),
     }
 }
 
@@ -511,6 +712,7 @@ fn main() {\n\
             ),
         ],
         blocker_refs: Vec::new(),
+        contract_coverage: None,
     };
 
     let money_pkg = PackageRelease {
@@ -684,6 +886,7 @@ fn main() {\n\
             ),
         ],
         blocker_refs: Vec::new(),
+        contract_coverage: None,
     };
 
     let xlsx_pkg = PackageRelease {
@@ -834,6 +1037,7 @@ fn main() {\n\
             ),
         ],
         blocker_refs: vec!["shed/civil".to_string()],
+        contract_coverage: None,
     };
 
     // Unlisted internal candidate record — NEVER returned directly by public queries.
@@ -904,6 +1108,7 @@ fn main() {\n\
         },
         implementations: Vec::new(),
         blocker_refs: Vec::new(),
+        contract_coverage: None,
     };
 
     let mini_010 = build_mini_report_release(

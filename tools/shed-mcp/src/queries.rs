@@ -1,12 +1,14 @@
-//! Thin typed adapter delegating all 7 catalog operations directly to `shed::catalog::*`.
+//! Thin typed adapter delegating all 10 catalog operations directly to `shed::catalog::*`.
 //!
 //! Zero duplicated query logic: all ranking, filtering, verdict lookup, non-inheritance,
-//! blocker discovery, and JSON rendering are performed by `shed::catalog`.
+//! blocker discovery, contract coverage queries, cursor binding, and JSON rendering are
+//! performed by `shed::catalog`.
 
 use shed::catalog::{
-    query_compare, query_evidence, query_example, query_explain, query_inspect, query_plan,
-    query_search, render_query_response_json, CompareEndpoint, CompareQuery, EvidenceQuery,
-    ExampleQuery, ExplainQuery, InspectQuery, JsonValue, PlanQuery, QueryNextAction,
+    query_compare, query_compare_contracts, query_contracts, query_evidence, query_example,
+    query_explain, query_gaps, query_inspect, query_plan, query_search, render_query_response_json,
+    CompareContractsQuery, CompareEndpoint, CompareQuery, ContractsQuery, EvidenceQuery,
+    ExampleQuery, ExplainQuery, GapsQuery, InspectQuery, JsonValue, PlanQuery, QueryNextAction,
     QueryOperation, QueryOutcome, QueryProofScope, QueryReason, QueryResponse, SearchQuery,
     CATALOG_QUERY_KIND, CATALOG_QUERY_SCHEMA,
 };
@@ -83,6 +85,39 @@ pub struct ExplainParams {
     pub target_platform: Option<String>,
     pub impl_id: Option<String>,
     pub include_synthetic: Option<bool>,
+}
+
+#[derive(Debug)]
+pub struct ContractsParams {
+    pub package_id: String,
+    pub version: Option<String>,
+    pub impl_id: Option<String>,
+    pub target_platform: Option<String>,
+    pub bucket: Option<String>,
+    pub include_synthetic: Option<bool>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct GapsParams {
+    pub package_id: String,
+    pub version: Option<String>,
+    pub impl_id: Option<String>,
+    pub target_platform: Option<String>,
+    pub include_synthetic: Option<bool>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct CompareContractsParams {
+    pub package_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub include_synthetic: Option<bool>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
 }
 
 pub fn render_response_json(resp: &QueryResponse) -> String {
@@ -449,6 +484,159 @@ pub fn run_explain(loaded: &LoadedSnapshot, params: ExplainParams) -> QueryRespo
             target_platform,
             impl_id,
             include_synthetic: params.include_synthetic.unwrap_or(false),
+        },
+    )
+}
+
+pub fn run_contracts(loaded: &LoadedSnapshot, params: ContractsParams) -> QueryResponse {
+    let package_id = match validate_package_id("package_id", &params.package_id) {
+        Ok(v) => v,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
+    };
+    let version = match params.version.as_deref() {
+        Some(v) => match validate_version("version", v) {
+            Ok(s) => Some(s),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
+        },
+        None => None,
+    };
+    let target_platform = match params.target_platform.as_deref() {
+        Some(t) => match validate_token("target_platform", t) {
+            Ok(s) => Some(s),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
+        },
+        None => None,
+    };
+    let impl_id = match params.impl_id.as_deref() {
+        Some(i) => match validate_impl_id("impl_id", i) {
+            Ok(s) => Some(s),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
+        },
+        None => None,
+    };
+    let bucket = match params.bucket.as_deref() {
+        Some(b) => match validate_token("bucket", b) {
+            Ok(s) => Some(s),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
+        },
+        None => None,
+    };
+    let limit = match params.limit {
+        Some(n) => match validate_limit(Some(n)) {
+            Ok(v) => Some(v),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
+        },
+        None => None,
+    };
+    let cursor = match validate_cursor(params.cursor.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
+    };
+
+    query_contracts(
+        &loaded.snapshot,
+        &ContractsQuery {
+            package_id,
+            version,
+            impl_id,
+            target_platform,
+            bucket,
+            include_synthetic: params.include_synthetic.unwrap_or(false),
+            limit,
+            cursor,
+        },
+    )
+}
+
+pub fn run_gaps(loaded: &LoadedSnapshot, params: GapsParams) -> QueryResponse {
+    let package_id = match validate_package_id("package_id", &params.package_id) {
+        Ok(v) => v,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::Gaps, &e),
+    };
+    let version = match params.version.as_deref() {
+        Some(v) => match validate_version("version", v) {
+            Ok(s) => Some(s),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Gaps, &e),
+        },
+        None => None,
+    };
+    let target_platform = match params.target_platform.as_deref() {
+        Some(t) => match validate_token("target_platform", t) {
+            Ok(s) => Some(s),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Gaps, &e),
+        },
+        None => None,
+    };
+    let impl_id = match params.impl_id.as_deref() {
+        Some(i) => match validate_impl_id("impl_id", i) {
+            Ok(s) => Some(s),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Gaps, &e),
+        },
+        None => None,
+    };
+    let limit = match params.limit {
+        Some(n) => match validate_limit(Some(n)) {
+            Ok(v) => Some(v),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::Gaps, &e),
+        },
+        None => None,
+    };
+    let cursor = match validate_cursor(params.cursor.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::Gaps, &e),
+    };
+
+    query_gaps(
+        &loaded.snapshot,
+        &GapsQuery {
+            package_id,
+            version,
+            impl_id,
+            target_platform,
+            include_synthetic: params.include_synthetic.unwrap_or(false),
+            limit,
+            cursor,
+        },
+    )
+}
+
+pub fn run_compare_contracts(
+    loaded: &LoadedSnapshot,
+    params: CompareContractsParams,
+) -> QueryResponse {
+    let package_id = match validate_package_id("package_id", &params.package_id) {
+        Ok(v) => v,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::CompareContracts, &e),
+    };
+    let from_version = match validate_version("from_version", &params.from_version) {
+        Ok(s) => s,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::CompareContracts, &e),
+    };
+    let to_version = match validate_version("to_version", &params.to_version) {
+        Ok(s) => s,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::CompareContracts, &e),
+    };
+    let limit = match params.limit {
+        Some(n) => match validate_limit(Some(n)) {
+            Ok(v) => Some(v),
+            Err(e) => return invalid_input_response(loaded, QueryOperation::CompareContracts, &e),
+        },
+        None => None,
+    };
+    let cursor = match validate_cursor(params.cursor.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return invalid_input_response(loaded, QueryOperation::CompareContracts, &e),
+    };
+
+    query_compare_contracts(
+        &loaded.snapshot,
+        &CompareContractsQuery {
+            package_id,
+            from_version,
+            to_version,
+            include_synthetic: params.include_synthetic.unwrap_or(false),
+            limit,
+            cursor,
         },
     )
 }

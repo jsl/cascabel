@@ -159,7 +159,7 @@ fn search_covers_csv_export_import_parquet_and_windows_gap() {
     assert!(j_win.contains("\"platform_gap\":true"));
     assert!(j_win.contains("\"available_targets\":[\"x86_64-linux\"]"));
 
-    // Limit clamping (<= 25) and pagination cursor
+    // Limit clamping (<= 25) and bound pagination cursor
     assert_eq!(MAX_SEARCH_LIMIT, 25);
     let r_p1 = query_search(
         &snap,
@@ -170,20 +170,58 @@ fn search_covers_csv_export_import_parquet_and_windows_gap() {
         },
     );
     assert!(r_p1.ok);
-    let j_p1 = r_p1.to_json_value().to_json_compact();
-    assert!(j_p1.contains("\"next_cursor\":\"offset:2\""));
+    let cursor_p1 = match &r_p1.data {
+        shed::catalog::JsonValue::Obj(m) => match m.get("next_cursor") {
+            Some(shed::catalog::JsonValue::Str(s)) => s.clone(),
+            other => panic!("expected next_cursor string, got {other:?}"),
+        },
+        _ => panic!("expected object data"),
+    };
+    assert!(
+        cursor_p1.starts_with("v1:") && cursor_p1.ends_with(":2"),
+        "expected bound cursor v1:<hash>:2, got {cursor_p1}"
+    );
 
     let r_p2 = query_search(
         &snap,
         &SearchQuery {
             include_synthetic: true,
             limit: Some(100), // clamped to 25
-            cursor: Some("offset:2".into()),
+            cursor: Some(cursor_p1.clone()),
             ..SearchQuery::default()
         },
     );
     assert!(r_p2.ok);
     assert!(r_p2.to_json_value().to_json_compact().contains("\"next_cursor\":null"));
+
+    // Changing query filter invalidates the cursor with stale_cursor.
+    let r_stale = query_search(
+        &snap,
+        &SearchQuery {
+            query: Some("csv".into()),
+            include_synthetic: true,
+            limit: Some(2),
+            cursor: Some(cursor_p1),
+            ..SearchQuery::default()
+        },
+    );
+    assert!(!r_stale.ok);
+    assert_eq!(r_stale.outcome, QueryOutcome::InvalidRequest);
+    assert_eq!(r_stale.reason, QueryReason::StaleCursor);
+
+    // Legacy unbound offset cursor is rejected as malformed.
+    let r_legacy = query_search(
+        &snap,
+        &SearchQuery {
+            include_synthetic: true,
+            limit: Some(2),
+            cursor: Some("offset:2".into()),
+            ..SearchQuery::default()
+        },
+    );
+    assert!(!r_legacy.ok);
+    assert_eq!(r_legacy.outcome, QueryOutcome::InvalidRequest);
+    assert_eq!(r_legacy.reason, QueryReason::InvalidArgument);
 }
 
 #[test]
@@ -555,7 +593,7 @@ fn input_validation_rejects_paths_urls_and_commands() {
 fn full_18_case_compatibility_corpus_passes_via_api_and_cli() {
     let snap = builtin_catalog_snapshot();
     let rep = evaluate_compatibility_corpus(&snap);
-    assert_eq!(rep.total, 18);
+    assert_eq!(rep.total, 23);
     assert_eq!(rep.failed, 0, "corpus failures: {:?}", rep.cases);
     assert!(rep.all_passed);
 
@@ -563,7 +601,7 @@ fn full_18_case_compatibility_corpus_passes_via_api_and_cli() {
     assert_eq!(code, 0, "stderr={}", stderr);
     assert_eq!(stdout, render_corpus_json(&rep));
     assert!(stdout.contains("\"all_passed\": true"));
-    assert!(stdout.contains("\"total\": 18"));
+    assert!(stdout.contains("\"total\": 23"));
 }
 
 #[test]
@@ -938,6 +976,9 @@ fn cli_catalog_help_is_concise_and_subcommand_specific() {
         "compare",
         "plan",
         "explain",
+        "contracts",
+        "gaps",
+        "compare-contracts",
         "corpus",
         "export-snapshot",
         "build-snapshot",
