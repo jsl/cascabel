@@ -544,7 +544,31 @@ Set the flag to true to stop. The dispatcher checks at least every 50 ms
 while waiting for an idle worker or socket readiness, subject to scheduling.
 After observing stop it drops the listener and joins admitted work. Pending
 connections in the backlog may be reset. A lost reply can be ambiguous.
-The flag cannot interrupt a running callback.
+The flag cannot interrupt a running callback. Because `serve_http_until`
+has no grace parameter or read-wake descriptor, an idle or partially-read
+socket can hold shutdown open until the 10-second `READ_TIMEOUT_SECONDS`
+budget expires (answering `408 Request Timeout`).
+
+For bounded shutdown with an explicit drain verdict, call the additive
+`cascabel::server::serve_http_until_report(listener, router, state, workers, &stop, grace)`
+which returns `io::Result<HttpPoolShutdown>` (`drained`, `active_at_stop`,
+`unfinished_at_deadline`, `cancelled_idle`, `elapsed_ms`). It drops the
+listener immediately on observing `stop`, wakes workers blocked on idle or
+partially-read sockets via `eventfd` so they close cleanly with EOF (no
+spurious `408`, no 10-second hang, no external wake client), gives active
+in-flight handlers up to `grace` to finish, cancels writes when `grace`
+expires, and avoids blocking past `grace` on unfinished handler threads
+(detached workers clean up their sockets and exit autonomously once their
+handlers return). `drained` is `true` iff `unfinished_at_deadline == 0`
+and `cancelled_idle == 0`. For `grace == Duration::ZERO`, a quiet server
+returns `drained: true` while a server with idle or active sockets returns
+`drained: false` and rebinds immediately.
+
+Note on stop-time non-200 classification across servers:
+- `serve_http_until`: idle/half-sent socket at stop waits ~10 s and sends `408 Request Timeout`.
+- `serve_http_until_report`: idle/half-sent socket at stop wakes immediately and closes with EOF (`cancelled_idle >= 1`, `drained == false`).
+- `reactor::serve_until_report`: idle/half-sent HTTP read closes immediately with EOF (`drained == true`); fixed 1 s WebSocket close grace.
+- `runtime/dispatch::listener::serve` / `serve_bounded`: calls `dispatch.close()` immediately on stop while already-accepted connection threads may still be reading requests; those threads receive `503 Service Unavailable` from `Dispatch::submit` when `q.closing` is already true.
 
 Use this listener for ordinary HTTP only, with TLS terminated separately
 when required. Streaming and duplex responses receive 501. The epoll

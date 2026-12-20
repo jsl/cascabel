@@ -4,7 +4,7 @@
 //! (`docs/tls.md`).
 
 mod pool;
-pub use pool::serve_http_until;
+pub use pool::{serve_http_until, serve_http_until_report, HttpPoolShutdown};
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
