@@ -5,12 +5,13 @@
 //! performed by `shed::catalog`.
 
 use shed::catalog::{
-    query_compare, query_compare_contracts, query_contracts, query_evidence, query_example,
-    query_explain, query_gaps, query_inspect, query_plan, query_search, render_query_response_json,
-    CompareContractsQuery, CompareEndpoint, CompareQuery, ContractsQuery, EvidenceQuery,
-    ExampleQuery, ExplainQuery, GapsQuery, InspectQuery, JsonValue, PlanQuery, QueryNextAction,
-    QueryOperation, QueryOutcome, QueryProofScope, QueryReason, QueryResponse, SearchQuery,
-    CATALOG_QUERY_KIND, CATALOG_QUERY_SCHEMA,
+    query_compare, query_compare_contracts_with_snapshot_digest,
+    query_contracts_with_snapshot_digest, query_evidence, query_example, query_explain,
+    query_gaps_with_snapshot_digest, query_inspect, query_plan, query_search_with_snapshot_digest,
+    render_query_response_json, CompareContractsQuery, CompareEndpoint, CompareQuery,
+    ContractsQuery, EvidenceQuery, ExampleQuery, ExplainQuery, GapsQuery, InspectQuery, JsonValue,
+    PlanQuery, QueryNextAction, QueryOperation, QueryOutcome, QueryProofScope, QueryReason,
+    QueryResponse, SearchQuery, CATALOG_QUERY_KIND, CATALOG_QUERY_SCHEMA,
 };
 
 use crate::snapshot::LoadedSnapshot;
@@ -201,8 +202,9 @@ pub fn run_search(loaded: &LoadedSnapshot, params: SearchParams) -> QueryRespons
         Err(e) => return invalid_input_response(loaded, QueryOperation::Search, &e),
     };
 
-    query_search(
+    query_search_with_snapshot_digest(
         &loaded.snapshot,
+        &loaded.sha256,
         &SearchQuery {
             query,
             capability,
@@ -547,8 +549,9 @@ pub fn run_contracts(loaded: &LoadedSnapshot, params: ContractsParams) -> QueryR
         Err(e) => return invalid_input_response(loaded, QueryOperation::Contracts, &e),
     };
 
-    query_contracts(
+    query_contracts_with_snapshot_digest(
         &loaded.snapshot,
+        &loaded.sha256,
         &ContractsQuery {
             package_id,
             version,
@@ -600,8 +603,9 @@ pub fn run_gaps(loaded: &LoadedSnapshot, params: GapsParams) -> QueryResponse {
         Err(e) => return invalid_input_response(loaded, QueryOperation::Gaps, &e),
     };
 
-    query_gaps(
+    query_gaps_with_snapshot_digest(
         &loaded.snapshot,
+        &loaded.sha256,
         &GapsQuery {
             package_id,
             version,
@@ -642,8 +646,9 @@ pub fn run_compare_contracts(
         Err(e) => return invalid_input_response(loaded, QueryOperation::CompareContracts, &e),
     };
 
-    query_compare_contracts(
+    query_compare_contracts_with_snapshot_digest(
         &loaded.snapshot,
+        &loaded.sha256,
         &CompareContractsQuery {
             package_id,
             from_version,

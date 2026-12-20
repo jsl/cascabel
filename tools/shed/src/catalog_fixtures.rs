@@ -126,10 +126,15 @@ fn synthetic_mini_report_coverage(version: &str, contract_lock_sha256: &str) -> 
             crate_name: "mini_report".to_string(),
             release: "0.1.0".to_string(),
             implementation: REFERENCE_IMPL_ID.to_string(),
+            compiler_revision: None,
             target: DEFAULT_TARGET_TRIPLE.to_string(),
+            config: None,
             evidence_identity: "synthetic-mini-report-cov-0.1.0".to_string(),
             source_tree_sha256: sha256_hex(b"demo/mini-report@0.1.0:synthetic-tree"),
+            scanner_source_tree_sha256: None,
+            archive_sha256: None,
             lock_sha256: Some(contract_lock_sha256.to_string()),
+            inventory_sha256: None,
             scan_completeness: ScanCompleteness::Complete,
             known_denominators: true,
             known_empty_api: false,
@@ -206,7 +211,10 @@ fn synthetic_mini_report_coverage(version: &str, contract_lock_sha256: &str) -> 
                     exclusions: Vec::new(),
                 },
             ],
+            traits: Vec::new(),
+            types: Vec::new(),
         }
+        .with_inventory_sha256()
     } else {
         ContractCoverage {
             schema_version: CONTRACT_COVERAGE_SCHEMA.to_string(),
@@ -214,10 +222,15 @@ fn synthetic_mini_report_coverage(version: &str, contract_lock_sha256: &str) -> 
             crate_name: "mini_report".to_string(),
             release: version.to_string(),
             implementation: REFERENCE_IMPL_ID.to_string(),
+            compiler_revision: None,
             target: DEFAULT_TARGET_TRIPLE.to_string(),
+            config: None,
             evidence_identity: format!("synthetic-mini-report-cov-{version}"),
             source_tree_sha256: sha256_hex(format!("demo/mini-report@{version}:synthetic-tree").as_bytes()),
+            scanner_source_tree_sha256: None,
+            archive_sha256: None,
             lock_sha256: Some(contract_lock_sha256.to_string()),
+            inventory_sha256: None,
             scan_completeness: ScanCompleteness::Incomplete,
             known_denominators: false,
             known_empty_api: false,
@@ -312,7 +325,10 @@ fn synthetic_mini_report_coverage(version: &str, contract_lock_sha256: &str) -> 
                     exclusions: Vec::new(),
                 },
             ],
+            traits: Vec::new(),
+            types: Vec::new(),
         }
+        .with_inventory_sha256()
     }
 }
 

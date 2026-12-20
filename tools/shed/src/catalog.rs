@@ -1458,6 +1458,117 @@ impl ContractFunctionRecord {
     }
 }
 
+/// Canonical trait method record within a `shed-contract-coverage-v1` inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractTraitMethodRecord {
+    pub canonical_id: String,
+    pub name: String,
+    pub export_paths: Vec<String>,
+    pub signature: String,
+    pub requires_clauses: Vec<String>,
+    pub ensures_clauses: Vec<String>,
+    pub totality: Option<String>,
+}
+
+impl ContractTraitMethodRecord {
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = JsonValue::obj();
+        m.insert(
+            "canonical_id".into(),
+            JsonValue::from_str(&self.canonical_id),
+        );
+        m.insert(
+            "ensures_clauses".into(),
+            JsonValue::str_array(&self.ensures_clauses),
+        );
+        m.insert(
+            "export_paths".into(),
+            JsonValue::str_array(&self.export_paths),
+        );
+        m.insert("name".into(), JsonValue::from_str(&self.name));
+        m.insert(
+            "requires_clauses".into(),
+            JsonValue::str_array(&self.requires_clauses),
+        );
+        m.insert("signature".into(), JsonValue::from_str(&self.signature));
+        m.insert("totality".into(), JsonValue::from_opt_str(&self.totality));
+        JsonValue::Obj(m)
+    }
+}
+
+/// Canonical reachable public trait record within a `shed-contract-coverage-v1` inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractTraitRecord {
+    pub canonical_id: String,
+    pub export_paths: Vec<String>,
+    pub file: String,
+    pub line: u32,
+    pub dialect: String,
+    pub methods: Vec<ContractTraitMethodRecord>,
+}
+
+impl ContractTraitRecord {
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = JsonValue::obj();
+        m.insert(
+            "canonical_id".into(),
+            JsonValue::from_str(&self.canonical_id),
+        );
+        m.insert("dialect".into(), JsonValue::from_str(&self.dialect));
+        m.insert(
+            "export_paths".into(),
+            JsonValue::str_array(&self.export_paths),
+        );
+        m.insert("file".into(), JsonValue::from_str(&self.file));
+        m.insert("line".into(), JsonValue::UInt(self.line as u64));
+        m.insert(
+            "methods".into(),
+            JsonValue::Arr(self.methods.iter().map(|mm| mm.to_json()).collect()),
+        );
+        JsonValue::Obj(m)
+    }
+}
+
+/// Canonical reachable public type/const record within a `shed-contract-coverage-v1` inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractTypeRecord {
+    pub canonical_id: String,
+    pub kind: String,
+    pub export_paths: Vec<String>,
+    pub file: String,
+    pub line: u32,
+    pub dialect: String,
+    pub has_ghost_invariant: bool,
+    pub ghost_invariants: Vec<String>,
+}
+
+impl ContractTypeRecord {
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = JsonValue::obj();
+        m.insert(
+            "canonical_id".into(),
+            JsonValue::from_str(&self.canonical_id),
+        );
+        m.insert("dialect".into(), JsonValue::from_str(&self.dialect));
+        m.insert(
+            "export_paths".into(),
+            JsonValue::str_array(&self.export_paths),
+        );
+        m.insert("file".into(), JsonValue::from_str(&self.file));
+        m.insert(
+            "ghost_invariants".into(),
+            JsonValue::str_array(&self.ghost_invariants),
+        );
+        m.insert(
+            "has_ghost_invariant".into(),
+            JsonValue::Bool(self.has_ghost_invariant),
+        );
+        m.insert("kind".into(), JsonValue::from_str(&self.kind));
+        m.insert("line".into(), JsonValue::UInt(self.line as u64));
+        JsonValue::Obj(m)
+    }
+}
+
 /// Optional typed contract coverage inventory attached to a `PackageRelease`.
 /// Modeled directly on `shed-contract-coverage-v1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1467,10 +1578,19 @@ pub struct ContractCoverage {
     pub crate_name: String,
     pub release: String,
     pub implementation: String,
+    pub compiler_revision: Option<String>,
     pub target: String,
+    pub config: Option<String>,
     pub evidence_identity: String,
+    /// Release pack source tree SHA-256 (distinct from `scanner_source_tree_sha256`).
     pub source_tree_sha256: String,
+    /// Raw scanner input tree SHA-256 from `tools/contracts/coverage.py`, when imported from a scan.
+    pub scanner_source_tree_sha256: Option<String>,
+    /// Release pack `.shed.tar` archive SHA-256, when bound to a packed artifact.
+    pub archive_sha256: Option<String>,
     pub lock_sha256: Option<String>,
+    /// Canonical content digest of this coverage inventory (excluding `inventory_sha256` and `evidence_identity`).
+    pub inventory_sha256: Option<String>,
     pub scan_completeness: ScanCompleteness,
     pub known_denominators: bool,
     pub known_empty_api: bool,
@@ -1478,11 +1598,140 @@ pub struct ContractCoverage {
     pub unknown_exports: Vec<String>,
     pub counts: ContractCoverageCounts,
     pub functions: Vec<ContractFunctionRecord>,
+    pub traits: Vec<ContractTraitRecord>,
+    pub types: Vec<ContractTypeRecord>,
+}
+
+/// Computes the canonical SHA-256 digest binding every clause, alias, count, digest,
+/// completeness field, trait, and type in a `ContractCoverage` inventory.
+///
+/// Excludes `inventory_sha256` (avoiding circularity) and `evidence_identity` (so an
+/// `EvidenceRecord.digest_sha256` can bind directly to this content digest).
+pub fn compute_contract_coverage_sha256(cov: &ContractCoverage) -> String {
+    let mut fns_sorted: Vec<&ContractFunctionRecord> = cov.functions.iter().collect();
+    fns_sorted.sort_by(|a, b| a.canonical_id.cmp(&b.canonical_id));
+    let fns_json: Vec<JsonValue> = fns_sorted
+        .into_iter()
+        .map(|f| {
+            let mut fc = f.clone();
+            fc.export_paths.sort();
+            fc.type_invariants.sort();
+            fc.explicit_trust.sort();
+            fc.exclusions.sort();
+            fc.to_json()
+        })
+        .collect();
+
+    let mut traits_sorted: Vec<&ContractTraitRecord> = cov.traits.iter().collect();
+    traits_sorted.sort_by(|a, b| a.canonical_id.cmp(&b.canonical_id));
+    let traits_json: Vec<JsonValue> = traits_sorted
+        .into_iter()
+        .map(|t| {
+            let mut tc = t.clone();
+            tc.export_paths.sort();
+            tc.methods
+                .sort_by(|a, b| a.name.cmp(&b.name).then(a.canonical_id.cmp(&b.canonical_id)));
+            for mm in &mut tc.methods {
+                mm.export_paths.sort();
+            }
+            tc.to_json()
+        })
+        .collect();
+
+    let mut types_sorted: Vec<&ContractTypeRecord> = cov.types.iter().collect();
+    types_sorted.sort_by(|a, b| a.canonical_id.cmp(&b.canonical_id));
+    let types_json: Vec<JsonValue> = types_sorted
+        .into_iter()
+        .map(|t| {
+            let mut tc = t.clone();
+            tc.export_paths.sort();
+            tc.ghost_invariants.sort();
+            tc.to_json()
+        })
+        .collect();
+
+    let mut reasons_sorted = cov.incomplete_reasons.clone();
+    reasons_sorted.sort();
+    let mut unknowns_sorted = cov.unknown_exports.clone();
+    unknowns_sorted.sort();
+
+    let mut m = JsonValue::obj();
+    m.insert(
+        "archive_sha256".into(),
+        JsonValue::from_opt_str(&cov.archive_sha256),
+    );
+    m.insert(
+        "compiler_revision".into(),
+        JsonValue::from_opt_str(&cov.compiler_revision),
+    );
+    m.insert("config".into(), JsonValue::from_opt_str(&cov.config));
+    m.insert("counts".into(), cov.counts.to_json());
+    m.insert("crate_name".into(), JsonValue::from_str(&cov.crate_name));
+    m.insert("functions".into(), JsonValue::Arr(fns_json));
+    m.insert(
+        "implementation".into(),
+        JsonValue::from_str(&cov.implementation),
+    );
+    m.insert(
+        "incomplete_reasons".into(),
+        JsonValue::str_array(&reasons_sorted),
+    );
+    m.insert(
+        "known_denominators".into(),
+        JsonValue::Bool(cov.known_denominators),
+    );
+    m.insert(
+        "known_empty_api".into(),
+        JsonValue::Bool(cov.known_empty_api),
+    );
+    m.insert("lock_sha256".into(), JsonValue::from_opt_str(&cov.lock_sha256));
+    m.insert("package".into(), JsonValue::from_str(&cov.package));
+    m.insert("release".into(), JsonValue::from_str(&cov.release));
+    m.insert(
+        "scan_completeness".into(),
+        JsonValue::from_str(cov.scan_completeness.as_str()),
+    );
+    m.insert(
+        "scanner_source_tree_sha256".into(),
+        JsonValue::from_opt_str(&cov.scanner_source_tree_sha256),
+    );
+    m.insert(
+        "schema_version".into(),
+        JsonValue::from_str(&cov.schema_version),
+    );
+    m.insert(
+        "source_tree_sha256".into(),
+        JsonValue::from_str(&cov.source_tree_sha256),
+    );
+    m.insert("target".into(), JsonValue::from_str(&cov.target));
+    m.insert("traits".into(), JsonValue::Arr(traits_json));
+    m.insert("types".into(), JsonValue::Arr(types_json));
+    m.insert(
+        "unknown_exports".into(),
+        JsonValue::str_array(&unknowns_sorted),
+    );
+    let canonical = JsonValue::Obj(m).to_json_compact();
+    crate::sha256::sha256_hex(canonical.as_bytes())
 }
 
 impl ContractCoverage {
+    /// Populates `inventory_sha256` from the canonical content of this inventory.
+    pub fn with_inventory_sha256(mut self) -> Self {
+        self.inventory_sha256 = Some(compute_contract_coverage_sha256(&self));
+        self
+    }
+
     pub fn to_json(&self) -> JsonValue {
         let mut m = JsonValue::obj();
+        m.insert(
+            "archive_sha256".into(),
+            JsonValue::from_opt_str(&self.archive_sha256),
+        );
+        m.insert(
+            "compiler_revision".into(),
+            JsonValue::from_opt_str(&self.compiler_revision),
+        );
+        m.insert("config".into(), JsonValue::from_opt_str(&self.config));
         m.insert("counts".into(), self.counts.to_json());
         m.insert("crate_name".into(), JsonValue::from_str(&self.crate_name));
         m.insert(
@@ -1500,6 +1749,10 @@ impl ContractCoverage {
         m.insert(
             "incomplete_reasons".into(),
             JsonValue::str_array(&self.incomplete_reasons),
+        );
+        m.insert(
+            "inventory_sha256".into(),
+            JsonValue::from_opt_str(&self.inventory_sha256),
         );
         m.insert(
             "known_denominators".into(),
@@ -1520,6 +1773,10 @@ impl ContractCoverage {
             JsonValue::from_str(self.scan_completeness.as_str()),
         );
         m.insert(
+            "scanner_source_tree_sha256".into(),
+            JsonValue::from_opt_str(&self.scanner_source_tree_sha256),
+        );
+        m.insert(
             "schema_version".into(),
             JsonValue::from_str(&self.schema_version),
         );
@@ -1528,6 +1785,14 @@ impl ContractCoverage {
             JsonValue::from_str(&self.source_tree_sha256),
         );
         m.insert("target".into(), JsonValue::from_str(&self.target));
+        m.insert(
+            "traits".into(),
+            JsonValue::Arr(self.traits.iter().map(|t| t.to_json()).collect()),
+        );
+        m.insert(
+            "types".into(),
+            JsonValue::Arr(self.types.iter().map(|t| t.to_json()).collect()),
+        );
         m.insert(
             "unknown_exports".into(),
             JsonValue::str_array(&self.unknown_exports),
@@ -3612,6 +3877,22 @@ enum CursorParseError {
     Stale,
 }
 
+pub fn encode_bound_cursor_with_digest(
+    snapshot_sha256: &str,
+    operation: QueryOperation,
+    query_fingerprint: &str,
+    offset: usize,
+) -> String {
+    let payload = format!(
+        "v1|{}|{}|{}",
+        snapshot_sha256,
+        operation.as_str(),
+        query_fingerprint
+    );
+    let token_hash = &crate::sha256::sha256_hex(payload.as_bytes())[..16];
+    format!("v1:{token_hash}:{offset}")
+}
+
 pub fn encode_bound_cursor(
     snapshot: &CatalogSnapshot,
     operation: QueryOperation,
@@ -3619,14 +3900,12 @@ pub fn encode_bound_cursor(
     offset: usize,
 ) -> String {
     let snap_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
-    let payload = format!("v1|{}|{}|{}", snap_sha, operation.as_str(), query_fingerprint);
-    let token_hash = &crate::sha256::sha256_hex(payload.as_bytes())[..16];
-    format!("v1:{token_hash}:{offset}")
+    encode_bound_cursor_with_digest(&snap_sha, operation, query_fingerprint, offset)
 }
 
-fn decode_bound_cursor(
+fn decode_bound_cursor_with_digest(
     raw: Option<&str>,
-    snapshot: &CatalogSnapshot,
+    snapshot_sha256: &str,
     operation: QueryOperation,
     query_fingerprint: &str,
 ) -> Result<usize, CursorParseError> {
@@ -3651,8 +3930,12 @@ fn decode_bound_cursor(
             let Ok(offset) = offset_str.parse::<usize>() else {
                 return Err(CursorParseError::Malformed);
             };
-            let snap_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
-            let payload = format!("v1|{}|{}|{}", snap_sha, operation.as_str(), query_fingerprint);
+            let payload = format!(
+                "v1|{}|{}|{}",
+                snapshot_sha256,
+                operation.as_str(),
+                query_fingerprint
+            );
             let expected_hash = &crate::sha256::sha256_hex(payload.as_bytes())[..16];
             if hash != expected_hash {
                 return Err(CursorParseError::Stale);
@@ -3660,6 +3943,22 @@ fn decode_bound_cursor(
             Ok(offset)
         }
     }
+}
+
+fn validate_unique_export_paths(
+    paths: &[String],
+    ctx: &str,
+) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for p in paths {
+        if p.trim().is_empty() {
+            return Err(format!("{ctx} contains an empty export_paths entry"));
+        }
+        if !seen.insert(p.as_str()) {
+            return Err(format!("{ctx} contains duplicate export_paths entry '{p}'"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_contract_coverage(
@@ -3675,11 +3974,35 @@ fn validate_contract_coverage(
             pkg_label, CONTRACT_COVERAGE_SCHEMA, cov.schema_version
         ));
     }
+    if cov.scan_completeness == ScanCompleteness::Complete
+        && (cov.counts.unresolved > 0
+            || !cov.unknown_exports.is_empty()
+            || !cov.incomplete_reasons.is_empty())
+    {
+        return Err(format!(
+            "package '{}' contract_coverage cannot claim scan_completeness='complete' with unresolved={}, unknown_exports={}, incomplete_reasons={}",
+            pkg_label,
+            cov.counts.unresolved,
+            cov.unknown_exports.len(),
+            cov.incomplete_reasons.len()
+        ));
+    }
     let expected_known = cov.scan_completeness == ScanCompleteness::Complete;
     if cov.known_denominators != expected_known {
         return Err(format!(
             "package '{}' contract_coverage.known_denominators ({}) must match scan_completeness=='complete' ({})",
             pkg_label, cov.known_denominators, expected_known
+        ));
+    }
+    if cov.known_empty_api
+        && (cov.counts.reachable_canonical_total > 0
+            || cov.scan_completeness != ScanCompleteness::Complete)
+    {
+        return Err(format!(
+            "package '{}' contract_coverage.known_empty_api=true invalid when total={} and scan_completeness='{}'",
+            pkg_label,
+            cov.counts.reachable_canonical_total,
+            cov.scan_completeness.as_str()
         ));
     }
     let expected_empty = cov.known_denominators && cov.counts.reachable_canonical_total == 0;
@@ -3719,12 +4042,57 @@ fn validate_contract_coverage(
                 pkg_label, f.canonical_id
             ));
         }
+        validate_unique_export_paths(
+            &f.export_paths,
+            &format!(
+                "package '{}' contract_coverage function '{}'",
+                pkg_label, f.canonical_id
+            ),
+        )?;
         match f.bucket {
-            ContractBucket::EnsuresPresent => ensures_n += 1,
-            ContractBucket::RequiresOnly => req_n += 1,
-            ContractBucket::Neither => neither_n += 1,
-            ContractBucket::Unresolved => unresolved_n += 1,
+            ContractBucket::EnsuresPresent => {
+                if f.ensures_clauses.is_empty() {
+                    return Err(format!(
+                        "package '{}' contract_coverage function '{}' is bucket 'ensures_present' but has empty ensures_clauses",
+                        pkg_label, f.canonical_id
+                    ));
+                }
+                ensures_n += 1;
+            }
+            ContractBucket::RequiresOnly => {
+                if !f.ensures_clauses.is_empty() {
+                    return Err(format!(
+                        "package '{}' contract_coverage function '{}' is bucket 'requires_only' but has non-empty ensures_clauses",
+                        pkg_label, f.canonical_id
+                    ));
+                }
+                if f.requires_clauses.is_empty() {
+                    return Err(format!(
+                        "package '{}' contract_coverage function '{}' is bucket 'requires_only' but has empty requires_clauses",
+                        pkg_label, f.canonical_id
+                    ));
+                }
+                req_n += 1;
+            }
+            ContractBucket::Neither => {
+                if !f.ensures_clauses.is_empty() || !f.requires_clauses.is_empty() {
+                    return Err(format!(
+                        "package '{}' contract_coverage function '{}' is bucket 'neither' but has non-empty requires/ensures clauses",
+                        pkg_label, f.canonical_id
+                    ));
+                }
+                neither_n += 1;
+            }
+            ContractBucket::Unresolved => {
+                unresolved_n += 1;
+            }
         }
+    }
+    if unresolved_n > 0 && cov.scan_completeness == ScanCompleteness::Complete {
+        return Err(format!(
+            "package '{}' contract_coverage cannot claim scan_completeness='complete' with {} unresolved function(s)",
+            pkg_label, unresolved_n
+        ));
     }
     if !cov.functions.is_empty() || cov.scan_completeness == ScanCompleteness::Complete {
         if cov.functions.len() as u32 != cov.counts.reachable_canonical_total
@@ -3734,8 +4102,119 @@ fn validate_contract_coverage(
             || unresolved_n != cov.counts.unresolved
         {
             return Err(format!(
-                "package '{}' contract_coverage function list counts do not match declared counts",
+                "package '{}' contract_coverage function list counts do not match declared counts (actual len={}, ensures={}, req={}, neither={}, unresolved={}; declared total={}, ensures={}, req={}, neither={}, unresolved={})",
+                pkg_label,
+                cov.functions.len(),
+                ensures_n,
+                req_n,
+                neither_n,
+                unresolved_n,
+                cov.counts.reachable_canonical_total,
+                cov.counts.ensures_present,
+                cov.counts.requires_only,
+                cov.counts.neither,
+                cov.counts.unresolved
+            ));
+        }
+    }
+
+    // Validate unique canonical IDs and export paths for traits and types.
+    let mut seen_traits = BTreeSet::new();
+    for t in &cov.traits {
+        if t.canonical_id.trim().is_empty() {
+            return Err(format!(
+                "package '{}' contract_coverage trait has empty canonical_id",
                 pkg_label
+            ));
+        }
+        if !seen_traits.insert(t.canonical_id.as_str()) {
+            return Err(format!(
+                "package '{}' contract_coverage has duplicate trait canonical_id '{}'",
+                pkg_label, t.canonical_id
+            ));
+        }
+        validate_unique_export_paths(
+            &t.export_paths,
+            &format!(
+                "package '{}' contract_coverage trait '{}'",
+                pkg_label, t.canonical_id
+            ),
+        )?;
+        let mut seen_methods = BTreeSet::new();
+        for mm in &t.methods {
+            if mm.canonical_id.trim().is_empty() {
+                return Err(format!(
+                    "package '{}' contract_coverage trait '{}' has method with empty canonical_id",
+                    pkg_label, t.canonical_id
+                ));
+            }
+            if !seen_methods.insert(mm.canonical_id.as_str()) {
+                return Err(format!(
+                    "package '{}' contract_coverage trait '{}' has duplicate method canonical_id '{}'",
+                    pkg_label, t.canonical_id, mm.canonical_id
+                ));
+            }
+            validate_unique_export_paths(
+                &mm.export_paths,
+                &format!(
+                    "package '{}' contract_coverage trait '{}' method '{}'",
+                    pkg_label, t.canonical_id, mm.canonical_id
+                ),
+            )?;
+        }
+    }
+    let mut seen_types = BTreeSet::new();
+    for ty in &cov.types {
+        if ty.canonical_id.trim().is_empty() {
+            return Err(format!(
+                "package '{}' contract_coverage type has empty canonical_id",
+                pkg_label
+            ));
+        }
+        if !seen_types.insert(ty.canonical_id.as_str()) {
+            return Err(format!(
+                "package '{}' contract_coverage has duplicate type canonical_id '{}'",
+                pkg_label, ty.canonical_id
+            ));
+        }
+        validate_unique_export_paths(
+            &ty.export_paths,
+            &format!(
+                "package '{}' contract_coverage type '{}'",
+                pkg_label, ty.canonical_id
+            ),
+        )?;
+    }
+
+    // Validate optional digest fields and canonical inventory_sha256 binding in ALL modes.
+    if let Some(ref s) = cov.scanner_source_tree_sha256 {
+        if !crate::sha256::is_valid_sha256_hex(s) {
+            return Err(format!(
+                "package '{}' contract_coverage.scanner_source_tree_sha256 is not a valid SHA-256 hex digest",
+                pkg_label
+            ));
+        }
+    }
+    if let Some(ref a) = cov.archive_sha256 {
+        if !crate::sha256::is_valid_sha256_hex(a) {
+            return Err(format!(
+                "package '{}' contract_coverage.archive_sha256 is not a valid SHA-256 hex digest",
+                pkg_label
+            ));
+        }
+    }
+    if let Some(ref declared_inv) = cov.inventory_sha256 {
+        if !crate::sha256::is_valid_sha256_hex(declared_inv) {
+            return Err(format!(
+                "package '{}' contract_coverage.inventory_sha256 is not a valid SHA-256 hex digest",
+                pkg_label
+            ));
+        }
+        let actual_inv = compute_contract_coverage_sha256(cov);
+        if declared_inv != &actual_inv {
+            return Err(format!(
+                "package '{}' contract_coverage.inventory_sha256 mismatch: declared '{}', computed '{}'",
+                pkg_label, declared_inv, actual_inv
             ));
         }
     }
@@ -3847,6 +4326,44 @@ fn validate_contract_coverage(
                 ));
             }
         }
+        let Some(ref inv_sha) = cov.inventory_sha256 else {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.inventory_sha256 is required",
+                pkg_label
+            ));
+        };
+        if ev_rec.digest_sha256 != *inv_sha {
+            return Err(format!(
+                "public-deployed package '{}' contract_coverage.inventory_sha256 ('{}') does not match evidence record '{}' digest_sha256 ('{}') — stale evidence",
+                pkg_label, inv_sha, ev_rec.evidence_id, ev_rec.digest_sha256
+            ));
+        }
+        if let Some(ref cov_arch) = cov.archive_sha256 {
+            if let Some(ref pin_arch) = pkg.source_pin.archive_sha256 {
+                if cov_arch != pin_arch {
+                    return Err(format!(
+                        "public-deployed package '{}' contract_coverage.archive_sha256 does not match source_pin.archive_sha256",
+                        pkg_label
+                    ));
+                }
+            }
+            if ev_rec.archive_sha256 != *cov_arch {
+                return Err(format!(
+                    "public-deployed package '{}' contract_coverage.archive_sha256 does not match evidence record archive_sha256",
+                    pkg_label
+                ));
+            }
+        }
+        if let Some(ref cov_rev) = cov.compiler_revision {
+            if let Some(ref ev_rev) = ev_rec.impl_revision {
+                if cov_rev != ev_rev {
+                    return Err(format!(
+                        "public-deployed package '{}' contract_coverage.compiler_revision '{}' does not match evidence record impl_revision '{}'",
+                        pkg_label, cov_rev, ev_rev
+                    ));
+                }
+            }
+        }
         for (field, val) in [
             ("package", cov.package.as_str()),
             ("crate_name", cov.crate_name.as_str()),
@@ -3858,6 +4375,18 @@ fn validate_contract_coverage(
             check_no_forbidden_public_str(
                 &format!("packages.{}.contract_coverage.{}", pkg_label, field),
                 val,
+            )?;
+        }
+        if let Some(ref cfg) = cov.config {
+            check_no_forbidden_public_str(
+                &format!("packages.{}.contract_coverage.config", pkg_label),
+                cfg,
+            )?;
+        }
+        if let Some(ref rev) = cov.compiler_revision {
+            check_no_forbidden_public_str(
+                &format!("packages.{}.contract_coverage.compiler_revision", pkg_label),
+                rev,
             )?;
         }
         for s in &cov.incomplete_reasons {
@@ -3895,6 +4424,38 @@ fn validate_contract_coverage(
                 .chain(f.exclusions.iter())
             {
                 check_no_forbidden_public_str(&fctx, s)?;
+            }
+        }
+        for t in &cov.traits {
+            let tctx = format!("packages.{}.contract_coverage.traits.{}", pkg_label, t.canonical_id);
+            for val in [t.canonical_id.as_str(), t.file.as_str(), t.dialect.as_str()] {
+                check_no_forbidden_public_str(&tctx, val)?;
+            }
+            for s in &t.export_paths {
+                check_no_forbidden_public_str(&tctx, s)?;
+            }
+            for mm in &t.methods {
+                let mctx = format!("{tctx}.{}", mm.canonical_id);
+                for val in [mm.canonical_id.as_str(), mm.name.as_str(), mm.signature.as_str()] {
+                    check_no_forbidden_public_str(&mctx, val)?;
+                }
+                for s in mm
+                    .export_paths
+                    .iter()
+                    .chain(mm.requires_clauses.iter())
+                    .chain(mm.ensures_clauses.iter())
+                {
+                    check_no_forbidden_public_str(&mctx, s)?;
+                }
+            }
+        }
+        for ty in &cov.types {
+            let yctx = format!("packages.{}.contract_coverage.types.{}", pkg_label, ty.canonical_id);
+            for val in [ty.canonical_id.as_str(), ty.kind.as_str(), ty.file.as_str(), ty.dialect.as_str()] {
+                check_no_forbidden_public_str(&yctx, val)?;
+            }
+            for s in ty.export_paths.iter().chain(ty.ghost_invariants.iter()) {
+                check_no_forbidden_public_str(&yctx, s)?;
             }
         }
     }
@@ -4102,6 +4663,15 @@ fn reject_if_synthetic_impl(
 // ============================================================================
 
 pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryResponse {
+    let computed_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
+    query_search_with_snapshot_digest(snapshot, &computed_sha, req)
+}
+
+pub fn query_search_with_snapshot_digest(
+    snapshot: &CatalogSnapshot,
+    snapshot_sha256: &str,
+    req: &SearchQuery,
+) -> QueryResponse {
     if let Some(ref q) = req.query {
         if let Err(e) = validate_query_text(q, "query", MAX_QUERY_TEXT_BYTES) {
             return invalid_arg_response(snapshot, QueryOperation::Search, e);
@@ -4139,9 +4709,9 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
         .unwrap_or(snapshot.reference_impl_id.as_str());
     let target = req.target_platform.as_deref().unwrap_or("x86_64-linux");
     let query_fp = search_query_fingerprint(req, impl_id, target, limit);
-    let offset: usize = match decode_bound_cursor(
+    let offset: usize = match decode_bound_cursor_with_digest(
         req.cursor.as_deref(),
-        snapshot,
+        snapshot_sha256,
         QueryOperation::Search,
         &query_fp,
     ) {
@@ -4278,6 +4848,7 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
         if !matched.is_empty() {
             return build_search_ok(
                 snapshot,
+                snapshot_sha256,
                 &matched,
                 offset,
                 limit,
@@ -4422,6 +4993,7 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
 
     build_search_ok(
         snapshot,
+        snapshot_sha256,
         &matched,
         offset,
         limit,
@@ -4475,6 +5047,7 @@ fn matches_query_text(pkg: &PackageRelease, raw_query: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn build_search_ok(
     snapshot: &CatalogSnapshot,
+    snapshot_sha256: &str,
     matched: &[&PackageRelease],
     offset: usize,
     limit: usize,
@@ -4492,8 +5065,8 @@ fn build_search_ok(
         .copied()
         .collect();
     let next_cursor = if offset + page.len() < total {
-        Some(encode_bound_cursor(
-            snapshot,
+        Some(encode_bound_cursor_with_digest(
+            snapshot_sha256,
             QueryOperation::Search,
             query_fp,
             offset + page.len(),
@@ -6313,6 +6886,15 @@ fn coverage_blocked_response(
 }
 
 pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> QueryResponse {
+    let computed_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
+    query_contracts_with_snapshot_digest(snapshot, &computed_sha, req)
+}
+
+pub fn query_contracts_with_snapshot_digest(
+    snapshot: &CatalogSnapshot,
+    snapshot_sha256: &str,
+    req: &ContractsQuery,
+) -> QueryResponse {
     if let Err(e) = validate_catalog_id_syntax(&req.package_id) {
         return invalid_arg_response(snapshot, QueryOperation::Contracts, e);
     }
@@ -6366,9 +6948,9 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
         req.include_synthetic,
         limit,
     );
-    let offset = match decode_bound_cursor(
+    let offset = match decode_bound_cursor_with_digest(
         req.cursor.as_deref(),
-        snapshot,
+        snapshot_sha256,
         QueryOperation::Contracts,
         &fp,
     ) {
@@ -6427,8 +7009,8 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
     let total = funcs.len();
     let page: Vec<&ContractFunctionRecord> = funcs.into_iter().skip(offset).take(limit).collect();
     let next_cursor = if offset + page.len() < total {
-        Some(encode_bound_cursor(
-            snapshot,
+        Some(encode_bound_cursor_with_digest(
+            snapshot_sha256,
             QueryOperation::Contracts,
             &fp,
             offset + page.len(),
@@ -6438,10 +7020,20 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
     };
 
     let mut data = JsonValue::obj();
+    data.insert("admitted".into(), JsonValue::Bool(pkg.admitted));
+    data.insert(
+        "archive_sha256".into(),
+        JsonValue::from_opt_str(&cov.archive_sha256),
+    );
     data.insert(
         "bucket_filter".into(),
         JsonValue::from_opt_str(&bucket_filter.map(|b| b.as_str().to_string())),
     );
+    data.insert(
+        "compiler_revision".into(),
+        JsonValue::from_opt_str(&cov.compiler_revision),
+    );
+    data.insert("config".into(), JsonValue::from_opt_str(&cov.config));
     data.insert("counts".into(), cov.counts.to_json());
     data.insert("coverage_status".into(), JsonValue::from_str(status.as_str()));
     data.insert("crate_name".into(), JsonValue::from_str(&cov.crate_name));
@@ -6449,9 +7041,17 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
         "evidence_identity".into(),
         JsonValue::from_str(&cov.evidence_identity),
     );
+    data.insert("fixture".into(), JsonValue::Bool(pkg.fixture));
     data.insert(
         "functions".into(),
         JsonValue::Arr(page.iter().map(|f| f.to_json()).collect()),
+    );
+    data.insert(
+        "illustrative_review_level".into(),
+        JsonValue::from_opt_str(
+            &pkg.illustrative_review_level
+                .map(|r| r.as_str().to_string()),
+        ),
     );
     data.insert(
         "implementation".into(),
@@ -6462,6 +7062,10 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
         JsonValue::str_array(&cov.incomplete_reasons),
     );
     data.insert(
+        "inventory_sha256".into(),
+        JsonValue::from_opt_str(&cov.inventory_sha256),
+    );
+    data.insert(
         "known_denominators".into(),
         JsonValue::Bool(cov.known_denominators),
     );
@@ -6470,8 +7074,16 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
     data.insert("next_cursor".into(), JsonValue::from_opt_str(&next_cursor));
     data.insert("package_id".into(), JsonValue::from_str(&pkg.package_id));
     data.insert(
+        "review_level".into(),
+        JsonValue::from_opt_str(&pkg.review_level.map(|r| r.as_str().to_string())),
+    );
+    data.insert(
         "scan_completeness".into(),
         JsonValue::from_str(cov.scan_completeness.as_str()),
+    );
+    data.insert(
+        "scanner_source_tree_sha256".into(),
+        JsonValue::from_opt_str(&cov.scanner_source_tree_sha256),
     );
     data.insert(
         "schema_version".into(),
@@ -6483,6 +7095,14 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
     );
     data.insert("target".into(), JsonValue::from_str(&cov.target));
     data.insert("total_matched".into(), JsonValue::UInt(total as u64));
+    data.insert(
+        "traits".into(),
+        JsonValue::Arr(cov.traits.iter().map(|t| t.to_json()).collect()),
+    );
+    data.insert(
+        "types".into(),
+        JsonValue::Arr(cov.types.iter().map(|t| t.to_json()).collect()),
+    );
     data.insert(
         "unknown_exports".into(),
         JsonValue::str_array(&cov.unknown_exports),
@@ -6524,6 +7144,15 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
 }
 
 pub fn query_gaps(snapshot: &CatalogSnapshot, req: &GapsQuery) -> QueryResponse {
+    let computed_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
+    query_gaps_with_snapshot_digest(snapshot, &computed_sha, req)
+}
+
+pub fn query_gaps_with_snapshot_digest(
+    snapshot: &CatalogSnapshot,
+    snapshot_sha256: &str,
+    req: &GapsQuery,
+) -> QueryResponse {
     if let Err(e) = validate_catalog_id_syntax(&req.package_id) {
         return invalid_arg_response(snapshot, QueryOperation::Gaps, e);
     }
@@ -6560,9 +7189,9 @@ pub fn query_gaps(snapshot: &CatalogSnapshot, req: &GapsQuery) -> QueryResponse 
         req.include_synthetic,
         limit,
     );
-    let offset = match decode_bound_cursor(
+    let offset = match decode_bound_cursor_with_digest(
         req.cursor.as_deref(),
-        snapshot,
+        snapshot_sha256,
         QueryOperation::Gaps,
         &fp,
     ) {
@@ -6654,8 +7283,8 @@ pub fn query_gaps(snapshot: &CatalogSnapshot, req: &GapsQuery) -> QueryResponse 
     let page: Vec<(&ContractFunctionRecord, Vec<&'static str>)> =
         gap_rows.into_iter().skip(offset).take(limit).collect();
     let next_cursor = if offset + page.len() < total {
-        Some(encode_bound_cursor(
-            snapshot,
+        Some(encode_bound_cursor_with_digest(
+            snapshot_sha256,
             QueryOperation::Gaps,
             &fp,
             offset + page.len(),
@@ -6803,6 +7432,15 @@ pub fn query_compare_contracts(
     snapshot: &CatalogSnapshot,
     req: &CompareContractsQuery,
 ) -> QueryResponse {
+    let computed_sha = crate::sha256::sha256_hex(render_snapshot_json(snapshot).as_bytes());
+    query_compare_contracts_with_snapshot_digest(snapshot, &computed_sha, req)
+}
+
+pub fn query_compare_contracts_with_snapshot_digest(
+    snapshot: &CatalogSnapshot,
+    snapshot_sha256: &str,
+    req: &CompareContractsQuery,
+) -> QueryResponse {
     if let Err(e) = validate_catalog_id_syntax(&req.package_id) {
         return invalid_arg_response(snapshot, QueryOperation::CompareContracts, e);
     }
@@ -6825,9 +7463,9 @@ pub fn query_compare_contracts(
         "pkg={}|from={}|to={}|synth={}|limit={}",
         req.package_id, req.from_version, req.to_version, req.include_synthetic, limit,
     );
-    let offset = match decode_bound_cursor(
+    let offset = match decode_bound_cursor_with_digest(
         req.cursor.as_deref(),
-        snapshot,
+        snapshot_sha256,
         QueryOperation::CompareContracts,
         &fp,
     ) {
@@ -7203,8 +7841,8 @@ pub fn query_compare_contracts(
     let total_changes = changes.len();
     let page: Vec<JsonValue> = changes.into_iter().skip(offset).take(limit).collect();
     let next_cursor = if offset + page.len() < total_changes {
-        Some(encode_bound_cursor(
-            snapshot,
+        Some(encode_bound_cursor_with_digest(
+            snapshot_sha256,
             QueryOperation::CompareContracts,
             &fp,
             offset + page.len(),

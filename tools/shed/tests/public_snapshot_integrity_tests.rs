@@ -1487,10 +1487,15 @@ fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness(
         crate_name: "acme_alpha".to_string(),
         release: with_cov.packages[alpha_idx].version.clone(),
         implementation: PRIMARY_IMPL.to_string(),
+        compiler_revision: None,
         target: "x86_64-linux".to_string(),
+        config: None,
         evidence_identity: alpha_ev_id.clone(),
         source_tree_sha256: alpha_tree.clone(),
+        scanner_source_tree_sha256: None,
+        archive_sha256: None,
         lock_sha256: alpha_lock.clone(),
+        inventory_sha256: None,
         scan_completeness: ScanCompleteness::Complete,
         known_denominators: true,
         known_empty_api: false,
@@ -1537,7 +1542,20 @@ fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness(
                 exclusions: Vec::new(),
             },
         ],
-    };
+        traits: Vec::new(),
+        types: Vec::new(),
+    }
+    .with_inventory_sha256();
+
+    // Bind the linked evidence record's digest_sha256 to the canonical inventory_sha256.
+    let inv_sha = valid_cov.inventory_sha256.clone().unwrap();
+    if let Some(ev) = with_cov
+        .evidence_records
+        .iter_mut()
+        .find(|e| e.evidence_id == alpha_ev_id)
+    {
+        ev.digest_sha256 = inv_sha.clone();
+    }
 
     with_cov.packages[alpha_idx].contract_coverage = Some(valid_cov.clone());
     assert!(
@@ -1546,31 +1564,36 @@ fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness(
         with_cov.validate()
     );
 
-    // 1. Mismatched package rejected in PublicDeployed
+    // 1. Mismatched package rejected in PublicDeployed (both via inventory_sha256 and package binding)
     let mut bad_pkg = with_cov.clone();
     bad_pkg.packages[alpha_idx]
         .contract_coverage
         .as_mut()
         .unwrap()
         .package = "acme/beta".to_string();
+    assert!(bad_pkg.validate().unwrap_err().contains("inventory_sha256 mismatch"));
+    {
+        let cov = bad_pkg.packages[alpha_idx].contract_coverage.as_mut().unwrap();
+        cov.inventory_sha256 = Some(shed::catalog::compute_contract_coverage_sha256(cov));
+    }
     assert!(bad_pkg.validate().unwrap_err().contains("does not match package_id"));
 
     // 2. Mismatched release rejected in PublicDeployed
     let mut bad_rel = with_cov.clone();
-    bad_rel.packages[alpha_idx]
-        .contract_coverage
-        .as_mut()
-        .unwrap()
-        .release = "9.9.9".to_string();
+    {
+        let cov = bad_rel.packages[alpha_idx].contract_coverage.as_mut().unwrap();
+        cov.release = "9.9.9".to_string();
+        cov.inventory_sha256 = Some(shed::catalog::compute_contract_coverage_sha256(cov));
+    }
     assert!(bad_rel.validate().unwrap_err().contains("does not match version"));
 
     // 3. Stale source_tree_sha256 rejected in PublicDeployed
     let mut bad_tree = with_cov.clone();
-    bad_tree.packages[alpha_idx]
-        .contract_coverage
-        .as_mut()
-        .unwrap()
-        .source_tree_sha256 = "0".repeat(64);
+    {
+        let cov = bad_tree.packages[alpha_idx].contract_coverage.as_mut().unwrap();
+        cov.source_tree_sha256 = "0".repeat(64);
+        cov.inventory_sha256 = Some(shed::catalog::compute_contract_coverage_sha256(cov));
+    }
     assert!(bad_tree
         .validate()
         .unwrap_err()
@@ -1593,11 +1616,11 @@ fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness(
     bad_lock.packages[alpha_idx]
         .source_pin
         .contract_lock_sha256 = Some("a".repeat(64));
-    bad_lock.packages[alpha_idx]
-        .contract_coverage
-        .as_mut()
-        .unwrap()
-        .lock_sha256 = None;
+    {
+        let cov = bad_lock.packages[alpha_idx].contract_coverage.as_mut().unwrap();
+        cov.lock_sha256 = None;
+        cov.inventory_sha256 = Some(shed::catalog::compute_contract_coverage_sha256(cov));
+    }
     assert!(bad_lock
         .validate()
         .unwrap_err()
@@ -1609,16 +1632,12 @@ fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness(
         .evidence_summary
         .evidence_refs
         .push("ev-alpha-build".to_string());
-    bad_impl.packages[alpha_idx]
-        .contract_coverage
-        .as_mut()
-        .unwrap()
-        .evidence_identity = "ev-alpha-build".to_string();
-    bad_impl.packages[alpha_idx]
-        .contract_coverage
-        .as_mut()
-        .unwrap()
-        .implementation = SECONDARY_IMPL.to_string();
+    {
+        let cov = bad_impl.packages[alpha_idx].contract_coverage.as_mut().unwrap();
+        cov.evidence_identity = "ev-alpha-build".to_string();
+        cov.implementation = SECONDARY_IMPL.to_string();
+        cov.inventory_sha256 = Some(shed::catalog::compute_contract_coverage_sha256(cov));
+    }
     assert!(bad_impl
         .validate()
         .unwrap_err()
@@ -1639,14 +1658,205 @@ fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness(
 
     // 5e. Forbidden host path inside verbatim ensures clause rejected in PublicDeployed
     let mut bad_path = with_cov.clone();
-    bad_path.packages[alpha_idx]
+    {
+        let cov = bad_path.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        cov.functions[0]
+            .ensures_clauses
+            .push("loaded(/data/private/secret)".to_string());
+        let new_inv = shed::catalog::compute_contract_coverage_sha256(cov);
+        cov.inventory_sha256 = Some(new_inv.clone());
+        bad_path
+            .evidence_records
+            .iter_mut()
+            .find(|e| e.evidence_id == alpha_ev_id)
+            .unwrap()
+            .digest_sha256 = new_inv;
+    }
+    assert!(bad_path.validate().unwrap_err().contains("/data/"));
+
+    // 5f. Stripped ensures_clauses with ensures_present bucket rejected (even if hash recomputed!)
+    let mut stripped = with_cov.clone();
+    {
+        let cov = stripped.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        cov.functions[0].ensures_clauses.clear();
+        let new_inv = shed::catalog::compute_contract_coverage_sha256(cov);
+        cov.inventory_sha256 = Some(new_inv.clone());
+        stripped
+            .evidence_records
+            .iter_mut()
+            .find(|e| e.evidence_id == alpha_ev_id)
+            .unwrap()
+            .digest_sha256 = new_inv;
+    }
+    assert!(stripped.validate().unwrap_err().contains("empty ensures_clauses"));
+
+    // 5g. Changed clause text invalidates inventory_sha256 AND stale evidence
+    let mut changed_text = with_cov.clone();
+    changed_text.packages[alpha_idx]
         .contract_coverage
         .as_mut()
         .unwrap()
         .functions[0]
-        .ensures_clauses
-        .push("loaded(/data/private/secret)".to_string());
-    assert!(bad_path.validate().unwrap_err().contains("/data/"));
+        .ensures_clauses = vec!["result > 0".to_string()];
+    assert!(changed_text
+        .validate()
+        .unwrap_err()
+        .contains("inventory_sha256 mismatch"));
+    // Even if inventory_sha256 is recomputed, the old evidence_record digest is now stale!
+    let mut stale_ev = changed_text.clone();
+    stale_ev.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .inventory_sha256 = Some(shed::catalog::compute_contract_coverage_sha256(
+        stale_ev.packages[alpha_idx].contract_coverage.as_ref().unwrap(),
+    ));
+    assert!(stale_ev.validate().unwrap_err().contains("stale evidence"));
+
+    // 5h. Changed alias (export_paths) invalidates inventory_sha256; duplicate alias rejected
+    let mut changed_alias = with_cov.clone();
+    changed_alias.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .functions[0]
+        .export_paths
+        .push("acme_alpha::alias_f1".to_string());
+    assert!(changed_alias
+        .validate()
+        .unwrap_err()
+        .contains("inventory_sha256 mismatch"));
+    let mut dup_alias = with_cov.clone();
+    {
+        let cov = dup_alias.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        cov.functions[0]
+            .export_paths
+            .push("acme_alpha::f1".to_string());
+        cov.inventory_sha256 = None;
+    }
+    assert!(dup_alias
+        .validate()
+        .unwrap_err()
+        .contains("duplicate export_paths"));
+
+    // 5i. Trait method change invalidates inventory_sha256; duplicate trait/fn canonical_id rejected
+    let mut with_trait = with_cov.clone();
+    with_trait.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .traits
+        .push(shed::catalog::ContractTraitRecord {
+            canonical_id: "acme_alpha::Scorer".to_string(),
+            export_paths: vec!["acme_alpha::Scorer".to_string()],
+            file: "src/lib.rt".to_string(),
+            line: 50,
+            dialect: "rt".to_string(),
+            methods: vec![shed::catalog::ContractTraitMethodRecord {
+                canonical_id: "acme_alpha::Scorer::score".to_string(),
+                name: "score".to_string(),
+                export_paths: vec!["acme_alpha::Scorer::score".to_string()],
+                signature: "fn score(&self) -> u64".to_string(),
+                requires_clauses: Vec::new(),
+                ensures_clauses: vec!["result <= 100".to_string()],
+                totality: Some("total".to_string()),
+            }],
+        });
+    // Without updating inventory_sha256, adding a trait method MUST fail!
+    assert!(with_trait
+        .validate()
+        .unwrap_err()
+        .contains("inventory_sha256 mismatch"));
+    {
+        let cov = with_trait.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        let new_inv = shed::catalog::compute_contract_coverage_sha256(cov);
+        cov.inventory_sha256 = Some(new_inv.clone());
+        with_trait
+            .evidence_records
+            .iter_mut()
+            .find(|e| e.evidence_id == alpha_ev_id)
+            .unwrap()
+            .digest_sha256 = new_inv;
+    }
+    assert!(with_trait.validate().is_ok());
+
+    let mut dup_fn = with_cov.clone();
+    {
+        let cov = dup_fn.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        let clone_f = cov.functions[0].clone();
+        cov.functions.push(clone_f);
+        cov.counts.reachable_canonical_total += 1;
+        cov.counts.ensures_present += 1;
+        cov.inventory_sha256 = None;
+    }
+    assert!(dup_fn
+        .validate()
+        .unwrap_err()
+        .contains("duplicate canonical_id"));
+
+    // 5j. scan_completeness=complete rejected with unknown_exports or unresolved > 0
+    let mut complete_with_unk = with_cov.clone();
+    {
+        let cov = complete_with_unk.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        cov.unknown_exports
+            .push("macro: emit_row! (src/lib.rt:1)".to_string());
+        cov.inventory_sha256 = None;
+    }
+    assert!(complete_with_unk
+        .validate()
+        .unwrap_err()
+        .contains("cannot claim scan_completeness='complete'"));
+
+    let mut complete_with_unres = with_cov.clone();
+    {
+        let cov = complete_with_unres.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        cov.functions[0].bucket = ContractBucket::Unresolved;
+        cov.counts.ensures_present = 0;
+        cov.counts.unresolved = 1;
+        cov.inventory_sha256 = None;
+    }
+    assert!(complete_with_unres
+        .validate()
+        .unwrap_err()
+        .contains("cannot claim scan_completeness='complete'"));
+
+    // 5k. Demo mode ALSO enforces clause-to-bucket consistency (cannot sneak stripped ensures past FixtureDemo)
+    let mut demo_stripped = with_cov.clone();
+    demo_stripped.catalog_mode = shed::catalog::CatalogMode::FixtureDemo;
+    demo_stripped.synthetic_data_present = true;
+    {
+        let cov = demo_stripped.packages[alpha_idx]
+            .contract_coverage
+            .as_mut()
+            .unwrap();
+        cov.functions[0].ensures_clauses.clear();
+        cov.inventory_sha256 = None;
+    }
+    assert!(demo_stripped
+        .validate()
+        .unwrap_err()
+        .contains("empty ensures_clauses"));
 
     // 6. Cross-snapshot cursor staleness (rollout invalidates cursor!)
     let p1 = query_search(

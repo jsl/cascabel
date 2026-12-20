@@ -199,7 +199,12 @@ def _wait_for_condition(cdp: _CDPClient, expr: str, timeout: float = 10.0) -> No
 
 def _assert_preview_invariants(body_text: str) -> None:
     lower = body_text.lower()
-    assert "local synthetic preview only" in lower, "missing synthetic banner"
+    assert "demo / synthetic fixture mode only" in lower, "missing demo fixture mode banner"
+    assert 'catalog_mode: "fixture-demo"' in lower or "fixture-demo" in lower, "missing fixture-demo mode"
+    assert "admission_authoritative: false" in lower or "admission_authoritative" in lower, "missing admission_authoritative=false"
+    assert "admitted:false" in lower or "admitted: false" in lower, "missing unadmitted label"
+    assert "review_level:null" in lower or "review_level: null" in lower, "missing review_level: null"
+    assert "consent_recorded: false" in lower, "missing consent_recorded: false"
     assert "hosted mcp is not live" in lower, "missing hosted MCP disclaimer"
     assert "origin_authenticated" in lower and "false" in lower, "missing origin_authenticated=false"
     for forbidden in ("shed/csv", "shed/money", "shed/xlsx", "shed/civil", "/data/"):
@@ -297,6 +302,13 @@ def run_with_cdp(site_dir: str, port: int, shot_dir: str | None) -> None:
         cdp.eval("const c2 = document.getElementById('include-yanked'); c2.checked = true; c2.dispatchEvent(new Event('change'));")
         assert cdp.eval("document.querySelectorAll('.pkg-card').length") == 3
 
+        # Synthetic opt-in toggle check (hiding synthetic hides all demo fixture packages)
+        cdp.eval("const s = document.getElementById('include-synthetic'); s.checked = false; s.dispatchEvent(new Event('change'));")
+        assert cdp.eval("document.querySelectorAll('.pkg-card').length") == 0
+        assert "Synthetic fixtures hidden" in cdp.eval("document.getElementById('state-banner').innerText")
+        cdp.eval("const s2 = document.getElementById('include-synthetic'); s2.checked = true; s2.dispatchEvent(new Event('change'));")
+        assert cdp.eval("document.querySelectorAll('.pkg-card').length") == 3
+
         # Incomplete / unknown view
         cdp.eval("document.querySelector('button[data-mode=\"incomplete\"]').click()")
         assert cdp.eval("document.querySelectorAll('.pkg-card').length") == 2
@@ -339,9 +351,23 @@ def run_with_cdp(site_dir: str, port: int, shot_dir: str | None) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--site-dir", default=os.path.dirname(os.path.abspath(__file__)))
-    ap.add_argument("--port", type=int, default=39264)
+    ap.add_argument("--port", type=int, default=39224)
     ap.add_argument("--screenshot-dir", default=None)
     args = ap.parse_args()
+    snap_path = os.path.join(args.site_dir, "preview-snapshot.json")
+    with open(snap_path, encoding="utf-8") as f:
+        snap = json.load(f)
+    assert snap["catalog_mode"] == "fixture-demo", f"expected fixture-demo, got {snap['catalog_mode']}"
+    assert snap["synthetic_data_present"] is True
+    for pkg in snap["packages"]:
+        assert pkg["admitted"] is False, f"{pkg['package_id']} must be admitted=false"
+        assert pkg["listed"] is False, f"{pkg['package_id']} must be listed=false"
+        assert pkg["review_level"] is None, f"{pkg['package_id']} must have review_level=null"
+        assert pkg["fixture"] is True, f"{pkg['package_id']} must have fixture=true"
+        assert pkg["synthetic"] is True, f"{pkg['package_id']} must have synthetic=true"
+        assert pkg["attributes"]["maintainer"]["consent_recorded"] is False
+        assert pkg["evidence_summary"]["approved_for_use"] is False
+        assert pkg["source_pin"]["human_approved_contract_digest"] is False
     run_with_cdp(args.site_dir, args.port, args.screenshot_dir)
     return 0
 

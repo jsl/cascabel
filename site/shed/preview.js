@@ -3,6 +3,7 @@
 
   const metaEl = document.getElementById('snapshot-meta');
   const filterInput = document.getElementById('filter-input');
+  const includeSyntheticEl = document.getElementById('include-synthetic');
   const includeYankedEl = document.getElementById('include-yanked');
   const stateBannerEl = document.getElementById('state-banner');
   const listEl = document.getElementById('package-list');
@@ -37,6 +38,8 @@
     const items = [
       ['snapshot_id', snap.snapshot_id],
       ['catalog_mode', snap.catalog_mode],
+      ['admission_authoritative', String(snap.catalog_mode === 'public-deployed')],
+      ['synthetic_data_present', String(Boolean(snap.synthetic_data_present))],
       ['origin_authenticated', 'false (external signature/TUF required)'],
       ['reference_impl_id', snap.reference_impl_id || 'none (empty)'],
     ];
@@ -163,7 +166,11 @@
           el('code', null, `@${pkg.version}`)
         ),
         el('div', { className: 'badges' },
-          pill(`review:${pkg.review_level || 'none'}`, pkg.review_level ? 'ok' : 'warn'),
+          pkg.fixture ? pill('fixture:true', 'warn') : null,
+          pkg.synthetic ? pill('synthetic:true', 'warn') : null,
+          pill(`admitted:${Boolean(pkg.admitted)}`, pkg.admitted ? 'ok' : 'err'),
+          pill(`review_level:${pkg.review_level || 'null'}`, pkg.review_level ? 'ok' : 'neutral'),
+          pkg.illustrative_review_level ? pill(`illustrative_only:${pkg.illustrative_review_level}`, 'warn') : null,
           pill(`availability:${pkg.availability}`, isYanked ? 'warn' : 'ok'),
           pill(`coverage:${compStatus}`, compTone)
         )
@@ -173,6 +180,9 @@
         ? el('p', { className: 'pkg-summary' }, `Historical notice: ${pkg.availability_reason}`)
         : null,
       el('div', { className: 'pkg-facts' },
+        el('span', null, `consent_recorded: ${Boolean(pkg.attributes && pkg.attributes.maintainer && pkg.attributes.maintainer.consent_recorded)}`),
+        el('span', null, `approved_for_use: ${Boolean(pkg.evidence_summary && pkg.evidence_summary.approved_for_use)}`),
+        el('span', null, `human_approved_contract_digest: ${Boolean(pkg.source_pin && pkg.source_pin.human_approved_contract_digest)}`),
         el('span', null, `toolchain: ${impls}`),
         el('span', null, `target: ${targets}`),
         el('span', null, `origin_authenticated: false`),
@@ -267,9 +277,11 @@
 
     renderMeta(loadedSnapshot);
     const query = filterInput.value.trim().toLowerCase();
+    const showSynthetic = !includeSyntheticEl || includeSyntheticEl.checked;
     const showYanked = includeYankedEl.checked;
 
     const filtered = (loadedSnapshot.packages || []).filter((pkg) => {
+      if (!showSynthetic && (pkg.synthetic || pkg.fixture)) return false;
       if (!showYanked && pkg.availability !== 'active') return false;
       if (viewMode === 'incomplete') {
         const comp = pkg.contract_coverage ? pkg.contract_coverage.scan_completeness : 'missing';
@@ -297,8 +309,10 @@
     if (!filtered.length) {
       renderStateBanner(
         'normal',
-        'No matching packages',
-        'No synthetic preview releases match the current filter. Clear the search box or enable yanked historical releases.'
+        !showSynthetic ? 'Synthetic fixtures hidden (default non-synthetic view)' : 'No matching packages',
+        !showSynthetic
+          ? 'All entries in this fixture-demo snapshot are synthetic and unadmitted. Enable "Include synthetic fixtures" to inspect demo entries.'
+          : 'No synthetic preview releases match the current filter. Clear the search box or enable yanked historical releases.'
       );
       return;
     }
@@ -318,6 +332,7 @@
     });
   }
   filterInput.addEventListener('input', render);
+  if (includeSyntheticEl) includeSyntheticEl.addEventListener('change', render);
   includeYankedEl.addEventListener('change', render);
 
   fetch('./preview-snapshot.json')

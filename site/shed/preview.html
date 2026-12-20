@@ -9,10 +9,10 @@
   <link rel="stylesheet" href="./preview.css">
 </head>
 <body>
-  <div class="banner" role="region" aria-label="Preview notice">
+  <div class="banner" role="region" aria-label="Demo fixture mode notice">
     <div class="inner">
-      <strong>Local Synthetic Preview Only</strong>
-      <span>Synthetic <code>acme/*</code> fixture data rendered from the public-projection snapshot schema. Not a live registry. Hosted MCP is not live.</span>
+      <strong>Demo / Synthetic Fixture Mode Only</strong>
+      <span><code>catalog_mode: "fixture-demo"</code> · <code>admission_authoritative: false</code> · Every package below is an unadmitted synthetic <code>acme/*</code> fixture (<code>admitted: false</code>, <code>review_level: null</code>, <code>consent_recorded: false</code>). Hosted MCP is not live.</span>
     </div>
   </div>
 
@@ -32,12 +32,13 @@
 
   <main>
     <section class="hero">
-      <div class="eyebrow">Public-Projection Schema Preview · Offline</div>
-      <h1>Contract Coverage Explorer</h1>
+      <div class="eyebrow">Demo / Synthetic Fixture Mode · Offline · Non-Authoritative</div>
+      <h1>Contract Coverage Explorer (Demo Fixture)</h1>
       <p>
-        This local preview reads the same <code>shed-catalog-snapshot</code> public-projection JSON format used by
-        the <code>shed catalog</code> CLI and read-only MCP adapter. Every package below is synthetic (<code>acme/*</code>)
-        for layout and accessibility checks only.
+        This local preview renders a <code>fixture-demo</code> snapshot (<code>admission_authoritative: false</code>,
+        <code>synthetic_data_present: true</code>). Every entry is a synthetic, unadmitted fixture
+        (<code>admitted: false</code>, <code>review_level: null</code>, <code>consent_recorded: false</code>).
+        Any illustrative tier shown is for UI layout only and is not a real review decision.
       </p>
       <dl class="meta-strip" id="snapshot-meta" aria-label="Snapshot metadata"></dl>
     </section>
@@ -46,6 +47,10 @@
       <div class="controls">
         <div class="search-wrap">
           <input id="filter-input" type="search" aria-label="Filter synthetic packages" placeholder="Filter by package, capability, or function…">
+          <label class="check-label">
+            <input id="include-synthetic" type="checkbox" checked>
+            Include synthetic fixtures (demo opt-in)
+          </label>
           <label class="check-label">
             <input id="include-yanked" type="checkbox" checked>
             Show yanked historical releases

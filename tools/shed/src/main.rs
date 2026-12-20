@@ -626,6 +626,14 @@ Strictly parse and validate a snapshot JSON file offline, separating evidence-gr
 from external cryptographic origin authentication (origin_authenticated=false).\n\
 Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public",
             ),
+            "import-coverage" => Some(
+                "Usage: shed catalog import-coverage --report <raw.json> --package <id> --version <v> \\\n\
+  --release-tree-sha256 <hex> --archive-sha256 <hex> --impl <id> --impl-rev <rev> \\\n\
+  --target <triple> --evidence-id <id> [--lock-sha256 <hex>] [--config <str>] \\\n\
+  [--crate <name>] [--scanner-tree-sha256 <hex>] --output <out.json>\n\
+Convert a raw tools/contracts/coverage.py report into a typed, content-bound catalog\n\
+ContractCoverage JSON record, preserving scanner_source_tree_sha256 and source_tree_sha256 distinctly.",
+            ),
             _ => None,
         }
     };
@@ -636,6 +644,144 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
     };
     if matches!(op, "--help" | "-h" | "help") {
         println!("{}", catalog_usage);
+        process::exit(0);
+    }
+
+    if op == "import-coverage" {
+        use shed::catalog_io::{
+            convert_coverage_report_json, write_file_atomic, ImportCoverageOptions,
+        };
+
+        let mut report_path: Option<PathBuf> = None;
+        let mut output_path: Option<PathBuf> = None;
+        let mut package: Option<String> = None;
+        let mut version: Option<String> = None;
+        let mut release_tree_sha256: Option<String> = None;
+        let mut archive_sha256: Option<String> = None;
+        let mut implementation: Option<String> = None;
+        let mut impl_revision: Option<String> = None;
+        let mut target: Option<String> = None;
+        let mut evidence_identity: Option<String> = None;
+        let mut lock_sha256: Option<String> = None;
+        let mut config: Option<String> = None;
+        let mut expected_crate: Option<String> = None;
+        let mut expected_scanner_tree_sha256: Option<String> = None;
+        let rest = &args[1..];
+        let mut idx = 0usize;
+        while idx < rest.len() {
+            let key = rest[idx].as_str();
+            if matches!(key, "--help" | "-h") {
+                println!("{}", subcommand_help("import-coverage").unwrap());
+                process::exit(0);
+            }
+            let Some(val) = rest.get(idx + 1) else {
+                eprintln!("error: {key} requires a value");
+                process::exit(2);
+            };
+            match key {
+                "--report" => report_path = Some(PathBuf::from(val)),
+                "--output" => output_path = Some(PathBuf::from(val)),
+                "--package" => package = Some(val.clone()),
+                "--version" => version = Some(val.clone()),
+                "--release-tree-sha256" => release_tree_sha256 = Some(val.clone()),
+                "--archive-sha256" => archive_sha256 = Some(val.clone()),
+                "--impl" => implementation = Some(val.clone()),
+                "--impl-rev" => impl_revision = Some(val.clone()),
+                "--target" => target = Some(val.clone()),
+                "--evidence-id" => evidence_identity = Some(val.clone()),
+                "--lock-sha256" => lock_sha256 = Some(val.clone()),
+                "--config" => config = Some(val.clone()),
+                "--crate" => expected_crate = Some(val.clone()),
+                "--scanner-tree-sha256" => expected_scanner_tree_sha256 = Some(val.clone()),
+                other => {
+                    eprintln!(
+                        "error: unknown import-coverage argument '{other}'\n\n{}",
+                        subcommand_help("import-coverage").unwrap()
+                    );
+                    process::exit(2);
+                }
+            }
+            idx += 2;
+        }
+        let Some(report_path) = report_path else {
+            eprintln!("error: import-coverage requires --report <path>");
+            process::exit(2);
+        };
+        let Some(output_path) = output_path else {
+            eprintln!("error: import-coverage requires --output <path>");
+            process::exit(2);
+        };
+        let (
+            Some(package),
+            Some(version),
+            Some(release_tree_sha256),
+            Some(archive_sha256),
+            Some(implementation),
+            Some(impl_revision),
+            Some(target),
+            Some(evidence_identity),
+        ) = (
+            package,
+            version,
+            release_tree_sha256,
+            archive_sha256,
+            implementation,
+            impl_revision,
+            target,
+            evidence_identity,
+        )
+        else {
+            eprintln!(
+                "error: import-coverage requires --package, --version, --release-tree-sha256, --archive-sha256, --impl, --impl-rev, --target, and --evidence-id"
+            );
+            process::exit(2);
+        };
+        let raw = match std::fs::read_to_string(&report_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!(
+                    "error: failed to read report '{}': {e}",
+                    report_path.display()
+                );
+                process::exit(1);
+            }
+        };
+        let opts = ImportCoverageOptions {
+            package,
+            version,
+            release_tree_sha256,
+            archive_sha256,
+            implementation,
+            impl_revision,
+            target,
+            evidence_identity,
+            lock_sha256,
+            config,
+            expected_crate,
+            expected_scanner_tree_sha256,
+        };
+        let cov = match convert_coverage_report_json(&raw, &opts) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                process::exit(1);
+            }
+        };
+        let rendered = cov.to_json().to_json_pretty();
+        if let Err(e) = write_file_atomic(&output_path, rendered.as_bytes()) {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+        println!(
+            "{{\"ok\":true,\"package\":\"{}\",\"version\":\"{}\",\"crate\":\"{}\",\"inventory_sha256\":\"{}\",\"scanner_source_tree_sha256\":\"{}\",\"source_tree_sha256\":\"{}\",\"output\":\"{}\"}}",
+            cov.package,
+            cov.release,
+            cov.crate_name,
+            cov.inventory_sha256.as_deref().unwrap_or(""),
+            cov.scanner_source_tree_sha256.as_deref().unwrap_or(""),
+            cov.source_tree_sha256,
+            output_path.display()
+        );
         process::exit(0);
     }
 
