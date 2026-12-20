@@ -58,7 +58,7 @@ Shed.toml / Shed.lock
 | Local crate evidence key | `tools/shed/src/lockfile.rs:312` (`compute_crate_evidence_key_sha256`) | SHA-256 hex digest over crate tree, metadata, direct edge names, lock digest, legal files, toolchain pins | `LOCK_SCHEMA_VERSION = 1`, `LOCK_SCHEMA_VERSION_V2 = 2` | Local only; does not cover transitive implementation changes | Rust SHA-256 computation (digests treated as opaque inputs) |
 | Transitive evidence & proof reuse key | `tools/shed/src/evidence.rs:395` (`compute_transitive_evidence`), `:622` (`verify_proof_reuse_key`) | `TransitiveEvidenceReport`, `CrateTransitiveEvidence`, `PackageAdmissionBinding` | `TRANSITIVE_EVIDENCE_SCHEMA = 1` (`shed-transitive-evidence-v1`) | Toolchain field validity → commit/bazel match → recipe hex → missing dep → cycle → local key refused as action key → digest match | Rust hashing and comparison; 11-dimension exact equality proved in `reuse.rt` (digests opaque, no semantic-equivalence claims) |
 | Policy aggregation | `tools/shed/proved/src/policy.rt` (`aggregate_policy`) | `PolicyEntry` with 64-bit `assumptions`, `unproved`, `foreign_rules`, `reason` masks + `EvidenceTier` | Diagnostic only (`auto_approved = false`) | Over-bound → empty closure → monotonic join (`Refused` > `Unsupported` > `Unknown` > `Listed` > `Tested` > `Proved`) | Proved plain-Rattle kernel; never grants or mutates human review tiers |
-| Opt-in proved gate bridge | `tools/shed/src/proved_gate.rs` (`verify_workspace_with_proved_gate`) | `SG1` ASCII token stream → `ProvedGateReport` bound to `gate_bin_sha256` and `payload_sha256` | `SG1` | Unavailable/non-file binary → spawn/I/O error → non-zero exit → malformed output → unexpected `REJECT` → check-count mismatch | Rust extraction & subprocess execution; fails closed, never silently falls back |
+| Opt-in proved gate bridge | `tools/shed/src/proved_gate.rs` (`verify_workspace_with_proved_gate`) | `SG1` ASCII token stream → `ProvedGateReport` bound to `gate_bin_sha256`, `payload_sha256`, `binding_context`, and `reusable_input_digest` | `SG1`, `PROVED_POLICY_VERSION = 1` | Unavailable/non-file binary → spawn/I/O error → stdout (`256 KiB`)/stderr (`64 KiB`) overflow or timeout (`10s`) with `kill()`/`wait()` teardown → non-zero exit → truncated/malformed/NUL/CR/blank output → line-count mismatch → exact ordered typed reply or policy field mismatch (`auto_approved` must be `0`) | Rust extraction & subprocess execution; fails closed, never silently falls back |
 | Packing, locking, and locked sync | `tools/shed/src/pack.rs:93` (`pack_workspace`), `:178` (`lock_workspace`), `:255` (`sync_locked`) | Deterministic archives, `Shed.lock`, staged workspace dir | `Shed.lock` v1/v2 | Symlink/boundary containment → undeclared files → archive/stage drift → lock drift | Rust filesystem & archive handling |
 | Catalog snapshot validation & queries | `tools/shed/src/catalog.rs:1220` (`validate`), `:2038`–`:3539` (`query_*`) | `CatalogSnapshot`, `QueryResponse` (64 KiB cap) | `CATALOG_SNAPSHOT_SCHEMA = 1`, `CATALOG_QUERY_SCHEMA = 2`, `CORPUS_SCHEMA = 1` | Input validation → snapshot lookup → conservative verdict (`Listed`, `Tested`, `Proved`) | Rust read-only query layer (shared with MCP) |
 | CLI dispatch | `tools/shed/src/main.rs:41` (`main`) | Subcommands `plan`, `verify`, `pack`, `lock`, `sync`, `catalog`, etc. | CLI flag parsing | Subcommand validation → delegates to library modules above | Rust CLI wrapper; proved gate runs only when `--proved-gate <bin>` is explicitly passed |
@@ -72,8 +72,41 @@ Shed.toml / Shed.lock
 | Enumerate nodes, edges, roots, closure witness | `tools/shed/src/graph.rs` + `proved_gate.rs` (Rust) | No (tested) | A checker given the same faulty projection twice cannot detect a dropped edge; independent extraction controls verify agreement directly against `Shed.toml` |
 | Check order, export, closure, reuse, policy | `tools/shed/proved/src/*.rt` (plain Rattle + AnTT) | **Yes (library proof)** | Full soundness, completeness, acyclicity, private-helper non-leak, exact reachability, 11-dimension non-inheritance, and union/refusal monotonicity |
 | Parse `SG1` tokens and dispatch kernels | `tools/shed/proved/gate/src/main.rt` (plain Rattle) | **Yes (binary verdict)** | `#[total]` parser, bounds safety, overflow safety, and termination; only stdin/stdout syscalls in `main` are `#[unconfined]` |
-| Execute gate binary and verify output | `tools/shed/src/proved_gate.rs` (Rust) | No (tested) | Binds output to `gate_bin_sha256` and `payload_sha256`; fails closed on unavailable binary, non-zero exit, malformed output, or check-count disagreement |
+| Execute gate binary and verify output | `tools/shed/src/proved_gate.rs` (Rust) | No (tested) | Exact ordered typed reply verification for every emitted check and final `VERDICT ACCEPT checks=<N>`, bounded stdout (`256 KiB`) / stderr (`64 KiB`), execution timeout (`10s`) with `kill()`/`wait()` teardown, and separate binding of `payload_sha256` (topology) vs `reusable_input_digest` (manifest, lock `null`, per-crate sources, closure, static data, toolchain, assumptions, policy version, `gate_bin_sha256`) |
 | External toolchain & signing | Rattle compiler, AnTT checker, Bazel, host OS | Trusted external | No cryptographic signing or publication authorization (`signed = false`, `authorizes_publish = false`) |
+
+### `G / E / C / P / R / V` Execution Ledger
+
+| Check | Kernel | Executed in `shed verify --proved-gate`? | Scope / requirement |
+|---|---|---|---|
+| `G` | `graph::check_order` | **Yes (`checks_executed`)** | Always executed for the normalized crate graph order certificate |
+| `E` | `export::check_export` | **Yes (`checks_executed`)** | Executed once for every cross-package dependency edge, preserving raw implicit (`has_requested_export = 0`) vs explicit (`has_requested_export = 1`) intent before target selection (`0` checks on single-crate/zero-cross-edge packages) |
+| `C` | `closure::check_closure` | **Yes (`checks_executed`)** | Always executed for transitive closure reachability from selected roots (unused private helpers stay outside the closure) |
+| `P` | `policy::aggregate_policy` | **Yes (`checks_executed`)** | Always executed over real per-crate facts (`kind`, `rattle_std`, `const_eval`, contract lock status, workspace policy flags); `PureRattle` preflight maps to `Listed` (never `Proved`), `RustDialect` / `RattleBinary` map to `Unknown`, `ForeignFfi` maps to `Unsupported`, `auto_approved` is always `false` |
+| `R` | `reuse::check_reuse` | **No (`checks_standalone`)** | Standalone in `shed_proved_gate` only; requires cached vs requested 11-dimension locked evidence records not supplied during workspace preflight |
+| `V` | `coverage_check::check_coverage` | **No (`checks_standalone`)** | Standalone in `shed_proved_gate` only; requires a `shed-contract-coverage-v1` inventory not supplied during workspace preflight |
+
+### Separate Binding Context vs Topology Digest
+
+Single-crate packages with no dependencies share the same graph topology digest (`payload_sha256`). Any reusable result is therefore bound separately via `binding_context` and `reusable_input_digest` over:
+
+- `manifest_sha256` (root `Shed.toml` SHA-256)
+- `lock_sha256` (`null` during workspace preflight — never fabricated)
+- `per_crate_source_digests` (sorted `(crate_id, source_tree_sha256)` including each package's `Shed.toml`, crate source tree, contract lock, and effective declared data files)
+- `transitive_closure_sha256` (ordered over crates, their source digests, and resolved dependencies)
+- `static_data_sha256` (sorted declared static data file digests; domain-separated empty digest when none)
+- `toolchain` (`impl_id`, `compiler_revision`, `target_triple`, `bazel_version`)
+- `assumptions_mask`, `policy_version`, `gate_bin_sha256`
+- `preflight_only: true`, `locked_artifact_verified: false`
+
+### Policy Bitmasks and Unobservable Preflight Facts
+
+- `assumptions_mask`: bit 0 `rattle_std`, bit 1 `const_eval`, bit 2 `allow_package_axioms`, bit 3 `allow_package_unproved_modules`
+- `unproved_mask`: bit 0 `no_bazel_proof_run`, bit 1 `rust_dialect`, bit 2 `binary_kind`, bit 3 `no_contract_lock`, bit 4 `candidate_contract_lock`
+- `foreign_rules_mask`: bit 0 `foreign_ffi`
+- `reason_mask`: bit 0 `no_contract_lock`, bit 1 `candidate_unreviewed`, bit 2 `locked_preflight_only`, bit 3 `rust_dialect`, bit 4 `foreign_ffi`, bit 5 `binary_kind`
+
+Facts not observable during workspace preflight are explicitly emitted in `unknown_facts` (`bazel_proof_verdict_not_run`, `locked_artifact_digest_unavailable_in_preflight`, `contract_coverage_inventory_not_supplied`, `evidence_reuse_records_not_supplied`, `compiler_binary_identity_not_inspected`, plus kind/lock indicators when present).
 
 ### Artifact Layers (Reported Separately)
 
