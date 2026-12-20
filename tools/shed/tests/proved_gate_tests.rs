@@ -176,6 +176,98 @@ fn bridge_fails_closed_on_missing_malformed_and_disagreeing_gate() {
     );
     assert!(run_proved_gate(&wrong_cnt_stub, &norm).is_err());
 
+    // Exit 0 with VERDICT ACCEPT checks=7 but fewer per-check acceptance lines.
+    let short_lines_stub = write_stub_script(
+        &dir,
+        "short_lines.sh",
+        "#!/bin/sh\necho 'ORDER ACCEPT'\necho 'VERDICT ACCEPT checks=7'\nexit 0\n",
+    );
+    let err = run_proved_gate(&short_lines_stub, &norm).unwrap_err();
+    assert!(
+        err.to_string().contains("per-check line count disagreement"),
+        "{}",
+        err
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_refuses_bazel_and_unsupported_formats_with_proved_gate() {
+    use std::process::Command;
+
+    let shed_bin = env!("CARGO_BIN_EXE_shed");
+    let dir = make_temp_dir("cli_flags");
+    let dummy_gate = write_stub_script(&dir, "dummy.sh", "#!/bin/sh\nexit 0\n");
+    let manifest = dir.join("Shed.toml");
+    build_diamond_workspace(&dir);
+
+    // 1. --bazel --proved-gate must fail closed with exit 2 (never silently drop --proved-gate).
+    let out = Command::new(shed_bin)
+        .args([
+            "verify",
+            "--bazel",
+            "--locked",
+            "--pack-dir",
+            dir.to_str().unwrap(),
+            "--lockfile",
+            manifest.to_str().unwrap(),
+            "--proved-gate",
+            dummy_gate.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--proved-gate is not supported with --bazel"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. --proved-gate --format json-v2 must fail closed with exit 2.
+    let out = Command::new(shed_bin)
+        .args([
+            "verify",
+            "--manifest-path",
+            manifest.to_str().unwrap(),
+            "--root",
+            "org/app",
+            "--proved-gate",
+            dummy_gate.to_str().unwrap(),
+            "--format",
+            "json-v2",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("supports --format text and --format json only"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 3. --proved-gate --format toml must fail closed with exit 2.
+    let out = Command::new(shed_bin)
+        .args([
+            "verify",
+            "--manifest-path",
+            manifest.to_str().unwrap(),
+            "--root",
+            "org/app",
+            "--proved-gate",
+            dummy_gate.to_str().unwrap(),
+            "--format",
+            "toml",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("supports --format text and --format json only"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 

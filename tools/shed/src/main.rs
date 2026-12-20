@@ -373,6 +373,10 @@ Listing requires maintainer consent, license and build checks, review and human 
             .and_then(|ws| build_plan(&ws, &roots))
             .and_then(|plan| render_plan(&plan, text_or_fmt)),
         "verify" if bazel_mode => {
+            if proved_gate.is_some() {
+                eprintln!("error: --proved-gate is not supported with --bazel");
+                process::exit(2);
+            }
             if !locked {
                 eprintln!("error: verify --bazel requires --locked (no second resolver)");
                 process::exit(2);
@@ -412,6 +416,10 @@ Listing requires maintainer consent, license and build checks, review and human 
                 process::exit(2);
             }
             if let Some(gate_bin) = proved_gate {
+                if matches!(format, Some(OutputFormat::Toml | OutputFormat::JsonV2)) {
+                    eprintln!("error: --proved-gate supports --format text and --format json only");
+                    process::exit(2);
+                }
                 load_workspace(&manifest_path)
                     .and_then(|ws| shed::proved_gate::verify_workspace_with_proved_gate(&ws, &roots, &gate_bin))
                     .and_then(|(vrep, grep)| shed::proved_gate::render_proved_gate_report(&vrep, &grep, text_or_fmt))

@@ -94,7 +94,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Normalizes a real Shed `GraphPlan` and its resolved `PackageManifest` map into an `SG1`
 /// payload covering graph order (`G`), export resolution (`E`), transitive closure (`C`),
-/// self-consistency reuse identity (`R`), and diagnostic policy aggregation (`P`).
+/// and diagnostic policy aggregation (`P`).
 pub fn normalize_plan_to_sg1(
     plan: &GraphPlan,
     resolved_pkgs: &BTreeMap<String, PackageManifest>,
@@ -449,6 +449,7 @@ pub fn run_proved_gate(
 
     // Fail closed on malformed output or disagreement with expected checks.
     let mut verdict_lines = Vec::new();
+    let mut per_check_lines: u64 = 0;
     for line in stdout.lines() {
         if line.contains("REJECT") || line.contains("PARSE_ERROR") {
             return Err(ShedError::VerificationFailed {
@@ -458,6 +459,14 @@ pub fn run_proved_gate(
                     line
                 ),
             });
+        }
+        if line == "ORDER ACCEPT"
+            || line == "EXPORT ACCEPT"
+            || line == "CLOSURE ACCEPT"
+            || line == "REUSE ACCEPT"
+            || line.starts_with("POLICY OK ")
+        {
+            per_check_lines += 1;
         }
         if line.starts_with("VERDICT ") {
             verdict_lines.push(line);
@@ -491,6 +500,15 @@ pub fn run_proved_gate(
             message: format!(
                 "proved gate check count disagreement: gate ran {}, expected {}",
                 checks_run, normalized.expected_checks
+            ),
+        });
+    }
+    if per_check_lines != checks_run {
+        return Err(ShedError::VerificationFailed {
+            stage: "proved-gate",
+            message: format!(
+                "proved gate per-check line count disagreement: saw {} accepted check lines, verdict claimed {}",
+                per_check_lines, checks_run
             ),
         });
     }
@@ -559,7 +577,7 @@ pub fn render_proved_gate_report(
             .unwrap();
             Ok(out)
         }
-        OutputFormat::Text | OutputFormat::Toml | OutputFormat::JsonV2 => {
+        OutputFormat::Text => {
             let mut out = String::new();
             writeln!(out, "proved_gate: {}", grep.verdict).unwrap();
             writeln!(out, "checks_run: {}", grep.checks_run).unwrap();
@@ -576,5 +594,13 @@ pub fn render_proved_gate_report(
             writeln!(out, "authorizes_publish: false").unwrap();
             Ok(out)
         }
+        OutputFormat::Toml => Err(ShedError::VerificationFailed {
+            stage: "proved-gate",
+            message: "--proved-gate supports --format text and --format json only (got toml)".to_string(),
+        }),
+        OutputFormat::JsonV2 => Err(ShedError::VerificationFailed {
+            stage: "proved-gate",
+            message: "--proved-gate supports --format text and --format json only (got json-v2)".to_string(),
+        }),
     }
 }
