@@ -11,11 +11,13 @@ from native.List use get_elem?, length-append, length-take, length-drop, take_of
 from std.List use append-nil, append_assoc
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, drop_next
-from Rattle.cascabel_core.types use HeaderName, Span, Pair
+from Rattle.cascabel_core.types use HeaderName, Span, Pair, ResponseMode, ResponseFraming
 from Rattle.cascabel_core.specs use
     free_of, all_token_bytes, is_token_span, is_ows,
     header_byte_ok, header_value_ok,
     header_name_bytes, header_line_bytes, serialize_headers,
+    is_fixed_mode, is_informational_status, is_valid_final_status,
+    is_bodyless_status, decide_response_framing,
     split_lines, split_lines_from,
     cut, find_colon_from, skip_ows_left, trim_ows_right_acc,
     parse_header_line
@@ -507,3 +509,196 @@ pub push_header-roundtrip-witness :
           value = record { start = 10; end = 13 }
         })
 push_header-roundtrip-witness = refl
+
+-- ---------------------------------------------------------------------------
+-- 8. Final HTTP/1.1 response framing policy (`decide_response_framing`)
+-- ---------------------------------------------------------------------------
+
+pub decide_response_framing-valid-status :
+    (status body_len : ℕ) (head_only : Bool) (mode : ResponseMode)
+    → (200 ≤ (decide_response_framing status body_len head_only mode).status)
+      × ((decide_response_framing status body_len head_only mode).status ≤ 599)
+decide_response_framing-valid-status status body_len head_only mode =
+    let valid : (is_valid_final_status status ≡ true) ⊎ (is_valid_final_status status ≡ false) = grind in
+    elim valid [
+      inl ok ↦
+        let lo : 200 ≤ status = grind (ok) in
+        let hi : status ≤ 599 = grind (ok) in
+        let b204 : (eqb status 204 || eqb status 304 ≡ true) ⊎ (eqb status 204 || eqb status 304 ≡ false) = grind in
+        elim b204 [
+          inl is2434 ↦ (grind (ok, is2434, lo), grind (ok, is2434, hi))
+        | inr not2434 ↦
+            let b205 : (eqb status 205 ≡ true) ⊎ (eqb status 205 ≡ false) = grind in
+            elim b205 [
+              inl is205 ↦ (grind (ok, not2434, is205), grind (ok, not2434, is205))
+            | inr not205 ↦
+                elim mode [
+                  ResponseMode.Fixed ↦ (grind (ok, not2434, not205, lo), grind (ok, not2434, not205, hi))
+                | ResponseMode.Stream ↦ (grind (ok, not2434, not205, lo), grind (ok, not2434, not205, hi))
+                ]
+            ]
+        ]
+    | inr bad ↦
+        (grind (bad), grind (bad))
+    ]
+
+pub decide_response_framing-invalid-fallback :
+    (status body_len : ℕ) (head_only : Bool) (mode : ResponseMode)
+    → ((status < 200) ⊎ (599 < status))
+    → decide_response_framing status body_len head_only mode
+        ≡ record {
+            status = 500;
+            status_valid = false;
+            emit_content_length = is_fixed_mode mode;
+            content_length = 0;
+            emit_body = false
+          }
+decide_response_framing-invalid-fallback status body_len head_only mode invalid =
+    let inv : is_valid_final_status status ≡ false =
+        elim invalid [
+          inl lo ↦ grind (lo)
+        | inr hi ↦ grind (hi)
+        ] in
+    grind (inv)
+
+pub decide_response_framing-204 :
+    (body_len : ℕ) (head_only : Bool) (mode : ResponseMode)
+    → decide_response_framing 204 body_len head_only mode
+        ≡ record {
+            status = 204;
+            status_valid = true;
+            emit_content_length = false;
+            content_length = 0;
+            emit_body = false
+          }
+decide_response_framing-204 _ _ _ = refl
+
+pub decide_response_framing-304 :
+    (body_len : ℕ) (head_only : Bool) (mode : ResponseMode)
+    → decide_response_framing 304 body_len head_only mode
+        ≡ record {
+            status = 304;
+            status_valid = true;
+            emit_content_length = false;
+            content_length = 0;
+            emit_body = false
+          }
+decide_response_framing-304 _ _ _ = refl
+
+pub decide_response_framing-205 :
+    (body_len : ℕ) (head_only : Bool) (mode : ResponseMode)
+    → decide_response_framing 205 body_len head_only mode
+        ≡ record {
+            status = 205;
+            status_valid = true;
+            emit_content_length = is_fixed_mode mode;
+            content_length = 0;
+            emit_body = false
+          }
+decide_response_framing-205 _ _ _ = refl
+
+pub decide_response_framing-head-length-provenance :
+    (status body_len : ℕ)
+    → is_valid_final_status status ≡ true
+    → status ≢ 204
+    → status ≢ 205
+    → status ≢ 304
+    → ((decide_response_framing status body_len true ResponseMode.Fixed).content_length
+        ≡ (decide_response_framing status body_len false ResponseMode.Fixed).content_length)
+      × ((decide_response_framing status body_len true ResponseMode.Fixed).content_length ≡ body_len)
+      × ((decide_response_framing status body_len true ResponseMode.Fixed).emit_content_length ≡ true)
+      × ((decide_response_framing status body_len true ResponseMode.Fixed).emit_body ≡ false)
+decide_response_framing-head-length-provenance status body_len valid ne204 ne205 ne304 =
+    let not2434 : (eqb status 204 || eqb status 304) ≡ false = grind (ne204, ne304) in
+    let not205 : eqb status 205 ≡ false = grind (ne205) in
+    (grind (valid, not2434, not205),
+     grind (valid, not2434, not205),
+     grind (valid, not2434, not205),
+     grind (valid, not2434, not205))
+
+pub decide_response_framing-stream-no-cl :
+    (status body_len : ℕ) (head_only : Bool)
+    → ((decide_response_framing status body_len head_only ResponseMode.Stream).emit_content_length ≡ false)
+      × ((decide_response_framing status body_len head_only ResponseMode.Stream).content_length ≡ 0)
+decide_response_framing-stream-no-cl status body_len head_only =
+    let valid : (is_valid_final_status status ≡ true) ⊎ (is_valid_final_status status ≡ false) = grind in
+    elim valid [
+      inl ok ↦
+        let b204 : (eqb status 204 || eqb status 304 ≡ true) ⊎ (eqb status 204 || eqb status 304 ≡ false) = grind in
+        elim b204 [
+          inl is2434 ↦ (grind (ok, is2434), grind (ok, is2434))
+        | inr not2434 ↦
+            let b205 : (eqb status 205 ≡ true) ⊎ (eqb status 205 ≡ false) = grind in
+            elim b205 [
+              inl is205 ↦ (grind (ok, not2434, is205), grind (ok, not2434, is205))
+            | inr not205 ↦ (grind (ok, not2434, not205), grind (ok, not2434, not205))
+            ]
+        ]
+    | inr bad ↦ (grind (bad), grind (bad))
+    ]
+
+-- Non-vacuous `refl` witnesses for final response framing.
+pub decide_response_framing-witness-200-get :
+    decide_response_framing 200 42 false ResponseMode.Fixed
+      ≡ record { status = 200; status_valid = true; emit_content_length = true; content_length = 42; emit_body = true }
+decide_response_framing-witness-200-get = refl
+
+pub decide_response_framing-witness-200-head :
+    decide_response_framing 200 42 true ResponseMode.Fixed
+      ≡ record { status = 200; status_valid = true; emit_content_length = true; content_length = 42; emit_body = false }
+decide_response_framing-witness-200-head = refl
+
+pub decide_response_framing-witness-204 :
+    decide_response_framing 204 17 false ResponseMode.Fixed
+      ≡ record { status = 204; status_valid = true; emit_content_length = false; content_length = 0; emit_body = false }
+decide_response_framing-witness-204 = refl
+
+pub decide_response_framing-witness-205 :
+    decide_response_framing 205 17 false ResponseMode.Fixed
+      ≡ record { status = 205; status_valid = true; emit_content_length = true; content_length = 0; emit_body = false }
+decide_response_framing-witness-205 = refl
+
+pub decide_response_framing-witness-304 :
+    decide_response_framing 304 17 false ResponseMode.Fixed
+      ≡ record { status = 304; status_valid = true; emit_content_length = false; content_length = 0; emit_body = false }
+decide_response_framing-witness-304 = refl
+
+pub decide_response_framing-witness-100 :
+    decide_response_framing 100 5 false ResponseMode.Fixed
+      ≡ record { status = 500; status_valid = false; emit_content_length = true; content_length = 0; emit_body = false }
+decide_response_framing-witness-100 = refl
+
+pub decide_response_framing-witness-101 :
+    decide_response_framing 101 5 false ResponseMode.Fixed
+      ≡ record { status = 500; status_valid = false; emit_content_length = true; content_length = 0; emit_body = false }
+decide_response_framing-witness-101 = refl
+
+pub decide_response_framing-witness-0 :
+    decide_response_framing 0 5 false ResponseMode.Fixed
+      ≡ record { status = 500; status_valid = false; emit_content_length = true; content_length = 0; emit_body = false }
+decide_response_framing-witness-0 = refl
+
+pub decide_response_framing-witness-99 :
+    decide_response_framing 99 5 false ResponseMode.Fixed
+      ≡ record { status = 500; status_valid = false; emit_content_length = true; content_length = 0; emit_body = false }
+decide_response_framing-witness-99 = refl
+
+pub decide_response_framing-witness-600 :
+    decide_response_framing 600 5 false ResponseMode.Fixed
+      ≡ record { status = 500; status_valid = false; emit_content_length = true; content_length = 0; emit_body = false }
+decide_response_framing-witness-600 = refl
+
+pub decide_response_framing-witness-1000 :
+    decide_response_framing 1000 5 false ResponseMode.Fixed
+      ≡ record { status = 500; status_valid = false; emit_content_length = true; content_length = 0; emit_body = false }
+decide_response_framing-witness-1000 = refl
+
+pub decide_response_framing-witness-sse-get :
+    decide_response_framing 200 42 false ResponseMode.Stream
+      ≡ record { status = 200; status_valid = true; emit_content_length = false; content_length = 0; emit_body = true }
+decide_response_framing-witness-sse-get = refl
+
+pub decide_response_framing-witness-sse-head :
+    decide_response_framing 200 42 true ResponseMode.Stream
+      ≡ record { status = 200; status_valid = true; emit_content_length = false; content_length = 0; emit_body = false }
+decide_response_framing-witness-sse-head = refl

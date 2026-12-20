@@ -1216,15 +1216,30 @@ impl Response {
 
     /// The head of a streaming response: status line, headers, nosniff and
     /// `Connection: close`, and no `Content-Length` (the body is read until close).
+    /// Invalid final statuses fail closed to a canonical empty `500`.
     pub fn stream_head(&self) -> Vec<u8> {
+        let framing = crate::pure::decide_response_framing(
+            self.status,
+            self.body.len(),
+            false,
+            crate::pure::ResponseMode::Stream,
+        );
+        if !framing.status_valid {
+            return canonical_500(framing.emit_content_length);
+        }
         let mut out = Vec::new();
-        self.push_status_and_headers(&mut out);
-        out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+        self.push_status_and_headers(framing.status, &mut out);
+        out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\n");
+        if framing.emit_content_length {
+            out.extend_from_slice(b"Content-Length: ");
+            out.extend_from_slice(framing.content_length.to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"Connection: close\r\n\r\n");
         out
     }
 
-    fn push_status_and_headers(&self, out: &mut Vec<u8>) {
-        let status = if self.status >= 100 && self.status <= 999 { self.status } else { 500 };
+    fn push_status_and_headers(&self, status: u16, out: &mut Vec<u8>) {
         out.extend_from_slice(b"HTTP/1.1 ");
         out.extend_from_slice(status.to_string().as_bytes());
         out.push(b' ');
@@ -1242,23 +1257,47 @@ impl Response {
         self.cookies.write_headers(out);
     }
 
-    /// The bytes on the wire. With `head_only`, the body is left out but
-    /// `Content-Length` still gives its length, as HEAD requires.
+    /// The bytes on the wire. Delegates status normalization, `Content-Length`
+    /// emission/value, and body emission to `cascabel_core::decide_response_framing`.
+    /// Invalid final statuses fail closed to a canonical empty `500`.
     pub fn to_bytes(&self, head_only: bool) -> Vec<u8> {
         // Only the reactor can consume the pending upgrade and write its handshake.
         if self.duplex.is_some() {
             return Response::new(501).to_bytes(head_only);
         }
+        let framing = crate::pure::decide_response_framing(
+            self.status,
+            self.body.len(),
+            head_only,
+            crate::pure::ResponseMode::Fixed,
+        );
+        if !framing.status_valid {
+            return canonical_500(framing.emit_content_length);
+        }
         let mut out = Vec::new();
-        self.push_status_and_headers(&mut out);
-        out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\nContent-Length: ");
-        out.extend_from_slice(self.body.len().to_string().as_bytes());
-        out.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
-        if !head_only {
+        self.push_status_and_headers(framing.status, &mut out);
+        out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\n");
+        if framing.emit_content_length {
+            out.extend_from_slice(b"Content-Length: ");
+            out.extend_from_slice(framing.content_length.to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"Connection: close\r\n\r\n");
+        if framing.emit_body {
             out.extend_from_slice(&self.body);
         }
         out
     }
+}
+
+fn canonical_500(emit_content_length: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\n");
+    if emit_content_length {
+        out.extend_from_slice(b"Content-Length: 0\r\n");
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
 }
 
 /// The stable code of a client status with no declared page, for JSON error bodies.
@@ -1279,11 +1318,14 @@ fn client_code(status: u16) -> &'static str {
 pub fn reason_phrase(status: u16) -> &'static str {
     match status {
         100 => "Continue",
+        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
         204 => "No Content",
+        205 => "Reset Content",
         303 => "See Other",
+        304 => "Not Modified",
         307 => "Temporary Redirect",
         308 => "Permanent Redirect",
         400 => "Bad Request",

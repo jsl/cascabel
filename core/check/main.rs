@@ -678,6 +678,74 @@ fn main() {
         b"<!DOCTYPE html><p class=\"x&quot;y\" hidden data-id=\"&lt;7&gt;\">&lt;script&gt;</p><br><table><tbody><tr><td>1</td></tr></tbody></table>",
     );
 
+    // Slice 2: Final HTTP/1.1 response framing policy.
+    c.truth("rf info 99", !is_informational_status(99));
+    c.truth("rf info 100", is_informational_status(100));
+    c.truth("rf info 101", is_informational_status(101));
+    c.truth("rf info 199", is_informational_status(199));
+    c.truth("rf info 200", !is_informational_status(200));
+
+    c.truth("rf valid 0", !is_valid_final_status(0));
+    c.truth("rf valid 199", !is_valid_final_status(199));
+    c.truth("rf valid 200", is_valid_final_status(200));
+    c.truth("rf valid 204", is_valid_final_status(204));
+    c.truth("rf valid 205", is_valid_final_status(205));
+    c.truth("rf valid 304", is_valid_final_status(304));
+    c.truth("rf valid 599", is_valid_final_status(599));
+    c.truth("rf valid 600", !is_valid_final_status(600));
+    c.truth("rf valid 1000", !is_valid_final_status(1000));
+
+    c.truth("rf bodyless 99", !is_bodyless_status(99));
+    c.truth("rf bodyless 100", is_bodyless_status(100));
+    c.truth("rf bodyless 199", is_bodyless_status(199));
+    c.truth("rf bodyless 200", !is_bodyless_status(200));
+    c.truth("rf bodyless 204", is_bodyless_status(204));
+    c.truth("rf bodyless 205", !is_bodyless_status(205));
+    c.truth("rf bodyless 304", is_bodyless_status(304));
+
+    let f200_get = decide_response_framing(200, 42, false, ResponseMode::Fixed);
+    c.truth("rf 200 get", f200_get.status == 200 && f200_get.status_valid && f200_get.emit_content_length && f200_get.content_length == 42 && f200_get.emit_body);
+    let f200_head = decide_response_framing(200, 42, true, ResponseMode::Fixed);
+    c.truth("rf 200 head", f200_head.status == 200 && f200_head.status_valid && f200_head.emit_content_length && f200_head.content_length == 42 && !f200_head.emit_body);
+    let f204_get = decide_response_framing(204, 17, false, ResponseMode::Fixed);
+    c.truth("rf 204 fixed get", f204_get.status == 204 && f204_get.status_valid && !f204_get.emit_content_length && f204_get.content_length == 0 && !f204_get.emit_body);
+    let f204_head = decide_response_framing(204, 17, true, ResponseMode::Fixed);
+    c.truth("rf 204 fixed head", f204_head.status == 204 && f204_head.status_valid && !f204_head.emit_content_length && f204_head.content_length == 0 && !f204_head.emit_body);
+    let f204_stream = decide_response_framing(204, 17, false, ResponseMode::Stream);
+    c.truth("rf 204 stream", f204_stream.status == 204 && f204_stream.status_valid && !f204_stream.emit_content_length && f204_stream.content_length == 0 && !f204_stream.emit_body);
+    let f205_fixed_get = decide_response_framing(205, 17, false, ResponseMode::Fixed);
+    c.truth("rf 205 fixed get", f205_fixed_get.status == 205 && f205_fixed_get.status_valid && f205_fixed_get.emit_content_length && f205_fixed_get.content_length == 0 && !f205_fixed_get.emit_body);
+    let f205_fixed_head = decide_response_framing(205, 17, true, ResponseMode::Fixed);
+    c.truth("rf 205 fixed head", f205_fixed_head.status == 205 && f205_fixed_head.status_valid && f205_fixed_head.emit_content_length && f205_fixed_head.content_length == 0 && !f205_fixed_head.emit_body);
+    let f205_stream = decide_response_framing(205, 17, false, ResponseMode::Stream);
+    c.truth("rf 205 stream", f205_stream.status == 205 && f205_stream.status_valid && !f205_stream.emit_content_length && f205_stream.content_length == 0 && !f205_stream.emit_body);
+    let f304_get = decide_response_framing(304, 17, false, ResponseMode::Fixed);
+    c.truth("rf 304 fixed get", f304_get.status == 304 && f304_get.status_valid && !f304_get.emit_content_length && f304_get.content_length == 0 && !f304_get.emit_body);
+    let f304_head = decide_response_framing(304, 17, true, ResponseMode::Fixed);
+    c.truth("rf 304 fixed head", f304_head.status == 304 && f304_head.status_valid && !f304_head.emit_content_length && f304_head.content_length == 0 && !f304_head.emit_body);
+    let f304_stream = decide_response_framing(304, 17, false, ResponseMode::Stream);
+    c.truth("rf 304 stream", f304_stream.status == 304 && f304_stream.status_valid && !f304_stream.emit_content_length && f304_stream.content_length == 0 && !f304_stream.emit_body);
+
+    let invalid_statuses: [u16; 6] = [0, 99, 100, 101, 600, 1000];
+    let mut inv_i = 0;
+    while inv_i < invalid_statuses.len() {
+        let st = invalid_statuses[inv_i];
+        let ff_get = decide_response_framing(st, 9, false, ResponseMode::Fixed);
+        c.truth("rf invalid fixed get", ff_get.status == 500 && !ff_get.status_valid && ff_get.emit_content_length && ff_get.content_length == 0 && !ff_get.emit_body);
+        let ff_head = decide_response_framing(st, 9, true, ResponseMode::Fixed);
+        c.truth("rf invalid fixed head", ff_head.status == 500 && !ff_head.status_valid && ff_head.emit_content_length && ff_head.content_length == 0 && !ff_head.emit_body);
+        let fs_get = decide_response_framing(st, 9, false, ResponseMode::Stream);
+        c.truth("rf invalid stream get", fs_get.status == 500 && !fs_get.status_valid && !fs_get.emit_content_length && fs_get.content_length == 0 && !fs_get.emit_body);
+        let fs_head = decide_response_framing(st, 9, true, ResponseMode::Stream);
+        c.truth("rf invalid stream head", fs_head.status == 500 && !fs_head.status_valid && !fs_head.emit_content_length && fs_head.content_length == 0 && !fs_head.emit_body);
+        inv_i += 1;
+    }
+
+    let fsse_get = decide_response_framing(200, 42, false, ResponseMode::Stream);
+    c.truth("rf sse get", fsse_get.status == 200 && fsse_get.status_valid && !fsse_get.emit_content_length && fsse_get.content_length == 0 && fsse_get.emit_body);
+    let fsse_head = decide_response_framing(200, 42, true, ResponseMode::Stream);
+    c.truth("rf sse head", fsse_head.status == 200 && fsse_head.status_valid && !fsse_head.emit_content_length && fsse_head.content_length == 0 && !fsse_head.emit_body);
+
     std::println!("cascabel_core self-check: {} checks, {} failed", c.run, c.failed);
     if c.failed > 0 {
         std::process::exit(1);

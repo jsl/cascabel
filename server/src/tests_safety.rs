@@ -109,6 +109,7 @@ pub fn self_check() -> Vec<String> {
     singleton_content_type(&mut c);
     multipart_boundary_sharing(&mut c);
     content_type_d2_d3(&mut c);
+    response_framing(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -1775,5 +1776,96 @@ fn content_type_d2_d3(c: &mut Checks) {
     c.ok(
         "d2 secure CSRF malformed urlencoded; with X-Cascabel-Csrf -> 400",
         r_mal_with_hdr.status == 400 && s(&r_mal_with_hdr.body).contains("malformed Content-Type"),
+    );
+}
+
+// ---------------------------------------------------------------- 9. response framing (Slice 2)
+
+fn response_framing(c: &mut Checks) {
+    use crate::http::reason_phrase;
+    use crate::pure::HeaderValue;
+
+    let canonical_fixed_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let canonical_stream_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+
+    // Reason phrases added in Slice 2.
+    c.ok("rf reason 101", reason_phrase(101) == "Switching Protocols");
+    c.ok("rf reason 205", reason_phrase(205) == "Reset Content");
+    c.ok("rf reason 304", reason_phrase(304) == "Not Modified");
+    // Existing reason phrases preserved.
+    c.ok("rf reason 100", reason_phrase(100) == "Continue");
+    c.ok("rf reason 200", reason_phrase(200) == "OK");
+    c.ok("rf reason 204", reason_phrase(204) == "No Content");
+    c.ok("rf reason 500", reason_phrase(500) == "Internal Server Error");
+
+    // 200 GET & HEAD.
+    let r200 = Response::plain_text("hello");
+    c.ok(
+        "rf wire 200 GET",
+        s(&r200.to_bytes(false))
+            == "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+    );
+    c.ok(
+        "rf wire 200 HEAD",
+        s(&r200.to_bytes(true))
+            == "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 5\r\nConnection: close\r\n\r\n",
+    );
+
+    // 204 empty & non-empty (GET & HEAD): no Content-Length, no body.
+    let r204_empty = Response::new(204);
+    let mut r204_body = Response::new(204);
+    r204_body.body = b"secret-204-body".to_vec();
+    let want_204 = "HTTP/1.1 204 No Content\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+    c.ok("rf wire 204 empty GET", s(&r204_empty.to_bytes(false)) == want_204);
+    c.ok("rf wire 204 empty HEAD", s(&r204_empty.to_bytes(true)) == want_204);
+    c.ok("rf wire 204 nonempty GET", s(&r204_body.to_bytes(false)) == want_204);
+    c.ok("rf wire 204 nonempty HEAD", s(&r204_body.to_bytes(true)) == want_204);
+    c.ok("rf stream_head 204", s(&r204_body.stream_head()) == want_204);
+
+    // 205 empty & non-empty (GET & HEAD): Content-Length: 0 on fixed, no body.
+    let r205_empty = Response::new(205);
+    let mut r205_body = Response::new(205);
+    r205_body.body = b"secret-205-body".to_vec();
+    let want_205_fixed = "HTTP/1.1 205 Reset Content\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let want_205_stream = "HTTP/1.1 205 Reset Content\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+    c.ok("rf wire 205 empty GET", s(&r205_empty.to_bytes(false)) == want_205_fixed);
+    c.ok("rf wire 205 empty HEAD", s(&r205_empty.to_bytes(true)) == want_205_fixed);
+    c.ok("rf wire 205 nonempty GET", s(&r205_body.to_bytes(false)) == want_205_fixed);
+    c.ok("rf wire 205 nonempty HEAD", s(&r205_body.to_bytes(true)) == want_205_fixed);
+    c.ok("rf stream_head 205", s(&r205_body.stream_head()) == want_205_stream);
+
+    // 304 empty & non-empty (GET & HEAD): no Content-Length, no body.
+    let r304_empty = Response::new(304);
+    let mut r304_body = Response::new(304);
+    r304_body.body = b"secret-304-body".to_vec();
+    let want_304 = "HTTP/1.1 304 Not Modified\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+    c.ok("rf wire 304 empty GET", s(&r304_empty.to_bytes(false)) == want_304);
+    c.ok("rf wire 304 empty HEAD", s(&r304_empty.to_bytes(true)) == want_304);
+    c.ok("rf wire 304 nonempty GET", s(&r304_body.to_bytes(false)) == want_304);
+    c.ok("rf wire 304 nonempty HEAD", s(&r304_body.to_bytes(true)) == want_304);
+    c.ok("rf stream_head 304", s(&r304_body.stream_head()) == want_304);
+
+    // Standalone 100/101 and out-of-range 0/99/600/1000 fail closed to canonical empty 500
+    // with zero caller headers, extra_headers, cookies, or body leaked.
+    for st in [0u16, 99, 100, 101, 600, 1000] {
+        let mut r = Response::new(st);
+        r.body = b"leaked-body".to_vec();
+        if let Some(hv) = HeaderValue::new(b"leaked-val") {
+            r.headers.push((HeaderName::Location, hv));
+        }
+        r.extra_headers.push(("X-Leak", HeaderValue::new(b"secret").expect("hv")));
+        r = r.set_oauth_cookie("leaked", 60).expect("oauth cookie");
+        c.ok(&format!("rf wire invalid {} GET -> canonical 500", st), s(&r.to_bytes(false)) == canonical_fixed_500);
+        c.ok(&format!("rf wire invalid {} HEAD -> canonical 500", st), s(&r.to_bytes(true)) == canonical_fixed_500);
+        c.ok(&format!("rf stream_head invalid {} -> canonical 500", st), s(&r.stream_head()) == canonical_stream_500);
+    }
+
+    // SSE stream_head 200 has no Content-Length and preserves headers.
+    let mut sse = Response::new(200);
+    sse.headers.push((HeaderName::ContentType, HeaderValue::new(b"text/event-stream").expect("hv")));
+    c.ok(
+        "rf stream_head 200",
+        s(&sse.stream_head())
+            == "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
     );
 }

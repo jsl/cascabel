@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?, get_or
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseMode, ResponseFraming
 
 -- ---------------------------------------------------------------------------
 -- HTML escaping
@@ -449,6 +449,35 @@ header_line_bytes name val = header_name_bytes name ++ (58 ∷ 32 ∷ val ++ (13
 abbrev pub serialize_headers : List (HeaderName × List ℕ) → List ℕ
 serialize_headers [] = []
 serialize_headers ((name , val) ∷ rest) = header_line_bytes name val ++ serialize_headers rest
+
+-- ---------------------------------------------------------------------------
+-- Final HTTP/1.1 response framing policy (RFC 9110 §§8.6, 15; RFC 9112 §6.3)
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_fixed_mode : ResponseMode → Bool
+is_fixed_mode ResponseMode.Fixed = true
+is_fixed_mode ResponseMode.Stream = false
+
+abbrev pub is_informational_status : ℕ → Bool
+is_informational_status status = in_range 100 199 status
+
+abbrev pub is_valid_final_status : ℕ → Bool
+is_valid_final_status status = in_range 200 599 status
+
+abbrev pub is_bodyless_status : ℕ → Bool
+is_bodyless_status status = is_informational_status status || eqb status 204 || eqb status 304
+
+abbrev pub decide_response_framing : ℕ → ℕ → Bool → ResponseMode → ResponseFraming
+decide_response_framing status body_len head_only mode =
+    cond (not (is_valid_final_status status))
+      (record { status = 500; status_valid = false; emit_content_length = is_fixed_mode mode; content_length = 0; emit_body = false })
+      (cond (eqb status 204 || eqb status 304)
+        (record { status = status; status_valid = true; emit_content_length = false; content_length = 0; emit_body = false })
+        (cond (eqb status 205)
+          (record { status = 205; status_valid = true; emit_content_length = is_fixed_mode mode; content_length = 0; emit_body = false })
+          (cond (is_fixed_mode mode)
+            (record { status = status; status_valid = true; emit_content_length = true; content_length = body_len; emit_body = not head_only })
+            (record { status = status; status_valid = true; emit_content_length = false; content_length = 0; emit_body = not head_only }))))
 
 abbrev pub is_token_span : List ℕ → Span → Bool
 is_token_span xs span =
