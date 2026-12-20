@@ -481,6 +481,158 @@ pub over_bound_graph_unsupported :
 over_bound_graph_unsupported nc np cp cv cip edges roots order hgt = grind (hgt)
 
 -- ---------------------------------------------------------------------------
+-- Reserve 25: Strict decision precedence / deterministic failure selection
+-- ---------------------------------------------------------------------------
+
+-- Any violated size bound takes precedence over every secondary error (including empty graph,
+-- mismatched lengths, invalid IDs, bad permutations, self-edges, and order violations).
+pub unsupported_precedes_all :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    → (MAX_CRATES < nc) ⊎ (MAX_PACKAGES < np) ⊎ (MAX_CRATES < length cp) ⊎ (MAX_CRATES < length cv)
+      ⊎ (MAX_CRATES < length cip) ⊎ (MAX_EDGES < length edges) ⊎ (MAX_ROOTS < length roots)
+      ⊎ (MAX_CRATES < length order)
+    → check_order_spec nc np cp cv cip edges roots order ≡ Unsupported
+unsupported_precedes_all nc np cp cv cip edges roots order hbound = grind (hbound)
+
+-- Within bounds, empty graph (0 crates or 0 roots) takes precedence over InvalidNodeCount
+-- and all later checks.
+pub empty_precedes_invalid_node_count :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → (nc ≡ 0) ⊎ (length roots ≡ 0)
+    → check_order_spec nc np cp cv cip edges roots order ≡ EmptyGraph
+empty_precedes_invalid_node_count nc np cp cv cip edges roots order
+    hnc hnp hcp hcv hcip he hr ho hempty =
+    grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hempty)
+
+-- After bounds and non-emptiness, InvalidNodeCount takes precedence over BadPackageId and all later checks.
+pub invalid_node_count_precedes_rest :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → 0 < nc → 0 < length roots
+    → (length cp ≢ nc) ⊎ (length cv ≢ nc) ⊎ (length cip ≢ nc)
+    → check_order_spec nc np cp cv cip edges roots order ≡ InvalidNodeCount
+invalid_node_count_precedes_rest nc np cp cv cip edges roots order
+    hnc hnp hcp hcv hcip he hr ho hnc0 hr0 hinv =
+    grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, hinv)
+
+-- After node counts, BadPackageId takes precedence over BadRootIndex and all later checks.
+pub bad_package_id_precedes_rest :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → 0 < nc → 0 < length roots
+    → length cp ≡ nc → length cv ≡ nc → length cip ≡ nc
+    → all_below cp np ≡ false
+    → check_order_spec nc np cp cv cip edges roots order ≡ BadPackageId
+bad_package_id_precedes_rest nc np cp cv cip edges roots order
+    hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hbad =
+    grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hbad)
+
+-- After BadPackageId, BadRootIndex takes precedence over BadOrderLength and all later checks.
+pub bad_root_index_precedes_rest :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → 0 < nc → 0 < length roots
+    → length cp ≡ nc → length cv ≡ nc → length cip ≡ nc
+    → all_below cp np ≡ true → all_below roots nc ≡ false
+    → check_order_spec nc np cp cv cip edges roots order ≡ BadRootIndex
+bad_root_index_precedes_rest nc np cp cv cip edges roots order
+    hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hbad =
+    grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hbad)
+
+-- After BadRootIndex, BadOrderLength takes precedence over OrderOutOfBounds and all later checks.
+pub bad_order_length_precedes_rest :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → 0 < nc → 0 < length roots
+    → length cp ≡ nc → length cv ≡ nc → length cip ≡ nc
+    → all_below cp np ≡ true → all_below roots nc ≡ true → length order ≢ nc
+    → check_order_spec nc np cp cv cip edges roots order ≡ BadOrderLength
+bad_order_length_precedes_rest nc np cp cv cip edges roots order
+    hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt hbad =
+    grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, hbad)
+
+-- After BadOrderLength, OrderOutOfBounds takes precedence over permutation and edge checks.
+pub order_out_of_bounds_precedes_rest :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → 0 < nc → 0 < length roots
+    → length cp ≡ nc → length cv ≡ nc → length cip ≡ nc
+    → all_below cp np ≡ true → all_below roots nc ≡ true → length order ≡ nc
+    → all_below order nc ≡ false
+    → check_order_spec nc np cp cv cip edges roots order ≡ OrderOutOfBounds
+order_out_of_bounds_precedes_rest nc np cp cv cip edges roots order
+    hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hbad =
+    grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hbad)
+
+perm_failure_precedes_edges-by-v :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    (v : GraphVerdict)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → 0 < nc → 0 < length roots
+    → length cp ≡ nc → length cv ≡ nc → length cip ≡ nc
+    → all_below cp np ≡ true → all_below roots nc ≡ true → length order ≡ nc
+    → all_below order nc ≡ true
+    → check_perm_rem nc nc order ≡ v → v ≢ Accept
+    → check_order_spec nc np cp cv cip edges roots order ≡ v
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ Accept _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hne = absurd (hne refl)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ Unsupported hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ EmptyGraph hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ InvalidNodeCount hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ BadPackageId hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ BadRootIndex hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ BadOrderLength hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ OrderOutOfBounds hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ DuplicateInOrder hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ MissingFromOrder hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ EdgeOutOfBounds hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ SelfEdge hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+perm_failure_precedes_edges-by-v _ _ _ _ _ _ _ _ OrderViolation hnc hnp hcp hcv hcip he hr ho hnc0 hr0 lcp lcv lcip hpkg hrt lo hab hperm _ = grind (hnc, hnp, hcp, hcv, hcip, he, hr, ho, hnc0, hr0, lcp, lcv, lcip, hpkg, hrt, lo, hab, hperm)
+
+-- Permutation failure (MissingFromOrder or DuplicateInOrder) takes precedence over any edge error.
+pub perm_failure_precedes_edges :
+    (nc np : ℕ) (cp cv : List ℕ) (cip : List Bool) (edges : List Edge) (roots order : List ℕ)
+    (v : GraphVerdict)
+    → nc ≤ MAX_CRATES → np ≤ MAX_PACKAGES
+    → length cp ≤ MAX_CRATES → length cv ≤ MAX_CRATES → length cip ≤ MAX_CRATES
+    → length edges ≤ MAX_EDGES → length roots ≤ MAX_ROOTS → length order ≤ MAX_CRATES
+    → 0 < nc → 0 < length roots
+    → length cp ≡ nc → length cv ≡ nc → length cip ≡ nc
+    → all_below cp np ≡ true → all_below roots nc ≡ true → length order ≡ nc
+    → all_below order nc ≡ true
+    → check_perm_rem nc nc order ≡ v → v ≢ Accept
+    → check_order_spec nc np cp cv cip edges roots order ≡ v
+perm_failure_precedes_edges = perm_failure_precedes_edges-by-v
+
+-- Within a single edge check, EdgeOutOfBounds takes precedence over SelfEdge and OrderViolation.
+pub edge_oob_precedes_self_and_order :
+    (nc : ℕ) (e : Edge) (order : List ℕ)
+    → (nc ≤ e.dependent) ⊎ (nc ≤ e.dependency)
+    → check_edge nc e order ≡ EdgeOutOfBounds
+edge_oob_precedes_self_and_order nc e order hoob = grind (hoob)
+
+-- Within a single edge check, SelfEdge (for in-bounds nodes) takes precedence over OrderViolation.
+pub self_edge_precedes_order_violation :
+    (nc : ℕ) (e : Edge) (order : List ℕ)
+    → e.dependent < nc → e.dependency < nc → e.dependent ≡ e.dependency
+    → check_edge nc e order ≡ SelfEdge
+self_edge_precedes_order_violation nc e order h1 h2 heq = grind (h1, h2, heq)
+
+-- ---------------------------------------------------------------------------
 -- Nontrivial concrete witnesses (rules out reject-all / accept-all)
 -- ---------------------------------------------------------------------------
 

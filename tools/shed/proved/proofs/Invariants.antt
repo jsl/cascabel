@@ -17,7 +17,8 @@ from Rattle.shed_proved.crate.given use
     export-count_public_defaults-given,
     closure-check_roots-given, closure-check_closure_edges-given,
     closure-has_parent_witness-given, closure-check_witnesses-given,
-    policy-aggregate_policy-given
+    policy-aggregate_policy-given,
+    coverage_check-has_dup_canonical_id-given, coverage_check-count_bucket-given
 from Rattle.shed_proved.specs.Graph use
     all_below, count_in, contains, find_pos_from, find_pos,
     check_perm_rem, check_edges_list
@@ -29,6 +30,8 @@ from Rattle.shed_proved.specs.Closure use
     check_roots_list, check_closure_edges_list,
     has_parent_witness_list, check_witnesses_rem
 from Rattle.shed_proved.specs.Policy use fold_policy
+from Rattle.shed_proved.specs.CoverageCheck use
+    has_dup_canonical, has_dup_canonical_with, count_bucket_spec
 
 -- ---------------------------------------------------------------------------
 -- graph.rt
@@ -224,4 +227,38 @@ policy-aggregate_policy = record {
         auto_approved = false;
       }) now.entries.now);
   loop-i-measure = λ now. length now.entries - now.i;
+}
+
+-- ---------------------------------------------------------------------------
+-- coverage_check.rt
+-- ---------------------------------------------------------------------------
+
+abbrev pub coverage_check-has_dup_canonical_id {𝓁} : coverage_check-has_dup_canonical_id-given {𝓁, _}
+coverage_check-has_dup_canonical_id = record {
+  loop-i = λ now.
+    (now.i ≤ length now.items.now)
+    × (has_dup_canonical (drop now.i now.items.now) ≡ has_dup_canonical now.items.now);
+  loop-i-measure = λ now. length now.items - now.i;
+  loop-j = λ now.
+    (now.i < length now.items.now)
+    × (now.i < now.j)
+    × (now.j ≤ length now.items.now)
+    × (has_dup_canonical (drop now.i now.items.now) ≡ has_dup_canonical now.items.now)
+    × (elim (get_elem? now.items.now now.i)
+        [ none ↦ false
+        | some ci ↦
+            has_dup_canonical_with ci (drop now.j now.items.now)
+            || has_dup_canonical (drop (suc now.i) now.items.now) ]
+       ≡ has_dup_canonical now.items.now);
+  loop-j-measure = λ now. length now.items - now.j;
+}
+
+abbrev pub coverage_check-count_bucket {𝓁} : coverage_check-count_bucket-given {𝓁, _}
+coverage_check-count_bucket = record {
+  loop-i = λ now.
+    (now.i ≤ length now.items.now)
+    × (now.count + count_bucket_spec (drop now.i now.items.now) now.b
+       ≡ count_bucket_spec now.items.now now.b)
+    × (now.count ≤ length now.items.now);
+  loop-i-measure = λ now. length now.items - now.i;
 }

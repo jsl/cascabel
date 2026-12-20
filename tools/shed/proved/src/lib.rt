@@ -18,12 +18,14 @@ pub mod export;
 pub mod closure;
 pub mod reuse;
 pub mod policy;
+pub mod coverage_check;
 
 pub use graph::{check_order, contains_u32, count_in_u32, find_pos};
 pub use export::check_export;
 pub use closure::check_closure;
 pub use reuse::check_reuse;
 pub use policy::aggregate_policy;
+pub use coverage_check::check_coverage;
 
 /// Maximum number of crates in a normalized graph or export table.
 pub const MAX_CRATES: u32 = 256;
@@ -201,4 +203,59 @@ pub enum PolicyVerdict {
     Ok(PolicySummary),
     UnsupportedBound,
     EmptyClosure,
+}
+
+/// Classification bucket for a single reachable canonical API entry.
+#[derive(Drop, Clone, Copy)]
+pub enum CoverageBucket {
+    EnsuresPresent,
+    RequiresOnly,
+    Neither,
+    Unresolved,
+}
+
+/// Normalized reachable canonical API entry for partition/uniqueness checking.
+#[derive(Drop, Clone, Copy)]
+pub struct CoverageItem {
+    pub canonical_id: u32,
+    pub bucket: CoverageBucket,
+}
+
+/// Completeness status reported alongside a coverage inventory.
+#[derive(Drop, Clone, Copy)]
+pub enum CompletenessStatus {
+    Complete,
+    Incomplete,
+    Unavailable,
+}
+
+/// Normalized coverage totals and metadata record for `coverage_check::check_coverage`.
+/// Duplicate export aliases are tracked separately and never summed into canonical totals.
+#[derive(Drop, Clone, Copy)]
+pub struct CoverageRecord {
+    pub reachable_canonical_total: u32,
+    pub ensures_present: u32,
+    pub requires_only: u32,
+    pub neither: u32,
+    pub unresolved: u32,
+    pub defined_public_total: u32,
+    pub duplicate_export_aliases: u32,
+    pub unknown_exports_count: u32,
+    pub incomplete_reasons_count: u32,
+    pub completeness: CompletenessStatus,
+    pub known_empty_api: bool,
+}
+
+/// Verdict returned by `coverage_check::check_coverage`.
+#[derive(Drop, Clone, Copy)]
+pub enum CoverageVerdict {
+    Accept,
+    Unsupported,
+    EmptyApiWithUnknowns,
+    IncompleteRequired,
+    InvalidEmptyApi,
+    TotalMismatch,
+    ItemCountMismatch,
+    DuplicateCanonicalId,
+    BucketCountMismatch,
 }

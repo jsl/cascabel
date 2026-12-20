@@ -1,0 +1,390 @@
+-- Coverage totals and partition-disjointness specifications and theorems (Reserve 24).
+--
+-- Boundary statement:
+--   Checking arithmetic, partition-disjointness, and completeness invariants over an
+--   extracted inventory CANNOT establish parser completeness. Exports or items omitted
+--   by a source scanner before serialization are invisible to this checker; parser
+--   completeness requires independent compiler interface reconciliation (e.g. `.rti`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, ◌↔◌, ◌⊎◌
+from Rattle.shed_proved.specs.Common use bool_split
+from Rattle.shed_proved.types use
+    CompletenessStatus, CoverageBucket, CoverageItem, CoverageRecord, CoverageVerdict,
+    MAX_CRATES,
+    EnsuresPresent, RequiresOnly, Neither, Unresolved,
+    Complete, Incomplete, Unavailable,
+    Accept, Unsupported, EmptyApiWithUnknowns, IncompleteRequired, InvalidEmptyApi,
+    TotalMismatch, ItemCountMismatch, DuplicateCanonicalId, BucketCountMismatch
+
+-- ---------------------------------------------------------------------------
+-- Computable helpers mirroring src/coverage_check.rt
+-- ---------------------------------------------------------------------------
+
+abbrev pub same_bucket_spec : CoverageBucket → CoverageBucket → Bool
+same_bucket_spec EnsuresPresent EnsuresPresent = true
+same_bucket_spec RequiresOnly RequiresOnly = true
+same_bucket_spec Neither Neither = true
+same_bucket_spec Unresolved Unresolved = true
+same_bucket_spec _ _ = false
+
+abbrev pub is_complete_spec : CompletenessStatus → Bool
+is_complete_spec Complete = true
+is_complete_spec Incomplete = false
+is_complete_spec Unavailable = false
+
+abbrev pub has_dup_canonical_with : CoverageItem → List CoverageItem → Bool
+has_dup_canonical_with _ [] = false
+has_dup_canonical_with ci (cj ∷ rest) =
+    cond (eqb ci.canonical_id cj.canonical_id) true (has_dup_canonical_with ci rest)
+
+abbrev pub has_dup_canonical : List CoverageItem → Bool
+has_dup_canonical [] = false
+has_dup_canonical (ci ∷ rest) = has_dup_canonical_with ci rest || has_dup_canonical rest
+
+abbrev pub count_bucket_spec : List CoverageItem → CoverageBucket → ℕ
+count_bucket_spec [] _ = 0
+count_bucket_spec (x ∷ rest) b =
+    cond (same_bucket_spec x.bucket b)
+      (suc (count_bucket_spec rest b))
+      (count_bucket_spec rest b)
+
+abbrev pub check_coverage_spec : CoverageRecord → List CoverageItem → CoverageVerdict
+check_coverage_spec rec items =
+    let has_unknowns =
+        ltb 0 rec.unresolved
+        || ltb 0 rec.unknown_exports_count
+        || ltb 0 rec.incomplete_reasons_count in
+    let sum = rec.ensures_present + rec.requires_only + rec.neither + rec.unresolved in
+    cond (ltb MAX_CRATES (length items) || ltb MAX_CRATES rec.reachable_canonical_total)
+      Unsupported
+      (cond (has_unknowns && rec.known_empty_api)
+        EmptyApiWithUnknowns
+        (cond (has_unknowns && is_complete_spec rec.completeness)
+          IncompleteRequired
+          (cond (rec.known_empty_api
+                 && (not (eqb rec.reachable_canonical_total 0)
+                     || not (is_complete_spec rec.completeness)
+                     || ltb 0 rec.unknown_exports_count
+                     || ltb 0 rec.incomplete_reasons_count))
+            InvalidEmptyApi
+            (cond (not (eqb sum rec.reachable_canonical_total))
+              TotalMismatch
+              (cond (not (eqb (length items) rec.reachable_canonical_total))
+                ItemCountMismatch
+                (cond (has_dup_canonical items)
+                  DuplicateCanonicalId
+                  (cond (not (eqb (count_bucket_spec items EnsuresPresent) rec.ensures_present)
+                         || not (eqb (count_bucket_spec items RequiresOnly) rec.requires_only)
+                         || not (eqb (count_bucket_spec items Neither) rec.neither)
+                         || not (eqb (count_bucket_spec items Unresolved) rec.unresolved))
+                    BucketCountMismatch
+                    Accept)))))))
+
+-- ---------------------------------------------------------------------------
+-- Independently written declarative specification
+-- ---------------------------------------------------------------------------
+
+abbrev pub UniqueCanonicalIds : List CoverageItem → Type 0
+UniqueCanonicalIds items =
+    (i j : ℕ) (a b : CoverageItem)
+    → i < j → get_elem? items i ≡ some a → get_elem? items j ≡ some b
+    → a.canonical_id ≢ b.canonical_id
+
+abbrev pub ValidCoverage : CoverageRecord → List CoverageItem → Type 0
+ValidCoverage rec items =
+    (length items ≤ MAX_CRATES)
+    × (rec.reachable_canonical_total ≤ MAX_CRATES)
+    × (((0 < rec.unresolved) ⊎ (0 < rec.unknown_exports_count) ⊎ (0 < rec.incomplete_reasons_count))
+       → (rec.known_empty_api ≡ false) × (rec.completeness ≢ Complete))
+    × (rec.known_empty_api ≡ true
+       → (rec.reachable_canonical_total ≡ 0)
+         × (rec.completeness ≡ Complete)
+         × (rec.unknown_exports_count ≡ 0)
+         × (rec.incomplete_reasons_count ≡ 0))
+    × (rec.ensures_present + rec.requires_only + rec.neither + rec.unresolved
+       ≡ rec.reachable_canonical_total)
+    × (length items ≡ rec.reachable_canonical_total)
+    × UniqueCanonicalIds items
+    × (count_bucket_spec items EnsuresPresent ≡ rec.ensures_present)
+    × (count_bucket_spec items RequiresOnly ≡ rec.requires_only)
+    × (count_bucket_spec items Neither ≡ rec.neither)
+    × (count_bucket_spec items Unresolved ≡ rec.unresolved)
+
+-- ---------------------------------------------------------------------------
+-- Structural lemmas
+-- ---------------------------------------------------------------------------
+
+pub count_bucket-le-length : (items : List CoverageItem) (b : CoverageBucket)
+    → count_bucket_spec items b ≤ length items
+count_bucket-le-length [] _ = omega
+count_bucket-le-length (x ∷ rest) b =
+    let ih = count_bucket-le-length rest b in
+    grind (ih)
+
+-- Every item belongs to exactly one of the four buckets: partition sum equals list length.
+pub bucket_partition_sum : (items : List CoverageItem)
+    → count_bucket_spec items EnsuresPresent
+      + count_bucket_spec items RequiresOnly
+      + count_bucket_spec items Neither
+      + count_bucket_spec items Unresolved
+      ≡ length items
+bucket_partition_sum [] = refl
+bucket_partition_sum (x ∷ rest) =
+    let ih = bucket_partition_sum rest in
+    elim x.bucket
+      [ EnsuresPresent ↦ grind (ih)
+      | RequiresOnly ↦ grind (ih)
+      | Neither ↦ grind (ih)
+      | Unresolved ↦ grind (ih) ]
+
+has_dup_with-sound : (ci : CoverageItem) (rest : List CoverageItem)
+    → has_dup_canonical_with ci rest ≡ false
+    → (k : ℕ) (cj : CoverageItem) → get_elem? rest k ≡ some cj
+    → ci.canonical_id ≢ cj.canonical_id
+has_dup_with-sound _ [] _ _ _ hg = absurd (grind only hg)
+has_dup_with-sound ci (x ∷ rest) h zero cj hg = grind (h, hg)
+has_dup_with-sound ci (x ∷ rest) h (suc k) cj hg =
+    has_dup_with-sound ci rest (grind only h) k cj hg
+
+has_dup_with-complete : (ci : CoverageItem) (rest : List CoverageItem)
+    → ((k : ℕ) (cj : CoverageItem) → get_elem? rest k ≡ some cj → ci.canonical_id ≢ cj.canonical_id)
+    → has_dup_canonical_with ci rest ≡ false
+has_dup_with-complete _ [] _ = refl
+has_dup_with-complete ci (x ∷ rest) hall =
+    let hne : ci.canonical_id ≢ x.canonical_id = hall 0 x refl in
+    let hr = has_dup_with-complete ci rest (λ k cj hg. hall (suc k) cj hg) in
+    grind (hne, hr)
+
+has_dup-sound : (items : List CoverageItem)
+    → has_dup_canonical items ≡ false → UniqueCanonicalIds items
+has_dup-sound [] _ _ _ _ _ _ ha _ = absurd (grind only ha)
+has_dup-sound (x ∷ rest) h zero zero _ _ hlt _ _ = absurd (omega only hlt)
+has_dup-sound (x ∷ rest) h zero (suc j) a b _ ha hb =
+    let h1 : has_dup_canonical_with x rest ≡ false = grind only h in
+    let eq : x ≡ a = grind only ha in
+    grind (eq, has_dup_with-sound x rest h1 j b hb)
+has_dup-sound (x ∷ rest) h (suc i) zero _ _ hlt _ _ = absurd (omega only hlt)
+has_dup-sound (x ∷ rest) h (suc i) (suc j) a b hlt ha hb =
+    let h2 : has_dup_canonical rest ≡ false = grind only h in
+    has_dup-sound rest h2 i j a b (omega only hlt) ha hb
+
+has_dup-complete : (items : List CoverageItem)
+    → UniqueCanonicalIds items → has_dup_canonical items ≡ false
+has_dup-complete [] _ = refl
+has_dup-complete (x ∷ rest) huniq =
+    let h1 = has_dup_with-complete x rest (λ k cj hg. huniq 0 (suc k) x cj (omega) refl hg) in
+    let h2 = has_dup-complete rest (λ i j a b hlt ha hb. huniq (suc i) (suc j) a b (omega only hlt) ha hb) in
+    grind (h1, h2)
+
+completeness_eq_iff : (c : CompletenessStatus) → (is_complete_spec c ≡ true) ↔ (c ≡ Complete)
+completeness_eq_iff Complete = (λ _. refl, λ _. refl)
+completeness_eq_iff Incomplete = (λ h. absurd (grind only h), λ h. absurd (grind only h))
+completeness_eq_iff Unavailable = (λ h. absurd (grind only h), λ h. absurd (grind only h))
+
+-- ---------------------------------------------------------------------------
+-- Core characterization theorem (check_coverage_iff) and corollaries
+-- ---------------------------------------------------------------------------
+
+pub check_coverage_sound : (rec : CoverageRecord) (items : List CoverageItem)
+    → check_coverage_spec rec items ≡ Accept → ValidCoverage rec items
+check_coverage_sound rec items h =
+    ( grind only h
+    , grind only h
+    , λ hunk.
+        ( grind (hunk, h)
+        , λ hc. absurd (grind (hunk, hc, h)) )
+    , λ hke.
+        ( grind (hke, h)
+        , (completeness_eq_iff rec.completeness).0 (grind (hke, h))
+        , grind (hke, h)
+        , grind (hke, h) )
+    , grind only h
+    , grind only h
+    , has_dup-sound items (grind only h)
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h )
+
+pub check_coverage_complete : (rec : CoverageRecord) (items : List CoverageItem)
+    → ValidCoverage rec items → check_coverage_spec rec items ≡ Accept
+check_coverage_complete rec items (h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11) =
+    let hndup = has_dup-complete items h7 in
+    let hno_unk : (ltb 0 rec.unresolved || ltb 0 rec.unknown_exports_count || ltb 0 rec.incomplete_reasons_count) ≡ true
+                  → (rec.known_empty_api ≡ false) × (rec.completeness ≢ Complete) =
+        λ hb. h3 (grind only hb) in
+    let hke_ok : rec.known_empty_api ≡ true
+                 → (rec.reachable_canonical_total ≡ 0)
+                   × (is_complete_spec rec.completeness ≡ true)
+                   × (rec.unknown_exports_count ≡ 0)
+                   × (rec.incomplete_reasons_count ≡ 0) =
+        λ hke.
+          let (hr, hc, hu, hi) = h4 hke in
+          (hr, (completeness_eq_iff rec.completeness).1 hc, hu, hi) in
+    grind (h1, h2, hno_unk, hke_ok, h5, h6, hndup, h8, h9, h10, h11)
+
+pub check_coverage_iff : (rec : CoverageRecord) (items : List CoverageItem)
+    → (check_coverage_spec rec items ≡ Accept) ↔ ValidCoverage rec items
+check_coverage_iff rec items = (check_coverage_sound rec items, check_coverage_complete rec items)
+
+-- Duplicate export aliases never enter canonical totals or bucket sums.
+pub duplicate_aliases_excluded : (rec : CoverageRecord) (items : List CoverageItem) (a1 : ℕ)
+    → check_coverage_spec rec items ≡ Accept
+    → check_coverage_spec (record rec { duplicate_export_aliases = a1 }) items ≡ Accept
+duplicate_aliases_excluded rec items a1 h = grind only h
+
+-- Explicit unknown propagation corollaries.
+pub complete_with_unknowns_refused : (rec : CoverageRecord) (items : List CoverageItem)
+    → length items ≤ MAX_CRATES
+    → rec.reachable_canonical_total ≤ MAX_CRATES
+    → rec.known_empty_api ≡ false
+    → rec.completeness ≡ Complete
+    → (0 < rec.unresolved) ⊎ (0 < rec.unknown_exports_count) ⊎ (0 < rec.incomplete_reasons_count)
+    → check_coverage_spec rec items ≡ IncompleteRequired
+complete_with_unknowns_refused rec items hi hr hke hc hunk = grind (hi, hr, hke, hc, hunk)
+
+pub empty_api_with_unknowns_refused : (rec : CoverageRecord) (items : List CoverageItem)
+    → length items ≤ MAX_CRATES
+    → rec.reachable_canonical_total ≤ MAX_CRATES
+    → rec.known_empty_api ≡ true
+    → (0 < rec.unresolved) ⊎ (0 < rec.unknown_exports_count) ⊎ (0 < rec.incomplete_reasons_count)
+    → check_coverage_spec rec items ≡ EmptyApiWithUnknowns
+empty_api_with_unknowns_refused rec items hi hr hke hunk = grind (hi, hr, hke, hunk)
+
+-- ---------------------------------------------------------------------------
+-- Concrete positive & negative witnesses
+-- ---------------------------------------------------------------------------
+
+-- Valid non-empty inventory with duplicate_export_aliases = 7 (excluded from canonical total 2).
+pub witness_valid_with_aliases_accepts :
+    check_coverage_spec
+      (record {
+        reachable_canonical_total = 2;
+        ensures_present = 1;
+        requires_only = 0;
+        neither = 1;
+        unresolved = 0;
+        defined_public_total = 2;
+        duplicate_export_aliases = 7;
+        unknown_exports_count = 0;
+        incomplete_reasons_count = 0;
+        completeness = Complete;
+        known_empty_api = false;
+      })
+      (record { canonical_id = 0; bucket = EnsuresPresent }
+        ∷ record { canonical_id = 1; bucket = Neither }
+        ∷ [])
+    ≡ Accept
+witness_valid_with_aliases_accepts = refl
+
+-- Valid known-empty API.
+pub witness_known_empty_accepts :
+    check_coverage_spec
+      (record {
+        reachable_canonical_total = 0;
+        ensures_present = 0;
+        requires_only = 0;
+        neither = 0;
+        unresolved = 0;
+        defined_public_total = 0;
+        duplicate_export_aliases = 0;
+        unknown_exports_count = 0;
+        incomplete_reasons_count = 0;
+        completeness = Complete;
+        known_empty_api = true;
+      })
+      []
+    ≡ Accept
+witness_known_empty_accepts = refl
+
+-- Negative: Complete refused when unresolved > 0.
+pub witness_complete_with_unresolved_refused :
+    check_coverage_spec
+      (record {
+        reachable_canonical_total = 1;
+        ensures_present = 0;
+        requires_only = 0;
+        neither = 0;
+        unresolved = 1;
+        defined_public_total = 1;
+        duplicate_export_aliases = 0;
+        unknown_exports_count = 0;
+        incomplete_reasons_count = 0;
+        completeness = Complete;
+        known_empty_api = false;
+      })
+      (record { canonical_id = 0; bucket = Unresolved } ∷ [])
+    ≡ IncompleteRequired
+witness_complete_with_unresolved_refused = refl
+
+-- Negative: known_empty_api refused when unknown_exports_count > 0.
+pub witness_empty_with_unknown_exports_refused :
+    check_coverage_spec
+      (record {
+        reachable_canonical_total = 0;
+        ensures_present = 0;
+        requires_only = 0;
+        neither = 0;
+        unresolved = 0;
+        defined_public_total = 0;
+        duplicate_export_aliases = 0;
+        unknown_exports_count = 1;
+        incomplete_reasons_count = 0;
+        completeness = Complete;
+        known_empty_api = true;
+      })
+      []
+    ≡ EmptyApiWithUnknowns
+witness_empty_with_unknown_exports_refused = refl
+
+-- Negative: duplicate canonical ID rejected.
+pub witness_duplicate_canonical_id_refused :
+    check_coverage_spec
+      (record {
+        reachable_canonical_total = 2;
+        ensures_present = 1;
+        requires_only = 0;
+        neither = 1;
+        unresolved = 0;
+        defined_public_total = 2;
+        duplicate_export_aliases = 0;
+        unknown_exports_count = 0;
+        incomplete_reasons_count = 0;
+        completeness = Complete;
+        known_empty_api = false;
+      })
+      (record { canonical_id = 5; bucket = EnsuresPresent }
+        ∷ record { canonical_id = 5; bucket = Neither }
+        ∷ [])
+    ≡ DuplicateCanonicalId
+witness_duplicate_canonical_id_refused = refl
+
+-- Negative: alias double-counted into reachable_canonical_total rejected.
+pub witness_alias_double_count_refused :
+    check_coverage_spec
+      (record {
+        reachable_canonical_total = 3;
+        ensures_present = 1;
+        requires_only = 0;
+        neither = 1;
+        unresolved = 0;
+        defined_public_total = 2;
+        duplicate_export_aliases = 1;
+        unknown_exports_count = 0;
+        incomplete_reasons_count = 0;
+        completeness = Complete;
+        known_empty_api = false;
+      })
+      (record { canonical_id = 0; bucket = EnsuresPresent }
+        ∷ record { canonical_id = 1; bucket = Neither }
+        ∷ [])
+    ≡ TotalMismatch
+witness_alias_double_count_refused = refl

@@ -1,0 +1,138 @@
+// Coverage totals and partition-disjointness checker (Reserve 24).
+//
+// Validates arithmetic conservation, canonical-entry uniqueness, exact bucket-partition
+// counts, duplicate-alias exclusion, unknown propagation, and known-empty vs incomplete
+// distinctions over a serialized coverage inventory.
+//
+// Boundary limitation:
+//   Checking arithmetic, partition, and completeness invariants over an extracted inventory
+//   CANNOT establish parser completeness. Public exports or items silently dropped by a
+//   source scanner before serialization are invisible to this checker; establishing
+//   parser completeness requires independent compiler interface reconciliation (e.g. `.rti`).
+
+use crate::{
+    CompletenessStatus, CoverageBucket, CoverageItem, CoverageRecord, CoverageVerdict, MAX_CRATES,
+};
+
+#[total]
+fn same_bucket(a: CoverageBucket, b: CoverageBucket) -> bool
+    ensures { result ≡ specs.same_bucket_spec a b }
+{
+    match (a, b) {
+        (CoverageBucket::EnsuresPresent, CoverageBucket::EnsuresPresent) => true,
+        (CoverageBucket::RequiresOnly, CoverageBucket::RequiresOnly) => true,
+        (CoverageBucket::Neither, CoverageBucket::Neither) => true,
+        (CoverageBucket::Unresolved, CoverageBucket::Unresolved) => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn is_complete(c: CompletenessStatus) -> bool
+    ensures { result ≡ specs.is_complete_spec c }
+{
+    match c {
+        CompletenessStatus::Complete => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` iff two distinct entries in `items` share a `canonical_id`.
+#[total]
+fn has_dup_canonical_id(items: &[CoverageItem]) -> bool
+    requires { length items.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.has_dup_canonical items.now }
+{
+    let mut i: usize = 0;
+    while i < items.len() {
+        let mut j: usize = i + 1;
+        while j < items.len() {
+            if items[i].canonical_id == items[j].canonical_id {
+                return true;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+/// Counts entries in `items` belonging to bucket `b`.
+#[total]
+fn count_bucket(items: &[CoverageItem], b: CoverageBucket) -> u32
+    requires { length items.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.count_bucket_spec items.now b }
+{
+    let mut count: u32 = 0;
+    let mut i: usize = 0;
+    while i < items.len() {
+        if same_bucket(items[i].bucket, b) {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    count
+}
+
+/// Checks coverage totals, partition disjointness, duplicate-alias exclusion,
+/// unknown propagation, and known-empty vs incomplete distinctions.
+#[total]
+pub fn check_coverage(rec: CoverageRecord, items: &[CoverageItem]) -> CoverageVerdict
+    ensures { result ≡ specs.check_coverage_spec rec items.now }
+{
+    if items.len() > MAX_CRATES as usize || rec.reachable_canonical_total > MAX_CRATES {
+        return CoverageVerdict::Unsupported;
+    }
+
+    let has_unknowns = rec.unresolved > 0
+        || rec.unknown_exports_count > 0
+        || rec.incomplete_reasons_count > 0;
+    if has_unknowns {
+        if rec.known_empty_api {
+            return CoverageVerdict::EmptyApiWithUnknowns;
+        }
+        if is_complete(rec.completeness) {
+            return CoverageVerdict::IncompleteRequired;
+        }
+    }
+
+    if rec.known_empty_api {
+        if rec.reachable_canonical_total != 0
+            || !is_complete(rec.completeness)
+            || rec.unknown_exports_count != 0
+            || rec.incomplete_reasons_count != 0
+        {
+            return CoverageVerdict::InvalidEmptyApi;
+        }
+    }
+
+    let sum: u64 = (rec.ensures_present as u64)
+        + (rec.requires_only as u64)
+        + (rec.neither as u64)
+        + (rec.unresolved as u64);
+    if sum != (rec.reachable_canonical_total as u64) {
+        return CoverageVerdict::TotalMismatch;
+    }
+
+    if items.len() != (rec.reachable_canonical_total as usize) {
+        return CoverageVerdict::ItemCountMismatch;
+    }
+
+    if has_dup_canonical_id(items) {
+        return CoverageVerdict::DuplicateCanonicalId;
+    }
+
+    let c_ens = count_bucket(items, CoverageBucket::EnsuresPresent);
+    let c_req = count_bucket(items, CoverageBucket::RequiresOnly);
+    let c_nei = count_bucket(items, CoverageBucket::Neither);
+    let c_unr = count_bucket(items, CoverageBucket::Unresolved);
+    if c_ens != rec.ensures_present
+        || c_req != rec.requires_only
+        || c_nei != rec.neither
+        || c_unr != rec.unresolved
+    {
+        return CoverageVerdict::BucketCountMismatch;
+    }
+
+    CoverageVerdict::Accept
+}

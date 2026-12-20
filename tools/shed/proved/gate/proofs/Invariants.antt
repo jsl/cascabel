@@ -61,4 +61,6 @@ run_gate = record {
   loop-i-then-tag-eq67-4-measure = λ now. now.nk - now.i;
   loop-i-then-tag-eq80 = λ now. (now.i ≤ now.n) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
   loop-i-then-tag-eq80-measure = λ now. now.n - now.i;
+  loop-i-then-tag-eq86 = λ now. (now.i ≤ now.n_items) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq86-measure = λ now. now.n_items - now.i;
 }

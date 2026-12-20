@@ -14,6 +14,7 @@ from Rattle.shed_proved.specs.Common use drop-cons, drop-nil, get_elem?-some-of-
 from Rattle.shed_proved.specs.Graph use count_in-le-length, all_below-get
 from Rattle.shed_proved.specs.Export use find_export-lt, count_public-le-length, count_default-le-length
 from Rattle.shed_proved.specs.Closure use edges_in_bounds-get, check_closure_edges_list-in_bounds
+from Rattle.shed_proved.specs.CoverageCheck use count_bucket-le-length
 
 pub ruleset default_tactic =
     ( auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc
@@ -21,4 +22,5 @@ pub ruleset default_tactic =
     , get_elem?-some-of-lt, lt-of-get_elem?-some
     , count_in-le-length, all_below-get
     , find_export-lt, count_public-le-length, count_default-le-length
-    , edges_in_bounds-get, check_closure_edges_list-in_bounds )
+    , edges_in_bounds-get, check_closure_edges_list-in_bounds
+    , count_bucket-le-length )

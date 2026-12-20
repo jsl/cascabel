@@ -6,6 +6,7 @@ pub mod Export
 pub mod Closure
 pub mod Reuse
 pub mod Policy
+pub mod CoverageCheck
 
 pub from Graph use
     all_below, count_in, count_in-le-length, contains, find_pos,
@@ -58,4 +59,18 @@ pub from Policy use
     fold_policy-mono, fold_policy-covers-entry,
     unknown_never_approved, refused_never_downgraded, refused_stay_refused_in_closure,
     aggregate_never_auto_approves,
+    join_tier_comm, join_tier_assoc, join_tier_idem,
+    join_refused_precedes_all, join_unsupported_precedes_unknown, join_unknown_precedes_proved,
+    join_listed_precedes_tested, join_tested_precedes_proved,
+    bit_or_swap_left, fold_step_swap,
     witness_union_and_unknown_stay_unknown, witness_unsupported_cannot_override_refusal
+
+pub from CoverageCheck use
+    same_bucket_spec, is_complete_spec, has_dup_canonical, has_dup_canonical_with,
+    count_bucket_spec, count_bucket-le-length, bucket_partition_sum,
+    check_coverage_spec, UniqueCanonicalIds, ValidCoverage,
+    check_coverage_sound, check_coverage_complete, check_coverage_iff,
+    duplicate_aliases_excluded, complete_with_unknowns_refused, empty_api_with_unknowns_refused,
+    witness_valid_with_aliases_accepts, witness_known_empty_accepts,
+    witness_complete_with_unresolved_refused, witness_empty_with_unknown_exports_refused,
+    witness_duplicate_canonical_id_refused, witness_alias_double_count_refused

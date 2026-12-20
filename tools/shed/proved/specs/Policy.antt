@@ -1,7 +1,7 @@
 -- Policy aggregation specifications and monotonicity theorems (P.7).
 
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from native.Bits use digit_laws, test_bit
+from native.Bits use digit_laws, eq_of_test_bit-eq, test_bit
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌||◌
@@ -264,6 +264,137 @@ pub aggregate_never_auto_approves : (entries : List PolicyEntry) (s : PolicySumm
 aggregate_never_auto_approves entries s h =
     let heq : s ≡ fold_policy empty_acc entries = grind only h in
     grind (heq, (fold_policy-mono empty_acc entries refl).8)
+
+-- ---------------------------------------------------------------------------
+-- Reserve 25: Order-independent lattice laws & fold_step swap invariance
+-- ---------------------------------------------------------------------------
+
+abbrev max_nat : ℕ → ℕ → ℕ
+max_nat a b = cond (ltb a b) b a
+
+tier_rank_inj : (a b : EvidenceTier) → tier_rank a ≡ tier_rank b → a ≡ b
+tier_rank_inj Proved Proved _ = refl
+tier_rank_inj Tested Tested _ = refl
+tier_rank_inj Listed Listed _ = refl
+tier_rank_inj Unknown Unknown _ = refl
+tier_rank_inj Unsupported Unsupported _ = refl
+tier_rank_inj Refused Refused _ = refl
+tier_rank_inj Proved Tested h = absurd (omega only h)
+tier_rank_inj Proved Listed h = absurd (omega only h)
+tier_rank_inj Proved Unknown h = absurd (omega only h)
+tier_rank_inj Proved Unsupported h = absurd (omega only h)
+tier_rank_inj Proved Refused h = absurd (omega only h)
+tier_rank_inj Tested Proved h = absurd (omega only h)
+tier_rank_inj Tested Listed h = absurd (omega only h)
+tier_rank_inj Tested Unknown h = absurd (omega only h)
+tier_rank_inj Tested Unsupported h = absurd (omega only h)
+tier_rank_inj Tested Refused h = absurd (omega only h)
+tier_rank_inj Listed Proved h = absurd (omega only h)
+tier_rank_inj Listed Tested h = absurd (omega only h)
+tier_rank_inj Listed Unknown h = absurd (omega only h)
+tier_rank_inj Listed Unsupported h = absurd (omega only h)
+tier_rank_inj Listed Refused h = absurd (omega only h)
+tier_rank_inj Unknown Proved h = absurd (omega only h)
+tier_rank_inj Unknown Tested h = absurd (omega only h)
+tier_rank_inj Unknown Listed h = absurd (omega only h)
+tier_rank_inj Unknown Unsupported h = absurd (omega only h)
+tier_rank_inj Unknown Refused h = absurd (omega only h)
+tier_rank_inj Unsupported Proved h = absurd (omega only h)
+tier_rank_inj Unsupported Tested h = absurd (omega only h)
+tier_rank_inj Unsupported Listed h = absurd (omega only h)
+tier_rank_inj Unsupported Unknown h = absurd (omega only h)
+tier_rank_inj Unsupported Refused h = absurd (omega only h)
+tier_rank_inj Refused Proved h = absurd (omega only h)
+tier_rank_inj Refused Tested h = absurd (omega only h)
+tier_rank_inj Refused Listed h = absurd (omega only h)
+tier_rank_inj Refused Unknown h = absurd (omega only h)
+tier_rank_inj Refused Unsupported h = absurd (omega only h)
+
+tier_rank_join : (a b : EvidenceTier) → tier_rank (join_tier_spec a b) ≡ max_nat (tier_rank a) (tier_rank b)
+tier_rank_join Proved Proved = refl
+tier_rank_join Proved Tested = refl
+tier_rank_join Proved Listed = refl
+tier_rank_join Proved Unknown = refl
+tier_rank_join Proved Unsupported = refl
+tier_rank_join Proved Refused = refl
+tier_rank_join Tested Proved = refl
+tier_rank_join Tested Tested = refl
+tier_rank_join Tested Listed = refl
+tier_rank_join Tested Unknown = refl
+tier_rank_join Tested Unsupported = refl
+tier_rank_join Tested Refused = refl
+tier_rank_join Listed Proved = refl
+tier_rank_join Listed Tested = refl
+tier_rank_join Listed Listed = refl
+tier_rank_join Listed Unknown = refl
+tier_rank_join Listed Unsupported = refl
+tier_rank_join Listed Refused = refl
+tier_rank_join Unknown Proved = refl
+tier_rank_join Unknown Tested = refl
+tier_rank_join Unknown Listed = refl
+tier_rank_join Unknown Unknown = refl
+tier_rank_join Unknown Unsupported = refl
+tier_rank_join Unknown Refused = refl
+tier_rank_join Unsupported Proved = refl
+tier_rank_join Unsupported Tested = refl
+tier_rank_join Unsupported Listed = refl
+tier_rank_join Unsupported Unknown = refl
+tier_rank_join Unsupported Unsupported = refl
+tier_rank_join Unsupported Refused = refl
+tier_rank_join Refused b = grind
+
+pub join_tier_comm : (a b : EvidenceTier) → join_tier_spec a b ≡ join_tier_spec b a
+join_tier_comm a b =
+    tier_rank_inj (join_tier_spec a b) (join_tier_spec b a)
+      (grind (tier_rank_join a b, tier_rank_join b a))
+
+pub join_tier_assoc : (a b c : EvidenceTier)
+    → join_tier_spec (join_tier_spec a b) c ≡ join_tier_spec a (join_tier_spec b c)
+join_tier_assoc a b c =
+    tier_rank_inj (join_tier_spec (join_tier_spec a b) c) (join_tier_spec a (join_tier_spec b c))
+      (grind (tier_rank_join (join_tier_spec a b) c, tier_rank_join a b,
+              tier_rank_join a (join_tier_spec b c), tier_rank_join b c))
+
+pub join_tier_idem : (a : EvidenceTier) → join_tier_spec a a ≡ a
+join_tier_idem a =
+    tier_rank_inj (join_tier_spec a a) a (grind (tier_rank_join a a))
+
+-- Strict precedence chain: Refused > Unsupported > Unknown > Listed > Tested > Proved.
+pub join_refused_precedes_all : (x : EvidenceTier) → join_tier_spec Refused x ≡ Refused
+join_refused_precedes_all _ = refl
+
+pub join_unsupported_precedes_unknown : join_tier_spec Unsupported Unknown ≡ Unsupported
+join_unsupported_precedes_unknown = refl
+
+pub join_unknown_precedes_proved : join_tier_spec Unknown Proved ≡ Unknown
+join_unknown_precedes_proved = refl
+
+pub join_listed_precedes_tested : join_tier_spec Listed Tested ≡ Listed
+join_listed_precedes_tested = refl
+
+pub join_tested_precedes_proved : join_tier_spec Tested Proved ≡ Tested
+join_tested_precedes_proved = refl
+
+-- Bitwise union swap invariance via native.Bits.digit_laws + extensionality.
+pub bit_or_swap_left : (x a b : ℕ) → bit_or (bit_or x a) b ≡ bit_or (bit_or x b) a
+bit_or_swap_left x a b =
+    eq_of_test_bit-eq (bit_or (bit_or x a) b) (bit_or (bit_or x b) a)
+      (λ k. grind (digit_laws))
+
+-- Full accumulator swap invariance: deterministic policy aggregation independent of crate order.
+pub fold_step_swap : (acc : PolicySummary) (a b : PolicyEntry)
+    → fold_step (fold_step acc a) b ≡ fold_step (fold_step acc b) a
+fold_step_swap acc a b =
+    let ht : join_tier_spec (join_tier_spec acc.outcome a.tier) b.tier
+             ≡ join_tier_spec (join_tier_spec acc.outcome b.tier) a.tier =
+        grind (join_tier_assoc acc.outcome a.tier b.tier,
+               join_tier_comm a.tier b.tier,
+               join_tier_assoc acc.outcome b.tier a.tier) in
+    let ha = bit_or_swap_left acc.assumptions_mask a.assumptions_mask b.assumptions_mask in
+    let hu = bit_or_swap_left acc.unproved_mask a.unproved_mask b.unproved_mask in
+    let hf = bit_or_swap_left acc.foreign_rules_mask a.foreign_rules_mask b.foreign_rules_mask in
+    let hr = bit_or_swap_left acc.reason_mask a.reason_mask b.reason_mask in
+    grind (ht, ha, hu, hf, hr)
 
 -- ---------------------------------------------------------------------------
 -- Concrete witnesses
