@@ -1,0 +1,440 @@
+-- Export resolution and physical crate name uniqueness specifications and theorems (P.4).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from RattleGenerated.Prelude use ⊤, ◌≢◌, ◌↔◌, ◌⊎◌
+from Rattle.shed_proved.specs.Common use bool_split, opt_split
+from Rattle.shed_proved.types use
+    CrateRecord, ExportRequest, ExportVerdict, MAX_CRATES,
+    Accept, Unsupported, EmptyCrates, DuplicatePhysicalCrateName, DuplicateExport,
+    InvalidChoiceIndex, WrongTargetPackageOrVersion, PrivateExportRefused,
+    MissingExport, NoDefaultExport, AmbiguousExport, ChosenMismatch
+
+-- ---------------------------------------------------------------------------
+-- Computable helpers mirroring src/export.rt (all structurally recursive)
+-- ---------------------------------------------------------------------------
+
+abbrev pub has_dup_physical_with : CrateRecord → List CrateRecord → Bool
+has_dup_physical_with _ [] = false
+has_dup_physical_with ci (cj ∷ rest) =
+    cond (eqb ci.physical_crate_name_id cj.physical_crate_name_id)
+      true
+      (has_dup_physical_with ci rest)
+
+abbrev pub has_dup_physical : List CrateRecord → Bool
+has_dup_physical [] = false
+has_dup_physical (ci ∷ rest) =
+    cond (has_dup_physical_with ci rest)
+      true
+      (has_dup_physical rest)
+
+abbrev pub has_dup_export_with : CrateRecord → List CrateRecord → Bool
+has_dup_export_with _ [] = false
+has_dup_export_with ci (cj ∷ rest) =
+    cond (eqb ci.package_id cj.package_id
+          && eqb ci.version_id cj.version_id
+          && eqb ci.export_name_id cj.export_name_id)
+      true
+      (has_dup_export_with ci rest)
+
+abbrev pub has_dup_export : List CrateRecord → Bool
+has_dup_export [] = false
+has_dup_export (ci ∷ rest) =
+    cond (has_dup_export_with ci rest)
+      true
+      (has_dup_export rest)
+
+abbrev pub find_export : ℕ → List CrateRecord → ℕ → ℕ → ℕ → Option ℕ
+find_export _ [] _ _ _ = none
+find_export idx (c ∷ rest) pkg ver exp =
+    cond (eqb c.package_id pkg && eqb c.version_id ver && eqb c.export_name_id exp)
+      (some idx)
+      (find_export (suc idx) rest pkg ver exp)
+
+abbrev pub count_public : List CrateRecord → ℕ → ℕ → ℕ
+count_public [] _ _ = 0
+count_public (c ∷ rest) pkg ver =
+    cond (eqb c.package_id pkg && eqb c.version_id ver && c.is_public)
+      (suc (count_public rest pkg ver))
+      (count_public rest pkg ver)
+
+abbrev pub count_default : List CrateRecord → ℕ → ℕ → ℕ
+count_default [] _ _ = 0
+count_default (c ∷ rest) pkg ver =
+    cond (eqb c.package_id pkg && eqb c.version_id ver && c.is_public && c.is_default_export)
+      (suc (count_default rest pkg ver))
+      (count_default rest pkg ver)
+
+abbrev pub is_local_req : ExportRequest → Bool
+is_local_req req = eqb req.consumer_pkg req.target_pkg && eqb req.consumer_ver req.target_ver
+
+abbrev pub check_export_spec : List CrateRecord → ExportRequest → ℕ → ExportVerdict
+check_export_spec crates req chosen =
+    cond (ltb MAX_CRATES (length crates)) Unsupported
+      (cond (eqb (length crates) 0) EmptyCrates
+        (cond (has_dup_physical crates) DuplicatePhysicalCrateName
+          (cond (has_dup_export crates) DuplicateExport
+            (elim (get_elem? crates chosen)
+              [ none ↦ InvalidChoiceIndex
+              | some c ↦
+                  cond (not (eqb c.package_id req.target_pkg) || not (eqb c.version_id req.target_ver))
+                    WrongTargetPackageOrVersion
+                    (cond req.has_requested_export
+                      (elim (find_export 0 crates req.target_pkg req.target_ver req.requested_export_id)
+                        [ none ↦ MissingExport
+                        | some idx ↦
+                            elim (get_elem? crates idx)
+                              [ none ↦ MissingExport
+                              | some found ↦
+                                  cond (not (is_local_req req) && not found.is_public)
+                                    PrivateExportRefused
+                                    (cond (not (eqb idx chosen)) ChosenMismatch Accept) ] ])
+                      (cond (is_local_req req)
+                        Accept
+                        (cond (eqb (count_public crates req.target_pkg req.target_ver) 0)
+                          MissingExport
+                          (cond (eqb (count_public crates req.target_pkg req.target_ver) 1)
+                            (cond c.is_public Accept PrivateExportRefused)
+                            (cond (eqb (count_default crates req.target_pkg req.target_ver) 0)
+                              NoDefaultExport
+                              (cond (ltb 1 (count_default crates req.target_pkg req.target_ver))
+                                AmbiguousExport
+                                (cond (not c.is_public)
+                                  PrivateExportRefused
+                                  (cond (not c.is_default_export)
+                                    ChosenMismatch
+                                    Accept)))))))) ]))))
+
+-- ---------------------------------------------------------------------------
+-- Independently written declarative specification
+-- ---------------------------------------------------------------------------
+
+abbrev pub NoDuplicatePhysicalNames : List CrateRecord → Type 0
+NoDuplicatePhysicalNames crates =
+    (i j : ℕ) (ci cj : CrateRecord)
+    → i < j → get_elem? crates i ≡ some ci → get_elem? crates j ≡ some cj
+    → ci.physical_crate_name_id ≢ cj.physical_crate_name_id
+
+abbrev pub NoDuplicateExports : List CrateRecord → Type 0
+NoDuplicateExports crates =
+    (i j : ℕ) (ci cj : CrateRecord)
+    → i < j → get_elem? crates i ≡ some ci → get_elem? crates j ≡ some cj
+    → ci.package_id ≡ cj.package_id → ci.version_id ≡ cj.version_id
+    → ci.export_name_id ≢ cj.export_name_id
+
+abbrev pub MatchesTarget : CrateRecord → ExportRequest → Type 0
+MatchesTarget c req = (c.package_id ≡ req.target_pkg) × (c.version_id ≡ req.target_ver)
+
+abbrev pub SelectionPolicy : List CrateRecord → ExportRequest → ℕ → CrateRecord → Type 0
+SelectionPolicy crates req chosen c =
+    cond req.has_requested_export
+      ((find_export 0 crates req.target_pkg req.target_ver req.requested_export_id ≡ some chosen)
+        × ((is_local_req req ≡ false) → c.is_public ≡ true))
+      (cond (is_local_req req)
+        ⊤
+        (((count_public crates req.target_pkg req.target_ver ≡ 1) × (c.is_public ≡ true))
+         ⊎ ((1 < count_public crates req.target_pkg req.target_ver)
+             × (count_default crates req.target_pkg req.target_ver ≡ 1)
+             × (c.is_public ≡ true)
+             × (c.is_default_export ≡ true))))
+
+abbrev pub ValidExportSelection : List CrateRecord → ExportRequest → ℕ → Type 0
+ValidExportSelection crates req chosen =
+    (length crates ≤ MAX_CRATES)
+    × (0 < length crates)
+    × NoDuplicatePhysicalNames crates
+    × NoDuplicateExports crates
+    × ((c : CrateRecord) × (get_elem? crates chosen ≡ some c)
+        × MatchesTarget c req
+        × SelectionPolicy crates req chosen c)
+
+-- ---------------------------------------------------------------------------
+-- Lemmas connecting executable specs to declarative predicates
+-- ---------------------------------------------------------------------------
+
+pub find_export-lt : (idx : ℕ) (crates : List CrateRecord) (pkg ver exp p : ℕ)
+    → find_export idx crates pkg ver exp ≡ some p → p < idx + length crates
+find_export-lt _ [] _ _ _ _ h = absurd (grind only h)
+find_export-lt idx (c ∷ rest) pkg ver exp p h =
+    elim (bool_split (eqb c.package_id pkg && eqb c.version_id ver && eqb c.export_name_id exp))
+      [ inl hit ↦
+          let peq : p ≡ idx = grind (hit, h) in
+          omega only peq
+      | inr miss ↦
+          let ih = find_export-lt (suc idx) rest pkg ver exp p (grind (miss, h)) in
+          omega only ih ]
+
+pub count_public-le-length : (crates : List CrateRecord) (pkg ver : ℕ)
+    → count_public crates pkg ver ≤ length crates
+count_public-le-length [] _ _ = omega
+count_public-le-length (_ ∷ rest) pkg ver =
+    let ih = count_public-le-length rest pkg ver in
+    grind (ih)
+
+pub count_default-le-length : (crates : List CrateRecord) (pkg ver : ℕ)
+    → count_default crates pkg ver ≤ length crates
+count_default-le-length [] _ _ = omega
+count_default-le-length (_ ∷ rest) pkg ver =
+    let ih = count_default-le-length rest pkg ver in
+    grind (ih)
+
+pub has_dup_physical_with-sound :
+    (ci : CrateRecord) (rest : List CrateRecord)
+    → has_dup_physical_with ci rest ≡ false
+    → (k : ℕ) (ck : CrateRecord) → get_elem? rest k ≡ some ck
+    → ci.physical_crate_name_id ≢ ck.physical_crate_name_id
+has_dup_physical_with-sound _ [] _ _ _ hg = absurd (grind only hg)
+has_dup_physical_with-sound ci (cj ∷ rest) h zero ck hg =
+    elim (bool_split (eqb ci.physical_crate_name_id cj.physical_crate_name_id))
+      [ inl heq ↦ absurd (grind (heq, h))
+      | inr hneq ↦ let eq : cj ≡ ck = grind only hg in grind (hneq, eq) ]
+has_dup_physical_with-sound ci (cj ∷ rest) h (suc k') ck hg =
+    elim (bool_split (eqb ci.physical_crate_name_id cj.physical_crate_name_id))
+      [ inl heq ↦ absurd (grind (heq, h))
+      | inr hneq ↦ has_dup_physical_with-sound ci rest (grind (hneq, h)) k' ck hg ]
+
+pub has_dup_physical-sound :
+    (crates : List CrateRecord) → has_dup_physical crates ≡ false → NoDuplicatePhysicalNames crates
+has_dup_physical-sound [] _ _ _ _ _ _ hi _ = absurd (grind only hi)
+has_dup_physical-sound (ci ∷ rest) h zero zero ca cb hij _ _ = absurd (omega only hij)
+has_dup_physical-sound (ci ∷ rest) h zero (suc j') ca cb _ hi hj =
+    elim (bool_split (has_dup_physical_with ci rest))
+      [ inl hd ↦ absurd (grind (hd, h))
+      | inr hnd ↦
+          let eq : ci ≡ ca = grind only hi in
+          grind (eq, has_dup_physical_with-sound ci rest hnd j' cb hj) ]
+has_dup_physical-sound (ci ∷ rest) h (suc i') zero ca cb hij _ _ = absurd (omega only hij)
+has_dup_physical-sound (ci ∷ rest) h (suc i') (suc j') ca cb hij hi hj =
+    elim (bool_split (has_dup_physical_with ci rest))
+      [ inl hd ↦ absurd (grind (hd, h))
+      | inr hnd ↦ has_dup_physical-sound rest (grind (hnd, h)) i' j' ca cb (omega only hij) hi hj ]
+
+pub has_dup_physical_with-complete :
+    (ci : CrateRecord) (rest : List CrateRecord)
+    → ((k : ℕ) (ck : CrateRecord) → get_elem? rest k ≡ some ck → ci.physical_crate_name_id ≢ ck.physical_crate_name_id)
+    → has_dup_physical_with ci rest ≡ false
+has_dup_physical_with-complete _ [] _ = refl
+has_dup_physical_with-complete ci (cj ∷ rest) hno =
+    let hneq = hno 0 cj refl in
+    let hrec = has_dup_physical_with-complete ci rest (λ k ck hg. hno (suc k) ck hg) in
+    grind (hneq, hrec)
+
+pub has_dup_physical-complete :
+    (crates : List CrateRecord) → NoDuplicatePhysicalNames crates → has_dup_physical crates ≡ false
+has_dup_physical-complete [] _ = refl
+has_dup_physical-complete (ci ∷ rest) hnodup =
+    let hnd = has_dup_physical_with-complete ci rest (λ k ck hg. hnodup 0 (suc k) ci ck (omega) refl hg) in
+    let hrec = has_dup_physical-complete rest (λ i j ca cb hij hi hj. hnodup (suc i) (suc j) ca cb (omega) hi hj) in
+    grind (hnd, hrec)
+
+pub has_dup_export_with-sound :
+    (ci : CrateRecord) (rest : List CrateRecord)
+    → has_dup_export_with ci rest ≡ false
+    → (k : ℕ) (ck : CrateRecord) → get_elem? rest k ≡ some ck
+    → ci.package_id ≡ ck.package_id → ci.version_id ≡ ck.version_id
+    → ci.export_name_id ≢ ck.export_name_id
+has_dup_export_with-sound _ [] _ _ _ hg _ _ = absurd (grind only hg)
+has_dup_export_with-sound ci (cj ∷ rest) h zero ck hg hp hv =
+    let cond_b : Bool = eqb ci.package_id cj.package_id && eqb ci.version_id cj.version_id && eqb ci.export_name_id cj.export_name_id in
+    elim (bool_split cond_b)
+      [ inl heq ↦ absurd (grind (heq, h))
+      | inr hneq ↦ let eq : cj ≡ ck = grind only hg in grind (hneq, eq, hp, hv) ]
+has_dup_export_with-sound ci (cj ∷ rest) h (suc k') ck hg hp hv =
+    let cond_b : Bool = eqb ci.package_id cj.package_id && eqb ci.version_id cj.version_id && eqb ci.export_name_id cj.export_name_id in
+    elim (bool_split cond_b)
+      [ inl heq ↦ absurd (grind (heq, h))
+      | inr hneq ↦ has_dup_export_with-sound ci rest (grind (hneq, h)) k' ck hg hp hv ]
+
+pub has_dup_export-sound :
+    (crates : List CrateRecord) → has_dup_export crates ≡ false → NoDuplicateExports crates
+has_dup_export-sound [] _ _ _ _ _ _ hi _ _ _ = absurd (grind only hi)
+has_dup_export-sound (ci ∷ rest) h zero zero ca cb hij _ _ _ _ = absurd (omega only hij)
+has_dup_export-sound (ci ∷ rest) h zero (suc j') ca cb _ hi hj hp hv =
+    elim (bool_split (has_dup_export_with ci rest))
+      [ inl hd ↦ absurd (grind (hd, h))
+      | inr hnd ↦
+          let eq : ci ≡ ca = grind only hi in
+          grind (eq, has_dup_export_with-sound ci rest hnd j' cb hj (grind (eq, hp)) (grind (eq, hv))) ]
+has_dup_export-sound (ci ∷ rest) h (suc i') zero ca cb hij _ _ _ _ = absurd (omega only hij)
+has_dup_export-sound (ci ∷ rest) h (suc i') (suc j') ca cb hij hi hj hp hv =
+    elim (bool_split (has_dup_export_with ci rest))
+      [ inl hd ↦ absurd (grind (hd, h))
+      | inr hnd ↦ has_dup_export-sound rest (grind (hnd, h)) i' j' ca cb (omega only hij) hi hj hp hv ]
+
+pub has_dup_export_with-complete :
+    (ci : CrateRecord) (rest : List CrateRecord)
+    → ((k : ℕ) (ck : CrateRecord) → get_elem? rest k ≡ some ck
+        → ci.package_id ≡ ck.package_id → ci.version_id ≡ ck.version_id
+        → ci.export_name_id ≢ ck.export_name_id)
+    → has_dup_export_with ci rest ≡ false
+has_dup_export_with-complete _ [] _ = refl
+has_dup_export_with-complete ci (cj ∷ rest) hno =
+    let hrec = has_dup_export_with-complete ci rest (λ k ck hg. hno (suc k) ck hg) in
+    elim (bool_split (eqb ci.package_id cj.package_id))
+      [ inr hnp ↦ grind (hnp, hrec)
+      | inl hp ↦
+          elim (bool_split (eqb ci.version_id cj.version_id))
+            [ inr hnv ↦ grind (hnv, hrec)
+            | inl hv ↦
+                let hneq = hno 0 cj refl (grind (hp)) (grind (hv)) in
+                grind (hp, hv, hneq, hrec) ] ]
+
+pub has_dup_export-complete :
+    (crates : List CrateRecord) → NoDuplicateExports crates → has_dup_export crates ≡ false
+has_dup_export-complete [] _ = refl
+has_dup_export-complete (ci ∷ rest) hnodup =
+    let hnd = has_dup_export_with-complete ci rest (λ k ck hg. hnodup 0 (suc k) ci ck (omega) refl hg) in
+    let hrec = has_dup_export-complete rest (λ i j ca cb hij hi hj. hnodup (suc i) (suc j) ca cb (omega) hi hj) in
+    grind (hnd, hrec)
+
+-- ---------------------------------------------------------------------------
+-- Necessity & sufficiency and policy corollaries
+-- ---------------------------------------------------------------------------
+
+pub check_export_iff :
+    (crates : List CrateRecord) (req : ExportRequest) (chosen : ℕ)
+    → (check_export_spec crates req chosen ≡ Accept) ↔ ValidExportSelection crates req chosen
+check_export_iff crates req chosen =
+    ( λ h.
+        let hle : length crates ≤ MAX_CRATES = grind only h in
+        let hpos : 0 < length crates = grind only h in
+        let hdp_f : has_dup_physical crates ≡ false = grind only h in
+        let hde_f : has_dup_export crates ≡ false = grind only h in
+        let hnp = has_dup_physical-sound crates hdp_f in
+        let hne = has_dup_export-sound crates hde_f in
+        elim (opt_split (get_elem? crates chosen))
+          [ inl hn ↦ absurd (grind (hn, h))
+          | inr (c, hc) ↦
+              (hle, hpos, hnp, hne, (c, hc, (grind (h, hc), grind (h, hc)), grind (h, hc))) ]
+    , λ (hle, hpos, hnp, hne, (c, hc, (hp, hv), pol)).
+        let hdp = has_dup_physical-complete crates hnp in
+        let hde = has_dup_export-complete crates hne in
+        grind (hle, hpos, hdp, hde, hc, hp, hv, pol) )
+
+-- Private helper non-leak: cross-package acceptance guarantees the selected crate is public.
+pub cross_pkg_accept_is_public :
+    (crates : List CrateRecord) (req : ExportRequest) (chosen : ℕ) (c : CrateRecord)
+    → is_local_req req ≡ false
+    → check_export_spec crates req chosen ≡ Accept
+    → get_elem? crates chosen ≡ some c
+    → c.is_public ≡ true
+cross_pkg_accept_is_public crates req chosen c hcross h hc =
+    let (_, _, _, _, (c', hc', _, pol)) = (check_export_iff crates req chosen).0 h in
+    let eq : c' ≡ c = grind (hc, hc') in
+    grind (hcross, pol, eq)
+
+-- Package & version identity: accepted crate always matches requested target (pkg, ver).
+pub cross_pkg_accept_matches_target :
+    (crates : List CrateRecord) (req : ExportRequest) (chosen : ℕ) (c : CrateRecord)
+    → check_export_spec crates req chosen ≡ Accept
+    → get_elem? crates chosen ≡ some c
+    → (c.package_id ≡ req.target_pkg) × (c.version_id ≡ req.target_ver)
+cross_pkg_accept_matches_target crates req chosen c h hc =
+    let (_, _, _, _, (c', hc', mt, _)) = (check_export_iff crates req chosen).0 h in
+    let eq : c' ≡ c = grind (hc, hc') in
+    grind (mt, eq)
+
+-- Physical crate name uniqueness holds whenever check_export accepts.
+pub cross_pkg_accept_no_dup_physical :
+    (crates : List CrateRecord) (req : ExportRequest) (chosen : ℕ)
+    → check_export_spec crates req chosen ≡ Accept
+    → NoDuplicatePhysicalNames crates
+cross_pkg_accept_no_dup_physical crates req chosen h =
+    ((check_export_iff crates req chosen).0 h).2
+
+-- ---------------------------------------------------------------------------
+-- Concrete witnesses covering every export policy rule
+-- ---------------------------------------------------------------------------
+
+-- Same package & version: local private helper access allowed.
+pub witness_local_private_accepts :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = false; is_default_export = false; physical_crate_name_id = 100 }
+        ∷ record { package_id = 10; version_id = 1; export_name_id = 1; is_public = true; is_default_export = true; physical_crate_name_id = 101 }
+        ∷ [])
+      (record { consumer_pkg = 10; consumer_ver = 1; target_pkg = 10; target_ver = 1; has_requested_export = true; requested_export_id = 0 })
+      0
+    ≡ Accept
+witness_local_private_accepts = refl
+
+-- Cross package: private helper refused.
+pub witness_cross_private_refused :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = false; is_default_export = false; physical_crate_name_id = 100 }
+        ∷ record { package_id = 10; version_id = 1; export_name_id = 1; is_public = true; is_default_export = true; physical_crate_name_id = 101 }
+        ∷ [])
+      (record { consumer_pkg = 20; consumer_ver = 1; target_pkg = 10; target_ver = 1; has_requested_export = true; requested_export_id = 0 })
+      0
+    ≡ PrivateExportRefused
+witness_cross_private_refused = refl
+
+-- Cross package, unqualified, single public export (even without default flag): accepted.
+pub witness_cross_single_public_accepts :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = false; is_default_export = false; physical_crate_name_id = 100 }
+        ∷ record { package_id = 10; version_id = 1; export_name_id = 1; is_public = true; is_default_export = false; physical_crate_name_id = 101 }
+        ∷ [])
+      (record { consumer_pkg = 20; consumer_ver = 1; target_pkg = 10; target_ver = 1; has_requested_export = false; requested_export_id = 0 })
+      1
+    ≡ Accept
+witness_cross_single_public_accepts = refl
+
+-- Cross package, unqualified, multiple public exports with unique default: accepted.
+pub witness_cross_default_accepts :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = true; is_default_export = true; physical_crate_name_id = 100 }
+        ∷ record { package_id = 10; version_id = 1; export_name_id = 1; is_public = true; is_default_export = false; physical_crate_name_id = 101 }
+        ∷ [])
+      (record { consumer_pkg = 20; consumer_ver = 1; target_pkg = 10; target_ver = 1; has_requested_export = false; requested_export_id = 0 })
+      0
+    ≡ Accept
+witness_cross_default_accepts = refl
+
+-- Cross package, unqualified, multiple public exports with no default: NoDefaultExport.
+pub witness_cross_no_default_refused :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = true; is_default_export = false; physical_crate_name_id = 100 }
+        ∷ record { package_id = 10; version_id = 1; export_name_id = 1; is_public = true; is_default_export = false; physical_crate_name_id = 101 }
+        ∷ [])
+      (record { consumer_pkg = 20; consumer_ver = 1; target_pkg = 10; target_ver = 1; has_requested_export = false; requested_export_id = 0 })
+      0
+    ≡ NoDefaultExport
+witness_cross_no_default_refused = refl
+
+-- Cross package, unqualified, multiple public exports with two defaults: AmbiguousExport.
+pub witness_cross_ambiguous_refused :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = true; is_default_export = true; physical_crate_name_id = 100 }
+        ∷ record { package_id = 10; version_id = 1; export_name_id = 1; is_public = true; is_default_export = true; physical_crate_name_id = 101 }
+        ∷ [])
+      (record { consumer_pkg = 20; consumer_ver = 1; target_pkg = 10; target_ver = 1; has_requested_export = false; requested_export_id = 0 })
+      0
+    ≡ AmbiguousExport
+witness_cross_ambiguous_refused = refl
+
+-- Same package ID, different version ID: treated as cross-package, so private helper refused!
+pub witness_version_mismatch_is_cross_pkg :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = false; is_default_export = false; physical_crate_name_id = 100 }
+        ∷ [])
+      (record { consumer_pkg = 10; consumer_ver = 2; target_pkg = 10; target_ver = 1; has_requested_export = true; requested_export_id = 0 })
+      0
+    ≡ PrivateExportRefused
+witness_version_mismatch_is_cross_pkg = refl
+
+-- Duplicate physical crate name across distinct crates: refused.
+pub witness_dup_physical_refused :
+    check_export_spec
+      (record { package_id = 10; version_id = 1; export_name_id = 0; is_public = true; is_default_export = true; physical_crate_name_id = 100 }
+        ∷ record { package_id = 20; version_id = 1; export_name_id = 0; is_public = true; is_default_export = true; physical_crate_name_id = 100 }
+        ∷ [])
+      (record { consumer_pkg = 30; consumer_ver = 1; target_pkg = 10; target_ver = 1; has_requested_export = true; requested_export_id = 0 })
+      0
+    ≡ DuplicatePhysicalCrateName
+witness_dup_physical_refused = refl

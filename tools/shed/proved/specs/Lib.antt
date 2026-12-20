@@ -1,0 +1,42 @@
+-- Specs for crate `shed_proved`. Contracts in src/*.rt name these as `specs.NAME`.
+
+pub mod Common
+pub mod Graph
+pub mod Export
+pub mod Closure
+
+pub from Graph use
+    all_below, count_in, count_in-le-length, contains, find_pos,
+    check_perm_rem, check_edges_list, check_edges_spec, check_order_spec,
+    AllBelow, Perm, HasEdge, Path, EdgesOrdered, ValidGraphOrder,
+    perm-injective, check_order_sound, check_order_complete, check_order_iff,
+    valid_order_acyclic, valid_order_has_every_crate,
+    empty_graph_refused, over_bound_graph_unsupported,
+    witness_diamond_accepts, witness_multicrate_private_helper_accepts,
+    witness_isolated_helper_accepts, witness_reversed_edge_rejected,
+    witness_self_edge_rejected
+
+pub from Export use
+    has_dup_physical, has_dup_physical_with,
+    has_dup_export, has_dup_export_with,
+    find_export, count_public, count_public-le-length, count_default, count_default-le-length,
+    check_export_spec,
+    NoDuplicatePhysicalNames, NoDuplicateExports, ValidExportSelection,
+    check_export_iff, cross_pkg_accept_is_public, cross_pkg_accept_matches_target,
+    cross_pkg_accept_no_dup_physical,
+    witness_local_private_accepts, witness_cross_private_refused,
+    witness_cross_single_public_accepts, witness_cross_default_accepts,
+    witness_cross_no_default_refused, witness_cross_ambiguous_refused,
+    witness_version_mismatch_is_cross_pkg, witness_dup_physical_refused
+
+pub from Closure use
+    edges_in_bounds, check_closure_edges_list-in_bounds,
+    check_roots_list, check_closure_edges_list,
+    has_parent_witness_list, check_witnesses_rem,
+    check_closure_spec,
+    Mem, Reachable, ValidClosureCert,
+    check_closure_iff, closure_sound, closure_complete, closure_exact_iff,
+    empty_closure_refused, over_bound_closure_unsupported,
+    witness_closure_diamond_accepts, witness_closure_chain_accepts,
+    witness_closure_unused_helper_excluded, witness_closure_missing_dep_rejected,
+    witness_closure_unreachable_rejected

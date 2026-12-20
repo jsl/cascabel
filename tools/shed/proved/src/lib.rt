@@ -1,0 +1,110 @@
+// shed_proved: plain-Rattle decision kernels for Shed dependency checking.
+//
+// All proof-bearing logic is plain `.rt` with `#![targets("x86_64-linux")]`, explicit `#[total]`
+// annotations, functional contracts referencing `specs/`, and checked AnTT proofs in `proofs/`.
+// No `dialect(Rust)`, no foreign code, no added axioms, and no admits.
+//
+// Bounds are explicit and checked without truncation: inputs exceeding `MAX_CRATES`, `MAX_EDGES`,
+// `MAX_ROOTS`, or `MAX_PACKAGES` return `Unsupported`.
+//
+// Trust boundary: string-to-integer normalization (mapping package IDs, version labels, export
+// names, and physical crate names to `u32` identifiers) is performed outside these kernels at
+// the Rust extraction boundary. Digests are not interpreted here.
+
+#![targets("x86_64-linux")]
+
+pub mod graph;
+pub mod export;
+pub mod closure;
+
+pub use graph::{check_order, contains_u32, count_in_u32, find_pos};
+pub use export::check_export;
+pub use closure::check_closure;
+
+/// Maximum number of crates in a normalized graph or export table.
+pub const MAX_CRATES: u32 = 256;
+/// Maximum number of declared dependency edges in a normalized graph.
+pub const MAX_EDGES: u32 = 1024;
+/// Maximum number of selected root crates in a normalized graph.
+pub const MAX_ROOTS: u32 = 64;
+/// Maximum number of distinct package IDs in a normalized graph.
+pub const MAX_PACKAGES: u32 = 128;
+
+/// A directed dependency edge: `dependent` depends on `dependency`.
+#[derive(Drop, Clone, Copy)]
+pub struct Edge {
+    pub dependent: u32,
+    pub dependency: u32,
+}
+
+/// Verdict returned by the graph order certificate checker (`graph::check_order`).
+#[derive(Drop, Clone, Copy)]
+pub enum GraphVerdict {
+    Accept,
+    Unsupported,
+    EmptyGraph,
+    InvalidNodeCount,
+    BadPackageId,
+    BadRootIndex,
+    BadOrderLength,
+    OrderOutOfBounds,
+    DuplicateInOrder,
+    MissingFromOrder,
+    EdgeOutOfBounds,
+    SelfEdge,
+    OrderViolation,
+}
+
+/// Normalized crate metadata record for export resolution (`export::check_export`).
+#[derive(Drop, Clone, Copy)]
+pub struct CrateRecord {
+    pub package_id: u32,
+    pub version_id: u32,
+    pub export_name_id: u32,
+    pub is_public: bool,
+    pub is_default_export: bool,
+    pub physical_crate_name_id: u32,
+}
+
+/// Normalized dependency export request for `export::check_export`.
+#[derive(Drop, Clone, Copy)]
+pub struct ExportRequest {
+    pub consumer_pkg: u32,
+    pub consumer_ver: u32,
+    pub target_pkg: u32,
+    pub target_ver: u32,
+    pub has_requested_export: bool,
+    pub requested_export_id: u32,
+}
+
+/// Verdict returned by the export resolution checker (`export::check_export`).
+#[derive(Drop, Clone, Copy)]
+pub enum ExportVerdict {
+    Accept,
+    Unsupported,
+    EmptyCrates,
+    DuplicatePhysicalCrateName,
+    DuplicateExport,
+    InvalidChoiceIndex,
+    WrongTargetPackageOrVersion,
+    PrivateExportRefused,
+    MissingExport,
+    NoDefaultExport,
+    AmbiguousExport,
+    ChosenMismatch,
+}
+
+/// Verdict returned by the transitive closure certificate checker (`closure::check_closure`).
+#[derive(Drop, Clone, Copy)]
+pub enum ClosureVerdict {
+    Accept,
+    Unsupported,
+    EmptyGraph,
+    BadLength,
+    RootOutOfBounds,
+    EdgeOutOfBounds,
+    RootNotInClosure,
+    RootRankNonZero,
+    MissingTransitiveDep,
+    MissingWitness,
+}

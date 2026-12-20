@@ -1,0 +1,190 @@
+// Export resolution and physical crate name collision checker (P.4).
+//
+// Models normalized crate records `(package_id, version_id, export_name_id, is_public,
+// is_default_export, physical_crate_name_id)` and checks whether `chosen` is the exact
+// permitted resolution for dependency request `req`.
+//
+// Policy:
+//   - Bounded table (`<= MAX_CRATES`), otherwise `Unsupported` without truncation.
+//   - Non-empty crate table, otherwise `EmptyCrates`.
+//   - Distinct physical crate names across all crates in the table (`DuplicatePhysicalCrateName`).
+//   - Distinct export names within every `(package_id, version_id)` (`DuplicateExport`).
+//   - Same `(package_id, version_id)`: local access allows private helpers.
+//   - Different `package_id` OR different `version_id`: cross-package rules apply:
+//       * Explicit export: must exist (`MissingExport`) and be public (`PrivateExportRefused`).
+//       * Unqualified export: 0 public -> `MissingExport`; 1 public -> accepted;
+//         >1 public -> unique public default accepted, 0 defaults -> `NoDefaultExport`,
+//         >1 defaults -> `AmbiguousExport`.
+//
+// Trust boundary: mapping string identifiers to `u32` IDs is performed externally during
+// Rust extraction. Uniqueness/bijectivity of that mapping is assumed by this checker.
+
+use crate::{CrateRecord, ExportRequest, ExportVerdict, MAX_CRATES};
+
+/// Returns `true` iff two distinct entries in `crates` share a `physical_crate_name_id`.
+#[total]
+fn has_dup_physical_name(crates: &[CrateRecord]) -> bool
+    requires { length crates.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.has_dup_physical crates.now }
+{
+    let mut i: usize = 0;
+    while i < crates.len() {
+        let mut j: usize = i + 1;
+        while j < crates.len() {
+            if crates[i].physical_crate_name_id == crates[j].physical_crate_name_id {
+                return true;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+/// Returns `true` iff two distinct entries with the same `(package_id, version_id)` share an
+/// `export_name_id`.
+#[total]
+fn has_dup_export(crates: &[CrateRecord]) -> bool
+    requires { length crates.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.has_dup_export crates.now }
+{
+    let mut i: usize = 0;
+    while i < crates.len() {
+        let mut j: usize = i + 1;
+        while j < crates.len() {
+            if crates[i].package_id == crates[j].package_id
+                && crates[i].version_id == crates[j].version_id
+                && crates[i].export_name_id == crates[j].export_name_id
+            {
+                return true;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+/// Finds the first crate matching `(pkg, ver, exp)`.
+#[total]
+fn find_export(crates: &[CrateRecord], pkg: u32, ver: u32, exp: u32) -> Option<u32>
+    requires { length crates.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.find_export 0 crates.now pkg ver exp }
+{
+    let mut i: usize = 0;
+    while i < crates.len() {
+        let c = crates[i];
+        if c.package_id == pkg && c.version_id == ver && c.export_name_id == exp {
+            return Some(i as u32);
+        }
+        i = i + 1;
+    }
+    None
+}
+
+/// Counts public exports belonging to `(pkg, ver)`.
+#[total]
+fn count_public_exports(crates: &[CrateRecord], pkg: u32, ver: u32) -> u32
+    requires { length crates.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.count_public crates.now pkg ver }
+{
+    let mut count: u32 = 0;
+    let mut i: usize = 0;
+    while i < crates.len() {
+        let c = crates[i];
+        if c.package_id == pkg && c.version_id == ver && c.is_public {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    count
+}
+
+/// Counts public default exports belonging to `(pkg, ver)`.
+#[total]
+fn count_public_defaults(crates: &[CrateRecord], pkg: u32, ver: u32) -> u32
+    requires { length crates.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.count_default crates.now pkg ver }
+{
+    let mut count: u32 = 0;
+    let mut i: usize = 0;
+    while i < crates.len() {
+        let c = crates[i];
+        if c.package_id == pkg && c.version_id == ver && c.is_public && c.is_default_export {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    count
+}
+
+/// Checks a proposed crate selection `chosen` for dependency request `req` against `crates`.
+#[total]
+pub fn check_export(crates: &[CrateRecord], req: ExportRequest, chosen: u32) -> ExportVerdict
+    ensures { result ≡ specs.check_export_spec crates.now req chosen }
+{
+    if crates.len() > MAX_CRATES as usize {
+        return ExportVerdict::Unsupported;
+    }
+    if crates.len() == 0 {
+        return ExportVerdict::EmptyCrates;
+    }
+    if has_dup_physical_name(crates) {
+        return ExportVerdict::DuplicatePhysicalCrateName;
+    }
+    if has_dup_export(crates) {
+        return ExportVerdict::DuplicateExport;
+    }
+    if (chosen as usize) >= crates.len() {
+        return ExportVerdict::InvalidChoiceIndex;
+    }
+
+    let c = crates[chosen as usize];
+    if c.package_id != req.target_pkg || c.version_id != req.target_ver {
+        return ExportVerdict::WrongTargetPackageOrVersion;
+    }
+
+    let is_local = req.consumer_pkg == req.target_pkg && req.consumer_ver == req.target_ver;
+
+    if req.has_requested_export {
+        match find_export(crates, req.target_pkg, req.target_ver, req.requested_export_id) {
+            None => ExportVerdict::MissingExport,
+            Some(idx) => {
+                if !is_local && !crates[idx as usize].is_public {
+                    ExportVerdict::PrivateExportRefused
+                } else if idx != chosen {
+                    ExportVerdict::ChosenMismatch
+                } else {
+                    ExportVerdict::Accept
+                }
+            }
+        }
+    } else if is_local {
+        // Local unqualified reference accepts any crate in the same (package, version).
+        ExportVerdict::Accept
+    } else {
+        let pub_count = count_public_exports(crates, req.target_pkg, req.target_ver);
+        if pub_count == 0 {
+            ExportVerdict::MissingExport
+        } else if pub_count == 1 {
+            if c.is_public {
+                ExportVerdict::Accept
+            } else {
+                ExportVerdict::PrivateExportRefused
+            }
+        } else {
+            let def_count = count_public_defaults(crates, req.target_pkg, req.target_ver);
+            if def_count == 0 {
+                ExportVerdict::NoDefaultExport
+            } else if def_count > 1 {
+                ExportVerdict::AmbiguousExport
+            } else if !c.is_public {
+                ExportVerdict::PrivateExportRefused
+            } else if !c.is_default_export {
+                ExportVerdict::ChosenMismatch
+            } else {
+                ExportVerdict::Accept
+            }
+        }
+    }
+}

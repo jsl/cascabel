@@ -1,0 +1,574 @@
+-- Transitive closure certificate checker specifications and theorems (P.5).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from RattleGenerated.Prelude use ⊤, ◌↔◌, ◌⊎◌
+from Rattle.shed_proved.specs.Common use bool_split, opt_split, get_elem?-some-of-lt, lt-of-get_elem?-some
+from Rattle.shed_proved.types use
+    Edge, ClosureVerdict, MAX_CRATES, MAX_EDGES, MAX_ROOTS,
+    Accept, Unsupported, EmptyGraph, BadLength, RootOutOfBounds,
+    EdgeOutOfBounds, RootNotInClosure, RootRankNonZero, MissingTransitiveDep, MissingWitness
+from Rattle.shed_proved.specs.Graph use all_below, contains, AllBelow, HasEdge, all_below-iff
+
+-- ---------------------------------------------------------------------------
+-- Computable helpers mirroring src/closure.rt (all structurally recursive)
+-- ---------------------------------------------------------------------------
+
+abbrev pub edges_in_bounds : ℕ → List Edge → Bool
+edges_in_bounds _ [] = true
+edges_in_bounds n (e ∷ rest) =
+    cond (ltb e.dependent n && ltb e.dependency n) (edges_in_bounds n rest) false
+
+abbrev pub check_roots_list : List ℕ → List Bool → List ℕ → ClosureVerdict
+check_roots_list [] _ _ = Accept
+check_roots_list (r ∷ rest) in_closure reach_rank =
+    elim (get_elem? in_closure r)
+      [ none ↦ RootNotInClosure
+      | some b ↦
+          cond b
+            (elim (get_elem? reach_rank r)
+              [ none ↦ RootRankNonZero
+              | some rk ↦
+                  cond (eqb rk 0)
+                    (check_roots_list rest in_closure reach_rank)
+                    RootRankNonZero ])
+            RootNotInClosure ]
+
+abbrev pub check_closure_edges_list : ℕ → List Edge → List Bool → ClosureVerdict
+check_closure_edges_list _ [] _ = Accept
+check_closure_edges_list n_crates (e ∷ rest) in_closure =
+    cond (leb n_crates e.dependent || leb n_crates e.dependency)
+      EdgeOutOfBounds
+      (cond (cond (elim (get_elem? in_closure e.dependent) [ none ↦ false | some b ↦ b ])
+              (not (elim (get_elem? in_closure e.dependency) [ none ↦ false | some b ↦ b ]))
+              false)
+        MissingTransitiveDep
+        (check_closure_edges_list n_crates rest in_closure))
+
+abbrev pub has_parent_witness_list : ℕ → List Edge → List Bool → List ℕ → Bool
+has_parent_witness_list _ [] _ _ = false
+has_parent_witness_list c (e ∷ rest) in_closure reach_rank =
+    let in_par : Bool = elim (get_elem? in_closure e.dependent) [ none ↦ false | some b ↦ b ] in
+    let rk_par : ℕ = elim (get_elem? reach_rank e.dependent) [ none ↦ 0 | some r ↦ r ] in
+    let rk_c   : ℕ = elim (get_elem? reach_rank c) [ none ↦ 0 | some r ↦ r ] in
+    cond (eqb e.dependency c && in_par && ltb rk_par rk_c)
+      true
+      (has_parent_witness_list c rest in_closure reach_rank)
+
+-- Checks crates `n_crates - rem .. n_crates - 1` (structurally recursive on `rem`).
+abbrev pub check_witnesses_rem :
+    ℕ → ℕ → List Edge → List ℕ → List Bool → List ℕ → ClosureVerdict
+check_witnesses_rem zero _ _ _ _ _ = Accept
+check_witnesses_rem (suc k) n_crates edges roots in_closure reach_rank =
+    let c = n_crates - suc k in
+    cond (elim (get_elem? in_closure c) [ none ↦ false | some b ↦ b ])
+      (cond (contains c roots || has_parent_witness_list c edges in_closure reach_rank)
+        (check_witnesses_rem k n_crates edges roots in_closure reach_rank)
+        MissingWitness)
+      (check_witnesses_rem k n_crates edges roots in_closure reach_rank)
+
+abbrev pub check_closure_spec :
+    ℕ → List Edge → List ℕ → List Bool → List ℕ → ClosureVerdict
+check_closure_spec n_crates edges roots in_closure reach_rank =
+    cond (ltb MAX_CRATES n_crates
+          || ltb MAX_EDGES (length edges)
+          || ltb MAX_ROOTS (length roots)
+          || ltb MAX_CRATES (length in_closure)
+          || ltb MAX_CRATES (length reach_rank))
+      Unsupported
+      (cond (eqb n_crates 0 || eqb (length roots) 0) EmptyGraph
+        (cond (not (eqb (length in_closure) n_crates) || not (eqb (length reach_rank) n_crates))
+          BadLength
+          (cond (not (all_below roots n_crates)) RootOutOfBounds
+            (elim (check_roots_list roots in_closure reach_rank)
+              [ Accept ↦
+                  elim (check_closure_edges_list n_crates edges in_closure)
+                    [ Accept ↦ check_witnesses_rem n_crates n_crates edges roots in_closure reach_rank
+                    | Unsupported ↦ Unsupported
+                    | EmptyGraph ↦ EmptyGraph
+                    | BadLength ↦ BadLength
+                    | RootOutOfBounds ↦ RootOutOfBounds
+                    | EdgeOutOfBounds ↦ EdgeOutOfBounds
+                    | RootNotInClosure ↦ RootNotInClosure
+                    | RootRankNonZero ↦ RootRankNonZero
+                    | MissingTransitiveDep ↦ MissingTransitiveDep
+                    | MissingWitness ↦ MissingWitness ]
+              | Unsupported ↦ Unsupported
+              | EmptyGraph ↦ EmptyGraph
+              | BadLength ↦ BadLength
+              | RootOutOfBounds ↦ RootOutOfBounds
+              | EdgeOutOfBounds ↦ EdgeOutOfBounds
+              | RootNotInClosure ↦ RootNotInClosure
+              | RootRankNonZero ↦ RootRankNonZero
+              | MissingTransitiveDep ↦ MissingTransitiveDep
+              | MissingWitness ↦ MissingWitness ]))))
+
+-- ---------------------------------------------------------------------------
+-- Independently written declarative specification
+-- ---------------------------------------------------------------------------
+
+abbrev pub Mem : ℕ → List ℕ → Type 0
+Mem x xs = (i : ℕ) × (get_elem? xs i ≡ some x)
+
+pub data Reachable (edges : List Edge) (roots : List ℕ) : ℕ → Type 0 where
+  root : {r : ℕ} → Mem r roots → Reachable edges roots r
+  step : {u v : ℕ} → Reachable edges roots u → HasEdge edges u v → Reachable edges roots v
+
+abbrev pub RootsValid : List ℕ → List Bool → List ℕ → Type 0
+RootsValid roots in_closure reach_rank =
+    (i r : ℕ) → get_elem? roots i ≡ some r
+    → (get_elem? in_closure r ≡ some true) × (get_elem? reach_rank r ≡ some 0)
+
+abbrev pub EdgesClosed : ℕ → List Edge → List Bool → Type 0
+EdgesClosed n_crates edges in_closure =
+    (i : ℕ) (e : Edge) → get_elem? edges i ≡ some e
+    → (e.dependent < n_crates)
+      × (e.dependency < n_crates)
+      × (get_elem? in_closure e.dependent ≡ some true → get_elem? in_closure e.dependency ≡ some true)
+
+abbrev pub HasWitness : List Edge → List ℕ → List Bool → List ℕ → ℕ → Type 0
+HasWitness edges roots in_closure reach_rank c =
+    Mem c roots
+    ⊎ ((u : ℕ) × (rk_u : ℕ) × (rk_c : ℕ)
+        × HasEdge edges u c
+        × (get_elem? in_closure u ≡ some true)
+        × (get_elem? reach_rank u ≡ some rk_u)
+        × (get_elem? reach_rank c ≡ some rk_c)
+        × (rk_u < rk_c))
+
+abbrev pub WitnessesValid : ℕ → List Edge → List ℕ → List Bool → List ℕ → Type 0
+WitnessesValid n_crates edges roots in_closure reach_rank =
+    (c : ℕ) → c < n_crates → get_elem? in_closure c ≡ some true
+    → HasWitness edges roots in_closure reach_rank c
+
+abbrev pub ValidClosureCert :
+    ℕ → List Edge → List ℕ → List Bool → List ℕ → Type 0
+ValidClosureCert n_crates edges roots in_closure reach_rank =
+    (n_crates ≤ MAX_CRATES)
+    × (length edges ≤ MAX_EDGES)
+    × (length roots ≤ MAX_ROOTS)
+    × (length in_closure ≤ MAX_CRATES)
+    × (length reach_rank ≤ MAX_CRATES)
+    × (0 < n_crates)
+    × (0 < length roots)
+    × (length in_closure ≡ n_crates)
+    × (length reach_rank ≡ n_crates)
+    × AllBelow roots n_crates
+    × RootsValid roots in_closure reach_rank
+    × EdgesClosed n_crates edges in_closure
+    × WitnessesValid n_crates edges roots in_closure reach_rank
+
+-- ---------------------------------------------------------------------------
+-- Lemmas connecting executable specs to declarative predicates
+-- ---------------------------------------------------------------------------
+
+contains-bwd : (x : ℕ) (xs : List ℕ) → Mem x xs → contains x xs ≡ true
+contains-bwd _ [] (_, hg) = absurd (grind only hg)
+contains-bwd x (y ∷ rest) (zero, hi) = grind (hi)
+contains-bwd x (y ∷ rest) (suc i', hi) = grind (contains-bwd x rest (i', hi))
+
+pub contains-iff-mem : (x : ℕ) (xs : List ℕ) → (contains x xs ≡ true) ↔ Mem x xs
+contains-iff-mem _ [] = (λ h. absurd (grind only h), λ (_, hg). absurd (grind only hg))
+contains-iff-mem x (y ∷ rest) =
+    let (ih_f, _) = contains-iff-mem x rest in
+    ( λ h.
+        elim (bool_split (eqb y x))
+          [ inl heq ↦ (0, grind (heq))
+          | inr hneq ↦
+              let (i, hi) = ih_f (grind (hneq, h)) in
+              (suc i, hi) ]
+    , contains-bwd x (y ∷ rest) )
+
+pub check_roots_list-sound : (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    → check_roots_list roots ic rr ≡ Accept → RootsValid roots ic rr
+check_roots_list-sound [] _ _ _ _ _ hg = absurd (grind only hg)
+check_roots_list-sound (r ∷ rest) ic rr h zero r' hg =
+    elim (opt_split (get_elem? ic r))
+      [ inl hn ↦ absurd (grind (hn, h))
+      | inr (b, hb) ↦
+          elim (bool_split b)
+            [ inl hbt ↦
+                elim (opt_split (get_elem? rr r))
+                  [ inl hrn ↦ absurd (grind (hb, hbt, hrn, h))
+                  | inr (rk, hrk) ↦
+                      elim (bool_split (eqb rk 0))
+                        [ inl hrz ↦
+                            let eq : r ≡ r' = grind only hg in
+                            (grind (hb, hbt, eq), grind (hrk, hrz, eq))
+                        | inr hrnz ↦ absurd (grind (hb, hbt, hrk, hrnz, h)) ] ]
+            | inr hbf ↦ absurd (grind (hb, hbf, h)) ] ]
+check_roots_list-sound (r ∷ rest) ic rr h (suc i') r' hg =
+    elim (opt_split (get_elem? ic r))
+      [ inl hn ↦ absurd (grind (hn, h))
+      | inr (b, hb) ↦
+          elim (bool_split b)
+            [ inl hbt ↦
+                elim (opt_split (get_elem? rr r))
+                  [ inl hrn ↦ absurd (grind (hb, hbt, hrn, h))
+                  | inr (rk, hrk) ↦
+                      elim (bool_split (eqb rk 0))
+                        [ inl hrz ↦ check_roots_list-sound rest ic rr (grind (hb, hbt, hrk, hrz, h)) i' r' hg
+                        | inr hrnz ↦ absurd (grind (hb, hbt, hrk, hrnz, h)) ] ]
+            | inr hbf ↦ absurd (grind (hb, hbf, h)) ] ]
+
+pub check_roots_list-complete : (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    → RootsValid roots ic rr → check_roots_list roots ic rr ≡ Accept
+check_roots_list-complete [] _ _ _ = refl
+check_roots_list-complete (r ∷ rest) ic rr hrv =
+    let (hic, hrr) = hrv 0 r refl in
+    let hrec = check_roots_list-complete rest ic rr (λ i r' hg. hrv (suc i) r' hg) in
+    grind (hic, hrr, hrec)
+
+pub edges_in_bounds-get : (n : ℕ) (edges : List Edge) (i : ℕ) (e : Edge)
+    → edges_in_bounds n edges ≡ true → get_elem? edges i ≡ some e
+    → (e.dependent < n) × (e.dependency < n)
+edges_in_bounds-get _ [] _ _ _ hg = absurd (grind only hg)
+edges_in_bounds-get n (e0 ∷ rest) zero e h hg =
+    elim (bool_split (ltb e0.dependent n && ltb e0.dependency n))
+      [ inl hok ↦ let eq : e0 ≡ e = grind only hg in (grind (hok, eq), grind (hok, eq))
+      | inr hbad ↦ absurd (grind (hbad, h)) ]
+edges_in_bounds-get n (e0 ∷ rest) (suc i') e h hg =
+    elim (bool_split (ltb e0.dependent n && ltb e0.dependency n))
+      [ inl hok ↦ edges_in_bounds-get n rest i' e (grind (hok, h)) hg
+      | inr hbad ↦ absurd (grind (hbad, h)) ]
+
+pub check_closure_edges_list-in_bounds : (nc : ℕ) (edges : List Edge) (ic : List Bool)
+    → check_closure_edges_list nc edges ic ≡ Accept → edges_in_bounds nc edges ≡ true
+check_closure_edges_list-in_bounds _ [] _ _ = refl
+check_closure_edges_list-in_bounds nc (e ∷ rest) ic h =
+    elim (bool_split (leb nc e.dependent || leb nc e.dependency))
+      [ inl hb ↦ absurd (grind (hb, h))
+      | inr hnb ↦
+          let b_par : Bool = elim (get_elem? ic e.dependent) [ none ↦ false | some b ↦ b ] in
+          let b_dep : Bool = elim (get_elem? ic e.dependency) [ none ↦ false | some b ↦ b ] in
+          elim (bool_split (cond b_par (not b_dep) false))
+            [ inl hmiss ↦ absurd (grind (hnb, hmiss, h))
+            | inr hok ↦
+                let hrec = check_closure_edges_list-in_bounds nc rest ic (grind (hnb, hok, h)) in
+                grind (hnb, hrec) ] ]
+
+pub check_closure_edges_list-sound : (nc : ℕ) (edges : List Edge) (ic : List Bool)
+    → check_closure_edges_list nc edges ic ≡ Accept → EdgesClosed nc edges ic
+check_closure_edges_list-sound _ [] _ _ _ _ hg = absurd (grind only hg)
+check_closure_edges_list-sound nc (e ∷ rest) ic h zero ei hg =
+    elim (bool_split (leb nc e.dependent || leb nc e.dependency))
+      [ inl hb ↦ absurd (grind (hb, h))
+      | inr hnb ↦
+          let hd : e.dependent < nc = grind (hnb) in
+          let hdy : e.dependency < nc = grind (hnb) in
+          let b_par : Bool = elim (get_elem? ic e.dependent) [ none ↦ false | some b ↦ b ] in
+          let b_dep : Bool = elim (get_elem? ic e.dependency) [ none ↦ false | some b ↦ b ] in
+          elim (bool_split (cond b_par (not b_dep) false))
+            [ inl hmiss ↦ absurd (grind (hnb, hmiss, h))
+            | inr hok ↦
+                let eq : e ≡ ei = grind only hg in
+                (grind (hd, eq), grind (hdy, eq), λ hpar. grind (hok, eq, hpar)) ] ]
+check_closure_edges_list-sound nc (e ∷ rest) ic h (suc i') ei hg =
+    elim (bool_split (leb nc e.dependent || leb nc e.dependency))
+      [ inl hb ↦ absurd (grind (hb, h))
+      | inr hnb ↦
+          let b_par : Bool = elim (get_elem? ic e.dependent) [ none ↦ false | some b ↦ b ] in
+          let b_dep : Bool = elim (get_elem? ic e.dependency) [ none ↦ false | some b ↦ b ] in
+          elim (bool_split (cond b_par (not b_dep) false))
+            [ inl hmiss ↦ absurd (grind (hnb, hmiss, h))
+            | inr hok ↦ check_closure_edges_list-sound nc rest ic (grind (hnb, hok, h)) i' ei hg ] ]
+
+pub check_closure_edges_list-complete : (nc : ℕ) (edges : List Edge) (ic : List Bool)
+    → EdgesClosed nc edges ic → check_closure_edges_list nc edges ic ≡ Accept
+check_closure_edges_list-complete _ [] _ _ = refl
+check_closure_edges_list-complete nc (e ∷ rest) ic hec =
+    let (hd, hdy, hcl) = hec 0 e refl in
+    let hrec = check_closure_edges_list-complete nc rest ic (λ i ei hg. hec (suc i) ei hg) in
+    elim (opt_split (get_elem? ic e.dependent))
+      [ inl hn ↦ grind (hd, hdy, hn, hrec)
+      | inr (b, hb) ↦
+          elim (bool_split b)
+            [ inl hbt ↦ grind (hd, hdy, hb, hbt, hcl (grind (hb, hbt)), hrec)
+            | inr hbf ↦ grind (hd, hdy, hb, hbf, hrec) ] ]
+
+pub has_parent_witness_list-sound :
+    (nc c : ℕ) (edges : List Edge) (ic : List Bool) (rr : List ℕ)
+    → length ic ≡ nc → length rr ≡ nc → c < nc → EdgesClosed nc edges ic
+    → has_parent_witness_list c edges ic rr ≡ true
+    → (u : ℕ) × (rk_u : ℕ) × (rk_c : ℕ)
+      × HasEdge edges u c
+      × (get_elem? ic u ≡ some true)
+      × (get_elem? rr u ≡ some rk_u)
+      × (get_elem? rr c ≡ some rk_c)
+      × (rk_u < rk_c)
+has_parent_witness_list-sound _ _ [] _ _ _ _ _ _ h = absurd (grind only h)
+has_parent_witness_list-sound nc c (e ∷ rest) ic rr hlic hlrr hc hec h =
+    let (hd, _, _) = hec 0 e refl in
+    let in_par : Bool = elim (get_elem? ic e.dependent) [ none ↦ false | some b ↦ b ] in
+    let rk_par : ℕ = elim (get_elem? rr e.dependent) [ none ↦ 0 | some r ↦ r ] in
+    let rk_c   : ℕ = elim (get_elem? rr c) [ none ↦ 0 | some r ↦ r ] in
+    elim (bool_split (eqb e.dependency c && in_par && ltb rk_par rk_c))
+      [ inl hhit ↦
+          let (b_u, hbu) = get_elem?-some-of-lt ic e.dependent (grind (hd, hlic)) in
+          let (r_u, hru) = get_elem?-some-of-lt rr e.dependent (grind (hd, hlrr)) in
+          let (r_c, hrc) = get_elem?-some-of-lt rr c (grind (hc, hlrr)) in
+          let hdeq : e.dependency ≡ c = grind only hhit in
+          let hpar : get_elem? ic e.dependent ≡ some true = grind (hbu, hhit) in
+          let hlt : r_u < r_c = grind (hru, hrc, hhit) in
+          (e.dependent, r_u, r_c, (0, grind (hdeq)), hpar, hru, hrc, hlt)
+      | inr hmiss ↦
+          let (u, rku, rkc, (k, hk), hiu, hru, hrc, hlt) =
+              has_parent_witness_list-sound nc c rest ic rr hlic hlrr hc
+                (λ i ei hg. hec (suc i) ei hg) (grind (hmiss, h)) in
+          (u, rku, rkc, (suc k, hk), hiu, hru, hrc, hlt) ]
+
+has_parent_witness_list-complete-at :
+    (c u rk_u rk_c k : ℕ) (edges : List Edge) (ic : List Bool) (rr : List ℕ)
+    → get_elem? edges k ≡ some (record { dependent = u; dependency = c })
+    → get_elem? ic u ≡ some true → get_elem? rr u ≡ some rk_u
+    → get_elem? rr c ≡ some rk_c → rk_u < rk_c
+    → has_parent_witness_list c edges ic rr ≡ true
+has_parent_witness_list-complete-at _ _ _ _ _ [] _ _ hg _ _ _ _ = absurd (grind only hg)
+has_parent_witness_list-complete-at c u rk_u rk_c zero (e ∷ rest) ic rr hg hiu hru hrc hlt =
+    let eq : e ≡ record { dependent = u; dependency = c } = grind only hg in
+    grind (eq, hiu, hru, hrc, hlt)
+has_parent_witness_list-complete-at c u rk_u rk_c (suc k') (e ∷ rest) ic rr hg hiu hru hrc hlt =
+    grind (has_parent_witness_list-complete-at c u rk_u rk_c k' rest ic rr hg hiu hru hrc hlt)
+
+pub has_parent_witness_list-complete :
+    (c u rk_u rk_c : ℕ) (edges : List Edge) (ic : List Bool) (rr : List ℕ)
+    → HasEdge edges u c
+    → get_elem? ic u ≡ some true → get_elem? rr u ≡ some rk_u
+    → get_elem? rr c ≡ some rk_c → rk_u < rk_c
+    → has_parent_witness_list c edges ic rr ≡ true
+has_parent_witness_list-complete c u rk_u rk_c edges ic rr (k, hg) hiu hru hrc hlt =
+    has_parent_witness_list-complete-at c u rk_u rk_c k edges ic rr hg hiu hru hrc hlt
+
+pub check_witnesses_rem-sound :
+    (rem nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    → length ic ≡ nc → length rr ≡ nc → EdgesClosed nc edges ic
+    → check_witnesses_rem rem nc edges roots ic rr ≡ Accept
+    → (x : ℕ) → nc - rem ≤ x → x < nc → get_elem? ic x ≡ some true
+    → HasWitness edges roots ic rr x
+check_witnesses_rem-sound zero nc _ _ _ _ _ _ _ _ x hlo hhi _ = absurd (omega only (hlo, hhi))
+check_witnesses_rem-sound (suc k) nc edges roots ic rr hlic hlrr hec h x hlo hhi hix =
+    let c = nc - suc k in
+    let in_c : Bool = elim (get_elem? ic c) [ none ↦ false | some b ↦ b ] in
+    elim (bool_split (eqb c x))
+      [ inl heq ↦
+          let hcx : c ≡ x = grind (heq) in
+          let hinc : in_c ≡ true = grind (hcx, hix) in
+          elim (bool_split (contains c roots || has_parent_witness_list c edges ic rr))
+            [ inl hok ↦
+                elim (bool_split (contains c roots))
+                  [ inl hrt ↦
+                      let (cf, _) = contains-iff-mem c roots in
+                      inl (grind (hcx, cf hrt))
+                  | inr hnrt ↦
+                      let hpw : has_parent_witness_list c edges ic rr ≡ true = grind (hnrt, hok) in
+                      inr (grind (hcx, has_parent_witness_list-sound nc c edges ic rr hlic hlrr (grind (hcx, hhi)) hec hpw)) ]
+            | inr hbad ↦ absurd (grind (hinc, hbad, h)) ]
+      | inr hneq ↦
+          let hrec : check_witnesses_rem k nc edges roots ic rr ≡ Accept =
+              elim (bool_split in_c)
+                [ inl hinc ↦ grind (hinc, h)
+                | inr hninc ↦ grind (hninc, h) ] in
+          check_witnesses_rem-sound k nc edges roots ic rr hlic hlrr hec hrec x (grind (hlo, hneq, hhi)) hhi hix ]
+
+pub check_witnesses_rem-complete :
+    (rem nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    → rem ≤ nc → WitnessesValid nc edges roots ic rr
+    → check_witnesses_rem rem nc edges roots ic rr ≡ Accept
+check_witnesses_rem-complete zero _ _ _ _ _ _ _ = refl
+check_witnesses_rem-complete (suc k) nc edges roots ic rr hrem hwv =
+    let c = nc - suc k in
+    let hrec = check_witnesses_rem-complete k nc edges roots ic rr (omega) hwv in
+    elim (opt_split (get_elem? ic c))
+      [ inl hn ↦ grind (hn, hrec)
+      | inr (b, hb) ↦
+          elim (bool_split b)
+            [ inr hbf ↦ grind (hb, hbf, hrec)
+            | inl hbt ↦
+                elim (hwv c (omega) (grind (hb, hbt)))
+                  [ inl mem ↦
+                      let (_, cb) = contains-iff-mem c roots in
+                      grind (hb, hbt, cb mem, hrec)
+                  | inr (u, rku, rkc, he, hiu, hru, hrc, hlt) ↦
+                      let hp = has_parent_witness_list-complete c u rku rkc edges ic rr he hiu hru hrc hlt in
+                      grind (hb, hbt, hp, hrec) ] ] ]
+
+-- ---------------------------------------------------------------------------
+-- Necessity & sufficiency, soundness (inclusion), completeness (closure)
+-- ---------------------------------------------------------------------------
+
+pub check_closure_iff :
+    (nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    → (check_closure_spec nc edges roots ic rr ≡ Accept) ↔ ValidClosureCert nc edges roots ic rr
+check_closure_iff nc edges roots ic rr =
+    ( λ h.
+        let (rt_f, _) = all_below-iff roots nc in
+        let hlic : length ic ≡ nc = grind only h in
+        let hlrr : length rr ≡ nc = grind only h in
+        let hrt_ok : check_roots_list roots ic rr ≡ Accept = grind only h in
+        let hed_ok : check_closure_edges_list nc edges ic ≡ Accept = grind (hrt_ok, h) in
+        let hwt_ok : check_witnesses_rem nc nc edges roots ic rr ≡ Accept = grind (hrt_ok, hed_ok, h) in
+        let hec = check_closure_edges_list-sound nc edges ic hed_ok in
+        ( grind only h
+        , grind only h
+        , grind only h
+        , grind only h
+        , grind only h
+        , grind only h
+        , grind only h
+        , hlic
+        , hlrr
+        , rt_f (grind only h)
+        , check_roots_list-sound roots ic rr hrt_ok
+        , hec
+        , λ c hc hic. check_witnesses_rem-sound nc nc edges roots ic rr hlic hlrr hec hwt_ok c (omega) hc hic )
+    , λ v.
+        let (_, rt_b) = all_below-iff roots nc in
+        let hr = check_roots_list-complete roots ic rr v.10 in
+        let he = check_closure_edges_list-complete nc edges ic v.11 in
+        let hw = check_witnesses_rem-complete nc nc edges roots ic rr (omega) v.12 in
+        grind (v, rt_b v.9, hr, he, hw) )
+
+-- Soundness (inclusion): proved by strong induction on rank bound `budget`.
+closure_sound_by_rank :
+    (budget nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    (c rk_c : ℕ)
+    → ValidClosureCert nc edges roots ic rr
+    → c < nc → get_elem? ic c ≡ some true → get_elem? rr c ≡ some rk_c → rk_c ≤ budget
+    → Reachable edges roots c
+closure_sound_by_rank zero nc edges roots ic rr c rk_c v hc hic hrc hle =
+    elim (v.12 c hc hic)
+      [ inl mem ↦ Reachable.root mem
+      | inr (_, _, rk_c', _, _, _, hrc', hlt) ↦
+          let eq : rk_c ≡ rk_c' = grind (hrc, hrc') in
+          absurd (omega only (hle, eq, hlt)) ]
+closure_sound_by_rank (suc b) nc edges roots ic rr c rk_c v hc hic hrc hle =
+    elim (v.12 c hc hic)
+      [ inl mem ↦ Reachable.root mem
+      | inr (u, rk_u, rk_c', (k, hk), hiu, hru, hrc', hlt) ↦
+          let eq : rk_c ≡ rk_c' = grind (hrc, hrc') in
+          let (hu_lt, _, _) = v.11 k (record { dependent = u; dependency = c }) hk in
+          let r_u = closure_sound_by_rank b nc edges roots ic rr u rk_u v hu_lt hiu hru (omega only (hle, eq, hlt)) in
+          Reachable.step r_u (k, hk) ]
+
+-- Soundness corollary: every crate marked `true` in `in_closure` is genuinely reachable from `roots`.
+pub closure_sound :
+    (nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ) (c : ℕ)
+    → check_closure_spec nc edges roots ic rr ≡ Accept
+    → get_elem? ic c ≡ some true
+    → Reachable edges roots c
+closure_sound nc edges roots ic rr c h hic =
+    let v = (check_closure_iff nc edges roots ic rr).0 h in
+    let hc : c < nc = grind (v.7, lt-of-get_elem?-some ic c true hic) in
+    let (rk_c, hrc) = get_elem?-some-of-lt rr c (grind (v.8, hc)) in
+    closure_sound_by_rank rk_c nc edges roots ic rr c rk_c v hc hic hrc (omega)
+
+-- Completeness corollary: every crate reachable from `roots` is marked `true` in `in_closure`.
+closure_complete_go :
+    (nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    (x : ℕ) → Reachable edges roots x → ValidClosureCert nc edges roots ic rr
+    → get_elem? ic x ≡ some true
+closure_complete_go nc edges roots ic rr x (Reachable.root (i, hi)) v = (v.10 i x hi).0
+closure_complete_go nc edges roots ic rr x (Reachable.step {u} ru (k, hk)) v =
+    let hiu = closure_complete_go nc edges roots ic rr u ru v in
+    let (_, _, hcl) = v.11 k (record { dependent = u; dependency = x }) hk in
+    hcl hiu
+
+pub closure_complete :
+    (nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ) (c : ℕ)
+    → check_closure_spec nc edges roots ic rr ≡ Accept
+    → Reachable edges roots c
+    → get_elem? ic c ≡ some true
+closure_complete nc edges roots ic rr c h reach =
+    closure_complete_go nc edges roots ic rr c reach ((check_closure_iff nc edges roots ic rr).0 h)
+
+-- Headline biconditional: `in_closure[c] == true <-> Reachable edges roots c`.
+pub closure_exact_iff :
+    (nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ) (c : ℕ)
+    → check_closure_spec nc edges roots ic rr ≡ Accept
+    → (get_elem? ic c ≡ some true) ↔ Reachable edges roots c
+closure_exact_iff nc edges roots ic rr c h =
+    (closure_sound nc edges roots ic rr c h, closure_complete nc edges roots ic rr c h)
+
+-- Empty-graph and over-bound refusals.
+pub empty_closure_refused :
+    (edges : List Edge)
+    → length edges ≤ MAX_EDGES
+    → check_closure_spec 0 edges [] [] [] ≡ EmptyGraph
+empty_closure_refused edges he = grind (he)
+
+pub over_bound_closure_unsupported :
+    (nc : ℕ) (edges : List Edge) (roots : List ℕ) (ic : List Bool) (rr : List ℕ)
+    → MAX_CRATES < nc
+    → check_closure_spec nc edges roots ic rr ≡ Unsupported
+over_bound_closure_unsupported nc edges roots ic rr hgt = grind (hgt)
+
+-- ---------------------------------------------------------------------------
+-- Concrete witnesses: diamond, chain, unrelated root & unused helper, dup edges
+-- ---------------------------------------------------------------------------
+
+-- Diamond: root 3 -> 1, 2; 1 -> 0; 2 -> 0 (plus duplicate edge 3 -> 1).
+pub witness_closure_diamond_accepts :
+    check_closure_spec 4
+      (record { dependent = 3; dependency = 1 }
+        ∷ record { dependent = 3; dependency = 2 }
+        ∷ record { dependent = 1; dependency = 0 }
+        ∷ record { dependent = 2; dependency = 0 }
+        ∷ record { dependent = 3; dependency = 1 }
+        ∷ [])
+      (3 ∷ [])
+      (true ∷ true ∷ true ∷ true ∷ [])
+      (2 ∷ 1 ∷ 1 ∷ 0 ∷ [])
+    ≡ Accept
+witness_closure_diamond_accepts = refl
+
+-- Deep chain: root 4 -> 3 -> 2 -> 1 -> 0.
+pub witness_closure_chain_accepts :
+    check_closure_spec 5
+      (record { dependent = 4; dependency = 3 }
+        ∷ record { dependent = 3; dependency = 2 }
+        ∷ record { dependent = 2; dependency = 1 }
+        ∷ record { dependent = 1; dependency = 0 }
+        ∷ [])
+      (4 ∷ [])
+      (true ∷ true ∷ true ∷ true ∷ true ∷ [])
+      (4 ∷ 3 ∷ 2 ∷ 1 ∷ 0 ∷ [])
+    ≡ Accept
+witness_closure_chain_accepts = refl
+
+-- Selected root 0 reaches private helper 1; unrelated root 2 and unused helper 3 stay false.
+pub witness_closure_unused_helper_excluded :
+    check_closure_spec 4
+      (record { dependent = 0; dependency = 1 } ∷ [])
+      (0 ∷ [])
+      (true ∷ true ∷ false ∷ false ∷ [])
+      (0 ∷ 1 ∷ 0 ∷ 0 ∷ [])
+    ≡ Accept
+witness_closure_unused_helper_excluded = refl
+
+-- Missing transitive dependency must be rejected.
+pub witness_closure_missing_dep_rejected :
+    check_closure_spec 3
+      (record { dependent = 0; dependency = 1 }
+        ∷ record { dependent = 1; dependency = 2 }
+        ∷ [])
+      (0 ∷ [])
+      (true ∷ true ∷ false ∷ [])
+      (0 ∷ 1 ∷ 0 ∷ [])
+    ≡ MissingTransitiveDep
+witness_closure_missing_dep_rejected = refl
+
+-- Unreachable crate falsely marked in closure must be rejected.
+pub witness_closure_unreachable_rejected :
+    check_closure_spec 3
+      (record { dependent = 0; dependency = 1 } ∷ [])
+      (0 ∷ [])
+      (true ∷ true ∷ true ∷ [])
+      (0 ∷ 1 ∷ 0 ∷ [])
+    ≡ MissingWitness
+witness_closure_unreachable_rejected = refl

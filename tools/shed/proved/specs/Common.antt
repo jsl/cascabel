@@ -1,0 +1,55 @@
+-- Shared decision-splitting and option helpers for `shed_proved` specs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+
+pub bool_split : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_split true = inl refl
+bool_split false = inr refl
+
+pub opt_split : {A : Type 0} (o : Option A) → (o ≡ none) ⊎ ((x : A) × (o ≡ some x))
+opt_split none = inl refl
+opt_split (some x) = inr (x, refl)
+
+pub get_elem?-drop : {A : Type 0} (i k : ℕ) (xs : List A)
+    → get_elem? (drop i xs) k ≡ get_elem? xs (i + k)
+get_elem?-drop zero k xs = grind
+get_elem?-drop (suc i) k [] = refl
+get_elem?-drop (suc i) k (_ ∷ rest) = grind (get_elem?-drop i k rest)
+
+pub get_elem?-some-of-lt : {A : Type 0} (xs : List A) (i : ℕ)
+    → i < length xs → (x : A) × (get_elem? xs i ≡ some x)
+get_elem?-some-of-lt [] _ h = absurd (omega only h)
+get_elem?-some-of-lt (x ∷ _) zero _ = (x, refl)
+get_elem?-some-of-lt (_ ∷ rest) (suc i) h = get_elem?-some-of-lt rest i (omega only h)
+
+pub lt-of-get_elem?-some : {A : Type 0} (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ some x → i < length xs
+lt-of-get_elem?-some [] _ _ h = absurd (grind only h)
+lt-of-get_elem?-some (_ ∷ _) zero _ _ = omega
+lt-of-get_elem?-some (_ ∷ rest) (suc i) x h =
+    let ih = lt-of-get_elem?-some rest i x h in
+    omega only ih
+
+pub drop-cons : {A : Type 0} (i : ℕ) (xs : List A) (x : A)
+    → get_elem? xs i ≡ some x → drop i xs ≡ x ∷ drop (suc i) xs
+drop-cons zero [] _ h = absurd (grind only h)
+drop-cons zero (y ∷ rest) x h =
+    let eq : y ≡ x = grind only h in
+    grind (eq)
+drop-cons (suc i) [] _ h = absurd (grind only h)
+drop-cons (suc i) (_ ∷ rest) x h = drop-cons i rest x h
+
+pub drop-nil : {A : Type 0} (i : ℕ) (xs : List A)
+    → get_elem? xs i ≡ none → drop i xs ≡ []
+drop-nil zero [] _ = refl
+drop-nil zero (_ ∷ _) h = absurd (grind only h)
+drop-nil (suc i) [] _ = refl
+drop-nil (suc i) (_ ∷ rest) h = drop-nil i rest h

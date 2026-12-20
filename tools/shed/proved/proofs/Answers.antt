@@ -1,0 +1,27 @@
+-- Explicit answers for obligations that need a small algebraic rewrite.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ◌≡◌
+from Rattle.shed_proved.specs.Closure use check_witnesses_rem, has_parent_witness_list
+from Rattle.shed_proved.specs.Graph use contains
+from Rattle.shed_proved.crate.needs use closure-check_witnesses-loop-c-preserved-goal
+
+pub closure-check_witnesses-loop-c-preserved {𝓁} : closure-check_witnesses-loop-c-preserved-goal {𝓁}
+closure-check_witnesses-loop-c-preserved known =
+    let nc = known.args.n_crates in
+    let c = known.loop-c.c in
+    let c1 = known.c.result in
+    let hlt : c < nc = known.loop-c-test.is in
+    let hc1 : c1 ≡ c + 1 = known.c.is in
+    let hle : c1 ≤ nc = omega only (hlt, hc1) in
+    let hrem : nc - c ≡ suc (nc - c1) = omega only (hlt, hc1) in
+    let hsub : nc - suc (nc - c1) ≡ c = omega only (hlt, hc1) in
+    let hinv = known.loop-c.invariant in
+    (hle, grind (hrem, hsub, hinv, known.if-in_closure))

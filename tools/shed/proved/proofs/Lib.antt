@@ -1,0 +1,24 @@
+-- Proofs for crate `shed_proved`: the default tactic and Answers module.
+-- Loop invariants and measures are in Invariants.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Answers
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths, drop_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.shed_proved.specs.Common use drop-cons, drop-nil, get_elem?-some-of-lt, lt-of-get_elem?-some
+from Rattle.shed_proved.specs.Graph use count_in-le-length, all_below-get
+from Rattle.shed_proved.specs.Export use find_export-lt, count_public-le-length, count_default-le-length
+from Rattle.shed_proved.specs.Closure use edges_in_bounds-get, check_closure_edges_list-in_bounds
+
+pub ruleset default_tactic =
+    ( auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc
+    , drop_next, drop_of_length-le, drop-cons, drop-nil
+    , get_elem?-some-of-lt, lt-of-get_elem?-some
+    , count_in-le-length, all_below-get
+    , find_export-lt, count_public-le-length, count_default-le-length
+    , edges_in_bounds-get, check_closure_edges_list-in_bounds )

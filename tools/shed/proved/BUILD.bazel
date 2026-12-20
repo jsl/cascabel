@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Private plain-Rattle decision kernels for Shed dependency checking.
+# All proof-bearing logic lives in src/*.rt with specs in specs/ and proofs in proofs/.
+# Zero dialect(Rust), zero foreign code, zero added axioms, zero admits.
+# Note: rattle_library also generates a shed_proved_files filegroup with public visibility;
+# the crate and test targets themselves are restricted to this subpackage.
+rattle_library(
+    name = "shed_proved",
+    deps = ["@rattle//library/std"],
+    visibility = ["//tools/shed/proved:__subpackages__"],
+)

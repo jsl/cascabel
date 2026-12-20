@@ -1,0 +1,189 @@
+-- Loop invariants and measures for crate `shed_proved`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from Rattle.shed_proved.types use Accept, ClosureVerdict, GraphVerdict, MAX_CRATES
+from Rattle.shed_proved.crate.given use
+    graph-all_below-given, graph-count_in_u32-given, graph-contains_u32-given,
+    graph-find_pos-given, graph-check_permutation-given, graph-check_edges-given,
+    export-has_dup_physical_name-given, export-has_dup_export-given,
+    export-find_export-given, export-count_public_exports-given,
+    export-count_public_defaults-given,
+    closure-check_roots-given, closure-check_closure_edges-given,
+    closure-has_parent_witness-given, closure-check_witnesses-given
+from Rattle.shed_proved.specs.Graph use
+    all_below, count_in, contains, find_pos_from, find_pos,
+    check_perm_rem, check_edges_list
+from Rattle.shed_proved.specs.Export use
+    has_dup_physical, has_dup_physical_with,
+    has_dup_export, has_dup_export_with,
+    find_export, count_public, count_default
+from Rattle.shed_proved.specs.Closure use
+    check_roots_list, check_closure_edges_list,
+    has_parent_witness_list, check_witnesses_rem
+
+-- ---------------------------------------------------------------------------
+-- graph.rt
+-- ---------------------------------------------------------------------------
+
+abbrev pub graph-all_below {𝓁} : graph-all_below-given {𝓁, _}
+graph-all_below = record {
+  loop-x = λ now. all_below now.x-iterator now.limit ≡ all_below now.xs.now now.limit;
+}
+
+abbrev pub graph-count_in_u32 {𝓁} : graph-count_in_u32-given {𝓁, _}
+graph-count_in_u32 = record {
+  loop-x = λ now.
+    (now.count + count_in now.target now.x-iterator ≡ count_in now.target now.xs.now)
+    × (now.count ≤ length now.xs.now);
+}
+
+abbrev pub graph-contains_u32 {𝓁} : graph-contains_u32-given {𝓁, _}
+graph-contains_u32 = record {
+  loop-x = λ now. contains now.target now.x-iterator ≡ contains now.target now.xs.now;
+}
+
+abbrev pub graph-find_pos {𝓁} : graph-find_pos-given {𝓁, _}
+graph-find_pos = record {
+  loop-i = λ now.
+    (now.i ≤ length now.xs.now)
+    × (find_pos_from now.i now.target (drop now.i now.xs.now) ≡ find_pos now.target now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub graph-check_permutation {𝓁} : graph-check_permutation-given {𝓁, _}
+graph-check_permutation = record {
+  loop-c = λ now.
+    (now.c ≤ now.n_crates)
+    × (check_perm_rem (now.n_crates - now.c) now.n_crates now.order.now
+       ≡ check_perm_rem now.n_crates now.n_crates now.order.now);
+  loop-c-measure = λ now. now.n_crates - now.c;
+}
+
+abbrev pub graph-check_edges {𝓁} : graph-check_edges-given {𝓁, _}
+graph-check_edges = record {
+  loop-i = λ now.
+    (now.i ≤ length now.edges.now)
+    × (check_edges_list now.n_crates (drop now.i now.edges.now) now.order.now
+       ≡ check_edges_list now.n_crates now.edges.now now.order.now);
+  loop-i-measure = λ now. length now.edges - now.i;
+}
+
+-- ---------------------------------------------------------------------------
+-- export.rt
+-- ---------------------------------------------------------------------------
+
+abbrev pub export-has_dup_physical_name {𝓁} : export-has_dup_physical_name-given {𝓁, _}
+export-has_dup_physical_name = record {
+  loop-i = λ now.
+    (now.i ≤ length now.crates.now)
+    × (has_dup_physical (drop now.i now.crates.now) ≡ has_dup_physical now.crates.now);
+  loop-i-measure = λ now. length now.crates - now.i;
+  loop-j = λ now.
+    (now.i < length now.crates.now)
+    × (now.i < now.j)
+    × (now.j ≤ length now.crates.now)
+    × (has_dup_physical (drop now.i now.crates.now) ≡ has_dup_physical now.crates.now)
+    × (elim (get_elem? now.crates.now now.i)
+        [ none ↦ false
+        | some ci ↦
+            has_dup_physical_with ci (drop now.j now.crates.now)
+            || has_dup_physical (drop (suc now.i) now.crates.now) ]
+       ≡ has_dup_physical now.crates.now);
+  loop-j-measure = λ now. length now.crates - now.j;
+}
+
+abbrev pub export-has_dup_export {𝓁} : export-has_dup_export-given {𝓁, _}
+export-has_dup_export = record {
+  loop-i = λ now.
+    (now.i ≤ length now.crates.now)
+    × (has_dup_export (drop now.i now.crates.now) ≡ has_dup_export now.crates.now);
+  loop-i-measure = λ now. length now.crates - now.i;
+  loop-j = λ now.
+    (now.i < length now.crates.now)
+    × (now.i < now.j)
+    × (now.j ≤ length now.crates.now)
+    × (has_dup_export (drop now.i now.crates.now) ≡ has_dup_export now.crates.now)
+    × (elim (get_elem? now.crates.now now.i)
+        [ none ↦ false
+        | some ci ↦
+            has_dup_export_with ci (drop now.j now.crates.now)
+            || has_dup_export (drop (suc now.i) now.crates.now) ]
+       ≡ has_dup_export now.crates.now);
+  loop-j-measure = λ now. length now.crates - now.j;
+}
+
+abbrev pub export-find_export {𝓁} : export-find_export-given {𝓁, _}
+export-find_export = record {
+  loop-i = λ now.
+    (now.i ≤ length now.crates.now)
+    × (find_export now.i (drop now.i now.crates.now) now.pkg now.ver now.exp
+       ≡ find_export 0 now.crates.now now.pkg now.ver now.exp);
+  loop-i-measure = λ now. length now.crates - now.i;
+}
+
+abbrev pub export-count_public_exports {𝓁} : export-count_public_exports-given {𝓁, _}
+export-count_public_exports = record {
+  loop-i = λ now.
+    (now.i ≤ length now.crates.now)
+    × (now.count + count_public (drop now.i now.crates.now) now.pkg now.ver
+       ≡ count_public now.crates.now now.pkg now.ver)
+    × (now.count ≤ length now.crates.now);
+  loop-i-measure = λ now. length now.crates - now.i;
+}
+
+abbrev pub export-count_public_defaults {𝓁} : export-count_public_defaults-given {𝓁, _}
+export-count_public_defaults = record {
+  loop-i = λ now.
+    (now.i ≤ length now.crates.now)
+    × (now.count + count_default (drop now.i now.crates.now) now.pkg now.ver
+       ≡ count_default now.crates.now now.pkg now.ver)
+    × (now.count ≤ length now.crates.now);
+  loop-i-measure = λ now. length now.crates - now.i;
+}
+
+-- ---------------------------------------------------------------------------
+-- closure.rt
+-- ---------------------------------------------------------------------------
+
+abbrev pub closure-check_roots {𝓁} : closure-check_roots-given {𝓁, _}
+closure-check_roots = record {
+  loop-i = λ now.
+    (now.i ≤ length now.roots.now)
+    × (check_roots_list (drop now.i now.roots.now) now.in_closure.now now.reach_rank.now
+       ≡ check_roots_list now.roots.now now.in_closure.now now.reach_rank.now);
+  loop-i-measure = λ now. length now.roots - now.i;
+}
+
+abbrev pub closure-check_closure_edges {𝓁} : closure-check_closure_edges-given {𝓁, _}
+closure-check_closure_edges = record {
+  loop-i = λ now.
+    (now.i ≤ length now.edges.now)
+    × (check_closure_edges_list now.n_crates (drop now.i now.edges.now) now.in_closure.now
+       ≡ check_closure_edges_list now.n_crates now.edges.now now.in_closure.now);
+  loop-i-measure = λ now. length now.edges - now.i;
+}
+
+abbrev pub closure-has_parent_witness {𝓁} : closure-has_parent_witness-given {𝓁, _}
+closure-has_parent_witness = record {
+  loop-i = λ now.
+    (now.i ≤ length now.edges.now)
+    × (has_parent_witness_list now.c (drop now.i now.edges.now) now.in_closure.now now.reach_rank.now
+       ≡ has_parent_witness_list now.c now.edges.now now.in_closure.now now.reach_rank.now);
+  loop-i-measure = λ now. length now.edges - now.i;
+}
+
+abbrev pub closure-check_witnesses {𝓁} : closure-check_witnesses-given {𝓁, _}
+closure-check_witnesses = record {
+  loop-c = λ now.
+    (now.c ≤ now.n_crates)
+    × (check_witnesses_rem (now.n_crates - now.c) now.n_crates now.edges.now now.roots.now now.in_closure.now now.reach_rank.now
+       ≡ check_witnesses_rem now.n_crates now.n_crates now.edges.now now.roots.now now.in_closure.now now.reach_rank.now);
+  loop-c-measure = λ now. now.n_crates - now.c;
+}

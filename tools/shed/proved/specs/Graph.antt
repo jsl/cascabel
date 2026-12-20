@@ -1,0 +1,533 @@
+-- Graph order certificate checker specifications and theorems (P.3).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ⊤, ◌≢◌, ◌↔◌, ◌⊎◌
+from Rattle.shed_proved.specs.Common use bool_split, opt_split
+from Rattle.shed_proved.types use
+    Edge, GraphVerdict, MAX_CRATES, MAX_EDGES, MAX_PACKAGES, MAX_ROOTS,
+    Accept, Unsupported, EmptyGraph, InvalidNodeCount, BadPackageId, BadRootIndex,
+    BadOrderLength, OrderOutOfBounds, DuplicateInOrder, MissingFromOrder,
+    EdgeOutOfBounds, SelfEdge, OrderViolation
+
+-- ---------------------------------------------------------------------------
+-- Computable helpers mirroring src/graph.rt (all structurally recursive)
+-- ---------------------------------------------------------------------------
+
+abbrev pub all_below : List ℕ → ℕ → Bool
+all_below [] _ = true
+all_below (x ∷ rest) limit = cond (ltb x limit) (all_below rest limit) false
+
+abbrev pub count_in : ℕ → List ℕ → ℕ
+count_in _ [] = 0
+count_in target (x ∷ rest) = cond (eqb x target) (suc (count_in target rest)) (count_in target rest)
+
+abbrev pub contains : ℕ → List ℕ → Bool
+contains _ [] = false
+contains target (x ∷ rest) = cond (eqb x target) true (contains target rest)
+
+abbrev pub find_pos_from : ℕ → ℕ → List ℕ → Option ℕ
+find_pos_from _ _ [] = none
+find_pos_from idx target (x ∷ rest) =
+    cond (eqb x target) (some idx) (find_pos_from (suc idx) target rest)
+
+abbrev pub find_pos : ℕ → List ℕ → Option ℕ
+find_pos target xs = find_pos_from 0 target xs
+
+-- Checks crates `n - rem .. n - 1` (structurally recursive on `rem`).
+abbrev pub check_perm_rem : ℕ → ℕ → List ℕ → GraphVerdict
+check_perm_rem zero _ _ = Accept
+check_perm_rem (suc k) n order =
+    let c = n - suc k in
+    cond (eqb (count_in c order) 0) MissingFromOrder
+      (cond (ltb 1 (count_in c order)) DuplicateInOrder
+        (check_perm_rem k n order))
+
+abbrev pub check_edge : ℕ → Edge → List ℕ → GraphVerdict
+check_edge n_crates e order =
+    cond (leb n_crates e.dependent || leb n_crates e.dependency) EdgeOutOfBounds
+      (cond (eqb e.dependent e.dependency) SelfEdge
+        (elim (find_pos e.dependency order)
+          [ none ↦ OrderViolation
+          | some pd ↦
+              elim (find_pos e.dependent order)
+                [ none ↦ OrderViolation
+                | some pp ↦ cond (ltb pd pp) Accept OrderViolation ] ]))
+
+abbrev pub check_edges_list : ℕ → List Edge → List ℕ → GraphVerdict
+check_edges_list _ [] _ = Accept
+check_edges_list n_crates (e ∷ rest) order =
+    elim (check_edge n_crates e order)
+      [ Accept ↦ check_edges_list n_crates rest order
+      | Unsupported ↦ Unsupported
+      | EmptyGraph ↦ EmptyGraph
+      | InvalidNodeCount ↦ InvalidNodeCount
+      | BadPackageId ↦ BadPackageId
+      | BadRootIndex ↦ BadRootIndex
+      | BadOrderLength ↦ BadOrderLength
+      | OrderOutOfBounds ↦ OrderOutOfBounds
+      | DuplicateInOrder ↦ DuplicateInOrder
+      | MissingFromOrder ↦ MissingFromOrder
+      | EdgeOutOfBounds ↦ EdgeOutOfBounds
+      | SelfEdge ↦ SelfEdge
+      | OrderViolation ↦ OrderViolation ]
+
+abbrev pub check_edges_spec : ℕ → List Edge → List ℕ → GraphVerdict
+check_edges_spec n_crates edges order = check_edges_list n_crates edges order
+
+abbrev pub check_order_spec :
+    ℕ → ℕ → List ℕ → List ℕ → List Bool → List Edge → List ℕ → List ℕ → GraphVerdict
+check_order_spec n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order =
+    cond (ltb MAX_CRATES n_crates
+          || ltb MAX_PACKAGES n_packages
+          || ltb MAX_CRATES (length crate_pkg)
+          || ltb MAX_CRATES (length crate_ver)
+          || ltb MAX_CRATES (length crate_is_public)
+          || ltb MAX_EDGES (length edges)
+          || ltb MAX_ROOTS (length roots)
+          || ltb MAX_CRATES (length order))
+      Unsupported
+      (cond (eqb n_crates 0 || eqb (length roots) 0) EmptyGraph
+        (cond (not (eqb (length crate_pkg) n_crates)
+               || not (eqb (length crate_ver) n_crates)
+               || not (eqb (length crate_is_public) n_crates))
+          InvalidNodeCount
+          (cond (not (all_below crate_pkg n_packages)) BadPackageId
+            (cond (not (all_below roots n_crates)) BadRootIndex
+              (cond (not (eqb (length order) n_crates)) BadOrderLength
+                (cond (not (all_below order n_crates)) OrderOutOfBounds
+                  (elim (check_perm_rem n_crates n_crates order)
+                    [ Accept ↦ check_edges_spec n_crates edges order
+                    | Unsupported ↦ Unsupported
+                    | EmptyGraph ↦ EmptyGraph
+                    | InvalidNodeCount ↦ InvalidNodeCount
+                    | BadPackageId ↦ BadPackageId
+                    | BadRootIndex ↦ BadRootIndex
+                    | BadOrderLength ↦ BadOrderLength
+                    | OrderOutOfBounds ↦ OrderOutOfBounds
+                    | DuplicateInOrder ↦ DuplicateInOrder
+                    | MissingFromOrder ↦ MissingFromOrder
+                    | EdgeOutOfBounds ↦ EdgeOutOfBounds
+                    | SelfEdge ↦ SelfEdge
+                    | OrderViolation ↦ OrderViolation ])))))))
+
+-- ---------------------------------------------------------------------------
+-- Independently written declarative specification
+-- ---------------------------------------------------------------------------
+
+abbrev pub AllBelow : List ℕ → ℕ → Type 0
+AllBelow xs limit = (i x : ℕ) → get_elem? xs i ≡ some x → x < limit
+
+abbrev pub Perm : ℕ → List ℕ → Type 0
+Perm n order = (c : ℕ) → c < n → count_in c order ≡ 1
+
+abbrev pub HasEdge : List Edge → ℕ → ℕ → Type 0
+HasEdge edges u v = (i : ℕ) × (get_elem? edges i ≡ some (record { dependent = u; dependency = v }))
+
+pub data Path (edges : List Edge) : ℕ → ℕ → Type 0 where
+  step : {u v : ℕ} → HasEdge edges u v → Path edges u v
+  trans : {u v w : ℕ} → HasEdge edges u v → Path edges v w → Path edges u w
+
+abbrev pub EdgeOrderedAt : ℕ → Edge → List ℕ → Type 0
+EdgeOrderedAt n_crates e order =
+    (e.dependent < n_crates)
+    × (e.dependency < n_crates)
+    × (e.dependent ≢ e.dependency)
+    × ((pd : ℕ) × (pp : ℕ)
+        × (get_elem? order pd ≡ some e.dependency)
+        × (get_elem? order pp ≡ some e.dependent)
+        × (pd < pp))
+
+abbrev pub EdgesOrdered : ℕ → List Edge → List ℕ → Type 0
+EdgesOrdered n_crates edges order =
+    (i : ℕ) (e : Edge) → get_elem? edges i ≡ some e → EdgeOrderedAt n_crates e order
+
+abbrev pub ValidGraphOrder :
+    ℕ → ℕ → List ℕ → List ℕ → List Bool → List Edge → List ℕ → List ℕ → Type 0
+ValidGraphOrder n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order =
+    (n_crates ≤ MAX_CRATES)
+    × (n_packages ≤ MAX_PACKAGES)
+    × (length crate_pkg ≤ MAX_CRATES)
+    × (length crate_ver ≤ MAX_CRATES)
+    × (length crate_is_public ≤ MAX_CRATES)
+    × (length edges ≤ MAX_EDGES)
+    × (length roots ≤ MAX_ROOTS)
+    × (length order ≤ MAX_CRATES)
+    × (0 < n_crates)
+    × (0 < length roots)
+    × (length crate_pkg ≡ n_crates)
+    × (length crate_ver ≡ n_crates)
+    × (length crate_is_public ≡ n_crates)
+    × AllBelow crate_pkg n_packages
+    × AllBelow roots n_crates
+    × (length order ≡ n_crates)
+    × AllBelow order n_crates
+    × Perm n_crates order
+    × EdgesOrdered n_crates edges order
+
+-- ---------------------------------------------------------------------------
+-- Lemmas connecting executable specs to declarative predicates
+-- ---------------------------------------------------------------------------
+
+pub count_in-le-length : (target : ℕ) (xs : List ℕ) → count_in target xs ≤ length xs
+count_in-le-length _ [] = omega
+count_in-le-length target (x ∷ rest) =
+    let ih = count_in-le-length target rest in
+    grind (ih)
+
+pub count_in-ge-one : (target : ℕ) (xs : List ℕ) (i : ℕ)
+    → get_elem? xs i ≡ some target → 1 ≤ count_in target xs
+count_in-ge-one _ [] _ h = absurd (grind only h)
+count_in-ge-one target (x ∷ rest) zero h =
+    let eq : x ≡ target = grind only h in
+    grind (eq)
+count_in-ge-one target (x ∷ rest) (suc i) h =
+    let ih = count_in-ge-one target rest i h in
+    grind (ih)
+
+pub unique-index : (t : ℕ) (xs : List ℕ) (a b : ℕ)
+    → count_in t xs ≡ 1 → get_elem? xs a ≡ some t → get_elem? xs b ≡ some t → a ≡ b
+unique-index _ [] _ _ _ ha _ = absurd (grind only ha)
+unique-index _ (_ ∷ _) zero zero _ _ _ = refl
+unique-index t (z ∷ rs) zero (suc b) cnt ha hb =
+    let eq : z ≡ t = grind only ha in
+    let ge = count_in-ge-one t rs b hb in
+    absurd (grind (eq, cnt, ge))
+unique-index t (z ∷ rs) (suc a) zero cnt ha hb =
+    let eq : z ≡ t = grind only hb in
+    let ge = count_in-ge-one t rs a ha in
+    absurd (grind (eq, cnt, ge))
+unique-index t (z ∷ rs) (suc a) (suc b) cnt ha hb =
+    let ge = count_in-ge-one t rs a ha in
+    let cnt_rs : count_in t rs ≡ 1 = grind (cnt, ge) in
+    ap suc (unique-index t rs a b cnt_rs ha hb)
+
+pub perm-injective : (n : ℕ) (order : List ℕ) (x : ℕ) (p q : ℕ)
+    → x < n → Perm n order
+    → get_elem? order p ≡ some x → get_elem? order q ≡ some x → p ≡ q
+perm-injective n order x p q hx perm hp hq =
+    unique-index x order p q (perm x hx) hp hq
+
+pub find_pos_from-sound : (idx target : ℕ) (xs : List ℕ) (p : ℕ)
+    → find_pos_from idx target xs ≡ some p → (idx ≤ p) × (get_elem? xs (p - idx) ≡ some target)
+find_pos_from-sound _ _ [] _ h = absurd (grind only h)
+find_pos_from-sound idx target (x ∷ rest) p h =
+    elim (bool_split (eqb x target))
+      [ inl heq ↦
+          let h' : some idx ≡ some p = grind (heq, h) in
+          let peq : p ≡ idx = grind (h') in
+          let xeq : x ≡ target = grind (heq) in
+          (grind (peq), grind (xeq, peq))
+      | inr hneq ↦
+          let h' : find_pos_from (suc idx) target rest ≡ some p = grind (hneq, h) in
+          let (hle, hget) = find_pos_from-sound (suc idx) target rest p h' in
+          (grind (hle), grind (hle, hget)) ]
+
+pub find_pos-sound : (target : ℕ) (xs : List ℕ) (p : ℕ)
+    → find_pos target xs ≡ some p → get_elem? xs p ≡ some target
+find_pos-sound target xs p h =
+    let (_, hget) = find_pos_from-sound 0 target xs p h in
+    grind (hget)
+
+pub find_pos_from-some : (idx target : ℕ) (xs : List ℕ)
+    → 1 ≤ count_in target xs → (p : ℕ) × (find_pos_from idx target xs ≡ some p)
+find_pos_from-some _ _ [] h = absurd (omega only h)
+find_pos_from-some idx target (x ∷ rest) h =
+    elim (bool_split (eqb x target))
+      [ inl heq ↦ (idx, grind (heq))
+      | inr hneq ↦
+          let (p, hp) = find_pos_from-some (suc idx) target rest (grind (hneq, h)) in
+          (p, grind (hneq, hp)) ]
+
+pub find_pos-some : (target : ℕ) (xs : List ℕ)
+    → 1 ≤ count_in target xs → (p : ℕ) × (find_pos target xs ≡ some p)
+find_pos-some target xs h = find_pos_from-some 0 target xs h
+
+all_below-fwd : (xs : List ℕ) (limit : ℕ) → all_below xs limit ≡ true → AllBelow xs limit
+all_below-fwd [] _ _ _ _ h = absurd (grind only h)
+all_below-fwd (x ∷ rest) limit h zero y hg =
+    elim (bool_split (ltb x limit))
+      [ inl hx ↦ let eq : x ≡ y = grind only hg in grind (hx, eq)
+      | inr hnx ↦ absurd (grind (hnx, h)) ]
+all_below-fwd (x ∷ rest) limit h (suc i') y hg =
+    elim (bool_split (ltb x limit))
+      [ inl hx ↦ all_below-fwd rest limit (grind (hx, h)) i' y hg
+      | inr hnx ↦ absurd (grind (hnx, h)) ]
+
+pub all_below-iff : (xs : List ℕ) (limit : ℕ)
+    → (all_below xs limit ≡ true) ↔ AllBelow xs limit
+all_below-iff [] _ = (λ _ _ _ h. absurd (grind only h), λ _. refl)
+all_below-iff (x ∷ rest) limit =
+    let (_, ih_bwd) = all_below-iff rest limit in
+    ( all_below-fwd (x ∷ rest) limit
+    , λ hall.
+        let hx : x < limit = hall 0 x refl in
+        let hr : all_below rest limit ≡ true = ih_bwd (λ i y hg. hall (suc i) y hg) in
+        grind (hx, hr) )
+
+pub all_below-get : (xs : List ℕ) (limit i x : ℕ)
+    → all_below xs limit ≡ true → get_elem? xs i ≡ some x → x < limit
+all_below-get xs limit i x h hg = (all_below-iff xs limit).0 h i x hg
+
+-- ---------------------------------------------------------------------------
+-- Soundness, completeness, acyclicity, and witnesses
+-- ---------------------------------------------------------------------------
+
+pub check_perm_rem-sound : (rem n : ℕ) (order : List ℕ)
+    → check_perm_rem rem n order ≡ Accept
+    → (x : ℕ) → n - rem ≤ x → x < n → count_in x order ≡ 1
+check_perm_rem-sound zero n order _ x hlo hhi = absurd (omega only (hlo, hhi))
+check_perm_rem-sound (suc k) n order h x hlo hhi =
+    let c = n - suc k in
+    elim (bool_split (eqb (count_in c order) 0))
+      [ inl hz ↦ absurd (grind (hz, h))
+      | inr hnz ↦
+          elim (bool_split (ltb 1 (count_in c order)))
+            [ inl hgt ↦ absurd (grind (hnz, hgt, h))
+            | inr hle ↦
+                let hrec : check_perm_rem k n order ≡ Accept = grind (hnz, hle, h) in
+                elim (bool_split (eqb c x))
+                  [ inl heq ↦ grind (hnz, hle, heq)
+                  | inr hneq ↦
+                      check_perm_rem-sound k n order hrec x (grind (hlo, hneq, hhi)) hhi ] ] ]
+
+pub check_perm_rem-complete-le : (rem n : ℕ) (order : List ℕ)
+    → rem ≤ n
+    → ((x : ℕ) → n - rem ≤ x → x < n → count_in x order ≡ 1)
+    → check_perm_rem rem n order ≡ Accept
+check_perm_rem-complete-le zero _ _ _ _ = refl
+check_perm_rem-complete-le (suc k) n order hrem hall =
+    let hc : count_in (n - suc k) order ≡ 1 = hall (n - suc k) (omega) (omega) in
+    let hrec = check_perm_rem-complete-le k n order (omega) (λ x hlo hhi. hall x (omega) hhi) in
+    grind (hc, hrec)
+
+pub check_edge-sound : (n_crates : ℕ) (e : Edge) (order : List ℕ)
+    → check_edge n_crates e order ≡ Accept → EdgeOrderedAt n_crates e order
+check_edge-sound n_crates e order h =
+    elim (bool_split (leb n_crates e.dependent || leb n_crates e.dependency))
+      [ inl hb ↦ absurd (grind (hb, h))
+      | inr hnb ↦
+          let hdep_lt : e.dependent < n_crates = grind (hnb) in
+          let hdy_lt : e.dependency < n_crates = grind (hnb) in
+          elim (bool_split (eqb e.dependent e.dependency))
+            [ inl hself ↦ absurd (grind (hnb, hself, h))
+            | inr hneq ↦
+                elim (opt_split (find_pos e.dependency order))
+                  [ inl hn1 ↦ absurd (grind (hnb, hneq, hn1, h))
+                  | inr (pd, hfd) ↦
+                      elim (opt_split (find_pos e.dependent order))
+                        [ inl hn2 ↦ absurd (grind (hnb, hneq, hfd, hn2, h))
+                        | inr (pp, hfp) ↦
+                            let hlt : pd < pp = grind (hnb, hneq, hfd, hfp, h) in
+                            (hdep_lt, hdy_lt, grind (hneq),
+                              (pd, pp, find_pos-sound e.dependency order pd hfd,
+                                       find_pos-sound e.dependent order pp hfp, hlt)) ] ] ] ]
+
+pub check_edge-complete : (n_crates : ℕ) (e : Edge) (order : List ℕ)
+    → Perm n_crates order → EdgeOrderedAt n_crates e order → check_edge n_crates e order ≡ Accept
+check_edge-complete n_crates e order perm (hdep_lt, hdy_lt, hneq, (pd, pp, hpd, hpp, hlt)) =
+    let (fd, hfd) = find_pos-some e.dependency order (grind (perm e.dependency hdy_lt)) in
+    let (fp, hfp) = find_pos-some e.dependent order (grind (perm e.dependent hdep_lt)) in
+    let eq_d : fd ≡ pd = unique-index e.dependency order fd pd (perm e.dependency hdy_lt) (find_pos-sound e.dependency order fd hfd) hpd in
+    let eq_p : fp ≡ pp = unique-index e.dependent order fp pp (perm e.dependent hdep_lt) (find_pos-sound e.dependent order fp hfp) hpp in
+    grind (hdep_lt, hdy_lt, hneq, hfd, hfp, eq_d, eq_p, hlt)
+
+verdict_split : (v : GraphVerdict) → (v ≡ Accept) ⊎ (v ≢ Accept)
+verdict_split Accept = inl refl
+verdict_split Unsupported = inr (λ h. grind only h)
+verdict_split EmptyGraph = inr (λ h. grind only h)
+verdict_split InvalidNodeCount = inr (λ h. grind only h)
+verdict_split BadPackageId = inr (λ h. grind only h)
+verdict_split BadRootIndex = inr (λ h. grind only h)
+verdict_split BadOrderLength = inr (λ h. grind only h)
+verdict_split OrderOutOfBounds = inr (λ h. grind only h)
+verdict_split DuplicateInOrder = inr (λ h. grind only h)
+verdict_split MissingFromOrder = inr (λ h. grind only h)
+verdict_split EdgeOutOfBounds = inr (λ h. grind only h)
+verdict_split SelfEdge = inr (λ h. grind only h)
+verdict_split OrderViolation = inr (λ h. grind only h)
+
+pub check_edges_list-sound : (n_crates : ℕ) (edges : List Edge) (order : List ℕ)
+    → check_edges_list n_crates edges order ≡ Accept → EdgesOrdered n_crates edges order
+check_edges_list-sound _ [] _ _ _ _ hg = absurd (grind only hg)
+check_edges_list-sound n_crates (e ∷ rest) order h zero ei hg =
+    elim (verdict_split (check_edge n_crates e order))
+      [ inl he ↦
+          let eq : e ≡ ei = grind only hg in
+          grind (check_edge-sound n_crates e order he, eq)
+      | inr hne ↦ absurd (grind (hne, h)) ]
+check_edges_list-sound n_crates (e ∷ rest) order h (suc i') ei hg =
+    elim (verdict_split (check_edge n_crates e order))
+      [ inl he ↦
+          let hrec : check_edges_list n_crates rest order ≡ Accept = grind (he, h) in
+          check_edges_list-sound n_crates rest order hrec i' ei hg
+      | inr hne ↦ absurd (grind (hne, h)) ]
+
+pub check_edges_list-complete : (n_crates : ℕ) (edges : List Edge) (order : List ℕ)
+    → Perm n_crates order → EdgesOrdered n_crates edges order
+    → check_edges_list n_crates edges order ≡ Accept
+check_edges_list-complete _ [] _ _ _ = refl
+check_edges_list-complete n_crates (e ∷ rest) order perm hord =
+    let he = check_edge-complete n_crates e order perm (hord 0 e refl) in
+    let hrec = check_edges_list-complete n_crates rest order perm (λ i ei hg. hord (suc i) ei hg) in
+    grind (he, hrec)
+
+pub check_order_sound :
+    (n_crates n_packages : ℕ) (crate_pkg crate_ver : List ℕ) (crate_is_public : List Bool)
+    (edges : List Edge) (roots order : List ℕ)
+    → check_order_spec n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order ≡ Accept
+    → ValidGraphOrder n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order
+check_order_sound nc np cp cv cip edges roots order h =
+    let (pkg_fwd, _) = all_below-iff cp np in
+    let (rt_fwd, _) = all_below-iff roots nc in
+    let (ord_fwd, _) = all_below-iff order nc in
+    let hperm_ok : check_perm_rem nc nc order ≡ Accept = grind only h in
+    let hedges_ok : check_edges_list nc edges order ≡ Accept = grind (hperm_ok, h) in
+    ( grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , grind only h
+    , pkg_fwd (grind only h)
+    , rt_fwd (grind only h)
+    , grind only h
+    , ord_fwd (grind only h)
+    , λ c hc. check_perm_rem-sound nc nc order hperm_ok c (omega) hc
+    , check_edges_list-sound nc edges order hedges_ok )
+
+pub check_order_complete :
+    (n_crates n_packages : ℕ) (crate_pkg crate_ver : List ℕ) (crate_is_public : List Bool)
+    (edges : List Edge) (roots order : List ℕ)
+    → ValidGraphOrder n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order
+    → check_order_spec n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order ≡ Accept
+check_order_complete nc np cp cv cip edges roots order v =
+    let (_, pkg_bwd) = all_below-iff cp np in
+    let (_, rt_bwd) = all_below-iff roots nc in
+    let (_, ord_bwd) = all_below-iff order nc in
+    let hperm = check_perm_rem-complete-le nc nc order (omega) (λ x _ hx. v.17 x hx) in
+    let hedges = check_edges_list-complete nc edges order v.17 v.18 in
+    grind (v, pkg_bwd v.13, rt_bwd v.14, ord_bwd v.16, hperm, hedges)
+
+pub check_order_iff :
+    (n_crates n_packages : ℕ) (crate_pkg crate_ver : List ℕ) (crate_is_public : List Bool)
+    (edges : List Edge) (roots order : List ℕ)
+    → (check_order_spec n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order ≡ Accept)
+      ↔ ValidGraphOrder n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order
+check_order_iff nc np cp cv cip edges roots order =
+    (check_order_sound nc np cp cv cip edges roots order,
+     check_order_complete nc np cp cv cip edges roots order)
+
+-- Every path goes strictly backward in topological order.
+path_decreases_pos :
+    (n_crates : ℕ) (edges : List Edge) (order : List ℕ) (u v : ℕ)
+    → Perm n_crates order → EdgesOrdered n_crates edges order → Path edges u v
+    → (pu : ℕ) × (pv : ℕ)
+      × (get_elem? order pu ≡ some u) × (get_elem? order pv ≡ some v) × (pv < pu)
+path_decreases_pos nc edges order u v perm hord (Path.step (i, hg)) =
+    let (_, _, _, (pd, pp, hpd, hpp, hlt)) = hord i (record { dependent = u; dependency = v }) hg in
+    (pp, pd, hpp, hpd, hlt)
+path_decreases_pos nc edges order u w perm hord (Path.trans {v} (i, hg) rest) =
+    let (_, hdy_lt, _, (pd, pp, hpd, hpp, hlt1)) = hord i (record { dependent = u; dependency = v }) hg in
+    let (pv, pw, hpv, hpw, hlt2) = path_decreases_pos nc edges order v w perm hord rest in
+    let eq : pd ≡ pv = unique-index v order pd pv (perm v hdy_lt) hpd hpv in
+    (pp, pw, hpp, hpw, grind (hlt1, hlt2, eq))
+
+-- Acyclicity corollary: no self-edge and no directed cycle of any length can pass.
+pub valid_order_acyclic :
+    (n_crates : ℕ) (edges : List Edge) (order : List ℕ) (u : ℕ)
+    → u < n_crates → Perm n_crates order → EdgesOrdered n_crates edges order
+    → Path edges u u → ⊥
+valid_order_acyclic nc edges order u hu perm hord cycle =
+    let (p1, p2, hp1, hp2, hlt) = path_decreases_pos nc edges order u u perm hord cycle in
+    let eq : p1 ≡ p2 = unique-index u order p1 p2 (perm u hu) hp1 hp2 in
+    omega only (hlt, eq)
+
+-- Every in-scope crate (including isolated private helpers) appears exactly once in order.
+pub valid_order_has_every_crate :
+    (n_crates n_packages : ℕ) (crate_pkg crate_ver : List ℕ) (crate_is_public : List Bool)
+    (edges : List Edge) (roots order : List ℕ) (c : ℕ)
+    → check_order_spec n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order ≡ Accept
+    → c < n_crates → count_in c order ≡ 1
+valid_order_has_every_crate nc np cp cv cip edges roots order c h hc =
+    (check_order_sound nc np cp cv cip edges roots order h).17 c hc
+
+-- Empty-graph policy: zero crates or zero roots is explicitly refused.
+pub empty_graph_refused :
+    (n_packages : ℕ) (edges : List Edge) (order : List ℕ)
+    → n_packages ≤ MAX_PACKAGES → length edges ≤ MAX_EDGES → length order ≤ MAX_CRATES
+    → check_order_spec 0 n_packages [] [] [] edges [] order ≡ EmptyGraph
+empty_graph_refused np edges order hnp he ho = grind (hnp, he, ho)
+
+-- Over-bound policy: any graph with n_crates > MAX_CRATES returns Unsupported.
+pub over_bound_graph_unsupported :
+    (n_crates n_packages : ℕ) (crate_pkg crate_ver : List ℕ) (crate_is_public : List Bool)
+    (edges : List Edge) (roots order : List ℕ)
+    → MAX_CRATES < n_crates
+    → check_order_spec n_crates n_packages crate_pkg crate_ver crate_is_public edges roots order ≡ Unsupported
+over_bound_graph_unsupported nc np cp cv cip edges roots order hgt = grind (hgt)
+
+-- ---------------------------------------------------------------------------
+-- Nontrivial concrete witnesses (rules out reject-all / accept-all)
+-- ---------------------------------------------------------------------------
+
+-- Diamond: app(3) -> left(1), right(2); left(1) -> base(0); right(2) -> base(0).
+pub witness_diamond_accepts :
+    check_order_spec 4 4 (0 ∷ 1 ∷ 2 ∷ 3 ∷ []) (1 ∷ 1 ∷ 1 ∷ 1 ∷ [])
+      (true ∷ true ∷ true ∷ false ∷ [])
+      (record { dependent = 1; dependency = 0 }
+        ∷ record { dependent = 2; dependency = 0 }
+        ∷ record { dependent = 3; dependency = 1 }
+        ∷ record { dependent = 3; dependency = 2 }
+        ∷ [])
+      (3 ∷ []) (0 ∷ 1 ∷ 2 ∷ 3 ∷ [])
+    ≡ Accept
+witness_diamond_accepts = refl
+
+-- Multi-crate package: pkg 0 has private helper(0) and public api(1); pkg 1 has app(2).
+pub witness_multicrate_private_helper_accepts :
+    check_order_spec 3 2 (0 ∷ 0 ∷ 1 ∷ []) (1 ∷ 1 ∷ 1 ∷ [])
+      (false ∷ true ∷ false ∷ [])
+      (record { dependent = 1; dependency = 0 }
+        ∷ record { dependent = 2; dependency = 1 }
+        ∷ [])
+      (2 ∷ []) (0 ∷ 1 ∷ 2 ∷ [])
+    ≡ Accept
+witness_multicrate_private_helper_accepts = refl
+
+-- Isolated private helper: crate 0 is public root, crate 1 is disconnected private helper.
+pub witness_isolated_helper_accepts :
+    check_order_spec 2 1 (0 ∷ 0 ∷ []) (1 ∷ 1 ∷ [])
+      (true ∷ false ∷ [])
+      [] (0 ∷ []) (0 ∷ 1 ∷ [])
+    ≡ Accept
+witness_isolated_helper_accepts = refl
+
+-- Reversed edge must be rejected.
+pub witness_reversed_edge_rejected :
+    check_order_spec 2 2 (0 ∷ 1 ∷ []) (1 ∷ 1 ∷ [])
+      (true ∷ false ∷ [])
+      (record { dependent = 1; dependency = 0 } ∷ []) (1 ∷ []) (1 ∷ 0 ∷ [])
+    ≡ OrderViolation
+witness_reversed_edge_rejected = refl
+
+-- Self-edge must be rejected.
+pub witness_self_edge_rejected :
+    check_order_spec 1 1 (0 ∷ []) (1 ∷ [])
+      (true ∷ [])
+      (record { dependent = 0; dependency = 0 } ∷ []) (0 ∷ []) (0 ∷ [])
+    ≡ SelfEdge
+witness_self_edge_rejected = refl

@@ -1,0 +1,163 @@
+// Transitive closure certificate checker (P.5).
+//
+// Given `(n_crates, edges, roots)` and a proposed closure certificate `(in_closure, reach_rank)`,
+// verifies:
+//   - explicit bounds without truncation (`Unsupported`),
+//   - non-empty crate and root sets (`EmptyGraph`),
+//   - matching lengths (`BadLength`), valid root indices (`RootOutOfBounds`), valid edge
+//     endpoints (`EdgeOutOfBounds`),
+//   - completeness (all reachable crates included):
+//       * every root `r` has `in_closure[r] == true` (`RootNotInClosure`) and
+//         `reach_rank[r] == 0` (`RootRankNonZero`),
+//       * every edge `(dependent, dependency)` with `in_closure[dependent] == true` has
+//         `in_closure[dependency] == true` (`MissingTransitiveDep`),
+//   - soundness (only reachable crates included):
+//       * every crate `c < n_crates` with `in_closure[c] == true` is either in `roots` or has
+//         some edge `(u, c)` with `in_closure[u] == true` and `reach_rank[u] < reach_rank[c]`
+//         (`MissingWitness`).
+
+use crate::graph::{all_below, contains_u32};
+use crate::{ClosureVerdict, Edge, MAX_CRATES, MAX_EDGES, MAX_ROOTS};
+
+/// Checks every selected root is in `in_closure` with rank 0.
+#[total]
+fn check_roots(roots: &[u32], in_closure: &[bool], reach_rank: &[u32]) -> ClosureVerdict
+    requires { length in_closure.now ≡ length reach_rank.now }
+    requires { specs.all_below roots.now (length in_closure.now) ≡ true }
+    ensures { result ≡ specs.check_roots_list roots.now in_closure.now reach_rank.now }
+{
+    let mut i: usize = 0;
+    while i < roots.len() {
+        let r = roots[i] as usize;
+        if !in_closure[r] {
+            return ClosureVerdict::RootNotInClosure;
+        }
+        if reach_rank[r] != 0 {
+            return ClosureVerdict::RootRankNonZero;
+        }
+        i = i + 1;
+    }
+    ClosureVerdict::Accept
+}
+
+/// Checks every edge endpoint is in range and that `in_closure` is closed under edges.
+#[total]
+fn check_closure_edges(n_crates: u32, edges: &[Edge], in_closure: &[bool]) -> ClosureVerdict
+    requires { length in_closure.now ≡ n_crates }
+    ensures { result ≡ specs.check_closure_edges_list n_crates edges.now in_closure.now }
+{
+    let mut i: usize = 0;
+    while i < edges.len() {
+        let e = edges[i];
+        if e.dependent >= n_crates || e.dependency >= n_crates {
+            return ClosureVerdict::EdgeOutOfBounds;
+        }
+        if in_closure[e.dependent as usize] && !in_closure[e.dependency as usize] {
+            return ClosureVerdict::MissingTransitiveDep;
+        }
+        i = i + 1;
+    }
+    ClosureVerdict::Accept
+}
+
+/// Returns `true` iff some edge `(u, c)` exists with `in_closure[u] == true` and
+/// `reach_rank[u] < reach_rank[c]`.
+#[total]
+fn has_parent_witness(
+    c: u32,
+    edges: &[Edge],
+    in_closure: &[bool],
+    reach_rank: &[u32],
+) -> bool
+    requires { c < length reach_rank.now }
+    requires { length in_closure.now ≡ length reach_rank.now }
+    requires { specs.edges_in_bounds (length in_closure.now) edges.now ≡ true }
+    ensures { result ≡ specs.has_parent_witness_list c edges.now in_closure.now reach_rank.now }
+{
+    let c_rank = reach_rank[c as usize];
+    let mut i: usize = 0;
+    while i < edges.len() {
+        let e = edges[i];
+        if e.dependency == c
+            && in_closure[e.dependent as usize]
+            && reach_rank[e.dependent as usize] < c_rank
+        {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+/// Checks every crate `c < n_crates` with `in_closure[c] == true` is either a root or has a
+/// strictly lower-ranked parent in `in_closure`.
+#[total]
+fn check_witnesses(
+    n_crates: u32,
+    edges: &[Edge],
+    roots: &[u32],
+    in_closure: &[bool],
+    reach_rank: &[u32],
+) -> ClosureVerdict
+    requires { n_crates ≤ types.MAX_CRATES }
+    requires { length in_closure.now ≡ n_crates }
+    requires { length reach_rank.now ≡ n_crates }
+    requires { specs.edges_in_bounds n_crates edges.now ≡ true }
+    ensures { result ≡ specs.check_witnesses_rem n_crates n_crates edges.now roots.now in_closure.now reach_rank.now }
+{
+    let mut c: u32 = 0;
+    while c < n_crates {
+        if in_closure[c as usize] {
+            if !contains_u32(c, roots) && !has_parent_witness(c, edges, in_closure, reach_rank) {
+                return ClosureVerdict::MissingWitness;
+            }
+        }
+        c = c + 1;
+    }
+    ClosureVerdict::Accept
+}
+
+/// Checks a proposed transitive closure certificate `(in_closure, reach_rank)`.
+#[total]
+pub fn check_closure(
+    n_crates: u32,
+    edges: &[Edge],
+    roots: &[u32],
+    in_closure: &[bool],
+    reach_rank: &[u32],
+) -> ClosureVerdict
+    ensures {
+        result ≡ specs.check_closure_spec n_crates edges.now roots.now in_closure.now reach_rank.now
+    }
+{
+    let max_c = MAX_CRATES as usize;
+    let max_e = MAX_EDGES as usize;
+    let max_r = MAX_ROOTS as usize;
+    if n_crates > MAX_CRATES
+        || edges.len() > max_e
+        || roots.len() > max_r
+        || in_closure.len() > max_c
+        || reach_rank.len() > max_c
+    {
+        return ClosureVerdict::Unsupported;
+    }
+    if n_crates == 0 || roots.len() == 0 {
+        return ClosureVerdict::EmptyGraph;
+    }
+    let n = n_crates as usize;
+    if in_closure.len() != n || reach_rank.len() != n {
+        return ClosureVerdict::BadLength;
+    }
+    if !all_below(roots, n_crates) {
+        return ClosureVerdict::RootOutOfBounds;
+    }
+    match check_roots(roots, in_closure, reach_rank) {
+        ClosureVerdict::Accept => {}
+        err => return err,
+    }
+    match check_closure_edges(n_crates, edges, in_closure) {
+        ClosureVerdict::Accept => {}
+        err => return err,
+    }
+    check_witnesses(n_crates, edges, roots, in_closure, reach_rank)
+}

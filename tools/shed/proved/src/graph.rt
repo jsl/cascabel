@@ -1,0 +1,193 @@
+// Graph certificate checker (P.3).
+//
+// Given a bounded normalized crate graph `(n_crates, n_packages, crate_pkg, crate_ver,
+// crate_is_public, edges, roots)` and a proposed dependency-first topological order `order`,
+// verifies:
+//   - explicit bounds without truncation (`Unsupported`),
+//   - non-empty crate and root sets matching Shed's `NoRoots` policy (`EmptyGraph`),
+//   - consistent per-crate metadata lengths (`InvalidNodeCount`) and package IDs (`BadPackageId`),
+//   - valid root indices (`BadRootIndex`),
+//   - exact-once occurrence of every crate `0..n_crates` in `order` (including isolated crates
+//     and disconnected private helpers),
+//   - valid edge endpoints, no self-edges, and strict `pos(dependency) < pos(dependent)`.
+
+use crate::{Edge, GraphVerdict, MAX_CRATES, MAX_EDGES, MAX_PACKAGES, MAX_ROOTS};
+
+/// Returns `true` iff every element in `xs` is strictly below `limit`.
+#[total]
+pub fn all_below(xs: &[u32], limit: u32) -> bool
+    ensures { result ≡ specs.all_below xs.now limit }
+{
+    for &x in xs {
+        if x >= limit {
+            return false;
+        }
+    }
+    true
+}
+
+/// Counts occurrences of `target` in `xs`. Caller ensures `xs.len() <= MAX_CRATES`.
+#[total]
+pub fn count_in_u32(target: u32, xs: &[u32]) -> u32
+    requires { length xs.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.count_in target xs.now }
+{
+    let mut count: u32 = 0;
+    for &x in xs {
+        if x == target {
+            count = count + 1;
+        }
+    }
+    count
+}
+
+/// Returns `true` iff `target` occurs at least once in `xs`.
+#[total]
+pub fn contains_u32(target: u32, xs: &[u32]) -> bool
+    ensures { result ≡ specs.contains target xs.now }
+{
+    for &x in xs {
+        if x == target {
+            return true;
+        }
+    }
+    false
+}
+
+/// Finds the first index `i` with `xs[i] == target`, or `None` if absent.
+#[total]
+pub fn find_pos(target: u32, xs: &[u32]) -> Option<u32>
+    requires { length xs.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.find_pos target xs.now }
+{
+    let mut i: usize = 0;
+    while i < xs.len() {
+        if xs[i] == target {
+            return Some(i as u32);
+        }
+        i = i + 1;
+    }
+    None
+}
+
+/// Checks that every crate `c` in `0..n_crates` occurs exactly once in `order`.
+/// Returns `Accept` when every crate appears once, `MissingFromOrder` if a crate has count 0,
+/// or `DuplicateInOrder` if a crate has count > 1.
+#[total]
+fn check_permutation(n_crates: u32, order: &[u32]) -> GraphVerdict
+    requires { n_crates ≤ types.MAX_CRATES }
+    requires { length order.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.check_perm_rem n_crates n_crates order.now }
+{
+    let mut c: u32 = 0;
+    while c < n_crates {
+        let cnt = count_in_u32(c, order);
+        if cnt == 0 {
+            return GraphVerdict::MissingFromOrder;
+        }
+        if cnt > 1 {
+            return GraphVerdict::DuplicateInOrder;
+        }
+        c = c + 1;
+    }
+    GraphVerdict::Accept
+}
+
+/// Checks that every edge `(dependent, dependency)` has valid endpoints, is not a self-edge,
+/// and has `pos(dependency) < pos(dependent)` in `order`.
+#[total]
+fn check_edges(n_crates: u32, edges: &[Edge], order: &[u32]) -> GraphVerdict
+    requires { n_crates ≤ types.MAX_CRATES }
+    requires { length order.now ≤ types.MAX_CRATES }
+    ensures { result ≡ specs.check_edges_spec n_crates edges.now order.now }
+{
+    let mut i: usize = 0;
+    while i < edges.len() {
+        let e = edges[i];
+        if e.dependent >= n_crates || e.dependency >= n_crates {
+            return GraphVerdict::EdgeOutOfBounds;
+        }
+        if e.dependent == e.dependency {
+            return GraphVerdict::SelfEdge;
+        }
+        let pos_dep = find_pos(e.dependency, order);
+        let pos_par = find_pos(e.dependent, order);
+        match (pos_dep, pos_par) {
+            (Some(pd), Some(pp)) => {
+                if pd >= pp {
+                    return GraphVerdict::OrderViolation;
+                }
+            }
+            _ => {
+                return GraphVerdict::OrderViolation;
+            }
+        }
+        i = i + 1;
+    }
+    GraphVerdict::Accept
+}
+
+/// Checks a normalized dependency graph and a proposed dependency-first topological `order`.
+#[total]
+pub fn check_order(
+    n_crates: u32,
+    n_packages: u32,
+    crate_pkg: &[u32],
+    crate_ver: &[u32],
+    crate_is_public: &[bool],
+    edges: &[Edge],
+    roots: &[u32],
+    order: &[u32],
+) -> GraphVerdict
+    ensures {
+        result ≡ specs.check_order_spec
+            n_crates n_packages crate_pkg.now crate_ver.now crate_is_public.now edges.now roots.now order.now
+    }
+{
+    let max_c = MAX_CRATES as usize;
+    let max_e = MAX_EDGES as usize;
+    let max_r = MAX_ROOTS as usize;
+    if n_crates > MAX_CRATES
+        || n_packages > MAX_PACKAGES
+        || crate_pkg.len() > max_c
+        || crate_ver.len() > max_c
+        || crate_is_public.len() > max_c
+        || edges.len() > max_e
+        || roots.len() > max_r
+        || order.len() > max_c
+    {
+        return GraphVerdict::Unsupported;
+    }
+
+    if n_crates == 0 || roots.len() == 0 {
+        return GraphVerdict::EmptyGraph;
+    }
+
+    let n = n_crates as usize;
+    if crate_pkg.len() != n || crate_ver.len() != n || crate_is_public.len() != n {
+        return GraphVerdict::InvalidNodeCount;
+    }
+
+    if !all_below(crate_pkg, n_packages) {
+        return GraphVerdict::BadPackageId;
+    }
+
+    if !all_below(roots, n_crates) {
+        return GraphVerdict::BadRootIndex;
+    }
+
+    if order.len() != n {
+        return GraphVerdict::BadOrderLength;
+    }
+
+    if !all_below(order, n_crates) {
+        return GraphVerdict::OrderOutOfBounds;
+    }
+
+    match check_permutation(n_crates, order) {
+        GraphVerdict::Accept => {}
+        err => return err,
+    }
+
+    check_edges(n_crates, edges, order)
+}
