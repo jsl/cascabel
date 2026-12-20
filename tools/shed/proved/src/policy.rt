@@ -1,0 +1,120 @@
+// Policy aggregation kernel (P.7).
+//
+// Aggregates per-crate evidence entries across a bounded dependency closure (`<= MAX_CRATES`).
+// Guarantees:
+//   - Union monotonicity (zero loss): aggregated `assumptions_mask`, `unproved_mask`,
+//     `foreign_rules_mask`, and `reason_mask` contain every dependency's bit contribution.
+//   - Unknown stays unknown: any `Unknown` dependency prevents the aggregate outcome from
+//     becoming `Proved`, `Tested`, or `Listed`.
+//   - Refusal monotonicity: `Refused` always dominates `Unsupported`, `Unknown`, `Listed`,
+//     `Tested`, and `Proved`; adding an `Unsupported` dependency never turns refusal into
+//     approval.
+//   - Diagnostic only: `auto_approved` is always `false`; aggregation never grants or mutates
+//     a human review tier.
+
+use crate::{EvidenceTier, PolicyEntry, PolicySummary, PolicyVerdict, MAX_CRATES};
+
+/// Severity-ordered join of two evidence tiers.
+/// Order: Proved < Tested < Listed < Unknown < Unsupported < Refused.
+#[total]
+pub fn join_tier(a: EvidenceTier, b: EvidenceTier) -> EvidenceTier
+    ensures { result ≡ specs.join_tier_spec a b }
+{
+    match (a, b) {
+        (EvidenceTier::Refused, _) => EvidenceTier::Refused,
+        (_, EvidenceTier::Refused) => EvidenceTier::Refused,
+        (EvidenceTier::Unsupported, _) => EvidenceTier::Unsupported,
+        (_, EvidenceTier::Unsupported) => EvidenceTier::Unsupported,
+        (EvidenceTier::Unknown, _) => EvidenceTier::Unknown,
+        (_, EvidenceTier::Unknown) => EvidenceTier::Unknown,
+        (EvidenceTier::Listed, _) => EvidenceTier::Listed,
+        (_, EvidenceTier::Listed) => EvidenceTier::Listed,
+        (EvidenceTier::Tested, _) => EvidenceTier::Tested,
+        (_, EvidenceTier::Tested) => EvidenceTier::Tested,
+        (EvidenceTier::Proved, EvidenceTier::Proved) => EvidenceTier::Proved,
+    }
+}
+
+/// Returns `true` iff `t` is `Unknown`.
+#[total]
+pub fn is_unknown(t: EvidenceTier) -> bool
+    ensures { result ≡ specs.is_unknown_spec t }
+{
+    match t {
+        EvidenceTier::Unknown => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` iff `t` is `Unsupported`.
+#[total]
+pub fn is_unsupported(t: EvidenceTier) -> bool
+    ensures { result ≡ specs.is_unsupported_spec t }
+{
+    match t {
+        EvidenceTier::Unsupported => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` iff `t` is `Refused`.
+#[total]
+pub fn is_refused(t: EvidenceTier) -> bool
+    ensures { result ≡ specs.is_refused_spec t }
+{
+    match t {
+        EvidenceTier::Refused => true,
+        _ => false,
+    }
+}
+
+/// Aggregates a bounded closure of dependency policy entries without losing any contribution.
+#[total]
+pub fn aggregate_policy(entries: &[PolicyEntry]) -> PolicyVerdict
+    ensures { result ≡ specs.aggregate_policy_spec entries.now }
+{
+    if entries.len() > MAX_CRATES as usize {
+        return PolicyVerdict::UnsupportedBound;
+    }
+    if entries.len() == 0 {
+        return PolicyVerdict::EmptyClosure;
+    }
+
+    let mut outcome = EvidenceTier::Proved;
+    let mut assumptions: u64 = 0;
+    let mut unproved: u64 = 0;
+    let mut foreign_rules: u64 = 0;
+    let mut reasons: u64 = 0;
+    let mut any_unknown = false;
+    let mut any_unsupported = false;
+    let mut any_refused = false;
+    let mut count: u32 = 0;
+
+    let mut i: usize = 0;
+    while i < entries.len() {
+        let e = entries[i];
+        outcome = join_tier(outcome, e.tier);
+        assumptions = assumptions | e.assumptions_mask;
+        unproved = unproved | e.unproved_mask;
+        foreign_rules = foreign_rules | e.foreign_rules_mask;
+        reasons = reasons | e.reason_mask;
+        any_unknown = any_unknown || is_unknown(e.tier);
+        any_unsupported = any_unsupported || is_unsupported(e.tier);
+        any_refused = any_refused || is_refused(e.tier);
+        count = count + 1;
+        i = i + 1;
+    }
+
+    PolicyVerdict::Ok(PolicySummary {
+        outcome,
+        assumptions_mask: assumptions,
+        unproved_mask: unproved,
+        foreign_rules_mask: foreign_rules,
+        reason_mask: reasons,
+        any_unknown,
+        any_unsupported,
+        any_refused,
+        entry_count: count,
+        auto_approved: false,
+    })
+}

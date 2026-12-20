@@ -25,7 +25,7 @@ fn usage() -> &'static str {
   shed check-licenses [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
   shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
   shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json|json-v2]
-  shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json|json-v2]
+  shed verify [--manifest-path <path>] [--root <publisher/name>]... [--proved-gate <bin>] [--format text|toml|json|json-v2]
   shed verify --bazel --locked --pack-dir <dir> --lockfile <path> [--trusted-root <dir>] [--allow-candidates | --libraries-only] [--format json]
   shed validate-toolchain [--manifest-path <path>] [--expected-rattle <sha>] [--expected-bazel <ver>] [--format text|toml|json]
   shed pack [--manifest-path <path>] [--root <publisher/name>]... --out-dir <dir> [--lockfile <path>] [--format text|toml|json]
@@ -68,6 +68,7 @@ fn main() {
     let mut bazel_mode = false;
     let mut libraries_only = false;
     let mut allow_candidates = false;
+    let mut proved_gate: Option<PathBuf> = None;
     let mut dry_run = false;
     let mut init = InitOptions {
         dir: PathBuf::from("."),
@@ -256,6 +257,18 @@ fn main() {
                 bazel_mode = true;
                 i += 1;
             }
+            "--proved-gate" => {
+                if subcommand != "verify" {
+                    eprintln!("error: --proved-gate is only valid for verify");
+                    process::exit(2);
+                }
+                let Some(val) = rest.get(i + 1) else {
+                    eprintln!("error: --proved-gate requires a path to shed_proved_gate");
+                    process::exit(2);
+                };
+                proved_gate = Some(PathBuf::from(val));
+                i += 2;
+            }
             "--allow-candidates" => {
                 if subcommand != "verify" {
                     eprintln!("error: --allow-candidates is only valid for verify --bazel");
@@ -398,17 +411,22 @@ Listing requires maintainer consent, license and build checks, review and human 
                 eprintln!("error: --libraries-only, --locked, --pack-dir, --lockfile, --allow-candidates, and --trusted-root require --bazel");
                 process::exit(2);
             }
-            if matches!(text_or_fmt, OutputFormat::JsonV2) {
+            if let Some(gate_bin) = proved_gate {
+                load_workspace(&manifest_path)
+                    .and_then(|ws| shed::proved_gate::verify_workspace_with_proved_gate(&ws, &roots, &gate_bin))
+                    .and_then(|(vrep, grep)| shed::proved_gate::render_proved_gate_report(&vrep, &grep, text_or_fmt))
+            } else if matches!(text_or_fmt, OutputFormat::JsonV2) {
                 let report = verify_outcome_from_path(&manifest_path, &roots);
                 print!("{}", render_outcome_json(&report));
                 if let Some(summary) = format_stderr_summary(&report) {
                     eprint!("{}", summary);
                 }
                 process::exit(report.exit_code);
+            } else {
+                load_workspace(&manifest_path)
+                    .and_then(|ws| verify_workspace(&ws, &roots))
+                    .and_then(|rep| render_verification(&rep, text_or_fmt))
             }
-            load_workspace(&manifest_path)
-                .and_then(|ws| verify_workspace(&ws, &roots))
-                .and_then(|rep| render_verification(&rep, text_or_fmt))
         }
         "validate-toolchain" => load_workspace(&manifest_path)
             .and_then(|ws| {

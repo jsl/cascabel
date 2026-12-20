@@ -1,0 +1,308 @@
+-- Policy aggregation specifications and monotonicity theorems (P.7).
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bits use digit_laws, test_bit
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+from Rattle.shed_proved.types use
+    EvidenceTier, PolicyEntry, PolicySummary, PolicyVerdict, MAX_CRATES,
+    Proved, Tested, Listed, Unknown, Unsupported, Refused,
+    Ok, UnsupportedBound, EmptyClosure
+
+-- ---------------------------------------------------------------------------
+-- Tier severity lattice: Proved (0) < Tested (1) < Listed (2) < Unknown (3)
+--                        < Unsupported (4) < Refused (5)
+-- ---------------------------------------------------------------------------
+
+abbrev pub tier_rank : EvidenceTier → ℕ
+tier_rank Proved = 0
+tier_rank Tested = 1
+tier_rank Listed = 2
+tier_rank Unknown = 3
+tier_rank Unsupported = 4
+tier_rank Refused = 5
+
+abbrev pub join_tier_spec : EvidenceTier → EvidenceTier → EvidenceTier
+join_tier_spec Refused _ = Refused
+join_tier_spec _ Refused = Refused
+join_tier_spec Unsupported _ = Unsupported
+join_tier_spec _ Unsupported = Unsupported
+join_tier_spec Unknown _ = Unknown
+join_tier_spec _ Unknown = Unknown
+join_tier_spec Listed _ = Listed
+join_tier_spec _ Listed = Listed
+join_tier_spec Tested _ = Tested
+join_tier_spec _ Tested = Tested
+join_tier_spec Proved Proved = Proved
+
+abbrev pub is_unknown_spec : EvidenceTier → Bool
+is_unknown_spec Unknown = true
+is_unknown_spec _ = false
+
+abbrev pub is_unsupported_spec : EvidenceTier → Bool
+is_unsupported_spec Unsupported = true
+is_unsupported_spec _ = false
+
+abbrev pub is_refused_spec : EvidenceTier → Bool
+is_refused_spec Refused = true
+is_refused_spec _ = false
+
+-- ---------------------------------------------------------------------------
+-- Computable aggregation matching src/policy.rt
+-- ---------------------------------------------------------------------------
+
+abbrev pub fold_step : PolicySummary → PolicyEntry → PolicySummary
+fold_step acc e = record {
+  outcome = join_tier_spec acc.outcome e.tier;
+  assumptions_mask = bit_or acc.assumptions_mask e.assumptions_mask;
+  unproved_mask = bit_or acc.unproved_mask e.unproved_mask;
+  foreign_rules_mask = bit_or acc.foreign_rules_mask e.foreign_rules_mask;
+  reason_mask = bit_or acc.reason_mask e.reason_mask;
+  any_unknown = acc.any_unknown || is_unknown_spec e.tier;
+  any_unsupported = acc.any_unsupported || is_unsupported_spec e.tier;
+  any_refused = acc.any_refused || is_refused_spec e.tier;
+  entry_count = suc acc.entry_count;
+  auto_approved = false;
+}
+
+abbrev pub empty_acc : PolicySummary
+empty_acc = record {
+  outcome = Proved;
+  assumptions_mask = 0;
+  unproved_mask = 0;
+  foreign_rules_mask = 0;
+  reason_mask = 0;
+  any_unknown = false;
+  any_unsupported = false;
+  any_refused = false;
+  entry_count = 0;
+  auto_approved = false;
+}
+
+abbrev pub fold_policy : PolicySummary → List PolicyEntry → PolicySummary
+fold_policy acc [] = acc
+fold_policy acc (e ∷ rest) = fold_policy (fold_step acc e) rest
+
+abbrev pub aggregate_policy_spec : List PolicyEntry → PolicyVerdict
+aggregate_policy_spec entries =
+    cond (ltb MAX_CRATES (length entries)) UnsupportedBound
+      (cond (eqb (length entries) 0) EmptyClosure
+        (Ok (fold_policy empty_acc entries)))
+
+-- ---------------------------------------------------------------------------
+-- Bitmask subset relation and lattice lemmas
+-- ---------------------------------------------------------------------------
+
+abbrev pub BitSub : ℕ → ℕ → Type 0
+BitSub a b = (k : ℕ) → test_bit a k ≡ true → test_bit b k ≡ true
+
+pub bit_sub-refl : (a : ℕ) → BitSub a a
+bit_sub-refl _ _ h = h
+
+pub bit_sub-trans : {a b c : ℕ} → BitSub a b → BitSub b c → BitSub a c
+bit_sub-trans ab bc k h = bc k (ab k h)
+
+pub bit_sub-or-left : (a b : ℕ) → BitSub a (bit_or a b)
+bit_sub-or-left a b k h = grind (digit_laws, h)
+
+pub bit_sub-or-right : (a b : ℕ) → BitSub b (bit_or a b)
+bit_sub-or-right a b k h = grind (digit_laws, h)
+
+pub join_tier-rank-ge-left : (a b : EvidenceTier) → tier_rank a ≤ tier_rank (join_tier_spec a b)
+join_tier-rank-ge-left Proved Proved = omega
+join_tier-rank-ge-left Proved Tested = omega
+join_tier-rank-ge-left Proved Listed = omega
+join_tier-rank-ge-left Proved Unknown = omega
+join_tier-rank-ge-left Proved Unsupported = omega
+join_tier-rank-ge-left Proved Refused = omega
+join_tier-rank-ge-left Tested Proved = omega
+join_tier-rank-ge-left Tested Tested = omega
+join_tier-rank-ge-left Tested Listed = omega
+join_tier-rank-ge-left Tested Unknown = omega
+join_tier-rank-ge-left Tested Unsupported = omega
+join_tier-rank-ge-left Tested Refused = omega
+join_tier-rank-ge-left Listed Proved = omega
+join_tier-rank-ge-left Listed Tested = omega
+join_tier-rank-ge-left Listed Listed = omega
+join_tier-rank-ge-left Listed Unknown = omega
+join_tier-rank-ge-left Listed Unsupported = omega
+join_tier-rank-ge-left Listed Refused = omega
+join_tier-rank-ge-left Unknown Proved = omega
+join_tier-rank-ge-left Unknown Tested = omega
+join_tier-rank-ge-left Unknown Listed = omega
+join_tier-rank-ge-left Unknown Unknown = omega
+join_tier-rank-ge-left Unknown Unsupported = omega
+join_tier-rank-ge-left Unknown Refused = omega
+join_tier-rank-ge-left Unsupported Proved = omega
+join_tier-rank-ge-left Unsupported Tested = omega
+join_tier-rank-ge-left Unsupported Listed = omega
+join_tier-rank-ge-left Unsupported Unknown = omega
+join_tier-rank-ge-left Unsupported Unsupported = omega
+join_tier-rank-ge-left Unsupported Refused = omega
+join_tier-rank-ge-left Refused _ = omega
+
+pub join_tier-rank-ge-right : (a b : EvidenceTier) → tier_rank b ≤ tier_rank (join_tier_spec a b)
+join_tier-rank-ge-right Proved Proved = omega
+join_tier-rank-ge-right Proved Tested = omega
+join_tier-rank-ge-right Proved Listed = omega
+join_tier-rank-ge-right Proved Unknown = omega
+join_tier-rank-ge-right Proved Unsupported = omega
+join_tier-rank-ge-right Proved Refused = omega
+join_tier-rank-ge-right Tested Proved = omega
+join_tier-rank-ge-right Tested Tested = omega
+join_tier-rank-ge-right Tested Listed = omega
+join_tier-rank-ge-right Tested Unknown = omega
+join_tier-rank-ge-right Tested Unsupported = omega
+join_tier-rank-ge-right Tested Refused = omega
+join_tier-rank-ge-right Listed Proved = omega
+join_tier-rank-ge-right Listed Tested = omega
+join_tier-rank-ge-right Listed Listed = omega
+join_tier-rank-ge-right Listed Unknown = omega
+join_tier-rank-ge-right Listed Unsupported = omega
+join_tier-rank-ge-right Listed Refused = omega
+join_tier-rank-ge-right Unknown Proved = omega
+join_tier-rank-ge-right Unknown Tested = omega
+join_tier-rank-ge-right Unknown Listed = omega
+join_tier-rank-ge-right Unknown Unknown = omega
+join_tier-rank-ge-right Unknown Unsupported = omega
+join_tier-rank-ge-right Unknown Refused = omega
+join_tier-rank-ge-right Unsupported Proved = omega
+join_tier-rank-ge-right Unsupported Tested = omega
+join_tier-rank-ge-right Unsupported Listed = omega
+join_tier-rank-ge-right Unsupported Unknown = omega
+join_tier-rank-ge-right Unsupported Unsupported = omega
+join_tier-rank-ge-right Unsupported Refused = omega
+join_tier-rank-ge-right Refused b = grind
+
+-- ---------------------------------------------------------------------------
+-- Core monotonicity theorems over fold_policy
+-- ---------------------------------------------------------------------------
+
+-- Monotonicity of accumulator under folding any list of entries.
+pub fold_policy-mono : (acc : PolicySummary) (entries : List PolicyEntry)
+    → acc.auto_approved ≡ false
+    → (tier_rank acc.outcome ≤ tier_rank (fold_policy acc entries).outcome)
+      × BitSub acc.assumptions_mask (fold_policy acc entries).assumptions_mask
+      × BitSub acc.unproved_mask (fold_policy acc entries).unproved_mask
+      × BitSub acc.foreign_rules_mask (fold_policy acc entries).foreign_rules_mask
+      × BitSub acc.reason_mask (fold_policy acc entries).reason_mask
+      × (acc.any_unknown ≡ true → (fold_policy acc entries).any_unknown ≡ true)
+      × (acc.any_unsupported ≡ true → (fold_policy acc entries).any_unsupported ≡ true)
+      × (acc.any_refused ≡ true → (fold_policy acc entries).any_refused ≡ true)
+      × ((fold_policy acc entries).auto_approved ≡ false)
+fold_policy-mono acc [] haa =
+    ( omega
+    , bit_sub-refl acc.assumptions_mask
+    , bit_sub-refl acc.unproved_mask
+    , bit_sub-refl acc.foreign_rules_mask
+    , bit_sub-refl acc.reason_mask
+    , λ h. h
+    , λ h. h
+    , λ h. h
+    , haa )
+fold_policy-mono acc (e ∷ rest) _ =
+    let step = fold_step acc e in
+    let (r_ih, a_ih, u_ih, f_ih, rs_ih, unk_ih, uns_ih, ref_ih, aa_ih) = fold_policy-mono step rest refl in
+    ( omega only (join_tier-rank-ge-left acc.outcome e.tier, r_ih)
+    , bit_sub-trans (bit_sub-or-left acc.assumptions_mask e.assumptions_mask) a_ih
+    , bit_sub-trans (bit_sub-or-left acc.unproved_mask e.unproved_mask) u_ih
+    , bit_sub-trans (bit_sub-or-left acc.foreign_rules_mask e.foreign_rules_mask) f_ih
+    , bit_sub-trans (bit_sub-or-left acc.reason_mask e.reason_mask) rs_ih
+    , λ h. unk_ih (grind (h))
+    , λ h. uns_ih (grind (h))
+    , λ h. ref_ih (grind (h))
+    , aa_ih )
+
+-- Union monotonicity (zero loss): every dependency's masks and tier severity are preserved.
+pub fold_policy-covers-entry : (acc : PolicySummary) (entries : List PolicyEntry) (i : ℕ) (e : PolicyEntry)
+    → get_elem? entries i ≡ some e
+    → (tier_rank e.tier ≤ tier_rank (fold_policy acc entries).outcome)
+      × BitSub e.assumptions_mask (fold_policy acc entries).assumptions_mask
+      × BitSub e.unproved_mask (fold_policy acc entries).unproved_mask
+      × BitSub e.foreign_rules_mask (fold_policy acc entries).foreign_rules_mask
+      × BitSub e.reason_mask (fold_policy acc entries).reason_mask
+fold_policy-covers-entry _ [] _ _ hg = absurd (grind only hg)
+fold_policy-covers-entry acc (e0 ∷ rest) zero e hg =
+    let eq : e0 ≡ e = grind only hg in
+    let step = fold_step acc e0 in
+    let (r_ih, a_ih, u_ih, f_ih, rs_ih, _, _, _, _) = fold_policy-mono step rest refl in
+    ( grind (eq, join_tier-rank-ge-right acc.outcome e0.tier, r_ih)
+    , bit_sub-trans (grind (eq, bit_sub-or-right acc.assumptions_mask e0.assumptions_mask)) a_ih
+    , bit_sub-trans (grind (eq, bit_sub-or-right acc.unproved_mask e0.unproved_mask)) u_ih
+    , bit_sub-trans (grind (eq, bit_sub-or-right acc.foreign_rules_mask e0.foreign_rules_mask)) f_ih
+    , bit_sub-trans (grind (eq, bit_sub-or-right acc.reason_mask e0.reason_mask)) rs_ih )
+fold_policy-covers-entry acc (e0 ∷ rest) (suc i') e hg =
+    fold_policy-covers-entry (fold_step acc e0) rest i' e hg
+
+-- Unknown stays unknown: any Unknown entry ensures outcome rank >= 3 (cannot be Proved/Tested/Listed).
+pub unknown_never_approved : (entries : List PolicyEntry) (i : ℕ) (e : PolicyEntry)
+    → get_elem? entries i ≡ some e → e.tier ≡ Unknown
+    → 3 ≤ tier_rank (fold_policy empty_acc entries).outcome
+unknown_never_approved entries i e hg hunk =
+    let (hr, _, _, _, _) = fold_policy-covers-entry empty_acc entries i e hg in
+    grind (hr, hunk)
+
+-- Refusal monotonicity: adding any Unsupported (or other) entry never weakens Refused.
+pub refused_never_downgraded : (extra : EvidenceTier)
+    → join_tier_spec Refused extra ≡ Refused
+refused_never_downgraded _ = refl
+
+pub refused_stay_refused_in_closure : (entries : List PolicyEntry) (i : ℕ) (e : PolicyEntry)
+    → get_elem? entries i ≡ some e → e.tier ≡ Refused
+    → (fold_policy empty_acc entries).outcome ≡ Refused
+refused_stay_refused_in_closure entries i e hg href =
+    let (hr, _, _, _, _) = fold_policy-covers-entry empty_acc entries i e hg in
+    grind (hr, href)
+
+-- Diagnostic only: aggregate_policy never sets auto_approved = true.
+pub aggregate_never_auto_approves : (entries : List PolicyEntry) (s : PolicySummary)
+    → aggregate_policy_spec entries ≡ Ok s → s.auto_approved ≡ false
+aggregate_never_auto_approves entries s h =
+    let heq : s ≡ fold_policy empty_acc entries = grind only h in
+    grind (heq, (fold_policy-mono empty_acc entries refl).8)
+
+-- ---------------------------------------------------------------------------
+-- Concrete witnesses
+-- ---------------------------------------------------------------------------
+
+pub witness_union_and_unknown_stay_unknown :
+    aggregate_policy_spec
+      (record { tier = Proved; assumptions_mask = 1; unproved_mask = 0; foreign_rules_mask = 2; reason_mask = 0 }
+        ∷ record { tier = Unknown; assumptions_mask = 4; unproved_mask = 8; foreign_rules_mask = 0; reason_mask = 16 }
+        ∷ [])
+    ≡ Ok (record {
+        outcome = Unknown;
+        assumptions_mask = 5;
+        unproved_mask = 8;
+        foreign_rules_mask = 2;
+        reason_mask = 16;
+        any_unknown = true;
+        any_unsupported = false;
+        any_refused = false;
+        entry_count = 2;
+        auto_approved = false;
+      })
+witness_union_and_unknown_stay_unknown = refl
+
+pub witness_unsupported_cannot_override_refusal :
+    aggregate_policy_spec
+      (record { tier = Refused; assumptions_mask = 0; unproved_mask = 0; foreign_rules_mask = 0; reason_mask = 1 }
+        ∷ record { tier = Unsupported; assumptions_mask = 0; unproved_mask = 0; foreign_rules_mask = 0; reason_mask = 2 }
+        ∷ [])
+    ≡ Ok (record {
+        outcome = Refused;
+        assumptions_mask = 0;
+        unproved_mask = 0;
+        foreign_rules_mask = 0;
+        reason_mask = 3;
+        any_unknown = false;
+        any_unsupported = true;
+        any_refused = true;
+        entry_count = 2;
+        auto_approved = false;
+      })
+witness_unsupported_cannot_override_refusal = refl

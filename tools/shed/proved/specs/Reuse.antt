@@ -1,0 +1,157 @@
+-- Evidence reuse checker specifications and theorems (P.6).
+--
+-- Models an 11-dimension opaque evidence identity and proves that proof reuse requires exact
+-- equality across all 11 dimensions, strictly separate from admission (`admitted`) and legal
+-- notice status (`notices_ok`). Equality of opaque tokens does NOT establish semantic equivalence.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true
+from std.Path use refl, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, ◌↔◌
+from Rattle.shed_proved.types use
+    CachedEvidenceRecord, EvidenceIdentity, ReuseVerdict,
+    Accept, MissingProof, SourceMismatch, ClosureMismatch, ImplMismatch,
+    ImplRevMismatch, CheckerMismatch, TargetMismatch, FlagsMismatch,
+    RulesMismatch, AssumptionsMismatch, PolicyMismatch, DataMismatch
+
+abbrev pub check_reuse_spec : CachedEvidenceRecord → EvidenceIdentity → ReuseVerdict
+check_reuse_spec cached req =
+    cond (not cached.has_proof) MissingProof
+      (cond (not (eqb cached.identity.source_id req.source_id)) SourceMismatch
+        (cond (not (eqb cached.identity.closure_id req.closure_id)) ClosureMismatch
+          (cond (not (eqb cached.identity.impl_id req.impl_id)) ImplMismatch
+            (cond (not (eqb cached.identity.impl_rev req.impl_rev)) ImplRevMismatch
+              (cond (not (eqb cached.identity.checker_id req.checker_id)) CheckerMismatch
+                (cond (not (eqb cached.identity.target_id req.target_id)) TargetMismatch
+                  (cond (not (eqb cached.identity.flags_id req.flags_id)) FlagsMismatch
+                    (cond (not (eqb cached.identity.rules_id req.rules_id)) RulesMismatch
+                      (cond (not (eqb cached.identity.assumptions_id req.assumptions_id)) AssumptionsMismatch
+                        (cond (not (eqb cached.identity.policy_id req.policy_id)) PolicyMismatch
+                          (cond (not (eqb cached.identity.data_id req.data_id)) DataMismatch
+                            Accept)))))))))))
+
+-- Independently written declarative conjunction of all 11 dimensions.
+abbrev pub AllDimensionsMatch : EvidenceIdentity → EvidenceIdentity → Type 0
+AllDimensionsMatch a b =
+    (a.source_id ≡ b.source_id)
+    × (a.closure_id ≡ b.closure_id)
+    × (a.impl_id ≡ b.impl_id)
+    × (a.impl_rev ≡ b.impl_rev)
+    × (a.checker_id ≡ b.checker_id)
+    × (a.target_id ≡ b.target_id)
+    × (a.flags_id ≡ b.flags_id)
+    × (a.rules_id ≡ b.rules_id)
+    × (a.assumptions_id ≡ b.assumptions_id)
+    × (a.policy_id ≡ b.policy_id)
+    × (a.data_id ≡ b.data_id)
+
+-- Necessity and sufficiency: Accept iff proof exists AND every one of the 11 dimensions matches.
+pub check_reuse_iff : (cached : CachedEvidenceRecord) (req : EvidenceIdentity)
+    → (check_reuse_spec cached req ≡ Accept)
+      ↔ ((cached.has_proof ≡ true) × AllDimensionsMatch cached.identity req)
+check_reuse_iff cached req = (λ h. grind only h, λ h. grind only h)
+
+-- Strict separation: proof reuse verdict never depends on admission or legal notice status.
+pub reuse_independent_of_admission :
+    (id : EvidenceIdentity) (has_proof a1 a2 n1 n2 : Bool) (req : EvidenceIdentity)
+    → check_reuse_spec (record { identity = id; has_proof = has_proof; admitted = a1; notices_ok = n1 }) req
+      ≡ check_reuse_spec (record { identity = id; has_proof = has_proof; admitted = a2; notices_ok = n2 }) req
+reuse_independent_of_admission _ _ _ _ _ _ _ = refl
+
+-- ---------------------------------------------------------------------------
+-- Concrete base identity and per-dimension non-inheritance witnesses
+-- ---------------------------------------------------------------------------
+
+abbrev pub base_id : EvidenceIdentity
+base_id = record {
+  source_id = 1;
+  closure_id = 2;
+  impl_id = 3;
+  impl_rev = 4;
+  checker_id = 5;
+  target_id = 6;
+  flags_id = 7;
+  rules_id = 8;
+  assumptions_id = 9;
+  policy_id = 10;
+  data_id = 11;
+}
+
+abbrev pub cached_of : EvidenceIdentity → Bool → Bool → Bool → CachedEvidenceRecord
+cached_of id has_p adm notc =
+    record { identity = id; has_proof = has_p; admitted = adm; notices_ok = notc }
+
+pub witness_reuse_accepts_unadmitted :
+    check_reuse_spec (cached_of base_id true false false) base_id ≡ Accept
+witness_reuse_accepts_unadmitted = refl
+
+pub witness_reuse_missing_proof_even_if_admitted :
+    check_reuse_spec (cached_of base_id false true true) base_id ≡ MissingProof
+witness_reuse_missing_proof_even_if_admitted = refl
+
+pub witness_diff_source :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 99; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ SourceMismatch
+witness_diff_source = refl
+
+pub witness_diff_closure :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 99; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ ClosureMismatch
+witness_diff_closure = refl
+
+pub witness_diff_impl :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 99; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ ImplMismatch
+witness_diff_impl = refl
+
+pub witness_diff_impl_rev :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 99; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ ImplRevMismatch
+witness_diff_impl_rev = refl
+
+pub witness_diff_checker :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 99; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ CheckerMismatch
+witness_diff_checker = refl
+
+pub witness_diff_target :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 99; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ TargetMismatch
+witness_diff_target = refl
+
+pub witness_diff_flags :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 99; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ FlagsMismatch
+witness_diff_flags = refl
+
+pub witness_diff_rules :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 99; assumptions_id = 9; policy_id = 10; data_id = 11 })
+    ≡ RulesMismatch
+witness_diff_rules = refl
+
+pub witness_diff_assumptions :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 99; policy_id = 10; data_id = 11 })
+    ≡ AssumptionsMismatch
+witness_diff_assumptions = refl
+
+pub witness_diff_policy :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 99; data_id = 11 })
+    ≡ PolicyMismatch
+witness_diff_policy = refl
+
+pub witness_diff_data :
+    check_reuse_spec (cached_of base_id true true true)
+      (record { source_id = 1; closure_id = 2; impl_id = 3; impl_rev = 4; checker_id = 5; target_id = 6; flags_id = 7; rules_id = 8; assumptions_id = 9; policy_id = 10; data_id = 99 })
+    ≡ DataMismatch
+witness_diff_data = refl

@@ -14,6 +14,7 @@ pub mod manifest;
 pub mod outcome;
 pub mod pack;
 pub mod paths;
+pub mod proved_gate;
 pub mod publish;
 pub mod sha256;
 pub mod verify;

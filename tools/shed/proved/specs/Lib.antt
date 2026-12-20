@@ -4,6 +4,8 @@ pub mod Common
 pub mod Graph
 pub mod Export
 pub mod Closure
+pub mod Reuse
+pub mod Policy
 
 pub from Graph use
     all_below, count_in, count_in-le-length, contains, find_pos,
@@ -40,3 +42,20 @@ pub from Closure use
     witness_closure_diamond_accepts, witness_closure_chain_accepts,
     witness_closure_unused_helper_excluded, witness_closure_missing_dep_rejected,
     witness_closure_unreachable_rejected
+
+pub from Reuse use
+    check_reuse_spec, AllDimensionsMatch, check_reuse_iff,
+    reuse_independent_of_admission,
+    witness_reuse_accepts_unadmitted, witness_reuse_missing_proof_even_if_admitted,
+    witness_diff_source, witness_diff_closure, witness_diff_impl,
+    witness_diff_impl_rev, witness_diff_checker, witness_diff_target,
+    witness_diff_flags, witness_diff_rules, witness_diff_assumptions,
+    witness_diff_policy, witness_diff_data
+
+pub from Policy use
+    tier_rank, join_tier_spec, is_unknown_spec, is_unsupported_spec, is_refused_spec,
+    fold_step, empty_acc, fold_policy, aggregate_policy_spec, BitSub,
+    fold_policy-mono, fold_policy-covers-entry,
+    unknown_never_approved, refused_never_downgraded, refused_stay_refused_in_closure,
+    aggregate_never_auto_approves,
+    witness_union_and_unknown_stay_unknown, witness_unsupported_cannot_override_refusal

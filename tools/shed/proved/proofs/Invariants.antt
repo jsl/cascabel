@@ -8,7 +8,7 @@ from native.List use drop, get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
-from Rattle.shed_proved.types use Accept, ClosureVerdict, GraphVerdict, MAX_CRATES
+from Rattle.shed_proved.types use Accept, ClosureVerdict, GraphVerdict, MAX_CRATES, Proved
 from Rattle.shed_proved.crate.given use
     graph-all_below-given, graph-count_in_u32-given, graph-contains_u32-given,
     graph-find_pos-given, graph-check_permutation-given, graph-check_edges-given,
@@ -16,7 +16,8 @@ from Rattle.shed_proved.crate.given use
     export-find_export-given, export-count_public_exports-given,
     export-count_public_defaults-given,
     closure-check_roots-given, closure-check_closure_edges-given,
-    closure-has_parent_witness-given, closure-check_witnesses-given
+    closure-has_parent_witness-given, closure-check_witnesses-given,
+    policy-aggregate_policy-given
 from Rattle.shed_proved.specs.Graph use
     all_below, count_in, contains, find_pos_from, find_pos,
     check_perm_rem, check_edges_list
@@ -27,6 +28,7 @@ from Rattle.shed_proved.specs.Export use
 from Rattle.shed_proved.specs.Closure use
     check_roots_list, check_closure_edges_list,
     has_parent_witness_list, check_witnesses_rem
+from Rattle.shed_proved.specs.Policy use fold_policy
 
 -- ---------------------------------------------------------------------------
 -- graph.rt
@@ -186,4 +188,40 @@ closure-check_witnesses = record {
     × (check_witnesses_rem (now.n_crates - now.c) now.n_crates now.edges.now now.roots.now now.in_closure.now now.reach_rank.now
        ≡ check_witnesses_rem now.n_crates now.n_crates now.edges.now now.roots.now now.in_closure.now now.reach_rank.now);
   loop-c-measure = λ now. now.n_crates - now.c;
+}
+
+-- ---------------------------------------------------------------------------
+-- policy.rt
+-- ---------------------------------------------------------------------------
+
+abbrev pub policy-aggregate_policy {𝓁} : policy-aggregate_policy-given {𝓁, _}
+policy-aggregate_policy = record {
+  loop-i = λ now.
+    (now.i ≤ length now.entries.now)
+    × (now.count ≡ now.i)
+    × (fold_policy (record {
+        outcome = now.outcome;
+        assumptions_mask = now.assumptions;
+        unproved_mask = now.unproved;
+        foreign_rules_mask = now.foreign_rules;
+        reason_mask = now.reasons;
+        any_unknown = now.any_unknown;
+        any_unsupported = now.any_unsupported;
+        any_refused = now.any_refused;
+        entry_count = now.count;
+        auto_approved = false;
+      }) (drop now.i now.entries.now)
+       ≡ fold_policy (record {
+        outcome = Proved;
+        assumptions_mask = 0;
+        unproved_mask = 0;
+        foreign_rules_mask = 0;
+        reason_mask = 0;
+        any_unknown = false;
+        any_unsupported = false;
+        any_refused = false;
+        entry_count = 0;
+        auto_approved = false;
+      }) now.entries.now);
+  loop-i-measure = λ now. length now.entries - now.i;
 }

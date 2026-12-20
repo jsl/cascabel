@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Proved plain-Rattle binary executing all five `shed_proved` decision kernels.
+# Reads the normalized ASCII token format `SG1 ... Z` from stdin, prints structured
+# per-check lines plus a final `VERDICT ...` line, and exits:
+#   0  all checks accepted
+#   1  one or more checks rejected or unsupported
+#   2  malformed input / I/O error
+rattle_binary(
+    name = "shed_proved_gate",
+    deps = [
+        "//tools/shed/proved:shed_proved",
+        "@rattle//library/std",
+    ],
+    visibility = ["//tools/shed/proved:__subpackages__"],
+)

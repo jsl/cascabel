@@ -1,0 +1,64 @@
+-- Loop invariants and termination measures for `shed_proved_gate` (safety and totality).
+
+from RattleGenerated.Prelude use ThisTarget, ⊤
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from native.List use length
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from Rattle.shed_proved_gate.crate.given use
+    skip_ws-given, next_u64-given, push_u64-given, run_gate-given
+
+abbrev pub skip_ws {𝓁} : skip_ws-given {𝓁, _}
+skip_ws = record {
+  loop-pos = λ now. (now.pos-initial.old ≤ now.pos.old) × (now.pos.old ≤ length now.data.now);
+  loop-pos-measure = λ now. length now.data - now.pos;
+}
+
+abbrev pub next_u64 {𝓁} : next_u64-given {𝓁, _}
+next_u64 = record {
+  loop-pos = λ now.
+    (now.pos-initial.old ≤ now.pos.old)
+    × (now.pos.old ≤ length now.data.now)
+    × (now.saw_digit ≡ true → now.pos-initial.old < now.pos.old);
+  loop-pos-measure = λ now. length now.data - now.pos;
+}
+
+abbrev pub push_u64 {𝓁} : push_u64-given {𝓁, _}
+push_u64 = record {
+  loop-v = λ now. ⊤;
+  loop-v-measure = λ now. now.v;
+  loop-i = λ now. now.i ≤ length now.digits;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub run_gate {𝓁} : run_gate-given {𝓁, _}
+run_gate = record {
+  loop-input = λ now. (now.pos ≤ length now.input.now) × (now.checks ≤ now.pos);
+  loop-input-measure = λ now. length now.input - now.pos;
+  loop-i = λ now. (now.i ≤ now.nc) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-measure = λ now. now.nc - now.i;
+  loop-i-then-tag-eq71 = λ now. (now.i ≤ now.nc) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq71-measure = λ now. now.nc - now.i;
+  loop-i-then-tag-eq71-2 = λ now. (now.i ≤ now.nc) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq71-2-measure = λ now. now.nc - now.i;
+  loop-i-then-tag-eq71-3 = λ now. (now.i ≤ now.ne) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq71-3-measure = λ now. now.ne - now.i;
+  loop-i-then-tag-eq71-4 = λ now. (now.i ≤ now.nr) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq71-4-measure = λ now. now.nr - now.i;
+  loop-i-then-tag-eq71-5 = λ now. (now.i ≤ now.no) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq71-5-measure = λ now. now.no - now.i;
+  loop-i-then-tag-eq69 = λ now. (now.i ≤ now.nc) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq69-measure = λ now. now.nc - now.i;
+  loop-i-then-tag-eq67 = λ now. (now.i ≤ now.ne) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq67-measure = λ now. now.ne - now.i;
+  loop-i-then-tag-eq67-2 = λ now. (now.i ≤ now.nr) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq67-2-measure = λ now. now.nr - now.i;
+  loop-i-then-tag-eq67-3 = λ now. (now.i ≤ now.ni) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq67-3-measure = λ now. now.ni - now.i;
+  loop-i-then-tag-eq67-4 = λ now. (now.i ≤ now.nk) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq67-4-measure = λ now. now.nk - now.i;
+  loop-i-then-tag-eq80 = λ now. (now.i ≤ now.n) × (now.pos-initial ≤ now.pos) × (now.pos ≤ length now.input.now);
+  loop-i-then-tag-eq80-measure = λ now. now.n - now.i;
+}

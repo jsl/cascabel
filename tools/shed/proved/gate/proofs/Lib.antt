@@ -1,0 +1,12 @@
+-- Proofs for `shed_proved_gate`: safety/totality of the parser and driver.
+-- All decision properties are proved in the `shed_proved` library crate.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from native.List use elements, lengths, drop_of_length-le
+
+pub ruleset default_tactic =
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, drop_of_length-le)

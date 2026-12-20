@@ -1,0 +1,59 @@
+// Evidence reuse checker (P.6).
+//
+// Checks exact equality across all 11 normalized opaque dimensions:
+//   source_id, closure_id, impl_id, impl_rev, checker_id, target_id,
+//   flags_id, rules_id, assumptions_id, policy_id, data_id.
+//
+// Proof reuse is kept strictly separate from package admission (`admitted`) and legal notice
+// status (`notices_ok`): neither grants the other. No inference is performed across compilers,
+// backends, flags, or platforms.
+//
+// Note: equality of opaque digest tokens does NOT establish semantic equivalence or that equal
+// contracts preserve runtime behavior.
+
+use crate::{CachedEvidenceRecord, EvidenceIdentity, ReuseVerdict};
+
+/// Checks whether a cached proof record may be reused for `requested`.
+#[total]
+pub fn check_reuse(cached: CachedEvidenceRecord, requested: EvidenceIdentity) -> ReuseVerdict
+    ensures { result ≡ specs.check_reuse_spec cached requested }
+{
+    if !cached.has_proof {
+        return ReuseVerdict::MissingProof;
+    }
+    let id = cached.identity;
+    if id.source_id != requested.source_id {
+        return ReuseVerdict::SourceMismatch;
+    }
+    if id.closure_id != requested.closure_id {
+        return ReuseVerdict::ClosureMismatch;
+    }
+    if id.impl_id != requested.impl_id {
+        return ReuseVerdict::ImplMismatch;
+    }
+    if id.impl_rev != requested.impl_rev {
+        return ReuseVerdict::ImplRevMismatch;
+    }
+    if id.checker_id != requested.checker_id {
+        return ReuseVerdict::CheckerMismatch;
+    }
+    if id.target_id != requested.target_id {
+        return ReuseVerdict::TargetMismatch;
+    }
+    if id.flags_id != requested.flags_id {
+        return ReuseVerdict::FlagsMismatch;
+    }
+    if id.rules_id != requested.rules_id {
+        return ReuseVerdict::RulesMismatch;
+    }
+    if id.assumptions_id != requested.assumptions_id {
+        return ReuseVerdict::AssumptionsMismatch;
+    }
+    if id.policy_id != requested.policy_id {
+        return ReuseVerdict::PolicyMismatch;
+    }
+    if id.data_id != requested.data_id {
+        return ReuseVerdict::DataMismatch;
+    }
+    ReuseVerdict::Accept
+}

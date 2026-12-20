@@ -1,0 +1,747 @@
+// Proved plain-Rattle binary gate (`shed_proved_gate`) executing all five `shed_proved` kernels.
+//
+// Input protocol on stdin (ASCII whitespace-separated unsigned integers and single-letter tags):
+//   SG1
+//   G <n_crates> <n_pkgs> <n_edges> <n_roots> <n_order>
+//     <crate_pkg>*n_crates <crate_ver>*n_crates <crate_is_public>*n_crates
+//     <dependent dependency>*n_edges <root>*n_roots <order>*n_order
+//   E <n_crates> <consumer_pkg> <consumer_ver> <target_pkg> <target_ver> <has_req> <req_exp> <chosen>
+//     <pkg ver exp is_pub is_def phys>*n_crates
+//   C <n_crates> <n_edges> <n_roots> <n_in> <n_rk>
+//     <dependent dependency>*n_edges <root>*n_roots <in_closure>*n_in <reach_rank>*n_rk
+//   R <11 cached ids> <has_proof> <admitted> <notices_ok> <11 requested ids>
+//   P <n_entries> <tier(0..5) assumptions unproved foreign_rules reason>*n_entries
+//   Z
+//
+// All validation and decision logic runs in the proved `shed_proved` library kernels.
+// Only stdin/stdout transport in `main` is `#[unconfined]`.
+
+#![targets("x86_64-linux")]
+
+use std::io;
+use shed_proved::{
+    aggregate_policy, check_closure, check_export, check_order, check_reuse,
+    CachedEvidenceRecord, ClosureVerdict, CrateRecord, Edge, EvidenceIdentity, EvidenceTier,
+    ExportRequest, ExportVerdict, GraphVerdict, PolicyEntry, PolicyVerdict, ReuseVerdict,
+    MAX_CRATES, MAX_EDGES, MAX_PACKAGES, MAX_ROOTS,
+};
+
+const INPUT_FD: u32 = 0;
+const OUTPUT_FD: u32 = 1;
+const MAX_INPUT_BYTES: usize = 1048576; // 1 MiB cap
+
+#[total]
+fn is_ws(b: u8) -> bool {
+    b == 32 || b == 10 || b == 13 || b == 9
+}
+
+#[total]
+fn skip_ws(data: &[u8], pos: &mut usize)
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+{
+    while *pos < data.len() && is_ws(data[*pos]) {
+        *pos = *pos + 1;
+    }
+}
+
+#[total]
+fn next_u64(data: &[u8], pos: &mut usize) -> Option<u64>
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+    ensures { (v : ℕ) → result ≡ Some v → pos.old < pos.new }
+{
+    skip_ws(data, pos);
+    if *pos >= data.len() {
+        return None;
+    }
+    let mut val: u64 = 0;
+    let mut saw_digit = false;
+    while *pos < data.len() {
+        let b = data[*pos];
+        if b >= 48 && b <= 57 {
+            let d = (b - 48) as u64;
+            if val > 1844674407370955161 {
+                return None;
+            }
+            if val == 1844674407370955161 && d > 5 {
+                return None;
+            }
+            val = val * 10 + d;
+            saw_digit = true;
+            *pos = *pos + 1;
+        } else if is_ws(b) {
+            break;
+        } else {
+            return None;
+        }
+    }
+    if saw_digit {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn next_u32(data: &[u8], pos: &mut usize) -> Option<u32>
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+    ensures { (v : ℕ) → result ≡ Some v → pos.old < pos.new }
+{
+    match next_u64(data, pos) {
+        Some(v) if v <= 4294967295 => Some(v as u32),
+        _ => None,
+    }
+}
+
+#[total]
+fn next_bool(data: &[u8], pos: &mut usize) -> Option<bool>
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+    ensures { (v : Bool) → result ≡ Some v → pos.old < pos.new }
+{
+    match next_u64(data, pos) {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
+}
+
+#[total]
+fn next_tier(data: &[u8], pos: &mut usize) -> Option<EvidenceTier>
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+    ensures { elim result [ Some _ ↦ pos.old < pos.new | None ↦ ⊤ ] }
+{
+    match next_u64(data, pos) {
+        Some(0) => Some(EvidenceTier::Proved),
+        Some(1) => Some(EvidenceTier::Tested),
+        Some(2) => Some(EvidenceTier::Listed),
+        Some(3) => Some(EvidenceTier::Unknown),
+        Some(4) => Some(EvidenceTier::Unsupported),
+        Some(5) => Some(EvidenceTier::Refused),
+        _ => None,
+    }
+}
+
+#[total]
+fn next_tag(data: &[u8], pos: &mut usize) -> Option<u8>
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+    ensures { (v : ℕ) → result ≡ Some v → pos.old < pos.new }
+{
+    skip_ws(data, pos);
+    if *pos >= data.len() {
+        return None;
+    }
+    let b = data[*pos];
+    *pos = *pos + 1;
+    if *pos < data.len() && !is_ws(data[*pos]) {
+        return None;
+    }
+    Some(b)
+}
+
+#[total]
+fn consume_magic(data: &[u8], pos: &mut usize) -> bool
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+{
+    skip_ws(data, pos);
+    if data.len() - *pos < 3 {
+        return false;
+    }
+    let p = *pos;
+    if data[p] != 83 || data[p + 1] != 71 || data[p + 2] != 49 {
+        // "SG1"
+        return false;
+    }
+    *pos = p + 3;
+    if *pos < data.len() && !is_ws(data[*pos]) {
+        return false;
+    }
+    true
+}
+
+#[total]
+fn push_str(out: &mut Vec<u8>, s: &[u8]) {
+    for &b in s {
+        out.push(b);
+    }
+}
+
+#[total]
+fn push_u64(out: &mut Vec<u8>, mut v: u64) {
+    if v == 0 {
+        out.push(48);
+        return;
+    }
+    let mut digits: Vec<u8> = Vec::new();
+    while v > 0 {
+        digits.push((48 + (v % 10)) as u8);
+        v = v / 10;
+    }
+    let mut i = digits.len();
+    while i > 0 {
+        i = i - 1;
+        out.push(digits[i]);
+    }
+}
+
+#[total]
+fn graph_verdict_name(v: GraphVerdict) -> &'static [u8] {
+    match v {
+        GraphVerdict::Accept => b"Accept",
+        GraphVerdict::Unsupported => b"Unsupported",
+        GraphVerdict::EmptyGraph => b"EmptyGraph",
+        GraphVerdict::InvalidNodeCount => b"InvalidNodeCount",
+        GraphVerdict::BadPackageId => b"BadPackageId",
+        GraphVerdict::BadRootIndex => b"BadRootIndex",
+        GraphVerdict::BadOrderLength => b"BadOrderLength",
+        GraphVerdict::OrderOutOfBounds => b"OrderOutOfBounds",
+        GraphVerdict::DuplicateInOrder => b"DuplicateInOrder",
+        GraphVerdict::MissingFromOrder => b"MissingFromOrder",
+        GraphVerdict::EdgeOutOfBounds => b"EdgeOutOfBounds",
+        GraphVerdict::SelfEdge => b"SelfEdge",
+        GraphVerdict::OrderViolation => b"OrderViolation",
+    }
+}
+
+#[total]
+fn export_verdict_name(v: ExportVerdict) -> &'static [u8] {
+    match v {
+        ExportVerdict::Accept => b"Accept",
+        ExportVerdict::Unsupported => b"Unsupported",
+        ExportVerdict::EmptyCrates => b"EmptyCrates",
+        ExportVerdict::DuplicatePhysicalCrateName => b"DuplicatePhysicalCrateName",
+        ExportVerdict::DuplicateExport => b"DuplicateExport",
+        ExportVerdict::InvalidChoiceIndex => b"InvalidChoiceIndex",
+        ExportVerdict::WrongTargetPackageOrVersion => b"WrongTargetPackageOrVersion",
+        ExportVerdict::PrivateExportRefused => b"PrivateExportRefused",
+        ExportVerdict::MissingExport => b"MissingExport",
+        ExportVerdict::NoDefaultExport => b"NoDefaultExport",
+        ExportVerdict::AmbiguousExport => b"AmbiguousExport",
+        ExportVerdict::ChosenMismatch => b"ChosenMismatch",
+    }
+}
+
+#[total]
+fn closure_verdict_name(v: ClosureVerdict) -> &'static [u8] {
+    match v {
+        ClosureVerdict::Accept => b"Accept",
+        ClosureVerdict::Unsupported => b"Unsupported",
+        ClosureVerdict::EmptyGraph => b"EmptyGraph",
+        ClosureVerdict::BadLength => b"BadLength",
+        ClosureVerdict::RootOutOfBounds => b"RootOutOfBounds",
+        ClosureVerdict::EdgeOutOfBounds => b"EdgeOutOfBounds",
+        ClosureVerdict::RootNotInClosure => b"RootNotInClosure",
+        ClosureVerdict::RootRankNonZero => b"RootRankNonZero",
+        ClosureVerdict::MissingTransitiveDep => b"MissingTransitiveDep",
+        ClosureVerdict::MissingWitness => b"MissingWitness",
+    }
+}
+
+#[total]
+fn reuse_verdict_name(v: ReuseVerdict) -> &'static [u8] {
+    match v {
+        ReuseVerdict::Accept => b"Accept",
+        ReuseVerdict::MissingProof => b"MissingProof",
+        ReuseVerdict::SourceMismatch => b"SourceMismatch",
+        ReuseVerdict::ClosureMismatch => b"ClosureMismatch",
+        ReuseVerdict::ImplMismatch => b"ImplMismatch",
+        ReuseVerdict::ImplRevMismatch => b"ImplRevMismatch",
+        ReuseVerdict::CheckerMismatch => b"CheckerMismatch",
+        ReuseVerdict::TargetMismatch => b"TargetMismatch",
+        ReuseVerdict::FlagsMismatch => b"FlagsMismatch",
+        ReuseVerdict::RulesMismatch => b"RulesMismatch",
+        ReuseVerdict::AssumptionsMismatch => b"AssumptionsMismatch",
+        ReuseVerdict::PolicyMismatch => b"PolicyMismatch",
+        ReuseVerdict::DataMismatch => b"DataMismatch",
+    }
+}
+
+#[total]
+fn tier_name(t: EvidenceTier) -> &'static [u8] {
+    match t {
+        EvidenceTier::Proved => b"Proved",
+        EvidenceTier::Tested => b"Tested",
+        EvidenceTier::Listed => b"Listed",
+        EvidenceTier::Unknown => b"Unknown",
+        EvidenceTier::Unsupported => b"Unsupported",
+        EvidenceTier::Refused => b"Refused",
+    }
+}
+
+#[total]
+fn parse_identity(data: &[u8], pos: &mut usize) -> Option<EvidenceIdentity>
+    requires { pos.old ≤ length data.now }
+    ensures { pos.old ≤ pos.new × pos.new ≤ length data.now }
+    ensures { elim result [ Some _ ↦ pos.old < pos.new | None ↦ ⊤ ] }
+{
+    let source_id = next_u32(data, pos)?;
+    let closure_id = next_u32(data, pos)?;
+    let impl_id = next_u32(data, pos)?;
+    let impl_rev = next_u32(data, pos)?;
+    let checker_id = next_u32(data, pos)?;
+    let target_id = next_u32(data, pos)?;
+    let flags_id = next_u32(data, pos)?;
+    let rules_id = next_u32(data, pos)?;
+    let assumptions_id = next_u32(data, pos)?;
+    let policy_id = next_u32(data, pos)?;
+    let data_id = next_u32(data, pos)?;
+    Some(EvidenceIdentity {
+        source_id,
+        closure_id,
+        impl_id,
+        impl_rev,
+        checker_id,
+        target_id,
+        flags_id,
+        rules_id,
+        assumptions_id,
+        policy_id,
+        data_id,
+    })
+}
+
+/// Runs all checks encoded in `input`, appending structured lines to `out`.
+/// Returns exit code: 0 = accept, 1 = reject/unsupported, 2 = parse error.
+#[total]
+fn run_gate(input: &[u8], out: &mut Vec<u8>) -> u8 {
+    let mut pos: usize = 0;
+    if !consume_magic(input, &mut pos) {
+        push_str(out, b"VERDICT PARSE_ERROR reason=BadMagic\n");
+        return 2;
+    }
+
+    let mut checks: u64 = 0;
+    let mut any_reject = false;
+    let mut saw_end = false;
+    let mut first_reason: &'static [u8] = b"None";
+
+    loop {
+        let Some(tag) = next_tag(input, &mut pos) else {
+            push_str(out, b"VERDICT PARSE_ERROR reason=MissingEnd\n");
+            return 2;
+        };
+        if tag == 90 {
+            // 'Z'
+            saw_end = true;
+            break;
+        }
+        if tag == 71 {
+            // 'G' — graph order check
+            let (Some(nc), Some(np), Some(ne), Some(nr), Some(no)) = (
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+            ) else {
+                push_str(out, b"VERDICT PARSE_ERROR reason=BadGraphHeader\n");
+                return 2;
+            };
+            if nc > MAX_CRATES || np > MAX_PACKAGES || ne > MAX_EDGES || nr > MAX_ROOTS || no > MAX_CRATES {
+                push_str(out, b"ORDER REJECT Unsupported\n");
+                push_str(out, b"VERDICT REJECT reason=Unsupported\n");
+                return 1;
+            }
+            let mut crate_pkg: Vec<u32> = Vec::new();
+            let mut crate_ver: Vec<u32> = Vec::new();
+            let mut crate_pub: Vec<bool> = Vec::new();
+            let mut edges: Vec<Edge> = Vec::new();
+            let mut roots: Vec<u32> = Vec::new();
+            let mut order: Vec<u32> = Vec::new();
+
+            let mut i: u32 = 0;
+            while i < nc {
+                let Some(v) = next_u32(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadCratePkg\n");
+                    return 2;
+                };
+                crate_pkg.push(v);
+                i = i + 1;
+            }
+            i = 0;
+            while i < nc {
+                let Some(v) = next_u32(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadCrateVer\n");
+                    return 2;
+                };
+                crate_ver.push(v);
+                i = i + 1;
+            }
+            i = 0;
+            while i < nc {
+                let Some(v) = next_bool(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadCratePub\n");
+                    return 2;
+                };
+                crate_pub.push(v);
+                i = i + 1;
+            }
+            i = 0;
+            while i < ne {
+                let (Some(d1), Some(d2)) = (next_u32(input, &mut pos), next_u32(input, &mut pos)) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadEdge\n");
+                    return 2;
+                };
+                edges.push(Edge { dependent: d1, dependency: d2 });
+                i = i + 1;
+            }
+            i = 0;
+            while i < nr {
+                let Some(r) = next_u32(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadRoot\n");
+                    return 2;
+                };
+                roots.push(r);
+                i = i + 1;
+            }
+            i = 0;
+            while i < no {
+                let Some(o) = next_u32(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadOrder\n");
+                    return 2;
+                };
+                order.push(o);
+                i = i + 1;
+            }
+
+            let v = check_order(
+                nc,
+                np,
+                crate_pkg.as_slice(),
+                crate_ver.as_slice(),
+                crate_pub.as_slice(),
+                edges.as_slice(),
+                roots.as_slice(),
+                order.as_slice(),
+            );
+            let name = graph_verdict_name(v);
+            match v {
+                GraphVerdict::Accept => push_str(out, b"ORDER ACCEPT\n"),
+                _ => {
+                    push_str(out, b"ORDER REJECT ");
+                    push_str(out, name);
+                    push_str(out, b"\n");
+                    if !any_reject {
+                        first_reason = name;
+                    }
+                    any_reject = true;
+                }
+            }
+            checks = checks + 1;
+        } else if tag == 69 {
+            // 'E' — export resolution check
+            let (Some(nc), Some(cp), Some(cv), Some(tp), Some(tv), Some(hr), Some(re), Some(ch)) = (
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_bool(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+            ) else {
+                push_str(out, b"VERDICT PARSE_ERROR reason=BadExportHeader\n");
+                return 2;
+            };
+            if nc > MAX_CRATES {
+                push_str(out, b"EXPORT REJECT Unsupported\n");
+                push_str(out, b"VERDICT REJECT reason=Unsupported\n");
+                return 1;
+            }
+            let mut crates: Vec<CrateRecord> = Vec::new();
+            let mut i: u32 = 0;
+            while i < nc {
+                let (Some(pkg), Some(ver), Some(exp), Some(is_pub), Some(is_def), Some(phys)) = (
+                    next_u32(input, &mut pos),
+                    next_u32(input, &mut pos),
+                    next_u32(input, &mut pos),
+                    next_bool(input, &mut pos),
+                    next_bool(input, &mut pos),
+                    next_u32(input, &mut pos),
+                ) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadCrateRecord\n");
+                    return 2;
+                };
+                crates.push(CrateRecord {
+                    package_id: pkg,
+                    version_id: ver,
+                    export_name_id: exp,
+                    is_public: is_pub,
+                    is_default_export: is_def,
+                    physical_crate_name_id: phys,
+                });
+                i = i + 1;
+            }
+            let req = ExportRequest {
+                consumer_pkg: cp,
+                consumer_ver: cv,
+                target_pkg: tp,
+                target_ver: tv,
+                has_requested_export: hr,
+                requested_export_id: re,
+            };
+            let v = check_export(crates.as_slice(), req, ch);
+            let name = export_verdict_name(v);
+            match v {
+                ExportVerdict::Accept => push_str(out, b"EXPORT ACCEPT\n"),
+                _ => {
+                    push_str(out, b"EXPORT REJECT ");
+                    push_str(out, name);
+                    push_str(out, b"\n");
+                    if !any_reject {
+                        first_reason = name;
+                    }
+                    any_reject = true;
+                }
+            }
+            checks = checks + 1;
+        } else if tag == 67 {
+            // 'C' — transitive closure check
+            let (Some(nc), Some(ne), Some(nr), Some(ni), Some(nk)) = (
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+                next_u32(input, &mut pos),
+            ) else {
+                push_str(out, b"VERDICT PARSE_ERROR reason=BadClosureHeader\n");
+                return 2;
+            };
+            if nc > MAX_CRATES || ne > MAX_EDGES || nr > MAX_ROOTS || ni > MAX_CRATES || nk > MAX_CRATES {
+                push_str(out, b"CLOSURE REJECT Unsupported\n");
+                push_str(out, b"VERDICT REJECT reason=Unsupported\n");
+                return 1;
+            }
+            let mut edges: Vec<Edge> = Vec::new();
+            let mut roots: Vec<u32> = Vec::new();
+            let mut in_closure: Vec<bool> = Vec::new();
+            let mut reach_rank: Vec<u32> = Vec::new();
+
+            let mut i: u32 = 0;
+            while i < ne {
+                let (Some(d1), Some(d2)) = (next_u32(input, &mut pos), next_u32(input, &mut pos)) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadClosureEdge\n");
+                    return 2;
+                };
+                edges.push(Edge { dependent: d1, dependency: d2 });
+                i = i + 1;
+            }
+            i = 0;
+            while i < nr {
+                let Some(r) = next_u32(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadClosureRoot\n");
+                    return 2;
+                };
+                roots.push(r);
+                i = i + 1;
+            }
+            i = 0;
+            while i < ni {
+                let Some(b) = next_bool(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadClosureFlag\n");
+                    return 2;
+                };
+                in_closure.push(b);
+                i = i + 1;
+            }
+            i = 0;
+            while i < nk {
+                let Some(r) = next_u32(input, &mut pos) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadClosureRank\n");
+                    return 2;
+                };
+                reach_rank.push(r);
+                i = i + 1;
+            }
+            let v = check_closure(nc, edges.as_slice(), roots.as_slice(), in_closure.as_slice(), reach_rank.as_slice());
+            let name = closure_verdict_name(v);
+            match v {
+                ClosureVerdict::Accept => push_str(out, b"CLOSURE ACCEPT\n"),
+                _ => {
+                    push_str(out, b"CLOSURE REJECT ");
+                    push_str(out, name);
+                    push_str(out, b"\n");
+                    if !any_reject {
+                        first_reason = name;
+                    }
+                    any_reject = true;
+                }
+            }
+            checks = checks + 1;
+        } else if tag == 82 {
+            // 'R' — evidence reuse check
+            let (Some(cid), Some(hp), Some(adm), Some(notc), Some(rid)) = (
+                parse_identity(input, &mut pos),
+                next_bool(input, &mut pos),
+                next_bool(input, &mut pos),
+                next_bool(input, &mut pos),
+                parse_identity(input, &mut pos),
+            ) else {
+                push_str(out, b"VERDICT PARSE_ERROR reason=BadReuseRecord\n");
+                return 2;
+            };
+            let cached = CachedEvidenceRecord {
+                identity: cid,
+                has_proof: hp,
+                admitted: adm,
+                notices_ok: notc,
+            };
+            let v = check_reuse(cached, rid);
+            let name = reuse_verdict_name(v);
+            match v {
+                ReuseVerdict::Accept => push_str(out, b"REUSE ACCEPT\n"),
+                _ => {
+                    push_str(out, b"REUSE REJECT ");
+                    push_str(out, name);
+                    push_str(out, b"\n");
+                    if !any_reject {
+                        first_reason = name;
+                    }
+                    any_reject = true;
+                }
+            }
+            checks = checks + 1;
+        } else if tag == 80 {
+            // 'P' — policy aggregation
+            let Some(n) = next_u32(input, &mut pos) else {
+                push_str(out, b"VERDICT PARSE_ERROR reason=BadPolicyHeader\n");
+                return 2;
+            };
+            if n > MAX_CRATES {
+                push_str(out, b"POLICY REJECT UnsupportedBound\n");
+                push_str(out, b"VERDICT REJECT reason=UnsupportedBound\n");
+                return 1;
+            }
+            let mut entries: Vec<PolicyEntry> = Vec::new();
+            let mut i: u32 = 0;
+            while i < n {
+                let (Some(tier), Some(a), Some(u), Some(f), Some(r)) = (
+                    next_tier(input, &mut pos),
+                    next_u64(input, &mut pos),
+                    next_u64(input, &mut pos),
+                    next_u64(input, &mut pos),
+                    next_u64(input, &mut pos),
+                ) else {
+                    push_str(out, b"VERDICT PARSE_ERROR reason=BadPolicyEntry\n");
+                    return 2;
+                };
+                entries.push(PolicyEntry {
+                    tier,
+                    assumptions_mask: a,
+                    unproved_mask: u,
+                    foreign_rules_mask: f,
+                    reason_mask: r,
+                });
+                i = i + 1;
+            }
+            match aggregate_policy(entries.as_slice()) {
+                PolicyVerdict::UnsupportedBound => {
+                    push_str(out, b"POLICY REJECT UnsupportedBound\n");
+                    if !any_reject {
+                        first_reason = b"UnsupportedBound";
+                    }
+                    any_reject = true;
+                }
+                PolicyVerdict::EmptyClosure => {
+                    push_str(out, b"POLICY REJECT EmptyClosure\n");
+                    if !any_reject {
+                        first_reason = b"EmptyClosure";
+                    }
+                    any_reject = true;
+                }
+                PolicyVerdict::Ok(s) => {
+                    push_str(out, b"POLICY OK ");
+                    push_str(out, tier_name(s.outcome));
+                    push_str(out, b" ");
+                    push_u64(out, s.assumptions_mask);
+                    push_str(out, b" ");
+                    push_u64(out, s.unproved_mask);
+                    push_str(out, b" ");
+                    push_u64(out, s.foreign_rules_mask);
+                    push_str(out, b" ");
+                    push_u64(out, s.reason_mask);
+                    push_str(out, if s.any_unknown { b" 1 " } else { b" 0 " });
+                    push_str(out, if s.any_unsupported { b"1 " } else { b"0 " });
+                    push_str(out, if s.any_refused { b"1 " } else { b"0 " });
+                    push_u64(out, s.entry_count as u64);
+                    push_str(out, if s.auto_approved { b" 1\n" } else { b" 0\n" });
+                    if s.any_refused || s.any_unsupported || s.any_unknown {
+                        if !any_reject {
+                            first_reason = tier_name(s.outcome);
+                        }
+                        any_reject = true;
+                    }
+                }
+            }
+            checks = checks + 1;
+        } else {
+            push_str(out, b"VERDICT PARSE_ERROR reason=UnknownTag\n");
+            return 2;
+        }
+    }
+
+    skip_ws(input, &mut pos);
+    if !saw_end || pos != input.len() {
+        push_str(out, b"VERDICT PARSE_ERROR reason=TrailingData\n");
+        return 2;
+    }
+    if checks == 0 {
+        push_str(out, b"VERDICT REJECT reason=NoChecks\n");
+        return 1;
+    }
+    if any_reject {
+        push_str(out, b"VERDICT REJECT reason=");
+        push_str(out, first_reason);
+        push_str(out, b"\n");
+        return 1;
+    }
+    push_str(out, b"VERDICT ACCEPT checks=");
+    push_u64(out, checks);
+    push_str(out, b"\n");
+    0
+}
+
+#[unconfined]
+fn write_all(mut bytes: &[u8]) {
+    while bytes.len() > 0 {
+        match io::write(OUTPUT_FD, bytes) {
+            Ok(0) => return,
+            Ok(n) => bytes = bytes.split_at(n).1,
+            Err(_) => return,
+        }
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut input: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match io::read(INPUT_FD, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if input.len() + n > MAX_INPUT_BYTES {
+                    write_all(b"VERDICT PARSE_ERROR reason=InputTooLarge\n");
+                    return 2;
+                }
+                let slice = buf.split_at(n).0;
+                for &b in slice {
+                    input.push(b);
+                }
+            }
+            Err(_) => {
+                write_all(b"VERDICT PARSE_ERROR reason=ReadError\n");
+                return 2;
+            }
+        }
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let code = run_gate(input.as_slice(), &mut out);
+    write_all(out.as_slice());
+    code
+}

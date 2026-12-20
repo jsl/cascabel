@@ -16,10 +16,14 @@
 pub mod graph;
 pub mod export;
 pub mod closure;
+pub mod reuse;
+pub mod policy;
 
 pub use graph::{check_order, contains_u32, count_in_u32, find_pos};
 pub use export::check_export;
 pub use closure::check_closure;
+pub use reuse::check_reuse;
+pub use policy::aggregate_policy;
 
 /// Maximum number of crates in a normalized graph or export table.
 pub const MAX_CRATES: u32 = 256;
@@ -107,4 +111,94 @@ pub enum ClosureVerdict {
     RootRankNonZero,
     MissingTransitiveDep,
     MissingWitness,
+}
+
+/// Normalized 11-dimension opaque evidence identity for `reuse::check_reuse`.
+/// Equality of opaque tokens does NOT establish semantic equivalence or behavior preservation.
+#[derive(Drop, Clone, Copy)]
+pub struct EvidenceIdentity {
+    pub source_id: u32,
+    pub closure_id: u32,
+    pub impl_id: u32,
+    pub impl_rev: u32,
+    pub checker_id: u32,
+    pub target_id: u32,
+    pub flags_id: u32,
+    pub rules_id: u32,
+    pub assumptions_id: u32,
+    pub policy_id: u32,
+    pub data_id: u32,
+}
+
+/// Cached evidence record keeping proof reuse strictly separate from admission and legal notices.
+#[derive(Drop, Clone, Copy)]
+pub struct CachedEvidenceRecord {
+    pub identity: EvidenceIdentity,
+    pub has_proof: bool,
+    pub admitted: bool,
+    pub notices_ok: bool,
+}
+
+/// Verdict returned by the evidence reuse checker (`reuse::check_reuse`).
+#[derive(Drop, Clone, Copy)]
+pub enum ReuseVerdict {
+    Accept,
+    MissingProof,
+    SourceMismatch,
+    ClosureMismatch,
+    ImplMismatch,
+    ImplRevMismatch,
+    CheckerMismatch,
+    TargetMismatch,
+    FlagsMismatch,
+    RulesMismatch,
+    AssumptionsMismatch,
+    PolicyMismatch,
+    DataMismatch,
+}
+
+/// Evidence outcome vocabulary preserving existing Listed / Tested / Proved tiers plus
+/// explicit Unknown, Unsupported, and Refused states.
+/// Policy aggregation is diagnostic only and never mutates or auto-grants a human review tier.
+#[derive(Drop, Clone, Copy)]
+pub enum EvidenceTier {
+    Proved,
+    Tested,
+    Listed,
+    Unknown,
+    Unsupported,
+    Refused,
+}
+
+/// Per-crate policy record aggregated over a dependency closure.
+#[derive(Drop, Clone, Copy)]
+pub struct PolicyEntry {
+    pub tier: EvidenceTier,
+    pub assumptions_mask: u64,
+    pub unproved_mask: u64,
+    pub foreign_rules_mask: u64,
+    pub reason_mask: u64,
+}
+
+/// Aggregated policy summary (never authorizes publication or alters human review tiers).
+#[derive(Drop, Clone, Copy)]
+pub struct PolicySummary {
+    pub outcome: EvidenceTier,
+    pub assumptions_mask: u64,
+    pub unproved_mask: u64,
+    pub foreign_rules_mask: u64,
+    pub reason_mask: u64,
+    pub any_unknown: bool,
+    pub any_unsupported: bool,
+    pub any_refused: bool,
+    pub entry_count: u32,
+    pub auto_approved: bool,
+}
+
+/// Verdict returned by `policy::aggregate_policy`.
+#[derive(Drop, Clone, Copy)]
+pub enum PolicyVerdict {
+    Ok(PolicySummary),
+    UnsupportedBound,
+    EmptyClosure,
 }
