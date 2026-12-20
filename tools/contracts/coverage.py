@@ -416,7 +416,63 @@ def scan_crate(
         == reachable_canonical_total
     )
 
-    completeness = disc.scan_completeness
+    unknown_exports_dicts = sorted(
+        (u.to_dict() for u in disc.unknown_exports),
+        key=lambda d: (d["kind"], d["path"], d["file"], d["line"]),
+    )
+    incomplete_reasons = sorted(set(disc.incomplete_reasons))
+    unresolved_count = bucket_counts["unresolved"]
+    if unresolved_count > 0:
+        reason = f"unresolved_functions:{unresolved_count}"
+        if reason not in incomplete_reasons:
+            incomplete_reasons.append(reason)
+    if rust_dialect_total > 0:
+        reason = f"rust_dialect_functions_unproved:{rust_dialect_total}"
+        if reason not in incomplete_reasons:
+            incomplete_reasons.append(reason)
+    incomplete_reasons = sorted(set(incomplete_reasons))
+
+    reconciliation_status = (disc.reconciliation or {}).get("status")
+    interface_mismatch = reconciliation_status == "mismatch"
+
+    disc_enum = disc.enumeration_completeness or disc.scan_completeness
+    if disc_enum == "unavailable":
+        enumeration_completeness = "unavailable"
+    elif (
+        disc_enum != "complete"
+        or disc.unknown_exports
+        or disc.incomplete_reasons
+        or interface_mismatch
+    ):
+        enumeration_completeness = "incomplete"
+    else:
+        enumeration_completeness = "complete"
+
+    if enumeration_completeness == "unavailable":
+        classification_completeness = "unavailable"
+    elif reachable_canonical_total > 0 and unresolved_count == reachable_canonical_total:
+        classification_completeness = "unavailable"
+    elif unresolved_count > 0:
+        classification_completeness = "incomplete"
+    elif enumeration_completeness != "complete":
+        classification_completeness = "incomplete"
+    else:
+        classification_completeness = "complete"
+
+    if enumeration_completeness == "unavailable" or classification_completeness == "unavailable":
+        completeness = "unavailable"
+    elif (
+        enumeration_completeness != "complete"
+        or classification_completeness != "complete"
+        or unresolved_count > 0
+        or unknown_exports_dicts
+        or incomplete_reasons
+        or interface_mismatch
+    ):
+        completeness = "incomplete"
+    else:
+        completeness = "complete"
+
     known_denominators = completeness == "complete"
     known_empty_api = known_denominators and reachable_canonical_total == 0
 
@@ -428,11 +484,6 @@ def scan_crate(
     if not ev_id:
         ev_payload = f"{pkg_name}|{crate_name}|{release}|{target}|{src_sha}|{lock_sha or 'none'}"
         ev_id = "sha256:" + hashlib.sha256(ev_payload.encode("utf-8")).hexdigest()[:16]
-
-    unknown_exports_dicts = sorted(
-        (u.to_dict() for u in disc.unknown_exports),
-        key=lambda d: (d["kind"], d["path"], d["file"], d["line"]),
-    )
 
     return {
         "schema": SCHEMA_VERSION,
@@ -447,10 +498,12 @@ def scan_crate(
         "lock_sha256": lock_sha,
         "legacy_lock_path": lock_rel,
         "legacy_lock_status": lock_status,
+        "enumeration_completeness": enumeration_completeness,
+        "classification_completeness": classification_completeness,
         "scan_completeness": completeness,
         "known_denominators": known_denominators,
         "known_empty_api": known_empty_api,
-        "incomplete_reasons": sorted(set(disc.incomplete_reasons)),
+        "incomplete_reasons": incomplete_reasons,
         "unknown_exports": unknown_exports_dicts,
         "compiler_reconciliation": disc.reconciliation,
         "build_trust": {
@@ -960,6 +1013,8 @@ def diff_inventories(
             "release": base.get("release"),
             "target": base.get("target"),
             "evidence_identity": base.get("evidence_identity"),
+            "enumeration_completeness": base.get("enumeration_completeness", base.get("scan_completeness")),
+            "classification_completeness": base.get("classification_completeness", base.get("scan_completeness")),
             "scan_completeness": base.get("scan_completeness"),
             "counts": base.get("counts"),
         },
@@ -969,6 +1024,8 @@ def diff_inventories(
             "release": candidate.get("release"),
             "target": candidate.get("target"),
             "evidence_identity": candidate.get("evidence_identity"),
+            "enumeration_completeness": candidate.get("enumeration_completeness", candidate.get("scan_completeness")),
+            "classification_completeness": candidate.get("classification_completeness", candidate.get("scan_completeness")),
             "scan_completeness": candidate.get("scan_completeness"),
             "counts": candidate.get("counts"),
         },
@@ -1007,9 +1064,12 @@ def diff_inventories(
 
 def render_inventory_text(inv: dict) -> str:
     c = inv["counts"]
+    enum_c = inv.get("enumeration_completeness", inv["scan_completeness"])
+    class_c = inv.get("classification_completeness", inv["scan_completeness"])
     lines = [
         f"crate={inv['crate']} package={inv['package']} release={inv['release']} target={inv['target']}",
         f"implementation={inv['implementation']} scan_completeness={inv['scan_completeness']} "
+        f"enumeration_completeness={enum_c} classification_completeness={class_c} "
         f"known_denominators={inv['known_denominators']} known_empty_api={inv['known_empty_api']}",
         f"reachable_canonical_total={c['reachable_canonical_total']} "
         f"(ensures_present={c['ensures_present']}, requires_only={c['requires_only']}, "
@@ -1024,6 +1084,8 @@ def render_inventory_text(inv: dict) -> str:
 
 def render_inventory_md(inv: dict) -> str:
     c = inv["counts"]
+    enum_c = inv.get("enumeration_completeness", inv["scan_completeness"])
+    class_c = inv.get("classification_completeness", inv["scan_completeness"])
     lines = [
         f"# Contract coverage inventory: `{inv['crate']}`",
         "",
@@ -1032,7 +1094,7 @@ def render_inventory_md(inv: dict) -> str:
         f"| Schema | `{inv['schema']}` |",
         f"| Package / Crate / Release | `{inv['package']}` / `{inv['crate']}` / `{inv['release']}` |",
         f"| Implementation / Target | `{inv['implementation']}` / `{inv['target']}` |",
-        f"| Scan completeness | `{inv['scan_completeness']}` (known denominators: `{inv['known_denominators']}`) |",
+        f"| Scan completeness | `{inv['scan_completeness']}` (enumeration: `{enum_c}`, classification: `{class_c}`, known denominators: `{inv['known_denominators']}`) |",
         f"| Reachable canonical functions | {c['reachable_canonical_total']} |",
         f"| `ensures_present` / `requires_only` / `neither` / `unresolved` | {c['ensures_present']} / {c['requires_only']} / {c['neither']} / {c['unresolved']} |",
         f"| Defined public total / unreachable | {c['defined_public_total']} / {c['defined_public_not_reachable']} |",

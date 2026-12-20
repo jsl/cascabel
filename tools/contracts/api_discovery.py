@@ -568,6 +568,7 @@ class DiscoveryResult:
     cfg_unknowns: list[dict]
     cycle_notes: list[str]
     scan_completeness: str       # complete | incomplete | unavailable
+    enumeration_completeness: str = ""  # complete | incomplete | unavailable
     reconciliation: dict = field(default_factory=dict)
 
     def rel(self, path: str) -> str:
@@ -652,6 +653,7 @@ class ApiDiscoverer:
                 cfg_unknowns=self.cfg_unknowns,
                 cycle_notes=self.cycle_notes,
                 scan_completeness="unavailable",
+                enumeration_completeness="unavailable",
             )
 
         self._read_file(root, (), True)
@@ -679,6 +681,7 @@ class ApiDiscoverer:
             cfg_unknowns=self.cfg_unknowns,
             cycle_notes=self.cycle_notes,
             scan_completeness=completeness,
+            enumeration_completeness=completeness,
         )
 
     def _read_file(self, path: str, mod_path: tuple[str, ...], declared_pub: bool):
@@ -1852,18 +1855,28 @@ def reconcile_with_interface(result: DiscoveryResult, interface_path: str | None
     missing_from_source = sorted(compiler_exports - source_root_exports)
     missing_from_compiler = sorted(source_root_exports - compiler_exports)
 
-    if missing_from_source:
+    if missing_from_source or missing_from_compiler:
         for ename in missing_from_source:
+            reason = f"missing_from_source:{ename}"
             result.unknown_exports.append(UnknownExport(
                 "interface_mismatch", ename, os.path.basename(interface_path), 0,
-                f"compiler interface exports `{ename}` which source discovery did not find",
+                f"{reason}: compiler interface exports `{ename}` which source discovery did not find",
             ))
-        if "compiler interface reports exports missing from source discovery" not in result.incomplete_reasons:
-            result.incomplete_reasons.append("compiler interface reports exports missing from source discovery")
-            result.incomplete_reasons.sort()
-        result.scan_completeness = "incomplete"
-        status = "mismatch"
-    elif missing_from_compiler:
+            if reason not in result.incomplete_reasons:
+                result.incomplete_reasons.append(reason)
+        for ename in missing_from_compiler:
+            reason = f"compiler_interface_disagreement:missing_from_compiler:{ename}"
+            result.unknown_exports.append(UnknownExport(
+                "interface_mismatch", ename, os.path.basename(interface_path), 0,
+                f"{reason}: source discovery exports `{ename}` which compiler interface omitted",
+            ))
+            if reason not in result.incomplete_reasons:
+                result.incomplete_reasons.append(reason)
+        result.incomplete_reasons.sort()
+        if result.enumeration_completeness != "unavailable":
+            result.enumeration_completeness = "incomplete"
+        if result.scan_completeness != "unavailable":
+            result.scan_completeness = "incomplete"
         status = "mismatch"
     else:
         status = "reconciled"

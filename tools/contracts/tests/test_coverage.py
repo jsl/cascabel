@@ -409,12 +409,54 @@ class ApiDiscoveryTest(unittest.TestCase):
         _write(c, "src/lib.rs", "pub fn rs_fn(x: u8) -> u8 { x }\n")
         inv = coverage.scan_crate(c)
         self.assertEqual(inv["implementation"], "rust-dialect")
+        self.assertEqual(inv["enumeration_completeness"], "complete")
+        self.assertEqual(inv["classification_completeness"], "unavailable")
+        self.assertEqual(inv["scan_completeness"], "unavailable")
+        self.assertFalse(inv["known_denominators"])
+        self.assertFalse(inv["known_empty_api"])
+        self.assertIn("unresolved_functions:1", inv["incomplete_reasons"])
+        self.assertIn("rust_dialect_functions_unproved:1", inv["incomplete_reasons"])
         fn = _fn_map(inv)["rs_fn"]
         self.assertEqual(fn["bucket"], "unresolved")
         self.assertEqual(fn["functional_evidence"], "unavailable")
         self.assertEqual(fn["proof_status"], "unavailable")
         self.assertIn("rust-dialect", fn["explicit_trust"])
         self.assertIn("rust-dialect", fn["exclusions"])
+
+    def test_mixed_crate_with_unresolved_separates_enumeration_from_classification(self):
+        c = os.path.join(self.tmp, "mixed_crate")
+        _write(
+            c,
+            "src/lib.rt",
+            (
+                "mod rust_part;\n"
+                "pub use rust_part::rs_helper;\n"
+                "pub fn rt_with_ens(x: u8) -> u8 ensures { result ≡ x } { x }\n"
+                "pub fn rt_plain(x: u8) -> u8 { x }\n"
+            ),
+        )
+        _write(c, "src/rust_part.rs", "pub fn rs_helper(x: u8) -> u8 { x }\n")
+        inv = coverage.scan_crate(c)
+        self.assertEqual(inv["implementation"], "mixed")
+        self.assertEqual(inv["enumeration_completeness"], "complete")
+        self.assertEqual(inv["classification_completeness"], "incomplete")
+        self.assertEqual(inv["scan_completeness"], "incomplete")
+        self.assertFalse(inv["known_denominators"])
+        self.assertFalse(inv["known_empty_api"])
+        self.assertEqual(inv["counts"]["reachable_canonical_total"], 3)
+        self.assertEqual(inv["counts"]["ensures_present"], 1)
+        self.assertEqual(inv["counts"]["neither"], 1)
+        self.assertEqual(inv["counts"]["unresolved"], 1)
+        self.assertIn("unresolved_functions:1", inv["incomplete_reasons"])
+        self.assertIn("rust_dialect_functions_unproved:1", inv["incomplete_reasons"])
+        # Ensures presence never implies proof
+        fns = _fn_map(inv)
+        self.assertNotEqual(fns["rt_with_ens"]["proof_status"], "proved")
+        self.assertEqual(fns["rt_with_ens"]["proof_status"], "unavailable")
+        rendered = coverage.render_inventory_text(inv)
+        self.assertIn("enumeration_completeness=complete", rendered)
+        self.assertIn("classification_completeness=incomplete", rendered)
+        self.assertIn("scan_completeness=incomplete", rendered)
 
     def test_compiler_interface_reconciliation_detects_missing_from_source(self):
         c = os.path.join(self.tmp, "reconcile")
@@ -425,8 +467,65 @@ class ApiDiscoveryTest(unittest.TestCase):
         inv = coverage.scan_crate(c, interface_path=meta)
         self.assertEqual(inv["compiler_reconciliation"]["status"], "mismatch")
         self.assertEqual(inv["compiler_reconciliation"]["missing_from_source"], ["macro_generated"])
+        self.assertEqual(inv["compiler_reconciliation"]["missing_from_compiler"], [])
+        self.assertEqual(inv["enumeration_completeness"], "incomplete")
+        self.assertEqual(inv["classification_completeness"], "incomplete")
         self.assertEqual(inv["scan_completeness"], "incomplete")
-        self.assertTrue(any(u["kind"] == "interface_mismatch" for u in inv["unknown_exports"]))
+        self.assertFalse(inv["known_denominators"])
+        self.assertFalse(inv["known_empty_api"])
+        self.assertIn("missing_from_source:macro_generated", inv["incomplete_reasons"])
+        self.assertTrue(any(u["kind"] == "interface_mismatch" and u["path"] == "macro_generated" for u in inv["unknown_exports"]))
+
+    def test_compiler_interface_reconciliation_detects_missing_from_compiler(self):
+        """Synthetic analog of re-exported `exported` omitted by compiler interface."""
+        c = os.path.join(self.tmp, "reconcile_opp")
+        _write(
+            c,
+            "src/lib.rt",
+            "mod hidden;\npub use hidden::exported;\npub fn visible(x: u8) -> u8 { x }\n",
+        )
+        _write(
+            c,
+            "src/hidden.rt",
+            "pub fn exported(x: u8) -> u8\n    ensures { result ≡ x }\n{ x }\n",
+        )
+        meta = os.path.join(self.tmp, "opposite.json")
+        with open(meta, "w", encoding="utf-8") as fh:
+            json.dump({"exports": ["visible"]}, fh)
+        inv = coverage.scan_crate(c, interface_path=meta)
+        self.assertEqual(inv["compiler_reconciliation"]["status"], "mismatch")
+        self.assertEqual(inv["compiler_reconciliation"]["missing_from_source"], [])
+        self.assertEqual(inv["compiler_reconciliation"]["missing_from_compiler"], ["exported"])
+        self.assertEqual(inv["enumeration_completeness"], "incomplete")
+        self.assertEqual(inv["classification_completeness"], "incomplete")
+        self.assertEqual(inv["scan_completeness"], "incomplete")
+        self.assertFalse(inv["known_denominators"])
+        self.assertFalse(inv["known_empty_api"])
+        self.assertIn("compiler_interface_disagreement:missing_from_compiler:exported", inv["incomplete_reasons"])
+        self.assertTrue(any(u["kind"] == "interface_mismatch" and u["path"] == "exported" for u in inv["unknown_exports"]))
+        # Functions lacking any clauses remain discoverable; ensures does not imply proof.
+        fns = _fn_map(inv)
+        self.assertIn("visible", fns)
+        self.assertEqual(fns["visible"]["bucket"], "neither")
+        self.assertIn("hidden::exported", fns)
+        self.assertEqual(fns["hidden::exported"]["bucket"], "ensures_present")
+        self.assertEqual(fns["hidden::exported"]["proof_status"], "unavailable")
+
+    def test_compiler_interface_reconciliation_bidirectional_mismatch(self):
+        c = os.path.join(self.tmp, "reconcile_both")
+        _write(c, "src/lib.rt", "pub fn shared() -> u8 { 1 }\npub fn src_only() -> u8 { 2 }\n")
+        meta = os.path.join(self.tmp, "both.json")
+        with open(meta, "w", encoding="utf-8") as fh:
+            json.dump({"exports": ["shared", "compiler_only"]}, fh)
+        inv = coverage.scan_crate(c, interface_path=meta)
+        self.assertEqual(inv["compiler_reconciliation"]["status"], "mismatch")
+        self.assertEqual(inv["compiler_reconciliation"]["missing_from_source"], ["compiler_only"])
+        self.assertEqual(inv["compiler_reconciliation"]["missing_from_compiler"], ["src_only"])
+        self.assertEqual(inv["enumeration_completeness"], "incomplete")
+        self.assertEqual(inv["scan_completeness"], "incomplete")
+        self.assertFalse(inv["known_denominators"])
+        self.assertIn("missing_from_source:compiler_only", inv["incomplete_reasons"])
+        self.assertIn("compiler_interface_disagreement:missing_from_compiler:src_only", inv["incomplete_reasons"])
 
     def test_deterministic_inventory_and_no_scores_or_badges(self):
         c = os.path.join(self.tmp, "det")
@@ -734,6 +833,10 @@ class ReviewRegressionTest(unittest.TestCase):
         inv_empty = coverage.scan_crate(c, interface_path=json_empty)
         self.assertEqual(inv_empty["compiler_reconciliation"]["status"], "mismatch")
         self.assertEqual(inv_empty["compiler_reconciliation"]["missing_from_compiler"], ["real_fn"])
+        self.assertEqual(inv_empty["enumeration_completeness"], "incomplete")
+        self.assertEqual(inv_empty["scan_completeness"], "incomplete")
+        self.assertFalse(inv_empty["known_denominators"])
+        self.assertIn("compiler_interface_disagreement:missing_from_compiler:real_fn", inv_empty["incomplete_reasons"])
 
     def test_nested_generics_in_inherent_and_trait_impls(self):
         c = os.path.join(self.tmp, "nested_gen")
