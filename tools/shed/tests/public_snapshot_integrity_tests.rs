@@ -1588,7 +1588,56 @@ fn public_contract_coverage_binding_hygiene_and_cross_snapshot_cursor_staleness(
         .unwrap_err()
         .contains("not linked in evidence_summary.evidence_refs"));
 
-    // 5. Forbidden host path inside verbatim ensures clause rejected in PublicDeployed
+    // 5b. Missing lock_sha256 rejected when source_pin.contract_lock_sha256 is set (unconditional)
+    let mut bad_lock = with_cov.clone();
+    bad_lock.packages[alpha_idx]
+        .source_pin
+        .contract_lock_sha256 = Some("a".repeat(64));
+    bad_lock.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .lock_sha256 = None;
+    assert!(bad_lock
+        .validate()
+        .unwrap_err()
+        .contains("contract_coverage.lock_sha256 must be present"));
+
+    // 5c. Mismatched evidence record impl_id vs coverage.implementation rejected (unconditional)
+    let mut bad_impl = with_cov.clone();
+    bad_impl.packages[alpha_idx]
+        .evidence_summary
+        .evidence_refs
+        .push("ev-alpha-build".to_string());
+    bad_impl.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .evidence_identity = "ev-alpha-build".to_string();
+    bad_impl.packages[alpha_idx]
+        .contract_coverage
+        .as_mut()
+        .unwrap()
+        .implementation = SECONDARY_IMPL.to_string();
+    assert!(bad_impl
+        .validate()
+        .unwrap_err()
+        .contains("does not match evidence record impl_id"));
+
+    // 5d. Verify target match + impl miss returns coverage_missing (NOT platform_gap)
+    let miss_impl = query_contracts(
+        &with_cov,
+        &ContractsQuery {
+            package_id: "acme/alpha".into(),
+            target_platform: Some("x86_64-linux".into()),
+            impl_id: Some(SECONDARY_IMPL.into()),
+            ..ContractsQuery::default()
+        },
+    );
+    assert_eq!(miss_impl.outcome, QueryOutcome::Blocked);
+    assert_eq!(miss_impl.reason, QueryReason::CoverageMissing);
+
+    // 5e. Forbidden host path inside verbatim ensures clause rejected in PublicDeployed
     let mut bad_path = with_cov.clone();
     bad_path.packages[alpha_idx]
         .contract_coverage

@@ -186,13 +186,46 @@ fn search_covers_csv_export_import_parquet_and_windows_gap() {
         &snap,
         &SearchQuery {
             include_synthetic: true,
-            limit: Some(100), // clamped to 25
+            limit: Some(2),
             cursor: Some(cursor_p1.clone()),
             ..SearchQuery::default()
         },
     );
     assert!(r_p2.ok);
-    assert!(r_p2.to_json_value().to_json_compact().contains("\"next_cursor\":null"));
+    let r_p2_next = match &r_p2.data {
+        shed::catalog::JsonValue::Obj(m) => match m.get("next_cursor") {
+            Some(shed::catalog::JsonValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(c2) = r_p2_next {
+        let r_p3 = query_search(
+            &snap,
+            &SearchQuery {
+                include_synthetic: true,
+                limit: Some(2),
+                cursor: Some(c2),
+                ..SearchQuery::default()
+            },
+        );
+        assert!(r_p3.ok);
+        assert!(r_p3.to_json_value().to_json_compact().contains("\"next_cursor\":null"));
+    }
+
+    // Changing limit invalidates the cursor with stale_cursor.
+    let r_stale_limit = query_search(
+        &snap,
+        &SearchQuery {
+            include_synthetic: true,
+            limit: Some(100), // clamped to 25 != 2
+            cursor: Some(cursor_p1.clone()),
+            ..SearchQuery::default()
+        },
+    );
+    assert!(!r_stale_limit.ok);
+    assert_eq!(r_stale_limit.outcome, QueryOutcome::InvalidRequest);
+    assert_eq!(r_stale_limit.reason, QueryReason::StaleCursor);
 
     // Changing query filter invalidates the cursor with stale_cursor.
     let r_stale = query_search(

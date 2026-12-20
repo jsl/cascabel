@@ -3768,14 +3768,14 @@ fn validate_contract_coverage(
                 ));
             }
         }
-        if let Some(ref lock_sha) = cov.lock_sha256 {
-            if !crate::sha256::is_valid_sha256_hex(lock_sha) {
-                return Err(format!(
-                    "public-deployed package '{}' contract_coverage.lock_sha256 is not a valid SHA-256 hex digest",
-                    pkg_label
-                ));
-            }
-            if let Some(ref pin_lock) = pkg.source_pin.contract_lock_sha256 {
+        match (&pkg.source_pin.contract_lock_sha256, &cov.lock_sha256) {
+            (Some(pin_lock), Some(lock_sha)) => {
+                if !crate::sha256::is_valid_sha256_hex(lock_sha) {
+                    return Err(format!(
+                        "public-deployed package '{}' contract_coverage.lock_sha256 is not a valid SHA-256 hex digest",
+                        pkg_label
+                    ));
+                }
                 if pin_lock != lock_sha {
                     return Err(format!(
                         "public-deployed package '{}' contract_coverage.lock_sha256 does not match source_pin.contract_lock_sha256",
@@ -3783,6 +3783,21 @@ fn validate_contract_coverage(
                     ));
                 }
             }
+            (Some(_), None) => {
+                return Err(format!(
+                    "public-deployed package '{}' contract_coverage.lock_sha256 must be present when source_pin.contract_lock_sha256 is set",
+                    pkg_label
+                ));
+            }
+            (None, Some(lock_sha)) => {
+                if !crate::sha256::is_valid_sha256_hex(lock_sha) {
+                    return Err(format!(
+                        "public-deployed package '{}' contract_coverage.lock_sha256 is not a valid SHA-256 hex digest",
+                        pkg_label
+                    ));
+                }
+            }
+            (None, None) => {}
         }
         if cov.evidence_identity.trim().is_empty() {
             return Err(format!(
@@ -3821,6 +3836,14 @@ fn validate_contract_coverage(
                 return Err(format!(
                     "public-deployed package '{}' contract_coverage.target '{}' does not match evidence record target '{}'",
                     pkg_label, cov.target, ev_target
+                ));
+            }
+        }
+        if let Some(ref ev_impl) = ev_rec.impl_id {
+            if ev_impl != &cov.implementation {
+                return Err(format!(
+                    "public-deployed package '{}' contract_coverage.implementation '{}' does not match evidence record impl_id '{}'",
+                    pkg_label, cov.implementation, ev_impl
                 ));
             }
         }
@@ -4115,7 +4138,7 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
         .as_deref()
         .unwrap_or(snapshot.reference_impl_id.as_str());
     let target = req.target_platform.as_deref().unwrap_or("x86_64-linux");
-    let query_fp = search_query_fingerprint(req, impl_id, target);
+    let query_fp = search_query_fingerprint(req, impl_id, target, limit);
     let offset: usize = match decode_bound_cursor(
         req.cursor.as_deref(),
         snapshot,
@@ -4410,9 +4433,9 @@ pub fn query_search(snapshot: &CatalogSnapshot, req: &SearchQuery) -> QueryRespo
     )
 }
 
-fn search_query_fingerprint(req: &SearchQuery, impl_id: &str, target: &str) -> String {
+fn search_query_fingerprint(req: &SearchQuery, impl_id: &str, target: &str, limit: usize) -> String {
     format!(
-        "q={}|cap={}|impl={}|target={}|synth={}|unavail={}",
+        "q={}|cap={}|impl={}|target={}|synth={}|unavail={}|limit={}",
         req.query
             .as_deref()
             .unwrap_or("")
@@ -4423,6 +4446,7 @@ fn search_query_fingerprint(req: &SearchQuery, impl_id: &str, target: &str) -> S
         target,
         req.include_synthetic,
         req.include_unavailable,
+        limit,
     )
 }
 
@@ -6139,16 +6163,22 @@ fn evaluate_release_coverage_status<'a>(
             );
         }
     }
-    if let (Some(ref pin_lock), Some(ref cov_lock)) =
-        (&pkg.source_pin.contract_lock_sha256, &cov.lock_sha256)
-    {
-        if pin_lock != cov_lock {
+    match (&pkg.source_pin.contract_lock_sha256, &cov.lock_sha256) {
+        (Some(pin_lock), Some(cov_lock)) if pin_lock != cov_lock => {
             return (
                 CoverageStatus::Stale,
                 Some(cov),
                 "Attached contract coverage lock_sha256 does not match the release contract lock pin.",
             );
         }
+        (Some(_), None) => {
+            return (
+                CoverageStatus::Stale,
+                Some(cov),
+                "Attached contract coverage is missing lock_sha256 while release contract_lock_sha256 is set.",
+            );
+        }
+        _ => {}
     }
     if let Some(target) = target_filter {
         if cov.target != target {
@@ -6248,7 +6278,13 @@ fn coverage_blocked_response(
         CoverageStatus::Unavailable => "check_implementation_support",
         _ => "review_incomplete_coverage",
     };
-    let reason = if status == CoverageStatus::Missing && target_filter.is_some() && pkg.contract_coverage.is_some() {
+    let is_target_mismatch = status == CoverageStatus::Missing
+        && target_filter.is_some_and(|t| {
+            pkg.contract_coverage
+                .as_ref()
+                .is_some_and(|c| c.target != t)
+        });
+    let reason = if is_target_mismatch {
         QueryReason::PlatformGap
     } else {
         status.reason()
@@ -6321,13 +6357,14 @@ pub fn query_contracts(snapshot: &CatalogSnapshot, req: &ContractsQuery) -> Quer
         .unwrap_or(DEFAULT_SEARCH_LIMIT)
         .clamp(1, MAX_SEARCH_LIMIT);
     let fp = format!(
-        "pkg={}|ver={}|impl={}|target={}|bucket={}|synth={}",
+        "pkg={}|ver={}|impl={}|target={}|bucket={}|synth={}|limit={}",
         req.package_id,
         req.version.as_deref().unwrap_or(""),
         req.impl_id.as_deref().unwrap_or(""),
         req.target_platform.as_deref().unwrap_or(""),
         bucket_filter.map(|b| b.as_str()).unwrap_or(""),
         req.include_synthetic,
+        limit,
     );
     let offset = match decode_bound_cursor(
         req.cursor.as_deref(),
@@ -6515,12 +6552,13 @@ pub fn query_gaps(snapshot: &CatalogSnapshot, req: &GapsQuery) -> QueryResponse 
         .unwrap_or(DEFAULT_SEARCH_LIMIT)
         .clamp(1, MAX_SEARCH_LIMIT);
     let fp = format!(
-        "pkg={}|ver={}|impl={}|target={}|synth={}",
+        "pkg={}|ver={}|impl={}|target={}|synth={}|limit={}",
         req.package_id,
         req.version.as_deref().unwrap_or(""),
         req.impl_id.as_deref().unwrap_or(""),
         req.target_platform.as_deref().unwrap_or(""),
         req.include_synthetic,
+        limit,
     );
     let offset = match decode_bound_cursor(
         req.cursor.as_deref(),
@@ -6784,8 +6822,8 @@ pub fn query_compare_contracts(
         .unwrap_or(DEFAULT_SEARCH_LIMIT)
         .clamp(1, MAX_SEARCH_LIMIT);
     let fp = format!(
-        "pkg={}|from={}|to={}|synth={}",
-        req.package_id, req.from_version, req.to_version, req.include_synthetic,
+        "pkg={}|from={}|to={}|synth={}|limit={}",
+        req.package_id, req.from_version, req.to_version, req.include_synthetic, limit,
     );
     let offset = match decode_bound_cursor(
         req.cursor.as_deref(),

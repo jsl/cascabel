@@ -1743,4 +1743,50 @@ async fn contract_coverage_tools_parity_cursors_and_nondisclosure() {
     .await;
     assert_eq!(j_win["outcome"], "blocked");
     assert_eq!(j_win["reason"], "platform_gap");
+
+    // 6. Target match + impl miss -> coverage_missing (NOT platform_gap!)
+    let (_, j_imp_miss) = call_tool(
+        &server.addr,
+        213,
+        "shed_contracts",
+        json!({
+            "package_id": "demo/mini-report",
+            "version": "0.1.0",
+            "target_platform": "x86_64-linux",
+            "impl_id": "synth/rattle-alt-llvm@0.1.0-synth",
+            "include_synthetic": true
+        }),
+    )
+    .await;
+    assert_eq!(j_imp_miss["outcome"], "blocked");
+    assert_eq!(j_imp_miss["reason"], "coverage_missing");
+
+    // 7. MCP search accepts canonical owner/name query tokens (e.g. shed/csv)
+    let (_, j_q_pkg) = call_tool(
+        &server.addr,
+        214,
+        "search",
+        json!({ "query": "shed/csv" }),
+    )
+    .await;
+    assert_eq!(j_q_pkg["outcome"], "ok");
+    assert_eq!(j_q_pkg["data"]["results"][0]["package_id"], "shed/csv");
+
+    // 8. MCP compare accepts optional version & package_b matching CLI
+    let (_, j_cmp_ver) = call_tool(
+        &server.addr,
+        215,
+        "compare",
+        json!({
+            "package_id": "shed/money",
+            "package_b": "shed/money",
+            "version": "0.1.0",
+            "impl_a": "anthropics/rattle@3237c1496bb7",
+            "impl_b": "synth/rattle-alt-llvm@0.1.0-synth",
+            "target_platform": "x86_64-linux",
+            "include_synthetic": true
+        }),
+    )
+    .await;
+    assert_eq!(j_cmp_ver["outcome"], "ok");
 }

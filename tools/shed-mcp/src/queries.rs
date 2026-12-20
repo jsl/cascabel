@@ -61,6 +61,8 @@ pub struct EvidenceParams {
 #[derive(Debug)]
 pub struct CompareParams {
     pub package_id: String,
+    pub package_b: Option<String>,
+    pub version: Option<String>,
     pub from_version: Option<String>,
     pub to_version: Option<String>,
     pub impl_a: Option<String>,
@@ -321,6 +323,13 @@ pub fn run_compare(loaded: &LoadedSnapshot, params: CompareParams) -> QueryRespo
     };
 
     let req = if params.impl_a.is_some() || params.impl_b.is_some() {
+        let package_b = match params.package_b.as_deref() {
+            Some(pb) => match validate_package_id("package_b", pb) {
+                Ok(v) => v,
+                Err(e) => return invalid_input_response(loaded, QueryOperation::Compare, &e),
+            },
+            None => package_id.clone(),
+        };
         let impl_a = match params.impl_a.as_deref() {
             Some(i) => match validate_impl_id("impl_a", i) {
                 Ok(s) => Some(s),
@@ -344,8 +353,13 @@ pub fn run_compare(loaded: &LoadedSnapshot, params: CompareParams) -> QueryRespo
                 )
             }
         };
-        let version = match params.from_version.as_deref().or(params.to_version.as_deref()) {
-            Some(v) => match validate_version("from_version", v) {
+        let version = match params
+            .version
+            .as_deref()
+            .or(params.from_version.as_deref())
+            .or(params.to_version.as_deref())
+        {
+            Some(v) => match validate_version("version", v) {
                 Ok(s) => Some(s),
                 Err(e) => return invalid_input_response(loaded, QueryOperation::Compare, &e),
             },
@@ -353,13 +367,13 @@ pub fn run_compare(loaded: &LoadedSnapshot, params: CompareParams) -> QueryRespo
         };
         CompareQuery::ImplDiff {
             left: CompareEndpoint {
-                package_id: package_id.clone(),
+                package_id,
                 version: version.clone(),
                 impl_id: impl_a,
                 target_platform: target_platform.clone(),
             },
             right: CompareEndpoint {
-                package_id,
+                package_id: package_b,
                 version,
                 impl_id: impl_b,
                 target_platform,

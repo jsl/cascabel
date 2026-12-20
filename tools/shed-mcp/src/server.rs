@@ -126,6 +126,10 @@ pub struct EvidenceArgs {
 pub struct CompareArgs {
     /// Catalog package ID (`namespace/name`).
     pub package_id: String,
+    /// Optional second catalog package ID for cross-package/cross-impl compare.
+    pub package_b: Option<String>,
+    /// Optional exact SemVer release version for cross-implementation compare.
+    pub version: Option<String>,
     /// Starting SemVer version (upgrade diff) or target version (cross-impl diff).
     pub from_version: Option<String>,
     /// Target SemVer version (upgrade diff).
@@ -373,6 +377,8 @@ impl ShedMcpServer {
             &self.snapshot,
             CompareParams {
                 package_id: args.package_id,
+                package_b: args.package_b,
+                version: args.version,
                 from_version: args.from_version,
                 to_version: args.to_version,
                 impl_a: args.impl_a,

@@ -205,19 +205,52 @@ pub fn validate_token(field: &'static str, raw: &str) -> Result<String, Validati
     Ok(value.to_string())
 }
 
-/// Validates free-text search query (rejects paths, URLs, shell metachars, control chars, length > 128).
+/// Validates free-text search query (rejects filesystem paths, URLs, shell metachars,
+/// control chars, length > 128, while allowing canonical single-slash `owner/name` package ID tokens).
 pub fn validate_query(field: &'static str, raw: &str) -> Result<String, ValidationError> {
     let value = raw.trim();
     if value.is_empty() {
         return Ok(String::new());
     }
-    if value.starts_with('/') || value.contains('/') {
+    check_common_injection(field, value)?;
+    // Reject absolute paths, Windows drive prefixes (e.g. C:/foo), and multi-segment paths.
+    let bytes = value.as_bytes();
+    if value.starts_with('/')
+        || value.ends_with('/')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/')
+    {
         return Err(ValidationError::new(
             field,
             "filesystem path syntax is not permitted in search query",
         ));
     }
-    check_common_injection(field, value)?;
+    for token in value.split_whitespace() {
+        let slash_count = token.bytes().filter(|&b| b == b'/').count();
+        if slash_count > 1 {
+            return Err(ValidationError::new(
+                field,
+                "filesystem path syntax is not permitted in search query",
+            ));
+        }
+        if slash_count == 1 {
+            let (ns, name) = token.split_once('/').unwrap();
+            if ns.is_empty()
+                || name.is_empty()
+                || ns.len() > 32
+                || name.len() > 48
+                || !is_ident_segment(ns)
+                || !is_ident_segment(name)
+            {
+                return Err(ValidationError::new(
+                    field,
+                    "filesystem path syntax is not permitted in search query",
+                ));
+            }
+        }
+    }
     Ok(value.to_string())
 }
 
@@ -333,6 +366,17 @@ mod tests {
         assert!(validate_package_id("package_id", "shed/csv;rm").is_err());
         assert!(validate_package_id("package_id", "~/secret").is_err());
         assert!(validate_query("query", &"a".repeat(129)).is_err());
+        assert_eq!(validate_query("query", "acme/ledger").unwrap(), "acme/ledger");
+        assert_eq!(validate_query("query", "shed/csv").unwrap(), "shed/csv");
+        assert_eq!(validate_query("query", "find shed/csv").unwrap(), "find shed/csv");
+        assert!(validate_query("query", "/etc/passwd").is_err());
+        assert!(validate_query("query", "/data/secret").is_err());
+        assert!(validate_query("query", "../etc/passwd").is_err());
+        assert!(validate_query("query", "a/b/c").is_err());
+        assert!(validate_query("query", "C:/Windows/System32").is_err());
+        assert!(validate_query("query", "file:///etc/passwd").is_err());
+        assert!(validate_query("query", "shed/").is_err());
+        assert!(validate_query("query", "UPPER/Bad").is_err());
         assert!(validate_limit(Some(26)).is_err());
         assert!(validate_limit(Some(0)).is_err());
         assert_eq!(
