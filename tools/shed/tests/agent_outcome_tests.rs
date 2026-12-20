@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use shed::error::ShedError;
 use shed::outcome::{
-    classify_error, sanitize_bounded, BlockerPhase, OutcomeReason, MAX_MESSAGE_BYTES,
-    MAX_STDERR_BYTES,
+    classify_error, next_action_for_error, sanitize_bounded, BlockerPhase, OutcomeReason,
+    MAX_MESSAGE_BYTES, MAX_STDERR_BYTES,
 };
 
 const PINNED_RATTLE_COMMIT: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
@@ -1053,4 +1053,860 @@ fn sanitize_bounded_strips_controls_and_truncates_utf8_safely() {
     assert!(sanitized.len() <= MAX_MESSAGE_BYTES);
     assert!(sanitized.ends_with("..."));
     assert!(!sanitized.chars().any(|c| c.is_control()));
+}
+
+// Milestone 0 — Explicit mapping assertions for ALL 12 new multi-crate ShedError variants.
+#[test]
+fn classify_and_action_cover_all_twelve_multi_crate_errors() {
+    // 1. OverlappingCrateRoots
+    let e = ShedError::OverlappingCrateRoots {
+        path: "bundle/Shed.toml".into(),
+        first_crate: "api".into(),
+        first_root: "src/lib.rt".into(),
+        second_crate: "helper".into(),
+        second_root: "src/helper/lib.rt".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (BlockerPhase::Manifest, OutcomeReason::InvalidManifest, None)
+    );
+    assert_eq!(next_action_for_error(&e).kind, "separate_crate_roots");
+    assert!(!next_action_for_error(&e).requires_human);
+
+    // 2. DuplicateCrateTarget
+    let e = ShedError::DuplicateCrateTarget {
+        path: "bundle/Shed.toml".into(),
+        first_crate: "api".into(),
+        second_crate: "extra".into(),
+        target: "//bundle:shared".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Manifest,
+            OutcomeReason::DependencyConflict,
+            None
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "resolve_duplicate_crate_target");
+    assert_eq!(act.target.as_deref(), Some("//bundle:shared"));
+    assert!(!act.requires_human);
+
+    // 3. DuplicateLocalCrateName
+    let e = ShedError::DuplicateLocalCrateName {
+        path: "bundle/Shed.toml".into(),
+        name: "helper".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Manifest,
+            OutcomeReason::DependencyConflict,
+            None
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "rename_duplicate_crate");
+    assert_eq!(act.target.as_deref(), Some("helper"));
+    assert!(!act.requires_human);
+
+    // 4. MissingLocalCrateDependency
+    let e = ShedError::MissingLocalCrateDependency {
+        package_id: "demo/bundle".into(),
+        crate_name: "api".into(),
+        dependency: "ghost".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::MissingPackage,
+            Some("demo/bundle#ghost".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "fix_local_crate_dependency");
+    assert_eq!(act.target.as_deref(), Some("demo/bundle#ghost"));
+
+    // 5. UndeclaredExternalDependency
+    let e = ShedError::UndeclaredExternalDependency {
+        package_id: "demo/bundle".into(),
+        crate_name: "api".into(),
+        external_package: "demo/util".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::MissingPackage,
+            Some("demo/util".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "declare_external_dependency");
+    assert_eq!(act.target.as_deref(), Some("demo/util"));
+
+    // 6. MissingCrateTarget
+    let e = ShedError::MissingCrateTarget {
+        requester: "demo/app#app".into(),
+        package_id: "demo/bundle".into(),
+        export: "nope".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::MissingPackage,
+            Some("demo/bundle#nope".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "use_public_export");
+    assert_eq!(act.target.as_deref(), Some("demo/bundle#nope"));
+
+    // 7. PrivateCrateDependency
+    let e = ShedError::PrivateCrateDependency {
+        requester: "demo/app#app".into(),
+        package_id: "demo/bundle".into(),
+        crate_name: "helper".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Policy,
+            OutcomeReason::UnsupportedCapability,
+            Some("demo/bundle#helper".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "use_public_export");
+    assert_eq!(act.target.as_deref(), Some("demo/bundle#helper"));
+    assert!(!act.requires_human);
+
+    // 8. NoPublicExports
+    let e = ShedError::NoPublicExports {
+        requester: "demo/app#app".into(),
+        package_id: "demo/internal".into(),
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Policy,
+            OutcomeReason::UnsupportedCapability,
+            Some("demo/internal".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "review_policy_or_capability");
+    assert_eq!(act.target.as_deref(), Some("demo/internal"));
+    assert!(act.requires_human);
+
+    // 9. AmbiguousPackageExport
+    let e = ShedError::AmbiguousPackageExport {
+        requester: "demo/app#app".into(),
+        package_id: "demo/multi".into(),
+        available: vec!["alpha".into(), "beta".into()],
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::DependencyConflict,
+            Some("demo/multi".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "select_crate_export");
+    assert_eq!(act.target.as_deref(), Some("demo/multi"));
+    assert!(act.summary.contains("alpha, beta"), "summary: {}", act.summary);
+
+    // 10. CrateExportNotSelected
+    let e = ShedError::CrateExportNotSelected {
+        requester: "demo/app#app".into(),
+        package_id: "demo/bundle".into(),
+        export: "extra".into(),
+        selected: vec!["api".into()],
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::DependencyConflict,
+            Some("demo/bundle#extra".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "select_crate_export");
+    assert_eq!(act.target.as_deref(), Some("demo/bundle#extra"));
+
+    // 11. CrateCycleDetected
+    let e = ShedError::CrateCycleDetected {
+        cycle: vec![
+            "demo/bundle#a".into(),
+            "demo/bundle#b".into(),
+            "demo/bundle#a".into(),
+        ],
+    };
+    assert_eq!(
+        classify_error(&e),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::DependencyCycle,
+            Some("demo/bundle#a".into())
+        )
+    );
+    let act = next_action_for_error(&e);
+    assert_eq!(act.kind, "break_dependency_cycle");
+    assert_eq!(act.target.as_deref(), Some("demo/bundle#a"));
+
+    // 12. InvalidExportRef
+    let e = ShedError::InvalidExportRef {
+        path: "app/Shed.toml".into(),
+        section: "crates[0].external_deps".into(),
+        value: "bad##ref".into(),
+        reason: "expected single '#' separator",
+    };
+    assert_eq!(
+        classify_error(&e),
+        (BlockerPhase::Manifest, OutcomeReason::InvalidManifest, None)
+    );
+    assert_eq!(next_action_for_error(&e).kind, "fix_manifest");
+}
+
+fn bundle_manifest(
+    default_export_line: &str,
+    helper_kind: &str,
+    helper_contracts: &str,
+) -> String {
+    format!(
+        r#"schema = 2
+
+[package]
+id = "demo/bundle"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+{default_export_line}
+
+[[crates]]
+name = "helper"
+crate_name = "demo_bundle_helper"
+export = "private"
+kind = "{helper_kind}"
+source_root = "crates/helper/src/lib.rt"
+bazel_target = "//bundle:demo_bundle_helper"
+{helper_contracts}
+
+[[crates]]
+name = "api"
+crate_name = "demo_bundle_api"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/api/src/lib.rt"
+bazel_target = "//bundle:demo_bundle_api"
+deps = ["helper"]
+[crates.contracts]
+status = "locked"
+lock = "crates/api/CONTRACTS.lock"
+items = 1
+
+[[crates]]
+name = "extra"
+crate_name = "demo_bundle_extra"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/extra/src/lib.rt"
+bazel_target = "//bundle:demo_bundle_extra"
+deps = ["helper"]
+[crates.contracts]
+status = "locked"
+lock = "crates/extra/CONTRACTS.lock"
+items = 2
+"#
+    )
+}
+
+fn write_bundle_files(tmp: &TempDir, include_helper_source: bool, include_extra_source: bool) {
+    if include_helper_source {
+        tmp.write("bundle/crates/helper/src/lib.rt", "pub fn h() -> i64 { 1 }\n");
+    }
+    tmp.write(
+        "bundle/crates/helper/CONTRACTS.lock",
+        &sample_lock("demo_bundle_helper", 1),
+    );
+    tmp.write("bundle/crates/api/src/lib.rt", "pub fn a() -> i64 { 2 }\n");
+    tmp.write(
+        "bundle/crates/api/CONTRACTS.lock",
+        &sample_lock("demo_bundle_api", 1),
+    );
+    if include_extra_source {
+        tmp.write("bundle/crates/extra/src/lib.rt", "pub fn e() -> i64 { 3 }\n");
+    }
+    tmp.write(
+        "bundle/crates/extra/CONTRACTS.lock",
+        &sample_lock("demo_bundle_extra", 2),
+    );
+}
+
+#[test]
+fn multi_crate_plan_and_verify_json_v2_expose_exports_and_private_helpers() {
+    let tmp = TempDir::new("mc-ok");
+    setup_workspace(&tmp, &["bundle", "app"]);
+    write_bundle_files(&tmp, true, true);
+    tmp.write(
+        "bundle/Shed.toml",
+        &bundle_manifest(
+            "default_export = \"api\"",
+            "pure-rattle",
+            "[crates.contracts]\nstatus = \"locked\"\nlock = \"crates/helper/CONTRACTS.lock\"\nitems = 1",
+        ),
+    );
+    tmp.write("app/crates/app/src/lib.rt", "pub fn run() {}\n");
+    tmp.write(
+        "app/crates/app/CONTRACTS.lock",
+        &sample_lock("demo_app", 1),
+    );
+    tmp.write(
+        "app/Shed.toml",
+        r#"schema = 2
+
+[package]
+id = "demo/app"
+version = "0.1.0"
+license = "MIT"
+default_export = "app"
+
+[dependencies]
+"demo/bundle" = { version = "0.1.0", source = "workspace", exports = ["api"] }
+
+[[crates]]
+name = "app"
+crate_name = "demo_app"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/app/src/lib.rt"
+bazel_target = "//app:demo_app"
+external_deps = ["demo/bundle#api"]
+[crates.contracts]
+status = "locked"
+lock = "crates/app/CONTRACTS.lock"
+items = 1
+"#,
+    );
+
+    let plan_out = run_shed(&[
+        "plan",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/app",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(plan_out.status.code(), Some(0));
+    assert!(plan_out.stderr.is_empty());
+    let p_stdout = String::from_utf8(plan_out.stdout).unwrap();
+    assert_single_json_object(&p_stdout);
+    assert!(p_stdout.contains("\"multi_crate\": true"), "{p_stdout}");
+    assert!(p_stdout.contains("\"default_export\": \"api\""), "{p_stdout}");
+    assert!(
+        p_stdout.contains("\"public_exports\": [\"api\", \"extra\"]"),
+        "{p_stdout}"
+    );
+    assert!(
+        p_stdout.contains("\"private_helpers\": [\"helper\"]"),
+        "{p_stdout}"
+    );
+    assert!(p_stdout.contains("\"crates\": ["), "{p_stdout}");
+    assert!(
+        p_stdout.contains("\"crate_name\": \"demo_bundle_helper\""),
+        "{p_stdout}"
+    );
+    assert!(
+        p_stdout.contains("\"export\": \"private\""),
+        "{p_stdout}"
+    );
+    assert!(
+        p_stdout.contains("\"external_deps\": [\"demo/bundle#api\"]"),
+        "{p_stdout}"
+    );
+    assert!(
+        p_stdout.contains("\"approved_for_use\": false"),
+        "{p_stdout}"
+    );
+
+    let verify_out = run_shed(&[
+        "verify",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/app",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(verify_out.status.code(), Some(0));
+    assert!(verify_out.stderr.is_empty());
+    let v_stdout = String::from_utf8(verify_out.stdout).unwrap();
+    assert_single_json_object(&v_stdout);
+    assert!(
+        v_stdout.contains("\"demo/bundle#helper\": {\"items\": 1"),
+        "{v_stdout}"
+    );
+    assert!(
+        v_stdout.contains("\"demo/bundle#api\": {\"items\": 1"),
+        "{v_stdout}"
+    );
+    assert!(
+        v_stdout.contains("\"demo/bundle#extra\": {\"items\": 2"),
+        "{v_stdout}"
+    );
+    assert!(
+        v_stdout.contains("\"contract_locks_checked\": 4"),
+        "{v_stdout}"
+    );
+    assert!(v_stdout.contains("\"crates\": ["), "{v_stdout}");
+    assert!(v_stdout.contains("\"multi_crate\": true"), "{v_stdout}");
+    assert!(
+        v_stdout.contains("\"private_helpers\": [\"helper\"]"),
+        "{v_stdout}"
+    );
+    assert!(
+        v_stdout.contains("\"approved_for_use\": false"),
+        "{v_stdout}"
+    );
+}
+
+#[test]
+fn multi_crate_verify_json_v2_blocks_unreviewed_ffi_and_missing_helper_source() {
+    let manifest_for = |kind: &str, contracts: &str| bundle_manifest("default_export = \"api\"", kind, contracts);
+
+    let app_manifest = r#"schema = 2
+
+[package]
+id = "demo/app"
+version = "0.1.0"
+license = "MIT"
+default_export = "app"
+
+[dependencies]
+"demo/bundle" = { version = "0.1.0", source = "workspace" }
+
+[[crates]]
+name = "app"
+crate_name = "demo_app"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/app/src/lib.rt"
+bazel_target = "//app:demo_app"
+external_deps = ["demo/bundle"]
+[crates.contracts]
+status = "locked"
+lock = "crates/app/CONTRACTS.lock"
+items = 1
+"#;
+
+    // 1. Private helper is candidate-unreviewed -> human_review_required with crate_id.
+    {
+        let tmp = TempDir::new("mc-helper-cand");
+        setup_workspace(&tmp, &["bundle", "app"]);
+        write_bundle_files(&tmp, true, true);
+        tmp.write(
+            "bundle/Shed.toml",
+            &manifest_for(
+                "pure-rattle",
+                "[crates.contracts]\nstatus = \"candidate-unreviewed\"",
+            ),
+        );
+        tmp.write("app/crates/app/src/lib.rt", "pub fn run() {}\n");
+        tmp.write("app/crates/app/CONTRACTS.lock", &sample_lock("demo_app", 1));
+        tmp.write("app/Shed.toml", app_manifest);
+
+        let out = run_shed(&[
+            "verify",
+            "--manifest-path",
+            tmp.manifest().to_str().unwrap(),
+            "--root",
+            "demo/app",
+            "--format",
+            "json-v2",
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_single_json_object(&stdout);
+        assert!(
+            stdout.contains("\"crate_id\": \"demo/bundle#helper\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"package_id\": \"demo/bundle\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"reason\": \"human_review_required\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"shortest_path\": [\"demo/app\", \"demo/bundle\"]"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"target\": \"demo/bundle#helper\""),
+            "{stdout}"
+        );
+    }
+
+    // 2. Private helper is foreign-ffi -> unsupported_capability with crate_id.
+    {
+        let tmp = TempDir::new("mc-helper-ffi");
+        setup_workspace(&tmp, &["bundle", "app"]);
+        write_bundle_files(&tmp, true, true);
+        tmp.write(
+            "bundle/Shed.toml",
+            &manifest_for("foreign-ffi", "[crates.contracts]\nstatus = \"none\""),
+        );
+        tmp.write("app/crates/app/src/lib.rt", "pub fn run() {}\n");
+        tmp.write("app/crates/app/CONTRACTS.lock", &sample_lock("demo_app", 1));
+        tmp.write("app/Shed.toml", app_manifest);
+
+        let out = run_shed(&[
+            "verify",
+            "--manifest-path",
+            tmp.manifest().to_str().unwrap(),
+            "--root",
+            "demo/app",
+            "--format",
+            "json-v2",
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_single_json_object(&stdout);
+        assert!(
+            stdout.contains("\"crate_id\": \"demo/bundle#helper\""),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\"phase\": \"policy\""), "{stdout}");
+        assert!(
+            stdout.contains("\"reason\": \"unsupported_capability\""),
+            "{stdout}"
+        );
+    }
+
+    // 3. Missing helper source_root AND missing extra source_root -> both collected!
+    {
+        let tmp = TempDir::new("mc-helper-missing-src");
+        setup_workspace(&tmp, &["bundle", "app"]);
+        write_bundle_files(&tmp, false, false);
+        tmp.write(
+            "bundle/Shed.toml",
+            &manifest_for(
+                "pure-rattle",
+                "[crates.contracts]\nstatus = \"locked\"\nlock = \"crates/helper/CONTRACTS.lock\"\nitems = 1",
+            ),
+        );
+        tmp.write("app/crates/app/src/lib.rt", "pub fn run() {}\n");
+        tmp.write("app/crates/app/CONTRACTS.lock", &sample_lock("demo_app", 1));
+        tmp.write("app/Shed.toml", app_manifest);
+
+        let out = run_shed(&[
+            "verify",
+            "--manifest-path",
+            tmp.manifest().to_str().unwrap(),
+            "--root",
+            "demo/app",
+            "--format",
+            "json-v2",
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_single_json_object(&stdout);
+        assert!(
+            stdout.contains("\"crate_id\": \"demo/bundle#extra\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"crate_id\": \"demo/bundle#helper\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"reason\": \"missing_evidence\""),
+            "{stdout}"
+        );
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("(2 blockers total)"), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn multi_crate_plan_json_v2_refuses_private_import_ambiguous_export_collision_and_cycle() {
+    // 1. Private cross-package import refusal (`demo/bundle#helper`).
+    {
+        let tmp = TempDir::new("mc-priv-import");
+        setup_workspace(&tmp, &["bundle", "app"]);
+        write_bundle_files(&tmp, true, true);
+        tmp.write(
+            "bundle/Shed.toml",
+            &bundle_manifest(
+                "default_export = \"api\"",
+                "pure-rattle",
+                "[crates.contracts]\nstatus = \"locked\"\nlock = \"crates/helper/CONTRACTS.lock\"\nitems = 1",
+            ),
+        );
+        tmp.write("app/crates/app/src/lib.rt", "pub fn run() {}\n");
+        tmp.write(
+            "app/Shed.toml",
+            r#"schema = 2
+
+[package]
+id = "demo/app"
+version = "0.1.0"
+license = "MIT"
+default_export = "app"
+
+[dependencies]
+"demo/bundle" = { version = "0.1.0", source = "workspace" }
+
+[[crates]]
+name = "app"
+crate_name = "demo_app"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/app/src/lib.rt"
+bazel_target = "//app:demo_app"
+external_deps = ["demo/bundle#helper"]
+"#,
+        );
+        let out = run_shed(&[
+            "plan",
+            "--manifest-path",
+            tmp.manifest().to_str().unwrap(),
+            "--root",
+            "demo/app",
+            "--format",
+            "json-v2",
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_single_json_object(&stdout);
+        assert!(
+            stdout.contains("\"reason\": \"unsupported_capability\""),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\"phase\": \"policy\""), "{stdout}");
+        assert!(
+            stdout.contains("\"crate_id\": \"demo/bundle#helper\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"kind\": \"use_public_export\""),
+            "{stdout}"
+        );
+    }
+
+    // 2. Ambiguous export refusal (>1 public exports, no default_export).
+    {
+        let tmp = TempDir::new("mc-ambig-export");
+        setup_workspace(&tmp, &["bundle", "app"]);
+        write_bundle_files(&tmp, true, true);
+        tmp.write(
+            "bundle/Shed.toml",
+            &bundle_manifest(
+                "",
+                "pure-rattle",
+                "[crates.contracts]\nstatus = \"locked\"\nlock = \"crates/helper/CONTRACTS.lock\"\nitems = 1",
+            ),
+        );
+        tmp.write("app/crates/app/src/lib.rt", "pub fn run() {}\n");
+        tmp.write(
+            "app/Shed.toml",
+            r#"schema = 2
+
+[package]
+id = "demo/app"
+version = "0.1.0"
+license = "MIT"
+default_export = "app"
+
+[dependencies]
+"demo/bundle" = { version = "0.1.0", source = "workspace" }
+
+[[crates]]
+name = "app"
+crate_name = "demo_app"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/app/src/lib.rt"
+bazel_target = "//app:demo_app"
+external_deps = ["demo/bundle"]
+"#,
+        );
+        let out = run_shed(&[
+            "plan",
+            "--manifest-path",
+            tmp.manifest().to_str().unwrap(),
+            "--root",
+            "demo/app",
+            "--format",
+            "json-v2",
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_single_json_object(&stdout);
+        assert!(
+            stdout.contains("\"reason\": \"dependency_conflict\""),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\"phase\": \"plan\""), "{stdout}");
+        assert!(
+            stdout.contains("\"kind\": \"select_crate_export\""),
+            "{stdout}"
+        );
+        assert!(stdout.contains("api, extra"), "{stdout}");
+    }
+
+    // 3. Physical crate_name collision across two private helpers.
+    {
+        let tmp = TempDir::new("mc-priv-collision");
+        setup_workspace(&tmp, &["a", "b"]);
+        tmp.write("a/crates/helper/src/lib.rt", "pub fn h() {}\n");
+        tmp.write("a/crates/api/src/lib.rt", "pub fn api() {}\n");
+        tmp.write(
+            "a/Shed.toml",
+            r#"schema = 2
+
+[package]
+id = "demo/a"
+version = "0.1.0"
+license = "MIT"
+
+[[crates]]
+name = "helper_a"
+crate_name = "shared_phys_helper"
+export = "private"
+kind = "pure-rattle"
+source_root = "crates/helper/src/lib.rt"
+bazel_target = "//a:shared_phys_helper"
+
+[[crates]]
+name = "api"
+crate_name = "demo_a_api"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/api/src/lib.rt"
+bazel_target = "//a:demo_a_api"
+"#,
+        );
+        tmp.write("b/crates/helper/src/lib.rt", "pub fn h() {}\n");
+        tmp.write("b/crates/api/src/lib.rt", "pub fn api() {}\n");
+        tmp.write(
+            "b/Shed.toml",
+            r#"schema = 2
+
+[package]
+id = "demo/b"
+version = "0.1.0"
+license = "MIT"
+
+[[crates]]
+name = "helper_b"
+crate_name = "shared_phys_helper"
+export = "private"
+kind = "pure-rattle"
+source_root = "crates/helper/src/lib.rt"
+bazel_target = "//b:shared_phys_helper"
+
+[[crates]]
+name = "api"
+crate_name = "demo_b_api"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/api/src/lib.rt"
+bazel_target = "//b:demo_b_api"
+"#,
+        );
+        let out = run_shed(&[
+            "plan",
+            "--manifest-path",
+            tmp.manifest().to_str().unwrap(),
+            "--format",
+            "json-v2",
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_single_json_object(&stdout);
+        assert!(
+            stdout.contains("\"reason\": \"dependency_conflict\""),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\"phase\": \"manifest\""), "{stdout}");
+        assert!(
+            stdout.contains("\"crate_id\": \"demo/b#helper_b\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"package_id\": \"demo/b\""),
+            "{stdout}"
+        );
+        assert!(stdout.contains("shared_phys_helper"), "{stdout}");
+    }
+
+    // 4. Crate-level cycle detection inside a single multi-crate package.
+    {
+        let tmp = TempDir::new("mc-crate-cycle");
+        setup_workspace(&tmp, &["cyc"]);
+        tmp.write("cyc/crates/a/src/lib.rt", "pub fn a() {}\n");
+        tmp.write("cyc/crates/b/src/lib.rt", "pub fn b() {}\n");
+        tmp.write(
+            "cyc/Shed.toml",
+            r#"schema = 2
+
+[package]
+id = "demo/cyc"
+version = "0.1.0"
+license = "MIT"
+
+[[crates]]
+name = "a"
+crate_name = "demo_cyc_a"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/a/src/lib.rt"
+bazel_target = "//cyc:demo_cyc_a"
+deps = ["b"]
+
+[[crates]]
+name = "b"
+crate_name = "demo_cyc_b"
+export = "private"
+kind = "pure-rattle"
+source_root = "crates/b/src/lib.rt"
+bazel_target = "//cyc:demo_cyc_b"
+deps = ["a"]
+"#,
+        );
+        let out = run_shed(&[
+            "plan",
+            "--manifest-path",
+            tmp.manifest().to_str().unwrap(),
+            "--root",
+            "demo/cyc",
+            "--format",
+            "json-v2",
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_single_json_object(&stdout);
+        assert!(
+            stdout.contains("\"reason\": \"dependency_cycle\""),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\"phase\": \"plan\""), "{stdout}");
+        assert!(
+            stdout.contains("\"crate_id\": \"demo/cyc#a\""),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("\"kind\": \"break_dependency_cycle\""),
+            "{stdout}"
+        );
+    }
 }
