@@ -109,6 +109,10 @@ pub fn self_check() -> Vec<String> {
     singleton_content_type(&mut c);
     multipart_boundary_sharing(&mut c);
     content_type_d2_d3(&mut c);
+    response_framing(&mut c);
+    response_header_ownership(&mut c);
+    request_body_length(&mut c);
+    fixed_response_wire_crosscheck(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -1776,4 +1780,694 @@ fn content_type_d2_d3(c: &mut Checks) {
         "d2 secure CSRF malformed urlencoded; with X-Cascabel-Csrf -> 400",
         r_mal_with_hdr.status == 400 && s(&r_mal_with_hdr.body).contains("malformed Content-Type"),
     );
+}
+
+// ---------------------------------------------------------------- 9. response framing (Slice 2)
+
+fn response_framing(c: &mut Checks) {
+    use crate::http::reason_phrase;
+    use crate::pure::HeaderValue;
+
+    let canonical_fixed_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let canonical_stream_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+
+    // Reason phrases added in Slice 2.
+    c.ok("rf reason 101", reason_phrase(101) == "Switching Protocols");
+    c.ok("rf reason 205", reason_phrase(205) == "Reset Content");
+    c.ok("rf reason 304", reason_phrase(304) == "Not Modified");
+    // Existing reason phrases preserved.
+    c.ok("rf reason 100", reason_phrase(100) == "Continue");
+    c.ok("rf reason 200", reason_phrase(200) == "OK");
+    c.ok("rf reason 204", reason_phrase(204) == "No Content");
+    c.ok("rf reason 500", reason_phrase(500) == "Internal Server Error");
+
+    // 200 GET & HEAD.
+    let r200 = Response::plain_text("hello");
+    c.ok(
+        "rf wire 200 GET",
+        s(&r200.to_bytes(false))
+            == "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+    );
+    c.ok(
+        "rf wire 200 HEAD",
+        s(&r200.to_bytes(true))
+            == "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 5\r\nConnection: close\r\n\r\n",
+    );
+
+    // 204 empty & non-empty (GET & HEAD): no Content-Length, no body.
+    let r204_empty = Response::new(204);
+    let mut r204_body = Response::new(204);
+    r204_body.body = b"secret-204-body".to_vec();
+    let want_204 = "HTTP/1.1 204 No Content\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+    c.ok("rf wire 204 empty GET", s(&r204_empty.to_bytes(false)) == want_204);
+    c.ok("rf wire 204 empty HEAD", s(&r204_empty.to_bytes(true)) == want_204);
+    c.ok("rf wire 204 nonempty GET", s(&r204_body.to_bytes(false)) == want_204);
+    c.ok("rf wire 204 nonempty HEAD", s(&r204_body.to_bytes(true)) == want_204);
+    c.ok("rf stream_head 204", s(&r204_body.stream_head()) == want_204);
+
+    // 205 empty & non-empty (GET & HEAD): Content-Length: 0 on fixed, no body.
+    let r205_empty = Response::new(205);
+    let mut r205_body = Response::new(205);
+    r205_body.body = b"secret-205-body".to_vec();
+    let want_205_fixed = "HTTP/1.1 205 Reset Content\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let want_205_stream = "HTTP/1.1 205 Reset Content\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+    c.ok("rf wire 205 empty GET", s(&r205_empty.to_bytes(false)) == want_205_fixed);
+    c.ok("rf wire 205 empty HEAD", s(&r205_empty.to_bytes(true)) == want_205_fixed);
+    c.ok("rf wire 205 nonempty GET", s(&r205_body.to_bytes(false)) == want_205_fixed);
+    c.ok("rf wire 205 nonempty HEAD", s(&r205_body.to_bytes(true)) == want_205_fixed);
+    c.ok("rf stream_head 205", s(&r205_body.stream_head()) == want_205_stream);
+
+    // 304 empty & non-empty (GET & HEAD): no Content-Length, no body.
+    let r304_empty = Response::new(304);
+    let mut r304_body = Response::new(304);
+    r304_body.body = b"secret-304-body".to_vec();
+    let want_304 = "HTTP/1.1 304 Not Modified\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+    c.ok("rf wire 304 empty GET", s(&r304_empty.to_bytes(false)) == want_304);
+    c.ok("rf wire 304 empty HEAD", s(&r304_empty.to_bytes(true)) == want_304);
+    c.ok("rf wire 304 nonempty GET", s(&r304_body.to_bytes(false)) == want_304);
+    c.ok("rf wire 304 nonempty HEAD", s(&r304_body.to_bytes(true)) == want_304);
+    c.ok("rf stream_head 304", s(&r304_body.stream_head()) == want_304);
+
+    // Standalone 100/101 and out-of-range 0/99/600/1000 fail closed to canonical empty 500
+    // with zero caller headers, extra_headers, cookies, or body leaked.
+    for st in [0u16, 99, 100, 101, 600, 1000] {
+        let mut r = Response::new(st);
+        r.body = b"leaked-body".to_vec();
+        if let Some(hv) = HeaderValue::new(b"leaked-val") {
+            r.headers.push((HeaderName::Location, hv));
+        }
+        r.extra_headers.push(("X-Leak", HeaderValue::new(b"secret").expect("hv")));
+        r = r.set_oauth_cookie("leaked", 60).expect("oauth cookie");
+        c.ok(&format!("rf wire invalid {} GET -> canonical 500", st), s(&r.to_bytes(false)) == canonical_fixed_500);
+        c.ok(&format!("rf wire invalid {} HEAD -> canonical 500", st), s(&r.to_bytes(true)) == canonical_fixed_500);
+        c.ok(&format!("rf stream_head invalid {} -> canonical 500", st), s(&r.stream_head()) == canonical_stream_500);
+    }
+
+    // SSE stream_head 200 has no Content-Length and preserves headers.
+    let mut sse = Response::new(200);
+    sse.headers.push((HeaderName::ContentType, HeaderValue::new(b"text/event-stream").expect("hv")));
+    c.ok(
+        "rf stream_head 200",
+        s(&sse.stream_head())
+            == "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+    );
+
+    // Core HeaderName + push_header + split_lines + parse_header_line roundtrip (all 10 variants).
+    let all_names: [(HeaderName, &[u8]); 10] = [
+        (HeaderName::ContentType, b"Content-Type"),
+        (HeaderName::Location, b"Location"),
+        (HeaderName::CacheControl, b"Cache-Control"),
+        (HeaderName::Allow, b"Allow"),
+        (HeaderName::Vary, b"Vary"),
+        (HeaderName::XContentTypeOptions, b"X-Content-Type-Options"),
+        (HeaderName::ContentSecurityPolicy, b"Content-Security-Policy"),
+        (HeaderName::ReferrerPolicy, b"Referrer-Policy"),
+        (HeaderName::XFrameOptions, b"X-Frame-Options"),
+        (HeaderName::CascabelLocation, b"X-Cascabel-Location"),
+    ];
+    let mut all_buf = Vec::new();
+    let val_hv = HeaderValue::new(b"val").expect("valid HeaderValue");
+    for (hn, expected) in all_names.iter() {
+        c.ok("rf core header_name", crate::pure::header_name(*hn) == *expected);
+        crate::pure::push_header(&mut all_buf, *hn, &val_hv);
+    }
+    let lines = crate::pure::split_lines(&all_buf);
+    c.ok("rf core 10 serialized lines", lines.len() == 10);
+    for (i, sp) in lines.iter().enumerate() {
+        let line_slice = &all_buf[sp.start..sp.end];
+        let mut want = Vec::new();
+        want.extend_from_slice(all_names[i].1);
+        want.extend_from_slice(b": val");
+        c.ok("rf core line order", line_slice == want.as_slice());
+        let parsed = crate::pure::parse_header_line(line_slice, crate::pure::Span { start: 0, end: line_slice.len() });
+        c.ok("rf core line roundtrip", parsed.is_some());
+        if let Some(p) = parsed {
+            c.ok("rf core roundtrip key", &line_slice[p.key.start..p.key.end] == all_names[i].1);
+            c.ok("rf core roundtrip val", &line_slice[p.value.start..p.value.end] == b"val");
+        }
+    }
+
+    // Multi-header ordering (to_bytes and stream_head).
+    let ordered = Response::new(200)
+        .header(HeaderName::Allow, HeaderValue::new(b"GET").expect("hv"))
+        .header(HeaderName::Vary, HeaderValue::new(b"Accept").expect("hv"))
+        .extra_header("X-Cascabel-Stale", HeaderValue::new(b"1").expect("hv"))
+        .clear_oauth_cookie()
+        .body(b"ok".to_vec());
+    c.ok(
+        "rf multi-header ordering to_bytes",
+        s(&ordered.to_bytes(false))
+            == "HTTP/1.1 200 OK\r\nAllow: GET\r\nVary: Accept\r\nCache-Control: no-store\r\nX-Cascabel-Stale: 1\r\nSet-Cookie: __Host-oauth=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+    );
+    c.ok(
+        "rf multi-header ordering stream_head",
+        s(&ordered.stream_head())
+            == "HTTP/1.1 200 OK\r\nAllow: GET\r\nVary: Accept\r\nCache-Control: no-store\r\nX-Cascabel-Stale: 1\r\nSet-Cookie: __Host-oauth=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+    );
+
+    // Duplex pending upgrade falls back to 501 Not Implemented outside reactor.
+    let duplex_router = Router::<()>::public()
+        .duplex("/ws", |_cx, _s| {
+            Ok(crate::duplex::Session::new(
+                |_j: cascabel_json::Json| Ok(()),
+                |_first| Ok(((), b"ok".to_vec())),
+                |_j: cascabel_json::Json| Ok(()),
+                |_ev, _cmd| Ok(crate::duplex::Reply::Send(b"ok".to_vec())),
+            ))
+        })
+        .build()
+        .expect("duplex router");
+    let duplex_state = RwLock::new(());
+    let duplex_req = Request::new(Method::Get, "/ws")
+        .with_header("Host", "127.0.0.1:8080")
+        .with_header("Origin", "http://127.0.0.1:8080")
+        .with_header("Connection", "Upgrade")
+        .with_header("Upgrade", "websocket")
+        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .with_header("Sec-WebSocket-Version", "13")
+        .with_header("Sec-Fetch-Site", "same-origin");
+    let duplex_resp = duplex_router.handle(duplex_req, &duplex_state);
+    c.ok("rf duplex pending status == 101", duplex_resp.status == 101);
+    c.ok("rf duplex to_bytes(false) == 501", duplex_resp.to_bytes(false) == Response::new(501).to_bytes(false));
+    c.ok("rf duplex to_bytes(true) == 501", duplex_resp.to_bytes(true) == Response::new(501).to_bytes(true));
+    c.ok(
+        "rf duplex to_bytes exact wire",
+        s(&duplex_resp.to_bytes(false))
+            == "HTTP/1.1 501 Not Implemented\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+
+    // HEAD on SSE 200 emits stream_head only (no Content-Length, no preamble/body).
+    let mut sse_head = Response::new(200);
+    sse_head.headers.push((HeaderName::ContentType, HeaderValue::new(b"text/event-stream").expect("hv")));
+    sse_head.stream = Some(std::sync::Arc::new(crate::sse::EventStream {
+        preamble: b"retry: 2000\n\ndata: secret-event\n\n".to_vec(),
+        subscription: None,
+        heartbeat_ms: 1000,
+        write_timeout_ms: 1000,
+        ws_idle_ms: 1000,
+        websocket: None,
+    }));
+    let sse_head_wire = s(&sse_head.stream_head());
+    c.ok(
+        "rf sse 200 HEAD wire exact",
+        sse_head_wire == "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+    );
+    c.ok("rf sse 200 HEAD omits Content-Length", !sse_head_wire.contains("Content-Length"));
+    c.ok("rf sse 200 HEAD omits preamble", !sse_head_wire.contains("secret-event"));
+}
+
+// ---------------------------------------------------------------- 10. response header ownership (Slice 3)
+
+fn response_header_ownership(c: &mut Checks) {
+    use std::io::{self, Read, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use crate::http::ResponseSerializeError;
+    use crate::pure::HeaderValue;
+    use crate::server::Transport;
+    use crate::sse::EventStream;
+
+    struct SinkTransport {
+        written: Vec<u8>,
+    }
+
+    impl Read for SinkTransport {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Write for SinkTransport {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for SinkTransport {
+        fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+        fn set_write_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let hv = |text: &str| HeaderValue::new(text.as_bytes()).expect("valid HeaderValue");
+    let canonical_fixed_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let canonical_stream_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+
+    // Invalid names rejected by try_extra_header, try_to_bytes, try_stream_head, and fail closed.
+    let invalid_names = ["", "X Bad", "X(Bad)", "X:Y"];
+    for bad in invalid_names {
+        c.ok(
+            &format!("hdr try_extra_header invalid {:?}", bad),
+            matches!(Response::new(200).try_extra_header(bad, hv("v")), Err(ResponseSerializeError::InvalidHeaderName(n)) if n == bad),
+        );
+        let mut r = Response::new(200).body(b"secret-body".to_vec());
+        r.headers.push((HeaderName::Location, hv("/leaked")));
+        r = r.extra_header("X-Valid-Before", hv("before-val"));
+        r = r.set_oauth_cookie("leaked-cookie", 60).expect("oauth cookie");
+        r.extra_headers.push((bad, hv("smuggled")));
+        r.extra_headers.push(("X-Valid-After", hv("after-val")));
+        c.ok(
+            &format!("hdr try_to_bytes invalid {:?}", bad),
+            matches!(r.try_to_bytes(false), Err(ResponseSerializeError::InvalidHeaderName(n)) if n == bad),
+        );
+        c.ok(
+            &format!("hdr try_stream_head invalid {:?}", bad),
+            matches!(r.try_stream_head(), Err(ResponseSerializeError::InvalidHeaderName(n)) if n == bad),
+        );
+        c.ok(&format!("hdr to_bytes GET invalid {:?} -> canonical 500", bad), s(&r.to_bytes(false)) == canonical_fixed_500);
+        c.ok(&format!("hdr to_bytes HEAD invalid {:?} -> canonical 500", bad), s(&r.to_bytes(true)) == canonical_fixed_500);
+        c.ok(&format!("hdr stream_head invalid {:?} -> canonical 500", bad), s(&r.stream_head()) == canonical_stream_500);
+        c.ok(&format!("hdr stream_allows_body invalid {:?} -> false", bad), !r.stream_allows_body());
+    }
+
+    // Reserved serializer-owned / closed-path names rejected case-insensitively.
+    let reserved_names = [
+        "Content-Length",
+        "cOnTeNt-LeNgTh",
+        "Transfer-Encoding",
+        "Connection",
+        "Upgrade",
+        "Trailer",
+        "Set-Cookie",
+        "sEt-CoOkIe",
+    ];
+    for res in reserved_names {
+        c.ok(
+            &format!("hdr try_extra_header reserved {:?}", res),
+            matches!(Response::new(200).try_extra_header(res, hv("0")), Err(ResponseSerializeError::ReservedHeader(n)) if n == res),
+        );
+        let mut r = Response::new(200).body(b"secret-body".to_vec());
+        r.headers.push((HeaderName::Location, hv("/leaked")));
+        r = r.extra_header("X-Valid-Before", hv("before-val"));
+        r = r.set_oauth_cookie("leaked-cookie", 60).expect("oauth cookie");
+        r.extra_headers.push((res, hv("smuggled")));
+        r.extra_headers.push(("X-Valid-After", hv("after-val")));
+        c.ok(
+            &format!("hdr try_to_bytes reserved {:?}", res),
+            matches!(r.try_to_bytes(false), Err(ResponseSerializeError::ReservedHeader(n)) if n == res),
+        );
+        c.ok(
+            &format!("hdr try_stream_head reserved {:?}", res),
+            matches!(r.try_stream_head(), Err(ResponseSerializeError::ReservedHeader(n)) if n == res),
+        );
+        c.ok(&format!("hdr to_bytes GET reserved {:?} -> canonical 500", res), s(&r.to_bytes(false)) == canonical_fixed_500);
+        c.ok(&format!("hdr to_bytes HEAD reserved {:?} -> canonical 500", res), s(&r.to_bytes(true)) == canonical_fixed_500);
+        c.ok(&format!("hdr stream_head reserved {:?} -> canonical 500", res), s(&r.stream_head()) == canonical_stream_500);
+        c.ok(&format!("hdr stream_allows_body reserved {:?} -> false", res), !r.stream_allows_body());
+    }
+
+    // Invalid status returns explicit Err(InvalidStatus) before emitting bytes.
+    let r_bad_status = Response::new(100).body(b"nope".to_vec());
+    c.ok(
+        "hdr try_to_bytes invalid status",
+        matches!(r_bad_status.try_to_bytes(false), Err(ResponseSerializeError::InvalidStatus(100))),
+    );
+    c.ok(
+        "hdr try_stream_head invalid status",
+        matches!(r_bad_status.try_stream_head(), Err(ResponseSerializeError::InvalidStatus(100))),
+    );
+    c.ok("hdr stream_allows_body 100 -> false", !r_bad_status.stream_allows_body());
+
+    // Preserved legal repeated headers, Vary merging, typed CookieJar, error headers, HeaderName::XContentTypeOptions.
+    let mut legal = Response::new(200)
+        .body(b"ok".to_vec())
+        .try_extra_header("Vary", hv("Accept"))
+        .expect("Vary 1")
+        .try_extra_header("Vary", hv("Origin"))
+        .expect("Vary 2")
+        .try_extra_header("Cache-Control", hv("no-cache"))
+        .expect("CC 1")
+        .try_extra_header("Cache-Control", hv("private"))
+        .expect("CC 2")
+        .try_extra_header("Link", hv("</a.css>; rel=preload"))
+        .expect("Link 1")
+        .try_extra_header("Link", hv("</b.js>; rel=preload"))
+        .expect("Link 2")
+        .try_extra_header("WWW-Authenticate", hv("Bearer"))
+        .expect("WWW-Auth")
+        .try_extra_header("Strict-Transport-Security", hv("max-age=63072000"))
+        .expect("HSTS")
+        .try_extra_header("Retry-After", hv("30"))
+        .expect("Retry-After")
+        .try_extra_header("X-Custom", hv("v1"))
+        .expect("X-Custom 1")
+        .try_extra_header("X-Custom", hv("v2"))
+        .expect("X-Custom 2")
+        .set_oauth_cookie("flow-tok", 120)
+        .expect("oauth cookie");
+    legal.headers.push((HeaderName::XContentTypeOptions, hv("nosniff")));
+    legal = legal.add_vary("Accept-Encoding");
+    let legal_wire = s(&legal.try_to_bytes(false).expect("legal try_to_bytes"));
+    c.ok("hdr legal Vary: Accept", legal_wire.contains("Vary: Accept\r\n"));
+    c.ok("hdr legal Vary: Origin", legal_wire.contains("Vary: Origin\r\n"));
+    c.ok("hdr legal Vary merged Accept-Encoding", legal_wire.contains("Vary: Accept-Encoding\r\n"));
+    c.ok("hdr legal repeated Cache-Control", legal_wire.contains("Cache-Control: no-cache\r\nCache-Control: private\r\n"));
+    c.ok("hdr legal repeated Link", legal_wire.contains("Link: </a.css>; rel=preload\r\nLink: </b.js>; rel=preload\r\n"));
+    c.ok("hdr legal WWW-Authenticate", legal_wire.contains("WWW-Authenticate: Bearer\r\n"));
+    c.ok("hdr legal HSTS", legal_wire.contains("Strict-Transport-Security: max-age=63072000\r\n"));
+    c.ok("hdr legal Retry-After", legal_wire.contains("Retry-After: 30\r\n"));
+    c.ok("hdr legal repeated X-Custom", legal_wire.contains("X-Custom: v1\r\nX-Custom: v2\r\n"));
+    c.ok("hdr legal typed Set-Cookie preserved", legal_wire.contains("Set-Cookie: __Host-oauth=flow-tok;"));
+    c.ok("hdr legal HeaderName::XContentTypeOptions preserved", legal_wire.contains("X-Content-Type-Options: nosniff\r\n"));
+    c.ok("hdr legal ends with body", legal_wire.ends_with("\r\n\r\nok"));
+
+    // Error response Retry-After header preserved.
+    let err_429 = Response::json_text(429, r#"{"error":"rate_limited"}"#, Some(42)).expect("429 json_text");
+    let err_wire = s(&err_429.try_to_bytes(false).expect("429 try_to_bytes"));
+    c.ok("hdr error 429 Retry-After preserved", err_wire.contains("Retry-After: 42\r\n"));
+
+    // WebSocket 101 switching_head stays untouched on its dedicated path.
+    let ws_head = s(&crate::ws::switching_head(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+    c.ok("hdr ws 101 switching_head preserved", ws_head.starts_with("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"));
+
+    // SSE stream_allows_body & sse::run guard on invalid/bodyless/smuggled streams.
+    let make_events = || {
+        Arc::new(EventStream {
+            preamble: b"data: preamble\n\n".to_vec(),
+            subscription: None,
+            heartbeat_ms: 1000,
+            write_timeout_ms: 1000,
+            ws_idle_ms: 1000,
+            websocket: None,
+        })
+    };
+
+    let mut sse_ok = Response::new(200);
+    sse_ok.headers.push((HeaderName::ContentType, hv("text/event-stream")));
+    sse_ok.stream = Some(make_events());
+    c.ok("sse stream_allows_body 200 -> true", sse_ok.stream_allows_body());
+    let mut t_ok = SinkTransport { written: Vec::new() };
+    crate::sse::run(&mut t_ok, &sse_ok);
+    c.ok("sse::run 200 emits preamble", s(&t_ok.written).ends_with("\r\n\r\ndata: preamble\n\n"));
+
+    for st in [204u16, 205, 304] {
+        let mut sse_bl = Response::new(st);
+        sse_bl.stream = Some(make_events());
+        c.ok(&format!("sse stream_allows_body {} -> false", st), !sse_bl.stream_allows_body());
+        let mut t = SinkTransport { written: Vec::new() };
+        crate::sse::run(&mut t, &sse_bl);
+        let out = s(&t.written);
+        c.ok(&format!("sse::run {} omits preamble", st), !out.contains("data: preamble"));
+        c.ok(&format!("sse::run {} exact head", st), out.ends_with("\r\n\r\n"));
+    }
+
+    let mut sse_100 = Response::new(100);
+    sse_100.stream = Some(make_events());
+    c.ok("sse stream_allows_body 100 -> false", !sse_100.stream_allows_body());
+    let mut t_100 = SinkTransport { written: Vec::new() };
+    crate::sse::run(&mut t_100, &sse_100);
+    c.ok("sse::run 100 -> canonical 500 with zero preamble", s(&t_100.written) == canonical_stream_500);
+
+    let mut sse_smug = Response::new(200);
+    sse_smug.extra_headers.push(("Content-Length", hv("0")));
+    sse_smug.stream = Some(make_events());
+    c.ok("sse stream_allows_body smuggled -> false", !sse_smug.stream_allows_body());
+    let mut t_smug = SinkTransport { written: Vec::new() };
+    crate::sse::run(&mut t_smug, &sse_smug);
+    c.ok("sse::run smuggled -> canonical 500 with zero preamble", s(&t_smug.written) == canonical_stream_500);
+}
+
+// ---------------------------------------------------------------- request body_length (Slice 4)
+
+fn request_body_length(c: &mut Checks) {
+    let head_with = |pairs: &[(&str, &str)]| crate::http::ParsedHead {
+        method: Method::Post,
+        path: "/upload".to_string(),
+        query: String::new(),
+        headers: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+    };
+    let expect_err = |c: &mut Checks, name: &str, pairs: &[(&str, &str)], limit: usize, want_status: u16, want_text: &str| {
+        match crate::http::body_length(&head_with(pairs), limit) {
+            Ok(n) => c.ok(&format!("{} (unexpected Ok({}))", name, n), false),
+            Err(e) => {
+                let text_ok = if want_status >= 500 {
+                    e.client_text().is_empty() && e.log_line("POST /upload") == format!("error {} POST /upload: {}", want_status, want_text)
+                } else {
+                    e.client_text() == want_text
+                };
+                c.ok(name, e.status() == want_status && text_ok);
+            }
+        }
+    };
+
+    c.ok("bl absent -> 0 (limit 0)", crate::http::body_length(&head_with(&[("Host", "example.com")]), 0).ok() == Some(0));
+    c.ok("bl single valid -> 5", crate::http::body_length(&head_with(&[("Content-Length", "5")]), 10).ok() == Some(5));
+    c.ok("bl numeric dup 05+5 -> 5", crate::http::body_length(&head_with(&[("Content-Length", "05"), ("content-length", "5")]), 5).ok() == Some(5));
+    expect_err(c, "bl conflicting 5+6 -> 400", &[("Content-Length", "5"), ("content-length", "6")], 100, 400, "conflicting content-length");
+    expect_err(c, "bl malformed abc -> 400", &[("Content-Length", "abc")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed empty -> 400", &[("Content-Length", "")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed +5 -> 400", &[("Content-Length", "+5")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed comma -> 400", &[("Content-Length", "5, 5")], 100, 400, "malformed content-length");
+    expect_err(c, "bl malformed 16 digits -> 400", &[("Content-Length", "1234567890123456")], usize::MAX, 400, "malformed content-length");
+    c.ok("bl 15-digit exact -> ok", crate::http::body_length(&head_with(&[("Content-Length", "999999999999999")]), 999999999999999).ok() == Some(999999999999999));
+    expect_err(c, "bl 15-digit over -> 413", &[("Content-Length", "999999999999999")], 999999999999998, 413, "request body too large");
+    c.ok("bl exact limit -> 5", crate::http::body_length(&head_with(&[("Content-Length", "5")]), 5).ok() == Some(5));
+    expect_err(c, "bl limit+1 -> 413", &[("Content-Length", "6")], 5, 413, "request body too large");
+    expect_err(c, "bl transfer-encoding -> 501", &[("Transfer-Encoding", "chunked")], 100, 501, "transfer-encoding is not supported");
+    expect_err(c, "bl bad cl before te -> 400", &[("Content-Length", "abc"), ("Transfer-Encoding", "chunked")], 100, 400, "malformed content-length");
+    expect_err(c, "bl conflict cl before te -> 400", &[("Content-Length", "5"), ("Content-Length", "6"), ("Transfer-Encoding", "chunked")], 100, 400, "conflicting content-length");
+    expect_err(c, "bl te before bad cl -> 501", &[("Transfer-Encoding", "chunked"), ("Content-Length", "abc")], 100, 501, "transfer-encoding is not supported");
+    expect_err(c, "bl oversize cl before te -> 501", &[("Content-Length", "50"), ("Transfer-Encoding", "chunked")], 10, 501, "transfer-encoding is not supported");
+
+    // Expect: 100-continue on rejected request framing must NOT emit 100 Continue.
+    struct ExpectMem {
+        chunks: Vec<Vec<u8>>,
+        written: Vec<u8>,
+    }
+    impl std::io::Read for ExpectMem {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.chunks.is_empty() {
+                return Ok(0);
+            }
+            let n = if buf.len() < self.chunks[0].len() { buf.len() } else { self.chunks[0].len() };
+            buf[..n].copy_from_slice(&self.chunks[0][..n]);
+            self.chunks[0].drain(..n);
+            if self.chunks[0].is_empty() {
+                self.chunks.remove(0);
+            }
+            Ok(n)
+        }
+    }
+    impl std::io::Write for ExpectMem {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl crate::server::Transport for ExpectMem {
+        fn set_read_timeout(&self, _timeout: Option<std::time::Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn set_write_timeout(&self, _timeout: Option<std::time::Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let expect_reject_cases: [(&str, &[u8], u16, &str); 6] = [
+        (
+            "bl expect-100 rejected 413 over limit",
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 65\r\n\r\n",
+            413,
+            "request body too large",
+        ),
+        (
+            "bl expect-100 rejected 501 transfer-encoding",
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n",
+            501,
+            "transfer-encoding is not supported",
+        ),
+        (
+            "bl expect-100 rejected 501 te before bad cl",
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\nContent-Length: abc\r\n\r\n",
+            501,
+            "transfer-encoding is not supported",
+        ),
+        (
+            "bl expect-100 rejected 400 malformed cl",
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: abc\r\n\r\n",
+            400,
+            "malformed content-length",
+        ),
+        (
+            "bl expect-100 rejected 400 conflicting cl",
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
+            400,
+            "conflicting content-length",
+        ),
+        (
+            "bl expect-100 rejected 400 bad cl before te",
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: abc\r\nTransfer-Encoding: chunked\r\n\r\n",
+            400,
+            "malformed content-length",
+        ),
+    ];
+    for (label, wire, want_status, want_text) in expect_reject_cases.iter() {
+        let mut t = ExpectMem { chunks: vec![wire.to_vec()], written: Vec::new() };
+        match crate::server::read_request(&mut t, 64) {
+            Ok(_) => c.ok(&format!("{} (unexpected Ok)", label), false),
+            Err(e) => {
+                let text_ok = if *want_status >= 500 {
+                    e.client_text().is_empty()
+                        && e.log_line("POST /upload") == format!("error {} POST /upload: {}", want_status, want_text)
+                } else {
+                    e.client_text() == *want_text
+                };
+                c.ok(label, e.status() == *want_status && text_ok && t.written.is_empty());
+            }
+        }
+    }
+
+    // Valid Expect: 100-continue emits exactly HTTP/1.1 100 Continue once before reading body.
+    let mut t_ok = ExpectMem {
+        chunks: vec![
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n".to_vec(),
+            b"hello".to_vec(),
+        ],
+        written: Vec::new(),
+    };
+    match crate::server::read_request(&mut t_ok, 64) {
+        Ok(req) => c.ok(
+            "bl expect-100 valid emits preface and reads body",
+            t_ok.written == b"HTTP/1.1 100 Continue\r\n\r\n" && req.body == b"hello",
+        ),
+        Err(e) => c.ok(&format!("bl expect-100 valid failed: {}", e.status()), false),
+    }
+
+    // Mixed-case & numeric dup parity with client_text()/log_line().
+    c.ok(
+        "bl mixed-case numeric dup 005+5 -> 5",
+        crate::http::body_length(&head_with(&[("cOnTeNt-LeNgTh", "005"), ("CONTENT-LENGTH", "5")]), 5).ok() == Some(5),
+    );
+    expect_err(
+        c,
+        "bl mixed-case te -> 501",
+        &[("tRaNsFeR-eNcOdInG", "chunked")],
+        100,
+        501,
+        "transfer-encoding is not supported",
+    );
+}
+
+// ---------------------------------------------------------------- 12. Reserve Slice 10: whole fixed-response byte-for-byte cross-check
+
+fn pack_response_headers(resp: &Response) -> (Vec<u8>, Vec<crate::pure::Pair>) {
+    let mut buf = Vec::new();
+    let mut pairs = Vec::new();
+    for (name, val) in resp.headers.iter() {
+        let ks = buf.len();
+        buf.extend_from_slice(crate::pure::header_name(*name));
+        let ke = buf.len();
+        let vs = buf.len();
+        buf.extend_from_slice(val.as_bytes());
+        let ve = buf.len();
+        pairs.push(crate::pure::Pair {
+            key: crate::pure::Span { start: ks, end: ke },
+            value: crate::pure::Span { start: vs, end: ve },
+        });
+    }
+    for (name, val) in resp.extra_headers.iter() {
+        let ks = buf.len();
+        buf.extend_from_slice(name.as_bytes());
+        let ke = buf.len();
+        let vs = buf.len();
+        buf.extend_from_slice(val.as_bytes());
+        let ve = buf.len();
+        pairs.push(crate::pure::Pair {
+            key: crate::pure::Span { start: ks, end: ke },
+            value: crate::pure::Span { start: vs, end: ve },
+        });
+    }
+    (buf, pairs)
+}
+
+fn check_core_wire_parity(c: &mut Checks, label: &str, resp: &Response, head_only: bool) {
+    let live = resp.to_bytes(head_only);
+    let (hbuf, hpairs) = pack_response_headers(resp);
+    let reason = crate::http::reason_phrase(resp.status).as_bytes();
+    let core_wire = crate::pure::serialize_fixed_response(
+        resp.status,
+        reason,
+        hbuf.as_slice(),
+        hpairs.as_slice(),
+        head_only,
+        resp.body.as_slice(),
+    );
+    match core_wire {
+        Some(expected) => {
+            c.ok(&format!("s10 parity {label}"), live == expected);
+            let boundary = crate::pure::find_head_end(live.as_slice());
+            c.ok(&format!("s10 boundary {label}"), boundary.is_some());
+            if let Some(end) = boundary {
+                c.ok(&format!("s10 boundary inside {label}"), end >= 4 && end <= live.len());
+                let framing = crate::pure::decide_response_framing(
+                    resp.status,
+                    resp.body.len(),
+                    head_only,
+                    crate::pure::ResponseMode::Fixed,
+                );
+                let want_body = if framing.emit_body { resp.body.as_slice() } else { b"".as_slice() };
+                c.ok(&format!("s10 body slice {label}"), &live[end..] == want_body);
+                let lines = crate::pure::split_lines(&live[..end - 2]);
+                c.ok(&format!("s10 line count {label}"), lines.len() >= 2);
+                let last = &live[lines[lines.len() - 1].start..lines[lines.len() - 1].end];
+                c.ok(&format!("s10 last line Connection: close {label}"), last == b"Connection: close");
+            }
+        }
+        None => c.ok(&format!("s10 parity {label} (core returned None)"), false),
+    }
+}
+
+fn fixed_response_wire_crosscheck(c: &mut Checks) {
+    use crate::pure::HeaderValue;
+    let hv = |b: &[u8]| HeaderValue::new(b).expect("valid HeaderValue");
+
+    // 200 OK GET & HEAD: empty, normal, and body containing `\r\n\r\n`
+    check_core_wire_parity(c, "200 empty GET", &Response::plain_text(""), false);
+    check_core_wire_parity(c, "200 empty HEAD", &Response::plain_text(""), true);
+    check_core_wire_parity(c, "200 normal GET", &Response::plain_text("hello"), false);
+    check_core_wire_parity(c, "200 normal HEAD", &Response::plain_text("hello"), true);
+    check_core_wire_parity(c, "200 crlfcrlf body GET", &Response::plain_text("a\r\n\r\nb"), false);
+    check_core_wire_parity(c, "200 crlfcrlf body HEAD", &Response::plain_text("a\r\n\r\nb"), true);
+
+    // 201 Created, 204 No Content, 205 Reset Content, 304 Not Modified
+    check_core_wire_parity(c, "201 GET", &Response::new(201).body(b"created".to_vec()), false);
+    check_core_wire_parity(c, "201 HEAD", &Response::new(201).body(b"created".to_vec()), true);
+    check_core_wire_parity(c, "204 empty GET", &Response::new(204), false);
+    check_core_wire_parity(c, "204 nonempty GET", &Response::new(204).body(b"ignored-204".to_vec()), false);
+    check_core_wire_parity(c, "204 nonempty HEAD", &Response::new(204).body(b"ignored-204".to_vec()), true);
+    check_core_wire_parity(c, "205 empty GET", &Response::new(205), false);
+    check_core_wire_parity(c, "205 nonempty GET", &Response::new(205).body(b"ignored-205".to_vec()), false);
+    check_core_wire_parity(c, "205 nonempty HEAD", &Response::new(205).body(b"ignored-205".to_vec()), true);
+    check_core_wire_parity(c, "304 empty GET", &Response::new(304), false);
+    check_core_wire_parity(c, "304 nonempty GET", &Response::new(304).body(b"ignored-304".to_vec()), false);
+    check_core_wire_parity(c, "304 nonempty HEAD", &Response::new(304).body(b"ignored-304".to_vec()), true);
+
+    // 400 Bad Request, 404 Not Found, 500 Internal Server Error
+    check_core_wire_parity(c, "400 GET", &Response::new(400).body(b"bad request".to_vec()), false);
+    check_core_wire_parity(c, "404 GET", &Response::new(404).body(b"not found".to_vec()), false);
+    check_core_wire_parity(c, "500 GET", &Response::new(500).body(b"error".to_vec()), false);
+    check_core_wire_parity(c, "500 HEAD", &Response::new(500).body(b"error".to_vec()), true);
+
+    // Multi-header combining typed HeaderName variants + legal extra_headers
+    let multi = Response::new(200)
+        .header(HeaderName::ContentType, hv(b"text/plain; charset=utf-8"))
+        .header(HeaderName::CacheControl, hv(b"max-age=60"))
+        .header(HeaderName::Location, hv(b"/next"))
+        .header(HeaderName::Vary, hv(b"Accept"))
+        .header(HeaderName::XContentTypeOptions, hv(b"nosniff"))
+        .extra_header("Retry-After", hv(b"30"))
+        .extra_header("X-Request-Id", hv(b"req-42"))
+        .body(b"head\r\n\r\ntail".to_vec());
+    check_core_wire_parity(c, "multi-header GET", &multi, false);
+    check_core_wire_parity(c, "multi-header HEAD", &multi, true);
 }

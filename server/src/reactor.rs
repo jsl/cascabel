@@ -126,7 +126,13 @@ fn dispatch_reply<S>(app: &App<S>, req_result: Result<(Request, bool), Error>, t
                         ReplyAction::WriteClose(response.stream_head())
                     } else {
                         match &events.websocket {
-                            None => ReplyAction::UpgradeSse { head: response.stream_head(), events },
+                            None => {
+                                if response.stream_allows_body() {
+                                    ReplyAction::UpgradeSse { head: response.stream_head(), events }
+                                } else {
+                                    ReplyAction::WriteClose(response.stream_head())
+                                }
+                            }
                             Some(Upgrade::VersionRefused) => ReplyAction::WriteClose(ws::VERSION_REFUSED.to_vec()),
                             Some(Upgrade::Accept(accept)) => ReplyAction::UpgradeWs { accept: accept.clone(), events },
                         }

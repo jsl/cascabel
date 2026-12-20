@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?, get_or
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, HeadScanStatus, HeadScanner, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseHeaderClass, ResponseMode, ResponseFraming, FixedLengthError, FixedLengthFold
 
 -- ---------------------------------------------------------------------------
 -- HTML escaping
@@ -186,6 +186,75 @@ find_head_end_from _ _ = None
 abbrev pub find_head_end : List ℕ → Option ℕ
 find_head_end xs = find_head_end_from 0 xs
 
+-- Minimum index to re-examine after scanning `scanned` bytes without a match:
+-- backs up by at most 3 bytes so a `\r\n\r\n` split across chunks is caught.
+abbrev pub head_scan_overlap_start : ℕ → ℕ
+head_scan_overlap_start scanned = cond (leb 3 scanned) (scanned - 3) 0
+
+-- Bounded head scan from offset `k`, checking windows with end `k + 4 ≤ limit`.
+-- A complete head with `end ≤ limit` returns `Found end` even if `limit < len`.
+abbrev pub find_head_end_from_bounded : ℕ → ℕ → ℕ → List ℕ → HeadScanStatus
+find_head_end_from_bounded k limit len (a ∷ b ∷ c ∷ d ∷ rest) =
+    cond (leb (k + 4) limit)
+      (cond (is_blank_line_head a b c d)
+        (HeadScanStatus.Found (k + 4))
+        (find_head_end_from_bounded (suc k) limit len (b ∷ c ∷ d ∷ rest)))
+      (cond (ltb limit len) HeadScanStatus.TooLarge HeadScanStatus.Pending)
+find_head_end_from_bounded _ limit len _ =
+    cond (ltb limit len) HeadScanStatus.TooLarge HeadScanStatus.Pending
+
+abbrev pub find_head_end_from_offset : List ℕ → ℕ → ℕ → HeadScanStatus
+find_head_end_from_offset buf start limit =
+    find_head_end_from_bounded start limit (length buf) (drop start buf)
+
+-- Direct characterization of bounded head scanning in terms of `find_head_end`.
+abbrev pub find_head_end_bounded_opt : Option ℕ → ℕ → ℕ → HeadScanStatus
+find_head_end_bounded_opt (Some end) _ limit =
+    cond (leb end limit) (HeadScanStatus.Found end) HeadScanStatus.TooLarge
+find_head_end_bounded_opt None len limit =
+    cond (ltb limit len) HeadScanStatus.TooLarge HeadScanStatus.Pending
+
+abbrev pub find_head_end_bounded : List ℕ → ℕ → HeadScanStatus
+find_head_end_bounded buf limit =
+    find_head_end_bounded_opt (find_head_end buf) (length buf) limit
+
+abbrev pub head_scanner_init : ℕ → HeadScanner
+head_scanner_init limit =
+    record { scanned = 0; limit = limit; status = HeadScanStatus.Pending }
+
+abbrev pub head_scanner_advance_status : HeadScanStatus → ℕ → ℕ → List ℕ → HeadScanStatus
+head_scanner_advance_status HeadScanStatus.Pending scanned limit buf =
+    find_head_end_from_offset buf (cond (leb scanned (length buf)) (head_scan_overlap_start scanned) 0) limit
+head_scanner_advance_status (HeadScanStatus.Found end) _ _ _ = HeadScanStatus.Found end
+head_scanner_advance_status HeadScanStatus.TooLarge _ _ _ = HeadScanStatus.TooLarge
+
+abbrev pub head_scanner_advance_scanned : HeadScanStatus → ℕ → ℕ → ℕ
+head_scanner_advance_scanned HeadScanStatus.Pending _ len = len
+head_scanner_advance_scanned (HeadScanStatus.Found _) scanned _ = scanned
+head_scanner_advance_scanned HeadScanStatus.TooLarge scanned _ = scanned
+
+abbrev pub head_scanner_advance : HeadScanner → List ℕ → HeadScanner
+head_scanner_advance s buf =
+    let next = head_scanner_advance_status s.status s.scanned s.limit buf in
+    record {
+      scanned = head_scanner_advance_scanned next s.scanned (length buf);
+      limit = s.limit;
+      status = next
+    }
+
+abbrev pub head_scanner_step : HeadScanner → List ℕ → HeadScanner
+head_scanner_step s buf = head_scanner_advance s buf
+
+abbrev pub scan_chunks_bounded_from : List ℕ → HeadScanner → List (List ℕ) → HeadScanner
+scan_chunks_bounded_from _ s [] = s
+scan_chunks_bounded_from acc s (c ∷ rest) =
+    let acc' = acc ++ c in
+    scan_chunks_bounded_from acc' (head_scanner_step s acc') rest
+
+abbrev pub scan_chunks_bounded : ℕ → List (List ℕ) → HeadScanStatus
+scan_chunks_bounded limit chunks =
+    (scan_chunks_bounded_from [] (head_scanner_init limit) chunks).status
+
 abbrev pub is_digit : ℕ → Bool
 is_digit b = in_range 48 57 b
 
@@ -214,6 +283,10 @@ is_token_byte b =
 abbrev pub all_token_bytes : List ℕ → Bool
 all_token_bytes [] = true
 all_token_bytes (b ∷ rest) = is_token_byte b && all_token_bytes rest
+
+abbrev pub is_token_bytes : List ℕ → Bool
+is_token_bytes [] = false
+is_token_bytes (b ∷ rest) = all_token_bytes (b ∷ rest)
 
 abbrev pub is_ows : ℕ → Bool
 is_ows b = eqb b 32 || eqb b 9
@@ -450,6 +523,35 @@ abbrev pub serialize_headers : List (HeaderName × List ℕ) → List ℕ
 serialize_headers [] = []
 serialize_headers ((name , val) ∷ rest) = header_line_bytes name val ++ serialize_headers rest
 
+-- ---------------------------------------------------------------------------
+-- Final HTTP/1.1 response framing policy (RFC 9110 §§8.6, 15; RFC 9112 §6.3)
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_fixed_mode : ResponseMode → Bool
+is_fixed_mode ResponseMode.Fixed = true
+is_fixed_mode ResponseMode.Stream = false
+
+abbrev pub is_informational_status : ℕ → Bool
+is_informational_status status = in_range 100 199 status
+
+abbrev pub is_valid_final_status : ℕ → Bool
+is_valid_final_status status = in_range 200 599 status
+
+abbrev pub is_bodyless_status : ℕ → Bool
+is_bodyless_status status = is_informational_status status || eqb status 204 || eqb status 304
+
+abbrev pub decide_response_framing : ℕ → ℕ → Bool → ResponseMode → ResponseFraming
+decide_response_framing status body_len head_only mode =
+    cond (not (is_valid_final_status status))
+      (record { status = 500; status_valid = false; emit_content_length = is_fixed_mode mode; content_length = 0; emit_body = false })
+      (cond (eqb status 204 || eqb status 304)
+        (record { status = status; status_valid = true; emit_content_length = false; content_length = 0; emit_body = false })
+        (cond (eqb status 205)
+          (record { status = 205; status_valid = true; emit_content_length = is_fixed_mode mode; content_length = 0; emit_body = false })
+          (cond (is_fixed_mode mode)
+            (record { status = status; status_valid = true; emit_content_length = true; content_length = body_len; emit_body = not head_only })
+            (record { status = status; status_valid = true; emit_content_length = false; content_length = 0; emit_body = not head_only }))))
+
 abbrev pub is_token_span : List ℕ → Span → Bool
 is_token_span xs span =
     ltb span.start span.end && leb span.end (length xs) && all_token_bytes (cut xs span.start span.end)
@@ -569,11 +671,174 @@ content_length_bytes =
     99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45
     ∷ 108 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ []
 
+abbrev pub connection_bytes : List ℕ
+connection_bytes =
+    99 ∷ 111 ∷ 110 ∷ 110 ∷ 101 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub upgrade_bytes : List ℕ
+upgrade_bytes =
+    117 ∷ 112 ∷ 103 ∷ 114 ∷ 97 ∷ 100 ∷ 101 ∷ []
+
+abbrev pub trailer_bytes : List ℕ
+trailer_bytes =
+    116 ∷ 114 ∷ 97 ∷ 105 ∷ 108 ∷ 101 ∷ 114 ∷ []
+
+abbrev pub set_cookie_bytes : List ℕ
+set_cookie_bytes =
+    115 ∷ 101 ∷ 116 ∷ 45 ∷ 99 ∷ 111 ∷ 111 ∷ 107 ∷ 105 ∷ 101 ∷ []
+
+abbrev pub is_reserved_response_header : List ℕ → Bool
+is_reserved_response_header name =
+    bytes_eq_ignore_case name content_length_bytes
+      || bytes_eq_ignore_case name transfer_encoding_bytes
+      || bytes_eq_ignore_case name connection_bytes
+      || bytes_eq_ignore_case name upgrade_bytes
+      || bytes_eq_ignore_case name trailer_bytes
+      || bytes_eq_ignore_case name set_cookie_bytes
+
+abbrev pub classify_response_header_name : List ℕ → ResponseHeaderClass
+classify_response_header_name name =
+    cond (not (is_token_bytes name))
+      ResponseHeaderClass.InvalidName
+      (cond (is_reserved_response_header name)
+        ResponseHeaderClass.Reserved
+        ResponseHeaderClass.Allowed)
+
 abbrev pub parse_decimal_spec : List ℕ → Option ℕ
 parse_decimal_spec xs = cond (decimal_ok xs) (Some (decimal 0 xs)) None
 
 abbrev pub span_in_bounds_bool : List ℕ → Span → Bool
 span_in_bounds_bool xs s = leb s.start s.end && leb s.end (length xs)
+
+-- ---------------------------------------------------------------------------
+-- Whole fixed-response wire serialization (Reserve Slice 10)
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_allowed_class : ResponseHeaderClass → Bool
+is_allowed_class ResponseHeaderClass.Allowed = true
+is_allowed_class ResponseHeaderClass.InvalidName = false
+is_allowed_class ResponseHeaderClass.Reserved = false
+
+abbrev pub is_allowed_response_header : List ℕ → Bool
+is_allowed_response_header name = is_allowed_class (classify_response_header_name name)
+
+abbrev pub rev_append : List ℕ → List ℕ → List ℕ
+rev_append [] acc = acc
+rev_append (x ∷ rest) acc = rev_append rest (x ∷ acc)
+
+-- Canonical base-10 ASCII digits of `n` (bounded by `fuel` for structural recursion).
+-- `fuel = 20` covers every `u64` value (`2^64 < 10^20`).
+abbrev pub decimal_rev_fuel : ℕ → ℕ → List ℕ
+decimal_rev_fuel zero _ = []
+decimal_rev_fuel (suc fuel) n =
+    cond (ltb n 10)
+      ((48 + n) ∷ [])
+      ((48 + n % 10) ∷ decimal_rev_fuel fuel (n / 10))
+
+abbrev pub decimal_bytes_fuel : ℕ → ℕ → List ℕ → List ℕ
+decimal_bytes_fuel zero _ acc = acc
+decimal_bytes_fuel (suc fuel) n acc =
+    cond (ltb n 10)
+      ((48 + n) ∷ acc)
+      (decimal_bytes_fuel fuel (n / 10) ((48 + n % 10) ∷ acc))
+
+abbrev pub decimal_bytes : ℕ → List ℕ
+decimal_bytes n = decimal_bytes_fuel 20 n []
+
+-- `HTTP/1.1 `
+abbrev pub http11_status_prefix : List ℕ
+http11_status_prefix = 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 32 ∷ []
+
+abbrev pub status_line_body : ℕ → List ℕ → List ℕ
+status_line_body status reason =
+    http11_status_prefix ++ decimal_bytes status ++ (32 ∷ reason)
+
+abbrev pub status_line_bytes : ℕ → List ℕ → List ℕ
+status_line_bytes status reason =
+    status_line_body status reason ++ (13 ∷ 10 ∷ [])
+
+abbrev pub extra_header_line_body : List ℕ → List ℕ → List ℕ
+extra_header_line_body name val = name ++ (58 ∷ 32 ∷ val)
+
+abbrev pub extra_header_line_bytes : List ℕ → List ℕ → List ℕ
+extra_header_line_bytes name val = name ++ (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ []))
+
+abbrev pub pair_normalized : List ℕ → Pair → Bool
+pair_normalized buf p =
+    span_in_bounds_bool buf p.key
+      && span_in_bounds_bool buf p.value
+      && is_allowed_response_header (cut buf p.key.start p.key.end)
+      && header_value_ok (cut buf p.value.start p.value.end)
+
+abbrev pub all_normalized_pairs : List ℕ → List Pair → Bool
+all_normalized_pairs _ [] = true
+all_normalized_pairs buf (p ∷ rest) =
+    pair_normalized buf p && all_normalized_pairs buf rest
+
+abbrev pub all_normalized_headers : List (List ℕ × List ℕ) → Bool
+all_normalized_headers [] = true
+all_normalized_headers ((name , val) ∷ rest) =
+    is_allowed_response_header name && header_value_ok val && all_normalized_headers rest
+
+abbrev pub serialize_extra_headers : List (List ℕ × List ℕ) → List ℕ
+serialize_extra_headers [] = []
+serialize_extra_headers ((name , val) ∷ rest) =
+    extra_header_line_bytes name val ++ serialize_extra_headers rest
+
+abbrev pub extra_header_line_bodies : List (List ℕ × List ℕ) → List (List ℕ)
+extra_header_line_bodies [] = []
+extra_header_line_bodies ((name , val) ∷ rest) =
+    extra_header_line_body name val ∷ extra_header_line_bodies rest
+
+-- `X-Content-Type-Options: nosniff` (emitted by `server/src/http.rs::Response::write_framed_head`).
+abbrev pub nosniff_line_body : List ℕ
+nosniff_line_body =
+    88 ∷ 45 ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45
+    ∷ 84 ∷ 121 ∷ 112 ∷ 101 ∷ 45 ∷ 79 ∷ 112 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 115 ∷ 58 ∷ 32
+    ∷ 110 ∷ 111 ∷ 115 ∷ 110 ∷ 105 ∷ 102 ∷ 102 ∷ []
+
+-- `Content-Length: `
+abbrev pub content_length_prefix : List ℕ
+content_length_prefix =
+    67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45
+    ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ []
+
+abbrev pub content_length_line_body : ℕ → List ℕ
+content_length_line_body n = content_length_prefix ++ decimal_bytes n
+
+-- `Connection: close`
+abbrev pub connection_close_line_body : List ℕ
+connection_close_line_body =
+    67 ∷ 111 ∷ 110 ∷ 110 ∷ 101 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 58 ∷ 32
+    ∷ 99 ∷ 108 ∷ 111 ∷ 115 ∷ 101 ∷ []
+
+abbrev pub fixed_response_head_lines : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → ℕ → List ℕ
+fixed_response_head_lines status reason headers head_only body_len =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    status_line_bytes f.status reason
+      ++ serialize_extra_headers headers
+      ++ (nosniff_line_body ++ (13 ∷ 10 ∷ []))
+      ++ cond f.emit_content_length (content_length_line_body f.content_length ++ (13 ∷ 10 ∷ [])) []
+      ++ (connection_close_line_body ++ (13 ∷ 10 ∷ []))
+
+abbrev pub fixed_response_head : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → ℕ → List ℕ
+fixed_response_head status reason headers head_only body_len =
+    fixed_response_head_lines status reason headers head_only body_len ++ (13 ∷ 10 ∷ [])
+
+abbrev pub fixed_response_wire : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → List ℕ → List ℕ
+fixed_response_wire status reason headers head_only body =
+    let f = decide_response_framing status (length body) head_only ResponseMode.Fixed in
+    fixed_response_head status reason headers head_only (length body)
+      ++ cond f.emit_body body []
+
+abbrev pub fixed_response_expected_lines : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → ℕ → List (List ℕ)
+fixed_response_expected_lines status reason headers head_only body_len =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    status_line_body f.status reason
+      ∷ (extra_header_line_bodies headers
+          ++ (nosniff_line_body
+                ∷ (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) []
+                    ++ (connection_close_line_body ∷ []))))
 
 abbrev pub fixed_cl_step : Option ℕ → Option ℕ → (Option ℕ → Result ℕ ℕ) → Result ℕ ℕ
 fixed_cl_step _ None _ = Err 400
@@ -596,6 +861,37 @@ fixed_body_length_from head_bytes found (p ∷ rest) limit =
             (λ nf. fixed_body_length_from head_bytes nf rest limit))
           (Err 400))
         (fixed_body_length_from head_bytes found rest limit))
+
+abbrev pub fixed_length_error_status : FixedLengthError → ℕ
+fixed_length_error_status FixedLengthError.MalformedContentLength = 400
+fixed_length_error_status FixedLengthError.ConflictingContentLength = 400
+fixed_length_error_status FixedLengthError.TooLarge = 413
+fixed_length_error_status FixedLengthError.TransferEncodingNotSupported = 501
+
+abbrev pub fixed_length_fold_cl_step : Option ℕ → Option ℕ → Result FixedLengthFold FixedLengthError
+fixed_length_fold_cl_step _ None = Err FixedLengthError.MalformedContentLength
+fixed_length_fold_cl_step None (Some n) = Ok (record { found = Some n })
+fixed_length_fold_cl_step (Some prev) (Some n) =
+    cond (eqb prev n)
+      (Ok (record { found = Some n }))
+      (Err FixedLengthError.ConflictingContentLength)
+
+abbrev pub fixed_length_fold_step : FixedLengthFold → List ℕ → List ℕ → Result FixedLengthFold FixedLengthError
+fixed_length_fold_step state name value =
+    cond (bytes_eq_ignore_case name transfer_encoding_bytes)
+      (Err FixedLengthError.TransferEncodingNotSupported)
+      (cond (bytes_eq_ignore_case name content_length_bytes)
+        (fixed_length_fold_cl_step state.found (parse_decimal_spec value))
+        (Ok state))
+
+abbrev pub fixed_length_fold_finish_opt : Option ℕ → ℕ → Result ℕ FixedLengthError
+fixed_length_fold_finish_opt None _ = Ok 0
+fixed_length_fold_finish_opt (Some n) limit =
+    cond (leb n limit) (Ok n) (Err FixedLengthError.TooLarge)
+
+abbrev pub fixed_length_fold_finish : FixedLengthFold → ℕ → Result ℕ FixedLengthError
+fixed_length_fold_finish state limit =
+    fixed_length_fold_finish_opt state.found limit
 
 abbrev pub fixed_body_length : List ℕ → List Pair → ℕ → Result ℕ ℕ
 fixed_body_length head_bytes headers limit =

@@ -2,7 +2,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
-export OUT=${OUT:-$root/build}/dispatch-check
+out_base=${OUT:-$root/build}
+export OUT=$out_base/dispatch-check
 REUSE=1 ./build.sh server_check
 compiler=$(cat "$OUT/rattle.path")
 args=()
@@ -26,3 +27,4 @@ for file in lost twice; do
     grep -F "error: $expected" "$OUT/$file.log"
     grep -Fxq "found 1 error" "$OUT/$file.log"
 done
+OUT="$out_base" "$root/runtime/dispatch/check-http-conformance.sh"

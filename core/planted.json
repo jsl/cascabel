@@ -62,14 +62,14 @@
  {
   "name": "fixed_body_length limit boundary off by one",
   "file": "src/lib.rt",
-  "old": "if len > limit {\n        return Err(413);",
-  "new": "if len >= limit {\n        return Err(413);"
+  "old": "if len > limit {\n            return Err(FixedLengthError::TooLarge);",
+  "new": "if len >= limit {\n            return Err(FixedLengthError::TooLarge);"
  },
  {
   "name": "fixed_body_length ignores conflicting Content-Length",
   "file": "src/lib.rt",
-  "old": "if earlier != len {\n                        return Err(400);\n                    }",
-  "new": "if false {\n                        return Err(400);\n                    }"
+  "old": "if earlier != len {\n                        return Err(FixedLengthError::ConflictingContentLength);\n                    }",
+  "new": "if false {\n                        return Err(FixedLengthError::ConflictingContentLength);\n                    }"
  },
  {
   "name": "push_header drops space after colon",
@@ -82,5 +82,107 @@
   "file": "src/lib.rt",
   "old": "HeaderName::Location => b\"Location\",",
   "new": "HeaderName::Location => b\"Locations\","
+ },
+ {
+  "name": "decide_response_framing allows standalone 1xx or invalid status",
+  "file": "src/lib.rt",
+  "old": "if !is_valid_final_status(status) {\n        return ResponseFraming {\n            status: 500,\n            status_valid: false,",
+  "new": "if !is_valid_final_status(status) {\n        return ResponseFraming {\n            status,\n            status_valid: true,"
+ },
+ {
+  "name": "decide_response_framing emits Content-Length on 204/304",
+  "file": "src/lib.rt",
+  "old": "if status == 204 || status == 304 {\n        return ResponseFraming {\n            status,\n            status_valid: true,\n            emit_content_length: false,\n            content_length: 0,\n            emit_body: false,\n        };\n    }",
+  "new": "if status == 204 || status == 304 {\n        return ResponseFraming {\n            status,\n            status_valid: true,\n            emit_content_length: is_fixed,\n            content_length: body_len,\n            emit_body: false,\n        };\n    }"
+ },
+ {
+  "name": "decide_response_framing emits body on 204/304",
+  "file": "src/lib.rt",
+  "old": "if status == 204 || status == 304 {\n        return ResponseFraming {\n            status,\n            status_valid: true,\n            emit_content_length: false,\n            content_length: 0,\n            emit_body: false,\n        };\n    }",
+  "new": "if status == 204 || status == 304 {\n        return ResponseFraming {\n            status,\n            status_valid: true,\n            emit_content_length: false,\n            content_length: 0,\n            emit_body: !head_only,\n        };\n    }"
+ },
+ {
+  "name": "decide_response_framing emits non-zero Content-Length or body on 205",
+  "file": "src/lib.rt",
+  "old": "if status == 205 {\n        return ResponseFraming {\n            status: 205,\n            status_valid: true,\n            emit_content_length: is_fixed,\n            content_length: 0,\n            emit_body: false,\n        };\n    }",
+  "new": "if status == 205 {\n        return ResponseFraming {\n            status: 205,\n            status_valid: true,\n            emit_content_length: is_fixed,\n            content_length: body_len,\n            emit_body: !head_only,\n        };\n    }"
+ },
+ {
+  "name": "decide_response_framing emits body on HEAD in fixed mode",
+  "file": "src/lib.rt",
+  "old": "if is_fixed {\n        ResponseFraming {\n            status,\n            status_valid: true,\n            emit_content_length: true,\n            content_length: body_len,\n            emit_body: !head_only,\n        }",
+  "new": "if is_fixed {\n        ResponseFraming {\n            status,\n            status_valid: true,\n            emit_content_length: true,\n            content_length: body_len,\n            emit_body: true,\n        }"
+ },
+ {
+  "name": "is_valid_header_name accepts empty header name",
+  "file": "src/lib.rt",
+  "old": "if name.len() == 0 {\n        return false;\n    }\n    let mut ok = true;\n    for &b in name {\n        if !is_token_byte(b) {",
+  "new": "if false {\n        return false;\n    }\n    let mut ok = true;\n    for &b in name {\n        if !is_token_byte(b) {"
+ },
+ {
+  "name": "is_valid_header_name skips is_token_byte check",
+  "file": "src/lib.rt",
+  "old": "    for &b in name {\n        if !is_token_byte(b) {\n            ok = false;\n        }\n    }",
+  "new": "    for &b in name {\n        if false {\n            ok = false;\n        }\n    }"
+ },
+ {
+  "name": "is_reserved_response_header misses content-length",
+  "file": "src/lib.rt",
+  "old": "bytes_equal_ignore_case(name, b\"content-length\")\n        || bytes_equal_ignore_case(name, b\"transfer-encoding\")",
+  "new": "false\n        || bytes_equal_ignore_case(name, b\"transfer-encoding\")"
+ },
+ {
+  "name": "is_reserved_response_header misses transfer-encoding",
+  "file": "src/lib.rt",
+  "old": "bytes_equal_ignore_case(name, b\"content-length\")\n        || bytes_equal_ignore_case(name, b\"transfer-encoding\")",
+  "new": "bytes_equal_ignore_case(name, b\"content-length\")\n        || false"
+ },
+ {
+  "name": "FixedLengthFold::step ignores transfer-encoding",
+  "file": "src/lib.rt",
+  "old": "if bytes_equal_ignore_case(name, b\"transfer-encoding\") {\n            return Err(FixedLengthError::TransferEncodingNotSupported);\n        }",
+  "new": "if false {\n            return Err(FixedLengthError::TransferEncodingNotSupported);\n        }"
+ },
+ {
+  "name": "FixedLengthFold::step accepts malformed content-length",
+  "file": "src/lib.rt",
+  "old": "let len = match parse_decimal(value) {\n                Some(n) => n,\n                None => return Err(FixedLengthError::MalformedContentLength),\n            };",
+  "new": "let len = match parse_decimal(value) {\n                Some(n) => n,\n                None => 0,\n            };"
+ },
+ {
+  "name": "head_scan_overlap_start only backs up 2 bytes",
+  "file": "src/lib.rt",
+  "old": "    if scanned >= 3 {\n        scanned - 3\n    } else {\n        0\n    }",
+  "new": "    if scanned >= 2 {\n        scanned - 2\n    } else {\n        0\n    }"
+ },
+ {
+  "name": "find_head_end_from_offset checks buffer.len() > limit before scanning",
+  "file": "src/lib.rt",
+  "old": "    let bound = if buffer.len() < limit {",
+  "new": "    if buffer.len() > limit {\n        return HeadScanStatus::TooLarge;\n    }\n    let bound = if buffer.len() < limit {"
+ },
+ {
+  "name": "find_head_end_from_offset off-by-one on limit bound",
+  "file": "src/lib.rt",
+  "old": "        let last_start = bound - 4;\n        let mut i = start;\n        while i <= last_start {",
+  "new": "        let last_start = bound - 4;\n        let mut i = start;\n        while i < last_start {"
+ },
+ {
+  "name": "push_decimal_u64 emits wrong single digit",
+  "file": "src/lib.rt",
+  "old": "        if cur < 10 {\n            rev.push((48 + cur) as u8);\n            done = true;",
+  "new": "        if cur < 10 {\n            rev.push((49 + cur) as u8);\n            done = true;"
+ },
+ {
+  "name": "serialize_fixed_response omits final CRLF blank line",
+  "file": "src/lib.rt",
+  "old": "    push_all(&mut out, b\"Connection: close\\r\\n\\r\\n\");",
+  "new": "    push_all(&mut out, b\"Connection: close\\r\\n\");"
+ },
+ {
+  "name": "serialize_fixed_response emits body unconditionally",
+  "file": "src/lib.rt",
+  "old": "    if framing.emit_body {\n        push_all(&mut out, body);\n    }\n    Some(out)",
+  "new": "    if true {\n        push_all(&mut out, body);\n    }\n    Some(out)"
  }
 ]

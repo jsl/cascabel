@@ -2,7 +2,10 @@
 //! cover is in ../PROOF-STATUS.md; this checks the same behaviour at run time with counted checks:
 //! hand cases, and random schedules of reads and consumes against a reference count.
 
-use cascabel_http_body::{buffered_limit, stream_capacity, BodyLimit, Error, Pipe, CEILING, MAX_CAPACITY};
+use cascabel_http_body::{
+    buffered_limit, stream_capacity, AggregateBudget, BodyLimit, CloseReason, Error, LeaseError,
+    Pipe, RequestLease, CEILING, MAX_CAPACITY,
+};
 
 struct Checks {
     passed: u64,
@@ -145,11 +148,72 @@ fn schedules(c: &mut Checks) {
     c.check(stalls > 0 && overruns > 0, &format!("random schedules exercised backpressure ({} stalls) and overrun ({})", stalls, overruns));
 }
 
+fn budget_and_leases(c: &mut Checks) {
+    let mut b = AggregateBudget::new(320);
+    c.check(b.cap() == 320 && b.in_flight() == 0 && b.available() == 320, "AggregateBudget::new initializes empty");
+    c.check(AggregateBudget::new(u64::MAX).cap() == CEILING, "AggregateBudget::new clamps to CEILING");
+    c.check(b.try_reserve(100) && b.in_flight() == 100 && b.available() == 220, "try_reserve tracks reserved bytes");
+    c.check(!b.try_reserve(221) && b.in_flight() == 100, "try_reserve refuses overrun without mutating");
+    c.check(b.release(40) == 40 && b.in_flight() == 60, "release returns exact amount");
+    c.check(b.release(100) == 60 && b.in_flight() == 0, "release clamps to in_flight");
+    c.check(LeaseError::TooLarge.status() == 413 && LeaseError::TooLarge.code() == "body.too_large", "LeaseError::TooLarge is 413");
+    c.check(LeaseError::AggregateExceeded.status() == 503 && LeaseError::AggregateExceeded.code() == "body.aggregate_exceeded", "LeaseError::AggregateExceeded is 503");
+    c.check(LeaseError::Overrun.status() == 500 && LeaseError::Overrun.code() == "body.overrun", "LeaseError::Overrun is 500");
+
+    let route = BodyLimit::new(256);
+    // 1. Completion (exact fit 256, 2 chunks).
+    let mut l1 = match RequestLease::admit(&mut b, route, 256, 100, 156, 156) {
+        Ok(l) => l,
+        Err(_) => { c.check(false, "admit exact fit 256"); return; }
+    };
+    c.check(b.in_flight() == 100 && l1.leased_bytes() == 100 && l1.body_bytes() == 0, "admit reserves head_bytes");
+    c.check(l1.accept_body(&mut b, 80) == Ok(()) && b.in_flight() == 180, "accept_body chunk 1");
+    c.check(l1.accept_body(&mut b, 77) == Err(LeaseError::Overrun) && b.in_flight() == 180, "accept_body overrun leaves budget unchanged");
+    c.check(l1.accept_body(&mut b, 76) == Ok(()) && b.in_flight() == 256, "accept_body chunk 2");
+    c.check(l1.consume_body(156) == 156 && l1.leased_bytes() == 256, "consume_body preserves reservation");
+    c.check(l1.close(&mut b, CloseReason::Completed) == Ok(()) && b.in_flight() == 0, "Completed close releases all bytes");
+
+    // 2. 413 TooLarge before admission.
+    c.check(RequestLease::admit(&mut b, route, 256, 100, 157, 157).err() == Some(LeaseError::TooLarge) && b.in_flight() == 0, "admit 257 > 256 returns TooLarge with no budget change");
+    c.check(RequestLease::admit(&mut b, route, 256, 257, 0, 16).err() == Some(LeaseError::TooLarge) && b.in_flight() == 0, "admit head > max_request_bytes returns TooLarge");
+
+    // 3. Truncated (early EOF after 40 of 100 bytes).
+    let mut l2 = match RequestLease::admit(&mut b, route, 256, 100, 100, 100) {
+        Ok(l) => l,
+        Err(_) => { c.check(false, "admit for truncation"); return; }
+    };
+    c.check(l2.accept_body(&mut b, 40) == Ok(()) && b.in_flight() == 140, "accept partial body before truncation");
+    c.check(l2.close(&mut b, CloseReason::Truncated) == Err(Error::Truncated) && b.in_flight() == 0, "Truncated close returns Truncated and releases all bytes");
+
+    // 4. Cancellation at full backpressure (credit == 0).
+    let mut l3 = match RequestLease::admit(&mut b, route, 256, 100, 80, 10) {
+        Ok(l) => l,
+        Err(_) => { c.check(false, "admit for cancellation"); return; }
+    };
+    c.check(l3.accept_body(&mut b, 10) == Ok(()) && l3.credit() == 0 && b.in_flight() == 110, "backpressure credit == 0");
+    c.check(l3.close(&mut b, CloseReason::Cancelled) == Ok(()) && b.in_flight() == 0, "Cancelled close returns Ok and releases all bytes");
+
+    // 5. 503 aggregate saturation & recovery.
+    let mut la = match RequestLease::admit(&mut b, route, 256, 100, 140, 140) {
+        Ok(l) => l,
+        Err(_) => { c.check(false, "admit saturating lease"); return; }
+    };
+    c.check(la.accept_body(&mut b, 140) == Ok(()) && b.in_flight() == 240, "saturating lease holds 240/320");
+    c.check(RequestLease::admit(&mut b, route, 256, 160, 0, 16).err() == Some(LeaseError::AggregateExceeded) && b.in_flight() == 240, "503 AggregateExceeded leaves budget unchanged");
+    c.check(la.close(&mut b, CloseReason::Cancelled) == Ok(()) && b.in_flight() == 0, "cancelling saturating lease frees all 240 bytes");
+    let mut lc = match RequestLease::admit(&mut b, route, 256, 100, 156, 156) {
+        Ok(l) => l,
+        Err(_) => { c.check(false, "admit recovery lease"); return; }
+    };
+    c.check(lc.accept_body(&mut b, 156) == Ok(()) && lc.close(&mut b, CloseReason::Completed) == Ok(()) && b.in_flight() == 0, "recovery lease succeeds and releases all bytes");
+}
+
 fn main() {
     let mut c = Checks { passed: 0, failed: 0 };
     limits(&mut c);
     hand_cases(&mut c);
     schedules(&mut c);
+    budget_and_leases(&mut c);
     println!("cascabel_http_body self-check: {} checks, {} failed", c.passed + c.failed, c.failed);
     if c.failed > 0 {
         std::process::exit(1);

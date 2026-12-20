@@ -249,6 +249,24 @@ pub fn lower(b: u8) -> u8
     if b >= 65 && b <= 90 { b + 32 } else { b }
 }
 
+/// Whether two byte strings are equal, ignoring ASCII case.
+#[total]
+pub fn bytes_equal_ignore_case(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.bytes_eq_ignore_case a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if lower(a[i]) != lower(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Whether `bytes[span]` equals `literal`, ignoring ASCII case. A span that
 /// is out of bounds compares unequal, so this never reads out of bounds.
 #[total]
@@ -463,6 +481,139 @@ pub fn find_head_end(buffer: &[u8]) -> Option<usize>
         i += 1;
     }
     None
+}
+
+/// Result of bounded (or incremental) HTTP head-end scanning.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum HeadScanStatus {
+    Pending,
+    Found(usize),
+    TooLarge,
+}
+
+/// Earliest offset that must be re-examined when appending to a prefix of
+/// `scanned` bytes with no `\r\n\r\n` yet: at most 3 bytes back so a split
+/// delimiter is never missed.
+#[total]
+pub fn head_scan_overlap_start(scanned: usize) -> usize
+    ensures exact { result ≡ specs.head_scan_overlap_start scanned }
+{
+    if scanned >= 3 {
+        scanned - 3
+    } else {
+        0
+    }
+}
+
+/// Scans `buffer` starting at `start` for the first `\r\n\r\n` ending at or
+/// before `limit`. A complete head with `end <= limit` returns `Found(end)`
+/// even when `buffer.len() > limit` because body bytes already arrived.
+#[total]
+pub fn find_head_end_from_offset(buffer: &[u8], start: usize, limit: usize) -> HeadScanStatus
+    ensures exact { result ≡ specs.find_head_end_from_offset buffer.now start limit }
+{
+    let bound = if buffer.len() < limit {
+        buffer.len()
+    } else {
+        limit
+    };
+    if bound >= 4 {
+        let last_start = bound - 4;
+        let mut i = start;
+        while i <= last_start {
+            if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {
+                return HeadScanStatus::Found(i + 4);
+            }
+            i += 1;
+        }
+    }
+    if buffer.len() > limit {
+        HeadScanStatus::TooLarge
+    } else {
+        HeadScanStatus::Pending
+    }
+}
+
+/// Bounded scan from byte 0 of `buffer` with exact limit precedence.
+#[total]
+pub fn find_head_end_bounded(buffer: &[u8], limit: usize) -> HeadScanStatus
+    ensures exact { result ≡ specs.find_head_end_bounded buffer.now limit }
+{
+    find_head_end_from_offset(buffer, 0, limit)
+}
+
+/// Stateful incremental HTTP head-end scanner over an append-only byte buffer.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct HeadScanner {
+    scanned: usize,
+    limit: usize,
+    status: HeadScanStatus,
+}
+
+impl HeadScanner {
+    /// Creates a fresh scanner with the given maximum head size in bytes.
+    #[total]
+    pub fn new(limit: usize) -> HeadScanner
+        ensures exact { result ≡ specs.head_scanner_init limit }
+    {
+        HeadScanner {
+            scanned: 0,
+            limit,
+            status: HeadScanStatus::Pending,
+        }
+    }
+
+    /// Current scan status.
+    #[total]
+    pub fn status(&self) -> HeadScanStatus
+        ensures exact { result ≡ self.now.status }
+    {
+        self.status
+    }
+
+    /// Number of bytes already known not to contain a complete head delimiter.
+    #[total]
+    pub fn scanned(&self) -> usize
+        ensures exact { result ≡ self.now.scanned }
+    {
+        self.scanned
+    }
+
+    /// Configured maximum head size in bytes.
+    #[total]
+    pub fn limit(&self) -> usize
+        ensures exact { result ≡ self.now.limit }
+    {
+        self.limit
+    }
+
+    /// Advances the scanner over the accumulated `buffer`, re-examining at most
+    /// the trailing 3-byte overlap from the previous `Pending` prefix.
+    #[total]
+    pub fn advance(&mut self, buffer: &[u8]) -> HeadScanStatus
+        ensures exact { self.new ≡ specs.head_scanner_advance self.old buffer.now }
+        ensures result_eq { result ≡ self.new.status }
+    {
+        match self.status {
+            HeadScanStatus::Pending => {
+                let start = if self.scanned <= buffer.len() {
+                    head_scan_overlap_start(self.scanned)
+                } else {
+                    0
+                };
+                let next = find_head_end_from_offset(buffer, start, self.limit);
+                self.status = next;
+                match next {
+                    HeadScanStatus::Pending => {
+                        self.scanned = buffer.len();
+                    }
+                    _ => {}
+                }
+                next
+            }
+            status => status,
+        }
+    }
 }
 
 /// A decimal number of 1 to 15 digits, with no sign or spaces.
@@ -717,6 +868,88 @@ pub fn parse_head(head: &[u8]) -> Result<HeadSpans, u16>
     Ok(HeadSpans { line, headers })
 }
 
+/// Distinct failure reasons when resolving a fixed request body length.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum FixedLengthError {
+    MalformedContentLength,
+    ConflictingContentLength,
+    TooLarge,
+    TransferEncodingNotSupported,
+}
+
+impl FixedLengthError {
+    /// The HTTP status code corresponding to this framing error.
+    #[total]
+    pub fn status(self) -> u16
+        ensures { result ≡ specs.fixed_length_error_status self }
+    {
+        match self {
+            FixedLengthError::MalformedContentLength => 400,
+            FixedLengthError::ConflictingContentLength => 400,
+            FixedLengthError::TooLarge => 413,
+            FixedLengthError::TransferEncodingNotSupported => 501,
+        }
+    }
+}
+
+/// Incremental single-header fold for fixed-length request framing.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct FixedLengthFold {
+    found: Option<u64>,
+}
+
+impl FixedLengthFold {
+    /// Starts a fresh fold with no `Content-Length` observed yet.
+    #[total]
+    pub fn new() -> FixedLengthFold
+        ensures { result.found ≡ None }
+    {
+        FixedLengthFold { found: None }
+    }
+
+    /// Processes a single `(name, value)` header pair in wire order.
+    #[total]
+    pub fn step(self, name: &[u8], value: &[u8]) -> Result<FixedLengthFold, FixedLengthError>
+        ensures exact { result ≡ specs.fixed_length_fold_step self name.now value.now }
+    {
+        if bytes_equal_ignore_case(name, b"transfer-encoding") {
+            return Err(FixedLengthError::TransferEncodingNotSupported);
+        }
+        if bytes_equal_ignore_case(name, b"content-length") {
+            let len = match parse_decimal(value) {
+                Some(n) => n,
+                None => return Err(FixedLengthError::MalformedContentLength),
+            };
+            match self.found {
+                Some(earlier) => {
+                    if earlier != len {
+                        return Err(FixedLengthError::ConflictingContentLength);
+                    }
+                }
+                None => {}
+            }
+            return Ok(FixedLengthFold { found: Some(len) });
+        }
+        Ok(self)
+    }
+
+    /// Finalizes the fold against `limit`; absent length defaults to `0`.
+    #[total]
+    pub fn finish(self, limit: u64) -> Result<u64, FixedLengthError>
+        ensures exact { result ≡ specs.fixed_length_fold_finish self limit }
+        ensures bounded { (n : ℕ) → result ≡ Ok n → n ≤ limit }
+    {
+        let len = match self.found {
+            Some(n) => n,
+            None => 0,
+        };
+        if len > limit {
+            return Err(FixedLengthError::TooLarge);
+        }
+        Ok(len)
+    }
+}
+
 /// Resolves a fixed request body length from parsed header spans in wire order,
 /// matching `server/src/http.rs::body_length`:
 /// - any `Transfer-Encoding` header fails immediately with 501;
@@ -731,40 +964,27 @@ pub fn fixed_body_length(head: &[u8], headers: &[Pair], limit: u64) -> Result<u6
     ensures bounded { (n : ℕ) → result ≡ Ok n → n ≤ limit }
     ensures statuses { (status : ℕ) → result ≡ Err status → (status ≡ 400) ⊎ (status ≡ 413) ⊎ (status ≡ 501) }
 {
-    let mut found: Option<u64> = None;
+    let mut fold = FixedLengthFold::new();
     let mut i = 0;
     while i < headers.len() {
         let pair = headers[i];
-        if span_equals_ignore_case(head, pair.key, b"transfer-encoding") {
-            return Err(501);
-        } else if span_equals_ignore_case(head, pair.key, b"content-length") {
-            if pair.value.start > pair.value.end || pair.value.end > head.len() {
-                return Err(400);
-            }
-            let len = match parse_decimal(&head[pair.value.start..pair.value.end]) {
-                Some(n) => n,
-                None => return Err(400),
+        if pair.key.start <= pair.key.end && pair.key.end <= head.len() {
+            let val = if pair.value.start <= pair.value.end && pair.value.end <= head.len() {
+                &head[pair.value.start..pair.value.end]
+            } else {
+                b""
             };
-            match found {
-                Some(earlier) => {
-                    if earlier != len {
-                        return Err(400);
-                    }
-                }
-                None => {}
+            match fold.step(&head[pair.key.start..pair.key.end], val) {
+                Ok(next) => fold = next,
+                Err(err) => return Err(err.status()),
             }
-            found = Some(len);
         }
         i += 1;
     }
-    let len = match found {
-        Some(n) => n,
-        None => 0,
-    };
-    if len > limit {
-        return Err(413);
+    match fold.finish(limit) {
+        Ok(len) => Ok(len),
+        Err(err) => Err(err.status()),
     }
-    Ok(len)
 }
 
 // ---------------------------------------------------------------------------
@@ -1887,4 +2107,361 @@ pub fn push_header(out: &mut Vec<u8>, name: HeaderName, value: &HeaderValue)
     push_all(out, value.bytes.as_slice());
     out.push(13);
     out.push(10);
+}
+
+/// Classification of a response header name for the common final write boundary.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseHeaderClass {
+    Allowed,
+    InvalidName,
+    Reserved,
+}
+
+/// Whether `name` is a valid RFC 9110 §5.6.2 header-name token (`1*tchar`).
+#[total]
+pub fn is_valid_header_name(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_token_bytes name.now }
+{
+    if name.len() == 0 {
+        return false;
+    }
+    let mut ok = true;
+    for &b in name {
+        if !is_token_byte(b) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Whether `name` is a serializer-owned or closed-path response header name
+/// (matched ASCII case-insensitively): `Content-Length`, `Transfer-Encoding`,
+/// `Connection`, `Upgrade`, `Trailer`, or `Set-Cookie`.
+#[total]
+pub fn is_reserved_response_header(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_reserved_response_header name.now }
+{
+    bytes_equal_ignore_case(name, b"content-length")
+        || bytes_equal_ignore_case(name, b"transfer-encoding")
+        || bytes_equal_ignore_case(name, b"connection")
+        || bytes_equal_ignore_case(name, b"upgrade")
+        || bytes_equal_ignore_case(name, b"trailer")
+        || bytes_equal_ignore_case(name, b"set-cookie")
+}
+
+/// Classifies a response header name for the common final write boundary:
+/// non-token names are `InvalidName`, serializer-owned/closed-path names are
+/// `Reserved` (ASCII case-insensitive), and all other valid tokens are `Allowed`.
+#[total]
+pub fn classify_response_header_name(name: &[u8]) -> ResponseHeaderClass
+    ensures exact { result ≡ specs.classify_response_header_name name.now }
+{
+    if !is_valid_header_name(name) {
+        ResponseHeaderClass::InvalidName
+    } else if is_reserved_response_header(name) {
+        ResponseHeaderClass::Reserved
+    } else {
+        ResponseHeaderClass::Allowed
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Final HTTP/1.1 response framing policy (RFC 9110 §§8.6, 15; RFC 9112 §6.3)
+// ---------------------------------------------------------------------------
+
+/// How an ordinary final HTTP/1.1 response delimits its body.
+/// Interim `100 Continue` and dedicated `101 Switching Protocols` upgrades stay
+/// on their separate paths and do not use this policy.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseMode {
+    Fixed,
+    Stream,
+}
+
+/// The normalized framing decision for an ordinary final HTTP/1.1 response.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct ResponseFraming {
+    pub status: u16,
+    pub status_valid: bool,
+    pub emit_content_length: bool,
+    pub content_length: usize,
+    pub emit_body: bool,
+}
+
+/// Whether `status` is an informational `1xx` status code (`100..=199`).
+#[total]
+pub fn is_informational_status(status: u16) -> bool
+    ensures { result ≡ specs.is_informational_status status }
+{
+    100 <= status && status <= 199
+}
+
+/// Whether `status` is a legal final HTTP response status code (`200..=599`).
+#[total]
+pub fn is_valid_final_status(status: u16) -> bool
+    ensures { result ≡ specs.is_valid_final_status status }
+{
+    200 <= status && status <= 599
+}
+
+/// Whether `status` is forbidden from carrying a message body by status code
+/// (`1xx`, `204`, or `304`, RFC 9112 §6.3 #1).
+#[total]
+pub fn is_bodyless_status(status: u16) -> bool
+    ensures { result ≡ specs.is_bodyless_status status }
+{
+    is_informational_status(status) || status == 204 || status == 304
+}
+
+/// Decides normalized status, `Content-Length` emission/value, and body
+/// emission for an ordinary final HTTP/1.1 response.
+///
+/// - Invalid final statuses (`< 200` including standalone `1xx`, or `> 599`)
+///   fail closed to empty `500` (`status_valid = false`, `emit_body = false`,
+///   `content_length = 0`, `Content-Length: 0` in `Fixed` mode only).
+/// - `204` and `304` omit `Content-Length` and body regardless of method or
+///   caller body length.
+/// - `205` (Reset Content, RFC 9110 §15.3.6) emits no body and communicates
+///   zero length (`Content-Length: 0` in `Fixed` mode only).
+/// - Other legal `200..=599` emit `Content-Length: body_len` in `Fixed` mode
+///   (for both GET and HEAD) and omit `Content-Length` in `Stream` mode;
+///   `emit_body` is `!head_only`.
+#[total]
+pub fn decide_response_framing(
+    status: u16,
+    body_len: usize,
+    head_only: bool,
+    mode: ResponseMode,
+) -> ResponseFraming
+    ensures exact { result ≡ specs.decide_response_framing status body_len head_only mode }
+    ensures status_range { (200 ≤ result.status) × (result.status ≤ 599) }
+    ensures no_body_on_head { head_only ≡ true → result.emit_body ≡ false }
+    ensures no_body_on_bodyless {
+        ((status ≡ 204) ⊎ (status ≡ 205) ⊎ (status ≡ 304) ⊎ (specs.is_informational_status status ≡ true))
+            → result.emit_body ≡ false
+    }
+{
+    let is_fixed = match mode {
+        ResponseMode::Fixed => true,
+        ResponseMode::Stream => false,
+    };
+    if !is_valid_final_status(status) {
+        return ResponseFraming {
+            status: 500,
+            status_valid: false,
+            emit_content_length: is_fixed,
+            content_length: 0,
+            emit_body: false,
+        };
+    }
+    if status == 204 || status == 304 {
+        return ResponseFraming {
+            status,
+            status_valid: true,
+            emit_content_length: false,
+            content_length: 0,
+            emit_body: false,
+        };
+    }
+    if status == 205 {
+        return ResponseFraming {
+            status: 205,
+            status_valid: true,
+            emit_content_length: is_fixed,
+            content_length: 0,
+            emit_body: false,
+        };
+    }
+    if is_fixed {
+        ResponseFraming {
+            status,
+            status_valid: true,
+            emit_content_length: true,
+            content_length: body_len,
+            emit_body: !head_only,
+        }
+    } else {
+        ResponseFraming {
+            status,
+            status_valid: true,
+            emit_content_length: false,
+            content_length: 0,
+            emit_body: !head_only,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Whole fixed-response wire serialization (Reserve Slice 10)
+// ---------------------------------------------------------------------------
+
+/// Appends the canonical base-10 ASCII digits of `n` to `out` (matching
+/// `specs.decimal_bytes n`). For every `u64` value (`2^64 < 10^20`), emits
+/// canonical decimal digits with no leading zeros (`0` -> `"0"`).
+#[total]
+pub fn push_decimal_u64(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.decimal_bytes n }
+{
+    let mut rev: Vec<u8> = Vec::new();
+    let mut cur: u64 = n;
+    let mut steps: usize = 0;
+    let mut done: bool = false;
+    while !done && steps < 20 {
+        if cur < 10 {
+            rev.push((48 + cur) as u8);
+            done = true;
+        } else {
+            rev.push((48 + (cur % 10)) as u8);
+            cur = cur / 10;
+            steps += 1;
+        }
+    }
+    let mut i: usize = rev.len();
+    while i > 0 {
+        i -= 1;
+        out.push(rev[i]);
+    }
+}
+
+/// Appends `HTTP/1.1 <status> <reason>\r\n` to `out`.
+/// Returns `false` and leaves `out` unchanged if `status` is not a valid final
+/// status (`200..=599`) or `reason` fails `is_header_value`.
+#[total]
+pub fn push_status_line(out: &mut Vec<u8>, status: u16, reason: &[u8]) -> bool
+    ensures { result ≡ (specs.is_valid_final_status status && specs.header_value_ok reason.now) }
+    ensures { out.new ≡ cond result (out.old ++ specs.status_line_bytes status reason.now) out.old }
+{
+    if !is_valid_final_status(status) || !is_header_value(reason) {
+        return false;
+    }
+    push_all(out, b"HTTP/1.1 ");
+    push_decimal_u64(out, status as u64);
+    out.push(32);
+    push_all(out, reason);
+    out.push(13);
+    out.push(10);
+    true
+}
+
+/// Appends `name: value\r\n` if `name` is an `Allowed` response header name
+/// (`classify_response_header_name(name) == ResponseHeaderClass::Allowed`) and
+/// `value` satisfies `is_header_value`. Returns `false` and leaves `out`
+/// unchanged otherwise.
+#[total]
+pub fn push_extra_header(out: &mut Vec<u8>, name: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ (specs.is_allowed_response_header name.now && specs.header_value_ok value.now) }
+    ensures { out.new ≡ cond result (out.old ++ specs.extra_header_line_bytes name.now value.now) out.old }
+{
+    match classify_response_header_name(name) {
+        ResponseHeaderClass::Allowed => {}
+        _ => return false,
+    }
+    if !is_header_value(value) {
+        return false;
+    }
+    push_all(out, name);
+    out.push(58);
+    out.push(32);
+    push_all(out, value);
+    out.push(13);
+    out.push(10);
+    true
+}
+
+/// Whether every `Pair` in `headers` lies in bounds of `header_buf`, has an
+/// `Allowed` response header name (`classify_response_header_name`), and has a
+/// valid header value (`is_header_value`).
+#[total]
+pub fn all_normalized_header_pairs(header_buf: &[u8], headers: &[Pair]) -> bool
+    ensures { result ≡ specs.all_normalized_pairs header_buf.now headers.now }
+{
+    let mut i: usize = 0;
+    while i < headers.len() {
+        let p = headers[i];
+        if p.key.start > p.key.end || p.key.end > header_buf.len() {
+            return false;
+        }
+        if p.value.start > p.value.end || p.value.end > header_buf.len() {
+            return false;
+        }
+        match classify_response_header_name(&header_buf[p.key.start..p.key.end]) {
+            ResponseHeaderClass::Allowed => {}
+            _ => return false,
+        }
+        if !is_header_value(&header_buf[p.value.start..p.value.end]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Serializes a complete fixed HTTP/1.1 response from normalized components,
+/// matching `server/src/http.rs::Response::to_bytes(head_only)` byte-for-byte
+/// for non-cookie responses:
+///   `HTTP/1.1 <framing.status> <reason>\r\n`
+///   `<name>: <value>\r\n` for each normalized header pair
+///   `X-Content-Type-Options: nosniff\r\n`
+///   `Content-Length: <framing.content_length>\r\n` (when `framing.emit_content_length`)
+///   `Connection: close\r\n\r\n`
+///   `<body>` (when `framing.emit_body`)
+///
+/// Fails closed (returns `None`) if `status` is outside `200..=599`, `reason`
+/// fails `is_header_value`, or any header pair is out of bounds, invalid,
+/// reserved, or contains a disallowed value byte.
+#[total]
+pub fn serialize_fixed_response(
+    status: u16,
+    reason: &[u8],
+    header_buf: &[u8],
+    headers: &[Pair],
+    head_only: bool,
+    body: &[u8],
+) -> Option<Vec<u8>>
+    ensures exact {
+        result ≡ cond
+            (specs.is_valid_final_status status
+                && specs.header_value_ok reason.now
+                && specs.all_normalized_pairs header_buf.now headers.now)
+            (Some (specs.fixed_response_wire status reason.now (specs.pair_slices header_buf.now headers.now) head_only body.now))
+            None
+    }
+{
+    let framing = decide_response_framing(status, body.len(), head_only, ResponseMode::Fixed);
+    if !framing.status_valid || !is_header_value(reason) {
+        return None;
+    }
+    if !all_normalized_header_pairs(header_buf, headers) {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"HTTP/1.1 ");
+    push_decimal_u64(&mut out, framing.status as u64);
+    out.push(32);
+    push_all(&mut out, reason);
+    out.push(13);
+    out.push(10);
+    let mut i: usize = 0;
+    while i < headers.len() {
+        let p = headers[i];
+        push_all(&mut out, &header_buf[p.key.start..p.key.end]);
+        out.push(58);
+        out.push(32);
+        push_all(&mut out, &header_buf[p.value.start..p.value.end]);
+        out.push(13);
+        out.push(10);
+        i += 1;
+    }
+    push_all(&mut out, b"X-Content-Type-Options: nosniff\r\n");
+    if framing.emit_content_length {
+        push_all(&mut out, b"Content-Length: ");
+        push_decimal_u64(&mut out, framing.content_length as u64);
+        out.push(13);
+        out.push(10);
+    }
+    push_all(&mut out, b"Connection: close\r\n\r\n");
+    if framing.emit_body {
+        push_all(&mut out, body);
+    }
+    Some(out)
 }

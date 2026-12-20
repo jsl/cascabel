@@ -149,32 +149,34 @@ pub fn parse_head(head: &[u8]) -> Result<ParsedHead, Error> {
 /// The body's length from `Content-Length`; chunked bodies get 501 and a
 /// body over `limit` gets 413.
 pub fn body_length(head: &ParsedHead, limit: usize) -> Result<usize, Error> {
-    let mut found: Option<u64> = None;
+    let mut fold = crate::pure::FixedLengthFold::new();
     for (key, value) in head.headers.iter() {
-        if key.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(Error::new(501, "transfer-encoding is not supported"));
+        fold = match fold.step(key.as_bytes(), value.as_bytes()) {
+            Ok(next) => next,
+            Err(err) => return Err(fixed_length_error(err)),
+        };
+    }
+    match fold.finish(limit as u64) {
+        Ok(length) => Ok(length as usize),
+        Err(err) => Err(fixed_length_error(err)),
+    }
+}
+
+fn fixed_length_error(err: crate::pure::FixedLengthError) -> Error {
+    match err {
+        crate::pure::FixedLengthError::TransferEncodingNotSupported => {
+            Error::new(501, "transfer-encoding is not supported")
         }
-        if key.eq_ignore_ascii_case("content-length") {
-            let length = match crate::pure::parse_decimal(value.as_bytes()) {
-                Some(length) => length,
-                None => return Err(Error::bad_request("malformed content-length")),
-            };
-            if let Some(earlier) = found {
-                if earlier != length {
-                    return Err(Error::bad_request("conflicting content-length"));
-                }
-            }
-            found = Some(length);
+        crate::pure::FixedLengthError::MalformedContentLength => {
+            Error::bad_request("malformed content-length")
+        }
+        crate::pure::FixedLengthError::ConflictingContentLength => {
+            Error::bad_request("conflicting content-length")
+        }
+        crate::pure::FixedLengthError::TooLarge => {
+            Error::new(413, "request body too large")
         }
     }
-    let length = match found {
-        Some(length) => length,
-        None => 0,
-    };
-    if length > limit as u64 {
-        return Err(Error::new(413, "request body too large"));
-    }
-    Ok(length as usize)
 }
 
 /// Parses a `Host` header value into `(lowercase_host, optional_port)`.
@@ -734,6 +736,15 @@ pub struct Response {
     cookies: CookieJar,
 }
 
+/// Error returned by the common final response write boundary before emitting any wire bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResponseSerializeError {
+    InvalidStatus(u16),
+    InvalidHeaderName(&'static str),
+    ReservedHeader(&'static str),
+    DuplexOutsideReactor,
+}
+
 /// The Content-Security-Policy on static bytes: nothing may load or run if
 /// the file is opened as a document.
 pub const STATIC_CSP: &str = "default-src 'none'; sandbox";
@@ -1112,19 +1123,33 @@ impl Response {
         self
     }
 
-    /// Adds a fixed framework header not in `HeaderName` (such as `X-Cascabel-Stale`).
-    /// Refuses `Set-Cookie`: all cookies must go through the closed typed `CookieJar` slots.
-    pub fn extra_header(mut self, name: &'static str, value: HeaderValue) -> Response {
-        for &b in name.as_bytes() {
-            if b <= 32 || b >= 127 || b == b':' {
-                panic!("invalid header name: {:?}", name);
+    /// Adds a fixed framework header not in `HeaderName`, returning an explicit error
+    /// if the name is not a valid RFC 9110 header-name token or is reserved/serializer-owned.
+    pub fn try_extra_header(mut self, name: &'static str, value: HeaderValue) -> Result<Response, ResponseSerializeError> {
+        match crate::pure::classify_response_header_name(name.as_bytes()) {
+            crate::pure::ResponseHeaderClass::Allowed => {
+                self.extra_headers.push((name, value));
+                Ok(self)
             }
+            crate::pure::ResponseHeaderClass::InvalidName => Err(ResponseSerializeError::InvalidHeaderName(name)),
+            crate::pure::ResponseHeaderClass::Reserved => Err(ResponseSerializeError::ReservedHeader(name)),
         }
-        if name.eq_ignore_ascii_case("set-cookie") {
-            panic!("raw Set-Cookie is forbidden; use typed Response cookie slots");
+    }
+
+    /// Adds a fixed framework header not in `HeaderName` (such as `X-Cascabel-Stale`).
+    /// Rejects invalid RFC 9110 header-name tokens and reserved/serializer-owned headers
+    /// (`Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Trailer`, `Set-Cookie`).
+    pub fn extra_header(self, name: &'static str, value: HeaderValue) -> Response {
+        match self.try_extra_header(name, value) {
+            Ok(resp) => resp,
+            Err(ResponseSerializeError::InvalidHeaderName(bad)) => {
+                panic!("invalid header name: {:?}", bad);
+            }
+            Err(ResponseSerializeError::ReservedHeader(bad)) => {
+                panic!("reserved response header is forbidden: {:?}", bad);
+            }
+            Err(err) => panic!("cannot add header {:?}: {:?}", name, err),
         }
-        self.extra_headers.push((name, value));
-        self
     }
 
     pub fn body(mut self, body: Vec<u8>) -> Response {
@@ -1214,17 +1239,72 @@ impl Response {
         None
     }
 
-    /// The head of a streaming response: status line, headers, nosniff and
-    /// `Connection: close`, and no `Content-Length` (the body is read until close).
-    pub fn stream_head(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.push_status_and_headers(&mut out);
-        out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
-        out
+    fn validate_final_response(
+        &self,
+        head_only: bool,
+        mode: crate::pure::ResponseMode,
+    ) -> Result<crate::pure::ResponseFraming, ResponseSerializeError> {
+        // Only the reactor can consume the pending upgrade and write its handshake.
+        if self.duplex.is_some() {
+            return Err(ResponseSerializeError::DuplexOutsideReactor);
+        }
+        let framing = crate::pure::decide_response_framing(self.status, self.body.len(), head_only, mode);
+        if !framing.status_valid {
+            return Err(ResponseSerializeError::InvalidStatus(self.status));
+        }
+        for (name, _) in self.extra_headers.iter() {
+            match crate::pure::classify_response_header_name(name.as_bytes()) {
+                crate::pure::ResponseHeaderClass::Allowed => {}
+                crate::pure::ResponseHeaderClass::InvalidName => {
+                    return Err(ResponseSerializeError::InvalidHeaderName(name));
+                }
+                crate::pure::ResponseHeaderClass::Reserved => {
+                    return Err(ResponseSerializeError::ReservedHeader(name));
+                }
+            }
+        }
+        Ok(framing)
     }
 
-    fn push_status_and_headers(&self, out: &mut Vec<u8>) {
-        let status = if self.status >= 100 && self.status <= 999 { self.status } else { 500 };
+    fn write_framed_head(&self, framing: crate::pure::ResponseFraming, out: &mut Vec<u8>) {
+        self.push_status_and_headers(framing.status, out);
+        out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\n");
+        if framing.emit_content_length {
+            out.extend_from_slice(b"Content-Length: ");
+            out.extend_from_slice(framing.content_length.to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"Connection: close\r\n\r\n");
+    }
+
+    /// Validates and serializes the head of a streaming response before emitting any wire bytes.
+    pub fn try_stream_head(&self) -> Result<Vec<u8>, ResponseSerializeError> {
+        let framing = self.validate_final_response(false, crate::pure::ResponseMode::Stream)?;
+        let mut out = Vec::new();
+        self.write_framed_head(framing, &mut out);
+        Ok(out)
+    }
+
+    /// Returns whether a streaming response may emit a preamble/body after its head.
+    pub(crate) fn stream_allows_body(&self) -> bool {
+        match self.validate_final_response(false, crate::pure::ResponseMode::Stream) {
+            Ok(framing) => framing.emit_body,
+            Err(_) => false,
+        }
+    }
+
+    /// The head of a streaming response: status line, headers, nosniff and
+    /// `Connection: close`, and no `Content-Length` (the body is read until close).
+    /// Invalid final statuses or invalid/reserved `extra_headers` fail closed to a
+    /// canonical empty `500`.
+    pub fn stream_head(&self) -> Vec<u8> {
+        match self.try_stream_head() {
+            Ok(out) => out,
+            Err(_) => canonical_500(false),
+        }
+    }
+
+    fn push_status_and_headers(&self, status: u16, out: &mut Vec<u8>) {
         out.extend_from_slice(b"HTTP/1.1 ");
         out.extend_from_slice(status.to_string().as_bytes());
         out.push(b' ');
@@ -1242,23 +1322,40 @@ impl Response {
         self.cookies.write_headers(out);
     }
 
-    /// The bytes on the wire. With `head_only`, the body is left out but
-    /// `Content-Length` still gives its length, as HEAD requires.
-    pub fn to_bytes(&self, head_only: bool) -> Vec<u8> {
-        // Only the reactor can consume the pending upgrade and write its handshake.
-        if self.duplex.is_some() {
-            return Response::new(501).to_bytes(head_only);
-        }
+    /// Validates and serializes a fixed HTTP/1.1 response before emitting any wire bytes.
+    pub fn try_to_bytes(&self, head_only: bool) -> Result<Vec<u8>, ResponseSerializeError> {
+        let framing = self.validate_final_response(head_only, crate::pure::ResponseMode::Fixed)?;
         let mut out = Vec::new();
-        self.push_status_and_headers(&mut out);
-        out.extend_from_slice(b"X-Content-Type-Options: nosniff\r\nContent-Length: ");
-        out.extend_from_slice(self.body.len().to_string().as_bytes());
-        out.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
-        if !head_only {
+        self.write_framed_head(framing, &mut out);
+        if framing.emit_body {
             out.extend_from_slice(&self.body);
         }
-        out
+        Ok(out)
     }
+
+    /// The bytes on the wire. Delegates status normalization, `Content-Length`
+    /// emission/value, and body emission to `cascabel_core::decide_response_framing`,
+    /// and header-name validation/ownership to `cascabel_core::classify_response_header_name`.
+    /// Invalid final statuses or invalid/reserved `extra_headers` fail closed to a
+    /// canonical empty `500`.
+    pub fn to_bytes(&self, head_only: bool) -> Vec<u8> {
+        match self.try_to_bytes(head_only) {
+            Ok(out) => out,
+            // Only the reactor can consume the pending upgrade and write its handshake.
+            Err(ResponseSerializeError::DuplexOutsideReactor) => Response::new(501).to_bytes(head_only),
+            Err(_) => canonical_500(true),
+        }
+    }
+}
+
+fn canonical_500(emit_content_length: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\n");
+    if emit_content_length {
+        out.extend_from_slice(b"Content-Length: 0\r\n");
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
 }
 
 /// The stable code of a client status with no declared page, for JSON error bodies.
@@ -1279,11 +1376,14 @@ fn client_code(status: u16) -> &'static str {
 pub fn reason_phrase(status: u16) -> &'static str {
     match status {
         100 => "Continue",
+        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
         204 => "No Content",
+        205 => "Reset Content",
         303 => "See Other",
+        304 => "Not Modified",
         307 => "Temporary Redirect",
         308 => "Permanent Redirect",
         400 => "Bad Request",

@@ -10,7 +10,9 @@ from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not,
     refl, true, ℕ, ⊤, ◌&&◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌↔◌
 from std.Path use ap, sym, ◌∙◌
-from Rattle.cascabel_http_body.types use Pipe, BodyLimit, Error, CEILING, MAX_CAPACITY
+from Rattle.cascabel_http_body.types use
+    Pipe, BodyLimit, Error, CloseReason, LeaseError, AggregateBudget, RequestLease,
+    CEILING, MAX_CAPACITY
 from Rattle.cascabel_http_body.specs.Ops use min, clamp
 
 -- Case split on a Boolean with equality evidence in each branch.
@@ -516,3 +518,443 @@ pub witness_route_budget_full_head_empty :
     pipe_open 0 (buffered_limit_spec 1000 200 200) 4096
     ≡ Ok (record { declared = 0; limit = 0; capacity = 4096; received = 0; consumed = 0 })
 witness_route_budget_full_head_empty = refl
+
+-- ---------------------------------------------------------------------------
+-- (h) Aggregate budget & RequestLease model matching `src/lib.rt` verbatim.
+-- ---------------------------------------------------------------------------
+
+pub record BudgetSt : Type 0 where
+  pub cap : ℕ
+  pub in_flight : ℕ
+
+abbrev pub BudgetOk : BudgetSt → Type 0
+BudgetOk b = (b.in_flight ≤ b.cap) × (b.cap ≤ CEILING)
+
+abbrev pub budget_try_reserve : BudgetSt → ℕ → (Bool × BudgetSt)
+budget_try_reserve b n =
+    cond (leb n (b.cap - b.in_flight))
+      (true, record { cap = b.cap; in_flight = b.in_flight + n })
+      (false, b)
+
+abbrev pub budget_release : BudgetSt → ℕ → (ℕ × BudgetSt)
+budget_release b n =
+    let k = min n b.in_flight in
+    (k, record { cap = b.cap; in_flight = b.in_flight - k })
+
+pub record LeaseSt : Type 0 where
+  pub head_bytes : ℕ
+  pub body_bytes : ℕ
+  pub pipe : PipeSt
+  pub max_request_bytes : ℕ
+  pub route_bytes : ℕ
+
+abbrev pub LeaseOk : LeaseSt → Type 0
+LeaseOk l =
+    PipeOk l.pipe
+    × (l.head_bytes ≤ CEILING)
+    × (l.body_bytes ≡ l.pipe.received)
+    × (l.head_bytes + l.pipe.declared ≤ l.max_request_bytes)
+    × (l.pipe.declared ≤ l.route_bytes)
+    × (l.route_bytes ≤ CEILING)
+
+abbrev pub lease_admit : BudgetSt → ℕ → ℕ → ℕ → ℕ → ℕ → (Result LeaseSt LeaseError × BudgetSt)
+lease_admit b route max_req head_len declared cap =
+    cond (ltb max_req head_len || ltb CEILING head_len)
+      (Err LeaseError.TooLarge, b)
+      (elim (pipe_open declared (buffered_limit_spec route max_req head_len) cap)
+        [ Err _ ↦ (Err LeaseError.TooLarge, b)
+        | Ok p ↦
+            let r = budget_try_reserve b head_len in
+            cond r.0
+              (Ok (record {
+                head_bytes = head_len;
+                body_bytes = 0;
+                pipe = p;
+                max_request_bytes = max_req;
+                route_bytes = route
+              }), r.1)
+              (Err LeaseError.AggregateExceeded, b) ])
+
+abbrev pub lease_accept_body : LeaseSt → BudgetSt → ℕ → (Result LeaseSt LeaseError × BudgetSt)
+lease_accept_body l b n =
+    cond (ltb (pipe_credit l.pipe) n)
+      (Err LeaseError.Overrun, b)
+      (let r = budget_try_reserve b n in
+       cond r.0
+         (Ok (record {
+           head_bytes = l.head_bytes;
+           body_bytes = l.body_bytes + n;
+           pipe = accept_ok l.pipe n;
+           max_request_bytes = l.max_request_bytes;
+           route_bytes = l.route_bytes
+         }), r.1)
+         (Err LeaseError.AggregateExceeded, b))
+
+abbrev pub lease_consume_body : LeaseSt → ℕ → (ℕ × LeaseSt)
+lease_consume_body l n =
+    (pipe_consume_count l.pipe n,
+     record {
+       head_bytes = l.head_bytes;
+       body_bytes = l.body_bytes;
+       pipe = pipe_consume l.pipe n;
+       max_request_bytes = l.max_request_bytes;
+       route_bytes = l.route_bytes
+     })
+
+abbrev pub close_outcome : CloseReason → PipeSt → Result ⊤ Error
+close_outcome CloseReason.Cancelled p = Ok tt
+close_outcome CloseReason.Completed p = pipe_end_of_input p
+close_outcome CloseReason.Truncated p = pipe_end_of_input p
+
+abbrev pub lease_close : LeaseSt → BudgetSt → CloseReason → (Result ⊤ Error × BudgetSt)
+lease_close l b reason =
+    let r = budget_release b (l.head_bytes + l.body_bytes) in
+    (close_outcome reason l.pipe, r.1)
+
+-- ---------------------------------------------------------------------------
+-- (i) Conservation theorems for `AggregateBudget` and `RequestLease`.
+-- ---------------------------------------------------------------------------
+
+-- 1. Failed `admit` (`TooLarge` or `AggregateExceeded`) leaves `budget.in_flight` unchanged.
+pub lease_admit_rejected_conserves_budget :
+    (b b' : BudgetSt) (route max_req head_len declared cap : ℕ) (e : LeaseError)
+    → lease_admit b route max_req head_len declared cap ≡ (Err e, b')
+    → (b'.in_flight ≡ b.in_flight) × (b'.cap ≡ b.cap)
+lease_admit_rejected_conserves_budget b b' route max_req head_len declared cap e h =
+    bool-elim (ltb max_req head_len || ltb CEILING head_len)
+      (λ hbig. (grind (hbig, h), grind (hbig, h)))
+      (λ hfits.
+        bool-elim (ltb (buffered_limit_spec route max_req head_len) declared)
+          (λ htl. (grind (hfits, htl, h), grind (hfits, htl, h)))
+          (λ hokp.
+            bool-elim (leb head_len (b.cap - b.in_flight))
+              (λ hres. absurd (grind (hfits, hokp, hres, h)))
+              (λ hno. (grind (hfits, hokp, hno, h), grind (hfits, hokp, hno, h)))))
+
+-- Helper: successful `admit` establishes the lease & budget invariant with `base = b.in_flight`.
+pub lease_admit_ok_inv :
+    (b b' : BudgetSt) (route max_req head_len declared cap : ℕ) (l : LeaseSt)
+    → BudgetOk b
+    → route ≤ CEILING
+    → lease_admit b route max_req head_len declared cap ≡ (Ok l, b')
+    → LeaseOk l
+      × BudgetOk b'
+      × (b'.in_flight ≡ b.in_flight + l.head_bytes + l.body_bytes)
+      × (b'.cap ≡ b.cap)
+      × (l.max_request_bytes ≡ max_req)
+      × (l.route_bytes ≡ route)
+lease_admit_ok_inv b b' route max_req head_len declared cap l hbok hroute h =
+    bool-elim (ltb max_req head_len || ltb CEILING head_len)
+      (λ hbig. absurd (grind (hbig, h)))
+      (λ hfits.
+        bool-elim (ltb (buffered_limit_spec route max_req head_len) declared)
+          (λ htl. absurd (grind (hfits, htl, h)))
+          (λ hokp.
+            bool-elim (leb head_len (b.cap - b.in_flight))
+              (λ hres.
+                (grind (hbok, hroute, hfits, hokp, hres, h),
+                 grind (hbok, hroute, hfits, hokp, hres, h),
+                 grind (hfits, hokp, hres, h),
+                 grind (hfits, hokp, hres, h),
+                 grind (hfits, hokp, hres, h),
+                 grind (hfits, hokp, hres, h)))
+              (λ hno. absurd (grind (hfits, hokp, hno, h)))))
+
+-- Sequences of accept/consume operations on an active `RequestLease`.
+pub data LeaseOp : Type 0 where
+  Accept : ℕ → LeaseOp
+  Consume : ℕ → LeaseOp
+
+abbrev pub run_lease_ops : LeaseSt → BudgetSt → List LeaseOp → (LeaseSt × BudgetSt)
+run_lease_ops l b [] = (l, b)
+run_lease_ops l b (Accept n ∷ ops) =
+    let r = lease_accept_body l b n in
+    elim r.0
+      [ Ok l' ↦ run_lease_ops l' r.1 ops
+      | Err _ ↦ run_lease_ops l r.1 ops ]
+run_lease_ops l b (Consume n ∷ ops) =
+    let r = lease_consume_body l n in
+    run_lease_ops r.1 b ops
+
+-- 2. Through any sequence of `Accept(n)` and `Consume(n)` steps (including refused ones!),
+--    all lease bounds and `budget.in_flight ≡ base + head_bytes + body_bytes` hold.
+pub lease_step_invariant :
+    (base : ℕ) (l l' : LeaseSt) (b b' : BudgetSt) (ops : List LeaseOp)
+    → LeaseOk l
+    → BudgetOk b
+    → b.in_flight ≡ base + l.head_bytes + l.body_bytes
+    → run_lease_ops l b ops ≡ (l', b')
+    → LeaseOk l'
+      × BudgetOk b'
+      × (b'.in_flight ≡ base + l'.head_bytes + l'.body_bytes)
+      × (l'.body_bytes ≡ l'.pipe.received)
+      × (l'.head_bytes + l'.pipe.declared ≤ l'.max_request_bytes)
+      × (l'.pipe.declared ≤ l'.route_bytes)
+      × (b'.in_flight ≤ b'.cap)
+      × (b'.cap ≡ b.cap)
+      × (l'.head_bytes ≡ l.head_bytes)
+      × (l'.max_request_bytes ≡ l.max_request_bytes)
+      × (l'.route_bytes ≡ l.route_bytes)
+lease_step_invariant base l l' b b' [] hlok hbok hbal hrun =
+    (grind (hlok, hrun), grind (hbok, hrun), grind (hbal, hrun),
+     grind (hlok, hrun), grind (hlok, hrun), grind (hlok, hrun),
+     grind (hbok, hrun), grind (hrun), grind (hrun), grind (hrun), grind (hrun))
+lease_step_invariant base l l' b b' (Accept n ∷ ops) hlok hbok hbal hrun =
+    bool-elim (ltb (pipe_credit l.pipe) n)
+      (λ hov.
+        let ih = lease_step_invariant base l l' b b' ops hlok hbok hbal (grind (hov, hrun)) in
+        ih)
+      (λ hcr.
+        bool-elim (leb n (b.cap - b.in_flight))
+          (λ hres.
+            let l1 : LeaseSt = record {
+              head_bytes = l.head_bytes;
+              body_bytes = l.body_bytes + n;
+              pipe = accept_ok l.pipe n;
+              max_request_bytes = l.max_request_bytes;
+              route_bytes = l.route_bytes
+            } in
+            let b1 : BudgetSt = record { cap = b.cap; in_flight = b.in_flight + n } in
+            let hlok1 : LeaseOk l1 = grind (hlok, hcr) in
+            let hbok1 : BudgetOk b1 = grind (hbok, hres) in
+            let hbal1 : b1.in_flight ≡ base + l1.head_bytes + l1.body_bytes = grind (hbal) in
+            let ih = lease_step_invariant base l1 l' b1 b' ops hlok1 hbok1 hbal1 (grind (hcr, hres, hrun)) in
+            (ih.0, ih.1, ih.2, ih.3, ih.4, ih.5, ih.6, grind (ih.7),
+             grind (ih.8), grind (ih.9), grind (ih.10)))
+          (λ hno.
+            let ih = lease_step_invariant base l l' b b' ops hlok hbok hbal (grind (hcr, hno, hrun)) in
+            ih))
+lease_step_invariant base l l' b b' (Consume n ∷ ops) hlok hbok hbal hrun =
+    let l1 = (lease_consume_body l n).1 in
+    let hlok1 : LeaseOk l1 = grind (hlok) in
+    let hbal1 : b.in_flight ≡ base + l1.head_bytes + l1.body_bytes = grind (hbal) in
+    let ih = lease_step_invariant base l1 l' b b' ops hlok1 hbok hbal1 (grind (hrun)) in
+    (ih.0, ih.1, ih.2, ih.3, ih.4, ih.5, ih.6, ih.7,
+     grind (ih.8), grind (ih.9), grind (ih.10))
+
+-- 3. Closing a completed lease restores `budget.in_flight ≡ base` and returns `Ok tt`.
+pub lease_conservation_completed :
+    (base : ℕ) (l : LeaseSt) (b b' : BudgetSt) (res : Result ⊤ Error)
+    → LeaseOk l
+    → BudgetOk b
+    → b.in_flight ≡ base + l.head_bytes + l.body_bytes
+    → pipe_is_complete l.pipe ≡ true
+    → lease_close l b CloseReason.Completed ≡ (res, b')
+    → (res ≡ Ok tt) × (b'.in_flight ≡ base) × (b'.cap ≡ b.cap)
+lease_conservation_completed base l b b' res hlok hbok hbal hcomp hclose =
+    (grind (hcomp, hclose), grind (hbal, hclose), grind (hclose))
+
+-- 4. Closing an incomplete lease with `Truncated` restores `budget.in_flight ≡ base`
+--    and returns `Err Error.Truncated`.
+pub lease_conservation_truncated :
+    (base : ℕ) (l : LeaseSt) (b b' : BudgetSt) (res : Result ⊤ Error)
+    → LeaseOk l
+    → BudgetOk b
+    → b.in_flight ≡ base + l.head_bytes + l.body_bytes
+    → l.pipe.received < l.pipe.declared
+    → lease_close l b CloseReason.Truncated ≡ (res, b')
+    → (res ≡ Err Error.Truncated) × (b'.in_flight ≡ base) × (b'.cap ≡ b.cap)
+lease_conservation_truncated base l b b' res hlok hbok hbal hinc hclose =
+    (grind (hinc, hclose), grind (hbal, hclose), grind (hclose))
+
+-- 5. Closing a lease at ANY valid intermediate state (0 bytes, partial, full backpressure,
+--    or complete) with `Cancelled` restores `budget.in_flight ≡ base` and returns `Ok tt`.
+pub lease_conservation_cancelled :
+    (base : ℕ) (l : LeaseSt) (b b' : BudgetSt) (res : Result ⊤ Error)
+    → LeaseOk l
+    → BudgetOk b
+    → b.in_flight ≡ base + l.head_bytes + l.body_bytes
+    → lease_close l b CloseReason.Cancelled ≡ (res, b')
+    → (res ≡ Ok tt) × (b'.in_flight ≡ base) × (b'.cap ≡ b.cap)
+lease_conservation_cancelled base l b b' res hlok hbok hbal hclose =
+    (grind (hclose), grind (hbal, hclose), grind (hclose))
+
+-- ---------------------------------------------------------------------------
+-- (j) Multi-request trace conservation (`trace_multi_request_conservation`).
+-- ---------------------------------------------------------------------------
+
+pub record TraceAction : Type 0 where
+  pub route : ℕ
+  pub max_req : ℕ
+  pub head_len : ℕ
+  pub declared : ℕ
+  pub cap : ℕ
+  pub ops : List LeaseOp
+  pub reason : CloseReason
+
+abbrev pub run_trace_action : BudgetSt → TraceAction → BudgetSt
+run_trace_action b a =
+    let r = lease_admit b a.route a.max_req a.head_len a.declared a.cap in
+    elim r.0
+      [ Err _ ↦ r.1
+      | Ok l ↦
+          let mid = run_lease_ops l r.1 a.ops in
+          (lease_close mid.0 mid.1 a.reason).1 ]
+
+abbrev pub run_trace : BudgetSt → List TraceAction → BudgetSt
+run_trace b [] = b
+run_trace b (a ∷ rest) = run_trace (run_trace_action b a) rest
+
+-- Helper: any single request action (whether admitted & closed with Completed/Truncated/Cancelled,
+-- or rejected with TooLarge/AggregateExceeded) restores `budget` exactly.
+pub run_trace_action_conserves :
+    (b : BudgetSt) (a : TraceAction)
+    → BudgetOk b
+    → a.route ≤ CEILING
+    → (run_trace_action b a ≡ b) × BudgetOk (run_trace_action b a)
+run_trace_action_conserves b a hbok hroute =
+    bool-elim (ltb a.max_req a.head_len || ltb CEILING a.head_len)
+      (λ hbig. (grind (hbig), grind (hbig, hbok)))
+      (λ hfits.
+        bool-elim (ltb (buffered_limit_spec a.route a.max_req a.head_len) a.declared)
+          (λ htl. (grind (hfits, htl), grind (hfits, htl, hbok)))
+          (λ hokp.
+            bool-elim (leb a.head_len (b.cap - b.in_flight))
+              (λ hres.
+                let l0 : LeaseSt = record {
+                  head_bytes = a.head_len;
+                  body_bytes = 0;
+                  pipe = record {
+                    declared = a.declared;
+                    limit = buffered_limit_spec a.route a.max_req a.head_len;
+                    capacity = clamp 1 MAX_CAPACITY a.cap;
+                    received = 0;
+                    consumed = 0
+                  };
+                  max_request_bytes = a.max_req;
+                  route_bytes = a.route
+                } in
+                let b1 : BudgetSt = record { cap = b.cap; in_flight = b.in_flight + a.head_len } in
+                let mid = run_lease_ops l0 b1 a.ops in
+                let step = lease_step_invariant b.in_flight l0 mid.0 b1 mid.1 a.ops
+                    (grind (hbok, hroute, hfits, hokp, hres))
+                    (grind (hbok, hres))
+                    (grind (hbok))
+                    refl in
+                let hdone : (lease_close mid.0 mid.1 a.reason).1 ≡ b =
+                    grind (step.2, step.7) in
+                (grind (hfits, hokp, hres, hdone), grind (hfits, hokp, hres, hdone, hbok)))
+              (λ hno. (grind (hfits, hokp, hno), grind (hfits, hokp, hno, hbok)))))
+
+-- List predicate checking that every action's route limit is bounded by `CEILING`.
+abbrev pub all_routes_bounded : List TraceAction → Bool
+all_routes_bounded [] = true
+all_routes_bounded (a ∷ rest) = leb a.route CEILING && all_routes_bounded rest
+
+-- 6. Over an arbitrary `List TraceAction` of mixed request lifecycles (Completed, Truncated,
+--    Cancelled, TooLarge, AggregateExceeded), final `budget.in_flight ≡ initial_in_flight`.
+pub trace_multi_request_conservation :
+    (b : BudgetSt) (actions : List TraceAction)
+    → BudgetOk b
+    → all_routes_bounded actions ≡ true
+    → (run_trace b actions).in_flight ≡ b.in_flight
+trace_multi_request_conservation b [] hbok hroutes = refl
+trace_multi_request_conservation b (a ∷ rest) hbok hroutes =
+    let hhead : a.route ≤ CEILING = grind (hroutes) in
+    let htail : all_routes_bounded rest ≡ true = grind (hroutes) in
+    let step = run_trace_action_conserves b a hbok hhead in
+    let ih = trace_multi_request_conservation (run_trace_action b a) rest step.1 htail in
+    ih ∙ ap (λ st. st.in_flight) step.0
+
+-- ---------------------------------------------------------------------------
+-- (k) Non-vacuous `refl` witnesses for all 5 lifecycle outcomes + recovery.
+-- ---------------------------------------------------------------------------
+
+abbrev pub w_budget320 : BudgetSt
+w_budget320 = record { cap = 320; in_flight = 0 }
+
+-- Witness 1: Completed (head 100, body 156 split into 80 + 76, exact fit 256) -> Ok tt, 0 leaked.
+abbrev pub w_action_completed : TraceAction
+w_action_completed = record {
+  route = 256; max_req = 256; head_len = 100; declared = 156; cap = 156;
+  ops = Accept 80 ∷ Accept 76 ∷ Consume 156 ∷ [];
+  reason = CloseReason.Completed
+}
+
+pub witness_lease_completed :
+    (let r = lease_admit w_budget320 256 256 100 156 156 in
+     elim r.0
+       [ Ok l ↦
+           let mid = run_lease_ops l r.1 (Accept 80 ∷ Accept 76 ∷ Consume 156 ∷ []) in
+           lease_close mid.0 mid.1 CloseReason.Completed
+       | Err _ ↦ (Err Error.Truncated, r.1) ])
+    ≡ (Ok tt, w_budget320)
+witness_lease_completed = refl
+
+-- Witness 2: Truncated (declared 100, only 40 received) -> Err Truncated, 0 leaked.
+pub witness_lease_truncated :
+    (let r = lease_admit w_budget320 256 256 100 100 100 in
+     elim r.0
+       [ Ok l ↦
+           let mid = run_lease_ops l r.1 (Accept 40 ∷ []) in
+           lease_close mid.0 mid.1 CloseReason.Truncated
+       | Err _ ↦ (Ok tt, r.1) ])
+    ≡ (Err Error.Truncated, w_budget320)
+witness_lease_truncated = refl
+
+-- Witness 3: Cancelled at partial read with full backpressure (credit == 0) -> Ok tt, 0 leaked.
+pub witness_lease_cancelled_backpressure :
+    (let r = lease_admit w_budget320 256 256 100 80 10 in
+     elim r.0
+       [ Ok l ↦
+           let mid = run_lease_ops l r.1 (Accept 10 ∷ []) in
+           lease_close mid.0 mid.1 CloseReason.Cancelled
+       | Err _ ↦ (Err Error.Truncated, r.1) ])
+    ≡ (Ok tt, w_budget320)
+witness_lease_cancelled_backpressure = refl
+
+-- Witness 4: 413 TooLarge (head 100 + declared 157 = 257 > 256) -> Err TooLarge, budget unchanged.
+pub witness_lease_too_large_413 :
+    lease_admit w_budget320 256 256 100 157 157
+    ≡ (Err LeaseError.TooLarge, w_budget320)
+witness_lease_too_large_413 = refl
+
+-- Witness 5: 503 AggregateExceeded while peer holds 240 of 320 bytes, then recovery after close.
+abbrev pub w_budget_sat : BudgetSt
+w_budget_sat = record { cap = 320; in_flight = 240 }
+
+pub witness_lease_aggregate_exceeded_503 :
+    lease_admit w_budget_sat 256 256 160 0 16
+    ≡ (Err LeaseError.AggregateExceeded, w_budget_sat)
+witness_lease_aggregate_exceeded_503 = refl
+
+pub witness_lease_aggregate_recovery_after_cancel :
+    (let ra = lease_admit w_budget320 256 256 100 140 140 in
+     elim ra.0
+       [ Ok la ↦
+           let mida = run_lease_ops la ra.1 (Accept 140 ∷ []) in
+           let rej = lease_admit mida.1 256 256 160 0 16 in
+           let closeda = lease_close mida.0 rej.1 CloseReason.Cancelled in
+           let rc = lease_admit closeda.1 256 256 100 156 156 in
+           elim rc.0
+             [ Ok lc ↦
+                 let midc = run_lease_ops lc rc.1 (Accept 156 ∷ []) in
+                 lease_close midc.0 midc.1 CloseReason.Completed
+             | Err _ ↦ (Err Error.Overrun, rc.1) ]
+       | Err _ ↦ (Err Error.Truncated, ra.1) ])
+    ≡ (Ok tt, w_budget320)
+witness_lease_aggregate_recovery_after_cancel = refl
+
+-- Witness 6: Mixed 3-request trace ends at 0 in-flight bytes.
+abbrev pub w_trace_three : List TraceAction
+w_trace_three =
+    w_action_completed
+    ∷ record {
+        route = 256; max_req = 256; head_len = 100; declared = 100; cap = 100;
+        ops = Accept 40 ∷ []; reason = CloseReason.Truncated
+      }
+    ∷ record {
+        route = 256; max_req = 256; head_len = 100; declared = 80; cap = 10;
+        ops = Accept 10 ∷ []; reason = CloseReason.Cancelled
+      }
+    ∷ []
+
+pub witness_trace_zero_leak :
+    run_trace w_budget320 w_trace_three ≡ w_budget320
+witness_trace_zero_leak = refl
+
+-- Non-vacuity check: directly instantiate `trace_multi_request_conservation` on `w_trace_three`.
+pub trace_multi_request_conservation_witness :
+    (run_trace w_budget320 w_trace_three).in_flight ≡ w_budget320.in_flight
+trace_multi_request_conservation_witness =
+    trace_multi_request_conservation w_budget320 w_trace_three (grind (witness_trace_zero_leak)) refl
