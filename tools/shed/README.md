@@ -260,10 +260,10 @@ build_order:
   1. other/format (multi-crate, version=0.1.0, source=workspace, public_exports=[table], private_helpers=[none], deps=[none])
   2. author/report (multi-crate, version=0.1.0, source=workspace, public_exports=[report, summary], private_helpers=[fmt], default_export=report, deps=[other/format])
 crate_build_order:
-  1. other/format#table (crate=other_format_table, export=public, kind=pure-rattle, contracts=candidate-unreviewed, deps=[none])
-  2. author/report#fmt (crate=author_report_fmt, export=private, kind=pure-rattle, contracts=candidate-unreviewed, deps=[none])
-  3. author/report#report (crate=author_report, export=public, kind=pure-rattle, contracts=candidate-unreviewed, deps=[author/report#fmt, other/format#table])
-  4. author/report#summary (crate=author_report_summary, export=public, kind=pure-rattle, contracts=candidate-unreviewed, deps=[author/report#fmt])
+  1. author/report#fmt (crate=author_report_fmt, export=private, kind=pure-rattle, contracts=none, deps=[none])
+  2. author/report#summary (crate=author_report_summary, export=public, kind=pure-rattle, contracts=none, deps=[author/report#fmt])
+  3. other/format#table (crate=other_format_table, export=public, kind=pure-rattle, contracts=none, deps=[none])
+  4. author/report#report (crate=author_report, export=public, kind=pure-rattle, contracts=none, deps=[author/report#fmt, other/format#table])
 ```
 
 With `--format json`, Shed emits `"schema": 2`, package-level `multi_crate`,
