@@ -152,6 +152,159 @@ Repack into a fresh directory and generate a new `Shed.lock` using the
 commands below. The publisher is part of package identity and archive paths.
 Keep old archives with their original locks. No aliases redirect old IDs.
 
+## Shipping internal helper crates (multi-crate packages)
+
+Keep single-crate libraries on the short four-field form (or `schema = 1`).
+When a package needs internal helper crates without registering or releasing
+them separately, opt into `schema = 2` and `[[crates]]`. A **package**
+(`publisher/name` + exact version + one `.shed.tar` archive) stays the unit of
+installation, versioning, licensing, and distribution; each **crate** is a unit
+of compilation, imports, visibility, and proof.
+
+### Short single-crate vs. multi-crate `schema = 2`
+
+Single-crate (unchanged — no migration needed):
+
+```toml
+[package]
+id = "author/answer"
+version = "0.1.0"
+license = "MIT"
+bazel_target = "//:answer"
+```
+
+Multi-crate (`schema = 2`, one default public export, an optional second public
+export, a private helper, and an explicit external crate dependency):
+
+```toml
+schema = 2
+
+[package]
+id = "author/report"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+default_export = "report"
+exclude = ["tests", "examples"]
+
+[dependencies]
+"other/format" = { version = "0.1.0", source = "workspace", exports = ["table"] }
+
+[[crates]]
+name = "fmt"
+crate_name = "author_report_fmt"
+export = "private" # default when omitted
+kind = "pure-rattle"
+source_root = "crates/fmt/src/lib.rt"
+bazel_target = "//report:author_report_fmt"
+
+[[crates]]
+name = "report"
+crate_name = "author_report"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/report/src/lib.rt"
+bazel_target = "//report:author_report"
+deps = ["fmt"]
+external_deps = ["other/format#table"]
+
+[[crates]]
+name = "summary"
+crate_name = "author_report_summary"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/summary/src/lib.rt"
+bazel_target = "//report:author_report_summary"
+deps = ["fmt"]
+```
+
+Key defaults and rules:
+
+- `export` defaults to `"private"`; `rattle_std` defaults to `true`;
+  `const_eval` defaults to `false`.
+- Crate `source_root` directories must not overlap.
+- Physical `crate_name` values must be globally unique across all crates in
+  the resolved graph (public and private) with no silent rewriting, until
+  upstream Rattle separates crate IDs from short crate names
+  (`TODO(crate-ids)`). Private helpers never consume public registry names.
+- External consumers select `"author/report"` (resolving to `default_export`
+  when multiple public exports exist) or `"author/report#summary"`. Private
+  helpers cannot be listed in `external_deps` or `[dependencies].exports`.
+- Multi-crate packages emit `Shed.lock` `schema = 2`, binding every crate's
+  source tree, visibility, edges, contract lock, legal files, and toolchain
+  pins. Single-crate `schema = 1` graphs without `[dependencies].exports`
+  keep `Shed.lock` `schema = 1` unchanged.
+
+### Enforcement caveats
+
+Shed enforces explicit Bazel visibility (`visibility = ["//<pkg>:__pkg__"]`
+for private helpers), direct-dependency import scoping in Rattle builds, and
+an anti-hiding check in `--libraries-only` (every shipped crate, including
+unused helpers, must be pure, lock-approved, and license-eligible). It does
+**not** provide secrecy against anyone holding the distributed `.shed.tar`
+archive, and Rattle's pinned `_export_files` rule currently exposes
+`<name>_files` filegroups as `//visibility:public`. See
+[docs/shed-design.md](../../docs/shed-design.md#enforcement-and-trust-boundaries)
+for the full five-layer boundary.
+
+### Grouped `shed plan` output
+
+When any package in the graph is multi-crate, `shed plan` groups each package's
+`public_exports` and `private_helpers` and appends `crate_build_order`:
+
+```text
+Shed local graph plan (M0)
+toolchain: rattle=3237c1496bb7566637d2bacf51c67d8c984d4e56 bazel=9.3.1
+roots: author/report
+status: authorizes_publish=false claims_verified=false signed=false
+build_order:
+  1. other/format (multi-crate, version=0.1.0, source=workspace, public_exports=[table], private_helpers=[none], deps=[none])
+  2. author/report (multi-crate, version=0.1.0, source=workspace, public_exports=[report, summary], private_helpers=[fmt], default_export=report, deps=[other/format])
+crate_build_order:
+  1. other/format#table (crate=other_format_table, export=public, kind=pure-rattle, contracts=candidate-unreviewed, deps=[none])
+  2. author/report#fmt (crate=author_report_fmt, export=private, kind=pure-rattle, contracts=candidate-unreviewed, deps=[none])
+  3. author/report#report (crate=author_report, export=public, kind=pure-rattle, contracts=candidate-unreviewed, deps=[author/report#fmt, other/format#table])
+  4. author/report#summary (crate=author_report_summary, export=public, kind=pure-rattle, contracts=candidate-unreviewed, deps=[author/report#fmt])
+```
+
+With `--format json`, Shed emits `"schema": 2`, package-level `multi_crate`,
+`default_export`, `public_exports`, and `private_helpers`, plus a top-level
+`"crates"` array. Plans with only single-crate `schema = 1` packages remain
+byte-for-byte unchanged (`"schema": 1`).
+
+### Migration notes
+
+**Adding internal helpers to an existing single-crate package:**
+
+1. Change `schema = 1` to `schema = 2` and move `crate_name`, `kind`,
+   `source_root`, `bazel_target`, `rattle_std`, and `[contracts]` into a
+   `[[crates]]` entry with `export = "public"`.
+2. Keep the package `id`, `version`, and the public crate's `crate_name`
+   unchanged so consumers' package IDs, imports, and `[dependencies]` syntax
+   keep working without changes.
+3. Add private helper `[[crates]]` entries under non-overlapping directories
+   (for example `crates/<helper>/src/lib.rt`), leaving `export = "private"`.
+   If you add a second public export, set `default_export` to the original
+   public crate's `name` so unqualified consumers resolve identically.
+4. Repack into a fresh directory to generate a `schema = 2` `Shed.lock`, and
+   re-run verification and review. Any helper-only, visibility-only, or notice
+   change invalidates prior approvals even if the public contract digest stays
+   identical.
+
+**Splitting out a genuinely reusable helper later:**
+
+1. Move the helper directory (for example `crates/fmt/`) into its own package
+   repository or workspace member with a new `Shed.toml` (`id = "author/fmt"`,
+   keeping the same `crate_name` and public API, plus its license/notice files
+   and any `CONTRACTS.lock`).
+2. In the parent package, remove the helper's `[[crates]]` entry, add
+   `"author/fmt" = { version = "0.1.0", source = "..." }` to `[dependencies]`,
+   and replace `deps = ["fmt"]` with `external_deps = ["author/fmt"]` on the
+   crates that used it.
+3. Keep the parent package's `id` and public `crate_name` unchanged. Unrelated
+   packages require no changes unless they explicitly choose to depend on
+   `"author/fmt"`.
+4. Repack and re-verify both packages with fresh `Shed.lock` files.
+
 ## Try the seven local packages
 
 Run from the repository root with a disk-backed `TMPDIR` and a populated Cargo cache.

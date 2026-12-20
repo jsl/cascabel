@@ -145,13 +145,73 @@ items = 142
 
 Key validation rules:
 
-- `schema`: must equal `1`.
+- `schema`: must equal `1` for single-crate packages (or `2` for multi-crate packages using `[[crates]]`; see below).
 - `package.id`: exact `publisher/name` where each segment matches `[a-z0-9][a-z0-9_-]*` (no unscoped names).
 - `package.crate_name`: exact Rattle crate identifier `[a-z][a-z0-9_]*`.
 - `package.version`: exact `MAJOR.MINOR.PATCH` SemVer (no ranges, wildcards, or comparators).
 - `package.kind`: one of `pure-rattle`, `rattle-binary`, `rust-dialect`, `foreign-ffi`; validated against the consuming workspace's `[policy].allowed_kinds`.
 - `contracts.status`: one of `locked`, `candidate-unreviewed`, `none`.
-- `[dependencies.<id>]`: must specify exact `version` and explicit `source` (`workspace`, `path`, or `registry`), plus `path` for `source = "path"` or `registry` for `source = "registry"`.
+- `[dependencies.<id>]`: must specify exact `version` and explicit `source` (`workspace`, `path`, or `registry`), plus `path` for `source = "path"` or `registry` for `source = "registry"`. Optional `exports = ["<name>", ...]` selects explicit public crates from a multi-crate dependency.
+
+## Packages vs. Crates (Multi-Crate Packages, `schema = 2`)
+
+Shed separates distribution identity from compilation units:
+
+- A **package** (`publisher/name`, exact `MAJOR.MINOR.PATCH` version, one `.shed.tar` archive) is the unit of installation, versioning, licensing, and distribution.
+- A **crate** (`[[crates]]` entry) is the unit of compilation, imports, visibility, and proof.
+
+Single-crate `schema = 1` manifests, the compact four-field form, `shed init`, package IDs, Rattle imports, and existing `[dependencies]` syntax remain fully compatible without migration. A `schema = 1` workspace root can load `schema = 1` and `schema = 2` members or dependencies interchangeably. There is no forced restructuring of Cascabel's existing 92 reusable libraries (including existing public interfaces such as XLSX's CRC and ZIP exports).
+
+### `schema = 2` `[[crates]]` Specification
+
+A package opting into multiple crates sets `schema = 2` and declares a non-empty `[[crates]]` array:
+
+- **`[package]` table** accepts only `id`, `version`, `license`, `exclude`, and optional `default_export`. Top-level `crate_name`, `kind`, `source_root`, `bazel_target`, `rattle_std`, and `[contracts]` are rejected when `[[crates]]` is present.
+- **Per-crate fields in `[[crates]]`**:
+  - `name` (required): local identifier matching `[a-z][a-z0-9_-]*` (1–64 characters), unique within the package. Used as the external export target name when `export = "public"`.
+  - `crate_name` (required): physical Rattle crate identifier matching `[a-z][a-z0-9_]*`. Must be **globally unique across all crates in the resolved graph (public and private)** with zero silent rewriting of source, symbols, imports, proofs, or contracts. Collisions fail with a diagnostic naming both owners (for example, `pkg_a#helper` and `pkg_b#helper`).
+  - `export` (optional, default `"private"`): `"public"` or `"private"`. Defaults fail-closed so internal helpers are never exported accidentally.
+  - `kind` (required): `pure-rattle`, `rattle-binary`, `rust-dialect`, or `foreign-ffi`.
+  - `source_root` (required): package-relative POSIX file path, symlink-checked and not matched by `package.exclude`.
+  - `bazel_target` (required): package-local Bazel label ending in `:<crate_name>`, unique within the package.
+  - `rattle_std` (optional, default `true`): whether the crate depends on `@rattle//library/std`.
+  - `const_eval` (optional, default `false`): whether the crate requires compile-time constant evaluation.
+  - `deps` (optional, default `[]`): unique local crate names within the same package (no self-dependencies, no cycles).
+  - `external_deps` (optional, default `[]`): unique `"publisher/pkg"` or `"publisher/pkg#export_name"` references; the package ID must be declared in `[dependencies]`.
+  - `contracts` (optional): per-crate table (`lock`, `status`, `items`) following the same rules as v1; lock paths must be distinct across crates and not excluded by `package.exclude`.
+
+Key validation and selection rules:
+
+- **Invalid combinations**: `schema = 1` rejects `[[crates]]` and `default_export`; `schema = 2` without `[[crates]]` rejects `default_export`; a `rattle-binary` crate cannot set `export = "public"`; `default_export` must reference a crate with `export = "public"`; duplicate `name`, `bazel_target`, or `contracts.lock` paths are rejected; cycles are rejected at both the package level and the crate level (intra- and cross-package).
+- **Non-overlapping crate roots**: pairwise checks reject identical `source_root` files and equal, ancestor, or descendant parent directories (for example, a root `src/lib.rt` cannot coexist with `src/helper/lib.rt`).
+- **Unqualified vs. `pkg#export` selection**:
+  - 0 public exports → refused (`NoPublicExports`).
+  - 1 public export → unqualified references resolve to that export.
+  - More than 1 public export with `default_export` → unqualified references resolve to `default_export`.
+  - More than 1 public export without `default_export` → refused as ambiguous, listing all available public exports.
+  - Explicit `pkg#export` fails if the export does not exist or has `export = "private"`.
+- **`[dependencies."pkg"].exports`**: optional non-empty list of unique valid local crate names. Every listed name must exist and have `export = "public"`. When set on a multi-crate package's dependency, crates in that package may only reference exports listed in `exports`.
+- **Registry isolation**: private helpers never consume public registry names or create standalone catalog entries. Global physical `crate_name` uniqueness remains a temporary requirement until upstream Rattle separates opaque crate IDs from short crate names (`TODO(crate-ids)` in `@rattle//bazel:rules.bzl`).
+
+### Enforcement and Trust Boundaries
+
+Shed documents five distinct enforcement layers and makes no secrecy claim against a consumer that holds the distributed `.shed.tar` archive:
+
+1. **Package discoverability**: Private helpers are excluded from public registry and catalog metadata, but their sources, specs, lemmas, and proofs ship inside the package archive. In the pinned Rattle Bazel rules, `_export_files(name)` emits `<name>_files` filegroups with hardcoded `visibility = ["//visibility:public"]` regardless of the library's `visibility`, so Bazel workspace peers can still read those filegroups.
+2. **Declared dependency visibility (Bazel)**: Trusted generated `BUILD.bazel` files explicitly emit `visibility = ["//<pkg_dir>:__pkg__"]` for private helpers and `visibility = ["//visibility:public"]` for public exports, overriding `rattle_library`'s public default. Same-package targets may depend on private helpers; external and sibling packages are rejected at Bazel analysis time. Publisher `BUILD` files and scripts are never executed.
+3. **Compiler importability (Rattle source imports)**: Enforcement is direct-dependency scoping only. Through Bazel's separate-step compilation (passing `--interface`/`--codegen-interface` only for direct `deps`) and standalone `rattle build`'s `,DEP` list, consumers depending only on a public crate cannot name or import direct or transitive private helpers. Rattle itself carries no package-private visibility metadata in `.rti`, so anyone who directly passes a helper's `.rti` to `rattle build` can still import it.
+4. **Public API exposure**: Rattle enforces normal struct-field privacy only. A public crate can return or accept types from a direct private helper or `pub use` items from it (consumers can access public fields on returned values and use re-exported items, though they still cannot name the helper's crate path without a direct dependency). A crate cannot mention a transitive helper's type in its signature without a direct dependency.
+5. **Proof dependencies and anti-hiding**: Building a proved library with default output groups (`--output_groups=default`) checks all transitive crates including unused private helpers. Building with `--output_groups=code` or building an unproved binary (`proved = false`) skips proof actions, and `layouts_below` passes layout metadata to dependents' typing steps. In `--libraries-only` verification, Shed checks every shipped crate (including unused helpers) and refuses any crate that is not `pure-rattle`, sets `const_eval = true`, lacks an approved contract lock, or fails the license screen. Source proofs, consumer tests, native assumptions, and human release approval remain strictly separate.
+
+### Lockfile v2 (`schema = 2`) and Compatibility
+
+When all resolved packages are single-crate `schema = 1` packages without `[dependencies].exports`, `Shed.lock` remains `schema = 1` and byte-for-byte unchanged. When any multi-crate package, `schema = 2` manifest, or `[dependencies].exports` is present, Shed emits `Shed.lock` `schema = 2`:
+
+- Records top-level `schema = 2`, `kind = "shed-source-lock"`, exact toolchain and policy snapshots, canonical topologically ordered `[[package]]` entries, and per-package `manifest_schema`, `legal_files` hashes, and `[[package.crates]]` entries.
+- Each `[[package.crates]]` entry pins `name`, globally unique `crate_name`, `export`, `kind`, `source_root`, `bazel_target`, `rattle_std`, `const_eval`, sorted `deps`, sorted canonical `external_deps`, `crate_tree_sha256`, per-crate contract lock status/digest/items, and `evidence_key_sha256` (binding the crate tree, metadata, edges, contract lock hash, package `legal_files`, and exact toolchain pins).
+- Strict schema separation prevents silent reinterpretation: the v1 parser rejects v2-only fields (`manifest_schema`, `default_export`, `legal_files`, `crates`), and the v2 parser never accepts v1 entries.
+- Archive verification rejects undeclared files, symlinks, overlapping crate roots, forbidden build/script files, and `.rs` files inside `pure-rattle` crate trees.
+- An unchanged public contract digest alone never confers approval: any helper-only change, visibility-only change, notice change, metadata change, or stale proof evidence alters the crate/archive digest and `evidence_key_sha256`, requiring fresh verification and review.
 
 ## Trust Policy, Toolchain Pinning, and Verification Boundaries
 
