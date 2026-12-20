@@ -215,9 +215,6 @@ fn v1_golden_archive_and_lock_hashes_and_strict_version_separation() {
 
     let tar_sha = sha256_hex(&tar_bytes);
     let lock_sha = sha256_hex(lock_text.as_bytes());
-    if GOLDEN_TAR_SHA256 == "PIN_TAR" {
-        panic!("GOLDEN_TAR_SHA256={}\nGOLDEN_LOCK_SHA256={}", tar_sha, lock_sha);
-    }
     assert_eq!(tar_sha, GOLDEN_TAR_SHA256, "v1 archive bytes drifted!");
     assert_eq!(lock_sha, GOLDEN_LOCK_SHA256, "v1 Shed.lock bytes drifted!");
 
@@ -840,8 +837,6 @@ fn v2_lock_rejects_cross_package_private_dep_and_global_crate_name_collision() {
     let mut lock = rep.lock;
 
     // 1. Re-point consumer's external_deps at private helper_leaf with valid recomputed evidence key.
-    let report_pkg = lock.packages.iter().find(|p| p.id == "acme/report").unwrap();
-    let report_legal = report_pkg.legal_files.clone();
     let tc = lock.toolchain.clone();
     let cons_idx = lock
         .packages
@@ -892,7 +887,7 @@ fn v2_lock_rejects_cross_package_private_dep_and_global_crate_name_collision() {
             c.contract_lock_sha256.as_deref(),
             &c.deps,
             &c.external_deps,
-            &report_legal,
+            &cons_legal,
             &tc,
         );
     }
@@ -902,5 +897,90 @@ fn v2_lock_rejects_cross_package_private_dep_and_global_crate_name_collision() {
         matches!(err_dup, ShedError::DuplicateCrateName { .. }),
         "got {:?}",
         err_dup
+    );
+}
+
+#[test]
+fn forged_v2_lock_and_archive_smuggling_undeclared_or_rs_file_is_refused() {
+    let src = TempDir::new("smuggle-src");
+    let base_pack = TempDir::new("smuggle-base");
+    let base_lock = base_pack.path.join("Shed.lock");
+    write_diamond_multicrate_ws(&src, RATTLE_COMMIT, BAZEL_VERSION, "Acme Notice\n");
+    let ws = load_workspace(&src.manifest()).unwrap();
+    let base = pack_workspace(&ws, &[], &base_pack.path, Some(&base_lock)).unwrap();
+
+    let forge_and_sync = |label: &str, extra_path: &str, extra_bytes: &[u8]| {
+        let forged_pack = TempDir::new(label);
+        let mut lock = base.lock.clone();
+        for pkg in &lock.packages {
+            if pkg.id != "acme/report" {
+                let dst = forged_pack.path.join(&pkg.archive);
+                fs::create_dir_all(dst.parent().unwrap()).unwrap();
+                fs::copy(base_pack.path.join(&pkg.archive), &dst).unwrap();
+            }
+        }
+        let report_pkg = lock
+            .packages
+            .iter_mut()
+            .find(|p| p.id == "acme/report")
+            .unwrap();
+        let orig_tar = fs::read(base_pack.path.join(&report_pkg.archive)).unwrap();
+        let mut entries = parse_canonical_tar(&orig_tar, &report_pkg.archive).unwrap();
+        entries.insert(extra_path.to_string(), extra_bytes.to_vec());
+        let forged_tar = build_canonical_tar(&entries, &report_pkg.archive).unwrap();
+        let forged_arch_path = forged_pack.path.join(&report_pkg.archive);
+        fs::create_dir_all(forged_arch_path.parent().unwrap()).unwrap();
+        fs::write(&forged_arch_path, &forged_tar).unwrap();
+
+        report_pkg.archive_bytes = forged_tar.len() as u64;
+        report_pkg.archive_sha256 = sha256_hex(&forged_tar);
+        report_pkg.files.push(shed::lockfile::LockedFileEntry {
+            path: extra_path.to_string(),
+            bytes: extra_bytes.len() as u64,
+            sha256: sha256_hex(extra_bytes),
+        });
+        report_pkg.files.sort_by(|a, b| a.path.cmp(&b.path));
+        report_pkg.file_count = report_pkg.files.len() as u64;
+        report_pkg.source_tree_sha256 =
+            shed::lockfile::compute_source_tree_sha256(&report_pkg.files);
+
+        let forged_lock = forged_pack.path.join("Shed.lock");
+        let toml = shed::lockfile::render_source_lock_toml(&lock).unwrap();
+        fs::write(&forged_lock, toml).unwrap();
+
+        let err = sync_locked(
+            &forged_lock,
+            &forged_pack.path,
+            None,
+            true,
+            Some(RATTLE_COMMIT),
+            Some(BAZEL_VERSION),
+            true,
+        )
+        .unwrap_err();
+        err
+    };
+
+    // 1. Forged v2 lock+archive smuggling an undeclared .rt file.
+    let err_rt = forge_and_sync("smuggle-rt", "crates/stray/evil.rt", b"pub fn evil() -> u64 { 0 }\n");
+    assert!(
+        matches!(err_rt, ShedError::InvalidLockfile { ref message, .. } if message.contains("crates/stray/evil.rt")),
+        "expected undeclared file refusal, got {:?}",
+        err_rt
+    );
+
+    // 2. Forged v2 lock+archive smuggling a .rs file inside a pure-rattle crate.
+    let err_rs = forge_and_sync(
+        "smuggle-rs",
+        "crates/helper_leaf/src/evil.rs",
+        b"pub fn evil() {}\n",
+    );
+    assert!(
+        matches!(
+            err_rs,
+            ShedError::InvalidLockfile { .. } | ShedError::ArchiveDrift { .. }
+        ),
+        "expected .rs smuggling refusal, got {:?}",
+        err_rs
     );
 }

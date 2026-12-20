@@ -1927,6 +1927,25 @@ fn parse_locked_package_v2(
         }
     }
 
+    // Reject any undeclared file in `files` that is not Shed.toml, a declared legal/notice file,
+    // or owned by a declared crate in this package.
+    for f in &files {
+        if f.path != "Shed.toml"
+            && !legal_paths.contains(&f.path)
+            && !crates.iter().any(|c| {
+                file_belongs_to_crate(&f.path, &c.source_root, c.contract_lock.as_deref())
+            })
+        {
+            return Err(ShedError::InvalidLockfile {
+                path: display_path.to_string(),
+                message: format!(
+                    "package '{}' includes undeclared file '{}' not owned by Shed.toml, legal_files, or any declared crate",
+                    id, f.path
+                ),
+            });
+        }
+    }
+
     // Validate pairwise non-overlapping crate source roots and base dirs.
     for i in 0..crates.len() {
         let a = &crates[i];

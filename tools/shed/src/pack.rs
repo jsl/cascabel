@@ -18,7 +18,7 @@ use crate::graph::{resolve_plan, PlannedCrate};
 use crate::lockfile::{
     compute_crate_evidence_key_sha256, compute_crate_tree_sha256, compute_source_tree_sha256,
     crate_source_and_base_dir, expected_package_contract_status, expected_review_state,
-    file_belongs_to_crate, parse_source_lock_toml, render_source_lock_toml,
+    parse_source_lock_toml, render_source_lock_toml,
     select_primary_locked_crate, LockPolicySnapshot, LockToolchain, LockedCrate, LockedFileEntry,
     LockedLegalFile, LockedPackage, SourceLock, LOCK_KIND, LOCK_SCHEMA_VERSION,
     LOCK_SCHEMA_VERSION_V2,
@@ -1686,14 +1686,21 @@ fn verify_archive_against_lock_entry(
         };
         let is_forbidden_rs = if lock_schema == LOCK_SCHEMA_VERSION_V2 {
             locked_file.path.ends_with(".rs")
-                && pkg.crates.iter().any(|c| {
-                    c.kind == PackageKind::PureRattle
-                        && file_belongs_to_crate(
-                            &locked_file.path,
-                            &c.source_root,
-                            c.contract_lock.as_deref(),
-                        )
-                })
+                && (pkg.crates.iter().all(|c| c.kind == PackageKind::PureRattle)
+                    || pkg.crates.iter().any(|c| {
+                        c.kind == PackageKind::PureRattle && {
+                            let (sdir, bdir) = crate_source_and_base_dir(&c.source_root);
+                            let in_dir = |dir: &str| {
+                                !dir.is_empty()
+                                    && locked_file
+                                        .path
+                                        .strip_prefix(dir)
+                                        .map(|rest| rest.starts_with('/'))
+                                        .unwrap_or(false)
+                            };
+                            sdir.as_deref().map(in_dir).unwrap_or(false) || in_dir(&bdir)
+                        }
+                    }))
         } else {
             pkg.kind == PackageKind::PureRattle && locked_file.path.ends_with(".rs")
         };
