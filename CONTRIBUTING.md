@@ -22,6 +22,9 @@ explain it.
 
 ## If you use an agent
 
+Start with [AGENTS.md](AGENTS.md). For a Shed package, follow the
+[package review checklist](tools/shed/AGENTS.md).
+
 Use the tools that help you. Tell us which model and tool did substantial
 work and what you checked yourself. If the agent opens an issue or pull request,
 include that information in the description. Credit the model in a commit

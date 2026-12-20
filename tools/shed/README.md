@@ -1,5 +1,7 @@
 # `shed` (M0/M1 Offline Local Pilot CLI)
 
+[Package review guide](AGENTS.md) · What Listed, Tested and Proved mean and how to reproduce the checks.
+
 Standalone Rust CLI crate for loading Shed manifests, producing deterministic dependency graph plans, validating exact toolchain pins, packing deterministic offline archives, managing immutable source locks (`Shed.lock`), running locked offline replay/checks, and checking release inputs and building the seven pilot libraries with Bazel.
 
 See [docs/shed-design.md](../../docs/shed-design.md) for the full design, trust policy model, hosting boundaries, and M0/M1/M2 roadmap.
