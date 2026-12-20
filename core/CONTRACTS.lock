@@ -13,15 +13,15 @@ item	Attrs::flag	816b09c315a2790d	own=32c0b3bfed961914	cites=spec:Lib.flag_bytes
 item	Attrs::new	e82bbdf0a786d3c2	own=932ad1e15f581e96	cites=
 item	Attrs::set	30f5c20491ee6757	own=a3d1886d5a4c1cbe	cites=spec:Lib.amp,spec:Lib.apos_entity,spec:Lib.attr_bytes,spec:Lib.attribute,spec:Lib.escape_attribute,spec:Lib.escape_attribute_byte,spec:Lib.gt_entity,spec:Lib.lt_entity,spec:Lib.quot_entity,type:AttrName
 item	Attrs::set_opt	6b0735a525affdd5	own=ab11f02fdce7a943	cites=
-item	Attrs::url	a90eb0087e99e379	own=6e23d2c3dfe71233	cites=spec:Lib.amp,spec:Lib.apos_entity,spec:Lib.attribute,spec:Lib.escape_attribute,spec:Lib.escape_attribute_byte,spec:Lib.gt_entity,spec:Lib.lt_entity,spec:Lib.quot_entity,spec:Lib.url_attr_bytes
+item	Attrs::url	045e9638eb212149	own=6e23d2c3dfe71233	cites=spec:Lib.amp,spec:Lib.apos_entity,spec:Lib.attribute,spec:Lib.escape_attribute,spec:Lib.escape_attribute_byte,spec:Lib.gt_entity,spec:Lib.lt_entity,spec:Lib.quot_entity,spec:Lib.url_attr_bytes,type:UrlAttr
 item	DEFAULT_BODY_LIMIT	a0d33f0957528bce	own=e6e8883c1c09bf58	cites=
 item	Flag	8ae43ac9f0e0fd06	own=ae8678a83b1dd52c	cites=
 item	HeadSpans	7398a607327b182c	own=f389501f0ff59c77	cites=
 item	HeaderName	5dac3760f6bfc484	own=a5553f696f3a6869	cites=
 item	HeaderValue	43c5e4545fac1fb2	own=cd6668958626ef28	cites=spec:Lib.header_byte_ok,spec:Lib.header_value_ok
-item	HeaderValue::as_bytes	4c3087d4e4792ec4	own=85746f975f207407	cites=
-item	HeaderValue::from_href	652259220ab5b8b6	own=1ba1804e5efbd816	cites=
-item	HeaderValue::new	87955c54d485adbe	own=41a92260adb18054	cites=
+item	HeaderValue::as_bytes	94a120665155a5d3	own=09a5d27f9046c198	cites=spec:Lib.header_byte_ok,spec:Lib.header_value_ok
+item	HeaderValue::from_href	1d9b060467e5f849	own=15e9ab9fa5311a88	cites=
+item	HeaderValue::new	c0f924a3281aeaa0	own=233d3b4df088c112	cites=spec:Lib.header_byte_ok,spec:Lib.header_value_ok
 item	Href	ccfae5d27df3ba79	own=f2f214180b92f21e	cites=spec:Lib.all_href_bytes,spec:Lib.href_ok,spec:Lib.in_range,spec:Lib.is_href_byte,spec:Lib.is_unreserved
 item	Href::as_bytes	c1b82379d73ac807	own=36b99f38ee83533d	cites=
 item	Href::from_static	83ac0c0bbb469622	own=a097eca91f8344ce	cites=
@@ -50,6 +50,8 @@ item	MAX_HEAD_BYTES	8d66ebf45c36f160	own=71f12b244a08c3f8	cites=
 item	MAX_PAIRS	21b64156e1e85308	own=9886886a0466e1ed	cites=
 item	Model for Attrs::Attrs (ghost model)	6384290a16519d56	own=d4654ea502b5a260	cites=
 item	Model for Attrs::Value (ghost model)	7ecbeea503c36035	own=0fe0ec9f3cadc28f	cites=
+item	Model for HeaderValue::HeaderValue (ghost model)	fd08b413079f012a	own=6ce40d29267de53a	cites=
+item	Model for HeaderValue::Value (ghost model)	7ecbeea503c36035	own=0fe0ec9f3cadc28f	cites=
 item	Model for Href::Href (ghost model)	6004d71a7dc26022	own=49cb971a21c62bad	cites=
 item	Model for Href::Value (ghost model)	7ecbeea503c36035	own=0fe0ec9f3cadc28f	cites=
 item	Model for Html::Html (ghost model)	291057f41dbc13e7	own=cdf7bdd383350435	cites=
@@ -100,8 +102,9 @@ item	decoded_span_equals	b52ae4eec0ad64e3	own=9eb807aba386258c	cites=spec:Lib.sp
 item	escape_attribute	70014109adca64d1	own=bccc111b92221e41	cites=spec:Lib.amp,spec:Lib.apos_entity,spec:Lib.attribute_safe,spec:Lib.escape_attribute,spec:Lib.escape_attribute_byte,spec:Lib.free_of,spec:Lib.gt_entity,spec:Lib.lt_entity,spec:Lib.quot_entity,spec:Lib.text_safe
 item	escape_text	f2d75de04ac28280	own=40bf25a76d80ca05	cites=spec:Lib.amp,spec:Lib.escape_text,spec:Lib.escape_text_byte,spec:Lib.free_of,spec:Lib.gt_entity,spec:Lib.lt_entity,spec:Lib.text_safe
 item	find_head_end	1bcdb7eaa2e1d9f9	own=0e8f6089129c3825	cites=spec:Lib.blank_line_at,spec:Lib.find_head_end,spec:Lib.find_head_end_from,spec:Lib.is_blank_line_head
+item	fixed_body_length	387f8b5e09a21ab3	own=67cdd5d5289cb158	cites=spec:Lib.all_digits,spec:Lib.bytes_eq_ignore_case,spec:Lib.content_length_bytes,spec:Lib.cut,spec:Lib.decimal,spec:Lib.decimal_ok,spec:Lib.fixed_body_length,spec:Lib.fixed_body_length_finish,spec:Lib.fixed_body_length_from,spec:Lib.fixed_cl_step,spec:Lib.in_range,spec:Lib.is_digit,spec:Lib.lower,spec:Lib.parse_decimal_spec,spec:Lib.span_equals_ignore_case,spec:Lib.span_in_bounds_bool,spec:Lib.transfer_encoding_bytes,type:Pair,type:Span
 item	flag_name	057a7edc51209122	own=dac5a13b93929bdf	cites=spec:Lib.all_name_bytes,spec:Lib.flag_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.valid_name,type:Flag
-item	header_name	512d9c55ae6feb30	own=1e60084c56ddea90	cites=
+item	header_name	04e5f06003dd7ed5	own=d4c2b5aeea7be17d	cites=spec:Lib.all_token_bytes,spec:Lib.header_name_bytes,spec:Lib.in_range,spec:Lib.is_token_byte
 item	hex_digit	e9b282226f7e50ad	own=aa2a4a0cb41e0fa0	cites=spec:Lib.hex_digit
 item	hex_value	514d267cff531186	own=10ce43eae3f46b1b	cites=spec:Lib.hex_value,spec:Lib.in_range
 item	is_clean_path	42518ee3fa0e051f	own=c804fb33a98c284b	cites=spec:Lib.all_clean,spec:Lib.clean_path,spec:Lib.clean_segment,spec:Lib.decode,spec:Lib.free_of,spec:Lib.hex_value,spec:Lib.in_range,spec:Lib.is_dot_segment,spec:Lib.is_hex,spec:Lib.path_segments,spec:Lib.plus,spec:Lib.segments_from
@@ -117,15 +120,15 @@ item	is_name_byte	4d92b7a72542293d	own=f6c45716dfb7a027	cites=spec:Lib.in_range,
 item	is_pattern_prefix	f0eecbbfd02e8b9a	own=0712069da47bba54	cites=
 item	is_segment_value	eeb4da5182fafb3c	own=8460728326e2f6ea	cites=spec:Lib.clean_segment,spec:Lib.free_of,spec:Lib.is_dot_segment,spec:Lib.segment_value_ok
 item	is_token_byte	f61b068b881bf481	own=e8def17d2f6647d4	cites=spec:Lib.in_range,spec:Lib.is_token_byte
-item	is_token_span	9fff5d6c161a9d47	own=cee71d9090cb2509	cites=
+item	is_token_span	acbdfa9eae262dd4	own=c174bd04310d8a67	cites=spec:Lib.all_token_bytes,spec:Lib.cut,spec:Lib.in_range,spec:Lib.is_token_byte,spec:Lib.is_token_span,type:Span
 item	is_unreserved	006371b3dc6d578d	own=fd7011a75d31a4cd	cites=spec:Lib.in_range,spec:Lib.is_unreserved
 item	is_valid_name	3f3c125ee151ccbc	own=1c58bb7ec80efd93	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.valid_name
 item	lower	fd39e7c75da19cf1	own=2abc5dde501dbd27	cites=spec:Lib.in_range,spec:Lib.lower
 item	match_path	fc4888b0bb817621	own=c7ed5f3215b32c3d	cites=spec:Lib.all_clean,spec:Lib.clean_path,spec:Lib.clean_segment,spec:Lib.decode,spec:Lib.free_of,spec:Lib.hex_value,spec:Lib.in_range,spec:Lib.is_dot_segment,spec:Lib.is_hex,spec:Lib.path_segments,spec:Lib.plus,spec:Lib.segments_from,spec:Lib.span_in_bounds,spec:Lib.spans_in_bounds,type:Span
 item	parse_decimal	011651bd5577af13	own=62f2eacbb0ab2d88	cites=spec:Lib.all_digits,spec:Lib.decimal,spec:Lib.decimal_ok,spec:Lib.in_range,spec:Lib.is_digit
-item	parse_head	d8d2b28353e02651	own=96b91734ebf2f67a	cites=spec:Lib.pair_in_bounds,spec:Lib.pairs_in_bounds,spec:Lib.span_in_bounds,type:MAX_HEADERS,type:Pair,type:Span
-item	parse_header_line	c4f92dc64b7275d1	own=5bf44a128bc15beb	cites=spec:Lib.pair_in_bounds,spec:Lib.span_in_bounds,type:Pair,type:Span
-item	parse_request_line	7b264a310cd3f259	own=d554e5d3f0ac37c0	cites=spec:Lib.request_line_in_bounds,spec:Lib.span_in_bounds,type:RequestLine,type:Span
+item	parse_head	955afb9ae4896ff4	own=8892b1b5e7c24a66	cites=spec:Lib.all_target_bytes,spec:Lib.all_token_bytes,spec:Lib.bytes_eq_ignore_case,spec:Lib.cut,spec:Lib.find_colon_from,spec:Lib.find_space_from,spec:Lib.finish_head,spec:Lib.finish_line_span,spec:Lib.free_of,spec:Lib.header_byte_ok,spec:Lib.header_value_ok,spec:Lib.http10_bytes,spec:Lib.http11_bytes,spec:Lib.in_range,spec:Lib.is_ows,spec:Lib.is_target_byte,spec:Lib.is_token_byte,spec:Lib.is_token_span,spec:Lib.lower,spec:Lib.on_header,spec:Lib.pair_in_bounds,spec:Lib.pairs_in_bounds,spec:Lib.parse_head,spec:Lib.parse_head_lines,spec:Lib.parse_head_with_rl,spec:Lib.parse_header_line,spec:Lib.parse_headers_from,spec:Lib.parse_request_line,spec:Lib.skip_ows_left,spec:Lib.span_equals_ignore_case,spec:Lib.span_in_bounds,spec:Lib.split_line_spans,spec:Lib.split_line_spans_from,spec:Lib.starts_slash,spec:Lib.target_ok,spec:Lib.trim_ows_right_acc,type:HeadSpans,type:MAX_HEADERS,type:MAX_HEAD_BYTES,type:Pair,type:RequestLine,type:Span
+item	parse_header_line	669282ce26529805	own=55b6d36472b158ac	cites=spec:Lib.all_token_bytes,spec:Lib.cut,spec:Lib.find_colon_from,spec:Lib.header_byte_ok,spec:Lib.header_value_ok,spec:Lib.in_range,spec:Lib.is_ows,spec:Lib.is_token_byte,spec:Lib.is_token_span,spec:Lib.pair_in_bounds,spec:Lib.parse_header_line,spec:Lib.skip_ows_left,spec:Lib.span_in_bounds,spec:Lib.trim_ows_right_acc,type:Pair,type:Span
+item	parse_request_line	ab854d37f94f2212	own=59921dec644711eb	cites=spec:Lib.all_target_bytes,spec:Lib.all_token_bytes,spec:Lib.bytes_eq_ignore_case,spec:Lib.cut,spec:Lib.find_space_from,spec:Lib.free_of,spec:Lib.http10_bytes,spec:Lib.http11_bytes,spec:Lib.in_range,spec:Lib.is_target_byte,spec:Lib.is_token_byte,spec:Lib.is_token_span,spec:Lib.lower,spec:Lib.parse_request_line,spec:Lib.request_line_in_bounds,spec:Lib.span_equals_ignore_case,spec:Lib.span_in_bounds,spec:Lib.starts_slash,spec:Lib.target_ok,type:RequestLine,type:Span
 item	parse_u64	fbbd6a92ca537c3c	own=5acf143723ad2d97	cites=spec:Lib.all_digits,spec:Lib.decimal,spec:Lib.in_range,spec:Lib.is_digit,spec:Lib.u64_ok
 item	path_part	23bd3def4ad1cc53	own=adab1ee9b2c0af01	cites=spec:Lib.path_part
 item	percent_decode	be864bebed689b85	own=78c6c84affc2ad07	cites=spec:Lib.decode,spec:Lib.hex_value,spec:Lib.in_range,spec:Lib.is_hex,spec:Lib.plus
@@ -135,17 +138,17 @@ item	push_attribute	b55303f613c5351e	own=92650aaf72a33476	cites=spec:Lib.all_nam
 item	push_attribute_escaped	8d6068ffa80ba423	own=a9ec0a53dfc28ff4	cites=spec:Lib.amp,spec:Lib.apos_entity,spec:Lib.escape_attribute,spec:Lib.escape_attribute_byte,spec:Lib.gt_entity,spec:Lib.lt_entity,spec:Lib.quot_entity
 item	push_end_tag	815488dbe1d7ea43	own=1ec46eb9840c261a	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.valid_name
 item	push_flag	6bfefef399b0b93b	own=7bb960e49d0b97f3	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.valid_name
-item	push_header	55c70782e6d0165b	own=ac08e8ec2de473c5	cites=
+item	push_header	28964234326d7a6f	own=6e1493fdd3588d87	cites=spec:Lib.header_line_bytes,spec:Lib.header_name_bytes
 item	push_json_string	b047e6481434f2c2	own=792a131adedff195	cites=spec:Lib.hex_digit,spec:Lib.json_escape,spec:Lib.json_escape_byte
 item	push_start_tag_open	56c61d57275db877	own=e74dc893b6da6c5f	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.valid_name
 item	push_text_escaped	d51d88d83672e2b0	own=913ccccb7bd3267f	cites=spec:Lib.amp,spec:Lib.escape_text,spec:Lib.escape_text_byte,spec:Lib.gt_entity,spec:Lib.lt_entity
 item	span_equals	7a37210103c9d006	own=352c19bde44ae9cf	cites=
-item	span_equals_ignore_case	d974392a76ccf6e5	own=38afb68425c10289	cites=
-item	split_lines	2f1a277b0a2cc81b	own=95de20c07667c115	cites=spec:Lib.cut,spec:Lib.finish_line,spec:Lib.slices,spec:Lib.span_in_bounds,spec:Lib.spans_in_bounds,spec:Lib.split_lines,spec:Lib.split_lines_from,type:Span
+item	span_equals_ignore_case	b778c6b2f4120327	own=f55a5a94cb6ac1f3	cites=spec:Lib.bytes_eq_ignore_case,spec:Lib.cut,spec:Lib.in_range,spec:Lib.lower,spec:Lib.span_equals_ignore_case,type:Span
+item	split_lines	47940843d3d578c9	own=364749fdf38719d6	cites=spec:Lib.cut,spec:Lib.finish_line,spec:Lib.finish_line_span,spec:Lib.slices,spec:Lib.span_in_bounds,spec:Lib.spans_in_bounds,spec:Lib.split_line_spans,spec:Lib.split_line_spans_from,spec:Lib.split_lines,spec:Lib.split_lines_from,type:Span
 item	split_path	5f2ab4ddc4719e5a	own=ae31780ff9d709d1	cites=spec:Lib.cut,spec:Lib.path_segments,spec:Lib.segments_from,spec:Lib.slices,spec:Lib.span_in_bounds,spec:Lib.spans_in_bounds,spec:Lib.starts_slash,type:Span
 item	split_urlencoded	c21f3112b844e818	own=2c5bf2db89960274	cites=spec:Lib.cut,spec:Lib.opt_pair_slices,spec:Lib.pair_in_bounds,spec:Lib.pair_slice,spec:Lib.pair_slices,spec:Lib.pairs_in_bounds,spec:Lib.span_in_bounds,spec:Lib.split_pair_at_eq,spec:Lib.split_urlencoded,spec:Lib.split_urlencoded_from,spec:Lib.split_urlencoded_list,type:MAX_PAIRS,type:Pair,type:Span
 item	tag_name	1d7b0714c4af21e3	own=7b1c9dee913d00e5	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.tag_bytes,spec:Lib.valid_name,type:Tag
-item	url_attr_name	c8eb94770875c068	own=5c62fc09fc0da724	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.url_attr_bytes,spec:Lib.valid_name
+item	url_attr_name	52dd6eac0e8745d6	own=5c62fc09fc0da724	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.url_attr_bytes,spec:Lib.valid_name,type:UrlAttr
 item	void_tag_name	fbdf393c0487f076	own=ed3cf2162eba0593	cites=spec:Lib.all_name_bytes,spec:Lib.in_range,spec:Lib.is_name_byte,spec:Lib.valid_name,spec:Lib.void_tag_bytes,type:VoidTag
 spec	Lib.IsAttrs	9ff8f0f43d69e552
 spec	Lib.IsMarkup	d17adf139c0c9b26
@@ -154,6 +157,8 @@ spec	Lib.all_data_name_bytes	552404fffccc1a3b
 spec	Lib.all_digits	5eceabb3896e887d
 spec	Lib.all_href_bytes	5bc272314b4aba1f
 spec	Lib.all_name_bytes	b3ec33fc5e65d311
+spec	Lib.all_target_bytes	4c7a3d71b68249fe
+spec	Lib.all_token_bytes	18b02216fc1f23e1
 spec	Lib.all_unreserved	b663860d241d1a4e
 spec	Lib.amp	53a9353075ccc2c8
 spec	Lib.apos_entity	dababd1e4c675126
@@ -161,8 +166,10 @@ spec	Lib.attr_bytes	dbc49e5e0ac68630
 spec	Lib.attribute	11dd9c6047217e16
 spec	Lib.attribute_safe	73ada22941a03849
 spec	Lib.blank_line_at	8770c82c36af257a
+spec	Lib.bytes_eq_ignore_case	cd194047794f1bcb
 spec	Lib.clean_path	6bc9a589cafd61af
 spec	Lib.clean_segment	76a0cd442f1f083d
+spec	Lib.content_length_bytes	a308fa2cb9a0e093
 spec	Lib.cut	5cec25bff73fa1fa
 spec	Lib.data_name_byte	73333fcdcf452a89
 spec	Lib.data_name_ok	e895883473ed478d
@@ -177,17 +184,29 @@ spec	Lib.escape_attribute	ea2d1c14a17be77e
 spec	Lib.escape_attribute_byte	91bd0241c5e2d0be
 spec	Lib.escape_text	459610426f6365bc
 spec	Lib.escape_text_byte	0f1b6d7a2eaa273d
+spec	Lib.find_colon_from	95643fce5a1d30aa
 spec	Lib.find_head_end	eafcf8476382ee31
 spec	Lib.find_head_end_from	10744de2ffa635b0
+spec	Lib.find_space_from	f08d68978bb01d78
+spec	Lib.finish_head	46e9a657a23c0a0e
 spec	Lib.finish_line	af839c5e9acb1404
+spec	Lib.finish_line_span	d936b85610f1d629
+spec	Lib.fixed_body_length	fc57f89a513c532f
+spec	Lib.fixed_body_length_finish	61022e392e545f89
+spec	Lib.fixed_body_length_from	9282f94cb8adc4af
+spec	Lib.fixed_cl_step	60707dcd1142c586
 spec	Lib.flag_bytes	afba213235baef88
 spec	Lib.free_of	a6487013ec5d070c
 spec	Lib.gt_entity	01f202bee0f226a6
 spec	Lib.header_byte_ok	e3d2a356c07b813a
+spec	Lib.header_line_bytes	beee8828701e24f7
+spec	Lib.header_name_bytes	cd71a51039a40386
 spec	Lib.header_value_ok	137012ef58934cf8
 spec	Lib.hex_digit	a571b6feb3370a39
 spec	Lib.hex_value	ac01cecc9fee6d24
 spec	Lib.href_ok	784469843586e55a
+spec	Lib.http10_bytes	72a779f2a28f9082
+spec	Lib.http11_bytes	681d7ffc8dc95084
 spec	Lib.in_range	0353c3214ac10924
 spec	Lib.is_blank_line_head	09712b60e5ed0ce8
 spec	Lib.is_digit	7de4cb410a6a69c8
@@ -195,18 +214,29 @@ spec	Lib.is_dot_segment	aa6ceb6a7c87fb11
 spec	Lib.is_hex	928d61ac99c08088
 spec	Lib.is_href_byte	090a149ed919d6dd
 spec	Lib.is_name_byte	9f72c3d55a4c24e6
+spec	Lib.is_ows	3bf35817f33b73c6
+spec	Lib.is_target_byte	3861c15935e6b6c9
 spec	Lib.is_token_byte	bafc04134d869c8e
+spec	Lib.is_token_span	d1020f625e0c36d6
 spec	Lib.is_unreserved	74ca171ad641fba9
 spec	Lib.json_escape	1541fa1a1c5810d1
 spec	Lib.json_escape_byte	84579519ad210f99
 spec	Lib.literal_segment_ok	0a29ecb4476edaa9
 spec	Lib.lower	e8b361bdbf29d79b
 spec	Lib.lt_entity	97c6675c122adec3
+spec	Lib.on_header	f7250ff9da50feeb
 spec	Lib.opt_pair_slices	3e843c728a7c655f
 spec	Lib.pair_in_bounds	f27b670446532252
 spec	Lib.pair_slice	2e7d1e0ebcbef48f
 spec	Lib.pair_slices	8e25dcf74b786f9c
 spec	Lib.pairs_in_bounds	a316a65ca90b2d06
+spec	Lib.parse_decimal_spec	6a46ee9e655703ed
+spec	Lib.parse_head	87b272775277e758
+spec	Lib.parse_head_lines	bbd1e4858de41d14
+spec	Lib.parse_head_with_rl	74b0da6582d73d43
+spec	Lib.parse_header_line	fe0de061c961a15d
+spec	Lib.parse_headers_from	915c3aea19f60a36
+spec	Lib.parse_request_line	0a0e64412697b1b0
 spec	Lib.path_builder_ok	53871232c7e7a5e5
 spec	Lib.path_part	d4228236db26cdfd
 spec	Lib.path_segments	bd21463461baaf61
@@ -216,9 +246,14 @@ spec	Lib.quot_entity	119867f312a4f7ba
 spec	Lib.request_line_in_bounds	cbfa88252f53a461
 spec	Lib.segment_value_ok	1fb60b03bc95b318
 spec	Lib.segments_from	adfd0097aaa018a1
+spec	Lib.skip_ows_left	e7bc84a3c1842e05
 spec	Lib.slices	e7f691bb5aa0a093
+spec	Lib.span_equals_ignore_case	f11fbd8072215b32
 spec	Lib.span_in_bounds	227b7508e182164f
+spec	Lib.span_in_bounds_bool	b206c6eaa17a81e8
 spec	Lib.spans_in_bounds	b56f8475340e2fbd
+spec	Lib.split_line_spans	fd3f2609afd9d00d
+spec	Lib.split_line_spans_from	f125d2ffc8b623d0
 spec	Lib.split_lines	d1e77669ce5e1a15
 spec	Lib.split_lines_from	4bf073ac6aab08b4
 spec	Lib.split_pair_at_eq	3d4e3cda506f1fce
@@ -227,7 +262,10 @@ spec	Lib.split_urlencoded_from	1bd6b8ef55439825
 spec	Lib.split_urlencoded_list	523c3c28d358ca67
 spec	Lib.starts_slash	af279998f08a1033
 spec	Lib.tag_bytes	d8f6686e736c9383
+spec	Lib.target_ok	e59faa4288f6c2be
 spec	Lib.text_safe	c33a0844c508ec67
+spec	Lib.transfer_encoding_bytes	92d29877be3f4a12
+spec	Lib.trim_ows_right_acc	8382d78d55e51cde
 spec	Lib.u64_ok	b522a04d3f09e893
 spec	Lib.url_attr_bytes	aede3dab2b4149e8
 spec	Lib.valid_name	7c30b762d4fcc519
@@ -235,10 +273,13 @@ spec	Lib.void_element_bytes	2f3e54c6bd422e32
 spec	Lib.void_tag_bytes	b574fb0b3f47d9df
 type	AttrName	96f87725c07495d0
 type	Flag	ae8678a83b1dd52c
+type	HeadSpans	f389501f0ff59c77
 type	MAX_HEADERS	b166ebe9dd10027f
+type	MAX_HEAD_BYTES	71f12b244a08c3f8
 type	MAX_PAIRS	9886886a0466e1ed
 type	Pair	846e2bda396f426c
 type	RequestLine	ba7e6b2e30ce1c43
 type	Span	d8077acab77fc6c3
 type	Tag	26a29b57a730fdbc
+type	UrlAttr	3b2ef451a0710db8
 type	VoidTag	7124c8557c855ea6

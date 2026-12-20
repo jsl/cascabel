@@ -35,6 +35,16 @@ that byte yields, `run`/`emitted` their folds over a list.
 | `Limits` setters | Clamp: `max_chunk` in `1..=2^40`, `max_line` in `32..=65536`, `max_trailers ≤ 256`. |
 | totality | Every function is `#[total]`: it terminates and cannot panic (no overflow: sizes are guarded below `2^60` before `* 16`; `line + 1` only below `max_line`). |
 
+## Compositional theorems (M6, `specs/Theorems.antt` & `specs/Framing.antt`)
+
+- `specs/Theorems.antt`:
+  - `run-concat` & `emitted-concat`: multi-chunk split equivalence over `List (List ℕ)` (`run_chunks` / `emitted_chunks` equal running over `concat_chunks`).
+  - `stop_pos` lemmas (`stop_pos_le`, `stop_pos_split`, `stop_pos_run`, `stop_pos_emitted`, `stop_pos_stops`, `stop_pos_progress`, `stop_pos_first`, `stop_pos_append_finished`, `drop_stop_pos_append_finished`, `unfinished_phase_lt_13`): exact body-boundary split and preservation of pipelined trailing bytes.
+  - `feed-split-conservation`: combined single-theorem summary of `run-concat`, `emitted-concat`, `stop_pos` split invariance, and trailing-byte preservation.
+- `specs/Framing.antt`:
+  - Fixed-length subset (`request_framing-fixed-length-subset`, `request_framing-fixed-length-minor-indep`, `request_framing-empty`, `request_framing-length-ok`, `request_framing-length-conflict`, `request_framing-length-bad`): when no `Transfer-Encoding` header is present, `request_framing` is minor-independent and agrees with fixed-length `Content-Length` resolution.
+  - `request_framing-te-cl-conflict`: any request combining `Transfer-Encoding` and `Content-Length` is rejected.
+
 ## Planted bugs (`planted.json`): each refused by the verified build
 
 `tools/agent/check http/stream --planted` applied each to a copy and ran the verified build:
@@ -84,7 +94,7 @@ or with an unclamped limit, and its byte count can't be rewound; `Limits::new` t
 
 ## Open
 
-- The server does not use these crates: they are on no request path. Main answers 501 to any
+- **Unwired:** the server does not use these crates; they are on no request path. Main answers 501 to any
   `Transfer-Encoding`. The single intended call site of `request_framing` is
   `server/src/http.rs` `body_length` (docs/streaming.md §8); until that patch lands,
   `request_framing` must not be called beside main's rule.

@@ -16,7 +16,7 @@ from Rattle.cascabel_core.crate.given use
     bytes_equal-given, span_equals_ignore_case-given, span_equals-given, percent_decode-given,
     percent_encode-given, split_urlencoded-given, push_json_string-given, find_head_end-given,
     parse_decimal-given, is_token_span-given, split_lines-given, parse_request_line-given,
-    parse_header_line-given, parse_head-given, split_path-given, match_path-given,
+    parse_header_line-given, parse_head-given, fixed_body_length-given, split_path-given, match_path-given,
     is_pattern_prefix-given, is_href-given, is_header_value-given, parse_u64-given, is_clean_segment-given,
     is_literal_segment-given, is_clean_path-given, path_part-given, is_data_name-given,
     impl-PathBuilder-from_static-given
@@ -24,10 +24,16 @@ from Rattle.cascabel_core.specs use
     escape_text, escape_attribute, all_name_bytes, all_href_bytes, header_value_ok, decode, encode,
     json_escape, decimal, all_digits, spans_in_bounds, pairs_in_bounds, free_of, all_unreserved, clean_segment,
     all_clean, path_segments, all_data_name_bytes, u64_ok, slices, cut, segments_from,
-    find_head_end_from, split_lines_from,
-    split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices
+    find_head_end_from, split_lines_from, split_line_spans_from,
+    split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices,
+    all_token_bytes, find_colon_from, skip_ows_left, trim_ows_right_acc,
+    bytes_eq_ignore_case, find_space_from, all_target_bytes, parse_headers_from,
+    fixed_body_length_from
 from Rattle.cascabel_core.specs use path_part as specs-path_part, find_head_end as specs-find_head_end,
-    split_lines as specs-split_lines
+    split_lines as specs-split_lines, split_line_spans as specs-split_line_spans,
+    is_token_span as specs-is_token_span,
+    parse_header_line as specs-parse_header_line,
+    fixed_body_length as specs-fixed_body_length
 
 abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
 push_all = record {
@@ -60,7 +66,9 @@ bytes_equal = record {
 abbrev pub span_equals_ignore_case {𝓁} : span_equals_ignore_case-given {𝓁, _}
 span_equals_ignore_case = record {
   loop-i = λ now. (now.span.start ≤ now.span.end) × (now.span.end ≤ length now.bytes.now)
-    × (now.span.end - now.span.start ≡ length now.literal.now) × (now.i ≤ length now.literal.now);
+    × (now.span.end - now.span.start ≡ length now.literal.now) × (now.i ≤ length now.literal.now)
+    × (bytes_eq_ignore_case (cut now.bytes.now now.span.start now.span.end) now.literal.now
+       ≡ bytes_eq_ignore_case (cut now.bytes.now (now.span.start + now.i) now.span.end) (drop now.i now.literal.now));
   loop-i-measure = λ now. length now.literal - now.i;
 }
 
@@ -124,7 +132,10 @@ parse_decimal = record {
 
 abbrev pub is_token_span {𝓁} : is_token_span-given {𝓁, _}
 is_token_span = record {
-  loop-i = λ now. (now.span.end ≤ length now.bytes.now) × (now.span.start ≤ now.i);
+  loop-i = λ now. (now.span.end ≤ length now.bytes.now) × (now.span.start ≤ now.i)
+    × (now.i ≤ now.span.end)
+    × (all_token_bytes (cut now.bytes.now now.span.start now.span.end)
+       ≡ all_token_bytes (cut now.bytes.now now.i now.span.end));
   loop-i-measure = λ now. now.span.end - now.i;
 }
 
@@ -133,7 +144,9 @@ split_lines = record {
   loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.bytes.now)
     × spans_in_bounds (length now.bytes.now) now.lines
     × (slices now.bytes.now now.lines ++ split_lines_from (cut now.bytes.now now.start now.i) (drop now.i now.bytes.now)
-         ≡ specs-split_lines now.bytes.now);
+         ≡ specs-split_lines now.bytes.now)
+    × (now.lines ++ split_line_spans_from now.start now.i (drop now.i now.bytes.now)
+         ≡ specs-split_line_spans now.bytes.now);
   loop-i-measure = λ now. length now.bytes - now.i;
 }
 
@@ -143,30 +156,66 @@ parse_request_line = record {
     × (now.line.start ≤ now.first) × (now.first ≤ now.line.end)
     × (now.first ≤ now.second) × (now.second ≤ now.line.end) × (now.spaces ≤ 3)
     × (now.i ≤ now.line.end) × (0 < now.spaces → now.first < now.i)
-    × (now.spaces < 2 → now.second ≡ now.line.end);
+    × (now.spaces < 2 → now.second ≡ now.line.end)
+    × (now.spaces ≡ 0 → (now.first ≡ now.line.end) × (free_of 32 (cut now.bytes.now now.line.start now.i) ≡ true))
+    × (now.spaces ≡ 1 → (now.first < now.i)
+        × (find_space_from now.line.start (cut now.bytes.now now.line.start now.i) ≡ now.first)
+        × (free_of 32 (cut now.bytes.now (suc now.first) now.i) ≡ true))
+    × (now.spaces ≡ 2 → (now.first < now.second) × (now.second < now.i)
+        × (find_space_from now.line.start (cut now.bytes.now now.line.start now.i) ≡ now.first)
+        × (find_space_from (suc now.first) (cut now.bytes.now (suc now.first) now.i) ≡ now.second)
+        × (free_of 32 (cut now.bytes.now (suc now.second) now.i) ≡ true))
+    × (now.spaces ≡ 3 → (now.first < now.second) × (now.second < now.i)
+        × (find_space_from now.line.start (cut now.bytes.now now.line.start now.i) ≡ now.first)
+        × (find_space_from (suc now.first) (cut now.bytes.now (suc now.first) now.i) ≡ now.second)
+        × (free_of 32 (cut now.bytes.now (suc now.second) now.i) ≡ false));
   loop-i-measure = λ now. now.line.end - now.i;
-  loop-j = λ now. (now.target.end ≤ length now.bytes.now) × (now.target.start ≤ now.j);
+  loop-j = λ now. (now.target.end ≤ length now.bytes.now) × (now.target.start ≤ now.j)
+    × (now.j ≤ now.target.end)
+    × (all_target_bytes (cut now.bytes.now now.target.start now.target.end)
+       ≡ all_target_bytes (cut now.bytes.now now.j now.target.end));
   loop-j-measure = λ now. now.target.end - now.j;
 }
 
 abbrev pub parse_header_line {𝓁} : parse_header_line-given {𝓁, _}
 parse_header_line = record {
   loop-colon = λ now. (now.line.start ≤ now.colon) × (now.colon ≤ now.line.end)
-    × (now.line.end ≤ length now.bytes.now);
+    × (now.line.end ≤ length now.bytes.now)
+    × (find_colon_from now.colon (cut now.bytes.now now.colon now.line.end)
+       ≡ find_colon_from now.line.start (cut now.bytes.now now.line.start now.line.end));
   loop-colon-measure = λ now. now.line.end - now.colon;
-  loop-start = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now) × (now.name.end < now.start);
+  loop-start = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now)
+    × (now.name.end < now.start) × (now.end ≡ now.line.end)
+    × (skip_ows_left now.start (cut now.bytes.now now.start now.end)
+       ≡ skip_ows_left (suc now.name.end) (cut now.bytes.now (suc now.name.end) now.end));
   loop-start-measure = λ now. now.end - now.start;
-  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now) × (now.name.end < now.start);
+  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.bytes.now)
+    × (now.name.end < now.start) × (now.end ≤ now.line.end)
+    × (trim_ows_right_acc now.start now.start (cut now.bytes.now now.start now.end)
+       ≡ trim_ows_right_acc now.start now.start (cut now.bytes.now now.start now.line.end));
   loop-end-measure = λ now. now.end;
-  loop-k = λ now. (now.start ≤ now.k) × (now.end ≤ length now.bytes.now);
+  loop-k = λ now. (now.start ≤ now.k) × (now.k ≤ now.end) × (now.end ≤ length now.bytes.now)
+    × (header_value_ok (cut now.bytes.now now.start now.end)
+       ≡ header_value_ok (cut now.bytes.now now.k now.end));
   loop-k-measure = λ now. now.end - now.k;
 }
 
 abbrev pub parse_head {𝓁} : parse_head-given {𝓁, _}
 parse_head = record {
-  loop-n = λ now. spans_in_bounds (length now.head.now) now.lines
-    × pairs_in_bounds (length now.head.now) now.headers × (length now.headers ≤ 100);
+  loop-n = λ now. (1 ≤ now.n) × (now.n ≤ length now.lines)
+    × spans_in_bounds (length now.head.now) now.lines
+    × pairs_in_bounds (length now.head.now) now.headers × (length now.headers ≤ 100)
+    × (parse_headers_from now.head.now 100 now.headers (drop now.n now.lines)
+       ≡ parse_headers_from now.head.now 100 [] (drop 1 now.lines));
   loop-n-measure = λ now. length now.lines - now.n;
+}
+
+abbrev pub fixed_body_length {𝓁} : fixed_body_length-given {𝓁, _}
+fixed_body_length = record {
+  loop-i = λ now. (now.i ≤ length now.headers.now)
+    × (fixed_body_length_from now.head.now now.found (drop now.i now.headers.now) now.limit
+       ≡ specs-fixed_body_length now.head.now now.headers.now now.limit);
+  loop-i-measure = λ now. length now.headers - now.i;
 }
 
 abbrev pub split_path {𝓁} : split_path-given {𝓁, _}

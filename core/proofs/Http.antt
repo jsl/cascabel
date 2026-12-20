@@ -1,0 +1,1840 @@
+-- Lemmas for HTTP token spans and header-line parsing, plus adequacy theorems
+-- showing `specs.parse_header_line` satisfies the RFC 9112 / M1 contract.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_take, drop_next
+from native.List use get_elem?, length-drop, length-take, length-append
+from std.List use append_assoc, append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans
+from Rattle.cascabel_core.specs use
+    cut, free_of, is_token_byte, all_token_bytes, is_token_span,
+    is_ows, all_ows, find_colon_from, skip_ows_left, trim_ows_right_acc,
+    header_byte_ok, header_value_ok, parse_header_line,
+    lower, bytes_eq_ignore_case, span_equals_ignore_case, starts_slash,
+    find_space_from, is_target_byte, all_target_bytes, target_ok,
+    http11_bytes, http10_bytes, parse_request_line,
+    slices, split_lines, split_lines_from, finish_line,
+    finish_line_span, split_line_spans_from, split_line_spans,
+    is_blank_line_head, find_head_end_from, find_head_end,
+    on_header, parse_headers_from, finish_head, parse_head_with_rl, parse_head_lines, parse_head,
+    transfer_encoding_bytes, content_length_bytes, parse_decimal_spec, span_in_bounds_bool,
+    fixed_cl_step, fixed_body_length_finish, fixed_body_length_from, fixed_body_length,
+    decimal_ok, decimal
+from Rattle.cascabel_core.crate.proofs.Paths use cut-empty, cut-snoc
+from Rattle.cascabel_core.crate.proofs.Spans use cut-cons, finish_line-cut
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, has_some
+from native.List use drop_of_length-le
+
+-- ---------------------------------------------------------------------------
+-- Basic lemmas on `cut`, `take`, and `drop`
+-- ---------------------------------------------------------------------------
+
+pub length-cut : (xs : List ℕ) (a b : ℕ) → b ≤ length xs → length (cut xs a b) ≡ b - a
+length-cut xs a b le =
+    let l1 = length-drop a (take b xs) in
+    let l2 = length-take b xs in
+    omega (l1, l2, le)
+
+pub take-drop-comm : (k n : ℕ) (ys : List ℕ) → take n (drop k ys) ≡ drop k (take (k + n) ys)
+take-drop-comm zero n ys = ap (λ m. take m ys) (omega)
+take-drop-comm (suc k) n [] = grind
+take-drop-comm (suc k) n (y ∷ rest) =
+    let idx : suc k + n ≡ suc (k + n) = omega in
+    take-drop-comm k n rest ∙ sym (ap (λ m. drop (suc k) (take m (y ∷ rest))) idx)
+
+pub drop-drop : (a b : ℕ) (ys : List ℕ) → drop b (drop a ys) ≡ drop (a + b) ys
+drop-drop zero b ys = ap (λ m. drop m ys) (omega)
+drop-drop (suc a) b [] = grind
+drop-drop (suc a) b (y ∷ rest) =
+    let idx : suc a + b ≡ suc (a + b) = omega in
+    drop-drop a b rest ∙ ap (λ m. drop m (y ∷ rest)) (sym idx)
+
+pub take-take : (b c : ℕ) (ys : List ℕ) → b ≤ c → take b (take c ys) ≡ take b ys
+take-take zero c ys _ = refl
+take-take (suc b) zero ys h = absurd (omega h)
+take-take (suc b) (suc c) [] _ = refl
+take-take (suc b) (suc c) (y ∷ rest) h = ap (λ zs. y ∷ zs) (take-take b c rest (omega h))
+
+pub take-cut : (xs : List ℕ) (a b c : ℕ) → a ≤ b → b ≤ c
+    → take (b - a) (cut xs a c) ≡ cut xs a b
+take-cut xs a b c ab bc =
+    take-drop-comm a (b - a) (take c xs)
+      ∙ ap (λ m. drop a (take m (take c xs))) (omega (ab))
+      ∙ ap (drop a) (take-take b c xs bc)
+
+pub drop-cut : (xs : List ℕ) (a b c : ℕ) → a ≤ b
+    → drop (b - a) (cut xs a c) ≡ cut xs b c
+drop-cut xs a b c ab =
+    drop-drop a (b - a) (take c xs) ∙ ap (λ m. drop m (take c xs)) (omega (ab))
+
+pub cut-at : (xs : List ℕ) (a b j : ℕ) → a + j < b → b ≤ length xs
+    → get_elem? (cut xs a b) j ≡ get_elem? xs (a + j)
+cut-at xs a b j lt le =
+    let step = go a (take b xs) j (omega (lt, le, length-take b xs)) in
+    step ∙ at_take xs b (a + j) lt
+  where
+    go : (k : ℕ) (ys : List ℕ) (i : ℕ) → k + i < length ys → get_elem? (drop k ys) i ≡ get_elem? ys (k + i)
+    go zero ys i _ = grind
+    go (suc k) [] i h = absurd (omega h)
+    go (suc k) (y ∷ rest) i h = grind (go k rest i (omega h))
+
+-- ---------------------------------------------------------------------------
+-- `all_token_bytes` and `header_value_ok` step lemmas
+-- ---------------------------------------------------------------------------
+
+pub all_token_bytes-step : (xs : List ℕ) (i hi b : ℕ) → i < hi → hi ≤ length xs
+    → get_elem? xs i ≡ Some b → is_token_byte b ≡ true
+    → all_token_bytes (cut xs i hi) ≡ all_token_bytes (cut xs (i + 1) hi)
+all_token_bytes-step xs i hi b lt le e ok =
+    let cc = cut-cons xs i hi b lt le e in
+    grind (cc, ok)
+
+pub all_token_bytes-fail : (xs : List ℕ) (i hi b : ℕ) → i < hi → hi ≤ length xs
+    → get_elem? xs i ≡ Some b → is_token_byte b ≡ false
+    → all_token_bytes (cut xs i hi) ≡ false
+all_token_bytes-fail xs i hi b lt le e bad =
+    let cc = cut-cons xs i hi b lt le e in
+    grind (cc, bad)
+
+pub header_value_ok-step : (xs : List ℕ) (k hi b : ℕ) → k < hi → hi ≤ length xs
+    → get_elem? xs k ≡ Some b → header_byte_ok b ≡ true
+    → header_value_ok (cut xs k hi) ≡ header_value_ok (cut xs (k + 1) hi)
+header_value_ok-step xs k hi b lt le e ok =
+    let cc = cut-cons xs k hi b lt le e in
+    grind (cc, ok)
+
+pub header_value_ok-fail : (xs : List ℕ) (k hi b : ℕ) → k < hi → hi ≤ length xs
+    → get_elem? xs k ≡ Some b → header_byte_ok b ≡ false
+    → header_value_ok (cut xs k hi) ≡ false
+header_value_ok-fail xs k hi b lt le e bad =
+    let cc = cut-cons xs k hi b lt le e in
+    grind (cc, bad)
+
+-- ---------------------------------------------------------------------------
+-- `find_colon_from` lemmas
+-- ---------------------------------------------------------------------------
+
+pub find_colon_from-step : (xs : List ℕ) (c hi b : ℕ) → c < hi → hi ≤ length xs
+    → get_elem? xs c ≡ Some b → (b ≢ 58)
+    → find_colon_from c (cut xs c hi) ≡ find_colon_from (c + 1) (cut xs (c + 1) hi)
+find_colon_from-step xs c hi b lt le e ne =
+    let cc = cut-cons xs c hi b lt le e in
+    grind (cc, ne)
+
+pub find_colon_from-hit : (xs : List ℕ) (c hi : ℕ) → c < hi → hi ≤ length xs
+    → get_elem? xs c ≡ Some 58
+    → find_colon_from c (cut xs c hi) ≡ c
+find_colon_from-hit xs c hi lt le e =
+    let cc = cut-cons xs c hi 58 lt le e in
+    grind (cc)
+
+pub find_colon_from-miss : (xs : List ℕ) (hi : ℕ) → find_colon_from hi (cut xs hi hi) ≡ hi
+find_colon_from-miss xs hi = grind (cut-empty xs hi)
+
+pub find_colon_from-bound : (k : ℕ) (ys : List ℕ) → find_colon_from k ys ≤ k + length ys
+find_colon_from-bound k [] = omega
+find_colon_from-bound k (b ∷ rest) =
+    let ih = find_colon_from-bound (suc k) rest in
+    grind (ih)
+
+pub find_colon_from-ge : (k : ℕ) (ys : List ℕ) → k ≤ find_colon_from k ys
+find_colon_from-ge k [] = omega
+find_colon_from-ge k (b ∷ rest) =
+    let ih = find_colon_from-ge (suc k) rest in
+    grind (ih)
+
+pub find_colon_from-at : (k : ℕ) (ys : List ℕ) → find_colon_from k ys < k + length ys
+    → get_elem? ys (find_colon_from k ys - k) ≡ Some 58
+find_colon_from-at k [] lt = absurd (omega lt)
+find_colon_from-at k (b ∷ rest) lt =
+    let cases : (eqb b 58 ≡ true) ⊎ (eqb b 58 ≡ false) = grind in
+    elim cases [
+      inl eq ↦ grind (eq)
+    | inr ne ↦
+        let c = find_colon_from (suc k) rest in
+        let c-ge : suc k ≤ c = find_colon_from-ge (suc k) rest in
+        let c-lt : c < suc k + length rest = grind (lt, ne) in
+        let ih = find_colon_from-at (suc k) rest c-lt in
+        let idx : c - k ≡ suc (c - suc k) = omega (c-ge) in
+        grind (ne, idx, ih)
+    ]
+
+pub find_colon_from-before : (k : ℕ) (ys : List ℕ)
+    → free_of 58 (take (find_colon_from k ys - k) ys) ≡ true
+find_colon_from-before k [] = grind
+find_colon_from-before k (b ∷ rest) =
+    let cases : (eqb b 58 ≡ true) ⊎ (eqb b 58 ≡ false) = grind in
+    elim cases [
+      inl eq ↦ grind (eq)
+    | inr ne ↦
+        let c = find_colon_from (suc k) rest in
+        let c-ge : suc k ≤ c = find_colon_from-ge (suc k) rest in
+        let ih = find_colon_from-before (suc k) rest in
+        let idx : c - k ≡ suc (c - suc k) = omega (c-ge) in
+        grind (ne, idx, ih)
+    ]
+
+-- ---------------------------------------------------------------------------
+-- `skip_ows_left` lemmas
+-- ---------------------------------------------------------------------------
+
+pub skip_ows_left-step : (xs : List ℕ) (s hi b : ℕ) → s < hi → hi ≤ length xs
+    → get_elem? xs s ≡ Some b → is_ows b ≡ true
+    → skip_ows_left s (cut xs s hi) ≡ skip_ows_left (s + 1) (cut xs (s + 1) hi)
+skip_ows_left-step xs s hi b lt le e ok =
+    let cc = cut-cons xs s hi b lt le e in
+    grind (cc, ok)
+
+pub skip_ows_left-stop : (xs : List ℕ) (s hi b : ℕ) → s < hi → hi ≤ length xs
+    → get_elem? xs s ≡ Some b → is_ows b ≡ false
+    → skip_ows_left s (cut xs s hi) ≡ s
+skip_ows_left-stop xs s hi b lt le e bad =
+    let cc = cut-cons xs s hi b lt le e in
+    grind (cc, bad)
+
+pub skip_ows_left-end : (xs : List ℕ) (hi : ℕ) → skip_ows_left hi (cut xs hi hi) ≡ hi
+skip_ows_left-end xs hi = grind (cut-empty xs hi)
+
+pub skip_ows_left-ge : (k : ℕ) (ys : List ℕ) → k ≤ skip_ows_left k ys
+skip_ows_left-ge k [] = omega
+skip_ows_left-ge k (b ∷ rest) =
+    let ih = skip_ows_left-ge (suc k) rest in
+    grind (ih)
+
+pub skip_ows_left-le : (k : ℕ) (ys : List ℕ) → skip_ows_left k ys ≤ k + length ys
+skip_ows_left-le k [] = omega
+skip_ows_left-le k (b ∷ rest) =
+    let ih = skip_ows_left-le (suc k) rest in
+    grind (ih)
+
+pub skip_ows_left-prefix-ows : (k : ℕ) (ys : List ℕ)
+    → all_ows (take (skip_ows_left k ys - k) ys) ≡ true
+skip_ows_left-prefix-ows k [] = grind
+skip_ows_left-prefix-ows k (b ∷ rest) =
+    let cases : (is_ows b ≡ true) ⊎ (is_ows b ≡ false) = grind in
+    elim cases [
+      inl ok ↦
+        let s = skip_ows_left (suc k) rest in
+        let s-ge : suc k ≤ s = skip_ows_left-ge (suc k) rest in
+        let ih = skip_ows_left-prefix-ows (suc k) rest in
+        let idx : s - k ≡ suc (s - suc k) = omega (s-ge) in
+        grind (ok, idx, ih)
+    | inr bad ↦ grind (bad)
+    ]
+
+pub skip_ows_left-first-not-ows : (k : ℕ) (ys : List ℕ) → skip_ows_left k ys < k + length ys
+    → (b : ℕ) → get_elem? ys (skip_ows_left k ys - k) ≡ Some b → is_ows b ≡ false
+skip_ows_left-first-not-ows k [] lt _ _ = absurd (omega lt)
+skip_ows_left-first-not-ows k (x ∷ rest) lt b e =
+    let cases : (is_ows x ≡ true) ⊎ (is_ows x ≡ false) = grind in
+    elim cases [
+      inl ok ↦
+        let s = skip_ows_left (suc k) rest in
+        let s-ge : suc k ≤ s = skip_ows_left-ge (suc k) rest in
+        let s-lt : s < suc k + length rest = grind (lt, ok) in
+        let idx : s - k ≡ suc (s - suc k) = omega (s-ge) in
+        let e2 : get_elem? rest (s - suc k) ≡ Some b = grind (ok, idx, e) in
+        skip_ows_left-first-not-ows (suc k) rest s-lt b e2
+    | inr bad ↦
+        let eq : x ≡ b = grind (bad, e) in
+        grind (bad, eq)
+    ]
+
+-- ---------------------------------------------------------------------------
+-- `trim_ows_right_acc` lemmas
+-- ---------------------------------------------------------------------------
+
+pub trim_ows_right_acc-snoc : (acc cur : ℕ) (ys : List ℕ) (b : ℕ)
+    → trim_ows_right_acc acc cur (ys ++ [ b ])
+        ≡ cond (is_ows b) (trim_ows_right_acc acc cur ys) (suc (cur + length ys))
+trim_ows_right_acc-snoc acc cur [] b = grind
+trim_ows_right_acc-snoc acc cur (x ∷ rest) b =
+    let ih = trim_ows_right_acc-snoc (cond (is_ows x) acc (suc cur)) (suc cur) rest b in
+    grind (ih)
+
+pub trim_ows_right_acc-step : (xs : List ℕ) (s e b : ℕ) → s < e → e ≤ length xs
+    → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ true
+    → trim_ows_right_acc s s (cut xs s (e - 1)) ≡ trim_ows_right_acc s s (cut xs s e)
+trim_ows_right_acc-step xs s e b lt le eb ok =
+    let eq-e : e ≡ (e - 1) + 1 = omega (lt) in
+    let cs : cut xs s e ≡ cut xs s (e - 1) ++ [ b ] =
+        ap (λ n. cut xs s n) eq-e ∙ cut-snoc xs s (e - 1) b eb (omega (lt)) in
+    sym (grind (cs, trim_ows_right_acc-snoc s s (cut xs s (e - 1)) b, ok))
+
+pub trim_ows_right_acc-stop : (xs : List ℕ) (s e b : ℕ) → s < e → e ≤ length xs
+    → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ false
+    → trim_ows_right_acc s s (cut xs s e) ≡ e
+trim_ows_right_acc-stop xs s e b lt le eb bad =
+    let eq-e : e ≡ (e - 1) + 1 = omega (lt) in
+    let cs : cut xs s e ≡ cut xs s (e - 1) ++ [ b ] =
+        ap (λ n. cut xs s n) eq-e ∙ cut-snoc xs s (e - 1) b eb (omega (lt)) in
+    let lc = length-cut xs s (e - 1) (omega (le)) in
+    grind (cs, trim_ows_right_acc-snoc s s (cut xs s (e - 1)) b, bad, lc, lt)
+
+pub trim_ows_right_acc-ge : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
+    → acc ≤ trim_ows_right_acc acc cur ys
+trim_ows_right_acc-ge acc cur [] _ = omega
+trim_ows_right_acc-ge acc cur (b ∷ rest) le =
+    let cases : (is_ows b ≡ true) ⊎ (is_ows b ≡ false) = grind in
+    elim cases [
+      inl ok ↦
+        let ih = trim_ows_right_acc-ge acc (suc cur) rest (omega (le)) in
+        grind (ok, ih)
+    | inr bad ↦
+        let ih = trim_ows_right_acc-ge (suc cur) (suc cur) rest (omega) in
+        grind (bad, ih, le)
+    ]
+
+pub trim_ows_right_acc-le : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
+    → trim_ows_right_acc acc cur ys ≤ cur + length ys
+trim_ows_right_acc-le acc cur [] le = omega (le)
+trim_ows_right_acc-le acc cur (b ∷ rest) le =
+    let cases : (is_ows b ≡ true) ⊎ (is_ows b ≡ false) = grind in
+    elim cases [
+      inl ok ↦
+        let ih = trim_ows_right_acc-le acc (suc cur) rest (omega (le)) in
+        grind (ok, ih)
+    | inr bad ↦
+        let ih = trim_ows_right_acc-le (suc cur) (suc cur) rest (omega) in
+        grind (bad, ih)
+    ]
+
+pub trim_ows_right_acc-cases : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
+    → (trim_ows_right_acc acc cur ys ≡ acc) ⊎ (suc cur ≤ trim_ows_right_acc acc cur ys)
+trim_ows_right_acc-cases acc cur [] _ = inl refl
+trim_ows_right_acc-cases acc cur (x ∷ rest) le =
+    let cases : (is_ows x ≡ true) ⊎ (is_ows x ≡ false) = grind in
+    elim cases [
+      inl ok ↦
+        let ih = trim_ows_right_acc-cases acc (suc cur) rest (omega (le)) in
+        elim ih [
+          inl eq ↦ inl (grind (ok, eq))
+        | inr ge ↦ inr (grind (ok, ge))
+        ]
+    | inr bad ↦
+        let ge = trim_ows_right_acc-ge (suc cur) (suc cur) rest (omega) in
+        inr (grind (bad, ge))
+    ]
+
+pub trim_ows_right_acc-suffix-ows : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
+    → all_ows (drop (trim_ows_right_acc acc cur ys - cur) ys) ≡ true
+trim_ows_right_acc-suffix-ows acc cur [] _ = grind
+trim_ows_right_acc-suffix-ows acc cur (b ∷ rest) le =
+    let cases : (is_ows b ≡ true) ⊎ (is_ows b ≡ false) = grind in
+    elim cases [
+      inl ok ↦
+        let r = trim_ows_right_acc acc (suc cur) rest in
+        let ih = trim_ows_right_acc-suffix-ows acc (suc cur) rest (omega (le)) in
+        let rc = trim_ows_right_acc-cases acc (suc cur) rest (omega (le)) in
+        elim rc [
+          inl eq ↦
+            let idx0 : r - cur ≡ 0 = omega (eq, le) in
+            let idx1 : r - suc cur ≡ 0 = omega (eq, le) in
+            grind (ok, idx0, idx1, ih)
+        | inr ge ↦
+            let idx : r - cur ≡ suc (r - suc cur) = omega (ge) in
+            grind (ok, idx, ih)
+        ]
+    | inr bad ↦
+        let r = trim_ows_right_acc (suc cur) (suc cur) rest in
+        let ih = trim_ows_right_acc-suffix-ows (suc cur) (suc cur) rest (omega) in
+        let rge : suc cur ≤ r = trim_ows_right_acc-ge (suc cur) (suc cur) rest (omega) in
+        let idx : r - cur ≡ suc (r - suc cur) = omega (rge) in
+        grind (bad, idx, ih)
+    ]
+
+pub trim_ows_right_acc-last-not-ows : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
+    → suc cur ≤ trim_ows_right_acc acc cur ys
+    → (b : ℕ) → get_elem? ys (trim_ows_right_acc acc cur ys - 1 - cur) ≡ Some b → is_ows b ≡ false
+trim_ows_right_acc-last-not-ows acc cur [] le rgt _ _ = absurd (omega (le, rgt))
+trim_ows_right_acc-last-not-ows acc cur (x ∷ rest) le rgt b e =
+    let cases : (is_ows x ≡ true) ⊎ (is_ows x ≡ false) = grind in
+    elim cases [
+      inl ok ↦
+        let r = trim_ows_right_acc acc (suc cur) rest in
+        let rc = trim_ows_right_acc-cases acc (suc cur) rest (omega (le)) in
+        elim rc [
+          inl eq ↦
+            let r-eq : trim_ows_right_acc acc cur (x ∷ rest) ≡ r = grind (ok) in
+            absurd (omega (r-eq, rgt, eq, le))
+        | inr ge ↦
+            let idx : r - 1 - cur ≡ suc (r - 1 - suc cur) = omega (ge) in
+            let e2 : get_elem? rest (r - 1 - suc cur) ≡ Some b = grind (ok, idx, e) in
+            trim_ows_right_acc-last-not-ows acc (suc cur) rest (omega (le)) ge b e2
+        ]
+    | inr bad ↦
+        let r = trim_ows_right_acc (suc cur) (suc cur) rest in
+        let rc = trim_ows_right_acc-cases (suc cur) (suc cur) rest (omega) in
+        elim rc [
+          inl eq ↦
+            let idx : r - 1 - cur ≡ 0 = omega (eq) in
+            let xb : x ≡ b = grind (bad, idx, e) in
+            grind (bad, xb)
+        | inr ge ↦
+            let idx : r - 1 - cur ≡ suc (r - 1 - suc cur) = omega (ge) in
+            let e2 : get_elem? rest (r - 1 - suc cur) ≡ Some b = grind (bad, idx, e) in
+            trim_ows_right_acc-last-not-ows (suc cur) (suc cur) rest (omega) ge b e2
+        ]
+    ]
+
+-- ---------------------------------------------------------------------------
+-- Adequacy theorem for `specs.parse_header_line`
+-- ---------------------------------------------------------------------------
+
+pub record HeaderLineOk (xs : List ℕ) (line : Span) (p : Pair) : Type 0 where
+  key_start : p.key.start ≡ line.start
+  key_end_lt : p.key.end < line.end
+  colon_at : get_elem? xs p.key.end ≡ Some 58
+  first_colon : free_of 58 (cut xs p.key.start p.key.end) ≡ true
+  valid_name : is_token_span xs p.key ≡ true
+  val_start_ge : p.key.end + 1 ≤ p.value.start
+  val_ordered : p.value.start ≤ p.value.end
+  val_end_le : p.value.end ≤ line.end
+  val_ok : header_value_ok (cut xs p.value.start p.value.end) ≡ true
+  leading_ows : all_ows (cut xs (p.key.end + 1) p.value.start) ≡ true
+  trailing_ows : all_ows (cut xs p.value.end line.end) ≡ true
+  first_non_ows : (p.value.start < p.value.end) → (b : ℕ) → get_elem? xs p.value.start ≡ Some b → is_ows b ≡ false
+  last_non_ows : (p.value.start < p.value.end) → (b : ℕ) → get_elem? xs (p.value.end - 1) ≡ Some b → is_ows b ≡ false
+
+pub parse_header_line-adequate : (xs : List ℕ) (line : Span) (p : Pair)
+    → parse_header_line xs line ≡ Some p → HeaderLineOk xs line p
+parse_header_line-adequate xs line p eq =
+    let span-cases : ((leb line.start line.end && leb line.end (length xs)) ≡ true)
+                   ⊎ ((leb line.start line.end && leb line.end (length xs)) ≡ false) = grind in
+    elim span-cases [
+      inr bad ↦ absurd (grind (eq, bad))
+    | inl s-ok ↦
+        let le-sl : line.start ≤ line.end = grind (s-ok) in
+        let le-ln : line.end ≤ length xs = grind (s-ok) in
+        let lc-full : length (cut xs line.start line.end) ≡ line.end - line.start =
+            length-cut xs line.start line.end le-ln in
+        let colon = find_colon_from line.start (cut xs line.start line.end) in
+        let colon-ge : line.start ≤ colon = find_colon_from-ge line.start (cut xs line.start line.end) in
+        let colon-bnd = find_colon_from-bound line.start (cut xs line.start line.end) in
+        let colon-le : colon ≤ line.end = omega (colon-bnd, lc-full, le-sl) in
+        let c-cases : (eqb colon line.end ≡ true) ⊎ (eqb colon line.end ≡ false) = grind in
+        elim c-cases [
+          inl c-bad ↦ absurd (grind (eq, s-ok, c-bad))
+        | inr c-ok ↦
+            let colon-lt : colon < line.end = grind (colon-le, c-ok) in
+            let hname : Span = record { start = line.start; end = colon } in
+            let n-cases : (is_token_span xs hname ≡ true) ⊎ (is_token_span xs hname ≡ false) = grind in
+            elim n-cases [
+              inr n-bad ↦ absurd (grind (eq, s-ok, c-ok, n-bad))
+            | inl n-ok ↦
+                let vstart = skip_ows_left (suc colon) (cut xs (suc colon) line.end) in
+                let vend = trim_ows_right_acc vstart vstart (cut xs vstart line.end) in
+                let v-cases : (header_value_ok (cut xs vstart vend) ≡ true)
+                            ⊎ (header_value_ok (cut xs vstart vend) ≡ false) = grind in
+                elim v-cases [
+                  inr v-bad ↦ absurd (grind (eq, s-ok, c-ok, n-ok, v-bad))
+                | inl v-ok ↦
+                    let val : Span = record { start = vstart; end = vend } in
+                    let pair : Pair = record { key = hname; value = val } in
+                    let peq : pair ≡ p = grind (eq, s-ok, c-ok, n-ok, v-ok) in
+                    let lc-after : length (cut xs (suc colon) line.end) ≡ line.end - suc colon =
+                        length-cut xs (suc colon) line.end le-ln in
+                    let vs-ge : suc colon ≤ vstart =
+                        skip_ows_left-ge (suc colon) (cut xs (suc colon) line.end) in
+                    let vs-bnd = skip_ows_left-le (suc colon) (cut xs (suc colon) line.end) in
+                    let vs-le : vstart ≤ line.end = omega (vs-bnd, lc-after, colon-lt) in
+                    let lc-val : length (cut xs vstart line.end) ≡ line.end - vstart =
+                        length-cut xs vstart line.end le-ln in
+                    let ve-ge : vstart ≤ vend =
+                        trim_ows_right_acc-ge vstart vstart (cut xs vstart line.end) (omega) in
+                    let ve-bnd = trim_ows_right_acc-le vstart vstart (cut xs vstart line.end) (omega) in
+                    let ve-le : vend ≤ line.end = omega (ve-bnd, lc-val, vs-le) in
+                    let c-at : get_elem? xs colon ≡ Some 58 =
+                        let raw = find_colon_from-at line.start (cut xs line.start line.end) (omega (colon-lt, lc-full, le-sl)) in
+                        let ca = cut-at xs line.start line.end (colon - line.start) (omega (colon-lt, colon-ge)) le-ln in
+                        ap (λ m. get_elem? xs m) (sym (omega (colon-ge))) ∙ sym ca ∙ raw in
+                    let f-col : free_of 58 (cut xs line.start colon) ≡ true =
+                        let raw = find_colon_from-before line.start (cut xs line.start line.end) in
+                        let tc = take-cut xs line.start colon line.end colon-ge colon-le in
+                        subst (λ ys. free_of 58 ys ≡ true) tc raw in
+                    let l-ows : all_ows (cut xs (suc colon) vstart) ≡ true =
+                        let raw = skip_ows_left-prefix-ows (suc colon) (cut xs (suc colon) line.end) in
+                        let tc = take-cut xs (suc colon) vstart line.end vs-ge vs-le in
+                        subst (λ ys. all_ows ys ≡ true) tc raw in
+                    let t-ows : all_ows (cut xs vend line.end) ≡ true =
+                        let raw = trim_ows_right_acc-suffix-ows vstart vstart (cut xs vstart line.end) (omega) in
+                        let dc = drop-cut xs vstart vend line.end ve-ge in
+                        subst (λ ys. all_ows ys ≡ true) dc raw in
+                    let f-no-ows : (vstart < vend) → (b : ℕ) → get_elem? xs vstart ≡ Some b → is_ows b ≡ false =
+                        λ lt b eb.
+                          let vs-lt : vstart < suc colon + length (cut xs (suc colon) line.end) =
+                              omega (lt, ve-le, lc-after, colon-lt) in
+                          let ca = cut-at xs (suc colon) line.end (vstart - suc colon) (omega (lt, ve-le, vs-ge)) le-ln in
+                          let eb2 : get_elem? (cut xs (suc colon) line.end) (vstart - suc colon) ≡ Some b =
+                              ca ∙ ap (λ m. get_elem? xs m) (omega (vs-ge)) ∙ eb in
+                          skip_ows_left-first-not-ows (suc colon) (cut xs (suc colon) line.end) vs-lt b eb2 in
+                    let l-no-ows : (vstart < vend) → (b : ℕ) → get_elem? xs (vend - 1) ≡ Some b → is_ows b ≡ false =
+                        λ lt b eb.
+                          let ca = cut-at xs vstart line.end (vend - 1 - vstart) (omega (lt, ve-le)) le-ln in
+                          let eb2 : get_elem? (cut xs vstart line.end) (vend - 1 - vstart) ≡ Some b =
+                              ca ∙ ap (λ m. get_elem? xs m) (omega (lt)) ∙ eb in
+                          trim_ows_right_acc-last-not-ows vstart vstart (cut xs vstart line.end) (omega) (omega (lt)) b eb2 in
+                    let built : HeaderLineOk xs line pair =
+                        record {
+                          key_start = refl;
+                          key_end_lt = colon-lt;
+                          colon_at = c-at;
+                          first_colon = f-col;
+                          valid_name = n-ok;
+                          val_start_ge = omega (vs-ge);
+                          val_ordered = ve-ge;
+                          val_end_le = ve-le;
+                          val_ok = v-ok;
+                          leading_ows =
+                            let idx : colon + 1 ≡ suc colon = omega in
+                            ap (λ m. all_ows (cut xs m vstart)) idx ∙ l-ows;
+                          trailing_ows = t-ows;
+                          first_non_ows = f-no-ows;
+                          last_non_ows = l-no-ows;
+                        } in
+                    subst (HeaderLineOk xs line) peq built
+                ]
+            ]
+        ]
+    ]
+
+-- Positive witness / satisfiability: `b"a: b"` parses to key [0..1], value [3..4].
+pub parse_header_line-witness :
+    parse_header_line (97 ∷ 58 ∷ 32 ∷ 98 ∷ []) (record { start = 0; end = 4 })
+      ≡ Some (record { key = record { start = 0; end = 1 }; value = record { start = 3; end = 4 } })
+parse_header_line-witness = refl
+
+-- ---------------------------------------------------------------------------
+-- M2: `bytes_eq_ignore_case` and `span_equals_ignore_case` lemmas
+-- ---------------------------------------------------------------------------
+
+pub bytes_eq_ignore_case-len-ne : (xs ys : List ℕ) → length xs ≢ length ys
+    → bytes_eq_ignore_case xs ys ≡ false
+bytes_eq_ignore_case-len-ne [] [] ne = absurd (ne refl)
+bytes_eq_ignore_case-len-ne [] (_ ∷ _) _ = refl
+bytes_eq_ignore_case-len-ne (_ ∷ _) [] _ = refl
+bytes_eq_ignore_case-len-ne (_ ∷ xs) (_ ∷ ys) ne =
+    let ih = bytes_eq_ignore_case-len-ne xs ys (λ eq. ne (ap suc eq)) in
+    grind (ih)
+
+pub bytes_eq_ignore_case-step : (xs : List ℕ) (i hi b : ℕ) (lit : List ℕ) (j c : ℕ)
+    → i < hi → hi ≤ length xs → get_elem? xs i ≡ Some b
+    → get_elem? lit j ≡ Some c → lower b ≡ lower c
+    → bytes_eq_ignore_case (cut xs i hi) (drop j lit)
+        ≡ bytes_eq_ignore_case (cut xs (i + 1) hi) (drop (j + 1) lit)
+bytes_eq_ignore_case-step xs i hi b lit j c lt le eb ec l-eq =
+    let cc = cut-cons xs i hi b lt le eb in
+    let dn = drop_next lit j ec in
+    grind (cc, dn, l-eq)
+
+pub bytes_eq_ignore_case-fail : (xs : List ℕ) (i hi b : ℕ) (lit : List ℕ) (j c : ℕ)
+    → i < hi → hi ≤ length xs → get_elem? xs i ≡ Some b
+    → get_elem? lit j ≡ Some c → lower b ≢ lower c
+    → bytes_eq_ignore_case (cut xs i hi) (drop j lit) ≡ false
+bytes_eq_ignore_case-fail xs i hi b lit j c lt le eb ec l-ne =
+    let cc = cut-cons xs i hi b lt le eb in
+    let dn = drop_next lit j ec in
+    grind (cc, dn, l-ne)
+
+-- ---------------------------------------------------------------------------
+-- M2: `free_of`, `find_space_from`, and `all_target_bytes` lemmas
+-- ---------------------------------------------------------------------------
+
+pub free_of-snoc : (b : ℕ) (ys : List ℕ) (x : ℕ)
+    → free_of b (ys ++ [ x ]) ≡ free_of b ys && not (eqb x b)
+free_of-snoc b [] x = grind
+free_of-snoc b (y ∷ rest) x =
+    let ih = free_of-snoc b rest x in
+    grind (ih)
+
+pub find_space_from-ge : (k : ℕ) (ys : List ℕ) → k ≤ find_space_from k ys
+find_space_from-ge k [] = omega
+find_space_from-ge k (b ∷ rest) =
+    let ih = find_space_from-ge (suc k) rest in
+    grind (ih)
+
+pub find_space_from-bound : (k : ℕ) (ys : List ℕ) → find_space_from k ys ≤ k + length ys
+find_space_from-bound k [] = omega
+find_space_from-bound k (b ∷ rest) =
+    let ih = find_space_from-bound (suc k) rest in
+    grind (ih)
+
+pub find_space_from-free : (k : ℕ) (ys : List ℕ) → free_of 32 ys ≡ true
+    → find_space_from k ys ≡ k + length ys
+find_space_from-free k [] _ = omega
+find_space_from-free k (b ∷ rest) ok =
+    let ih = find_space_from-free (suc k) rest (grind (ok)) in
+    grind (ok, ih)
+
+pub find_space_from-snoc-hit : (k : ℕ) (ys : List ℕ) → free_of 32 ys ≡ true
+    → find_space_from k (ys ++ [ 32 ]) ≡ k + length ys
+find_space_from-snoc-hit k [] _ = grind
+find_space_from-snoc-hit k (b ∷ rest) ok =
+    let ih = find_space_from-snoc-hit (suc k) rest (grind (ok)) in
+    grind (ok, ih)
+
+pub find_space_from-snoc-stay : (k : ℕ) (ys : List ℕ) (b : ℕ)
+    → find_space_from k ys < k + length ys
+    → find_space_from k (ys ++ [ b ]) ≡ find_space_from k ys
+find_space_from-snoc-stay k [] _ lt = absurd (omega lt)
+find_space_from-snoc-stay k (x ∷ rest) b lt =
+    let cases : (eqb x 32 ≡ true) ⊎ (eqb x 32 ≡ false) = grind in
+    elim cases [
+      inl eq ↦ grind (eq)
+    | inr ne ↦
+        let lt2 : find_space_from (suc k) rest < suc k + length rest = grind (lt, ne) in
+        let ih = find_space_from-snoc-stay (suc k) rest b lt2 in
+        grind (ne, ih)
+    ]
+
+pub find_space_from-at : (k : ℕ) (ys : List ℕ) → find_space_from k ys < k + length ys
+    → get_elem? ys (find_space_from k ys - k) ≡ Some 32
+find_space_from-at k [] lt = absurd (omega lt)
+find_space_from-at k (b ∷ rest) lt =
+    let cases : (eqb b 32 ≡ true) ⊎ (eqb b 32 ≡ false) = grind in
+    elim cases [
+      inl eq ↦ grind (eq)
+    | inr ne ↦
+        let s = find_space_from (suc k) rest in
+        let s-ge : suc k ≤ s = find_space_from-ge (suc k) rest in
+        let s-lt : s < suc k + length rest = grind (lt, ne) in
+        let ih = find_space_from-at (suc k) rest s-lt in
+        let idx : s - k ≡ suc (s - suc k) = omega (s-ge) in
+        grind (ne, idx, ih)
+    ]
+
+pub find_space_from-before : (k : ℕ) (ys : List ℕ)
+    → free_of 32 (take (find_space_from k ys - k) ys) ≡ true
+find_space_from-before k [] = grind
+find_space_from-before k (b ∷ rest) =
+    let cases : (eqb b 32 ≡ true) ⊎ (eqb b 32 ≡ false) = grind in
+    elim cases [
+      inl eq ↦ grind (eq)
+    | inr ne ↦
+        let s = find_space_from (suc k) rest in
+        let s-ge : suc k ≤ s = find_space_from-ge (suc k) rest in
+        let ih = find_space_from-before (suc k) rest in
+        let idx : s - k ≡ suc (s - suc k) = omega (s-ge) in
+        grind (ne, idx, ih)
+    ]
+
+pub all_target_bytes-step : (xs : List ℕ) (j hi b : ℕ) → j < hi → hi ≤ length xs
+    → get_elem? xs j ≡ Some b → is_target_byte b ≡ true
+    → all_target_bytes (cut xs j hi) ≡ all_target_bytes (cut xs (j + 1) hi)
+all_target_bytes-step xs j hi b lt le e ok =
+    let cc = cut-cons xs j hi b lt le e in
+    grind (cc, ok)
+
+pub all_target_bytes-fail : (xs : List ℕ) (j hi b : ℕ) → j < hi → hi ≤ length xs
+    → get_elem? xs j ≡ Some b → is_target_byte b ≡ false
+    → all_target_bytes (cut xs j hi) ≡ false
+all_target_bytes-fail xs j hi b lt le e bad =
+    let cc = cut-cons xs j hi b lt le e in
+    grind (cc, bad)
+
+-- ---------------------------------------------------------------------------
+-- M2: Adequacy theorem & 505 classification for `specs.parse_request_line`
+-- ---------------------------------------------------------------------------
+
+pub record RequestLineOk (xs : List ℕ) (line : Span) (r : RequestLine) : Type 0 where
+  method_start : r.method.start ≡ line.start
+  method_lt_target : r.method.end < r.target.start
+  target_start : r.target.start ≡ r.method.end + 1
+  target_end_lt : r.target.end < line.end
+  sp1_at : get_elem? xs r.method.end ≡ Some 32
+  sp2_at : get_elem? xs r.target.end ≡ Some 32
+  method_no_space : free_of 32 (cut xs r.method.start r.method.end) ≡ true
+  target_no_space : free_of 32 (cut xs r.target.start r.target.end) ≡ true
+  version_no_space : free_of 32 (cut xs (r.target.end + 1) line.end) ≡ true
+  valid_method : is_token_span xs r.method ≡ true
+  valid_target : target_ok xs r.target ≡ true
+  valid_version :
+    ((span_equals_ignore_case xs (record { start = r.target.end + 1; end = line.end }) http11_bytes ≡ true) × (r.minor ≡ 1))
+    ⊎ ((span_equals_ignore_case xs (record { start = r.target.end + 1; end = line.end }) http10_bytes ≡ true) × (r.minor ≡ 0))
+
+pub parse_request_line-adequate : (xs : List ℕ) (line : Span) (r : RequestLine)
+    → parse_request_line xs line ≡ Ok r → RequestLineOk xs line r
+parse_request_line-adequate xs line r eq =
+    let span-cases : ((leb line.start line.end && leb line.end (length xs)) ≡ true)
+                   ⊎ ((leb line.start line.end && leb line.end (length xs)) ≡ false) = grind in
+    elim span-cases [
+      inr bad ↦ absurd (grind (eq, bad))
+    | inl s-ok ↦
+        let le-sl : line.start ≤ line.end = grind (s-ok) in
+        let le-ln : line.end ≤ length xs = grind (s-ok) in
+        let lc-full : length (cut xs line.start line.end) ≡ line.end - line.start =
+            length-cut xs line.start line.end le-ln in
+        let first = find_space_from line.start (cut xs line.start line.end) in
+        let first-ge : line.start ≤ first = find_space_from-ge line.start (cut xs line.start line.end) in
+        let first-bnd = find_space_from-bound line.start (cut xs line.start line.end) in
+        let first-le : first ≤ line.end = omega (first-bnd, lc-full, le-sl) in
+        let f-cases : (eqb first line.end ≡ true) ⊎ (eqb first line.end ≡ false) = grind in
+        elim f-cases [
+          inl f-bad ↦ absurd (grind (eq, s-ok, f-bad))
+        | inr f-ok ↦
+            let first-lt : first < line.end = grind (first-le, f-ok) in
+            let lc-after1 : length (cut xs (suc first) line.end) ≡ line.end - suc first =
+                length-cut xs (suc first) line.end le-ln in
+            let second = find_space_from (suc first) (cut xs (suc first) line.end) in
+            let second-ge : suc first ≤ second = find_space_from-ge (suc first) (cut xs (suc first) line.end) in
+            let second-bnd = find_space_from-bound (suc first) (cut xs (suc first) line.end) in
+            let second-le : second ≤ line.end = omega (second-bnd, lc-after1, first-lt) in
+            let sec-cases : (eqb second line.end ≡ true) ⊎ (eqb second line.end ≡ false) = grind in
+            elim sec-cases [
+              inl sec-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-bad))
+            | inr sec-ok ↦
+                let second-lt : second < line.end = grind (second-le, sec-ok) in
+                let sp3-cases : (free_of 32 (cut xs (suc second) line.end) ≡ true)
+                              ⊎ (free_of 32 (cut xs (suc second) line.end) ≡ false) = grind in
+                elim sp3-cases [
+                  inr sp3-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-bad))
+                | inl sp3-ok ↦
+                    let method : Span = record { start = line.start; end = first } in
+                    let target : Span = record { start = suc first; end = second } in
+                    let version : Span = record { start = suc second; end = line.end } in
+                    let m-cases : (is_token_span xs method ≡ true) ⊎ (is_token_span xs method ≡ false) = grind in
+                    elim m-cases [
+                      inr m-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-bad))
+                    | inl m-ok ↦
+                        let t-cases : (target_ok xs target ≡ true) ⊎ (target_ok xs target ≡ false) = grind in
+                        elim t-cases [
+                          inr t-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-ok, t-bad))
+                        | inl t-ok ↦
+                            let sp1 : get_elem? xs first ≡ Some 32 =
+                                let raw = find_space_from-at line.start (cut xs line.start line.end) (omega (first-lt, lc-full, le-sl)) in
+                                let ca = cut-at xs line.start line.end (first - line.start) (omega (first-lt, first-ge)) le-ln in
+                                ap (λ m. get_elem? xs m) (sym (omega (first-ge))) ∙ sym ca ∙ raw in
+                            let sp2 : get_elem? xs second ≡ Some 32 =
+                                let raw = find_space_from-at (suc first) (cut xs (suc first) line.end) (omega (second-lt, lc-after1, first-lt)) in
+                                let ca = cut-at xs (suc first) line.end (second - suc first) (omega (second-lt, second-ge)) le-ln in
+                                ap (λ m. get_elem? xs m) (sym (omega (second-ge))) ∙ sym ca ∙ raw in
+                            let m-free : free_of 32 (cut xs line.start first) ≡ true =
+                                let raw = find_space_from-before line.start (cut xs line.start line.end) in
+                                let tc = take-cut xs line.start first line.end first-ge first-le in
+                                subst (λ ys. free_of 32 ys ≡ true) tc raw in
+                            let t-free : free_of 32 (cut xs (suc first) second) ≡ true =
+                                let raw = find_space_from-before (suc first) (cut xs (suc first) line.end) in
+                                let tc = take-cut xs (suc first) second line.end second-ge second-le in
+                                subst (λ ys. free_of 32 ys ≡ true) tc raw in
+                            let v-free : free_of 32 (cut xs (second + 1) line.end) ≡ true =
+                                let idx : second + 1 ≡ suc second = omega in
+                                ap (λ m. free_of 32 (cut xs m line.end)) idx ∙ sp3-ok in
+                            let v11-cases : (span_equals_ignore_case xs version http11_bytes ≡ true)
+                                          ⊎ (span_equals_ignore_case xs version http11_bytes ≡ false) = grind in
+                            elim v11-cases [
+                              inl v11-ok ↦
+                                let built-r : RequestLine = record { method = method; target = target; minor = 1 } in
+                                let req : built-r ≡ r = grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-ok, t-ok, v11-ok) in
+                                let idx : second + 1 ≡ suc second = omega in
+                                let v-eq : version ≡ record { start = second + 1; end = line.end } =
+                                    ap (λ m. record { start = m; end = line.end }) (sym idx) in
+                                let v-proof = inl (subst (λ sp. span_equals_ignore_case xs sp http11_bytes ≡ true) v-eq v11-ok , refl) in
+                                let built : RequestLineOk xs line built-r =
+                                    record {
+                                      method_start = refl;
+                                      method_lt_target = omega;
+                                      target_start = omega;
+                                      target_end_lt = second-lt;
+                                      sp1_at = sp1;
+                                      sp2_at = sp2;
+                                      method_no_space = m-free;
+                                      target_no_space = t-free;
+                                      version_no_space = v-free;
+                                      valid_method = m-ok;
+                                      valid_target = t-ok;
+                                      valid_version = v-proof;
+                                    } in
+                                subst (RequestLineOk xs line) req built
+                            | inr v11-no ↦
+                                let v10-cases : (span_equals_ignore_case xs version http10_bytes ≡ true)
+                                              ⊎ (span_equals_ignore_case xs version http10_bytes ≡ false) = grind in
+                                elim v10-cases [
+                                  inr v10-no ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-ok, t-ok, v11-no, v10-no))
+                                | inl v10-ok ↦
+                                    let built-r : RequestLine = record { method = method; target = target; minor = 0 } in
+                                    let req : built-r ≡ r = grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-ok, t-ok, v11-no, v10-ok) in
+                                    let idx : second + 1 ≡ suc second = omega in
+                                    let v-eq : version ≡ record { start = second + 1; end = line.end } =
+                                        ap (λ m. record { start = m; end = line.end }) (sym idx) in
+                                    let v-proof = inr (subst (λ sp. span_equals_ignore_case xs sp http10_bytes ≡ true) v-eq v10-ok , refl) in
+                                    let built : RequestLineOk xs line built-r =
+                                        record {
+                                          method_start = refl;
+                                          method_lt_target = omega;
+                                          target_start = omega;
+                                          target_end_lt = second-lt;
+                                          sp1_at = sp1;
+                                          sp2_at = sp2;
+                                          method_no_space = m-free;
+                                          target_no_space = t-free;
+                                          version_no_space = v-free;
+                                          valid_method = m-ok;
+                                          valid_target = t-ok;
+                                          valid_version = v-proof;
+                                        } in
+                                    subst (RequestLineOk xs line) req built
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+abbrev pub request_line_505_cond : List ℕ → Span → Type 0
+request_line_505_cond xs line =
+    let first = find_space_from line.start (cut xs line.start line.end) in
+    let second = find_space_from (suc first) (cut xs (suc first) line.end) in
+    (line.start ≤ line.end) × (line.end ≤ length xs)
+      × (first < line.end) × (second < line.end)
+      × (free_of 32 (cut xs (suc second) line.end) ≡ true)
+      × (is_token_span xs (record { start = line.start; end = first }) ≡ true)
+      × (target_ok xs (record { start = suc first; end = second }) ≡ true)
+      × (span_equals_ignore_case xs (record { start = suc second; end = line.end }) http11_bytes ≡ false)
+      × (span_equals_ignore_case xs (record { start = suc second; end = line.end }) http10_bytes ≡ false)
+
+pub parse_request_line-505-iff : (xs : List ℕ) (line : Span)
+    → (parse_request_line xs line ≡ Err 505) ↔ request_line_505_cond xs line
+parse_request_line-505-iff xs line = (to, from)
+  where
+    to : parse_request_line xs line ≡ Err 505 → request_line_505_cond xs line
+    to eq =
+        let span-cases : ((leb line.start line.end && leb line.end (length xs)) ≡ true)
+                       ⊎ ((leb line.start line.end && leb line.end (length xs)) ≡ false) = grind in
+        elim span-cases [
+          inr bad ↦ absurd (grind (eq, bad))
+        | inl s-ok ↦
+            let le-sl : line.start ≤ line.end = grind (s-ok) in
+            let le-ln : line.end ≤ length xs = grind (s-ok) in
+            let lc-full = length-cut xs line.start line.end le-ln in
+            let first = find_space_from line.start (cut xs line.start line.end) in
+            let first-le : first ≤ line.end = omega (find_space_from-bound line.start (cut xs line.start line.end), lc-full, le-sl) in
+            let f-cases : (eqb first line.end ≡ true) ⊎ (eqb first line.end ≡ false) = grind in
+            elim f-cases [
+              inl f-bad ↦ absurd (grind (eq, s-ok, f-bad))
+            | inr f-ok ↦
+                let first-lt : first < line.end = grind (first-le, f-ok) in
+                let lc-after1 = length-cut xs (suc first) line.end le-ln in
+                let second = find_space_from (suc first) (cut xs (suc first) line.end) in
+                let second-le : second ≤ line.end = omega (find_space_from-bound (suc first) (cut xs (suc first) line.end), lc-after1, first-lt) in
+                let sec-cases : (eqb second line.end ≡ true) ⊎ (eqb second line.end ≡ false) = grind in
+                elim sec-cases [
+                  inl sec-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-bad))
+                | inr sec-ok ↦
+                    let second-lt : second < line.end = grind (second-le, sec-ok) in
+                    let sp3-cases : (free_of 32 (cut xs (suc second) line.end) ≡ true)
+                                  ⊎ (free_of 32 (cut xs (suc second) line.end) ≡ false) = grind in
+                    elim sp3-cases [
+                      inr sp3-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-bad))
+                    | inl sp3-ok ↦
+                        let method : Span = record { start = line.start; end = first } in
+                        let target : Span = record { start = suc first; end = second } in
+                        let version : Span = record { start = suc second; end = line.end } in
+                        let m-cases : (is_token_span xs method ≡ true) ⊎ (is_token_span xs method ≡ false) = grind in
+                        elim m-cases [
+                          inr m-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-bad))
+                        | inl m-ok ↦
+                            let t-cases : (target_ok xs target ≡ true) ⊎ (target_ok xs target ≡ false) = grind in
+                            elim t-cases [
+                              inr t-bad ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-ok, t-bad))
+                            | inl t-ok ↦
+                                let v11-cases : (span_equals_ignore_case xs version http11_bytes ≡ true)
+                                              ⊎ (span_equals_ignore_case xs version http11_bytes ≡ false) = grind in
+                                elim v11-cases [
+                                  inl v11-ok ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-ok, t-ok, v11-ok))
+                                | inr v11-no ↦
+                                    let v10-cases : (span_equals_ignore_case xs version http10_bytes ≡ true)
+                                                  ⊎ (span_equals_ignore_case xs version http10_bytes ≡ false) = grind in
+                                    elim v10-cases [
+                                      inl v10-ok ↦ absurd (grind (eq, s-ok, f-ok, sec-ok, sp3-ok, m-ok, t-ok, v11-no, v10-ok))
+                                    | inr v10-no ↦ (le-sl, le-ln, first-lt, second-lt, sp3-ok, m-ok, t-ok, v11-no, v10-no)
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+    from : request_line_505_cond xs line → parse_request_line xs line ≡ Err 505
+    from c = grind (c.0, c.1, c.2, c.3, c.4, c.5, c.6, c.7, c.8)
+
+-- Positive & precedence witnesses by `refl`:
+-- `GET / HTTP/1.1` → Ok { method=[0..3], target=[4..5], minor=1 }
+pub parse_request_line-witness-11 :
+    parse_request_line
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ [])
+      (record { start = 0; end = 14 })
+      ≡ Ok (record { method = record { start = 0; end = 3 }; target = record { start = 4; end = 5 }; minor = 1 })
+parse_request_line-witness-11 = refl
+
+-- `GET / HTTP/1.0` → Ok { method=[0..3], target=[4..5], minor=0 }
+pub parse_request_line-witness-10 :
+    parse_request_line
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 48 ∷ [])
+      (record { start = 0; end = 14 })
+      ≡ Ok (record { method = record { start = 0; end = 3 }; target = record { start = 4; end = 5 }; minor = 0 })
+parse_request_line-witness-10 = refl
+
+-- `GET / http/1.1` → Ok { method=[0..3], target=[4..5], minor=1 } (case-insensitive version)
+pub parse_request_line-witness-lower :
+    parse_request_line
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 104 ∷ 116 ∷ 116 ∷ 112 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ [])
+      (record { start = 0; end = 14 })
+      ≡ Ok (record { method = record { start = 0; end = 3 }; target = record { start = 4; end = 5 }; minor = 1 })
+parse_request_line-witness-lower = refl
+
+-- `GET bad HTTP/2.0` → Err 400 (400 precedes 505)
+pub parse_request_line-witness-400-before-505 :
+    parse_request_line
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 98 ∷ 97 ∷ 100 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 50 ∷ 46 ∷ 48 ∷ [])
+      (record { start = 0; end = 16 })
+      ≡ Err 400
+parse_request_line-witness-400-before-505 = refl
+
+-- `GET / HTTP/2.0` → Err 505
+pub parse_request_line-witness-505 :
+    parse_request_line
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 50 ∷ 46 ∷ 48 ∷ [])
+      (record { start = 0; end = 14 })
+      ≡ Err 505
+parse_request_line-witness-505 = refl
+
+-- ---------------------------------------------------------------------------
+-- M3: `split_line_spans` agrees with `split_lines`
+-- ---------------------------------------------------------------------------
+
+pub drop-head-at : (xs : List ℕ) (i x : ℕ) (rest : List ℕ)
+    → drop i xs ≡ x ∷ rest → get_elem? xs i ≡ Some x
+drop-head-at [] i x rest eq =
+    let nil : List ℕ = [] in
+    let emp : drop i nil ≡ [] = drop_of_length-le nil {i = i} omega in
+    absurd (grind (emp, eq))
+drop-head-at (y ∷ ys) zero x rest eq = grind (eq)
+drop-head-at (y ∷ ys) (suc i) x rest eq = drop-head-at ys i x rest eq
+
+pub drop-step : (xs : List ℕ) (i x : ℕ) (rest : List ℕ)
+    → drop i xs ≡ x ∷ rest → drop (suc i) xs ≡ rest
+drop-step xs i x rest eq =
+    let at = drop-head-at xs i x rest eq in
+    let dn = drop_next xs i at in
+    grind (eq, dn)
+
+pub finish_line_span-cut : (xs : List ℕ) (a i : ℕ) → a < i → i ≤ length xs
+    → finish_line_span a i ≡ record { start = a; end = i } ∷ []
+finish_line_span-cut xs a i lt le = grind (lt)
+
+pub split_line_spans-crlf : (xs : List ℕ) (a i : ℕ) → get_elem? xs i ≡ Some 13 → get_elem? xs (i + 1) ≡ Some 10
+    → split_line_spans_from a i (drop i xs)
+        ≡ record { start = a; end = i } ∷ split_line_spans_from (i + 2) (i + 2) (drop (i + 2) xs)
+split_line_spans-crlf xs a i e0 e1 =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    grind (d0, d1)
+
+pub split_line_spans-last : (xs : List ℕ) (a i : ℕ) → a ≤ i → i < length xs → length xs ≤ i + 1
+    → split_line_spans_from a i (drop i xs)
+        ≡ split_line_spans_from a (i + 1) (drop (i + 1) xs)
+split_line_spans-last xs a i le lt len-le =
+    let p = has_some xs i lt in
+    let d0 = drop_next xs i p.1 in
+    let gone : drop (i + 1) xs ≡ [] = drop_of_length-le xs {i = i + 1} len-le in
+    grind (d0, gone, le)
+
+pub split_line_spans-other : (xs : List ℕ) (a i b c : ℕ) → a ≤ i
+    → get_elem? xs i ≡ Some b → get_elem? xs (i + 1) ≡ Some c → (eqb b 13 && eqb c 10) ≡ false
+    → split_line_spans_from a i (drop i xs)
+        ≡ split_line_spans_from a (i + 1) (drop (i + 1) xs)
+split_line_spans-other xs a i b c le e0 e1 ne =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    grind (d0, d1, ne)
+
+pub slices-split_line_spans-from : (xs : List ℕ) (a i : ℕ) (ys : List ℕ)
+    → a ≤ i → i + length ys ≡ length xs → drop i xs ≡ ys
+    → slices xs (split_line_spans_from a i ys) ≡ split_lines_from (cut xs a i) ys
+slices-split_line_spans-from xs a i [] le len-eq d =
+    let cases : (a < i) ⊎ (a ≡ i) = omega (le) in
+    elim cases [
+      inl lt ↦
+        let fl = finish_line-cut xs a i lt (omega (len-eq)) in
+        grind (lt, fl)
+    | inr eq ↦
+        grind (eq, cut-empty xs i)
+    ]
+slices-split_line_spans-from xs a i (x ∷ []) le len-eq d =
+    let ex : get_elem? xs i ≡ Some x = drop-head-at xs i x [] d in
+    let cs = cut-snoc xs a i x ex le in
+    let idx : suc i ≡ i + 1 = omega in
+    grind (idx, cs)
+slices-split_line_spans-from xs a i (x ∷ y ∷ rest) le len-eq d =
+    let ex : get_elem? xs i ≡ Some x = drop-head-at xs i x (y ∷ rest) d in
+    let d1 : drop (suc i) xs ≡ y ∷ rest = drop-step xs i x (y ∷ rest) d in
+    let cases : ((eqb x 13 && eqb y 10) ≡ true) ⊎ ((eqb x 13 && eqb y 10) ≡ false) = grind in
+    elim cases [
+      inl crlf ↦
+        let d2 : drop (i + 2) xs ≡ rest =
+            let idx : suc (suc i) ≡ i + 2 = omega in
+            ap (λ k. drop k xs) (sym idx) ∙ drop-step xs (suc i) y rest d1 in
+        let ih = slices-split_line_spans-from xs (i + 2) (i + 2) rest omega (omega (len-eq)) d2 in
+        grind (crlf, ih, cut-empty xs (i + 2))
+    | inr other ↦
+        let cs = cut-snoc xs a i x ex le in
+        let ih = slices-split_line_spans-from xs a (suc i) (y ∷ rest) (omega (le)) (omega (len-eq)) d1 in
+        let idx : suc i ≡ i + 1 = omega in
+        grind (other, ih, idx, cs)
+    ]
+
+pub slices-split_line_spans : (xs : List ℕ)
+    → slices xs (split_line_spans xs) ≡ split_lines xs
+slices-split_line_spans xs =
+    slices-split_line_spans-from xs 0 0 xs omega omega refl
+      ∙ ap (λ ys. split_lines_from ys xs) (cut-empty xs 0)
+
+-- ---------------------------------------------------------------------------
+-- M3: `parse_head` adequacy (provenance, order, multiplicity, bounds)
+-- ---------------------------------------------------------------------------
+
+abbrev pub nonempty_spans : List Span → List Span
+nonempty_spans [] = []
+nonempty_spans (s ∷ rest) = cond (ltb s.start s.end) (s ∷ nonempty_spans rest) (nonempty_spans rest)
+
+pub record HeaderMatch (xs : List ℕ) (hs : List Pair) (k : ℕ) (s : Span) : Type 0 where
+  pair : Pair
+  at_k : get_elem? hs k ≡ Some pair
+  parsed : parse_header_line xs s ≡ Some pair
+  ok : HeaderLineOk xs s pair
+
+pub parse_headers_from-prefix : (xs : List ℕ) (max_h : ℕ) (acc : List Pair) (rest : List Span) (hs : List Pair)
+    → parse_headers_from xs max_h acc rest ≡ Ok hs
+    → (j : ℕ) → j < length acc → get_elem? hs j ≡ get_elem? acc j
+parse_headers_from-prefix xs max_h acc [] hs eq j lt =
+    let h-eq : acc ≡ hs = grind (eq) in
+    ap (λ zs. get_elem? zs j) (sym h-eq)
+parse_headers_from-prefix xs max_h acc (s ∷ rest) hs eq j lt =
+    let ne-cases : (ltb s.start s.end ≡ true) ⊎ (ltb s.start s.end ≡ false) = grind in
+    elim ne-cases [
+      inr emp ↦ parse_headers_from-prefix xs max_h acc rest hs (grind (eq, emp)) j lt
+    | inl ne ↦
+        let room-cases : (leb max_h (length acc) ≡ true) ⊎ (leb max_h (length acc) ≡ false) = grind in
+        elim room-cases [
+          inl full ↦ absurd (grind (eq, ne, full))
+        | inr room ↦
+            let ph-cases : ((parse_header_line xs s) ≡ None)
+                         ⊎ ((p : Pair) × (parse_header_line xs s ≡ Some p)) =
+              elim-opt (parse_header_line xs s) in
+            elim ph-cases [
+              inl bad ↦ absurd (grind (eq, ne, room, bad))
+            | inr (p , ok-p) ↦
+                let eq' : parse_headers_from xs max_h (acc ++ [ p ]) rest ≡ Ok hs =
+                    grind (eq, ne, room, ok-p) in
+                let lt' : j < length (acc ++ [ p ]) = omega (lt, length-append acc [ p ]) in
+                parse_headers_from-prefix xs max_h (acc ++ [ p ]) rest hs eq' j lt'
+                  ∙ at_front acc [ p ] j lt
+            ]
+        ]
+    ]
+  where
+    elim-opt : (o : Option Pair) → (o ≡ None) ⊎ ((p : Pair) × (o ≡ Some p))
+    elim-opt None = inl refl
+    elim-opt (Some p) = inr (p , refl)
+
+pub parse_headers_from-len : (xs : List ℕ) (max_h : ℕ) (acc : List Pair) (rest : List Span) (hs : List Pair)
+    → length acc ≤ max_h
+    → parse_headers_from xs max_h acc rest ≡ Ok hs
+    → (length hs ≡ length acc + length (nonempty_spans rest)) × (length hs ≤ max_h)
+parse_headers_from-len xs max_h acc [] hs acc-le eq =
+    let h-eq : acc ≡ hs = grind (eq) in
+    (grind (h-eq), grind (h-eq, acc-le))
+parse_headers_from-len xs max_h acc (s ∷ rest) hs acc-le eq =
+    let ne-cases : (ltb s.start s.end ≡ true) ⊎ (ltb s.start s.end ≡ false) = grind in
+    elim ne-cases [
+      inr emp ↦
+        let ih = parse_headers_from-len xs max_h acc rest hs acc-le (grind (eq, emp)) in
+        (grind (emp, ih.0), ih.1)
+    | inl ne ↦
+        let room-cases : (leb max_h (length acc) ≡ true) ⊎ (leb max_h (length acc) ≡ false) = grind in
+        elim room-cases [
+          inl full ↦ absurd (grind (eq, ne, full))
+        | inr room ↦
+            let ph-cases = elim-opt (parse_header_line xs s) in
+            elim ph-cases [
+              inl bad ↦ absurd (grind (eq, ne, room, bad))
+            | inr (p , ok-p) ↦
+                let eq' : parse_headers_from xs max_h (acc ++ [ p ]) rest ≡ Ok hs =
+                    grind (eq, ne, room, ok-p) in
+                let la : length (acc ++ [ p ]) ≡ length acc + 1 = grind (length-append acc [ p ]) in
+                let ih = parse_headers_from-len xs max_h (acc ++ [ p ]) rest hs (grind (room, la)) eq' in
+                (grind (ne, ih.0, la), ih.1)
+            ]
+        ]
+    ]
+  where
+    elim-opt : (o : Option Pair) → (o ≡ None) ⊎ ((p : Pair) × (o ≡ Some p))
+    elim-opt None = inl refl
+    elim-opt (Some p) = inr (p , refl)
+
+pub parse_headers_from-match : (xs : List ℕ) (max_h : ℕ) (acc : List Pair) (rest : List Span) (hs : List Pair)
+    → parse_headers_from xs max_h acc rest ≡ Ok hs
+    → (k : ℕ) (s : Span) → get_elem? (nonempty_spans rest) k ≡ Some s
+    → HeaderMatch xs hs (length acc + k) s
+parse_headers_from-match xs max_h acc [] hs _ k s e = absurd (cc (e))
+parse_headers_from-match xs max_h acc (hd ∷ rest) hs eq k s e =
+    let ne-cases : (ltb hd.start hd.end ≡ true) ⊎ (ltb hd.start hd.end ≡ false) = grind in
+    elim ne-cases [
+      inr emp ↦
+        parse_headers_from-match xs max_h acc rest hs (grind (eq, emp)) k s (grind (emp, e))
+    | inl ne ↦
+        let room-cases : (leb max_h (length acc) ≡ true) ⊎ (leb max_h (length acc) ≡ false) = grind in
+        elim room-cases [
+          inl full ↦ absurd (grind (eq, ne, full))
+        | inr room ↦
+            let ph-cases = elim-opt (parse_header_line xs hd) in
+            elim ph-cases [
+              inl bad ↦ absurd (grind (eq, ne, room, bad))
+            | inr (p , ok-p) ↦
+                let eq' : parse_headers_from xs max_h (acc ++ [ p ]) rest ≡ Ok hs =
+                    grind (eq, ne, room, ok-p) in
+                let la : length (acc ++ [ p ]) ≡ length acc + 1 = grind (length-append acc [ p ]) in
+                match-k k (grind (ne, e)) p ok-p eq' la (λ k'. parse_headers_from-match xs max_h (acc ++ [ p ]) rest hs eq' k' s)
+            ]
+        ]
+    ]
+  where
+    elim-opt : (o : Option Pair) → (o ≡ None) ⊎ ((p : Pair) × (o ≡ Some p))
+    elim-opt None = inl refl
+    elim-opt (Some p) = inr (p , refl)
+
+    match-k : (idx : ℕ) → get_elem? (hd ∷ nonempty_spans rest) idx ≡ Some s
+        → (p : Pair) → parse_header_line xs hd ≡ Some p
+        → parse_headers_from xs max_h (acc ++ [ p ]) rest ≡ Ok hs
+        → length (acc ++ [ p ]) ≡ length acc + 1
+        → ((k' : ℕ) → get_elem? (nonempty_spans rest) k' ≡ Some s → HeaderMatch xs hs (length (acc ++ [ p ]) + k') s)
+        → HeaderMatch xs hs (length acc + idx) s
+    match-k zero ek p ok-p eq' la _ =
+        let hd-s : hd ≡ s = cc (ek) in
+        let at-p : get_elem? hs (length acc) ≡ Some p =
+            parse_headers_from-prefix xs max_h (acc ++ [ p ]) rest hs eq' (length acc) (omega (la))
+              ∙ at_end acc p in
+        let ph-s : parse_header_line xs s ≡ Some p = subst (λ sp. parse_header_line xs sp ≡ Some p) hd-s ok-p in
+        record {
+          pair = p;
+          at_k = ap (λ m. get_elem? hs m) omega ∙ at-p;
+          parsed = ph-s;
+          ok = parse_header_line-adequate xs s p ph-s;
+        }
+    match-k (suc k') ek p _ _ la rec =
+        let hm = rec k' ek in
+        let idx : length acc + suc k' ≡ length (acc ++ [ p ]) + k' = omega (la) in
+        record {
+          pair = hm.pair;
+          at_k = ap (λ m. get_elem? hs m) idx ∙ hm.at_k;
+          parsed = hm.parsed;
+          ok = hm.ok;
+        }
+
+pub split_line_spans_from-head-start : (a i : ℕ) (ys : List ℕ) (l0 : Span) (rest : List Span)
+    → split_line_spans_from a i ys ≡ l0 ∷ rest → l0.start ≡ a
+split_line_spans_from-head-start a i [] l0 rest eq =
+    let cases : (ltb a i ≡ true) ⊎ (ltb a i ≡ false) = grind in
+    elim cases [
+      inl lt ↦ grind (eq, lt)
+    | inr ge ↦ absurd (grind (eq, ge))
+    ]
+split_line_spans_from-head-start a i (_ ∷ []) l0 rest eq = grind (eq)
+split_line_spans_from-head-start a i (x ∷ y ∷ ys) l0 rest eq =
+    let cases : ((eqb x 13 && eqb y 10) ≡ true) ⊎ ((eqb x 13 && eqb y 10) ≡ false) = grind in
+    elim cases [
+      inl crlf ↦ grind (eq, crlf)
+    | inr other ↦ split_line_spans_from-head-start a (suc i) (y ∷ ys) l0 rest (grind (eq, other))
+    ]
+
+pub record HeadOk (max_b max_h : ℕ) (xs : List ℕ) (h : HeadSpans) : Type 0 where
+  len_le_max : length xs ≤ max_b
+  l0 : Span
+  rest : List Span
+  lines_eq : split_line_spans xs ≡ l0 ∷ rest
+  rl_eq : parse_request_line xs l0 ≡ Ok h.line
+  rl_ok : RequestLineOk xs l0 h.line
+  method_starts_0 : h.line.method.start ≡ 0
+  headers_len : length h.headers ≡ length (nonempty_spans rest)
+  headers_le_max : length h.headers ≤ max_h
+  headers_match : (k : ℕ) (s : Span) → get_elem? (nonempty_spans rest) k ≡ Some s
+    → HeaderMatch xs h.headers k s
+
+pub parse_head-adequate : (max_b max_h : ℕ) (xs : List ℕ) (h : HeadSpans)
+    → parse_head max_b max_h xs ≡ Ok h → HeadOk max_b max_h xs h
+parse_head-adequate max_b max_h xs h eq =
+    let len-cases : (ltb max_b (length xs) ≡ true) ⊎ (ltb max_b (length xs) ≡ false) = grind in
+    elim len-cases [
+      inl over ↦ absurd (grind (eq, over))
+    | inr ok-len ↦
+        let le-max : length xs ≤ max_b = grind (ok-len) in
+        from-lines (split_line_spans xs) refl (grind (eq, ok-len)) le-max
+    ]
+  where
+    elim-res-rl : (r : Result RequestLine ℕ) → ((e : ℕ) × (r ≡ Err e)) ⊎ ((rl : RequestLine) × (r ≡ Ok rl))
+    elim-res-rl (Err e) = inl (e , refl)
+    elim-res-rl (Ok rl) = inr (rl , refl)
+
+    elim-res-hs : (r : Result (List Pair) ℕ) → ((e : ℕ) × (r ≡ Err e)) ⊎ ((hs : List Pair) × (r ≡ Ok hs))
+    elim-res-hs (Err e) = inl (e , refl)
+    elim-res-hs (Ok hs) = inr (hs , refl)
+
+    from-lines : (ls : List Span) → split_line_spans xs ≡ ls
+        → parse_head_lines xs max_h ls ≡ Ok h → length xs ≤ max_b → HeadOk max_b max_h xs h
+    from-lines [] _ bad _ = absurd (grind (bad))
+    from-lines (l0 ∷ rest) ls-eq hl-eq le-max =
+        elim (elim-res-rl (parse_request_line xs l0)) [
+          inl (st , e-st) ↦ absurd (grind (hl-eq, e-st))
+        | inr (rl , ok-rl) ↦
+            elim (elim-res-hs (parse_headers_from xs max_h [] rest)) [
+              inl (st , e-st) ↦ absurd (grind (hl-eq, ok-rl, e-st))
+            | inr (hs , ok-hs) ↦
+                let built-h : HeadSpans = record { line = rl; headers = hs } in
+                let h-eq : built-h ≡ h = grind (hl-eq, ok-rl, ok-hs) in
+                let rl-ok = parse_request_line-adequate xs l0 rl ok-rl in
+                let l0-s0 : l0.start ≡ 0 = split_line_spans_from-head-start 0 0 xs l0 rest ls-eq in
+                let m-s0 : rl.method.start ≡ 0 = rl-ok.method_start ∙ l0-s0 in
+                let lens = parse_headers_from-len xs max_h [] rest hs omega ok-hs in
+                let built : HeadOk max_b max_h xs (record { line = rl; headers = hs }) =
+                    record {
+                      len_le_max = le-max;
+                      l0 = l0;
+                      rest = rest;
+                      lines_eq = ls-eq;
+                      rl_eq = ok-rl;
+                      rl_ok = rl-ok;
+                      method_starts_0 = m-s0;
+                      headers_len = grind (lens.0);
+                      headers_le_max = lens.1;
+                      headers_match = λ k s ek.
+                        let hm = parse_headers_from-match xs max_h [] rest hs ok-hs k s ek in
+                        let idx : length {A = Pair} [] + k ≡ k = omega in
+                        subst (λ m. HeaderMatch xs hs m s) idx hm;
+                    } in
+                subst (HeadOk max_b max_h xs) h-eq built
+            ]
+        ]
+
+-- ---------------------------------------------------------------------------
+-- M3: Direct slice vs prefix cut at `find_head_end`
+-- ---------------------------------------------------------------------------
+
+abbrev pub ends_with_empty_at : ℕ → List Span → Bool
+ends_with_empty_at _ [] = false
+ends_with_empty_at p (s ∷ []) = eqb s.start p && eqb s.end p
+ends_with_empty_at p (s ∷ rest) = ltb s.start s.end && ends_with_empty_at p rest
+
+abbrev pub is_head_end_lines : ℕ → List Span → Bool
+is_head_end_lines _ [] = false
+is_head_end_lines end (_ ∷ rest) = ends_with_empty_at (end - 2) rest
+
+abbrev pub has_no_crlf_crlf : List ℕ → Bool
+has_no_crlf_crlf [] = true
+has_no_crlf_crlf (_ ∷ []) = true
+has_no_crlf_crlf (_ ∷ _ ∷ []) = true
+has_no_crlf_crlf (_ ∷ _ ∷ _ ∷ []) = true
+has_no_crlf_crlf (a ∷ b ∷ c ∷ d ∷ rest) =
+    not (is_blank_line_head a b c d) && has_no_crlf_crlf (b ∷ c ∷ d ∷ rest)
+
+abbrev pub not_starts_crlf : List ℕ → Bool
+not_starts_crlf (a ∷ b ∷ _) = not (eqb a 13 && eqb b 10)
+not_starts_crlf _ = true
+
+pub find_head_end_from-bounds : (k : ℕ) (ys : List ℕ) (end : ℕ)
+    → find_head_end_from k ys ≡ Some end
+    → (k + 4 ≤ end) × (end ≤ k + length ys)
+      × (take (end - k) ys ≡ take (end - k - 4) ys ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))
+      × (has_no_crlf_crlf (take (end - k - 1) ys) ≡ true)
+find_head_end_from-bounds k [] _ eq = absurd (grind (eq))
+find_head_end_from-bounds k (_ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-bounds k (_ ∷ _ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-bounds k (_ ∷ _ ∷ _ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-bounds k (a ∷ b ∷ c ∷ d ∷ rest) end eq =
+    let cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+    elim cases [
+      inl hit ↦
+        let end-eq : k + 4 ≡ end = grind (eq, hit) in
+        let d4 : end - k ≡ 4 = omega (end-eq) in
+        let d3 : end - k - 1 ≡ 3 = omega (end-eq) in
+        let d0 : end - k - 4 ≡ 0 = omega (end-eq) in
+        (omega (end-eq), omega (end-eq),
+         ap (λ m. take m (a ∷ b ∷ c ∷ d ∷ rest)) d4
+           ∙ grind (hit)
+           ∙ sym (ap (λ m. take m (a ∷ b ∷ c ∷ d ∷ rest) ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) d0),
+         ap (λ m. has_no_crlf_crlf (take m (a ∷ b ∷ c ∷ d ∷ rest))) d3 ∙ refl)
+    | inr miss ↦
+        let eq' : find_head_end_from (suc k) (b ∷ c ∷ d ∷ rest) ≡ Some end = grind (eq, miss) in
+        let ih = find_head_end_from-bounds (suc k) (b ∷ c ∷ d ∷ rest) end eq' in
+        let idx4 : end - k ≡ suc (end - suc k) = omega (ih.0) in
+        let idx1 : end - k - 1 ≡ suc (end - suc k - 1) = omega (ih.0) in
+        let idx0 : end - k - 4 ≡ suc (end - suc k - 4) = omega (ih.0) in
+        let take-eq : take (end - k) (a ∷ b ∷ c ∷ d ∷ rest)
+                    ≡ take (end - k - 4) (a ∷ b ∷ c ∷ d ∷ rest) ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []) =
+            ap (λ m. take m (a ∷ b ∷ c ∷ d ∷ rest)) idx4
+              ∙ ap (λ zs. a ∷ zs) ih.2
+              ∙ sym (ap (λ m. take m (a ∷ b ∷ c ∷ d ∷ rest) ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) idx0) in
+        let m-eq : end - suc k - 1 ≡ suc (suc (suc (end - suc k - 4))) = omega (ih.0) in
+        let tail-eq : take (end - suc k - 1) (b ∷ c ∷ d ∷ rest)
+                    ≡ b ∷ c ∷ d ∷ take (end - suc k - 4) rest =
+            ap (λ m. take m (b ∷ c ∷ d ∷ rest)) m-eq in
+        let no-b : has_no_crlf_crlf (a ∷ b ∷ c ∷ d ∷ take (end - suc k - 4) rest) ≡ true =
+            grind (miss, subst (λ zs. has_no_crlf_crlf zs ≡ true) tail-eq ih.3) in
+        let final-no : has_no_crlf_crlf (take (end - k - 1) (a ∷ b ∷ c ∷ d ∷ rest)) ≡ true =
+            ap (λ m. has_no_crlf_crlf (take m (a ∷ b ∷ c ∷ d ∷ rest))) idx1
+              ∙ ap (λ zs. has_no_crlf_crlf (a ∷ zs)) tail-eq
+              ∙ no-b in
+        (omega (ih.0), omega (ih.1), take-eq, final-no)
+    ]
+
+pub take-append-left : (p q : List ℕ) (n : ℕ) → n ≤ length p → take n (p ++ q) ≡ take n p
+take-append-left [] _ zero _ = refl
+take-append-left [] _ (suc _) h = absurd (omega h)
+take-append-left (_ ∷ _) _ zero _ = refl
+take-append-left (x ∷ xs) q (suc n) h = ap (λ zs. x ∷ zs) (take-append-left xs q n (omega h))
+
+pub take-snoc-drop-last : (p : List ℕ) → take (length p + 3) (p ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) ≡ p ++ (13 ∷ 10 ∷ 13 ∷ [])
+take-snoc-drop-last [] = refl
+take-snoc-drop-last (x ∷ xs) =
+    let idx : length (x ∷ xs) + 3 ≡ suc (length xs + 3) = omega in
+    ap (λ m. take m (x ∷ xs ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) idx
+      ∙ ap (λ zs. x ∷ zs) (take-snoc-drop-last xs)
+
+pub split_line_spans_from-after-crlf : (pre : List ℕ) (a i : ℕ)
+    → a ≤ i
+    → has_no_crlf_crlf (pre ++ (13 ∷ 10 ∷ 13 ∷ [])) ≡ true
+    → (a < i) ⊎ (not_starts_crlf (pre ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) ≡ true)
+    → ends_with_empty_at (i + length pre + 2) (split_line_spans_from a i (pre ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) ≡ true
+split_line_spans_from-after-crlf [] a i le _ h =
+    elim h [
+      inl lt ↦ grind (lt)
+    | inr bad ↦ absurd (grind (bad))
+    ]
+split_line_spans_from-after-crlf (x ∷ []) a i le _ _ = grind (le)
+split_line_spans_from-after-crlf (x ∷ y ∷ rest) a i le no-b h =
+    let cases : ((eqb x 13 && eqb y 10) ≡ true) ⊎ ((eqb x 13 && eqb y 10) ≡ false) = grind in
+    elim cases [
+      inl crlf ↦
+        let lt : a < i = elim h [ inl l ↦ l | inr bad ↦ absurd (grind (crlf, bad)) ] in
+        let tail-no : has_no_crlf_crlf (rest ++ (13 ∷ 10 ∷ 13 ∷ [])) ≡ true =
+            has-no-drop2 (rest ++ (13 ∷ 10 ∷ 13 ∷ [])) (grind (crlf, no-b)) in
+        let tail-ns : not_starts_crlf (rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) ≡ true =
+            no-crlf-after-crlf x y rest crlf no-b in
+        let ih = split_line_spans_from-after-crlf rest (i + 2) (i + 2) omega tail-no (inr tail-ns) in
+        let idx : (i + 2) + length rest + 2 ≡ i + length (x ∷ y ∷ rest) + 2 = omega in
+        grind (crlf, lt, idx, ih)
+    | inr other ↦
+        let tail-no : has_no_crlf_crlf ((y ∷ rest) ++ (13 ∷ 10 ∷ 13 ∷ [])) ≡ true =
+            has-no-drop1 (y ∷ rest ++ (13 ∷ 10 ∷ 13 ∷ [])) no-b in
+        let ih = split_line_spans_from-after-crlf (y ∷ rest) a (suc i) (omega (le)) tail-no (inl (omega (le))) in
+        let idx : suc i + length (y ∷ rest) + 2 ≡ i + length (x ∷ y ∷ rest) + 2 = omega in
+        grind (other, idx, ih)
+    ]
+  where
+    has-no-drop1 : (zs : List ℕ) → has_no_crlf_crlf (x ∷ zs) ≡ true → has_no_crlf_crlf zs ≡ true
+    has-no-drop1 [] _ = refl
+    has-no-drop1 (_ ∷ []) _ = refl
+    has-no-drop1 (_ ∷ _ ∷ []) _ = refl
+    has-no-drop1 (_ ∷ _ ∷ _ ∷ _) ok = grind (ok)
+
+    has-no-drop2 : (zs : List ℕ) → has_no_crlf_crlf (x ∷ y ∷ zs) ≡ true → has_no_crlf_crlf zs ≡ true
+    has-no-drop2 [] _ = refl
+    has-no-drop2 (_ ∷ []) _ = refl
+    has-no-drop2 (_ ∷ _ ∷ []) _ = refl
+    has-no-drop2 (z ∷ w ∷ ws) ok = grind (ok)
+
+    no-crlf-after-crlf : (a0 b0 : ℕ) (rs : List ℕ)
+        → (eqb a0 13 && eqb b0 10) ≡ true
+        → has_no_crlf_crlf (a0 ∷ b0 ∷ (rs ++ (13 ∷ 10 ∷ 13 ∷ []))) ≡ true
+        → not_starts_crlf (rs ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) ≡ true
+    no-crlf-after-crlf a0 b0 [] ab ok = absurd (grind (ab, ok))
+    no-crlf-after-crlf a0 b0 (z ∷ []) ab ok = grind
+    no-crlf-after-crlf a0 b0 (z ∷ w ∷ _) ab ok = grind (ab, ok)
+
+pub split_line_spans_from-len-ge2 : (pre : List ℕ) (a i : ℕ)
+    → 2 ≤ length (split_line_spans_from a i (pre ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])))
+split_line_spans_from-len-ge2 [] a i = omega
+split_line_spans_from-len-ge2 (x ∷ []) a i = grind
+split_line_spans_from-len-ge2 (x ∷ y ∷ rest) a i =
+    let cases : ((eqb x 13 && eqb y 10) ≡ true) ⊎ ((eqb x 13 && eqb y 10) ≡ false) = grind in
+    elim cases [
+      inl crlf ↦
+        let rest-ge1 : 1 ≤ length (split_line_spans_from (i + 2) (i + 2) (rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) =
+            len-ge1 rest (i + 2) (i + 2) in
+        grind (crlf, rest-ge1)
+    | inr other ↦
+        let ih = split_line_spans_from-len-ge2 (y ∷ rest) a (suc i) in
+        grind (other, ih)
+    ]
+  where
+    len-ge1 : (p : List ℕ) (a0 i0 : ℕ)
+        → 1 ≤ length (split_line_spans_from a0 i0 (p ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])))
+    len-ge1 [] _ _ = omega
+    len-ge1 (_ ∷ []) _ _ = grind
+    len-ge1 (x0 ∷ y0 ∷ rs) a0 i0 =
+        let c : ((eqb x0 13 && eqb y0 10) ≡ true) ⊎ ((eqb x0 13 && eqb y0 10) ≡ false) = grind in
+        elim c [
+          inl cr ↦ grind (cr)
+        | inr ot ↦ grind (ot, len-ge1 (y0 ∷ rs) a0 (suc i0))
+        ]
+
+pub find_head_end_no_interior_empty_lines : (buf : List ℕ) (end : ℕ)
+    → find_head_end buf ≡ Some end → 4 < end
+    → is_head_end_lines end (split_line_spans (take end buf)) ≡ true
+find_head_end_no_interior_empty_lines buf end eq gt4 =
+    let bnd = find_head_end_from-bounds 0 buf end eq in
+    let pre = take (end - 4) buf in
+    let take-eq : take end buf ≡ pre ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []) =
+        ap (λ m. take m buf) (sym omega) ∙ bnd.2 ∙ ap (λ m. take m buf ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) omega in
+    let len-pre : length pre ≡ end - 4 =
+        length-take (end - 4) buf ∙ grind (bnd.1, gt4) in
+    let pre-no-eq : take (end - 1) buf ≡ pre ++ (13 ∷ 10 ∷ 13 ∷ []) =
+        let t1 : take (end - 1) (take end buf) ≡ take (end - 1) buf = take-take (end - 1) end buf (omega (gt4)) in
+        sym t1
+          ∙ ap (take (end - 1)) take-eq
+          ∙ ap (λ m. take m (pre ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) (omega (len-pre, gt4))
+          ∙ take-snoc-drop-last pre in
+    let no-b : has_no_crlf_crlf (pre ++ (13 ∷ 10 ∷ 13 ∷ [])) ≡ true =
+        subst (λ zs. has_no_crlf_crlf zs ≡ true) pre-no-eq
+          (ap (λ m. has_no_crlf_crlf (take m buf)) omega ∙ bnd.3) in
+    subst (λ zs. is_head_end_lines end (split_line_spans zs) ≡ true) (sym take-eq)
+      (go-start pre (omega (len-pre, gt4)) no-b (omega (len-pre, gt4)))
+  where
+    go-start : (p : List ℕ) → 0 < length p
+        → has_no_crlf_crlf (p ++ (13 ∷ 10 ∷ 13 ∷ [])) ≡ true
+        → end ≡ length p + 4
+        → is_head_end_lines end (split_line_spans_from 0 0 (p ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) ≡ true
+    go-start [] gt0 _ _ = absurd (omega gt0)
+    go-start (x ∷ []) _ _ end-eq = grind (end-eq)
+    go-start (x ∷ y ∷ rest) _ no-b end-eq =
+        let cases : ((eqb x 13 && eqb y 10) ≡ true) ⊎ ((eqb x 13 && eqb y 10) ≡ false) = grind in
+        elim cases [
+          inl crlf ↦
+            let tail-no : has_no_crlf_crlf (rest ++ (13 ∷ 10 ∷ 13 ∷ [])) ≡ true =
+                has-no-drop2 (rest ++ (13 ∷ 10 ∷ 13 ∷ [])) (grind (crlf, no-b)) in
+            let tail-ns : not_starts_crlf (rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) ≡ true =
+                no-crlf-after-crlf x y rest crlf no-b in
+            let h = split_line_spans_from-after-crlf rest 2 2 omega tail-no (inr tail-ns) in
+            let idx : 2 + length rest + 2 ≡ end - 2 = omega (end-eq) in
+            grind (crlf, idx, h)
+        | inr other ↦
+            let tail-no : has_no_crlf_crlf ((y ∷ rest) ++ (13 ∷ 10 ∷ 13 ∷ [])) ≡ true =
+                has-no-drop1 (y ∷ rest ++ (13 ∷ 10 ∷ 13 ∷ [])) no-b in
+            let h = split_line_spans_from-after-crlf (y ∷ rest) 0 1 omega tail-no (inl omega) in
+            let idx : 1 + length (y ∷ rest) + 2 ≡ end - 2 = omega (end-eq) in
+            let eq-s : split_line_spans_from 0 0 (x ∷ y ∷ rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))
+                     ≡ split_line_spans_from 0 1 (y ∷ rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) = grind (other) in
+            let h2 : ends_with_empty_at (end - 2) (split_line_spans_from 0 1 (y ∷ rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) ≡ true =
+                subst (λ sp. ends_with_empty_at sp (split_line_spans_from 0 1 (y ∷ rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) ≡ true) idx h in
+            let ge2 = split_line_spans_from-len-ge2 (y ∷ rest) 0 1 in
+            subst (λ ls. is_head_end_lines end ls ≡ true) (sym eq-s)
+              (nonempty-is-head-end (split_line_spans_from 0 1 (y ∷ rest ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ []))) ge2 h2)
+        ]
+      where
+        has-no-drop1 : (zs : List ℕ) → has_no_crlf_crlf (x ∷ zs) ≡ true → has_no_crlf_crlf zs ≡ true
+        has-no-drop1 [] _ = refl
+        has-no-drop1 (_ ∷ []) _ = refl
+        has-no-drop1 (_ ∷ _ ∷ []) _ = refl
+        has-no-drop1 (_ ∷ _ ∷ _ ∷ _) ok = grind (ok)
+
+        has-no-drop2 : (zs : List ℕ) → has_no_crlf_crlf (x ∷ y ∷ zs) ≡ true → has_no_crlf_crlf zs ≡ true
+        has-no-drop2 [] _ = refl
+        has-no-drop2 (_ ∷ []) _ = refl
+        has-no-drop2 (_ ∷ _ ∷ []) _ = refl
+        has-no-drop2 (_ ∷ _ ∷ _) ok = grind (ok)
+
+        no-crlf-after-crlf : (a0 b0 : ℕ) (rs : List ℕ)
+            → (eqb a0 13 && eqb b0 10) ≡ true
+            → has_no_crlf_crlf (a0 ∷ b0 ∷ (rs ++ (13 ∷ 10 ∷ 13 ∷ []))) ≡ true
+            → not_starts_crlf (rs ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) ≡ true
+        no-crlf-after-crlf a0 b0 [] ab ok = absurd (grind (ab, ok))
+        no-crlf-after-crlf a0 b0 (_ ∷ []) _ _ = grind
+        no-crlf-after-crlf a0 b0 (_ ∷ _ ∷ _) ab ok = grind (ab, ok)
+
+        nonempty-is-head-end : (ls : List Span) → 2 ≤ length ls
+            → ends_with_empty_at (end - 2) ls ≡ true → is_head_end_lines end ls ≡ true
+        nonempty-is-head-end [] ge2 _ = absurd (omega ge2)
+        nonempty-is-head-end (_ ∷ []) ge2 _ = absurd (omega ge2)
+        nonempty-is-head-end (_ ∷ _ ∷ _) _ ok = grind (ok)
+
+pub find_head_end_eq4_parse_head_400 : (buf : List ℕ) (max_b max_h : ℕ)
+    → find_head_end buf ≡ Some 4 → 4 ≤ max_b
+    → parse_head max_b max_h (take 4 buf) ≡ Err 400
+find_head_end_eq4_parse_head_400 buf max_b max_h eq le =
+    let bnd = find_head_end_from-bounds 0 buf 4 eq in
+    let take4 : take 4 buf ≡ 13 ∷ 10 ∷ 13 ∷ 10 ∷ [] = grind (bnd.2) in
+    let ok-len : ltb max_b 4 ≡ false = grind (le) in
+    ap (parse_head max_b max_h) take4 ∙ grind (ok-len)
+
+-- ---------------------------------------------------------------------------
+-- M3: Positive & precedence witnesses by `refl`
+-- ---------------------------------------------------------------------------
+
+-- Zero headers: `GET / HTTP/1.1\r\n\r\n` → Ok with headers ≡ []
+pub parse_head-witness-zero-headers :
+    parse_head 16384 100
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10 ∷ 13 ∷ 10 ∷ [])
+      ≡ Ok (record {
+          line = record { method = record { start = 0; end = 3 }; target = record { start = 4; end = 5 }; minor = 1 };
+          headers = []
+        })
+parse_head-witness-zero-headers = refl
+
+-- Duplicate headers preserved in order: `GET / HTTP/1.1\r\nX-A: 1\r\nX-A: 2\r\n\r\n`
+pub parse_head-witness-dup-headers :
+    parse_head 16384 100
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10
+       ∷ 88 ∷ 45 ∷ 65 ∷ 58 ∷ 32 ∷ 49 ∷ 13 ∷ 10
+       ∷ 88 ∷ 45 ∷ 65 ∷ 58 ∷ 32 ∷ 50 ∷ 13 ∷ 10
+       ∷ 13 ∷ 10 ∷ [])
+      ≡ Ok (record {
+          line = record { method = record { start = 0; end = 3 }; target = record { start = 4; end = 5 }; minor = 1 };
+          headers =
+            record { key = record { start = 16; end = 19 }; value = record { start = 21; end = 22 } }
+            ∷ record { key = record { start = 24; end = 27 }; value = record { start = 29; end = 30 } }
+            ∷ []
+        })
+parse_head-witness-dup-headers = refl
+
+-- Direct arbitrary slice with interior empty line skipped: `GET / HTTP/1.1\r\n\r\nHost: x\r\n`
+pub parse_head-witness-direct-interior-empty :
+    parse_head 16384 100
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10
+       ∷ 13 ∷ 10
+       ∷ 72 ∷ 111 ∷ 115 ∷ 116 ∷ 58 ∷ 32 ∷ 120 ∷ 13 ∷ 10 ∷ [])
+      ≡ Ok (record {
+          line = record { method = record { start = 0; end = 3 }; target = record { start = 4; end = 5 }; minor = 1 };
+          headers = record { key = record { start = 18; end = 22 }; value = record { start = 24; end = 25 } } ∷ []
+        })
+parse_head-witness-direct-interior-empty = refl
+
+-- Precedence: 431 on (max_h + 1)th header even if malformed (`max_h = 1`: `GET / HTTP/1.1\r\nA: 1\r\nbad\r\n\r\n`)
+pub parse_head-witness-431-before-400-header :
+    parse_head 16384 1
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10
+       ∷ 65 ∷ 58 ∷ 32 ∷ 49 ∷ 13 ∷ 10
+       ∷ 98 ∷ 97 ∷ 100 ∷ 13 ∷ 10
+       ∷ 13 ∷ 10 ∷ [])
+      ≡ Err 431
+parse_head-witness-431-before-400-header = refl
+
+-- Precedence: 431 on `length > max_b` before request line (`max_b = 4`, `bad!!`)
+pub parse_head-witness-431-before-400-rl :
+    parse_head 4 100 (98 ∷ 97 ∷ 100 ∷ 33 ∷ 33 ∷ []) ≡ Err 431
+parse_head-witness-431-before-400-rl = refl
+
+-- Precedence: 505 on bad version before bad header (`GET / HTTP/2.0\r\nbad\r\n\r\n`)
+pub parse_head-witness-505-before-400-header :
+    parse_head 16384 100
+      (71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 50 ∷ 46 ∷ 48 ∷ 13 ∷ 10
+       ∷ 98 ∷ 97 ∷ 100 ∷ 13 ∷ 10
+       ∷ 13 ∷ 10 ∷ [])
+      ≡ Err 505
+parse_head-witness-505-before-400-header = refl
+
+-- `find_head_end` on `\r\n\r\n` gives `Some 4`, and `parse_head` returns `Err 400`.
+pub parse_head-witness-crlfcrlf-400 :
+    (find_head_end (13 ∷ 10 ∷ 13 ∷ 10 ∷ []) ≡ Some 4)
+      × (parse_head 16384 100 (13 ∷ 10 ∷ 13 ∷ 10 ∷ []) ≡ Err 400)
+parse_head-witness-crlfcrlf-400 = (refl , refl)
+
+-- ---------------------------------------------------------------------------
+-- M5: `fixed_body_length` bounds, status classification, adequacy, precedence
+-- ---------------------------------------------------------------------------
+
+pub fixed_body_length_from-le : (head_bytes : List ℕ) (found : Option ℕ) (headers : List Pair) (limit n : ℕ)
+    → fixed_body_length_from head_bytes found headers limit ≡ Ok n
+    → n ≤ limit
+fixed_body_length_from-le _ None [] limit n eq =
+    let n0 : 0 ≡ n = grind (eq) in
+    omega (n0)
+fixed_body_length_from-le _ (Some m) [] limit n eq =
+    let cases : (leb m limit ≡ true) ⊎ (leb m limit ≡ false) = grind in
+    elim cases [
+      inl le ↦ grind (eq, le)
+    | inr gt ↦ absurd (grind (eq, gt))
+    ]
+fixed_body_length_from-le head_bytes found (p ∷ rest) limit n eq =
+    let te-cases : (span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ true)
+                 ⊎ (span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ false) = grind in
+    elim te-cases [
+      inl te ↦ absurd (grind (eq, te))
+    | inr nte ↦
+        let cl-cases : (span_equals_ignore_case head_bytes p.key content_length_bytes ≡ true)
+                     ⊎ (span_equals_ignore_case head_bytes p.key content_length_bytes ≡ false) = grind in
+        elim cl-cases [
+          inr ncl ↦ fixed_body_length_from-le head_bytes found rest limit n (grind (eq, nte, ncl))
+        | inl cl ↦
+            let vb-cases : (span_in_bounds_bool head_bytes p.value ≡ true)
+                         ⊎ (span_in_bounds_bool head_bytes p.value ≡ false) = grind in
+            elim vb-cases [
+              inr oob ↦ absurd (grind (eq, nte, cl, oob))
+            | inl inb ↦
+                step-cl found (parse_decimal_spec (cut head_bytes p.value.start p.value.end))
+                  (λ nf ok'. fixed_body_length_from-le head_bytes nf rest limit n ok')
+                  (grind (eq, nte, cl, inb))
+            ]
+        ]
+    ]
+  where
+    step-cl : (f : Option ℕ) (o : Option ℕ)
+        → ((nf : Option ℕ) → fixed_body_length_from head_bytes nf rest limit ≡ Ok n → n ≤ limit)
+        → fixed_cl_step f o (λ nf. fixed_body_length_from head_bytes nf rest limit) ≡ Ok n
+        → n ≤ limit
+    step-cl _ None _ bad = absurd (grind (bad))
+    step-cl None (Some m) ih ok = ih (Some m) ok
+    step-cl (Some prev) (Some m) ih ok =
+        let eqc : (eqb prev m ≡ true) ⊎ (eqb prev m ≡ false) = grind in
+        elim eqc [
+          inl eq-yes ↦ ih (Some m) (grind (ok, eq-yes))
+        | inr eq-no ↦ absurd (grind (ok, eq-no))
+        ]
+
+pub fixed_body_length-le : (head_bytes : List ℕ) (headers : List Pair) (limit n : ℕ)
+    → fixed_body_length head_bytes headers limit ≡ Ok n
+    → n ≤ limit
+fixed_body_length-le head_bytes headers limit n eq =
+    fixed_body_length_from-le head_bytes None headers limit n eq
+
+pub fixed_body_length_from-statuses : (head_bytes : List ℕ) (found : Option ℕ) (headers : List Pair) (limit st : ℕ)
+    → fixed_body_length_from head_bytes found headers limit ≡ Err st
+    → (st ≡ 400) ⊎ (st ≡ 413) ⊎ (st ≡ 501)
+fixed_body_length_from-statuses _ None [] _ _ eq = absurd (grind (eq))
+fixed_body_length_from-statuses _ (Some m) [] limit st eq =
+    let cases : (leb m limit ≡ true) ⊎ (leb m limit ≡ false) = grind in
+    elim cases [
+      inl le ↦ absurd (grind (eq, le))
+    | inr gt ↦ inr (inl (grind (eq, gt)))
+    ]
+fixed_body_length_from-statuses head_bytes found (p ∷ rest) limit st eq =
+    let te-cases : (span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ true)
+                 ⊎ (span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ false) = grind in
+    elim te-cases [
+      inl te ↦ inr (inr (grind (eq, te)))
+    | inr nte ↦
+        let cl-cases : (span_equals_ignore_case head_bytes p.key content_length_bytes ≡ true)
+                     ⊎ (span_equals_ignore_case head_bytes p.key content_length_bytes ≡ false) = grind in
+        elim cl-cases [
+          inr ncl ↦ fixed_body_length_from-statuses head_bytes found rest limit st (grind (eq, nte, ncl))
+        | inl cl ↦
+            let vb-cases : (span_in_bounds_bool head_bytes p.value ≡ true)
+                         ⊎ (span_in_bounds_bool head_bytes p.value ≡ false) = grind in
+            elim vb-cases [
+              inr oob ↦ inl (grind (eq, nte, cl, oob))
+            | inl inb ↦
+                step-cl found (parse_decimal_spec (cut head_bytes p.value.start p.value.end))
+                  (λ nf bad'. fixed_body_length_from-statuses head_bytes nf rest limit st bad')
+                  (grind (eq, nte, cl, inb))
+            ]
+        ]
+    ]
+  where
+    step-cl : (f : Option ℕ) (o : Option ℕ)
+        → ((nf : Option ℕ) → fixed_body_length_from head_bytes nf rest limit ≡ Err st → (st ≡ 400) ⊎ (st ≡ 413) ⊎ (st ≡ 501))
+        → fixed_cl_step f o (λ nf. fixed_body_length_from head_bytes nf rest limit) ≡ Err st
+        → (st ≡ 400) ⊎ (st ≡ 413) ⊎ (st ≡ 501)
+    step-cl _ None _ bad = inl (grind (bad))
+    step-cl None (Some m) ih bad = ih (Some m) bad
+    step-cl (Some prev) (Some m) ih bad =
+        let eqc : (eqb prev m ≡ true) ⊎ (eqb prev m ≡ false) = grind in
+        elim eqc [
+          inl eq-yes ↦ ih (Some m) (grind (bad, eq-yes))
+        | inr eq-no ↦ inl (grind (bad, eq-no))
+        ]
+
+pub fixed_body_length-statuses : (head_bytes : List ℕ) (headers : List Pair) (limit st : ℕ)
+    → fixed_body_length head_bytes headers limit ≡ Err st
+    → (st ≡ 400) ⊎ (st ≡ 413) ⊎ (st ≡ 501)
+fixed_body_length-statuses head_bytes headers limit st eq =
+    fixed_body_length_from-statuses head_bytes None headers limit st eq
+
+-- Absent CL & TE across any header list gives `Ok 0` (even when `limit == 0`).
+abbrev pub no_framing_headers : List ℕ → List Pair → Bool
+no_framing_headers _ [] = true
+no_framing_headers head_bytes (p ∷ rest) =
+    not (span_equals_ignore_case head_bytes p.key transfer_encoding_bytes)
+      && not (span_equals_ignore_case head_bytes p.key content_length_bytes)
+      && no_framing_headers head_bytes rest
+
+pub fixed_body_length-absent : (head_bytes : List ℕ) (headers : List Pair) (limit : ℕ)
+    → no_framing_headers head_bytes headers ≡ true
+    → fixed_body_length head_bytes headers limit ≡ Ok 0
+fixed_body_length-absent head_bytes headers limit h = go headers h
+  where
+    go : (hs : List Pair) → no_framing_headers head_bytes hs ≡ true
+        → fixed_body_length_from head_bytes None hs limit ≡ Ok 0
+    go [] _ = refl
+    go (p ∷ rest) ok =
+        let nte : span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ false = grind (ok) in
+        let ncl : span_equals_ignore_case head_bytes p.key content_length_bytes ≡ false = grind (ok) in
+        let r-ok : no_framing_headers head_bytes rest ≡ true = grind (ok) in
+        grind (nte, ncl, go rest r-ok)
+
+-- Limit boundary for a single valid `Content-Length` header.
+pub fixed_body_length-single-cl-boundary : (head_bytes : List ℕ) (p : Pair) (n limit : ℕ)
+    → span_equals_ignore_case head_bytes p.key transfer_encoding_bytes ≡ false
+    → span_equals_ignore_case head_bytes p.key content_length_bytes ≡ true
+    → span_in_bounds_bool head_bytes p.value ≡ true
+    → parse_decimal_spec (cut head_bytes p.value.start p.value.end) ≡ Some n
+    → (n ≤ limit → fixed_body_length head_bytes (p ∷ []) limit ≡ Ok n)
+      × (limit < n → fixed_body_length head_bytes (p ∷ []) limit ≡ Err 413)
+fixed_body_length-single-cl-boundary head_bytes p n limit nte cl inb dec =
+    (λ le. grind (nte, cl, inb, dec, le),
+     λ gt. grind (nte, cl, inb, dec, gt))
+
+-- ---------------------------------------------------------------------------
+-- M5 witnesses by `refl`
+-- ---------------------------------------------------------------------------
+
+-- Helper header-pair constructors over fixed byte buffers.
+abbrev pub m5_absent_buf : List ℕ
+-- "Host: x"
+m5_absent_buf = 72 ∷ 111 ∷ 115 ∷ 116 ∷ 58 ∷ 32 ∷ 120 ∷ []
+
+pub fixed_body_length-witness-absent-limit0 :
+    fixed_body_length m5_absent_buf
+      (record { key = record { start = 0; end = 4 }; value = record { start = 6; end = 7 } } ∷ []) 0
+      ≡ Ok 0
+fixed_body_length-witness-absent-limit0 = refl
+
+-- "Content-Length: 05\r\ncontent-length: 5"
+abbrev pub m5_agree_buf : List ℕ
+m5_agree_buf =
+    67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ 48 ∷ 53 ∷ 13 ∷ 10
+    ∷ 99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 108 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ 53 ∷ []
+
+abbrev pub m5_agree_hdrs : List Pair
+m5_agree_hdrs =
+    record { key = record { start = 0; end = 14 }; value = record { start = 16; end = 18 } }
+    ∷ record { key = record { start = 20; end = 34 }; value = record { start = 36; end = 37 } }
+    ∷ []
+
+pub fixed_body_length-witness-agreeing-ok :
+    fixed_body_length m5_agree_buf m5_agree_hdrs 5 ≡ Ok 5
+fixed_body_length-witness-agreeing-ok = refl
+
+pub fixed_body_length-witness-agreeing-413 :
+    fixed_body_length m5_agree_buf m5_agree_hdrs 4 ≡ Err 413
+fixed_body_length-witness-agreeing-413 = refl
+
+-- "Content-Length: 5\r\nContent-Length: 6"
+abbrev pub m5_conflict_buf : List ℕ
+m5_conflict_buf =
+    67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ 53 ∷ 13 ∷ 10
+    ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ 54 ∷ []
+
+abbrev pub m5_conflict_hdrs : List Pair
+m5_conflict_hdrs =
+    record { key = record { start = 0; end = 14 }; value = record { start = 16; end = 17 } }
+    ∷ record { key = record { start = 19; end = 33 }; value = record { start = 35; end = 36 } }
+    ∷ []
+
+pub fixed_body_length-witness-conflicting-400 :
+    fixed_body_length m5_conflict_buf m5_conflict_hdrs 100 ≡ Err 400
+fixed_body_length-witness-conflicting-400 = refl
+
+-- Malformed / overflow Content-Length: empty, sign (`+5`), comma-list (`5, 5`), 16-digit (`1234567890123456`)
+abbrev pub m5_cl_key : List ℕ
+m5_cl_key =
+    99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 108 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ []
+
+pub fixed_body_length-witness-malformed-empty :
+    fixed_body_length m5_cl_key
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 14 } } ∷ []) 100
+      ≡ Err 400
+fixed_body_length-witness-malformed-empty = refl
+
+pub fixed_body_length-witness-malformed-sign :
+    fixed_body_length (m5_cl_key ++ (43 ∷ 53 ∷ []))
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 16 } } ∷ []) 100
+      ≡ Err 400
+fixed_body_length-witness-malformed-sign = refl
+
+pub fixed_body_length-witness-malformed-comma :
+    fixed_body_length (m5_cl_key ++ (53 ∷ 44 ∷ 32 ∷ 53 ∷ []))
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 18 } } ∷ []) 100
+      ≡ Err 400
+fixed_body_length-witness-malformed-comma = refl
+
+pub fixed_body_length-witness-overflow-16digits :
+    fixed_body_length (m5_cl_key ++ (49 ∷ 50 ∷ 51 ∷ 52 ∷ 53 ∷ 54 ∷ 55 ∷ 56 ∷ 57 ∷ 48 ∷ 49 ∷ 50 ∷ 51 ∷ 52 ∷ 53 ∷ 54 ∷ []))
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 30 } } ∷ []) 10000000000000000
+      ≡ Err 400
+fixed_body_length-witness-overflow-16digits = refl
+
+-- Precedence: TE before malformed CL -> Err 501
+abbrev pub m5_te_key : List ℕ
+m5_te_key =
+    84 ∷ 114 ∷ 97 ∷ 110 ∷ 115 ∷ 102 ∷ 101 ∷ 114 ∷ 45 ∷ 69 ∷ 110 ∷ 99 ∷ 111 ∷ 100 ∷ 105 ∷ 110 ∷ 103 ∷ []
+
+pub fixed_body_length-witness-te-before-bad-cl :
+    fixed_body_length (m5_te_key ++ m5_cl_key ++ (97 ∷ []))
+      (record { key = record { start = 0; end = 17 }; value = record { start = 0; end = 0 } }
+       ∷ record { key = record { start = 17; end = 31 }; value = record { start = 31; end = 32 } }
+       ∷ []) 100
+      ≡ Err 501
+fixed_body_length-witness-te-before-bad-cl = refl
+
+-- Precedence: malformed CL before TE -> Err 400
+pub fixed_body_length-witness-bad-cl-before-te :
+    fixed_body_length (m5_cl_key ++ (97 ∷ []) ++ m5_te_key)
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 15 } }
+       ∷ record { key = record { start = 15; end = 32 }; value = record { start = 15; end = 15 } }
+       ∷ []) 100
+      ≡ Err 400
+fixed_body_length-witness-bad-cl-before-te = refl
+
+-- Precedence: oversize valid CL (`50`) before TE with `limit = 10` -> Err 501 (limit checked after loop!)
+pub fixed_body_length-witness-oversize-cl-before-te :
+    fixed_body_length (m5_cl_key ++ (53 ∷ 48 ∷ []) ++ m5_te_key)
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 16 } }
+       ∷ record { key = record { start = 16; end = 33 }; value = record { start = 16; end = 16 } }
+       ∷ []) 10
+      ≡ Err 501
+fixed_body_length-witness-oversize-cl-before-te = refl
+
+-- Precedence: conflicting CL (`5`, `6`) before TE -> Err 400
+pub fixed_body_length-witness-conflict-cl-before-te :
+    fixed_body_length (m5_conflict_buf ++ m5_te_key)
+      (record { key = record { start = 0; end = 14 }; value = record { start = 16; end = 17 } }
+       ∷ record { key = record { start = 19; end = 33 }; value = record { start = 35; end = 36 } }
+       ∷ record { key = record { start = 36; end = 53 }; value = record { start = 36; end = 36 } }
+       ∷ []) 100
+      ≡ Err 400
+fixed_body_length-witness-conflict-cl-before-te = refl
+
+-- Valid oversize CL (`6`) with no TE at `limit = 5` -> Err 413
+pub fixed_body_length-witness-oversize-cl-413 :
+    fixed_body_length (m5_cl_key ++ (54 ∷ []))
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 15 } } ∷ []) 5
+      ≡ Err 413
+fixed_body_length-witness-oversize-cl-413 = refl
+
+-- Limit boundary: exact `5` at `limit = 5` -> Ok 5
+pub fixed_body_length-witness-limit-exact-5 :
+    fixed_body_length (m5_cl_key ++ (53 ∷ []))
+      (record { key = record { start = 0; end = 14 }; value = record { start = 14; end = 15 } } ∷ []) 5
+      ≡ Ok 5
+fixed_body_length-witness-limit-exact-5 = refl
+
+-- OOB value span on CL -> Err 400
+pub fixed_body_length-witness-oob-value-400 :
+    fixed_body_length m5_cl_key
+      (record { key = record { start = 0; end = 14 }; value = record { start = 0; end = 15 } } ∷ []) 100
+      ≡ Err 400
+fixed_body_length-witness-oob-value-400 = refl
+
+-- OOB key span is skipped safely (returns Ok 0)
+pub fixed_body_length-witness-oob-key-skip :
+    fixed_body_length m5_cl_key
+      (record { key = record { start = 0; end = 20 }; value = record { start = 0; end = 0 } } ∷ []) 100
+      ≡ Ok 0
+fixed_body_length-witness-oob-key-skip = refl

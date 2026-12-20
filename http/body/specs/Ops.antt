@@ -1,0 +1,12 @@
+-- Shared arithmetic helpers for `cascabel_http_body` contracts and theorems.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, cond, ltb, ℕ
+
+-- The smaller of two numbers.
+abbrev pub min : ℕ → ℕ → ℕ
+min a b = cond (ltb b a) b a
+
+-- `value` moved into `[low, high]`: `low` below it, `high` above it, else itself.
+abbrev pub clamp : ℕ → ℕ → ℕ → ℕ
+clamp low high value = cond (ltb value low) low (cond (ltb high value) high value)

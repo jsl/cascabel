@@ -1,0 +1,759 @@
+-- M4: Incremental reading theorems for `find_head_end`, `parse_decimal`,
+-- chunk-partition independence, and a pure bounded request framing model.
+--
+-- Scope note: `frame_request` and `frame_chunks_from` are a pure model-level
+-- framing specification reusing `specs.find_head_end`, `specs.parse_head`, and
+-- `specs.fixed_body_length` (matching `core::fixed_body_length` and live
+-- `server/src/http.rs::body_length` fixed-length rules, modulo UTF-8 checks on
+-- header/request-line spans in `span_text`). Production socket loops currently
+-- discard trailing bytes on `Connection: close`; `frame_request-witness-pipelined`
+-- is model-level only and does not claim socket loops preserve pipelined bytes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front
+from native.List use get_elem?, length-drop, length-take, length-append, take_of_length-le, drop_of_length-le
+from native.Nat use pow-le-pow_right
+from std.List use append_assoc, append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans
+from Rattle.cascabel_core.specs use
+    cut, blank_line_at, is_blank_line_head, find_head_end_from, find_head_end,
+    is_digit, all_digits, decimal_ok, decimal, bytes_eq_ignore_case, parse_head,
+    parse_decimal_spec, fixed_body_length
+from Rattle.cascabel_core.crate.proofs.Http use length-cut, take-take, take-append-left, fixed_body_length-le
+
+-- ---------------------------------------------------------------------------
+-- List helpers for `take`, `drop`, `cut`, and `++`
+-- ---------------------------------------------------------------------------
+
+pub take-drop-append : (n : ℕ) (xs : List ℕ) → take n xs ++ drop n xs ≡ xs
+take-drop-append zero xs = refl
+take-drop-append (suc n) [] = refl
+take-drop-append (suc n) (x ∷ xs) = ap (λ ys. x ∷ ys) (take-drop-append n xs)
+
+pub take-append-exact : (p q : List ℕ) → take (length p) (p ++ q) ≡ p
+take-append-exact [] q = refl
+take-append-exact (x ∷ xs) q = ap (λ ys. x ∷ ys) (take-append-exact xs q)
+
+pub take-append-right : (p q : List ℕ) (n : ℕ) → take (length p + n) (p ++ q) ≡ p ++ take n q
+take-append-right [] q n = ap (λ m. take m q) omega
+take-append-right (x ∷ xs) q n =
+    let idx : length (x ∷ xs) + n ≡ suc (length xs + n) = omega in
+    ap (λ m. take m (x ∷ (xs ++ q))) idx ∙ ap (λ ys. x ∷ ys) (take-append-right xs q n)
+
+pub drop-append-left : (p q : List ℕ) (n : ℕ) → n ≤ length p → drop n (p ++ q) ≡ drop n p ++ q
+drop-append-left [] q zero _ = refl
+drop-append-left [] q (suc n) h = absurd (omega h)
+drop-append-left (x ∷ xs) q zero _ = refl
+drop-append-left (x ∷ xs) q (suc n) h = drop-append-left xs q n (omega h)
+
+pub drop-append-right : (p q : List ℕ) (n : ℕ) → drop (length p + n) (p ++ q) ≡ drop n q
+drop-append-right [] q n = ap (λ m. drop m q) omega
+drop-append-right (x ∷ xs) q n =
+    let idx : length (x ∷ xs) + n ≡ suc (length xs + n) = omega in
+    ap (λ m. drop m (x ∷ (xs ++ q))) idx ∙ drop-append-right xs q n
+
+pub cut-append-left : (p q : List ℕ) (a b : ℕ) → b ≤ length p → cut (p ++ q) a b ≡ cut p a b
+cut-append-left p q a b le = ap (drop a) (take-append-left p q b le)
+
+pub cut-append-right : (p q : List ℕ) (a b : ℕ) → length p ≤ a → a ≤ b
+    → cut (p ++ q) a b ≡ cut q (a - length p) (b - length p)
+cut-append-right p q a b pa ab =
+    let eq-a : a ≡ length p + (a - length p) = omega (pa) in
+    let eq-b : b ≡ length p + (b - length p) = omega (pa, ab) in
+    ap (λ m. drop a (take m (p ++ q))) eq-b
+      ∙ ap (drop a) (take-append-right p q (b - length p))
+      ∙ ap (λ m. drop m (p ++ take (b - length p) q)) eq-a
+      ∙ drop-append-right p (take (b - length p) q) (a - length p)
+
+-- ---------------------------------------------------------------------------
+-- 1. `find_head_end`: earliest complete head & none-has-no-blank
+-- ---------------------------------------------------------------------------
+
+pub find_head_end_from-earliest : (k : ℕ) (ys : List ℕ) (end : ℕ)
+    → find_head_end_from k ys ≡ Some end
+    → (k + 4 ≤ end) × (end ≤ k + length ys)
+      × blank_line_at ys (end - k - 4)
+      × ((j : ℕ) → j + 4 < end - k → blank_line_at ys j → ⊥)
+find_head_end_from-earliest k [] _ eq = absurd (grind (eq))
+find_head_end_from-earliest k (_ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-earliest k (_ ∷ _ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-earliest k (_ ∷ _ ∷ _ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-earliest k (a ∷ b ∷ c ∷ d ∷ rest) end eq =
+    let cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+    elim cases [
+      inl hit ↦
+        let end-eq : k + 4 ≡ end = grind (eq, hit) in
+        let d0 : end - k - 4 ≡ 0 = omega (end-eq) in
+        let bl : blank_line_at (a ∷ b ∷ c ∷ d ∷ rest) 0 =
+            (grind (hit) , grind (hit) , grind (hit) , grind (hit)) in
+        (omega (end-eq), omega (end-eq),
+         subst (blank_line_at (a ∷ b ∷ c ∷ d ∷ rest)) (sym d0) bl,
+         λ j lt _. absurd (omega (end-eq, lt)))
+    | inr miss ↦
+        let eq' : find_head_end_from (suc k) (b ∷ c ∷ d ∷ rest) ≡ Some end = grind (eq, miss) in
+        let ih = find_head_end_from-earliest (suc k) (b ∷ c ∷ d ∷ rest) end eq' in
+        let s : ℕ = end - suc k - 4 in
+        let idx : end - k - 4 ≡ suc s = omega (ih.0) in
+        let e0 : suc s ≡ suc s = omega in
+        let e1 : suc s + 1 ≡ suc (s + 1) = omega in
+        let e2 : suc s + 2 ≡ suc (s + 2) = omega in
+        let e3 : suc s + 3 ≡ suc (s + 3) = omega in
+        let bl-shift : blank_line_at (a ∷ b ∷ c ∷ d ∷ rest) (suc s) =
+            (ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e0 ∙ ih.2.0,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e1 ∙ ih.2.1,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e2 ∙ ih.2.2,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e3 ∙ ih.2.3) in
+        let early : (j : ℕ) → j + 4 < end - k → blank_line_at (a ∷ b ∷ c ∷ d ∷ rest) j → ⊥ =
+            λ j lt bl. early-go j lt bl ih.3 miss in
+        (omega (ih.0), omega (ih.1),
+         subst (blank_line_at (a ∷ b ∷ c ∷ d ∷ rest)) (sym idx) bl-shift,
+         early)
+    ]
+  where
+    early-go : (j : ℕ) → j + 4 < end - k → blank_line_at (a ∷ b ∷ c ∷ d ∷ rest) j
+        → ((j' : ℕ) → j' + 4 < end - suc k → blank_line_at (b ∷ c ∷ d ∷ rest) j' → ⊥)
+        → is_blank_line_head a b c d ≡ false
+        → ⊥
+    early-go zero _ bl _ miss =
+        absurd (grind (miss, bl.0, bl.1, bl.2, bl.3))
+    early-go (suc j') lt bl ih-early _ =
+        let e1 : suc (j' + 1) ≡ suc j' + 1 = omega in
+        let e2 : suc (j' + 2) ≡ suc j' + 2 = omega in
+        let e3 : suc (j' + 3) ≡ suc j' + 3 = omega in
+        let bl' : blank_line_at (b ∷ c ∷ d ∷ rest) j' =
+            (bl.0,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e1 ∙ bl.1,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e2 ∙ bl.2,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e3 ∙ bl.3) in
+        ih-early j' (omega (lt)) bl'
+
+pub find_head_end-earliest : (buf : List ℕ) (end : ℕ)
+    → find_head_end buf ≡ Some end
+    → (4 ≤ end) × (end ≤ length buf)
+      × blank_line_at buf (end - 4)
+      × ((j : ℕ) → j + 4 < end → blank_line_at buf j → ⊥)
+find_head_end-earliest buf end eq =
+    let h = find_head_end_from-earliest 0 buf end eq in
+    let idx : end - 0 - 4 ≡ end - 4 = omega in
+    (omega (h.0), omega (h.1),
+     subst (blank_line_at buf) idx h.2,
+     λ j lt bl. h.3 j (omega (lt)) bl)
+
+pub find_head_end_from-none-no-blank : (k : ℕ) (ys : List ℕ)
+    → find_head_end_from k ys ≡ None
+    → (j : ℕ) → blank_line_at ys j → ⊥
+find_head_end_from-none-no-blank _ [] _ _ bl = absurd (grind (bl.0))
+find_head_end_from-none-no-blank _ (_ ∷ []) _ _ bl = absurd (grind (bl.1))
+find_head_end_from-none-no-blank _ (_ ∷ _ ∷ []) _ _ bl = absurd (grind (bl.2))
+find_head_end_from-none-no-blank _ (_ ∷ _ ∷ _ ∷ []) _ _ bl = absurd (grind (bl.3))
+find_head_end_from-none-no-blank k (a ∷ b ∷ c ∷ d ∷ rest) eq j bl =
+    let cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+    elim cases [
+      inl hit ↦ absurd (grind (eq, hit))
+    | inr miss ↦
+        let eq' : find_head_end_from (suc k) (b ∷ c ∷ d ∷ rest) ≡ None = grind (eq, miss) in
+        go j bl miss (λ j'. find_head_end_from-none-no-blank (suc k) (b ∷ c ∷ d ∷ rest) eq' j')
+    ]
+  where
+    go : (idx : ℕ) → blank_line_at (a ∷ b ∷ c ∷ d ∷ rest) idx
+        → is_blank_line_head a b c d ≡ false
+        → ((j' : ℕ) → blank_line_at (b ∷ c ∷ d ∷ rest) j' → ⊥)
+        → ⊥
+    go zero bl0 miss _ = absurd (grind (miss, bl0.0, bl0.1, bl0.2, bl0.3))
+    go (suc j') bls _ ih =
+        let e1 : suc (j' + 1) ≡ suc j' + 1 = omega in
+        let e2 : suc (j' + 2) ≡ suc j' + 2 = omega in
+        let e3 : suc (j' + 3) ≡ suc j' + 3 = omega in
+        let bl' : blank_line_at (b ∷ c ∷ d ∷ rest) j' =
+            (bls.0,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e1 ∙ bls.1,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e2 ∙ bls.2,
+             ap (λ m. get_elem? (a ∷ b ∷ c ∷ d ∷ rest) m) e3 ∙ bls.3) in
+        ih j' bl'
+
+pub find_head_end-none-no-blank : (buf : List ℕ)
+    → find_head_end buf ≡ None
+    → (j : ℕ) → blank_line_at buf j → ⊥
+find_head_end-none-no-blank buf eq = find_head_end_from-none-no-blank 0 buf eq
+
+-- ---------------------------------------------------------------------------
+-- 2. Stability under suffix extension
+-- ---------------------------------------------------------------------------
+
+pub find_head_end_from-suffix-stable : (k : ℕ) (ys more : List ℕ) (end : ℕ)
+    → find_head_end_from k ys ≡ Some end
+    → find_head_end_from k (ys ++ more) ≡ Some end
+find_head_end_from-suffix-stable k [] _ _ eq = absurd (grind (eq))
+find_head_end_from-suffix-stable k (_ ∷ []) _ _ eq = absurd (grind (eq))
+find_head_end_from-suffix-stable k (_ ∷ _ ∷ []) _ _ eq = absurd (grind (eq))
+find_head_end_from-suffix-stable k (_ ∷ _ ∷ _ ∷ []) _ _ eq = absurd (grind (eq))
+find_head_end_from-suffix-stable k (a ∷ b ∷ c ∷ d ∷ rest) more end eq =
+    let cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+    elim cases [
+      inl hit ↦ grind (eq, hit)
+    | inr miss ↦
+        let ih = find_head_end_from-suffix-stable (suc k) (b ∷ c ∷ d ∷ rest) more end (grind (eq, miss)) in
+        grind (miss, ih)
+    ]
+
+pub find_head_end-suffix-stable : (buf more : List ℕ) (end : ℕ)
+    → find_head_end buf ≡ Some end
+    → find_head_end (buf ++ more) ≡ Some end
+find_head_end-suffix-stable buf more end eq = find_head_end_from-suffix-stable 0 buf more end eq
+
+pub find_head_end-none-append-gt : (buf more : List ℕ) (end : ℕ)
+    → find_head_end buf ≡ None
+    → find_head_end (buf ++ more) ≡ Some end
+    → length buf < end
+find_head_end-none-append-gt buf more end none-eq some-eq =
+    let cases : (length buf < end) ⊎ (end ≤ length buf) = omega in
+    elim cases [
+      inl lt ↦ lt
+    | inr le ↦
+        let e = find_head_end-earliest (buf ++ more) end some-eq in
+        let bl = e.2 in
+        let bl-buf : blank_line_at buf (end - 4) =
+            (sym (at_front buf more (end - 4) (omega (e.0, le))) ∙ bl.0,
+             sym (at_front buf more (end - 4 + 1) (omega (e.0, le))) ∙ bl.1,
+             sym (at_front buf more (end - 4 + 2) (omega (e.0, le))) ∙ bl.2,
+             sym (at_front buf more (end - 4 + 3) (omega (e.0, le))) ∙ bl.3) in
+        absurd (find_head_end-none-no-blank buf none-eq (end - 4) bl-buf)
+    ]
+
+-- ---------------------------------------------------------------------------
+-- 3. Minimal prefix completion
+-- ---------------------------------------------------------------------------
+
+pub find_head_end_from-prefix-complete : (k : ℕ) (ys : List ℕ) (end : ℕ)
+    → find_head_end_from k ys ≡ Some end
+    → find_head_end_from k (take (end - k) ys) ≡ Some end
+find_head_end_from-prefix-complete k [] _ eq = absurd (grind (eq))
+find_head_end_from-prefix-complete k (_ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-prefix-complete k (_ ∷ _ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-prefix-complete k (_ ∷ _ ∷ _ ∷ []) _ eq = absurd (grind (eq))
+find_head_end_from-prefix-complete k (a ∷ b ∷ c ∷ d ∷ rest) end eq =
+    let cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+    elim cases [
+      inl hit ↦
+        let end-eq : k + 4 ≡ end = grind (eq, hit) in
+        let d4 : end - k ≡ 4 = omega (end-eq) in
+        ap (λ m. find_head_end_from k (take m (a ∷ b ∷ c ∷ d ∷ rest))) d4 ∙ grind (hit, end-eq)
+    | inr miss ↦
+        let eq' : find_head_end_from (suc k) (b ∷ c ∷ d ∷ rest) ≡ Some end = grind (eq, miss) in
+        let ih = find_head_end_from-prefix-complete (suc k) (b ∷ c ∷ d ∷ rest) end eq' in
+        let k4 : k + 4 ≤ end = (find_head_end_from-earliest k (a ∷ b ∷ c ∷ d ∷ rest) end eq).0 in
+        let m4 : end - k ≡ suc (suc (suc (suc (end - k - 4)))) = omega (k4) in
+        let m3 : end - suc k ≡ suc (suc (suc (end - k - 4))) = omega (k4) in
+        let teq : take (end - k) (a ∷ b ∷ c ∷ d ∷ rest)
+                ≡ a ∷ b ∷ c ∷ d ∷ take (end - k - 4) rest =
+            ap (λ m. take m (a ∷ b ∷ c ∷ d ∷ rest)) m4 in
+        let teq' : take (end - suc k) (b ∷ c ∷ d ∷ rest)
+                 ≡ b ∷ c ∷ d ∷ take (end - k - 4) rest =
+            ap (λ m. take m (b ∷ c ∷ d ∷ rest)) m3 in
+        let ih' = subst (λ zs. find_head_end_from (suc k) zs ≡ Some end) teq' ih in
+        ap (find_head_end_from k) teq ∙ grind (miss, ih')
+    ]
+
+pub find_head_end-prefix-complete : (buf : List ℕ) (end : ℕ)
+    → find_head_end buf ≡ Some end
+    → find_head_end (take end buf) ≡ Some end
+find_head_end-prefix-complete buf end eq =
+    let h = find_head_end_from-prefix-complete 0 buf end eq in
+    let idx : end ≡ end - 0 = omega in
+    ap (λ m. find_head_end_from 0 (take m buf)) idx ∙ h
+
+pub find_head_end_from-short-none : (k : ℕ) (ys : List ℕ) → length ys < 4 → find_head_end_from k ys ≡ None
+find_head_end_from-short-none _ [] _ = refl
+find_head_end_from-short-none _ (_ ∷ []) _ = refl
+find_head_end_from-short-none _ (_ ∷ _ ∷ []) _ = refl
+find_head_end_from-short-none _ (_ ∷ _ ∷ _ ∷ []) _ = refl
+find_head_end_from-short-none _ (_ ∷ _ ∷ _ ∷ _ ∷ _) h = absurd (omega h)
+
+pub find_head_end_from-strict-prefix-none : (k : ℕ) (ys : List ℕ) (end m : ℕ)
+    → find_head_end_from k ys ≡ Some end → m < end - k
+    → find_head_end_from k (take m ys) ≡ None
+find_head_end_from-strict-prefix-none k [] _ _ eq _ = absurd (grind (eq))
+find_head_end_from-strict-prefix-none k (_ ∷ []) _ _ eq _ = absurd (grind (eq))
+find_head_end_from-strict-prefix-none k (_ ∷ _ ∷ []) _ _ eq _ = absurd (grind (eq))
+find_head_end_from-strict-prefix-none k (_ ∷ _ ∷ _ ∷ []) _ _ eq _ = absurd (grind (eq))
+find_head_end_from-strict-prefix-none k (a ∷ b ∷ c ∷ d ∷ rest) end m eq lt =
+    let m-cases : (m < 4) ⊎ (4 ≤ m) = omega in
+    elim m-cases [
+      inl mlt ↦
+        find_head_end_from-short-none k (take m (a ∷ b ∷ c ∷ d ∷ rest))
+          (omega (length-take m (a ∷ b ∷ c ∷ d ∷ rest), mlt))
+    | inr mge ↦
+        let cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+        elim cases [
+          inl hit ↦
+            let end-eq : k + 4 ≡ end = grind (eq, hit) in
+            absurd (omega (end-eq, lt, mge))
+        | inr miss ↦
+            let eq' : find_head_end_from (suc k) (b ∷ c ∷ d ∷ rest) ≡ Some end = grind (eq, miss) in
+            let ih = find_head_end_from-strict-prefix-none (suc k) (b ∷ c ∷ d ∷ rest) end (m - 1) eq' (omega (lt, mge)) in
+            let m4 : m ≡ suc (suc (suc (suc (m - 4)))) = omega (mge) in
+            let m3 : m - 1 ≡ suc (suc (suc (m - 4))) = omega (mge) in
+            let teq : take m (a ∷ b ∷ c ∷ d ∷ rest) ≡ a ∷ b ∷ c ∷ d ∷ take (m - 4) rest =
+                ap (λ n. take n (a ∷ b ∷ c ∷ d ∷ rest)) m4 in
+            let teq' : take (m - 1) (b ∷ c ∷ d ∷ rest) ≡ b ∷ c ∷ d ∷ take (m - 4) rest =
+                ap (λ n. take n (b ∷ c ∷ d ∷ rest)) m3 in
+            let ih' = subst (λ zs. find_head_end_from (suc k) zs ≡ None) teq' ih in
+            ap (find_head_end_from k) teq ∙ grind (miss, ih')
+        ]
+    ]
+
+pub find_head_end-strict-prefix-none : (buf : List ℕ) (end m : ℕ)
+    → find_head_end buf ≡ Some end → m < end
+    → find_head_end (take m buf) ≡ None
+find_head_end-strict-prefix-none buf end m eq lt =
+    find_head_end_from-strict-prefix-none 0 buf end m eq (omega (lt))
+
+-- ---------------------------------------------------------------------------
+-- 4. Partition independence for the pure incremental head scanner
+-- ---------------------------------------------------------------------------
+
+abbrev pub concat_chunks : List (List ℕ) → List ℕ
+concat_chunks [] = []
+concat_chunks (c ∷ rest) = c ++ concat_chunks rest
+
+abbrev pub scan_head_step : Option ℕ → Option ℕ → Option ℕ
+scan_head_step (Some end) _ = Some end
+scan_head_step None next = next
+
+abbrev pub scan_head_chunks_from : List ℕ → List (List ℕ) → Option ℕ
+scan_head_chunks_from acc [] = find_head_end acc
+scan_head_chunks_from acc (c ∷ rest) =
+    scan_head_step (find_head_end acc) (scan_head_chunks_from (acc ++ c) rest)
+
+pub scan_head_chunks_from-eq : (acc : List ℕ) (chunks : List (List ℕ))
+    → scan_head_chunks_from acc chunks ≡ find_head_end (acc ++ concat_chunks chunks)
+scan_head_chunks_from-eq acc [] = ap find_head_end (sym (append-nil acc))
+scan_head_chunks_from-eq acc (c ∷ rest) =
+    go (find_head_end acc) refl (scan_head_chunks_from-eq (acc ++ c) rest)
+  where
+    go : (o : Option ℕ) → find_head_end acc ≡ o
+        → scan_head_chunks_from (acc ++ c) rest ≡ find_head_end ((acc ++ c) ++ concat_chunks rest)
+        → scan_head_step o (scan_head_chunks_from (acc ++ c) rest)
+            ≡ find_head_end (acc ++ (c ++ concat_chunks rest))
+    go (Some end) feq _ =
+        sym (find_head_end-suffix-stable acc (c ++ concat_chunks rest) end feq)
+    go None _ ih =
+        ih ∙ ap find_head_end (append_assoc acc c (concat_chunks rest))
+
+pub scan_head_chunks-partition-independent : (chunks : List (List ℕ))
+    → scan_head_chunks_from [] chunks ≡ find_head_end (concat_chunks chunks)
+scan_head_chunks-partition-independent chunks = scan_head_chunks_from-eq [] chunks
+
+pub scan_head_chunks-eq-concat : (c1 c2 : List (List ℕ))
+    → concat_chunks c1 ≡ concat_chunks c2
+    → scan_head_chunks_from [] c1 ≡ scan_head_chunks_from [] c2
+scan_head_chunks-eq-concat c1 c2 eq =
+    scan_head_chunks-partition-independent c1
+      ∙ ap find_head_end eq
+      ∙ sym (scan_head_chunks-partition-independent c2)
+
+-- ---------------------------------------------------------------------------
+-- 5. `parse_decimal` exact spec & overflow bound + bounded framing model
+-- ---------------------------------------------------------------------------
+
+pub decimal-lt-pow10 : (acc : ℕ) (xs : List ℕ)
+    → all_digits xs ≡ true
+    → decimal acc xs < (acc + 1) * (10 ^ length xs)
+decimal-lt-pow10 acc [] _ = omega
+decimal-lt-pow10 acc (b ∷ rest) ok =
+    let b-dig : is_digit b ≡ true = grind (ok) in
+    let b-le : b - 48 ≤ 9 = grind (b-dig) in
+    let r-ok : all_digits rest ≡ true = grind (ok) in
+    let ih = decimal-lt-pow10 (acc * 10 + (b - 48)) rest r-ok in
+    let step : (acc * 10 + (b - 48) + 1) * (10 ^ length rest)
+             ≤ ((acc + 1) * 10) * (10 ^ length rest) =
+        grind (b-le) in
+    let assoc : ((acc + 1) * 10) * (10 ^ length rest)
+              ≡ (acc + 1) * (10 ^ suc (length rest)) =
+        grind in
+    omega (ih, step, assoc)
+
+pub decimal_ok-lt-10e15 : (xs : List ℕ)
+    → decimal_ok xs ≡ true
+    → decimal 0 xs < 1000000000000000
+decimal_ok-lt-10e15 xs ok =
+    let le15 : length xs ≤ 15 = grind (ok) in
+    let dig : all_digits xs ≡ true = grind (ok) in
+    let lt = decimal-lt-pow10 0 xs dig in
+    let p : 10 ^ length xs ≤ 10 ^ 15 = pow-le-pow_right {n = 10} omega {i = length xs} {j = 15} le15 in
+    omega (lt, p)
+
+-- Any result satisfying `core::parse_decimal`'s exact contract equals `parse_decimal_spec`.
+pub parse_decimal-agrees : (xs : List ℕ) (r : Option ℕ)
+    → ((n : ℕ) → r ≡ Some n → n ≡ decimal 0 xs)
+    → (r ≡ None ↔ decimal_ok xs ≡ false)
+    → r ≡ parse_decimal_spec xs
+parse_decimal-agrees xs None _ iff =
+    let bad : decimal_ok xs ≡ false = iff.0 refl in
+    grind (bad)
+parse_decimal-agrees xs (Some n) val-eq iff =
+    let n-eq : n ≡ decimal 0 xs = val-eq n refl in
+    let cases : (decimal_ok xs ≡ true) ⊎ (decimal_ok xs ≡ false) = grind in
+    elim cases [
+      inl ok ↦ grind (ok, n-eq)
+    | inr bad ↦ absurd (grind (iff.1 bad))
+    ]
+
+pub data FrameOutcome : Type 0 where
+  Incomplete : FrameOutcome
+  Refused : (status : ℕ) → FrameOutcome
+  Complete : (head : HeadSpans) (body : List ℕ) (consumed : List ℕ) (suffix : List ℕ) → FrameOutcome
+
+abbrev pub frame_with_body_len : List ℕ → ℕ → ℕ → HeadSpans → Result ℕ ℕ → FrameOutcome
+frame_with_body_len _ _ _ _ (Err st) = FrameOutcome.Refused st
+frame_with_body_len buf end limit hs (Ok body_len) =
+    cond (ltb (length buf) (end + body_len))
+      FrameOutcome.Incomplete
+      (FrameOutcome.Complete hs
+        (cut buf end (end + body_len))
+        (take (end + body_len) buf)
+        (drop (end + body_len) buf))
+
+abbrev pub frame_with_head : List ℕ → ℕ → ℕ → Result HeadSpans ℕ → FrameOutcome
+frame_with_head _ _ _ (Err st) = FrameOutcome.Refused st
+frame_with_head buf end limit (Ok hs) =
+    frame_with_body_len buf end limit hs
+      (fixed_body_length (take end buf) hs.headers limit)
+
+abbrev pub frame_at : ℕ → ℕ → ℕ → List ℕ → Option ℕ → FrameOutcome
+frame_at max_b _ _ buf None =
+    cond (ltb max_b (length buf)) (FrameOutcome.Refused 431) FrameOutcome.Incomplete
+frame_at max_b max_h limit buf (Some end) =
+    frame_with_head buf end limit (parse_head max_b max_h (take end buf))
+
+abbrev pub frame_request : ℕ → ℕ → ℕ → List ℕ → FrameOutcome
+frame_request max_b max_h limit buf =
+    frame_at max_b max_h limit buf (find_head_end buf)
+
+-- 5a. Conservation
+pub record FrameConservation (max_b limit : ℕ) (buf : List ℕ) (body consumed suffix : List ℕ) : Type 0 where
+  end : ℕ
+  head_end_eq : find_head_end buf ≡ Some end
+  end_le_max : end ≤ max_b
+  body_le_limit : length body ≤ limit
+  consumed_eq : consumed ≡ take (end + length body) buf
+  suffix_eq : suffix ≡ drop (end + length body) buf
+  reconstruct : consumed ++ suffix ≡ buf
+  consumed_len : length consumed ≡ end + length body
+  head_plus_body : take end buf ++ body ≡ consumed
+
+pub frame_request-conservation : (max_b max_h limit : ℕ) (buf : List ℕ)
+    (hs : HeadSpans) (body consumed suffix : List ℕ)
+    → frame_request max_b max_h limit buf ≡ FrameOutcome.Complete hs body consumed suffix
+    → FrameConservation max_b limit buf body consumed suffix
+frame_request-conservation max_b max_h limit buf hs body consumed suffix eq =
+    go-opt (find_head_end buf) refl eq
+  where
+    go-body : (end : ℕ) → find_head_end buf ≡ Some end
+        → (hs' : HeadSpans) → parse_head max_b max_h (take end buf) ≡ Ok hs'
+        → (rb : Result ℕ ℕ) → fixed_body_length (take end buf) hs'.headers limit ≡ rb
+        → frame_with_body_len buf end limit hs' rb ≡ FrameOutcome.Complete hs body consumed suffix
+        → FrameConservation max_b limit buf body consumed suffix
+    go-body _ _ _ _ (Err _) _ bad = absurd (grind (bad))
+    go-body end feq hs' ph-eq (Ok bl) rb-eq ok-b =
+        let len-cases : (ltb (length buf) (end + bl) ≡ true)
+                      ⊎ (ltb (length buf) (end + bl) ≡ false) = grind in
+        elim len-cases [
+          inl short ↦ absurd (grind (ok-b, short))
+        | inr enough ↦
+            let ge : end + bl ≤ length buf = grind (enough) in
+            let body-eq : cut buf end (end + bl) ≡ body = grind (ok-b, enough) in
+            let cons-eq : take (end + bl) buf ≡ consumed = grind (ok-b, enough) in
+            let suff-eq : drop (end + bl) buf ≡ suffix = grind (ok-b, enough) in
+            let bl-len : length body ≡ bl =
+                ap length (sym body-eq) ∙ length-cut buf end (end + bl) ge ∙ omega in
+            let e-bnd = find_head_end-earliest buf end feq in
+            let end-le-buf : end ≤ length buf = e-bnd.1 in
+            let end-le-max : end ≤ max_b =
+                let over-cases : (ltb max_b (length (take end buf)) ≡ true)
+                               ⊎ (ltb max_b (length (take end buf)) ≡ false) = grind in
+                elim over-cases [
+                  inl over ↦ absurd (grind (ph-eq, over))
+                | inr ok ↦
+                    let lt-take : length (take end buf) ≡ end =
+                        length-take end buf ∙ grind (end-le-buf) in
+                    grind (ok, lt-take)
+                ] in
+            let bl-le : bl ≤ limit = fixed_body_length-le (take end buf) hs'.headers limit bl rb-eq in
+            let hb : take end buf ++ cut buf end (end + bl) ≡ take (end + bl) buf =
+                let eq-tk : take (end + bl) buf ≡ take end (take (end + bl) buf) ++ drop end (take (end + bl) buf) =
+                    sym (take-drop-append end (take (end + bl) buf)) in
+                let tt : take end (take (end + bl) buf) ≡ take end buf =
+                    take-take end (end + bl) buf omega in
+                sym (ap (λ xs. xs ++ cut buf end (end + bl)) tt) ∙ sym eq-tk in
+            record {
+              end = end;
+              head_end_eq = feq;
+              end_le_max = end-le-max;
+              body_le_limit = omega (bl-len, bl-le);
+              consumed_eq = sym cons-eq ∙ ap (λ m. take m buf) (sym (ap (λ x. end + x) bl-len));
+              suffix_eq = sym suff-eq ∙ ap (λ m. drop m buf) (sym (ap (λ x. end + x) bl-len));
+              reconstruct = ap (λ xs. xs ++ suffix) (sym cons-eq)
+                ∙ ap (λ ys. take (end + bl) buf ++ ys) (sym suff-eq)
+                ∙ take-drop-append (end + bl) buf;
+              consumed_len = ap length (sym cons-eq) ∙ length-take (end + bl) buf ∙ grind (ge, bl-len);
+              head_plus_body = ap (λ xs. take end buf ++ xs) (sym body-eq) ∙ hb ∙ cons-eq;
+            }
+        ]
+
+    go-head : (end : ℕ) → find_head_end buf ≡ Some end
+        → (rh : Result HeadSpans ℕ) → parse_head max_b max_h (take end buf) ≡ rh
+        → frame_with_head buf end limit rh ≡ FrameOutcome.Complete hs body consumed suffix
+        → FrameConservation max_b limit buf body consumed suffix
+    go-head _ _ (Err _) _ bad = absurd (grind (bad))
+    go-head end feq (Ok hs') ph-eq ok-h =
+        go-body end feq hs' ph-eq (fixed_body_length (take end buf) hs'.headers limit) refl ok-h
+
+    go-opt : (o : Option ℕ) → find_head_end buf ≡ o
+        → frame_at max_b max_h limit buf o ≡ FrameOutcome.Complete hs body consumed suffix
+        → FrameConservation max_b limit buf body consumed suffix
+    go-opt None _ bad =
+        let cases : (ltb max_b (length buf) ≡ true) ⊎ (ltb max_b (length buf) ≡ false) = grind in
+        elim cases [
+          inl over ↦ absurd (grind (bad, over))
+        | inr under ↦ absurd (grind (bad, under))
+        ]
+    go-opt (Some end) feq ok-at =
+        go-head end feq (parse_head max_b max_h (take end buf)) refl ok-at
+
+-- 5b. Complete suffix stability
+pub frame_request-suffix-stable : (max_b max_h limit : ℕ) (buf more : List ℕ)
+    (hs : HeadSpans) (body consumed suffix : List ℕ)
+    → frame_request max_b max_h limit buf ≡ FrameOutcome.Complete hs body consumed suffix
+    → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Complete hs body consumed (suffix ++ more)
+frame_request-suffix-stable max_b max_h limit buf more hs body consumed suffix eq =
+    go-opt (find_head_end buf) refl eq
+  where
+    go-body : (end : ℕ) → find_head_end buf ≡ Some end
+        → (hs' : HeadSpans) → parse_head max_b max_h (take end buf) ≡ Ok hs'
+        → (rb : Result ℕ ℕ) → fixed_body_length (take end buf) hs'.headers limit ≡ rb
+        → frame_with_body_len buf end limit hs' rb ≡ FrameOutcome.Complete hs body consumed suffix
+        → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Complete hs body consumed (suffix ++ more)
+    go-body _ _ _ _ (Err _) _ bad = absurd (grind (bad))
+    go-body end feq hs' ph-eq (Ok bl) rb-eq ok-b =
+        let len-cases : (ltb (length buf) (end + bl) ≡ true)
+                      ⊎ (ltb (length buf) (end + bl) ≡ false) = grind in
+        elim len-cases [
+          inl short ↦ absurd (grind (ok-b, short))
+        | inr enough ↦
+            let ge : end + bl ≤ length buf = grind (enough) in
+            let end-le : end ≤ length buf = omega (ge) in
+            let feq' : find_head_end (buf ++ more) ≡ Some end =
+                find_head_end-suffix-stable buf more end feq in
+            let tk-end : take end (buf ++ more) ≡ take end buf =
+                take-append-left buf more end end-le in
+            let tk-all : take (end + bl) (buf ++ more) ≡ take (end + bl) buf =
+                take-append-left buf more (end + bl) ge in
+            let cut-eq : cut (buf ++ more) end (end + bl) ≡ cut buf end (end + bl) =
+                cut-append-left buf more end (end + bl) ge in
+            let dr-eq : drop (end + bl) (buf ++ more) ≡ drop (end + bl) buf ++ more =
+                drop-append-left buf more (end + bl) ge in
+            let not-short' : ltb (length (buf ++ more)) (end + bl) ≡ false =
+                grind (length-append buf more, ge) in
+            grind (feq', tk-end, ph-eq, rb-eq, not-short', cut-eq, tk-all, dr-eq, ok-b, enough)
+        ]
+
+    go-head : (end : ℕ) → find_head_end buf ≡ Some end
+        → (rh : Result HeadSpans ℕ) → parse_head max_b max_h (take end buf) ≡ rh
+        → frame_with_head buf end limit rh ≡ FrameOutcome.Complete hs body consumed suffix
+        → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Complete hs body consumed (suffix ++ more)
+    go-head _ _ (Err _) _ bad = absurd (grind (bad))
+    go-head end feq (Ok hs') ph-eq ok-h =
+        go-body end feq hs' ph-eq (fixed_body_length (take end buf) hs'.headers limit) refl ok-h
+
+    go-opt : (o : Option ℕ) → find_head_end buf ≡ o
+        → frame_at max_b max_h limit buf o ≡ FrameOutcome.Complete hs body consumed suffix
+        → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Complete hs body consumed (suffix ++ more)
+    go-opt None _ bad =
+        let cases : (ltb max_b (length buf) ≡ true) ⊎ (ltb max_b (length buf) ≡ false) = grind in
+        elim cases [
+          inl over ↦ absurd (grind (bad, over))
+        | inr under ↦ absurd (grind (bad, under))
+        ]
+    go-opt (Some end) feq ok-at =
+        go-head end feq (parse_head max_b max_h (take end buf)) refl ok-at
+
+-- 5c. Refusal suffix stability (covers both complete-head refusal and oversize incomplete head!)
+pub frame_request-refused-stable : (max_b max_h limit : ℕ) (buf more : List ℕ) (st : ℕ)
+    → frame_request max_b max_h limit buf ≡ FrameOutcome.Refused st
+    → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Refused st
+frame_request-refused-stable max_b max_h limit buf more st eq =
+    go-opt (find_head_end buf) refl eq
+  where
+    go-none-more : find_head_end buf ≡ None → ltb max_b (length buf) ≡ true
+        → (o' : Option ℕ) → find_head_end (buf ++ more) ≡ o'
+        → frame_at max_b max_h limit (buf ++ more) o' ≡ FrameOutcome.Refused 431
+    go-none-more _ over None _ =
+        let over' : ltb max_b (length (buf ++ more)) ≡ true =
+            grind (length-append buf more, over) in
+        grind (over')
+    go-none-more none-eq over (Some end) some-eq =
+        let gt-len : length buf < end = find_head_end-none-append-gt buf more end none-eq some-eq in
+        let end-le : end ≤ length (buf ++ more) = (find_head_end-earliest (buf ++ more) end some-eq).1 in
+        let tk-len : length (take end (buf ++ more)) ≡ end =
+            length-take end (buf ++ more) ∙ grind (end-le) in
+        let over' : ltb max_b (length (take end (buf ++ more))) ≡ true =
+            grind (over, gt-len, tk-len) in
+        grind (over')
+
+    go-body : (end : ℕ) → find_head_end (buf ++ more) ≡ Some end
+        → take end (buf ++ more) ≡ take end buf
+        → (hs' : HeadSpans) → parse_head max_b max_h (take end buf) ≡ Ok hs'
+        → (rb : Result ℕ ℕ) → fixed_body_length (take end buf) hs'.headers limit ≡ rb
+        → frame_with_body_len buf end limit hs' rb ≡ FrameOutcome.Refused st
+        → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Refused st
+    go-body end feq' tk-end hs' ph-eq (Err e) rb-eq bad =
+        let e-eq : e ≡ st = grind (bad) in
+        grind (feq', tk-end, ph-eq, rb-eq, e-eq)
+    go-body end _ _ _ _ (Ok bl) _ bad =
+        let len-cases : (ltb (length buf) (end + bl) ≡ true)
+                      ⊎ (ltb (length buf) (end + bl) ≡ false) = grind in
+        elim len-cases [
+          inl short ↦ absurd (grind (bad, short))
+        | inr enough ↦ absurd (grind (bad, enough))
+        ]
+
+    go-head : (end : ℕ) → find_head_end (buf ++ more) ≡ Some end
+        → take end (buf ++ more) ≡ take end buf
+        → (rh : Result HeadSpans ℕ) → parse_head max_b max_h (take end buf) ≡ rh
+        → frame_with_head buf end limit rh ≡ FrameOutcome.Refused st
+        → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Refused st
+    go-head end feq' tk-end (Err e) ph-eq bad =
+        let e-eq : e ≡ st = grind (bad) in
+        grind (feq', tk-end, ph-eq, e-eq)
+    go-head end feq' tk-end (Ok hs') ph-eq bad =
+        go-body end feq' tk-end hs' ph-eq (fixed_body_length (take end buf) hs'.headers limit) refl bad
+
+    go-opt : (o : Option ℕ) → find_head_end buf ≡ o
+        → frame_at max_b max_h limit buf o ≡ FrameOutcome.Refused st
+        → frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Refused st
+    go-opt None none-eq bad =
+        let cases : (ltb max_b (length buf) ≡ true) ⊎ (ltb max_b (length buf) ≡ false) = grind in
+        elim cases [
+          inl over ↦
+            let st-eq : 431 ≡ st = grind (bad, over) in
+            subst (λ s. frame_request max_b max_h limit (buf ++ more) ≡ FrameOutcome.Refused s) st-eq
+              (go-none-more none-eq over (find_head_end (buf ++ more)) refl)
+        | inr under ↦ absurd (grind (bad, under))
+        ]
+    go-opt (Some end) feq bad =
+        let end-le : end ≤ length buf = (find_head_end-earliest buf end feq).1 in
+        let feq' : find_head_end (buf ++ more) ≡ Some end =
+            find_head_end-suffix-stable buf more end feq in
+        let tk-end : take end (buf ++ more) ≡ take end buf =
+            take-append-left buf more end end-le in
+        go-head end feq' tk-end (parse_head max_b max_h (take end buf)) refl bad
+
+-- 5d. Partition independence for incremental bounded framing
+abbrev pub frame_chunks_step : FrameOutcome → FrameOutcome → List ℕ → FrameOutcome
+frame_chunks_step FrameOutcome.Incomplete next _ = next
+frame_chunks_step (FrameOutcome.Refused st) _ _ = FrameOutcome.Refused st
+frame_chunks_step (FrameOutcome.Complete hs body consumed suffix) _ tail =
+    FrameOutcome.Complete hs body consumed (suffix ++ tail)
+
+abbrev pub frame_chunks_from : ℕ → ℕ → ℕ → List ℕ → List (List ℕ) → FrameOutcome
+frame_chunks_from max_b max_h limit acc [] = frame_request max_b max_h limit acc
+frame_chunks_from max_b max_h limit acc (c ∷ rest) =
+    frame_chunks_step
+      (frame_request max_b max_h limit acc)
+      (frame_chunks_from max_b max_h limit (acc ++ c) rest)
+      (c ++ concat_chunks rest)
+
+pub frame_chunks_from-eq : (max_b max_h limit : ℕ) (acc : List ℕ) (chunks : List (List ℕ))
+    → frame_chunks_from max_b max_h limit acc chunks
+        ≡ frame_request max_b max_h limit (acc ++ concat_chunks chunks)
+frame_chunks_from-eq max_b max_h limit acc [] =
+    ap (frame_request max_b max_h limit) (sym (append-nil acc))
+frame_chunks_from-eq max_b max_h limit acc (c ∷ rest) =
+    go (frame_request max_b max_h limit acc) refl
+      (frame_chunks_from-eq max_b max_h limit (acc ++ c) rest)
+  where
+    go : (o : FrameOutcome) → frame_request max_b max_h limit acc ≡ o
+        → frame_chunks_from max_b max_h limit (acc ++ c) rest
+            ≡ frame_request max_b max_h limit ((acc ++ c) ++ concat_chunks rest)
+        → frame_chunks_step o (frame_chunks_from max_b max_h limit (acc ++ c) rest) (c ++ concat_chunks rest)
+            ≡ frame_request max_b max_h limit (acc ++ (c ++ concat_chunks rest))
+    go FrameOutcome.Incomplete _ ih =
+        ih ∙ ap (frame_request max_b max_h limit) (append_assoc acc c (concat_chunks rest))
+    go (FrameOutcome.Refused st) req _ =
+        sym (frame_request-refused-stable max_b max_h limit acc (c ++ concat_chunks rest) st req)
+    go (FrameOutcome.Complete hs body consumed suffix) req _ =
+        sym (frame_request-suffix-stable max_b max_h limit acc (c ++ concat_chunks rest) hs body consumed suffix req)
+
+pub frame_chunks-partition-independent : (max_b max_h limit : ℕ) (chunks : List (List ℕ))
+    → frame_chunks_from max_b max_h limit [] chunks
+        ≡ frame_request max_b max_h limit (concat_chunks chunks)
+frame_chunks-partition-independent max_b max_h limit chunks =
+    frame_chunks_from-eq max_b max_h limit [] chunks
+
+pub frame_chunks-eq-concat : (max_b max_h limit : ℕ) (c1 c2 : List (List ℕ))
+    → concat_chunks c1 ≡ concat_chunks c2
+    → frame_chunks_from max_b max_h limit [] c1
+        ≡ frame_chunks_from max_b max_h limit [] c2
+frame_chunks-eq-concat max_b max_h limit c1 c2 eq =
+    frame_chunks-partition-independent max_b max_h limit c1
+      ∙ ap (frame_request max_b max_h limit) eq
+      ∙ sym (frame_chunks-partition-independent max_b max_h limit c2)
+
+-- 5e. Model-level pipelined suffix witness (3 chunks split across `\r\n|\r\n` and mid-body).
+-- Note: model-level only; production socket loops currently discard trailing bytes on `Connection: close`.
+abbrev pub pipelined_c1 : List ℕ
+pipelined_c1 =
+    -- "POST / HTTP/1.1\r\nContent-Length: 5\r\n"
+    80 ∷ 79 ∷ 83 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10
+    ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ 53 ∷ 13 ∷ 10 ∷ []
+
+abbrev pub pipelined_c2 : List ℕ
+pipelined_c2 =
+    -- "\r\nhel"
+    13 ∷ 10 ∷ 104 ∷ 101 ∷ 108 ∷ []
+
+abbrev pub pipelined_c3 : List ℕ
+pipelined_c3 =
+    -- "loGET /2 HTTP/1.1\r\n\r\n"
+    108 ∷ 111 ∷ 71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 50 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10 ∷ 13 ∷ 10 ∷ []
+
+abbrev pub pipelined_body : List ℕ
+pipelined_body = 104 ∷ 101 ∷ 108 ∷ 108 ∷ 111 ∷ []
+
+abbrev pub pipelined_consumed : List ℕ
+pipelined_consumed =
+    -- "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello"
+    80 ∷ 79 ∷ 83 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10
+    ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ 53 ∷ 13 ∷ 10
+    ∷ 13 ∷ 10 ∷ 104 ∷ 101 ∷ 108 ∷ 108 ∷ 111 ∷ []
+
+abbrev pub pipelined_suffix : List ℕ
+pipelined_suffix =
+    -- "GET /2 HTTP/1.1\r\n\r\n"
+    71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 50 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ 10 ∷ 13 ∷ 10 ∷ []
+
+pub frame_request-witness-pipelined :
+    frame_chunks_from 16384 100 1024 [] (pipelined_c1 ∷ pipelined_c2 ∷ pipelined_c3 ∷ [])
+      ≡ FrameOutcome.Complete
+          (record {
+            line = record {
+              method = record { start = 0; end = 4 };
+              target = record { start = 5; end = 6 };
+              minor = 1
+            };
+            headers =
+              record {
+                key = record { start = 17; end = 31 };
+                value = record { start = 33; end = 34 }
+              } ∷ []
+          })
+          pipelined_body
+          pipelined_consumed
+          pipelined_suffix
+frame_request-witness-pipelined = refl

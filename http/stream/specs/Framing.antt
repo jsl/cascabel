@@ -146,3 +146,69 @@ leq-refl (x ∷ xs) = let ih = leq-refl xs in grind (ih)
 
 pub all_same-head : (v : List ℕ) (rest : List (List ℕ)) → all_same v (v ∷ rest) ≡ all_same v rest
 all_same-head v rest = let r = leq-refl v in grind (r)
+
+-- ---------------------------------------------------------------------------
+-- Fixed-length subset agreement and TE+CL conflict (supporting Milestone 5 comparison
+-- against `server/src/http.rs::body_length`).
+-- ---------------------------------------------------------------------------
+
+-- When there is no obsolete line folding and no Transfer-Encoding header, request framing
+-- reduces exactly to `length_rule` on the Content-Length values, independent of HTTP minor.
+pub request_framing-fixed-length-subset : (minor : ℕ) (fs : List Field)
+    → any_folded fs ≡ false
+    → values_of t_transfer_encoding fs ≡ []
+    → request_framing minor fs ≡ length_rule (values_of t_content_length fs)
+request_framing-fixed-length-subset minor fs hfold hte = grind (hfold, hte)
+
+pub request_framing-fixed-length-minor-indep : (m1 m2 : ℕ) (fs : List Field)
+    → any_folded fs ≡ false
+    → values_of t_transfer_encoding fs ≡ []
+    → request_framing m1 fs ≡ request_framing m2 fs
+request_framing-fixed-length-minor-indep m1 m2 fs hfold hte =
+    grind (hfold, hte)
+
+pub request_framing-empty : (minor : ℕ) (fs : List Field)
+    → any_folded fs ≡ false
+    → values_of t_transfer_encoding fs ≡ []
+    → values_of t_content_length fs ≡ []
+    → request_framing minor fs ≡ Ok Framing.Empty
+request_framing-empty minor fs hfold hte hcl = grind (hfold, hte, hcl)
+
+pub request_framing-length-ok : (minor : ℕ) (fs : List Field) (v : List ℕ) (rest : List (List ℕ))
+    → any_folded fs ≡ false
+    → values_of t_transfer_encoding fs ≡ []
+    → values_of t_content_length fs ≡ v ∷ rest
+    → all_same v rest ≡ true
+    → decimal_ok v ≡ true
+    → request_framing minor fs ≡ Ok (Framing.Length (decimal 0 v))
+request_framing-length-ok minor fs v rest hfold hte hcl hsame hdec =
+    grind (hfold, hte, hcl, hsame, hdec)
+
+pub request_framing-length-conflict : (minor : ℕ) (fs : List Field) (v : List ℕ) (rest : List (List ℕ))
+    → any_folded fs ≡ false
+    → values_of t_transfer_encoding fs ≡ []
+    → values_of t_content_length fs ≡ v ∷ rest
+    → all_same v rest ≡ false
+    → request_framing minor fs ≡ Err FramingError.ConflictingContentLength
+request_framing-length-conflict minor fs v rest hfold hte hcl hsame =
+    grind (hfold, hte, hcl, hsame)
+
+pub request_framing-length-bad : (minor : ℕ) (fs : List Field) (v : List ℕ) (rest : List (List ℕ))
+    → any_folded fs ≡ false
+    → values_of t_transfer_encoding fs ≡ []
+    → values_of t_content_length fs ≡ v ∷ rest
+    → all_same v rest ≡ true
+    → decimal_ok v ≡ false
+    → request_framing minor fs ≡ Err FramingError.BadContentLength
+request_framing-length-bad minor fs v rest hfold hte hcl hsame hdec =
+    grind (hfold, hte, hcl, hsame, hdec)
+
+-- When both Transfer-Encoding and Content-Length are present (without obs-fold), request_framing
+-- refuses with 400 `BothLengthAndEncoding` (distinguished from live `server/src/http.rs::body_length`,
+-- which refuses any Transfer-Encoding with 501 immediately).
+pub request_framing-te-cl-conflict : (minor : ℕ) (fs : List Field)
+    → any_folded fs ≡ false
+    → 0 < length (values_of t_transfer_encoding fs)
+    → 0 < length (values_of t_content_length fs)
+    → request_framing minor fs ≡ Err FramingError.BothLengthAndEncoding
+request_framing-te-cl-conflict minor fs hfold hte hcl = grind (hfold, hte, hcl)

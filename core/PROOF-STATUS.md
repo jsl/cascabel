@@ -65,12 +65,15 @@ Costs on this host, with the shared disk cache warm:
 
 | Function | Contract / obligation | Status |
 |---|---|---|
-| `find_head_end` | bounds (`i+3`, 4 reads), `4 ≤ i ≤ len`, `blank_line_at (i-4)`, `ensures exact { result ≡ specs.find_head_end buffer.now }`, total | proved (`find_head_end-hit`, `-miss`, `-step0`..`-step3`) |
-| `split_lines` | bounds; `spans_in_bounds len result`; `ensures lines { specs.slices bytes.now result ≡ specs.split_lines bytes.now }`; total | proved (answers `split_lines-loop-i-preserved`, `-returns`, `-returns-clause-lines`) |
-| `parse_request_line` | bounds; `request_line_in_bounds`; **new** `statuses` (Err is 400 or 505); total | proved |
-| `parse_header_line` | bounds; `pair_in_bounds`; total | proved by the default tactic |
-| `parse_head` | `length headers ≤ MAX_HEADERS`; `pairs_in_bounds`; Err ∈ {400, 431, 505}; total | proved (answer `parse_head-loop-n-preserved`) |
-| `is_token_span`, `span_equals`, `span_equals_ignore_case` | bounds, total (no contract) | proved |
+| `find_head_end` | bounds (`i+3`, 4 reads), `4 ≤ i ≤ len`, `blank_line_at (i-4)`, `ensures exact { result ≡ specs.find_head_end buffer.now }`, total | proved (`find_head_end-hit`, `-miss`, `-step0`..`-step3`; incremental theorems in `proofs/Incremental.antt`) |
+| `split_lines` | bounds; `spans_in_bounds len result`; `ensures lines { specs.slices bytes.now result ≡ specs.split_lines bytes.now }`; **M3** `ensures spans { result ≡ specs.split_line_spans bytes.now }`; total | proved (`split_lines-loop-i-preserved`, `-returns`, `-returns-clause-lines`, M3 exact spans in `proofs/Http.antt`) |
+| `parse_request_line` | bounds; `request_line_in_bounds`; `statuses` (Err is 400 or 505); **M2** `ensures exact { result ≡ specs.parse_request_line bytes.now line }`; total | proved (`proofs/Http.antt`, `proofs/Lib.antt`) |
+| `parse_header_line` | bounds; `pair_in_bounds`; **M1** `ensures exact { result ≡ specs.parse_header_line bytes.now line }`; total | proved (`proofs/Http.antt`, `proofs/Lib.antt`) |
+| `parse_head` | `length headers ≤ MAX_HEADERS`; `pairs_in_bounds`; Err ∈ {400, 431, 505}; **M3** `ensures exact { result ≡ specs.parse_head types.MAX_HEAD_BYTES types.MAX_HEADERS head.now }`; total | proved (`parse_head-loop-n-preserved`, M3 exact functional proof in `proofs/Http.antt` / `proofs/Lib.antt`) |
+| `fixed_body_length` | **M5** `ensures exact { result ≡ specs.fixed_body_length head.now headers.now limit }`; `ensures bounded { n ≤ limit }`; `ensures statuses { 400 ⊎ 413 ⊎ 501 }`; total | proved (`proofs/Http.antt`, `proofs/Lib.antt`); **unwired** pending Astra integration into `server/src/http.rs` |
+| `is_token_span` | bounds; **M1** `ensures { result ≡ specs.is_token_span bytes.now span }`; total | proved (`proofs/Http.antt`, `proofs/Lib.antt`) |
+| `span_equals_ignore_case` | bounds; **M2** `ensures { result ≡ specs.span_equals_ignore_case bytes.now span literal.now }`; total | proved (`proofs/Http.antt`, `proofs/Lib.antt`) |
+| `span_equals` | bounds, total (no contract) | proved |
 | `parse_decimal` | `Some n → n ≡ decimal 0 text`; `None ↔ decimal_ok ≡ false`; overflow | proved (lemma `ten-pow-lt`) |
 | `parse_u64` | same, with `u64_ok`; overflow guard | proved (lemma `decimal-ge`) |
 | `percent_decode` | `result ≡ specs.decode plus_as_space input` (functional); bounds | proved (lemmas in `proofs/Decoding.antt`) |
@@ -108,7 +111,9 @@ Costs on this host, with the shared disk cache warm:
 | `Attrs` | `IsAttrs bytes`; `impl Model for Attrs` (`Value = List ℕ`) | `new` (`result ≡ []`), `set` (`result ≡ self ++ attribute (attr_bytes name) value.now`), `set_opt`, `flag` (`result ≡ cond on (self ++ (32 ∷ flag_bytes flag)) self`), `url` (`result ≡ self ++ attribute (url_attr_bytes name) href.now`), `data`, `script_src`'s `defer` | proved |
 | `Html` | `IsMarkup bytes`; `impl Model for Html` (`Value = List ℕ`) | `empty` (`[]`), `doctype`, `text` (`escape_text text.now`), `element` (`element_bytes (tag_bytes tag) attrs children`), `script_src`, `table`, `form`, `void_element` (`void_element_bytes (void_tag_bytes tag) attrs`), `push` (`self.new ≡ self.old ++ next`), `as_bytes` (`#[total]`, `result.now ≡ self.now`), `dangerous_raw_html` (by its `requires`) | proved |
 | `Node<C>` (its `Html`) | `IsMarkup` | `of` (**new** `requires IsMarkup bytes`), every table/form/select builder, `flow`, `into_flow`, `push` | proved |
-| `HeaderValue` | `header_value_ok bytes`: no byte below 0x20 but tab, and no DEL, so no CR or LF | `new`, `from_href` (lemma `href-header`), `as_bytes` (`#[total]`) | proved |
+| `HeaderValue` | `header_value_ok bytes`: no byte below 0x20 but tab, and no DEL, so no CR or LF; **M7** `impl Model for HeaderValue` (`Value = List ℕ`) | `new` (`Some v → v ≡ value.now`, `None ↔ header_value_ok ≡ false`), `from_href` (`result ≡ href.now`), `as_bytes` (`#[total]`, `result.now ≡ self.now`, `header_value_ok result.now ≡ true`) | proved |
+| `header_name` | **M7** `ensures { result.now ≡ specs.header_name_bytes name }`; `ensures token { specs.all_token_bytes result.now ≡ true }` | all 10 `HeaderName` variants | proved (`proofs/Responses.antt`) |
+| `push_header` | **M7** `ensures { out.new ≡ out.old ++ specs.header_line_bytes name value.now }` | serialization, CRLF injection freedom, and `push_header` roundtrip/trimmed-roundtrip theorems in `proofs/Responses.antt` | proved (`proofs/Responses.antt`) |
 | `element_bytes` | `ensures markup { IsMarkup children → IsMarkup result }`; `ensures bytes { result ≡ specs.element_bytes name.now attrs children.now }` | | proved |
 
 ## Contract changes
@@ -127,7 +132,7 @@ None were weakened. No `requires` was strengthened on a public function, and no 
 | `specs/Lib.antt`: new `all_bytes`, `cut`, `slices`, `starts_slash` | Needed by the new lemmas and clauses. |
 | `find_head_end`, `split_lines`, `split_urlencoded`: added functional `ensures` clauses | Previously all 3 had weak contracts (31 mutants survived in `tools/contracts/samples/mutate/core.md`). Re-running `tools/contracts/mutate.py` on those 3 functions killed all mutants with 0 survivors (95 mutants: 55 killed, 0 survived, 40 refused without a goal). |
 | `Html`, `Attrs`, `Href`: added `impl Model` (`Value = List ℕ`), byte-level `ensures` on `Html::{empty, text, element, void_element, push}`, `Attrs::{new, set, flag, url}`, `element_bytes`, `tag_name`, `void_tag_name`, `attr_name`, `flag_name`, `url_attr_name`, and `#[total]` on `Html::as_bytes`, `Href::as_bytes`, `HeaderValue::as_bytes` | Required by `client/expr`'s `render` contract and `effect_json` totality (`client/expr/PROOF-STATUS.md` lines 81-89). |
-| `core/CONTRACTS.lock` | Generated with `python3 tools/contracts/lock.py core` and verified with `--check` (139 items, 86 spec definitions, 9 constants/types). |
+| `core/CONTRACTS.lock` | Generated with `python3 tools/contracts/lock.py core` and verified with `--check` (139 items, 86 spec definitions, 9 constants/types). **M1–M7 contract additions** are intentionally left unlocked for Astra review before regenerating `core/CONTRACTS.lock`. |
 
 ## Drafted invariants that were wrong (too weak), fixed
 
@@ -167,19 +172,35 @@ replaced by the name-preserving ones above.
 
 ## Open (not proved, nothing claimed)
 
+- `fixed_body_length` is proved and self-checked, but **unwired** pending Astra integration into `server/src/http.rs`.
+- `core/CONTRACTS.lock` intentionally predates M1–M7 contract strengthening pending Astra review.
 - No theorem that every `&` in escaped output begins an entity, and none that the JSON output has no unescaped `"`.
-- `parse_header_line` refuses control bytes in values, but its contract says only "in bounds". So "a parsed
-  header value has no CR/LF" is true of the code but not stated or proved. A stronger contract would be next.
-- `span_equals`, `span_equals_ignore_case`, `is_token_span` and `is_pattern_prefix` have no functional contract.
-  Only safety and totality are proved for them.
+- `parse_header_line` now has an exact functional contract (M1) matching `specs.parse_header_line` (which rejects control bytes other than tab and DEL), though a standalone CR/LF-freedom corollary is not stated separately.
+- `span_equals` and `is_pattern_prefix` have no functional contract. Only safety and totality are proved for them.
 - `match_path` does not claim that literals matched or which captures it returns. Only bounds and path cleanliness are claimed.
 - The context marker `C` of `Node<C>` is a type-level discipline and is not in the invariant (as designed).
+
+## HTTP M1–M7 planted bugs (`core/planted.json`)
+
+`core/planted.json` adds 14 surgical HTTP functional planted bugs covering M1–M7 (`parse_header_line`,
+`parse_request_line`, `parse_head`, `find_head_end`, `fixed_body_length`, `push_header`, `header_name`).
+`tools/agent/check core --planted` (2026-12-20, HEAD `4365889`): **14 of 14 refused** (47.38 s),
+with `selfcheck` 669/669 passing, `verify` proved (1/1), and `contracts` reporting 0 lint warnings
+(plus the expected unlocked M1–M7 contract changes against `core/CONTRACTS.lock`).
+Four mutations that alter branch conditions (`parse_header_line` disabling trailing OWS trim,
+allowing LF in values, `parse_head` allowing 101 headers, and `fixed_body_length` ignoring
+conflicting `Content-Length`) fail on a renamed/missing proof fact or goal name in `proofs/Lib.antt`
+before `grind`; the other 10 fail directly on semantic proof goals.
 
 ## Files
 
 - `proofs/Lib.antt`: the default tactic (`auto` plus list rules and lemmas), and every hand answer
-  (39 goals: loop preservation, `returns` clauses and the ghost-invariant goals).
+  (goal proofs for loop preservation, `returns` clauses, ghost invariants, and M1–M7 hooks).
 - `proofs/Invariants.antt`: the loop invariants and measures.
+- `proofs/Http.antt`: M1–M5 exact functional proofs for `is_token_span`, `parse_header_line`, `span_equals_ignore_case`, `parse_request_line`, `split_lines` spans, `parse_head`, and `fixed_body_length`.
+- `proofs/Incremental.antt`: M4 incremental head scanning (`find_head_end` earliest/none/suffix-stable/prefix-complete) and model-level bounded framing / partition-independence theorems (`frame_chunks-partition-independent`, pipelined witness).
+- `proofs/Responses.antt`: M7 response header serialization, `HeaderNameValid`, CR/LF injection freedom, `serialize_headers-lines`, and `push_header-roundtrip` / `push_header-roundtrip-trimmed` theorems.
 - `proofs/Safety.antt`: escaping safety, `decode-encode`, `json_escape-script_safe`.
 - `proofs/Numbers.antt`, `Decoding.antt`, `Spans.antt`, `Markup.antt`, `Paths.antt`, `Links.antt`: lemmas by induction.
+- `core/planted.json`: 14 HTTP functional planted bugs covering M1–M7.
 - Logs of every run: `$CASCABEL_SCRATCH/proofs/cascabel-core/logs/` (`d*.log` trials, `build-final*.log`, `build-mutant.log`).

@@ -1,0 +1,518 @@
+-- Compositional invariants for `cascabel_http_body`: credit conservation, multi-step schedule
+-- byte conservation, completion and early-termination behavior, accept/consume partition
+-- equivalence, route/budget composition, and concrete `refl` witnesses.
+--
+-- Checked by `bazel build //http/body:cascabel_http_body` via `pub mod Theorems` in Lib.antt.
+-- Every helper below mirrors the contracted operations in `src/lib.rt` verbatim.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not,
+    refl, true, ℕ, ⊤, ◌&&◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌↔◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.cascabel_http_body.types use Pipe, BodyLimit, Error, CEILING, MAX_CAPACITY
+from Rattle.cascabel_http_body.specs.Ops use min, clamp
+
+-- Case split on a Boolean with equality evidence in each branch.
+pub bool-elim : {A : Type 0} (c : Bool) → (c ≡ true → A) → (c ≡ false → A) → A
+bool-elim true pt pf = pt refl
+bool-elim false pt pf = pf refl
+
+-- ---------------------------------------------------------------------------
+-- Pure state model matching `Pipe` and its contracted operations in src/lib.rt.
+-- ---------------------------------------------------------------------------
+
+pub record PipeSt : Type 0 where
+  pub declared : ℕ
+  pub limit : ℕ
+  pub capacity : ℕ
+  pub received : ℕ
+  pub consumed : ℕ
+
+-- Projection from a real `cascabel_http_body::Pipe` to its pure state record.
+abbrev pub pipe_st : Pipe → PipeSt
+pipe_st p = record {
+  declared = p.declared;
+  limit = p.limit;
+  capacity = p.capacity;
+  received = p.received;
+  consumed = p.consumed
+}
+
+-- The `Pipe` ghost invariant restated as a predicate on `PipeSt`.
+abbrev pub PipeOk : PipeSt → Type 0
+PipeOk p =
+    (p.consumed ≤ p.received)
+    × (p.received ≤ p.declared)
+    × (p.declared ≤ p.limit)
+    × (p.limit ≤ CEILING)
+    × (p.received ≤ p.consumed + p.capacity)
+    × (1 ≤ p.capacity)
+    × (p.capacity ≤ MAX_CAPACITY)
+
+-- Matches `buffered_limit(route, max_request_bytes, head_len)`.
+abbrev pub buffered_limit_spec : ℕ → ℕ → ℕ → ℕ
+buffered_limit_spec route max_req head_len =
+    cond (leb max_req head_len) 0 (min (max_req - head_len) route)
+
+-- Matches `Pipe::open(declared, limit, capacity)`.
+abbrev pub pipe_open : ℕ → ℕ → ℕ → Result PipeSt Error
+pipe_open declared limit capacity =
+    cond (ltb limit declared) (Err Error.TooLarge)
+      (Ok (record {
+        declared = declared;
+        limit = limit;
+        capacity = clamp 1 MAX_CAPACITY capacity;
+        received = 0;
+        consumed = 0
+      }))
+
+-- Matches `Pipe::buffered`.
+abbrev pub pipe_buffered : PipeSt → ℕ
+pipe_buffered p = p.received - p.consumed
+
+-- Remaining declared bytes not yet received from the socket.
+abbrev pub pipe_remaining : PipeSt → ℕ
+pipe_remaining p = p.declared - p.received
+
+-- Matches `Pipe::credit`.
+abbrev pub pipe_credit : PipeSt → ℕ
+pipe_credit p = min (p.declared - p.received) (p.consumed + p.capacity - p.received)
+
+-- Matches `Pipe::wants_read`.
+abbrev pub pipe_wants_read : PipeSt → Bool
+pipe_wants_read p = ltb p.received p.declared && ltb (p.received - p.consumed) p.capacity
+
+-- State update of a successful `Pipe::accept`.
+abbrev pub accept_ok : PipeSt → ℕ → PipeSt
+accept_ok p n = record {
+  declared = p.declared;
+  limit = p.limit;
+  capacity = p.capacity;
+  received = p.received + n;
+  consumed = p.consumed
+}
+
+-- Matches `Pipe::accept`.
+abbrev pub pipe_accept : PipeSt → ℕ → Result PipeSt Error
+pipe_accept p n = cond (ltb (pipe_credit p) n) (Err Error.Overrun) (Ok (accept_ok p n))
+
+-- Bytes actually handed off by `Pipe::consume`.
+abbrev pub pipe_consume_count : PipeSt → ℕ → ℕ
+pipe_consume_count p n = min n (p.received - p.consumed)
+
+-- Matches `Pipe::consume` state update.
+abbrev pub pipe_consume : PipeSt → ℕ → PipeSt
+pipe_consume p n = record {
+  declared = p.declared;
+  limit = p.limit;
+  capacity = p.capacity;
+  received = p.received;
+  consumed = p.consumed + pipe_consume_count p n
+}
+
+-- Matches `Pipe::is_complete`, `Pipe::is_drained`, `Pipe::end_of_input`, `Pipe::reservation`.
+abbrev pub pipe_is_complete : PipeSt → Bool
+pipe_is_complete p = eqb p.received p.declared
+
+abbrev pub pipe_is_drained : PipeSt → Bool
+pipe_is_drained p = eqb p.consumed p.declared
+
+abbrev pub pipe_end_of_input : PipeSt → Result ⊤ Error
+pipe_end_of_input p = cond (eqb p.received p.declared) (Ok tt) (Err Error.Truncated)
+
+abbrev pub pipe_reservation : PipeSt → ℕ
+pipe_reservation p = min p.declared p.capacity
+
+-- ---------------------------------------------------------------------------
+-- Helper: preservation of `PipeOk` across `open`, `accept`, `consume`.
+-- ---------------------------------------------------------------------------
+
+pub pipe_open_ok : (declared limit cap : ℕ) (p : PipeSt)
+    → limit ≤ CEILING
+    → pipe_open declared limit cap ≡ Ok p
+    → PipeOk p
+pipe_open_ok declared limit cap p hlim hopen = grind (hlim, hopen)
+
+pub pipe_accept_ok_inv : (p p' : PipeSt) (n : ℕ)
+    → PipeOk p
+    → pipe_accept p n ≡ Ok p'
+    → PipeOk p'
+pipe_accept_ok_inv p p' n hok hacc = grind (hok, hacc)
+
+pub pipe_consume_ok_inv : (p : PipeSt) (n : ℕ)
+    → PipeOk p
+    → PipeOk (pipe_consume p n)
+pipe_consume_ok_inv p n hok = grind (hok)
+
+-- ---------------------------------------------------------------------------
+-- (a) Credit conservation (`pipe-credit-conservation`)
+-- ---------------------------------------------------------------------------
+
+pub pipe_credit_formula : (p : PipeSt)
+    → PipeOk p
+    → pipe_credit p ≡ min (pipe_remaining p) (p.capacity - pipe_buffered p)
+pipe_credit_formula p hok = grind (hok)
+
+pub pipe_credit_bounds : (p : PipeSt)
+    → PipeOk p
+    → (pipe_buffered p + pipe_credit p ≤ p.capacity)
+      × (p.received + pipe_credit p ≤ p.declared)
+pipe_credit_bounds p hok = (grind (hok), grind (hok))
+
+pub pipe_accept_conservation : (p p' : PipeSt) (n : ℕ)
+    → PipeOk p
+    → pipe_accept p n ≡ Ok p'
+    → (pipe_credit p' + n ≡ pipe_credit p)
+      × (pipe_buffered p' ≡ pipe_buffered p + n)
+      × (pipe_remaining p' + n ≡ pipe_remaining p)
+pipe_accept_conservation p p' n hok hacc = (grind (hok, hacc), grind (hok, hacc), grind (hok, hacc))
+
+pub pipe_consume_conservation : (p : PipeSt) (n : ℕ)
+    → PipeOk p
+    → let k = pipe_consume_count p n in
+      let p' = pipe_consume p n in
+      (p'.consumed + pipe_buffered p' ≡ p.received)
+      × (pipe_buffered p' + k ≡ pipe_buffered p)
+      × (pipe_credit p' ≡ min (p.declared - p.received) (p.capacity - pipe_buffered p'))
+      × (pipe_credit p' ≡ pipe_credit p + min k (pipe_remaining p - pipe_credit p))
+      × (pipe_credit p ≤ pipe_credit p')
+pipe_consume_conservation p n hok =
+    (grind (hok), grind (hok), grind (hok), grind (hok), grind (hok))
+
+-- Combined credit conservation theorem.
+pub pipe-credit-conservation : (p : PipeSt)
+    → PipeOk p
+    → (pipe_buffered p + pipe_credit p ≤ p.capacity)
+      × (p.received + pipe_credit p ≤ p.declared)
+      × ((n : ℕ) (p' : PipeSt) → pipe_accept p n ≡ Ok p'
+          → (pipe_credit p' + n ≡ pipe_credit p)
+            × (pipe_buffered p' ≡ pipe_buffered p + n)
+            × (pipe_remaining p' + n ≡ pipe_remaining p))
+      × ((n : ℕ) →
+          let k = pipe_consume_count p n in
+          let p' = pipe_consume p n in
+          (p'.consumed + pipe_buffered p' ≡ p.received)
+          × (pipe_buffered p' + k ≡ pipe_buffered p)
+          × (pipe_credit p' ≡ min (p.declared - p.received) (p.capacity - pipe_buffered p'))
+          × (pipe_credit p' ≡ pipe_credit p + min k (pipe_remaining p - pipe_credit p))
+          × (pipe_credit p ≤ pipe_credit p'))
+pipe-credit-conservation p hok =
+    let b = pipe_credit_bounds p hok in
+    (b.0, b.1,
+     (λ n p' hacc. pipe_accept_conservation p p' n hok hacc),
+     (λ n. pipe_consume_conservation p n hok))
+
+-- ---------------------------------------------------------------------------
+-- (b) Multi-step schedules & byte conservation (`pipe-schedule-conservation`)
+-- ---------------------------------------------------------------------------
+
+pub data PipeOp : Type 0 where
+  Accept : ℕ → PipeOp
+  Consume : ℕ → PipeOp
+
+abbrev pub step_op : PipeSt → PipeOp → Option PipeSt
+step_op p (Accept n) = cond (ltb (pipe_credit p) n) None (Some (accept_ok p n))
+step_op p (Consume n) = Some (pipe_consume p n)
+
+abbrev pub run_schedule : PipeSt → List PipeOp → Option PipeSt
+run_schedule p [] = Some p
+run_schedule p (Accept n ∷ ops) =
+    cond (ltb (pipe_credit p) n) None (run_schedule (accept_ok p n) ops)
+run_schedule p (Consume n ∷ ops) =
+    run_schedule (pipe_consume p n) ops
+
+abbrev pub total_accepted : List PipeOp → ℕ
+total_accepted [] = 0
+total_accepted (Accept n ∷ ops) = n + total_accepted ops
+total_accepted (Consume n ∷ ops) = total_accepted ops
+
+abbrev pub total_consumed_from : PipeSt → List PipeOp → ℕ
+total_consumed_from p [] = 0
+total_consumed_from p (Accept n ∷ ops) =
+    cond (ltb (pipe_credit p) n) 0 (total_consumed_from (accept_ok p n) ops)
+total_consumed_from p (Consume n ∷ ops) =
+    pipe_consume_count p n + total_consumed_from (pipe_consume p n) ops
+
+-- Single-step helper for schedule induction.
+pub step_op_inv : (p p' : PipeSt) (op : PipeOp)
+    → PipeOk p
+    → step_op p op ≡ Some p'
+    → PipeOk p'
+      × (p'.declared ≡ p.declared)
+      × (p'.limit ≡ p.limit)
+      × (p'.capacity ≡ p.capacity)
+step_op_inv p p' (Accept n) hok hstep = (grind (hok, hstep), grind (hstep), grind (hstep), grind (hstep))
+step_op_inv p p' (Consume n) hok hstep = (grind (hok, hstep), grind (hstep), grind (hstep), grind (hstep))
+
+-- General schedule invariant starting from any valid `PipeSt`.
+pub run_schedule_inv : (p p' : PipeSt) (ops : List PipeOp)
+    → PipeOk p
+    → run_schedule p ops ≡ Some p'
+    → PipeOk p'
+      × (p'.declared ≡ p.declared)
+      × (p'.limit ≡ p.limit)
+      × (p'.capacity ≡ p.capacity)
+      × (p'.received ≡ p.received + total_accepted ops)
+      × (p'.consumed ≡ p.consumed + total_consumed_from p ops)
+      × (p'.consumed + pipe_buffered p' + pipe_remaining p' ≡ p'.declared)
+      × (pipe_buffered p' ≤ min p'.declared p'.capacity)
+run_schedule_inv p p' [] hok hrun =
+    (grind (hok, hrun), grind (hrun), grind (hrun), grind (hrun),
+     grind (hrun), grind (hrun), grind (hok, hrun), grind (hok, hrun))
+run_schedule_inv p p' (Accept n ∷ ops) hok hrun =
+    bool-elim (ltb (pipe_credit p) n)
+      (λ hbad. absurd (grind (hbad, hrun)))
+      (λ hokc.
+        let p1 = accept_ok p n in
+        let hok1 : PipeOk p1 = grind (hok, hokc) in
+        let ih = run_schedule_inv p1 p' ops hok1 (grind (hokc, hrun)) in
+        (ih.0, grind (ih.1), grind (ih.2), grind (ih.3),
+         grind (ih.4), grind (ih.5, hokc), ih.6, ih.7))
+run_schedule_inv p p' (Consume n ∷ ops) hok hrun =
+    let p1 = pipe_consume p n in
+    let hok1 : PipeOk p1 = pipe_consume_ok_inv p n hok in
+    let ih = run_schedule_inv p1 p' ops hok1 (grind (hrun)) in
+    (ih.0, grind (ih.1), grind (ih.2), grind (ih.3),
+     grind (ih.4), grind (ih.5), ih.6, ih.7)
+
+-- From `Pipe::open` (with `declared ≤ limit ≤ CEILING`), any valid schedule maintains
+-- exact 3-way partition, exact accounting, monotonic bounds, and reservation bound.
+pub pipe-schedule-conservation : (declared limit cap : ℕ) (p0 p' : PipeSt) (ops : List PipeOp)
+    → limit ≤ CEILING
+    → pipe_open declared limit cap ≡ Ok p0
+    → run_schedule p0 ops ≡ Some p'
+    → PipeOk p'
+      × (p'.consumed + pipe_buffered p' + pipe_remaining p' ≡ declared)
+      × (p'.received ≡ total_accepted ops)
+      × (p'.consumed ≡ total_consumed_from p0 ops)
+      × (total_consumed_from p0 ops ≤ total_accepted ops)
+      × (total_accepted ops ≤ declared)
+      × (declared ≤ limit)
+      × (pipe_buffered p' ≤ min declared p'.capacity)
+pipe-schedule-conservation declared limit cap p0 p' ops hlim hopen hrun =
+    let hok0 = pipe_open_ok declared limit cap p0 hlim hopen in
+    let r = run_schedule_inv p0 p' ops hok0 hrun in
+    (r.0,
+     grind (r.1, r.6, hopen),
+     grind (r.4, hopen),
+     grind (r.5, hopen),
+     grind (r.0, r.4, r.5, hopen),
+     grind (r.0, r.1, r.4, hopen),
+     grind (r.0, r.1, r.2, hopen),
+     grind (r.1, r.7, hopen))
+
+-- ---------------------------------------------------------------------------
+-- (c) Completion & early termination (`pipe-completion-and-truncation`)
+-- ---------------------------------------------------------------------------
+
+pub pipe_end_of_input_ok_iff : (p : PipeSt)
+    → PipeOk p
+    → ((pipe_end_of_input p ≡ Ok tt) ↔ (p.received ≡ p.declared))
+      × ((p.received ≡ p.declared) ↔ (pipe_remaining p ≡ 0))
+pipe_end_of_input_ok_iff p hok =
+    ((λ h. grind (h), λ h. grind (h)),
+     (λ h. grind (h), λ h. grind (hok, h)))
+
+pub pipe_end_of_input_truncated_iff : (p : PipeSt)
+    → PipeOk p
+    → ((pipe_end_of_input p ≡ Err Error.Truncated) ↔ (p.received < p.declared))
+      × ((p.received < p.declared) ↔ (0 < pipe_remaining p))
+pipe_end_of_input_truncated_iff p hok =
+    ((λ h. grind (hok, h), λ h. grind (h)),
+     (λ h. grind (h), λ h. grind (hok, h)))
+
+pub pipe_drained_implies_complete : (p : PipeSt)
+    → PipeOk p
+    → pipe_is_drained p ≡ true
+    → pipe_is_complete p ≡ true
+pipe_drained_implies_complete p hok hd = grind (hok, hd)
+
+pub pipe_complete_props : (p : PipeSt)
+    → PipeOk p
+    → pipe_is_complete p ≡ true
+    → (pipe_credit p ≡ 0)
+      × (pipe_wants_read p ≡ false)
+      × ((n : ℕ) → 0 < n → pipe_accept p n ≡ Err Error.Overrun)
+      × (pipe_is_drained (pipe_consume p (pipe_buffered p)) ≡ true)
+      × ((pipe_consume p (pipe_buffered p)).consumed ≡ p.declared)
+pipe_complete_props p hok hc =
+    (grind (hok, hc),
+     grind (hok, hc),
+     (λ n hpos. grind (hok, hc, hpos)),
+     grind (hok, hc),
+     grind (hok, hc))
+
+pub pipe_accept_overrun_unchanged : (p : PipeSt) (n : ℕ)
+    → PipeOk p
+    → pipe_is_complete p ≡ true
+    → 0 < n
+    → (pipe_accept p n ≡ Err Error.Overrun) × (step_op p (Accept n) ≡ None)
+pipe_accept_overrun_unchanged p n hok hc hpos = (grind (hok, hc, hpos), grind (hok, hc, hpos))
+
+pub pipe-completion-and-truncation : (p : PipeSt)
+    → PipeOk p
+    → ((pipe_end_of_input p ≡ Ok tt) ↔ (p.received ≡ p.declared))
+      × ((p.received ≡ p.declared) ↔ (pipe_remaining p ≡ 0))
+      × ((pipe_end_of_input p ≡ Err Error.Truncated) ↔ (p.received < p.declared))
+      × ((p.received < p.declared) ↔ (0 < pipe_remaining p))
+      × (pipe_is_drained p ≡ true → pipe_is_complete p ≡ true)
+      × (pipe_is_complete p ≡ true →
+          (pipe_credit p ≡ 0)
+          × (pipe_wants_read p ≡ false)
+          × ((n : ℕ) → 0 < n → pipe_accept p n ≡ Err Error.Overrun)
+          × (pipe_is_drained (pipe_consume p (pipe_buffered p)) ≡ true)
+          × ((pipe_consume p (pipe_buffered p)).consumed ≡ p.declared))
+pipe-completion-and-truncation p hok =
+    let ok = pipe_end_of_input_ok_iff p hok in
+    let tr = pipe_end_of_input_truncated_iff p hok in
+    (ok.0, ok.1, tr.0, tr.1,
+     pipe_drained_implies_complete p hok,
+     pipe_complete_props p hok)
+
+-- ---------------------------------------------------------------------------
+-- (d) Accept partition equivalence (`pipe-accept-partition-equiv`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub sum_nat : List ℕ → ℕ
+sum_nat [] = 0
+sum_nat (n ∷ ns) = n + sum_nat ns
+
+abbrev pub run_accepts : PipeSt → List ℕ → Result PipeSt Error
+run_accepts p [] = Ok p
+run_accepts p (n ∷ ns) =
+    cond (ltb (pipe_credit p) n) (Err Error.Overrun) (run_accepts (accept_ok p n) ns)
+
+pub pipe-accept-partition-equiv-two : (p : PipeSt) (a b : ℕ)
+    → PipeOk p
+    → a + b ≤ pipe_credit p
+    → run_accepts p (a ∷ b ∷ []) ≡ pipe_accept p (a + b)
+pipe-accept-partition-equiv-two p a b hok hfit = grind (hok, hfit)
+
+pub pipe-accept-partition-equiv : (p : PipeSt) (ns : List ℕ)
+    → PipeOk p
+    → sum_nat ns ≤ pipe_credit p
+    → run_accepts p ns ≡ pipe_accept p (sum_nat ns)
+pipe-accept-partition-equiv p [] hok hfit = grind (hok)
+pipe-accept-partition-equiv p (n ∷ ns) hok hfit =
+    let hok1 : PipeOk (accept_ok p n) = grind (hok, hfit) in
+    let hcred1 : pipe_credit (accept_ok p n) + n ≡ pipe_credit p = grind (hok, hfit) in
+    let hfit1 : sum_nat ns ≤ pipe_credit (accept_ok p n) = grind (hfit, hcred1) in
+    let ih = pipe-accept-partition-equiv (accept_ok p n) ns hok1 hfit1 in
+    grind (hok, hfit, ih)
+
+-- ---------------------------------------------------------------------------
+-- (e) Consume partition equivalence (`pipe-consume-partition-equiv`)
+-- ---------------------------------------------------------------------------
+
+abbrev pub run_consumes : PipeSt → List ℕ → PipeSt
+run_consumes p [] = p
+run_consumes p (n ∷ ns) = run_consumes (pipe_consume p n) ns
+
+abbrev pub total_consumes : PipeSt → List ℕ → ℕ
+total_consumes p [] = 0
+total_consumes p (n ∷ ns) = pipe_consume_count p n + total_consumes (pipe_consume p n) ns
+
+pub pipe-consume-partition-equiv-two : (p : PipeSt) (a b : ℕ)
+    → PipeOk p
+    → (pipe_consume (pipe_consume p a) b ≡ pipe_consume p (a + b))
+      × (pipe_consume_count p a + pipe_consume_count (pipe_consume p a) b ≡ pipe_consume_count p (a + b))
+pipe-consume-partition-equiv-two p a b hok = (grind (hok), grind (hok))
+
+pub pipe-consume-partition-equiv : (p : PipeSt) (ns : List ℕ)
+    → PipeOk p
+    → (run_consumes p ns ≡ pipe_consume p (sum_nat ns))
+      × (total_consumes p ns ≡ pipe_consume_count p (sum_nat ns))
+pipe-consume-partition-equiv p [] hok = (grind (hok), grind (hok))
+pipe-consume-partition-equiv p (n ∷ ns) hok =
+    let p1 = pipe_consume p n in
+    let hok1 = pipe_consume_ok_inv p n hok in
+    let ih = pipe-consume-partition-equiv p1 ns hok1 in
+    let two = pipe-consume-partition-equiv-two p n (sum_nat ns) hok in
+    (ih.0 ∙ two.0, grind (ih.1, two.1))
+
+-- ---------------------------------------------------------------------------
+-- (f) Route/budget composition (`buffered_limit` + `Pipe::open`)
+-- ---------------------------------------------------------------------------
+
+pub buffered_limit_open : (declared : ℕ) (route : BodyLimit) (max_req head_len cap : ℕ) (p : PipeSt)
+    → pipe_open declared (buffered_limit_spec route.bytes max_req head_len) cap ≡ Ok p
+    → ((declared ≡ 0) ⊎ (head_len + declared ≤ max_req)) × (declared ≤ route.bytes)
+buffered_limit_open declared route max_req head_len cap p hopen =
+    (grind (hopen), grind (hopen))
+
+-- Same property phrased directly against any `limit : BodyLimit` meeting `buffered_limit`'s
+-- ensures clauses and any opened `Pipe` with `p.limit ≡ limit.bytes` and `PipeOk (pipe_st p)`.
+pub route_budget_pipe_bound : (route limit : BodyLimit) (max_req head_len : ℕ) (p : Pipe)
+    → PipeOk (pipe_st p)
+    → limit.bytes ≤ route.bytes
+    → (head_len + limit.bytes ≤ max_req) ⊎ (limit.bytes ≡ 0)
+    → p.limit ≡ limit.bytes
+    → ((p.declared ≡ 0) ⊎ (head_len + p.declared ≤ max_req)) × (p.declared ≤ route.bytes)
+route_budget_pipe_bound route limit max_req head_len p hok hroute hbud hplim =
+    (grind (hok, hbud, hplim), grind (hok, hroute, hplim))
+
+-- ---------------------------------------------------------------------------
+-- (g) Positive witnesses by `refl`
+-- ---------------------------------------------------------------------------
+
+abbrev pub w_pipe0 : PipeSt
+w_pipe0 = record { declared = 10; limit = 10; capacity = 4; received = 0; consumed = 0 }
+
+-- Open 10-byte body with limit 10, capacity 4.
+pub witness_open_ok : pipe_open 10 10 4 ≡ Ok w_pipe0
+witness_open_ok = refl
+
+-- Multi-step schedule: accept 4, consume 3, accept 3, consume 4, accept 3, consume 3 -> complete & drained.
+abbrev pub w_sched_complete : List PipeOp
+w_sched_complete = Accept 4 ∷ Consume 3 ∷ Accept 3 ∷ Consume 4 ∷ Accept 3 ∷ Consume 3 ∷ []
+
+pub witness_sched_complete :
+    run_schedule w_pipe0 w_sched_complete
+    ≡ Some (record { declared = 10; limit = 10; capacity = 4; received = 10; consumed = 10 })
+witness_sched_complete = refl
+
+pub witness_sched_complete_accepted : total_accepted w_sched_complete ≡ 10
+witness_sched_complete_accepted = refl
+
+pub witness_sched_complete_consumed : total_consumed_from w_pipe0 w_sched_complete ≡ 10
+witness_sched_complete_consumed = refl
+
+-- Early EOF after accepting 4 of 10 bytes: Err Truncated.
+pub witness_early_eof_truncated :
+    pipe_end_of_input (record { declared = 10; limit = 10; capacity = 4; received = 4; consumed = 0 })
+    ≡ Err Error.Truncated
+witness_early_eof_truncated = refl
+
+-- Complete pipe refuses extra byte with Overrun.
+pub witness_overrun_after_complete :
+    pipe_accept (record { declared = 10; limit = 10; capacity = 4; received = 10; consumed = 10 }) 1
+    ≡ Err Error.Overrun
+witness_overrun_after_complete = refl
+
+-- Accept partition witness: [1, 2, 1] equals single accept 4.
+pub witness_partition_accept :
+    run_accepts w_pipe0 (1 ∷ 2 ∷ 1 ∷ []) ≡ pipe_accept w_pipe0 4
+witness_partition_accept = refl
+
+-- Consume partition witness: [1, 2, 5] equals single consume 8 (taking all 4 buffered).
+pub witness_partition_consume :
+    run_consumes (record { declared = 10; limit = 10; capacity = 4; received = 4; consumed = 0 }) (1 ∷ 2 ∷ 5 ∷ [])
+    ≡ pipe_consume (record { declared = 10; limit = 10; capacity = 4; received = 4; consumed = 0 }) 8
+witness_partition_consume = refl
+
+-- Route/budget witness: route 1000, max_req 1100, head 200 -> buffered_limit 900.
+pub witness_route_budget_open :
+    pipe_open 900 (buffered_limit_spec 1000 1100 200) 4096
+    ≡ Ok (record { declared = 900; limit = 900; capacity = 4096; received = 0; consumed = 0 })
+witness_route_budget_open = refl
+
+-- Head filling budget: buffered_limit 0 refuses 1-byte body, allows 0-byte body.
+pub witness_route_budget_full_head_refused :
+    pipe_open 1 (buffered_limit_spec 1000 200 200) 4096 ≡ Err Error.TooLarge
+witness_route_budget_full_head_refused = refl
+
+pub witness_route_budget_full_head_empty :
+    pipe_open 0 (buffered_limit_spec 1000 200 200) 4096
+    ≡ Ok (record { declared = 0; limit = 0; capacity = 4096; received = 0; consumed = 0 })
+witness_route_budget_full_head_empty = refl

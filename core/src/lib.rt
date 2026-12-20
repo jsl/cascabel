@@ -252,7 +252,9 @@ pub fn lower(b: u8) -> u8
 /// Whether `bytes[span]` equals `literal`, ignoring ASCII case. A span that
 /// is out of bounds compares unequal, so this never reads out of bounds.
 #[total]
-pub fn span_equals_ignore_case(bytes: &[u8], span: Span, literal: &[u8]) -> bool {
+pub fn span_equals_ignore_case(bytes: &[u8], span: Span, literal: &[u8]) -> bool
+    ensures { result ≡ specs.span_equals_ignore_case bytes.now span literal.now }
+{
     if span.start > span.end || span.end > bytes.len() {
         return false;
     }
@@ -522,7 +524,9 @@ pub fn is_token_byte(b: u8) -> bool
 
 /// Whether `bytes[start..end]` is a non-empty token. Out of bounds is false.
 #[total]
-pub fn is_token_span(bytes: &[u8], span: Span) -> bool {
+pub fn is_token_span(bytes: &[u8], span: Span) -> bool
+    ensures { result ≡ specs.is_token_span bytes.now span }
+{
     if span.start >= span.end || span.end > bytes.len() {
         return false;
     }
@@ -542,6 +546,7 @@ pub fn is_token_span(bytes: &[u8], span: Span) -> bool {
 pub fn split_lines(bytes: &[u8]) -> Vec<Span>
     ensures { specs.spans_in_bounds (length bytes.now) result }
     ensures lines { specs.slices bytes.now result ≡ specs.split_lines bytes.now }
+    ensures spans { result ≡ specs.split_line_spans bytes.now }
 {
     let mut lines = Vec::new();
     let mut start = 0;
@@ -575,6 +580,7 @@ pub struct RequestLine {
 pub fn parse_request_line(bytes: &[u8], line: Span) -> Result<RequestLine, u16>
     ensures { (r : _) → result ≡ Ok r → specs.request_line_in_bounds (length bytes.now) r }
     ensures statuses { (status : ℕ) → result ≡ Err status → (status ≡ 400) ⊎ (status ≡ 505) }
+    ensures exact { result ≡ specs.parse_request_line bytes.now line }
 {
     if line.start > line.end || line.end > bytes.len() {
         return Err(400);
@@ -630,6 +636,7 @@ pub fn parse_request_line(bytes: &[u8], line: Span) -> Result<RequestLine, u16>
 #[total]
 pub fn parse_header_line(bytes: &[u8], line: Span) -> Option<Pair>
     ensures { (p : _) → result ≡ Some p → specs.pair_in_bounds (length bytes.now) p }
+    ensures exact { result ≡ specs.parse_header_line bytes.now line }
 {
     if line.start > line.end || line.end > bytes.len() {
         return None;
@@ -679,6 +686,7 @@ pub fn parse_head(head: &[u8]) -> Result<HeadSpans, u16>
     ensures { (h : _) → result ≡ Ok h → length h.headers ≤ types.MAX_HEADERS }
     ensures { (h : _) → result ≡ Ok h → specs.pairs_in_bounds (length head.now) h.headers }
     ensures { (status : ℕ) → result ≡ Err status → (status ≡ 400) ⊎ (status ≡ 431) ⊎ (status ≡ 505) }
+    ensures exact { result ≡ specs.parse_head types.MAX_HEAD_BYTES types.MAX_HEADERS head.now }
 {
     if head.len() > MAX_HEAD_BYTES {
         return Err(431);
@@ -707,6 +715,56 @@ pub fn parse_head(head: &[u8]) -> Result<HeadSpans, u16>
         n += 1;
     }
     Ok(HeadSpans { line, headers })
+}
+
+/// Resolves a fixed request body length from parsed header spans in wire order,
+/// matching `server/src/http.rs::body_length`:
+/// - any `Transfer-Encoding` header fails immediately with 501;
+/// - any `Content-Length` header with an out-of-bounds value span, malformed
+///   or overflow decimal (> 15 digits), or conflicting numeric value fails with
+///   400;
+/// - after all headers are scanned, an absent length defaults to 0 and a length
+///   above `limit` fails with 413.
+#[total]
+pub fn fixed_body_length(head: &[u8], headers: &[Pair], limit: u64) -> Result<u64, u16>
+    ensures exact { result ≡ specs.fixed_body_length head.now headers.now limit }
+    ensures bounded { (n : ℕ) → result ≡ Ok n → n ≤ limit }
+    ensures statuses { (status : ℕ) → result ≡ Err status → (status ≡ 400) ⊎ (status ≡ 413) ⊎ (status ≡ 501) }
+{
+    let mut found: Option<u64> = None;
+    let mut i = 0;
+    while i < headers.len() {
+        let pair = headers[i];
+        if span_equals_ignore_case(head, pair.key, b"transfer-encoding") {
+            return Err(501);
+        } else if span_equals_ignore_case(head, pair.key, b"content-length") {
+            if pair.value.start > pair.value.end || pair.value.end > head.len() {
+                return Err(400);
+            }
+            let len = match parse_decimal(&head[pair.value.start..pair.value.end]) {
+                Some(n) => n,
+                None => return Err(400),
+            };
+            match found {
+                Some(earlier) => {
+                    if earlier != len {
+                        return Err(400);
+                    }
+                }
+                None => {}
+            }
+            found = Some(len);
+        }
+        i += 1;
+    }
+    let len = match found {
+        Some(n) => n,
+        None => 0,
+    };
+    if len > limit {
+        return Err(413);
+    }
+    Ok(len)
 }
 
 // ---------------------------------------------------------------------------
@@ -1739,7 +1797,10 @@ pub enum HeaderName {
 }
 
 #[total]
-pub fn header_name(name: HeaderName) -> &'static [u8] {
+pub fn header_name(name: HeaderName) -> &'static [u8]
+    ensures { result.now ≡ specs.header_name_bytes name }
+    ensures token { specs.all_token_bytes result.now ≡ true }
+{
     match name {
         HeaderName::ContentType => b"Content-Type",
         HeaderName::Location => b"Location",
@@ -1761,6 +1822,11 @@ pub struct HeaderValue {
     ghost clean: { specs.header_value_ok bytes ≡ true },
 }
 
+impl Model for HeaderValue {
+    ghost Value = { List ℕ };
+    ghost HeaderValue = { λ bytes. bytes };
+}
+
 /// Whether `bytes` would be a valid `HeaderValue`.
 #[total]
 pub fn is_header_value(bytes: &[u8]) -> bool
@@ -1778,7 +1844,10 @@ pub fn is_header_value(bytes: &[u8]) -> bool
 impl HeaderValue {
     /// Gives `None` if the value holds a control byte, such as CR or LF.
     #[total]
-    pub fn new(value: &[u8]) -> Option<HeaderValue> {
+    pub fn new(value: &[u8]) -> Option<HeaderValue>
+        ensures { (v : _) → result ≡ Some v → v ≡ value.now }
+        ensures { result ≡ None ↔ specs.header_value_ok value.now ≡ false }
+    {
         if !is_header_value(value) {
             return None;
         }
@@ -1789,14 +1858,19 @@ impl HeaderValue {
 
     /// A link is always a valid value (its bytes are a subset).
     #[total]
-    pub fn from_href(href: &Href) -> HeaderValue {
+    pub fn from_href(href: &Href) -> HeaderValue
+        ensures { result ≡ href.now }
+    {
         let mut bytes = Vec::new();
         push_all(&mut bytes, href.bytes.as_slice());
         HeaderValue { bytes }
     }
 
     #[total]
-    pub fn as_bytes(&self) -> &[u8] {
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now }
+        ensures clean { specs.header_value_ok result.now ≡ true }
+    {
         self.bytes.as_slice()
     }
 }
@@ -1804,7 +1878,9 @@ impl HeaderValue {
 /// Appends `Name: value\r\n`. Since the value can't hold CR or LF, this
 /// can't start another header or the body.
 #[total]
-pub fn push_header(out: &mut Vec<u8>, name: HeaderName, value: &HeaderValue) {
+pub fn push_header(out: &mut Vec<u8>, name: HeaderName, value: &HeaderValue)
+    ensures { out.new ≡ out.old ++ specs.header_line_bytes name value.now }
+{
     push_all(out, header_name(name));
     out.push(58);
     out.push(32);

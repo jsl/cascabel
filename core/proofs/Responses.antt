@@ -1,0 +1,509 @@
+-- Proofs for response header serialization (`header_name`, `HeaderValue`,
+-- `push_header`): token validity, CRLF/injection freedom, exact delimiter
+-- placement, multi-header line order, and round-trip into `parse_header_line`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, length-append, length-take, length-drop, take_of_length-le, drop_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, drop_next
+from Rattle.cascabel_core.types use HeaderName, Span, Pair
+from Rattle.cascabel_core.specs use
+    free_of, all_token_bytes, is_token_span, is_ows,
+    header_byte_ok, header_value_ok,
+    header_name_bytes, header_line_bytes, serialize_headers,
+    split_lines, split_lines_from,
+    cut, find_colon_from, skip_ows_left, trim_ows_right_acc,
+    parse_header_line
+from Rattle.cascabel_core.crate.proofs.Http use
+    length-cut, skip_ows_left-ge, skip_ows_left-le, trim_ows_right_acc-snoc
+
+-- ---------------------------------------------------------------------------
+-- Basic list helpers
+-- ---------------------------------------------------------------------------
+
+pub free_of-append : (b : ℕ) (xs ys : List ℕ)
+    → free_of b (xs ++ ys) ≡ free_of b xs && free_of b ys
+free_of-append b [] ys = refl
+free_of-append b (x ∷ rest) ys =
+    let ih = free_of-append b rest ys in
+    grind (ih)
+
+pub get_elem?-append-right : (xs ys : List ℕ) (j : ℕ)
+    → get_elem? (xs ++ ys) (length xs + j) ≡ get_elem? ys j
+get_elem?-append-right [] ys j =
+    ap (get_elem? ys) (omega)
+get_elem?-append-right (x ∷ rest) ys j =
+    let idx : suc (length rest) + j ≡ suc (length rest + j) = omega in
+    ap (get_elem? (x ∷ (rest ++ ys))) idx ∙ get_elem?-append-right rest ys j
+
+pub cut-full : (xs : List ℕ) → cut xs 0 (length xs) ≡ xs
+cut-full xs = take_of_length-le xs (omega)
+
+pub drop-append-self : (xs ys : List ℕ) → drop (length xs) (xs ++ ys) ≡ ys
+drop-append-self [] ys = refl
+drop-append-self (_ ∷ rest) ys = drop-append-self rest ys
+
+pub take-append-self : (xs ys : List ℕ) → take (length xs) (xs ++ ys) ≡ xs
+take-append-self [] ys = refl
+take-append-self (x ∷ rest) ys = ap (λ zs. x ∷ zs) (take-append-self rest ys)
+
+pub cut-append-left : (xs ys : List ℕ) → cut (xs ++ ys) 0 (length xs) ≡ xs
+cut-append-left xs ys = take-append-self xs ys
+
+pub cut-append-right : (xs ys : List ℕ) → cut (xs ++ ys) (length xs) (length xs + length ys) ≡ ys
+cut-append-right xs ys =
+    let len : length (xs ++ ys) ≡ length xs + length ys = length-append xs ys in
+    ap (λ m. drop (length xs) (take m (xs ++ ys))) (sym len)
+      ∙ ap (drop (length xs)) (take_of_length-le (xs ++ ys) (omega))
+      ∙ drop-append-self xs ys
+
+-- ---------------------------------------------------------------------------
+-- 1. `header_name_bytes` validity (all 10 variants)
+-- ---------------------------------------------------------------------------
+
+pub record HeaderNameValid (name : HeaderName) : Type 0 where
+  nonempty : 0 < length (header_name_bytes name)
+  token : all_token_bytes (header_name_bytes name) ≡ true
+  no_colon : free_of 58 (header_name_bytes name) ≡ true
+  no_cr : free_of 13 (header_name_bytes name) ≡ true
+  no_lf : free_of 10 (header_name_bytes name) ≡ true
+
+pub header_name_bytes-valid : (name : HeaderName) → HeaderNameValid name
+header_name_bytes-valid HeaderName.ContentType =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.Location =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.CacheControl =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.Allow =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.Vary =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.XContentTypeOptions =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.ContentSecurityPolicy =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.ReferrerPolicy =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.XFrameOptions =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+header_name_bytes-valid HeaderName.CascabelLocation =
+    record { nonempty = omega; token = refl; no_colon = refl; no_cr = refl; no_lf = refl }
+
+-- ---------------------------------------------------------------------------
+-- 2. `header_value_ok` implies CR-free and LF-free
+-- ---------------------------------------------------------------------------
+
+pub header_byte_ok-no-crlf : (b : ℕ) → header_byte_ok b ≡ true
+    → (not (eqb b 13) ≡ true) × (not (eqb b 10) ≡ true)
+header_byte_ok-no-crlf b ok =
+    (grind (ok), grind (ok))
+
+pub header_value_ok-no-crlf : (v : List ℕ) → header_value_ok v ≡ true
+    → (free_of 13 v ≡ true) × (free_of 10 v ≡ true)
+header_value_ok-no-crlf [] _ = (refl, refl)
+header_value_ok-no-crlf (b ∷ rest) ok =
+    let hb = header_byte_ok-no-crlf b (grind (ok)) in
+    let ih = header_value_ok-no-crlf rest (grind (ok)) in
+    (grind (hb.0, ih.0), grind (hb.1, ih.1))
+
+-- ---------------------------------------------------------------------------
+-- 3. `split_lines` on CR-free lines followed by `\r\n`
+-- ---------------------------------------------------------------------------
+
+pub split_lines_from-no-cr-crlf : (acc line rest : List ℕ) → free_of 13 line ≡ true
+    → split_lines_from acc (line ++ (13 ∷ 10 ∷ rest))
+        ≡ (acc ++ line) ∷ split_lines_from [] rest
+split_lines_from-no-cr-crlf acc [] rest _ =
+    ap (λ zs. zs ∷ split_lines_from [] rest) (sym (append-nil acc))
+split_lines_from-no-cr-crlf acc (x ∷ []) rest no-cr =
+    let ne13 : eqb x 13 ≡ false = grind (no-cr) in
+    grind (ne13)
+split_lines_from-no-cr-crlf acc (x ∷ y ∷ more) rest no-cr =
+    let ne13 : eqb x 13 ≡ false = grind (no-cr) in
+    let ih = split_lines_from-no-cr-crlf (acc ++ (x ∷ [])) (y ∷ more) rest (grind (no-cr)) in
+    let assoc : (acc ++ (x ∷ [])) ++ (y ∷ more) ≡ acc ++ (x ∷ y ∷ more) =
+        append_assoc acc (x ∷ []) (y ∷ more) in
+    grind (ne13, ih, assoc)
+
+pub header_line_bytes-eq-body-crlf : (name : HeaderName) (v rest : List ℕ)
+    → header_line_bytes name v ++ rest
+        ≡ (header_name_bytes name ++ (58 ∷ 32 ∷ v)) ++ (13 ∷ 10 ∷ rest)
+header_line_bytes-eq-body-crlf name v rest =
+    let n = header_name_bytes name in
+    let s1 : (n ++ (58 ∷ 32 ∷ v ++ (13 ∷ 10 ∷ []))) ++ rest
+           ≡ n ++ ((58 ∷ 32 ∷ v ++ (13 ∷ 10 ∷ [])) ++ rest) =
+        append_assoc n (58 ∷ 32 ∷ v ++ (13 ∷ 10 ∷ [])) rest in
+    let s2 : (v ++ (13 ∷ 10 ∷ [])) ++ rest ≡ v ++ (13 ∷ 10 ∷ rest) =
+        append_assoc v (13 ∷ 10 ∷ []) rest in
+    s1 ∙ ap (λ zs. n ++ (58 ∷ 32 ∷ zs)) s2
+      ∙ sym (append_assoc n (58 ∷ 32 ∷ v) (13 ∷ 10 ∷ rest))
+
+-- ---------------------------------------------------------------------------
+-- 4. `header_line_bytes-structure`: delimiter placement & injection freedom
+-- ---------------------------------------------------------------------------
+
+pub record HeaderLineStructure (name : HeaderName) (v : List ℕ) : Type 0 where
+  colon_at : get_elem? (header_line_bytes name v) (length (header_name_bytes name)) ≡ Some 58
+  space_at : get_elem? (header_line_bytes name v) (length (header_name_bytes name) + 1) ≡ Some 32
+  first_colon : free_of 58 (header_name_bytes name) ≡ true
+  body_no_cr : free_of 13 (header_name_bytes name ++ (58 ∷ 32 ∷ v)) ≡ true
+  body_no_lf : free_of 10 (header_name_bytes name ++ (58 ∷ 32 ∷ v)) ≡ true
+  single_line : split_lines (header_line_bytes name v)
+      ≡ (header_name_bytes name ++ (58 ∷ 32 ∷ v)) ∷ []
+
+pub header_line_bytes-structure : (name : HeaderName) (v : List ℕ)
+    → header_value_ok v ≡ true → HeaderLineStructure name v
+header_line_bytes-structure name v v-ok =
+    let nv = header_name_bytes-valid name in
+    let vn = header_value_ok-no-crlf v v-ok in
+    let n = header_name_bytes name in
+    let body = n ++ (58 ∷ 32 ∷ v) in
+    let b-no-cr : free_of 13 body ≡ true =
+        free_of-append 13 n (58 ∷ 32 ∷ v) ∙ grind (nv.no_cr, vn.0) in
+    let b-no-lf : free_of 10 body ≡ true =
+        free_of-append 10 n (58 ∷ 32 ∷ v) ∙ grind (nv.no_lf, vn.1) in
+    let c-at : get_elem? (header_line_bytes name v) (length n) ≡ Some 58 =
+        let idx : length n + 0 ≡ length n = omega in
+        ap (get_elem? (header_line_bytes name v)) (sym idx)
+          ∙ get_elem?-append-right n (58 ∷ 32 ∷ v ++ (13 ∷ 10 ∷ [])) 0 in
+    let sp-at : get_elem? (header_line_bytes name v) (length n + 1) ≡ Some 32 =
+        get_elem?-append-right n (58 ∷ 32 ∷ v ++ (13 ∷ 10 ∷ [])) 1 in
+    let hlb-eq : header_line_bytes name v ≡ body ++ (13 ∷ 10 ∷ []) =
+        sym (append-nil (header_line_bytes name v)) ∙ header_line_bytes-eq-body-crlf name v [] in
+    let one-line : split_lines (header_line_bytes name v) ≡ body ∷ [] =
+        ap split_lines hlb-eq
+          ∙ split_lines_from-no-cr-crlf [] body [] b-no-cr in
+    record {
+      colon_at = c-at;
+      space_at = sp-at;
+      first_colon = nv.no_colon;
+      body_no_cr = b-no-cr;
+      body_no_lf = b-no-lf;
+      single_line = one-line;
+    }
+
+-- ---------------------------------------------------------------------------
+-- 5. `serialize_headers-lines`: order & multiplicity preservation
+-- ---------------------------------------------------------------------------
+
+abbrev pub all_header_values_ok : List (HeaderName × List ℕ) → Bool
+all_header_values_ok [] = true
+all_header_values_ok ((_ , v) ∷ rest) = header_value_ok v && all_header_values_ok rest
+
+abbrev pub header_line_bodies : List (HeaderName × List ℕ) → List (List ℕ)
+header_line_bodies [] = []
+header_line_bodies ((name , v) ∷ rest) =
+    (header_name_bytes name ++ (58 ∷ 32 ∷ v)) ∷ header_line_bodies rest
+
+pub serialize_headers-lines : (hs : List (HeaderName × List ℕ))
+    → all_header_values_ok hs ≡ true
+    → split_lines (serialize_headers hs) ≡ header_line_bodies hs
+serialize_headers-lines [] _ = refl
+serialize_headers-lines ((name , v) ∷ rest) ok =
+    let nv = header_name_bytes-valid name in
+    let vn = header_value_ok-no-crlf v (grind (ok)) in
+    let body = header_name_bytes name ++ (58 ∷ 32 ∷ v) in
+    let b-no-cr : free_of 13 body ≡ true =
+        free_of-append 13 (header_name_bytes name) (58 ∷ 32 ∷ v) ∙ grind (nv.no_cr, vn.0) in
+    let eq = header_line_bytes-eq-body-crlf name v (serialize_headers rest) in
+    let ih = serialize_headers-lines rest (grind (ok)) in
+    ap split_lines eq
+      ∙ split_lines_from-no-cr-crlf [] body (serialize_headers rest) b-no-cr
+      ∙ ap (λ lines. body ∷ lines) ih
+
+-- ---------------------------------------------------------------------------
+-- 6. `push_header-roundtrip` into `parse_header_line`
+-- ---------------------------------------------------------------------------
+
+pub find_colon_from-append-hit : (k : ℕ) (xs ys : List ℕ) → free_of 58 xs ≡ true
+    → find_colon_from k (xs ++ (58 ∷ ys)) ≡ k + length xs
+find_colon_from-append-hit k [] ys _ = omega
+find_colon_from-append-hit k (x ∷ rest) ys no-c =
+    let ne : eqb x 58 ≡ false = grind (no-c) in
+    let ih = find_colon_from-append-hit (suc k) rest ys (grind (no-c)) in
+    grind (ne, ih)
+
+pub trim_ows_right_acc-no-trailing : (acc cur : ℕ) (ys : List ℕ) (b : ℕ)
+    → is_ows b ≡ false
+    → trim_ows_right_acc acc cur (ys ++ (b ∷ [])) ≡ cur + length ys + 1
+trim_ows_right_acc-no-trailing acc cur ys b not-ows =
+    trim_ows_right_acc-snoc acc cur ys b ∙ grind (not-ows)
+
+pub record SplitLast (xs : List ℕ) : Type 0 where
+  pref : List ℕ
+  last : ℕ
+  eq : xs ≡ pref ++ (last ∷ [])
+
+pub split-last : (a : ℕ) (ys : List ℕ) → SplitLast (a ∷ ys)
+split-last a [] = record { pref = []; last = a; eq = refl }
+split-last a (y ∷ zs) =
+    let r = split-last y zs in
+    record { pref = a ∷ r.pref; last = r.last; eq = ap (λ ws. a ∷ ws) r.eq }
+
+pub header_line_bytes-trimmed-end : (s : ℕ) (v : List ℕ)
+    → ((v ≡ []) ⊎ ((b : ℕ) → get_elem? v (length v - 1) ≡ Some b → is_ows b ≡ false))
+    → trim_ows_right_acc s s v ≡ s + length v
+header_line_bytes-trimmed-end s [] _ = omega
+header_line_bytes-trimmed-end s (x ∷ rest) tr =
+    elim tr [
+      inl emp ↦ absurd (cc (emp))
+    | inr last-ok ↦
+        let sp = split-last x rest in
+        let lenv : length (x ∷ rest) ≡ length sp.pref + 1 =
+            ap length sp.eq ∙ length-append sp.pref (sp.last ∷ []) in
+        let eb : get_elem? (x ∷ rest) (length (x ∷ rest) - 1) ≡ Some sp.last =
+            let idx : length (x ∷ rest) - 1 ≡ length sp.pref = omega (lenv) in
+            ap (get_elem? (x ∷ rest)) idx
+              ∙ ap (λ zs. get_elem? zs (length sp.pref)) sp.eq
+              ∙ at_end sp.pref sp.last in
+        let not-ows = last-ok sp.last eb in
+        ap (trim_ows_right_acc s s) sp.eq
+          ∙ trim_ows_right_acc-no-trailing s s sp.pref sp.last not-ows
+          ∙ omega (lenv)
+    ]
+
+pub record RoundtripResult (name : HeaderName) (v : List ℕ) : Type 0 where
+  parsed_pair : Pair
+  parses : parse_header_line (header_name_bytes name ++ (58 ∷ 32 ∷ v))
+      (record { start = 0; end = length (header_name_bytes name ++ (58 ∷ 32 ∷ v)) })
+      ≡ Some parsed_pair
+  key_eq : cut (header_name_bytes name ++ (58 ∷ 32 ∷ v)) parsed_pair.key.start parsed_pair.key.end
+      ≡ header_name_bytes name
+
+pub push_header-roundtrip : (name : HeaderName) (v : List ℕ)
+    → header_value_ok v ≡ true → RoundtripResult name v
+push_header-roundtrip name v v-ok =
+    let nv = header_name_bytes-valid name in
+    let n = header_name_bytes name in
+    let body = n ++ (58 ∷ 32 ∷ v) in
+    let line : Span = record { start = 0; end = length body } in
+    let blen : length body ≡ length n + (2 + length v) =
+        omega (length-append n (58 ∷ 32 ∷ v)) in
+    let nlen-lt : length n < length body = omega (blen) in
+    let col : find_colon_from 0 (cut body 0 (length body)) ≡ length n =
+        ap (find_colon_from 0) (cut-full body)
+          ∙ find_colon_from-append-hit 0 n (32 ∷ v) nv.no_colon
+          ∙ omega in
+    let hname : Span = record { start = 0; end = length n } in
+    let key-cut : cut body 0 (length n) ≡ n = cut-append-left n (58 ∷ 32 ∷ v) in
+    let tok-ok : is_token_span body hname ≡ true =
+        grind (nv.nonempty, nlen-lt, key-cut, nv.token) in
+    let vstart = skip_ows_left (suc (length n)) (cut body (suc (length n)) (length body)) in
+    let vend = trim_ows_right_acc vstart vstart (cut body vstart (length body)) in
+    let after-eq : cut body (length n + 2) (length body) ≡ v =
+        ap (drop (length n + 2)) (take_of_length-le body (omega))
+          ∙ drop-sp (length n) n v refl in
+    let sp-eq : cut body (suc (length n)) (length body) ≡ 32 ∷ v =
+        cut-sp n v in
+    let vs-step : vstart ≡ skip_ows_left (suc (suc (length n))) v =
+        ap (skip_ows_left (suc (length n))) sp-eq ∙ grind in
+    let vs-ge : length n + 2 ≤ vstart =
+        omega (vs-step, skip_ows_left-ge (suc (suc (length n))) v) in
+    let vs-le : vstart ≤ length body =
+        omega (vs-step, skip_ows_left-le (suc (suc (length n))) v, blen) in
+    let ve-ge : vstart ≤ vend =
+        trim_ows_right_acc-ge-local vstart vstart (cut body vstart (length body)) (omega) in
+    let ve-le : vend ≤ length body =
+        let le = trim_ows_right_acc-le-local vstart vstart (cut body vstart (length body)) (omega) in
+        let lc = length-cut body vstart (length body) (omega) in
+        omega (le, lc, vs-le) in
+    let sub-ok : header_value_ok (cut body vstart vend) ≡ true =
+        let k1 = vstart - (length n + 2) in
+        let k2 = vend - vstart in
+        let v-sub : cut body vstart vend ≡ take k2 (drop k1 v) =
+            sym (cut-sub body (length n + 2) vstart vend (length body) vs-ge ve-ge ve-le)
+              ∙ ap (λ ys. take k2 (drop k1 ys)) after-eq in
+        subst (λ ys. header_value_ok ys ≡ true) (sym v-sub)
+          (hv-take k2 (drop k1 v) (hv-drop k1 v v-ok)) in
+    let p : Pair = record { key = hname; value = record { start = vstart; end = vend } } in
+    let parsed : parse_header_line body line ≡ Some p =
+        grind (col, tok-ok, sub-ok, nlen-lt, blen) in
+    record { parsed_pair = p; parses = parsed; key_eq = key-cut }
+  where
+    drop-sp : (k : ℕ) (xs ys : List ℕ) → k ≡ length xs → drop (k + 2) (xs ++ (58 ∷ 32 ∷ ys)) ≡ ys
+    drop-sp _ [] ys eq = ap (λ m. drop (m + 2) (58 ∷ 32 ∷ ys)) eq ∙ refl
+    drop-sp zero (_ ∷ _) _ eq = absurd (omega eq)
+    drop-sp (suc k) (x ∷ rest) ys eq =
+        let idx : suc k + 2 ≡ suc (k + 2) = omega in
+        ap (λ m. drop m (x ∷ (rest ++ (58 ∷ 32 ∷ ys)))) idx ∙ drop-sp k rest ys (omega eq)
+
+    cut-sp : (xs ys : List ℕ) → cut (xs ++ (58 ∷ 32 ∷ ys)) (suc (length xs)) (length (xs ++ (58 ∷ 32 ∷ ys))) ≡ 32 ∷ ys
+    cut-sp xs ys =
+        ap (drop (suc (length xs))) (take_of_length-le (xs ++ (58 ∷ 32 ∷ ys)) (omega))
+          ∙ go xs ys
+      where
+        go : (ps bs : List ℕ) → drop (suc (length ps)) (ps ++ (58 ∷ 32 ∷ bs)) ≡ 32 ∷ bs
+        go [] bs = refl
+        go (_ ∷ rest) bs = go rest bs
+
+    trim_ows_right_acc-ge-local : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
+        → acc ≤ trim_ows_right_acc acc cur ys
+    trim_ows_right_acc-ge-local acc cur [] _ = omega
+    trim_ows_right_acc-ge-local acc cur (b ∷ rest) le =
+        let cases : (is_ows b ≡ true) ⊎ (is_ows b ≡ false) = grind in
+        elim cases [
+          inl ok ↦ grind (ok, trim_ows_right_acc-ge-local acc (suc cur) rest (omega (le)))
+        | inr bad ↦ grind (bad, trim_ows_right_acc-ge-local (suc cur) (suc cur) rest (omega), le)
+        ]
+
+    trim_ows_right_acc-le-local : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
+        → trim_ows_right_acc acc cur ys ≤ cur + length ys
+    trim_ows_right_acc-le-local acc cur [] le = omega (le)
+    trim_ows_right_acc-le-local acc cur (b ∷ rest) le =
+        let cases : (is_ows b ≡ true) ⊎ (is_ows b ≡ false) = grind in
+        elim cases [
+          inl ok ↦ grind (ok, trim_ows_right_acc-le-local acc (suc cur) rest (omega (le)))
+        | inr bad ↦ grind (bad, trim_ows_right_acc-le-local (suc cur) (suc cur) rest (omega))
+        ]
+
+    hv-drop : (k : ℕ) (ys : List ℕ) → header_value_ok ys ≡ true → header_value_ok (drop k ys) ≡ true
+    hv-drop zero ys ok = ok
+    hv-drop (suc _) [] _ = refl
+    hv-drop (suc k) (_ ∷ rest) ok = hv-drop k rest (grind (ok))
+
+    hv-take : (k : ℕ) (ys : List ℕ) → header_value_ok ys ≡ true → header_value_ok (take k ys) ≡ true
+    hv-take zero _ _ = refl
+    hv-take (suc _) [] _ = refl
+    hv-take (suc k) (b ∷ rest) ok = grind (ok, hv-take k rest (grind (ok)))
+
+    cut-sub : (xs : List ℕ) (base s e hi : ℕ) → base ≤ s → s ≤ e → e ≤ hi
+        → take (e - s) (drop (s - base) (cut xs base hi)) ≡ cut xs s e
+    cut-sub xs base s e hi bs se eh =
+        let d-eq : drop (s - base) (cut xs base hi) ≡ cut xs s hi =
+            drop-cut-local xs base s hi bs in
+        ap (take (e - s)) d-eq ∙ take-cut-local xs s e hi se eh
+      where
+        drop-drop-local : (a b : ℕ) (ys : List ℕ) → drop b (drop a ys) ≡ drop (a + b) ys
+        drop-drop-local zero b ys = ap (λ m. drop m ys) (omega)
+        drop-drop-local (suc a) b [] = grind
+        drop-drop-local (suc a) b (y ∷ rest) =
+            let idx : suc (a + b) ≡ suc a + b = omega in
+            drop-drop-local a b rest ∙ ap (λ m. drop m (y ∷ rest)) idx
+
+        take-drop-comm-local : (k n : ℕ) (ys : List ℕ) → take n (drop k ys) ≡ drop k (take (k + n) ys)
+        take-drop-comm-local zero n ys = ap (λ m. take m ys) (omega)
+        take-drop-comm-local (suc k) n [] = grind
+        take-drop-comm-local (suc k) n (y ∷ rest) =
+            let idx : suc k + n ≡ suc (k + n) = omega in
+            take-drop-comm-local k n rest ∙ sym (ap (λ m. drop (suc k) (take m (y ∷ rest))) idx)
+
+        take-take-local : (b c : ℕ) (ys : List ℕ) → b ≤ c → take b (take c ys) ≡ take b ys
+        take-take-local zero _ _ _ = refl
+        take-take-local (suc _) zero _ h = absurd (omega h)
+        take-take-local (suc _) (suc _) [] _ = refl
+        take-take-local (suc b) (suc c) (y ∷ rest) h = ap (λ zs. y ∷ zs) (take-take-local b c rest (omega h))
+
+        drop-cut-local : (ys : List ℕ) (a b c : ℕ) → a ≤ b → drop (b - a) (cut ys a c) ≡ cut ys b c
+        drop-cut-local ys a b c ab =
+            drop-drop-local a (b - a) (take c ys) ∙ ap (λ m. drop m (take c ys)) (omega (ab))
+
+        take-cut-local : (ys : List ℕ) (a b c : ℕ) → a ≤ b → b ≤ c → take (b - a) (cut ys a c) ≡ cut ys a b
+        take-cut-local ys a b c ab bc =
+            take-drop-comm-local a (b - a) (take c ys)
+              ∙ ap (λ m. drop a (take m (take c ys))) (omega (ab))
+              ∙ ap (drop a) (take-take-local b c ys bc)
+
+pub push_header-roundtrip-trimmed : (name : HeaderName) (v : List ℕ)
+    → header_value_ok v ≡ true
+    → ((v ≡ []) ⊎ ((b : ℕ) → get_elem? v 0 ≡ Some b → is_ows b ≡ false))
+    → ((v ≡ []) ⊎ ((b : ℕ) → get_elem? v (length v - 1) ≡ Some b → is_ows b ≡ false))
+    → parse_header_line (header_name_bytes name ++ (58 ∷ 32 ∷ v))
+        (record { start = 0; end = length (header_name_bytes name ++ (58 ∷ 32 ∷ v)) })
+      ≡ Some (record {
+          key = record { start = 0; end = length (header_name_bytes name) };
+          value = record { start = length (header_name_bytes name) + 2;
+                           end = length (header_name_bytes name) + 2 + length v }
+        })
+push_header-roundtrip-trimmed name v v-ok lead-ok trail-ok =
+    let nv = header_name_bytes-valid name in
+    let n = header_name_bytes name in
+    let body = n ++ (58 ∷ 32 ∷ v) in
+    let blen : length body ≡ length n + (2 + length v) =
+        omega (length-append n (58 ∷ 32 ∷ v)) in
+    let nlen-lt : length n < length body = omega (blen) in
+    let col : find_colon_from 0 (cut body 0 (length body)) ≡ length n =
+        ap (find_colon_from 0) (cut-full body)
+          ∙ find_colon_from-append-hit 0 n (32 ∷ v) nv.no_colon
+          ∙ omega in
+    let key-cut : cut body 0 (length n) ≡ n = cut-append-left n (58 ∷ 32 ∷ v) in
+    let tok-ok : is_token_span body (record { start = 0; end = length n }) ≡ true =
+        grind (nv.nonempty, nlen-lt, key-cut, nv.token) in
+    let sp-eq : cut body (suc (length n)) (length body) ≡ 32 ∷ v = cut-sp n v in
+    let vs-eq : skip_ows_left (suc (length n)) (cut body (suc (length n)) (length body))
+              ≡ length n + 2 =
+        ap (skip_ows_left (suc (length n))) sp-eq
+          ∙ skip-lead (suc (suc (length n))) v lead-ok
+          ∙ omega in
+    let v-eq : cut body (length n + 2) (length body) ≡ v =
+        ap (drop (length n + 2)) (take_of_length-le body (omega)) ∙ drop-sp n v in
+    let ve-eq : trim_ows_right_acc (length n + 2) (length n + 2) (cut body (length n + 2) (length body))
+              ≡ length n + 2 + length v =
+        ap (trim_ows_right_acc (length n + 2) (length n + 2)) v-eq
+          ∙ header_line_bytes-trimmed-end (length n + 2) v trail-ok in
+    let val-cut : cut body (length n + 2) (length n + 2 + length v) ≡ v =
+        let mlen : length body ≡ length n + 2 + length v = omega (blen) in
+        ap (λ m. cut body (length n + 2) m) (sym mlen) ∙ v-eq in
+    grind (col, tok-ok, vs-eq, ve-eq, val-cut, v-ok, nlen-lt, blen)
+  where
+    cut-sp : (xs ys : List ℕ) → cut (xs ++ (58 ∷ 32 ∷ ys)) (suc (length xs)) (length (xs ++ (58 ∷ 32 ∷ ys))) ≡ 32 ∷ ys
+    cut-sp xs ys =
+        ap (drop (suc (length xs))) (take_of_length-le (xs ++ (58 ∷ 32 ∷ ys)) (omega))
+          ∙ go xs ys
+      where
+        go : (ps bs : List ℕ) → drop (suc (length ps)) (ps ++ (58 ∷ 32 ∷ bs)) ≡ 32 ∷ bs
+        go [] bs = refl
+        go (_ ∷ rest) bs = go rest bs
+
+    drop-sp : (xs ys : List ℕ) → drop (length xs + 2) (xs ++ (58 ∷ 32 ∷ ys)) ≡ ys
+    drop-sp [] ys = refl
+    drop-sp (x ∷ rest) ys =
+        let idx : suc (length rest) + 2 ≡ suc (length rest + 2) = omega in
+        ap (λ m. drop m (x ∷ (rest ++ (58 ∷ 32 ∷ ys)))) idx ∙ drop-sp rest ys
+
+    skip-lead : (k : ℕ) (ys : List ℕ)
+        → ((ys ≡ []) ⊎ ((b : ℕ) → get_elem? ys 0 ≡ Some b → is_ows b ≡ false))
+        → skip_ows_left k ys ≡ k
+    skip-lead k [] _ = refl
+    skip-lead k (b ∷ rest) ok =
+        elim ok [
+          inl emp ↦ absurd (cc (emp))
+        | inr f ↦ grind (f b refl)
+        ]
+
+-- ---------------------------------------------------------------------------
+-- 7. Positive `refl` witnesses
+-- ---------------------------------------------------------------------------
+
+-- `Vary: Origin\r\n`
+pub push_header-witness :
+    header_line_bytes HeaderName.Vary (79 ∷ 114 ∷ 105 ∷ 103 ∷ 105 ∷ 110 ∷ [])
+      ≡ 86 ∷ 97 ∷ 114 ∷ 121 ∷ 58 ∷ 32 ∷ 79 ∷ 114 ∷ 105 ∷ 103 ∷ 105 ∷ 110 ∷ 13 ∷ 10 ∷ []
+push_header-witness = refl
+
+-- Multi-header order: `Allow: GET\r\nVary: Accept\r\n` splits into exact 2 lines in order.
+pub serialize_headers-witness :
+    split_lines (serialize_headers
+      ((HeaderName.Allow , (71 ∷ 69 ∷ 84 ∷ []))
+        ∷ (HeaderName.Vary , (65 ∷ 99 ∷ 99 ∷ 101 ∷ 112 ∷ 116 ∷ []))
+        ∷ []))
+      ≡ (65 ∷ 108 ∷ 108 ∷ 111 ∷ 119 ∷ 58 ∷ 32 ∷ 71 ∷ 69 ∷ 84 ∷ [])
+        ∷ (86 ∷ 97 ∷ 114 ∷ 121 ∷ 58 ∷ 32 ∷ 65 ∷ 99 ∷ 99 ∷ 101 ∷ 112 ∷ 116 ∷ [])
+        ∷ []
+serialize_headers-witness = refl
+
+-- Round-trip of `Location: /ok` into `parse_header_line`.
+pub push_header-roundtrip-witness :
+    parse_header_line
+      (header_name_bytes HeaderName.Location ++ (58 ∷ 32 ∷ 47 ∷ 111 ∷ 107 ∷ []))
+      (record { start = 0; end = 13 })
+      ≡ Some (record {
+          key = record { start = 0; end = 8 };
+          value = record { start = 10; end = 13 }
+        })
+push_header-roundtrip-witness = refl

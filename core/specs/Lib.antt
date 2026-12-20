@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?, get_or
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, Tag, VoidTag, AttrName, Flag, UrlAttr
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName
 
 -- ---------------------------------------------------------------------------
 -- HTML escaping
@@ -93,6 +93,11 @@ attribute name value = 32 ∷ name ++ (61 ∷ 34 ∷ escape_attribute value ++ (
 
 abbrev pub lower : ℕ → ℕ
 lower b = cond (in_range 65 90 b) (b + 32) b
+
+abbrev pub bytes_eq_ignore_case : List ℕ → List ℕ → Bool
+bytes_eq_ignore_case [] [] = true
+bytes_eq_ignore_case (a ∷ xs) (b ∷ ys) = eqb (lower a) (lower b) && bytes_eq_ignore_case xs ys
+bytes_eq_ignore_case _ _ = false
 
 -- ---------------------------------------------------------------------------
 -- Percent-coding
@@ -206,6 +211,32 @@ is_token_byte b =
       || eqb b 33 || eqb b 35 || eqb b 36 || eqb b 37 || eqb b 38 || eqb b 39 || eqb b 42 || eqb b 43
       || eqb b 45 || eqb b 46 || eqb b 94 || eqb b 95 || eqb b 96 || eqb b 124 || eqb b 126
 
+abbrev pub all_token_bytes : List ℕ → Bool
+all_token_bytes [] = true
+all_token_bytes (b ∷ rest) = is_token_byte b && all_token_bytes rest
+
+abbrev pub is_ows : ℕ → Bool
+is_ows b = eqb b 32 || eqb b 9
+
+abbrev pub all_ows : List ℕ → Bool
+all_ows [] = true
+all_ows (b ∷ rest) = is_ows b && all_ows rest
+
+abbrev pub find_colon_from : ℕ → List ℕ → ℕ
+find_colon_from k [] = k
+find_colon_from k (b ∷ rest) = cond (eqb b 58) k (find_colon_from (suc k) rest)
+
+abbrev pub skip_ows_left : ℕ → List ℕ → ℕ
+skip_ows_left k [] = k
+skip_ows_left k (b ∷ rest) = cond (is_ows b) (skip_ows_left (suc k) rest) k
+
+-- Tracks `acc` as one past the last non-OWS byte seen so far (initialized to
+-- the left edge), scanning the remaining bytes from offset `idx`.
+abbrev pub trim_ows_right_acc : ℕ → ℕ → List ℕ → ℕ
+trim_ows_right_acc acc _ [] = acc
+trim_ows_right_acc acc idx (b ∷ rest) =
+    trim_ows_right_acc (cond (is_ows b) acc (suc idx)) (suc idx) rest
+
 -- ---------------------------------------------------------------------------
 -- Spans stay inside the buffer that they index
 -- ---------------------------------------------------------------------------
@@ -302,6 +333,20 @@ split_lines_from acc (a ∷ b ∷ rest) =
 abbrev pub split_lines : List ℕ → List (List ℕ)
 split_lines xs = split_lines_from [] xs
 
+abbrev pub finish_line_span : ℕ → ℕ → List Span
+finish_line_span a i = cond (ltb a i) (record { start = a; end = i } ∷ []) []
+
+abbrev pub split_line_spans_from : ℕ → ℕ → List ℕ → List Span
+split_line_spans_from a i [] = finish_line_span a i
+split_line_spans_from a i (x ∷ []) = record { start = a; end = suc i } ∷ []
+split_line_spans_from a i (x ∷ y ∷ rest) =
+    cond (eqb x 13 && eqb y 10)
+      (record { start = a; end = i } ∷ split_line_spans_from (i + 2) (i + 2) rest)
+      (split_line_spans_from a (suc i) (y ∷ rest))
+
+abbrev pub split_line_spans : List ℕ → List Span
+split_line_spans xs = split_line_spans_from 0 0 xs
+
 abbrev pub split_pair_at_eq : List ℕ → List ℕ → (List ℕ × List ℕ)
 split_pair_at_eq acc [] = (acc , [])
 split_pair_at_eq acc (b ∷ rest) =
@@ -385,6 +430,176 @@ header_byte_ok b = (leb 32 b && not (eqb b 127)) || eqb b 9
 abbrev pub header_value_ok : List ℕ → Bool
 header_value_ok [] = true
 header_value_ok (b ∷ rest) = header_byte_ok b && header_value_ok rest
+
+abbrev pub header_name_bytes : HeaderName → List ℕ
+header_name_bytes HeaderName.ContentType = 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 84 ∷ 121 ∷ 112 ∷ 101 ∷ []
+header_name_bytes HeaderName.Location = 76 ∷ 111 ∷ 99 ∷ 97 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+header_name_bytes HeaderName.CacheControl = 67 ∷ 97 ∷ 99 ∷ 104 ∷ 101 ∷ 45 ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 114 ∷ 111 ∷ 108 ∷ []
+header_name_bytes HeaderName.Allow = 65 ∷ 108 ∷ 108 ∷ 111 ∷ 119 ∷ []
+header_name_bytes HeaderName.Vary = 86 ∷ 97 ∷ 114 ∷ 121 ∷ []
+header_name_bytes HeaderName.XContentTypeOptions = 88 ∷ 45 ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 84 ∷ 121 ∷ 112 ∷ 101 ∷ 45 ∷ 79 ∷ 112 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 115 ∷ []
+header_name_bytes HeaderName.ContentSecurityPolicy = 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 83 ∷ 101 ∷ 99 ∷ 117 ∷ 114 ∷ 105 ∷ 116 ∷ 121 ∷ 45 ∷ 80 ∷ 111 ∷ 108 ∷ 105 ∷ 99 ∷ 121 ∷ []
+header_name_bytes HeaderName.ReferrerPolicy = 82 ∷ 101 ∷ 102 ∷ 101 ∷ 114 ∷ 114 ∷ 101 ∷ 114 ∷ 45 ∷ 80 ∷ 111 ∷ 108 ∷ 105 ∷ 99 ∷ 121 ∷ []
+header_name_bytes HeaderName.XFrameOptions = 88 ∷ 45 ∷ 70 ∷ 114 ∷ 97 ∷ 109 ∷ 101 ∷ 45 ∷ 79 ∷ 112 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 115 ∷ []
+header_name_bytes HeaderName.CascabelLocation = 88 ∷ 45 ∷ 67 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 76 ∷ 111 ∷ 99 ∷ 97 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub header_line_bytes : HeaderName → List ℕ → List ℕ
+header_line_bytes name val = header_name_bytes name ++ (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ []))
+
+abbrev pub serialize_headers : List (HeaderName × List ℕ) → List ℕ
+serialize_headers [] = []
+serialize_headers ((name , val) ∷ rest) = header_line_bytes name val ++ serialize_headers rest
+
+abbrev pub is_token_span : List ℕ → Span → Bool
+is_token_span xs span =
+    ltb span.start span.end && leb span.end (length xs) && all_token_bytes (cut xs span.start span.end)
+
+abbrev pub span_equals_ignore_case : List ℕ → Span → List ℕ → Bool
+span_equals_ignore_case xs s lit =
+    leb s.start s.end && leb s.end (length xs) && bytes_eq_ignore_case (cut xs s.start s.end) lit
+
+abbrev pub find_space_from : ℕ → List ℕ → ℕ
+find_space_from k [] = k
+find_space_from k (b ∷ rest) = cond (eqb b 32) k (find_space_from (suc k) rest)
+
+abbrev pub is_target_byte : ℕ → Bool
+is_target_byte b = ltb 32 b && not (eqb b 127)
+
+abbrev pub all_target_bytes : List ℕ → Bool
+all_target_bytes [] = true
+all_target_bytes (b ∷ rest) = is_target_byte b && all_target_bytes rest
+
+abbrev pub target_ok : List ℕ → Span → Bool
+target_ok xs s =
+    ltb s.start s.end && leb s.end (length xs) && starts_slash (cut xs s.start s.end)
+      && all_target_bytes (cut xs s.start s.end)
+
+-- `HTTP/1.1` and `HTTP/1.0`
+abbrev pub http11_bytes : List ℕ
+http11_bytes = 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ []
+
+abbrev pub http10_bytes : List ℕ
+http10_bytes = 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 48 ∷ []
+
+abbrev pub parse_request_line : List ℕ → Span → Result RequestLine ℕ
+parse_request_line xs line =
+    cond (leb line.start line.end && leb line.end (length xs))
+      (let first = find_space_from line.start (cut xs line.start line.end) in
+       cond (eqb first line.end)
+         (Err 400)
+         (let second = find_space_from (suc first) (cut xs (suc first) line.end) in
+          cond (eqb second line.end)
+            (Err 400)
+            (cond (free_of 32 (cut xs (suc second) line.end))
+              (let method : Span = record { start = line.start; end = first } in
+               let target : Span = record { start = suc first; end = second } in
+               let version : Span = record { start = suc second; end = line.end } in
+               cond (is_token_span xs method)
+                 (cond (target_ok xs target)
+                   (cond (span_equals_ignore_case xs version http11_bytes)
+                     (Ok (record { method = method; target = target; minor = 1 }))
+                     (cond (span_equals_ignore_case xs version http10_bytes)
+                       (Ok (record { method = method; target = target; minor = 0 }))
+                       (Err 505)))
+                   (Err 400))
+                 (Err 400))
+              (Err 400))))
+      (Err 400)
+
+abbrev pub parse_header_line : List ℕ → Span → Option Pair
+parse_header_line xs line =
+    cond (leb line.start line.end && leb line.end (length xs))
+      (let colon = find_colon_from line.start (cut xs line.start line.end) in
+       cond (eqb colon line.end)
+         None
+         (let hname : Span = record { start = line.start; end = colon } in
+          cond (is_token_span xs hname)
+            (let vstart = skip_ows_left (suc colon) (cut xs (suc colon) line.end) in
+             let vend = trim_ows_right_acc vstart vstart (cut xs vstart line.end) in
+             let val : Span = record { start = vstart; end = vend } in
+             let pair : Pair = record { key = hname; value = val } in
+             cond (header_value_ok (cut xs vstart vend))
+               (Some pair)
+               None)
+            None))
+      None
+
+abbrev pub on_header : Option Pair → (Pair → Result (List Pair) ℕ) → Result (List Pair) ℕ
+on_header (Some p) k = k p
+on_header None _ = Err 400
+
+abbrev pub parse_headers_from : List ℕ → ℕ → List Pair → List Span → Result (List Pair) ℕ
+parse_headers_from _ _ acc [] = Ok acc
+parse_headers_from xs max_h acc (s ∷ rest) =
+    cond (ltb s.start s.end)
+      (cond (leb max_h (length acc))
+        (Err 431)
+        (on_header (parse_header_line xs s)
+          (λ p. parse_headers_from xs max_h (acc ++ (p ∷ [])) rest)))
+      (parse_headers_from xs max_h acc rest)
+
+abbrev pub finish_head : RequestLine → Result (List Pair) ℕ → Result HeadSpans ℕ
+finish_head _ (Err status) = Err status
+finish_head rl (Ok hs) = Ok (record { line = rl; headers = hs })
+
+abbrev pub parse_head_with_rl : List ℕ → ℕ → List Span → Result RequestLine ℕ → Result HeadSpans ℕ
+parse_head_with_rl _ _ _ (Err status) = Err status
+parse_head_with_rl xs max_h rest (Ok rl) = finish_head rl (parse_headers_from xs max_h [] rest)
+
+abbrev pub parse_head_lines : List ℕ → ℕ → List Span → Result HeadSpans ℕ
+parse_head_lines _ _ [] = Err 400
+parse_head_lines xs max_h (l0 ∷ rest) =
+    parse_head_with_rl xs max_h rest (parse_request_line xs l0)
+
+abbrev pub parse_head : ℕ → ℕ → List ℕ → Result HeadSpans ℕ
+parse_head max_b max_h xs =
+    cond (ltb max_b (length xs))
+      (Err 431)
+      (parse_head_lines xs max_h (split_line_spans xs))
+
+-- Fixed-length framing (matching `server/src/http.rs::body_length` in wire order).
+-- `transfer-encoding` and `content-length` in lowercase ASCII.
+abbrev pub transfer_encoding_bytes : List ℕ
+transfer_encoding_bytes =
+    116 ∷ 114 ∷ 97 ∷ 110 ∷ 115 ∷ 102 ∷ 101 ∷ 114 ∷ 45
+    ∷ 101 ∷ 110 ∷ 99 ∷ 111 ∷ 100 ∷ 105 ∷ 110 ∷ 103 ∷ []
+
+abbrev pub content_length_bytes : List ℕ
+content_length_bytes =
+    99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45
+    ∷ 108 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ []
+
+abbrev pub parse_decimal_spec : List ℕ → Option ℕ
+parse_decimal_spec xs = cond (decimal_ok xs) (Some (decimal 0 xs)) None
+
+abbrev pub span_in_bounds_bool : List ℕ → Span → Bool
+span_in_bounds_bool xs s = leb s.start s.end && leb s.end (length xs)
+
+abbrev pub fixed_cl_step : Option ℕ → Option ℕ → (Option ℕ → Result ℕ ℕ) → Result ℕ ℕ
+fixed_cl_step _ None _ = Err 400
+fixed_cl_step None (Some n) k = k (Some n)
+fixed_cl_step (Some prev) (Some n) k = cond (eqb prev n) (k (Some n)) (Err 400)
+
+abbrev pub fixed_body_length_finish : Option ℕ → ℕ → Result ℕ ℕ
+fixed_body_length_finish None _ = Ok 0
+fixed_body_length_finish (Some n) limit =
+    cond (leb n limit) (Ok n) (Err 413)
+
+abbrev pub fixed_body_length_from : List ℕ → Option ℕ → List Pair → ℕ → Result ℕ ℕ
+fixed_body_length_from _ found [] limit = fixed_body_length_finish found limit
+fixed_body_length_from head_bytes found (p ∷ rest) limit =
+    cond (span_equals_ignore_case head_bytes p.key transfer_encoding_bytes)
+      (Err 501)
+      (cond (span_equals_ignore_case head_bytes p.key content_length_bytes)
+        (cond (span_in_bounds_bool head_bytes p.value)
+          (fixed_cl_step found (parse_decimal_spec (cut head_bytes p.value.start p.value.end))
+            (λ nf. fixed_body_length_from head_bytes nf rest limit))
+          (Err 400))
+        (fixed_body_length_from head_bytes found rest limit))
+
+abbrev pub fixed_body_length : List ℕ → List Pair → ℕ → Result ℕ ℕ
+fixed_body_length head_bytes headers limit =
+    fixed_body_length_from head_bytes None headers limit
 
 -- The attributes that `Attrs` may hold: each a valid name, alone or with an
 -- escaped, quoted value.

@@ -5,9 +5,11 @@
 | `cascabel_http_body` | `src/lib.rt` | plain Rattle, every function `#[total]` | **proved** by `bazel build //http/body:cascabel_http_body` (24 of 24 contracted functions); 0 axioms, 0 holes, nothing marked unproved |
 | tests | `tests/self_check.rs`, `tests/backpressure.rs` | Rust dialect | run by `tools/agent/check http/body` |
 
-Specs: `specs/Lib.antt` (`min`, `clamp`). Proofs: `proofs/Lib.antt` (the default tactic, `auto`;
-no hand answers were needed). The contracts are arithmetic over the fields of `Pipe` and
-`BodyLimit`, so the claims below are read off `src/lib.rt` directly.
+Specs: `specs/Lib.antt` (re-exporting `Ops` and `Theorems`), `specs/Ops.antt` (`min`, `clamp`),
+`specs/Theorems.antt` (M6 compositional theorems over `PipeSt`, checked by `bazel build //http/body:cascabel_http_body`).
+Proofs: `proofs/Lib.antt` (the default tactic, `auto`; no hand answers were needed). The contracts
+are arithmetic over the fields of `Pipe` and `BodyLimit`, so the claims below are read off
+`src/lib.rt` directly.
 
 ## What is proved (in words)
 
@@ -27,6 +29,15 @@ no hand answers were needed). The contracts are arithmetic over the fields of `P
 | `reservation` | `min declared capacity`, and `received ≤ consumed + reservation` |
 | `Error::status` | 413, 500 or 400 |
 | totality | every function is `#[total]`: no overflow (sums stay below `2^51`), no panic |
+
+## Compositional theorems (M6, `specs/Theorems.antt`)
+
+- `pipe-credit-conservation`: `buffered + credit ≤ capacity`, `received + credit ≤ declared`, and exact credit/buffer/remaining updates across `accept` and `consume`.
+- `pipe-schedule-conservation`: over any valid `List PipeOp` schedule from `Pipe::open`, exact 3-way partition (`consumed + buffered + remaining = declared`), exact accepted/consumed totals, monotonic bounds, and `buffered ≤ min declared capacity`.
+- `pipe-completion-and-truncation`: `end_of_input` iff `received = declared` / `remaining = 0` (`Err Truncated` iff `received < declared`), `drained → complete`, and complete pipe gives `credit = 0`, `wants_read = false`, `Overrun` on positive accept, and drainable remaining buffer.
+- `pipe-accept-partition-equiv` & `pipe-consume-partition-equiv`: splitting accepts (when sum fits in credit) or consumes into arbitrary sequences is equivalent to one combined call.
+- `buffered_limit_open` & `route_budget_pipe_bound`: composing `buffered_limit` with `Pipe::open` enforces route and total request budget bounds.
+- Concrete `refl` witnesses for open, complete schedule, early EOF truncation, overrun after complete, accept/consume partitioning, and route/budget saturation.
 
 ## Planted bugs (`planted.json`): each refused by the verified build
 
@@ -65,5 +76,5 @@ be rewound, and a limit is always a clamped `BodyLimit` (4 demos, each refused w
 
 ## Open
 
-- Not called by the server; the integration is designed in docs/streaming.md §6.
+- **Unwired:** not called by the server; the integration is designed in docs/streaming.md §6.
 - No `CONTRACTS.lock` (by instruction; a person approves contracts first).

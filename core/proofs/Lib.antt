@@ -11,6 +11,9 @@ pub mod Spans
 pub mod Markup
 pub mod Paths
 pub mod Links
+pub mod Http
+pub mod Incremental
+pub mod Responses
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -22,15 +25,47 @@ from std.List use append-nil, append_assoc
 from native.List use elements, lengths, drop_of_length-le
 from Rattle.cascabel_core.crate.proofs.Numbers use ten-pow-le, ten-pow-lt, decimal-ge
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_elements, has_some, drop_next
-from native.List use get_elem?, get_elem?-eq-none, length-append, take_of_length-le
+from native.List use get_elem?, get_elem?-eq-none, length-append, take_of_length-le, length-take
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.cascabel_core.specs use path_part, plus, is_hex, hex_value, spans_in_bounds, pairs_in_bounds, pair_in_bounds, span_in_bounds, find_head_end_from, split_lines_from,
-    split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices
+from Rattle.cascabel_core.specs use
+    path_part, plus, is_hex, hex_value, spans_in_bounds, pairs_in_bounds, pair_in_bounds, span_in_bounds, find_head_end_from, split_lines_from,
+    split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices,
+    all_token_bytes, is_ows, find_colon_from, skip_ows_left, trim_ows_right_acc, header_value_ok, header_byte_ok,
+    bytes_eq_ignore_case, find_space_from, is_target_byte, all_target_bytes, starts_slash, free_of,
+    split_line_spans_from, split_line_spans, parse_request_line, parse_headers_from, parse_head_lines
+from Rattle.cascabel_core.crate.proofs.Http use
+    length-cut,
+    all_token_bytes-step, all_token_bytes-fail,
+    header_value_ok-step, header_value_ok-fail,
+    find_colon_from-step, find_colon_from-hit, find_colon_from-miss,
+    skip_ows_left-step, skip_ows_left-stop, skip_ows_left-end,
+    trim_ows_right_acc-step, trim_ows_right_acc-stop,
+    parse_header_line-adequate, parse_header_line-witness,
+    bytes_eq_ignore_case-len-ne, bytes_eq_ignore_case-step, bytes_eq_ignore_case-fail,
+    free_of-snoc, find_space_from-ge, find_space_from-bound, find_space_from-free,
+    find_space_from-snoc-hit, find_space_from-snoc-stay,
+    all_target_bytes-step, all_target_bytes-fail,
+    parse_request_line-adequate, parse_request_line-505-iff,
+    parse_request_line-witness-11, parse_request_line-witness-10,
+    parse_request_line-witness-lower, parse_request_line-witness-400-before-505,
+    parse_request_line-witness-505,
+    split_line_spans-crlf, split_line_spans-last, split_line_spans-other,
+    slices-split_line_spans, parse_head-adequate,
+    find_head_end_no_interior_empty_lines, find_head_end_eq4_parse_head_400,
+    parse_head-witness-zero-headers, parse_head-witness-dup-headers,
+    parse_head-witness-direct-interior-empty, parse_head-witness-431-before-400-header,
+    parse_head-witness-431-before-400-rl, parse_head-witness-505-before-400-header,
+    parse_head-witness-crlfcrlf-400
+from Rattle.cascabel_core.specs use
+    span_equals_ignore_case,
+    transfer_encoding_bytes, content_length_bytes, parse_decimal_spec, span_in_bounds_bool,
+    fixed_cl_step, fixed_body_length_from, fixed_body_length as specs-fixed_body_length,
+    decimal_ok, decimal
 from Rattle.cascabel_core.crate.proofs.Spans use
     all-snoc, spans-snoc, pairs-snoc, spans-nil, pairs-nil,
     find_head_end-hit, find_head_end-miss, find_head_end-step0, find_head_end-step1, find_head_end-step2, find_head_end-step3,
     finish_line-cut, split_lines-crlf, split_lines-last, split_lines-other,
-    cut-nonempty, pair_slices-snoc, length-pair_slices,
+    cut-nonempty, cut-cons, pair_slices-snoc, length-pair_slices,
     split_pair_at_eq-step, split_pair_at_eq-hit, split_pair_at_eq-miss,
     split_urlencoded-nonempty-end, split_urlencoded-nonempty-amp,
     split_urlencoded-push-end, split_urlencoded-push-amp, split_urlencoded-skip-amp, split_urlencoded-other
@@ -65,7 +100,28 @@ from Rattle.cascabel_core.crate.needs use path_part-loop-end-preserved-goal, pat
     split_path-loop-i-preserved-goal, split_path-returns-goal,
     split_lines-loop-i-preserved-goal, split_lines-returns-goal, split_lines-returns-clause-lines-goal,
     find_head_end-returns-then-buffer-eq10-clause-exact-goal, find_head_end-loop-i-preserved-goal, find_head_end-returns-clause-exact-goal,
-    percent_decode-loop-i-preserved-goal, bytes_equal-returns-goal, parse_decimal-overflow_mul-value-goal, parse_decimal-overflow_add-value-goal
+    percent_decode-loop-i-preserved-goal, bytes_equal-returns-goal, parse_decimal-overflow_mul-value-goal, parse_decimal-overflow_add-value-goal,
+    is_token_span-returns-then-not-is_token_byte-goal, is_token_span-loop-i-preserved-goal,
+    parse_header_line-loop-colon-preserved-goal, parse_header_line-returns-then-not-is_token_span-clause-exact-goal,
+    parse_header_line-loop-start-preserved-goal, parse_header_line-loop-end-preserved-goal,
+    parse_header_line-returns-then-b-eq127-clause-exact-goal, parse_header_line-loop-k-preserved-goal,
+    parse_header_line-returns-clause-exact-goal,
+    span_equals_ignore_case-returns-then-end-len-2-goal,
+    span_equals_ignore_case-returns-then-lower-lower-goal,
+    span_equals_ignore_case-loop-i-preserved-goal,
+    parse_request_line-loop-i-preserved-goal,
+    parse_request_line-returns-then-spaces-ne2-clause-exact-goal,
+    parse_request_line-returns-then-bytes-ne47-clause-exact-goal,
+    parse_request_line-returns-then-bytes-eq127-clause-exact-goal,
+    parse_request_line-loop-j-preserved-goal,
+    parse_request_line-returns-clause-exact-goal,
+    parse_head-returns-then-len-ge100-clause-exact-goal,
+    parse_head-returns-in-None-clause-exact-goal,
+    fixed_body_length-returns-then-span_equals_ignore_case-clause-exact-goal,
+    fixed_body_length-returns-then-end-len-clause-exact-goal,
+    fixed_body_length-returns-in-None-clause-exact-goal,
+    fixed_body_length-returns-then-earlier-len-clause-exact-goal,
+    fixed_body_length-loop-i-preserved-goal
 from Rattle.cascabel_core.crate.proofs.Safety use
     escape_text-append, escape_attribute-append, encode-append, json_escape-append,
     escape_text-safe, escape_attribute-safe
@@ -75,6 +131,597 @@ pub ruleset default_tactic =
      escape_text-append, escape_attribute-append, encode-append, json_escape-append, decimal-ge,
      escape_text-safe, escape_attribute-safe, spans-snoc, pairs-snoc, spans-nil, pairs-nil)
 
+
+pub span_equals_ignore_case-returns-then-end-len-2 {𝓁} : span_equals_ignore_case-returns-then-end-len-2-goal {𝓁}
+span_equals_ignore_case-returns-then-end-len-2 known =
+    let xs = known.args.bytes.now in
+    let sp = known.args.span in
+    let lit = known.args.literal.now in
+    let lc = length-cut xs sp.start sp.end (grind (known.if-end-len.is, known.len.ensures.value)) in
+    let ne : length (cut xs sp.start sp.end) ≢ length lit =
+        omega (lc, known.if-end-len-2.is, known.len-2.ensures.value) in
+    let bad = bytes_eq_ignore_case-len-ne (cut xs sp.start sp.end) lit ne in
+    grind (bad)
+
+pub span_equals_ignore_case-returns-then-lower-lower {𝓁} : span_equals_ignore_case-returns-then-lower-lower-goal {𝓁}
+span_equals_ignore_case-returns-then-lower-lower known =
+    let inv = known.loop-i.invariant in
+    let fail = bytes_eq_ignore_case-fail
+        known.args.bytes.now (known.args.span.start + known.loop-i.i) known.args.span.end
+        known.element-bytes.value known.args.literal.now known.loop-i.i known.element-literal.value
+        (omega (inv.2, known.loop-i-test.is, known.len-3.ensures.value)) inv.1
+        known.element-bytes.is known.element-literal.is
+        (grind (known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is)) in
+    grind (inv.4, fail)
+
+pub span_equals_ignore_case-loop-i-preserved {𝓁} : span_equals_ignore_case-loop-i-preserved-goal {𝓁}
+span_equals_ignore_case-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let step = bytes_eq_ignore_case-step
+        known.args.bytes.now (known.args.span.start + known.loop-i.i) known.args.span.end
+        known.element-bytes.value known.args.literal.now known.loop-i.i known.element-literal.value
+        (omega (inv.2, known.loop-i-test.is, known.len-3.ensures.value)) inv.1
+        known.element-bytes.is known.element-literal.is
+        (grind (known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is)) in
+    (inv.0, inv.1, inv.2,
+     grind (known.i.is, known.loop-i-test.is, known.len-3.ensures.value),
+     let idx : known.args.span.start + known.i.result ≡ (known.args.span.start + known.loop-i.i) + 1 =
+         omega (known.i.is) in
+     grind (inv.4, step, idx, known.i.is))
+
+pub parse_request_line-loop-i-preserved {𝓁} : parse_request_line-loop-i-preserved-goal {𝓁}
+parse_request_line-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let lo = known.args.line.start in
+    let hi = known.args.line.end in
+    let f = known.loop-i.first in
+    let sec = known.loop-i.second in
+    let sp = known.loop-i.spaces in
+    let i = known.loop-i.i in
+    let i' = known.i.result in
+    let b = known.element-bytes.value in
+    let i-lt : i < hi = known.loop-i-test.is in
+    let i'-eq : i' ≡ i + 1 = known.i.is in
+    let i'-le : i' ≤ hi = omega (i'-eq, i-lt) in
+    let lo-le-i' : lo ≤ i' = omega (i'-eq, inv.0) in
+    let hi-le-n : hi ≤ length xs = inv.1 in
+    let eb : get_elem? xs i ≡ Some b = known.element-bytes.is in
+    elim known.if-bytes-eq32.branch [
+      inl w32 ↦
+        let e32 : get_elem? xs i ≡ Some 32 = grind (eb, w32.if-bytes-eq32.is) in
+        elim w32.if-spaces-eq0.branch [
+          inl w0 ↦
+            let sp0 : sp ≡ 0 = w0.if-spaces-eq0.is in
+            let p0 = inv.10 sp0 in
+            let sp' : known.if-bytes-eq32.spaces ≡ 1 =
+              elim w32.if-spaces-lt3.branch [
+                inl u ↦ grind (w32.spaces-is, u.spaces-is, u.spaces.is, sp0)
+              | inr u ↦ absurd (omega (sp0, u.if-spaces-lt3.is))
+              ] in
+            let f' : known.if-bytes-eq32.first ≡ i = grind (w32.first-is, w0.first-is) in
+            let s' : known.if-bytes-eq32.second ≡ hi = grind (w32.second-is, w0.second-is, inv.9 (omega (sp0))) in
+            let lc = length-cut xs lo i (omega (i-lt, hi-le-n)) in
+            let cs = cut-snoc xs lo i 32 e32 inv.0 in
+            let fs : find_space_from lo (cut xs lo i') ≡ i =
+                ap (λ m. find_space_from lo (cut xs lo m)) i'-eq
+                  ∙ ap (find_space_from lo) cs
+                  ∙ find_space_from-snoc-hit lo (cut xs lo i) p0.1
+                  ∙ omega (lc, inv.0) in
+            let fr : free_of 32 (cut xs (suc i) i') ≡ true =
+                let eq : suc i ≡ i' = omega (i'-eq) in
+                ap (λ m. free_of 32 (cut xs m i')) eq ∙ ap (free_of 32) (cut-empty xs i') in
+            (lo-le-i', hi-le-n, omega (f', inv.0), omega (f', i-lt), omega (f', s', i-lt), omega (s'),
+             omega (sp'), i'-le, λ _. omega (f', i'-eq), λ _. s',
+             λ h. absurd (omega (sp', h)),
+             λ _. (omega (f', i'-eq), grind (f', fs), grind (f', fr)),
+             λ h. absurd (omega (sp', h)),
+             λ h. absurd (omega (sp', h)))
+        | inr wn0 ↦
+            elim wn0.if-spaces-eq1.branch [
+              inl w1 ↦
+                let sp1 : sp ≡ 1 = w1.if-spaces-eq1.is in
+                let p1 = inv.11 sp1 in
+                let sp' : known.if-bytes-eq32.spaces ≡ 2 =
+                  elim w32.if-spaces-lt3.branch [
+                    inl u ↦ grind (w32.spaces-is, u.spaces-is, u.spaces.is, sp1)
+                  | inr u ↦ absurd (omega (sp1, u.if-spaces-lt3.is))
+                  ] in
+                let f' : known.if-bytes-eq32.first ≡ f = grind (w32.first-is, wn0.first-is) in
+                let s' : known.if-bytes-eq32.second ≡ i = grind (w32.second-is, wn0.second-is, w1.second-is) in
+                let lc0 = length-cut xs lo i (omega (i-lt, hi-le-n)) in
+                let cs0 = cut-snoc xs lo i 32 e32 inv.0 in
+                let fs0 : find_space_from lo (cut xs lo i') ≡ f =
+                    ap (λ m. find_space_from lo (cut xs lo m)) i'-eq
+                      ∙ ap (find_space_from lo) cs0
+                      ∙ find_space_from-snoc-stay lo (cut xs lo i) 32 (omega (p1.0, p1.1, lc0, inv.0))
+                      ∙ p1.1 in
+                let lc1 = length-cut xs (suc f) i (omega (i-lt, hi-le-n)) in
+                let cs1 = cut-snoc xs (suc f) i 32 e32 (omega (p1.0)) in
+                let fs1 : find_space_from (suc f) (cut xs (suc f) i') ≡ i =
+                    ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) i'-eq
+                      ∙ ap (find_space_from (suc f)) cs1
+                      ∙ find_space_from-snoc-hit (suc f) (cut xs (suc f) i) p1.2
+                      ∙ omega (lc1, p1.0) in
+                let fr : free_of 32 (cut xs (suc i) i') ≡ true =
+                    let eq : suc i ≡ i' = omega (i'-eq) in
+                    ap (λ m. free_of 32 (cut xs m i')) eq ∙ ap (free_of 32) (cut-empty xs i') in
+                (lo-le-i', hi-le-n, omega (f', inv.2), omega (f', inv.3), omega (f', s', p1.0), omega (s', i-lt),
+                 omega (sp'), i'-le, λ _. omega (f', p1.0, i'-eq), λ h. absurd (omega (sp', h)),
+                 λ h. absurd (omega (sp', h)),
+                 λ h. absurd (omega (sp', h)),
+                 λ _. (omega (f', s', p1.0), omega (s', i'-eq), grind (f', fs0), grind (f', s', fs1), grind (s', fr)),
+                 λ h. absurd (omega (sp', h)))
+            | inr wn1 ↦
+                let sp23 : (sp ≡ 2) ⊎ (sp ≡ 3) = omega (inv.6, wn0.if-spaces-eq0.is, wn1.if-spaces-eq1.is) in
+                let sp' : known.if-bytes-eq32.spaces ≡ 3 =
+                  elim w32.if-spaces-lt3.branch [
+                    inl u ↦
+                      let sp2 : sp ≡ 2 = elim sp23 [ inl h ↦ h | inr h ↦ absurd (omega (h, u.if-spaces-lt3.is)) ] in
+                      grind (w32.spaces-is, u.spaces-is, u.spaces.is, sp2)
+                  | inr u ↦
+                      let sp3 : sp ≡ 3 = elim sp23 [ inl h ↦ absurd (omega (h, u.if-spaces-lt3.is)) | inr h ↦ h ] in
+                      grind (w32.spaces-is, u.spaces-is, sp3)
+                  ] in
+                let f' : known.if-bytes-eq32.first ≡ f = grind (w32.first-is, wn0.first-is) in
+                let s' : known.if-bytes-eq32.second ≡ sec = grind (w32.second-is, wn0.second-is, wn1.second-is) in
+                let f-lt-s : f < sec = elim sp23 [ inl h ↦ (inv.12 h).0 | inr h ↦ (inv.13 h).0 ] in
+                let s-lt-i : sec < i = elim sp23 [ inl h ↦ (inv.12 h).1 | inr h ↦ (inv.13 h).1 ] in
+                let fs0-old : find_space_from lo (cut xs lo i) ≡ f = elim sp23 [ inl h ↦ (inv.12 h).2 | inr h ↦ (inv.13 h).2 ] in
+                let fs1-old : find_space_from (suc f) (cut xs (suc f) i) ≡ sec = elim sp23 [ inl h ↦ (inv.12 h).3 | inr h ↦ (inv.13 h).3 ] in
+                let lc0 = length-cut xs lo i (omega (i-lt, hi-le-n)) in
+                let cs0 = cut-snoc xs lo i 32 e32 inv.0 in
+                let fs0 : find_space_from lo (cut xs lo i') ≡ f =
+                    ap (λ m. find_space_from lo (cut xs lo m)) i'-eq
+                      ∙ ap (find_space_from lo) cs0
+                      ∙ find_space_from-snoc-stay lo (cut xs lo i) 32 (omega (f-lt-s, s-lt-i, fs0-old, lc0, inv.0))
+                      ∙ fs0-old in
+                let lc1 = length-cut xs (suc f) i (omega (i-lt, hi-le-n)) in
+                let cs1 = cut-snoc xs (suc f) i 32 e32 (omega (f-lt-s, s-lt-i)) in
+                let fs1 : find_space_from (suc f) (cut xs (suc f) i') ≡ sec =
+                    ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) i'-eq
+                      ∙ ap (find_space_from (suc f)) cs1
+                      ∙ find_space_from-snoc-stay (suc f) (cut xs (suc f) i) 32 (omega (f-lt-s, s-lt-i, fs1-old, lc1))
+                      ∙ fs1-old in
+                let cs2 = cut-snoc xs (suc sec) i 32 e32 (omega (s-lt-i)) in
+                let fr : free_of 32 (cut xs (suc sec) i') ≡ false =
+                    ap (λ m. free_of 32 (cut xs (suc sec) m)) i'-eq
+                      ∙ ap (free_of 32) cs2
+                      ∙ free_of-snoc 32 (cut xs (suc sec) i) 32
+                      ∙ grind in
+                (lo-le-i', hi-le-n, omega (f', inv.2), omega (f', inv.3), omega (f', s', inv.4), omega (s', inv.5),
+                 omega (sp'), i'-le, λ _. omega (f', f-lt-s, s-lt-i, i'-eq), λ h. absurd (omega (sp', h)),
+                 λ h. absurd (omega (sp', h)),
+                 λ h. absurd (omega (sp', h)),
+                 λ h. absurd (omega (sp', h)),
+                 λ _. (omega (f', s', f-lt-s), omega (s', s-lt-i, i'-eq), grind (f', fs0), grind (f', s', fs1), grind (s', fr)))
+            ]
+        ]
+    | inr wn32 ↦
+        let f' : known.if-bytes-eq32.first ≡ f = wn32.first-is in
+        let s' : known.if-bytes-eq32.second ≡ sec = wn32.second-is in
+        let sp' : known.if-bytes-eq32.spaces ≡ sp = wn32.spaces-is in
+        let ne32 : not (eqb b 32) ≡ true = grind (wn32.if-bytes-eq32.is) in
+        (lo-le-i', hi-le-n, omega (f', inv.2), omega (f', inv.3), omega (f', s', inv.4), omega (s', inv.5),
+         omega (sp', inv.6), i'-le, λ h. omega (f', i'-eq, inv.8 (omega (sp', h))), λ h. omega (s', inv.9 (omega (sp', h))),
+         λ h.
+           let p0 = inv.10 (omega (sp', h)) in
+           let cs = cut-snoc xs lo i b eb inv.0 in
+           let fr : free_of 32 (cut xs lo i') ≡ true =
+               ap (λ m. free_of 32 (cut xs lo m)) i'-eq ∙ ap (free_of 32) cs ∙ free_of-snoc 32 (cut xs lo i) b ∙ grind (p0.1, ne32) in
+           (omega (f', p0.0), fr),
+         λ h.
+           let p1 = inv.11 (omega (sp', h)) in
+           let lc0 = length-cut xs lo i (omega (i-lt, hi-le-n)) in
+           let cs0 = cut-snoc xs lo i b eb inv.0 in
+           let fs0 : find_space_from lo (cut xs lo i') ≡ f =
+               ap (λ m. find_space_from lo (cut xs lo m)) i'-eq ∙ ap (find_space_from lo) cs0
+                 ∙ find_space_from-snoc-stay lo (cut xs lo i) b (omega (p1.0, p1.1, lc0, inv.0)) ∙ p1.1 in
+           let cs1 = cut-snoc xs (suc f) i b eb (omega (p1.0)) in
+           let fr : free_of 32 (cut xs (suc f) i') ≡ true =
+               ap (λ m. free_of 32 (cut xs (suc f) m)) i'-eq ∙ ap (free_of 32) cs1
+                 ∙ free_of-snoc 32 (cut xs (suc f) i) b ∙ grind (p1.2, ne32) in
+           (omega (f', p1.0, i'-eq), grind (f', fs0), grind (f', fr)),
+         λ h.
+           let p2 = inv.12 (omega (sp', h)) in
+           let lc0 = length-cut xs lo i (omega (i-lt, hi-le-n)) in
+           let cs0 = cut-snoc xs lo i b eb inv.0 in
+           let fs0 : find_space_from lo (cut xs lo i') ≡ f =
+               ap (λ m. find_space_from lo (cut xs lo m)) i'-eq ∙ ap (find_space_from lo) cs0
+                 ∙ find_space_from-snoc-stay lo (cut xs lo i) b (omega (p2.0, p2.1, p2.2, lc0, inv.0)) ∙ p2.2 in
+           let lc1 = length-cut xs (suc f) i (omega (i-lt, hi-le-n)) in
+           let cs1 = cut-snoc xs (suc f) i b eb (omega (p2.0, p2.1)) in
+           let fs1 : find_space_from (suc f) (cut xs (suc f) i') ≡ sec =
+               ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) i'-eq ∙ ap (find_space_from (suc f)) cs1
+                 ∙ find_space_from-snoc-stay (suc f) (cut xs (suc f) i) b (omega (p2.0, p2.1, p2.3, lc1)) ∙ p2.3 in
+           let cs2 = cut-snoc xs (suc sec) i b eb (omega (p2.1)) in
+           let fr : free_of 32 (cut xs (suc sec) i') ≡ true =
+               ap (λ m. free_of 32 (cut xs (suc sec) m)) i'-eq ∙ ap (free_of 32) cs2
+                 ∙ free_of-snoc 32 (cut xs (suc sec) i) b ∙ grind (p2.4, ne32) in
+           (omega (f', s', p2.0), omega (s', p2.1, i'-eq), grind (f', fs0), grind (f', s', fs1), grind (s', fr)),
+         λ h.
+           let p3 = inv.13 (omega (sp', h)) in
+           let lc0 = length-cut xs lo i (omega (i-lt, hi-le-n)) in
+           let cs0 = cut-snoc xs lo i b eb inv.0 in
+           let fs0 : find_space_from lo (cut xs lo i') ≡ f =
+               ap (λ m. find_space_from lo (cut xs lo m)) i'-eq ∙ ap (find_space_from lo) cs0
+                 ∙ find_space_from-snoc-stay lo (cut xs lo i) b (omega (p3.0, p3.1, p3.2, lc0, inv.0)) ∙ p3.2 in
+           let lc1 = length-cut xs (suc f) i (omega (i-lt, hi-le-n)) in
+           let cs1 = cut-snoc xs (suc f) i b eb (omega (p3.0, p3.1)) in
+           let fs1 : find_space_from (suc f) (cut xs (suc f) i') ≡ sec =
+               ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) i'-eq ∙ ap (find_space_from (suc f)) cs1
+                 ∙ find_space_from-snoc-stay (suc f) (cut xs (suc f) i) b (omega (p3.0, p3.1, p3.3, lc1)) ∙ p3.3 in
+           let cs2 = cut-snoc xs (suc sec) i b eb (omega (p3.1)) in
+           let fr : free_of 32 (cut xs (suc sec) i') ≡ false =
+               ap (λ m. free_of 32 (cut xs (suc sec) m)) i'-eq ∙ ap (free_of 32) cs2
+                 ∙ free_of-snoc 32 (cut xs (suc sec) i) b ∙ grind (p3.4) in
+           (omega (f', s', p3.0), omega (s', p3.1, i'-eq), grind (f', fs0), grind (f', s', fs1), grind (s', fr)))
+    ]
+
+pub parse_request_line-returns-then-spaces-ne2-clause-exact {𝓁} : parse_request_line-returns-then-spaces-ne2-clause-exact-goal {𝓁}
+parse_request_line-returns-then-spaces-ne2-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let lo = known.args.line.start in
+    let hi = known.args.line.end in
+    let f = known.loop-i.first in
+    let sec = known.loop-i.second in
+    let sp = known.loop-i.spaces in
+    let at-hi : known.loop-i.i ≡ hi = omega (inv.7, known.loop-i-test.is) in
+    let sp013 : (sp ≡ 0) ⊎ (sp ≡ 1) ⊎ (sp ≡ 3) = omega (inv.6, known.if-spaces-ne2.is) in
+    elim sp013 [
+      inl sp0 ↦
+        let p0 = inv.10 sp0 in
+        let fr : free_of 32 (cut xs lo hi) ≡ true = ap (λ m. free_of 32 (cut xs lo m)) (sym at-hi) ∙ p0.1 in
+        let lc = length-cut xs lo hi inv.1 in
+        let fs : find_space_from lo (cut xs lo hi) ≡ hi =
+            find_space_from-free lo (cut xs lo hi) fr ∙ omega (lc, known.if-start-end.is) in
+        grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value, fs)
+    | inr (inl sp1) ↦
+        let p1 = inv.11 sp1 in
+        let f-lt : f < hi = omega (p1.0, at-hi) in
+        let fs0 : find_space_from lo (cut xs lo hi) ≡ f =
+            ap (λ m. find_space_from lo (cut xs lo m)) (sym at-hi) ∙ p1.1 in
+        let fr : free_of 32 (cut xs (suc f) hi) ≡ true =
+            ap (λ m. free_of 32 (cut xs (suc f) m)) (sym at-hi) ∙ p1.2 in
+        let lc = length-cut xs (suc f) hi inv.1 in
+        let fs1 : find_space_from (suc f) (cut xs (suc f) hi) ≡ hi =
+            find_space_from-free (suc f) (cut xs (suc f) hi) fr ∙ omega (lc, f-lt) in
+        grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value, fs0, fs1)
+    | inr (inr sp3) ↦
+        let p3 = inv.13 sp3 in
+        let s-lt : sec < hi = omega (p3.1, at-hi) in
+        let fs0 : find_space_from lo (cut xs lo hi) ≡ f =
+            ap (λ m. find_space_from lo (cut xs lo m)) (sym at-hi) ∙ p3.2 in
+        let fs1 : find_space_from (suc f) (cut xs (suc f) hi) ≡ sec =
+            ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) (sym at-hi) ∙ p3.3 in
+        let fr : free_of 32 (cut xs (suc sec) hi) ≡ false =
+            ap (λ m. free_of 32 (cut xs (suc sec) m)) (sym at-hi) ∙ p3.4 in
+        grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value, fs0, fs1, fr, p3.0, s-lt)
+    ]
+
+pub parse_request_line-returns-then-bytes-ne47-clause-exact {𝓁} : parse_request_line-returns-then-bytes-ne47-clause-exact-goal {𝓁}
+parse_request_line-returns-then-bytes-ne47-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let lo = known.args.line.start in
+    let hi = known.args.line.end in
+    let f = known.loop-i.first in
+    let sec = known.loop-i.second in
+    let at-hi : known.loop-i.i ≡ hi = omega (inv.7, known.loop-i-test.is) in
+    let p2 = inv.12 known.if-spaces-ne2.is in
+    let f-lt : f < hi = omega (p2.0, p2.1, at-hi) in
+    let s-lt : sec < hi = omega (p2.1, at-hi) in
+    let fs0 : find_space_from lo (cut xs lo hi) ≡ f =
+        ap (λ m. find_space_from lo (cut xs lo m)) (sym at-hi) ∙ p2.2 in
+    let fs1 : find_space_from (suc f) (cut xs (suc f) hi) ≡ sec =
+        ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) (sym at-hi) ∙ p2.3 in
+    let fr : free_of 32 (cut xs (suc sec) hi) ≡ true =
+        ap (λ m. free_of 32 (cut xs (suc sec) m)) (sym at-hi) ∙ p2.4 in
+    let bad-t : starts_slash (cut xs (suc f) sec) ≡ false =
+      elim known.after-if-start-end-4.branch [
+        inl w ↦
+          let emp : cut xs (suc f) sec ≡ [] =
+              drop_of_length-le (take sec xs) {i = suc f} (omega (length-take sec xs, w.if-start-end-2.is)) in
+          grind (emp)
+      | inr w ↦
+          let idx-f : f + 1 ≡ suc f = omega in
+          let cc = cut-cons xs (suc f) sec w.element-bytes.value
+              (omega (w.if-start-end-2.is)) (omega (s-lt, inv.1))
+              (ap (λ m. get_elem? xs m) (sym idx-f) ∙ w.element-bytes.is) in
+          grind (cc, w.if-bytes-ne47.is)
+      ] in
+    grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
+           fs0, fs1, fr, f-lt, s-lt, known.is_token_span.ensures.value, known.if-not-is_token_span.is, bad-t)
+
+pub parse_request_line-returns-then-bytes-eq127-clause-exact {𝓁} : parse_request_line-returns-then-bytes-eq127-clause-exact-goal {𝓁}
+parse_request_line-returns-then-bytes-eq127-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let jinv = known.loop-j.invariant in
+    let xs = known.args.bytes.now in
+    let lo = known.args.line.start in
+    let hi = known.args.line.end in
+    let f = known.loop-i.first in
+    let sec = known.loop-i.second in
+    let at-hi : known.loop-i.i ≡ hi = omega (inv.7, known.loop-i-test.is) in
+    let p2 = inv.12 known.if-spaces-ne2.is in
+    let f-lt : f < hi = omega (p2.0, p2.1, at-hi) in
+    let s-lt : sec < hi = omega (p2.1, at-hi) in
+    let fs0 : find_space_from lo (cut xs lo hi) ≡ f =
+        ap (λ m. find_space_from lo (cut xs lo m)) (sym at-hi) ∙ p2.2 in
+    let fs1 : find_space_from (suc f) (cut xs (suc f) hi) ≡ sec =
+        ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) (sym at-hi) ∙ p2.3 in
+    let fr : free_of 32 (cut xs (suc sec) hi) ≡ true =
+        ap (λ m. free_of 32 (cut xs (suc sec) m)) (sym at-hi) ∙ p2.4 in
+    let b-bad : is_target_byte known.element-bytes-2.value ≡ false =
+      elim known.after-if-bytes-le32-2.branch [
+        inl w ↦ grind (w.if-bytes-le32.is)
+      | inr w ↦ grind (w.if-bytes-eq127.is)
+      ] in
+    let t-bad : all_target_bytes (cut xs (suc f) sec) ≡ false =
+        let idx : f + 1 ≡ suc f = omega in
+        ap (λ m. all_target_bytes (cut xs m sec)) (sym idx)
+          ∙ jinv.3
+          ∙ all_target_bytes-fail xs known.loop-j.j sec known.element-bytes-2.value
+              known.loop-j-test.is jinv.0 known.element-bytes-2.is b-bad in
+    grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
+           fs0, fs1, fr, f-lt, s-lt, known.is_token_span.ensures.value, known.if-not-is_token_span.is, t-bad)
+
+pub parse_request_line-loop-j-preserved {𝓁} : parse_request_line-loop-j-preserved-goal {𝓁}
+parse_request_line-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let b-ok : is_target_byte known.element-bytes-2.value ≡ true =
+        grind (known.if-bytes-le32.is, known.if-bytes-eq127.is) in
+    let step = all_target_bytes-step known.args.bytes.now known.loop-j.j known.loop-i.second
+        known.element-bytes-2.value known.loop-j-test.is inv.0 known.element-bytes-2.is b-ok in
+    (inv.0, grind (known.j.is, inv.1),
+     grind (known.j.is, known.loop-j-test.is),
+     grind (known.j.is, inv.3, step))
+
+pub parse_request_line-returns-clause-exact {𝓁} : parse_request_line-returns-clause-exact-goal {𝓁}
+parse_request_line-returns-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let jinv = known.loop-j.invariant in
+    let xs = known.args.bytes.now in
+    let lo = known.args.line.start in
+    let hi = known.args.line.end in
+    let f = known.loop-i.first in
+    let sec = known.loop-i.second in
+    let at-hi : known.loop-i.i ≡ hi = omega (inv.7, known.loop-i-test.is) in
+    let p2 = inv.12 known.if-spaces-ne2.is in
+    let f-lt : f < hi = omega (p2.0, p2.1, at-hi) in
+    let s-lt : sec < hi = omega (p2.1, at-hi) in
+    let fs0 : find_space_from lo (cut xs lo hi) ≡ f =
+        ap (λ m. find_space_from lo (cut xs lo m)) (sym at-hi) ∙ p2.2 in
+    let fs1 : find_space_from (suc f) (cut xs (suc f) hi) ≡ sec =
+        ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) (sym at-hi) ∙ p2.3 in
+    let fr : free_of 32 (cut xs (suc sec) hi) ≡ true =
+        ap (λ m. free_of 32 (cut xs (suc sec) m)) (sym at-hi) ∙ p2.4 in
+    let at-sec : known.loop-j.j ≡ sec = omega (jinv.2, known.loop-j-test.is) in
+    let t-all : all_target_bytes (cut xs (suc f) sec) ≡ true =
+        let idx : f + 1 ≡ suc f = omega in
+        ap (λ m. all_target_bytes (cut xs m sec)) (sym idx)
+          ∙ jinv.3
+          ∙ ap (λ m. all_target_bytes (cut xs m sec)) at-sec
+          ∙ ap all_target_bytes (cut-empty xs sec) in
+    let idx-f : f + 1 ≡ suc f = omega in
+    let t-slash : starts_slash (cut xs (suc f) sec) ≡ true =
+        let cc = cut-cons xs (suc f) sec 47
+            (omega (known.if-start-end-2.is)) (omega (s-lt, inv.1))
+            (ap (λ m. get_elem? xs m) (sym idx-f) ∙ grind (known.element-bytes.is, known.if-bytes-ne47.is)) in
+        grind (cc) in
+    let v-eq : (sec + 1) ≡ suc sec = omega in
+    elim known.if-span_equals_ignore_case.branch [
+      inl w11 ↦
+        grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
+               fs0, fs1, fr, f-lt, s-lt, known.is_token_span.ensures.value, known.if-not-is_token_span.is,
+               t-all, t-slash, known.if-start-end-2.is, inv.1, idx-f, v-eq,
+               known.span_equals_ignore_case.ensures.value, w11.if-span_equals_ignore_case.is, w11.value-is)
+    | inr wn11 ↦
+        elim wn11.if-span_equals_ignore_case-else-span_equals_ignore_case.branch [
+          inl w10 ↦
+            grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
+                   fs0, fs1, fr, f-lt, s-lt, known.is_token_span.ensures.value, known.if-not-is_token_span.is,
+                   t-all, t-slash, known.if-start-end-2.is, inv.1, idx-f, v-eq,
+                   known.span_equals_ignore_case.ensures.value, wn11.if-span_equals_ignore_case.is, wn11.value-is,
+                   wn11.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
+                   w10.if-span_equals_ignore_case-else-span_equals_ignore_case.is, w10.value-is)
+        | inr wn10 ↦
+            grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
+                   fs0, fs1, fr, f-lt, s-lt, known.is_token_span.ensures.value, known.if-not-is_token_span.is,
+                   t-all, t-slash, known.if-start-end-2.is, inv.1, idx-f, v-eq,
+                   known.span_equals_ignore_case.ensures.value, wn11.if-span_equals_ignore_case.is, wn11.value-is,
+                   wn11.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
+                   wn10.if-span_equals_ignore_case-else-span_equals_ignore_case.is, wn10.value-is)
+        ]
+    ]
+
+
+pub is_token_span-returns-then-not-is_token_byte {𝓁} : is_token_span-returns-then-not-is_token_byte-goal {𝓁}
+is_token_span-returns-then-not-is_token_byte known =
+    let inv = known.loop-i.invariant in
+    let fail = all_token_bytes-fail known.args.bytes.now known.loop-i.i known.args.span.end
+        known.element-bytes.value known.loop-i-test.is inv.0 known.element-bytes.is
+        (grind (known.is_token_byte.ensures.value, known.if-not-is_token_byte.is)) in
+    grind (inv.3, fail)
+
+pub is_token_span-loop-i-preserved {𝓁} : is_token_span-loop-i-preserved-goal {𝓁}
+is_token_span-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let step = all_token_bytes-step known.args.bytes.now known.loop-i.i known.args.span.end
+        known.element-bytes.value known.loop-i-test.is inv.0 known.element-bytes.is
+        (grind (known.is_token_byte.ensures.value, known.if-not-is_token_byte.is)) in
+    (inv.0, grind (known.i.is, inv.1, known.loop-i-test.is),
+     grind (known.i.is, known.loop-i-test.is),
+     grind (known.i.is, inv.3, step))
+
+pub parse_header_line-loop-colon-preserved {𝓁} : parse_header_line-loop-colon-preserved-goal {𝓁}
+parse_header_line-loop-colon-preserved known =
+    let inv = known.loop-colon.invariant in
+    let step = find_colon_from-step known.args.bytes.now known.loop-colon.colon known.args.line.end
+        known.element-bytes.value known.if-colon-end.is inv.2 known.element-bytes.is
+        known.if-bytes-ne58.is in
+    (grind (known.colon.is, inv.0),
+     grind (known.colon.is, known.if-colon-end.is),
+     inv.2,
+     grind (known.colon.is, inv.3, step))
+
+pub parse_header_line-returns-then-not-is_token_span-clause-exact {𝓁} : parse_header_line-returns-then-not-is_token_span-clause-exact-goal {𝓁}
+parse_header_line-returns-then-not-is_token_span-clause-exact known =
+    let inv = known.loop-colon.invariant in
+    let xs = known.args.bytes.now in
+    let c = known.loop-colon.colon in
+    let hi = known.args.line.end in
+    let colon-eq : find_colon_from known.args.line.start (cut xs known.args.line.start hi) ≡ c =
+      elim known.not-then-colon-end.branch [
+        inl w ↦
+          let at-hi : c ≡ hi = grind (inv.1, w.if-colon-end.is) in
+          sym inv.3 ∙ ap (λ m. find_colon_from m (cut xs m hi)) at-hi ∙ find_colon_from-miss xs hi ∙ sym at-hi
+      | inr w ↦
+          let e58 : get_elem? xs c ≡ Some 58 = grind (w.element-bytes.is, w.if-bytes-ne58.is) in
+          sym inv.3 ∙ find_colon_from-hit xs c hi w.if-colon-end.is inv.2 e58
+      ] in
+    grind (colon-eq, known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
+           known.if-colon-end-2.is, known.is_token_span.ensures.value, known.if-not-is_token_span.is)
+
+pub parse_header_line-loop-start-preserved {𝓁} : parse_header_line-loop-start-preserved-goal {𝓁}
+parse_header_line-loop-start-preserved known =
+    let inv = known.loop-start.invariant in
+    let ows : is_ows known.element-bytes.value ≡ true =
+      elim known.after-if-bytes-eq32.branch [
+        inl w ↦ grind (w.if-bytes-eq32.is)
+      | inr w ↦ grind (w.if-bytes-eq9.is)
+      ] in
+    let step = skip_ows_left-step known.args.bytes.now known.loop-start.start known.args.line.end
+        known.element-bytes.value known.if-start-end-2.is inv.1 known.element-bytes.is ows in
+    (grind (known.start-2.is, known.if-start-end-2.is),
+     inv.1,
+     grind (known.start-2.is, inv.2),
+     inv.3,
+     grind (known.start-2.is, inv.3, inv.4, step))
+
+pub parse_header_line-loop-end-preserved {𝓁} : parse_header_line-loop-end-preserved-goal {𝓁}
+parse_header_line-loop-end-preserved known =
+    let inv = known.loop-end.invariant in
+    let ows : is_ows known.element-bytes.value ≡ true =
+      elim known.after-if-bytes-eq32-then-end-start.branch [
+        inl w ↦ grind (w.if-bytes-eq32-then-end-start.is)
+      | inr w ↦ grind (w.if-bytes-eq9-else-bytes-eq32.is)
+      ] in
+    let step = trim_ows_right_acc-step known.args.bytes.now known.loop-start.start known.loop-end.end
+        known.element-bytes.value known.if-end-start.is inv.1 known.element-bytes.is ows in
+    (grind (known.end.is, known.if-end-start.is),
+     grind (known.end.is, inv.1),
+     inv.2,
+     grind (known.end.is, inv.3),
+     grind (known.end.is, inv.4, step))
+
+pub parse_header_line-loop-k-preserved {𝓁} : parse_header_line-loop-k-preserved-goal {𝓁}
+parse_header_line-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let b-ok : header_byte_ok known.element-bytes.value ≡ true =
+      elim known.not-then-b-lt32.branch [
+        inl w ↦ grind (w.if-b-lt32.is, known.if-b-eq127.is)
+      | inr w ↦ grind (w.if-b-ne9.is)
+      ] in
+    let step = header_value_ok-step known.args.bytes.now known.loop-k.k known.loop-end.end
+        known.element-bytes.value known.loop-k-test.is inv.2 known.element-bytes.is b-ok in
+    (grind (known.k.is, inv.0),
+     grind (known.k.is, known.loop-k-test.is),
+     inv.2,
+     grind (known.k.is, inv.3, step))
+
+pub parse_header_line-returns-then-b-eq127-clause-exact {𝓁} : parse_header_line-returns-then-b-eq127-clause-exact-goal {𝓁}
+parse_header_line-returns-then-b-eq127-clause-exact known =
+    let cinv = known.loop-colon.invariant in
+    let sinv = known.loop-start.invariant in
+    let einv = known.loop-end.invariant in
+    let kinv = known.loop-k.invariant in
+    let xs = known.args.bytes.now in
+    let hi = known.args.line.end in
+    let c = known.loop-colon.colon in
+    let s = known.loop-start.start in
+    let e = known.loop-end.end in
+    let colon-eq : find_colon_from known.args.line.start (cut xs known.args.line.start hi) ≡ c =
+      elim known.not-then-colon-end.branch [
+        inl w ↦ absurd (grind (cinv.1, w.if-colon-end.is, known.if-colon-end-2.is))
+      | inr w ↦
+          let e58 : get_elem? xs c ≡ Some 58 = grind (w.element-bytes.is, w.if-bytes-ne58.is) in
+          sym cinv.3 ∙ find_colon_from-hit xs c hi w.if-colon-end.is cinv.2 e58
+      ] in
+    let start-eq : skip_ows_left (suc c) (cut xs (suc c) hi) ≡ s =
+      elim known.not-then-start-end-2.branch [
+        inl w ↦
+          let at-hi : s ≡ hi = grind (sinv.0, sinv.3, w.if-start-end-2.is) in
+          sym sinv.4 ∙ ap (λ m. skip_ows_left m (cut xs m hi)) at-hi ∙ skip_ows_left-end xs hi ∙ sym at-hi
+      | inr w ↦
+          let not-ows : is_ows w.element-bytes.value ≡ false = grind (w.if-bytes-eq32.is, w.if-bytes-eq9.is) in
+          sym sinv.4 ∙ skip_ows_left-stop xs s hi w.element-bytes.value w.if-start-end-2.is sinv.1 w.element-bytes.is not-ows
+      ] in
+    let end-eq : trim_ows_right_acc s s (cut xs s hi) ≡ e =
+      elim known.not-then-end-start.branch [
+        inl w ↦
+          let at-s : e ≡ s = grind (einv.0, w.if-end-start.is) in
+          sym einv.4 ∙ ap (λ m. trim_ows_right_acc s s (cut xs s m)) at-s ∙ ap (trim_ows_right_acc s s) (cut-empty xs s) ∙ sym at-s
+      | inr w ↦
+          let not-ows : is_ows w.element-bytes.value ≡ false =
+              grind (w.if-bytes-eq32-then-end-start.is, w.if-bytes-eq9-else-bytes-eq32.is) in
+          sym einv.4 ∙ trim_ows_right_acc-stop xs s e w.element-bytes.value w.if-end-start.is einv.1 w.element-bytes.is not-ows
+      ] in
+    let b-bad : header_byte_ok known.element-bytes.value ≡ false =
+      elim known.after-if-b-lt32-2.branch [
+        inl w ↦ grind (w.if-b-lt32.is, w.if-b-ne9.is)
+      | inr w ↦ grind (w.if-b-eq127.is)
+      ] in
+    let v-bad : header_value_ok (cut xs s e) ≡ false =
+      kinv.3 ∙ header_value_ok-fail xs known.loop-k.k e known.element-bytes.value known.loop-k-test.is kinv.2 known.element-bytes.is b-bad in
+    grind (colon-eq, start-eq, end-eq, v-bad, known.if-start-end.is, known.if-end-len.is,
+           known.len.ensures.value, known.if-colon-end-2.is, known.is_token_span.ensures.value,
+           known.if-not-is_token_span.is)
+
+pub parse_header_line-returns-clause-exact {𝓁} : parse_header_line-returns-clause-exact-goal {𝓁}
+parse_header_line-returns-clause-exact known =
+    let cinv = known.loop-colon.invariant in
+    let sinv = known.loop-start.invariant in
+    let einv = known.loop-end.invariant in
+    let kinv = known.loop-k.invariant in
+    let xs = known.args.bytes.now in
+    let hi = known.args.line.end in
+    let c = known.loop-colon.colon in
+    let s = known.loop-start.start in
+    let e = known.loop-end.end in
+    let colon-eq : find_colon_from known.args.line.start (cut xs known.args.line.start hi) ≡ c =
+      elim known.not-then-colon-end.branch [
+        inl w ↦ absurd (grind (cinv.1, w.if-colon-end.is, known.if-colon-end-2.is))
+      | inr w ↦
+          let e58 : get_elem? xs c ≡ Some 58 = grind (w.element-bytes.is, w.if-bytes-ne58.is) in
+          sym cinv.3 ∙ find_colon_from-hit xs c hi w.if-colon-end.is cinv.2 e58
+      ] in
+    let start-eq : skip_ows_left (suc c) (cut xs (suc c) hi) ≡ s =
+      elim known.not-then-start-end-2.branch [
+        inl w ↦
+          let at-hi : s ≡ hi = grind (sinv.0, sinv.3, w.if-start-end-2.is) in
+          sym sinv.4 ∙ ap (λ m. skip_ows_left m (cut xs m hi)) at-hi ∙ skip_ows_left-end xs hi ∙ sym at-hi
+      | inr w ↦
+          let not-ows : is_ows w.element-bytes.value ≡ false = grind (w.if-bytes-eq32.is, w.if-bytes-eq9.is) in
+          sym sinv.4 ∙ skip_ows_left-stop xs s hi w.element-bytes.value w.if-start-end-2.is sinv.1 w.element-bytes.is not-ows
+      ] in
+    let end-eq : trim_ows_right_acc s s (cut xs s hi) ≡ e =
+      elim known.not-then-end-start.branch [
+        inl w ↦
+          let at-s : e ≡ s = grind (einv.0, w.if-end-start.is) in
+          sym einv.4 ∙ ap (λ m. trim_ows_right_acc s s (cut xs s m)) at-s ∙ ap (trim_ows_right_acc s s) (cut-empty xs s) ∙ sym at-s
+      | inr w ↦
+          let not-ows : is_ows w.element-bytes.value ≡ false =
+              grind (w.if-bytes-eq32-then-end-start.is, w.if-bytes-eq9-else-bytes-eq32.is) in
+          sym einv.4 ∙ trim_ows_right_acc-stop xs s e w.element-bytes.value w.if-end-start.is einv.1 w.element-bytes.is not-ows
+      ] in
+    let at-e : known.loop-k.k ≡ e = grind (kinv.1, known.loop-k-test.is) in
+    let v-ok : header_value_ok (cut xs s e) ≡ true =
+      kinv.3 ∙ ap (λ m. header_value_ok (cut xs m e)) at-e ∙ ap header_value_ok (cut-empty xs e) in
+    grind (colon-eq, start-eq, end-eq, v-ok, known.if-start-end.is, known.if-end-len.is,
+           known.len.ensures.value, known.if-colon-end-2.is, known.is_token_span.ensures.value,
+           known.if-not-is_token_span.is)
 
 pub parse_decimal-overflow_mul-value {𝓁} : parse_decimal-overflow_mul-value-goal {𝓁}
 parse_decimal-overflow_mul-value known = grind (ten-pow-lt known.loop-b.value _ known.loop-b.invariant.1)
@@ -149,15 +796,18 @@ split_lines-loop-i-preserved known =
     let i-lt : i < n = grind (known.loop-i-test.is, known.len.ensures.value) in
     elim known.after-if-i-len.branch [
       inl way ↦
-        let crlf = split_lines-crlf xs a i
-            (grind (way.element-bytes.is, way.if-bytes-eq13.is))
-            (grind (way.element-bytes-2.is, way.if-bytes-eq10.is)) in
+        let e13 : get_elem? xs i ≡ Some 13 = grind (way.element-bytes.is, way.if-bytes-eq13.is) in
+        let e10 : get_elem? xs (i + 1) ≡ Some 10 = grind (way.element-bytes-2.is, way.if-bytes-eq10.is) in
+        let crlf = split_lines-crlf xs a i e13 e10 in
+        let crlf-sp = split_line_spans-crlf xs a i e13 e10 in
         let snoc = slices-snoc xs known.loop-i.lines (record { start = a; end = i }) in
         (grind (way.start-is, way.i-is), grind (way.i-is, way.i.is, way.if-i-len.is, known.len-2.ensures.value),
          rw (way.lines-is, way.push.ensures.value)
            (spans-snoc n known.loop-i.lines _ inv.2 inv.0 (grind (i-lt))),
          rw (way.lines-is, way.push.ensures.value, way.start-is, way.i-is, way.i.is)
-           (grind (inv.3, crlf, snoc, append_assoc)))
+           (grind (inv.3, crlf, snoc, append_assoc)),
+         rw (way.lines-is, way.push.ensures.value, way.start-is, way.i-is, way.i.is)
+           (grind (inv.4, crlf-sp, append_assoc)))
     | inr way ↦
         let step : split_lines_from (cut xs a i) (drop i xs) ≡ split_lines_from (cut xs a (i + 1)) (drop (i + 1) xs) =
           elim way.not-then-i-len.branch [
@@ -169,10 +819,21 @@ split_lines-loop-i-preserved known =
               split_lines-other xs a i w.element-bytes.value w.element-bytes-2.value inv.0
                 w.element-bytes.is w.element-bytes-2.is (grind (w.if-bytes-eq10.is))
           ] in
+        let step-sp : split_line_spans_from a i (drop i xs) ≡ split_line_spans_from a (i + 1) (drop (i + 1) xs) =
+          elim way.not-then-i-len.branch [
+            inl w ↦ split_line_spans-last xs a i inv.0 i-lt (grind (w.if-i-len.is, known.len-2.ensures.value))
+          | inr (inl w) ↦
+              let p = has_some xs (i + 1) (grind (w.if-i-len.is, known.len-2.ensures.value)) in
+              split_line_spans-other xs a i w.element-bytes.value p.0 inv.0 w.element-bytes.is p.1 (grind (w.if-bytes-eq13.is))
+          | inr (inr w) ↦
+              split_line_spans-other xs a i w.element-bytes.value w.element-bytes-2.value inv.0
+                w.element-bytes.is w.element-bytes-2.is (grind (w.if-bytes-eq10.is))
+          ] in
         (grind (way.start-is, way.i-is, way.i.is, inv.0),
          grind (way.i-is, way.i.is, i-lt),
          rw (way.lines-is) inv.2,
-         rw (way.lines-is, way.start-is, way.i-is, way.i.is) (grind (inv.3, step)))
+         rw (way.lines-is, way.start-is, way.i-is, way.i.is) (grind (inv.3, step)),
+         rw (way.lines-is, way.start-is, way.i-is, way.i.is) (grind (inv.4, step-sp)))
     ]
 
 pub split_lines-returns {𝓁} : split_lines-returns-goal {𝓁}
@@ -472,18 +1133,79 @@ split_urlencoded-loop-i-preserved known =
 pub parse_head-loop-n-preserved {𝓁} : parse_head-loop-n-preserved-goal {𝓁}
 parse_head-loop-n-preserved known =
     let inv = known.loop-n.invariant in
-    let n = length known.args.head.now in
+    let xs = known.args.head.now in
+    let n = length xs in
+    let ls = known.split_lines-lines.result in
+    let idx = known.loop-n.n in
     let hs = known.loop-n.headers in
+    let sp = known.element-value-2.value in
+    let at : get_elem? ls idx ≡ Some sp = grind (known.deref-span.ensures.value, known.element-value-2.is) in
+    let dn = drop_next ls idx at in
+    let idx-lt : idx < length ls = grind (known.loop-n-test.is, known.len-3.ensures.value) in
     elim known.if-end-start.branch [
       inl way ↦
         let room : length hs < 100 = grind (way.if-len-ge100.is, way.len-then-end-start.ensures.value) in
         let ok : pair_in_bounds n way.in-Some.field-0 =
             way.parse_header_line.ensures.value way.in-Some.field-0 way.in-Some.is in
-        (inv.0,
-         rw (way.headers-is, way.push.ensures.value) (all-snoc (pair_in_bounds n) hs way.in-Some.field-0 inv.1 ok),
-         rw (way.headers-is, way.push.ensures.value) (grind (length-append hs [ way.in-Some.field-0 ], room)))
-    | inr way ↦ (inv.0, rw (way.headers-is) inv.1, rw (way.headers-is) inv.2)
+        let ph-eq = way.parse_header_line.ensures.exact in
+        let step-eq : parse_headers_from xs 100 (hs ++ [ way.in-Some.field-0 ]) (drop (idx + 1) ls)
+                    ≡ parse_headers_from xs 100 [] (drop 1 ls) =
+            sym (grind (dn, way.if-end-start.is, room, ph-eq, way.in-Some.is)) ∙ inv.5 in
+        (grind (known.n.is, inv.0),
+         grind (known.n.is, idx-lt),
+         inv.2,
+         rw (way.headers-is, way.push.ensures.value) (all-snoc (pair_in_bounds n) hs way.in-Some.field-0 inv.3 ok),
+         rw (way.headers-is, way.push.ensures.value) (grind (length-append hs [ way.in-Some.field-0 ], room)),
+         rw (way.headers-is, way.push.ensures.value, known.n.is) step-eq)
+    | inr way ↦
+        let step-eq : parse_headers_from xs 100 hs (drop (idx + 1) ls)
+                    ≡ parse_headers_from xs 100 [] (drop 1 ls) =
+            sym (grind (dn, way.if-end-start.is)) ∙ inv.5 in
+        (grind (known.n.is, inv.0),
+         grind (known.n.is, idx-lt),
+         inv.2,
+         rw (way.headers-is) inv.3,
+         rw (way.headers-is) inv.4,
+         rw (way.headers-is, known.n.is) step-eq)
     ]
+
+pub parse_head-returns-then-len-ge100-clause-exact {𝓁} : parse_head-returns-then-len-ge100-clause-exact-goal {𝓁}
+parse_head-returns-then-len-ge100-clause-exact known =
+    let inv = known.loop-n.invariant in
+    let xs = known.args.head.now in
+    let ls = known.split_lines-lines.result in
+    let idx = known.loop-n.n in
+    let sp = known.element-value-2.value in
+    let at : get_elem? ls idx ≡ Some sp = grind (known.deref-span.ensures.value, known.element-value-2.is) in
+    let dn = drop_next ls idx at in
+    let l0-p = has_some ls 0 (grind (known.if-len-eq0.is, known.len-2.ensures.value)) in
+    let d0 = drop_next ls 0 l0-p.1 in
+    let step-431 : parse_headers_from xs 100 [] (drop 1 ls) ≡ Err 431 =
+        sym inv.5 ∙ grind (dn, known.if-end-start.is, known.if-len-ge100.is, known.len-then-end-start.ensures.value) in
+    let rl-eq : parse_request_line xs l0-p.0 ≡ Ok known.in-Ok.field-0 =
+        grind (known.parse_request_line.ensures.exact, known.in-Ok.is, known.element-value.is, l0-p.1) in
+    grind (known.if-len-gt16384.is, known.len.ensures.value, known.split_lines-lines.ensures.spans,
+           d0, rl-eq, step-431)
+
+pub parse_head-returns-in-None-clause-exact {𝓁} : parse_head-returns-in-None-clause-exact-goal {𝓁}
+parse_head-returns-in-None-clause-exact known =
+    let inv = known.loop-n.invariant in
+    let xs = known.args.head.now in
+    let ls = known.split_lines-lines.result in
+    let idx = known.loop-n.n in
+    let sp = known.element-value-2.value in
+    let at : get_elem? ls idx ≡ Some sp = grind (known.deref-span.ensures.value, known.element-value-2.is) in
+    let dn = drop_next ls idx at in
+    let l0-p = has_some ls 0 (grind (known.if-len-eq0.is, known.len-2.ensures.value)) in
+    let d0 = drop_next ls 0 l0-p.1 in
+    let ph-eq = known.parse_header_line.ensures.exact in
+    let step-400 : parse_headers_from xs 100 [] (drop 1 ls) ≡ Err 400 =
+        sym inv.5 ∙ grind (dn, known.if-end-start.is, known.if-len-ge100.is,
+                           known.len-then-end-start.ensures.value, ph-eq, known.in-None.is) in
+    let rl-eq : parse_request_line xs l0-p.0 ≡ Ok known.in-Ok.field-0 =
+        grind (known.parse_request_line.ensures.exact, known.in-Ok.is, known.element-value.is, l0-p.1) in
+    grind (known.if-len-gt16384.is, known.len.ensures.value, known.split_lines-lines.ensures.spans,
+           d0, rl-eq, step-400)
 
 pub match_path-returns-in-CatchAll {𝓁} : match_path-returns-in-CatchAll-goal {𝓁}
 match_path-returns-in-CatchAll known caps e =
@@ -757,3 +1479,134 @@ impl-PathBuilder-push_segment-invariant_of-self known =
         grind (mid, known.push_all.ensures.value, known.as_slice.ensures.value,
                known.percent_encode-encoded.ensures.value, append_assoc) in
     record { safe = rw (eq) (push-segment-ok xs s v known.ranges.self-invariant.safe at sv bs) }
+
+-- ---------------------------------------------------------------------------
+-- M5: `fixed_body_length` loop and early-return proofs
+-- ---------------------------------------------------------------------------
+
+pub fixed_body_length-returns-then-span_equals_ignore_case-clause-exact {𝓁} :
+    fixed_body_length-returns-then-span_equals_ignore_case-clause-exact-goal {𝓁}
+fixed_body_length-returns-then-span_equals_ignore_case-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let hs = known.args.headers.now in
+    let i = known.loop-i.i in
+    let p = known.element-headers.value in
+    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
+    let te : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ true =
+        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
+    sym (grind (step, te)) ∙ inv.1
+
+pub fixed_body_length-returns-then-end-len-clause-exact {𝓁} :
+    fixed_body_length-returns-then-end-len-clause-exact-goal {𝓁}
+fixed_body_length-returns-then-end-len-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let hs = known.args.headers.now in
+    let i = known.loop-i.i in
+    let p = known.element-headers.value in
+    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
+    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
+        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
+    let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
+        grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
+               known.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
+    let oob : span_in_bounds_bool known.args.head.now p.value ≡ false =
+        elim known.after-if-start-end-then-span_equals_ignore_case.branch [
+          inl way ↦ grind (way.if-start-end.is)
+        | inr way ↦ grind (way.len-else-start-end.ensures.value, way.if-end-len.is)
+        ] in
+    sym (grind (step, nte, cl, oob)) ∙ inv.1
+
+pub fixed_body_length-returns-in-None-clause-exact {𝓁} :
+    fixed_body_length-returns-in-None-clause-exact-goal {𝓁}
+fixed_body_length-returns-in-None-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let hs = known.args.headers.now in
+    let i = known.loop-i.i in
+    let p = known.element-headers.value in
+    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
+    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
+        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
+    let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
+        grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
+               known.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
+    let inb : span_in_bounds_bool known.args.head.now p.value ≡ true =
+        grind (known.if-start-end.is, known.len-else-start-end.ensures.value, known.if-end-len.is) in
+    let bad : decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ false =
+        grind (known.index.ensures.value, known.parse_decimal.ensures.unnamed-2, known.in-None.is) in
+    sym (grind (step, nte, cl, inb, bad)) ∙ inv.1
+
+pub fixed_body_length-returns-then-earlier-len-clause-exact {𝓁} :
+    fixed_body_length-returns-then-earlier-len-clause-exact-goal {𝓁}
+fixed_body_length-returns-then-earlier-len-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let hs = known.args.headers.now in
+    let i = known.loop-i.i in
+    let p = known.element-headers.value in
+    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
+    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
+        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
+    let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
+        grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
+               known.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
+    let inb : span_in_bounds_bool known.args.head.now p.value ≡ true =
+        grind (known.if-start-end.is, known.len-else-start-end.ensures.value, known.if-end-len.is) in
+    let n-val = known.in-Some.field-0 in
+    let n-eq : n-val ≡ decimal 0 (cut known.args.head.now p.value.start p.value.end) =
+        grind (known.index.ensures.value, known.parse_decimal.ensures.value n-val known.in-Some.is) in
+    let ok : decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true =
+        let cases : (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true)
+                  ⊎ (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ false) = grind in
+        elim cases [
+          inl t ↦ t
+        | inr f ↦ absurd (grind (known.parse_decimal.ensures.unnamed-2, known.index.ensures.value, known.in-Some.is, f))
+        ] in
+    let dec : parse_decimal_spec (cut known.args.head.now p.value.start p.value.end) ≡ Some n-val =
+        grind (ok, n-eq) in
+    sym (grind (step, nte, cl, inb, dec, known.in-Some-found.is, known.if-earlier-len.is)) ∙ inv.1
+
+pub fixed_body_length-loop-i-preserved {𝓁} : fixed_body_length-loop-i-preserved-goal {𝓁}
+fixed_body_length-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let hs = known.args.headers.now in
+    let i = known.loop-i.i in
+    let i' = known.i.result in
+    let p = known.element-headers.value in
+    let step : drop i hs ≡ p ∷ drop (i + 1) hs = drop_next hs i known.element-headers.is in
+    let nte : span_equals_ignore_case known.args.head.now p.key transfer_encoding_bytes ≡ false =
+        grind (known.span_equals_ignore_case.ensures.value, known.if-span_equals_ignore_case.is) in
+    let i'-eq : i' ≡ suc i = omega (known.i.is) in
+    let i'-le : i' ≤ length hs = omega (known.i.is, known.loop-i-test.is, known.len.ensures.value) in
+    let kept : fixed_body_length_from known.args.head.now known.if-span_equals_ignore_case-else-span_equals_ignore_case.found (drop i' hs) known.args.limit
+             ≡ specs-fixed_body_length known.args.head.now hs known.args.limit =
+        elim known.if-span_equals_ignore_case-else-span_equals_ignore_case.branch [
+          inr way ↦
+            let ncl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ false =
+                grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
+                       way.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
+            grind (inv.1, step, nte, ncl, way.found-is, i'-eq)
+        | inl way ↦
+            let cl : span_equals_ignore_case known.args.head.now p.key content_length_bytes ≡ true =
+                grind (known.span_equals_ignore_case-else-span_equals_ignore_case.ensures.value,
+                       way.if-span_equals_ignore_case-else-span_equals_ignore_case.is) in
+            let inb : span_in_bounds_bool known.args.head.now p.value ≡ true =
+                grind (way.if-start-end.is, way.len-else-start-end.ensures.value, way.if-end-len.is) in
+            let n-val = way.in-Some.field-0 in
+            let n-eq : n-val ≡ decimal 0 (cut known.args.head.now p.value.start p.value.end) =
+                grind (way.index.ensures.value, way.parse_decimal.ensures.value n-val way.in-Some.is) in
+            let ok : decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true =
+                let cases : (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ true)
+                          ⊎ (decimal_ok (cut known.args.head.now p.value.start p.value.end) ≡ false) = grind in
+                elim cases [
+                  inl t ↦ t
+                | inr f ↦ absurd (grind (way.parse_decimal.ensures.unnamed-2, way.index.ensures.value, way.in-Some.is, f))
+                ] in
+            let dec : parse_decimal_spec (cut known.args.head.now p.value.start p.value.end) ≡ Some n-val =
+                grind (ok, n-eq) in
+            elim way.match-found.branch [
+              inl ms ↦
+                grind (inv.1, step, nte, cl, inb, dec, ms.in-Some-found.is, ms.if-earlier-len.is, way.found-is, i'-eq)
+            | inr mn ↦
+                grind (inv.1, step, nte, cl, inb, dec, mn.in-None-found.is, way.found-is, i'-eq)
+            ]
+        ] in
+    (i'-le, kept)

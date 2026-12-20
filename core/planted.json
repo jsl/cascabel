@@ -1,0 +1,86 @@
+[
+ {
+  "name": "parse_header_line returns wrong empty value span",
+  "file": "src/lib.rt",
+  "old": "Some(Pair { key: name, value: Span { start, end } })",
+  "new": "Some(Pair { key: name, value: Span { start: 0, end: 0 } })"
+ },
+ {
+  "name": "parse_header_line disables trailing OWS trim",
+  "file": "src/lib.rt",
+  "old": "while end > start && (bytes[end - 1] == 32 || bytes[end - 1] == 9) {",
+  "new": "while end > start && false {"
+ },
+ {
+  "name": "parse_header_line allows LF in header value",
+  "file": "src/lib.rt",
+  "old": "if (b < 32 && b != 9) || b == 127 {\n            return None;",
+  "new": "if (b < 32 && b != 9 && b != 10) || b == 127 {\n            return None;"
+ },
+ {
+  "name": "parse_request_line returns minor 1 for HTTP/1.0",
+  "file": "src/lib.rt",
+  "old": "Ok(RequestLine { method, target, minor: 0 })",
+  "new": "Ok(RequestLine { method, target, minor: 1 })"
+ },
+ {
+  "name": "parse_request_line returns 400 instead of 505 for unknown version",
+  "file": "src/lib.rt",
+  "old": "    } else {\n        Err(505)\n    }",
+  "new": "    } else {\n        Err(400)\n    }"
+ },
+ {
+  "name": "parse_request_line allows DEL in request target",
+  "file": "src/lib.rt",
+  "old": "if bytes[j] <= 32 || bytes[j] == 127 {",
+  "new": "if bytes[j] <= 32 {"
+ },
+ {
+  "name": "parse_head silently truncates on 101st header",
+  "file": "src/lib.rt",
+  "old": "if headers.len() >= MAX_HEADERS {\n                return Err(431);",
+  "new": "if headers.len() >= MAX_HEADERS {\n                return Ok(HeadSpans { line, headers });"
+ },
+ {
+  "name": "parse_head allows 101 headers",
+  "file": "src/lib.rt",
+  "old": "if headers.len() >= MAX_HEADERS {\n                return Err(431);",
+  "new": "if headers.len() > MAX_HEADERS {\n                return Err(431);"
+ },
+ {
+  "name": "parse_head rejects MAX_HEAD_BYTES exact",
+  "file": "src/lib.rt",
+  "old": "if head.len() > MAX_HEAD_BYTES {",
+  "new": "if head.len() >= MAX_HEAD_BYTES {"
+ },
+ {
+  "name": "find_head_end skips odd offsets",
+  "file": "src/lib.rt",
+  "old": "if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {\n            return Some(i + 4);\n        }\n        i += 1;",
+  "new": "if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {\n            return Some(i + 4);\n        }\n        i += 2;"
+ },
+ {
+  "name": "fixed_body_length limit boundary off by one",
+  "file": "src/lib.rt",
+  "old": "if len > limit {\n        return Err(413);",
+  "new": "if len >= limit {\n        return Err(413);"
+ },
+ {
+  "name": "fixed_body_length ignores conflicting Content-Length",
+  "file": "src/lib.rt",
+  "old": "if earlier != len {\n                        return Err(400);\n                    }",
+  "new": "if false {\n                        return Err(400);\n                    }"
+ },
+ {
+  "name": "push_header drops space after colon",
+  "file": "src/lib.rt",
+  "old": "push_all(out, header_name(name));\n    out.push(58);\n    out.push(32);",
+  "new": "push_all(out, header_name(name));\n    out.push(58);"
+ },
+ {
+  "name": "header_name misspells Location",
+  "file": "src/lib.rt",
+  "old": "HeaderName::Location => b\"Location\",",
+  "new": "HeaderName::Location => b\"Locations\","
+ }
+]

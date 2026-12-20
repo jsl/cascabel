@@ -8,7 +8,7 @@ from RattleGenerated.Prelude use
 from std.List use append_assoc, append-nil
 from std.Path use ap, sym, ◌∙◌
 from Rattle.cascabel_http_stream.specs.Machine use
-    St, leq, next, emit, emit5, run, emitted, finished, next0, next1, next2, next3, next4, next5, next6,
+    St, leq, next, emit, emit5, run, emitted, finished, concat, next0, next1, next2, next3, next4, next5, next6,
     next7, next8, next9, next10, next11, next12
 
 -- `leq` is false on lists of different lengths.
@@ -248,3 +248,167 @@ cap-next d b =
 pub cap-run : (d : St) (xs : List ℕ) → cap_ok d ≡ true → cap_ok (run d xs) ≡ true
 cap-run d [] ok = ok
 cap-run d (b ∷ rest) ok = cap-run (next d b) rest (cap-next d b ok)
+
+-- ---------------------------------------------------------------------------
+-- Multi-chunk partition equivalence: generalize `run-append` / `emitted-append` to arbitrary
+-- lists of input chunks.
+-- ---------------------------------------------------------------------------
+
+abbrev pub concat_chunks : List (List ℕ) → List ℕ
+concat_chunks = concat
+
+abbrev pub run_chunks : St → List (List ℕ) → St
+run_chunks d [] = d
+run_chunks d (c ∷ rest) = run_chunks (run d c) rest
+
+abbrev pub emitted_chunks : St → List (List ℕ) → List ℕ
+emitted_chunks d [] = []
+emitted_chunks d (c ∷ rest) = emitted d c ++ emitted_chunks (run d c) rest
+
+pub run-concat : (d : St) (chunks : List (List ℕ))
+    → run_chunks d chunks ≡ run d (concat_chunks chunks)
+run-concat d [] = refl
+run-concat d (c ∷ rest) =
+    let ih = run-concat (run d c) rest in
+    let ra = run-append d c (concat_chunks rest) in
+    ih ∙ sym ra
+
+pub emitted-concat : (d : St) (chunks : List (List ℕ))
+    → emitted_chunks d chunks ≡ emitted d (concat_chunks chunks)
+emitted-concat d [] = refl
+emitted-concat d (c ∷ rest) =
+    let ih = emitted-concat (run d c) rest in
+    let ea = emitted-append d c (concat_chunks rest) in
+    ap (λ xs. emitted d c ++ xs) ih ∙ sym ea
+
+-- ---------------------------------------------------------------------------
+-- Consumed vs remaining & stop-prefix conservation: earliest index where the decoder finishes
+-- (or `length xs` if unfinished), matching `feed`'s exact contract.
+-- ---------------------------------------------------------------------------
+
+abbrev pub stop_pos : St → List ℕ → ℕ
+stop_pos d [] = 0
+stop_pos d (b ∷ rest) = cond (finished d) 0 (suc (stop_pos (next d b) rest))
+
+pub take_drop_append : {A : Type 0} (k : ℕ) (xs : List A) → take k xs ++ drop k xs ≡ xs
+take_drop_append zero xs = refl
+take_drop_append (suc k) [] = refl
+take_drop_append (suc k) (x ∷ xs) = ap (λ ys. x ∷ ys) (take_drop_append k xs)
+
+pub drop_append_le : {A : Type 0} (k : ℕ) (xs more : List A) → k ≤ length xs
+    → drop k (xs ++ more) ≡ drop k xs ++ more
+drop_append_le zero xs more hle = refl
+drop_append_le (suc k) [] more hle = absurd (grind (hle))
+drop_append_le (suc k) (x ∷ xs) more hle = drop_append_le k xs more (grind (hle))
+
+pub bool-elim : {A : Type 0} (c : Bool) → (c ≡ true → A) → (c ≡ false → A) → A
+bool-elim true pt pf = pt refl
+bool-elim false pt pf = pf refl
+
+pub stop_pos_le : (d : St) (xs : List ℕ) → stop_pos d xs ≤ length xs
+stop_pos_le d [] = grind
+stop_pos_le d (b ∷ rest) =
+    bool-elim (finished d)
+      (λ ht. grind (ht))
+      (λ hf. let ih = stop_pos_le (next d b) rest in grind (hf, ih))
+
+pub stop_pos_split : (d : St) (xs : List ℕ) → take (stop_pos d xs) xs ++ drop (stop_pos d xs) xs ≡ xs
+stop_pos_split d xs = take_drop_append (stop_pos d xs) xs
+
+pub stop_pos_run : (d : St) (xs : List ℕ) → run d (take (stop_pos d xs) xs) ≡ run d xs
+stop_pos_run d [] = refl
+stop_pos_run d (b ∷ rest) =
+    bool-elim (finished d)
+      (λ ht. let rf = run-finished d (b ∷ rest) ht in grind (ht, rf))
+      (λ hf. let ih = stop_pos_run (next d b) rest in grind (hf, ih))
+
+pub stop_pos_emitted : (d : St) (xs : List ℕ) → emitted d (take (stop_pos d xs) xs) ≡ emitted d xs
+stop_pos_emitted d [] = refl
+stop_pos_emitted d (b ∷ rest) =
+    bool-elim (finished d)
+      (λ ht. let ef = emitted-finished d (b ∷ rest) ht in grind (ht, ef))
+      (λ hf. let ih = stop_pos_emitted (next d b) rest in grind (hf, ih))
+
+pub stop_pos_stops : (d : St) (xs : List ℕ) → stop_pos d xs < length xs → finished (run d xs) ≡ true
+stop_pos_stops d [] hlt = absurd (grind (hlt))
+stop_pos_stops d (b ∷ rest) hlt =
+    bool-elim (finished d)
+      (λ ht. let rf = run-finished d (b ∷ rest) ht in grind (rf, ht))
+      (λ hf. stop_pos_stops (next d b) rest (grind (hf, hlt)))
+
+pub stop_pos_progress : (d : St) (xs : List ℕ) → 0 < length xs → finished d ≡ false → 0 < stop_pos d xs
+stop_pos_progress d [] hpos hf = absurd (grind (hpos))
+stop_pos_progress d (b ∷ rest) hpos hf = grind (hf)
+
+pub take_suc_sub : (k b : ℕ) (rest : List ℕ) → 0 < k → take (suc k - 1) (b ∷ rest) ≡ b ∷ take (k - 1) rest
+take_suc_sub zero b rest h = absurd (grind (h))
+take_suc_sub (suc m) b rest h =
+    let e1 : suc (suc m) - 1 ≡ suc m = grind in
+    let e2 : suc m - 1 ≡ m = grind in
+    ap (λ n. take n (b ∷ rest)) e1 ∙ ap (λ n. b ∷ take n rest) (sym e2)
+
+pub stop_pos_first : (d : St) (xs : List ℕ) → 0 < stop_pos d xs
+    → finished (run d (take (stop_pos d xs - 1) xs)) ≡ false
+stop_pos_first d [] hpos = absurd (grind (hpos))
+stop_pos_first d (b ∷ rest) hpos =
+    bool-elim (finished d)
+      (λ ht. absurd (grind (ht, hpos)))
+      (λ hf.
+        let sp : stop_pos d (b ∷ rest) ≡ suc (stop_pos (next d b) rest) = grind (hf) in
+        bool-elim (eqb (stop_pos (next d b) rest) 0)
+          (λ hz.
+            let z0 : stop_pos (next d b) rest ≡ 0 = grind (hz) in
+            let eq0 : stop_pos d (b ∷ rest) - 1 ≡ 0 = grind (sp, z0) in
+            ap (λ k. finished (run d (take k (b ∷ rest)))) eq0 ∙ hf)
+          (λ hnz.
+            let hp : 0 < stop_pos (next d b) rest = grind (hnz) in
+            let tk : take (stop_pos d (b ∷ rest) - 1) (b ∷ rest) ≡ b ∷ take (stop_pos (next d b) rest - 1) rest =
+                ap (λ k. take (k - 1) (b ∷ rest)) sp ∙ take_suc_sub (stop_pos (next d b) rest) b rest hp in
+            let ih = stop_pos_first (next d b) rest hp in
+            ap (λ ys. finished (run d ys)) tk ∙ ih))
+
+pub stop_pos_append_finished : (d : St) (xs more : List ℕ) → finished (run d xs) ≡ true
+    → stop_pos d (xs ++ more) ≡ stop_pos d xs
+stop_pos_append_finished d [] [] hfin = refl
+stop_pos_append_finished d [] (m ∷ rest) hfin = grind (hfin)
+stop_pos_append_finished d (b ∷ rest) more hfin =
+    bool-elim (finished d)
+      (λ ht. grind (ht))
+      (λ hf.
+        let ih = stop_pos_append_finished (next d b) rest more hfin in
+        grind (hf, ih))
+
+pub drop_stop_pos_append_finished : (d : St) (xs more : List ℕ) → finished (run d xs) ≡ true
+    → drop (stop_pos d (xs ++ more)) (xs ++ more) ≡ drop (stop_pos d xs) xs ++ more
+drop_stop_pos_append_finished d xs more hfin =
+    let sp = stop_pos_append_finished d xs more hfin in
+    let dr = drop_append_le (stop_pos d xs) xs more (stop_pos_le d xs) in
+    ap (λ k. drop k (xs ++ more)) sp ∙ dr
+
+pub unfinished_phase_lt_13 : (d : St) (xs : List ℕ) → finished (run d xs) ≡ false
+    → (run d xs).phase < 13
+unfinished_phase_lt_13 d xs h = grind (h)
+
+-- Combined stop-prefix conservation and suffix stability theorem.
+pub feed-split-conservation : (d : St) (xs : List ℕ)
+    → (stop_pos d xs ≤ length xs)
+      × (take (stop_pos d xs) xs ++ drop (stop_pos d xs) xs ≡ xs)
+      × (run d (take (stop_pos d xs) xs) ≡ run d xs)
+      × (emitted d (take (stop_pos d xs) xs) ≡ emitted d xs)
+      × (stop_pos d xs < length xs → finished (run d xs) ≡ true)
+      × (0 < length xs → finished d ≡ false → 0 < stop_pos d xs)
+      × (0 < stop_pos d xs → finished (run d (take (stop_pos d xs - 1) xs)) ≡ false)
+      × ((more : List ℕ) → finished (run d xs) ≡ true →
+          (stop_pos d (xs ++ more) ≡ stop_pos d xs)
+          × (drop (stop_pos d (xs ++ more)) (xs ++ more) ≡ drop (stop_pos d xs) xs ++ more))
+      × (finished (run d xs) ≡ false → (run d xs).phase < 13)
+feed-split-conservation d xs =
+    (stop_pos_le d xs,
+     stop_pos_split d xs,
+     stop_pos_run d xs,
+     stop_pos_emitted d xs,
+     stop_pos_stops d xs,
+     stop_pos_progress d xs,
+     stop_pos_first d xs,
+     (λ more hfin. (stop_pos_append_finished d xs more hfin, drop_stop_pos_append_finished d xs more hfin)),
+     unfinished_phase_lt_13 d xs)
