@@ -1360,22 +1360,40 @@ async fn binary_fail_closed_public_mode_vs_demo_mode() {
     let _ = empty_child.kill();
     let _ = empty_child.wait();
 
-    // 2c. Public mode given a tampered evidence snapshot exits non-zero.
-    let tampered = build_valid_minimal_public_snapshot_json()
-        .replace("\"ev-test-adm\"", "\"ev-missing-adm\"");
+    // 2c. Public mode given a tampered evidence snapshot exits with code 2 and reports unresolved ref.
+    let valid_pub_json = build_valid_minimal_public_snapshot_json();
+    let tampered = valid_pub_json.replace(
+        "\"admission_evidence_ref\": \"ev-test-adm\"",
+        "\"admission_evidence_ref\": \"ev-missing-adm\"",
+    );
+    assert_ne!(
+        tampered, valid_pub_json,
+        "tamper mutation must alter admission_evidence_ref only"
+    );
     let tampered_path = scratch_file("public-snapshot-tampered.json", &tampered);
+    let tampered_port = free_loopback_port();
+    let tampered_addr = format!("127.0.0.1:{tampered_port}");
     let out_tampered = Command::new(bin)
         .args([
             "--mode",
             "public",
             "--snapshot",
             tampered_path.to_str().unwrap(),
+            "--bind",
+            &tampered_addr,
         ])
         .output()
         .expect("run shed-mcp public mode with tampered snapshot");
+    assert_eq!(
+        out_tampered.status.code(),
+        Some(2),
+        "expected exit code 2 for tampered evidence graph, stderr={}",
+        String::from_utf8_lossy(&out_tampered.stderr)
+    );
+    let stderr_tampered = String::from_utf8_lossy(&out_tampered.stderr);
     assert!(
-        !out_tampered.status.success(),
-        "expected non-zero exit for tampered evidence graph"
+        stderr_tampered.contains("unresolved"),
+        "expected unresolved evidence error in stderr, got: {stderr_tampered}"
     );
 
     // 2d. Public mode given an all-yanked catalog serves /healthz=200 and /readyz=503 no_active_public_packages.

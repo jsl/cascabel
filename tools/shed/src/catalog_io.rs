@@ -6,7 +6,7 @@
 //!
 //! Uses zero external crates beyond `std` and `crate::sha256`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -285,6 +285,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<RawJson, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeded".to_string());
+        }
         self.depth += 1;
         self.pos += 1; // '['
         let mut items = Vec::new();
@@ -315,6 +318,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self) -> Result<RawJson, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeded".to_string());
+        }
         self.depth += 1;
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
@@ -1258,6 +1264,12 @@ pub fn canonicalize_snapshot(mut snapshot: CatalogSnapshot) -> CatalogSnapshot {
         .implementations
         .sort_by(|a, b| a.impl_id.cmp(&b.impl_id));
     for pkg in &mut snapshot.packages {
+        for exp in &mut pkg.public_exports {
+            exp.declared_targets.sort();
+            exp.declared_targets.dedup();
+            exp.api_symbols.sort();
+            exp.api_symbols.dedup();
+        }
         pkg.public_exports.sort_by(|a, b| a.name.cmp(&b.name));
         pkg.private_helpers
             .sort_by(|a, b| (&a.name, &a.crate_name).cmp(&(&b.name, &b.crate_name)));
@@ -1265,18 +1277,23 @@ pub fn canonicalize_snapshot(mut snapshot: CatalogSnapshot) -> CatalogSnapshot {
             pkg.private_helper_count = pkg.private_helpers.len() as u32;
             pkg.private_helper_digest = compute_private_helper_digest(&pkg.private_helpers);
         }
-        pkg.dependencies.sort_by(|a, b| {
-            (&a.package_id, &a.version, &a.selected_export).cmp(&(
-                &b.package_id,
-                &b.version,
-                &b.selected_export,
-            ))
-        });
         for dep in &mut pkg.dependencies {
             dep.targets.sort();
             dep.targets.dedup();
         }
+        pkg.dependencies.sort_by(|a, b| {
+            (&a.package_id, &a.version, &a.selected_export, &a.targets).cmp(&(
+                &b.package_id,
+                &b.version,
+                &b.selected_export,
+                &b.targets,
+            ))
+        });
         pkg.examples.sort_by(|a, b| a.example_id.cmp(&b.example_id));
+        for rec in &mut pkg.implementations {
+            rec.evidence_refs.sort();
+            rec.evidence_refs.dedup();
+        }
         pkg.implementations
             .sort_by(|a, b| (&a.impl_id, &a.target_triple).cmp(&(&b.impl_id, &b.target_triple)));
         pkg.capabilities.supported.sort();
@@ -1411,12 +1428,27 @@ fn load_snapshot_input_dir(dir: &Path, mode: CatalogMode) -> Result<CatalogSnaps
     Ok(snap)
 }
 
-/// Deterministically builds, projects (when `mode == PublicDeployed`), canonicalizes,
-/// and validates a catalog snapshot from either a single JSON file or an input directory.
+/// Deterministically builds, canonicalizes, and validates a catalog snapshot from either a
+/// single JSON file or an input directory.
+///
+/// Fails closed in `CatalogMode::PublicDeployed` when raw inputs contain forbidden local paths,
+/// private refs, unadmitted candidates, synthetic/fixture entries, or unstripped private helpers.
+/// Use `build_snapshot_from_input_with_options(..., true)` to explicitly project raw input
+/// through `to_public_projection()`.
 ///
 /// An empty real input directory produces a valid empty snapshot (`packages: []`,
 /// `empty_catalog: true`) without inventing any packages, reviews, consent, or approvals.
 pub fn build_snapshot_from_input(input: &Path, mode: CatalogMode) -> Result<BuiltSnapshot, String> {
+    build_snapshot_from_input_with_options(input, mode, false)
+}
+
+/// Like `build_snapshot_from_input`, with explicit opt-in `project = true` to run
+/// `to_public_projection()` before canonicalizing and validating in `PublicDeployed` mode.
+pub fn build_snapshot_from_input_with_options(
+    input: &Path,
+    mode: CatalogMode,
+    project: bool,
+) -> Result<BuiltSnapshot, String> {
     if !input.exists() {
         return Err(format!("snapshot input path does not exist: '{}'", input.display()));
     }
@@ -1424,7 +1456,7 @@ pub fn build_snapshot_from_input(input: &Path, mode: CatalogMode) -> Result<Buil
         let raw = fs::read_to_string(input)
             .map_err(|e| format!("failed to read '{}': {e}", input.display()))?;
         let mut s = parse_catalog_snapshot_json(&raw)?;
-        if mode == CatalogMode::PublicDeployed {
+        if mode == CatalogMode::PublicDeployed && project {
             s = s.to_public_projection();
         } else {
             s.catalog_mode = mode;
@@ -1432,7 +1464,7 @@ pub fn build_snapshot_from_input(input: &Path, mode: CatalogMode) -> Result<Buil
         s
     } else if input.is_dir() {
         let mut s = load_snapshot_input_dir(input, mode)?;
-        if mode == CatalogMode::PublicDeployed {
+        if mode == CatalogMode::PublicDeployed && project {
             s = s.to_public_projection();
         }
         s
@@ -1479,18 +1511,6 @@ pub fn write_file_atomic(output: &Path, contents: &[u8]) -> Result<(), String> {
             tmp_path.display(),
             output.display()
         ));
-    }
-    Ok(())
-}
-
-/// Ensures there are no duplicate keys when inspecting a raw directory snapshot build.
-#[allow(dead_code)]
-fn _check_no_duplicate_ids(ids: &[&str], label: &str) -> Result<(), String> {
-    let mut seen = BTreeSet::new();
-    for id in ids {
-        if !seen.insert(*id) {
-            return Err(format!("duplicate {label} id '{id}'"));
-        }
     }
     Ok(())
 }

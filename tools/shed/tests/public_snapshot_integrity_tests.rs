@@ -339,7 +339,7 @@ fn acceptance_snapshot() -> CatalogSnapshot {
     ));
     ev_records.push(make_ev(
         "ev-alpha-build",
-        EvidenceKind::CompatibilityVerdict,
+        EvidenceKind::BuildTest,
         &alpha,
         Some(&imp_primary),
         None,
@@ -1065,7 +1065,7 @@ fn private_helper_identities_and_forbidden_paths_are_filtered_in_public_output()
         "/tmp/scratch",
         "file:///etc/passwd",
         "C:\\Users\\alice\\src",
-        "rattle-inbox",
+        "synthetic-fixture",
         "SYNTHETIC FIXTURE",
         "demo/mini-report",
     ] {
@@ -1179,13 +1179,203 @@ fn deterministic_builder_empty_input_and_cli_validator() {
     assert_eq!(fs::read_to_string(&out_a).unwrap(), fs::read_to_string(&out_b).unwrap());
     assert_eq!(s1.replace("out-a.json", "X"), s2.replace("out-b.json", "X"));
 
-    // 3. Strict JSON parser rejects duplicate keys and trailing garbage.
+    // 3. Strict JSON parser rejects duplicate keys, trailing garbage, and depth > 64.
     let dup = r#"{"schema":1,"schema":1}"#;
     assert!(parse_catalog_snapshot_json(dup).unwrap_err().contains("duplicate JSON object key"));
     let trail = format!("{} {{}}", fs::read_to_string(&out_a).unwrap());
     assert!(parse_catalog_snapshot_json(&trail).unwrap_err().contains("trailing bytes"));
+    let depth_65 = format!("{}{}", "[".repeat(65), "]".repeat(65));
+    assert!(parse_catalog_snapshot_json(&depth_65).unwrap_err().contains("depth exceeded"));
+    let depth_64 = format!("{}{}", "[".repeat(64), "]".repeat(64));
+    assert!(parse_catalog_snapshot_json(&depth_64).unwrap_err().contains("expected JSON object"));
+
+    // 4. build-snapshot --mode public fails closed without --project when raw input has unadmitted/demo entries.
+    let mut dirty_snap = acceptance_snapshot();
+    dirty_snap.packages[0].demo_visible = true;
+    let dirty_in = base.join("dirty-in.json");
+    let dirty_out = base.join("dirty-out.json");
+    fs::write(&dirty_in, render_snapshot_json(&dirty_snap)).unwrap();
+    let (dc, _, de) = run_shed(&[
+        "catalog",
+        "build-snapshot",
+        "--input",
+        dirty_in.to_str().unwrap(),
+        "--output",
+        dirty_out.to_str().unwrap(),
+        "--mode",
+        "public",
+    ]);
+    assert_eq!(dc, 1, "expected fail-closed exit without --project, stderr={de}");
+    assert!(!dirty_out.exists(), "failed build must not write output file");
+
+    // With explicit --project, unadmitted/synthetic/demo entries are stripped cleanly.
+    let mut proj_in_snap = acceptance_snapshot();
+    let mut cand = base_release(
+        "acme/unadmitted",
+        "0.1.0",
+        "unadmitted",
+        ReviewLevel::Listed,
+        ReleaseAvailability::Active,
+        vec![export("main", "acme_unadmitted", &["x86_64-linux"])],
+        Some("main"),
+        "closure:unadmitted@0.1.0",
+    );
+    cand.admitted = false;
+    cand.listed = false;
+    cand.review_level = None;
+    proj_in_snap.packages.push(cand);
+    let proj_in = base.join("proj-in.json");
+    let proj_out = base.join("proj-out.json");
+    fs::write(&proj_in, render_snapshot_json(&proj_in_snap)).unwrap();
+    let (pc, _, pe) = run_shed(&[
+        "catalog",
+        "build-snapshot",
+        "--input",
+        proj_in.to_str().unwrap(),
+        "--output",
+        proj_out.to_str().unwrap(),
+        "--mode",
+        "public",
+        "--project",
+    ]);
+    assert_eq!(pc, 0, "expected --project build to succeed, stderr={pe}");
+    let projected_text = fs::read_to_string(&proj_out).unwrap();
+    assert!(!projected_text.contains("acme/unadmitted"));
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hardened_evidence_digests_verdict_kinds_and_remaining_string_scans() {
+    let base = acceptance_snapshot();
+
+    // Empty/invalid digests & revisions must fail closed.
+    let mut s = base.clone();
+    s.packages[0].source_pin.revision = "   ".into();
+    assert!(s.validate().unwrap_err().contains("source_pin.revision"));
+
+    let mut s = base.clone();
+    s.implementations[0].revision = "".into();
+    assert!(s.validate().unwrap_err().contains("revision"));
+
+    let mut s = base.clone();
+    s.implementations[0].binary_sha256 = "not-a-sha256".into();
+    assert!(s.validate().unwrap_err().contains("binary_sha256"));
+
+    let mut s = base.clone();
+    s.evidence_records[0].digest_sha256 = "bad".into();
+    assert!(s.validate().unwrap_err().contains("digest_sha256"));
+
+    let mut s = base.clone();
+    s.source_evidence[0].sha256 = "".into();
+    assert!(s.validate().unwrap_err().contains("sha256"));
+
+    // Passing build/run verdict cannot be satisfied by CompatibilityVerdict or failing BuildTest.
+    let mut s = base.clone();
+    let ev = s
+        .evidence_records
+        .iter_mut()
+        .find(|r| r.evidence_id == "ev-beta-10-bt")
+        .unwrap();
+    ev.kind = EvidenceKind::CompatibilityVerdict;
+    assert!(s.validate().unwrap_err().contains("build_test"));
+
+    let mut s = base.clone();
+    let ev = s
+        .evidence_records
+        .iter_mut()
+        .find(|r| r.evidence_id == "ev-beta-10-bt")
+        .unwrap();
+    ev.result = VerdictState::Fail;
+    assert!(s.validate().unwrap_err().contains("build_test"));
+
+    // Unbound BuildTest (impl_id: None, target_triple: None) cannot satisfy Tested verdict.
+    let mut s = base.clone();
+    let ev = s
+        .evidence_records
+        .iter_mut()
+        .find(|r| r.evidence_id == "ev-beta-10-bt")
+        .unwrap();
+    ev.impl_id = None;
+    ev.target_triple = None;
+    assert!(s.validate().is_err());
+
+    // Remaining string-field scans catch forbidden paths in dep.targets, verdict fields, and note keys.
+    let mut s = base.clone();
+    s.packages
+        .iter_mut()
+        .find(|p| p.package_id == "acme/beta" && p.version == "1.0.0")
+        .unwrap()
+        .dependencies[0]
+        .targets
+        .push("/data/leak".into());
+    assert!(s.validate().unwrap_err().contains("dependencies.targets"));
+
+    let mut s = base.clone();
+    s.packages[0].implementations[0]
+        .verdict_notes
+        .insert("/tmp/secret-key".into(), "ok".into());
+    assert!(s.validate().unwrap_err().contains("verdict_notes.key"));
+
+    let mut s = base.clone();
+    s.implementations[0].build_rules_id = "/home/user/rules.bzl".into();
+    s.packages[0].implementations[0].build_rules_id = "/home/user/rules.bzl".into();
+    assert!(s.validate().unwrap_err().contains("build_rules_id"));
+
+    let mut s = base.clone();
+    s.implementations[0].flags.push("--root=/tmp/x".into());
+    s.packages[0].implementations[0].flags.push("--root=/tmp/x".into());
+    assert!(s.validate().unwrap_err().contains("flags"));
+}
+
+#[test]
+fn canonicalize_snapshot_sorts_all_nested_collections_deterministically() {
+    use shed::catalog_io::canonicalize_snapshot;
+
+    let mut a = acceptance_snapshot();
+    let mut b = acceptance_snapshot();
+
+    let alpha_a = a.packages.iter_mut().find(|p| p.package_id == "acme/alpha").unwrap();
+    alpha_a.public_exports[0].declared_targets = vec!["z-target".into(), "a-target".into(), "a-target".into()];
+    alpha_a.public_exports[0].api_symbols = vec!["zeta".into(), "alpha".into(), "alpha".into()];
+    alpha_a.implementations[0].evidence_refs = vec!["ev-b".into(), "ev-a".into(), "ev-a".into()];
+
+    let alpha_b = b.packages.iter_mut().find(|p| p.package_id == "acme/alpha").unwrap();
+    alpha_b.public_exports[0].declared_targets = vec!["a-target".into(), "z-target".into()];
+    alpha_b.public_exports[0].api_symbols = vec!["alpha".into(), "zeta".into()];
+    alpha_b.implementations[0].evidence_refs = vec!["ev-a".into(), "ev-b".into()];
+
+    let beta_a = a
+        .packages
+        .iter_mut()
+        .find(|p| p.package_id == "acme/beta" && p.version == "1.0.0")
+        .unwrap();
+    beta_a.dependencies.push(DependencyEdge {
+        package_id: "acme/alpha".into(),
+        version: "1.0.0".into(),
+        source: "catalog".into(),
+        selected_export: Some("core_api".into()),
+        targets: vec!["z-linux".into(), "a-linux".into()],
+    });
+    let beta_b = b
+        .packages
+        .iter_mut()
+        .find(|p| p.package_id == "acme/beta" && p.version == "1.0.0")
+        .unwrap();
+    beta_b.dependencies.insert(
+        0,
+        DependencyEdge {
+            package_id: "acme/alpha".into(),
+            version: "1.0.0".into(),
+            source: "catalog".into(),
+            selected_export: Some("core_api".into()),
+            targets: vec!["a-linux".into(), "z-linux".into()],
+        },
+    );
+
+    let ca = canonicalize_snapshot(a);
+    let cb = canonicalize_snapshot(b);
+    assert_eq!(render_snapshot_json(&ca), render_snapshot_json(&cb));
 }
 
 #[test]

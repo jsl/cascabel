@@ -608,8 +608,6 @@ pub fn contains_forbidden_public_pattern(s: &str) -> Option<&'static str> {
         "/home/",
         "/Users/",
         "/tmp/",
-        "rattle-inbox",
-        "shed-admission-z20",
         "synthetic-fixture",
         "demo/mini-report",
         "synth/rattle-alt-llvm",
@@ -1758,6 +1756,12 @@ impl CatalogSnapshot {
                         ev.evidence_id
                     ));
                 }
+                if !crate::sha256::is_valid_sha256_hex(&ev.sha256) {
+                    return Err(format!(
+                        "public-deployed source_evidence '{}' requires valid 64-hex sha256",
+                        ev.evidence_id
+                    ));
+                }
                 check_no_forbidden_public_str(
                     &format!("source_evidence.{}.evidence_id", ev.evidence_id),
                     &ev.evidence_id,
@@ -1788,6 +1792,12 @@ impl CatalogSnapshot {
                         rec.evidence_id
                     ));
                 }
+                if !crate::sha256::is_valid_sha256_hex(&rec.digest_sha256) {
+                    return Err(format!(
+                        "public-deployed evidence record '{}' requires valid 64-hex digest_sha256",
+                        rec.evidence_id
+                    ));
+                }
                 check_no_forbidden_public_str(
                     &format!("evidence_records.{}.evidence_id", rec.evidence_id),
                     &rec.evidence_id,
@@ -1800,6 +1810,24 @@ impl CatalogSnapshot {
                     &format!("evidence_records.{}.source_pin_subdir", rec.evidence_id),
                     &rec.source_pin_subdir,
                 )?;
+                if let Some(ref imp_id) = rec.impl_id {
+                    check_no_forbidden_public_str(
+                        &format!("evidence_records.{}.impl_id", rec.evidence_id),
+                        imp_id,
+                    )?;
+                }
+                if let Some(ref tgt) = rec.target_triple {
+                    check_no_forbidden_public_str(
+                        &format!("evidence_records.{}.target_triple", rec.evidence_id),
+                        tgt,
+                    )?;
+                }
+                for flag in &rec.impl_flags {
+                    check_no_forbidden_public_str(
+                        &format!("evidence_records.{}.impl_flags", rec.evidence_id),
+                        flag,
+                    )?;
+                }
                 if let Some(ref cid) = rec.checker_id {
                     check_no_forbidden_public_str(
                         &format!("evidence_records.{}.checker_id", rec.evidence_id),
@@ -1850,6 +1878,18 @@ impl CatalogSnapshot {
                 if imp.synthetic {
                     return Err(format!(
                         "public-deployed snapshot must not contain synthetic implementation '{}'",
+                        imp.impl_id
+                    ));
+                }
+                if imp.revision.trim().is_empty() {
+                    return Err(format!(
+                        "public-deployed implementation '{}' requires non-empty revision",
+                        imp.impl_id
+                    ));
+                }
+                if !crate::sha256::is_valid_sha256_hex(&imp.binary_sha256) {
+                    return Err(format!(
+                        "public-deployed implementation '{}' requires valid 64-hex binary_sha256",
                         imp.impl_id
                     ));
                 }
@@ -2045,7 +2085,13 @@ impl CatalogSnapshot {
                 ));
             }
 
-            // Required digests on source_pin.
+            // Required pin revision & digests on source_pin.
+            if pkg.source_pin.revision.trim().is_empty() {
+                return Err(format!(
+                    "public-deployed snapshot package '{}' requires non-empty source_pin.revision",
+                    pkg_label
+                ));
+            }
             let tree_sha = pkg
                 .source_pin
                 .tree_sha256
@@ -2111,6 +2157,12 @@ impl CatalogSnapshot {
                     check_no_forbidden_public_str(
                         &format!("packages.{}.public_exports.{}.api_symbols", pkg_label, exp.name),
                         sym,
+                    )?;
+                }
+                for tgt in &exp.declared_targets {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.public_exports.{}.declared_targets", pkg_label, exp.name),
+                        tgt,
                     )?;
                 }
             }
@@ -2213,6 +2265,12 @@ impl CatalogSnapshot {
             for s in &pkg.evidence_summary.assumptions_remaining {
                 check_no_forbidden_public_str(
                     &format!("packages.{}.evidence_summary.assumptions_remaining", pkg_label),
+                    s,
+                )?;
+            }
+            for s in &pkg.evidence_summary.platforms_tested {
+                check_no_forbidden_public_str(
+                    &format!("packages.{}.evidence_summary.platforms_tested", pkg_label),
                     s,
                 )?;
             }
@@ -2359,12 +2417,44 @@ impl CatalogSnapshot {
                         pkg_label, rec.impl_id, rec.target_triple
                     ));
                 }
+                for (vfield, vval) in [
+                    ("impl_id", rec.impl_id.as_str()),
+                    ("project", rec.project.as_str()),
+                    ("upstream_url", rec.upstream_url.as_str()),
+                    ("host_triple", rec.host_triple.as_str()),
+                    ("target_triple", rec.target_triple.as_str()),
+                    ("backend", rec.backend.as_str()),
+                    ("stdlib_id", rec.stdlib_id.as_str()),
+                    ("build_rules_id", rec.build_rules_id.as_str()),
+                ] {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.implementations.{}.{}", pkg_label, rec.impl_id, vfield),
+                        vval,
+                    )?;
+                }
+                if let Some(ref cid) = rec.checker_id {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.implementations.{}.checker_id", pkg_label, rec.impl_id),
+                        cid,
+                    )?;
+                }
+                for flag in &rec.flags {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.implementations.{}.flags", pkg_label, rec.impl_id),
+                        flag,
+                    )?;
+                }
                 for (nk, nv) in &rec.verdict_notes {
+                    check_no_forbidden_public_str(
+                        &format!("packages.{}.implementations.{}.verdict_notes.key", pkg_label, rec.impl_id),
+                        nk,
+                    )?;
                     check_no_forbidden_public_str(
                         &format!("packages.{}.implementations.{}.verdict_notes.{}", pkg_label, rec.impl_id, nk),
                         nv,
                     )?;
                 }
+                let mut rec_has_passing_build_test = false;
                 let mut rec_has_passing_proof = false;
                 for ev_id in &rec.evidence_refs {
                     check_no_forbidden_public_str(
@@ -2395,6 +2485,10 @@ impl CatalogSnapshot {
                         Some(rec.target_triple.as_str()),
                         &ctx,
                     )?;
+                    if ev_rec.kind == EvidenceKind::BuildTest && ev_rec.result == VerdictState::Pass
+                    {
+                        rec_has_passing_build_test = true;
+                    }
                     if ev_rec.kind == EvidenceKind::ContractProof
                         && ev_rec.result == VerdictState::Pass
                     {
@@ -2412,6 +2506,15 @@ impl CatalogSnapshot {
                         }
                     }
                     linked_records.push(ev_rec);
+                }
+                if (rec.verdicts.parse_build == VerdictState::Pass
+                    || rec.verdicts.run == VerdictState::Pass)
+                    && !rec_has_passing_build_test
+                {
+                    return Err(format!(
+                        "verdict for '{}' on ({}, {}) claims parse_build/run=pass without matching passing build_test evidence for that exact (impl_id, target_triple)",
+                        pkg_label, rec.impl_id, rec.target_triple
+                    ));
                 }
                 if rec.verdicts.contract_check == VerdictState::Pass && !rec_has_passing_proof {
                     return Err(format!(
@@ -2437,10 +2540,21 @@ impl CatalogSnapshot {
                         .as_deref()
                         .is_some_and(|s| !s.trim().is_empty())
             });
-            let has_passing_build_and_run = pkg
-                .implementations
-                .iter()
-                .any(|r| r.verdicts.parse_build == VerdictState::Pass && r.verdicts.run == VerdictState::Pass);
+            let verdict_has_bound_build_test = |r: &ImplVerdictRecord| -> bool {
+                r.evidence_refs.iter().any(|ev_id| {
+                    ev_map.get(ev_id.as_str()).is_some_and(|ev| {
+                        ev.kind == EvidenceKind::BuildTest
+                            && ev.result == VerdictState::Pass
+                            && ev.impl_id.as_deref() == Some(r.impl_id.as_str())
+                            && ev.target_triple.as_deref() == Some(r.target_triple.as_str())
+                    })
+                })
+            };
+            let has_passing_build_and_run = pkg.implementations.iter().any(|r| {
+                r.verdicts.parse_build == VerdictState::Pass
+                    && r.verdicts.run == VerdictState::Pass
+                    && verdict_has_bound_build_test(r)
+            });
             let has_passing_full_proof_verdict = pkg.implementations.iter().any(|r| {
                 r.verdicts.parse_build == VerdictState::Pass
                     && r.verdicts.run == VerdictState::Pass
@@ -2448,6 +2562,7 @@ impl CatalogSnapshot {
                     && r.checker_id
                         .as_deref()
                         .is_some_and(|cid| !cid.trim().is_empty())
+                    && verdict_has_bound_build_test(r)
             });
 
             match review_level {
@@ -2532,6 +2647,12 @@ impl CatalogSnapshot {
                         check_no_forbidden_public_str(
                             &format!("packages.{}.dependencies.selected_export", pkg_label),
                             sel,
+                        )?;
+                    }
+                    for tgt in &dep.targets {
+                        check_no_forbidden_public_str(
+                            &format!("packages.{}.dependencies.targets", pkg_label),
+                            tgt,
                         )?;
                     }
 

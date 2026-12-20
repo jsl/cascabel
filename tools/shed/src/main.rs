@@ -568,8 +568,9 @@ Emit the canonical built-in fixture-demo snapshot JSON (not a public-deployed pr
 Example: shed catalog export-snapshot > catalog-snapshot.demo.json",
             ),
             "build-snapshot" => Some(
-                "Usage: shed catalog build-snapshot --input <dir-or-file> --output <path> [--mode public|demo]\n\
+                "Usage: shed catalog build-snapshot --input <dir-or-file> --output <path> [--mode public|demo] [--project]\n\
 Deterministically build, canonicalize, and validate a catalog snapshot JSON (atomic write).\n\
+In public mode, raw inputs fail closed unless --project is explicitly passed to strip demo/synthetic/unadmitted entries.\n\
 Empty real input directories stay empty (0 packages, zero invented approvals or reviews).\n\
 Example: shed catalog build-snapshot --input ./catalog-input --output ./snapshot.json --mode public",
             ),
@@ -594,11 +595,12 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
 
     if op == "build-snapshot" {
         use shed::catalog::{CatalogMode, JsonValue};
-        use shed::catalog_io::{build_snapshot_from_input, write_file_atomic};
+        use shed::catalog_io::{build_snapshot_from_input_with_options, write_file_atomic};
 
         let mut input: Option<PathBuf> = None;
         let mut output: Option<PathBuf> = None;
         let mut mode = CatalogMode::PublicDeployed;
+        let mut project = false;
         let rest = &args[1..];
         let mut idx = 0usize;
         while idx < rest.len() {
@@ -606,6 +608,10 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
                 "--help" | "-h" => {
                     println!("{}", subcommand_help("build-snapshot").unwrap());
                     process::exit(0);
+                }
+                "--project" => {
+                    project = true;
+                    idx += 1;
                 }
                 "--input" => {
                     let Some(v) = rest.get(idx + 1) else {
@@ -659,7 +665,7 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
             eprintln!("error: build-snapshot requires --output <path>");
             process::exit(2);
         };
-        match build_snapshot_from_input(&input_path, mode) {
+        match build_snapshot_from_input_with_options(&input_path, mode, project) {
             Ok(built) => {
                 if let Err(err) = write_file_atomic(&output_path, built.canonical_json.as_bytes()) {
                     eprintln!("error: {}", err);
