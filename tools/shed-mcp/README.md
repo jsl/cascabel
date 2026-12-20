@@ -73,7 +73,15 @@ shed catalog build-snapshot --input ./catalog-input --output ./snapshot.json --m
 shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
 ```
 
+In `--mode public`, `build-snapshot` fails closed when raw input contains unadmitted candidates, demo/synthetic entries, forbidden local paths, or unstripped private helpers. Pass `--project` explicitly to run `to_public_projection()` before canonicalizing and validating.
+
 Empty real input directories stay empty (`packages: []`, `empty_catalog: true`) without inventing releases, reviews, consent, signatures, or approvals.
+
+All query subcommands (`search`, `inspect`, `example`, `evidence`, `compare`, `plan`, `explain`) also accept `--snapshot <path>` to query the exact validated snapshot served by `shed-mcp`:
+
+```sh
+shed catalog search --snapshot ./snapshot.json --format json
+```
 
 ## Synthetic records (`include_synthetic`)
 

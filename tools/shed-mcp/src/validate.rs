@@ -5,7 +5,7 @@
 
 pub const MAX_INPUT_LEN: usize = 128;
 pub const MAX_SEARCH_LIMIT: usize = 25;
-pub const DEFAULT_SEARCH_LIMIT: usize = 10;
+pub const DEFAULT_SEARCH_LIMIT: usize = 20;
 
 const SHELL_METACHARS: &[char] = &[
     ';', '|', '&', '$', '`', '(', ')', '{', '}', '<', '>', '!', '*', '?', '[', ']', '\'', '"',

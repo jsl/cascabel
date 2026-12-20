@@ -37,6 +37,16 @@ For an initial `mcp.shedpkg.dev` pilot, prefer **Option B (small persistent cont
 
 If traffic is highly bursty or zero-idle-cost is prioritized, **Option A (API Gateway HTTP API + Rust Lambda)** is fully viable without changing tool logic, because `shed-mcp` is already stateless and uses `application/json` responses. Keep any `lambda_http` entrypoint behind an optional Cargo feature/binary so core `shed-mcp` remains lightweight.
 
+## Local Container & Readiness Profile
+
+When running `shed-mcp` in a container, run with a read-only root filesystem, dropped capabilities, non-root user, read-only snapshot mount, and bounded resources:
+
+- **Filesystem & identity:** `--read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65532:65532 -v /path/to/snapshots:/snapshot:ro`
+- **Resource envelope:** e.g. `--memory=128m --memory-swap=128m --cpus=1.0 --pids-limit=64 --ulimit nofile=256:256`
+- **Startup fail-closed behavior:** absent or invalid snapshots (tampered evidence refs, digest mismatches, unknown/duplicate fields, or `fixture-demo` input under `--mode public`) exit immediately with status `2` before binding a listening socket.
+- **Readiness gate (`/readyz`):** returns `200 OK` (`ready: true`) only after snapshot validation succeeds and, in `public-deployed` mode, when at least one `active` admitted release is present. Empty public catalogs return `503 Service Unavailable` (`reason: "empty_public_catalog"`), and all-yanked/unavailable public catalogs return `503` (`reason: "no_active_public_packages"`).
+- **Atomic rollout & rollback:** start the new container revision against the new immutable snapshot, wait for `/readyz` to return `200 OK` with the expected `snapshot_sha256`, switch traffic atomically (blue/green), and send `SIGTERM` to drain the old revision (clean graceful shutdown with exit code `0`). Roll back by switching traffic back to the prior approved container/snapshot pair and re-checking `/readyz`.
+
 ## Rollback Plan
 
 1. **Immutable snapshot versioning:** Every release builds with a content-addressed `snapshot_sha256` exposed at `GET /healthz` and in every tool response envelope.

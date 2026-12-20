@@ -501,11 +501,12 @@ fn run_catalog(args: &[String]) -> ! {
     };
     use shed::catalog_fixtures::builtin_catalog_snapshot;
 
-    let catalog_usage = "shed catalog — offline read-only catalog query CLI (fixture-demo mode)\n\n\
-Operates on the built-in fixture-demo snapshot (admitted=false, admission_authoritative=false).\n\
+    let catalog_usage = "shed catalog — offline read-only catalog query CLI\n\n\
+Defaults to the built-in fixture-demo snapshot (admitted=false, admission_authoritative=false).\n\
+Pass --snapshot <path> to query a validated external snapshot (including public-deployed snapshots).\n\
 Synthetic packages and implementations are omitted by default; pass --include-synthetic to opt in.\n\n\
 SUBCOMMANDS:\n\
-  search           Search demo-visible packages by query, capability, target, or implementation\n\
+  search           Search visible packages by query, capability, target, or implementation\n\
   inspect          Inspect metadata, source pins, exports, and verdicts for a package release\n\
   example          Fetch a checked consumer example for a public export\n\
   evidence         Inspect claims, assumptions, axiom inventory, verdicts, and helper closure\n\
@@ -521,39 +522,39 @@ Run `shed catalog <subcommand> --help` for flags and examples.";
     let subcommand_help = |name: &str| -> Option<&'static str> {
         match name {
             "search" => Some(
-                "Usage: shed catalog search [--capability <cap>] [--query <text>] [--target <triple>] [--impl <id>] [--include-synthetic] [--include-unavailable] [--limit <n>] [--cursor <c>] [--format json|text]\n\
+                "Usage: shed catalog search [--snapshot <path>] [--capability <cap>] [--query <text>] [--target <triple>] [--impl <id>] [--include-synthetic] [--include-unavailable] [--limit <n>] [--cursor <c>] [--format json|text]\n\
 Search visible catalog packages. Synthetic records are omitted unless --include-synthetic is set.\n\
 Example: shed catalog search --capability csv-export --target x86_64-linux --format json",
             ),
             "inspect" => Some(
-                "Usage: shed catalog inspect --package <id> [--version <ver>] [--include-synthetic] [--format json|text]\n\
+                "Usage: shed catalog inspect [--snapshot <path>] --package <id> [--version <ver>] [--include-synthetic] [--format json|text]\n\
 Inspect metadata, source pins, public exports, limitations, and verdicts for a package release.\n\
 Example: shed catalog inspect --package shed/csv --format json",
             ),
             "example" => Some(
-                "Usage: shed catalog example --package <id> [--version <ver>] [--export <name>] [--include-synthetic] [--format json|text]\n\
+                "Usage: shed catalog example [--snapshot <path>] --package <id> [--version <ver>] [--export <name>] [--include-synthetic] [--format json|text]\n\
 Fetch a checked consumer example for a public export (private helpers are refused).\n\
 Example: shed catalog example --package shed/csv --export csv --format json",
             ),
             "evidence" => Some(
-                "Usage: shed catalog evidence --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
+                "Usage: shed catalog evidence [--snapshot <path>] --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
 Inspect claims, assumptions, axiom inventory, per-(impl, target) verdicts, and private helper closure.\n\
 Example: shed catalog evidence --package shed/money --target x86_64-linux --format json",
             ),
             "compare" => Some(
                 "Usage:\n\
-  shed catalog compare --package <id> --from <ver> --to <ver> [--include-synthetic] [--format json|text]\n\
-  shed catalog compare --package <id> --impl-a <id> --impl-b <id> [--package-b <id>] [--version <ver>] [--target <triple>] [--include-synthetic] [--format json|text]\n\
+  shed catalog compare [--snapshot <path>] --package <id> --from <ver> --to <ver> [--include-synthetic] [--format json|text]\n\
+  shed catalog compare [--snapshot <path>] --package <id> --impl-a <id> --impl-b <id> [--package-b <id>] [--version <ver>] [--target <triple>] [--include-synthetic] [--format json|text]\n\
 Compare two releases (including private helper invalidation) or two implementations.\n\
 Example: shed catalog compare --package demo/mini-report --from 0.1.0 --to 0.1.1 --include-synthetic",
             ),
             "plan" => Some(
-                "Usage: shed catalog plan --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
+                "Usage: shed catalog plan [--snapshot <path>] --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
 Compute a strict read-only dependency and build plan (allow_candidates=false).\n\
 Example: shed catalog plan --package shed/xlsx --format json",
             ),
             "explain" => Some(
-                "Usage: shed catalog explain --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
+                "Usage: shed catalog explain [--snapshot <path>] --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
 Explain why a package is blocked, missing evidence, missing a checker, or divergent.\n\
 Example: shed catalog explain --package shed/xlsx --format json",
             ),
@@ -843,12 +844,6 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
         process::exit(if rep.valid { 0 } else { 1 });
     }
 
-    let snapshot = builtin_catalog_snapshot();
-    if let Err(err) = snapshot.validate() {
-        eprintln!("error: invalid built-in catalog snapshot: {}", err);
-        process::exit(1);
-    }
-
     if op == "export-snapshot" {
         if args.len() > 1 {
             if matches!(args[1].as_str(), "--help" | "-h") {
@@ -861,11 +856,17 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
             );
             process::exit(2);
         }
+        let snapshot = builtin_catalog_snapshot();
+        if let Err(err) = snapshot.validate() {
+            eprintln!("error: invalid built-in catalog snapshot: {}", err);
+            process::exit(1);
+        }
         print!("{}", render_snapshot_json(&snapshot));
         process::exit(0);
     }
 
     let mut fmt = "json".to_string();
+    let mut snapshot_path: Option<PathBuf> = None;
     let mut query: Option<String> = None;
     let mut capability: Option<String> = None;
     let mut target: Option<String> = None;
@@ -897,6 +898,10 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
             "--help" | "-h" => {
                 println!("{}", subcommand_help(op).unwrap_or(catalog_usage));
                 process::exit(0);
+            }
+            "--snapshot" => {
+                snapshot_path = Some(PathBuf::from(take_val("--snapshot", i)));
+                i += 2;
             }
             "--format" => {
                 let v = take_val("--format", i);
@@ -984,6 +989,44 @@ Example: shed catalog validate-snapshot --snapshot ./snapshot.json --mode public
             }
         }
     }
+
+    let snapshot = match snapshot_path {
+        Some(ref path) => {
+            use shed::catalog_io::{parse_catalog_snapshot_json, validate_snapshot};
+            let raw = match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: failed to read snapshot '{}': {}", path.display(), e);
+                    process::exit(2);
+                }
+            };
+            let parsed = match parse_catalog_snapshot_json(&raw) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("error: invalid snapshot '{}': {}", path.display(), err);
+                    process::exit(2);
+                }
+            };
+            let rep = validate_snapshot(&parsed);
+            if !rep.valid {
+                eprintln!(
+                    "error: snapshot '{}' failed validation: {}",
+                    path.display(),
+                    rep.errors.join("; ")
+                );
+                process::exit(2);
+            }
+            parsed
+        }
+        None => {
+            let s = builtin_catalog_snapshot();
+            if let Err(err) = s.validate() {
+                eprintln!("error: invalid built-in catalog snapshot: {}", err);
+                process::exit(1);
+            }
+            s
+        }
+    };
 
     if op == "corpus" {
         let report = evaluate_compatibility_corpus(&snapshot);
