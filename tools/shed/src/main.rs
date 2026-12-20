@@ -12,6 +12,9 @@ use shed::format::{
 use shed::graph::build_plan;
 use shed::manifest::init::{init_manifest, InitOptions};
 use shed::manifest::{load_workspace, validate_toolchain};
+use shed::outcome::{
+    format_stderr_summary, plan_outcome_from_path, render_outcome_json, verify_outcome_from_path,
+};
 use shed::publish::{publish_dry_run, render_publish_dry_run};
 use shed::pack::{lock_workspace, pack_workspace, sync_locked};
 use shed::verify::verify_workspace;
@@ -21,8 +24,8 @@ fn usage() -> &'static str {
   shed init --license <spdx> (--id <publisher/name> | --publisher <publisher>) [--dir <repo>] [--package-dir <dir>] [--version <x.y.z>]
   shed check-licenses [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
   shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
-  shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
-  shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
+  shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json|json-v2]
+  shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json|json-v2]
   shed verify --bazel --locked --pack-dir <dir> --lockfile <path> [--trusted-root <dir>] [--allow-candidates | --libraries-only] [--format json]
   shed validate-toolchain [--manifest-path <path>] [--expected-rattle <sha>] [--expected-bazel <ver>] [--format text|toml|json]
   shed pack [--manifest-path <path>] [--root <publisher/name>]... --out-dir <dir> [--lockfile <path>] [--format text|toml|json]
@@ -143,12 +146,12 @@ fn main() {
                     process::exit(2);
                 }
                 let Some(val) = rest.get(i + 1) else {
-                    eprintln!("error: --format requires a value (text, toml, or json)");
+                    eprintln!("error: --format requires a value (text, toml, json, or json-v2)");
                     process::exit(2);
                 };
                 let Some(parsed) = OutputFormat::parse(val) else {
                     eprintln!(
-                        "error: unsupported format '{}' (expected text, toml, or json)",
+                        "error: unsupported format '{}' (expected text, toml, json, or json-v2)",
                         val
                     );
                     process::exit(2);
@@ -296,6 +299,12 @@ fn main() {
     }
 
     let text_or_fmt = format.unwrap_or(OutputFormat::Text);
+    if matches!(text_or_fmt, OutputFormat::JsonV2)
+        && (!matches!(subcommand, "plan" | "verify") || (subcommand == "verify" && bazel_mode))
+    {
+        eprintln!("error: --format json-v2 is currently supported for plan and verify");
+        process::exit(2);
+    }
     let mut standard_review = true;
     let result = match subcommand {
         "check-licenses" => {
@@ -333,6 +342,14 @@ Listing requires maintainer consent, license and build checks, review and human 
             load_workspace(&manifest_path)
                 .and_then(|ws| publish_dry_run(&ws, &roots))
                 .and_then(|rep| render_publish_dry_run(&rep, text_or_fmt))
+        }
+        "plan" if matches!(text_or_fmt, OutputFormat::JsonV2) => {
+            let report = plan_outcome_from_path(&manifest_path, &roots);
+            print!("{}", render_outcome_json(&report));
+            if let Some(summary) = format_stderr_summary(&report) {
+                eprint!("{}", summary);
+            }
+            process::exit(report.exit_code);
         }
         "plan" => load_workspace(&manifest_path)
             .and_then(|ws| build_plan(&ws, &roots))
@@ -375,6 +392,14 @@ Listing requires maintainer consent, license and build checks, review and human 
             if libraries_only || locked || pack_dir.is_some() || lockfile.is_some() || allow_candidates || cascabel_root.is_some() {
                 eprintln!("error: --libraries-only, --locked, --pack-dir, --lockfile, --allow-candidates, and --trusted-root require --bazel");
                 process::exit(2);
+            }
+            if matches!(text_or_fmt, OutputFormat::JsonV2) {
+                let report = verify_outcome_from_path(&manifest_path, &roots);
+                print!("{}", render_outcome_json(&report));
+                if let Some(summary) = format_stderr_summary(&report) {
+                    eprint!("{}", summary);
+                }
+                process::exit(report.exit_code);
             }
             load_workspace(&manifest_path)
                 .and_then(|ws| verify_workspace(&ws, &roots))

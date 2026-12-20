@@ -1,0 +1,1056 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use shed::error::ShedError;
+use shed::outcome::{
+    classify_error, sanitize_bounded, BlockerPhase, OutcomeReason, MAX_MESSAGE_BYTES,
+    MAX_STDERR_BYTES,
+};
+
+const PINNED_RATTLE_COMMIT: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
+const PINNED_BAZEL_VERSION: &str = "9.3.1";
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "shed-agent-outcome-{}-{}-{}",
+            label,
+            std::process::id(),
+            seq
+        ));
+        if dir.exists() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        fs::create_dir_all(&dir).expect("create temp dir");
+        TempDir { path: dir }
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let full = self.path.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        fs::write(&full, content).expect("write fixture file");
+    }
+
+    fn manifest(&self) -> PathBuf {
+        self.path.join("Shed.toml")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn shed_bin() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_shed"))
+}
+
+fn run_shed(args: &[&str]) -> Output {
+    Command::new(shed_bin())
+        .args(args)
+        .output()
+        .expect("run shed binary")
+}
+
+fn module_bazel() -> String {
+    format!(
+        "git_override(\n    module_name = \"rattle\",\n    commit = \"{}\",\n)\n",
+        PINNED_RATTLE_COMMIT
+    )
+}
+
+fn workspace_manifest(members: &[&str]) -> String {
+    let list = members
+        .iter()
+        .map(|m| format!("\"{}\"", m))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "schema = 1\n\n[workspace]\nname = \"demo\"\nmembers = [{}]\n\n[toolchain]\nrattle_commit = \"{}\"\nbazel_version = \"{}\"\nmodule_bazel = \"MODULE.bazel\"\nbazelversion_file = \".bazelversion\"\n\n[policy]\nrequire_contract_locks = true\nallow_package_axioms = false\nallow_package_unproved_modules = false\nallowed_kinds = [\"pure-rattle\"]\n",
+        list, PINNED_RATTLE_COMMIT, PINNED_BAZEL_VERSION
+    )
+}
+
+fn sample_lock(crate_name: &str, item_count: usize) -> String {
+    let mut s = format!(
+        "# contracts-lock 1\n# crate {}\ncrate\tallows\tnone\n",
+        crate_name
+    );
+    for idx in 0..item_count {
+        s.push_str(&format!(
+            "item\tfn_{}\t0123456789abcdef\town=0123456789abcdef\tcites=\n",
+            idx
+        ));
+    }
+    s
+}
+
+fn pkg_manifest(
+    id: &str,
+    crate_name: &str,
+    kind: &str,
+    bazel_target: &str,
+    contract_block: &str,
+    deps_block: &str,
+) -> String {
+    format!(
+        "schema = 1\n\n[package]\nid = \"{}\"\ncrate_name = \"{}\"\nversion = \"0.1.0\"\nlicense = \"MIT OR Apache-2.0\"\nkind = \"{}\"\nsource_root = \"src/lib.rt\"\nbazel_target = \"{}\"\nrattle_std = true\n\n{}\n[dependencies]\n{}\n",
+        id, crate_name, kind, bazel_target, contract_block, deps_block
+    )
+}
+
+fn setup_workspace(tmp: &TempDir, members: &[&str]) {
+    tmp.write("MODULE.bazel", &module_bazel());
+    tmp.write(".bazelversion", &format!("{}\n", PINNED_BAZEL_VERSION));
+    tmp.write("Shed.toml", &workspace_manifest(members));
+}
+
+fn add_locked_pkg(tmp: &TempDir, dir: &str, id: &str, crate_name: &str, items: usize, deps: &str) {
+    tmp.write(&format!("{}/src/lib.rt", dir), "pub fn ok() {}\n");
+    tmp.write(
+        &format!("{}/CONTRACTS.lock", dir),
+        &sample_lock(crate_name, items),
+    );
+    tmp.write(
+        &format!("{}/Shed.toml", dir),
+        &pkg_manifest(
+            id,
+            crate_name,
+            "pure-rattle",
+            &format!("//{}:{}", dir, crate_name),
+            &format!(
+                "[contracts]\nstatus = \"locked\"\nlock = \"CONTRACTS.lock\"\nitems = {}\n",
+                items
+            ),
+            deps,
+        ),
+    );
+}
+
+fn add_candidate_pkg(tmp: &TempDir, dir: &str, id: &str, crate_name: &str, deps: &str) {
+    tmp.write(&format!("{}/src/lib.rt", dir), "pub fn pending() {}\n");
+    tmp.write(
+        &format!("{}/Shed.toml", dir),
+        &pkg_manifest(
+            id,
+            crate_name,
+            "pure-rattle",
+            &format!("//{}:{}", dir, crate_name),
+            "[contracts]\nstatus = \"candidate-unreviewed\"\n",
+            deps,
+        ),
+    );
+}
+
+fn assert_single_json_object(stdout: &str) {
+    assert!(stdout.starts_with("{\n"), "expected JSON object start: {stdout}");
+    assert!(stdout.ends_with("\n}\n"), "expected JSON object end: {stdout}");
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escape = false;
+    let mut closed_at = None;
+    for (idx, ch) in stdout.char_indices() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            } else {
+                assert!(
+                    (ch as u32) >= 0x20,
+                    "unescaped control char in JSON string at byte {idx}"
+                );
+            }
+        } else {
+            match ch {
+                '"' => in_str = true,
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        assert!(closed_at.is_none(), "multiple top-level JSON objects");
+                        closed_at = Some(idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(!in_str, "unterminated JSON string");
+    assert_eq!(depth, 0, "unbalanced JSON braces");
+    assert_eq!(
+        closed_at.map(|i| stdout[i + 1..].trim()),
+        Some(""),
+        "trailing data after top-level JSON object"
+    );
+}
+
+// Step 0.1 — Synthetic fixtures pinning legacy `--format json` (v1) behavior.
+#[test]
+fn legacy_v1_json_preserves_approved_blocked_and_unknown_root_behavior() {
+    let tmp = TempDir::new("v1-compat");
+    setup_workspace(&tmp, &["csv_writer", "date", "money", "sheet"]);
+    add_locked_pkg(&tmp, "csv_writer", "demo/csv-writer", "demo_csv_writer", 2, "");
+    add_candidate_pkg(&tmp, "date", "demo/date", "demo_date", "");
+    add_locked_pkg(&tmp, "money", "demo/money", "demo_money", 3, "");
+    add_locked_pkg(
+        &tmp,
+        "sheet",
+        "demo/sheet",
+        "demo_sheet",
+        1,
+        "\"demo/date\" = { version = \"0.1.0\", source = \"workspace\" }\n\"demo/money\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+    let manifest = tmp.manifest();
+    let manifest_s = manifest.to_str().unwrap();
+
+    // 1. Approved leaf (equivalent to shed/csv).
+    let ok = run_shed(&[
+        "verify",
+        "--manifest-path",
+        manifest_s,
+        "--root",
+        "demo/csv-writer",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(ok.status.code(), Some(0));
+    let ok_out = String::from_utf8(ok.stdout).unwrap();
+    let ok_err = String::from_utf8(ok.stderr).unwrap();
+    assert!(ok_err.is_empty(), "unexpected stderr: {ok_err}");
+    assert_eq!(
+        ok_out,
+        format!(
+            "{{\n  \"mode\": \"preflight\",\n  \"policy_checked\": true,\n  \"proof_verdict\": \"not-run-in-m0\",\n  \"signed\": false,\n  \"authorizes_publish\": false,\n  \"contract_locks_checked\": {{\n    \"demo/csv-writer\": {{\"path\": \"CONTRACTS.lock\", \"items\": 2, \"specs\": 0, \"types\": 0}}\n  }},\n  \"roots\": [\"demo/csv-writer\"],\n  \"toolchain\": {{\n    \"rattle_commit\": \"{}\",\n    \"bazel_version\": \"{}\",\n    \"module_bazel_checked\": \"MODULE.bazel\",\n    \"bazelversion_checked\": \".bazelversion\",\n    \"expected_rattle_checked\": false,\n    \"expected_bazel_checked\": false\n  }}\n}}\n",
+            PINNED_RATTLE_COMMIT, PINNED_BAZEL_VERSION
+        )
+    );
+
+    // 2. Transitive unreviewed candidate (equivalent to shed/xlsx -> shed/civil + shed/money).
+    let blocked = run_shed(&[
+        "verify",
+        "--manifest-path",
+        manifest_s,
+        "--root",
+        "demo/sheet",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty(), "legacy v1 must keep empty stdout on failure");
+    assert_eq!(
+        String::from_utf8(blocked.stderr).unwrap(),
+        "error: missing required contract lock for 'demo/date': contract lock status is 'candidate-unreviewed' (human review required before locking)\n"
+    );
+
+    // 3. Unknown root (equivalent to shed/nonexistent).
+    let missing = run_shed(&[
+        "verify",
+        "--manifest-path",
+        manifest_s,
+        "--root",
+        "demo/does-not-exist",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty(), "legacy v1 must keep empty stdout on failure");
+    assert_eq!(
+        String::from_utf8(missing.stderr).unwrap(),
+        "error: requested root package 'demo/does-not-exist' does not exist in workspace\n"
+    );
+}
+
+// Step 0.2 — Golden test 1: `plan --format json-v2` ok.
+#[test]
+fn golden_plan_json_v2_ok() {
+    let tmp = TempDir::new("plan-ok");
+    setup_workspace(&tmp, &["csv_writer"]);
+    add_locked_pkg(&tmp, "csv_writer", "demo/csv-writer", "demo_csv_writer", 2, "");
+
+    let out = run_shed(&[
+        "plan",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/csv-writer",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_single_json_object(&stdout);
+
+    let expected = format!(
+        r#"{{
+  "blockers": [],
+  "command": "plan",
+  "data": {{
+    "packages": [
+      {{
+        "bazel_target": "//csv_writer:demo_csv_writer",
+        "contract_items": 2,
+        "contract_lock": "CONTRACTS.lock",
+        "contract_status": "locked",
+        "crate_name": "demo_csv_writer",
+        "dependencies": [],
+        "id": "demo/csv-writer",
+        "kind": "pure-rattle",
+        "license": "MIT OR Apache-2.0",
+        "rattle_std": true,
+        "rel_dir": "csv_writer",
+        "source": "workspace",
+        "source_root": "src/lib.rt",
+        "version": "0.1.0"
+      }}
+    ]
+  }},
+  "exit_code": 0,
+  "kind": "shed-outcome",
+  "next_action": {{
+    "kind": "run_verify_preflight",
+    "requires_human": false,
+    "summary": "Run Shed verification preflight on the resolved graph; planning does not verify or approve packages.",
+    "target": null
+  }},
+  "ok": true,
+  "outcome": "ok",
+  "phase": "plan",
+  "proof_scope": {{
+    "approved_for_use": false,
+    "authorizes_publish": false,
+    "claims_verified": false,
+    "contract_locks_checked": 0,
+    "mode": "plan-only",
+    "platform_evidence": [],
+    "proof_verdict": "not-run",
+    "signed": false
+  }},
+  "reason": "ok",
+  "roots": ["demo/csv-writer"],
+  "schema": 2,
+  "shortest_path": [],
+  "toolchain": {{
+    "bazel_version": "{bazel}",
+    "bazelversion_checked": ".bazelversion",
+    "expected_bazel_checked": false,
+    "expected_rattle_checked": false,
+    "module_bazel_checked": "MODULE.bazel",
+    "rattle_commit": "{rattle}"
+  }}
+}}
+"#,
+        bazel = PINNED_BAZEL_VERSION,
+        rattle = PINNED_RATTLE_COMMIT
+    );
+    assert_eq!(stdout, expected);
+}
+
+// Step 0.2 — Golden test 2: `verify --format json-v2` ok (never infers approval).
+#[test]
+fn golden_verify_json_v2_ok_never_infers_approval() {
+    let tmp = TempDir::new("verify-ok");
+    setup_workspace(&tmp, &["csv_writer"]);
+    add_locked_pkg(&tmp, "csv_writer", "demo/csv-writer", "demo_csv_writer", 2, "");
+
+    let out = run_shed(&[
+        "verify",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/csv-writer",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_single_json_object(&stdout);
+
+    let expected = format!(
+        r#"{{
+  "blockers": [],
+  "command": "verify",
+  "data": {{
+    "contract_locks_checked": {{
+      "demo/csv-writer": {{"items": 2, "path": "CONTRACTS.lock", "specs": 0, "types": 0}}
+    }}
+  }},
+  "exit_code": 0,
+  "kind": "shed-outcome",
+  "next_action": {{
+    "kind": "await_proof_and_review",
+    "requires_human": true,
+    "summary": "Preflight checks passed only; proofs have not run and this result does not approve the package for use or publication.",
+    "target": null
+  }},
+  "ok": true,
+  "outcome": "ok",
+  "phase": "verify-preflight",
+  "proof_scope": {{
+    "approved_for_use": false,
+    "authorizes_publish": false,
+    "claims_verified": false,
+    "contract_locks_checked": 1,
+    "mode": "preflight-only",
+    "platform_evidence": [],
+    "proof_verdict": "not-run-in-m0",
+    "signed": false
+  }},
+  "reason": "ok",
+  "roots": ["demo/csv-writer"],
+  "schema": 2,
+  "shortest_path": [],
+  "toolchain": {{
+    "bazel_version": "{bazel}",
+    "bazelversion_checked": ".bazelversion",
+    "expected_bazel_checked": false,
+    "expected_rattle_checked": false,
+    "module_bazel_checked": "MODULE.bazel",
+    "rattle_commit": "{rattle}"
+  }}
+}}
+"#,
+        bazel = PINNED_BAZEL_VERSION,
+        rattle = PINNED_RATTLE_COMMIT
+    );
+    assert_eq!(stdout, expected);
+}
+
+// Step 0.2 — Golden test 3: transitive `human_review_required`.
+#[test]
+fn golden_verify_json_v2_transitive_human_review_required() {
+    let tmp = TempDir::new("verify-candidate");
+    setup_workspace(&tmp, &["date", "money", "sheet"]);
+    add_candidate_pkg(&tmp, "date", "demo/date", "demo_date", "");
+    add_locked_pkg(&tmp, "money", "demo/money", "demo_money", 3, "");
+    add_locked_pkg(
+        &tmp,
+        "sheet",
+        "demo/sheet",
+        "demo_sheet",
+        1,
+        "\"demo/date\" = { version = \"0.1.0\", source = \"workspace\" }\n\"demo/money\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+
+    let out = run_shed(&[
+        "verify",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/sheet",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_single_json_object(&stdout);
+    assert!(stderr.len() <= MAX_STDERR_BYTES);
+    assert_eq!(
+        stderr,
+        "shed verify blocked [human_review_required]: missing required contract lock for 'demo/date': contract lock status is 'candidate-unreviewed' (human review required before locking)\n"
+    );
+
+    let expected = format!(
+        r#"{{
+  "blockers": [
+    {{
+      "message": "missing required contract lock for 'demo/date': contract lock status is 'candidate-unreviewed' (human review required before locking)",
+      "next_action": {{
+        "kind": "request_human_review",
+        "requires_human": true,
+        "summary": "Stop and request human review of the candidate contract lock before proceeding.",
+        "target": "demo/date"
+      }},
+      "package_id": "demo/date",
+      "phase": "contracts",
+      "reason": "human_review_required",
+      "shortest_path": ["demo/sheet", "demo/date"]
+    }}
+  ],
+  "command": "verify",
+  "data": null,
+  "exit_code": 1,
+  "kind": "shed-outcome",
+  "next_action": {{
+    "kind": "request_human_review",
+    "requires_human": true,
+    "summary": "Stop and request human review of the candidate contract lock before proceeding.",
+    "target": "demo/date"
+  }},
+  "ok": false,
+  "outcome": "blocked",
+  "phase": "verify-preflight",
+  "proof_scope": {{
+    "approved_for_use": false,
+    "authorizes_publish": false,
+    "claims_verified": false,
+    "contract_locks_checked": 2,
+    "mode": "preflight-only",
+    "platform_evidence": [],
+    "proof_verdict": "not-run-in-m0",
+    "signed": false
+  }},
+  "reason": "human_review_required",
+  "roots": ["demo/sheet"],
+  "schema": 2,
+  "shortest_path": ["demo/sheet", "demo/date"],
+  "toolchain": {{
+    "bazel_version": "{bazel}",
+    "bazelversion_checked": ".bazelversion",
+    "expected_bazel_checked": false,
+    "expected_rattle_checked": false,
+    "module_bazel_checked": "MODULE.bazel",
+    "rattle_commit": "{rattle}"
+  }}
+}}
+"#,
+        bazel = PINNED_BAZEL_VERSION,
+        rattle = PINNED_RATTLE_COMMIT
+    );
+    assert_eq!(stdout, expected);
+}
+
+// Step 0.2 — Golden test 4: diamond BFS tie-breaking is lexicographically deterministic.
+#[test]
+fn golden_verify_json_v2_diamond_tie_break() {
+    let tmp = TempDir::new("diamond");
+    setup_workspace(&tmp, &["root", "beta", "alpha", "leaf"]);
+    add_candidate_pkg(&tmp, "leaf", "demo/leaf", "demo_leaf", "");
+    add_locked_pkg(
+        &tmp,
+        "beta",
+        "demo/beta",
+        "demo_beta",
+        1,
+        "\"demo/leaf\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+    add_locked_pkg(
+        &tmp,
+        "alpha",
+        "demo/alpha",
+        "demo_alpha",
+        1,
+        "\"demo/leaf\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+    add_locked_pkg(
+        &tmp,
+        "root",
+        "demo/root",
+        "demo_root",
+        1,
+        "\"demo/beta\" = { version = \"0.1.0\", source = \"workspace\" }\n\"demo/alpha\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+
+    let out = run_shed(&[
+        "verify",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/root",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_single_json_object(&stdout);
+    assert!(
+        stdout.contains("\"shortest_path\": [\"demo/root\", \"demo/alpha\", \"demo/leaf\"]"),
+        "expected lexicographically smallest diamond path: {stdout}"
+    );
+}
+
+// Step 0.2 — Golden test 5: multiple independent blockers collected together in one object.
+#[test]
+fn golden_verify_json_v2_collects_all_independent_blockers() {
+    let tmp = TempDir::new("multi-blockers");
+    setup_workspace(&tmp, &["hub", "date", "dialect", "nolock", "stale"]);
+
+    add_candidate_pkg(&tmp, "date", "demo/date", "demo_date", "");
+
+    tmp.write("dialect/src/lib.rt", "pub fn shim() {}\n");
+    tmp.write(
+        "dialect/Shed.toml",
+        &pkg_manifest(
+            "demo/dialect",
+            "demo_dialect",
+            "rust-dialect",
+            "//dialect:demo_dialect",
+            "[contracts]\nstatus = \"none\"\n",
+            "",
+        ),
+    );
+
+    tmp.write("nolock/src/lib.rt", "pub fn missing() {}\n");
+    tmp.write(
+        "nolock/Shed.toml",
+        &pkg_manifest(
+            "demo/nolock",
+            "demo_nolock",
+            "pure-rattle",
+            "//nolock:demo_nolock",
+            "[contracts]\nstatus = \"locked\"\nlock = \"CONTRACTS.lock\"\nitems = 1\n",
+            "",
+        ),
+    );
+
+    tmp.write("stale/src/lib.rt", "pub fn drifted() {}\n");
+    tmp.write("stale/CONTRACTS.lock", &sample_lock("demo_stale", 1));
+    tmp.write(
+        "stale/Shed.toml",
+        &pkg_manifest(
+            "demo/stale",
+            "demo_stale",
+            "pure-rattle",
+            "//stale:demo_stale",
+            "[contracts]\nstatus = \"locked\"\nlock = \"CONTRACTS.lock\"\nitems = 9\n",
+            "",
+        ),
+    );
+
+    add_locked_pkg(
+        &tmp,
+        "hub",
+        "demo/hub",
+        "demo_hub",
+        1,
+        "\"demo/stale\" = { version = \"0.1.0\", source = \"workspace\" }\n\"demo/nolock\" = { version = \"0.1.0\", source = \"workspace\" }\n\"demo/dialect\" = { version = \"0.1.0\", source = \"workspace\" }\n\"demo/date\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+
+    let out = run_shed(&[
+        "verify",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/hub",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_single_json_object(&stdout);
+    assert!(stderr.len() <= MAX_STDERR_BYTES);
+    assert!(stderr.contains("(4 blockers total)"), "stderr: {stderr}");
+
+    let expected = format!(
+        r#"{{
+  "blockers": [
+    {{
+      "message": "missing required contract lock for 'demo/date': contract lock status is 'candidate-unreviewed' (human review required before locking)",
+      "next_action": {{
+        "kind": "request_human_review",
+        "requires_human": true,
+        "summary": "Stop and request human review of the candidate contract lock before proceeding.",
+        "target": "demo/date"
+      }},
+      "package_id": "demo/date",
+      "phase": "contracts",
+      "reason": "human_review_required",
+      "shortest_path": ["demo/hub", "demo/date"]
+    }},
+    {{
+      "message": "policy violation for 'demo/dialect': package kind 'rust-dialect' is disallowed by consuming workspace policy",
+      "next_action": {{
+        "kind": "review_policy_or_capability",
+        "requires_human": true,
+        "summary": "Review the unsupported capability, schema, or workspace policy restriction.",
+        "target": "demo/dialect"
+      }},
+      "package_id": "demo/dialect",
+      "phase": "policy",
+      "reason": "unsupported_capability",
+      "shortest_path": ["demo/hub", "demo/dialect"]
+    }},
+    {{
+      "message": "missing required contract lock for 'demo/nolock': declared contract lock 'CONTRACTS.lock' does not exist",
+      "next_action": {{
+        "kind": "supply_missing_evidence",
+        "requires_human": false,
+        "summary": "Provide the missing source root, contract lock declaration, or lock file.",
+        "target": "demo/nolock"
+      }},
+      "package_id": "demo/nolock",
+      "phase": "contracts",
+      "reason": "missing_evidence",
+      "shortest_path": ["demo/hub", "demo/nolock"]
+    }},
+    {{
+      "message": "invalid contract lock 'CONTRACTS.lock' for 'demo/stale': manifest declares 9 locked contract items, but lock file contains 1",
+      "next_action": {{
+        "kind": "refresh_stale_inputs",
+        "requires_human": false,
+        "summary": "Reconcile the stale toolchain pin or contract lock metadata with current inputs.",
+        "target": "demo/stale"
+      }},
+      "package_id": "demo/stale",
+      "phase": "contracts",
+      "reason": "stale_inputs",
+      "shortest_path": ["demo/hub", "demo/stale"]
+    }}
+  ],
+  "command": "verify",
+  "data": null,
+  "exit_code": 1,
+  "kind": "shed-outcome",
+  "next_action": {{
+    "kind": "request_human_review",
+    "requires_human": true,
+    "summary": "Stop and request human review of the candidate contract lock before proceeding.",
+    "target": "demo/date"
+  }},
+  "ok": false,
+  "outcome": "blocked",
+  "phase": "verify-preflight",
+  "proof_scope": {{
+    "approved_for_use": false,
+    "authorizes_publish": false,
+    "claims_verified": false,
+    "contract_locks_checked": 1,
+    "mode": "preflight-only",
+    "platform_evidence": [],
+    "proof_verdict": "not-run-in-m0",
+    "signed": false
+  }},
+  "reason": "human_review_required",
+  "roots": ["demo/hub"],
+  "schema": 2,
+  "shortest_path": ["demo/hub", "demo/date"],
+  "toolchain": {{
+    "bazel_version": "{bazel}",
+    "bazelversion_checked": ".bazelversion",
+    "expected_bazel_checked": false,
+    "expected_rattle_checked": false,
+    "module_bazel_checked": "MODULE.bazel",
+    "rattle_commit": "{rattle}"
+  }}
+}}
+"#,
+        bazel = PINNED_BAZEL_VERSION,
+        rattle = PINNED_RATTLE_COMMIT
+    );
+    assert_eq!(stdout, expected);
+}
+
+// Step 0.2 — `missing_package` for unknown root, missing dependency, and missing manifest.
+#[test]
+fn verify_and_plan_json_v2_missing_package_cases() {
+    let tmp = TempDir::new("missing");
+    setup_workspace(&tmp, &["app"]);
+    add_locked_pkg(
+        &tmp,
+        "app",
+        "demo/app",
+        "demo_app",
+        1,
+        "\"demo/ghost\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+    let manifest_s = tmp.manifest().to_str().unwrap().to_string();
+
+    // Unknown root
+    let unknown = run_shed(&[
+        "verify",
+        "--manifest-path",
+        &manifest_s,
+        "--root",
+        "demo/does-not-exist",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(unknown.status.code(), Some(1));
+    let u_out = String::from_utf8(unknown.stdout).unwrap();
+    assert_single_json_object(&u_out);
+    assert!(u_out.contains("\"reason\": \"missing_package\""), "{u_out}");
+    assert!(u_out.contains("\"package_id\": \"demo/does-not-exist\""), "{u_out}");
+    assert!(u_out.contains("\"shortest_path\": []"), "{u_out}");
+
+    // Missing dependency
+    let missing_dep = run_shed(&[
+        "verify",
+        "--manifest-path",
+        &manifest_s,
+        "--root",
+        "demo/app",
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(missing_dep.status.code(), Some(1));
+    let d_out = String::from_utf8(missing_dep.stdout).unwrap();
+    assert_single_json_object(&d_out);
+    assert!(d_out.contains("\"reason\": \"missing_package\""), "{d_out}");
+    assert!(d_out.contains("\"package_id\": \"demo/ghost\""), "{d_out}");
+    assert!(d_out.contains("\"phase\": \"plan\""), "{d_out}");
+
+    // Missing manifest file
+    let missing_manifest = tmp.path.join("no-such/Shed.toml");
+    let mm = run_shed(&[
+        "plan",
+        "--manifest-path",
+        missing_manifest.to_str().unwrap(),
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(mm.status.code(), Some(1));
+    let mm_out = String::from_utf8(mm.stdout).unwrap();
+    assert_single_json_object(&mm_out);
+    assert!(mm_out.contains("\"reason\": \"missing_package\""), "{mm_out}");
+    assert!(mm_out.contains("\"phase\": \"manifest\""), "{mm_out}");
+    assert!(mm_out.contains("\"toolchain\": null"), "{mm_out}");
+}
+
+// Step 0.2 — `plan --format json-v2` toolchain mismatch (`stale_inputs`) and `dependency_cycle`.
+#[test]
+fn plan_json_v2_stale_toolchain_and_cycle() {
+    // Toolchain mismatch
+    let tc_tmp = TempDir::new("toolchain-stale");
+    tc_tmp.write("MODULE.bazel", &module_bazel());
+    tc_tmp.write(".bazelversion", "9.9.9\n");
+    tc_tmp.write("Shed.toml", &workspace_manifest(&["leaf"]));
+    add_locked_pkg(&tc_tmp, "leaf", "demo/leaf", "demo_leaf", 1, "");
+
+    let tc_out = run_shed(&[
+        "plan",
+        "--manifest-path",
+        tc_tmp.manifest().to_str().unwrap(),
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(tc_out.status.code(), Some(1));
+    let tc_stdout = String::from_utf8(tc_out.stdout).unwrap();
+    assert_single_json_object(&tc_stdout);
+    assert!(tc_stdout.contains("\"phase\": \"toolchain\""), "{tc_stdout}");
+    assert!(tc_stdout.contains("\"reason\": \"stale_inputs\""), "{tc_stdout}");
+    assert!(tc_stdout.contains("\"outcome\": \"blocked\""), "{tc_stdout}");
+    assert!(tc_stdout.contains("\"toolchain\": null"), "{tc_stdout}");
+
+    // Dependency cycle
+    let cyc_tmp = TempDir::new("cycle");
+    setup_workspace(&cyc_tmp, &["a", "b"]);
+    add_locked_pkg(
+        &cyc_tmp,
+        "a",
+        "demo/a",
+        "demo_a",
+        1,
+        "\"demo/b\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+    add_locked_pkg(
+        &cyc_tmp,
+        "b",
+        "demo/b",
+        "demo_b",
+        1,
+        "\"demo/a\" = { version = \"0.1.0\", source = \"workspace\" }\n",
+    );
+
+    let cyc_out = run_shed(&[
+        "plan",
+        "--manifest-path",
+        cyc_tmp.manifest().to_str().unwrap(),
+        "--format",
+        "json-v2",
+    ]);
+    assert_eq!(cyc_out.status.code(), Some(1));
+    let cyc_stdout = String::from_utf8(cyc_out.stdout).unwrap();
+    assert_single_json_object(&cyc_stdout);
+    assert!(cyc_stdout.contains("\"phase\": \"plan\""), "{cyc_stdout}");
+    assert!(cyc_stdout.contains("\"reason\": \"dependency_cycle\""), "{cyc_stdout}");
+    assert!(cyc_stdout.contains("\"outcome\": \"blocked\""), "{cyc_stdout}");
+    assert!(
+        cyc_stdout.contains("\"kind\": \"break_dependency_cycle\""),
+        "{cyc_stdout}"
+    );
+}
+
+// Step 0.2 — Unsupported subcommands (and `verify --bazel`) exit 2 for `--format json-v2`.
+#[test]
+fn json_v2_rejected_with_exit_2_on_unsupported_subcommands() {
+    let cases: &[&[&str]] = &[
+        &["validate-toolchain", "--format", "json-v2"],
+        &["pack", "--out-dir", "unused", "--format", "json-v2"],
+        &[
+            "lock",
+            "--pack-dir",
+            "unused",
+            "--lockfile",
+            "unused.lock",
+            "--format",
+            "json-v2",
+        ],
+        &[
+            "sync",
+            "--locked",
+            "--pack-dir",
+            "unused",
+            "--lockfile",
+            "unused.lock",
+            "--check",
+            "--format",
+            "json-v2",
+        ],
+        &["check-licenses", "--format", "json-v2"],
+        &["publish", "--dry-run", "--format", "json-v2"],
+        &[
+            "verify",
+            "--bazel",
+            "--locked",
+            "--pack-dir",
+            "unused",
+            "--lockfile",
+            "unused.lock",
+            "--format",
+            "json-v2",
+        ],
+    ];
+    for args in cases {
+        let out = run_shed(args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for {:?}, got {:?}",
+            args,
+            out.status
+        );
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains("json-v2 is currently supported for plan and verify"),
+            "unexpected stderr for {:?}: {err}",
+            args
+        );
+    }
+}
+
+// Step 0.2 — Exhaustive reason distinction unit tests.
+#[test]
+fn reason_classification_distinguishes_all_required_categories() {
+    assert_eq!(
+        classify_error(&ShedError::UnknownRoot {
+            root: "demo/x".into(),
+        }),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::MissingPackage,
+            Some("demo/x".into())
+        )
+    );
+    assert_eq!(
+        classify_error(&ShedError::PolicyViolation {
+            package_id: "demo/x".into(),
+            message: "disallowed".into(),
+        }),
+        (
+            BlockerPhase::Policy,
+            OutcomeReason::UnsupportedCapability,
+            Some("demo/x".into())
+        )
+    );
+    assert_eq!(
+        classify_error(&ShedError::MissingRequiredContractLock {
+            package_id: "demo/x".into(),
+            reason: "no [contracts] section".into(),
+        }),
+        (
+            BlockerPhase::Contracts,
+            OutcomeReason::MissingEvidence,
+            Some("demo/x".into())
+        )
+    );
+    assert_eq!(
+        classify_error(&ShedError::MissingRequiredContractLock {
+            package_id: "demo/x".into(),
+            reason: "contract lock status is 'candidate-unreviewed'".into(),
+        }),
+        (
+            BlockerPhase::Contracts,
+            OutcomeReason::HumanReviewRequired,
+            Some("demo/x".into())
+        )
+    );
+    assert_eq!(
+        classify_error(&ShedError::InvalidContractLock {
+            package_id: "demo/x".into(),
+            lock_path: "CONTRACTS.lock".into(),
+            message: "item count mismatch".into(),
+        }),
+        (
+            BlockerPhase::Contracts,
+            OutcomeReason::StaleInputs,
+            Some("demo/x".into())
+        )
+    );
+    assert_eq!(
+        classify_error(&ShedError::VerificationFailed {
+            stage: "bazel",
+            message: "failed to run 'bazel': No such file or directory".into(),
+        }),
+        (BlockerPhase::Verify, OutcomeReason::ToolUnavailable, None)
+    );
+    assert_eq!(
+        classify_error(&ShedError::VerificationFailed {
+            stage: "smoke",
+            message: "'smoke.sh' exited with exit status: 1".into(),
+        }),
+        (BlockerPhase::Verify, OutcomeReason::ProofFailure, None)
+    );
+    assert_eq!(
+        OutcomeReason::ProofFailure.outcome_status().as_str(),
+        "failed"
+    );
+    assert_eq!(
+        OutcomeReason::MissingEvidence.outcome_status().as_str(),
+        "blocked"
+    );
+    assert_eq!(
+        OutcomeReason::ToolUnavailable.outcome_status().as_str(),
+        "blocked"
+    );
+    assert_eq!(
+        classify_error(&ShedError::CycleDetected {
+            cycle: vec!["demo/a".into(), "demo/b".into(), "demo/a".into()],
+        }),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::DependencyCycle,
+            Some("demo/a".into())
+        )
+    );
+    assert_eq!(
+        classify_error(&ShedError::VersionConflict {
+            dependency: "demo/c".into(),
+            first_requester: "demo/a".into(),
+            first_version: "0.1.0".into(),
+            second_requester: "demo/b".into(),
+            second_version: "0.2.0".into(),
+        }),
+        (
+            BlockerPhase::Plan,
+            OutcomeReason::DependencyConflict,
+            Some("demo/c".into())
+        )
+    );
+}
+
+#[test]
+fn sanitize_bounded_strips_controls_and_truncates_utf8_safely() {
+    let raw = format!("line1\n\x1b[31mred\t{}", "é".repeat(300));
+    let sanitized = sanitize_bounded(&raw, MAX_MESSAGE_BYTES);
+    assert!(sanitized.len() <= MAX_MESSAGE_BYTES);
+    assert!(sanitized.ends_with("..."));
+    assert!(!sanitized.chars().any(|c| c.is_control()));
+}

@@ -120,7 +120,9 @@ pub fn render_publish_dry_run(
     match format {
         OutputFormat::Text => Ok(render_text(report)),
         OutputFormat::Json => Ok(render_json(report)),
-        OutputFormat::Toml => Err(refuse("--dry-run supports --format text or json")),
+        OutputFormat::Toml | OutputFormat::JsonV2 => {
+            Err(refuse("--dry-run supports --format text or json"))
+        }
     }
 }
 

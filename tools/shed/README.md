@@ -402,10 +402,10 @@ shed init --license <spdx> (--id <publisher/name> | --publisher <publisher>) [--
 shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
 
 # Plan the workspace graph (default: ./Shed.toml)
-shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
+shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json|json-v2]
 
 # Run local verification preflight (policy, source roots, required contract locks)
-shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
+shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json|json-v2]
 
 # Validate the pinned toolchain against MODULE.bazel, .bazelversion, and optional expected pins
 shed validate-toolchain [--manifest-path <path>] [--expected-rattle <sha>] [--expected-bazel <ver>] [--format text|toml|json]
@@ -429,6 +429,36 @@ Keep Cargo build artifacts outside the repository using `CARGO_TARGET_DIR`:
 CARGO_TARGET_DIR="$TMPDIR/target" \
   cargo test --offline --manifest-path tools/shed/Cargo.toml
 ```
+
+## Versioned JSON outcome (`--format json-v2`)
+
+`shed plan` and `shed verify` accept opt-in `--format json-v2` for automation.
+Existing `text`, `toml`, and `json` (v1) outputs and exit codes are unchanged,
+including empty stdout on legacy failures. Passing `--format json-v2` to other
+subcommands (or to `verify --bazel`) exits `2` with a usage error.
+
+Contract:
+
+- Stdout always contains exactly one deterministic JSON object (`schema = 2`,
+  `kind = "shed-outcome"`) with alphabetically sorted keys and deterministic
+  blocker/path ordering, including on expected failure paths.
+- Process exit code matches `exit_code` (`0` for `outcome = "ok"`, `1` for
+  `"blocked"` or `"failed"`).
+- On failure, stderr emits one bounded, sanitized summary line (`<= 512` bytes)
+  without dumping unbounded untrusted package text.
+- `reason` distinguishes `ok`, `missing_package`, `unsupported_capability`,
+  `missing_evidence`, `stale_inputs`, `human_review_required`,
+  `tool_unavailable`, `proof_failure`, `invalid_manifest`, `dependency_cycle`,
+  `dependency_conflict`, and `io_error`.
+- `verify --format json-v2` collects all independent policy, source-root, and
+  contract-lock blockers across the resolved graph in `blockers[]`, computing
+  each `shortest_path` via BFS from the requested roots with lexicographical
+  tie-breaking.
+- `next_action` uses enumerated action `kind` values, `target`, `requires_human`,
+  and a short `summary` — never shell commands to auto-execute.
+- `proof_scope` always reports `approved_for_use = false`,
+  `claims_verified = false`, `authorizes_publish = false`, and
+  `signed = false`: successful planning or preflight never implies approval.
 
 ## Scope Limits (M0 + First M1 Vertical Slice)
 

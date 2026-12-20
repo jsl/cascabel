@@ -10,6 +10,7 @@ pub enum OutputFormat {
     Text,
     Toml,
     Json,
+    JsonV2,
 }
 
 impl OutputFormat {
@@ -18,6 +19,7 @@ impl OutputFormat {
             "text" => Some(OutputFormat::Text),
             "toml" => Some(OutputFormat::Toml),
             "json" => Some(OutputFormat::Json),
+            "json-v2" => Some(OutputFormat::JsonV2),
             _ => None,
         }
     }
@@ -28,6 +30,10 @@ pub fn render_plan(plan: &GraphPlan, format: OutputFormat) -> Result<String, She
         OutputFormat::Text => Ok(render_plan_text(plan)),
         OutputFormat::Toml => render_plan_toml(plan),
         OutputFormat::Json => Ok(render_plan_json(plan)),
+        OutputFormat::JsonV2 => Err(ShedError::Refused {
+            command: "plan",
+            message: "json-v2 is currently rendered via outcome::render_outcome_json".to_string(),
+        }),
     }
 }
 
@@ -39,6 +45,10 @@ pub fn render_verification(
         OutputFormat::Text => Ok(render_verification_text(report)),
         OutputFormat::Toml => render_verification_toml(report),
         OutputFormat::Json => Ok(render_verification_json(report)),
+        OutputFormat::JsonV2 => Err(ShedError::Refused {
+            command: "verify",
+            message: "json-v2 is currently rendered via outcome::render_outcome_json".to_string(),
+        }),
     }
 }
 
@@ -50,6 +60,10 @@ pub fn render_toolchain(
         OutputFormat::Text => Ok(render_toolchain_text(report)),
         OutputFormat::Toml => render_toolchain_toml(report),
         OutputFormat::Json => Ok(render_toolchain_json(report)),
+        OutputFormat::JsonV2 => Err(ShedError::Refused {
+            command: "validate-toolchain",
+            message: "json-v2 is currently supported for plan and verify".to_string(),
+        }),
     }
 }
 
@@ -58,6 +72,10 @@ pub fn render_pack(report: &PackReport, format: OutputFormat) -> Result<String, 
         OutputFormat::Text => Ok(render_pack_text(report)),
         OutputFormat::Toml => render_pack_toml(report),
         OutputFormat::Json => Ok(render_pack_json(report)),
+        OutputFormat::JsonV2 => Err(ShedError::Refused {
+            command: "pack",
+            message: "json-v2 is currently supported for plan and verify".to_string(),
+        }),
     }
 }
 
@@ -66,6 +84,10 @@ pub fn render_lock(report: &LockReport, format: OutputFormat) -> Result<String, 
         OutputFormat::Text => Ok(render_lock_text(report)),
         OutputFormat::Toml => render_lock_toml(report),
         OutputFormat::Json => Ok(render_lock_json(report)),
+        OutputFormat::JsonV2 => Err(ShedError::Refused {
+            command: "lock",
+            message: "json-v2 is currently supported for plan and verify".to_string(),
+        }),
     }
 }
 
@@ -74,6 +96,10 @@ pub fn render_sync(report: &SyncReport, format: OutputFormat) -> Result<String, 
         OutputFormat::Text => Ok(render_sync_text(report)),
         OutputFormat::Toml => render_sync_toml(report),
         OutputFormat::Json => Ok(render_sync_json(report)),
+        OutputFormat::JsonV2 => Err(ShedError::Refused {
+            command: "sync",
+            message: "json-v2 is currently supported for plan and verify".to_string(),
+        }),
     }
 }
 

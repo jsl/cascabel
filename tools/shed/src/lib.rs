@@ -6,6 +6,7 @@ pub mod graph;
 pub mod licenses;
 pub mod lockfile;
 pub mod manifest;
+pub mod outcome;
 pub mod pack;
 pub mod paths;
 pub mod publish;
