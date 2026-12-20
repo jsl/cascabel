@@ -87,3 +87,6 @@ example with `cascabel_money`'s `format`). There is no streaming I/O. The caller
 `Vec<u8>` and writes it where needed. This crate also adds no formula neutralisation by
 default. The `lists` package's CSV export (`lists/src/csv.rt`) is a separate encoder with a
 parser and neutralisation for list views. This crate does not depend on it.
+
+For a small UTF-8 import and writer round trip, see the optional
+[coilcsv example](../examples/upstream/README.md).

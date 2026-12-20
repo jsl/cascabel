@@ -592,3 +592,6 @@ are validated as unqualified PostgreSQL names. Limits: 1..=8 equalities
 or 1..=16 JSONB alternatives (at least one predicate required), JSONB
 document length <= 4096 bytes, 0..=32 fields starting with a required
 UUID or Int8 order key, offset >= 0, and limit in 1..=64.
+
+The optional [rattle-bytes comparison](../../examples/upstream/README.md)
+checks integer decoding and shows how to preserve cursor position on an incomplete field.
