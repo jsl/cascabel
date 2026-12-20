@@ -452,12 +452,12 @@ fn build_workspace_bundle(
 
     for planned in &plan.packages {
         let pkg = &resolved_pkgs[&planned.id];
-        if pkg.is_multi_crate() {
+        if pkg.is_multi_crate() || pkg.schema != 1 {
             return Err(ShedError::Refused {
                 command: "pack",
                 message: format!(
-                    "multi-crate packing is implemented in A5; package '{}' uses [[crates]]",
-                    pkg.id
+                    "multi-crate / schema = 2 packing is implemented in A5; package '{}' uses schema = {}",
+                    pkg.id, pkg.schema
                 ),
             });
         }

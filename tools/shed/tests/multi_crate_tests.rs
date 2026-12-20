@@ -1340,3 +1340,203 @@ fn cli_binary_handles_multicrate_plan_and_verify() {
     let vstdout = String::from_utf8(verify_out.stdout).unwrap();
     assert!(vstdout.contains("acme/report#helper_mid"));
 }
+
+#[test]
+fn a34_review_fixups_exports_empty_root_overlap_symlink_and_diagnostics() {
+    // 1. exports = [] refused
+    let dir1 = scratch_dir("fixup-empty-exports");
+    write_file(
+        &dir1.join("Shed.toml"),
+        &ws_root_toml(1, &["lib", "app"], false, &["pure-rattle"]),
+    );
+    write_dummy_sources(&dir1.join("lib"), &["src/lib.rt"]);
+    write_file(
+        &dir1.join("lib/Shed.toml"),
+        r#"schema = 1
+[package]
+id = "acme/lib"
+crate_name = "acme_lib"
+version = "0.1.0"
+license = "MIT"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//lib:acme_lib"
+"#,
+    );
+    write_dummy_sources(&dir1.join("app"), &["src/lib.rt"]);
+    write_file(
+        &dir1.join("app/Shed.toml"),
+        r#"schema = 1
+[package]
+id = "acme/app"
+crate_name = "acme_app"
+version = "0.1.0"
+license = "MIT"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//app:acme_app"
+[dependencies]
+"acme/lib" = { version = "0.1.0", source = "workspace", exports = [] }
+"#,
+    );
+    let err1 = load_workspace(&dir1).unwrap_err();
+    assert!(
+        matches!(err1, ShedError::InvalidFieldValue { ref field, .. } if field == "exports"),
+        "got {:?}",
+        err1
+    );
+
+    // 2. Invalid export name in exports and external_deps reports accurate field name.
+    write_file(
+        &dir1.join("app/Shed.toml"),
+        r#"schema = 1
+[package]
+id = "acme/app"
+crate_name = "acme_app"
+version = "0.1.0"
+license = "MIT"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//app:acme_app"
+[dependencies]
+"acme/lib" = { version = "0.1.0", source = "workspace", exports = ["BAD!"] }
+"#,
+    );
+    let err1b = load_workspace(&dir1).unwrap_err();
+    assert!(
+        matches!(err1b, ShedError::InvalidFieldValue { ref field, .. } if field == "exports"),
+        "got {:?}",
+        err1b
+    );
+
+    write_dummy_sources(&dir1.join("app"), &["crates/a/src/lib.rt"]);
+    write_file(
+        &dir1.join("app/Shed.toml"),
+        r#"schema = 2
+[package]
+id = "acme/app"
+version = "0.1.0"
+license = "MIT"
+[dependencies]
+"acme/lib" = { version = "0.1.0", source = "workspace" }
+[[crates]]
+name = "a"
+crate_name = "acme_app"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/a/src/lib.rt"
+bazel_target = "//app/crates/a:acme_app"
+external_deps = ["acme/lib#BAD!"]
+"#,
+    );
+    let err1c = load_workspace(&dir1).unwrap_err();
+    assert!(
+        matches!(err1c, ShedError::InvalidFieldValue { ref field, .. } if field == "external_deps"),
+        "got {:?}",
+        err1c
+    );
+
+    // 3. Root-level lib.rt vs sub/lib.rt overlap refused.
+    let dir2 = scratch_dir("fixup-root-overlap");
+    write_file(
+        &dir2.join("Shed.toml"),
+        &ws_root_toml(2, &["p"], false, &["pure-rattle"]),
+    );
+    write_dummy_sources(&dir2.join("p"), &["lib.rt", "sub/lib.rt"]);
+    write_file(
+        &dir2.join("p/Shed.toml"),
+        r#"schema = 2
+[package]
+id = "acme/p"
+version = "0.1.0"
+license = "MIT"
+[[crates]]
+name = "root_c"
+crate_name = "acme_root_c"
+export = "public"
+kind = "pure-rattle"
+source_root = "lib.rt"
+bazel_target = "//p:acme_root_c"
+[[crates]]
+name = "sub_c"
+crate_name = "acme_sub_c"
+kind = "pure-rattle"
+source_root = "sub/lib.rt"
+bazel_target = "//p/sub:acme_sub_c"
+"#,
+    );
+    let err2 = load_workspace(&dir2).unwrap_err();
+    assert!(matches!(err2, ShedError::OverlappingCrateRoots { .. }), "got {:?}", err2);
+
+    // 4. Escaping symlink on per-crate contracts.lock refused.
+    #[cfg(unix)]
+    {
+        let dir3 = scratch_dir("fixup-symlink-lock");
+        let outside = dir3.join("outside_CONTRACTS.lock");
+        write_lock(&outside, "acme_a", 1);
+        let ws_root = dir3.join("ws");
+        write_file(
+            &ws_root.join("Shed.toml"),
+            &ws_root_toml(2, &["p"], true, &["pure-rattle"]),
+        );
+        let p = ws_root.join("p");
+        write_dummy_sources(&p, &["crates/a/src/lib.rt"]);
+        std::os::unix::fs::symlink(&outside, p.join("crates/a/CONTRACTS.lock"))
+            .expect("create symlink");
+        write_file(
+            &p.join("Shed.toml"),
+            r#"schema = 2
+[package]
+id = "acme/p"
+version = "0.1.0"
+license = "MIT"
+[[crates]]
+name = "a"
+crate_name = "acme_a"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/a/src/lib.rt"
+bazel_target = "//p/crates/a:acme_a"
+contracts = { lock = "crates/a/CONTRACTS.lock", status = "locked", items = 1 }
+"#,
+        );
+        let err3 = load_workspace(&ws_root).unwrap_err();
+        assert!(matches!(err3, ShedError::PathEscapesBoundary { .. }), "got {:?}", err3);
+    }
+
+    // 5. Primary legacy crate selection is deterministic by sorted public name.
+    let dir4 = scratch_dir("fixup-primary-sort");
+    write_file(
+        &dir4.join("Shed.toml"),
+        &ws_root_toml(2, &["p"], false, &["pure-rattle"]),
+    );
+    write_dummy_sources(
+        &dir4.join("p"),
+        &["crates/z/src/lib.rt", "crates/a/src/lib.rt"],
+    );
+    write_file(
+        &dir4.join("p/Shed.toml"),
+        r#"schema = 2
+[package]
+id = "acme/p"
+version = "0.1.0"
+license = "MIT"
+[[crates]]
+name = "zeta"
+crate_name = "acme_zeta"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/z/src/lib.rt"
+bazel_target = "//p/crates/z:acme_zeta"
+[[crates]]
+name = "alpha"
+crate_name = "acme_alpha"
+export = "public"
+kind = "pure-rattle"
+source_root = "crates/a/src/lib.rt"
+bazel_target = "//p/crates/a:acme_alpha"
+"#,
+    );
+    let ws4 = load_workspace(&dir4).unwrap();
+    assert_eq!(ws4.members["acme/p"].crate_name, "acme_alpha");
+}

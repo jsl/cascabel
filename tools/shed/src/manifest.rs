@@ -893,7 +893,7 @@ fn parse_multi_crate_sections(
     let default_export = match pkg_table.get("default_export") {
         Some(v) => {
             let s = expect_str(v, "default_export", manifest_display, "package")?;
-            validate_local_crate_name(s, manifest_display, "package")?;
+            validate_local_crate_name(s, manifest_display, "package", "default_export")?;
             Some(s.to_string())
         }
         None => None,
@@ -976,7 +976,7 @@ fn parse_multi_crate_sections(
         )?;
 
         let name = require_str(ct_table, "name", manifest_display, &section)?;
-        validate_local_crate_name(name, manifest_display, &section)?;
+        validate_local_crate_name(name, manifest_display, &section, "name")?;
         if !seen_local_names.insert(name.to_string()) {
             return Err(ShedError::DuplicateLocalCrateName {
                 path: manifest_display.to_string(),
@@ -1089,7 +1089,7 @@ fn parse_multi_crate_sections(
             let deps_arr = expect_array(deps_val, "deps", manifest_display, &section)?;
             for d in deps_arr {
                 let d_name = expect_str(d, "deps", manifest_display, &section)?;
-                validate_local_crate_name(d_name, manifest_display, &section)?;
+                validate_local_crate_name(d_name, manifest_display, &section, "deps")?;
                 if d_name == name {
                     return Err(ShedError::CrateCycleDetected {
                         cycle: vec![format!("{}#{}", id, name), format!("{}#{}", id, name)],
@@ -1111,7 +1111,8 @@ fn parse_multi_crate_sections(
             let ext_arr = expect_array(ext_val, "external_deps", manifest_display, &section)?;
             for e in ext_arr {
                 let raw_ref = expect_str(e, "external_deps", manifest_display, &section)?;
-                let parsed_ref = parse_external_crate_ref(raw_ref, manifest_display, &section)?;
+                let parsed_ref =
+                    parse_external_crate_ref(raw_ref, manifest_display, &section, "external_deps")?;
                 if !dependencies.contains_key(&parsed_ref.package_id) {
                     return Err(ShedError::UndeclaredExternalDependency {
                         package_id: id.to_string(),
@@ -1247,8 +1248,14 @@ fn parse_multi_crate_sections(
     let primary = default_export
         .as_deref()
         .and_then(|d| crates.iter().find(|c| c.name == d))
-        .or_else(|| crates.iter().find(|c| c.export == CrateExportPolicy::Public))
-        .unwrap_or(&crates[0])
+        .or_else(|| {
+            crates
+                .iter()
+                .filter(|c| c.export == CrateExportPolicy::Public)
+                .min_by(|a, b| a.name.cmp(&b.name))
+        })
+        .or_else(|| crates.iter().min_by(|a, b| a.name.cmp(&b.name)))
+        .expect("crates is non-empty")
         .clone();
 
     Ok(PackageManifest {
@@ -1544,7 +1551,7 @@ fn parse_dependency_exports(
     let mut set = BTreeSet::new();
     for item in arr {
         let name = expect_str(item, "exports", manifest_display, section)?;
-        validate_local_crate_name(name, manifest_display, section)?;
+        validate_local_crate_name(name, manifest_display, section, "exports")?;
         if !set.insert(name.to_string()) {
             return Err(ShedError::InvalidFieldValue {
                 path: manifest_display.to_string(),
@@ -1561,6 +1568,7 @@ fn parse_external_crate_ref(
     raw: &str,
     manifest_display: &str,
     section: &str,
+    field: &str,
 ) -> Result<ExternalCrateRef, ShedError> {
     if raw.is_empty() {
         return Err(ShedError::InvalidExportRef {
@@ -1580,7 +1588,7 @@ fn parse_external_crate_ref(
                     reason: "expected '<publisher>/<pkg>' or '<publisher>/<pkg>#<export_name>'",
                 });
             }
-            validate_local_crate_name(exp, manifest_display, section)?;
+            validate_local_crate_name(exp, manifest_display, section, field)?;
             (pkg, Some(exp.to_string()))
         }
         None => (raw, None),
@@ -1596,12 +1604,13 @@ pub fn validate_local_crate_name(
     raw: &str,
     manifest_display: &str,
     section: &str,
+    field: &str,
 ) -> Result<(), ShedError> {
     if raw.is_empty() || raw.len() > 64 {
         return Err(ShedError::InvalidFieldValue {
             path: manifest_display.to_string(),
             section: section.to_string(),
-            field: "name".to_string(),
+            field: field.to_string(),
             message: format!("local crate name '{}' must be 1..=64 characters", raw),
         });
     }
@@ -1614,7 +1623,7 @@ pub fn validate_local_crate_name(
         return Err(ShedError::InvalidFieldValue {
             path: manifest_display.to_string(),
             section: section.to_string(),
-            field: "name".to_string(),
+            field: field.to_string(),
             message: format!(
                 "local crate name '{}' must match [a-z][a-z0-9_-]*",
                 raw
