@@ -128,6 +128,50 @@ tested-only):
 - UTF-8 decoding in `server/src/http.rs`.
 - OS socket I/O.
 
+## Parse a request head without starting a server
+
+Add `//core:cascabel_core` and `@rattle//library/std` to your Rattle target's
+dependencies in this workspace. If Cascabel is an external Bazel module, use
+your repository name for the core target, for example `@cascabel//core:cascabel_core`.
+The parser works on bytes and does no socket I/O.
+
+This test splits the final blank line across two reads. The second call gets
+the **entire accumulated buffer**. The returned offset separates the head from
+any body bytes already received.
+
+```rust
+use cascabel_core::{fixed_body_length, parse_head, HeadScanStatus, HeadScanner};
+
+fn main() {
+    let packet = b"POST /demo HTTP/1.1\r\nHost: demo\r\nContent-Length: 3\r\n\r\nabc";
+    let mut scanner = HeadScanner::new(4096);
+    assert!(matches!(
+        scanner.advance(&packet[..packet.len() - 4]),
+        HeadScanStatus::Pending
+    ));
+    let HeadScanStatus::Found(n) = scanner.advance(packet) else {
+        panic!("missing head")
+    };
+    let head = &packet[..n];
+    let parsed = parse_head(head).unwrap();
+    assert_eq!(fixed_body_length(head, &parsed.headers, 3), Ok(3));
+    assert_eq!(fixed_body_length(head, &parsed.headers, 2), Err(413));
+    assert_eq!(&packet[n..], b"abc");
+    println!("standalone head, suffix, body length and limit OK");
+}
+```
+
+For live input, handle `Pending` by reading more within your buffer limit,
+reject `TooLarge`, and propagate parse and framing errors before consuming
+the body. The test uses known input. A successful length check only establishes
+the declared size. Read exactly that many bytes, treating early EOF as truncation.
+Apply your own Host, routing and application policy.
+
+Use `fixed_body_length` for Cascabel's fixed-length request policy. It rejects
+transfer coding. For a separate chunked consumer, see the
+[streaming codec](../http/stream/USAGE.md). Choose one framing policy for
+each request.
+
 ## 6. `core::HeadScanner` append-only buffer contract & microbenchmark caveat
 
 `cascabel_core::HeadScanner` incrementally scans for `\r\n\r\n` by re-examining at

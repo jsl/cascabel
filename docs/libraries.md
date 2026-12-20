@@ -3,6 +3,7 @@
 The table covers the original library set. Other optional packages include
 [PDF](../pdf/), [XLSX](../xlsx/), [rich text](richtext.md), [API](api-layer.md),
 [assets](assets.md), [CSS linkage](css.md), [second-factor sign-in](mfa.md), [OAuth](../oauth/) and [PostgreSQL](../db/postgres/).
+For HTTP request parsing alone, see the [standalone parser example](http-migration.md#parse-a-request-head-without-starting-a-server).
 Check each package's usage notes before adding a dependency.
 
 The proof column records individual Bazel results. Test counts come from
