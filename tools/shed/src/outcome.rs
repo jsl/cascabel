@@ -1593,9 +1593,6 @@ fn push_planned_crate_sorted_json(out: &mut String, c: &PlannedCrate, indent: us
         inner,
         json_quote(&c.crate_name)
     ));
-    out.push_str(&format!("{}\"deps\": ", inner));
-    push_json_string_array(out, &c.local_deps);
-    out.push_str(",\n");
     out.push_str(&format!(
         "{}\"export\": {},\n",
         inner,
@@ -1605,6 +1602,9 @@ fn push_planned_crate_sorted_json(out: &mut String, c: &PlannedCrate, indent: us
     push_json_string_array(out, &c.external_deps);
     out.push_str(",\n");
     out.push_str(&format!("{}\"kind\": {},\n", inner, json_quote(c.kind.as_str())));
+    out.push_str(&format!("{}\"local_deps\": ", inner));
+    push_json_string_array(out, &c.local_deps);
+    out.push_str(",\n");
     out.push_str(&format!("{}\"name\": {},\n", inner, json_quote(&c.name)));
     out.push_str(&format!(
         "{}\"package_id\": {},\n",

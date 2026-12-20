@@ -1,0 +1,1218 @@
+{
+  "capabilities": [
+    {
+      "description": "RFC 4180 delimited writer/export only",
+      "id": "csv-export",
+      "status": "known"
+    },
+    {
+      "description": "Delimited parsing/import (not provided by shed/csv)",
+      "id": "csv-import",
+      "status": "known"
+    },
+    {
+      "description": "Exact fixed-point decimal money arithmetic",
+      "id": "money-exact",
+      "status": "known"
+    },
+    {
+      "description": "XLSX workbook export from declared sheets",
+      "id": "spreadsheet-export",
+      "status": "known"
+    },
+    {
+      "description": "Synthetic multi-crate report checksum fixture",
+      "id": "report-summary",
+      "status": "known"
+    }
+  ],
+  "catalog_mode": "fixture-demo",
+  "generated_at": "2026-12-20T01:50:00Z",
+  "implementations": [
+    {
+      "backend": "rattle-native-elf64",
+      "binary_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+      "build_rules_id": "rattle-bazel@3237c1496bb7/rules.bzl",
+      "checker_id": "antt@3237c1496bb7",
+      "classification": "reference",
+      "flags": [
+        "--repository_disable_download",
+        "--mode=bazel-libraries"
+      ],
+      "host_triple": "x86_64-linux",
+      "impl_id": "anthropics/rattle@3237c1496bb7",
+      "project": "rattle",
+      "revision": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+      "stdlib_id": "rattle-std@3237c1496bb7",
+      "synthetic": false,
+      "target_triple": "x86_64-linux",
+      "upstream_url": "https://github.com/anthropics/rattle"
+    },
+    {
+      "backend": "synthetic-llvm-ir",
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "build_rules_id": "synth-rules@0.1.0",
+      "checker_id": null,
+      "classification": "independent",
+      "flags": [
+        "--compile-only",
+        "--no-proofs"
+      ],
+      "host_triple": "x86_64-linux",
+      "impl_id": "synth/rattle-alt-llvm@0.1.0-synth",
+      "project": "rattle-alt-llvm (SYNTHETIC FIXTURE)",
+      "revision": "0000000000000000000000000000000000000001",
+      "stdlib_id": "synth-alt-std@0.1.0",
+      "synthetic": true,
+      "target_triple": "x86_64-linux",
+      "upstream_url": "https://example.invalid/synthetic/rattle-alt-llvm"
+    }
+  ],
+  "kind": "shed-catalog-snapshot",
+  "packages": [
+    {
+      "admission_evidence_ref": null,
+      "admitted": false,
+      "attributes": {
+        "axiom_inventory": {
+          "package_axioms": [],
+          "scope": "package_and_direct_checked_targets",
+          "stdlib_exclusions": [
+            "alloc",
+            "core",
+            "std"
+          ],
+          "zero_axioms_claim": false
+        },
+        "experimental_features": [],
+        "maintainer": {
+          "consent_recorded": false,
+          "display": "Shed / Cascabel (pilot)"
+        },
+        "native_deps": [],
+        "pure_rattle": true
+      },
+      "blocker_refs": [],
+      "capabilities": {
+        "supported": [
+          "csv-export"
+        ],
+        "unsupported": [
+          {
+            "capability": "csv-import",
+            "reason": "Writer only; there is no parser in this crate (csv/USAGE.md)."
+          }
+        ]
+      },
+      "default_export": "cascabel_csv",
+      "demo_visible": true,
+      "dependencies": [],
+      "evidence_summary": {
+        "approved_for_use": false,
+        "assumptions_remaining": [
+          "stdlib --unproved-module exclusions: alloc, core, std",
+          "no functional spec for import or automatic formula neutralization"
+        ],
+        "authorizes_publish": false,
+        "evidence_refs": [
+          "writer.json",
+          "pilot03-csv-smoke"
+        ],
+        "platforms_tested": [
+          "x86_64-linux"
+        ],
+        "proved_claims": [
+          "14 locked writer contract items rechecked in bazel-libraries run (writer.json)"
+        ],
+        "signed": false
+      },
+      "examples": [
+        {
+          "example_id": "csv-export-smoke",
+          "expected_output_base64": "77u/aWQsY3VzdG9tZXIsbm90ZQ0KMSwiWm/DqywgTHRkLiIsInNhaWQgIiJvayIiIg0KMiwiIiwibGluZSBvbmUKbGluZSB0d28iDQozLEZvcm11bGEgY2hlY2ssJz1TVU0oQTE6QTIpDQo=",
+          "expected_output_bytes_len": 107,
+          "expected_output_sha256": "13b0d3a90d2e2710807c5a3e572b0be46642a579aae37ad76a25141973b89a61",
+          "expected_stdout": "FORMULA_RISK_DETECTED=true\nSAFE_CELL_RISK=false\nCSV_BYTES=107\n",
+          "export": "csv",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "limitations": [
+            "Export only; no CSV parsing.",
+            "Caller explicitly chose ''' prefix after formula_risk returned true."
+          ],
+          "package_id": "shed/csv",
+          "pin_sha256": "dc87f36f8f9c02a4b62bc05f0a23a9bb961644e554c86fabeef13de0383f0da5",
+          "run_mode": "smoke-proved-false",
+          "source_code": "use cascabel_csv::{formula_risk, push_row, push_utf8_bom, Delimiter};\nfn main() {\nlet untrusted = b\"=SUM(A1:A2)\";\nlet risk = formula_risk(untrusted);\nprintln!(\"FORMULA_RISK_DETECTED={}\", risk);\nprintln!(\"SAFE_CELL_RISK={}\", formula_risk(b\"Zo\\xc3\\xab, Ltd.\"));\nlet mut safe_cell = Vec::new();\nif risk { safe_cell.push(b'\\''); }\nsafe_cell.extend_from_slice(untrusted);\nlet mut out = Vec::new();\npush_utf8_bom(&mut out);\npush_row(&mut out, Delimiter::comma(), &[b\"id\".to_vec(), b\"customer\".to_vec(), b\"note\".to_vec()]);\npush_row(&mut out, Delimiter::comma(), &[b\"1\".to_vec(), \"Zoë, Ltd.\".as_bytes().to_vec(), b\"said \\\"ok\\\"\".to_vec()]);\npush_row(&mut out, Delimiter::comma(), &[b\"2\".to_vec(), b\"\".to_vec(), b\"line one\\nline two\".to_vec()]);\npush_row(&mut out, Delimiter::comma(), &[b\"3\".to_vec(), b\"Formula check\".to_vec(), safe_cell]);\nprintln!(\"CSV_BYTES={}\", out.len());\n}\n",
+          "synthetic": false,
+          "target_platform": "x86_64-linux",
+          "title": "RFC 4180 CSV export with UTF-8 BOM and explicit formula_risk check",
+          "version": "0.1.0"
+        }
+      ],
+      "fixture": true,
+      "grounded_in_real_inputs": true,
+      "illustrative_review_level": "Tested",
+      "implementations": [
+        {
+          "backend": "rattle-native-elf64",
+          "binary_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+          "build_rules_id": "rattle-bazel@3237c1496bb7/rules.bzl",
+          "checker_id": "antt@3237c1496bb7",
+          "classification": "reference",
+          "evidence_refs": [
+            "writer.json"
+          ],
+          "flags": [
+            "--repository_disable_download",
+            "--mode=bazel-libraries"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "inherited_from": null,
+          "project": "rattle",
+          "revision": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+          "stdlib_id": "rattle-std@3237c1496bb7",
+          "synthetic": false,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://github.com/anthropics/rattle",
+          "verdict_notes": {
+            "run": "writer.json ran bazel-libraries only (tested.target=null). Separate smoke consumer run recorded under pilot03-csv-smoke (proved=false)."
+          },
+          "verdicts": {
+            "artifact_recheck": "pass",
+            "behavioral_parity": "untested",
+            "contract_check": "pass",
+            "parse_build": "pass",
+            "run": "untested"
+          }
+        },
+        {
+          "backend": "synthetic-llvm-ir",
+          "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+          "build_rules_id": "synth-rules@0.1.0",
+          "checker_id": null,
+          "classification": "independent",
+          "evidence_refs": [
+            "synthetic-alt-llvm"
+          ],
+          "flags": [
+            "--compile-only",
+            "--no-proofs"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "synth/rattle-alt-llvm@0.1.0-synth",
+          "inherited_from": null,
+          "project": "rattle-alt-llvm (SYNTHETIC FIXTURE)",
+          "revision": "0000000000000000000000000000000000000001",
+          "stdlib_id": "synth-alt-std@0.1.0",
+          "synthetic": true,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://example.invalid/synthetic/rattle-alt-llvm",
+          "verdict_notes": {
+            "contract_check": "SYNTHETIC: checker_id is null; proof checking is unsupported.",
+            "parse_build": "SYNTHETIC compile-only check passed on synthetic LLVM backend."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "untested",
+            "contract_check": "unsupported",
+            "parse_build": "pass",
+            "run": "untested"
+          }
+        }
+      ],
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "notice_files": [],
+        "review_bucket": "standard_review"
+      },
+      "limitations": [
+        "Export/writer only; no CSV parser or import API.",
+        "No automatic formula neutralization; caller must inspect formula_risk(field).",
+        "No streaming I/O or UTF-16 support.",
+        "Stale doc note: csv/PROOF-STATUS.md predates CONTRACTS.lock approval."
+      ],
+      "listed": false,
+      "multi_crate": false,
+      "package_id": "shed/csv",
+      "private_helpers": [],
+      "public_exports": [
+        {
+          "api_symbols": [
+            "Delimiter",
+            "encode",
+            "formula_risk",
+            "needs_quotes",
+            "push_field",
+            "push_row",
+            "push_utf8_bom"
+          ],
+          "crate_name": "cascabel_csv",
+          "declared_targets": [
+            "x86_64-linux"
+          ],
+          "export": "public",
+          "name": "csv",
+          "public_contract_digest": "0300ae16f304905c37beb7189698b4a5e336ee67c7f24294ddb28cc339b9a342",
+          "source_root": "src/lib.rt"
+        }
+      ],
+      "review_level": null,
+      "source_pin": {
+        "archive_sha256": "f73691f12fb7144f40acd261f1b3ff590a4d14f8e89ff196423835e5ac36069e",
+        "contract_items": 14,
+        "contract_lock_sha256": "0300ae16f304905c37beb7189698b4a5e336ee67c7f24294ddb28cc339b9a342",
+        "contract_lock_status": "locked",
+        "human_approved_contract_digest": true,
+        "lockfile_sha256": "dc87f36f8f9c02a4b62bc05f0a23a9bb961644e554c86fabeef13de0383f0da5",
+        "repository_url": "https://github.com/jsl/cascabel",
+        "revision": "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16",
+        "subdir": "csv"
+      },
+      "summary": "RFC 4180 delimited writer/export only (no CSV parser or import API).",
+      "synthetic": false,
+      "version": "0.1.0"
+    },
+    {
+      "admission_evidence_ref": null,
+      "admitted": false,
+      "attributes": {
+        "axiom_inventory": {
+          "package_axioms": [],
+          "scope": "package_and_direct_checked_targets",
+          "stdlib_exclusions": [
+            "alloc",
+            "core",
+            "std"
+          ],
+          "zero_axioms_claim": false
+        },
+        "experimental_features": [],
+        "maintainer": {
+          "consent_recorded": false,
+          "display": "Shed / Cascabel (pilot)"
+        },
+        "native_deps": [],
+        "pure_rattle": true
+      },
+      "blocker_refs": [],
+      "capabilities": {
+        "supported": [
+          "money-exact"
+        ],
+        "unsupported": []
+      },
+      "default_export": "cascabel_money",
+      "demo_visible": true,
+      "dependencies": [],
+      "evidence_summary": {
+        "approved_for_use": false,
+        "assumptions_remaining": [
+          "stdlib --unproved-module exclusions: alloc, core, std",
+          "human release approval not yet recorded"
+        ],
+        "authorizes_publish": false,
+        "evidence_refs": [
+          "report.json"
+        ],
+        "platforms_tested": [
+          "x86_64-linux"
+        ],
+        "proved_claims": [
+          "122 locked contract items rechecked in bazel-libraries run (report.json)"
+        ],
+        "signed": false
+      },
+      "examples": [
+        {
+          "example_id": "money-invoice-usage",
+          "expected_output_base64": null,
+          "expected_output_bytes_len": 69,
+          "expected_output_sha256": "7fcc38d10406f67f5b350f11225b71b62f6f039bc8567b742a8d5490f7b5bdd5",
+          "expected_stdout": "net 19.99 tax 4.20 gross 24.19\nsplit 8.06 + 8.06 + 8.07\nin EUR 22.29\n",
+          "export": "money",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "limitations": [
+            "Reference output grounded in money/USAGE.md; cascabel_money_decl excluded from pure package."
+          ],
+          "package_id": "shed/money",
+          "pin_sha256": "b49796d2920b341e634fe642a63372a3661c08bf9ea27261be7145984da63005",
+          "run_mode": "usage-doc-grounded",
+          "source_code": "use cascabel_money::{Money, Percent, Rate, Rounding, TaxLine, EUR, USD};\nfn main() {\nlet net: Money<USD> = Money::parse(b\"19.99\").ok().unwrap();\nlet vat = Percent::parse(b\"21\").ok().unwrap();\nlet line = TaxLine::compute(net, vat, Rounding::HalfEven).ok().unwrap();\nlet parts = line.gross().allocate(&[1, 1, 1]).ok().unwrap();\nlet rate: Rate<USD, EUR> = Rate::parse(b\"0.9214\").ok().unwrap();\nlet eur = line.gross().convert(rate, Rounding::HalfUp).ok().unwrap();\nprintln!(\"net {} tax {} gross {}\", String::from_utf8(line.net().format()).unwrap(), String::from_utf8(line.tax().format()).unwrap(), String::from_utf8(line.gross().format()).unwrap());\nprintln!(\"split {} + {} + {}\", String::from_utf8(parts[0].format()).unwrap(), String::from_utf8(parts[1].format()).unwrap(), String::from_utf8(parts[2].format()).unwrap());\nprintln!(\"in EUR {}\", String::from_utf8(eur.format()).unwrap());\n}\n",
+          "synthetic": false,
+          "target_platform": "x86_64-linux",
+          "title": "Invoice VAT tax, three-way allocation, and EUR conversion (money/USAGE.md)",
+          "version": "0.1.0"
+        }
+      ],
+      "fixture": true,
+      "grounded_in_real_inputs": true,
+      "illustrative_review_level": "Tested",
+      "implementations": [
+        {
+          "backend": "rattle-native-elf64",
+          "binary_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+          "build_rules_id": "rattle-bazel@3237c1496bb7/rules.bzl",
+          "checker_id": "antt@3237c1496bb7",
+          "classification": "reference",
+          "evidence_refs": [
+            "report.json"
+          ],
+          "flags": [
+            "--repository_disable_download",
+            "--mode=bazel-libraries"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "inherited_from": null,
+          "project": "rattle",
+          "revision": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+          "stdlib_id": "rattle-std@3237c1496bb7",
+          "synthetic": false,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://github.com/anthropics/rattle",
+          "verdict_notes": {
+            "run": "report.json ran bazel-libraries only (tested.target=null)."
+          },
+          "verdicts": {
+            "artifact_recheck": "pass",
+            "behavioral_parity": "untested",
+            "contract_check": "pass",
+            "parse_build": "pass",
+            "run": "untested"
+          }
+        },
+        {
+          "backend": "synthetic-llvm-ir",
+          "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+          "build_rules_id": "synth-rules@0.1.0",
+          "checker_id": null,
+          "classification": "independent",
+          "evidence_refs": [
+            "synthetic-alt-llvm"
+          ],
+          "flags": [
+            "--compile-only",
+            "--no-proofs"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "synth/rattle-alt-llvm@0.1.0-synth",
+          "inherited_from": null,
+          "project": "rattle-alt-llvm (SYNTHETIC FIXTURE)",
+          "revision": "0000000000000000000000000000000000000001",
+          "stdlib_id": "synth-alt-std@0.1.0",
+          "synthetic": true,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://example.invalid/synthetic/rattle-alt-llvm",
+          "verdict_notes": {
+            "behavioral_parity": "SYNTHETIC: HalfEven tie-break mismatch vs reference (split produced 8.06 + 8.07 + 8.06).",
+            "contract_check": "SYNTHETIC: checker_id is null; proof checking is unsupported."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "fail",
+            "contract_check": "unsupported",
+            "parse_build": "pass",
+            "run": "pass"
+          }
+        }
+      ],
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "notice_files": [],
+        "review_bucket": "standard_review"
+      },
+      "limitations": [
+        "Pure crate cascabel_money only; cascabel_money_decl is separate Rust-dialect code.",
+        "Contract digest is locked (122 items) but not yet human-approved for release.",
+        "No floating-point API; callers must supply explicit Rounding."
+      ],
+      "listed": false,
+      "multi_crate": false,
+      "package_id": "shed/money",
+      "private_helpers": [],
+      "public_exports": [
+        {
+          "api_symbols": [
+            "AnyMoney",
+            "Decimal",
+            "Money",
+            "Percent",
+            "Rate",
+            "Rounding",
+            "TaxLine"
+          ],
+          "crate_name": "cascabel_money",
+          "declared_targets": [
+            "x86_64-linux"
+          ],
+          "export": "public",
+          "name": "money",
+          "public_contract_digest": "b49796d2920b341e634fe642a63372a3661c08bf9ea27261be7145984da63005",
+          "source_root": "src/lib.rt"
+        }
+      ],
+      "review_level": null,
+      "source_pin": {
+        "archive_sha256": null,
+        "contract_items": 122,
+        "contract_lock_sha256": "b49796d2920b341e634fe642a63372a3661c08bf9ea27261be7145984da63005",
+        "contract_lock_status": "locked",
+        "human_approved_contract_digest": false,
+        "lockfile_sha256": "2703bdfd00000000000000000000000000000000000000000000000000000000",
+        "repository_url": "https://github.com/jsl/cascabel",
+        "revision": "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16",
+        "subdir": "money"
+      },
+      "summary": "Exact fixed-point decimal and money arithmetic (no floats).",
+      "synthetic": false,
+      "version": "0.1.0"
+    },
+    {
+      "admission_evidence_ref": null,
+      "admitted": false,
+      "attributes": {
+        "axiom_inventory": {
+          "package_axioms": [],
+          "scope": "package_and_direct_checked_targets",
+          "stdlib_exclusions": [
+            "alloc",
+            "core",
+            "std"
+          ],
+          "zero_axioms_claim": false
+        },
+        "experimental_features": [],
+        "maintainer": {
+          "consent_recorded": false,
+          "display": "Shed / Cascabel (pilot)"
+        },
+        "native_deps": [],
+        "pure_rattle": true
+      },
+      "blocker_refs": [
+        "shed/civil"
+      ],
+      "capabilities": {
+        "supported": [
+          "spreadsheet-export"
+        ],
+        "unsupported": []
+      },
+      "default_export": "cascabel_xlsx",
+      "demo_visible": true,
+      "dependencies": [
+        {
+          "package_id": "shed/civil",
+          "source": "workspace",
+          "version": "0.1.0"
+        },
+        {
+          "package_id": "shed/money",
+          "source": "workspace",
+          "version": "0.1.0"
+        }
+      ],
+      "evidence_summary": {
+        "approved_for_use": false,
+        "assumptions_remaining": [
+          "blocked on unlisted dependency shed/civil under strict mode",
+          "stdlib --unproved-module exclusions: alloc, core, std"
+        ],
+        "authorizes_publish": false,
+        "evidence_refs": [
+          "all.json"
+        ],
+        "platforms_tested": [
+          "x86_64-linux"
+        ],
+        "proved_claims": [
+          "74 locked contract items rehearsed in all.json with allow_candidates=true only"
+        ],
+        "signed": false
+      },
+      "examples": [],
+      "fixture": true,
+      "grounded_in_real_inputs": true,
+      "illustrative_review_level": "Listed",
+      "implementations": [
+        {
+          "backend": "rattle-native-elf64",
+          "binary_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+          "build_rules_id": "rattle-bazel@3237c1496bb7/rules.bzl",
+          "checker_id": "antt@3237c1496bb7",
+          "classification": "reference",
+          "evidence_refs": [
+            "all.json"
+          ],
+          "flags": [
+            "--repository_disable_download",
+            "--mode=bazel-libraries"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "inherited_from": null,
+          "project": "rattle",
+          "revision": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+          "stdlib_id": "rattle-std@3237c1496bb7",
+          "synthetic": false,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://github.com/anthropics/rattle",
+          "verdict_notes": {
+            "parse_build": "Strict check blocked on transitive candidate-unreviewed dependency shed/civil (rehearsed only with allow_candidates=true)."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "untested",
+            "contract_check": "blocked",
+            "parse_build": "blocked",
+            "run": "untested"
+          }
+        },
+        {
+          "backend": "synthetic-llvm-ir",
+          "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+          "build_rules_id": "synth-rules@0.1.0",
+          "checker_id": null,
+          "classification": "independent",
+          "evidence_refs": [
+            "synthetic-alt-llvm"
+          ],
+          "flags": [
+            "--compile-only",
+            "--no-proofs"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "synth/rattle-alt-llvm@0.1.0-synth",
+          "inherited_from": null,
+          "project": "rattle-alt-llvm (SYNTHETIC FIXTURE)",
+          "revision": "0000000000000000000000000000000000000001",
+          "stdlib_id": "synth-alt-std@0.1.0",
+          "synthetic": true,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://example.invalid/synthetic/rattle-alt-llvm",
+          "verdict_notes": {
+            "contract_check": "SYNTHETIC: checker_id is null; proof checking is unsupported.",
+            "parse_build": "SYNTHETIC: blocked on transitive candidate-unreviewed dependency shed/civil."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "untested",
+            "contract_check": "unsupported",
+            "parse_build": "blocked",
+            "run": "untested"
+          }
+        }
+      ],
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "notice_files": [],
+        "review_bucket": "standard_review"
+      },
+      "limitations": [
+        "Strict admission/verification blocked on transitive dependency shed/civil (candidate-unreviewed).",
+        "all.json rehearsal passed only with allow_candidates=true.",
+        "No formula cell support; Cell::text always writes escaped text."
+      ],
+      "listed": false,
+      "multi_crate": false,
+      "package_id": "shed/xlsx",
+      "private_helpers": [],
+      "public_exports": [
+        {
+          "api_symbols": [
+            "Cell",
+            "SheetDecl",
+            "Workbook",
+            "sheet"
+          ],
+          "crate_name": "cascabel_xlsx",
+          "declared_targets": [
+            "x86_64-linux"
+          ],
+          "export": "public",
+          "name": "xlsx",
+          "public_contract_digest": "4e28fc3e8f1549574501dc509248803fa811183b99a866d6cdaeb3410a05e762",
+          "source_root": "src/lib.rt"
+        }
+      ],
+      "review_level": null,
+      "source_pin": {
+        "archive_sha256": null,
+        "contract_items": 74,
+        "contract_lock_sha256": "4e28fc3e8f1549574501dc509248803fa811183b99a866d6cdaeb3410a05e762",
+        "contract_lock_status": "locked",
+        "human_approved_contract_digest": false,
+        "lockfile_sha256": "8746b40300000000000000000000000000000000000000000000000000000000",
+        "repository_url": "https://github.com/jsl/cascabel",
+        "revision": "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16",
+        "subdir": "xlsx"
+      },
+      "summary": "XLSX workbook export from declared sheets (strict check blocked pending dependency review).",
+      "synthetic": false,
+      "version": "0.1.0"
+    },
+    {
+      "admission_evidence_ref": null,
+      "admitted": false,
+      "attributes": {
+        "axiom_inventory": {
+          "package_axioms": [],
+          "scope": "package_and_direct_checked_targets",
+          "stdlib_exclusions": [
+            "alloc",
+            "core",
+            "std"
+          ],
+          "zero_axioms_claim": false
+        },
+        "experimental_features": [],
+        "maintainer": {
+          "consent_recorded": false,
+          "display": "Unlisted candidate"
+        },
+        "native_deps": [],
+        "pure_rattle": true
+      },
+      "blocker_refs": [],
+      "capabilities": {
+        "supported": [],
+        "unsupported": []
+      },
+      "default_export": "cascabel_civil",
+      "demo_visible": false,
+      "dependencies": [],
+      "evidence_summary": {
+        "approved_for_use": false,
+        "assumptions_remaining": [
+          "candidate-unreviewed"
+        ],
+        "authorizes_publish": false,
+        "evidence_refs": [],
+        "platforms_tested": [],
+        "proved_claims": [],
+        "signed": false
+      },
+      "examples": [],
+      "fixture": true,
+      "grounded_in_real_inputs": true,
+      "illustrative_review_level": null,
+      "implementations": [],
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "notice_files": [],
+        "review_bucket": "candidate_hold"
+      },
+      "limitations": [
+        "Unlisted candidate held for human review."
+      ],
+      "listed": false,
+      "multi_crate": false,
+      "package_id": "shed/civil",
+      "private_helpers": [],
+      "public_exports": [],
+      "review_level": null,
+      "source_pin": {
+        "archive_sha256": null,
+        "contract_items": null,
+        "contract_lock_sha256": null,
+        "contract_lock_status": "candidate-unreviewed",
+        "human_approved_contract_digest": false,
+        "lockfile_sha256": null,
+        "repository_url": "https://github.com/jsl/cascabel",
+        "revision": "f51a23eb4eebc3ccd5e2b96ac2fddd7a14d6af16",
+        "subdir": "civil"
+      },
+      "summary": "INTERNAL CANDIDATE ONLY (unreviewed calendar/date crate).",
+      "synthetic": false,
+      "version": "0.1.0"
+    },
+    {
+      "admission_evidence_ref": null,
+      "admitted": false,
+      "attributes": {
+        "axiom_inventory": {
+          "package_axioms": [],
+          "scope": "synthetic_fixture_only",
+          "stdlib_exclusions": [],
+          "zero_axioms_claim": false
+        },
+        "experimental_features": [],
+        "maintainer": {
+          "consent_recorded": false,
+          "display": "SYNTHETIC FIXTURE (A7 multi-crate)"
+        },
+        "native_deps": [],
+        "pure_rattle": true
+      },
+      "blocker_refs": [],
+      "capabilities": {
+        "supported": [
+          "report-summary"
+        ],
+        "unsupported": []
+      },
+      "default_export": "report",
+      "demo_visible": true,
+      "dependencies": [],
+      "evidence_summary": {
+        "approved_for_use": false,
+        "assumptions_remaining": [
+          "Synthetic fixture only; not a real admission."
+        ],
+        "authorizes_publish": false,
+        "evidence_refs": [
+          "a7-mini-report-archive"
+        ],
+        "platforms_tested": [
+          "x86_64-linux"
+        ],
+        "proved_claims": [
+          "SYNTHETIC FIXTURE (0.1.0): public export `report` depends on private helpers included in evidence closure."
+        ],
+        "signed": false
+      },
+      "examples": [
+        {
+          "example_id": "demo-mini-report-0.1.0",
+          "expected_output_base64": null,
+          "expected_output_bytes_len": 11,
+          "expected_output_sha256": "7e1c1d79070641125e8d1d702fb62fe18ab0ae44457ca1866a5b6bbb6993c6cd",
+          "expected_stdout": "REPORT=222\n",
+          "export": "report",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "limitations": [
+            "SYNTHETIC FIXTURE only."
+          ],
+          "package_id": "demo/mini-report",
+          "pin_sha256": "a2ff1738c0f00fe54424f7e538e85581689a5ecdda9258376230d1d22927305c",
+          "run_mode": "synthetic-fixture",
+          "source_code": "use demo_mini_report::combined_report;\nfn main() { println!(\"REPORT={}\", combined_report(10)); }\n",
+          "synthetic": true,
+          "target_platform": "x86_64-linux",
+          "title": "SYNTHETIC multi-crate report checksum (0.1.0)",
+          "version": "0.1.0"
+        }
+      ],
+      "fixture": true,
+      "grounded_in_real_inputs": false,
+      "illustrative_review_level": null,
+      "implementations": [
+        {
+          "backend": "rattle-native-elf64",
+          "binary_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+          "build_rules_id": "rattle-bazel@3237c1496bb7/rules.bzl",
+          "checker_id": "antt@3237c1496bb7",
+          "classification": "reference",
+          "evidence_refs": [
+            "a7-mini-report-archive"
+          ],
+          "flags": [
+            "--repository_disable_download",
+            "--mode=bazel-libraries"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "inherited_from": null,
+          "project": "rattle",
+          "revision": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+          "stdlib_id": "rattle-std@3237c1496bb7",
+          "synthetic": false,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://github.com/anthropics/rattle",
+          "verdict_notes": {
+            "parse_build": "SYNTHETIC FIXTURE: multi-crate layout matching A7 exercise."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "pass",
+            "contract_check": "untested",
+            "parse_build": "pass",
+            "run": "pass"
+          }
+        },
+        {
+          "backend": "synthetic-llvm-ir",
+          "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+          "build_rules_id": "synth-rules@0.1.0",
+          "checker_id": null,
+          "classification": "independent",
+          "evidence_refs": [
+            "synthetic-alt-llvm"
+          ],
+          "flags": [
+            "--compile-only",
+            "--no-proofs"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "synth/rattle-alt-llvm@0.1.0-synth",
+          "inherited_from": null,
+          "project": "rattle-alt-llvm (SYNTHETIC FIXTURE)",
+          "revision": "0000000000000000000000000000000000000001",
+          "stdlib_id": "synth-alt-std@0.1.0",
+          "synthetic": true,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://example.invalid/synthetic/rattle-alt-llvm",
+          "verdict_notes": {
+            "behavioral_parity": "SYNTHETIC: output checksum differs from reference multi-crate build.",
+            "contract_check": "SYNTHETIC: checker_id is null; proof checking unavailable."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "fail",
+            "contract_check": "unsupported",
+            "parse_build": "pass",
+            "run": "pass"
+          }
+        }
+      ],
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "notice_files": [],
+        "review_bucket": "synthetic_fixture"
+      },
+      "limitations": [
+        "SYNTHETIC FIXTURE: not a real catalog package.",
+        "Private helpers (shared_fmt, csv_row, summary_line, unused_audit) are hidden from public imports but included in evidence closure."
+      ],
+      "listed": false,
+      "multi_crate": true,
+      "package_id": "demo/mini-report",
+      "private_helpers": [
+        {
+          "content_sha256": "d50a353ba28da7e0f6fff59b86ac7235c661ef966304f323be2669bed9125dfe",
+          "crate_name": "demo_shared_fmt",
+          "export": "private",
+          "name": "shared_fmt",
+          "source_root": "crates/shared_fmt/src/lib.rt",
+          "unused": false,
+          "used_by": [
+            "report"
+          ]
+        },
+        {
+          "content_sha256": "c268a5822f455dd183a11df0ae858c0f0507188b1061a0f8739aa7b330c5b776",
+          "crate_name": "demo_csv_row",
+          "export": "private",
+          "name": "csv_row",
+          "source_root": "crates/csv_row/src/lib.rt",
+          "unused": false,
+          "used_by": [
+            "report"
+          ]
+        },
+        {
+          "content_sha256": "0f7825faeada13649a8dacaa2131f9967d761537290658c4a02eb544a9101441",
+          "crate_name": "demo_summary_line",
+          "export": "private",
+          "name": "summary_line",
+          "source_root": "crates/summary_line/src/lib.rt",
+          "unused": false,
+          "used_by": [
+            "report"
+          ]
+        },
+        {
+          "content_sha256": "959ccd161c37f6d091bf9a8303fd0c007225013d28b7b0689e6c4df944d78060",
+          "crate_name": "demo_unused_audit",
+          "export": "private",
+          "name": "unused_audit",
+          "source_root": "crates/unused_audit/src/lib.rt",
+          "unused": true,
+          "used_by": []
+        }
+      ],
+      "public_exports": [
+        {
+          "api_symbols": [
+            "combined_report"
+          ],
+          "crate_name": "demo_mini_report",
+          "declared_targets": [
+            "x86_64-linux"
+          ],
+          "export": "public",
+          "name": "report",
+          "public_contract_digest": "87d43dfeec79e4a0a162ffe6eaf34bf46d8db19ef309de01742a9cab1a1a9022",
+          "source_root": "crates/report/src/lib.rt"
+        }
+      ],
+      "review_level": null,
+      "source_pin": {
+        "archive_sha256": "a2ff1738c0f00fe54424f7e538e85581689a5ecdda9258376230d1d22927305c",
+        "contract_items": 1,
+        "contract_lock_sha256": "87d43dfeec79e4a0a162ffe6eaf34bf46d8db19ef309de01742a9cab1a1a9022",
+        "contract_lock_status": "synthetic-fixture",
+        "human_approved_contract_digest": false,
+        "lockfile_sha256": "d2070e131bd3382eef9b33056b93a87be0be2d3e09694fd0121c2c99ae87b1ea",
+        "repository_url": "https://example.invalid/synthetic/demo-mini-report",
+        "revision": "1111111111111111111111111111111111111110",
+        "subdir": "demo/mini-report"
+      },
+      "summary": "SYNTHETIC FIXTURE: multi-crate report checksum with private helper crates.",
+      "synthetic": true,
+      "version": "0.1.0"
+    },
+    {
+      "admission_evidence_ref": null,
+      "admitted": false,
+      "attributes": {
+        "axiom_inventory": {
+          "package_axioms": [],
+          "scope": "synthetic_fixture_only",
+          "stdlib_exclusions": [],
+          "zero_axioms_claim": false
+        },
+        "experimental_features": [],
+        "maintainer": {
+          "consent_recorded": false,
+          "display": "SYNTHETIC FIXTURE (A7 multi-crate)"
+        },
+        "native_deps": [],
+        "pure_rattle": true
+      },
+      "blocker_refs": [],
+      "capabilities": {
+        "supported": [
+          "report-summary"
+        ],
+        "unsupported": []
+      },
+      "default_export": "report",
+      "demo_visible": true,
+      "dependencies": [],
+      "evidence_summary": {
+        "approved_for_use": false,
+        "assumptions_remaining": [
+          "Synthetic fixture only; not a real admission."
+        ],
+        "authorizes_publish": false,
+        "evidence_refs": [
+          "a7-mini-report-helper-edit"
+        ],
+        "platforms_tested": [
+          "x86_64-linux"
+        ],
+        "proved_claims": [
+          "SYNTHETIC FIXTURE (0.1.1): public export `report` depends on private helpers included in evidence closure."
+        ],
+        "signed": false
+      },
+      "examples": [
+        {
+          "example_id": "demo-mini-report-0.1.1",
+          "expected_output_base64": null,
+          "expected_output_bytes_len": 11,
+          "expected_output_sha256": "8b03b0f13630d0e896f0366faf6a76a449b268afd23c3ee7f7c8b8f63c1c6815",
+          "expected_stdout": "REPORT=224\n",
+          "export": "report",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "limitations": [
+            "SYNTHETIC FIXTURE only."
+          ],
+          "package_id": "demo/mini-report",
+          "pin_sha256": "fdfb039100000000000000000000000000000000000000000000000000000000",
+          "run_mode": "synthetic-fixture",
+          "source_code": "use demo_mini_report::combined_report;\nfn main() { println!(\"REPORT={}\", combined_report(10)); }\n",
+          "synthetic": true,
+          "target_platform": "x86_64-linux",
+          "title": "SYNTHETIC multi-crate report checksum (0.1.1)",
+          "version": "0.1.1"
+        }
+      ],
+      "fixture": true,
+      "grounded_in_real_inputs": false,
+      "illustrative_review_level": null,
+      "implementations": [
+        {
+          "backend": "rattle-native-elf64",
+          "binary_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+          "build_rules_id": "rattle-bazel@3237c1496bb7/rules.bzl",
+          "checker_id": "antt@3237c1496bb7",
+          "classification": "reference",
+          "evidence_refs": [
+            "a7-mini-report-archive"
+          ],
+          "flags": [
+            "--repository_disable_download",
+            "--mode=bazel-libraries"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "anthropics/rattle@3237c1496bb7",
+          "inherited_from": null,
+          "project": "rattle",
+          "revision": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+          "stdlib_id": "rattle-std@3237c1496bb7",
+          "synthetic": false,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://github.com/anthropics/rattle",
+          "verdict_notes": {
+            "parse_build": "SYNTHETIC FIXTURE: multi-crate layout matching A7 exercise."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "pass",
+            "contract_check": "untested",
+            "parse_build": "pass",
+            "run": "pass"
+          }
+        },
+        {
+          "backend": "synthetic-llvm-ir",
+          "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+          "build_rules_id": "synth-rules@0.1.0",
+          "checker_id": null,
+          "classification": "independent",
+          "evidence_refs": [
+            "synthetic-alt-llvm"
+          ],
+          "flags": [
+            "--compile-only",
+            "--no-proofs"
+          ],
+          "host_triple": "x86_64-linux",
+          "impl_id": "synth/rattle-alt-llvm@0.1.0-synth",
+          "inherited_from": null,
+          "project": "rattle-alt-llvm (SYNTHETIC FIXTURE)",
+          "revision": "0000000000000000000000000000000000000001",
+          "stdlib_id": "synth-alt-std@0.1.0",
+          "synthetic": true,
+          "target_triple": "x86_64-linux",
+          "upstream_url": "https://example.invalid/synthetic/rattle-alt-llvm",
+          "verdict_notes": {
+            "behavioral_parity": "SYNTHETIC: output checksum differs from reference multi-crate build.",
+            "contract_check": "SYNTHETIC: checker_id is null; proof checking unavailable."
+          },
+          "verdicts": {
+            "artifact_recheck": "untested",
+            "behavioral_parity": "fail",
+            "contract_check": "unsupported",
+            "parse_build": "pass",
+            "run": "pass"
+          }
+        }
+      ],
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "notice_files": [],
+        "review_bucket": "synthetic_fixture"
+      },
+      "limitations": [
+        "SYNTHETIC FIXTURE: not a real catalog package.",
+        "Private helpers (shared_fmt, csv_row, summary_line, unused_audit) are hidden from public imports but included in evidence closure."
+      ],
+      "listed": false,
+      "multi_crate": true,
+      "package_id": "demo/mini-report",
+      "private_helpers": [
+        {
+          "content_sha256": "da3da82227262bbcf876f9b20e8228397ba8c798c3213756e410ba67fcecee55",
+          "crate_name": "demo_shared_fmt",
+          "export": "private",
+          "name": "shared_fmt",
+          "source_root": "crates/shared_fmt/src/lib.rt",
+          "unused": false,
+          "used_by": [
+            "report"
+          ]
+        },
+        {
+          "content_sha256": "c268a5822f455dd183a11df0ae858c0f0507188b1061a0f8739aa7b330c5b776",
+          "crate_name": "demo_csv_row",
+          "export": "private",
+          "name": "csv_row",
+          "source_root": "crates/csv_row/src/lib.rt",
+          "unused": false,
+          "used_by": [
+            "report"
+          ]
+        },
+        {
+          "content_sha256": "0f7825faeada13649a8dacaa2131f9967d761537290658c4a02eb544a9101441",
+          "crate_name": "demo_summary_line",
+          "export": "private",
+          "name": "summary_line",
+          "source_root": "crates/summary_line/src/lib.rt",
+          "unused": false,
+          "used_by": [
+            "report"
+          ]
+        },
+        {
+          "content_sha256": "959ccd161c37f6d091bf9a8303fd0c007225013d28b7b0689e6c4df944d78060",
+          "crate_name": "demo_unused_audit",
+          "export": "private",
+          "name": "unused_audit",
+          "source_root": "crates/unused_audit/src/lib.rt",
+          "unused": true,
+          "used_by": []
+        }
+      ],
+      "public_exports": [
+        {
+          "api_symbols": [
+            "combined_report"
+          ],
+          "crate_name": "demo_mini_report",
+          "declared_targets": [
+            "x86_64-linux"
+          ],
+          "export": "public",
+          "name": "report",
+          "public_contract_digest": "87d43dfeec79e4a0a162ffe6eaf34bf46d8db19ef309de01742a9cab1a1a9022",
+          "source_root": "crates/report/src/lib.rt"
+        }
+      ],
+      "review_level": null,
+      "source_pin": {
+        "archive_sha256": "fdfb039100000000000000000000000000000000000000000000000000000000",
+        "contract_items": 1,
+        "contract_lock_sha256": "87d43dfeec79e4a0a162ffe6eaf34bf46d8db19ef309de01742a9cab1a1a9022",
+        "contract_lock_status": "synthetic-fixture",
+        "human_approved_contract_digest": false,
+        "lockfile_sha256": "c994998486b2d5e8c927a8fef2f13c6d74c9923a2914bcdeead9be6df2497280",
+        "repository_url": "https://example.invalid/synthetic/demo-mini-report",
+        "revision": "1111111111111111111111111111111111111111",
+        "subdir": "demo/mini-report"
+      },
+      "summary": "SYNTHETIC FIXTURE: multi-crate report checksum with private helper crates.",
+      "synthetic": true,
+      "version": "0.1.1"
+    }
+  ],
+  "reference_impl_id": "anthropics/rattle@3237c1496bb7",
+  "review_levels_allowed": [
+    "Listed",
+    "Tested",
+    "Proved"
+  ],
+  "schema": 1,
+  "snapshot_id": "z20-offline-v1",
+  "source_evidence": [
+    {
+      "evidence_id": "writer.json",
+      "path_label": "shed-admission-z20/writer.json",
+      "sha256": "1753a6efdef4386c57cebd662c993b984794836b4c39d5c06bb75589dac25fe3",
+      "synthetic": false
+    },
+    {
+      "evidence_id": "report.json",
+      "path_label": "shed-admission-z20/report.json",
+      "sha256": "221b4f65dc0564f6327be9a357a862a1181b692fc6516ec88f66a5824501c2fc",
+      "synthetic": false
+    },
+    {
+      "evidence_id": "all.json",
+      "path_label": "shed-admission-z20/all.json",
+      "sha256": "1e2db9e40729d4037cc57fb8c3e9599f9fee32a9bc0575d6732073aff93e5c35",
+      "synthetic": false
+    },
+    {
+      "evidence_id": "a7-mini-report-archive",
+      "path_label": "synthetic/a7-mini-report-baseline.shed.tar",
+      "sha256": "a2ff1738c0f00fe54424f7e538e85581689a5ecdda9258376230d1d22927305c",
+      "synthetic": true
+    }
+  ],
+  "synthetic_data_present": true
+}

@@ -16,16 +16,17 @@ use crate::archive::{build_canonical_tar, parse_canonical_tar};
 use crate::error::ShedError;
 use crate::graph::{resolve_plan, PlannedCrate};
 use crate::lockfile::{
-    compute_crate_evidence_key_sha256, compute_crate_tree_sha256, compute_source_tree_sha256,
-    crate_source_and_base_dir, expected_package_contract_status, expected_review_state,
-    parse_source_lock_toml, render_source_lock_toml,
-    select_primary_locked_crate, LockPolicySnapshot, LockToolchain, LockedCrate, LockedFileEntry,
-    LockedLegalFile, LockedPackage, SourceLock, LOCK_KIND, LOCK_SCHEMA_VERSION,
-    LOCK_SCHEMA_VERSION_V2,
+    compute_crate_evidence_key_sha256, compute_crate_tree_sha256_with_data,
+    compute_source_tree_sha256, crate_source_and_base_dir, effective_crate_data,
+    expected_package_contract_status, expected_review_state, parse_source_lock_toml,
+    render_source_lock_toml, select_primary_locked_crate, LockPolicySnapshot, LockToolchain,
+    LockedCrate, LockedFileEntry, LockedLegalFile, LockedPackage, SourceLock, LOCK_KIND,
+    LOCK_SCHEMA_VERSION, LOCK_SCHEMA_VERSION_V2,
 };
 use crate::manifest::{
     is_valid_bazel_version, is_valid_commit_sha, parse_archived_package_manifest,
-    ContractLockStatus, CrateExportPolicy, LoadedWorkspace, PackageKind, PackageManifest,
+    validate_data_file_path, ContractLockStatus, CrateExportPolicy, LoadedWorkspace, PackageKind,
+    PackageManifest,
 };
 use crate::paths::{check_symlink_containment, normalize_relative_path, segments_to_posix};
 use crate::sha256::sha256_hex;
@@ -469,6 +470,7 @@ fn build_workspace_bundle(
         p.is_multi_crate()
             || p.schema != 1
             || p.dependencies.values().any(|d| !d.exports.is_empty())
+            || !p.all_declared_data_files().is_empty()
     });
     let lock_schema = if needs_v2 {
         LOCK_SCHEMA_VERSION_V2
@@ -561,6 +563,19 @@ fn build_workspace_bundle(
                 })
                 .collect();
 
+            let declared_data_set: BTreeSet<String> =
+                pkg.all_declared_data_files().into_iter().collect();
+            let data_files: Vec<LockedFileEntry> = files
+                .iter()
+                .filter(|f| declared_data_set.contains(&f.path))
+                .cloned()
+                .collect();
+            let all_crate_data: BTreeSet<String> = pkg
+                .crates
+                .iter()
+                .flat_map(|c| c.data.iter().cloned())
+                .collect();
+
             let mut sorted_crates: Vec<&_> = pkg.crates.iter().collect();
             sorted_crates.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -580,12 +595,19 @@ fn build_workspace_bundle(
                 } else {
                     None
                 };
-                let crate_tree_sha256 =
-                    compute_crate_tree_sha256(&files, &krate.source_root, ct_lock.as_deref());
+                let eff_data = effective_crate_data(&data_files, &all_crate_data, &krate.data);
+                let crate_tree_sha256 = compute_crate_tree_sha256_with_data(
+                    &files,
+                    &krate.source_root,
+                    ct_lock.as_deref(),
+                    &eff_data,
+                );
                 let mut deps = krate.deps.clone();
                 deps.sort();
                 let mut external_deps = pc.external_deps.clone();
                 external_deps.sort();
+                let mut crate_data = krate.data.clone();
+                crate_data.sort();
                 let evidence_key_sha256 = compute_crate_evidence_key_sha256(
                     &crate_tree_sha256,
                     &krate.name,
@@ -611,6 +633,7 @@ fn build_workspace_bundle(
                     const_eval: krate.const_eval,
                     deps,
                     external_deps,
+                    data: crate_data,
                     crate_tree_sha256,
                     contract_status: ct_status,
                     contract_approved: ct_approved,
@@ -648,6 +671,7 @@ fn build_workspace_bundle(
                 manifest_sha256,
                 file_count: files.len() as u64,
                 legal_files,
+                data_files,
                 contract_status: pkg_contract_status,
                 contract_approved: pkg_contract_approved,
                 review_state,
@@ -686,6 +710,7 @@ fn build_workspace_bundle(
                 manifest_sha256,
                 file_count: files.len() as u64,
                 legal_files: Vec::new(),
+                data_files: Vec::new(),
                 contract_status,
                 contract_approved,
                 review_state,
@@ -794,6 +819,27 @@ pub fn collect_package_sources(
             path: child_path.display().to_string(),
             message: e.to_string(),
         })?;
+        if name == "data" && pkg.data.is_empty() {
+            if meta.file_type().is_symlink() {
+                return Err(ShedError::SymlinkNotAllowed {
+                    package_id: pkg.id.clone(),
+                    path: "data".to_string(),
+                });
+            }
+            let kind_label = if meta.file_type().is_dir() {
+                "directory 'data/'"
+            } else {
+                "file 'data'"
+            };
+            return Err(ShedError::UnexpectedSourceFile {
+                package_id: pkg.id.clone(),
+                path: "data".to_string(),
+                reason: format!(
+                    "undeclared {} would be omitted from archive; declare static data files under a dedicated subdirectory in schema = 2 package.data or add 'data' to package.exclude",
+                    kind_label
+                ),
+            });
+        }
         if meta.file_type().is_dir() {
             if child_path.join("BUILD.bazel").exists() || child_path.join("Shed.toml").exists() {
                 return Err(ShedError::UndeclaredSubpackage {
@@ -906,10 +952,15 @@ pub fn collect_package_sources(
         });
     }
     if !pkg.source_root.ends_with(".rt") {
+        let reason = if pkg.kind == PackageKind::RustDialect && pkg.source_root.ends_with(".rs") {
+            "unsupported rust-dialect '.rs' source root (pure packaging requires '.rt' Rattle sources; '.rs' files are never renamed to '.rt')"
+        } else {
+            "source_root must be a '.rt' Rattle source file"
+        };
         return Err(ShedError::UnexpectedSourceFile {
             package_id: pkg.id.clone(),
             path: pkg.source_root.clone(),
-            reason: "source_root must be a '.rt' Rattle source file".to_string(),
+            reason: reason.to_string(),
         });
     }
     // Check source_root itself is a regular non-symlink file.
@@ -956,6 +1007,10 @@ pub fn collect_package_sources(
     }
 
     legal::collect(pkg, &mut files)?;
+    if !pkg.data.is_empty() {
+        collect_declared_data_files(pkg, &mut files)?;
+        verify_no_undeclared_data_siblings(pkg, &files)?;
+    }
     Ok(files)
 }
 
@@ -1105,10 +1160,15 @@ fn collect_multi_crate_package_sources(
             });
         }
         if !krate.source_root.ends_with(".rt") {
+            let reason = if krate.kind == PackageKind::RustDialect && krate.source_root.ends_with(".rs") {
+                "unsupported rust-dialect '.rs' source root (pure packaging requires '.rt' Rattle sources; '.rs' files are never renamed to '.rt')"
+            } else {
+                "source_root must be a '.rt' Rattle source file"
+            };
             return Err(ShedError::UnexpectedSourceFile {
                 package_id: label,
                 path: krate.source_root.clone(),
-                reason: "source_root must be a '.rt' Rattle source file".to_string(),
+                reason: reason.to_string(),
             });
         }
         let _ = read_regular_no_symlink(&pkg.abs_dir, &krate.source_root, &label)?;
@@ -1176,13 +1236,143 @@ fn collect_multi_crate_package_sources(
         }
     }
 
-    // 3. License and notice texts (via shared strict legal collector).
+    // 3. Explicit declared static data files (validated, symlink-checked, non-code).
+    collect_declared_data_files(pkg, &mut files)?;
+
+    // 4. License and notice texts (via shared strict legal collector).
     legal::collect(pkg, &mut files)?;
 
-    // 4. Reject symlinks and undeclared files/subpackages anywhere in the unexcluded package tree.
-    verify_no_undeclared_files(&pkg.abs_dir, &[], &pkg.exclude, &pkg.id, &files)?;
+    // 5. Reject symlinks and undeclared files/subpackages anywhere in declared data roots or the
+    //    unexcluded package tree.
+    verify_no_undeclared_data_siblings(pkg, &files)?;
+    verify_no_undeclared_files(
+        &pkg.abs_dir,
+        &[],
+        &pkg.exclude,
+        &pkg.id,
+        &files,
+        "undeclared file outside any declared crate's owned tree (declare crate or add to package.exclude)",
+    )?;
 
     Ok(files)
+}
+
+fn collect_declared_data_files(
+    pkg: &PackageManifest,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), ShedError> {
+    for rel in pkg.all_declared_data_files() {
+        let _ = validate_data_file_path(&rel, &pkg.manifest_rel_path, "package", "data")?;
+        if is_path_excluded(&rel, &pkg.exclude) {
+            return Err(ShedError::ExcludedRequiredFile {
+                package_id: pkg.id.clone(),
+                field: "data",
+                path: rel,
+            });
+        }
+        if files.contains_key(&rel) {
+            return Err(ShedError::UnexpectedSourceFile {
+                package_id: pkg.id.clone(),
+                path: rel,
+                reason: "declared data file collides with manifest, lock, source, or legal file"
+                    .to_string(),
+            });
+        }
+        let bytes = read_regular_no_symlink(&pkg.abs_dir, &rel, &pkg.id)?;
+        files.insert(rel, bytes);
+    }
+    Ok(())
+}
+
+/// Compute the set of declared static data root directories for a package:
+/// - For a crate-owned data file under `<crate_base>/<subdir>/...`, the root is
+///   `<crate_base>/<subdir>` (e.g. `crates/helper/tables`).
+/// - For a package-level data file `<top_dir>/...`, the root is `<top_dir>` (e.g. `tables`).
+/// - Always includes `"data"` if it exists on disk and is not in `package.exclude`.
+fn declared_data_root_dirs(pkg: &PackageManifest) -> BTreeSet<String> {
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+
+    for p in &pkg.data {
+        if let Some((top, _)) = p.split_once('/') {
+            roots.insert(top.to_string());
+        }
+    }
+
+    for krate in &pkg.crates {
+        let (_, base_dir) = crate_source_and_base_dir(&krate.source_root);
+        let base_prefix = if base_dir.is_empty() {
+            None
+        } else {
+            Some(format!("{}/", base_dir))
+        };
+        for p in &krate.data {
+            if let Some(ref prefix) = base_prefix {
+                if let Some(rest) = p.strip_prefix(prefix) {
+                    if let Some((sub, _)) = rest.split_once('/') {
+                        roots.insert(format!("{}/{}", base_dir, sub));
+                    } else {
+                        roots.insert(base_dir.clone());
+                    }
+                    continue;
+                }
+            }
+            if let Some((top, _)) = p.split_once('/') {
+                roots.insert(top.to_string());
+            }
+        }
+    }
+
+    if !is_path_excluded("data", &pkg.exclude)
+        && fs::symlink_metadata(pkg.abs_dir.join("data")).is_ok()
+    {
+        roots.insert("data".to_string());
+    }
+
+    roots
+}
+
+/// Ensure every entry under every declared static data root directory (and `data/` if present and
+/// not excluded) is explicitly declared or excluded so adjacent tables can never be silently
+/// omitted during `pack` or `publish --dry-run`.
+fn verify_no_undeclared_data_siblings(
+    pkg: &PackageManifest,
+    collected: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), ShedError> {
+    for root_rel in declared_data_root_dirs(pkg) {
+        if is_path_excluded(&root_rel, &pkg.exclude) {
+            continue;
+        }
+        let root_abs = pkg.abs_dir.join(&root_rel);
+        if let Ok(meta) = fs::symlink_metadata(&root_abs) {
+            if meta.file_type().is_symlink() {
+                return Err(ShedError::SymlinkNotAllowed {
+                    package_id: pkg.id.clone(),
+                    path: root_rel,
+                });
+            }
+            if meta.file_type().is_dir() {
+                let prefix: Vec<String> = root_rel.split('/').map(str::to_string).collect();
+                verify_no_undeclared_files(
+                    &pkg.abs_dir,
+                    &prefix,
+                    &pkg.exclude,
+                    &pkg.id,
+                    collected,
+                    "undeclared file in data directory (declare it in package/crate data or add it to package.exclude)",
+                )?;
+            } else {
+                return Err(ShedError::UnexpectedSourceFile {
+                    package_id: pkg.id.clone(),
+                    path: root_rel.clone(),
+                    reason: format!(
+                        "undeclared file '{}' would be omitted from archive; declare static data files under a dedicated subdirectory in schema = 2 package.data or add '{}' to package.exclude",
+                        root_rel, root_rel
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_flat_crate_dir(
@@ -1278,6 +1468,7 @@ fn verify_no_undeclared_files(
     exclude: &[String],
     package_id: &str,
     collected: &BTreeMap<String, Vec<u8>>,
+    reason_hint: &str,
 ) -> Result<(), ShedError> {
     let mut cur = pkg_abs.to_path_buf();
     for seg in prefix {
@@ -1331,13 +1522,20 @@ fn verify_no_undeclared_files(
                     subpackage: child_rel,
                 });
             }
-            verify_no_undeclared_files(pkg_abs, &child_segs, exclude, package_id, collected)?;
+            verify_no_undeclared_files(
+                pkg_abs,
+                &child_segs,
+                exclude,
+                package_id,
+                collected,
+                reason_hint,
+            )?;
         } else if meta.file_type().is_file() {
             if !collected.contains_key(&child_rel) {
                 return Err(ShedError::UnexpectedSourceFile {
                     package_id: package_id.to_string(),
                     path: child_rel,
-                    reason: "undeclared file outside any declared crate's owned tree (declare crate or add to package.exclude)".to_string(),
+                    reason: reason_hint.to_string(),
                 });
             }
         } else {
@@ -1926,6 +2124,11 @@ fn verify_manifest_matches_locked_v2(
     if manifest.default_export != locked.default_export {
         return Err(mismatch("package.default_export"));
     }
+    let manifest_data = manifest.all_declared_data_files();
+    let locked_data: Vec<String> = locked.data_files.iter().map(|d| d.path.clone()).collect();
+    if manifest_data != locked_data {
+        return Err(mismatch("data_files"));
+    }
 
     let manifest_deps: Vec<String> = manifest.dependencies.keys().cloned().collect();
     if manifest_deps != locked.dependencies {
@@ -1990,6 +2193,11 @@ fn verify_manifest_matches_locked_v2(
         m_deps.sort();
         if m_deps != lc.deps {
             return Err(crate_mismatch("deps"));
+        }
+        let mut m_data = mc.data.clone();
+        m_data.sort();
+        if m_data != lc.data {
+            return Err(crate_mismatch("data"));
         }
 
         // Resolve manifest external_deps against locked packages and compare canonically.
@@ -2401,6 +2609,14 @@ fn describe_lock_drift(existing: &SourceLock, expected: &SourceLock) -> String {
         );
     }
     for (a, b) in existing.packages.iter().zip(expected.packages.iter()) {
+        if a.data_files != b.data_files {
+            return format!(
+                "package '{}' data_files drifted (lock has {} entries vs workspace {})",
+                b.id,
+                a.data_files.len(),
+                b.data_files.len()
+            );
+        }
         if a != b {
             return format!(
                 "package '{}' drifted (archive_sha256 lock={} vs workspace={}, source_tree_sha256 lock={} vs workspace={})",

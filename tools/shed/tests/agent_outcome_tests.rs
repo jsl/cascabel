@@ -1431,8 +1431,53 @@ items = 1
         "{p_stdout}"
     );
     assert!(
+        p_stdout.contains("\"local_deps\": [\"helper\"]"),
+        "{p_stdout}"
+    );
+    assert!(
+        p_stdout.contains("\"resolved_deps\": [\"demo/bundle#helper\"]"),
+        "{p_stdout}"
+    );
+    assert!(
+        !p_stdout.contains("\"deps\":"),
+        "crates[] in json-v2 must use local_deps, not deps: {p_stdout}"
+    );
+    assert!(
         p_stdout.contains("\"approved_for_use\": false"),
         "{p_stdout}"
+    );
+
+    // Confirm `plan --format json` (v2) and `plan --format json-v2` agree on dependency field names.
+    let plan_json_out = run_shed(&[
+        "plan",
+        "--manifest-path",
+        tmp.manifest().to_str().unwrap(),
+        "--root",
+        "demo/app",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(plan_json_out.status.code(), Some(0));
+    assert!(plan_json_out.stderr.is_empty());
+    let pj_stdout = String::from_utf8(plan_json_out.stdout).unwrap();
+    assert!(pj_stdout.contains("\"schema\": 2"), "{pj_stdout}");
+    for expected_key in [
+        "\"local_deps\": [\"helper\"]",
+        "\"external_deps\": [\"demo/bundle#api\"]",
+        "\"resolved_deps\": [\"demo/bundle#helper\"]",
+    ] {
+        assert!(
+            pj_stdout.contains(expected_key),
+            "plan --format json missing {expected_key}: {pj_stdout}"
+        );
+        assert!(
+            p_stdout.contains(expected_key),
+            "plan --format json-v2 missing {expected_key}: {p_stdout}"
+        );
+    }
+    assert!(
+        !pj_stdout.contains("\"deps\":"),
+        "crates[] in plan --format json (v2) must use local_deps, not deps: {pj_stdout}"
     );
 
     let verify_out = run_shed(&[

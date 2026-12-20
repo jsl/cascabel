@@ -31,6 +31,7 @@ fn usage() -> &'static str {
   shed pack [--manifest-path <path>] [--root <publisher/name>]... --out-dir <dir> [--lockfile <path>] [--format text|toml|json]
   shed lock [--manifest-path <path>] [--root <publisher/name>]... --pack-dir <dir> --lockfile <path> [--check] [--format text|toml|json]
   shed sync --locked --lockfile <path> --pack-dir <dir> [--stage-dir <dir>] [--check] [--expected-rattle <sha>] [--expected-bazel <ver>] [--require-approved-contracts] [--format text|toml|json]
+  shed catalog <search|inspect|example|evidence|compare|plan|explain|corpus|export-snapshot> [options]
   shed --help
 
 M0/M1 offline local-only CLI. init writes a new four-field Shed.toml and never overwrites; publish only previews (--dry-run). Plain verify is preflight only; verify --bazel runs locked offline Bazel verification without authorizing publication."
@@ -45,6 +46,10 @@ fn main() {
 
     let subcommand = args[0].as_str();
     let rest = &args[1..];
+
+    if subcommand == "catalog" {
+        run_catalog(rest);
+    }
 
     let mut manifest_path = PathBuf::from("Shed.toml");
     let mut manifest_path_set = false;
@@ -484,4 +489,381 @@ Listing requires maintainer consent, license and build checks, review and human 
             process::exit(1);
         }
     }
+}
+
+fn run_catalog(args: &[String]) -> ! {
+    use shed::catalog::{
+        evaluate_compatibility_corpus, query_compare, query_evidence, query_example, query_explain,
+        query_inspect, query_plan, query_search, render_corpus_json, render_corpus_text,
+        render_query_response_json, render_query_response_text, render_snapshot_json,
+        CompareEndpoint, CompareQuery, EvidenceQuery, ExampleQuery, ExplainQuery, InspectQuery,
+        PlanQuery, QueryOutcome, SearchQuery,
+    };
+    use shed::catalog_fixtures::builtin_catalog_snapshot;
+
+    let catalog_usage = "shed catalog — offline read-only catalog query CLI (fixture-demo mode)\n\n\
+Operates on the built-in fixture-demo snapshot (admitted=false, admission_authoritative=false).\n\
+Synthetic packages and implementations are omitted by default; pass --include-synthetic to opt in.\n\n\
+SUBCOMMANDS:\n\
+  search           Search demo-visible packages by query, capability, target, or implementation\n\
+  inspect          Inspect metadata, source pins, exports, and verdicts for a package release\n\
+  example          Fetch a checked consumer example for a public export\n\
+  evidence         Inspect claims, assumptions, axiom inventory, verdicts, and helper closure\n\
+  compare          Diff two releases (helper invalidation) or two implementations\n\
+  plan             Compute a strict read-only dependency and build plan (allow_candidates=false)\n\
+  explain          Explain why a package is blocked, untested, or divergent\n\
+  corpus           Run the 18-case compatibility corpus against the built-in snapshot\n\
+  export-snapshot  Print the canonical built-in fixture-demo snapshot JSON\n\n\
+Run `shed catalog <subcommand> --help` for flags and examples.";
+
+    let subcommand_help = |name: &str| -> Option<&'static str> {
+        match name {
+            "search" => Some(
+                "Usage: shed catalog search [--capability <cap>] [--query <text>] [--target <triple>] [--impl <id>] [--include-synthetic] [--limit <n>] [--cursor <c>] [--format json|text]\n\
+Search visible catalog packages. Synthetic records are omitted unless --include-synthetic is set.\n\
+Example: shed catalog search --capability csv-export --target x86_64-linux --format json",
+            ),
+            "inspect" => Some(
+                "Usage: shed catalog inspect --package <id> [--version <ver>] [--include-synthetic] [--format json|text]\n\
+Inspect metadata, source pins, public exports, limitations, and verdicts for a package release.\n\
+Example: shed catalog inspect --package shed/csv --format json",
+            ),
+            "example" => Some(
+                "Usage: shed catalog example --package <id> [--version <ver>] [--export <name>] [--include-synthetic] [--format json|text]\n\
+Fetch a checked consumer example for a public export (private helpers are refused).\n\
+Example: shed catalog example --package shed/csv --export csv --format json",
+            ),
+            "evidence" => Some(
+                "Usage: shed catalog evidence --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
+Inspect claims, assumptions, axiom inventory, per-(impl, target) verdicts, and private helper closure.\n\
+Example: shed catalog evidence --package shed/money --target x86_64-linux --format json",
+            ),
+            "compare" => Some(
+                "Usage:\n\
+  shed catalog compare --package <id> --from <ver> --to <ver> [--include-synthetic] [--format json|text]\n\
+  shed catalog compare --package <id> --impl-a <id> --impl-b <id> [--package-b <id>] [--version <ver>] [--target <triple>] [--include-synthetic] [--format json|text]\n\
+Compare two releases (including private helper invalidation) or two implementations.\n\
+Example: shed catalog compare --package demo/mini-report --from 0.1.0 --to 0.1.1 --include-synthetic",
+            ),
+            "plan" => Some(
+                "Usage: shed catalog plan --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
+Compute a strict read-only dependency and build plan (allow_candidates=false).\n\
+Example: shed catalog plan --package shed/xlsx --format json",
+            ),
+            "explain" => Some(
+                "Usage: shed catalog explain --package <id> [--version <ver>] [--target <triple>] [--impl <id>] [--include-synthetic] [--format json|text]\n\
+Explain why a package is blocked, missing evidence, missing a checker, or divergent.\n\
+Example: shed catalog explain --package shed/xlsx --format json",
+            ),
+            "corpus" => Some(
+                "Usage: shed catalog corpus [--format json|text]\n\
+Evaluate the 18-case compatibility corpus against the built-in fixture-demo snapshot.\n\
+Example: shed catalog corpus --format json",
+            ),
+            "export-snapshot" => Some(
+                "Usage: shed catalog export-snapshot\n\
+Emit the canonical built-in fixture-demo snapshot JSON (not a public-deployed projection).\n\
+Example: shed catalog export-snapshot > catalog-snapshot.demo.json",
+            ),
+            _ => None,
+        }
+    };
+
+    let Some(op) = args.first().map(|s| s.as_str()) else {
+        eprintln!("error: missing catalog subcommand\n\n{}", catalog_usage);
+        process::exit(2);
+    };
+    if matches!(op, "--help" | "-h" | "help") {
+        println!("{}", catalog_usage);
+        process::exit(0);
+    }
+
+    let snapshot = builtin_catalog_snapshot();
+    if let Err(err) = snapshot.validate() {
+        eprintln!("error: invalid built-in catalog snapshot: {}", err);
+        process::exit(1);
+    }
+
+    if op == "export-snapshot" {
+        if args.len() > 1 {
+            if matches!(args[1].as_str(), "--help" | "-h") {
+                println!("{}", subcommand_help("export-snapshot").unwrap());
+                process::exit(0);
+            }
+            eprintln!(
+                "error: export-snapshot takes no arguments\n\n{}",
+                subcommand_help("export-snapshot").unwrap()
+            );
+            process::exit(2);
+        }
+        print!("{}", render_snapshot_json(&snapshot));
+        process::exit(0);
+    }
+
+    let mut fmt = "json".to_string();
+    let mut query: Option<String> = None;
+    let mut capability: Option<String> = None;
+    let mut target: Option<String> = None;
+    let mut impl_id: Option<String> = None;
+    let mut include_synthetic = false;
+    let mut limit: Option<usize> = None;
+    let mut cursor: Option<String> = None;
+    let mut package_id: Option<String> = None;
+    let mut package_b: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut export_name: Option<String> = None;
+    let mut from_ver: Option<String> = None;
+    let mut to_ver: Option<String> = None;
+    let mut impl_a: Option<String> = None;
+    let mut impl_b: Option<String> = None;
+
+    let rest = &args[1..];
+    let mut i = 0usize;
+    while i < rest.len() {
+        let take_val = |flag: &str, idx: usize| -> String {
+            let Some(v) = rest.get(idx + 1) else {
+                eprintln!("error: {} requires a value", flag);
+                process::exit(2);
+            };
+            v.clone()
+        };
+        match rest[i].as_str() {
+            "--help" | "-h" => {
+                println!("{}", subcommand_help(op).unwrap_or(catalog_usage));
+                process::exit(0);
+            }
+            "--format" => {
+                let v = take_val("--format", i);
+                if v != "json" && v != "text" {
+                    eprintln!("error: catalog --format must be 'json' or 'text'");
+                    process::exit(2);
+                }
+                fmt = v;
+                i += 2;
+            }
+            "--query" => {
+                query = Some(take_val("--query", i));
+                i += 2;
+            }
+            "--capability" => {
+                capability = Some(take_val("--capability", i));
+                i += 2;
+            }
+            "--target" => {
+                target = Some(take_val("--target", i));
+                i += 2;
+            }
+            "--impl" => {
+                impl_id = Some(take_val("--impl", i));
+                i += 2;
+            }
+            "--include-synthetic" => {
+                include_synthetic = true;
+                i += 1;
+            }
+            "--limit" => {
+                let raw = take_val("--limit", i);
+                match raw.parse::<usize>() {
+                    Ok(n) if n > 0 => limit = Some(n),
+                    _ => {
+                        eprintln!("error: --limit must be a positive integer");
+                        process::exit(2);
+                    }
+                }
+                i += 2;
+            }
+            "--cursor" => {
+                cursor = Some(take_val("--cursor", i));
+                i += 2;
+            }
+            "--package" => {
+                package_id = Some(take_val("--package", i));
+                i += 2;
+            }
+            "--package-b" => {
+                package_b = Some(take_val("--package-b", i));
+                i += 2;
+            }
+            "--version" => {
+                version = Some(take_val("--version", i));
+                i += 2;
+            }
+            "--export" => {
+                export_name = Some(take_val("--export", i));
+                i += 2;
+            }
+            "--from" => {
+                from_ver = Some(take_val("--from", i));
+                i += 2;
+            }
+            "--to" => {
+                to_ver = Some(take_val("--to", i));
+                i += 2;
+            }
+            "--impl-a" => {
+                impl_a = Some(take_val("--impl-a", i));
+                i += 2;
+            }
+            "--impl-b" => {
+                impl_b = Some(take_val("--impl-b", i));
+                i += 2;
+            }
+            other => {
+                eprintln!("error: unknown catalog argument '{}'\n\n{}", other, catalog_usage);
+                process::exit(2);
+            }
+        }
+    }
+
+    if op == "corpus" {
+        let report = evaluate_compatibility_corpus(&snapshot);
+        if fmt == "text" {
+            print!("{}", render_corpus_text(&report));
+        } else {
+            print!("{}", render_corpus_json(&report));
+        }
+        process::exit(if report.all_passed { 0 } else { 1 });
+    }
+
+    let resp = match op {
+        "search" => query_search(
+            &snapshot,
+            &SearchQuery {
+                query,
+                capability,
+                target_platform: target,
+                impl_id,
+                include_synthetic,
+                limit,
+                cursor,
+            },
+        ),
+        "inspect" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog inspect requires --package <id>");
+                process::exit(2);
+            };
+            query_inspect(
+                &snapshot,
+                &InspectQuery {
+                    package_id: pkg,
+                    version,
+                    include_synthetic,
+                },
+            )
+        }
+        "example" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog example requires --package <id>");
+                process::exit(2);
+            };
+            query_example(
+                &snapshot,
+                &ExampleQuery {
+                    package_id: pkg,
+                    version,
+                    export: export_name,
+                    include_synthetic,
+                },
+            )
+        }
+        "evidence" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog evidence requires --package <id>");
+                process::exit(2);
+            };
+            query_evidence(
+                &snapshot,
+                &EvidenceQuery {
+                    package_id: pkg,
+                    version,
+                    impl_id,
+                    target_platform: target,
+                    include_synthetic,
+                },
+            )
+        }
+        "compare" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog compare requires --package <id>");
+                process::exit(2);
+            };
+            let req = if let (Some(fv), Some(tv)) = (from_ver.clone(), to_ver.clone()) {
+                CompareQuery::VersionDiff {
+                    package_id: pkg,
+                    from_version: fv,
+                    to_version: tv,
+                    include_synthetic,
+                }
+            } else if from_ver.is_some() || to_ver.is_some() {
+                eprintln!("error: catalog compare version diff requires both --from and --to");
+                process::exit(2);
+            } else {
+                CompareQuery::ImplDiff {
+                    left: CompareEndpoint {
+                        package_id: pkg.clone(),
+                        version: version.clone(),
+                        impl_id: impl_a.or_else(|| impl_id.clone()),
+                        target_platform: target.clone(),
+                    },
+                    right: CompareEndpoint {
+                        package_id: package_b.unwrap_or(pkg),
+                        version,
+                        impl_id: impl_b,
+                        target_platform: target,
+                    },
+                    include_synthetic,
+                }
+            };
+            query_compare(&snapshot, &req)
+        }
+        "plan" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog plan requires --package <id>");
+                process::exit(2);
+            };
+            query_plan(
+                &snapshot,
+                &PlanQuery {
+                    package_id: pkg,
+                    version,
+                    target_platform: target,
+                    impl_id,
+                    include_synthetic,
+                },
+            )
+        }
+        "explain" => {
+            let Some(pkg) = package_id else {
+                eprintln!("error: catalog explain requires --package <id>");
+                process::exit(2);
+            };
+            query_explain(
+                &snapshot,
+                &ExplainQuery {
+                    package_id: pkg,
+                    version,
+                    target_platform: target,
+                    impl_id,
+                    include_synthetic,
+                },
+            )
+        }
+        other => {
+            eprintln!("error: unknown catalog subcommand '{}'\n\n{}", other, catalog_usage);
+            process::exit(2);
+        }
+    };
+
+    if fmt == "text" {
+        print!("{}", render_query_response_text(&resp));
+    } else {
+        print!("{}", render_query_response_json(&resp));
+    }
+    let code = match resp.outcome {
+        QueryOutcome::Ok | QueryOutcome::NoMatch if resp.ok => 0,
+        QueryOutcome::InvalidRequest => 2,
+        _ => 1,
+    };
+    process::exit(code);
 }

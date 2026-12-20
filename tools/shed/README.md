@@ -392,6 +392,37 @@ The JSON report records the source lock, compiler and tested binary digests.
 Publication requires a separate review. The report is unsigned and does not
 enumerate upstream proof exclusions. Plain `shed verify` remains a preflight.
 
+## Local catalog demo (`shed catalog`)
+
+`shed catalog` queries a built-in, offline catalog snapshot to demonstrate search,
+inspection, evidence lookup, comparisons, planning, and explanations without
+network access:
+
+```sh
+shed catalog search --query csv --format text
+shed catalog inspect --package shed/csv --format json
+shed catalog example --package shed/csv --format text
+shed catalog evidence --package shed/csv --format json
+shed catalog compare --package shed/csv --from 0.1.0 --to 0.1.0 --format text
+shed catalog plan --package shed/csv --format json
+shed catalog explain --package shed/csv --format text
+shed catalog corpus --format text
+```
+
+Fixture-demo mode vs. public deployed catalogs:
+
+- The built-in snapshot runs strictly in local `fixture-demo` mode
+  (`admitted: false`, `illustrative_review_level`, `consent_recorded: false`)
+  grounded in local repository evidence. It is **not** a live public registry,
+  package admission decision, or record of maintainer consent.
+- Ordinary queries omit synthetic records by default
+  (`include_synthetic: false`). Pass `--include-synthetic` explicitly when
+  trying synthetic multi-implementation or multi-crate fixtures (for example,
+  `shed catalog search --include-synthetic --format json`).
+- For the local stateless Streamable HTTP MCP prototype (`shed-mcp --demo` vs.
+  fail-closed `shed-mcp --mode public --snapshot ...`), see
+  [tools/shed-mcp/README.md](../shed-mcp/README.md).
+
 ## Commands
 
 ```sh

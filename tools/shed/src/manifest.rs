@@ -203,6 +203,7 @@ pub struct CrateSpec {
     pub const_eval: bool,
     pub deps: Vec<String>,
     pub external_deps: Vec<ExternalCrateRef>,
+    pub data: Vec<String>,
     pub contracts: Option<ContractsSpec>,
 }
 
@@ -234,6 +235,7 @@ pub struct PackageManifest {
     pub bazel_target: String,
     pub rattle_std: bool,
     pub exclude: Vec<String>,
+    pub data: Vec<String>,
     pub contracts: Option<ContractsSpec>,
     pub dependencies: BTreeMap<String, DependencySpec>,
     pub multi_crate: bool,
@@ -251,6 +253,19 @@ pub struct PackageManifest {
 impl PackageManifest {
     pub fn is_multi_crate(&self) -> bool {
         self.multi_crate
+    }
+
+    pub fn all_declared_data_files(&self) -> Vec<String> {
+        let mut all = BTreeSet::new();
+        for p in &self.data {
+            all.insert(p.clone());
+        }
+        for c in &self.crates {
+            for p in &c.data {
+                all.insert(p.clone());
+            }
+        }
+        all.into_iter().collect()
     }
 
     pub fn crate_owner_label(&self, krate: &CrateSpec) -> String {
@@ -657,10 +672,19 @@ fn parse_package_sections(
             "bazel_target",
             "rattle_std",
             "exclude",
+            "data",
         ],
         manifest_display,
         "package",
     )?;
+    if pkg_table.contains_key("data") && schema != 2 {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: "package".to_string(),
+            field: "data".to_string(),
+            message: "package.data requires schema = 2".to_string(),
+        });
+    }
 
     let id = require_str(pkg_table, "id", manifest_display, "package")?;
     validate_package_id(id, manifest_display)?;
@@ -722,6 +746,7 @@ fn parse_package_sections(
     };
 
     let mut exclude_set = BTreeSet::new();
+    let mut exclude_segs_list: Vec<Vec<String>> = Vec::new();
     if let Some(exc_val) = pkg_table.get("exclude") {
         let exc_arr = expect_array(exc_val, "exclude", manifest_display, "package")?;
         for item in exc_arr {
@@ -743,8 +768,18 @@ fn parse_package_sections(
                 "package",
             )?;
             exclude_set.insert(segments_to_posix(&exc_segs));
+            exclude_segs_list.push(exc_segs);
         }
     }
+
+    let data = parse_data_list(
+        pkg_table.get("data"),
+        id,
+        Some(&abs_dir),
+        &exclude_segs_list,
+        manifest_display,
+        "package",
+    )?;
 
     let contracts = match table.get("contracts") {
         Some(v) => {
@@ -753,6 +788,20 @@ fn parse_package_sections(
         }
         None => None,
     };
+
+    for d in &data {
+        if d == &source_root || contracts.as_ref().and_then(|c| c.lock.as_deref()) == Some(d.as_str()) {
+            return Err(ShedError::InvalidFieldValue {
+                path: manifest_display.to_string(),
+                section: "package".to_string(),
+                field: "data".to_string(),
+                message: format!(
+                    "data file '{}' collides with package source_root or contracts.lock",
+                    d
+                ),
+            });
+        }
+    }
 
     let dependencies = match table.get("dependencies") {
         Some(v) => {
@@ -779,6 +828,7 @@ fn parse_package_sections(
         const_eval: false,
         deps: Vec::new(),
         external_deps: single_external_deps,
+        data: Vec::new(),
         contracts: contracts.clone(),
     };
 
@@ -793,6 +843,7 @@ fn parse_package_sections(
         bazel_target: bazel_target.to_string(),
         rattle_std,
         exclude: exclude_set.into_iter().collect(),
+        data,
         contracts,
         dependencies,
         multi_crate: false,
@@ -869,7 +920,7 @@ fn parse_multi_crate_sections(
     }
     reject_unknown_keys(
         pkg_table,
-        &["id", "version", "license", "exclude", "default_export"],
+        &["id", "version", "license", "exclude", "default_export", "data"],
         manifest_display,
         "package",
     )?;
@@ -928,6 +979,19 @@ fn parse_multi_crate_sections(
         }
     }
 
+    let pkg_data = parse_data_list(
+        pkg_table.get("data"),
+        id,
+        Some(&abs_dir),
+        &exclude_segs_list,
+        manifest_display,
+        "package",
+    )?;
+    let mut claimed_data_owners: BTreeMap<String, String> = BTreeMap::new();
+    for d in &pkg_data {
+        claimed_data_owners.insert(d.clone(), "package".to_string());
+    }
+
     let dependencies = match table.get("dependencies") {
         Some(v) => {
             let deps_table = expect_table(v, "dependencies", manifest_display, "root")?;
@@ -969,6 +1033,7 @@ fn parse_multi_crate_sections(
                 "const_eval",
                 "deps",
                 "external_deps",
+                "data",
                 "contracts",
             ],
             manifest_display,
@@ -1131,6 +1196,28 @@ fn parse_multi_crate_sections(
             }
         }
 
+        let crate_data = parse_data_list(
+            ct_table.get("data"),
+            id,
+            Some(&abs_dir),
+            &exclude_segs_list,
+            manifest_display,
+            &section,
+        )?;
+        for d in &crate_data {
+            if let Some(prev_owner) = claimed_data_owners.insert(d.clone(), format!("crate '{}'", name)) {
+                return Err(ShedError::InvalidFieldValue {
+                    path: manifest_display.to_string(),
+                    section: section.clone(),
+                    field: "data".to_string(),
+                    message: format!(
+                        "duplicate or conflicting data file '{}' (already declared by {})",
+                        d, prev_owner
+                    ),
+                });
+            }
+        }
+
         let contracts = match ct_table.get("contracts") {
             Some(v) => {
                 let sub = expect_table(v, "contracts", manifest_display, &section)?;
@@ -1174,8 +1261,26 @@ fn parse_multi_crate_sections(
             const_eval,
             deps: local_deps_set.into_iter().collect(),
             external_deps: ext_deps_set.into_iter().collect(),
+            data: crate_data,
             contracts,
         });
+    }
+
+    // Reject data paths colliding with any crate source_root or contracts.lock.
+    for (data_path, owner) in &claimed_data_owners {
+        if source_roots_info.iter().any(|(_, sr, _)| sr == data_path)
+            || seen_locks.contains_key(data_path)
+        {
+            return Err(ShedError::InvalidFieldValue {
+                path: manifest_display.to_string(),
+                section: owner.clone(),
+                field: "data".to_string(),
+                message: format!(
+                    "data file '{}' collides with a crate source_root or contracts.lock",
+                    data_path
+                ),
+            });
+        }
     }
 
     // Reject overlapping files or nested/shared crate source directories.
@@ -1269,6 +1374,7 @@ fn parse_multi_crate_sections(
         bazel_target: primary.bazel_target,
         rattle_std: primary.rattle_std,
         exclude: exclude_set.into_iter().collect(),
+        data: pkg_data,
         contracts: primary.contracts,
         dependencies,
         multi_crate: true,
@@ -2502,10 +2608,19 @@ pub(crate) fn parse_archived_package_manifest(
             "bazel_target",
             "rattle_std",
             "exclude",
+            "data",
         ],
         manifest_display,
         "package",
     )?;
+    if pkg_table.contains_key("data") && schema != 2 {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: "package".to_string(),
+            field: "data".to_string(),
+            message: "package.data requires schema = 2".to_string(),
+        });
+    }
 
     let id = require_str(pkg_table, "id", manifest_display, "package")?;
     validate_package_id(id, manifest_display)?;
@@ -2557,6 +2672,7 @@ pub(crate) fn parse_archived_package_manifest(
     };
 
     let mut exclude_set = BTreeSet::new();
+    let mut exclude_segs_list: Vec<Vec<String>> = Vec::new();
     if let Some(exc_val) = pkg_table.get("exclude") {
         let exc_arr = expect_array(exc_val, "exclude", manifest_display, "package")?;
         for item in exc_arr {
@@ -2570,8 +2686,18 @@ pub(crate) fn parse_archived_package_manifest(
                 false,
             )?;
             exclude_set.insert(segments_to_posix(&exc_segs));
+            exclude_segs_list.push(exc_segs);
         }
     }
+
+    let data = parse_data_list(
+        pkg_table.get("data"),
+        id,
+        None,
+        &exclude_segs_list,
+        manifest_display,
+        "package",
+    )?;
 
     let contracts = match table.get("contracts") {
         Some(v) => {
@@ -2580,6 +2706,20 @@ pub(crate) fn parse_archived_package_manifest(
         }
         None => None,
     };
+
+    for d in &data {
+        if d == &source_root || contracts.as_ref().and_then(|c| c.lock.as_deref()) == Some(d.as_str()) {
+            return Err(ShedError::InvalidFieldValue {
+                path: manifest_display.to_string(),
+                section: "package".to_string(),
+                field: "data".to_string(),
+                message: format!(
+                    "data file '{}' collides with package source_root or contracts.lock",
+                    d
+                ),
+            });
+        }
+    }
 
     let dependencies = parse_archived_dependencies(&table, manifest_display)?;
 
@@ -2600,6 +2740,7 @@ pub(crate) fn parse_archived_package_manifest(
         const_eval: false,
         deps: Vec::new(),
         external_deps: single_external_deps,
+        data: Vec::new(),
         contracts: contracts.clone(),
     };
 
@@ -2614,6 +2755,7 @@ pub(crate) fn parse_archived_package_manifest(
         bazel_target: bazel_target.to_string(),
         rattle_std,
         exclude: exclude_set.into_iter().collect(),
+        data,
         contracts,
         dependencies,
         multi_crate: false,
@@ -2657,7 +2799,7 @@ fn parse_archived_multi_crate_manifest(
     }
     reject_unknown_keys(
         pkg_table,
-        &["id", "version", "license", "exclude", "default_export"],
+        &["id", "version", "license", "exclude", "default_export", "data"],
         manifest_display,
         "package",
     )?;
@@ -2706,6 +2848,19 @@ fn parse_archived_multi_crate_manifest(
         }
     }
 
+    let pkg_data = parse_data_list(
+        pkg_table.get("data"),
+        id,
+        None,
+        &exclude_segs_list,
+        manifest_display,
+        "package",
+    )?;
+    let mut claimed_data_owners: BTreeMap<String, String> = BTreeMap::new();
+    for d in &pkg_data {
+        claimed_data_owners.insert(d.clone(), "package".to_string());
+    }
+
     let dependencies = parse_archived_dependencies(table, manifest_display)?;
 
     let crates_arr = require_array(table, "crates", manifest_display, "root")?;
@@ -2741,6 +2896,7 @@ fn parse_archived_multi_crate_manifest(
                 "const_eval",
                 "deps",
                 "external_deps",
+                "data",
                 "contracts",
             ],
             manifest_display,
@@ -2890,6 +3046,28 @@ fn parse_archived_multi_crate_manifest(
             }
         }
 
+        let crate_data = parse_data_list(
+            ct_table.get("data"),
+            id,
+            None,
+            &exclude_segs_list,
+            manifest_display,
+            &section,
+        )?;
+        for d in &crate_data {
+            if let Some(prev_owner) = claimed_data_owners.insert(d.clone(), format!("crate '{}'", name)) {
+                return Err(ShedError::InvalidFieldValue {
+                    path: manifest_display.to_string(),
+                    section: section.clone(),
+                    field: "data".to_string(),
+                    message: format!(
+                        "duplicate or conflicting data file '{}' (already declared by {})",
+                        d, prev_owner
+                    ),
+                });
+            }
+        }
+
         let contracts = match ct_table.get("contracts") {
             Some(v) => {
                 let sub = expect_table(v, "contracts", manifest_display, &section)?;
@@ -2933,8 +3111,25 @@ fn parse_archived_multi_crate_manifest(
             const_eval,
             deps: local_deps_set.into_iter().collect(),
             external_deps: ext_deps_set.into_iter().collect(),
+            data: crate_data,
             contracts,
         });
+    }
+
+    for (data_path, owner) in &claimed_data_owners {
+        if source_roots_info.iter().any(|(_, sr, _)| sr == data_path)
+            || seen_locks.contains_key(data_path)
+        {
+            return Err(ShedError::InvalidFieldValue {
+                path: manifest_display.to_string(),
+                section: owner.clone(),
+                field: "data".to_string(),
+                message: format!(
+                    "data file '{}' collides with a crate source_root or contracts.lock",
+                    data_path
+                ),
+            });
+        }
     }
 
     for i in 0..source_roots_info.len() {
@@ -3023,6 +3218,7 @@ fn parse_archived_multi_crate_manifest(
         bazel_target: primary.bazel_target,
         rattle_std: primary.rattle_std,
         exclude: exclude_set.into_iter().collect(),
+        data: pkg_data,
         contracts: primary.contracts,
         dependencies,
         multi_crate: true,
@@ -3272,6 +3468,183 @@ pub fn is_valid_bazel_version(raw: &str) -> bool {
                 b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'_' | b'+' | b'-'
             )
         })
+}
+
+const FORBIDDEN_DATA_FILENAMES: &[&str] = &[
+    "build",
+    "build.bazel",
+    "workspace",
+    "workspace.bazel",
+    "module.bazel",
+    "shed.toml",
+    "contracts.lock",
+];
+
+const FORBIDDEN_DATA_EXTENSIONS: &[&str] = &[
+    ".rs", ".rt", ".antt", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".sh", ".bash",
+    ".py", ".pyw", ".bzl", ".so", ".a", ".o", ".lo", ".la", ".dll", ".dylib", ".exe", ".wasm",
+    ".js", ".mjs", ".ts", ".pl", ".rb",
+];
+
+const ALLOWED_STATIC_DATA_EXTENSIONS: &[&str] = &[
+    ".txt", ".dat", ".bin", ".json", ".csv", ".tsv", ".toml",
+];
+
+/// Validate a single declared relative static data file path. Rejects escapes, quotes, control
+/// characters, build/manifest/lock/legal names, executable/native/script/source extensions, and
+/// non-allowlisted file types.
+pub(crate) fn validate_data_file_path(
+    raw: &str,
+    manifest_display: &str,
+    section: &str,
+    field: &str,
+) -> Result<Vec<String>, ShedError> {
+    if raw.contains('\0')
+        || raw.contains('"')
+        || raw.contains('\'')
+        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "data path '{}' must not contain quotes or control characters",
+                raw
+            ),
+        });
+    }
+    let segs = normalize_relative_path(&[], raw, manifest_display, field, "package", false)?;
+    let norm = segments_to_posix(&segs);
+    if norm != raw {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "data path '{}' must be in canonical relative POSIX form '{}'",
+                raw, norm
+            ),
+        });
+    }
+    if segs.len() < 2 {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "data path '{}' must live inside a dedicated subdirectory (e.g. 'data/...' or 'tables/...'), not at the package root",
+                norm
+            ),
+        });
+    }
+    if segs[..segs.len() - 1]
+        .iter()
+        .any(|s| matches!(s.as_str(), "src" | "specs" | "lemmas" | "proofs"))
+    {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "data path '{}' must not live inside reserved source/spec/lemma/proof directories ('src/', 'specs/', 'lemmas/', 'proofs/')",
+                norm
+            ),
+        });
+    }
+    let base = segs.last().map(String::as_str).unwrap_or("");
+    let lower_base = base.to_ascii_lowercase();
+    if FORBIDDEN_DATA_FILENAMES.contains(&lower_base.as_str()) {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "forbidden manifest, lock, or build file '{}' cannot be declared as data",
+                norm
+            ),
+        });
+    }
+    if segs.len() == 1 && crate::pack::legal::is_legal_file(base) {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "license/notice file '{}' is managed separately and cannot be declared as data",
+                norm
+            ),
+        });
+    }
+    if FORBIDDEN_DATA_EXTENSIONS
+        .iter()
+        .any(|ext| lower_base.ends_with(ext))
+    {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "forbidden executable, native code, script, build, or source file '{}' cannot be declared as data",
+                norm
+            ),
+        });
+    }
+    if !ALLOWED_STATIC_DATA_EXTENSIONS
+        .iter()
+        .any(|ext| lower_base.ends_with(ext))
+    {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.to_string(),
+            field: field.to_string(),
+            message: format!(
+                "unsupported data file extension for '{}' (allowed static data extensions: {})",
+                norm,
+                ALLOWED_STATIC_DATA_EXTENSIONS.join(", ")
+            ),
+        });
+    }
+    Ok(segs)
+}
+
+fn parse_data_list(
+    val_opt: Option<&toml::Value>,
+    pkg_id: &str,
+    pkg_abs_dir: Option<&Path>,
+    exclude_segs_list: &[Vec<String>],
+    manifest_display: &str,
+    section: &str,
+) -> Result<Vec<String>, ShedError> {
+    let Some(val) = val_opt else {
+        return Ok(Vec::new());
+    };
+    let arr = expect_array(val, "data", manifest_display, section)?;
+    let field_label = format!("{}.data", section);
+    let mut out = BTreeSet::new();
+    for item in arr {
+        let raw = expect_str(item, "data", manifest_display, section)?;
+        let segs = validate_data_file_path(raw, manifest_display, section, &field_label)?;
+        if let Some(abs_dir) = pkg_abs_dir {
+            check_symlink_containment(abs_dir, &segs, manifest_display, &field_label, raw, "package")?;
+        }
+        if is_path_excluded(&segs, exclude_segs_list) {
+            return Err(ShedError::ExcludedRequiredFile {
+                package_id: pkg_id.to_string(),
+                field: "data",
+                path: raw.to_string(),
+            });
+        }
+        if !out.insert(raw.to_string()) {
+            return Err(ShedError::InvalidFieldValue {
+                path: manifest_display.to_string(),
+                section: section.to_string(),
+                field: "data".to_string(),
+                message: format!("duplicate data file '{}'", raw),
+            });
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 pub(crate) fn is_valid_registry_id(raw: &str) -> bool {

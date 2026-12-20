@@ -10,8 +10,8 @@ use crate::archive::validate_archive_entry_path;
 use crate::error::ShedError;
 use crate::manifest::{
     is_valid_bazel_version, is_valid_commit_sha, is_valid_registry_id, validate_bazel_target,
-    validate_crate_name, validate_local_crate_name, validate_package_id, ContractLockStatus,
-    CrateExportPolicy, DependencySource, PackageKind, Version,
+    validate_crate_name, validate_data_file_path, validate_local_crate_name, validate_package_id,
+    ContractLockStatus, CrateExportPolicy, DependencySource, PackageKind, Version,
 };
 use crate::pack::legal::{is_legal_file, is_license_file};
 use crate::paths::{normalize_relative_path, segments_to_posix};
@@ -46,6 +46,7 @@ pub struct LockedCrate {
     pub const_eval: bool,
     pub deps: Vec<String>,
     pub external_deps: Vec<String>,
+    pub data: Vec<String>,
     pub crate_tree_sha256: String,
     pub contract_status: ContractLockStatus,
     pub contract_approved: bool,
@@ -77,6 +78,7 @@ pub struct LockedPackage {
     pub manifest_sha256: String,
     pub file_count: u64,
     pub legal_files: Vec<LockedLegalFile>,
+    pub data_files: Vec<LockedFileEntry>,
     pub contract_status: ContractLockStatus,
     pub contract_approved: bool,
     pub review_state: String,
@@ -248,6 +250,64 @@ pub fn compute_crate_tree_sha256(
     h.finalize_hex()
 }
 
+/// Compute `crate_tree_sha256` including any declared data files owned by or shared with the
+/// crate. When `data_paths` is empty this is byte-identical to `compute_crate_tree_sha256`.
+pub fn compute_crate_tree_sha256_with_data(
+    files: &[LockedFileEntry],
+    source_root: &str,
+    contract_lock: Option<&str>,
+    data_paths: &[String],
+) -> String {
+    if data_paths.is_empty() {
+        return compute_crate_tree_sha256(files, source_root, contract_lock);
+    }
+    let data_set: BTreeSet<&str> = data_paths.iter().map(String::as_str).collect();
+    let mut h = Sha256::new();
+    h.update(b"shed-crate-tree-v2\n");
+    for entry in files {
+        if file_belongs_to_crate(&entry.path, source_root, contract_lock)
+            || data_set.contains(entry.path.as_str())
+        {
+            h.update(entry.path.as_bytes());
+            h.update(b"\0");
+            h.update(entry.bytes.to_string().as_bytes());
+            h.update(b"\0");
+            h.update(entry.sha256.as_bytes());
+            h.update(b"\n");
+        }
+    }
+    h.finalize_hex()
+}
+
+/// Return the sorted set of data file paths effective for a crate: its own declared `data` plus
+/// any package-level `data_files` not exclusively claimed by another crate.
+pub fn effective_crate_data(
+    pkg_data_files: &[LockedFileEntry],
+    all_crate_data: &BTreeSet<String>,
+    krate_data: &[String],
+) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for d in krate_data {
+        out.insert(d.clone());
+    }
+    for df in pkg_data_files {
+        if !all_crate_data.contains(&df.path) {
+            out.insert(df.path.clone());
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Compute the **crate-local** `evidence_key_sha256` recorded in `Shed.lock` v2.
+///
+/// Scope: binds only this crate's own file tree (`crate_tree_sha256`), metadata, direct
+/// dependency edge names (`deps`, `external_deps`), contract lock SHA-256, package `legal_files`,
+/// and pinned `rattle_commit` / `bazel_version`. It does **not** fold transitive dependency
+/// closure digests, compiler binary hashes, checker flags, target triples, assumptions, or build
+/// rules.
+///
+/// Never accept a bare local `evidence_key_sha256` as a transitive proof-reuse key; use
+/// `crate::evidence::compute_transitive_evidence` and `crate::evidence::verify_proof_reuse_key`.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_crate_evidence_key_sha256(
     crate_tree_sha256: &str,
@@ -508,6 +568,18 @@ fn locked_package_to_toml_v2(pkg: &LockedPackage) -> toml::Table {
     }
     t.insert("legal_files".to_string(), toml::Value::Array(legal_arr));
 
+    if !pkg.data_files.is_empty() {
+        let mut data_arr = Vec::with_capacity(pkg.data_files.len());
+        for df in &pkg.data_files {
+            let mut dt = toml::Table::new();
+            dt.insert("path".to_string(), toml::Value::String(df.path.clone()));
+            dt.insert("bytes".to_string(), toml::Value::Integer(df.bytes as i64));
+            dt.insert("sha256".to_string(), toml::Value::String(df.sha256.clone()));
+            data_arr.push(toml::Value::Table(dt));
+        }
+        t.insert("data_files".to_string(), toml::Value::Array(data_arr));
+    }
+
     t.insert(
         "contract_status".to_string(),
         toml::Value::String(pkg.contract_status.as_str().to_string()),
@@ -575,6 +647,17 @@ fn locked_package_to_toml_v2(pkg: &LockedPackage) -> toml::Table {
                     .collect(),
             ),
         );
+        if !c.data.is_empty() {
+            ct.insert(
+                "data".to_string(),
+                toml::Value::Array(
+                    c.data
+                        .iter()
+                        .map(|d| toml::Value::String(d.clone()))
+                        .collect(),
+                ),
+            );
+        }
         ct.insert(
             "crate_tree_sha256".to_string(),
             toml::Value::String(c.crate_tree_sha256.clone()),
@@ -1484,6 +1567,7 @@ fn parse_locked_package(
         manifest_sha256,
         file_count,
         legal_files: Vec::new(),
+        data_files: Vec::new(),
         contract_status,
         contract_approved,
         review_state,
@@ -1519,6 +1603,7 @@ fn parse_locked_package_v2(
             "manifest_sha256",
             "file_count",
             "legal_files",
+            "data_files",
             "contract_status",
             "contract_approved",
             "review_state",
@@ -1828,6 +1913,91 @@ fn parse_locked_package_v2(
         }
     }
 
+    // Parse optional data_files: strictly sorted, valid static data paths, matching `files`.
+    let mut data_files: Vec<LockedFileEntry> = Vec::new();
+    let mut data_paths: BTreeSet<String> = BTreeSet::new();
+    if let Some(data_val) = pt.get("data_files") {
+        let data_arr = data_val.as_array().ok_or_else(|| ShedError::InvalidFieldType {
+            path: display_path.to_string(),
+            section: section.to_string(),
+            field: "data_files".to_string(),
+            expected: "array",
+            found: data_val.type_str().to_string(),
+        })?;
+        if data_arr.is_empty() {
+            return Err(ShedError::InvalidLockfile {
+                path: display_path.to_string(),
+                message: format!(
+                    "data_files in '{}' must be omitted when empty (non-canonical empty array)",
+                    id
+                ),
+            });
+        }
+        for (didx, dval) in data_arr.iter().enumerate() {
+            let dsec = format!("{}.data_files[{}]", section, didx);
+            let dt = exp_table(dval, "data_files", display_path, &dsec)?;
+            reject_unknown(dt, &["path", "bytes", "sha256"], display_path, &dsec)?;
+            let path = req_str(dt, "path", display_path, &dsec)?.to_string();
+            let segs = validate_data_file_path(&path, display_path, &dsec, "path")?;
+            if exclude.iter().any(|exc| {
+                let exc_segs: Vec<&str> = exc.split('/').collect();
+                segs.len() >= exc_segs.len()
+                    && segs
+                        .iter()
+                        .zip(exc_segs.iter())
+                        .all(|(a, b)| a.as_str() == *b)
+            }) {
+                return Err(ShedError::InvalidLockfile {
+                    path: display_path.to_string(),
+                    message: format!("data_files entry '{}' in '{}' falls under exclude", path, id),
+                });
+            }
+            let bytes = req_u64(dt, "bytes", display_path, &dsec)?;
+            let sha256 = req_str(dt, "sha256", display_path, &dsec)?.to_string();
+            if !is_valid_sha256_hex(&sha256) {
+                return Err(ShedError::InvalidLockfile {
+                    path: display_path.to_string(),
+                    message: format!("invalid data_files sha256 for '{}' in '{}'", path, id),
+                });
+            }
+            if let Some(prev) = data_files.last() {
+                if path <= prev.path {
+                    return Err(ShedError::InvalidLockfile {
+                        path: display_path.to_string(),
+                        message: format!(
+                            "data_files in '{}' must be strictly sorted with no duplicates",
+                            id
+                        ),
+                    });
+                }
+            }
+            let Some(file_entry) = files.iter().find(|f| f.path == path) else {
+                return Err(ShedError::InvalidLockfile {
+                    path: display_path.to_string(),
+                    message: format!(
+                        "data_files entry '{}' in '{}' is missing from files",
+                        path, id
+                    ),
+                });
+            };
+            if file_entry.bytes != bytes || file_entry.sha256 != sha256 {
+                return Err(ShedError::InvalidLockfile {
+                    path: display_path.to_string(),
+                    message: format!(
+                        "data_files entry '{}' in '{}' does not match files entry bytes/sha256",
+                        path, id
+                    ),
+                });
+            }
+            data_paths.insert(path.clone());
+            data_files.push(LockedFileEntry {
+                path,
+                bytes,
+                sha256,
+            });
+        }
+    }
+
     // Parse and validate [[package.crates]] (sorted canonically by `name`).
     let crates_arr = req_array(pt, "crates", display_path, section)?;
     if crates_arr.is_empty() {
@@ -1859,10 +2029,8 @@ fn parse_locked_package_v2(
         let krate = parse_locked_crate_v2(
             ct,
             &id,
-            &files,
             &file_map,
-            &legal_files,
-            toolchain,
+            &data_paths,
             display_path,
             &csec,
         )?;
@@ -1927,11 +2095,70 @@ fn parse_locked_package_v2(
         }
     }
 
+    // Verify every crate's declared data files are disjoint and recompute crate_tree_sha256 and
+    // local evidence_key_sha256 including effective (crate-owned + shared package-level) data.
+    let mut all_crate_data: BTreeSet<String> = BTreeSet::new();
+    for krate in &crates {
+        for d in &krate.data {
+            if !all_crate_data.insert(d.clone()) {
+                return Err(ShedError::InvalidLockfile {
+                    path: display_path.to_string(),
+                    message: format!(
+                        "data file '{}' is claimed by multiple crates in '{}'",
+                        d, id
+                    ),
+                });
+            }
+        }
+    }
+    for krate in &crates {
+        let eff_data = effective_crate_data(&data_files, &all_crate_data, &krate.data);
+        let computed_crate_tree = compute_crate_tree_sha256_with_data(
+            &files,
+            &krate.source_root,
+            krate.contract_lock.as_deref(),
+            &eff_data,
+        );
+        if computed_crate_tree != krate.crate_tree_sha256 {
+            return Err(ShedError::InvalidLockfile {
+                path: display_path.to_string(),
+                message: format!(
+                    "crate_tree_sha256 mismatch in '{}#{}': declared {}, computed {}",
+                    id, krate.name, krate.crate_tree_sha256, computed_crate_tree
+                ),
+            });
+        }
+        let computed_evidence = compute_crate_evidence_key_sha256(
+            &krate.crate_tree_sha256,
+            &krate.name,
+            &krate.crate_name,
+            krate.export,
+            krate.kind,
+            krate.rattle_std,
+            krate.const_eval,
+            krate.contract_lock_sha256.as_deref(),
+            &krate.deps,
+            &krate.external_deps,
+            &legal_files,
+            toolchain,
+        );
+        if computed_evidence != krate.evidence_key_sha256 {
+            return Err(ShedError::InvalidLockfile {
+                path: display_path.to_string(),
+                message: format!(
+                    "evidence_key_sha256 mismatch in '{}#{}': declared {}, computed {}",
+                    id, krate.name, krate.evidence_key_sha256, computed_evidence
+                ),
+            });
+        }
+    }
+
     // Reject any undeclared file in `files` that is not Shed.toml, a declared legal/notice file,
-    // or owned by a declared crate in this package.
+    // a declared static data file, or owned by a declared crate in this package.
     for f in &files {
         if f.path != "Shed.toml"
             && !legal_paths.contains(&f.path)
+            && !data_paths.contains(&f.path)
             && !crates.iter().any(|c| {
                 file_belongs_to_crate(&f.path, &c.source_root, c.contract_lock.as_deref())
             })
@@ -1939,7 +2166,7 @@ fn parse_locked_package_v2(
             return Err(ShedError::InvalidLockfile {
                 path: display_path.to_string(),
                 message: format!(
-                    "package '{}' includes undeclared file '{}' not owned by Shed.toml, legal_files, or any declared crate",
+                    "package '{}' includes undeclared file '{}' not owned by Shed.toml, legal_files, data_files, or any declared crate",
                     id, f.path
                 ),
             });
@@ -2081,6 +2308,7 @@ fn parse_locked_package_v2(
         manifest_sha256,
         file_count,
         legal_files,
+        data_files,
         contract_status,
         contract_approved,
         review_state,
@@ -2096,10 +2324,8 @@ fn parse_locked_package_v2(
 fn parse_locked_crate_v2(
     ct: &toml::Table,
     pkg_id: &str,
-    files: &[LockedFileEntry],
     file_map: &BTreeMap<String, &str>,
-    legal_files: &[LockedLegalFile],
-    toolchain: &LockToolchain,
+    data_paths: &BTreeSet<String>,
     display_path: &str,
     section: &str,
 ) -> Result<LockedCrate, ShedError> {
@@ -2116,6 +2342,7 @@ fn parse_locked_crate_v2(
             "const_eval",
             "deps",
             "external_deps",
+            "data",
             "crate_tree_sha256",
             "contract_status",
             "contract_approved",
@@ -2250,6 +2477,51 @@ fn parse_locked_crate_v2(
             }
         }
         external_deps.push(raw.to_string());
+    }
+
+    let mut crate_data: Vec<String> = Vec::new();
+    if let Some(dval) = ct.get("data") {
+        let darr = dval.as_array().ok_or_else(|| ShedError::InvalidFieldType {
+            path: display_path.to_string(),
+            section: section.to_string(),
+            field: "data".to_string(),
+            expected: "array",
+            found: dval.type_str().to_string(),
+        })?;
+        if darr.is_empty() {
+            return Err(ShedError::InvalidLockfile {
+                path: display_path.to_string(),
+                message: format!(
+                    "data in '{}#{}' must be omitted when empty",
+                    pkg_id, name
+                ),
+            });
+        }
+        for item in darr {
+            let p = exp_str(item, "data", display_path, section)?;
+            let _ = validate_data_file_path(p, display_path, section, "data")?;
+            if let Some(prev) = crate_data.last() {
+                if p <= prev.as_str() {
+                    return Err(ShedError::InvalidLockfile {
+                        path: display_path.to_string(),
+                        message: format!(
+                            "data in '{}#{}' must be strictly sorted with no duplicates",
+                            pkg_id, name
+                        ),
+                    });
+                }
+            }
+            if !data_paths.contains(p) {
+                return Err(ShedError::InvalidLockfile {
+                    path: display_path.to_string(),
+                    message: format!(
+                        "crate '{}#{}' references data file '{}' not listed in package data_files",
+                        pkg_id, name, p
+                    ),
+                });
+            }
+            crate_data.push(p.to_string());
+        }
     }
 
     let crate_tree_sha256 = req_str(ct, "crate_tree_sha256", display_path, section)?.to_string();
@@ -2391,47 +2663,12 @@ fn parse_locked_crate_v2(
         }
     }
 
-    let computed_crate_tree =
-        compute_crate_tree_sha256(files, &source_root, contract_lock.as_deref());
-    if computed_crate_tree != crate_tree_sha256 {
-        return Err(ShedError::InvalidLockfile {
-            path: display_path.to_string(),
-            message: format!(
-                "crate_tree_sha256 mismatch in '{}#{}': declared {}, computed {}",
-                pkg_id, name, crate_tree_sha256, computed_crate_tree
-            ),
-        });
-    }
-
     let evidence_key_sha256 =
         req_str(ct, "evidence_key_sha256", display_path, section)?.to_string();
     if !is_valid_sha256_hex(&evidence_key_sha256) {
         return Err(ShedError::InvalidLockfile {
             path: display_path.to_string(),
             message: format!("invalid evidence_key_sha256 in '{}#{}'", pkg_id, name),
-        });
-    }
-    let computed_evidence = compute_crate_evidence_key_sha256(
-        &crate_tree_sha256,
-        &name,
-        &crate_name,
-        export,
-        kind,
-        rattle_std,
-        const_eval,
-        contract_lock_sha256.as_deref(),
-        &deps,
-        &external_deps,
-        legal_files,
-        toolchain,
-    );
-    if computed_evidence != evidence_key_sha256 {
-        return Err(ShedError::InvalidLockfile {
-            path: display_path.to_string(),
-            message: format!(
-                "evidence_key_sha256 mismatch in '{}#{}': declared {}, computed {}",
-                pkg_id, name, evidence_key_sha256, computed_evidence
-            ),
         });
     }
 
@@ -2446,6 +2683,7 @@ fn parse_locked_crate_v2(
         const_eval,
         deps,
         external_deps,
+        data: crate_data,
         crate_tree_sha256,
         contract_status,
         contract_approved,

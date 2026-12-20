@@ -1,8 +1,12 @@
 pub mod archive;
 pub mod bazel_verify;
+pub mod catalog;
+pub mod catalog_fixtures;
 pub mod error;
+pub mod evidence;
 pub mod format;
 pub mod graph;
+pub mod intake;
 pub mod licenses;
 pub mod lockfile;
 pub mod manifest;

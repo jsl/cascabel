@@ -8,7 +8,7 @@
 //! verification root's `.bazelversion`, `MODULE.bazel`, `.bazelrc`, and `examples/shed_reports`,
 //! executes the smoke test against the built binary, and binds digests into a compact JSON report.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -18,12 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::error::ShedError;
 use crate::format::{json_quote, push_json_string_array};
 use crate::lockfile::{
-    crate_source_and_base_dir, file_belongs_to_crate, LockedPackage, SourceLock,
-    LOCK_SCHEMA_VERSION_V2,
+    crate_source_and_base_dir, effective_crate_data, file_belongs_to_crate, LockedPackage,
+    SourceLock, LOCK_SCHEMA_VERSION_V2,
 };
 use crate::manifest::{
     extract_rattle_commit_from_module_bazel, is_valid_bazel_version, validate_crate_name,
-    ContractLockStatus, CrateExportPolicy, PackageKind,
+    validate_data_file_path, ContractLockStatus, CrateExportPolicy, PackageKind,
 };
 use crate::pack::{staged_package_rel_dir, sync_locked};
 use crate::sha256::sha256_file;
@@ -672,6 +672,12 @@ pub fn render_trusted_package_build(
         ));
     }
 
+    let all_crate_data: BTreeSet<String> = pkg
+        .crates
+        .iter()
+        .flat_map(|c| c.data.iter().cloned())
+        .collect();
+
     let mut out = String::from("load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\n");
     for krate in &pkg.crates {
         validate_crate_name(&krate.crate_name, "Shed.lock")?;
@@ -685,11 +691,23 @@ pub fn render_trusted_package_build(
             ));
         }
 
+        let eff_data = effective_crate_data(&pkg.data_files, &all_crate_data, &krate.data);
+        for dp in &eff_data {
+            validate_data_file_path(dp, "Shed.lock", "crates", "data")?;
+        }
+        let eff_data_set: BTreeSet<&str> = eff_data.iter().map(String::as_str).collect();
+
         let (_, base_dir) = crate_source_and_base_dir(&krate.source_root);
         let mut srcs: Vec<&str> = Vec::new();
         let mut specs: Vec<&str> = Vec::new();
         let mut proofs: Vec<&str> = Vec::new();
         for f in &pkg.files {
+            // Expose declared static data files via `srcs`, the only input file attribute
+            // accepted by pinned `@rattle//bazel:rules.bzl` `rattle_library` (allow_files = True).
+            if eff_data_set.contains(f.path.as_str()) {
+                srcs.push(f.path.as_str());
+                continue;
+            }
             if !file_belongs_to_crate(&f.path, &krate.source_root, None) {
                 continue;
             }
@@ -1048,14 +1066,38 @@ fn copy_staged_pkg_no_build(src: &Path, dst: &Path, pkg_id: &str) -> Result<(), 
         if meta.file_type().is_dir() {
             copy_staged_pkg_no_build(&s_path, &d_path, pkg_id)?;
         } else if meta.file_type().is_file() {
-            if matches!(name_str.as_ref(), "BUILD" | "BUILD.bazel")
-                || name_str.ends_with(".bzl")
-                || name_str.ends_with(".sh")
-                || name_str.ends_with(".rs")
-                || name_str.ends_with(".c")
-                || name_str.ends_with(".cc")
-                || name_str.ends_with(".h")
-                || name_str.ends_with(".py")
+            let lower = name_str.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "build" | "build.bazel" | "workspace" | "workspace.bazel" | "module.bazel"
+            ) || lower.ends_with(".bzl")
+                || lower.ends_with(".sh")
+                || lower.ends_with(".bash")
+                || lower.ends_with(".rs")
+                || lower.ends_with(".c")
+                || lower.ends_with(".cc")
+                || lower.ends_with(".cpp")
+                || lower.ends_with(".cxx")
+                || lower.ends_with(".h")
+                || lower.ends_with(".hh")
+                || lower.ends_with(".hpp")
+                || lower.ends_with(".hxx")
+                || lower.ends_with(".py")
+                || lower.ends_with(".pyw")
+                || lower.ends_with(".so")
+                || lower.ends_with(".a")
+                || lower.ends_with(".o")
+                || lower.ends_with(".lo")
+                || lower.ends_with(".la")
+                || lower.ends_with(".dll")
+                || lower.ends_with(".dylib")
+                || lower.ends_with(".exe")
+                || lower.ends_with(".wasm")
+                || lower.ends_with(".js")
+                || lower.ends_with(".mjs")
+                || lower.ends_with(".ts")
+                || lower.ends_with(".pl")
+                || lower.ends_with(".rb")
             {
                 return Err(fail(
                     "stage",
@@ -1172,7 +1214,35 @@ mod review_tests {
 
     #[test]
     fn copy_staged_pkg_no_build_refuses_all_build_and_script_extensions() {
-        for bad in ["BUILD", "BUILD.bazel", "defs.bzl", "run.sh", "lib.rs", "x.c", "x.cc", "x.h", "gen.py"] {
+        for bad in [
+            "BUILD",
+            "BUILD.bazel",
+            "WORKSPACE",
+            "MODULE.bazel",
+            "defs.bzl",
+            "run.sh",
+            "lib.rs",
+            "x.c",
+            "x.cc",
+            "x.cpp",
+            "x.h",
+            "x.hpp",
+            "gen.py",
+            "lib.so",
+            "lib.a",
+            "obj.o",
+            "obj.lo",
+            "lib.la",
+            "win.dll",
+            "mac.dylib",
+            "app.exe",
+            "mod.wasm",
+            "run.js",
+            "run.mjs",
+            "run.ts",
+            "run.pl",
+            "run.rb",
+        ] {
             let base = create_unique_scratch(&env::temp_dir()).unwrap();
             let src = base.join("src");
             let dst = base.join("dst");
