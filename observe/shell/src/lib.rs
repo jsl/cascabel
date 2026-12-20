@@ -7,8 +7,15 @@
 //! - `new_request_id`: 16 bytes from `getrandom`, as 32 hex digits.
 //! - `Registry`: the declared metrics behind shared handles, and the `/metrics` text.
 //! - `Health`: declared checks with their probes, giving a typed `HealthResponse`.
+//! - `stage_metrics`: opt-in, disabled-by-default zero-PII monotonic stage telemetry.
 //!
 //! Nothing here formats a value into a line: every line is a `cascabel_observe::Line`.
+
+pub mod stage_metrics;
+pub use stage_metrics::{
+    MetricsSnapshot, RouteKind, RouteSnapshot, Stage, StageMetrics, StageSnapshot,
+    NUM_BUCKETS, ROUTE_COUNT, STAGE_COUNT,
+};
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

@@ -119,3 +119,38 @@ Details and commands: `PROOF-STATUS.md`; machine-readable: `status.json`.
 - Do not use the test logger (`Logger::for_tests`) in an app: its fingerprint key is public.
 - Do not expose `/metrics` publicly; guard it like any admin route.
 - Crates that only need to log (jobs, mail, fetch) copy `src/log.rt` and take a `&dyn Log`.
+
+## Opt-in stage latency telemetry (`cascabel_observe_shell::stage_metrics`)
+
+`StageMetrics` provides fixed-memory, lock-free, **disabled-by-default** latency attribution
+using closed enums only (zero raw URLs, zero user/tenant/request IDs, zero dynamic labels):
+
+- **Closed route enum (`RouteKind`):** `Read`, `Write` (2 values).
+- **Closed stage enum (`Stage`):** `ScheduledLateness` (actual start minus scheduled send time,
+  kept separate from observed service time), `AcceptWait`, `DispatchQueue`, `StateLockWait`,
+  `StateLockHold`, `DbTicketWait`, `SqlCommit`, `ResponseComplete` (8 values).
+- **Disabled by default:** `StageMetrics::new()` starts with `enabled = false`. When disabled,
+  `record_*` and `start_timer()` perform a single relaxed `AtomicBool` load and return with zero
+  histogram writes, zero clock reads (for `start_timer`), and zero allocations.
+- **Bounded memory & clock safety:** Each `(RouteKind, Stage)` pair uses a fixed 128-bucket
+  log-linear histogram (4 linear sub-buckets per power-of-2 octave from `1024 ns` to ~55 min, plus
+  an overflow bucket; 16 KiB total across all 16 histograms). Reversed monotonic spans
+  (`end < start`) and `total_ns` saturation are counted in `dropped`.
+- **Snapshots & export:** `snapshot()` returns per-route `offered`, `completed`, and
+  `missed_starts`, plus per-stage `count`, `bucket_sum`, `total_ns`, `dropped`, `p50_ns`,
+  `p95_ns`, `p99_ns`, and `max_ns`. `to_prometheus()` emits bounded closed-enum series only.
+
+```rust
+use cascabel_observe_shell::{RouteKind, Stage, StageMetrics};
+
+let metrics = StageMetrics::new(); // disabled by default
+assert!(!metrics.is_enabled());
+metrics.set_enabled(true);
+
+let t = metrics.start_timer();
+// ... acquire router state lock ...
+metrics.finish_timer(RouteKind::Read, Stage::StateLockWait, t);
+
+let snap = metrics.snapshot();
+let _prom = snap.to_prometheus();
+```
