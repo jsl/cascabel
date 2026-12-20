@@ -115,6 +115,8 @@ impl BodyLimit {
 pub fn buffered_limit(route: BodyLimit, max_request_bytes: u64, head_len: u64) -> BodyLimit
     ensures route { result.bytes ≤ route.bytes }
     ensures budget { (head_len + result.bytes ≤ max_request_bytes) ⊎ (result.bytes ≡ 0) }
+    ensures full { max_request_bytes ≤ head_len → result.bytes ≡ 0 }
+    ensures exact { head_len < max_request_bytes → result.bytes ≡ specs.min (max_request_bytes - head_len) route.bytes }
 {
     if head_len >= max_request_bytes {
         return BodyLimit { bytes: 0 };
@@ -174,6 +176,7 @@ impl Pipe {
     #[total]
     pub fn open(declared: u64, limit: BodyLimit, capacity: u64) -> Result<Pipe, Error>
         ensures refused { result ≡ Err types.Error.TooLarge ↔ limit.bytes < declared }
+        ensures err_only { (e : types.Error) → result ≡ Err e → e ≡ types.Error.TooLarge }
         ensures opened {
             (p : types.Pipe) → result ≡ Ok p
             → (p.declared ≡ declared) × (p.limit ≡ limit.bytes) × (p.received ≡ 0) × (p.consumed ≡ 0)
@@ -344,6 +347,374 @@ impl Pipe {
             self.declared
         } else {
             self.capacity
+        }
+    }
+}
+
+/// Why an active `RequestLease` is being closed.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// All declared bytes were read and the request completed normally.
+    Completed,
+    /// Input ended before the declared length was received.
+    Truncated,
+    /// The request was cancelled (peer disconnect, timeout, or shutdown).
+    Cancelled,
+}
+
+/// Why a lease operation was refused.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseError {
+    /// The head or declared body exceeded the route limit or per-request byte budget. 413.
+    TooLarge,
+    /// The aggregate request-byte budget has insufficient room. 503.
+    AggregateExceeded,
+    /// The shell reported more bytes than the pipe's credit. 500.
+    Overrun,
+}
+
+impl LeaseError {
+    /// The stable code of this error, for logs and tooling.
+    #[total]
+    pub fn code(&self) -> &'static str {
+        match self {
+            LeaseError::TooLarge => "body.too_large",
+            LeaseError::AggregateExceeded => "body.aggregate_exceeded",
+            LeaseError::Overrun => "body.overrun",
+        }
+    }
+
+    /// The HTTP status to answer with.
+    #[total]
+    pub fn status(&self) -> u16
+        ensures { (result ≡ 413) ⊎ ((result ≡ 503) ⊎ (result ≡ 500)) }
+    {
+        match self {
+            LeaseError::TooLarge => 413,
+            LeaseError::AggregateExceeded => 503,
+            LeaseError::Overrun => 500,
+        }
+    }
+}
+
+/// Aggregate in-flight request-byte budget shared across active requests.
+/// Fields are private so `in_flight <= cap <= CEILING` holds unconditionally.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct AggregateBudget {
+    cap: u64,
+    in_flight: u64,
+    ghost ok: { (in_flight ≤ cap) × (cap ≤ types.CEILING) },
+}
+
+impl AggregateBudget {
+    /// Creates an empty budget with capacity clamped to `CEILING`.
+    #[total]
+    pub fn new(cap: u64) -> AggregateBudget
+        ensures { result.cap ≡ specs.min cap types.CEILING }
+        ensures { result.in_flight ≡ 0 }
+    {
+        let c = if cap > CEILING { CEILING } else { cap };
+        AggregateBudget { cap: c, in_flight: 0 }
+    }
+
+    /// The total capacity in bytes, never above `CEILING`.
+    #[total]
+    pub fn cap(&self) -> u64
+        ensures { result ≡ self.now.cap }
+        ensures bounded { result ≤ types.CEILING }
+    {
+        self.cap
+    }
+
+    /// Bytes currently reserved across all active leases.
+    #[total]
+    pub fn in_flight(&self) -> u64
+        ensures { result ≡ self.now.in_flight }
+        ensures bounded { result ≤ self.now.cap }
+    {
+        self.in_flight
+    }
+
+    /// Remaining bytes available for reservation.
+    #[total]
+    pub fn available(&self) -> u64
+        ensures { result + self.now.in_flight ≡ self.now.cap }
+    {
+        self.cap - self.in_flight
+    }
+
+    /// Reserves `bytes` iff `in_flight + bytes <= cap`; otherwise leaves the budget unchanged.
+    #[total]
+    pub fn try_reserve(&mut self, bytes: u64) -> bool
+        ensures ok {
+            result ≡ true
+            → (self.old.in_flight + bytes ≤ self.old.cap)
+              × (self.new.in_flight ≡ self.old.in_flight + bytes)
+              × (self.new.cap ≡ self.old.cap)
+        }
+        ensures fits { self.old.in_flight + bytes ≤ self.old.cap → result ≡ true }
+        ensures refused {
+            result ≡ false
+            → (self.old.cap < self.old.in_flight + bytes) × (self.new ≡ self.old)
+        }
+    {
+        if bytes <= self.cap - self.in_flight {
+            self.in_flight = self.in_flight + bytes;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Releases `min(bytes, in_flight)` bytes and returns the amount actually released.
+    #[total]
+    pub fn release(&mut self, bytes: u64) -> u64
+        ensures took { result ≡ specs.min bytes self.old.in_flight }
+        ensures restored { self.new.in_flight + result ≡ self.old.in_flight }
+        ensures exact {
+            bytes ≤ self.old.in_flight
+            → (result ≡ bytes) × (self.new.in_flight + bytes ≡ self.old.in_flight)
+        }
+        ensures cap_kept { self.new.cap ≡ self.old.cap }
+    {
+        let k = if bytes < self.in_flight { bytes } else { self.in_flight };
+        self.in_flight = self.in_flight - k;
+        k
+    }
+}
+
+/// An admitted request lease pairing reserved aggregate budget bytes (`head_bytes + body_bytes`)
+/// with an opened `Pipe` bounded by both `max_request_bytes` and `route_bytes`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct RequestLease {
+    head_bytes: u64,
+    body_bytes: u64,
+    pipe: Pipe,
+    max_request_bytes: u64,
+    route_bytes: u64,
+    ghost ok: {
+        (head_bytes ≤ types.CEILING)
+        × (body_bytes ≡ pipe.received)
+        × (head_bytes + pipe.declared ≤ max_request_bytes)
+        × (pipe.declared ≤ route_bytes)
+        × (route_bytes ≤ types.CEILING)
+    },
+}
+
+impl RequestLease {
+    /// Admits a request: validates per-request route and byte limits first (`TooLarge`), then
+    /// reserves `head_len` in `budget` (`AggregateExceeded`). On any error, `budget` is unchanged.
+    #[total]
+    pub fn admit(
+        budget: &mut AggregateBudget,
+        route: BodyLimit,
+        max_request_bytes: u64,
+        head_len: u64,
+        declared: u64,
+        capacity: u64,
+    ) -> Result<RequestLease, LeaseError>
+        ensures ok {
+            (l : types.RequestLease) → result ≡ Ok l
+            → (l.head_bytes ≡ head_len)
+              × (l.body_bytes ≡ 0)
+              × (l.pipe.declared ≡ declared)
+              × (l.pipe.received ≡ 0)
+              × (l.pipe.consumed ≡ 0)
+              × (l.pipe.capacity ≡ specs.clamp 1 types.MAX_CAPACITY capacity)
+              × (l.max_request_bytes ≡ max_request_bytes)
+              × (l.route_bytes ≡ route.bytes)
+              × (head_len + declared ≤ max_request_bytes)
+              × (declared ≤ route.bytes)
+              × (budget.new.in_flight ≡ budget.old.in_flight + head_len)
+              × (budget.new.cap ≡ budget.old.cap)
+        }
+        ensures too_large {
+            result ≡ Err types.LeaseError.TooLarge
+            → (budget.new ≡ budget.old)
+              × ((max_request_bytes < head_len)
+                 ⊎ (types.CEILING < head_len)
+                 ⊎ (max_request_bytes < head_len + declared)
+                 ⊎ (route.bytes < declared))
+        }
+        ensures exceeded {
+            result ≡ Err types.LeaseError.AggregateExceeded
+            → (budget.new ≡ budget.old)
+              × (head_len ≤ max_request_bytes)
+              × (head_len ≤ types.CEILING)
+              × (head_len + declared ≤ max_request_bytes)
+              × (declared ≤ route.bytes)
+              × (budget.old.cap < budget.old.in_flight + head_len)
+        }
+        ensures err_only {
+            (e : types.LeaseError) → result ≡ Err e
+            → (e ≡ types.LeaseError.TooLarge) ⊎ (e ≡ types.LeaseError.AggregateExceeded)
+        }
+    {
+        if head_len > max_request_bytes || head_len > CEILING {
+            return Err(LeaseError::TooLarge);
+        }
+        let limit = buffered_limit(route, max_request_bytes, head_len);
+        let pipe = match Pipe::open(declared, limit, capacity) {
+            Ok(p) => p,
+            Err(_) => return Err(LeaseError::TooLarge),
+        };
+        if !budget.try_reserve(head_len) {
+            return Err(LeaseError::AggregateExceeded);
+        }
+        Ok(RequestLease {
+            head_bytes: head_len,
+            body_bytes: 0,
+            pipe,
+            max_request_bytes,
+            route_bytes: route.bytes,
+        })
+    }
+
+    /// Bytes reserved for the request head.
+    #[total]
+    pub fn head_bytes(&self) -> u64
+        ensures { result ≡ self.now.head_bytes }
+    {
+        self.head_bytes
+    }
+
+    /// Body bytes currently reserved in the aggregate budget (always equals `pipe.received()`).
+    #[total]
+    pub fn body_bytes(&self) -> u64
+        ensures { result ≡ self.now.body_bytes }
+        ensures sync { result ≡ self.now.pipe.received }
+    {
+        self.body_bytes
+    }
+
+    /// Total bytes reserved by this lease (`head_bytes + body_bytes`).
+    #[total]
+    pub fn leased_bytes(&self) -> u64
+        ensures { result ≡ self.now.head_bytes + self.now.body_bytes }
+    {
+        self.head_bytes + self.body_bytes
+    }
+
+    /// A copy of the underlying `Pipe` state.
+    #[total]
+    pub fn pipe(&self) -> Pipe
+        ensures { result ≡ self.now.pipe }
+    {
+        self.pipe
+    }
+
+    /// The current credit available on the underlying pipe.
+    #[total]
+    pub fn credit(&self) -> u64
+        ensures declared { self.now.pipe.received + result ≤ self.now.pipe.declared }
+        ensures buffer { self.now.pipe.received + result ≤ self.now.pipe.consumed + self.now.pipe.capacity }
+    {
+        self.pipe.credit()
+    }
+
+    /// Accepts `n` body bytes: checks pipe credit first (`Overrun`), then reserves `n` in `budget`
+    /// (`AggregateExceeded`). On any error, both the lease and `budget` are unchanged.
+    #[total]
+    pub fn accept_body(&mut self, budget: &mut AggregateBudget, n: u64) -> Result<(), LeaseError>
+        ensures ok {
+            result ≡ Ok tt
+            → (self.new.body_bytes ≡ self.old.body_bytes + n)
+              × (self.new.pipe.received ≡ self.old.pipe.received + n)
+              × (self.new.pipe.consumed ≡ self.old.pipe.consumed)
+              × (self.new.pipe.declared ≡ self.old.pipe.declared)
+              × (self.new.pipe.capacity ≡ self.old.pipe.capacity)
+              × (self.new.pipe.limit ≡ self.old.pipe.limit)
+              × (self.new.head_bytes ≡ self.old.head_bytes)
+              × (self.new.max_request_bytes ≡ self.old.max_request_bytes)
+              × (self.new.route_bytes ≡ self.old.route_bytes)
+              × (budget.new.in_flight ≡ budget.old.in_flight + n)
+              × (budget.new.cap ≡ budget.old.cap)
+        }
+        ensures overrun {
+            result ≡ Err types.LeaseError.Overrun
+            → (self.new ≡ self.old) × (budget.new ≡ budget.old)
+              × ((self.old.pipe.declared < self.old.pipe.received + n)
+                 ⊎ (self.old.pipe.consumed + self.old.pipe.capacity < self.old.pipe.received + n))
+        }
+        ensures exceeded {
+            result ≡ Err types.LeaseError.AggregateExceeded
+            → (self.new ≡ self.old) × (budget.new ≡ budget.old)
+              × (budget.old.cap < budget.old.in_flight + n)
+        }
+        ensures only {
+            (result ≡ Ok tt)
+            ⊎ ((result ≡ Err types.LeaseError.Overrun)
+               ⊎ (result ≡ Err types.LeaseError.AggregateExceeded))
+        }
+    {
+        if n > self.pipe.credit() {
+            return Err(LeaseError::Overrun);
+        }
+        if !budget.try_reserve(n) {
+            return Err(LeaseError::AggregateExceeded);
+        }
+        match self.pipe.accept(n) {
+            Ok(()) => {
+                self.body_bytes = self.body_bytes + n;
+                Ok(())
+            }
+            Err(_) => {
+                let _ = budget.release(n);
+                Err(LeaseError::Overrun)
+            }
+        }
+    }
+
+    /// Hands up to `n` buffered bytes to the handler; leaves the budget reservation intact.
+    #[total]
+    pub fn consume_body(&mut self, n: u64) -> u64
+        ensures taken { self.new.pipe.consumed ≡ self.old.pipe.consumed + result }
+        ensures at_most { result ≤ n }
+        ensures kept {
+            (self.new.head_bytes ≡ self.old.head_bytes)
+            × (self.new.body_bytes ≡ self.old.body_bytes)
+            × (self.new.max_request_bytes ≡ self.old.max_request_bytes)
+            × (self.new.route_bytes ≡ self.old.route_bytes)
+            × (self.new.pipe.received ≡ self.old.pipe.received)
+            × (self.new.pipe.declared ≡ self.old.pipe.declared)
+            × (self.new.pipe.capacity ≡ self.old.pipe.capacity)
+            × (self.new.pipe.limit ≡ self.old.pipe.limit)
+        }
+    {
+        self.pipe.consume(n)
+    }
+
+    /// Closes the lease and releases `head_bytes + body_bytes` from `budget` on ALL close reasons.
+    /// `Cancelled` returns `Ok(())`; `Completed` and `Truncated` return `pipe.end_of_input()`.
+    #[total]
+    pub fn close(self, budget: &mut AggregateBudget, reason: CloseReason) -> Result<(), Error>
+        ensures exact {
+            self.head_bytes + self.body_bytes ≤ budget.old.in_flight
+            → budget.new.in_flight + (self.head_bytes + self.body_bytes) ≡ budget.old.in_flight
+        }
+        ensures released {
+            budget.new.in_flight + specs.min (self.head_bytes + self.body_bytes) budget.old.in_flight
+            ≡ budget.old.in_flight
+        }
+        ensures cap_kept { budget.new.cap ≡ budget.old.cap }
+        ensures cancelled_ok { reason ≡ types.CloseReason.Cancelled → result ≡ Ok tt }
+        ensures completed_check {
+            reason ≡ types.CloseReason.Completed
+            → ((result ≡ Ok tt ↔ self.pipe.received ≡ self.pipe.declared)
+               × (self.pipe.received < self.pipe.declared → result ≡ Err types.Error.Truncated))
+        }
+        ensures truncated_check {
+            reason ≡ types.CloseReason.Truncated
+            → ((result ≡ Ok tt ↔ self.pipe.received ≡ self.pipe.declared)
+               × (self.pipe.received < self.pipe.declared → result ≡ Err types.Error.Truncated))
+        }
+    {
+        let total = self.head_bytes + self.body_bytes;
+        let _ = budget.release(total);
+        match reason {
+            CloseReason::Cancelled => Ok(()),
+            CloseReason::Completed => self.pipe.end_of_input(),
+            CloseReason::Truncated => self.pipe.end_of_input(),
         }
     }
 }

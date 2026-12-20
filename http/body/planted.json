@@ -88,5 +88,29 @@
   "file": "src/lib.rt",
   "old": "        if other.bytes < self.bytes {\n            other",
   "new": "        if other.bytes > self.bytes {\n            other"
+ },
+ {
+  "name": "AggregateBudget::try_reserve allows exceeding cap by 1 byte",
+  "file": "src/lib.rt",
+  "old": "        if bytes <= self.cap - self.in_flight {\n            self.in_flight = self.in_flight + bytes;\n            true",
+  "new": "        if bytes <= self.cap - self.in_flight + 1 {\n            self.in_flight = self.in_flight + bytes;\n            true"
+ },
+ {
+  "name": "AggregateBudget::release leaks 1 byte",
+  "file": "src/lib.rt",
+  "old": "        let k = if bytes < self.in_flight { bytes } else { self.in_flight };\n        self.in_flight = self.in_flight - k;\n        k",
+  "new": "        let k = if bytes < self.in_flight { bytes } else { self.in_flight };\n        self.in_flight = if k > 0 { self.in_flight - (k - 1) } else { self.in_flight };\n        k"
+ },
+ {
+  "name": "RequestLease::close forgets to release body_bytes",
+  "file": "src/lib.rt",
+  "old": "        let total = self.head_bytes + self.body_bytes;\n        let _ = budget.release(total);",
+  "new": "        let total = self.head_bytes;\n        let _ = budget.release(total);"
+ },
+ {
+  "name": "RequestLease::admit returns spurious Overrun",
+  "file": "src/lib.rt",
+  "old": "        if head_len > max_request_bytes || head_len > CEILING {\n            return Err(LeaseError::TooLarge);",
+  "new": "        if head_len > max_request_bytes || head_len > CEILING {\n            return Err(LeaseError::Overrun);"
  }
 ]
