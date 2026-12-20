@@ -249,6 +249,24 @@ pub fn lower(b: u8) -> u8
     if b >= 65 && b <= 90 { b + 32 } else { b }
 }
 
+/// Whether two byte strings are equal, ignoring ASCII case.
+#[total]
+pub fn bytes_equal_ignore_case(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.bytes_eq_ignore_case a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if lower(a[i]) != lower(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Whether `bytes[span]` equals `literal`, ignoring ASCII case. A span that
 /// is out of bounds compares unequal, so this never reads out of bounds.
 #[total]
@@ -1887,6 +1905,62 @@ pub fn push_header(out: &mut Vec<u8>, name: HeaderName, value: &HeaderValue)
     push_all(out, value.bytes.as_slice());
     out.push(13);
     out.push(10);
+}
+
+/// Classification of a response header name for the common final write boundary.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseHeaderClass {
+    Allowed,
+    InvalidName,
+    Reserved,
+}
+
+/// Whether `name` is a valid RFC 9110 §5.6.2 header-name token (`1*tchar`).
+#[total]
+pub fn is_valid_header_name(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_token_bytes name.now }
+{
+    if name.len() == 0 {
+        return false;
+    }
+    let mut ok = true;
+    for &b in name {
+        if !is_token_byte(b) {
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Whether `name` is a serializer-owned or closed-path response header name
+/// (matched ASCII case-insensitively): `Content-Length`, `Transfer-Encoding`,
+/// `Connection`, `Upgrade`, `Trailer`, or `Set-Cookie`.
+#[total]
+pub fn is_reserved_response_header(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_reserved_response_header name.now }
+{
+    bytes_equal_ignore_case(name, b"content-length")
+        || bytes_equal_ignore_case(name, b"transfer-encoding")
+        || bytes_equal_ignore_case(name, b"connection")
+        || bytes_equal_ignore_case(name, b"upgrade")
+        || bytes_equal_ignore_case(name, b"trailer")
+        || bytes_equal_ignore_case(name, b"set-cookie")
+}
+
+/// Classifies a response header name for the common final write boundary:
+/// non-token names are `InvalidName`, serializer-owned/closed-path names are
+/// `Reserved` (ASCII case-insensitive), and all other valid tokens are `Allowed`.
+#[total]
+pub fn classify_response_header_name(name: &[u8]) -> ResponseHeaderClass
+    ensures exact { result ≡ specs.classify_response_header_name name.now }
+{
+    if !is_valid_header_name(name) {
+        ResponseHeaderClass::InvalidName
+    } else if is_reserved_response_header(name) {
+        ResponseHeaderClass::Reserved
+    } else {
+        ResponseHeaderClass::Allowed
+    }
 }
 
 // ---------------------------------------------------------------------------

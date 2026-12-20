@@ -11,11 +11,12 @@ from native.List use get_elem?, length-append, length-take, length-drop, take_of
 from std.List use append-nil, append_assoc
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, drop_next
-from Rattle.cascabel_core.types use HeaderName, Span, Pair, ResponseMode, ResponseFraming
+from Rattle.cascabel_core.types use HeaderName, ResponseHeaderClass, Span, Pair, ResponseMode, ResponseFraming
 from Rattle.cascabel_core.specs use
-    free_of, all_token_bytes, is_token_span, is_ows,
+    free_of, is_token_byte, all_token_bytes, is_token_bytes, is_token_span, is_ows,
     header_byte_ok, header_value_ok,
     header_name_bytes, header_line_bytes, serialize_headers,
+    is_reserved_response_header, classify_response_header_name,
     is_fixed_mode, is_informational_status, is_valid_final_status,
     is_bodyless_status, decide_response_framing,
     split_lines, split_lines_from,
@@ -702,3 +703,203 @@ pub decide_response_framing-witness-sse-head :
     decide_response_framing 200 42 true ResponseMode.Stream
       ≡ record { status = 200; status_valid = true; emit_content_length = false; content_length = 0; emit_body = false }
 decide_response_framing-witness-sse-head = refl
+
+-- ---------------------------------------------------------------------------
+-- 9. Response header-name token validation & framing ownership (Slice 3)
+-- ---------------------------------------------------------------------------
+
+pub is_token_byte-not-delim : (b : ℕ) → is_token_byte b ≡ true
+    → (not (eqb b 58) ≡ true) × (not (eqb b 13) ≡ true) × (not (eqb b 10) ≡ true)
+is_token_byte-not-delim b ok =
+    (grind (ok), grind (ok), grind (ok))
+
+pub all_token_bytes-free : (xs : List ℕ) → all_token_bytes xs ≡ true
+    → (free_of 58 xs ≡ true) × (free_of 13 xs ≡ true) × (free_of 10 xs ≡ true)
+all_token_bytes-free [] _ = (refl, refl, refl)
+all_token_bytes-free (b ∷ rest) ok =
+    let hd = is_token_byte-not-delim b (grind (ok)) in
+    let ih = all_token_bytes-free rest (grind (ok)) in
+    (grind (hd.0, ih.0), grind (hd.1, ih.1), grind (hd.2, ih.2))
+
+pub header_name_bytes-allowed : (name : HeaderName)
+    → classify_response_header_name (header_name_bytes name) ≡ ResponseHeaderClass.Allowed
+header_name_bytes-allowed HeaderName.ContentType = refl
+header_name_bytes-allowed HeaderName.Location = refl
+header_name_bytes-allowed HeaderName.CacheControl = refl
+header_name_bytes-allowed HeaderName.Allow = refl
+header_name_bytes-allowed HeaderName.Vary = refl
+header_name_bytes-allowed HeaderName.XContentTypeOptions = refl
+header_name_bytes-allowed HeaderName.ContentSecurityPolicy = refl
+header_name_bytes-allowed HeaderName.ReferrerPolicy = refl
+header_name_bytes-allowed HeaderName.XFrameOptions = refl
+header_name_bytes-allowed HeaderName.CascabelLocation = refl
+
+pub classify_response_header_name-empty-invalid :
+    classify_response_header_name [] ≡ ResponseHeaderClass.InvalidName
+classify_response_header_name-empty-invalid = refl
+
+pub classify_response_header_name-allowed-props : (xs : List ℕ)
+    → classify_response_header_name xs ≡ ResponseHeaderClass.Allowed
+    → (is_token_bytes xs ≡ true)
+      × (is_reserved_response_header xs ≡ false)
+      × (0 < length xs)
+      × (free_of 58 xs ≡ true)
+      × (free_of 13 xs ≡ true)
+      × (free_of 10 xs ≡ true)
+classify_response_header_name-allowed-props [] eq = absurd (cc (eq))
+classify_response_header_name-allowed-props (b ∷ rest) eq =
+    let tok : all_token_bytes (b ∷ rest) ≡ true =
+        let cases : (all_token_bytes (b ∷ rest) ≡ true) ⊎ (all_token_bytes (b ∷ rest) ≡ false) = grind in
+        elim cases [
+          inl t ↦ t
+        | inr f ↦ absurd (grind (eq, f))
+        ] in
+    let not-res : is_reserved_response_header (b ∷ rest) ≡ false =
+        let cases : (is_reserved_response_header (b ∷ rest) ≡ true)
+                  ⊎ (is_reserved_response_header (b ∷ rest) ≡ false) = grind in
+        elim cases [
+          inl t ↦ absurd (grind (eq, tok, t))
+        | inr f ↦ f
+        ] in
+    let fr = all_token_bytes-free (b ∷ rest) tok in
+    (tok, not-res, omega, fr.0, fr.1, fr.2)
+
+abbrev pub extra_header_line_bytes : List ℕ → List ℕ → List ℕ
+extra_header_line_bytes name val = name ++ (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ []))
+
+pub record ExtraHeaderLineStructure (name val : List ℕ) : Type 0 where
+  colon_at : get_elem? (extra_header_line_bytes name val) (length name) ≡ Some 58
+  space_at : get_elem? (extra_header_line_bytes name val) (length name + 1) ≡ Some 32
+  first_colon : free_of 58 name ≡ true
+  body_no_cr : free_of 13 (name ++ (58 ∷ 32 ∷ val)) ≡ true
+  body_no_lf : free_of 10 (name ++ (58 ∷ 32 ∷ val)) ≡ true
+  single_line : split_lines (extra_header_line_bytes name val)
+      ≡ (name ++ (58 ∷ 32 ∷ val)) ∷ []
+
+pub extra_header_line_bytes-structure : (name val : List ℕ)
+    → classify_response_header_name name ≡ ResponseHeaderClass.Allowed
+    → header_value_ok val ≡ true
+    → ExtraHeaderLineStructure name val
+extra_header_line_bytes-structure name val allowed v-ok =
+    let props = classify_response_header_name-allowed-props name allowed in
+    let vn = header_value_ok-no-crlf val v-ok in
+    let body = name ++ (58 ∷ 32 ∷ val) in
+    let b-no-cr : free_of 13 body ≡ true =
+        free_of-append 13 name (58 ∷ 32 ∷ val) ∙ grind (props.4, vn.0) in
+    let b-no-lf : free_of 10 body ≡ true =
+        free_of-append 10 name (58 ∷ 32 ∷ val) ∙ grind (props.5, vn.1) in
+    let c-at : get_elem? (extra_header_line_bytes name val) (length name) ≡ Some 58 =
+        let idx : length name + 0 ≡ length name = omega in
+        ap (get_elem? (extra_header_line_bytes name val)) (sym idx)
+          ∙ get_elem?-append-right name (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ [])) 0 in
+    let sp-at : get_elem? (extra_header_line_bytes name val) (length name + 1) ≡ Some 32 =
+        get_elem?-append-right name (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ [])) 1 in
+    let hlb-eq : extra_header_line_bytes name val ≡ body ++ (13 ∷ 10 ∷ []) =
+        let s1 : name ++ (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ []))
+               ≡ (name ++ (58 ∷ 32 ∷ val)) ++ (13 ∷ 10 ∷ []) =
+            sym (append_assoc name (58 ∷ 32 ∷ val) (13 ∷ 10 ∷ [])) in
+        s1 in
+    let one-line : split_lines (extra_header_line_bytes name val) ≡ body ∷ [] =
+        ap split_lines hlb-eq
+          ∙ split_lines_from-no-cr-crlf [] body [] b-no-cr in
+    record {
+      colon_at = c-at;
+      space_at = sp-at;
+      first_colon = props.3;
+      body_no_cr = b-no-cr;
+      body_no_lf = b-no-lf;
+      single_line = one-line;
+    }
+
+-- `refl` witnesses for `classify_response_header_name`.
+pub classify-witness-empty :
+    classify_response_header_name [] ≡ ResponseHeaderClass.InvalidName
+classify-witness-empty = refl
+
+-- "X Bad"
+pub classify-witness-space :
+    classify_response_header_name (88 ∷ 32 ∷ 66 ∷ 97 ∷ 100 ∷ []) ≡ ResponseHeaderClass.InvalidName
+classify-witness-space = refl
+
+-- "X(Bad)"
+pub classify-witness-paren :
+    classify_response_header_name (88 ∷ 40 ∷ 66 ∷ 97 ∷ 100 ∷ 41 ∷ []) ≡ ResponseHeaderClass.InvalidName
+classify-witness-paren = refl
+
+-- "Content-Length"
+pub classify-witness-content-length :
+    classify_response_header_name (67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-content-length = refl
+
+-- "cOnTeNt-LeNgTh"
+pub classify-witness-content-length-mixed :
+    classify_response_header_name (99 ∷ 79 ∷ 110 ∷ 84 ∷ 101 ∷ 78 ∷ 116 ∷ 45 ∷ 76 ∷ 101 ∷ 78 ∷ 103 ∷ 84 ∷ 104 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-content-length-mixed = refl
+
+-- "Transfer-Encoding"
+pub classify-witness-transfer-encoding :
+    classify_response_header_name (84 ∷ 114 ∷ 97 ∷ 110 ∷ 115 ∷ 102 ∷ 101 ∷ 114 ∷ 45 ∷ 69 ∷ 110 ∷ 99 ∷ 111 ∷ 100 ∷ 105 ∷ 110 ∷ 103 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-transfer-encoding = refl
+
+-- "Connection"
+pub classify-witness-connection :
+    classify_response_header_name (67 ∷ 111 ∷ 110 ∷ 110 ∷ 101 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-connection = refl
+
+-- "Upgrade"
+pub classify-witness-upgrade :
+    classify_response_header_name (85 ∷ 112 ∷ 103 ∷ 114 ∷ 97 ∷ 100 ∷ 101 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-upgrade = refl
+
+-- "Trailer"
+pub classify-witness-trailer :
+    classify_response_header_name (84 ∷ 114 ∷ 97 ∷ 105 ∷ 108 ∷ 101 ∷ 114 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-trailer = refl
+
+-- "Set-Cookie"
+pub classify-witness-set-cookie :
+    classify_response_header_name (83 ∷ 101 ∷ 116 ∷ 45 ∷ 67 ∷ 111 ∷ 111 ∷ 107 ∷ 105 ∷ 101 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-set-cookie = refl
+
+-- "sEt-CoOkIe"
+pub classify-witness-set-cookie-mixed :
+    classify_response_header_name (115 ∷ 69 ∷ 116 ∷ 45 ∷ 67 ∷ 111 ∷ 79 ∷ 107 ∷ 73 ∷ 101 ∷ [])
+      ≡ ResponseHeaderClass.Reserved
+classify-witness-set-cookie-mixed = refl
+
+-- "Retry-After"
+pub classify-witness-retry-after :
+    classify_response_header_name (82 ∷ 101 ∷ 116 ∷ 114 ∷ 121 ∷ 45 ∷ 65 ∷ 102 ∷ 116 ∷ 101 ∷ 114 ∷ [])
+      ≡ ResponseHeaderClass.Allowed
+classify-witness-retry-after = refl
+
+-- "Strict-Transport-Security"
+pub classify-witness-hsts :
+    classify_response_header_name (83 ∷ 116 ∷ 114 ∷ 105 ∷ 99 ∷ 116 ∷ 45 ∷ 84 ∷ 114 ∷ 97 ∷ 110 ∷ 115 ∷ 112 ∷ 111 ∷ 114 ∷ 116 ∷ 45 ∷ 83 ∷ 101 ∷ 99 ∷ 117 ∷ 114 ∷ 105 ∷ 116 ∷ 121 ∷ [])
+      ≡ ResponseHeaderClass.Allowed
+classify-witness-hsts = refl
+
+-- "Vary"
+pub classify-witness-vary :
+    classify_response_header_name (86 ∷ 97 ∷ 114 ∷ 121 ∷ [])
+      ≡ ResponseHeaderClass.Allowed
+classify-witness-vary = refl
+
+-- "Link"
+pub classify-witness-link :
+    classify_response_header_name (76 ∷ 105 ∷ 110 ∷ 107 ∷ [])
+      ≡ ResponseHeaderClass.Allowed
+classify-witness-link = refl
+
+-- "X-Cascabel-Stale"
+pub classify-witness-cascabel-stale :
+    classify_response_header_name (88 ∷ 45 ∷ 67 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 83 ∷ 116 ∷ 97 ∷ 108 ∷ 101 ∷ [])
+      ≡ ResponseHeaderClass.Allowed
+classify-witness-cascabel-stale = refl

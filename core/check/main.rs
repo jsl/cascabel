@@ -746,6 +746,87 @@ fn main() {
     let fsse_head = decide_response_framing(200, 42, true, ResponseMode::Stream);
     c.truth("rf sse head", fsse_head.status == 200 && fsse_head.status_valid && !fsse_head.emit_content_length && fsse_head.content_length == 0 && !fsse_head.emit_body);
 
+    // Slice 3: bytes_equal_ignore_case, is_valid_header_name, is_reserved_response_header, classify_response_header_name.
+    c.truth("eq_ic_slice empty", bytes_equal_ignore_case(b"", b""));
+    c.truth("eq_ic_slice mixed", bytes_equal_ignore_case(b"cOnTeNt-LeNgTh", b"content-length"));
+    c.truth("eq_ic_slice len ne", !bytes_equal_ignore_case(b"content-length", b"content-length2"));
+    c.truth("eq_ic_slice mismatch", !bytes_equal_ignore_case(b"content-length", b"content-lengtx"));
+    c.truth("eq_ic_slice non-alpha [/{", !bytes_equal_ignore_case(b"[", b"{"));
+    c.truth("eq_ic_slice non-alpha @/`", !bytes_equal_ignore_case(b"@", b"`"));
+    c.truth("eq_ic_slice azAZ", bytes_equal_ignore_case(b"azAZ", b"AZaz"));
+
+    c.truth("vhn ok", is_valid_header_name(b"X-Custom_1!#$%&'*+-.^_`|~"));
+    c.truth("vhn empty", !is_valid_header_name(b""));
+    c.truth("vhn space", !is_valid_header_name(b"X Bad"));
+    c.truth("vhn tab", !is_valid_header_name(b"X\tBad"));
+    c.truth("vhn colon", !is_valid_header_name(b"X:Y"));
+    c.truth("vhn paren", !is_valid_header_name(b"X(Bad)"));
+    c.truth("vhn cr", !is_valid_header_name(b"X\rY"));
+    c.truth("vhn lf", !is_valid_header_name(b"X\nY"));
+    c.truth("vhn del", !is_valid_header_name(b"X\x7fY"));
+    c.truth("vhn high", !is_valid_header_name(b"X\x80Y"));
+    let mut hi = 0;
+    while hi < seps.len() {
+        c.truth("vhn separator", !is_valid_header_name(&seps[hi..hi + 1]));
+        hi += 1;
+    }
+
+    let reserved_names: [&[u8]; 8] = [
+        b"Content-Length",
+        b"cOnTeNt-LeNgTh",
+        b"Transfer-Encoding",
+        b"Connection",
+        b"Upgrade",
+        b"Trailer",
+        b"Set-Cookie",
+        b"sEt-CoOkIe",
+    ];
+    let mut ri = 0;
+    while ri < reserved_names.len() {
+        c.truth("reserved true", is_reserved_response_header(reserved_names[ri]));
+        c.truth("classify reserved", classify_response_header_name(reserved_names[ri]) == ResponseHeaderClass::Reserved);
+        ri += 1;
+    }
+
+    let invalid_names: [&[u8]; 4] = [b"", b"X Bad", b"X(Bad)", b"X:Y"];
+    let mut ni = 0;
+    while ni < invalid_names.len() {
+        c.truth("classify invalid", classify_response_header_name(invalid_names[ni]) == ResponseHeaderClass::InvalidName);
+        ni += 1;
+    }
+
+    let allowed_names: [&[u8]; 5] = [
+        b"Retry-After",
+        b"Strict-Transport-Security",
+        b"Vary",
+        b"Link",
+        b"X-Cascabel-Stale",
+    ];
+    let mut ai = 0;
+    while ai < allowed_names.len() {
+        c.truth("reserved false", !is_reserved_response_header(allowed_names[ai]));
+        c.truth("classify allowed", classify_response_header_name(allowed_names[ai]) == ResponseHeaderClass::Allowed);
+        ai += 1;
+    }
+
+    let typed_names: [HeaderName; 10] = [
+        HeaderName::ContentType,
+        HeaderName::Location,
+        HeaderName::CacheControl,
+        HeaderName::Allow,
+        HeaderName::Vary,
+        HeaderName::XContentTypeOptions,
+        HeaderName::ContentSecurityPolicy,
+        HeaderName::ReferrerPolicy,
+        HeaderName::XFrameOptions,
+        HeaderName::CascabelLocation,
+    ];
+    let mut ti = 0;
+    while ti < typed_names.len() {
+        c.truth("typed HeaderName allowed", classify_response_header_name(header_name(typed_names[ti])) == ResponseHeaderClass::Allowed);
+        ti += 1;
+    }
+
     std::println!("cascabel_core self-check: {} checks, {} failed", c.run, c.failed);
     if c.failed > 0 {
         std::process::exit(1);

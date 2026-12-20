@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?, get_or
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseMode, ResponseFraming
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseHeaderClass, ResponseMode, ResponseFraming
 
 -- ---------------------------------------------------------------------------
 -- HTML escaping
@@ -214,6 +214,10 @@ is_token_byte b =
 abbrev pub all_token_bytes : List ℕ → Bool
 all_token_bytes [] = true
 all_token_bytes (b ∷ rest) = is_token_byte b && all_token_bytes rest
+
+abbrev pub is_token_bytes : List ℕ → Bool
+is_token_bytes [] = false
+is_token_bytes (b ∷ rest) = all_token_bytes (b ∷ rest)
 
 abbrev pub is_ows : ℕ → Bool
 is_ows b = eqb b 32 || eqb b 9
@@ -597,6 +601,39 @@ abbrev pub content_length_bytes : List ℕ
 content_length_bytes =
     99 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45
     ∷ 108 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ []
+
+abbrev pub connection_bytes : List ℕ
+connection_bytes =
+    99 ∷ 111 ∷ 110 ∷ 110 ∷ 101 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ []
+
+abbrev pub upgrade_bytes : List ℕ
+upgrade_bytes =
+    117 ∷ 112 ∷ 103 ∷ 114 ∷ 97 ∷ 100 ∷ 101 ∷ []
+
+abbrev pub trailer_bytes : List ℕ
+trailer_bytes =
+    116 ∷ 114 ∷ 97 ∷ 105 ∷ 108 ∷ 101 ∷ 114 ∷ []
+
+abbrev pub set_cookie_bytes : List ℕ
+set_cookie_bytes =
+    115 ∷ 101 ∷ 116 ∷ 45 ∷ 99 ∷ 111 ∷ 111 ∷ 107 ∷ 105 ∷ 101 ∷ []
+
+abbrev pub is_reserved_response_header : List ℕ → Bool
+is_reserved_response_header name =
+    bytes_eq_ignore_case name content_length_bytes
+      || bytes_eq_ignore_case name transfer_encoding_bytes
+      || bytes_eq_ignore_case name connection_bytes
+      || bytes_eq_ignore_case name upgrade_bytes
+      || bytes_eq_ignore_case name trailer_bytes
+      || bytes_eq_ignore_case name set_cookie_bytes
+
+abbrev pub classify_response_header_name : List ℕ → ResponseHeaderClass
+classify_response_header_name name =
+    cond (not (is_token_bytes name))
+      ResponseHeaderClass.InvalidName
+      (cond (is_reserved_response_header name)
+        ResponseHeaderClass.Reserved
+        ResponseHeaderClass.Allowed)
 
 abbrev pub parse_decimal_spec : List ℕ → Option ℕ
 parse_decimal_spec xs = cond (decimal_ok xs) (Some (decimal 0 xs)) None

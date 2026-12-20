@@ -72,6 +72,11 @@ pub fn run<T: Transport>(stream: &mut T, response: &Response) {
         return;
     }
     let mut first = response.stream_head();
+    if !response.stream_allows_body() {
+        let _ = stream.write_all(&first);
+        let _ = stream.flush();
+        return;
+    }
     first.extend_from_slice(&events.preamble);
     if stream.write_all(&first).is_err() || stream.flush().is_err() {
         return;

@@ -109,6 +109,9 @@ from Rattle.cascabel_core.crate.needs use path_part-loop-end-preserved-goal, pat
     span_equals_ignore_case-returns-then-end-len-2-goal,
     span_equals_ignore_case-returns-then-lower-lower-goal,
     span_equals_ignore_case-loop-i-preserved-goal,
+    bytes_equal_ignore_case-returns-then-len-len-goal,
+    bytes_equal_ignore_case-returns-then-lower-lower-goal,
+    bytes_equal_ignore_case-loop-i-preserved-goal,
     parse_request_line-loop-i-preserved-goal,
     parse_request_line-returns-then-spaces-ne2-clause-exact-goal,
     parse_request_line-returns-then-bytes-ne47-clause-exact-goal,
@@ -131,6 +134,29 @@ pub ruleset default_tactic =
      escape_text-append, escape_attribute-append, encode-append, json_escape-append, decimal-ge,
      escape_text-safe, escape_attribute-safe, spans-snoc, pairs-snoc, spans-nil, pairs-nil)
 
+
+pub bytes_equal_ignore_case-returns-then-len-len {𝓁} : bytes_equal_ignore_case-returns-then-len-len-goal {𝓁}
+bytes_equal_ignore_case-returns-then-len-len known =
+    let ne : length known.args.a.now ≢ length known.args.b.now =
+        omega (known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value) in
+    let bad = bytes_eq_ignore_case-len-ne known.args.a.now known.args.b.now ne in
+    grind (bad)
+
+pub bytes_equal_ignore_case-returns-then-lower-lower {𝓁} : bytes_equal_ignore_case-returns-then-lower-lower-goal {𝓁}
+bytes_equal_ignore_case-returns-then-lower-lower known =
+    let inv = known.loop-i.invariant in
+    let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+    let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+    grind (inv.2, da, db, known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is)
+
+pub bytes_equal_ignore_case-loop-i-preserved {𝓁} : bytes_equal_ignore_case-loop-i-preserved-goal {𝓁}
+bytes_equal_ignore_case-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+    let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+    (inv.0,
+     grind (known.i.is, known.loop-i-test.is, known.len-3.ensures.value),
+     grind (inv.2, da, db, known.lower.ensures.value, known.lower-2.ensures.value, known.if-lower-lower.is, known.i.is))
 
 pub span_equals_ignore_case-returns-then-end-len-2 {𝓁} : span_equals_ignore_case-returns-then-end-len-2-goal {𝓁}
 span_equals_ignore_case-returns-then-end-len-2 known =

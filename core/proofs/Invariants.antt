@@ -13,11 +13,11 @@ from RattleGenerated.Prelude use
 from native.List use get_elem?
 from Rattle.cascabel_core.crate.given use
     push_all-given, push_text_escaped-given, push_attribute_escaped-given, is_valid_name-given,
-    bytes_equal-given, span_equals_ignore_case-given, span_equals-given, percent_decode-given,
+    bytes_equal-given, bytes_equal_ignore_case-given, span_equals_ignore_case-given, span_equals-given, percent_decode-given,
     percent_encode-given, split_urlencoded-given, push_json_string-given, find_head_end-given,
     parse_decimal-given, is_token_span-given, split_lines-given, parse_request_line-given,
     parse_header_line-given, parse_head-given, fixed_body_length-given, split_path-given, match_path-given,
-    is_pattern_prefix-given, is_href-given, is_header_value-given, parse_u64-given, is_clean_segment-given,
+    is_pattern_prefix-given, is_href-given, is_header_value-given, is_valid_header_name-given, parse_u64-given, is_clean_segment-given,
     is_literal_segment-given, is_clean_path-given, path_part-given, is_data_name-given,
     impl-PathBuilder-from_static-given
 from Rattle.cascabel_core.specs use
@@ -60,6 +60,14 @@ abbrev pub bytes_equal {𝓁} : bytes_equal-given {𝓁, _}
 bytes_equal = record {
   loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now)
     × ((j : ℕ) → j < now.i → get_elem? now.a.now j ≡ get_elem? now.b.now j);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub bytes_equal_ignore_case {𝓁} : bytes_equal_ignore_case-given {𝓁, _}
+bytes_equal_ignore_case = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now)
+    × (bytes_eq_ignore_case now.a.now now.b.now
+       ≡ bytes_eq_ignore_case (drop now.i now.a.now) (drop now.i now.b.now));
   loop-i-measure = λ now. length now.a - now.i;
 }
 
@@ -249,6 +257,11 @@ is_href = record {
 abbrev pub is_header_value {𝓁} : is_header_value-given {𝓁, _}
 is_header_value = record {
   loop-b = λ now. (now.ok && header_value_ok now.b-iterator) ≡ header_value_ok now.bytes.now;
+}
+
+abbrev pub is_valid_header_name {𝓁} : is_valid_header_name-given {𝓁, _}
+is_valid_header_name = record {
+  loop-b = λ now. (now.ok && all_token_bytes now.b-iterator) ≡ all_token_bytes now.name.now;
 }
 
 -- `value` is the number read so far, which is at most u64::MAX.

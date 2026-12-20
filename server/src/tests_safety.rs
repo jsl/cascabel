@@ -110,6 +110,7 @@ pub fn self_check() -> Vec<String> {
     multipart_boundary_sharing(&mut c);
     content_type_d2_d3(&mut c);
     response_framing(&mut c);
+    response_header_ownership(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -1868,4 +1869,222 @@ fn response_framing(c: &mut Checks) {
         s(&sse.stream_head())
             == "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
     );
+}
+
+// ---------------------------------------------------------------- 10. response header ownership (Slice 3)
+
+fn response_header_ownership(c: &mut Checks) {
+    use std::io::{self, Read, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use crate::http::ResponseSerializeError;
+    use crate::pure::HeaderValue;
+    use crate::server::Transport;
+    use crate::sse::EventStream;
+
+    struct SinkTransport {
+        written: Vec<u8>,
+    }
+
+    impl Read for SinkTransport {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Write for SinkTransport {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for SinkTransport {
+        fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+        fn set_write_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let hv = |text: &str| HeaderValue::new(text.as_bytes()).expect("valid HeaderValue");
+    let canonical_fixed_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let canonical_stream_500 = "HTTP/1.1 500 Internal Server Error\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+
+    // Invalid names rejected by try_extra_header, try_to_bytes, try_stream_head, and fail closed.
+    let invalid_names = ["", "X Bad", "X(Bad)", "X:Y"];
+    for bad in invalid_names {
+        c.ok(
+            &format!("hdr try_extra_header invalid {:?}", bad),
+            matches!(Response::new(200).try_extra_header(bad, hv("v")), Err(ResponseSerializeError::InvalidHeaderName(n)) if n == bad),
+        );
+        let mut r = Response::new(200).body(b"secret-body".to_vec());
+        r.headers.push((HeaderName::Location, hv("/leaked")));
+        r = r.extra_header("X-Valid-Before", hv("before-val"));
+        r = r.set_oauth_cookie("leaked-cookie", 60).expect("oauth cookie");
+        r.extra_headers.push((bad, hv("smuggled")));
+        r.extra_headers.push(("X-Valid-After", hv("after-val")));
+        c.ok(
+            &format!("hdr try_to_bytes invalid {:?}", bad),
+            matches!(r.try_to_bytes(false), Err(ResponseSerializeError::InvalidHeaderName(n)) if n == bad),
+        );
+        c.ok(
+            &format!("hdr try_stream_head invalid {:?}", bad),
+            matches!(r.try_stream_head(), Err(ResponseSerializeError::InvalidHeaderName(n)) if n == bad),
+        );
+        c.ok(&format!("hdr to_bytes GET invalid {:?} -> canonical 500", bad), s(&r.to_bytes(false)) == canonical_fixed_500);
+        c.ok(&format!("hdr to_bytes HEAD invalid {:?} -> canonical 500", bad), s(&r.to_bytes(true)) == canonical_fixed_500);
+        c.ok(&format!("hdr stream_head invalid {:?} -> canonical 500", bad), s(&r.stream_head()) == canonical_stream_500);
+        c.ok(&format!("hdr stream_allows_body invalid {:?} -> false", bad), !r.stream_allows_body());
+    }
+
+    // Reserved serializer-owned / closed-path names rejected case-insensitively.
+    let reserved_names = [
+        "Content-Length",
+        "cOnTeNt-LeNgTh",
+        "Transfer-Encoding",
+        "Connection",
+        "Upgrade",
+        "Trailer",
+        "Set-Cookie",
+        "sEt-CoOkIe",
+    ];
+    for res in reserved_names {
+        c.ok(
+            &format!("hdr try_extra_header reserved {:?}", res),
+            matches!(Response::new(200).try_extra_header(res, hv("0")), Err(ResponseSerializeError::ReservedHeader(n)) if n == res),
+        );
+        let mut r = Response::new(200).body(b"secret-body".to_vec());
+        r.headers.push((HeaderName::Location, hv("/leaked")));
+        r = r.extra_header("X-Valid-Before", hv("before-val"));
+        r = r.set_oauth_cookie("leaked-cookie", 60).expect("oauth cookie");
+        r.extra_headers.push((res, hv("smuggled")));
+        r.extra_headers.push(("X-Valid-After", hv("after-val")));
+        c.ok(
+            &format!("hdr try_to_bytes reserved {:?}", res),
+            matches!(r.try_to_bytes(false), Err(ResponseSerializeError::ReservedHeader(n)) if n == res),
+        );
+        c.ok(
+            &format!("hdr try_stream_head reserved {:?}", res),
+            matches!(r.try_stream_head(), Err(ResponseSerializeError::ReservedHeader(n)) if n == res),
+        );
+        c.ok(&format!("hdr to_bytes GET reserved {:?} -> canonical 500", res), s(&r.to_bytes(false)) == canonical_fixed_500);
+        c.ok(&format!("hdr to_bytes HEAD reserved {:?} -> canonical 500", res), s(&r.to_bytes(true)) == canonical_fixed_500);
+        c.ok(&format!("hdr stream_head reserved {:?} -> canonical 500", res), s(&r.stream_head()) == canonical_stream_500);
+        c.ok(&format!("hdr stream_allows_body reserved {:?} -> false", res), !r.stream_allows_body());
+    }
+
+    // Invalid status returns explicit Err(InvalidStatus) before emitting bytes.
+    let r_bad_status = Response::new(100).body(b"nope".to_vec());
+    c.ok(
+        "hdr try_to_bytes invalid status",
+        matches!(r_bad_status.try_to_bytes(false), Err(ResponseSerializeError::InvalidStatus(100))),
+    );
+    c.ok(
+        "hdr try_stream_head invalid status",
+        matches!(r_bad_status.try_stream_head(), Err(ResponseSerializeError::InvalidStatus(100))),
+    );
+    c.ok("hdr stream_allows_body 100 -> false", !r_bad_status.stream_allows_body());
+
+    // Preserved legal repeated headers, Vary merging, typed CookieJar, error headers, HeaderName::XContentTypeOptions.
+    let mut legal = Response::new(200)
+        .body(b"ok".to_vec())
+        .try_extra_header("Vary", hv("Accept"))
+        .expect("Vary 1")
+        .try_extra_header("Vary", hv("Origin"))
+        .expect("Vary 2")
+        .try_extra_header("Cache-Control", hv("no-cache"))
+        .expect("CC 1")
+        .try_extra_header("Cache-Control", hv("private"))
+        .expect("CC 2")
+        .try_extra_header("Link", hv("</a.css>; rel=preload"))
+        .expect("Link 1")
+        .try_extra_header("Link", hv("</b.js>; rel=preload"))
+        .expect("Link 2")
+        .try_extra_header("WWW-Authenticate", hv("Bearer"))
+        .expect("WWW-Auth")
+        .try_extra_header("Strict-Transport-Security", hv("max-age=63072000"))
+        .expect("HSTS")
+        .try_extra_header("Retry-After", hv("30"))
+        .expect("Retry-After")
+        .try_extra_header("X-Custom", hv("v1"))
+        .expect("X-Custom 1")
+        .try_extra_header("X-Custom", hv("v2"))
+        .expect("X-Custom 2")
+        .set_oauth_cookie("flow-tok", 120)
+        .expect("oauth cookie");
+    legal.headers.push((HeaderName::XContentTypeOptions, hv("nosniff")));
+    legal = legal.add_vary("Accept-Encoding");
+    let legal_wire = s(&legal.try_to_bytes(false).expect("legal try_to_bytes"));
+    c.ok("hdr legal Vary: Accept", legal_wire.contains("Vary: Accept\r\n"));
+    c.ok("hdr legal Vary: Origin", legal_wire.contains("Vary: Origin\r\n"));
+    c.ok("hdr legal Vary merged Accept-Encoding", legal_wire.contains("Vary: Accept-Encoding\r\n"));
+    c.ok("hdr legal repeated Cache-Control", legal_wire.contains("Cache-Control: no-cache\r\nCache-Control: private\r\n"));
+    c.ok("hdr legal repeated Link", legal_wire.contains("Link: </a.css>; rel=preload\r\nLink: </b.js>; rel=preload\r\n"));
+    c.ok("hdr legal WWW-Authenticate", legal_wire.contains("WWW-Authenticate: Bearer\r\n"));
+    c.ok("hdr legal HSTS", legal_wire.contains("Strict-Transport-Security: max-age=63072000\r\n"));
+    c.ok("hdr legal Retry-After", legal_wire.contains("Retry-After: 30\r\n"));
+    c.ok("hdr legal repeated X-Custom", legal_wire.contains("X-Custom: v1\r\nX-Custom: v2\r\n"));
+    c.ok("hdr legal typed Set-Cookie preserved", legal_wire.contains("Set-Cookie: __Host-oauth=flow-tok;"));
+    c.ok("hdr legal HeaderName::XContentTypeOptions preserved", legal_wire.contains("X-Content-Type-Options: nosniff\r\n"));
+    c.ok("hdr legal ends with body", legal_wire.ends_with("\r\n\r\nok"));
+
+    // Error response Retry-After header preserved.
+    let err_429 = Response::json_text(429, r#"{"error":"rate_limited"}"#, Some(42)).expect("429 json_text");
+    let err_wire = s(&err_429.try_to_bytes(false).expect("429 try_to_bytes"));
+    c.ok("hdr error 429 Retry-After preserved", err_wire.contains("Retry-After: 42\r\n"));
+
+    // WebSocket 101 switching_head stays untouched on its dedicated path.
+    let ws_head = s(&crate::ws::switching_head(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+    c.ok("hdr ws 101 switching_head preserved", ws_head.starts_with("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"));
+
+    // SSE stream_allows_body & sse::run guard on invalid/bodyless/smuggled streams.
+    let make_events = || {
+        Arc::new(EventStream {
+            preamble: b"data: preamble\n\n".to_vec(),
+            subscription: None,
+            heartbeat_ms: 1000,
+            write_timeout_ms: 1000,
+            ws_idle_ms: 1000,
+            websocket: None,
+        })
+    };
+
+    let mut sse_ok = Response::new(200);
+    sse_ok.headers.push((HeaderName::ContentType, hv("text/event-stream")));
+    sse_ok.stream = Some(make_events());
+    c.ok("sse stream_allows_body 200 -> true", sse_ok.stream_allows_body());
+    let mut t_ok = SinkTransport { written: Vec::new() };
+    crate::sse::run(&mut t_ok, &sse_ok);
+    c.ok("sse::run 200 emits preamble", s(&t_ok.written).ends_with("\r\n\r\ndata: preamble\n\n"));
+
+    for st in [204u16, 205, 304] {
+        let mut sse_bl = Response::new(st);
+        sse_bl.stream = Some(make_events());
+        c.ok(&format!("sse stream_allows_body {} -> false", st), !sse_bl.stream_allows_body());
+        let mut t = SinkTransport { written: Vec::new() };
+        crate::sse::run(&mut t, &sse_bl);
+        let out = s(&t.written);
+        c.ok(&format!("sse::run {} omits preamble", st), !out.contains("data: preamble"));
+        c.ok(&format!("sse::run {} exact head", st), out.ends_with("\r\n\r\n"));
+    }
+
+    let mut sse_100 = Response::new(100);
+    sse_100.stream = Some(make_events());
+    c.ok("sse stream_allows_body 100 -> false", !sse_100.stream_allows_body());
+    let mut t_100 = SinkTransport { written: Vec::new() };
+    crate::sse::run(&mut t_100, &sse_100);
+    c.ok("sse::run 100 -> canonical 500 with zero preamble", s(&t_100.written) == canonical_stream_500);
+
+    let mut sse_smug = Response::new(200);
+    sse_smug.extra_headers.push(("Content-Length", hv("0")));
+    sse_smug.stream = Some(make_events());
+    c.ok("sse stream_allows_body smuggled -> false", !sse_smug.stream_allows_body());
+    let mut t_smug = SinkTransport { written: Vec::new() };
+    crate::sse::run(&mut t_smug, &sse_smug);
+    c.ok("sse::run smuggled -> canonical 500 with zero preamble", s(&t_smug.written) == canonical_stream_500);
 }
