@@ -1964,6 +1964,14 @@ pub fn convert_coverage_report_json(
         "coverage_report.build_trust",
     )?;
 
+    // coverage.py uses "unreleased" for scans made before a version is assigned.
+    let release = req_str(m, "release", "coverage_report")?;
+    if release != "unreleased" && release != opts.version {
+        return Err(format!(
+            "coverage_report.release '{}' does not match requested version '{}'",
+            release, opts.version
+        ));
+    }
     let crate_name = req_str(m, "crate", "coverage_report")?;
     if crate_name.trim().is_empty() {
         return Err("coverage_report.crate must be non-empty".to_string());

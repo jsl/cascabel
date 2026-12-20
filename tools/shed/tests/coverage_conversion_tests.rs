@@ -254,3 +254,22 @@ fn refuses_mismatched_crate_target_lock_scanner_and_incomplete_claims() {
         .unwrap_err()
         .contains("build_trust"));
 }
+
+#[test]
+fn explicit_scan_release_must_match_import_version() {
+    let opts = base_opts();
+    let report = minimal_raw_report(&"c".repeat(64), &"2".repeat(64));
+    let pinned = report.replace("unreleased", "0.1.0");
+    let converted = convert_coverage_report_json(&pinned, &opts).unwrap();
+    assert_eq!(converted.release, opts.version);
+    let wrong_version = ImportCoverageOptions {
+        version: "0.2.0".into(),
+        ..opts
+    };
+    let error = convert_coverage_report_json(&pinned, &wrong_version).unwrap_err();
+    assert!(error.contains("coverage_report.release"), "{error}");
+    for bad in ["null", "42", r#""""#] {
+        let invalid = report.replace(r#""unreleased""#, bad);
+        assert!(convert_coverage_report_json(&invalid, &wrong_version).is_err());
+    }
+}
