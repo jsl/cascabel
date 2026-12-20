@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::error::ShedError;
 use crate::manifest::{
-    load_member_manifest, validate_toolchain, ContractLockStatus, DependencySource, DependencySpec,
-    LoadedWorkspace, PackageKind, PackageManifest, ToolchainReport, Version,
+    load_member_manifest, validate_toolchain, ContractLockStatus, CrateExportPolicy,
+    DependencySource, DependencySpec, LoadedWorkspace, PackageKind, PackageManifest,
+    ToolchainReport, Version,
 };
 use crate::paths::{check_symlink_containment, segments_to_posix};
 
@@ -23,6 +24,38 @@ pub struct PlannedPackage {
     pub contract_status: ContractLockStatus,
     pub contract_lock: Option<String>,
     pub contract_items: Option<u64>,
+    pub multi_crate: bool,
+    pub default_export: Option<String>,
+    pub public_exports: Vec<String>,
+    pub private_helpers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedCrate {
+    pub package_id: String,
+    pub name: String,
+    pub crate_name: String,
+    pub export: CrateExportPolicy,
+    pub kind: PackageKind,
+    pub source_root: String,
+    pub bazel_target: String,
+    pub rattle_std: bool,
+    pub const_eval: bool,
+    /// Same-package crate dependencies (local names).
+    pub local_deps: Vec<String>,
+    /// Resolved cross-package crate dependencies (`<pkg>#<export>`).
+    pub external_deps: Vec<String>,
+    /// All resolved crate dependencies (`<pkg>#<name>`), sorted.
+    pub resolved_deps: Vec<String>,
+    pub contract_status: ContractLockStatus,
+    pub contract_lock: Option<String>,
+    pub contract_items: Option<u64>,
+}
+
+impl PlannedCrate {
+    pub fn canonical_id(&self) -> String {
+        format!("{}#{}", self.package_id, self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,12 +63,20 @@ pub struct GraphPlan {
     pub roots: Vec<String>,
     pub toolchain: ToolchainReport,
     pub packages: Vec<PlannedPackage>,
+    /// Deterministic crate-level topological build order across all shipped crates.
+    pub crates: Vec<PlannedCrate>,
     /// A graph plan can never authorize publishing.
     pub authorizes_publish: bool,
     /// A graph plan can never claim verification.
     pub claims_verified: bool,
     /// A graph plan is never a signed attestation.
     pub signed: bool,
+}
+
+impl GraphPlan {
+    pub fn has_multi_crate(&self) -> bool {
+        self.packages.iter().any(|p| p.multi_crate)
+    }
 }
 
 pub fn build_plan(
@@ -59,13 +100,17 @@ pub(crate) fn resolve_plan(
     let mut first_req: BTreeMap<String, (String, DependencySpec)> = BTreeMap::new();
     let mut crate_owners: BTreeMap<String, String> = BTreeMap::new();
 
-    // Seed global crate ownership from all declared workspace packages so even an external
-    // path/registry dependency cannot collide with a workspace crate name.
+    // Seed global crate ownership from all declared workspace packages (including private helpers)
+    // so even an external path/registry dependency cannot collide with any workspace crate name.
     if let Some(ref root_pkg) = ws.root_package {
-        crate_owners.insert(root_pkg.crate_name.clone(), root_pkg.id.clone());
+        for krate in &root_pkg.crates {
+            crate_owners.insert(krate.crate_name.clone(), root_pkg.crate_owner_label(krate));
+        }
     }
-    for (id, pkg) in &ws.members {
-        crate_owners.insert(pkg.crate_name.clone(), id.clone());
+    for pkg in ws.members.values() {
+        for krate in &pkg.crates {
+            crate_owners.insert(krate.crate_name.clone(), pkg.crate_owner_label(krate));
+        }
     }
 
     let mut queue: VecDeque<String> = VecDeque::new();
@@ -145,16 +190,19 @@ pub(crate) fn resolve_plan(
                     actual: loaded.version.to_string(),
                 });
             }
-            if let Some(owner_id) = crate_owners.get(&loaded.crate_name) {
-                if owner_id != &loaded.id {
-                    return Err(ShedError::DuplicateCrateName {
-                        crate_name: loaded.crate_name.clone(),
-                        first_id: owner_id.clone(),
-                        second_id: loaded.id.clone(),
-                    });
+            for krate in &loaded.crates {
+                let this_owner = loaded.crate_owner_label(krate);
+                if let Some(owner_id) = crate_owners.get(&krate.crate_name) {
+                    if owner_id != &this_owner {
+                        return Err(ShedError::DuplicateCrateName {
+                            crate_name: krate.crate_name.clone(),
+                            first_id: owner_id.clone(),
+                            second_id: this_owner,
+                        });
+                    }
+                } else {
+                    crate_owners.insert(krate.crate_name.clone(), this_owner);
                 }
-            } else {
-                crate_owners.insert(loaded.crate_name.clone(), loaded.id.clone());
             }
 
             resolved_sources.insert(dep_id.clone(), dep_spec.source.clone());
@@ -165,6 +213,7 @@ pub(crate) fn resolve_plan(
 
     detect_cycle(&resolved_pkgs)?;
     let order = topological_order(&resolved_pkgs)?;
+    let crates = resolve_crate_graph(&resolved_pkgs)?;
 
     let mut packages = Vec::with_capacity(order.len());
     for pkg_id in order {
@@ -174,6 +223,18 @@ pub(crate) fn resolve_plan(
             Some(c) => (c.status, c.lock.clone(), c.items),
             None => (ContractLockStatus::None, None, None),
         };
+        let mut public_exports: Vec<String> = pkg
+            .public_exports()
+            .into_iter()
+            .map(|c| c.name.clone())
+            .collect();
+        public_exports.sort();
+        let mut private_helpers: Vec<String> = pkg
+            .private_helpers()
+            .into_iter()
+            .map(|c| c.name.clone())
+            .collect();
+        private_helpers.sort();
         packages.push(PlannedPackage {
             id: pkg.id.clone(),
             crate_name: pkg.crate_name.clone(),
@@ -189,6 +250,10 @@ pub(crate) fn resolve_plan(
             contract_status,
             contract_lock,
             contract_items,
+            multi_crate: pkg.is_multi_crate(),
+            default_export: pkg.default_export.clone(),
+            public_exports,
+            private_helpers,
         });
     }
 
@@ -196,12 +261,261 @@ pub(crate) fn resolve_plan(
         roots,
         toolchain,
         packages,
+        crates,
         authorizes_publish: false,
         claims_verified: false,
         signed: false,
     };
 
     Ok((plan, resolved_pkgs))
+}
+
+type CrateKey = (String, String);
+
+fn format_crate_key(key: &CrateKey) -> String {
+    format!("{}#{}", key.0, key.1)
+}
+
+fn resolve_explicit_export(
+    requester: &str,
+    target_pkg: &PackageManifest,
+    export_name: &str,
+) -> Result<String, ShedError> {
+    match target_pkg.find_crate(export_name) {
+        Some(c) if c.export == CrateExportPolicy::Public => Ok(c.name.clone()),
+        Some(c) => Err(ShedError::PrivateCrateDependency {
+            requester: requester.to_string(),
+            package_id: target_pkg.id.clone(),
+            crate_name: c.name.clone(),
+        }),
+        None => Err(ShedError::MissingCrateTarget {
+            requester: requester.to_string(),
+            package_id: target_pkg.id.clone(),
+            export: export_name.to_string(),
+        }),
+    }
+}
+
+fn resolve_unqualified_export(
+    requester: &str,
+    target_pkg: &PackageManifest,
+) -> Result<String, ShedError> {
+    let mut public_names: Vec<String> = target_pkg
+        .public_exports()
+        .into_iter()
+        .map(|c| c.name.clone())
+        .collect();
+    public_names.sort();
+
+    match public_names.len() {
+        0 => Err(ShedError::NoPublicExports {
+            requester: requester.to_string(),
+            package_id: target_pkg.id.clone(),
+        }),
+        1 => Ok(public_names.remove(0)),
+        _ => {
+            if let Some(ref def_exp) = target_pkg.default_export {
+                if public_names.iter().any(|n| n == def_exp) {
+                    return Ok(def_exp.clone());
+                }
+            }
+            Err(ShedError::AmbiguousPackageExport {
+                requester: requester.to_string(),
+                package_id: target_pkg.id.clone(),
+                available: public_names,
+            })
+        }
+    }
+}
+
+fn resolve_crate_graph(
+    pkgs: &BTreeMap<String, PackageManifest>,
+) -> Result<Vec<PlannedCrate>, ShedError> {
+    let mut nodes: BTreeMap<CrateKey, PlannedCrate> = BTreeMap::new();
+    let mut edges: BTreeMap<CrateKey, BTreeSet<CrateKey>> = BTreeMap::new();
+
+    // Validate all explicit `[dependencies."pkg"].exports` selections first.
+    for pkg in pkgs.values() {
+        for (dep_id, dep_spec) in &pkg.dependencies {
+            if !dep_spec.exports.is_empty() {
+                let target_pkg = &pkgs[dep_id];
+                for exp in &dep_spec.exports {
+                    let _ = resolve_explicit_export(&pkg.id, target_pkg, exp)?;
+                }
+            }
+        }
+    }
+
+    // Build all crate nodes and resolve both intra-package and cross-package edges.
+    for pkg in pkgs.values() {
+        for krate in &pkg.crates {
+            let key = (pkg.id.clone(), krate.name.clone());
+            let requester_label = format_crate_key(&key);
+            let mut dep_keys: BTreeSet<CrateKey> = BTreeSet::new();
+            let mut external_dep_labels: BTreeSet<String> = BTreeSet::new();
+
+            // Local same-package dependencies (public or private allowed).
+            for local_dep in &krate.deps {
+                if pkg.find_crate(local_dep).is_none() {
+                    return Err(ShedError::MissingLocalCrateDependency {
+                        package_id: pkg.id.clone(),
+                        crate_name: krate.name.clone(),
+                        dependency: local_dep.clone(),
+                    });
+                }
+                dep_keys.insert((pkg.id.clone(), local_dep.clone()));
+            }
+
+            // Cross-package dependencies (public exports only).
+            for ext_ref in &krate.external_deps {
+                let dep_spec = pkg.dependencies.get(&ext_ref.package_id).ok_or_else(|| {
+                    ShedError::UndeclaredExternalDependency {
+                        package_id: pkg.id.clone(),
+                        crate_name: krate.name.clone(),
+                        external_package: ext_ref.package_id.clone(),
+                    }
+                })?;
+                let target_pkg = &pkgs[&ext_ref.package_id];
+                let chosen = match &ext_ref.export {
+                    Some(exp) => resolve_explicit_export(&requester_label, target_pkg, exp)?,
+                    None => resolve_unqualified_export(&requester_label, target_pkg)?,
+                };
+                if !dep_spec.exports.is_empty() && !dep_spec.exports.iter().any(|e| e == &chosen) {
+                    return Err(ShedError::CrateExportNotSelected {
+                        requester: requester_label,
+                        package_id: target_pkg.id.clone(),
+                        export: chosen,
+                        selected: dep_spec.exports.clone(),
+                    });
+                }
+                let target_key = (target_pkg.id.clone(), chosen);
+                external_dep_labels.insert(format_crate_key(&target_key));
+                dep_keys.insert(target_key);
+            }
+
+            let (contract_status, contract_lock, contract_items) = match &krate.contracts {
+                Some(c) => (c.status, c.lock.clone(), c.items),
+                None => (ContractLockStatus::None, None, None),
+            };
+            let resolved_deps: Vec<String> = dep_keys.iter().map(format_crate_key).collect();
+            let mut local_deps = krate.deps.clone();
+            local_deps.sort();
+
+            edges.insert(key.clone(), dep_keys);
+            nodes.insert(
+                key,
+                PlannedCrate {
+                    package_id: pkg.id.clone(),
+                    name: krate.name.clone(),
+                    crate_name: krate.crate_name.clone(),
+                    export: krate.export,
+                    kind: krate.kind,
+                    source_root: krate.source_root.clone(),
+                    bazel_target: krate.bazel_target.clone(),
+                    rattle_std: krate.rattle_std,
+                    const_eval: krate.const_eval,
+                    local_deps,
+                    external_deps: external_dep_labels.into_iter().collect(),
+                    resolved_deps,
+                    contract_status,
+                    contract_lock,
+                    contract_items,
+                },
+            );
+        }
+    }
+
+    detect_crate_cycle(&edges)?;
+    let order = crate_topological_order(&edges)?;
+    Ok(order.into_iter().filter_map(|k| nodes.remove(&k)).collect())
+}
+
+fn detect_crate_cycle(edges: &BTreeMap<CrateKey, BTreeSet<CrateKey>>) -> Result<(), ShedError> {
+    let mut color: BTreeMap<CrateKey, u8> = BTreeMap::new();
+    let mut stack: Vec<CrateKey> = Vec::new();
+
+    for key in edges.keys() {
+        if *color.get(key).unwrap_or(&0) == 0 {
+            dfs_crate_cycle(key, edges, &mut color, &mut stack)?;
+        }
+    }
+    Ok(())
+}
+
+fn dfs_crate_cycle(
+    node: &CrateKey,
+    edges: &BTreeMap<CrateKey, BTreeSet<CrateKey>>,
+    color: &mut BTreeMap<CrateKey, u8>,
+    stack: &mut Vec<CrateKey>,
+) -> Result<(), ShedError> {
+    color.insert(node.clone(), 1);
+    stack.push(node.clone());
+
+    if let Some(deps) = edges.get(node) {
+        for dep in deps {
+            match *color.get(dep).unwrap_or(&0) {
+                0 => dfs_crate_cycle(dep, edges, color, stack)?,
+                1 => {
+                    let start = stack.iter().position(|x| x == dep).unwrap_or(0);
+                    let mut cycle: Vec<String> =
+                        stack[start..].iter().map(format_crate_key).collect();
+                    cycle.push(format_crate_key(dep));
+                    return Err(ShedError::CrateCycleDetected { cycle });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    stack.pop();
+    color.insert(node.clone(), 2);
+    Ok(())
+}
+
+fn crate_topological_order(
+    edges: &BTreeMap<CrateKey, BTreeSet<CrateKey>>,
+) -> Result<Vec<CrateKey>, ShedError> {
+    let mut in_degree: BTreeMap<CrateKey, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<CrateKey, Vec<CrateKey>> = BTreeMap::new();
+
+    for (key, deps) in edges {
+        in_degree.insert(key.clone(), deps.len());
+        dependents.entry(key.clone()).or_default();
+        for dep in deps {
+            dependents.entry(dep.clone()).or_default().push(key.clone());
+        }
+    }
+
+    let mut ready: BTreeSet<CrateKey> = BTreeSet::new();
+    for (key, deg) in &in_degree {
+        if *deg == 0 {
+            ready.insert(key.clone());
+        }
+    }
+
+    let mut order = Vec::with_capacity(edges.len());
+    while let Some(next) = ready.iter().next().cloned() {
+        ready.remove(&next);
+        order.push(next.clone());
+        if let Some(children) = dependents.get(&next) {
+            for child in children {
+                if let Some(deg) = in_degree.get_mut(child) {
+                    *deg -= 1;
+                    if *deg == 0 {
+                        ready.insert(child.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if order.len() != edges.len() {
+        return Err(ShedError::CrateCycleDetected {
+            cycle: edges.keys().map(format_crate_key).collect(),
+        });
+    }
+
+    Ok(order)
 }
 
 fn select_roots(

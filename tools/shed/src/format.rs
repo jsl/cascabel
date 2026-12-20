@@ -1,5 +1,5 @@
 use crate::error::ShedError;
-use crate::graph::{GraphPlan, PlannedPackage};
+use crate::graph::{GraphPlan, PlannedCrate, PlannedPackage};
 use crate::lockfile::LockedPackage;
 use crate::manifest::ToolchainReport;
 use crate::pack::{LockReport, PackReport, SyncReport};
@@ -96,24 +96,78 @@ fn render_plan_text(plan: &GraphPlan) -> String {
         } else {
             pkg.dependencies.join(", ")
         };
-        out.push_str(&format!(
-            "  {}. {} (crate={}, version={}, kind={}, source={}, contracts={}, deps=[{}])\n",
-            idx + 1,
-            pkg.id,
-            pkg.crate_name,
-            pkg.version,
-            pkg.kind,
-            pkg.source,
-            pkg.contract_status,
-            deps
-        ));
+        if pkg.multi_crate {
+            let exports = if pkg.public_exports.is_empty() {
+                "none".to_string()
+            } else {
+                pkg.public_exports.join(", ")
+            };
+            let helpers = if pkg.private_helpers.is_empty() {
+                "none".to_string()
+            } else {
+                pkg.private_helpers.join(", ")
+            };
+            let default_part = match &pkg.default_export {
+                Some(d) => format!(", default_export={}", d),
+                None => String::new(),
+            };
+            out.push_str(&format!(
+                "  {}. {} (multi-crate, version={}, source={}, public_exports=[{}], private_helpers=[{}]{}, deps=[{}])\n",
+                idx + 1,
+                pkg.id,
+                pkg.version,
+                pkg.source,
+                exports,
+                helpers,
+                default_part,
+                deps
+            ));
+        } else {
+            out.push_str(&format!(
+                "  {}. {} (crate={}, version={}, kind={}, source={}, contracts={}, deps=[{}])\n",
+                idx + 1,
+                pkg.id,
+                pkg.crate_name,
+                pkg.version,
+                pkg.kind,
+                pkg.source,
+                pkg.contract_status,
+                deps
+            ));
+        }
+    }
+    if plan.has_multi_crate() {
+        out.push_str("crate_build_order:\n");
+        for (idx, c) in plan.crates.iter().enumerate() {
+            let deps = if c.resolved_deps.is_empty() {
+                "none".to_string()
+            } else {
+                c.resolved_deps.join(", ")
+            };
+            let const_part = if c.const_eval { ", const_eval=true" } else { "" };
+            out.push_str(&format!(
+                "  {}. {} (crate={}, export={}, kind={}{}, contracts={}, deps=[{}])\n",
+                idx + 1,
+                c.canonical_id(),
+                c.crate_name,
+                c.export,
+                c.kind,
+                const_part,
+                c.contract_status,
+                deps
+            ));
+        }
     }
     out
 }
 
 fn plan_to_toml_table(plan: &GraphPlan) -> toml::Table {
     let mut root = toml::Table::new();
-    root.insert("schema".to_string(), toml::Value::Integer(1));
+    let multi = plan.has_multi_crate();
+    root.insert(
+        "schema".to_string(),
+        toml::Value::Integer(if multi { 2 } else { 1 }),
+    );
     root.insert(
         "authorizes_publish".to_string(),
         toml::Value::Boolean(plan.authorizes_publish),
@@ -139,13 +193,21 @@ fn plan_to_toml_table(plan: &GraphPlan) -> toml::Table {
     let pkgs = plan
         .packages
         .iter()
-        .map(|p| toml::Value::Table(planned_package_to_toml_table(p)))
+        .map(|p| toml::Value::Table(planned_package_to_toml_table(p, multi)))
         .collect();
     root.insert("packages".to_string(), toml::Value::Array(pkgs));
+    if multi {
+        let crates = plan
+            .crates
+            .iter()
+            .map(|c| toml::Value::Table(planned_crate_to_toml_table(c)))
+            .collect();
+        root.insert("crates".to_string(), toml::Value::Array(crates));
+    }
     root
 }
 
-fn planned_package_to_toml_table(pkg: &PlannedPackage) -> toml::Table {
+fn planned_package_to_toml_table(pkg: &PlannedPackage, include_multi: bool) -> toml::Table {
     let mut t = toml::Table::new();
     t.insert("id".to_string(), toml::Value::String(pkg.id.clone()));
     t.insert(
@@ -206,6 +268,111 @@ fn planned_package_to_toml_table(pkg: &PlannedPackage) -> toml::Table {
             toml::Value::Integer(items as i64),
         );
     }
+    if include_multi {
+        t.insert(
+            "multi_crate".to_string(),
+            toml::Value::Boolean(pkg.multi_crate),
+        );
+        if let Some(ref def_exp) = pkg.default_export {
+            t.insert(
+                "default_export".to_string(),
+                toml::Value::String(def_exp.clone()),
+            );
+        }
+        t.insert(
+            "public_exports".to_string(),
+            toml::Value::Array(
+                pkg.public_exports
+                    .iter()
+                    .map(|e| toml::Value::String(e.clone()))
+                    .collect(),
+            ),
+        );
+        t.insert(
+            "private_helpers".to_string(),
+            toml::Value::Array(
+                pkg.private_helpers
+                    .iter()
+                    .map(|h| toml::Value::String(h.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    t
+}
+
+fn planned_crate_to_toml_table(c: &PlannedCrate) -> toml::Table {
+    let mut t = toml::Table::new();
+    t.insert(
+        "package_id".to_string(),
+        toml::Value::String(c.package_id.clone()),
+    );
+    t.insert("name".to_string(), toml::Value::String(c.name.clone()));
+    t.insert(
+        "crate_name".to_string(),
+        toml::Value::String(c.crate_name.clone()),
+    );
+    t.insert(
+        "export".to_string(),
+        toml::Value::String(c.export.as_str().to_string()),
+    );
+    t.insert(
+        "kind".to_string(),
+        toml::Value::String(c.kind.as_str().to_string()),
+    );
+    t.insert(
+        "source_root".to_string(),
+        toml::Value::String(c.source_root.clone()),
+    );
+    t.insert(
+        "bazel_target".to_string(),
+        toml::Value::String(c.bazel_target.clone()),
+    );
+    t.insert("rattle_std".to_string(), toml::Value::Boolean(c.rattle_std));
+    t.insert("const_eval".to_string(), toml::Value::Boolean(c.const_eval));
+    t.insert(
+        "local_deps".to_string(),
+        toml::Value::Array(
+            c.local_deps
+                .iter()
+                .map(|d| toml::Value::String(d.clone()))
+                .collect(),
+        ),
+    );
+    t.insert(
+        "external_deps".to_string(),
+        toml::Value::Array(
+            c.external_deps
+                .iter()
+                .map(|d| toml::Value::String(d.clone()))
+                .collect(),
+        ),
+    );
+    t.insert(
+        "resolved_deps".to_string(),
+        toml::Value::Array(
+            c.resolved_deps
+                .iter()
+                .map(|d| toml::Value::String(d.clone()))
+                .collect(),
+        ),
+    );
+    t.insert(
+        "contract_status".to_string(),
+        toml::Value::String(c.contract_status.as_str().to_string()),
+    );
+    if let Some(ref lock) = c.contract_lock {
+        t.insert(
+            "contract_lock".to_string(),
+            toml::Value::String(lock.clone()),
+        );
+    }
+    if let Some(items) = c.contract_items {
+        t.insert(
+            "contract_items".to_string(),
+            toml::Value::Integer(items as i64),
+        );
+    }
     t
 }
 
@@ -250,9 +417,10 @@ fn render_plan_toml(plan: &GraphPlan) -> Result<String, ShedError> {
 }
 
 fn render_plan_json(plan: &GraphPlan) -> String {
+    let multi = plan.has_multi_crate();
     let mut out = String::new();
     out.push_str("{\n");
-    out.push_str("  \"schema\": 1,\n");
+    out.push_str(&format!("  \"schema\": {},\n", if multi { 2 } else { 1 }));
     out.push_str(&format!(
         "  \"authorizes_publish\": {},\n",
         plan.authorizes_publish
@@ -270,11 +438,22 @@ fn render_plan_json(plan: &GraphPlan) -> String {
     out.push_str(",\n");
     out.push_str("  \"packages\": [\n");
     for (idx, pkg) in plan.packages.iter().enumerate() {
-        push_planned_package_json(&mut out, pkg, 4);
+        push_planned_package_json(&mut out, pkg, 4, multi);
         if idx + 1 < plan.packages.len() {
             out.push(',');
         }
         out.push('\n');
+    }
+    if multi {
+        out.push_str("  ],\n");
+        out.push_str("  \"crates\": [\n");
+        for (idx, c) in plan.crates.iter().enumerate() {
+            push_planned_crate_json(&mut out, c, 4);
+            if idx + 1 < plan.crates.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
     }
     out.push_str("  ]\n");
     out.push_str("}\n");
@@ -462,7 +641,12 @@ fn push_toolchain_json(out: &mut String, tc: &ToolchainReport, indent: usize) {
     out.push_str(&format!("{}}}", pad));
 }
 
-fn push_planned_package_json(out: &mut String, pkg: &PlannedPackage, indent: usize) {
+fn push_planned_package_json(
+    out: &mut String,
+    pkg: &PlannedPackage,
+    indent: usize,
+    include_multi: bool,
+) {
     let pad = " ".repeat(indent);
     let inner = " ".repeat(indent + 2);
     out.push_str(&format!("{}{{\n", pad));
@@ -524,10 +708,106 @@ fn push_planned_package_json(out: &mut String, pkg: &PlannedPackage, indent: usi
             None => "null".to_string(),
         }
     ));
+    if include_multi {
+        out.push_str(&format!(
+            "{}\"contract_items\": {},\n",
+            inner,
+            match pkg.contract_items {
+                Some(n) => n.to_string(),
+                None => "null".to_string(),
+            }
+        ));
+        out.push_str(&format!("{}\"multi_crate\": {},\n", inner, pkg.multi_crate));
+        out.push_str(&format!(
+            "{}\"default_export\": {},\n",
+            inner,
+            match &pkg.default_export {
+                Some(s) => json_quote(s),
+                None => "null".to_string(),
+            }
+        ));
+        out.push_str(&format!("{}\"public_exports\": ", inner));
+        push_json_string_array(out, &pkg.public_exports);
+        out.push_str(",\n");
+        out.push_str(&format!("{}\"private_helpers\": ", inner));
+        push_json_string_array(out, &pkg.private_helpers);
+        out.push('\n');
+    } else {
+        out.push_str(&format!(
+            "{}\"contract_items\": {}\n",
+            inner,
+            match pkg.contract_items {
+                Some(n) => n.to_string(),
+                None => "null".to_string(),
+            }
+        ));
+    }
+    out.push_str(&format!("{}}}", pad));
+}
+
+fn push_planned_crate_json(out: &mut String, c: &PlannedCrate, indent: usize) {
+    let pad = " ".repeat(indent);
+    let inner = " ".repeat(indent + 2);
+    out.push_str(&format!("{}{{\n", pad));
+    out.push_str(&format!(
+        "{}\"package_id\": {},\n",
+        inner,
+        json_quote(&c.package_id)
+    ));
+    out.push_str(&format!("{}\"name\": {},\n", inner, json_quote(&c.name)));
+    out.push_str(&format!(
+        "{}\"crate_name\": {},\n",
+        inner,
+        json_quote(&c.crate_name)
+    ));
+    out.push_str(&format!(
+        "{}\"export\": {},\n",
+        inner,
+        json_quote(c.export.as_str())
+    ));
+    out.push_str(&format!(
+        "{}\"kind\": {},\n",
+        inner,
+        json_quote(c.kind.as_str())
+    ));
+    out.push_str(&format!(
+        "{}\"source_root\": {},\n",
+        inner,
+        json_quote(&c.source_root)
+    ));
+    out.push_str(&format!(
+        "{}\"bazel_target\": {},\n",
+        inner,
+        json_quote(&c.bazel_target)
+    ));
+    out.push_str(&format!("{}\"rattle_std\": {},\n", inner, c.rattle_std));
+    out.push_str(&format!("{}\"const_eval\": {},\n", inner, c.const_eval));
+    out.push_str(&format!("{}\"local_deps\": ", inner));
+    push_json_string_array(out, &c.local_deps);
+    out.push_str(",\n");
+    out.push_str(&format!("{}\"external_deps\": ", inner));
+    push_json_string_array(out, &c.external_deps);
+    out.push_str(",\n");
+    out.push_str(&format!("{}\"resolved_deps\": ", inner));
+    push_json_string_array(out, &c.resolved_deps);
+    out.push_str(",\n");
+    out.push_str(&format!(
+        "{}\"contract_status\": {},\n",
+        inner,
+        json_quote(c.contract_status.as_str())
+    ));
+    out.push_str(&format!(
+        "{}\"contract_lock\": {},\n",
+        inner,
+        match &c.contract_lock {
+            Some(s) => json_quote(s),
+            None => "null".to_string(),
+        }
+    ));
     out.push_str(&format!(
         "{}\"contract_items\": {}\n",
         inner,
-        match pkg.contract_items {
+        match c.contract_items {
             Some(n) => n.to_string(),
             None => "null".to_string(),
         }

@@ -452,6 +452,15 @@ fn build_workspace_bundle(
 
     for planned in &plan.packages {
         let pkg = &resolved_pkgs[&planned.id];
+        if pkg.is_multi_crate() {
+            return Err(ShedError::Refused {
+                command: "pack",
+                message: format!(
+                    "multi-crate packing is implemented in A5; package '{}' uses [[crates]]",
+                    pkg.id
+                ),
+            });
+        }
         if !ws.policy.allowed_kinds.contains(&pkg.kind) {
             return Err(ShedError::PolicyViolation {
                 package_id: pkg.id.clone(),

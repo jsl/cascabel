@@ -36,81 +36,86 @@ pub fn verify_workspace(
     for planned in &plan.packages {
         let pkg = &resolved_pkgs[&planned.id];
 
-        if !ws.policy.allowed_kinds.contains(&pkg.kind) {
-            return Err(ShedError::PolicyViolation {
-                package_id: pkg.id.clone(),
-                message: format!(
-                    "package kind '{}' is disallowed by consuming workspace policy",
-                    pkg.kind
-                ),
-            });
-        }
+        for krate in &pkg.crates {
+            let label = pkg.crate_owner_label(krate);
 
-        let source_abs = pkg.abs_dir.join(&pkg.source_root);
-        if !source_abs.is_file() {
-            return Err(ShedError::MissingSourceRoot {
-                package_id: pkg.id.clone(),
-                source_root: pkg.source_root.clone(),
-            });
-        }
-
-        let requires_lock =
-            ws.policy.require_contract_locks && pkg.kind == PackageKind::PureRattle;
-
-        match &pkg.contracts {
-            None => {
-                if requires_lock {
-                    return Err(ShedError::MissingRequiredContractLock {
-                        package_id: pkg.id.clone(),
-                        reason: "no [contracts] section declared while workspace policy requires contract locks".to_string(),
-                    });
-                }
+            if !ws.policy.allowed_kinds.contains(&krate.kind) {
+                let kind_subject = if pkg.is_multi_crate() { "crate" } else { "package" };
+                return Err(ShedError::PolicyViolation {
+                    package_id: label,
+                    message: format!(
+                        "{} kind '{}' is disallowed by consuming workspace policy",
+                        kind_subject, krate.kind
+                    ),
+                });
             }
-            Some(ct) => match ct.status {
-                ContractLockStatus::CandidateUnreviewed => {
+
+            let source_abs = pkg.abs_dir.join(&krate.source_root);
+            if !source_abs.is_file() {
+                return Err(ShedError::MissingSourceRoot {
+                    package_id: label,
+                    source_root: krate.source_root.clone(),
+                });
+            }
+
+            let requires_lock =
+                ws.policy.require_contract_locks && krate.kind == PackageKind::PureRattle;
+
+            match &krate.contracts {
+                None => {
                     if requires_lock {
                         return Err(ShedError::MissingRequiredContractLock {
-                            package_id: pkg.id.clone(),
-                            reason: "contract lock status is 'candidate-unreviewed' (human review required before locking)".to_string(),
+                            package_id: label,
+                            reason: "no [contracts] section declared while workspace policy requires contract locks".to_string(),
                         });
                     }
                 }
-                ContractLockStatus::None => {
-                    if requires_lock {
-                        return Err(ShedError::MissingRequiredContractLock {
-                            package_id: pkg.id.clone(),
-                            reason: "contract lock status is 'none' while workspace policy requires contract locks".to_string(),
-                        });
-                    }
-                }
-                ContractLockStatus::Locked => {
-                    let lock_rel = ct.lock.as_deref().ok_or_else(|| {
-                        ShedError::MissingRequiredContractLock {
-                            package_id: pkg.id.clone(),
-                            reason: "contracts.status is 'locked' without a lock file path"
-                                .to_string(),
+                Some(ct) => match ct.status {
+                    ContractLockStatus::CandidateUnreviewed => {
+                        if requires_lock {
+                            return Err(ShedError::MissingRequiredContractLock {
+                                package_id: label,
+                                reason: "contract lock status is 'candidate-unreviewed' (human review required before locking)".to_string(),
+                            });
                         }
-                    })?;
-                    let lock_abs = pkg.abs_dir.join(lock_rel);
-                    if !lock_abs.is_file() {
-                        return Err(ShedError::MissingRequiredContractLock {
-                            package_id: pkg.id.clone(),
-                            reason: format!(
-                                "declared contract lock '{}' does not exist",
-                                lock_rel
-                            ),
-                        });
                     }
-                    let info = parse_and_check_contracts_lock(
-                        &lock_abs,
-                        &pkg.id,
-                        &pkg.crate_name,
-                        lock_rel,
-                        ct.items,
-                    )?;
-                    contract_locks_checked.insert(pkg.id.clone(), info);
-                }
-            },
+                    ContractLockStatus::None => {
+                        if requires_lock {
+                            return Err(ShedError::MissingRequiredContractLock {
+                                package_id: label,
+                                reason: "contract lock status is 'none' while workspace policy requires contract locks".to_string(),
+                            });
+                        }
+                    }
+                    ContractLockStatus::Locked => {
+                        let lock_rel = ct.lock.as_deref().ok_or_else(|| {
+                            ShedError::MissingRequiredContractLock {
+                                package_id: label.clone(),
+                                reason: "contracts.status is 'locked' without a lock file path"
+                                    .to_string(),
+                            }
+                        })?;
+                        let lock_abs = pkg.abs_dir.join(lock_rel);
+                        if !lock_abs.is_file() {
+                            return Err(ShedError::MissingRequiredContractLock {
+                                package_id: label.clone(),
+                                reason: format!(
+                                    "declared contract lock '{}' does not exist",
+                                    lock_rel
+                                ),
+                            });
+                        }
+                        let info = parse_and_check_contracts_lock(
+                            &lock_abs,
+                            &label,
+                            &krate.crate_name,
+                            lock_rel,
+                            ct.items,
+                        )?;
+                        contract_locks_checked.insert(label, info);
+                    }
+                },
+            }
         }
     }
 

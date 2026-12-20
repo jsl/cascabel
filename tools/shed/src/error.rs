@@ -214,6 +214,67 @@ pub enum ShedError {
         command: &'static str,
         message: String,
     },
+    OverlappingCrateRoots {
+        path: String,
+        first_crate: String,
+        first_root: String,
+        second_crate: String,
+        second_root: String,
+    },
+    DuplicateCrateTarget {
+        path: String,
+        first_crate: String,
+        second_crate: String,
+        target: String,
+    },
+    DuplicateLocalCrateName {
+        path: String,
+        name: String,
+    },
+    MissingLocalCrateDependency {
+        package_id: String,
+        crate_name: String,
+        dependency: String,
+    },
+    UndeclaredExternalDependency {
+        package_id: String,
+        crate_name: String,
+        external_package: String,
+    },
+    MissingCrateTarget {
+        requester: String,
+        package_id: String,
+        export: String,
+    },
+    PrivateCrateDependency {
+        requester: String,
+        package_id: String,
+        crate_name: String,
+    },
+    NoPublicExports {
+        requester: String,
+        package_id: String,
+    },
+    AmbiguousPackageExport {
+        requester: String,
+        package_id: String,
+        available: Vec<String>,
+    },
+    CrateExportNotSelected {
+        requester: String,
+        package_id: String,
+        export: String,
+        selected: Vec<String>,
+    },
+    CrateCycleDetected {
+        cycle: Vec<String>,
+    },
+    InvalidExportRef {
+        path: String,
+        section: String,
+        value: String,
+        reason: &'static str,
+    },
     VerificationFailed {
         stage: &'static str,
         message: String,
@@ -232,7 +293,7 @@ impl fmt::Display for ShedError {
             ShedError::InvalidSchema { path, found } => {
                 write!(
                     f,
-                    "unsupported manifest schema in '{}': expected 1, found {}",
+                    "unsupported manifest schema in '{}': expected 1 or 2, found {}",
                     path, found
                 )
             }
@@ -588,6 +649,136 @@ impl fmt::Display for ShedError {
             }
             ShedError::Refused { command, message } => {
                 write!(f, "{} refused: {}", command, message)
+            }
+            ShedError::OverlappingCrateRoots {
+                path,
+                first_crate,
+                first_root,
+                second_crate,
+                second_root,
+            } => {
+                write!(
+                    f,
+                    "overlapping crate source roots in '{}': crate '{}' ('{}') overlaps crate '{}' ('{}')",
+                    path, first_crate, first_root, second_crate, second_root
+                )
+            }
+            ShedError::DuplicateCrateTarget {
+                path,
+                first_crate,
+                second_crate,
+                target,
+            } => {
+                write!(
+                    f,
+                    "duplicate bazel_target '{}' in '{}': claimed by both crate '{}' and crate '{}'",
+                    target, path, first_crate, second_crate
+                )
+            }
+            ShedError::DuplicateLocalCrateName { path, name } => {
+                write!(
+                    f,
+                    "duplicate local crate name '{}' in [[crates]] of '{}'",
+                    name, path
+                )
+            }
+            ShedError::MissingLocalCrateDependency {
+                package_id,
+                crate_name,
+                dependency,
+            } => {
+                write!(
+                    f,
+                    "missing local crate dependency '{}' required by '{}#{}'",
+                    dependency, package_id, crate_name
+                )
+            }
+            ShedError::UndeclaredExternalDependency {
+                package_id,
+                crate_name,
+                external_package,
+            } => {
+                write!(
+                    f,
+                    "crate '{}#{}' references external package '{}' which is not declared in [dependencies]",
+                    package_id, crate_name, external_package
+                )
+            }
+            ShedError::MissingCrateTarget {
+                requester,
+                package_id,
+                export,
+            } => {
+                write!(
+                    f,
+                    "missing exported crate target '{}#{}' requested by '{}'",
+                    package_id, export, requester
+                )
+            }
+            ShedError::PrivateCrateDependency {
+                requester,
+                package_id,
+                crate_name,
+            } => {
+                write!(
+                    f,
+                    "cannot depend on private crate '{}#{}' from external crate '{}'",
+                    package_id, crate_name, requester
+                )
+            }
+            ShedError::NoPublicExports {
+                requester,
+                package_id,
+            } => {
+                write!(
+                    f,
+                    "package '{}' requested by '{}' has no public crate exports",
+                    package_id, requester
+                )
+            }
+            ShedError::AmbiguousPackageExport {
+                requester,
+                package_id,
+                available,
+            } => {
+                write!(
+                    f,
+                    "ambiguous unqualified dependency on '{}' from '{}': specify '#<export>' or set package.default_export (available public exports: {})",
+                    package_id,
+                    requester,
+                    available.join(", ")
+                )
+            }
+            ShedError::CrateExportNotSelected {
+                requester,
+                package_id,
+                export,
+                selected,
+            } => {
+                write!(
+                    f,
+                    "crate '{}' requests export '{}#{}', which is not listed in [dependencies.\"{}\"].exports ({})",
+                    requester,
+                    package_id,
+                    export,
+                    package_id,
+                    selected.join(", ")
+                )
+            }
+            ShedError::CrateCycleDetected { cycle } => {
+                write!(f, "crate dependency cycle detected: {}", cycle.join(" -> "))
+            }
+            ShedError::InvalidExportRef {
+                path,
+                section,
+                value,
+                reason,
+            } => {
+                write!(
+                    f,
+                    "invalid external crate reference '{}' in '{}' of '{}': {}",
+                    value, section, path, reason
+                )
             }
             ShedError::VerificationFailed { stage, message } => {
                 write!(f, "verification failed ({}): {}", stage, message)
