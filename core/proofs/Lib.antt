@@ -133,7 +133,29 @@ from Rattle.cascabel_core.crate.needs use path_part-loop-end-preserved-goal, pat
     parse_head-returns-then-len-ge100-clause-exact-goal,
     parse_head-returns-in-None-clause-exact-goal,
     fixed_body_length-returns-in-Err-clause-exact-goal,
-    fixed_body_length-loop-i-preserved-goal
+    fixed_body_length-loop-i-preserved-goal,
+    push_decimal_u64-loop-done-preserved-goal,
+    push_decimal_u64-loop-i-init-goal,
+    push_decimal_u64-loop-i-preserved-goal,
+    push_decimal_u64-returns-goal,
+    all_normalized_header_pairs-loop-i-preserved-goal,
+    all_normalized_header_pairs-returns-then-end-len-goal,
+    all_normalized_header_pairs-returns-then-end-len-2-goal,
+    all_normalized_header_pairs-returns-in_default-goal,
+    all_normalized_header_pairs-returns-then-not-is_header_value-goal,
+    all_normalized_header_pairs-returns-goal,
+    serialize_fixed_response-index-requires-goal,
+    serialize_fixed_response-index-2-requires-goal,
+    serialize_fixed_response-loop-i-preserved-goal,
+    serialize_fixed_response-returns-clause-exact-goal
+from Rattle.cascabel_core.specs use
+    rev_append, decimal_rev_fuel, decimal_bytes,
+    all_normalized_pairs, pair_normalized, serialize_extra_headers,
+    is_allowed_response_header, extra_header_line_bytes, status_line_bytes,
+    fixed_response_wire
+from Rattle.cascabel_core.crate.proofs.Responses use
+    rev_append-acc, rev_append-snoc, rev_append-drop-step, rev_append-decimal_rev_fuel,
+    all_normalized_pairs-get
 from Rattle.cascabel_core.crate.proofs.Safety use
     escape_text-append, escape_attribute-append, encode-append, json_escape-append,
     escape_text-safe, escape_attribute-safe
@@ -1820,3 +1842,259 @@ fixed_body_length-loop-i-preserved known =
             let n-eq : next.found ≡ Some nval = grind (cl-ok, dsome, eq-yes) in
             grind (snte, scl, vinb, dsome, eq-yes, n-eq)
         ]
+
+-- ---------------------------------------------------------------------------
+-- Reserve Slice 10: `push_decimal_u64`, `all_normalized_header_pairs`,
+-- `serialize_fixed_response`
+-- ---------------------------------------------------------------------------
+
+pub push_decimal_u64-loop-done-preserved {𝓁} : push_decimal_u64-loop-done-preserved-goal {𝓁}
+push_decimal_u64-loop-done-preserved known =
+    let inv = known.loop-done.invariant in
+    let not-done : known.loop-done.done ≡ false = known.if-not-done.is in
+    let steps-lt : known.loop-done.steps < 20 = known.if-steps-lt20.is in
+    let eq-cur = inv.2 not-done in
+    let rem : 20 - known.loop-done.steps ≡ suc (19 - known.loop-done.steps) = omega (steps-lt) in
+    elim known.if-cur-lt10.branch [
+      inl w ↦
+        let rev' : known.if-cur-lt10.rev ≡ known.loop-done.rev ++ ((48 + known.loop-done.cur) ∷ []) =
+            grind (w.rev-is, w.push.ensures.value) in
+        let done' : known.if-cur-lt10.done ≡ true = w.done-is in
+        let steps' : known.if-cur-lt10.steps ≡ known.loop-done.steps = w.steps-is in
+        let drf : decimal_rev_fuel (20 - known.loop-done.steps) known.loop-done.cur
+                ≡ (48 + known.loop-done.cur) ∷ [] =
+            ap (λ m. decimal_rev_fuel m known.loop-done.cur) rem ∙ grind (w.if-cur-lt10.is) in
+        (omega (steps', steps-lt),
+         λ _. ap (λ zs. rev_append zs []) rev'
+                ∙ ap (λ zs. rev_append (known.loop-done.rev ++ zs) []) (sym drf)
+                ∙ eq-cur,
+         λ h. absurd (grind (done', h)))
+    | inr w ↦
+        let d = 48 + (known.loop-done.cur % 10) in
+        let rev' : known.if-cur-lt10.rev ≡ known.loop-done.rev ++ (d ∷ []) =
+            grind (w.rev-is, w.push-else-cur-lt10.ensures.value) in
+        let cur' : known.if-cur-lt10.cur ≡ known.loop-done.cur / 10 =
+            grind (w.cur-is) in
+        let steps' : known.if-cur-lt10.steps ≡ known.loop-done.steps + 1 =
+            grind (w.steps-is, w.steps.is) in
+        let done' : known.if-cur-lt10.done ≡ false =
+            grind (w.done-is, not-done) in
+        let rem' : 20 - (known.loop-done.steps + 1) ≡ 19 - known.loop-done.steps = omega (steps-lt) in
+        let drf : decimal_rev_fuel (20 - known.loop-done.steps) known.loop-done.cur
+                ≡ d ∷ decimal_rev_fuel (20 - (known.loop-done.steps + 1)) (known.loop-done.cur / 10) =
+            ap (λ m. decimal_rev_fuel m known.loop-done.cur) rem
+              ∙ grind (w.if-cur-lt10.is)
+              ∙ ap (λ m. d ∷ decimal_rev_fuel m (known.loop-done.cur / 10)) (sym rem') in
+        let assoc : (known.loop-done.rev ++ (d ∷ [])) ++ decimal_rev_fuel (20 - (known.loop-done.steps + 1)) (known.loop-done.cur / 10)
+                  ≡ known.loop-done.rev ++ decimal_rev_fuel (20 - known.loop-done.steps) known.loop-done.cur =
+            append_assoc known.loop-done.rev (d ∷ []) (decimal_rev_fuel (20 - (known.loop-done.steps + 1)) (known.loop-done.cur / 10))
+              ∙ ap (λ zs. known.loop-done.rev ++ zs) (sym drf) in
+        let eq-s : (known.if-cur-lt10.rev ++ decimal_rev_fuel (20 - known.if-cur-lt10.steps) known.if-cur-lt10.cur)
+                 ≡ (known.loop-done.rev ++ (d ∷ [])) ++ decimal_rev_fuel (20 - (known.loop-done.steps + 1)) (known.loop-done.cur / 10) =
+            grind (rev', cur', steps') in
+        (omega (steps', steps-lt),
+         λ h. absurd (grind (done', h)),
+         λ _. ap (λ zs. rev_append zs []) eq-s ∙ ap (λ zs. rev_append zs []) assoc ∙ eq-cur)
+    ]
+
+pub push_decimal_u64-loop-i-init {𝓁} : push_decimal_u64-loop-i-init-goal {𝓁}
+push_decimal_u64-loop-i-init known =
+    let d-len : drop known.len-i.result known.loop-done.rev ≡ [] =
+        drop_of_length-le known.loop-done.rev (omega (known.len-i.ensures.value)) in
+    (omega (known.len-i.ensures.value),
+     sym (append-nil known.args.out.old)
+       ∙ ap (λ zs. known.args.out.old ++ rev_append zs []) (sym d-len))
+
+pub push_decimal_u64-loop-i-preserved {𝓁} : push_decimal_u64-loop-i-preserved-goal {𝓁}
+push_decimal_u64-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i-eq : known.loop-i.i ≡ suc known.i.result = omega (known.i.is, known.loop-i-test.is) in
+    let elem : get_elem? known.loop-done.rev known.i.result ≡ Some known.element-value.value =
+        grind (known.element-value.is, known.deref.ensures.value) in
+    let step : rev_append (drop known.i.result known.loop-done.rev) []
+             ≡ rev_append (drop (suc known.i.result) known.loop-done.rev) [] ++ (known.element-value.value ∷ []) =
+        rev_append-drop-step known.loop-done.rev known.i.result known.element-value.value elem in
+    let out' : known.borrow-push-2.new ≡ known.loop-i.out ++ (known.element-value.value ∷ []) =
+        known.push-2.ensures.value in
+    (omega (inv.0, known.i.is, known.loop-i-test.is),
+     out'
+       ∙ ap (λ zs. zs ++ (known.element-value.value ∷ [])) inv.1
+       ∙ append_assoc known.args.out.old (rev_append (drop known.loop-i.i known.loop-done.rev) []) (known.element-value.value ∷ [])
+       ∙ ap (λ zs. known.args.out.old ++ zs)
+           (ap (λ m. rev_append (drop m known.loop-done.rev) [] ++ (known.element-value.value ∷ [])) i-eq
+             ∙ sym step))
+
+pub push_decimal_u64-returns {𝓁} : push_decimal_u64-returns-goal {𝓁}
+push_decimal_u64-returns known =
+    let inv = known.loop-i.invariant in
+    let i0 : known.loop-i.i ≡ 0 = omega (known.loop-i-test.is) in
+    let rev-eq : rev_append known.loop-done.rev [] ≡ decimal_bytes known.args.n =
+      elim known.not-then-not-done.branch [
+        inl w ↦ known.loop-done.invariant.1 w.if-not-done.is
+      | inr w ↦
+          let s20 : 20 - known.loop-done.steps ≡ 0 = omega (known.loop-done.invariant.0, w.if-steps-lt20.is) in
+          let h = known.loop-done.invariant.2 w.if-not-done.is in
+          ap (λ zs. rev_append zs []) (sym (append-nil known.loop-done.rev))
+            ∙ ap (λ m. rev_append (known.loop-done.rev ++ decimal_rev_fuel m known.loop-done.cur) []) (sym s20)
+            ∙ h
+      ] in
+    let done-eq : known.loop-i.out ≡ known.args.out.old ++ decimal_bytes known.args.n =
+        inv.1
+          ∙ ap (λ m. known.args.out.old ++ rev_append (drop m known.loop-done.rev) []) i0
+          ∙ ap (λ zs. known.args.out.old ++ zs) rev-eq in
+    grind (done-eq, known.loop-i-test.is)
+
+pub all_normalized_header_pairs-loop-i-preserved {𝓁} : all_normalized_header_pairs-loop-i-preserved-goal {𝓁}
+all_normalized_header_pairs-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i-lt : known.loop-i.i < length known.args.headers.now =
+        omega (known.loop-i-test.is, known.len.ensures.value) in
+    let d-step : drop known.loop-i.i known.args.headers.now
+               ≡ known.element-headers.value ∷ drop (suc known.loop-i.i) known.args.headers.now =
+        let idx : known.loop-i.i + 1 ≡ suc known.loop-i.i = omega in
+        drop_next known.args.headers.now known.loop-i.i known.element-headers.is
+          ∙ ap (λ m. known.element-headers.value ∷ drop m known.args.headers.now) idx in
+    let pn : pair_normalized known.args.header_buf.now known.element-headers.value ≡ true =
+        grind (known.if-start-end.is, known.len-else-start-end.ensures.value, known.if-end-len.is,
+               known.if-start-end-2.is, known.len-else-start-end-2.ensures.value, known.if-end-len-else-start-end.is,
+               known.index.ensures.value, known.classify_response_header_name.ensures.exact,
+               known.in-Allowed.is,
+               known.index-2.ensures.value, known.is_header_value.ensures.value, known.if-not-is_header_value.is) in
+    let i'-eq : known.i.result ≡ suc known.loop-i.i = omega (known.i.is) in
+    (omega (i'-eq, i-lt),
+     ap (λ m. all_normalized_pairs known.args.header_buf.now (drop m known.args.headers.now)) i'-eq
+       ∙ grind (sym inv.1, d-step, pn))
+
+pub all_normalized_header_pairs-returns-then-end-len {𝓁} : all_normalized_header_pairs-returns-then-end-len-goal {𝓁}
+all_normalized_header_pairs-returns-then-end-len known =
+    let inv = known.loop-i.invariant in
+    let d-step = drop_next known.args.headers.now known.loop-i.i known.element-headers.is in
+    let bad : pair_normalized known.args.header_buf.now known.element-headers.value ≡ false =
+      elim known.after-if-start-end-2.branch [
+        inl w ↦ grind (w.if-start-end.is)
+      | inr w ↦ grind (w.len-else-start-end.ensures.value, w.if-end-len.is)
+      ] in
+    grind (sym inv.1, d-step, bad)
+
+pub all_normalized_header_pairs-returns-then-end-len-2 {𝓁} : all_normalized_header_pairs-returns-then-end-len-2-goal {𝓁}
+all_normalized_header_pairs-returns-then-end-len-2 known =
+    let inv = known.loop-i.invariant in
+    let d-step = drop_next known.args.headers.now known.loop-i.i known.element-headers.is in
+    let bad : pair_normalized known.args.header_buf.now known.element-headers.value ≡ false =
+      elim known.after-if-start-end-4.branch [
+        inl w ↦ grind (w.if-start-end-2.is)
+      | inr w ↦ grind (w.len-else-start-end-2.ensures.value, w.if-end-len-else-start-end.is)
+      ] in
+    grind (sym inv.1, d-step, bad)
+
+pub all_normalized_header_pairs-returns-in_default {𝓁} : all_normalized_header_pairs-returns-in_default-goal {𝓁}
+all_normalized_header_pairs-returns-in_default known =
+    let inv = known.loop-i.invariant in
+    let d-step = drop_next known.args.headers.now known.loop-i.i known.element-headers.is in
+    let bad : is_allowed_response_header (cut known.args.header_buf.now known.element-headers.value.key.start known.element-headers.value.key.end) ≡ false =
+        grind (known.index.ensures.value, known.classify_response_header_name.ensures.exact, known.in_default.is) in
+    let pn-bad : pair_normalized known.args.header_buf.now known.element-headers.value ≡ false =
+        grind (bad) in
+    grind (sym inv.1, d-step, pn-bad)
+
+pub all_normalized_header_pairs-returns-then-not-is_header_value {𝓁} : all_normalized_header_pairs-returns-then-not-is_header_value-goal {𝓁}
+all_normalized_header_pairs-returns-then-not-is_header_value known =
+    let inv = known.loop-i.invariant in
+    let d-step = drop_next known.args.headers.now known.loop-i.i known.element-headers.is in
+    let bad : pair_normalized known.args.header_buf.now known.element-headers.value ≡ false =
+        grind (known.index-2.ensures.value, known.is_header_value.ensures.value, known.if-not-is_header_value.is) in
+    grind (sym inv.1, d-step, bad)
+
+pub all_normalized_header_pairs-returns {𝓁} : all_normalized_header_pairs-returns-goal {𝓁}
+all_normalized_header_pairs-returns known =
+    let inv = known.loop-i.invariant in
+    let at-end : known.loop-i.i ≡ length known.args.headers.now =
+        omega (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+    let de : drop known.loop-i.i known.args.headers.now ≡ [] =
+        drop_of_length-le known.args.headers.now (omega (at-end)) in
+    grind (sym inv.1, de)
+
+pub serialize_fixed_response-index-requires {𝓁} : serialize_fixed_response-index-requires-goal {𝓁}
+serialize_fixed_response-index-requires known =
+    let pn = all_normalized_pairs-get known.args.header_buf.now known.args.headers.now
+        known.loop-i.i known.element-headers.value known.loop-i.invariant.1 known.element-headers.is in
+    grind (pn)
+
+pub serialize_fixed_response-index-2-requires {𝓁} : serialize_fixed_response-index-2-requires-goal {𝓁}
+serialize_fixed_response-index-2-requires known =
+    let pn = all_normalized_pairs-get known.args.header_buf.now known.args.headers.now
+        known.loop-i.i known.element-headers.value known.loop-i.invariant.1 known.element-headers.is in
+    grind (pn)
+
+pub serialize_fixed_response-loop-i-preserved {𝓁} : serialize_fixed_response-loop-i-preserved-goal {𝓁}
+serialize_fixed_response-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i-lt : known.loop-i.i < length known.args.headers.now =
+        omega (known.loop-i-test.is, known.len-2.ensures.value) in
+    let d-step : drop known.loop-i.i known.args.headers.now
+               ≡ known.element-headers.value ∷ drop (suc known.loop-i.i) known.args.headers.now =
+        let idx : known.loop-i.i + 1 ≡ suc known.loop-i.i = omega in
+        drop_next known.args.headers.now known.loop-i.i known.element-headers.is
+          ∙ ap (λ m. known.element-headers.value ∷ drop m known.args.headers.now) idx in
+    let p = known.element-headers.value in
+    let k = cut known.args.header_buf.now p.key.start p.key.end in
+    let v = cut known.args.header_buf.now p.value.start p.value.end in
+    let out' : known.borrow-push-7.new ≡ known.loop-i.out ++ extra_header_line_bytes k v =
+        grind (known.push_all-3.ensures.value, known.index.ensures.value,
+               known.push-4.ensures.value, known.push-5.ensures.value,
+               known.push_all-4.ensures.value, known.index-2.ensures.value,
+               known.push-6.ensures.value, known.push-7.ensures.value,
+               append_assoc) in
+    let i'-eq : known.i.result ≡ suc known.loop-i.i = omega (known.i.is) in
+    (omega (i'-eq, i-lt),
+     inv.1,
+     grind (out', i'-eq, d-step, inv.2, append_assoc))
+
+pub serialize_fixed_response-returns-clause-exact {𝓁} : serialize_fixed_response-returns-clause-exact-goal {𝓁}
+serialize_fixed_response-returns-clause-exact known =
+    let inv = known.loop-i.invariant in
+    let f = known.decide_response_framing-framing.result in
+    let at-end : known.loop-i.i ≡ length known.args.headers.now =
+        omega (inv.0, known.loop-i-test.is, known.len-2.ensures.value) in
+    let de : drop known.loop-i.i known.args.headers.now ≡ [] =
+        drop_of_length-le known.args.headers.now (omega (at-end)) in
+    let st-ok : Rattle.cascabel_core.specs.is_valid_final_status known.args.status ≡ true =
+        grind (known.if-not-is_header_value.is, known.decide_response_framing-framing.ensures.exact) in
+    let r-ok : header_value_ok known.args.reason.now ≡ true =
+        grind (known.if-not-is_header_value.is) in
+    let f-eq : f ≡ Rattle.cascabel_core.specs.decide_response_framing known.args.status (length known.args.body.now) known.args.head_only Rattle.cascabel_core.types.ResponseMode.Fixed =
+        known.decide_response_framing-framing.ensures.exact
+          ∙ ap (λ m. Rattle.cascabel_core.specs.decide_response_framing known.args.status m known.args.head_only Rattle.cascabel_core.types.ResponseMode.Fixed) known.len.ensures.value in
+    let head-eq : known.loop-i.out
+                ≡ status_line_bytes f.status known.args.reason.now
+                    ++ serialize_extra_headers (pair_slices known.args.header_buf.now known.args.headers.now) =
+        let h1 = ap (λ zs. known.loop-i.out ++ serialize_extra_headers (pair_slices known.args.header_buf.now zs)) de in
+        sym (append-nil known.loop-i.out)
+          ∙ sym h1
+          ∙ inv.2
+          ∙ ap (λ fr. status_line_bytes fr.status known.args.reason.now
+                        ++ serialize_extra_headers (pair_slices known.args.header_buf.now known.args.headers.now)) (sym f-eq) in
+    let cl-eq : known.if-emit_content_length.out
+              ≡ known.borrow-push_all-5.new
+                  ++ cond f.emit_content_length (Rattle.cascabel_core.specs.content_length_line_body f.content_length ++ (13 ∷ 10 ∷ [])) [] =
+      elim known.if-emit_content_length.branch [
+        inl w ↦
+          grind (w.out-is, w.if-emit_content_length.is,
+                 w.push_all-then-emit_content_length.ensures.value,
+                 w.push_decimal_u64-then-emit_content_length.ensures.value,
+                 w.push-then-emit_content_length.ensures.value,
+                 w.push-then-emit_content_length-2.ensures.value,
+                 append_assoc)
+      | inr w ↦
+          grind (w.out-is, w.if-emit_content_length.is, append-nil)
+      ] in
+    let body-eq : known.if-emit_body.out
+                ≡ known.borrow-push_all-6.new ++ cond f.emit_body known.args.body.now [] =
+      elim known.if-emit_body.branch [
+        inl w ↦ grind (w.out-is, w.if-emit_body.is, w.push_all-then-emit_body.ensures.value)
+      | inr w ↦ grind (w.out-is, w.if-emit_body.is, append-nil)
+      ] in
+    let wire-eq : known.if-emit_body.out
+                ≡ fixed_response_wire known.args.status known.args.reason.now (pair_slices known.args.header_buf.now known.args.headers.now) known.args.head_only known.args.body.now =
+        grind (body-eq, known.push_all-6.ensures.value, cl-eq, known.push_all-5.ensures.value, head-eq, f-eq, append_assoc) in
+    grind (st-ok, r-ok, inv.1, wire-eq)

@@ -710,6 +710,136 @@ parse_decimal_spec xs = cond (decimal_ok xs) (Some (decimal 0 xs)) None
 abbrev pub span_in_bounds_bool : List ℕ → Span → Bool
 span_in_bounds_bool xs s = leb s.start s.end && leb s.end (length xs)
 
+-- ---------------------------------------------------------------------------
+-- Whole fixed-response wire serialization (Reserve Slice 10)
+-- ---------------------------------------------------------------------------
+
+abbrev pub is_allowed_class : ResponseHeaderClass → Bool
+is_allowed_class ResponseHeaderClass.Allowed = true
+is_allowed_class ResponseHeaderClass.InvalidName = false
+is_allowed_class ResponseHeaderClass.Reserved = false
+
+abbrev pub is_allowed_response_header : List ℕ → Bool
+is_allowed_response_header name = is_allowed_class (classify_response_header_name name)
+
+abbrev pub rev_append : List ℕ → List ℕ → List ℕ
+rev_append [] acc = acc
+rev_append (x ∷ rest) acc = rev_append rest (x ∷ acc)
+
+-- Canonical base-10 ASCII digits of `n` (bounded by `fuel` for structural recursion).
+-- `fuel = 20` covers every `u64` value (`2^64 < 10^20`).
+abbrev pub decimal_rev_fuel : ℕ → ℕ → List ℕ
+decimal_rev_fuel zero _ = []
+decimal_rev_fuel (suc fuel) n =
+    cond (ltb n 10)
+      ((48 + n) ∷ [])
+      ((48 + n % 10) ∷ decimal_rev_fuel fuel (n / 10))
+
+abbrev pub decimal_bytes_fuel : ℕ → ℕ → List ℕ → List ℕ
+decimal_bytes_fuel zero _ acc = acc
+decimal_bytes_fuel (suc fuel) n acc =
+    cond (ltb n 10)
+      ((48 + n) ∷ acc)
+      (decimal_bytes_fuel fuel (n / 10) ((48 + n % 10) ∷ acc))
+
+abbrev pub decimal_bytes : ℕ → List ℕ
+decimal_bytes n = decimal_bytes_fuel 20 n []
+
+-- `HTTP/1.1 `
+abbrev pub http11_status_prefix : List ℕ
+http11_status_prefix = 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 32 ∷ []
+
+abbrev pub status_line_body : ℕ → List ℕ → List ℕ
+status_line_body status reason =
+    http11_status_prefix ++ decimal_bytes status ++ (32 ∷ reason)
+
+abbrev pub status_line_bytes : ℕ → List ℕ → List ℕ
+status_line_bytes status reason =
+    status_line_body status reason ++ (13 ∷ 10 ∷ [])
+
+abbrev pub extra_header_line_body : List ℕ → List ℕ → List ℕ
+extra_header_line_body name val = name ++ (58 ∷ 32 ∷ val)
+
+abbrev pub extra_header_line_bytes : List ℕ → List ℕ → List ℕ
+extra_header_line_bytes name val = name ++ (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ []))
+
+abbrev pub pair_normalized : List ℕ → Pair → Bool
+pair_normalized buf p =
+    span_in_bounds_bool buf p.key
+      && span_in_bounds_bool buf p.value
+      && is_allowed_response_header (cut buf p.key.start p.key.end)
+      && header_value_ok (cut buf p.value.start p.value.end)
+
+abbrev pub all_normalized_pairs : List ℕ → List Pair → Bool
+all_normalized_pairs _ [] = true
+all_normalized_pairs buf (p ∷ rest) =
+    pair_normalized buf p && all_normalized_pairs buf rest
+
+abbrev pub all_normalized_headers : List (List ℕ × List ℕ) → Bool
+all_normalized_headers [] = true
+all_normalized_headers ((name , val) ∷ rest) =
+    is_allowed_response_header name && header_value_ok val && all_normalized_headers rest
+
+abbrev pub serialize_extra_headers : List (List ℕ × List ℕ) → List ℕ
+serialize_extra_headers [] = []
+serialize_extra_headers ((name , val) ∷ rest) =
+    extra_header_line_bytes name val ++ serialize_extra_headers rest
+
+abbrev pub extra_header_line_bodies : List (List ℕ × List ℕ) → List (List ℕ)
+extra_header_line_bodies [] = []
+extra_header_line_bodies ((name , val) ∷ rest) =
+    extra_header_line_body name val ∷ extra_header_line_bodies rest
+
+-- `X-Content-Type-Options: nosniff` (emitted by `server/src/http.rs::Response::write_framed_head`).
+abbrev pub nosniff_line_body : List ℕ
+nosniff_line_body =
+    88 ∷ 45 ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45
+    ∷ 84 ∷ 121 ∷ 112 ∷ 101 ∷ 45 ∷ 79 ∷ 112 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 115 ∷ 58 ∷ 32
+    ∷ 110 ∷ 111 ∷ 115 ∷ 110 ∷ 105 ∷ 102 ∷ 102 ∷ []
+
+-- `Content-Length: `
+abbrev pub content_length_prefix : List ℕ
+content_length_prefix =
+    67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45
+    ∷ 76 ∷ 101 ∷ 110 ∷ 103 ∷ 116 ∷ 104 ∷ 58 ∷ 32 ∷ []
+
+abbrev pub content_length_line_body : ℕ → List ℕ
+content_length_line_body n = content_length_prefix ++ decimal_bytes n
+
+-- `Connection: close`
+abbrev pub connection_close_line_body : List ℕ
+connection_close_line_body =
+    67 ∷ 111 ∷ 110 ∷ 110 ∷ 101 ∷ 99 ∷ 116 ∷ 105 ∷ 111 ∷ 110 ∷ 58 ∷ 32
+    ∷ 99 ∷ 108 ∷ 111 ∷ 115 ∷ 101 ∷ []
+
+abbrev pub fixed_response_head_lines : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → ℕ → List ℕ
+fixed_response_head_lines status reason headers head_only body_len =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    status_line_bytes f.status reason
+      ++ serialize_extra_headers headers
+      ++ (nosniff_line_body ++ (13 ∷ 10 ∷ []))
+      ++ cond f.emit_content_length (content_length_line_body f.content_length ++ (13 ∷ 10 ∷ [])) []
+      ++ (connection_close_line_body ++ (13 ∷ 10 ∷ []))
+
+abbrev pub fixed_response_head : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → ℕ → List ℕ
+fixed_response_head status reason headers head_only body_len =
+    fixed_response_head_lines status reason headers head_only body_len ++ (13 ∷ 10 ∷ [])
+
+abbrev pub fixed_response_wire : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → List ℕ → List ℕ
+fixed_response_wire status reason headers head_only body =
+    let f = decide_response_framing status (length body) head_only ResponseMode.Fixed in
+    fixed_response_head status reason headers head_only (length body)
+      ++ cond f.emit_body body []
+
+abbrev pub fixed_response_expected_lines : ℕ → List ℕ → List (List ℕ × List ℕ) → Bool → ℕ → List (List ℕ)
+fixed_response_expected_lines status reason headers head_only body_len =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    status_line_body f.status reason
+      ∷ (extra_header_line_bodies headers
+          ++ (nosniff_line_body
+                ∷ (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) []
+                    ++ (connection_close_line_body ∷ []))))
+
 abbrev pub fixed_cl_step : Option ℕ → Option ℕ → (Option ℕ → Result ℕ ℕ) → Result ℕ ℕ
 fixed_cl_step _ None _ = Err 400
 fixed_cl_step None (Some n) k = k (Some n)

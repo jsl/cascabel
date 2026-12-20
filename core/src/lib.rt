@@ -2290,3 +2290,178 @@ pub fn decide_response_framing(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Whole fixed-response wire serialization (Reserve Slice 10)
+// ---------------------------------------------------------------------------
+
+/// Appends the canonical base-10 ASCII digits of `n` to `out` (matching
+/// `specs.decimal_bytes n`). For every `u64` value (`2^64 < 10^20`), emits
+/// canonical decimal digits with no leading zeros (`0` -> `"0"`).
+#[total]
+pub fn push_decimal_u64(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.decimal_bytes n }
+{
+    let mut rev: Vec<u8> = Vec::new();
+    let mut cur: u64 = n;
+    let mut steps: usize = 0;
+    let mut done: bool = false;
+    while !done && steps < 20 {
+        if cur < 10 {
+            rev.push((48 + cur) as u8);
+            done = true;
+        } else {
+            rev.push((48 + (cur % 10)) as u8);
+            cur = cur / 10;
+            steps += 1;
+        }
+    }
+    let mut i: usize = rev.len();
+    while i > 0 {
+        i -= 1;
+        out.push(rev[i]);
+    }
+}
+
+/// Appends `HTTP/1.1 <status> <reason>\r\n` to `out`.
+/// Returns `false` and leaves `out` unchanged if `status` is not a valid final
+/// status (`200..=599`) or `reason` fails `is_header_value`.
+#[total]
+pub fn push_status_line(out: &mut Vec<u8>, status: u16, reason: &[u8]) -> bool
+    ensures { result ≡ (specs.is_valid_final_status status && specs.header_value_ok reason.now) }
+    ensures { out.new ≡ cond result (out.old ++ specs.status_line_bytes status reason.now) out.old }
+{
+    if !is_valid_final_status(status) || !is_header_value(reason) {
+        return false;
+    }
+    push_all(out, b"HTTP/1.1 ");
+    push_decimal_u64(out, status as u64);
+    out.push(32);
+    push_all(out, reason);
+    out.push(13);
+    out.push(10);
+    true
+}
+
+/// Appends `name: value\r\n` if `name` is an `Allowed` response header name
+/// (`classify_response_header_name(name) == ResponseHeaderClass::Allowed`) and
+/// `value` satisfies `is_header_value`. Returns `false` and leaves `out`
+/// unchanged otherwise.
+#[total]
+pub fn push_extra_header(out: &mut Vec<u8>, name: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ (specs.is_allowed_response_header name.now && specs.header_value_ok value.now) }
+    ensures { out.new ≡ cond result (out.old ++ specs.extra_header_line_bytes name.now value.now) out.old }
+{
+    match classify_response_header_name(name) {
+        ResponseHeaderClass::Allowed => {}
+        _ => return false,
+    }
+    if !is_header_value(value) {
+        return false;
+    }
+    push_all(out, name);
+    out.push(58);
+    out.push(32);
+    push_all(out, value);
+    out.push(13);
+    out.push(10);
+    true
+}
+
+/// Whether every `Pair` in `headers` lies in bounds of `header_buf`, has an
+/// `Allowed` response header name (`classify_response_header_name`), and has a
+/// valid header value (`is_header_value`).
+#[total]
+pub fn all_normalized_header_pairs(header_buf: &[u8], headers: &[Pair]) -> bool
+    ensures { result ≡ specs.all_normalized_pairs header_buf.now headers.now }
+{
+    let mut i: usize = 0;
+    while i < headers.len() {
+        let p = headers[i];
+        if p.key.start > p.key.end || p.key.end > header_buf.len() {
+            return false;
+        }
+        if p.value.start > p.value.end || p.value.end > header_buf.len() {
+            return false;
+        }
+        match classify_response_header_name(&header_buf[p.key.start..p.key.end]) {
+            ResponseHeaderClass::Allowed => {}
+            _ => return false,
+        }
+        if !is_header_value(&header_buf[p.value.start..p.value.end]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Serializes a complete fixed HTTP/1.1 response from normalized components,
+/// matching `server/src/http.rs::Response::to_bytes(head_only)` byte-for-byte
+/// for non-cookie responses:
+///   `HTTP/1.1 <framing.status> <reason>\r\n`
+///   `<name>: <value>\r\n` for each normalized header pair
+///   `X-Content-Type-Options: nosniff\r\n`
+///   `Content-Length: <framing.content_length>\r\n` (when `framing.emit_content_length`)
+///   `Connection: close\r\n\r\n`
+///   `<body>` (when `framing.emit_body`)
+///
+/// Fails closed (returns `None`) if `status` is outside `200..=599`, `reason`
+/// fails `is_header_value`, or any header pair is out of bounds, invalid,
+/// reserved, or contains a disallowed value byte.
+#[total]
+pub fn serialize_fixed_response(
+    status: u16,
+    reason: &[u8],
+    header_buf: &[u8],
+    headers: &[Pair],
+    head_only: bool,
+    body: &[u8],
+) -> Option<Vec<u8>>
+    ensures exact {
+        result ≡ cond
+            (specs.is_valid_final_status status
+                && specs.header_value_ok reason.now
+                && specs.all_normalized_pairs header_buf.now headers.now)
+            (Some (specs.fixed_response_wire status reason.now (specs.pair_slices header_buf.now headers.now) head_only body.now))
+            None
+    }
+{
+    let framing = decide_response_framing(status, body.len(), head_only, ResponseMode::Fixed);
+    if !framing.status_valid || !is_header_value(reason) {
+        return None;
+    }
+    if !all_normalized_header_pairs(header_buf, headers) {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    push_all(&mut out, b"HTTP/1.1 ");
+    push_decimal_u64(&mut out, framing.status as u64);
+    out.push(32);
+    push_all(&mut out, reason);
+    out.push(13);
+    out.push(10);
+    let mut i: usize = 0;
+    while i < headers.len() {
+        let p = headers[i];
+        push_all(&mut out, &header_buf[p.key.start..p.key.end]);
+        out.push(58);
+        out.push(32);
+        push_all(&mut out, &header_buf[p.value.start..p.value.end]);
+        out.push(13);
+        out.push(10);
+        i += 1;
+    }
+    push_all(&mut out, b"X-Content-Type-Options: nosniff\r\n");
+    if framing.emit_content_length {
+        push_all(&mut out, b"Content-Length: ");
+        push_decimal_u64(&mut out, framing.content_length as u64);
+        out.push(13);
+        out.push(10);
+    }
+    push_all(&mut out, b"Connection: close\r\n\r\n");
+    if framing.emit_body {
+        push_all(&mut out, body);
+    }
+    Some(out)
+}

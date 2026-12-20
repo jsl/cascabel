@@ -2014,6 +2014,150 @@ fn main() {
         c.truth("flf 15 digits step", false);
     }
 
+    // Reserve Slice 10: push_decimal_u64, push_status_line, push_extra_header,
+    // all_normalized_header_pairs, serialize_fixed_response.
+    let dec_cases: [(u64, &[u8]); 9] = [
+        (0, b"0"),
+        (1, b"1"),
+        (9, b"9"),
+        (10, b"10"),
+        (99, b"99"),
+        (200, b"200"),
+        (599, b"599"),
+        (999_999_999_999_999, b"999999999999999"),
+        (u64::MAX, b"18446744073709551615"),
+    ];
+    let mut di = 0;
+    while di < dec_cases.len() {
+        let (num, want) = dec_cases[di];
+        let mut buf = Vec::new();
+        push_all(&mut buf, b"pre:");
+        push_decimal_u64(&mut buf, num);
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"pre:");
+        expected.extend_from_slice(want);
+        c.bytes("s10 push_decimal_u64", buf.as_slice(), expected.as_slice());
+        if num < 1_000_000_000_000_000 {
+            c.truth("s10 decimal roundtrip", parse_decimal(want) == Some(num));
+        }
+        di += 1;
+    }
+
+    // push_status_line valid & fail-closed
+    let mut sl_buf = Vec::new();
+    c.truth("s10 push_status_line 200 ok", push_status_line(&mut sl_buf, 200, b"OK"));
+    c.bytes("s10 push_status_line 200 bytes", sl_buf.as_slice(), b"HTTP/1.1 200 OK\r\n");
+    c.truth("s10 push_status_line 599 ok", push_status_line(&mut sl_buf, 599, b"Custom"));
+    c.bytes("s10 push_status_line 599 bytes", sl_buf.as_slice(), b"HTTP/1.1 200 OK\r\nHTTP/1.1 599 Custom\r\n");
+    let sl_saved = sl_buf.clone();
+    c.truth("s10 push_status_line 100 fail", !push_status_line(&mut sl_buf, 100, b"Continue"));
+    c.truth("s10 push_status_line 199 fail", !push_status_line(&mut sl_buf, 199, b"Info"));
+    c.truth("s10 push_status_line 600 fail", !push_status_line(&mut sl_buf, 600, b"Bad"));
+    c.truth("s10 push_status_line CR fail", !push_status_line(&mut sl_buf, 200, b"O\rK"));
+    c.truth("s10 push_status_line LF fail", !push_status_line(&mut sl_buf, 200, b"O\nK"));
+    c.bytes("s10 push_status_line unchanged on fail", sl_buf.as_slice(), sl_saved.as_slice());
+
+    // push_extra_header valid & fail-closed
+    let mut eh_buf = Vec::new();
+    c.truth("s10 push_extra_header allowed", push_extra_header(&mut eh_buf, b"X-Request-Id", b"abc-1"));
+    c.bytes("s10 push_extra_header bytes", eh_buf.as_slice(), b"X-Request-Id: abc-1\r\n");
+    let eh_saved = eh_buf.clone();
+    let bad_hdrs: [(&[u8], &[u8]); 9] = [
+        (b"Content-Length", b"5"),
+        (b"cOnTeNt-LeNgTh", b"5"),
+        (b"Transfer-Encoding", b"chunked"),
+        (b"Connection", b"keep-alive"),
+        (b"Upgrade", b"h2c"),
+        (b"Trailer", b"X-T"),
+        (b"Set-Cookie", b"a=b"),
+        (b"Bad Name", b"v"),
+        (b"X-Ok", b"bad\r\nInjected: 1"),
+    ];
+    let mut bhi = 0;
+    while bhi < bad_hdrs.len() {
+        c.truth("s10 push_extra_header reject", !push_extra_header(&mut eh_buf, bad_hdrs[bhi].0, bad_hdrs[bhi].1));
+        bhi += 1;
+    }
+    c.bytes("s10 push_extra_header unchanged on fail", eh_buf.as_slice(), eh_saved.as_slice());
+
+    // serialize_fixed_response whole wire structure, including body containing `\r\n\r\n`
+    let pack_pairs = |items: &[(&[u8], &[u8])]| -> (Vec<u8>, Vec<Pair>) {
+        let mut hbuf = Vec::new();
+        let mut pairs = Vec::new();
+        let mut k = 0;
+        while k < items.len() {
+            let ks = hbuf.len();
+            hbuf.extend_from_slice(items[k].0);
+            let ke = hbuf.len();
+            let vs = hbuf.len();
+            hbuf.extend_from_slice(items[k].1);
+            let ve = hbuf.len();
+            pairs.push(Pair {
+                key: Span { start: ks, end: ke },
+                value: Span { start: vs, end: ve },
+            });
+            k += 1;
+        }
+        (hbuf, pairs)
+    };
+
+    let (hb1, hp1) = pack_pairs(&[(b"Content-Type", b"text/plain"), (b"X-Request-Id", b"r1")]);
+    c.truth("s10 all_normalized_header_pairs ok", all_normalized_header_pairs(hb1.as_slice(), hp1.as_slice()));
+    let crlfcrlf_body = b"a\r\n\r\nb";
+    let w200 = serialize_fixed_response(200, b"OK", hb1.as_slice(), hp1.as_slice(), false, crlfcrlf_body);
+    c.truth("s10 w200 some", matches!(w200, Some(_)));
+    if let Some(wire) = w200 {
+        let want = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Request-Id: r1\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 6\r\nConnection: close\r\n\r\na\r\n\r\nb";
+        c.bytes("s10 w200 exact wire", wire.as_slice(), want);
+        let boundary = find_head_end(wire.as_slice());
+        c.truth("s10 w200 head boundary exact", boundary == Some(want.len() - crlfcrlf_body.len()));
+        if let Some(end) = boundary {
+            c.bytes("s10 w200 body slice exact", &wire[end..], crlfcrlf_body);
+            let lines = split_lines(&wire[..end - 2]);
+            c.truth("s10 w200 line count == 6", lines.len() == 6);
+            c.bytes("s10 w200 line 0", span_bytes(wire.as_slice(), lines[0]), b"HTTP/1.1 200 OK");
+            c.bytes("s10 w200 line 1", span_bytes(wire.as_slice(), lines[1]), b"Content-Type: text/plain");
+            c.bytes("s10 w200 line 2", span_bytes(wire.as_slice(), lines[2]), b"X-Request-Id: r1");
+            c.bytes("s10 w200 line 3", span_bytes(wire.as_slice(), lines[3]), b"X-Content-Type-Options: nosniff");
+            c.bytes("s10 w200 line 4", span_bytes(wire.as_slice(), lines[4]), b"Content-Length: 6");
+            c.bytes("s10 w200 line 5", span_bytes(wire.as_slice(), lines[5]), b"Connection: close");
+        }
+    }
+    let w200_head = serialize_fixed_response(200, b"OK", hb1.as_slice(), hp1.as_slice(), true, b"hello");
+    c.truth(
+        "s10 w200 HEAD exact",
+        w200_head.as_deref()
+            == Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Request-Id: r1\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 5\r\nConnection: close\r\n\r\n".as_slice()),
+    );
+    let w204 = serialize_fixed_response(204, b"No Content", b"", &[], false, b"ignored");
+    c.truth(
+        "s10 w204 exact",
+        w204.as_deref()
+            == Some(b"HTTP/1.1 204 No Content\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".as_slice()),
+    );
+    let w205 = serialize_fixed_response(205, b"Reset Content", b"", &[], false, b"ignored");
+    c.truth(
+        "s10 w205 exact",
+        w205.as_deref()
+            == Some(b"HTTP/1.1 205 Reset Content\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice()),
+    );
+    let w304 = serialize_fixed_response(304, b"Not Modified", b"", &[], false, b"ignored");
+    c.truth(
+        "s10 w304 exact",
+        w304.as_deref()
+            == Some(b"HTTP/1.1 304 Not Modified\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".as_slice()),
+    );
+    // Fail-closed cases for serialize_fixed_response
+    let (hb_res, hp_res) = pack_pairs(&[(b"Content-Length", b"1")]);
+    c.truth("s10 all_normalized_header_pairs rejects reserved", !all_normalized_header_pairs(hb_res.as_slice(), hp_res.as_slice()));
+    c.truth("s10 serialize_fixed_response rejects reserved", serialize_fixed_response(200, b"OK", hb_res.as_slice(), hp_res.as_slice(), false, b"").is_none());
+    c.truth("s10 serialize_fixed_response rejects 100", serialize_fixed_response(100, b"Continue", b"", &[], false, b"").is_none());
+    c.truth("s10 serialize_fixed_response rejects 600", serialize_fixed_response(600, b"Bad", b"", &[], false, b"").is_none());
+    c.truth("s10 serialize_fixed_response rejects CRLF reason", serialize_fixed_response(200, b"O\r\nK", b"", &[], false, b"").is_none());
+    let oob_pair = [Pair { key: Span { start: 0, end: 5 }, value: Span { start: 0, end: 0 } }];
+    c.truth("s10 all_normalized_header_pairs rejects oob", !all_normalized_header_pairs(b"ab", &oob_pair));
+    c.truth("s10 serialize_fixed_response rejects oob", serialize_fixed_response(200, b"OK", b"ab", &oob_pair, false, b"").is_none());
+
     run_fast_oracles(&mut c);
     if exhaustive {
         run_exhaustive_oracles(&mut c, seed);

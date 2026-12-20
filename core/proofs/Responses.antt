@@ -17,11 +17,26 @@ from Rattle.cascabel_core.specs use
     header_byte_ok, header_value_ok,
     header_name_bytes, header_line_bytes, serialize_headers,
     is_reserved_response_header, classify_response_header_name,
+    is_allowed_response_header,
     is_fixed_mode, is_informational_status, is_valid_final_status,
     is_bodyless_status, decide_response_framing,
+    extra_header_line_body, extra_header_line_bytes, extra_header_line_bodies,
+    serialize_extra_headers,
+    pair_normalized, all_normalized_pairs, all_normalized_headers,
+    pair_slices,
+    rev_append, decimal_rev_fuel, decimal_bytes_fuel, decimal_bytes,
+    all_digits, is_digit, decimal, parse_decimal_spec,
+    http11_status_prefix, status_line_body, status_line_bytes,
+    nosniff_line_body, content_length_prefix, content_length_line_body,
+    connection_close_line_body,
+    fixed_response_head_lines, fixed_response_head, fixed_response_wire,
+    fixed_response_expected_lines,
+    is_blank_line_head, find_head_end_from, find_head_end,
+    bytes_eq_ignore_case, lower, content_length_bytes, connection_bytes,
     split_lines, split_lines_from,
     cut, find_colon_from, skip_ows_left, trim_ows_right_acc,
     parse_header_line
+from native.Nat use pow-le-pow_right
 from Rattle.cascabel_core.crate.proofs.Http use
     length-cut, skip_ows_left-ge, skip_ows_left-le, trim_ows_right_acc-snoc
 
@@ -764,9 +779,6 @@ classify_response_header_name-allowed-props (b ∷ rest) eq =
     let fr = all_token_bytes-free (b ∷ rest) tok in
     (tok, not-res, omega, fr.0, fr.1, fr.2)
 
-abbrev pub extra_header_line_bytes : List ℕ → List ℕ → List ℕ
-extra_header_line_bytes name val = name ++ (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ []))
-
 pub record ExtraHeaderLineStructure (name val : List ℕ) : Type 0 where
   colon_at : get_elem? (extra_header_line_bytes name val) (length name) ≡ Some 58
   space_at : get_elem? (extra_header_line_bytes name val) (length name + 1) ≡ Some 32
@@ -903,3 +915,824 @@ pub classify-witness-cascabel-stale :
     classify_response_header_name (88 ∷ 45 ∷ 67 ∷ 97 ∷ 115 ∷ 99 ∷ 97 ∷ 98 ∷ 101 ∷ 108 ∷ 45 ∷ 83 ∷ 116 ∷ 97 ∷ 108 ∷ 101 ∷ [])
       ≡ ResponseHeaderClass.Allowed
 classify-witness-cascabel-stale = refl
+
+-- ---------------------------------------------------------------------------
+-- 10. Whole fixed-response wire structure (Reserve Slice 10)
+-- ---------------------------------------------------------------------------
+
+-- `rev_append` helpers (used by `push_decimal_u64` proofs)
+
+pub rev_append-acc : (xs acc : List ℕ) → rev_append xs acc ≡ rev_append xs [] ++ acc
+rev_append-acc [] acc = refl
+rev_append-acc (x ∷ rest) acc =
+    rev_append-acc rest (x ∷ acc)
+      ∙ sym (append_assoc (rev_append rest []) (x ∷ []) acc)
+      ∙ ap (λ zs. zs ++ acc) (sym (rev_append-acc rest (x ∷ [])))
+
+pub rev_append-snoc : (xs : List ℕ) (x : ℕ) (acc : List ℕ)
+    → rev_append (xs ++ (x ∷ [])) acc ≡ x ∷ rev_append xs acc
+rev_append-snoc [] x acc = refl
+rev_append-snoc (y ∷ rest) x acc = rev_append-snoc rest x (y ∷ acc)
+
+pub rev_append-drop-step : (xs : List ℕ) (i x : ℕ)
+    → get_elem? xs i ≡ Some x
+    → rev_append (drop i xs) [] ≡ rev_append (drop (suc i) xs) [] ++ (x ∷ [])
+rev_append-drop-step xs i x elem =
+    let idx : i + 1 ≡ suc i = omega in
+    ap (λ zs. rev_append zs []) (drop_next xs i elem)
+      ∙ ap (λ m. rev_append (x ∷ drop m xs) []) idx
+      ∙ rev_append-acc (drop (suc i) xs) (x ∷ [])
+
+pub rev_append-decimal_rev_fuel : (fuel n : ℕ) (acc : List ℕ)
+    → rev_append (decimal_rev_fuel fuel n) acc ≡ decimal_bytes_fuel fuel n acc
+rev_append-decimal_rev_fuel zero _ _ = refl
+rev_append-decimal_rev_fuel (suc fuel) n acc =
+    let cases : (ltb n 10 ≡ true) ⊎ (ltb n 10 ≡ false) = grind in
+    elim cases [
+      inl lt10 ↦ grind (lt10)
+    | inr ge10 ↦
+        grind (ge10, rev_append-decimal_rev_fuel fuel (n / 10) ((48 + n % 10) ∷ acc))
+    ]
+
+-- `decimal_bytes` properties
+
+pub decimal_bytes_fuel-nonempty : (fuel n : ℕ) (acc : List ℕ)
+    → 0 < length (decimal_bytes_fuel (suc fuel) n acc)
+decimal_bytes_fuel-nonempty zero n acc =
+    let cases : (ltb n 10 ≡ true) ⊎ (ltb n 10 ≡ false) = grind in
+    elim cases [
+      inl lt10 ↦ grind (lt10)
+    | inr ge10 ↦ grind (ge10)
+    ]
+decimal_bytes_fuel-nonempty (suc fuel) n acc =
+    let cases : (ltb n 10 ≡ true) ⊎ (ltb n 10 ≡ false) = grind in
+    elim cases [
+      inl lt10 ↦ grind (lt10)
+    | inr ge10 ↦
+        grind (ge10, decimal_bytes_fuel-nonempty fuel (n / 10) ((48 + n % 10) ∷ acc))
+    ]
+
+pub decimal_bytes-nonempty : (n : ℕ) → 0 < length (decimal_bytes n)
+decimal_bytes-nonempty n = decimal_bytes_fuel-nonempty 19 n []
+
+pub decimal_bytes_fuel-digits : (fuel n : ℕ) (acc : List ℕ)
+    → all_digits (decimal_bytes_fuel fuel n acc) ≡ all_digits acc
+decimal_bytes_fuel-digits zero _ _ = refl
+decimal_bytes_fuel-digits (suc fuel) n acc =
+    let cases : (ltb n 10 ≡ true) ⊎ (ltb n 10 ≡ false) = grind in
+    elim cases [
+      inl lt10 ↦
+        let d : is_digit (48 + n) ≡ true = grind (lt10) in
+        grind (lt10, d)
+    | inr ge10 ↦
+        let m : n % 10 < 10 = omega in
+        let d : is_digit (48 + n % 10) ≡ true = grind (m) in
+        grind (ge10, d, decimal_bytes_fuel-digits fuel (n / 10) ((48 + n % 10) ∷ acc))
+    ]
+
+pub decimal_bytes-digits : (n : ℕ) → all_digits (decimal_bytes n) ≡ true
+decimal_bytes-digits n = decimal_bytes_fuel-digits 20 n []
+
+pub all_digits-no-crlf : (xs : List ℕ) → all_digits xs ≡ true
+    → (free_of 13 xs ≡ true) × (free_of 10 xs ≡ true)
+all_digits-no-crlf [] _ = (refl, refl)
+all_digits-no-crlf (b ∷ rest) ok =
+    let ih = all_digits-no-crlf rest (grind (ok)) in
+    (grind (ok, ih.0), grind (ok, ih.1))
+
+pub decimal_bytes-no-crlf : (n : ℕ)
+    → (free_of 13 (decimal_bytes n) ≡ true) × (free_of 10 (decimal_bytes n) ≡ true)
+decimal_bytes-no-crlf n = all_digits-no-crlf (decimal_bytes n) (decimal_bytes-digits n)
+
+pub div10-lt-pow : (fuel n : ℕ) → n < 10 ^ (suc fuel) → n / 10 < 10 ^ fuel
+div10-lt-pow fuel n lt = omega (lt)
+
+pub decimal_bytes_fuel-len-le : (fuel n : ℕ) (acc : List ℕ)
+    → n < 10 ^ fuel
+    → length (decimal_bytes_fuel fuel n acc) ≤ fuel + length acc
+decimal_bytes_fuel-len-le zero _ _ _ = omega
+decimal_bytes_fuel-len-le (suc fuel) n acc lt =
+    let cases : (ltb n 10 ≡ true) ⊎ (ltb n 10 ≡ false) = grind in
+    elim cases [
+      inl lt10 ↦
+        let len : length (decimal_bytes_fuel (suc fuel) n acc) ≡ suc (length acc) = grind (lt10) in
+        omega (len)
+    | inr ge10 ↦
+        let q-lt : n / 10 < 10 ^ fuel = div10-lt-pow fuel n lt in
+        let ih = decimal_bytes_fuel-len-le fuel (n / 10) ((48 + n % 10) ∷ acc) q-lt in
+        grind (ge10, ih)
+    ]
+
+pub decimal_bytes_fuel-extra : (k fuel n : ℕ) (acc : List ℕ)
+    → n < 10 ^ (suc fuel)
+    → decimal_bytes_fuel (k + suc fuel) n acc ≡ decimal_bytes_fuel (suc fuel) n acc
+decimal_bytes_fuel-extra k zero n acc lt =
+    let lt10 : ltb n 10 ≡ true = grind (lt) in
+    let idx : k + 1 ≡ suc k = omega in
+    ap (λ m. decimal_bytes_fuel m n acc) idx ∙ grind (lt10)
+decimal_bytes_fuel-extra k (suc fuel) n acc lt =
+    let cases : (ltb n 10 ≡ true) ⊎ (ltb n 10 ≡ false) = grind in
+    let idx : k + suc (suc fuel) ≡ suc (k + suc fuel) = omega in
+    elim cases [
+      inl lt10 ↦
+        ap (λ m. decimal_bytes_fuel m n acc) idx ∙ grind (lt10)
+    | inr ge10 ↦
+        let q-lt : n / 10 < 10 ^ (suc fuel) = div10-lt-pow (suc fuel) n lt in
+        let ih = decimal_bytes_fuel-extra k fuel (n / 10) ((48 + n % 10) ∷ acc) q-lt in
+        ap (λ m. decimal_bytes_fuel m n acc) idx ∙ grind (ge10, ih)
+    ]
+
+pub decimal_bytes-len-le-15 : (n : ℕ) → n < 10 ^ 15 → length (decimal_bytes n) ≤ 15
+decimal_bytes-len-le-15 n lt =
+    let eq : decimal_bytes_fuel 20 n [] ≡ decimal_bytes_fuel 15 n [] =
+        decimal_bytes_fuel-extra 5 14 n [] lt in
+    let le = decimal_bytes_fuel-len-le 15 n [] lt in
+    omega (ap length eq, le)
+
+pub decimal_bytes_fuel-decimal : (fuel n : ℕ) (acc : List ℕ)
+    → n < 10 ^ fuel
+    → decimal 0 (decimal_bytes_fuel fuel n acc) ≡ decimal n acc
+decimal_bytes_fuel-decimal zero n acc lt =
+    let n0 : n ≡ 0 = omega (lt) in
+    ap (λ m. decimal m acc) (sym n0)
+decimal_bytes_fuel-decimal (suc fuel) n acc lt =
+    let cases : (ltb n 10 ≡ true) ⊎ (ltb n 10 ≡ false) = grind in
+    elim cases [
+      inl lt10 ↦
+        grind (lt10)
+    | inr ge10 ↦
+        let q-lt : n / 10 < 10 ^ fuel = div10-lt-pow fuel n lt in
+        let ih = decimal_bytes_fuel-decimal fuel (n / 10) ((48 + n % 10) ∷ acc) q-lt in
+        let eq-n : (n / 10) * 10 + n % 10 ≡ n = omega in
+        grind (ge10, ih, eq-n)
+    ]
+
+pub decimal_bytes-decimal : (n : ℕ) → n < 10 ^ 20 → decimal 0 (decimal_bytes n) ≡ n
+decimal_bytes-decimal n lt = decimal_bytes_fuel-decimal 20 n [] lt
+
+pub decimal_bytes-parse-roundtrip : (n : ℕ) → n < 10 ^ 15
+    → parse_decimal_spec (decimal_bytes n) ≡ Some n
+decimal_bytes-parse-roundtrip n lt =
+    let ne = decimal_bytes-nonempty n in
+    let dig = decimal_bytes-digits n in
+    let len15 = decimal_bytes-len-le-15 n lt in
+    let lt20 : n < 10 ^ 20 = omega (lt) in
+    let dec = decimal_bytes-decimal n lt20 in
+    grind (ne, dig, len15, dec)
+
+-- `all_normalized_pairs` bridges executable slice check to pure header list
+
+pub is_allowed_response_header-props : (name : List ℕ)
+    → is_allowed_response_header name ≡ true
+    → classify_response_header_name name ≡ ResponseHeaderClass.Allowed
+is_allowed_response_header-props name ok =
+    let cs : (classify_response_header_name name ≡ ResponseHeaderClass.Allowed)
+           ⊎ (classify_response_header_name name ≡ ResponseHeaderClass.InvalidName)
+           ⊎ (classify_response_header_name name ≡ ResponseHeaderClass.Reserved) = grind in
+    elim cs [
+      inl a ↦ a
+    | inr (inl inv) ↦ absurd (grind (ok, inv))
+    | inr (inr res) ↦ absurd (grind (ok, res))
+    ]
+
+pub all_normalized_pairs-get : (buf : List ℕ) (ps : List Pair) (i : ℕ) (p : Pair)
+    → all_normalized_pairs buf ps ≡ true
+    → get_elem? ps i ≡ Some p
+    → pair_normalized buf p ≡ true
+all_normalized_pairs-get _ [] _ _ _ eq = absurd (cc (eq))
+all_normalized_pairs-get buf (p0 ∷ rest) zero p ok eq =
+    let eq-p : p0 ≡ p = grind (eq) in
+    ap (pair_normalized buf) (sym eq-p) ∙ grind (ok)
+all_normalized_pairs-get buf (_ ∷ rest) (suc i) p ok eq =
+    all_normalized_pairs-get buf rest i p (grind (ok)) eq
+
+pub all_normalized_pairs-implies-headers : (buf : List ℕ) (ps : List Pair)
+    → all_normalized_pairs buf ps ≡ true
+    → all_normalized_headers (pair_slices buf ps) ≡ true
+all_normalized_pairs-implies-headers _ [] _ = refl
+all_normalized_pairs-implies-headers buf (p ∷ rest) ok =
+    let ih = all_normalized_pairs-implies-headers buf rest (grind (ok)) in
+    grind (ok, ih)
+
+pub all_normalized_headers-get-props : (hs : List (List ℕ × List ℕ)) (i : ℕ) (name val : List ℕ)
+    → all_normalized_headers hs ≡ true
+    → get_elem? hs i ≡ Some (name , val)
+    → (classify_response_header_name name ≡ ResponseHeaderClass.Allowed)
+      × (is_reserved_response_header name ≡ false)
+      × (header_value_ok val ≡ true)
+all_normalized_headers-get-props [] _ _ _ _ eq = absurd (cc (eq))
+all_normalized_headers-get-props ((n0 , v0) ∷ rest) zero name val ok eq =
+    let eq-n : n0 ≡ name = grind (eq) in
+    let eq-v : v0 ≡ val = grind (eq) in
+    let alw = is_allowed_response_header-props n0 (grind (ok)) in
+    let pr = classify_response_header_name-allowed-props n0 alw in
+    (ap classify_response_header_name (sym eq-n) ∙ alw,
+     ap is_reserved_response_header (sym eq-n) ∙ pr.1,
+     ap header_value_ok (sym eq-v) ∙ grind (ok))
+all_normalized_headers-get-props (_ ∷ rest) (suc i) name val ok eq =
+    all_normalized_headers-get-props rest i name val (grind (ok)) eq
+
+-- `join_crlf_lines` and exact `find_head_end` / `split_lines` boundary theorems
+
+abbrev pub join_crlf_lines : List (List ℕ) → List ℕ
+join_crlf_lines [] = []
+join_crlf_lines (l ∷ rest) = l ++ (13 ∷ 10 ∷ join_crlf_lines rest)
+
+abbrev pub all_nonempty_no_cr : List (List ℕ) → Bool
+all_nonempty_no_cr [] = true
+all_nonempty_no_cr (l ∷ rest) =
+    not (eqb (length l) 0) && free_of 13 l && all_nonempty_no_cr rest
+
+pub find_head_end_from-no-cr-end : (k : ℕ) (line tail : List ℕ)
+    → free_of 13 line ≡ true
+    → find_head_end_from k (line ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ tail)) ≡ Some (k + length line + 4)
+find_head_end_from-no-cr-end k [] tail _ = ap Some omega
+find_head_end_from-no-cr-end k (x ∷ []) tail no-cr =
+    let ne13 : eqb x 13 ≡ false = grind (no-cr) in
+    grind (ne13)
+find_head_end_from-no-cr-end k (x ∷ y ∷ more) tail no-cr =
+    let ne13 : eqb x 13 ≡ false = grind (no-cr) in
+    let ih = find_head_end_from-no-cr-end (suc k) (y ∷ more) tail (grind (no-cr)) in
+    grind (ne13, ih)
+
+pub find_head_end_from-no-cr-skip : (k : ℕ) (line : List ℕ) (c d : ℕ) (more : List ℕ)
+    → 0 < length line
+    → free_of 13 line ≡ true
+    → eqb c 13 ≡ false
+    → find_head_end_from k (line ++ (13 ∷ 10 ∷ c ∷ d ∷ more))
+        ≡ find_head_end_from (k + length line + 2) (c ∷ d ∷ more)
+find_head_end_from-no-cr-skip k [] _ _ _ len _ _ = absurd (omega (len))
+find_head_end_from-no-cr-skip k (x ∷ []) c d more _ no-cr c-ne =
+    let x-ne : eqb x 13 ≡ false = grind (no-cr) in
+    let idx : suc (suc (suc k)) ≡ k + 1 + 2 = omega in
+    grind (x-ne, c-ne, idx)
+find_head_end_from-no-cr-skip k (x ∷ y ∷ rest) c d more _ no-cr c-ne =
+    let x-ne : eqb x 13 ≡ false = grind (no-cr) in
+    let ih = find_head_end_from-no-cr-skip (suc k) (y ∷ rest) c d more (omega) (grind (no-cr)) c-ne in
+    let idx : suc k + length (y ∷ rest) + 2 ≡ k + length (x ∷ y ∷ rest) + 2 = omega in
+    grind (x-ne, ih, idx)
+
+pub record FirstByteNe13 (xs rest : List ℕ) : Type 0 where
+  c : ℕ
+  d : ℕ
+  more : List ℕ
+  eq : xs ++ (13 ∷ 10 ∷ rest) ≡ c ∷ d ∷ more
+  c_ne : eqb c 13 ≡ false
+
+pub first-byte-ne13 : (xs : List ℕ) (rest : List ℕ)
+    → 0 < length xs → free_of 13 xs ≡ true
+    → FirstByteNe13 xs rest
+first-byte-ne13 [] _ len _ = absurd (omega (len))
+first-byte-ne13 (c ∷ []) rest _ no-cr =
+    record { c = c; d = 13; more = 10 ∷ rest; eq = refl; c_ne = grind (no-cr) }
+first-byte-ne13 (c ∷ d ∷ zs) rest _ no-cr =
+    record { c = c; d = d; more = zs ++ (13 ∷ 10 ∷ rest); eq = refl; c_ne = grind (no-cr) }
+
+pub find_head_end_from-crlf-lines : (k : ℕ) (lines : List (List ℕ)) (tail : List ℕ)
+    → 0 < length lines
+    → all_nonempty_no_cr lines ≡ true
+    → find_head_end_from k (join_crlf_lines lines ++ (13 ∷ 10 ∷ tail))
+        ≡ Some (k + length (join_crlf_lines lines) + 2)
+find_head_end_from-crlf-lines _ [] _ len _ = absurd (omega (len))
+find_head_end_from-crlf-lines k (l ∷ []) tail _ ok =
+    let s1 : (l ++ (13 ∷ 10 ∷ [])) ++ (13 ∷ 10 ∷ tail) ≡ l ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ tail) =
+        append_assoc l (13 ∷ 10 ∷ []) (13 ∷ 10 ∷ tail) in
+    let lenv : length (l ++ (13 ∷ 10 ∷ [])) ≡ length l + 2 = length-append l (13 ∷ 10 ∷ []) in
+    ap (find_head_end_from k) s1
+      ∙ find_head_end_from-no-cr-end k l tail (grind (ok))
+      ∙ ap Some (omega (lenv))
+find_head_end_from-crlf-lines k (l ∷ l2 ∷ rest) tail _ ok =
+    let s1 : (l ++ (13 ∷ 10 ∷ join_crlf_lines (l2 ∷ rest))) ++ (13 ∷ 10 ∷ tail)
+           ≡ l ++ (13 ∷ 10 ∷ (join_crlf_lines (l2 ∷ rest) ++ (13 ∷ 10 ∷ tail))) =
+        append_assoc l (13 ∷ 10 ∷ join_crlf_lines (l2 ∷ rest)) (13 ∷ 10 ∷ tail) in
+    let l2-eq = first-byte-ne13 l2 (join_crlf_lines rest ++ (13 ∷ 10 ∷ tail))
+        (grind (ok)) (grind (ok)) in
+    let s2 : join_crlf_lines (l2 ∷ rest) ++ (13 ∷ 10 ∷ tail)
+           ≡ l2 ++ (13 ∷ 10 ∷ (join_crlf_lines rest ++ (13 ∷ 10 ∷ tail))) =
+        append_assoc l2 (13 ∷ 10 ∷ join_crlf_lines rest) (13 ∷ 10 ∷ tail) in
+    let eq-hd : join_crlf_lines (l2 ∷ rest) ++ (13 ∷ 10 ∷ tail) ≡ l2-eq.c ∷ l2-eq.d ∷ l2-eq.more =
+        s2 ∙ l2-eq.eq in
+    let step = find_head_end_from-no-cr-skip k l l2-eq.c l2-eq.d l2-eq.more (grind (ok)) (grind (ok)) l2-eq.c_ne in
+    let ih = find_head_end_from-crlf-lines (k + length l + 2) (l2 ∷ rest) tail (omega) (grind (ok)) in
+    let lenv : length (l ++ (13 ∷ 10 ∷ join_crlf_lines (l2 ∷ rest)))
+             ≡ length l + (2 + length (join_crlf_lines (l2 ∷ rest))) =
+        omega (length-append l (13 ∷ 10 ∷ join_crlf_lines (l2 ∷ rest))) in
+    ap (find_head_end_from k) s1
+      ∙ ap (λ zs. find_head_end_from k (l ++ (13 ∷ 10 ∷ zs))) eq-hd
+      ∙ step
+      ∙ ap (find_head_end_from (k + length l + 2)) (sym eq-hd)
+      ∙ ih
+      ∙ ap Some (omega (lenv))
+
+pub find_head_end-crlf-lines : (lines : List (List ℕ)) (tail : List ℕ)
+    → 0 < length lines
+    → all_nonempty_no_cr lines ≡ true
+    → find_head_end (join_crlf_lines lines ++ (13 ∷ 10 ∷ tail))
+        ≡ Some (length (join_crlf_lines lines ++ (13 ∷ 10 ∷ [])))
+find_head_end-crlf-lines lines tail len ok =
+    let r = find_head_end_from-crlf-lines 0 lines tail len ok in
+    let lenv : length (join_crlf_lines lines ++ (13 ∷ 10 ∷ [])) ≡ length (join_crlf_lines lines) + 2 =
+        length-append (join_crlf_lines lines) (13 ∷ 10 ∷ []) in
+    r ∙ ap Some (omega (lenv))
+
+pub split_lines-crlf-lines : (lines : List (List ℕ))
+    → all_nonempty_no_cr lines ≡ true
+    → split_lines (join_crlf_lines lines) ≡ lines
+split_lines-crlf-lines [] _ = refl
+split_lines-crlf-lines (l ∷ rest) ok =
+    let ih = split_lines-crlf-lines rest (grind (ok)) in
+    split_lines_from-no-cr-crlf [] l (join_crlf_lines rest) (grind (ok))
+      ∙ ap (λ zs. l ∷ zs) ih
+
+-- Connecting `fixed_response_head_lines` to `join_crlf_lines (fixed_response_expected_lines ...)`
+
+pub join_crlf_lines-append : (a b : List (List ℕ))
+    → join_crlf_lines (a ++ b) ≡ join_crlf_lines a ++ join_crlf_lines b
+join_crlf_lines-append [] b = refl
+join_crlf_lines-append (l ∷ rest) b =
+    ap (λ zs. l ++ (13 ∷ 10 ∷ zs)) (join_crlf_lines-append rest b)
+      ∙ sym (append_assoc l (13 ∷ 10 ∷ join_crlf_lines rest) (join_crlf_lines b))
+
+pub serialize_extra_headers-eq-join : (hs : List (List ℕ × List ℕ))
+    → serialize_extra_headers hs ≡ join_crlf_lines (extra_header_line_bodies hs)
+serialize_extra_headers-eq-join [] = refl
+serialize_extra_headers-eq-join ((name , val) ∷ rest) =
+    let ih = serialize_extra_headers-eq-join rest in
+    let s1 : (name ++ (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ []))) ++ serialize_extra_headers rest
+           ≡ (name ++ (58 ∷ 32 ∷ val)) ++ (13 ∷ 10 ∷ serialize_extra_headers rest) =
+        append_assoc name (58 ∷ 32 ∷ val ++ (13 ∷ 10 ∷ [])) (serialize_extra_headers rest)
+          ∙ ap (λ zs. name ++ (58 ∷ 32 ∷ zs)) (append_assoc val (13 ∷ 10 ∷ []) (serialize_extra_headers rest))
+          ∙ sym (append_assoc name (58 ∷ 32 ∷ val) (13 ∷ 10 ∷ serialize_extra_headers rest)) in
+    s1 ∙ ap (λ zs. (name ++ (58 ∷ 32 ∷ val)) ++ (13 ∷ 10 ∷ zs)) ih
+
+pub fixed_response_head_lines-eq-join : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body_len : ℕ)
+    → fixed_response_head_lines status reason headers head_only body_len
+        ≡ join_crlf_lines (fixed_response_expected_lines status reason headers head_only body_len)
+fixed_response_head_lines-eq-join status reason headers head_only body_len =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    let sline = status_line_body f.status reason in
+    let tail_lines = nosniff_line_body
+        ∷ (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) []
+            ++ (connection_close_line_body ∷ [])) in
+    let j-extra = serialize_extra_headers-eq-join headers in
+    let j-tail : (nosniff_line_body ++ (13 ∷ 10 ∷ []))
+                 ++ cond f.emit_content_length (content_length_line_body f.content_length ++ (13 ∷ 10 ∷ [])) []
+                 ++ (connection_close_line_body ++ (13 ∷ 10 ∷ []))
+                 ≡ join_crlf_lines tail_lines =
+        elim f.emit_content_length [
+          true ↦ grind
+        | false ↦ grind
+        ] in
+    grind (j-extra, j-tail, join_crlf_lines-append (extra_header_line_bodies headers) tail_lines,
+           append_assoc)
+
+-- Non-empty + CR-free + LF-free proofs for every line of `fixed_response_expected_lines`
+
+pub all_nonempty_no_cr-append : (a b : List (List ℕ))
+    → all_nonempty_no_cr (a ++ b) ≡ all_nonempty_no_cr a && all_nonempty_no_cr b
+all_nonempty_no_cr-append [] b = refl
+all_nonempty_no_cr-append (l ∷ rest) b =
+    grind (all_nonempty_no_cr-append rest b)
+
+pub status_line_body-props : (status : ℕ) (reason : List ℕ)
+    → header_value_ok reason ≡ true
+    → (0 < length (status_line_body status reason))
+      × (free_of 13 (status_line_body status reason) ≡ true)
+      × (free_of 10 (status_line_body status reason) ≡ true)
+status_line_body-props status reason r-ok =
+    let db = decimal_bytes-no-crlf status in
+    let rn = header_value_ok-no-crlf reason r-ok in
+    let l1 = length-append http11_status_prefix (decimal_bytes status) in
+    let l2 = length-append (http11_status_prefix ++ decimal_bytes status) (32 ∷ reason) in
+    let f13-a = free_of-append 13 http11_status_prefix (decimal_bytes status) in
+    let f13-b = free_of-append 13 (http11_status_prefix ++ decimal_bytes status) (32 ∷ reason) in
+    let f10-a = free_of-append 10 http11_status_prefix (decimal_bytes status) in
+    let f10-b = free_of-append 10 (http11_status_prefix ++ decimal_bytes status) (32 ∷ reason) in
+    (omega (l1, l2),
+     grind (f13-a, f13-b, db.0, rn.0),
+     grind (f10-a, f10-b, db.1, rn.1))
+
+pub extra_header_line_bodies-nonempty-no-cr : (hs : List (List ℕ × List ℕ))
+    → all_normalized_headers hs ≡ true
+    → all_nonempty_no_cr (extra_header_line_bodies hs) ≡ true
+extra_header_line_bodies-nonempty-no-cr [] _ = refl
+extra_header_line_bodies-nonempty-no-cr ((name , val) ∷ rest) ok =
+    let alw = is_allowed_response_header-props name (grind (ok)) in
+    let np = classify_response_header_name-allowed-props name alw in
+    let vn = header_value_ok-no-crlf val (grind (ok)) in
+    let lenv = length-append name (58 ∷ 32 ∷ val) in
+    let f13 = free_of-append 13 name (58 ∷ 32 ∷ val) in
+    let ih = extra_header_line_bodies-nonempty-no-cr rest (grind (ok)) in
+    grind (np.2, np.4, vn.0, lenv, f13, ih)
+
+pub content_length_line_body-props : (n : ℕ)
+    → (0 < length (content_length_line_body n))
+      × (free_of 13 (content_length_line_body n) ≡ true)
+      × (free_of 10 (content_length_line_body n) ≡ true)
+content_length_line_body-props n =
+    let db = decimal_bytes-no-crlf n in
+    let lenv = length-append content_length_prefix (decimal_bytes n) in
+    let f13 = free_of-append 13 content_length_prefix (decimal_bytes n) in
+    let f10 = free_of-append 10 content_length_prefix (decimal_bytes n) in
+    (omega (lenv), grind (f13, db.0), grind (f10, db.1))
+
+pub fixed_response_expected_lines-nonempty-no-cr : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body_len : ℕ)
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → all_nonempty_no_cr (fixed_response_expected_lines status reason headers head_only body_len) ≡ true
+fixed_response_expected_lines-nonempty-no-cr status reason headers head_only body_len r-ok h-ok =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    let sp = status_line_body-props f.status reason r-ok in
+    let eh = extra_header_line_bodies-nonempty-no-cr headers h-ok in
+    let cp = content_length_line_body-props f.content_length in
+    let cl-ok : all_nonempty_no_cr (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) []) ≡ true =
+        cl-ok-go f.emit_content_length (content_length_line_body f.content_length) cp.0 cp.1 in
+    let app1 = all_nonempty_no_cr-append (extra_header_line_bodies headers)
+        (nosniff_line_body ∷ (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) [] ++ (connection_close_line_body ∷ []))) in
+    let app2 = all_nonempty_no_cr-append
+        (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) [])
+        (connection_close_line_body ∷ []) in
+    grind (sp.0, sp.1, eh, cl-ok, app1, app2)
+  where
+    cl-ok-go : (b : Bool) (l : List ℕ) → 0 < length l → free_of 13 l ≡ true
+        → all_nonempty_no_cr (cond b (l ∷ []) []) ≡ true
+    cl-ok-go true l len nc = grind (len, nc)
+    cl-ok-go false _ _ _ = refl
+
+-- Header line counting & collision freedom
+
+abbrev pub starts_with_prefix : List ℕ → List ℕ → Bool
+starts_with_prefix [] _ = true
+starts_with_prefix (_ ∷ _) [] = false
+starts_with_prefix (p ∷ ps) (x ∷ xs) = eqb (lower p) (lower x) && starts_with_prefix ps xs
+
+abbrev pub count_prefix_lines : List ℕ → List (List ℕ) → ℕ
+count_prefix_lines _ [] = 0
+count_prefix_lines pref (l ∷ rest) =
+    cond (starts_with_prefix pref l) (suc (count_prefix_lines pref rest)) (count_prefix_lines pref rest)
+
+-- `content-length:` and `connection:` prefixes in lowercase
+abbrev pub cl_header_prefix : List ℕ
+cl_header_prefix = content_length_bytes ++ (58 ∷ [])
+
+abbrev pub conn_header_prefix : List ℕ
+conn_header_prefix = connection_bytes ++ (58 ∷ [])
+
+pub starts_with_colon_prefix-iff : (target name val : List ℕ)
+    → free_of 58 target ≡ true
+    → free_of 58 name ≡ true
+    → starts_with_prefix (target ++ (58 ∷ [])) (name ++ (58 ∷ 32 ∷ val))
+        ≡ bytes_eq_ignore_case name target
+starts_with_colon_prefix-iff [] [] val _ _ = refl
+starts_with_colon_prefix-iff [] (x ∷ xs) val _ no-c =
+    let x-ne : eqb x 58 ≡ false = grind (no-c) in
+    grind (x-ne)
+starts_with_colon_prefix-iff (t ∷ ts) [] val no-t _ =
+    let t-ne : eqb t 58 ≡ false = grind (no-t) in
+    grind (t-ne)
+starts_with_colon_prefix-iff (t ∷ ts) (x ∷ xs) val no-t no-c =
+    let cases : (eqb (lower x) (lower t) ≡ true) ⊎ (eqb (lower x) (lower t) ≡ false) = grind in
+    elim cases [
+      inr f ↦ grind (f)
+    | inl eq-hd ↦
+        let ih = starts_with_colon_prefix-iff ts xs val (grind (no-t)) (grind (no-c)) in
+        grind (eq-hd, ih)
+    ]
+
+pub count_prefix_lines-append : (pref : List ℕ) (a b : List (List ℕ))
+    → count_prefix_lines pref (a ++ b) ≡ count_prefix_lines pref a + count_prefix_lines pref b
+count_prefix_lines-append _ [] _ = omega
+count_prefix_lines-append pref (l ∷ rest) b =
+    let ih = count_prefix_lines-append pref rest b in
+    grind (ih)
+
+pub count_cl_extra_headers-zero : (hs : List (List ℕ × List ℕ))
+    → all_normalized_headers hs ≡ true
+    → count_prefix_lines cl_header_prefix (extra_header_line_bodies hs) ≡ 0
+count_cl_extra_headers-zero [] _ = refl
+count_cl_extra_headers-zero ((name , val) ∷ rest) ok =
+    let alw = is_allowed_response_header-props name (grind (ok)) in
+    let np = classify_response_header_name-allowed-props name alw in
+    let not-cl : bytes_eq_ignore_case name content_length_bytes ≡ false = grind (np.1) in
+    let sw : starts_with_prefix cl_header_prefix (extra_header_line_body name val) ≡ false =
+        starts_with_colon_prefix-iff content_length_bytes name val refl np.3 ∙ not-cl in
+    let ih = count_cl_extra_headers-zero rest (grind (ok)) in
+    grind (sw, ih)
+
+pub count_conn_extra_headers-zero : (hs : List (List ℕ × List ℕ))
+    → all_normalized_headers hs ≡ true
+    → count_prefix_lines conn_header_prefix (extra_header_line_bodies hs) ≡ 0
+count_conn_extra_headers-zero [] _ = refl
+count_conn_extra_headers-zero ((name , val) ∷ rest) ok =
+    let alw = is_allowed_response_header-props name (grind (ok)) in
+    let np = classify_response_header_name-allowed-props name alw in
+    let not-conn : bytes_eq_ignore_case name connection_bytes ≡ false = grind (np.1) in
+    let sw : starts_with_prefix conn_header_prefix (extra_header_line_body name val) ≡ false =
+        starts_with_colon_prefix-iff connection_bytes name val refl np.3 ∙ not-conn in
+    let ih = count_conn_extra_headers-zero rest (grind (ok)) in
+    grind (sw, ih)
+
+pub fixed_response_wire-cl-count : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body_len : ℕ)
+    → all_normalized_headers headers ≡ true
+    → count_prefix_lines cl_header_prefix (fixed_response_expected_lines status reason headers head_only body_len)
+        ≡ cond (decide_response_framing status body_len head_only ResponseMode.Fixed).emit_content_length 1 0
+fixed_response_wire-cl-count status reason headers head_only body_len h-ok =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    let eh = count_cl_extra_headers-zero headers h-ok in
+    let a1 = count_prefix_lines-append cl_header_prefix (extra_header_line_bodies headers)
+        (nosniff_line_body ∷ (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) [] ++ (connection_close_line_body ∷ []))) in
+    let a2 = count_prefix_lines-append cl_header_prefix
+        (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) [])
+        (connection_close_line_body ∷ []) in
+    let cl-one : count_prefix_lines cl_header_prefix (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) [])
+               ≡ cond f.emit_content_length 1 0 =
+        cl-one-go f.emit_content_length f.content_length in
+    grind (eh, a1, a2, cl-one)
+  where
+    cl-one-go : (b : Bool) (n : ℕ)
+        → count_prefix_lines cl_header_prefix (cond b (content_length_line_body n ∷ []) []) ≡ cond b 1 0
+    cl-one-go true _ = refl
+    cl-one-go false _ = refl
+
+pub fixed_response_wire-conn-count : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body_len : ℕ)
+    → all_normalized_headers headers ≡ true
+    → count_prefix_lines conn_header_prefix (fixed_response_expected_lines status reason headers head_only body_len) ≡ 1
+fixed_response_wire-conn-count status reason headers head_only body_len h-ok =
+    let f = decide_response_framing status body_len head_only ResponseMode.Fixed in
+    let eh = count_conn_extra_headers-zero headers h-ok in
+    let a1 = count_prefix_lines-append conn_header_prefix (extra_header_line_bodies headers)
+        (nosniff_line_body ∷ (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) [] ++ (connection_close_line_body ∷ []))) in
+    let a2 = count_prefix_lines-append conn_header_prefix
+        (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) [])
+        (connection_close_line_body ∷ []) in
+    let cl-zero : count_prefix_lines conn_header_prefix (cond f.emit_content_length (content_length_line_body f.content_length ∷ []) []) ≡ 0 =
+        cl-zero-go f.emit_content_length f.content_length in
+    grind (eh, a1, a2, cl-zero)
+  where
+    cl-zero-go : (b : Bool) (n : ℕ)
+        → count_prefix_lines conn_header_prefix (cond b (content_length_line_body n ∷ []) []) ≡ 0
+    cl-zero-go true _ = refl
+    cl-zero-go false _ = refl
+
+-- Main whole fixed-response wire structure theorems
+
+pub fixed_response_wire-head-boundary : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body : List ℕ)
+    → is_valid_final_status status ≡ true
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → find_head_end (fixed_response_wire status reason headers head_only body)
+        ≡ Some (length (fixed_response_head status reason headers head_only (length body)))
+fixed_response_wire-head-boundary status reason headers head_only body _ r-ok h-ok =
+    let f = decide_response_framing status (length body) head_only ResponseMode.Fixed in
+    let lines = fixed_response_expected_lines status reason headers head_only (length body) in
+    let tail = cond f.emit_body body [] in
+    let eq-hl = fixed_response_head_lines-eq-join status reason headers head_only (length body) in
+    let ok-lines = fixed_response_expected_lines-nonempty-no-cr status reason headers head_only (length body) r-ok h-ok in
+    let s1 : fixed_response_wire status reason headers head_only body
+           ≡ join_crlf_lines lines ++ (13 ∷ 10 ∷ tail) =
+        append_assoc (fixed_response_head_lines status reason headers head_only (length body)) (13 ∷ 10 ∷ []) tail
+          ∙ ap (λ zs. zs ++ (13 ∷ 10 ∷ tail)) eq-hl in
+    let b = find_head_end-crlf-lines lines tail (omega) ok-lines in
+    ap find_head_end s1 ∙ b ∙ ap (λ zs. Some (length (zs ++ (13 ∷ 10 ∷ [])))) (sym eq-hl)
+
+pub fixed_response_wire-split-lines : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body_len : ℕ)
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → split_lines (fixed_response_head_lines status reason headers head_only body_len)
+        ≡ fixed_response_expected_lines status reason headers head_only body_len
+fixed_response_wire-split-lines status reason headers head_only body_len r-ok h-ok =
+    let eq-hl = fixed_response_head_lines-eq-join status reason headers head_only body_len in
+    let ok-lines = fixed_response_expected_lines-nonempty-no-cr status reason headers head_only body_len r-ok h-ok in
+    ap split_lines eq-hl ∙ split_lines-crlf-lines (fixed_response_expected_lines status reason headers head_only body_len) ok-lines
+
+pub fixed_response_wire-body-slice : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body : List ℕ)
+    → drop (length (fixed_response_head status reason headers head_only (length body)))
+        (fixed_response_wire status reason headers head_only body)
+        ≡ cond (decide_response_framing status (length body) head_only ResponseMode.Fixed).emit_body body []
+fixed_response_wire-body-slice status reason headers head_only body =
+    drop-append-self
+      (fixed_response_head status reason headers head_only (length body))
+      (cond (decide_response_framing status (length body) head_only ResponseMode.Fixed).emit_body body [])
+
+pub record FixedResponseWireStructure
+    (status : ℕ) (reason : List ℕ) (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body : List ℕ) : Type 0 where
+  head_boundary :
+    find_head_end (fixed_response_wire status reason headers head_only body)
+      ≡ Some (length (fixed_response_head status reason headers head_only (length body)))
+  head_lines_exact :
+    split_lines (fixed_response_head_lines status reason headers head_only (length body))
+      ≡ fixed_response_expected_lines status reason headers head_only (length body)
+  head_lines_safe :
+    all_nonempty_no_cr (fixed_response_expected_lines status reason headers head_only (length body)) ≡ true
+  body_slice_exact :
+    drop (length (fixed_response_head status reason headers head_only (length body)))
+      (fixed_response_wire status reason headers head_only body)
+      ≡ cond (decide_response_framing status (length body) head_only ResponseMode.Fixed).emit_body body []
+  cl_multiplicity :
+    count_prefix_lines cl_header_prefix (fixed_response_expected_lines status reason headers head_only (length body))
+      ≡ cond (decide_response_framing status (length body) head_only ResponseMode.Fixed).emit_content_length 1 0
+  conn_close_once :
+    count_prefix_lines conn_header_prefix (fixed_response_expected_lines status reason headers head_only (length body)) ≡ 1
+
+pub fixed_response_wire-structure : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body : List ℕ)
+    → is_valid_final_status status ≡ true
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → FixedResponseWireStructure status reason headers head_only body
+fixed_response_wire-structure status reason headers head_only body s-ok r-ok h-ok =
+    record {
+      head_boundary = fixed_response_wire-head-boundary status reason headers head_only body s-ok r-ok h-ok;
+      head_lines_exact = fixed_response_wire-split-lines status reason headers head_only (length body) r-ok h-ok;
+      head_lines_safe = fixed_response_expected_lines-nonempty-no-cr status reason headers head_only (length body) r-ok h-ok;
+      body_slice_exact = fixed_response_wire-body-slice status reason headers head_only body;
+      cl_multiplicity = fixed_response_wire-cl-count status reason headers head_only (length body) h-ok;
+      conn_close_once = fixed_response_wire-conn-count status reason headers head_only (length body) h-ok;
+    }
+
+-- Status-specific corollaries
+
+pub fixed_response_wire-204-framing : (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body : List ℕ)
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → (drop (length (fixed_response_head 204 reason headers head_only (length body)))
+            (fixed_response_wire 204 reason headers head_only body) ≡ [])
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines 204 reason headers head_only (length body)) ≡ 0)
+fixed_response_wire-204-framing reason headers head_only body r-ok h-ok =
+    let st = fixed_response_wire-structure 204 reason headers head_only body refl r-ok h-ok in
+    (st.body_slice_exact, st.cl_multiplicity)
+
+pub fixed_response_wire-304-framing : (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body : List ℕ)
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → (drop (length (fixed_response_head 304 reason headers head_only (length body)))
+            (fixed_response_wire 304 reason headers head_only body) ≡ [])
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines 304 reason headers head_only (length body)) ≡ 0)
+fixed_response_wire-304-framing reason headers head_only body r-ok h-ok =
+    let st = fixed_response_wire-structure 304 reason headers head_only body refl r-ok h-ok in
+    (st.body_slice_exact, st.cl_multiplicity)
+
+pub fixed_response_wire-205-framing : (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (head_only : Bool) (body : List ℕ)
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → (drop (length (fixed_response_head 205 reason headers head_only (length body)))
+            (fixed_response_wire 205 reason headers head_only body) ≡ [])
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines 205 reason headers head_only (length body)) ≡ 1)
+      × ((decide_response_framing 205 (length body) head_only ResponseMode.Fixed).content_length ≡ 0)
+fixed_response_wire-205-framing reason headers head_only body r-ok h-ok =
+    let st = fixed_response_wire-structure 205 reason headers head_only body refl r-ok h-ok in
+    (st.body_slice_exact, st.cl_multiplicity, refl)
+
+pub fixed_response_wire-head-framing : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (body : List ℕ)
+    → is_valid_final_status status ≡ true
+    → status ≢ 204 → status ≢ 205 → status ≢ 304
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → (drop (length (fixed_response_head status reason headers true (length body)))
+            (fixed_response_wire status reason headers true body) ≡ [])
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines status reason headers true (length body)) ≡ 1)
+      × ((decide_response_framing status (length body) true ResponseMode.Fixed).content_length ≡ length body)
+fixed_response_wire-head-framing status reason headers body s-ok ne204 ne205 ne304 r-ok h-ok =
+    let st = fixed_response_wire-structure status reason headers true body s-ok r-ok h-ok in
+    let hp = decide_response_framing-head-length-provenance status (length body) s-ok ne204 ne205 ne304 in
+    (grind (st.body_slice_exact, hp.3),
+     grind (st.cl_multiplicity, hp.2),
+     hp.1)
+
+pub fixed_response_wire-get-framing : (status : ℕ) (reason : List ℕ)
+    (headers : List (List ℕ × List ℕ)) (body : List ℕ)
+    → is_valid_final_status status ≡ true
+    → status ≢ 204 → status ≢ 205 → status ≢ 304
+    → header_value_ok reason ≡ true
+    → all_normalized_headers headers ≡ true
+    → (drop (length (fixed_response_head status reason headers false (length body)))
+            (fixed_response_wire status reason headers false body) ≡ body)
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines status reason headers false (length body)) ≡ 1)
+      × ((decide_response_framing status (length body) false ResponseMode.Fixed).content_length ≡ length body)
+fixed_response_wire-get-framing status reason headers body s-ok ne204 ne205 ne304 r-ok h-ok =
+    let st = fixed_response_wire-structure status reason headers false body s-ok r-ok h-ok in
+    let not2434 : (eqb status 204 || eqb status 304) ≡ false = grind (ne204, ne304) in
+    let not205 : eqb status 205 ≡ false = grind (ne205) in
+    (grind (st.body_slice_exact, s-ok, not2434, not205),
+     grind (st.cl_multiplicity, s-ok, not2434, not205),
+     grind (s-ok, not2434, not205))
+
+-- ---------------------------------------------------------------------------
+-- 11. Non-vacuous `refl` & direct instantiation witnesses (Reserve Slice 10)
+-- ---------------------------------------------------------------------------
+
+pub decimal_bytes-witness-0 : decimal_bytes 0 ≡ 48 ∷ []
+decimal_bytes-witness-0 = refl
+
+pub decimal_bytes-witness-5 : decimal_bytes 5 ≡ 53 ∷ []
+decimal_bytes-witness-5 = refl
+
+pub decimal_bytes-witness-200 : decimal_bytes 200 ≡ 50 ∷ 48 ∷ 48 ∷ []
+decimal_bytes-witness-200 = refl
+
+pub decimal_bytes-witness-599 : decimal_bytes 599 ≡ 53 ∷ 57 ∷ 57 ∷ []
+decimal_bytes-witness-599 = refl
+
+pub decimal_bytes-witness-u64-max :
+    decimal_bytes 18446744073709551615
+      ≡ 49 ∷ 56 ∷ 52 ∷ 52 ∷ 54 ∷ 55 ∷ 52 ∷ 52 ∷ 48 ∷ 55 ∷ 51 ∷ 55 ∷ 48 ∷ 57 ∷ 53 ∷ 53 ∷ 49 ∷ 54 ∷ 49 ∷ 53 ∷ []
+decimal_bytes-witness-u64-max = refl
+
+-- Reusable ASCII byte constants for witnesses
+abbrev ok_reason : List ℕ
+ok_reason = 79 ∷ 75 ∷ []
+
+abbrev no_content_reason : List ℕ
+no_content_reason = 78 ∷ 111 ∷ 32 ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ []
+
+abbrev reset_content_reason : List ℕ
+reset_content_reason = 82 ∷ 101 ∷ 115 ∷ 101 ∷ 116 ∷ 32 ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ []
+
+abbrev not_modified_reason : List ℕ
+not_modified_reason = 78 ∷ 111 ∷ 116 ∷ 32 ∷ 77 ∷ 111 ∷ 100 ∷ 105 ∷ 102 ∷ 105 ∷ 101 ∷ 100 ∷ []
+
+abbrev ct_plain_headers : List (List ℕ × List ℕ)
+ct_plain_headers =
+    (67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 84 ∷ 121 ∷ 112 ∷ 101 ∷ [] ,
+     116 ∷ 101 ∷ 120 ∷ 116 ∷ 47 ∷ 112 ∷ 108 ∷ 97 ∷ 105 ∷ 110 ∷ [])
+    ∷ (88 ∷ 45 ∷ 82 ∷ 101 ∷ 113 ∷ 117 ∷ 101 ∷ 115 ∷ 116 ∷ 45 ∷ 73 ∷ 100 ∷ [] ,
+       114 ∷ 49 ∷ [])
+    ∷ []
+
+-- `a\r\n\r\nb` (length 6; body itself contains `\r\n\r\n`!)
+abbrev crlfcrlf_body : List ℕ
+crlfcrlf_body = 97 ∷ 13 ∷ 10 ∷ 13 ∷ 10 ∷ 98 ∷ []
+
+-- `hello` (length 5)
+abbrev hello_body : List ℕ
+hello_body = 104 ∷ 101 ∷ 108 ∷ 108 ∷ 111 ∷ []
+
+-- Direct instantiation 1: 200 OK GET with Content-Type + X-Request-Id + body containing `\r\n\r\n`.
+pub fixed_response_wire-witness-200-get-crlfcrlf-body :
+    FixedResponseWireStructure 200 ok_reason ct_plain_headers false crlfcrlf_body
+fixed_response_wire-witness-200-get-crlfcrlf-body =
+    fixed_response_wire-structure 200 ok_reason ct_plain_headers false crlfcrlf_body refl refl refl
+
+pub fixed_response_wire-witness-200-get-boundary-refl :
+    find_head_end (fixed_response_wire 200 ok_reason ct_plain_headers false crlfcrlf_body)
+      ≡ Some (length (fixed_response_head 200 ok_reason ct_plain_headers false 6))
+fixed_response_wire-witness-200-get-boundary-refl = refl
+
+-- Direct instantiation 2: 200 OK HEAD with 5-byte body (Content-Length: 5, empty wire body).
+pub fixed_response_wire-witness-200-head :
+    FixedResponseWireStructure 200 ok_reason ct_plain_headers true hello_body
+fixed_response_wire-witness-200-head =
+    fixed_response_wire-structure 200 ok_reason ct_plain_headers true hello_body refl refl refl
+
+pub fixed_response_wire-witness-200-head-body-refl :
+    drop (length (fixed_response_head 200 ok_reason ct_plain_headers true 5))
+      (fixed_response_wire 200 ok_reason ct_plain_headers true hello_body)
+      ≡ []
+fixed_response_wire-witness-200-head-body-refl = refl
+
+-- Direct instantiation 3: 204 No Content GET with non-empty caller body (0 Content-Length, empty wire body).
+pub fixed_response_wire-witness-204 :
+    FixedResponseWireStructure 204 no_content_reason [] false hello_body
+fixed_response_wire-witness-204 =
+    fixed_response_wire-structure 204 no_content_reason [] false hello_body refl refl refl
+
+pub fixed_response_wire-witness-204-check-refl :
+    (drop (length (fixed_response_head 204 no_content_reason [] false 5))
+          (fixed_response_wire 204 no_content_reason [] false hello_body) ≡ [])
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines 204 no_content_reason [] false 5) ≡ 0)
+fixed_response_wire-witness-204-check-refl = (refl, refl)
+
+-- Direct instantiation 4: 205 Reset Content GET with non-empty caller body (Content-Length: 0, empty wire body).
+pub fixed_response_wire-witness-205 :
+    FixedResponseWireStructure 205 reset_content_reason [] false hello_body
+fixed_response_wire-witness-205 =
+    fixed_response_wire-structure 205 reset_content_reason [] false hello_body refl refl refl
+
+pub fixed_response_wire-witness-205-check-refl :
+    (drop (length (fixed_response_head 205 reset_content_reason [] false 5))
+          (fixed_response_wire 205 reset_content_reason [] false hello_body) ≡ [])
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines 205 reset_content_reason [] false 5) ≡ 1)
+fixed_response_wire-witness-205-check-refl = (refl, refl)
+
+-- Direct instantiation 5: 304 Not Modified GET with non-empty caller body (0 Content-Length, empty wire body).
+pub fixed_response_wire-witness-304 :
+    FixedResponseWireStructure 304 not_modified_reason [] false hello_body
+fixed_response_wire-witness-304 =
+    fixed_response_wire-structure 304 not_modified_reason [] false hello_body refl refl refl
+
+pub fixed_response_wire-witness-304-check-refl :
+    (drop (length (fixed_response_head 304 not_modified_reason [] false 5))
+          (fixed_response_wire 304 not_modified_reason [] false hello_body) ≡ [])
+      × (count_prefix_lines cl_header_prefix (fixed_response_expected_lines 304 not_modified_reason [] false 5) ≡ 0)
+fixed_response_wire-witness-304-check-refl = (refl, refl)

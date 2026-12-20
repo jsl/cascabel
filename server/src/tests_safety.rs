@@ -112,6 +112,7 @@ pub fn self_check() -> Vec<String> {
     response_framing(&mut c);
     response_header_ownership(&mut c);
     request_body_length(&mut c);
+    fixed_response_wire_crosscheck(&mut c);
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
@@ -2355,4 +2356,118 @@ fn request_body_length(c: &mut Checks) {
         501,
         "transfer-encoding is not supported",
     );
+}
+
+// ---------------------------------------------------------------- 12. Reserve Slice 10: whole fixed-response byte-for-byte cross-check
+
+fn pack_response_headers(resp: &Response) -> (Vec<u8>, Vec<crate::pure::Pair>) {
+    let mut buf = Vec::new();
+    let mut pairs = Vec::new();
+    for (name, val) in resp.headers.iter() {
+        let ks = buf.len();
+        buf.extend_from_slice(crate::pure::header_name(*name));
+        let ke = buf.len();
+        let vs = buf.len();
+        buf.extend_from_slice(val.as_bytes());
+        let ve = buf.len();
+        pairs.push(crate::pure::Pair {
+            key: crate::pure::Span { start: ks, end: ke },
+            value: crate::pure::Span { start: vs, end: ve },
+        });
+    }
+    for (name, val) in resp.extra_headers.iter() {
+        let ks = buf.len();
+        buf.extend_from_slice(name.as_bytes());
+        let ke = buf.len();
+        let vs = buf.len();
+        buf.extend_from_slice(val.as_bytes());
+        let ve = buf.len();
+        pairs.push(crate::pure::Pair {
+            key: crate::pure::Span { start: ks, end: ke },
+            value: crate::pure::Span { start: vs, end: ve },
+        });
+    }
+    (buf, pairs)
+}
+
+fn check_core_wire_parity(c: &mut Checks, label: &str, resp: &Response, head_only: bool) {
+    let live = resp.to_bytes(head_only);
+    let (hbuf, hpairs) = pack_response_headers(resp);
+    let reason = crate::http::reason_phrase(resp.status).as_bytes();
+    let core_wire = crate::pure::serialize_fixed_response(
+        resp.status,
+        reason,
+        hbuf.as_slice(),
+        hpairs.as_slice(),
+        head_only,
+        resp.body.as_slice(),
+    );
+    match core_wire {
+        Some(expected) => {
+            c.ok(&format!("s10 parity {label}"), live == expected);
+            let boundary = crate::pure::find_head_end(live.as_slice());
+            c.ok(&format!("s10 boundary {label}"), boundary.is_some());
+            if let Some(end) = boundary {
+                c.ok(&format!("s10 boundary inside {label}"), end >= 4 && end <= live.len());
+                let framing = crate::pure::decide_response_framing(
+                    resp.status,
+                    resp.body.len(),
+                    head_only,
+                    crate::pure::ResponseMode::Fixed,
+                );
+                let want_body = if framing.emit_body { resp.body.as_slice() } else { b"".as_slice() };
+                c.ok(&format!("s10 body slice {label}"), &live[end..] == want_body);
+                let lines = crate::pure::split_lines(&live[..end - 2]);
+                c.ok(&format!("s10 line count {label}"), lines.len() >= 2);
+                let last = &live[lines[lines.len() - 1].start..lines[lines.len() - 1].end];
+                c.ok(&format!("s10 last line Connection: close {label}"), last == b"Connection: close");
+            }
+        }
+        None => c.ok(&format!("s10 parity {label} (core returned None)"), false),
+    }
+}
+
+fn fixed_response_wire_crosscheck(c: &mut Checks) {
+    use crate::pure::HeaderValue;
+    let hv = |b: &[u8]| HeaderValue::new(b).expect("valid HeaderValue");
+
+    // 200 OK GET & HEAD: empty, normal, and body containing `\r\n\r\n`
+    check_core_wire_parity(c, "200 empty GET", &Response::plain_text(""), false);
+    check_core_wire_parity(c, "200 empty HEAD", &Response::plain_text(""), true);
+    check_core_wire_parity(c, "200 normal GET", &Response::plain_text("hello"), false);
+    check_core_wire_parity(c, "200 normal HEAD", &Response::plain_text("hello"), true);
+    check_core_wire_parity(c, "200 crlfcrlf body GET", &Response::plain_text("a\r\n\r\nb"), false);
+    check_core_wire_parity(c, "200 crlfcrlf body HEAD", &Response::plain_text("a\r\n\r\nb"), true);
+
+    // 201 Created, 204 No Content, 205 Reset Content, 304 Not Modified
+    check_core_wire_parity(c, "201 GET", &Response::new(201).body(b"created".to_vec()), false);
+    check_core_wire_parity(c, "201 HEAD", &Response::new(201).body(b"created".to_vec()), true);
+    check_core_wire_parity(c, "204 empty GET", &Response::new(204), false);
+    check_core_wire_parity(c, "204 nonempty GET", &Response::new(204).body(b"ignored-204".to_vec()), false);
+    check_core_wire_parity(c, "204 nonempty HEAD", &Response::new(204).body(b"ignored-204".to_vec()), true);
+    check_core_wire_parity(c, "205 empty GET", &Response::new(205), false);
+    check_core_wire_parity(c, "205 nonempty GET", &Response::new(205).body(b"ignored-205".to_vec()), false);
+    check_core_wire_parity(c, "205 nonempty HEAD", &Response::new(205).body(b"ignored-205".to_vec()), true);
+    check_core_wire_parity(c, "304 empty GET", &Response::new(304), false);
+    check_core_wire_parity(c, "304 nonempty GET", &Response::new(304).body(b"ignored-304".to_vec()), false);
+    check_core_wire_parity(c, "304 nonempty HEAD", &Response::new(304).body(b"ignored-304".to_vec()), true);
+
+    // 400 Bad Request, 404 Not Found, 500 Internal Server Error
+    check_core_wire_parity(c, "400 GET", &Response::new(400).body(b"bad request".to_vec()), false);
+    check_core_wire_parity(c, "404 GET", &Response::new(404).body(b"not found".to_vec()), false);
+    check_core_wire_parity(c, "500 GET", &Response::new(500).body(b"error".to_vec()), false);
+    check_core_wire_parity(c, "500 HEAD", &Response::new(500).body(b"error".to_vec()), true);
+
+    // Multi-header combining typed HeaderName variants + legal extra_headers
+    let multi = Response::new(200)
+        .header(HeaderName::ContentType, hv(b"text/plain; charset=utf-8"))
+        .header(HeaderName::CacheControl, hv(b"max-age=60"))
+        .header(HeaderName::Location, hv(b"/next"))
+        .header(HeaderName::Vary, hv(b"Accept"))
+        .header(HeaderName::XContentTypeOptions, hv(b"nosniff"))
+        .extra_header("Retry-After", hv(b"30"))
+        .extra_header("X-Request-Id", hv(b"req-42"))
+        .body(b"head\r\n\r\ntail".to_vec());
+    check_core_wire_parity(c, "multi-header GET", &multi, false);
+    check_core_wire_parity(c, "multi-header HEAD", &multi, true);
 }

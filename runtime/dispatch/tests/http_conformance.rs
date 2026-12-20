@@ -21,7 +21,7 @@ use cascabel::router::Router;
 use cascabel::server;
 use cascabel::sse::EventStream;
 use cascabel::{Cx, Error};
-use cascabel_core::{header_name, parse_header_line, push_header, split_lines, HeaderName, HeaderValue, Span};
+use cascabel_core::{header_name, parse_header_line, push_header, serialize_fixed_response, split_lines, HeaderName, HeaderValue, Pair, Span};
 use cascabel_dispatch::listener::{self, Budgets, Limits};
 use cascabel_json::Json;
 use std::io::{ErrorKind, Read, Write};
@@ -1375,6 +1375,71 @@ fn main() {
             &mem_state,
             seed,
             &mut t,
+        );
+    }
+
+    // Suite E (Reserve Slice 10): Live socket byte-for-byte cross-check against core::serialize_fixed_response.
+    {
+        let s10_start_pass = t.passed;
+        let s10_start_fail = t.failed;
+        let mut hbuf = Vec::new();
+        let ks = hbuf.len();
+        hbuf.extend_from_slice(b"Content-Type");
+        let ke = hbuf.len();
+        let vs = hbuf.len();
+        hbuf.extend_from_slice(b"text/plain; charset=utf-8");
+        let ve = hbuf.len();
+        let ct_pair = [Pair { key: Span { start: ks, end: ke }, value: Span { start: vs, end: ve } }];
+        let live_cases: [(&str, &[u8], Option<Vec<u8>>); 5] = [
+            (
+                "s10 live GET /fixed",
+                b"GET /fixed HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                serialize_fixed_response(200, b"OK", hbuf.as_slice(), &ct_pair, false, b"fixed-response-body-0123456789"),
+            ),
+            (
+                "s10 live HEAD /fixed",
+                b"HEAD /fixed HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                serialize_fixed_response(200, b"OK", hbuf.as_slice(), &ct_pair, true, b"fixed-response-body-0123456789"),
+            ),
+            (
+                "s10 live GET /r204",
+                b"GET /r204 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                serialize_fixed_response(204, b"No Content", b"", &[], false, b"leak-204"),
+            ),
+            (
+                "s10 live GET /r205",
+                b"GET /r205 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                serialize_fixed_response(205, b"Reset Content", b"", &[], false, b"leak-205"),
+            ),
+            (
+                "s10 live GET /r304",
+                b"GET /r304 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                serialize_fixed_response(304, b"Not Modified", b"", &[], false, b"leak-304"),
+            ),
+        ];
+        let live_ports: [(&str, u16); 4] = [
+            ("blocking", port_blocking),
+            ("reactor", port_reactor),
+            ("worker", port_worker),
+            ("budgeted_worker", port_bounded),
+        ];
+        for (name, req, want_opt) in live_cases.iter() {
+            let want = match want_opt {
+                Some(w) => w.as_slice(),
+                None => {
+                    t.check(name, false, "serialize_fixed_response returned None");
+                    continue;
+                }
+            };
+            for (label, port) in live_ports.iter() {
+                let (_got_100, got) = send_socket(*port, req, SendMode::All);
+                t.check(&format!("[{}] {}", label, name), got.as_slice() == want, "wire bytes mismatch");
+            }
+        }
+        println!(
+            "SECTION s10_live_wire_crosscheck: passed={} failed={}",
+            t.passed - s10_start_pass,
+            t.failed - s10_start_fail
         );
     }
 

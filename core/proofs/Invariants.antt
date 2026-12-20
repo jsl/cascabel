@@ -20,7 +20,8 @@ from Rattle.cascabel_core.crate.given use
     parse_header_line-given, parse_head-given, fixed_body_length-given, split_path-given, match_path-given,
     is_pattern_prefix-given, is_href-given, is_header_value-given, is_valid_header_name-given, parse_u64-given, is_clean_segment-given,
     is_literal_segment-given, is_clean_path-given, path_part-given, is_data_name-given,
-    impl-PathBuilder-from_static-given
+    impl-PathBuilder-from_static-given,
+    push_decimal_u64-given, all_normalized_header_pairs-given, serialize_fixed_response-given
 from Rattle.cascabel_core.specs use
     escape_text, escape_attribute, all_name_bytes, all_href_bytes, header_value_ok, decode, encode,
     json_escape, decimal, all_digits, spans_in_bounds, pairs_in_bounds, free_of, all_unreserved, clean_segment,
@@ -29,7 +30,10 @@ from Rattle.cascabel_core.specs use
     split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices,
     all_token_bytes, find_colon_from, skip_ows_left, trim_ows_right_acc,
     bytes_eq_ignore_case, find_space_from, all_target_bytes, parse_headers_from,
-    fixed_body_length_from
+    fixed_body_length_from,
+    rev_append, decimal_rev_fuel, decimal_bytes,
+    all_normalized_pairs, serialize_extra_headers, status_line_bytes, decide_response_framing
+from Rattle.cascabel_core.types use ResponseMode
 from Rattle.cascabel_core.specs use path_part as specs-path_part, find_head_end as specs-find_head_end,
     find_head_end_from_offset as specs-find_head_end_from_offset,
     split_lines as specs-split_lines, split_line_spans as specs-split_line_spans,
@@ -318,4 +322,37 @@ abbrev pub impl-PathBuilder-from_static {𝓁} : impl-PathBuilder-from_static-gi
 impl-PathBuilder-from_static = record {
   loop-b = λ now. (free_of 63 now.path.now && free_of 35 now.path.now)
     ≡ (free_of 63 now.b-iterator && free_of 35 now.b-iterator);
+}
+
+abbrev pub push_decimal_u64 {𝓁} : push_decimal_u64-given {𝓁, _}
+push_decimal_u64 = record {
+  loop-done = λ now.
+    (now.steps ≤ 20)
+      × (now.done ≡ true → rev_append now.rev [] ≡ decimal_bytes now.n)
+      × (now.done ≡ false → rev_append (now.rev ++ decimal_rev_fuel (20 - now.steps) now.cur) [] ≡ decimal_bytes now.n);
+  loop-done-measure = λ now. cond now.done 0 (20 - now.steps);
+  loop-i = λ now.
+    (now.i ≤ length now.rev)
+      × (now.out.old ≡ now.args.out.old ++ rev_append (drop now.i now.rev) []);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub all_normalized_header_pairs {𝓁} : all_normalized_header_pairs-given {𝓁, _}
+all_normalized_header_pairs = record {
+  loop-i = λ now.
+    (now.i ≤ length now.headers.now)
+      × (all_normalized_pairs now.header_buf.now (drop now.i now.headers.now)
+          ≡ all_normalized_pairs now.header_buf.now now.headers.now);
+  loop-i-measure = λ now. length now.headers - now.i;
+}
+
+abbrev pub serialize_fixed_response {𝓁} : serialize_fixed_response-given {𝓁, _}
+serialize_fixed_response = record {
+  loop-i = λ now.
+    (now.i ≤ length now.headers.now)
+      × (all_normalized_pairs now.header_buf.now now.headers.now ≡ true)
+      × (now.out ++ serialize_extra_headers (pair_slices now.header_buf.now (drop now.i now.headers.now))
+          ≡ status_line_bytes (decide_response_framing now.status (length now.body.now) now.head_only ResponseMode.Fixed).status now.reason.now
+              ++ serialize_extra_headers (pair_slices now.header_buf.now now.headers.now));
+  loop-i-measure = λ now. length now.headers - now.i;
 }

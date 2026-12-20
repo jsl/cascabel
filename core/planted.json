@@ -166,5 +166,23 @@
   "file": "src/lib.rt",
   "old": "        let last_start = bound - 4;\n        let mut i = start;\n        while i <= last_start {",
   "new": "        let last_start = bound - 4;\n        let mut i = start;\n        while i < last_start {"
+ },
+ {
+  "name": "push_decimal_u64 emits wrong single digit",
+  "file": "src/lib.rt",
+  "old": "        if cur < 10 {\n            rev.push((48 + cur) as u8);\n            done = true;",
+  "new": "        if cur < 10 {\n            rev.push((49 + cur) as u8);\n            done = true;"
+ },
+ {
+  "name": "serialize_fixed_response omits final CRLF blank line",
+  "file": "src/lib.rt",
+  "old": "    push_all(&mut out, b\"Connection: close\\r\\n\\r\\n\");",
+  "new": "    push_all(&mut out, b\"Connection: close\\r\\n\");"
+ },
+ {
+  "name": "serialize_fixed_response emits body unconditionally",
+  "file": "src/lib.rt",
+  "old": "    if framing.emit_body {\n        push_all(&mut out, body);\n    }\n    Some(out)",
+  "new": "    if true {\n        push_all(&mut out, body);\n    }\n    Some(out)"
  }
 ]
