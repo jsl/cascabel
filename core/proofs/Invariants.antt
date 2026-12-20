@@ -15,6 +15,7 @@ from Rattle.cascabel_core.crate.given use
     push_all-given, push_text_escaped-given, push_attribute_escaped-given, is_valid_name-given,
     bytes_equal-given, bytes_equal_ignore_case-given, span_equals_ignore_case-given, span_equals-given, percent_decode-given,
     percent_encode-given, split_urlencoded-given, push_json_string-given, find_head_end-given,
+    find_head_end_from_offset-given,
     parse_decimal-given, is_token_span-given, split_lines-given, parse_request_line-given,
     parse_header_line-given, parse_head-given, fixed_body_length-given, split_path-given, match_path-given,
     is_pattern_prefix-given, is_href-given, is_header_value-given, is_valid_header_name-given, parse_u64-given, is_clean_segment-given,
@@ -24,12 +25,13 @@ from Rattle.cascabel_core.specs use
     escape_text, escape_attribute, all_name_bytes, all_href_bytes, header_value_ok, decode, encode,
     json_escape, decimal, all_digits, spans_in_bounds, pairs_in_bounds, free_of, all_unreserved, clean_segment,
     all_clean, path_segments, all_data_name_bytes, u64_ok, slices, cut, segments_from,
-    find_head_end_from, split_lines_from, split_line_spans_from,
+    find_head_end_from, find_head_end_from_bounded, split_lines_from, split_line_spans_from,
     split_pair_at_eq, split_urlencoded_from, split_urlencoded_list, pair_slices,
     all_token_bytes, find_colon_from, skip_ows_left, trim_ows_right_acc,
     bytes_eq_ignore_case, find_space_from, all_target_bytes, parse_headers_from,
     fixed_body_length_from
 from Rattle.cascabel_core.specs use path_part as specs-path_part, find_head_end as specs-find_head_end,
+    find_head_end_from_offset as specs-find_head_end_from_offset,
     split_lines as specs-split_lines, split_line_spans as specs-split_line_spans,
     is_token_span as specs-is_token_span,
     parse_header_line as specs-parse_header_line,
@@ -126,6 +128,14 @@ find_head_end = record {
   loop-i = λ now. (now.i ≤ length now.buffer.now)
     × (find_head_end_from now.i (drop now.i now.buffer.now) ≡ specs-find_head_end now.buffer.now);
   loop-i-measure = λ now. length now.buffer - now.i;
+}
+
+abbrev pub find_head_end_from_offset {𝓁} : find_head_end_from_offset-given {𝓁, _}
+find_head_end_from_offset = record {
+  loop-i = λ now.
+    find_head_end_from_bounded now.i now.limit (length now.buffer.now) (drop now.i now.buffer.now)
+      ≡ specs-find_head_end_from_offset now.buffer.now now.start now.limit;
+  loop-i-measure = λ now. (now.last_start + 1) - now.i;
 }
 
 -- `value` holds the digits read so far, which are at most 15.

@@ -495,6 +495,59 @@ fn random_case_flip(rng: &mut Rng, src: &[u8]) -> Vec<u8> {
     out
 }
 
+fn oracle_find_head_end_bounded(buf: &[u8], limit: usize) -> HeadScanStatus {
+    match oracle_find_head_end(buf) {
+        Some(end) => {
+            if end <= limit {
+                HeadScanStatus::Found(end)
+            } else {
+                HeadScanStatus::TooLarge
+            }
+        }
+        None => {
+            if buf.len() > limit {
+                HeadScanStatus::TooLarge
+            } else {
+                HeadScanStatus::Pending
+            }
+        }
+    }
+}
+
+fn check_scanner_fixed_chunk(c: &mut Checks, name: &str, buf: &[u8], limit: usize, chunk_size: usize) {
+    let want = oracle_find_head_end_bounded(buf, limit);
+    let mut scanner = HeadScanner::new(limit);
+    c.truth(name, scanner.limit() == limit && scanner.scanned() == 0 && scanner.status() == HeadScanStatus::Pending);
+    let mut acc = Vec::with_capacity(buf.len());
+    let mut pos = 0;
+    while pos < buf.len() {
+        let end = if pos + chunk_size < buf.len() { pos + chunk_size } else { buf.len() };
+        acc.extend_from_slice(&buf[pos..end]);
+        let prev_status = scanner.status();
+        let prev_scanned = scanner.scanned();
+        let got = scanner.advance(acc.as_slice());
+        let expected_step = oracle_find_head_end_bounded(acc.as_slice(), limit);
+        c.truth(name, got == expected_step);
+        c.truth(name, scanner.status() == got);
+        if got == HeadScanStatus::Pending {
+            c.truth(name, scanner.scanned() == acc.len());
+        } else if prev_status != HeadScanStatus::Pending {
+            c.truth(name, scanner.scanned() == prev_scanned);
+        }
+        pos = end;
+    }
+    c.truth(name, scanner.status() == want);
+    // Calling advance again after completion or failure must be idempotent.
+    if want != HeadScanStatus::Pending {
+        let saved_scanned = scanner.scanned();
+        let mut extra = acc;
+        extra.extend_from_slice(b"\r\n\r\nextra");
+        let again = scanner.advance(extra.as_slice());
+        c.truth(name, again == want);
+        c.truth(name, scanner.scanned() == saved_scanned);
+    }
+}
+
 fn run_fast_oracles(c: &mut Checks) {
     // 1. M4 find_head_end oracle across curated buffers and all split boundaries.
     let split_bufs: [&[u8]; 5] = [
@@ -526,6 +579,100 @@ fn run_fast_oracles(c: &mut Checks) {
             s += 1;
         }
         bi += 1;
+    }
+
+    // 1b. Reserve Slice 8: HeadScanner & find_head_end_bounded checks.
+    let mut ov: usize = 0;
+    while ov <= 10 {
+        let got = head_scan_overlap_start(ov);
+        let want = if ov >= 3 { ov - 3 } else { 0 };
+        c.truth("s8 head_scan_overlap_start", got == want && got <= ov && ov <= got + 3);
+        ov += 1;
+    }
+    c.truth("s8 overlap large", head_scan_overlap_start(16384) == 16381);
+    c.truth("s8 from_offset start > len", find_head_end_from_offset(b"GET /\r\n\r\n", 100, 64) == HeadScanStatus::Pending);
+    c.truth("s8 from_offset start == MAX", find_head_end_from_offset(b"GET /\r\n\r\n", usize::MAX, 64) == HeadScanStatus::Pending);
+    c.truth("s8 from_offset start > len over limit", find_head_end_from_offset(b"GET /\r\n\r\n", 100, 4) == HeadScanStatus::TooLarge);
+
+    // 4-way split across every byte of `\r\n\r\n` with trailing body bytes.
+    let s8_chunks: [&[u8]; 4] = [b"GET / HTTP/1.1\r", b"\n", b"\r", b"\nbody"];
+    let mut s8_acc = Vec::new();
+    let mut s8_scan = HeadScanner::new(64);
+    let mut s8_i = 0;
+    while s8_i < s8_chunks.len() {
+        s8_acc.extend_from_slice(s8_chunks[s8_i]);
+        let st = s8_scan.advance(s8_acc.as_slice());
+        if s8_i < 3 {
+            c.truth("s8 4way pending", st == HeadScanStatus::Pending);
+        } else {
+            c.truth("s8 4way found 18", st == HeadScanStatus::Found(18));
+        }
+        s8_i += 1;
+    }
+    // Exact limit precedence: end == 18 == limit < buf.len() == 22 -> Found(18).
+    let s8_full = b"GET / HTTP/1.1\r\n\r\nbody";
+    c.truth("s8 exact limit with body", find_head_end_bounded(s8_full, 18) == HeadScanStatus::Found(18));
+    c.truth("s8 delimiter at limit+1", find_head_end_bounded(s8_full, 17) == HeadScanStatus::TooLarge);
+    c.truth("s8 no delim exact limit", find_head_end_bounded(b"GET / HTTP/1.1\r", 15) == HeadScanStatus::Pending);
+    c.truth("s8 no delim over limit", find_head_end_bounded(b"GET / HTTP/1.1\r", 14) == HeadScanStatus::TooLarge);
+    c.truth("s8 min delim exact limit 4", find_head_end_bounded(b"\r\n\r\nxyz", 4) == HeadScanStatus::Found(4));
+    c.truth("s8 min delim limit 3", find_head_end_bounded(b"\r\n\r\nxyz", 3) == HeadScanStatus::TooLarge);
+    c.truth("s8 empty limit 0", find_head_end_bounded(b"", 0) == HeadScanStatus::Pending);
+    c.truth("s8 1-byte limit 0", find_head_end_bounded(b"G", 0) == HeadScanStatus::TooLarge);
+
+    // Specific splits `\r|\n\r\n` and `\r\n\r|\n` (the latter directly catches backing up 2 bytes instead of 3).
+    let mut s8_two = Vec::new();
+    let mut s8_sc2 = HeadScanner::new(64);
+    s8_two.extend_from_slice(b"GET / HTTP/1.1\r");
+    c.truth("s8 r|nrn p1", s8_sc2.advance(s8_two.as_slice()) == HeadScanStatus::Pending);
+    c.truth("s8 r|nrn scanned 15", s8_sc2.scanned() == 15);
+    s8_two.extend_from_slice(b"\n\r\n");
+    c.truth("s8 r|nrn p2", s8_sc2.advance(s8_two.as_slice()) == HeadScanStatus::Found(18));
+
+    let mut s8_three = Vec::new();
+    let mut s8_sc3 = HeadScanner::new(64);
+    s8_three.extend_from_slice(b"GET / HTTP/1.1\r\n\r");
+    c.truth("s8 rnr|n p1", s8_sc3.advance(s8_three.as_slice()) == HeadScanStatus::Pending);
+    c.truth("s8 rnr|n scanned 17", s8_sc3.scanned() == 17);
+    s8_three.extend_from_slice(b"\n");
+    c.truth("s8 rnr|n p2", s8_sc3.advance(s8_three.as_slice()) == HeadScanStatus::Found(18));
+
+    // Fixed chunk sizes 1, 2, 3, 4 across curated buffers and limits.
+    let s8_limits: [usize; 6] = [0, 3, 4, 17, 18, 64];
+    let mut s8_bi = 0;
+    while s8_bi < split_bufs.len() {
+        let buf = split_bufs[s8_bi];
+        let mut s8_li = 0;
+        while s8_li < s8_limits.len() {
+            let lim = s8_limits[s8_li];
+            let mut cs = 1;
+            while cs <= 4 {
+                check_scanner_fixed_chunk(c, "s8 fixed chunk", buf, lim, cs);
+                cs += 1;
+            }
+            s8_li += 1;
+        }
+        // All 3-way splits on curated buffers.
+        let mut a = 0;
+        while a <= buf.len() {
+            let mut b = a;
+            while b <= buf.len() {
+                let mut sc = HeadScanner::new(18);
+                let mut acc = Vec::with_capacity(buf.len());
+                acc.extend_from_slice(&buf[..a]);
+                let s1 = sc.advance(acc.as_slice());
+                c.truth("s8 3way s1", s1 == oracle_find_head_end_bounded(acc.as_slice(), 18));
+                acc.extend_from_slice(&buf[a..b]);
+                let s2 = sc.advance(acc.as_slice());
+                c.truth("s8 3way s2", s2 == oracle_find_head_end_bounded(acc.as_slice(), 18));
+                acc.extend_from_slice(&buf[b..]);
+                let s3 = sc.advance(acc.as_slice());
+                c.truth("s8 3way s3", s3 == oracle_find_head_end_bounded(buf, 18));
+                b += 1;
+            }
+            a += 1;
+        }
+        s8_bi += 1;
     }
 
     // 2. M1-M3 parse_request_line, parse_header_line, parse_head oracle parity.
@@ -968,6 +1115,57 @@ fn run_exhaustive_oracles(c: &mut Checks, seed: u64) {
             classify_response_header_name(name.as_slice()) == oracle_classify_header(name.as_slice()),
         );
         ci += 1;
+    }
+
+    // 7. Reserve Slice 8: seeded random chunk partitions for HeadScanner.
+    let mut s8i = 0;
+    while s8i < 120 {
+        let len = rng.range(48);
+        let mut buf = Vec::with_capacity(len);
+        let mut j = 0;
+        while j < len {
+            let pick = rng.range(10);
+            if pick < 3 {
+                buf.push(b'\r');
+            } else if pick < 6 {
+                buf.push(b'\n');
+            } else {
+                buf.push(alphabet_head[rng.range(alphabet_head.len())]);
+            }
+            j += 1;
+        }
+        let lim = rng.range(len + 6);
+        let want = oracle_find_head_end_bounded(buf.as_slice(), lim);
+        c.truth("exh s8 bounded full", find_head_end_bounded(buf.as_slice(), lim) == want);
+
+        // Random multi-chunk partition (chunk sizes in 0..=7).
+        let mut p = 0;
+        let mut rep = 0;
+        while rep < 4 {
+            let mut sc = HeadScanner::new(lim);
+            let mut acc = Vec::with_capacity(len);
+            p = 0;
+            while p < len {
+                let step = rng.range(8);
+                let next = if p + step < len { p + step } else { len };
+                acc.extend_from_slice(&buf[p..next]);
+                let got = sc.advance(acc.as_slice());
+                let exp = oracle_find_head_end_bounded(acc.as_slice(), lim);
+                c.truth("exh s8 chunk step", got == exp);
+                p = next;
+                if step == 0 && p < len {
+                    // Ensure progress after testing an empty chunk.
+                    acc.push(buf[p]);
+                    let got2 = sc.advance(acc.as_slice());
+                    let exp2 = oracle_find_head_end_bounded(acc.as_slice(), lim);
+                    c.truth("exh s8 chunk after empty", got2 == exp2);
+                    p += 1;
+                }
+            }
+            c.truth("exh s8 chunk final", sc.status() == want);
+            rep += 1;
+        }
+        s8i += 1;
     }
 }
 

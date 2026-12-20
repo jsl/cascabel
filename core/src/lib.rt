@@ -483,6 +483,139 @@ pub fn find_head_end(buffer: &[u8]) -> Option<usize>
     None
 }
 
+/// Result of bounded (or incremental) HTTP head-end scanning.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum HeadScanStatus {
+    Pending,
+    Found(usize),
+    TooLarge,
+}
+
+/// Earliest offset that must be re-examined when appending to a prefix of
+/// `scanned` bytes with no `\r\n\r\n` yet: at most 3 bytes back so a split
+/// delimiter is never missed.
+#[total]
+pub fn head_scan_overlap_start(scanned: usize) -> usize
+    ensures exact { result ≡ specs.head_scan_overlap_start scanned }
+{
+    if scanned >= 3 {
+        scanned - 3
+    } else {
+        0
+    }
+}
+
+/// Scans `buffer` starting at `start` for the first `\r\n\r\n` ending at or
+/// before `limit`. A complete head with `end <= limit` returns `Found(end)`
+/// even when `buffer.len() > limit` because body bytes already arrived.
+#[total]
+pub fn find_head_end_from_offset(buffer: &[u8], start: usize, limit: usize) -> HeadScanStatus
+    ensures exact { result ≡ specs.find_head_end_from_offset buffer.now start limit }
+{
+    let bound = if buffer.len() < limit {
+        buffer.len()
+    } else {
+        limit
+    };
+    if bound >= 4 {
+        let last_start = bound - 4;
+        let mut i = start;
+        while i <= last_start {
+            if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {
+                return HeadScanStatus::Found(i + 4);
+            }
+            i += 1;
+        }
+    }
+    if buffer.len() > limit {
+        HeadScanStatus::TooLarge
+    } else {
+        HeadScanStatus::Pending
+    }
+}
+
+/// Bounded scan from byte 0 of `buffer` with exact limit precedence.
+#[total]
+pub fn find_head_end_bounded(buffer: &[u8], limit: usize) -> HeadScanStatus
+    ensures exact { result ≡ specs.find_head_end_bounded buffer.now limit }
+{
+    find_head_end_from_offset(buffer, 0, limit)
+}
+
+/// Stateful incremental HTTP head-end scanner over an append-only byte buffer.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct HeadScanner {
+    scanned: usize,
+    limit: usize,
+    status: HeadScanStatus,
+}
+
+impl HeadScanner {
+    /// Creates a fresh scanner with the given maximum head size in bytes.
+    #[total]
+    pub fn new(limit: usize) -> HeadScanner
+        ensures exact { result ≡ specs.head_scanner_init limit }
+    {
+        HeadScanner {
+            scanned: 0,
+            limit,
+            status: HeadScanStatus::Pending,
+        }
+    }
+
+    /// Current scan status.
+    #[total]
+    pub fn status(&self) -> HeadScanStatus
+        ensures exact { result ≡ self.now.status }
+    {
+        self.status
+    }
+
+    /// Number of bytes already known not to contain a complete head delimiter.
+    #[total]
+    pub fn scanned(&self) -> usize
+        ensures exact { result ≡ self.now.scanned }
+    {
+        self.scanned
+    }
+
+    /// Configured maximum head size in bytes.
+    #[total]
+    pub fn limit(&self) -> usize
+        ensures exact { result ≡ self.now.limit }
+    {
+        self.limit
+    }
+
+    /// Advances the scanner over the accumulated `buffer`, re-examining at most
+    /// the trailing 3-byte overlap from the previous `Pending` prefix.
+    #[total]
+    pub fn advance(&mut self, buffer: &[u8]) -> HeadScanStatus
+        ensures exact { self.new ≡ specs.head_scanner_advance self.old buffer.now }
+        ensures result_eq { result ≡ self.new.status }
+    {
+        match self.status {
+            HeadScanStatus::Pending => {
+                let start = if self.scanned <= buffer.len() {
+                    head_scan_overlap_start(self.scanned)
+                } else {
+                    0
+                };
+                let next = find_head_end_from_offset(buffer, start, self.limit);
+                self.status = next;
+                match next {
+                    HeadScanStatus::Pending => {
+                        self.scanned = buffer.len();
+                    }
+                    _ => {}
+                }
+                next
+            }
+            status => status,
+        }
+    }
+}
+
 /// A decimal number of 1 to 15 digits, with no sign or spaces.
 #[total]
 pub fn parse_decimal(text: &[u8]) -> Option<u64>

@@ -62,6 +62,17 @@ from Rattle.cascabel_core.specs use
     fixed_cl_step, fixed_body_length_from, fixed_body_length as specs-fixed_body_length,
     fixed_length_error_status, fixed_length_fold_cl_step, fixed_length_fold_step,
     decimal_ok, decimal
+from Rattle.cascabel_core.crate.proofs.Incremental use
+    find_head_end_from_bounded-hit, find_head_end_from_bounded-miss-len, find_head_end_from_bounded-miss-limit,
+    find_head_end_from_bounded-step0, find_head_end_from_bounded-step1,
+    find_head_end_from_bounded-step2, find_head_end_from_bounded-step3,
+    find_head_end_from_offset-zero-eq-bounded
+from Rattle.cascabel_core.specs use find_head_end_from_bounded
+from Rattle.cascabel_core.crate.needs use
+    find_head_end_from_offset-returns-then-buffer-eq10-clause-exact-goal,
+    find_head_end_from_offset-loop-i-preserved-goal,
+    find_head_end_from_offset-returns-clause-exact-goal,
+    find_head_end_bounded-returns-clause-exact-goal
 from Rattle.cascabel_core.crate.proofs.Spans use
     all-snoc, spans-snoc, pairs-snoc, spans-nil, pairs-nil,
     find_head_end-hit, find_head_end-miss, find_head_end-step0, find_head_end-step1, find_head_end-step2, find_head_end-step3,
@@ -930,6 +941,97 @@ find_head_end-returns-clause-exact known =
     let i = known.loop-i.i in
     let miss = find_head_end-miss xs i (grind (known.loop-i-test.is, known.len.ensures.value)) in
     sym miss ∙ known.loop-i.invariant.1
+
+pub find_head_end_from_offset-returns-then-buffer-eq10-clause-exact {𝓁} : find_head_end_from_offset-returns-then-buffer-eq10-clause-exact-goal {𝓁}
+find_head_end_from_offset-returns-then-buffer-eq10-clause-exact known =
+    let xs = known.args.buffer.now in
+    let i = known.loop-i.i in
+    let lim = known.args.limit in
+    let bnd-le-lim : known.if-len-limit.bound ≤ lim =
+      elim known.if-len-limit.branch [
+        inl way ↦ omega (way.if-len-limit, way.bound-is, way.len-bound.ensures.value, known.len.ensures.value)
+      | inr way ↦ omega (way.bound-is)
+      ] in
+    let le-lim : i + 4 ≤ lim = omega (known.loop-i-test.is, known.last_start.is, known.if-bound-ge4.is, bnd-le-lim) in
+    let hit = find_head_end_from_bounded-hit xs i lim
+        (grind (known.element-buffer.is, known.if-buffer-eq13.is))
+        (grind (known.element-buffer-2.is, known.if-buffer-eq10.is))
+        (grind (known.element-buffer-3.is, known.if-buffer-eq13-then-buffer-eq10.is))
+        (grind (known.element-buffer-4.is, known.if-buffer-eq10-then-buffer-eq13.is))
+        le-lim in
+    sym hit ∙ known.loop-i.invariant
+
+pub find_head_end_from_offset-loop-i-preserved {𝓁} : find_head_end_from_offset-loop-i-preserved-goal {𝓁}
+find_head_end_from_offset-loop-i-preserved known =
+    let xs = known.args.buffer.now in
+    let i = known.loop-i.i in
+    let lim = known.args.limit in
+    let bnd-le-len : known.if-len-limit.bound ≤ length xs =
+      elim known.if-len-limit.branch [
+        inl way ↦ omega (way.bound-is, way.len-bound.ensures.value)
+      | inr way ↦ omega (way.if-len-limit, way.bound-is, known.len.ensures.value)
+      ] in
+    let bnd-le-lim : known.if-len-limit.bound ≤ lim =
+      elim known.if-len-limit.branch [
+        inl way ↦ omega (way.if-len-limit, way.bound-is, way.len-bound.ensures.value, known.len.ensures.value)
+      | inr way ↦ omega (way.bound-is)
+      ] in
+    let lt : i + 3 < length xs = omega (known.loop-i-test.is, known.last_start.is, known.if-bound-ge4.is, bnd-le-len) in
+    let le-lim : i + 4 ≤ lim = omega (known.loop-i-test.is, known.last_start.is, known.if-bound-ge4.is, bnd-le-lim) in
+    let step : find_head_end_from_bounded i lim (length xs) (drop i xs)
+             ≡ find_head_end_from_bounded (i + 1) lim (length xs) (drop (i + 1) xs) =
+      elim known.not-then-buffer-eq13.branch [
+        inl way ↦ find_head_end_from_bounded-step0 xs i lim known.element-buffer.value known.element-buffer.is way.if-buffer-eq13.is lt le-lim
+      | inr (inl way) ↦ find_head_end_from_bounded-step1 xs i lim known.element-buffer.value way.element-buffer-2.value
+          known.element-buffer.is way.element-buffer-2.is way.if-buffer-eq10.is lt le-lim
+      | inr (inr (inl way)) ↦ find_head_end_from_bounded-step2 xs i lim known.element-buffer.value way.element-buffer-2.value way.element-buffer-3.value
+          known.element-buffer.is way.element-buffer-2.is way.element-buffer-3.is way.if-buffer-eq13-then-buffer-eq10.is lt le-lim
+      | inr (inr (inr way)) ↦ find_head_end_from_bounded-step3 xs i lim known.element-buffer.value way.element-buffer-2.value way.element-buffer-3.value way.element-buffer-4.value
+          known.element-buffer.is way.element-buffer-2.is way.element-buffer-3.is way.element-buffer-4.is way.if-buffer-eq10-then-buffer-eq13.is le-lim
+      ] in
+    rw (known.i.is) (sym step ∙ known.loop-i.invariant)
+
+pub find_head_end_from_offset-returns-clause-exact {𝓁} : find_head_end_from_offset-returns-clause-exact-goal {𝓁}
+find_head_end_from_offset-returns-clause-exact known =
+    let xs = known.args.buffer.now in
+    let lim = known.args.limit in
+    let bnd-cases : (known.if-len-limit.bound ≡ length xs) ⊎ (known.if-len-limit.bound ≡ lim) =
+      elim known.if-len-limit.branch [
+        inl way ↦ inl (omega (way.bound-is, way.len-bound.ensures.value))
+      | inr way ↦ inr (way.bound-is)
+      ] in
+    let rhs : known.if-len-limit-2.value ≡ cond (ltb lim (length xs)) Rattle.cascabel_core.types.HeadScanStatus.TooLarge Rattle.cascabel_core.types.HeadScanStatus.Pending =
+      elim known.if-len-limit-2.branch [
+        inl way ↦ grind (way.value-is, way.if-len-limit-2, known.len-2.ensures.value)
+      | inr way ↦ grind (way.value-is, way.if-len-limit-2, known.len-2.ensures.value)
+      ] in
+    let lhs : cond (ltb lim (length xs)) Rattle.cascabel_core.types.HeadScanStatus.TooLarge Rattle.cascabel_core.types.HeadScanStatus.Pending
+            ≡ Rattle.cascabel_core.specs.find_head_end_from_offset xs known.args.start lim =
+      elim known.if-bound-ge4.branch [
+        inl way ↦
+          let miss : find_head_end_from_bounded way.loop-i.i lim (length xs) (drop way.loop-i.i xs)
+                   ≡ cond (ltb lim (length xs)) Rattle.cascabel_core.types.HeadScanStatus.TooLarge Rattle.cascabel_core.types.HeadScanStatus.Pending =
+            elim bnd-cases [
+              inl b-len ↦ find_head_end_from_bounded-miss-len xs way.loop-i.i lim
+                (omega (way.if-bound-ge4, way.last_start.is, way.loop-i-test.is, b-len))
+            | inr b-lim ↦ find_head_end_from_bounded-miss-limit xs way.loop-i.i lim
+                (omega (way.if-bound-ge4, way.last_start.is, way.loop-i-test.is, b-lim))
+            ] in
+          sym miss ∙ way.loop-i.invariant
+      | inr way ↦
+          elim bnd-cases [
+            inl b-len ↦ sym (find_head_end_from_bounded-miss-len xs known.args.start lim
+              (omega (way.if-bound-ge4, b-len)))
+          | inr b-lim ↦ sym (find_head_end_from_bounded-miss-limit xs known.args.start lim
+              (omega (way.if-bound-ge4, b-lim)))
+          ]
+      ] in
+    rhs ∙ lhs
+
+pub find_head_end_bounded-returns-clause-exact {𝓁} : find_head_end_bounded-returns-clause-exact-goal {𝓁}
+find_head_end_bounded-returns-clause-exact known =
+    known.find_head_end_from_offset.ensures.exact
+      ∙ find_head_end_from_offset-zero-eq-bounded known.args.buffer.now known.args.limit
 
 pub split_path-loop-i-preserved {𝓁} : split_path-loop-i-preserved-goal {𝓁}
 split_path-loop-i-preserved known =

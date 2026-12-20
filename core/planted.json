@@ -148,5 +148,23 @@
   "file": "src/lib.rt",
   "old": "let len = match parse_decimal(value) {\n                Some(n) => n,\n                None => return Err(FixedLengthError::MalformedContentLength),\n            };",
   "new": "let len = match parse_decimal(value) {\n                Some(n) => n,\n                None => 0,\n            };"
+ },
+ {
+  "name": "head_scan_overlap_start only backs up 2 bytes",
+  "file": "src/lib.rt",
+  "old": "    if scanned >= 3 {\n        scanned - 3\n    } else {\n        0\n    }",
+  "new": "    if scanned >= 2 {\n        scanned - 2\n    } else {\n        0\n    }"
+ },
+ {
+  "name": "find_head_end_from_offset checks buffer.len() > limit before scanning",
+  "file": "src/lib.rt",
+  "old": "    let bound = if buffer.len() < limit {",
+  "new": "    if buffer.len() > limit {\n        return HeadScanStatus::TooLarge;\n    }\n    let bound = if buffer.len() < limit {"
+ },
+ {
+  "name": "find_head_end_from_offset off-by-one on limit bound",
+  "file": "src/lib.rt",
+  "old": "        let last_start = bound - 4;\n        let mut i = start;\n        while i <= last_start {",
+  "new": "        let last_start = bound - 4;\n        let mut i = start;\n        while i < last_start {"
  }
 ]

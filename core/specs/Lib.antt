@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?, get_or
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseHeaderClass, ResponseMode, ResponseFraming, FixedLengthError, FixedLengthFold
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, HeadScanStatus, HeadScanner, Tag, VoidTag, AttrName, Flag, UrlAttr, HeaderName, ResponseHeaderClass, ResponseMode, ResponseFraming, FixedLengthError, FixedLengthFold
 
 -- ---------------------------------------------------------------------------
 -- HTML escaping
@@ -185,6 +185,75 @@ find_head_end_from _ _ = None
 
 abbrev pub find_head_end : List ℕ → Option ℕ
 find_head_end xs = find_head_end_from 0 xs
+
+-- Minimum index to re-examine after scanning `scanned` bytes without a match:
+-- backs up by at most 3 bytes so a `\r\n\r\n` split across chunks is caught.
+abbrev pub head_scan_overlap_start : ℕ → ℕ
+head_scan_overlap_start scanned = cond (leb 3 scanned) (scanned - 3) 0
+
+-- Bounded head scan from offset `k`, checking windows with end `k + 4 ≤ limit`.
+-- A complete head with `end ≤ limit` returns `Found end` even if `limit < len`.
+abbrev pub find_head_end_from_bounded : ℕ → ℕ → ℕ → List ℕ → HeadScanStatus
+find_head_end_from_bounded k limit len (a ∷ b ∷ c ∷ d ∷ rest) =
+    cond (leb (k + 4) limit)
+      (cond (is_blank_line_head a b c d)
+        (HeadScanStatus.Found (k + 4))
+        (find_head_end_from_bounded (suc k) limit len (b ∷ c ∷ d ∷ rest)))
+      (cond (ltb limit len) HeadScanStatus.TooLarge HeadScanStatus.Pending)
+find_head_end_from_bounded _ limit len _ =
+    cond (ltb limit len) HeadScanStatus.TooLarge HeadScanStatus.Pending
+
+abbrev pub find_head_end_from_offset : List ℕ → ℕ → ℕ → HeadScanStatus
+find_head_end_from_offset buf start limit =
+    find_head_end_from_bounded start limit (length buf) (drop start buf)
+
+-- Direct characterization of bounded head scanning in terms of `find_head_end`.
+abbrev pub find_head_end_bounded_opt : Option ℕ → ℕ → ℕ → HeadScanStatus
+find_head_end_bounded_opt (Some end) _ limit =
+    cond (leb end limit) (HeadScanStatus.Found end) HeadScanStatus.TooLarge
+find_head_end_bounded_opt None len limit =
+    cond (ltb limit len) HeadScanStatus.TooLarge HeadScanStatus.Pending
+
+abbrev pub find_head_end_bounded : List ℕ → ℕ → HeadScanStatus
+find_head_end_bounded buf limit =
+    find_head_end_bounded_opt (find_head_end buf) (length buf) limit
+
+abbrev pub head_scanner_init : ℕ → HeadScanner
+head_scanner_init limit =
+    record { scanned = 0; limit = limit; status = HeadScanStatus.Pending }
+
+abbrev pub head_scanner_advance_status : HeadScanStatus → ℕ → ℕ → List ℕ → HeadScanStatus
+head_scanner_advance_status HeadScanStatus.Pending scanned limit buf =
+    find_head_end_from_offset buf (cond (leb scanned (length buf)) (head_scan_overlap_start scanned) 0) limit
+head_scanner_advance_status (HeadScanStatus.Found end) _ _ _ = HeadScanStatus.Found end
+head_scanner_advance_status HeadScanStatus.TooLarge _ _ _ = HeadScanStatus.TooLarge
+
+abbrev pub head_scanner_advance_scanned : HeadScanStatus → ℕ → ℕ → ℕ
+head_scanner_advance_scanned HeadScanStatus.Pending _ len = len
+head_scanner_advance_scanned (HeadScanStatus.Found _) scanned _ = scanned
+head_scanner_advance_scanned HeadScanStatus.TooLarge scanned _ = scanned
+
+abbrev pub head_scanner_advance : HeadScanner → List ℕ → HeadScanner
+head_scanner_advance s buf =
+    let next = head_scanner_advance_status s.status s.scanned s.limit buf in
+    record {
+      scanned = head_scanner_advance_scanned next s.scanned (length buf);
+      limit = s.limit;
+      status = next
+    }
+
+abbrev pub head_scanner_step : HeadScanner → List ℕ → HeadScanner
+head_scanner_step s buf = head_scanner_advance s buf
+
+abbrev pub scan_chunks_bounded_from : List ℕ → HeadScanner → List (List ℕ) → HeadScanner
+scan_chunks_bounded_from _ s [] = s
+scan_chunks_bounded_from acc s (c ∷ rest) =
+    let acc' = acc ++ c in
+    scan_chunks_bounded_from acc' (head_scanner_step s acc') rest
+
+abbrev pub scan_chunks_bounded : ℕ → List (List ℕ) → HeadScanStatus
+scan_chunks_bounded limit chunks =
+    (scan_chunks_bounded_from [] (head_scanner_init limit) chunks).status
 
 abbrev pub is_digit : ℕ → Bool
 is_digit b = in_range 48 57 b

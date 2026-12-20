@@ -14,14 +14,18 @@ from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, drop_next, has_some
 from native.List use get_elem?, length-drop, length-take, length-append, take_of_length-le, drop_of_length-le
 from native.Nat use pow-le-pow_right
 from std.List use append_assoc, append-nil
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans
+from Rattle.cascabel_core.types use Span, Pair, RequestLine, HeadSpans, HeadScanStatus, HeadScanner
 from Rattle.cascabel_core.specs use
     cut, blank_line_at, is_blank_line_head, find_head_end_from, find_head_end,
+    head_scan_overlap_start, find_head_end_from_bounded, find_head_end_from_offset,
+    find_head_end_bounded_opt, find_head_end_bounded,
+    head_scanner_init, head_scanner_advance_status, head_scanner_advance_scanned,
+    head_scanner_advance, head_scanner_step, scan_chunks_bounded_from, scan_chunks_bounded,
     is_digit, all_digits, decimal_ok, decimal, bytes_eq_ignore_case, parse_head,
     parse_decimal_spec, fixed_body_length
 from Rattle.cascabel_core.crate.proofs.Http use length-cut, take-take, take-append-left, fixed_body_length-le
@@ -757,3 +761,513 @@ pub frame_request-witness-pipelined :
           pipelined_consumed
           pipelined_suffix
 frame_request-witness-pipelined = refl
+
+-- ---------------------------------------------------------------------------
+-- 6. Reserve Slice 8: bounded incremental head scanning on original bytes
+-- ---------------------------------------------------------------------------
+
+-- 6a. Overlap bound: at most 3 bytes are ever re-examined.
+pub head_scan_overlap_start-bounded : (n : ℕ)
+    → (head_scan_overlap_start n ≤ n) × (n ≤ head_scan_overlap_start n + 3)
+head_scan_overlap_start-bounded n =
+    let cases : (3 ≤ n) ⊎ (n < 3) = omega in
+    elim cases [
+      inl ge ↦
+        let h : leb 3 n ≡ true = grind (ge) in
+        let eq : head_scan_overlap_start n ≡ n - 3 = grind (h) in
+        (omega (eq, ge), omega (eq, ge))
+    | inr lt ↦
+        let h : leb 3 n ≡ false = grind (lt) in
+        let eq : head_scan_overlap_start n ≡ 0 = grind (h) in
+        (omega (eq, lt), omega (eq, lt))
+    ]
+
+-- 6b. Exact step/hit/miss lemmas for `find_head_end_from_bounded` (for `proofs/Lib.antt`).
+pub find_head_end_from_bounded-hit : (xs : List ℕ) (i limit : ℕ)
+    → get_elem? xs i ≡ Some 13 → get_elem? xs (i + 1) ≡ Some 10
+    → get_elem? xs (i + 2) ≡ Some 13 → get_elem? xs (i + 3) ≡ Some 10
+    → i + 4 ≤ limit
+    → find_head_end_from_bounded i limit (length xs) (drop i xs) ≡ HeadScanStatus.Found (i + 4)
+find_head_end_from_bounded-hit xs i limit e0 e1 e2 e3 le =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let d3 = drop_next xs (i + 3) e3 in
+    grind (d0, d1, d2, d3, le)
+
+pub find_head_end_from_bounded-miss-len : (xs : List ℕ) (i limit : ℕ)
+    → length xs ≤ i + 3
+    → find_head_end_from_bounded i limit (length xs) (drop i xs)
+        ≡ cond (ltb limit (length xs)) HeadScanStatus.TooLarge HeadScanStatus.Pending
+find_head_end_from_bounded-miss-len xs i limit le = go (drop i xs) (length-drop i xs)
+  where
+    go : (ys : List ℕ) → length ys ≡ length xs - i
+        → find_head_end_from_bounded i limit (length xs) ys
+            ≡ cond (ltb limit (length xs)) HeadScanStatus.TooLarge HeadScanStatus.Pending
+    go [] _ = refl
+    go (_ ∷ []) _ = refl
+    go (_ ∷ _ ∷ []) _ = refl
+    go (_ ∷ _ ∷ _ ∷ []) _ = refl
+    go (_ ∷ _ ∷ _ ∷ _ ∷ _) e = absurd (omega (e, le))
+
+pub find_head_end_from_bounded-miss-limit : (xs : List ℕ) (i limit : ℕ)
+    → limit < i + 4
+    → find_head_end_from_bounded i limit (length xs) (drop i xs)
+        ≡ cond (ltb limit (length xs)) HeadScanStatus.TooLarge HeadScanStatus.Pending
+find_head_end_from_bounded-miss-limit xs i limit lt = go (drop i xs)
+  where
+    go : (ys : List ℕ)
+        → find_head_end_from_bounded i limit (length xs) ys
+            ≡ cond (ltb limit (length xs)) HeadScanStatus.TooLarge HeadScanStatus.Pending
+    go [] = refl
+    go (_ ∷ []) = refl
+    go (_ ∷ _ ∷ []) = refl
+    go (_ ∷ _ ∷ _ ∷ []) = refl
+    go (a ∷ b ∷ c ∷ d ∷ rest) = grind (lt)
+
+pub find_head_end_from_bounded-step0 : (xs : List ℕ) (i limit a : ℕ)
+    → get_elem? xs i ≡ Some a → (a ≢ 13) → i + 3 < length xs → i + 4 ≤ limit
+    → find_head_end_from_bounded i limit (length xs) (drop i xs)
+        ≡ find_head_end_from_bounded (i + 1) limit (length xs) (drop (i + 1) xs)
+find_head_end_from_bounded-step0 xs i limit a e0 ne lt le =
+    let d0 = drop_next xs i e0 in
+    go (drop (i + 1) xs) d0 (length-drop (i + 1) xs)
+  where
+    go : (ys : List ℕ) → drop i xs ≡ a ∷ ys → length ys ≡ length xs - (i + 1)
+        → find_head_end_from_bounded i limit (length xs) (drop i xs)
+            ≡ find_head_end_from_bounded (i + 1) limit (length xs) ys
+    go [] _ e = absurd (omega (e, lt))
+    go (_ ∷ []) _ e = absurd (omega (e, lt))
+    go (_ ∷ _ ∷ []) _ e = absurd (omega (e, lt))
+    go (b ∷ c ∷ d ∷ rest) eq _ = grind (eq, ne, le)
+
+pub find_head_end_from_bounded-step1 : (xs : List ℕ) (i limit a b : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → (b ≢ 10) → i + 3 < length xs → i + 4 ≤ limit
+    → find_head_end_from_bounded i limit (length xs) (drop i xs)
+        ≡ find_head_end_from_bounded (i + 1) limit (length xs) (drop (i + 1) xs)
+find_head_end_from_bounded-step1 xs i limit a b e0 e1 ne lt le =
+    let d0 = drop_next xs i e0 in
+    let d1 : drop (i + 1) xs ≡ b ∷ drop (i + 2) xs = grind (drop_next xs (i + 1) e1) in
+    go (drop (i + 2) xs) d0 d1 (length-drop (i + 2) xs)
+  where
+    go : (ys : List ℕ) → drop i xs ≡ a ∷ drop (i + 1) xs → drop (i + 1) xs ≡ b ∷ ys
+        → length ys ≡ length xs - (i + 2)
+        → find_head_end_from_bounded i limit (length xs) (drop i xs)
+            ≡ find_head_end_from_bounded (i + 1) limit (length xs) (drop (i + 1) xs)
+    go [] _ _ e = absurd (omega (e, lt))
+    go (_ ∷ []) _ _ e = absurd (omega (e, lt))
+    go (c ∷ d ∷ rest) eq0 eq1 _ = grind (eq0, eq1, ne, le)
+
+pub find_head_end_from_bounded-step2 : (xs : List ℕ) (i limit a b c : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b → get_elem? xs (i + 2) ≡ Some c
+    → (c ≢ 13) → i + 3 < length xs → i + 4 ≤ limit
+    → find_head_end_from_bounded i limit (length xs) (drop i xs)
+        ≡ find_head_end_from_bounded (i + 1) limit (length xs) (drop (i + 1) xs)
+find_head_end_from_bounded-step2 xs i limit a b c e0 e1 e2 ne lt le =
+    let d0 = drop_next xs i e0 in
+    let d1 : drop (i + 1) xs ≡ b ∷ drop (i + 2) xs = grind (drop_next xs (i + 1) e1) in
+    let d2 : drop (i + 2) xs ≡ c ∷ drop (i + 3) xs = grind (drop_next xs (i + 2) e2) in
+    go (drop (i + 3) xs) d0 d1 d2 (length-drop (i + 3) xs)
+  where
+    go : (ys : List ℕ) → drop i xs ≡ a ∷ drop (i + 1) xs → drop (i + 1) xs ≡ b ∷ drop (i + 2) xs
+        → drop (i + 2) xs ≡ c ∷ ys → length ys ≡ length xs - (i + 3)
+        → find_head_end_from_bounded i limit (length xs) (drop i xs)
+            ≡ find_head_end_from_bounded (i + 1) limit (length xs) (drop (i + 1) xs)
+    go [] _ _ _ e = absurd (omega (e, lt))
+    go (d ∷ rest) eq0 eq1 eq2 _ = grind (eq0, eq1, eq2, ne, le)
+
+pub find_head_end_from_bounded-step3 : (xs : List ℕ) (i limit a b c d : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → get_elem? xs (i + 2) ≡ Some c → get_elem? xs (i + 3) ≡ Some d
+    → (d ≢ 10) → i + 4 ≤ limit
+    → find_head_end_from_bounded i limit (length xs) (drop i xs)
+        ≡ find_head_end_from_bounded (i + 1) limit (length xs) (drop (i + 1) xs)
+find_head_end_from_bounded-step3 xs i limit a b c d e0 e1 e2 e3 ne le =
+    let d0 = drop_next xs i e0 in
+    let d1 = drop_next xs (i + 1) e1 in
+    let d2 = drop_next xs (i + 2) e2 in
+    let d3 = drop_next xs (i + 3) e3 in
+    grind (d0, d1, d2, d3, ne, le)
+
+-- 6c. `find_head_end_from_offset buf 0 limit ≡ find_head_end_bounded buf limit`.
+pub find_head_end_from_bounded-eq-opt : (k limit len : ℕ) (ys : List ℕ)
+    → k + length ys ≡ len
+    → find_head_end_from_bounded k limit len ys
+        ≡ find_head_end_bounded_opt (find_head_end_from k ys) len limit
+find_head_end_from_bounded-eq-opt _ _ _ [] _ = refl
+find_head_end_from_bounded-eq-opt _ _ _ (_ ∷ []) _ = refl
+find_head_end_from_bounded-eq-opt _ _ _ (_ ∷ _ ∷ []) _ = refl
+find_head_end_from_bounded-eq-opt _ _ _ (_ ∷ _ ∷ _ ∷ []) _ = refl
+find_head_end_from_bounded-eq-opt k limit len (a ∷ b ∷ c ∷ d ∷ rest) len-eq =
+    let lim-cases : (k + 4 ≤ limit) ⊎ (limit < k + 4) = omega in
+    elim lim-cases [
+      inl le ↦
+        let hit-cases : (is_blank_line_head a b c d ≡ true) ⊎ (is_blank_line_head a b c d ≡ false) = grind in
+        elim hit-cases [
+          inl hit ↦ grind (le, hit)
+        | inr miss ↦
+            let ih = find_head_end_from_bounded-eq-opt (suc k) limit len (b ∷ c ∷ d ∷ rest) (omega (len-eq)) in
+            grind (le, miss, ih)
+        ]
+    | inr gt ↦
+        go-opt (find_head_end_from k (a ∷ b ∷ c ∷ d ∷ rest)) refl gt
+    ]
+  where
+    go-opt : (o : Option ℕ) → find_head_end_from k (a ∷ b ∷ c ∷ d ∷ rest) ≡ o
+        → limit < k + 4
+        → find_head_end_from_bounded k limit len (a ∷ b ∷ c ∷ d ∷ rest)
+            ≡ find_head_end_bounded_opt o len limit
+    go-opt None _ gt = grind (gt)
+    go-opt (Some end) feq gt =
+        let e = find_head_end_from-earliest k (a ∷ b ∷ c ∷ d ∷ rest) end feq in
+        let lt-end : limit < end = omega (gt, e.0) in
+        let lt-len : limit < len = omega (gt, e.0, e.1, len-eq) in
+        grind (gt, lt-end, lt-len)
+
+pub find_head_end_from_offset-zero-eq-bounded : (buf : List ℕ) (limit : ℕ)
+    → find_head_end_from_offset buf 0 limit ≡ find_head_end_bounded buf limit
+find_head_end_from_offset-zero-eq-bounded buf limit =
+    find_head_end_from_bounded-eq-opt 0 limit (length buf) buf omega
+
+-- 6d. Exact limit precedence (all 4 cases + combined theorem).
+pub find_head_end_bounded-found-le-limit : (buf : List ℕ) (limit end : ℕ)
+    → find_head_end buf ≡ Some end → end ≤ limit
+    → find_head_end_bounded buf limit ≡ HeadScanStatus.Found end
+find_head_end_bounded-found-le-limit buf limit end feq le =
+    grind (feq, le)
+
+pub find_head_end_bounded-found-gt-limit : (buf : List ℕ) (limit end : ℕ)
+    → find_head_end buf ≡ Some end → limit < end
+    → find_head_end_bounded buf limit ≡ HeadScanStatus.TooLarge
+find_head_end_bounded-found-gt-limit buf limit end feq gt =
+    grind (feq, gt)
+
+pub find_head_end_bounded-none-gt-limit : (buf : List ℕ) (limit : ℕ)
+    → find_head_end buf ≡ None → limit < length buf
+    → find_head_end_bounded buf limit ≡ HeadScanStatus.TooLarge
+find_head_end_bounded-none-gt-limit buf limit feq gt =
+    grind (feq, gt)
+
+pub find_head_end_bounded-none-le-limit : (buf : List ℕ) (limit : ℕ)
+    → find_head_end buf ≡ None → length buf ≤ limit
+    → find_head_end_bounded buf limit ≡ HeadScanStatus.Pending
+find_head_end_bounded-none-le-limit buf limit feq le =
+    grind (feq, le)
+
+pub find_head_end_bounded-limit-precedence : (buf : List ℕ) (limit : ℕ)
+    → ((end : ℕ) → find_head_end buf ≡ Some end → end ≤ limit
+        → find_head_end_bounded buf limit ≡ HeadScanStatus.Found end)
+      × ((end : ℕ) → find_head_end buf ≡ Some end → limit < end
+        → find_head_end_bounded buf limit ≡ HeadScanStatus.TooLarge)
+      × (find_head_end buf ≡ None → limit < length buf
+        → find_head_end_bounded buf limit ≡ HeadScanStatus.TooLarge)
+      × (find_head_end buf ≡ None → length buf ≤ limit
+        → find_head_end_bounded buf limit ≡ HeadScanStatus.Pending)
+find_head_end_bounded-limit-precedence buf limit =
+    (find_head_end_bounded-found-le-limit buf limit,
+     find_head_end_bounded-found-gt-limit buf limit,
+     find_head_end_bounded-none-gt-limit buf limit,
+     find_head_end_bounded-none-le-limit buf limit)
+
+-- 6e. Earliest delimiter guarantee for `find_head_end_bounded`.
+pub find_head_end_bounded-earliest : (buf : List ℕ) (limit end : ℕ)
+    → find_head_end_bounded buf limit ≡ HeadScanStatus.Found end
+    → (4 ≤ end) × (end ≤ length buf) × (end ≤ limit)
+      × blank_line_at buf (end - 4)
+      × ((j : ℕ) → j + 4 < end → blank_line_at buf j → ⊥)
+find_head_end_bounded-earliest buf limit end eq =
+    go (find_head_end buf) refl eq
+  where
+    go : (o : Option ℕ) → find_head_end buf ≡ o
+        → find_head_end_bounded_opt o (length buf) limit ≡ HeadScanStatus.Found end
+        → (4 ≤ end) × (end ≤ length buf) × (end ≤ limit)
+          × blank_line_at buf (end - 4)
+          × ((j : ℕ) → j + 4 < end → blank_line_at buf j → ⊥)
+    go None _ h =
+        let cases : (limit < length buf) ⊎ (length buf ≤ limit) = omega in
+        elim cases [
+          inl lt ↦ absurd (grind (h, lt))
+        | inr le ↦ absurd (grind (h, le))
+        ]
+    go (Some e) feq h =
+        let cases : (e ≤ limit) ⊎ (limit < e) = omega in
+        elim cases [
+          inl le ↦
+            let eeq : e ≡ end = grind (h, le) in
+            let ear = find_head_end-earliest buf e feq in
+            subst (λ m. (4 ≤ m) × (m ≤ length buf) × (m ≤ limit)
+                × blank_line_at buf (m - 4)
+                × ((j : ℕ) → j + 4 < m → blank_line_at buf j → ⊥))
+              eeq
+              (ear.0, ear.1, le, ear.2, ear.3)
+        | inr gt ↦ absurd (grind (h, gt))
+        ]
+
+-- 6f. Skipping at most `head_scan_overlap_start (length prev)` preserves exact result.
+pub find_head_end_from_bounded-skip-no-blank : (prev more : List ℕ) (limit k start : ℕ)
+    → find_head_end prev ≡ None
+    → length prev ≤ limit
+    → k ≤ start
+    → start + 3 ≤ length prev
+    → find_head_end_from_bounded k limit (length (prev ++ more)) (drop k (prev ++ more))
+        ≡ find_head_end_from_bounded start limit (length (prev ++ more)) (drop start (prev ++ more))
+find_head_end_from_bounded-skip-no-blank prev more limit k start none-eq len-le k-le start-le =
+    go (start - k) k (omega (k-le))
+  where
+    step-helper : (cur a b c d : ℕ)
+        → get_elem? (prev ++ more) cur ≡ Some a → get_elem? (prev ++ more) (cur + 1) ≡ Some b
+        → get_elem? (prev ++ more) (cur + 2) ≡ Some c → get_elem? (prev ++ more) (cur + 3) ≡ Some d
+        → cur + 3 < length prev → cur + 3 < length (prev ++ more) → cur + 4 ≤ limit
+        → find_head_end_from_bounded cur limit (length (prev ++ more)) (drop cur (prev ++ more))
+            ≡ find_head_end_from_bounded (cur + 1) limit (length (prev ++ more)) (drop (cur + 1) (prev ++ more))
+    step-helper cur a b c d e0 e1 e2 e3 c3 c3-full c4-lim =
+        let full = prev ++ more in
+        let c0 : (a ≡ 13) ⊎ (a ≢ 13) = grind in
+        elim c0 [
+          inr ne0 ↦ find_head_end_from_bounded-step0 full cur limit a e0 ne0 c3-full c4-lim
+        | inl eq0 ↦
+            let c1 : (b ≡ 10) ⊎ (b ≢ 10) = grind in
+            elim c1 [
+              inr ne1 ↦ find_head_end_from_bounded-step1 full cur limit a b e0 e1 ne1 c3-full c4-lim
+            | inl eq1 ↦
+                let c2 : (c ≡ 13) ⊎ (c ≢ 13) = grind in
+                elim c2 [
+                  inr ne2 ↦ find_head_end_from_bounded-step2 full cur limit a b c e0 e1 e2 ne2 c3-full c4-lim
+                | inl eq2 ↦
+                    let c3d : (d ≡ 10) ⊎ (d ≢ 10) = grind in
+                    elim c3d [
+                      inr ne3 ↦ find_head_end_from_bounded-step3 full cur limit a b c d e0 e1 e2 e3 ne3 c4-lim
+                    | inl eq3 ↦
+                        let bl : blank_line_at prev cur =
+                            (sym (at_front prev more cur (omega (c3))) ∙ e0 ∙ ap Some eq0,
+                             sym (at_front prev more (cur + 1) (omega (c3))) ∙ e1 ∙ ap Some eq1,
+                             sym (at_front prev more (cur + 2) (omega (c3))) ∙ e2 ∙ ap Some eq2,
+                             sym (at_front prev more (cur + 3) (omega (c3))) ∙ e3 ∙ ap Some eq3) in
+                        absurd (find_head_end-none-no-blank prev none-eq cur bl)
+                    ]
+                ]
+            ]
+        ]
+
+    go : (d cur : ℕ) → cur + d ≡ start
+        → find_head_end_from_bounded cur limit (length (prev ++ more)) (drop cur (prev ++ more))
+            ≡ find_head_end_from_bounded start limit (length (prev ++ more)) (drop start (prev ++ more))
+    go zero cur eq =
+        let cs : cur ≡ start = omega (eq) in
+        ap (λ m. find_head_end_from_bounded m limit (length (prev ++ more)) (drop m (prev ++ more))) cs
+    go (suc d) cur eq =
+        let full = prev ++ more in
+        let c3 : cur + 3 < length prev = omega (eq, start-le) in
+        let c4-lim : cur + 4 ≤ limit = omega (c3, len-le) in
+        let c3-full : cur + 3 < length full = omega (c3, length-append prev more) in
+        let p0 = has_some full cur (omega (c3-full)) in
+        let p1 = has_some full (cur + 1) (omega (c3-full)) in
+        let p2 = has_some full (cur + 2) (omega (c3-full)) in
+        let p3 = has_some full (cur + 3) (omega (c3-full)) in
+        let step : find_head_end_from_bounded cur limit (length full) (drop cur full)
+                ≡ find_head_end_from_bounded (cur + 1) limit (length full) (drop (cur + 1) full) =
+            step-helper cur p0.0 p1.0 p2.0 p3.0 p0.1 p1.1 p2.1 p3.1 c3 c3-full c4-lim in
+        step ∙ go d (cur + 1) (omega (eq))
+
+pub find_head_end_bounded-pending-elim : (buf : List ℕ) (limit : ℕ)
+    → find_head_end_bounded buf limit ≡ HeadScanStatus.Pending
+    → (find_head_end buf ≡ None) × (length buf ≤ limit)
+find_head_end_bounded-pending-elim buf limit eq = go (find_head_end buf) refl eq
+  where
+    go : (o : Option ℕ) → find_head_end buf ≡ o
+        → find_head_end_bounded_opt o (length buf) limit ≡ HeadScanStatus.Pending
+        → (o ≡ None) × (length buf ≤ limit)
+    go (Some e) _ h =
+        let cases : (e ≤ limit) ⊎ (limit < e) = omega in
+        elim cases [
+          inl le ↦ absurd (grind (h, le))
+        | inr gt ↦ absurd (grind (h, gt))
+        ]
+    go None _ h =
+        let cases : (length buf ≤ limit) ⊎ (limit < length buf) = omega in
+        elim cases [
+          inl le ↦ (refl, le)
+        | inr gt ↦ absurd (grind (h, gt))
+        ]
+
+pub find_head_end_from_offset-overlap-eq : (prev more : List ℕ) (limit : ℕ)
+    → find_head_end_bounded prev limit ≡ HeadScanStatus.Pending
+    → find_head_end_from_offset (prev ++ more) (head_scan_overlap_start (length prev)) limit
+        ≡ find_head_end_bounded (prev ++ more) limit
+find_head_end_from_offset-overlap-eq prev more limit pend =
+    let p = find_head_end_bounded-pending-elim prev limit pend in
+    let start = head_scan_overlap_start (length prev) in
+    let skip : find_head_end_from_offset (prev ++ more) start limit
+             ≡ find_head_end_from_offset (prev ++ more) 0 limit =
+        let cases : (3 ≤ length prev) ⊎ (length prev < 3) = omega in
+        elim cases [
+          inl ge ↦
+            let s-eq : start ≡ length prev - 3 = grind (ge) in
+            let start-le : start + 3 ≤ length prev = omega (s-eq, ge) in
+            sym (find_head_end_from_bounded-skip-no-blank prev more limit 0 start p.0 p.1 omega start-le)
+        | inr lt ↦
+            let s-eq : start ≡ 0 = grind (lt) in
+            ap (λ s. find_head_end_from_offset (prev ++ more) s limit) s-eq
+        ] in
+    skip ∙ find_head_end_from_offset-zero-eq-bounded (prev ++ more) limit
+
+-- 6g. Multi-chunk soundness: folding `HeadScanner` across EVERY `List (List ℕ)`
+-- agrees with `find_head_end_bounded (concat_chunks chunks) limit`.
+pub find_head_end_bounded-suffix-found : (acc more : List ℕ) (limit end : ℕ)
+    → find_head_end_bounded acc limit ≡ HeadScanStatus.Found end
+    → find_head_end_bounded (acc ++ more) limit ≡ HeadScanStatus.Found end
+find_head_end_bounded-suffix-found acc more limit end eq = go (find_head_end acc) refl eq
+  where
+    go : (o : Option ℕ) → find_head_end acc ≡ o
+        → find_head_end_bounded_opt o (length acc) limit ≡ HeadScanStatus.Found end
+        → find_head_end_bounded (acc ++ more) limit ≡ HeadScanStatus.Found end
+    go None _ h =
+        let cases : (limit < length acc) ⊎ (length acc ≤ limit) = omega in
+        elim cases [
+          inl lt ↦ absurd (grind (h, lt))
+        | inr le ↦ absurd (grind (h, le))
+        ]
+    go (Some e) feq h =
+        let cases : (e ≤ limit) ⊎ (limit < e) = omega in
+        elim cases [
+          inl le ↦
+            let eeq : e ≡ end = grind (h, le) in
+            let stab = find_head_end-suffix-stable acc more e feq in
+            grind (stab, le, eeq)
+        | inr gt ↦ absurd (grind (h, gt))
+        ]
+
+pub find_head_end_bounded-suffix-toolarge : (acc more : List ℕ) (limit : ℕ)
+    → find_head_end_bounded acc limit ≡ HeadScanStatus.TooLarge
+    → find_head_end_bounded (acc ++ more) limit ≡ HeadScanStatus.TooLarge
+find_head_end_bounded-suffix-toolarge acc more limit eq = go (find_head_end acc) refl eq
+  where
+    go-ext : (o' : Option ℕ) → find_head_end (acc ++ more) ≡ o'
+        → find_head_end acc ≡ None → limit < length acc
+        → find_head_end_bounded (acc ++ more) limit ≡ HeadScanStatus.TooLarge
+    go-ext None feq' _ gt =
+        let lt-len : limit < length (acc ++ more) = omega (gt, length-append acc more) in
+        grind (feq', lt-len)
+    go-ext (Some e') feq' feq gt =
+        let len-lt : length acc < e' = find_head_end-none-append-gt acc more e' feq feq' in
+        let lt-e' : limit < e' = omega (gt, len-lt) in
+        grind (feq', lt-e')
+
+    go : (o : Option ℕ) → find_head_end acc ≡ o
+        → find_head_end_bounded_opt o (length acc) limit ≡ HeadScanStatus.TooLarge
+        → find_head_end_bounded (acc ++ more) limit ≡ HeadScanStatus.TooLarge
+    go (Some e) feq h =
+        let cases : (limit < e) ⊎ (e ≤ limit) = omega in
+        elim cases [
+          inl gt ↦
+            let stab = find_head_end-suffix-stable acc more e feq in
+            grind (stab, gt)
+        | inr le ↦ absurd (grind (h, le))
+        ]
+    go None feq h =
+        let cases : (limit < length acc) ⊎ (length acc ≤ limit) = omega in
+        elim cases [
+          inl gt ↦ go-ext (find_head_end (acc ++ more)) refl feq gt
+        | inr le ↦ absurd (grind (h, le))
+        ]
+
+abbrev pub head_scanner_inv : List ℕ → ℕ → HeadScanner → Type 0
+head_scanner_inv acc limit s =
+    (s.limit ≡ limit)
+      × (s.status ≡ find_head_end_bounded acc limit)
+      × (s.status ≡ HeadScanStatus.Pending → s.scanned ≡ length acc)
+
+pub head_scanner_step-inv : (acc c : List ℕ) (limit : ℕ) (s : HeadScanner)
+    → head_scanner_inv acc limit s
+    → head_scanner_inv (acc ++ c) limit (head_scanner_step s (acc ++ c))
+head_scanner_step-inv acc c limit s inv =
+    go s.status refl inv.0 inv.1 inv.2
+  where
+    go : (st : HeadScanStatus) → s.status ≡ st
+        → s.limit ≡ limit
+        → s.status ≡ find_head_end_bounded acc limit
+        → (s.status ≡ HeadScanStatus.Pending → s.scanned ≡ length acc)
+        → head_scanner_inv (acc ++ c) limit (head_scanner_step s (acc ++ c))
+    go HeadScanStatus.Pending st-eq lim-eq bnd-eq sc-eq =
+        let acc-sc : s.scanned ≡ length acc = sc-eq st-eq in
+        let pend : find_head_end_bounded acc limit ≡ HeadScanStatus.Pending = sym bnd-eq ∙ st-eq in
+        let le-len : length acc ≤ length (acc ++ c) = omega (length-append acc c) in
+        let next-eq : head_scanner_advance_status s.status s.scanned s.limit (acc ++ c)
+                ≡ find_head_end_bounded (acc ++ c) limit =
+            grind (st-eq, acc-sc, lim-eq, le-len)
+              ∙ find_head_end_from_offset-overlap-eq acc c limit pend in
+        let s' = head_scanner_step s (acc ++ c) in
+        let s'-lim : s'.limit ≡ limit = lim-eq in
+        let s'-st : s'.status ≡ find_head_end_bounded (acc ++ c) limit = next-eq in
+        let s'-sc : s'.status ≡ HeadScanStatus.Pending → s'.scanned ≡ length (acc ++ c) =
+            λ hp. grind (hp) in
+        (s'-lim, s'-st, s'-sc)
+    go (HeadScanStatus.Found end) st-eq lim-eq bnd-eq _ =
+        let fnd : find_head_end_bounded acc limit ≡ HeadScanStatus.Found end = sym bnd-eq ∙ st-eq in
+        let next-eq : head_scanner_advance_status s.status s.scanned s.limit (acc ++ c)
+                ≡ HeadScanStatus.Found end = grind (st-eq) in
+        let stab = find_head_end_bounded-suffix-found acc c limit end fnd in
+        let s' = head_scanner_step s (acc ++ c) in
+        (lim-eq, next-eq ∙ sym stab, λ hp. absurd (grind (next-eq, hp)))
+    go HeadScanStatus.TooLarge st-eq lim-eq bnd-eq _ =
+        let tl : find_head_end_bounded acc limit ≡ HeadScanStatus.TooLarge = sym bnd-eq ∙ st-eq in
+        let next-eq : head_scanner_advance_status s.status s.scanned s.limit (acc ++ c)
+                ≡ HeadScanStatus.TooLarge = grind (st-eq) in
+        let stab = find_head_end_bounded-suffix-toolarge acc c limit tl in
+        let s' = head_scanner_step s (acc ++ c) in
+        (lim-eq, next-eq ∙ sym stab, λ hp. absurd (grind (next-eq, hp)))
+
+pub scan_chunks_bounded_from-eq : (acc : List ℕ) (limit : ℕ) (s : HeadScanner) (chunks : List (List ℕ))
+    → head_scanner_inv acc limit s
+    → (scan_chunks_bounded_from acc s chunks).status
+        ≡ find_head_end_bounded (acc ++ concat_chunks chunks) limit
+scan_chunks_bounded_from-eq acc limit s [] inv =
+    inv.1 ∙ ap (λ xs. find_head_end_bounded xs limit) (sym (append-nil acc))
+scan_chunks_bounded_from-eq acc limit s (c ∷ rest) inv =
+    let inv' = head_scanner_step-inv acc c limit s inv in
+    scan_chunks_bounded_from-eq (acc ++ c) limit (head_scanner_step s (acc ++ c)) rest inv'
+      ∙ ap (λ xs. find_head_end_bounded xs limit) (append_assoc acc c (concat_chunks rest))
+
+pub scan_chunks_bounded-eq-bounded : (limit : ℕ) (chunks : List (List ℕ))
+    → scan_chunks_bounded limit chunks ≡ find_head_end_bounded (concat_chunks chunks) limit
+scan_chunks_bounded-eq-bounded limit chunks =
+    let init-inv : head_scanner_inv [] limit (head_scanner_init limit) =
+        (refl, sym (grind), λ _. refl) in
+    scan_chunks_bounded_from-eq [] limit (head_scanner_init limit) chunks init-inv
+
+-- 6h. Non-vacuous `refl` witnesses.
+-- "GET / HTTP/1.1\r", "\n", "\r", "\nbody"
+abbrev pub s8_4way_c1 : List ℕ
+s8_4way_c1 = 71 ∷ 69 ∷ 84 ∷ 32 ∷ 47 ∷ 32 ∷ 72 ∷ 84 ∷ 84 ∷ 80 ∷ 47 ∷ 49 ∷ 46 ∷ 49 ∷ 13 ∷ []
+
+abbrev pub s8_4way_c2 : List ℕ
+s8_4way_c2 = 10 ∷ []
+
+abbrev pub s8_4way_c3 : List ℕ
+s8_4way_c3 = 13 ∷ []
+
+abbrev pub s8_4way_c4 : List ℕ
+s8_4way_c4 = 10 ∷ 98 ∷ 111 ∷ 100 ∷ 121 ∷ []
+
+pub scan_chunks_bounded-witness-4way-split :
+    scan_chunks_bounded 64 (s8_4way_c1 ∷ s8_4way_c2 ∷ s8_4way_c3 ∷ s8_4way_c4 ∷ [])
+      ≡ HeadScanStatus.Found 18
+scan_chunks_bounded-witness-4way-split = refl
+
+-- Exact limit match with trailing body exceeding limit: end = 18 == limit < len = 22 -> Found 18.
+pub find_head_end_bounded-witness-exact-limit-with-body :
+    find_head_end_bounded (s8_4way_c1 ++ s8_4way_c2 ++ s8_4way_c3 ++ s8_4way_c4) 18
+      ≡ HeadScanStatus.Found 18
+find_head_end_bounded-witness-exact-limit-with-body = refl
+
+-- Delimiter ending at limit + 1: end = 18 > limit = 17 -> TooLarge.
+pub find_head_end_bounded-witness-delimiter-over-limit :
+    find_head_end_bounded (s8_4way_c1 ++ s8_4way_c2 ++ s8_4way_c3 ++ s8_4way_c4) 17
+      ≡ HeadScanStatus.TooLarge
+find_head_end_bounded-witness-delimiter-over-limit = refl
+
+-- No delimiter and length exceeding limit: len = 15 > limit = 14 -> TooLarge.
+pub find_head_end_bounded-witness-no-delim-over-limit :
+    find_head_end_bounded s8_4way_c1 14 ≡ HeadScanStatus.TooLarge
+find_head_end_bounded-witness-no-delim-over-limit = refl
