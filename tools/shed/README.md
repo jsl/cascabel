@@ -176,6 +176,33 @@ contract tools to compare locks against source. To run the report example agains
 the repository packages, follow [Building](../../docs/building.md) and run
 `bazel test //examples/shed_reports:smoke`.
 
+## Verify selected libraries
+
+From a trusted Cascabel checkout with its pinned toolchain and warm Bazel cache,
+select one or more workspace roots. This example checks the CSV writer.
+
+```sh
+"$shed" pack --root shed/csv --out-dir "$run/writer" --lockfile "$run/writer.lock"
+"$shed" verify --bazel --locked --libraries-only --pack-dir "$run/writer" \
+  --lockfile "$run/writer.lock" --trusted-root "$PWD"
+```
+
+Shed compares the selected dependency graph and archive digests with a fresh
+pack from the trusted workspace. Every member must be a reviewed pure Rattle
+library with a standard `src/lib.rt` root and pass the license screen. Shed
+generates the Bazel rules and rechecks each contract lock. This mode refuses
+`--allow-candidates`. It runs no consumer program, so `tested.passed` is null.
+Run each package's behavioral tests separately. CSV covers export only.
+Callers decide how to handle formula warnings.
+
+For external libraries, keep a curator-controlled workspace separate from
+upstream. Pin the source revision and toolchain. Compare every shipped file
+with its upstream blob and record any changes, license terms and notices.
+Review the actual payload and all dependencies for unexpected behavior,
+including build hooks, native code and undeclared I/O. Repeat on changed
+inputs. Automated review informs the human decision. A local build grants
+neither ownership nor permission to list a package.
+
 ## Build and test the locked pilot
 
 Follow [Building](../../docs/building.md) to set up the pinned compiler and Bazel.
@@ -195,7 +222,7 @@ checker and reviewed locks. Never use files from an unreviewed package
 as the trusted root.
 
 Without `--allow-candidates`, verification requires all seven reviewed locks.
-The flag permits only the Civil and CSV candidates for local testing. For the
+The flag permits only the Civil candidate for local testing. For the
 other packages the verifier compares each archived lock with the trusted
 checkout and reruns `tools/contracts/lock.py --check` against the staged files.
 
@@ -252,9 +279,9 @@ CARGO_TARGET_DIR="$TMPDIR/target" \
 
 - After Cargo dependency preparation the pilot runs offline. It uses RustCrypto’s `sha2` for archive and tree digests. Signing and publishing remain out of scope.
 - Local staging (`pack`, `lock`, `sync --locked`) is strictly separate from `verify`:
-  - `pack`, `lock`, and `sync --locked` permit staging `shed/civil` and `shed/csv` alongside `money`, `pdf`, and `xlsx` while explicitly preserving `contract_status = "candidate-unreviewed"` and `contract_approved = false`.
-  - `shed verify` (including on a replayed staged workspace) refuses `shed/civil` and `shed/csv` until their locks are approved. PDF and XLSX also fail strict preflight because both depend on Civil. Money passes independently.
+  - `pack`, `lock`, and `sync --locked` permit staging `shed/civil` alongside `money`, `pdf`, and `xlsx` while explicitly preserving `contract_status = "candidate-unreviewed"` and `contract_approved = false`.
+  - `shed verify` (including on a replayed staged workspace) refuses `shed/civil` until its lock is approved. PDF and XLSX also fail strict preflight because both depend on Civil. Money and the CSV writer pass independently.
   - Pass `--require-approved-contracts` to `shed sync --locked` to also refuse unapproved candidates at sync time.
 - `shed publish --dry-run` only previews. It reuses `pack` and a check-only locked sync and reports the unchanged `verify` result. It relaxes no gate.
 - Plans, packs, locks, and syncs never authorize publishing and never claim verification (`authorizes_publish = false`, `claims_verified = false`, `signed = false`, `proof_verdict = "not-run"`).
-- Bazel verification is limited to the seven named pilot libraries and the report consumer.
+- The report consumer uses the fixed seven-package graph. Library-only checks use a trusted local workspace.

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process;
 
 use shed::bazel_verify::{
-    render_bazel_verification_json, verify_bazel_locked, BazelVerifyOptions,
+    render_bazel_verification_json, verify_bazel_locked, verify_libraries_locked, BazelVerifyOptions,
 };
 use shed::format::{
     render_lock, render_pack, render_plan, render_sync, render_toolchain, render_verification,
@@ -23,7 +23,7 @@ fn usage() -> &'static str {
   shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
   shed plan [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
   shed verify [--manifest-path <path>] [--root <publisher/name>]... [--format text|toml|json]
-  shed verify --bazel --locked --pack-dir <dir> --lockfile <path> [--trusted-root <dir>] [--allow-candidates] [--format json]
+  shed verify --bazel --locked --pack-dir <dir> --lockfile <path> [--trusted-root <dir>] [--allow-candidates | --libraries-only] [--format json]
   shed validate-toolchain [--manifest-path <path>] [--expected-rattle <sha>] [--expected-bazel <ver>] [--format text|toml|json]
   shed pack [--manifest-path <path>] [--root <publisher/name>]... --out-dir <dir> [--lockfile <path>] [--format text|toml|json]
   shed lock [--manifest-path <path>] [--root <publisher/name>]... --pack-dir <dir> --lockfile <path> [--check] [--format text|toml|json]
@@ -58,6 +58,7 @@ fn main() {
     let mut check_only = false;
     let mut require_approved_contracts = false;
     let mut bazel_mode = false;
+    let mut libraries_only = false;
     let mut allow_candidates = false;
     let mut dry_run = false;
     let mut init = InitOptions {
@@ -235,6 +236,10 @@ fn main() {
                 locked = true;
                 i += 1;
             }
+            "--libraries-only" if subcommand == "verify" => {
+                libraries_only = true;
+                i += 1;
+            }
             "--bazel" => {
                 if subcommand != "verify" {
                     eprintln!("error: --bazel is only valid for verify");
@@ -354,17 +359,21 @@ Listing requires maintainer consent, license and build checks, review and human 
                 process::exit(2);
             };
             let croot = cascabel_root.unwrap_or_else(|| PathBuf::from("."));
-            verify_bazel_locked(&BazelVerifyOptions {
+            let opts = BazelVerifyOptions {
                 pack_dir: &pdir,
                 lockfile: &lfile,
                 cascabel_root: &croot,
                 allow_candidates,
-            })
-            .map(|rep| render_bazel_verification_json(&rep))
+            };
+            if libraries_only {
+                verify_libraries_locked(&opts)
+            } else {
+                verify_bazel_locked(&opts)
+            }.map(|rep| render_bazel_verification_json(&rep))
         }
         "verify" => {
-            if locked || pack_dir.is_some() || lockfile.is_some() || allow_candidates || cascabel_root.is_some() {
-                eprintln!("error: --locked, --pack-dir, --lockfile, --allow-candidates, and --trusted-root require --bazel");
+            if libraries_only || locked || pack_dir.is_some() || lockfile.is_some() || allow_candidates || cascabel_root.is_some() {
+                eprintln!("error: --libraries-only, --locked, --pack-dir, --lockfile, --allow-candidates, and --trusted-root require --bazel");
                 process::exit(2);
             }
             load_workspace(&manifest_path)

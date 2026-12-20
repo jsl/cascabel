@@ -46,9 +46,29 @@ The document pilot uses civil, money, PDF and XLSX. JSON and WebSocket framing a
 | `shed/xlsx` | `cascabel_xlsx` | `//xlsx:cascabel_xlsx` | `shed/civil`, `shed/money` | `xlsx/CONTRACTS.lock` (74 items) |
 | `shed/json` | `cascabel_json` | `//json:cascabel_json` | none | `json/CONTRACTS.lock` (47 items) |
 | `shed/ws` | `cascabel_ws` | `//ws:cascabel_ws` | none | `ws/CONTRACTS.lock` (46 items) |
-| `shed/csv` | `cascabel_csv` | `//csv:cascabel_csv` | none | candidate needs human review |
+| `shed/csv` | `cascabel_csv` | `//csv:cascabel_csv` | none | `csv/CONTRACTS.lock` (14 items, export only) |
 
 All seven packages depend on Rattle `std` (`@rattle//library/std`), are dual-licensed `MIT OR Apache-2.0`, and have crate root `src/lib.rt`.
+
+### Packaging Cascabel libraries
+
+The goal is for every reusable Cascabel library to be consumable through Shed.
+Give each library an explicit manifest and dependency graph. Keep optional
+database, network and platform adapters separate so applications can choose
+which native dependencies and assumptions to accept. Keep framework-specific
+types in framework packages. Examples and binaries exercise packages as consumers.
+
+For each release, compare the packed sources and dependency closure with the
+reviewed revision, including licenses and notices. Require the same human
+contract review and behavior checks for first-party and external code.
+Record any foreign calls, unproved modules and toolchain assumptions.
+Keep unsupported packages out of the pure library path until Shed can
+represent and check their requirements.
+
+Use `shed verify --bazel --locked --libraries-only` for selected reviewed
+pure workspace libraries. It compares the pack to the trusted source graph
+and generates the library targets without requiring the report example.
+Run a consumer test separately. See the [CLI guide](../tools/shed/README.md#verify-selected-libraries).
 
 ### Explicit Exclusions
 
@@ -182,7 +202,7 @@ with host-only cookies. Keep signing credentials off public origins.
 
 - Derive a Bazel graph inventory of `//civil:cascabel_civil`, `//money:cascabel_money`, `//pdf:cascabel_pdf`, and `//xlsx:cascabel_xlsx` using `bazel query` / `bazel aquery` and cross-check declared Shed package dependencies and kinds against the observed Bazel build graph.
 - Pin a separately reviewed toolchain inventory capturing the exact `@rattle//library/*` exclusions at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56` and reject drift.
-- Review the civil and CSV contract candidates before freezing either lock.
+- Review the Civil contract candidate before freezing its lock.
 
 ### M1 — Local Curated Index, Packing, Offline Replay, and External Demo
 

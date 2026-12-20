@@ -1,7 +1,9 @@
-//! Bazel-backed locked verification for the seven-package Shed pilot.
+//! Locked library verification, with a separate seven-package consumer rehearsal.
+//! Library-only mode requires an exact repack from a trusted workspace and approved locks.
+//! Only the consumer rehearsal runs an executable.
 //!
 //! Replays locked archives via `sync_locked` into fresh scratch under `$TMPDIR`, generates fixed
-//! `rattle_library` `BUILD.bazel` files strictly from the validated seven-ID mapping (never from
+//! `rattle_library` `BUILD.bazel` files strictly from the validated dependency mapping (never from
 //! archive build scripts), runs offline Bazel (`--repository_disable_download`) using the trusted
 //! verification root's `.bazelversion`, `MODULE.bazel`, `.bazelrc`, and `examples/shed_reports`,
 //! executes the smoke test against the built binary, and binds digests into a compact JSON report.
@@ -39,7 +41,7 @@ const PILOT_SPECS: &[PilotSpec] = &[
     PilotSpec { id: "shed/ws", crate_name: "cascabel_ws", dir: "ws", target: "//ws:cascabel_ws", smoke_exercised: false },
     PilotSpec { id: "shed/xlsx", crate_name: "cascabel_xlsx", dir: "xlsx", target: "//xlsx:cascabel_xlsx", smoke_exercised: true },
 ];
-const ALLOWED_CANDIDATES: &[&str] = &["shed/civil", "shed/csv"];
+const ALLOWED_CANDIDATES: &[&str] = &["shed/civil"];
 const CONSUMER_TARGET: &str = "//examples/shed_reports:shed_reports";
 const CONSUMER_SMOKE_REL: &str = "examples/shed_reports/smoke.sh";
 const TRUSTED_FILES: &[&str] = &[
@@ -68,6 +70,7 @@ pub struct BazelVerificationReport {
     pub bazel_version: String,
     pub allow_candidates: bool,
     pub built: Vec<String>,
+    pub libraries_only: bool,
     pub tested_target: String,
     pub smoke_script: String,
     pub binary_sha256: String,
@@ -87,6 +90,35 @@ struct ScratchGuard {
     bazel_tmp: PathBuf,
 }
 
+// Bazel leaves read-only proof cache directories after shutdown. Change
+// only directory owner permissions inside our scratch tree. Files can be
+// hard-linked to the shared cache and symlinks can point outside the tree.
+#[cfg(unix)]
+fn writable_scratch_dirs(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
+    }
+    for child in fs::read_dir(path)? {
+        let child = child?;
+        if child.file_type()?.is_dir() {
+            writable_scratch_dirs(&child.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_scratch(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    writable_scratch_dirs(path)?;
+    fs::remove_dir_all(path)
+}
+
 impl Drop for ScratchGuard {
     fn drop(&mut self) {
         if let Some(ref bazel) = self.bazel_bin {
@@ -97,11 +129,24 @@ impl Drop for ScratchGuard {
                 .env("TMPDIR", &self.bazel_tmp)
                 .output();
         }
-        let _ = fs::remove_dir_all(&self.root);
+        if let Err(err) = remove_scratch(&self.root) {
+            eprintln!("warning: could not remove Shed scratch {}: {err}", self.root.display());
+        }
     }
 }
 
 pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerificationReport, ShedError> {
+    verify_locked(opts, false)
+}
+
+pub fn verify_libraries_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerificationReport, ShedError> {
+    if opts.allow_candidates {
+        return Err(fail("libraries", "--libraries-only requires approved contracts"));
+    }
+    verify_locked(opts, true)
+}
+
+fn verify_locked(opts: &BazelVerifyOptions<'_>, libraries_only: bool) -> Result<BazelVerificationReport, ShedError> {
     let tmpdir = require_tmpdir_outside_slash_tmp()?;
     let canon_root = fs::canonicalize(opts.cascabel_root).map_err(|e| ShedError::Io {
         path: opts.cascabel_root.display().to_string(),
@@ -111,6 +156,7 @@ pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerific
     // Read trusted root files (no symlinks) and extract pinned toolchain versions.
     let mut trusted_bytes: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
     for rel in TRUSTED_FILES {
+        if libraries_only && rel.starts_with("examples/") { continue; }
         trusted_bytes.insert(*rel, read_regular_no_symlink(&canon_root, rel)?);
     }
     let root_bazel = String::from_utf8(trusted_bytes[".bazelversion"].clone())
@@ -167,7 +213,7 @@ pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerific
         });
     }
 
-    // Enforce policy snapshot and narrow --allow-candidates allowlist (civil & csv only).
+    // Enforce policy snapshot and narrow --allow-candidates allowlist (civil only).
     let pol = &sync.lock.policy_snapshot;
     if !pol.require_contract_locks || pol.allow_package_axioms || pol.allow_package_unproved_modules {
         return Err(ShedError::PolicyViolation {
@@ -188,40 +234,61 @@ pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerific
         {
             return Err(ShedError::MissingRequiredContractLock {
                 package_id: unapproved_id.clone(),
-                reason: "--allow-candidates permits only candidate-unreviewed shed/civil and shed/csv".to_string(),
+                reason: "--allow-candidates permits only candidate-unreviewed shed/civil".to_string(),
             });
         }
     }
 
-    // Validate exact seven-package pilot mapping (no second resolver).
-    if sync.lock.packages.len() != PILOT_SPECS.len() {
-        return Err(fail(
-            "pilot",
-            format!(
-                "expected exactly {} pilot packages in lockfile, found {}",
-                PILOT_SPECS.len(),
-                sync.lock.packages.len()
-            ),
-        ));
+    // Recreate the entire selected graph from a trusted local workspace. A
+    // publisher-provided lock or a workspace outside this root cannot vouch for it.
+    let packages = &sync.lock.packages;
+    if packages.is_empty() {
+        return Err(fail("libraries", "empty package graph"));
     }
-    let mut pkg_specs: Vec<(&crate::lockfile::LockedPackage, &'static PilotSpec)> =
-        Vec::with_capacity(PILOT_SPECS.len());
-    for pkg in &sync.lock.packages {
-        let spec = find_pilot_spec(&pkg.id).ok_or_else(|| {
-            fail("pilot", format!("unexpected package '{}' outside seven-package pilot", pkg.id))
-        })?;
-        if pkg.crate_name != spec.crate_name
-            || pkg.bazel_target != spec.target
-            || pkg.kind != PackageKind::PureRattle
-            || pkg.source_root != "src/lib.rt"
-        {
-            return Err(fail(
-                "pilot",
-                format!("package '{}' metadata does not match fixed pilot mapping", pkg.id),
-            ));
+    let mut dirs = BTreeMap::new();
+    if libraries_only {
+        let ws = crate::manifest::load_workspace(&canon_root.join("Shed.toml"))?;
+        let expected = crate::pack::lock_workspace(
+            &ws, &sync.lock.roots, opts.pack_dir, opts.lockfile, true,
+        )?;
+        if expected.lock != sync.lock || !crate::licenses::report(&sync.lock, false).1 {
+            return Err(fail("libraries", "trusted graph or license check failed"));
         }
-        pkg_specs.push((pkg, spec));
+        for pkg in packages {
+            let member = ws.members.get(&pkg.id)
+                .ok_or_else(|| fail("libraries", "only trusted workspace members are supported"))?;
+            if pkg.contract_status != ContractLockStatus::Locked
+                || pkg.kind != PackageKind::PureRattle || pkg.source_root != "src/lib.rt"
+            {
+                return Err(fail("libraries", "expected a locked pure library rooted at src/lib.rt"));
+            }
+            // Crate names are validated identifiers. No archive-supplied labels
+            // or directory names are interpolated into generated Bazel files.
+            crate::manifest::validate_crate_name(&pkg.crate_name, "Shed.lock")?;
+            dirs.insert(pkg.id.as_str(), (format!("lib_{}", pkg.crate_name), member.rel_dir.clone()));
+        }
+    } else {
+        if packages.len() != PILOT_SPECS.len() {
+            return Err(fail("pilot", format!(
+                "expected exactly {} pilot packages in lockfile, found {}",
+                PILOT_SPECS.len(), packages.len()
+            )));
+        }
+        for pkg in packages {
+            let spec = find_pilot_spec(&pkg.id).ok_or_else(|| {
+                fail("pilot", format!("unexpected package '{}' outside seven-package pilot", pkg.id))
+            })?;
+            if pkg.crate_name != spec.crate_name || pkg.bazel_target != spec.target
+                || pkg.kind != PackageKind::PureRattle || pkg.source_root != "src/lib.rt"
+            {
+                return Err(fail("pilot", format!("package '{}' metadata does not match fixed pilot mapping", pkg.id)));
+            }
+            dirs.insert(pkg.id.as_str(), (spec.dir.to_string(), spec.dir.to_string()));
+        }
     }
+    let labels: BTreeMap<_, _> = packages.iter().map(|pkg| {
+        (pkg.id.as_str(), format!("//{}:{}", dirs[pkg.id.as_str()].0, pkg.crate_name))
+    }).collect();
 
     // Validate RATTLE_CHECKOUT commit, cleanliness (read-only), and compiler SHA256.
     let (canon_rattle, compiler_sha256) = validate_rattle_checkout(&root_rattle)?;
@@ -234,23 +301,18 @@ pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerific
         write_ws_file(&ws_dir, rel, bytes)?;
     }
     write_ws_file(&ws_dir, "BUILD.bazel", b"# Disposable Shed verification root.\n")?;
-    for (pkg, spec) in &pkg_specs {
+    for pkg in packages {
+        let (dir, reviewed_dir) = &dirs[pkg.id.as_str()];
         let src_pkg_dir = stage_dir.join(staged_package_rel_dir(pkg));
-        let dst_pkg_dir = ws_dir.join(spec.dir);
-        copy_staged_pkg_no_build(&src_pkg_dir, &dst_pkg_dir, &pkg.id)?;
-        let dep_targets: Vec<&'static str> = pkg
-            .dependencies
-            .iter()
-            .map(|dep_id| {
-                find_pilot_spec(dep_id)
-                    .map(|s| s.target)
-                    .ok_or_else(|| fail("pilot", format!("unknown dep '{}' in '{}'", dep_id, pkg.id)))
-            })
-            .collect::<Result<_, _>>()?;
-        let build_text = render_fixed_library_build(spec, &dep_targets, pkg.rattle_std);
-        write_ws_file(&ws_dir, &format!("{}/BUILD.bazel", spec.dir), build_text.as_bytes())?;
+        copy_staged_pkg_no_build(&src_pkg_dir, &ws_dir.join(dir), &pkg.id)?;
+        let dep_targets = pkg.dependencies.iter().map(|id| {
+            labels.get(id.as_str()).map(String::as_str)
+                .ok_or_else(|| fail("libraries", format!("unknown dependency '{id}'")))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let build_text = render_fixed_library_build(&pkg.crate_name, &dep_targets, pkg.rattle_std);
+        write_ws_file(&ws_dir, &format!("{dir}/BUILD.bazel"), build_text.as_bytes())?;
         if pkg.contract_status == ContractLockStatus::Locked {
-            check_reviewed_lock(&canon_root, &ws_dir, spec.dir)?;
+            check_reviewed_lock(&canon_root, &ws_dir, dir, reviewed_dir)?;
         }
     }
 
@@ -260,8 +322,8 @@ pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerific
         .unwrap_or_else(|| "bazel".to_string());
     check_bazel_version(&bazel_bin, &ws_dir, &guard.bazel_tmp, &root_bazel)?;
 
-    let mut targets: Vec<String> = PILOT_SPECS.iter().map(|s| s.target.to_string()).collect();
-    targets.push(CONSUMER_TARGET.to_string());
+    let mut targets: Vec<String> = labels.values().cloned().collect();
+    if !libraries_only { targets.push(CONSUMER_TARGET.to_string()); }
     let override_flag = format!("--override_module=rattle={}", canon_rattle.display());
     let out_base_flag = format!("--output_base={}", guard.output_base.display());
     guard.bazel_bin = Some(bazel_bin.clone());
@@ -278,6 +340,17 @@ pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerific
         build_args.push(t.as_str());
     }
     run_cmd("bazel-build", &bazel_bin, &build_args, &ws_dir, &[("TMPDIR", &guard.bazel_tmp)])?;
+
+    if libraries_only {
+        return Ok(BazelVerificationReport {
+            lockfile_sha256, rattle_commit: root_rattle, compiler_sha256, bazel_version: root_bazel,
+            libraries_only, allow_candidates: false, built: targets, tested_target: String::new(),
+            smoke_script: String::new(), binary_sha256: String::new(), exercised_packages: vec![],
+            built_only_packages: labels.keys().map(|id| id.to_string()).collect(),
+            all_contracts_approved: true, unapproved_candidates: vec![],
+            approved_for_release: false, authorizes_publish: false, signed: false,
+        });
+    }
 
     let exec_root = run_cmd(
         "bazel-info",
@@ -359,6 +432,7 @@ pub fn verify_bazel_locked(opts: &BazelVerifyOptions<'_>) -> Result<BazelVerific
         bazel_version: root_bazel,
         allow_candidates: opts.allow_candidates,
         built: targets,
+        libraries_only,
         tested_target: CONSUMER_TARGET.to_string(),
         smoke_script: CONSUMER_SMOKE_REL.to_string(),
         binary_sha256,
@@ -377,7 +451,8 @@ pub fn render_bazel_verification_json(r: &BazelVerificationReport) -> String {
     out.push_str("{\n");
     out.push_str("  \"schema\": 1,\n");
     out.push_str("  \"kind\": \"shed-bazel-verification\",\n");
-    out.push_str("  \"mode\": \"bazel-locked\",\n");
+    let mode = if r.libraries_only { "bazel-libraries" } else { "bazel-locked" };
+    out.push_str(&format!("  \"mode\": \"{mode}\",\n"));
     out.push_str(&format!("  \"lockfile_sha256\": {},\n", json_quote(&r.lockfile_sha256)));
     out.push_str(&format!("  \"rattle_commit\": {},\n", json_quote(&r.rattle_commit)));
     out.push_str(&format!("  \"compiler_sha256\": {},\n", json_quote(&r.compiler_sha256)));
@@ -387,10 +462,14 @@ pub fn render_bazel_verification_json(r: &BazelVerificationReport) -> String {
     out.push_str("  \"built\": ");
     push_json_string_array(&mut out, &r.built);
     out.push_str(",\n  \"tested\": {\n");
-    out.push_str(&format!("    \"target\": {},\n", json_quote(&r.tested_target)));
-    out.push_str(&format!("    \"smoke_script\": {},\n", json_quote(&r.smoke_script)));
-    out.push_str(&format!("    \"binary_sha256\": {},\n", json_quote(&r.binary_sha256)));
-    out.push_str("    \"passed\": true,\n");
+    if r.libraries_only {
+        out.push_str("    \"target\": null, \"passed\": null,\n");
+    } else {
+        out.push_str(&format!("    \"target\": {},\n", json_quote(&r.tested_target)));
+        out.push_str(&format!("    \"smoke_script\": {},\n", json_quote(&r.smoke_script)));
+        out.push_str(&format!("    \"binary_sha256\": {},\n", json_quote(&r.binary_sha256)));
+        out.push_str("    \"passed\": true,\n");
+    }
     out.push_str("    \"exercised_packages\": ");
     push_json_string_array(&mut out, &r.exercised_packages);
     out.push_str(",\n    \"built_only_packages\": ");
@@ -409,9 +488,9 @@ pub fn render_bazel_verification_json(r: &BazelVerificationReport) -> String {
 
 // A publisher's declaration alone cannot establish review. Compare with the
 // trusted pilot copy, then recompute the contract hashes over the staged tree.
-fn check_reviewed_lock(root: &Path, staged: &Path, dir: &str) -> Result<(), ShedError> {
+fn check_reviewed_lock(root: &Path, staged: &Path, dir: &str, reviewed_dir: &str) -> Result<(), ShedError> {
     let rel = format!("{dir}/CONTRACTS.lock");
-    if read_regular_no_symlink(root, &rel)? != read_regular_no_symlink(staged, &rel)? {
+    if read_regular_no_symlink(root, &format!("{reviewed_dir}/CONTRACTS.lock"))? != read_regular_no_symlink(staged, &rel)? {
         return Err(fail("contracts", format!("{dir} differs from the reviewed contract lock")));
     }
     let package = staged.join(dir);
@@ -430,9 +509,9 @@ fn find_pilot_spec(id: &str) -> Option<&'static PilotSpec> {
     PILOT_SPECS.iter().find(|s| s.id == id)
 }
 
-fn render_fixed_library_build(spec: &PilotSpec, deps: &[&'static str], rattle_std: bool) -> String {
+fn render_fixed_library_build(crate_name: &str, deps: &[&str], rattle_std: bool) -> String {
     let mut out = String::from("load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\n\nrattle_library(\n");
-    out.push_str(&format!("    name = \"{}\",\n    deps = [\n", spec.crate_name));
+    out.push_str(&format!("    name = \"{}\",\n    deps = [\n", crate_name));
     for dep in deps {
         out.push_str(&format!("        \"{}\",\n", dep));
     }
@@ -469,7 +548,13 @@ fn create_unique_scratch(tmpdir: &Path) -> Result<PathBuf, ShedError> {
     loop {
         let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = tmpdir.join(format!("shed-verify-{}-{}", std::process::id(), seq));
-        match fs::create_dir(&dir) {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
@@ -673,6 +758,32 @@ fn fail(stage: &'static str, message: impl Into<String>) -> ShedError {
 mod review_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_handles_read_only_cache_without_changing_link_targets() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let base = create_unique_scratch(&env::temp_dir()).unwrap();
+        let root = base.join("scratch");
+        let cache = root.join("proof.cache");
+        let external = base.join("external");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir(&external).unwrap();
+        let file = external.join("shared");
+        fs::write(&file, b"keep").unwrap();
+        fs::hard_link(&file, cache.join("artifact")).unwrap();
+        symlink(&external, cache.join("link")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        for dir in [&external, &cache] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        remove_scratch(&root).unwrap();
+        assert!(!root.exists());
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o444);
+        assert_eq!(fs::metadata(&external).unwrap().permissions().mode() & 0o777, 0o555);
+        remove_scratch(&base).unwrap();
+    }
+
     #[test]
     fn lock_must_match_trusted_copy_and_recomputed_contracts() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
@@ -684,18 +795,18 @@ mod review_tests {
         let lock = pkg.join("CONTRACTS.lock");
         fs::copy(root.join("money/CONTRACTS.lock"), &lock).unwrap();
         // A missing BUILD file changes the trust inputs.
-        assert!(check_reviewed_lock(root, &scratch, "money").is_err());
-        fs::write(pkg.join("BUILD.bazel"), render_fixed_library_build(spec, &[], true)).unwrap();
-        check_reviewed_lock(root, &scratch, "money").unwrap();
+        assert!(check_reviewed_lock(root, &scratch, "money", "money").is_err());
+        fs::write(pkg.join("BUILD.bazel"), render_fixed_library_build(spec.crate_name, &[], true)).unwrap();
+        check_reviewed_lock(root, &scratch, "money", "money").unwrap();
         let source = pkg.join("src/decimal.rt");
         let original = fs::read_to_string(&source).unwrap();
         let changed = original.replacen("result.scale ≡ 0", "result.scale ≡ 1", 1);
         assert_ne!(original, changed);
         fs::write(&source, changed).unwrap();
-        assert!(check_reviewed_lock(root, &scratch, "money").is_err());
+        assert!(check_reviewed_lock(root, &scratch, "money", "money").is_err());
         fs::write(&source, original).unwrap();
         fs::write(lock, "unreviewed").unwrap();
-        assert!(check_reviewed_lock(root, &scratch, "money").is_err());
+        assert!(check_reviewed_lock(root, &scratch, "money", "money").is_err());
         fs::remove_dir_all(scratch).unwrap();
     }
 }

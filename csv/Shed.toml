@@ -1,9 +1,5 @@
 schema = 1
 
-# Candidate manifest. Its contracts are
-# not locked: `shed verify` with this package as a root is expected to refuse it until a
-# person reviews and adopts a CONTRACTS.lock (see ../docs/contract-tools.md).
-
 [package]
 id = "shed/csv"
 crate_name = "cascabel_csv"
@@ -16,6 +12,8 @@ rattle_std = true
 exclude = ["tests", "scripts", "broken"]
 
 [contracts]
-status = "candidate-unreviewed"
+lock = "CONTRACTS.lock"
+status = "locked"
+items = 14
 
 [dependencies]

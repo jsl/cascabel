@@ -218,6 +218,10 @@ sub="${{1:-}}"
 shift || true
 case "$sub" in
     build)
+        if [[ -d lib_cascabel_xlsx ]]; then
+            cat lib_cascabel_xlsx/BUILD.bazel >> "{record}"
+            exit 0
+        fi
         # Snapshot generated BUILD.bazel files from scratch workspace for test assertions.
         for pkg in civil csv json money pdf ws xlsx; do
             echo "BUILD:$pkg:$(tr '\n' '|' < "$PWD/$pkg/BUILD.bazel")" >> "{record}"
@@ -300,7 +304,7 @@ fn verify_bazel_locked_end_to_end_candidates_and_real_smoke() {
         &fake_root,
         &commit,
         "candidate-unreviewed",
-        "candidate-unreviewed",
+        "locked",
         "locked",
     );
 
@@ -316,7 +320,7 @@ fn verify_bazel_locked_end_to_end_candidates_and_real_smoke() {
     let bin_path_file = td.path.join("bin.path");
     let fake_bazel = write_fake_bazel(&td, PINNED_BAZEL, &record, &bin_path_file, false);
 
-    // 1. Default refuses unapproved civil and csv candidates.
+    // 1. Default refuses the unapproved Civil candidate.
     let refused = Command::new(shed_bin())
         .args([
             "verify",
@@ -376,7 +380,7 @@ fn verify_bazel_locked_end_to_end_candidates_and_real_smoke() {
         "\"built_only_packages\": [\"shed/csv\", \"shed/json\", \"shed/ws\"]"
     ));
     assert!(stdout.contains("\"all_contracts_approved\": false"));
-    assert!(stdout.contains("\"unapproved_candidates\": [\"shed/civil\", \"shed/csv\"]"));
+    assert!(stdout.contains("\"unapproved_candidates\": [\"shed/civil\"]"));
     assert!(stdout.contains("\"approved_for_release\": false"));
     assert!(stdout.contains("\"authorizes_publish\": false"));
     assert!(stdout.contains("\"signed\": false"));
@@ -453,46 +457,51 @@ fn verify_bazel_locked_all_approved_without_allow_candidates_still_separates_app
 }
 
 #[test]
-fn allow_candidates_refuses_non_civil_csv_candidates_and_real_repo_default_refuses() {
+fn allow_candidates_refuses_non_civil_candidates_and_real_repo_default_refuses() {
     let td = TempDir::new("narrow-cand");
     let rattle_dir = td.path.join("rattle");
     let commit = init_fake_rattle_checkout(&rattle_dir);
     let scratch_tmp = td.path.join("scratch-tmp");
     fs::create_dir_all(&scratch_tmp).unwrap();
 
-    // Mark money as candidate-unreviewed -> --allow-candidates must still refuse it!
-    let fake_root = TempDir::new("root-bad-cand");
-    write_seven_pkg_fixture(
-        &fake_root,
-        &commit,
-        "candidate-unreviewed",
-        "candidate-unreviewed",
-        "candidate-unreviewed",
-    );
-    let pack_dir = td.path.join("pack");
-    let lockfile = pack_dir.join("Shed.lock");
-    let ws = load_workspace(&fake_root.path.join("Shed.toml")).unwrap();
-    pack_workspace(&ws, &[], &pack_dir, Some(&lockfile)).unwrap();
+    // The rehearsal exception is limited to Civil, including for old CSV archives.
+    for (rejected, csv_status, money_status) in [
+        ("money", "locked", "candidate-unreviewed"),
+        ("csv", "candidate-unreviewed", "locked"),
+    ] {
+        let fake_root = TempDir::new("root-bad-cand");
+        write_seven_pkg_fixture(
+            &fake_root,
+            &commit,
+            "candidate-unreviewed",
+            csv_status,
+            money_status,
+        );
+        let pack_dir = td.path.join(format!("pack-{rejected}"));
+        let lockfile = pack_dir.join("Shed.lock");
+        let ws = load_workspace(&fake_root.path.join("Shed.toml")).unwrap();
+        pack_workspace(&ws, &[], &pack_dir, Some(&lockfile)).unwrap();
 
-    let out = Command::new(shed_bin())
-        .args([
-            "verify",
-            "--bazel",
-            "--locked",
-            "--pack-dir",
-            pack_dir.to_str().unwrap(),
-            "--lockfile",
-            lockfile.to_str().unwrap(),
-            "--cascabel-root",
-            fake_root.path.to_str().unwrap(),
-            "--allow-candidates",
-        ])
-        .env("TMPDIR", &scratch_tmp)
-        .env("RATTLE_CHECKOUT", &rattle_dir)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("shed/money"));
+        let out = Command::new(shed_bin())
+            .args([
+                "verify",
+                "--bazel",
+                "--locked",
+                "--pack-dir",
+                pack_dir.to_str().unwrap(),
+                "--lockfile",
+                lockfile.to_str().unwrap(),
+                "--cascabel-root",
+                fake_root.path.to_str().unwrap(),
+                "--allow-candidates",
+            ])
+            .env("TMPDIR", &scratch_tmp)
+            .env("RATTLE_CHECKOUT", &rattle_dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("shed/{rejected}")));
+    }
 
     // Real Cascabel 7-package pack: default refuses civil, and plain verify remains preflight.
     let real_pack = td.path.join("real-pack");
@@ -681,4 +690,52 @@ fn rejects_slash_tmp_wrong_rattle_commit_dirty_rattle_wrong_bazel_version_and_sm
         .unwrap();
     assert_eq!(commit_err.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&commit_err.stderr).contains("rattle_commit"));
+}
+
+#[test]
+fn libraries_only_replays_a_trusted_transitive_subset_and_detects_drift() {
+    let td = TempDir::new("libs");
+    let checkout = td.path.join("rattle");
+    let commit = init_fake_rattle_checkout(&checkout);
+    let root = TempDir::new("libs-root");
+    write_seven_pkg_fixture(&root, &commit, "locked", "locked", "locked");
+    for rel in ["money/Shed.toml", "xlsx/Shed.toml"] {
+        let contents = fs::read_to_string(root.path.join(rel)).unwrap();
+        root.write(rel, &contents.replace("shed/money", "curated/sample")
+            .replace("cascabel_money", "neutral_money"));
+    }
+    root.write("money/CONTRACTS.lock", &sample_lock("neutral_money"));
+    let pack = td.path.join("pack");
+    let lock = pack.join("Shed.lock");
+    let ws = load_workspace(&root.path.join("Shed.toml")).unwrap();
+    pack_workspace(&ws, &["shed/xlsx".into()], &pack, Some(&lock)).unwrap();
+    let record = td.path.join("bazel.log");
+    let bazel = write_fake_bazel(&td, PINNED_BAZEL, &record, &td.path.join("bin"), false);
+    let run = |flags: &[&str]| {
+        Command::new(shed_bin())
+            .args(["verify", "--bazel", "--locked"])
+            .args(flags)
+            .arg("--pack-dir").arg(&pack)
+            .arg("--lockfile").arg(&lock)
+            .arg("--trusted-root").arg(&root.path)
+            .env("TMPDIR", &td.path)
+            .env("RATTLE_CHECKOUT", &checkout)
+            .env("BAZEL", &bazel)
+            .output().unwrap()
+    };
+    assert!(!run(&[]).status.success());
+    assert!(!run(&["--libraries-only", "--allow-candidates"]).status.success());
+    let result = run(&["--libraries-only"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let output = String::from_utf8(result.stdout).unwrap();
+    let _ = parse_json_via_python(&output);
+    assert!(output.contains("\"passed\": null"));
+    assert!(output.contains("\"exercised_packages\": []"));
+    assert!(output.contains("\"authorizes_publish\": false"));
+    let calls = fs::read_to_string(&record).unwrap();
+    assert!(calls.contains("\"//lib_neutral_money:neutral_money\""));
+    assert!(!calls.contains("shed_reports"));
+    root.write("money/src/lib.rt", "pub fn ok() -> u32 { 2 }\n");
+    assert!(!run(&["--libraries-only"]).status.success());
+    assert_eq!(calls, fs::read_to_string(record).unwrap());
 }

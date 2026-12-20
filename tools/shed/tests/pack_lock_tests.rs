@@ -130,7 +130,7 @@ fn cascabel_pilot_pack_is_deterministic_and_excludes_shells() {
     assert!(!rep_a.authorizes_publish);
     assert!(!rep_a.claims_verified);
     assert!(!rep_a.signed);
-    assert_eq!(rep_a.unapproved_packages, vec!["shed/civil", "shed/csv"]);
+    assert_eq!(rep_a.unapproved_packages, vec!["shed/civil"]);
 
     // Lockfiles must be byte-for-byte identical.
     let lock_bytes_a = fs::read(&lock_a).expect("read lock A");
@@ -238,7 +238,7 @@ fn cascabel_pilot_lock_check_and_locked_replay_separate_staging_from_verify() {
     let check_rep =
         lock_workspace(&ws, &[], &pack_dir.path, &lockfile, true).expect("lock --check");
     assert!(check_rep.checked_only);
-    assert_eq!(check_rep.unapproved_packages, vec!["shed/civil", "shed/csv"]);
+    assert_eq!(check_rep.unapproved_packages, vec!["shed/civil"]);
 
     // Offline locked check (no stage dir yet).
     let check_archives_only = sync_locked(
@@ -284,7 +284,7 @@ fn cascabel_pilot_lock_check_and_locked_replay_separate_staging_from_verify() {
     .expect("sync --locked stage");
     assert_eq!(stage_rep.mode, "stage");
     assert!(stage_rep.staging_only);
-    assert_eq!(stage_rep.unapproved_packages, vec!["shed/civil", "shed/csv"]);
+    assert_eq!(stage_rep.unapproved_packages, vec!["shed/civil"]);
 
     // Verify staged directory matches lockfile and archives byte-for-byte.
     let check_staged = sync_locked(
@@ -689,7 +689,7 @@ fn cli_binary_m1_pack_lock_sync_and_verify_end_to_end() {
     let pack_stdout = String::from_utf8(pack_out.stdout).unwrap();
     assert!(pack_stdout.contains("\"staging_only\": true"));
     assert!(pack_stdout.contains("\"claims_verified\": false"));
-    assert!(pack_stdout.contains("\"unapproved_packages\": [\"shed/civil\", \"shed/csv\"]"));
+    assert!(pack_stdout.contains("\"unapproved_packages\": [\"shed/civil\"]"));
 
     // 2. Lock --check passes.
     let lock_chk = Command::new(bin)

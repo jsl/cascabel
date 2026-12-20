@@ -147,7 +147,7 @@ fn shed_workspace_loads_and_plans_deterministically() {
     let counts: Vec<_> = plan.packages.iter().map(|p| p.contract_items).collect();
     assert_eq!(
         counts,
-        vec![None, None, Some(47), Some(122), Some(142), Some(46), Some(74)]
+        vec![None, Some(14), Some(47), Some(122), Some(142), Some(46), Some(74)]
     );
 
     let toml_out = render_plan(&plan, OutputFormat::Toml).expect("render plan as TOML");
@@ -220,14 +220,12 @@ fn cascabel_verify_money_passes_preflight_without_claiming_proof() {
 }
 
 #[test]
-fn csv_needs_review_even_after_the_library_proves() {
+fn csv_writer_passes_preflight_without_claiming_proof() {
     let ws = load_workspace(&repo_root().join("Shed.toml")).expect("load workspace");
-    let result = verify_workspace(&ws, &["shed/csv".to_string()]);
-    assert!(matches!(
-        result,
-        Err(ShedError::MissingRequiredContractLock { package_id, reason })
-            if package_id == "shed/csv" && reason.contains("candidate-unreviewed")
-    ));
+    let report = verify_workspace(&ws, &["shed/csv".to_string()]).unwrap();
+    assert_eq!(report.contract_locks_checked["shed/csv"].items, 14);
+    assert_eq!(report.proof_verdict, "not-run-in-m0");
+    assert!(!report.authorizes_publish);
 }
 
 #[test]
@@ -1229,7 +1227,7 @@ fn seven_package_replay_preserves_candidates_and_refuses_occupied_output() {
     let lock = packs.join("Shed.lock");
     let report = shed::pack::pack_workspace(&ws, &[], &packs, Some(&lock)).unwrap();
     assert_eq!(report.lock.packages.len(), 7);
-    assert_eq!(report.unapproved_packages, ["shed/civil", "shed/csv"]);
+    assert_eq!(report.unapproved_packages, ["shed/civil"]);
     let sync = |check: bool, strict: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_shed"));
         cmd.current_dir(&tmp.path)

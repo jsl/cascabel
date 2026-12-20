@@ -37,7 +37,7 @@
   <div class="info"><code>0.1.0 · cascabel</code><p>Bazel target <code>//server:cascabel</code></p><a href="https://cascabel.dev/">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/server">Source ↗</a> <a href="https://cascabel.dev/quickstart.html">Quickstart ↗</a> <a href="#with-cascabel">Use with Shed ↓</a></div></details>
 <details id="civil"><summary><span><b>Civil</b> <code>shed/civil</code></span><span>Calendar dates, time and instants</span><span class="Candidate">Candidate</span></summary>
   <div class="info"><code>0.1.0 · cascabel_civil</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//civil:cascabel_civil</code></p><a href="https://github.com/jsl/cascabel/blob/main/civil/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/civil">Source ↗</a></div></details>
-<details id="csv"><summary><span><b>CSV</b> <code>shed/csv</code></span><span>Delimited text export</span><span class="Candidate">Candidate</span></summary>
+<details id="csv"><summary><span><b>CSV</b> <code>shed/csv</code></span><span>Delimited text export</span><span class="Locked">Locked</span></summary>
   <div class="info"><code>0.1.0 · cascabel_csv</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//csv:cascabel_csv</code></p><a href="https://github.com/jsl/cascabel/blob/main/csv/USAGE.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/csv">Source ↗</a></div></details>
 <details id="json"><summary><span><b>JSON</b> <code>shed/json</code></span><span>Parse and serialize JSON</span><span class="Locked">Locked</span></summary>
   <div class="info"><code>0.1.0 · cascabel_json</code><p>Dependencies — Standard library only</p><p>Bazel target <code>//json:cascabel_json</code></p><a href="https://github.com/jsl/cascabel/blob/main/json/README.md">Guide ↗</a> <a href="https://github.com/jsl/cascabel/tree/main/json">Source ↗</a></div></details>
@@ -87,7 +87,7 @@ shed="$CARGO_TARGET_DIR/debug/shed"
   --lockfile "$run/pack/Shed.lock" --stage-dir "$run/stage"
 "$shed" verify --manifest-path "$run/stage/Shed.toml" --root shed/money</pre>
 
-<p>Money passes this metadata check. Civil and CSV await contract review, so strict checks for those packages and their dependents will stop.</p>
+<p>Money and the CSV writer pass this metadata check. Civil awaits contract review, so strict checks for Civil, PDF and XLSX stop.</p>
 <h3>Run an invoice example</h3>
 <p>Use Money to calculate tax, split a bill and convert dollars to euros. For this and the web app you need x86-64 Linux, Bash, Python 3.11+, a C compiler and a bootstrapped Rattle compiler. Follow the <a href="https://cascabel.dev/building.html">build guide</a> and set <code>RATTLE_CHECKOUT</code> to the folder containing <code>build/rattle</code> and <code>library/</code>. Stay in the same checkout.</p>
 <pre class="cmd">export OUT="$(mktemp -d "$TMPDIR/money.XXXXXXXX")"
@@ -129,7 +129,7 @@ let amount = Money::&lt;USD&gt;::parse(b"19.99");</pre>
 <p>Plain <code>verify</code> checks package metadata. To build the staged sources, use the command below with a populated Bazel cache and a clean, pinned Rattle checkout. Run it only on trusted local inputs.</p>
 <pre class="cmd">"$shed" verify --bazel --locked --pack-dir "$run/pack" \
   --lockfile "$run/pack/Shed.lock" --allow-candidates --format json</pre>
-<p>The pilot builds all seven libraries. The report exercises four. CSV, JSON and WebSocket are build-only in this check. The flag permits local tests of Civil and CSV while their locks await review. Omit it to require reviewed locks. The resulting report is unsigned and grants no publication approval.</p>
+<p>The pilot builds all seven libraries. The report exercises four. CSV, JSON and WebSocket are build-only in this check. The flag permits local tests of Civil while its lock awaits review. Omit it to require reviewed locks. The resulting report is unsigned and grants no publication approval.</p>
 <p class="note"><b>Stuck?</b> Use a fresh staging directory for each run. For a missing Bazel repository, build the dependencies online first. If a lock differs, inspect the source and contract changes before regenerating anything.</p></section>
 <section id="checks"><h2>What the checks cover</h2>
 <p>A contract lock records the reviewed specifications for a package. Tests run examples. Proofs check code against those specifications. A library’s lock does not cover your app or all its dependencies. See <a href="https://cascabel.dev/guarantees.html">Cascabel’s guarantees</a> for the scope of verification.</p></section>
