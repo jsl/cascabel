@@ -876,19 +876,48 @@ fn render_pack_text(report: &PackReport) -> String {
     ));
     out.push_str("packages:\n");
     for (idx, pkg) in report.lock.packages.iter().enumerate() {
-        out.push_str(&format!(
-            "  {}. {} (crate={}, version={}, files={}, bytes={}, archive={}, sha256={}, contracts={}, approved={})\n",
-            idx + 1,
-            pkg.id,
-            pkg.crate_name,
-            pkg.version,
-            pkg.file_count,
-            pkg.archive_bytes,
-            pkg.archive,
-            pkg.archive_sha256,
-            pkg.contract_status,
-            pkg.contract_approved
-        ));
+        if report.lock.schema == 2 {
+            out.push_str(&format!(
+                "  {}. {} (version={}, crates={}, files={}, bytes={}, archive={}, sha256={}, contracts={}, approved={})\n",
+                idx + 1,
+                pkg.id,
+                pkg.version,
+                pkg.crates.len(),
+                pkg.file_count,
+                pkg.archive_bytes,
+                pkg.archive,
+                pkg.archive_sha256,
+                pkg.contract_status,
+                pkg.contract_approved
+            ));
+            for c in &pkg.crates {
+                out.push_str(&format!(
+                    "     - {}#{} (crate={}, export={}, kind={}, contracts={}, approved={}, evidence={})\n",
+                    pkg.id,
+                    c.name,
+                    c.crate_name,
+                    c.export,
+                    c.kind,
+                    c.contract_status,
+                    c.contract_approved,
+                    &c.evidence_key_sha256[..12]
+                ));
+            }
+        } else {
+            out.push_str(&format!(
+                "  {}. {} (crate={}, version={}, files={}, bytes={}, archive={}, sha256={}, contracts={}, approved={})\n",
+                idx + 1,
+                pkg.id,
+                pkg.crate_name,
+                pkg.version,
+                pkg.file_count,
+                pkg.archive_bytes,
+                pkg.archive,
+                pkg.archive_sha256,
+                pkg.contract_status,
+                pkg.contract_approved
+            ));
+        }
     }
     out
 }
@@ -925,18 +954,33 @@ fn render_lock_text(report: &LockReport) -> String {
     ));
     out.push_str("packages:\n");
     for (idx, pkg) in report.lock.packages.iter().enumerate() {
-        out.push_str(&format!(
-            "  {}. {} (crate={}, version={}, files={}, archive_sha256={}, tree_sha256={}, contracts={}, approved={})\n",
-            idx + 1,
-            pkg.id,
-            pkg.crate_name,
-            pkg.version,
-            pkg.file_count,
-            pkg.archive_sha256,
-            pkg.source_tree_sha256,
-            pkg.contract_status,
-            pkg.contract_approved
-        ));
+        if report.lock.schema == 2 {
+            out.push_str(&format!(
+                "  {}. {} (version={}, crates={}, files={}, archive_sha256={}, tree_sha256={}, contracts={}, approved={})\n",
+                idx + 1,
+                pkg.id,
+                pkg.version,
+                pkg.crates.len(),
+                pkg.file_count,
+                pkg.archive_sha256,
+                pkg.source_tree_sha256,
+                pkg.contract_status,
+                pkg.contract_approved
+            ));
+        } else {
+            out.push_str(&format!(
+                "  {}. {} (crate={}, version={}, files={}, archive_sha256={}, tree_sha256={}, contracts={}, approved={})\n",
+                idx + 1,
+                pkg.id,
+                pkg.crate_name,
+                pkg.version,
+                pkg.file_count,
+                pkg.archive_sha256,
+                pkg.source_tree_sha256,
+                pkg.contract_status,
+                pkg.contract_approved
+            ));
+        }
     }
     out
 }
@@ -980,22 +1024,36 @@ fn render_sync_text(report: &SyncReport) -> String {
     ));
     out.push_str("packages:\n");
     for (idx, pkg) in report.lock.packages.iter().enumerate() {
-        out.push_str(&format!(
-            "  {}. {} (crate={}, version={}, files={}, archive_sha256={}, contracts={}, approved={})\n",
-            idx + 1,
-            pkg.id,
-            pkg.crate_name,
-            pkg.version,
-            pkg.file_count,
-            pkg.archive_sha256,
-            pkg.contract_status,
-            pkg.contract_approved
-        ));
+        if report.lock.schema == 2 {
+            out.push_str(&format!(
+                "  {}. {} (version={}, crates={}, files={}, archive_sha256={}, contracts={}, approved={})\n",
+                idx + 1,
+                pkg.id,
+                pkg.version,
+                pkg.crates.len(),
+                pkg.file_count,
+                pkg.archive_sha256,
+                pkg.contract_status,
+                pkg.contract_approved
+            ));
+        } else {
+            out.push_str(&format!(
+                "  {}. {} (crate={}, version={}, files={}, archive_sha256={}, contracts={}, approved={})\n",
+                idx + 1,
+                pkg.id,
+                pkg.crate_name,
+                pkg.version,
+                pkg.file_count,
+                pkg.archive_sha256,
+                pkg.contract_status,
+                pkg.contract_approved
+            ));
+        }
     }
     out
 }
 
-fn locked_pkg_summary_toml(pkg: &LockedPackage) -> toml::Table {
+fn locked_pkg_summary_toml(pkg: &LockedPackage, schema: u64) -> toml::Table {
     let mut t = toml::Table::new();
     t.insert("id".to_string(), toml::Value::String(pkg.id.clone()));
     t.insert(
@@ -1038,11 +1096,54 @@ fn locked_pkg_summary_toml(pkg: &LockedPackage) -> toml::Table {
         "review_state".to_string(),
         toml::Value::String(pkg.review_state.clone()),
     );
+    if schema == 2 {
+        t.insert(
+            "crate_count".to_string(),
+            toml::Value::Integer(pkg.crates.len() as i64),
+        );
+        let crates_arr: Vec<toml::Value> = pkg
+            .crates
+            .iter()
+            .map(|c| {
+                let mut ct = toml::Table::new();
+                ct.insert("name".to_string(), toml::Value::String(c.name.clone()));
+                ct.insert(
+                    "crate_name".to_string(),
+                    toml::Value::String(c.crate_name.clone()),
+                );
+                ct.insert(
+                    "export".to_string(),
+                    toml::Value::String(c.export.as_str().to_string()),
+                );
+                ct.insert(
+                    "kind".to_string(),
+                    toml::Value::String(c.kind.as_str().to_string()),
+                );
+                ct.insert(
+                    "contract_status".to_string(),
+                    toml::Value::String(c.contract_status.as_str().to_string()),
+                );
+                ct.insert(
+                    "contract_approved".to_string(),
+                    toml::Value::Boolean(c.contract_approved),
+                );
+                ct.insert(
+                    "evidence_key_sha256".to_string(),
+                    toml::Value::String(c.evidence_key_sha256.clone()),
+                );
+                toml::Value::Table(ct)
+            })
+            .collect();
+        t.insert("crates".to_string(), toml::Value::Array(crates_arr));
+    }
     t
 }
 
 fn render_pack_toml(report: &PackReport) -> Result<String, ShedError> {
     let mut root = toml::Table::new();
+    if report.lock.schema == 2 {
+        root.insert("schema".to_string(), toml::Value::Integer(2));
+    }
     root.insert(
         "out_dir".to_string(),
         toml::Value::String(report.out_dir.clone()),
@@ -1087,7 +1188,7 @@ fn render_pack_toml(report: &PackReport) -> Result<String, ShedError> {
                 .lock
                 .packages
                 .iter()
-                .map(|p| toml::Value::Table(locked_pkg_summary_toml(p)))
+                .map(|p| toml::Value::Table(locked_pkg_summary_toml(p, report.lock.schema)))
                 .collect(),
         ),
     );
@@ -1098,6 +1199,9 @@ fn render_pack_toml(report: &PackReport) -> Result<String, ShedError> {
 
 fn render_lock_toml(report: &LockReport) -> Result<String, ShedError> {
     let mut root = toml::Table::new();
+    if report.lock.schema == 2 {
+        root.insert("schema".to_string(), toml::Value::Integer(2));
+    }
     root.insert(
         "pack_dir".to_string(),
         toml::Value::String(report.pack_dir.clone()),
@@ -1144,7 +1248,7 @@ fn render_lock_toml(report: &LockReport) -> Result<String, ShedError> {
                 .lock
                 .packages
                 .iter()
-                .map(|p| toml::Value::Table(locked_pkg_summary_toml(p)))
+                .map(|p| toml::Value::Table(locked_pkg_summary_toml(p, report.lock.schema)))
                 .collect(),
         ),
     );
@@ -1155,6 +1259,9 @@ fn render_lock_toml(report: &LockReport) -> Result<String, ShedError> {
 
 fn render_sync_toml(report: &SyncReport) -> Result<String, ShedError> {
     let mut root = toml::Table::new();
+    if report.lock.schema == 2 {
+        root.insert("schema".to_string(), toml::Value::Integer(2));
+    }
     root.insert(
         "mode".to_string(),
         toml::Value::String(report.mode.to_string()),
@@ -1218,7 +1325,7 @@ fn render_sync_toml(report: &SyncReport) -> Result<String, ShedError> {
                 .lock
                 .packages
                 .iter()
-                .map(|p| toml::Value::Table(locked_pkg_summary_toml(p)))
+                .map(|p| toml::Value::Table(locked_pkg_summary_toml(p, report.lock.schema)))
                 .collect(),
         ),
     );
@@ -1227,7 +1334,7 @@ fn render_sync_toml(report: &SyncReport) -> Result<String, ShedError> {
     })
 }
 
-fn push_locked_pkg_json(out: &mut String, pkg: &LockedPackage, indent: usize) {
+fn push_locked_pkg_json(out: &mut String, pkg: &LockedPackage, schema: u64, indent: usize) {
     let pad = " ".repeat(indent);
     let inner = " ".repeat(indent + 2);
     out.push_str(&format!("{}{{\n", pad));
@@ -1271,17 +1378,71 @@ fn push_locked_pkg_json(out: &mut String, pkg: &LockedPackage, indent: usize) {
         "{}\"contract_approved\": {},\n",
         inner, pkg.contract_approved
     ));
-    out.push_str(&format!(
-        "{}\"review_state\": {}\n",
-        inner,
-        json_quote(&pkg.review_state)
-    ));
+    if schema == 2 {
+        out.push_str(&format!(
+            "{}\"review_state\": {},\n",
+            inner,
+            json_quote(&pkg.review_state)
+        ));
+        out.push_str(&format!("{}\"crate_count\": {},\n", inner, pkg.crates.len()));
+        out.push_str(&format!("{}\"crates\": [\n", inner));
+        for (cidx, c) in pkg.crates.iter().enumerate() {
+            let cpad = " ".repeat(indent + 4);
+            let cinner = " ".repeat(indent + 6);
+            out.push_str(&format!("{}{{\n", cpad));
+            out.push_str(&format!("{}\"name\": {},\n", cinner, json_quote(&c.name)));
+            out.push_str(&format!(
+                "{}\"crate_name\": {},\n",
+                cinner,
+                json_quote(&c.crate_name)
+            ));
+            out.push_str(&format!(
+                "{}\"export\": {},\n",
+                cinner,
+                json_quote(c.export.as_str())
+            ));
+            out.push_str(&format!(
+                "{}\"kind\": {},\n",
+                cinner,
+                json_quote(c.kind.as_str())
+            ));
+            out.push_str(&format!(
+                "{}\"contract_status\": {},\n",
+                cinner,
+                json_quote(c.contract_status.as_str())
+            ));
+            out.push_str(&format!(
+                "{}\"contract_approved\": {},\n",
+                cinner, c.contract_approved
+            ));
+            out.push_str(&format!(
+                "{}\"evidence_key_sha256\": {}\n",
+                cinner,
+                json_quote(&c.evidence_key_sha256)
+            ));
+            out.push_str(&format!("{}}}", cpad));
+            if cidx + 1 < pkg.crates.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str(&format!("{}]\n", inner));
+    } else {
+        out.push_str(&format!(
+            "{}\"review_state\": {}\n",
+            inner,
+            json_quote(&pkg.review_state)
+        ));
+    }
     out.push_str(&format!("{}}}", pad));
 }
 
 fn render_pack_json(report: &PackReport) -> String {
     let mut out = String::new();
     out.push_str("{\n");
+    if report.lock.schema == 2 {
+        out.push_str("  \"schema\": 2,\n");
+    }
     out.push_str(&format!("  \"out_dir\": {},\n", json_quote(&report.out_dir)));
     out.push_str(&format!(
         "  \"lockfile_written\": {},\n",
@@ -1309,7 +1470,7 @@ fn render_pack_json(report: &PackReport) -> String {
     out.push_str(",\n");
     out.push_str("  \"packages\": [\n");
     for (idx, pkg) in report.lock.packages.iter().enumerate() {
-        push_locked_pkg_json(&mut out, pkg, 4);
+        push_locked_pkg_json(&mut out, pkg, report.lock.schema, 4);
         if idx + 1 < report.lock.packages.len() {
             out.push(',');
         }
@@ -1323,6 +1484,9 @@ fn render_pack_json(report: &PackReport) -> String {
 fn render_lock_json(report: &LockReport) -> String {
     let mut out = String::new();
     out.push_str("{\n");
+    if report.lock.schema == 2 {
+        out.push_str("  \"schema\": 2,\n");
+    }
     out.push_str(&format!(
         "  \"pack_dir\": {},\n",
         json_quote(&report.pack_dir)
@@ -1351,7 +1515,7 @@ fn render_lock_json(report: &LockReport) -> String {
     out.push_str(",\n");
     out.push_str("  \"packages\": [\n");
     for (idx, pkg) in report.lock.packages.iter().enumerate() {
-        push_locked_pkg_json(&mut out, pkg, 4);
+        push_locked_pkg_json(&mut out, pkg, report.lock.schema, 4);
         if idx + 1 < report.lock.packages.len() {
             out.push(',');
         }
@@ -1365,6 +1529,9 @@ fn render_lock_json(report: &LockReport) -> String {
 fn render_sync_json(report: &SyncReport) -> String {
     let mut out = String::new();
     out.push_str("{\n");
+    if report.lock.schema == 2 {
+        out.push_str("  \"schema\": 2,\n");
+    }
     out.push_str(&format!("  \"mode\": {},\n", json_quote(report.mode)));
     out.push_str(&format!(
         "  \"lockfile\": {},\n",
@@ -1415,7 +1582,7 @@ fn render_sync_json(report: &SyncReport) -> String {
     out.push_str(",\n");
     out.push_str("  \"packages\": [\n");
     for (idx, pkg) in report.lock.packages.iter().enumerate() {
-        push_locked_pkg_json(&mut out, pkg, 4);
+        push_locked_pkg_json(&mut out, pkg, report.lock.schema, 4);
         if idx + 1 < report.lock.packages.len() {
             out.push(',');
         }

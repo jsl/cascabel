@@ -9,6 +9,14 @@ enum Kind {
     Attribution,
 }
 
+pub(crate) fn is_legal_file(name: &str) -> bool {
+    !name.contains('/') && kind(name).is_some()
+}
+
+pub(crate) fn is_license_file(name: &str) -> bool {
+    !name.contains('/') && kind(name) == Some(Kind::License)
+}
+
 // Recognize ordinary names and dual-license layouts. Don't glob arbitrary
 // siblings such as license_check.sh or LICENSE.bak into a source archive.
 fn kind(name: &str) -> Option<Kind> {

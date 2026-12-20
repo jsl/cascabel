@@ -2472,19 +2472,21 @@ pub(crate) fn parse_archived_package_manifest(
     let table = parse_toml_table(content, manifest_display)?;
     reject_unknown_keys(
         &table,
-        &["schema", "package", "contracts", "dependencies"],
+        &["schema", "package", "crates", "contracts", "dependencies"],
         manifest_display,
         "root",
     )?;
     let schema = validate_schema_version(&table, manifest_display)?;
-    if schema != 1 {
-        return Err(ShedError::Refused {
-            command: "sync",
-            message: format!(
-                "archived manifest '{}' uses schema = {}; multi-crate archive replay is implemented in A5",
-                manifest_display, schema
-            ),
+    if table.contains_key("crates") && schema != 2 {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: "root".to_string(),
+            field: "crates".to_string(),
+            message: "[[crates]] requires schema = 2".to_string(),
         });
+    }
+    if table.contains_key("crates") {
+        return parse_archived_multi_crate_manifest(schema, &table, manifest_display);
     }
 
     let pkg_table = require_table(&table, "package", manifest_display, "root")?;
@@ -2574,67 +2576,533 @@ pub(crate) fn parse_archived_package_manifest(
     let contracts = match table.get("contracts") {
         Some(v) => {
             let ct_table = expect_table(v, "contracts", manifest_display, "root")?;
-            reject_unknown_keys(
-                ct_table,
-                &["lock", "status", "items"],
-                manifest_display,
-                "contracts",
-            )?;
-            let status_str = require_str(ct_table, "status", manifest_display, "contracts")?;
-            let status = ContractLockStatus::parse(status_str).ok_or_else(|| {
-                ShedError::InvalidFieldValue {
-                    path: manifest_display.to_string(),
-                    section: "contracts".to_string(),
-                    field: "status".to_string(),
-                    message: format!("unsupported contract status '{}'", status_str),
-                }
-            })?;
-            let lock = match ct_table.get("lock") {
-                Some(lv) => {
-                    let raw_lock = expect_str(lv, "lock", manifest_display, "contracts")?;
-                    let lock_segs = normalize_relative_path(
-                        &[],
-                        raw_lock,
-                        manifest_display,
-                        "contracts.lock",
-                        "package",
-                        false,
-                    )?;
-                    Some(segments_to_posix(&lock_segs))
-                }
-                None => None,
-            };
-            if status == ContractLockStatus::Locked && lock.is_none() {
-                return Err(ShedError::MissingField {
-                    path: manifest_display.to_string(),
-                    section: "contracts".to_string(),
-                    field: "lock".to_string(),
-                });
-            }
-            let items = match ct_table.get("items") {
-                Some(iv) => {
-                    let n = expect_int(iv, "items", manifest_display, "contracts")?;
-                    if n < 0 {
-                        return Err(ShedError::InvalidFieldValue {
-                            path: manifest_display.to_string(),
-                            section: "contracts".to_string(),
-                            field: "items".to_string(),
-                            message: "items must be non-negative".to_string(),
-                        });
-                    }
-                    Some(n as u64)
-                }
-                None => None,
-            };
-            Some(ContractsSpec {
-                lock,
-                status,
-                items,
-            })
+            Some(parse_archived_contracts(ct_table, manifest_display)?)
         }
         None => None,
     };
 
+    let dependencies = parse_archived_dependencies(&table, manifest_display)?;
+
+    let single_export = if kind == PackageKind::RattleBinary {
+        CrateExportPolicy::Private
+    } else {
+        CrateExportPolicy::Public
+    };
+    let single_external_deps = synthesize_single_crate_external_deps(&dependencies);
+    let single_crate = CrateSpec {
+        name: crate_name.to_string(),
+        crate_name: crate_name.to_string(),
+        export: single_export,
+        kind,
+        source_root: source_root.clone(),
+        bazel_target: bazel_target.to_string(),
+        rattle_std,
+        const_eval: false,
+        deps: Vec::new(),
+        external_deps: single_external_deps,
+        contracts: contracts.clone(),
+    };
+
+    Ok(PackageManifest {
+        schema,
+        id: id.to_string(),
+        crate_name: crate_name.to_string(),
+        version,
+        license: license.to_string(),
+        kind,
+        source_root,
+        bazel_target: bazel_target.to_string(),
+        rattle_std,
+        exclude: exclude_set.into_iter().collect(),
+        contracts,
+        dependencies,
+        multi_crate: false,
+        default_export: None,
+        crates: vec![single_crate],
+        rel_dir: String::new(),
+        abs_dir: PathBuf::new(),
+        manifest_rel_path: manifest_display.to_string(),
+        expanded: None,
+        legal_root: None,
+    })
+}
+
+fn parse_archived_multi_crate_manifest(
+    schema: u64,
+    table: &toml::Table,
+    manifest_display: &str,
+) -> Result<PackageManifest, ShedError> {
+    if table.contains_key("contracts") {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: "root".to_string(),
+            field: "contracts".to_string(),
+            message: "top-level [contracts] is not allowed when [[crates]] is present; declare [crates.contracts] per crate".to_string(),
+        });
+    }
+
+    let pkg_table = require_table(table, "package", manifest_display, "root")?;
+    for forbidden in ["crate_name", "kind", "source_root", "bazel_target", "rattle_std"] {
+        if pkg_table.contains_key(forbidden) {
+            return Err(ShedError::InvalidFieldValue {
+                path: manifest_display.to_string(),
+                section: "package".to_string(),
+                field: forbidden.to_string(),
+                message: format!(
+                    "package.{} is not allowed when [[crates]] is present; declare it on each [[crates]] entry",
+                    forbidden
+                ),
+            });
+        }
+    }
+    reject_unknown_keys(
+        pkg_table,
+        &["id", "version", "license", "exclude", "default_export"],
+        manifest_display,
+        "package",
+    )?;
+
+    let id = require_str(pkg_table, "id", manifest_display, "package")?;
+    validate_package_id(id, manifest_display)?;
+
+    let raw_version = require_str(pkg_table, "version", manifest_display, "package")?;
+    let version = Version::parse(raw_version, manifest_display)?;
+
+    let license = require_str(pkg_table, "license", manifest_display, "package")?;
+    if license.trim().is_empty() {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: "package".to_string(),
+            field: "license".to_string(),
+            message: "license must not be empty".to_string(),
+        });
+    }
+
+    let default_export = match pkg_table.get("default_export") {
+        Some(v) => {
+            let s = expect_str(v, "default_export", manifest_display, "package")?;
+            validate_local_crate_name(s, manifest_display, "package", "default_export")?;
+            Some(s.to_string())
+        }
+        None => None,
+    };
+
+    let mut exclude_set = BTreeSet::new();
+    let mut exclude_segs_list: Vec<Vec<String>> = Vec::new();
+    if let Some(exc_val) = pkg_table.get("exclude") {
+        let exc_arr = expect_array(exc_val, "exclude", manifest_display, "package")?;
+        for item in exc_arr {
+            let raw_exc = expect_str(item, "exclude", manifest_display, "package")?;
+            let exc_segs = normalize_relative_path(
+                &[],
+                raw_exc,
+                manifest_display,
+                "package.exclude",
+                "package",
+                false,
+            )?;
+            exclude_set.insert(segments_to_posix(&exc_segs));
+            exclude_segs_list.push(exc_segs);
+        }
+    }
+
+    let dependencies = parse_archived_dependencies(table, manifest_display)?;
+
+    let crates_arr = require_array(table, "crates", manifest_display, "root")?;
+    if crates_arr.is_empty() {
+        return Err(ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: "root".to_string(),
+            field: "crates".to_string(),
+            message: "[[crates]] must contain at least one crate entry".to_string(),
+        });
+    }
+
+    let mut crates = Vec::with_capacity(crates_arr.len());
+    let mut seen_local_names: BTreeSet<String> = BTreeSet::new();
+    let mut seen_crate_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_targets: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_locks: BTreeMap<String, String> = BTreeMap::new();
+    let mut source_roots_info: Vec<(String, String, Vec<String>)> = Vec::new();
+
+    for (idx, item) in crates_arr.iter().enumerate() {
+        let section = format!("crates[{}]", idx);
+        let ct_table = expect_table(item, &section, manifest_display, "root")?;
+        reject_unknown_keys(
+            ct_table,
+            &[
+                "name",
+                "crate_name",
+                "export",
+                "kind",
+                "source_root",
+                "bazel_target",
+                "rattle_std",
+                "const_eval",
+                "deps",
+                "external_deps",
+                "contracts",
+            ],
+            manifest_display,
+            &section,
+        )?;
+
+        let name = require_str(ct_table, "name", manifest_display, &section)?;
+        validate_local_crate_name(name, manifest_display, &section, "name")?;
+        if !seen_local_names.insert(name.to_string()) {
+            return Err(ShedError::DuplicateLocalCrateName {
+                path: manifest_display.to_string(),
+                name: name.to_string(),
+            });
+        }
+
+        let crate_name = require_str(ct_table, "crate_name", manifest_display, &section)?;
+        validate_crate_name(crate_name, manifest_display)?;
+        if let Some(first_local) = seen_crate_names.get(crate_name) {
+            return Err(ShedError::DuplicateCrateName {
+                crate_name: crate_name.to_string(),
+                first_id: format!("{}#{}", id, first_local),
+                second_id: format!("{}#{}", id, name),
+            });
+        }
+        seen_crate_names.insert(crate_name.to_string(), name.to_string());
+
+        let export = match ct_table.get("export") {
+            Some(v) => {
+                let s = expect_str(v, "export", manifest_display, &section)?;
+                CrateExportPolicy::parse(s).ok_or_else(|| ShedError::InvalidFieldValue {
+                    path: manifest_display.to_string(),
+                    section: section.clone(),
+                    field: "export".to_string(),
+                    message: format!(
+                        "unsupported export policy '{}' (expected 'public' or 'private')",
+                        s
+                    ),
+                })?
+            }
+            None => CrateExportPolicy::Private,
+        };
+
+        let kind_str = require_str(ct_table, "kind", manifest_display, &section)?;
+        let kind = PackageKind::parse(kind_str).ok_or_else(|| ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: section.clone(),
+            field: "kind".to_string(),
+            message: format!("unsupported crate kind '{}'", kind_str),
+        })?;
+        if kind == PackageKind::RattleBinary && export == CrateExportPolicy::Public {
+            return Err(ShedError::InvalidFieldValue {
+                path: manifest_display.to_string(),
+                section: section.clone(),
+                field: "export".to_string(),
+                message: format!(
+                    "rattle-binary crate '{}' cannot have export = \"public\"",
+                    name
+                ),
+            });
+        }
+
+        let raw_source_root = require_str(ct_table, "source_root", manifest_display, &section)?;
+        let field_label = format!("{}.source_root", section);
+        let source_segs = normalize_relative_path(
+            &[],
+            raw_source_root,
+            manifest_display,
+            &field_label,
+            "package",
+            false,
+        )?;
+        let source_root = segments_to_posix(&source_segs);
+        if is_path_excluded(&source_segs, &exclude_segs_list) {
+            return Err(ShedError::ExcludedRequiredFile {
+                package_id: id.to_string(),
+                field: "source_root",
+                path: source_root,
+            });
+        }
+        source_roots_info.push((name.to_string(), source_root.clone(), source_segs));
+
+        let bazel_target = require_str(ct_table, "bazel_target", manifest_display, &section)?;
+        validate_bazel_target(bazel_target, crate_name, manifest_display)?;
+        if let Some(first_local) = seen_targets.get(bazel_target) {
+            return Err(ShedError::DuplicateCrateTarget {
+                path: manifest_display.to_string(),
+                first_crate: first_local.clone(),
+                second_crate: name.to_string(),
+                target: bazel_target.to_string(),
+            });
+        }
+        seen_targets.insert(bazel_target.to_string(), name.to_string());
+
+        let rattle_std = match ct_table.get("rattle_std") {
+            Some(v) => expect_bool(v, "rattle_std", manifest_display, &section)?,
+            None => true,
+        };
+        let const_eval = match ct_table.get("const_eval") {
+            Some(v) => expect_bool(v, "const_eval", manifest_display, &section)?,
+            None => false,
+        };
+
+        let mut local_deps_set = BTreeSet::new();
+        if let Some(deps_val) = ct_table.get("deps") {
+            let deps_arr = expect_array(deps_val, "deps", manifest_display, &section)?;
+            for d in deps_arr {
+                let d_name = expect_str(d, "deps", manifest_display, &section)?;
+                validate_local_crate_name(d_name, manifest_display, &section, "deps")?;
+                if d_name == name {
+                    return Err(ShedError::CrateCycleDetected {
+                        cycle: vec![format!("{}#{}", id, name), format!("{}#{}", id, name)],
+                    });
+                }
+                if !local_deps_set.insert(d_name.to_string()) {
+                    return Err(ShedError::InvalidFieldValue {
+                        path: manifest_display.to_string(),
+                        section: section.clone(),
+                        field: "deps".to_string(),
+                        message: format!("duplicate local crate dependency '{}'", d_name),
+                    });
+                }
+            }
+        }
+
+        let mut ext_deps_set = BTreeSet::new();
+        if let Some(ext_val) = ct_table.get("external_deps") {
+            let ext_arr = expect_array(ext_val, "external_deps", manifest_display, &section)?;
+            for e in ext_arr {
+                let raw_ref = expect_str(e, "external_deps", manifest_display, &section)?;
+                let parsed_ref =
+                    parse_external_crate_ref(raw_ref, manifest_display, &section, "external_deps")?;
+                if !dependencies.contains_key(&parsed_ref.package_id) {
+                    return Err(ShedError::UndeclaredExternalDependency {
+                        package_id: id.to_string(),
+                        crate_name: name.to_string(),
+                        external_package: parsed_ref.package_id,
+                    });
+                }
+                if !ext_deps_set.insert(parsed_ref.clone()) {
+                    return Err(ShedError::InvalidFieldValue {
+                        path: manifest_display.to_string(),
+                        section: section.clone(),
+                        field: "external_deps".to_string(),
+                        message: format!("duplicate external crate dependency '{}'", parsed_ref),
+                    });
+                }
+            }
+        }
+
+        let contracts = match ct_table.get("contracts") {
+            Some(v) => {
+                let sub = expect_table(v, "contracts", manifest_display, &section)?;
+                let parsed = parse_archived_contracts(sub, manifest_display)?;
+                if let Some(ref lock_rel) = parsed.lock {
+                    let lock_segs: Vec<String> =
+                        lock_rel.split('/').map(|s| s.to_string()).collect();
+                    if is_path_excluded(&lock_segs, &exclude_segs_list) {
+                        return Err(ShedError::ExcludedRequiredFile {
+                            package_id: id.to_string(),
+                            field: "contracts.lock",
+                            path: lock_rel.clone(),
+                        });
+                    }
+                    if let Some(prev_crate) = seen_locks.get(lock_rel) {
+                        return Err(ShedError::InvalidFieldValue {
+                            path: manifest_display.to_string(),
+                            section: section.clone(),
+                            field: "contracts.lock".to_string(),
+                            message: format!(
+                                "contract lock '{}' cannot be shared between crate '{}' and crate '{}'",
+                                lock_rel, prev_crate, name
+                            ),
+                        });
+                    }
+                    seen_locks.insert(lock_rel.clone(), name.to_string());
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
+
+        crates.push(CrateSpec {
+            name: name.to_string(),
+            crate_name: crate_name.to_string(),
+            export,
+            kind,
+            source_root,
+            bazel_target: bazel_target.to_string(),
+            rattle_std,
+            const_eval,
+            deps: local_deps_set.into_iter().collect(),
+            external_deps: ext_deps_set.into_iter().collect(),
+            contracts,
+        });
+    }
+
+    for i in 0..source_roots_info.len() {
+        let (name_a, root_a, segs_a) = &source_roots_info[i];
+        let parent_a = &segs_a[..segs_a.len().saturating_sub(1)];
+        for (name_b, root_b, segs_b) in &source_roots_info[i + 1..] {
+            let parent_b = &segs_b[..segs_b.len().saturating_sub(1)];
+            if segs_a == segs_b
+                || parent_a.starts_with(parent_b)
+                || parent_b.starts_with(parent_a)
+            {
+                return Err(ShedError::OverlappingCrateRoots {
+                    path: manifest_display.to_string(),
+                    first_crate: name_a.clone(),
+                    first_root: root_a.clone(),
+                    second_crate: name_b.clone(),
+                    second_root: root_b.clone(),
+                });
+            }
+        }
+    }
+
+    for krate in &crates {
+        for dep in &krate.deps {
+            if !seen_local_names.contains(dep) {
+                return Err(ShedError::MissingLocalCrateDependency {
+                    package_id: id.to_string(),
+                    crate_name: krate.name.clone(),
+                    dependency: dep.clone(),
+                });
+            }
+        }
+    }
+
+    if let Some(ref def_exp) = default_export {
+        match crates.iter().find(|c| c.name == *def_exp) {
+            Some(c) if c.export == CrateExportPolicy::Public => {}
+            Some(_) => {
+                return Err(ShedError::InvalidFieldValue {
+                    path: manifest_display.to_string(),
+                    section: "package".to_string(),
+                    field: "default_export".to_string(),
+                    message: format!(
+                        "default_export '{}' must refer to a crate with export = \"public\"",
+                        def_exp
+                    ),
+                });
+            }
+            None => {
+                return Err(ShedError::InvalidFieldValue {
+                    path: manifest_display.to_string(),
+                    section: "package".to_string(),
+                    field: "default_export".to_string(),
+                    message: format!(
+                        "default_export '{}' does not match any crate in [[crates]]",
+                        def_exp
+                    ),
+                });
+            }
+        }
+    }
+
+    detect_local_crate_cycle(id, &crates)?;
+
+    let primary = default_export
+        .as_deref()
+        .and_then(|d| crates.iter().find(|c| c.name == d))
+        .or_else(|| {
+            crates
+                .iter()
+                .filter(|c| c.export == CrateExportPolicy::Public)
+                .min_by(|a, b| a.name.cmp(&b.name))
+        })
+        .or_else(|| crates.iter().min_by(|a, b| a.name.cmp(&b.name)))
+        .expect("crates is non-empty")
+        .clone();
+
+    Ok(PackageManifest {
+        schema,
+        id: id.to_string(),
+        crate_name: primary.crate_name,
+        version,
+        license: license.to_string(),
+        kind: primary.kind,
+        source_root: primary.source_root,
+        bazel_target: primary.bazel_target,
+        rattle_std: primary.rattle_std,
+        exclude: exclude_set.into_iter().collect(),
+        contracts: primary.contracts,
+        dependencies,
+        multi_crate: true,
+        default_export,
+        crates,
+        rel_dir: String::new(),
+        abs_dir: PathBuf::new(),
+        manifest_rel_path: manifest_display.to_string(),
+        expanded: None,
+        legal_root: None,
+    })
+}
+
+fn parse_archived_contracts(
+    ct_table: &toml::Table,
+    manifest_display: &str,
+) -> Result<ContractsSpec, ShedError> {
+    reject_unknown_keys(
+        ct_table,
+        &["lock", "status", "items"],
+        manifest_display,
+        "contracts",
+    )?;
+    let status_str = require_str(ct_table, "status", manifest_display, "contracts")?;
+    let status = ContractLockStatus::parse(status_str).ok_or_else(|| {
+        ShedError::InvalidFieldValue {
+            path: manifest_display.to_string(),
+            section: "contracts".to_string(),
+            field: "status".to_string(),
+            message: format!("unsupported contract status '{}'", status_str),
+        }
+    })?;
+    let lock = match ct_table.get("lock") {
+        Some(lv) => {
+            let raw_lock = expect_str(lv, "lock", manifest_display, "contracts")?;
+            let lock_segs = normalize_relative_path(
+                &[],
+                raw_lock,
+                manifest_display,
+                "contracts.lock",
+                "package",
+                false,
+            )?;
+            Some(segments_to_posix(&lock_segs))
+        }
+        None => None,
+    };
+    if status == ContractLockStatus::Locked && lock.is_none() {
+        return Err(ShedError::MissingField {
+            path: manifest_display.to_string(),
+            section: "contracts".to_string(),
+            field: "lock".to_string(),
+        });
+    }
+    let items = match ct_table.get("items") {
+        Some(iv) => {
+            let n = expect_int(iv, "items", manifest_display, "contracts")?;
+            if n < 0 {
+                return Err(ShedError::InvalidFieldValue {
+                    path: manifest_display.to_string(),
+                    section: "contracts".to_string(),
+                    field: "items".to_string(),
+                    message: "items must be non-negative".to_string(),
+                });
+            }
+            Some(n as u64)
+        }
+        None => None,
+    };
+    Ok(ContractsSpec {
+        lock,
+        status,
+        items,
+    })
+}
+
+fn parse_archived_dependencies(
+    table: &toml::Table,
+    manifest_display: &str,
+) -> Result<BTreeMap<String, DependencySpec>, ShedError> {
     let mut dependencies = BTreeMap::new();
     if let Some(v) = table.get("dependencies") {
         let deps_table = expect_table(v, "dependencies", manifest_display, "root")?;
@@ -2728,49 +3196,7 @@ pub(crate) fn parse_archived_package_manifest(
             );
         }
     }
-
-    let single_export = if kind == PackageKind::RattleBinary {
-        CrateExportPolicy::Private
-    } else {
-        CrateExportPolicy::Public
-    };
-    let single_external_deps = synthesize_single_crate_external_deps(&dependencies);
-    let single_crate = CrateSpec {
-        name: crate_name.to_string(),
-        crate_name: crate_name.to_string(),
-        export: single_export,
-        kind,
-        source_root: source_root.clone(),
-        bazel_target: bazel_target.to_string(),
-        rattle_std,
-        const_eval: false,
-        deps: Vec::new(),
-        external_deps: single_external_deps,
-        contracts: contracts.clone(),
-    };
-
-    Ok(PackageManifest {
-        schema,
-        id: id.to_string(),
-        crate_name: crate_name.to_string(),
-        version,
-        license: license.to_string(),
-        kind,
-        source_root,
-        bazel_target: bazel_target.to_string(),
-        rattle_std,
-        exclude: exclude_set.into_iter().collect(),
-        contracts,
-        dependencies,
-        multi_crate: false,
-        default_export: None,
-        crates: vec![single_crate],
-        rel_dir: String::new(),
-        abs_dir: PathBuf::new(),
-        manifest_rel_path: manifest_display.to_string(),
-        expanded: None,
-        legal_root: None,
-    })
+    Ok(dependencies)
 }
 
 pub(crate) fn validate_bazel_target(

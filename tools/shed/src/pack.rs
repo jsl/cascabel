@@ -6,7 +6,7 @@
 //! - Explicitly preserves unapproved contract status (e.g. `shed/civil` stays
 //!   `candidate-unreviewed` with `contract_approved = false`).
 
-mod legal;
+pub(crate) mod legal;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,15 +14,18 @@ use std::path::{Component, Path};
 
 use crate::archive::{build_canonical_tar, parse_canonical_tar};
 use crate::error::ShedError;
-use crate::graph::resolve_plan;
+use crate::graph::{resolve_plan, PlannedCrate};
 use crate::lockfile::{
-    compute_source_tree_sha256, expected_review_state, parse_source_lock_toml,
-    render_source_lock_toml, LockPolicySnapshot, LockToolchain, LockedFileEntry, LockedPackage,
-    SourceLock, LOCK_KIND, LOCK_SCHEMA_VERSION,
+    compute_crate_evidence_key_sha256, compute_crate_tree_sha256, compute_source_tree_sha256,
+    crate_source_and_base_dir, expected_package_contract_status, expected_review_state,
+    file_belongs_to_crate, parse_source_lock_toml, render_source_lock_toml,
+    select_primary_locked_crate, LockPolicySnapshot, LockToolchain, LockedCrate, LockedFileEntry,
+    LockedLegalFile, LockedPackage, SourceLock, LOCK_KIND, LOCK_SCHEMA_VERSION,
+    LOCK_SCHEMA_VERSION_V2,
 };
 use crate::manifest::{
     is_valid_bazel_version, is_valid_commit_sha, parse_archived_package_manifest,
-    ContractLockStatus, LoadedWorkspace, PackageKind, PackageManifest,
+    ContractLockStatus, CrateExportPolicy, LoadedWorkspace, PackageKind, PackageManifest,
 };
 use crate::paths::{check_symlink_containment, normalize_relative_path, segments_to_posix};
 use crate::sha256::sha256_hex;
@@ -308,18 +311,35 @@ pub fn sync_locked(
     let unapproved_packages = lock.unapproved_packages();
     if require_approved_contracts {
         if let Some(first_unapproved) = unapproved_packages.first() {
-            let status = lock
-                .packages
-                .iter()
-                .find(|p| p.id == *first_unapproved)
+            let pkg_opt = lock.packages.iter().find(|p| p.id == *first_unapproved);
+            let status = pkg_opt
                 .map(|p| p.contract_status)
                 .unwrap_or(ContractLockStatus::None);
-            return Err(ShedError::MissingRequiredContractLock {
-                package_id: first_unapproved.clone(),
-                reason: format!(
+            let reason = if lock.schema == LOCK_SCHEMA_VERSION_V2 {
+                let bad_crates = pkg_opt
+                    .map(|p| p.unapproved_crates())
+                    .unwrap_or_default();
+                if bad_crates.is_empty() {
+                    format!(
+                        "contract status is '{}' (unapproved; refusing locked sync under --require-approved-contracts)",
+                        status
+                    )
+                } else {
+                    format!(
+                        "contract status is '{}' (unapproved crates: {}; refusing locked sync under --require-approved-contracts)",
+                        status,
+                        bad_crates.join(", ")
+                    )
+                }
+            } else {
+                format!(
                     "contract status is '{}' (unapproved; refusing locked sync under --require-approved-contracts)",
                     status
-                ),
+                )
+            };
+            return Err(ShedError::MissingRequiredContractLock {
+                package_id: first_unapproved.clone(),
+                reason,
             });
         }
     }
@@ -340,15 +360,13 @@ pub fn sync_locked(
     })?;
 
     // Verify every locked package archive offline.
-    let locked_versions: BTreeMap<&str, &crate::manifest::Version> = lock
-        .packages
-        .iter()
-        .map(|p| (p.id.as_str(), &p.version))
-        .collect();
+    let locked_pkgs_by_id: BTreeMap<&str, &LockedPackage> =
+        lock.packages.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut verified_trees: Vec<(&LockedPackage, BTreeMap<String, Vec<u8>>)> =
         Vec::with_capacity(lock.packages.len());
     for pkg in &lock.packages {
-        let entries = verify_archive_against_lock_entry(&canon_pack, pkg, &locked_versions)?;
+        let entries =
+            verify_archive_against_lock_entry(&canon_pack, lock.schema, pkg, &locked_pkgs_by_id)?;
         verified_trees.push((pkg, entries));
     }
 
@@ -447,37 +465,59 @@ fn build_workspace_bundle(
 ) -> Result<BuiltWorkspaceBundle, ShedError> {
     let (plan, resolved_pkgs) = resolve_plan(ws, requested_roots)?;
 
+    let needs_v2 = resolved_pkgs.values().any(|p| {
+        p.is_multi_crate()
+            || p.schema != 1
+            || p.dependencies.values().any(|d| !d.exports.is_empty())
+    });
+    let lock_schema = if needs_v2 {
+        LOCK_SCHEMA_VERSION_V2
+    } else {
+        LOCK_SCHEMA_VERSION
+    };
+    let lock_toolchain = LockToolchain {
+        rattle_commit: plan.toolchain.rattle_commit,
+        bazel_version: plan.toolchain.bazel_version,
+    };
+
+    let planned_crates_by_key: BTreeMap<(&str, &str), &PlannedCrate> = plan
+        .crates
+        .iter()
+        .map(|c| ((c.package_id.as_str(), c.name.as_str()), c))
+        .collect();
+
     let mut archives = Vec::with_capacity(plan.packages.len());
     let mut locked_packages = Vec::with_capacity(plan.packages.len());
 
     for planned in &plan.packages {
         let pkg = &resolved_pkgs[&planned.id];
-        if pkg.is_multi_crate() || pkg.schema != 1 {
-            return Err(ShedError::Refused {
-                command: "pack",
-                message: format!(
-                    "multi-crate / schema = 2 packing is implemented in A5; package '{}' uses schema = {}",
-                    pkg.id, pkg.schema
-                ),
-            });
-        }
-        if !ws.policy.allowed_kinds.contains(&pkg.kind) {
-            return Err(ShedError::PolicyViolation {
-                package_id: pkg.id.clone(),
-                message: format!(
-                    "package kind '{}' is disallowed by consuming workspace policy",
-                    pkg.kind
-                ),
-            });
+        for krate in &pkg.crates {
+            if !ws.policy.allowed_kinds.contains(&krate.kind) {
+                let label = pkg.crate_owner_label(krate);
+                let subject = if pkg.is_multi_crate() {
+                    "crate"
+                } else {
+                    "package"
+                };
+                return Err(ShedError::PolicyViolation {
+                    package_id: label,
+                    message: format!(
+                        "{} kind '{}' is disallowed by consuming workspace policy",
+                        subject, krate.kind
+                    ),
+                });
+            }
         }
 
         let entries = collect_package_sources(pkg)?;
-        let archive_rel = canonical_archive_rel_path(&pkg.id, &pkg.crate_name, &pkg.version.to_string());
+        let archive_rel =
+            canonical_archive_rel_path(&pkg.id, &pkg.crate_name, &pkg.version.to_string());
         let tar_bytes = build_canonical_tar(&entries, &archive_rel)?;
         let archive_sha256 = sha256_hex(&tar_bytes);
         let archive_bytes = tar_bytes.len() as u64;
 
         let mut files = Vec::with_capacity(entries.len());
+        let mut file_digests: BTreeMap<&str, &str> = BTreeMap::new();
         let mut manifest_sha256 = None;
         let mut contract_lock_sha256 = None;
 
@@ -486,11 +526,13 @@ fn build_workspace_bundle(
             if rel_path == "Shed.toml" {
                 manifest_sha256 = Some(digest.clone());
             }
-            if let Some(ref ct) = pkg.contracts {
-                if ct.status == ContractLockStatus::Locked
-                    && ct.lock.as_deref() == Some(rel_path.as_str())
-                {
-                    contract_lock_sha256 = Some(digest.clone());
+            if !pkg.is_multi_crate() {
+                if let Some(ref ct) = pkg.contracts {
+                    if ct.status == ContractLockStatus::Locked
+                        && ct.lock.as_deref() == Some(rel_path.as_str())
+                    {
+                        contract_lock_sha256 = Some(digest.clone());
+                    }
                 }
             }
             files.push(LockedFileEntry {
@@ -499,6 +541,9 @@ fn build_workspace_bundle(
                 sha256: digest,
             });
         }
+        for f in &files {
+            file_digests.insert(f.path.as_str(), f.sha256.as_str());
+        }
 
         let source_tree_sha256 = compute_source_tree_sha256(&files);
         let manifest_sha256 = manifest_sha256.ok_or_else(|| ShedError::Io {
@@ -506,38 +551,150 @@ fn build_workspace_bundle(
             message: "Shed.toml missing from collected source set".to_string(),
         })?;
 
-        let (contract_status, contract_lock, contract_items) = match &pkg.contracts {
-            Some(ct) => (ct.status, ct.lock.clone(), ct.items),
-            None => (ContractLockStatus::None, None, None),
-        };
-        let contract_approved = contract_status == ContractLockStatus::Locked;
-        let review_state = expected_review_state(contract_status).to_string();
+        let locked = if lock_schema == LOCK_SCHEMA_VERSION_V2 {
+            let legal_files: Vec<LockedLegalFile> = files
+                .iter()
+                .filter(|f| legal::is_legal_file(&f.path))
+                .map(|f| LockedLegalFile {
+                    path: f.path.clone(),
+                    sha256: f.sha256.clone(),
+                })
+                .collect();
 
-        let locked = LockedPackage {
-            id: pkg.id.clone(),
-            crate_name: pkg.crate_name.clone(),
-            version: pkg.version.clone(),
-            license: pkg.license.clone(),
-            kind: pkg.kind,
-            source: planned.source.clone(),
-            source_root: pkg.source_root.clone(),
-            bazel_target: pkg.bazel_target.clone(),
-            rattle_std: pkg.rattle_std,
-            dependencies: planned.dependencies.clone(),
-            exclude: pkg.exclude.clone(),
-            archive: archive_rel,
-            archive_sha256,
-            archive_bytes,
-            source_tree_sha256,
-            manifest_sha256,
-            file_count: files.len() as u64,
-            contract_status,
-            contract_approved,
-            review_state,
-            contract_lock,
-            contract_lock_sha256,
-            contract_items,
-            files,
+            let mut sorted_crates: Vec<&_> = pkg.crates.iter().collect();
+            sorted_crates.sort_by(|a, b| a.name.cmp(&b.name));
+
+            let mut locked_crates = Vec::with_capacity(sorted_crates.len());
+            for krate in sorted_crates {
+                let pc = planned_crates_by_key[&(pkg.id.as_str(), krate.name.as_str())];
+                let (ct_status, ct_lock, ct_items) = match &krate.contracts {
+                    Some(ct) => (ct.status, ct.lock.clone(), ct.items),
+                    None => (ContractLockStatus::None, None, None),
+                };
+                let ct_approved = ct_status == ContractLockStatus::Locked;
+                let ct_lock_sha = if ct_approved {
+                    ct_lock
+                        .as_deref()
+                        .and_then(|p| file_digests.get(p).copied())
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                };
+                let crate_tree_sha256 =
+                    compute_crate_tree_sha256(&files, &krate.source_root, ct_lock.as_deref());
+                let mut deps = krate.deps.clone();
+                deps.sort();
+                let mut external_deps = pc.external_deps.clone();
+                external_deps.sort();
+                let evidence_key_sha256 = compute_crate_evidence_key_sha256(
+                    &crate_tree_sha256,
+                    &krate.name,
+                    &krate.crate_name,
+                    krate.export,
+                    krate.kind,
+                    krate.rattle_std,
+                    krate.const_eval,
+                    ct_lock_sha.as_deref(),
+                    &deps,
+                    &external_deps,
+                    &legal_files,
+                    &lock_toolchain,
+                );
+                locked_crates.push(LockedCrate {
+                    name: krate.name.clone(),
+                    crate_name: krate.crate_name.clone(),
+                    export: krate.export,
+                    kind: krate.kind,
+                    source_root: krate.source_root.clone(),
+                    bazel_target: krate.bazel_target.clone(),
+                    rattle_std: krate.rattle_std,
+                    const_eval: krate.const_eval,
+                    deps,
+                    external_deps,
+                    crate_tree_sha256,
+                    contract_status: ct_status,
+                    contract_approved: ct_approved,
+                    contract_lock: ct_lock,
+                    contract_lock_sha256: ct_lock_sha,
+                    contract_items: ct_items,
+                    evidence_key_sha256,
+                });
+            }
+
+            let pkg_contract_status = expected_package_contract_status(&locked_crates);
+            let pkg_contract_approved = pkg_contract_status == ContractLockStatus::Locked;
+            let review_state = expected_review_state(pkg_contract_status).to_string();
+            let primary =
+                select_primary_locked_crate(pkg.default_export.as_deref(), &locked_crates).clone();
+
+            LockedPackage {
+                id: pkg.id.clone(),
+                crate_name: primary.crate_name,
+                version: pkg.version.clone(),
+                license: pkg.license.clone(),
+                manifest_schema: pkg.schema,
+                default_export: pkg.default_export.clone(),
+                kind: primary.kind,
+                source: planned.source.clone(),
+                source_root: primary.source_root,
+                bazel_target: primary.bazel_target,
+                rattle_std: primary.rattle_std,
+                dependencies: planned.dependencies.clone(),
+                exclude: pkg.exclude.clone(),
+                archive: archive_rel,
+                archive_sha256,
+                archive_bytes,
+                source_tree_sha256,
+                manifest_sha256,
+                file_count: files.len() as u64,
+                legal_files,
+                contract_status: pkg_contract_status,
+                contract_approved: pkg_contract_approved,
+                review_state,
+                contract_lock: primary.contract_lock,
+                contract_lock_sha256: primary.contract_lock_sha256,
+                contract_items: primary.contract_items,
+                files,
+                crates: locked_crates,
+            }
+        } else {
+            let (contract_status, contract_lock, contract_items) = match &pkg.contracts {
+                Some(ct) => (ct.status, ct.lock.clone(), ct.items),
+                None => (ContractLockStatus::None, None, None),
+            };
+            let contract_approved = contract_status == ContractLockStatus::Locked;
+            let review_state = expected_review_state(contract_status).to_string();
+
+            LockedPackage {
+                id: pkg.id.clone(),
+                crate_name: pkg.crate_name.clone(),
+                version: pkg.version.clone(),
+                license: pkg.license.clone(),
+                manifest_schema: 1,
+                default_export: None,
+                kind: pkg.kind,
+                source: planned.source.clone(),
+                source_root: pkg.source_root.clone(),
+                bazel_target: pkg.bazel_target.clone(),
+                rattle_std: pkg.rattle_std,
+                dependencies: planned.dependencies.clone(),
+                exclude: pkg.exclude.clone(),
+                archive: archive_rel,
+                archive_sha256,
+                archive_bytes,
+                source_tree_sha256,
+                manifest_sha256,
+                file_count: files.len() as u64,
+                legal_files: Vec::new(),
+                contract_status,
+                contract_approved,
+                review_state,
+                contract_lock,
+                contract_lock_sha256,
+                contract_items,
+                files,
+                crates: Vec::new(),
+            }
         };
 
         locked_packages.push(locked.clone());
@@ -549,16 +706,13 @@ fn build_workspace_bundle(
     }
 
     let lock = SourceLock {
-        schema: LOCK_SCHEMA_VERSION,
+        schema: lock_schema,
         kind: LOCK_KIND.to_string(),
         authorizes_publish: false,
         claims_verified: false,
         signed: false,
         roots: plan.roots,
-        toolchain: LockToolchain {
-            rattle_commit: plan.toolchain.rattle_commit,
-            bazel_version: plan.toolchain.bazel_version,
-        },
+        toolchain: lock_toolchain,
         policy_snapshot: LockPolicySnapshot {
             require_contract_locks: ws.policy.require_contract_locks,
             allow_package_axioms: ws.policy.allow_package_axioms,
@@ -586,6 +740,9 @@ fn build_workspace_bundle(
 pub fn collect_package_sources(
     pkg: &PackageManifest,
 ) -> Result<BTreeMap<String, Vec<u8>>, ShedError> {
+    if pkg.is_multi_crate() {
+        return collect_multi_crate_package_sources(pkg);
+    }
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
     if is_path_excluded("Shed.toml", &pkg.exclude) {
@@ -802,6 +959,398 @@ pub fn collect_package_sources(
     Ok(files)
 }
 
+fn collect_multi_crate_package_sources(
+    pkg: &PackageManifest,
+) -> Result<BTreeMap<String, Vec<u8>>, ShedError> {
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+    if is_path_excluded("Shed.toml", &pkg.exclude) {
+        return Err(ShedError::ExcludedRequiredFile {
+            package_id: pkg.id.clone(),
+            field: "manifest",
+            path: "Shed.toml".to_string(),
+        });
+    }
+
+    // Double-check pairwise non-overlapping crate base directories and source roots.
+    for i in 0..pkg.crates.len() {
+        let a = &pkg.crates[i];
+        let (_, base_a) = crate_source_and_base_dir(&a.source_root);
+        for b in &pkg.crates[i + 1..] {
+            let (_, base_b) = crate_source_and_base_dir(&b.source_root);
+            let overlaps = base_a == base_b
+                || base_a.is_empty()
+                || base_b.is_empty()
+                || base_a
+                    .strip_prefix(&base_b)
+                    .map(|r| r.starts_with('/'))
+                    .unwrap_or(false)
+                || base_b
+                    .strip_prefix(&base_a)
+                    .map(|r| r.starts_with('/'))
+                    .unwrap_or(false);
+            if overlaps {
+                return Err(ShedError::OverlappingCrateRoots {
+                    path: pkg.manifest_rel_path.clone(),
+                    first_crate: a.name.clone(),
+                    first_root: a.source_root.clone(),
+                    second_crate: b.name.clone(),
+                    second_root: b.source_root.clone(),
+                });
+            }
+        }
+    }
+
+    // 1. Shed.toml
+    let manifest_bytes = match &pkg.expanded {
+        Some(bytes) => bytes.clone(),
+        None => read_regular_no_symlink(&pkg.abs_dir, "Shed.toml", &pkg.id)?,
+    };
+    let manifest_bytes = if pkg.rel_dir.is_empty() || pkg.expanded.is_some() {
+        let mut table: toml::Table = toml::from_slice(&manifest_bytes).map_err(|err| {
+            ShedError::Serialize {
+                message: err.to_string(),
+            }
+        })?;
+        for key in ["workspace", "toolchain", "policy", "registries"] {
+            table.remove(key);
+        }
+        toml::to_string(&table)
+            .map_err(|err| ShedError::Serialize {
+                message: err.to_string(),
+            })?
+            .into_bytes()
+    } else {
+        manifest_bytes
+    };
+    files.insert("Shed.toml".to_string(), manifest_bytes);
+
+    // 2. Collect every declared crate (including unused private helpers!).
+    for krate in &pkg.crates {
+        let label = pkg.crate_owner_label(krate);
+        if is_path_excluded(&krate.source_root, &pkg.exclude) {
+            return Err(ShedError::ExcludedRequiredFile {
+                package_id: label,
+                field: "source_root",
+                path: krate.source_root.clone(),
+            });
+        }
+
+        // Contract lock validation for this crate.
+        if let Some(ref ct) = krate.contracts {
+            match ct.status {
+                ContractLockStatus::Locked => {
+                    let lock_rel = ct.lock.as_deref().ok_or_else(|| {
+                        ShedError::MissingRequiredContractLock {
+                            package_id: label.clone(),
+                            reason: "contracts.status is 'locked' without a lock file path"
+                                .to_string(),
+                        }
+                    })?;
+                    if is_path_excluded(lock_rel, &pkg.exclude) {
+                        return Err(ShedError::ExcludedRequiredFile {
+                            package_id: label,
+                            field: "contracts.lock",
+                            path: lock_rel.to_string(),
+                        });
+                    }
+                    let lock_abs = pkg.abs_dir.join(lock_rel);
+                    if !lock_abs.exists() {
+                        return Err(ShedError::MissingRequiredContractLock {
+                            package_id: label,
+                            reason: format!("declared contract lock '{}' does not exist", lock_rel),
+                        });
+                    }
+                    let lock_bytes = read_regular_no_symlink(&pkg.abs_dir, lock_rel, &label)?;
+                    let lock_str = std::str::from_utf8(&lock_bytes).map_err(|_| {
+                        ShedError::InvalidContractLock {
+                            package_id: label.clone(),
+                            lock_path: lock_rel.to_string(),
+                            message: "contract lock is not valid UTF-8".to_string(),
+                        }
+                    })?;
+                    let _ = parse_and_check_contracts_lock_content(
+                        lock_str,
+                        &label,
+                        &krate.crate_name,
+                        lock_rel,
+                        ct.items,
+                    )?;
+                    files.insert(lock_rel.to_string(), lock_bytes);
+                }
+                ContractLockStatus::CandidateUnreviewed | ContractLockStatus::None => {
+                    if let Some(ref lock_rel) = ct.lock {
+                        let lock_abs = pkg.abs_dir.join(lock_rel);
+                        if fs::symlink_metadata(&lock_abs).is_ok() {
+                            return Err(ShedError::UnexpectedSourceFile {
+                                package_id: label,
+                                path: lock_rel.clone(),
+                                reason: format!(
+                                    "contract lock file '{}' exists on disk while manifest contracts.status is '{}' (drift/ambiguity)",
+                                    lock_rel, ct.status
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Source root existence and type checks.
+        let sr_abs = pkg.abs_dir.join(&krate.source_root);
+        if !sr_abs.exists() {
+            return Err(ShedError::MissingSourceRoot {
+                package_id: label,
+                source_root: krate.source_root.clone(),
+            });
+        }
+        if !krate.source_root.ends_with(".rt") {
+            return Err(ShedError::UnexpectedSourceFile {
+                package_id: label,
+                path: krate.source_root.clone(),
+                reason: "source_root must be a '.rt' Rattle source file".to_string(),
+            });
+        }
+        let _ = read_regular_no_symlink(&pkg.abs_dir, &krate.source_root, &label)?;
+
+        let (source_dir, base_dir) = crate_source_and_base_dir(&krate.source_root);
+        match source_dir {
+            Some(ref sdir) if sdir == &base_dir => {
+                // `<crate_dir>/<file>.rt` layout (no `src/` subdir): collect `.rt` files in
+                // `<crate_dir>` while allowing optional `specs/`, `lemmas/`, `proofs/`, and the
+                // crate's declared locked `contracts.lock`.
+                let declared_lock = krate.contracts.as_ref().and_then(|c| {
+                    if c.status == ContractLockStatus::Locked {
+                        c.lock.as_deref()
+                    } else {
+                        None
+                    }
+                });
+                collect_flat_crate_dir(
+                    &pkg.abs_dir,
+                    sdir,
+                    declared_lock,
+                    &pkg.exclude,
+                    &pkg.id,
+                    &mut files,
+                )?;
+            }
+            Some(ref sdir) => {
+                collect_typed_dir(&pkg.abs_dir, sdir, ".rt", &pkg.exclude, &pkg.id, &mut files)?;
+            }
+            None => {
+                let bytes = read_regular_no_symlink(&pkg.abs_dir, &krate.source_root, &pkg.id)?;
+                files.insert(krate.source_root.clone(), bytes);
+            }
+        }
+
+        // Optional `specs/`, `lemmas/`, `proofs/` (`.antt` only) under crate base dir.
+        for sub in ["specs", "lemmas", "proofs"] {
+            let dir_rel = if base_dir.is_empty() {
+                sub.to_string()
+            } else {
+                format!("{}/{}", base_dir, sub)
+            };
+            if is_path_excluded(&dir_rel, &pkg.exclude) {
+                continue;
+            }
+            let dir_abs = pkg.abs_dir.join(&dir_rel);
+            if let Ok(meta) = fs::symlink_metadata(&dir_abs) {
+                if meta.file_type().is_symlink() {
+                    return Err(ShedError::SymlinkNotAllowed {
+                        package_id: pkg.id.clone(),
+                        path: dir_rel,
+                    });
+                }
+                if meta.file_type().is_dir() {
+                    collect_typed_dir(
+                        &pkg.abs_dir,
+                        &dir_rel,
+                        ".antt",
+                        &pkg.exclude,
+                        &pkg.id,
+                        &mut files,
+                    )?;
+                }
+            }
+        }
+    }
+
+    // 3. License and notice texts (via shared strict legal collector).
+    legal::collect(pkg, &mut files)?;
+
+    // 4. Reject symlinks and undeclared files/subpackages anywhere in the unexcluded package tree.
+    verify_no_undeclared_files(&pkg.abs_dir, &[], &pkg.exclude, &pkg.id, &files)?;
+
+    Ok(files)
+}
+
+fn collect_flat_crate_dir(
+    pkg_abs: &Path,
+    rel_dir: &str,
+    declared_lock: Option<&str>,
+    exclude: &[String],
+    package_id: &str,
+    out: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), ShedError> {
+    let abs_dir = pkg_abs.join(rel_dir);
+    let meta = fs::symlink_metadata(&abs_dir).map_err(|e| ShedError::Io {
+        path: abs_dir.display().to_string(),
+        message: e.to_string(),
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(ShedError::SymlinkNotAllowed {
+            package_id: package_id.to_string(),
+            path: rel_dir.to_string(),
+        });
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&abs_dir).map_err(|e| ShedError::Io {
+        path: abs_dir.display().to_string(),
+        message: e.to_string(),
+    })? {
+        let entry = entry.map_err(|e| ShedError::Io {
+            path: abs_dir.display().to_string(),
+            message: e.to_string(),
+        })?;
+        let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else {
+            return Err(ShedError::UnexpectedSourceFile {
+                package_id: package_id.to_string(),
+                path: rel_dir.to_string(),
+                reason: "non-UTF-8 filename in crate directory".to_string(),
+            });
+        };
+        names.push(name);
+    }
+    names.sort();
+
+    for name in names {
+        let child_rel = format!("{}/{}", rel_dir, name);
+        if is_path_excluded(&child_rel, exclude) {
+            continue;
+        }
+        let child_abs = pkg_abs.join(&child_rel);
+        let child_meta = fs::symlink_metadata(&child_abs).map_err(|e| ShedError::Io {
+            path: child_abs.display().to_string(),
+            message: e.to_string(),
+        })?;
+        if child_meta.file_type().is_symlink() {
+            return Err(ShedError::SymlinkNotAllowed {
+                package_id: package_id.to_string(),
+                path: child_rel,
+            });
+        }
+        if child_meta.file_type().is_dir() {
+            if matches!(name.as_str(), "specs" | "lemmas" | "proofs") {
+                continue;
+            }
+            collect_typed_dir(pkg_abs, &child_rel, ".rt", exclude, package_id, out)?;
+        } else if child_meta.file_type().is_file() {
+            if declared_lock == Some(child_rel.as_str()) {
+                continue;
+            }
+            if !name.ends_with(".rt") {
+                return Err(ShedError::UnexpectedSourceFile {
+                    package_id: package_id.to_string(),
+                    path: child_rel,
+                    reason: "unexpected non-Rattle file inside crate directory".to_string(),
+                });
+            }
+            let bytes = fs::read(&child_abs).map_err(|e| ShedError::Io {
+                path: child_abs.display().to_string(),
+                message: e.to_string(),
+            })?;
+            out.insert(child_rel, bytes);
+        } else {
+            return Err(ShedError::UnexpectedSourceFile {
+                package_id: package_id.to_string(),
+                path: child_rel,
+                reason: "special non-regular file is not allowed in packed archive".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn verify_no_undeclared_files(
+    pkg_abs: &Path,
+    prefix: &[String],
+    exclude: &[String],
+    package_id: &str,
+    collected: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), ShedError> {
+    let mut cur = pkg_abs.to_path_buf();
+    for seg in prefix {
+        cur.push(seg);
+    }
+
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&cur).map_err(|e| ShedError::Io {
+        path: cur.display().to_string(),
+        message: e.to_string(),
+    })? {
+        let entry = entry.map_err(|e| ShedError::Io {
+            path: cur.display().to_string(),
+            message: e.to_string(),
+        })?;
+        let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else {
+            return Err(ShedError::UnexpectedSourceFile {
+                package_id: package_id.to_string(),
+                path: segments_to_posix(prefix),
+                reason: "non-UTF-8 filename in package tree".to_string(),
+            });
+        };
+        names.push(name);
+    }
+    names.sort();
+
+    for name in names {
+        let mut child_segs = prefix.to_vec();
+        child_segs.push(name);
+        let child_rel = segments_to_posix(&child_segs);
+        if is_path_excluded(&child_rel, exclude) {
+            continue;
+        }
+        let child_abs = cur.join(child_segs.last().unwrap());
+        let meta = fs::symlink_metadata(&child_abs).map_err(|e| ShedError::Io {
+            path: child_abs.display().to_string(),
+            message: e.to_string(),
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(ShedError::SymlinkNotAllowed {
+                package_id: package_id.to_string(),
+                path: child_rel,
+            });
+        }
+        if meta.file_type().is_dir() {
+            let has_build = child_abs.join("BUILD.bazel").exists();
+            let has_shed = child_abs.join("Shed.toml").exists();
+            if has_build || has_shed {
+                return Err(ShedError::UndeclaredSubpackage {
+                    package_id: package_id.to_string(),
+                    subpackage: child_rel,
+                });
+            }
+            verify_no_undeclared_files(pkg_abs, &child_segs, exclude, package_id, collected)?;
+        } else if meta.file_type().is_file() {
+            if !collected.contains_key(&child_rel) {
+                return Err(ShedError::UnexpectedSourceFile {
+                    package_id: package_id.to_string(),
+                    path: child_rel,
+                    reason: "undeclared file outside any declared crate's owned tree (declare crate or add to package.exclude)".to_string(),
+                });
+            }
+        } else {
+            return Err(ShedError::UnexpectedSourceFile {
+                package_id: package_id.to_string(),
+                path: child_rel,
+                reason: "special non-regular file is not allowed in packed archive".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn collect_typed_dir(
     pkg_abs: &Path,
     rel_dir: &str,
@@ -1000,8 +1549,9 @@ fn verify_packed_archive_against_expected(
 
 fn verify_archive_against_lock_entry(
     canon_pack: &Path,
+    lock_schema: u64,
     pkg: &LockedPackage,
-    locked_versions: &BTreeMap<&str, &crate::manifest::Version>,
+    locked_pkgs_by_id: &BTreeMap<&str, &LockedPackage>,
 ) -> Result<BTreeMap<String, Vec<u8>>, ShedError> {
     let arch_segs = normalize_relative_path(
         &[],
@@ -1127,10 +1677,30 @@ fn verify_archive_against_lock_entry(
                 ),
             });
         }
+        let is_forbidden_ext = if lock_schema == LOCK_SCHEMA_VERSION_V2 {
+            locked_file.path.ends_with(".sh")
+                || locked_file.path.ends_with(".bzl")
+                || locked_file.path.ends_with(".py")
+        } else {
+            locked_file.path.ends_with(".sh")
+        };
+        let is_forbidden_rs = if lock_schema == LOCK_SCHEMA_VERSION_V2 {
+            locked_file.path.ends_with(".rs")
+                && pkg.crates.iter().any(|c| {
+                    c.kind == PackageKind::PureRattle
+                        && file_belongs_to_crate(
+                            &locked_file.path,
+                            &c.source_root,
+                            c.contract_lock.as_deref(),
+                        )
+                })
+        } else {
+            pkg.kind == PackageKind::PureRattle && locked_file.path.ends_with(".rs")
+        };
         if locked_file.path == "BUILD.bazel"
             || locked_file.path.ends_with("/BUILD.bazel")
-            || locked_file.path.ends_with(".sh")
-            || (pkg.kind == PackageKind::PureRattle && locked_file.path.ends_with(".rs"))
+            || is_forbidden_ext
+            || is_forbidden_rs
         {
             return Err(ShedError::ArchiveDrift {
                 package_id: pkg.id.clone(),
@@ -1156,35 +1726,86 @@ fn verify_archive_against_lock_entry(
     })?;
     let parsed_manifest =
         parse_archived_package_manifest(manifest_str, &format!("{}:Shed.toml", pkg.archive))?;
-    verify_manifest_matches_locked(&parsed_manifest, pkg, locked_versions)?;
-
-    // Verify locked CONTRACTS.lock integrity inside the archive when status = "locked".
-    if pkg.contract_status == ContractLockStatus::Locked {
-        let lock_rel = pkg
-            .contract_lock
-            .as_deref()
-            .ok_or_else(|| ShedError::ArchiveDrift {
+    if lock_schema == LOCK_SCHEMA_VERSION_V2 {
+        verify_manifest_matches_locked_v2(&parsed_manifest, pkg, locked_pkgs_by_id)?;
+        for krate in &pkg.crates {
+            if krate.contract_status == ContractLockStatus::Locked {
+                let lock_rel = krate
+                    .contract_lock
+                    .as_deref()
+                    .ok_or_else(|| ShedError::ArchiveDrift {
+                        package_id: format!("{}#{}", pkg.id, krate.name),
+                        archive: pkg.archive.clone(),
+                        message: "locked crate missing contract_lock path".to_string(),
+                    })?;
+                let lock_bytes = entries.get(lock_rel).ok_or_else(|| ShedError::ArchiveDrift {
+                    package_id: format!("{}#{}", pkg.id, krate.name),
+                    archive: pkg.archive.clone(),
+                    message: format!("locked archive missing contract lock '{}'", lock_rel),
+                })?;
+                let lock_str = std::str::from_utf8(lock_bytes).map_err(|_| {
+                    ShedError::ArchiveDrift {
+                        package_id: format!("{}#{}", pkg.id, krate.name),
+                        archive: pkg.archive.clone(),
+                        message: format!(
+                            "contract lock '{}' inside archive is not valid UTF-8",
+                            lock_rel
+                        ),
+                    }
+                })?;
+                let _ = parse_and_check_contracts_lock_content(
+                    lock_str,
+                    &format!("{}#{}", pkg.id, krate.name),
+                    &krate.crate_name,
+                    lock_rel,
+                    krate.contract_items,
+                )?;
+            }
+        }
+    } else {
+        if parsed_manifest.schema != 1 || parsed_manifest.is_multi_crate() {
+            return Err(ShedError::ArchiveDrift {
                 package_id: pkg.id.clone(),
                 archive: pkg.archive.clone(),
-                message: "locked package missing contract_lock path".to_string(),
+                message: "v1 lockfile cannot replay a schema = 2 / multi-crate archive"
+                    .to_string(),
+            });
+        }
+        verify_manifest_matches_locked(&parsed_manifest, pkg, locked_pkgs_by_id)?;
+
+        // Verify locked CONTRACTS.lock integrity inside the archive when status = "locked".
+        if pkg.contract_status == ContractLockStatus::Locked {
+            let lock_rel = pkg
+                .contract_lock
+                .as_deref()
+                .ok_or_else(|| ShedError::ArchiveDrift {
+                    package_id: pkg.id.clone(),
+                    archive: pkg.archive.clone(),
+                    message: "locked package missing contract_lock path".to_string(),
+                })?;
+            let lock_bytes = entries.get(lock_rel).ok_or_else(|| ShedError::ArchiveDrift {
+                package_id: pkg.id.clone(),
+                archive: pkg.archive.clone(),
+                message: format!("locked archive missing contract lock '{}'", lock_rel),
             })?;
-        let lock_bytes = entries.get(lock_rel).ok_or_else(|| ShedError::ArchiveDrift {
-            package_id: pkg.id.clone(),
-            archive: pkg.archive.clone(),
-            message: format!("locked archive missing contract lock '{}'", lock_rel),
-        })?;
-        let lock_str = std::str::from_utf8(lock_bytes).map_err(|_| ShedError::ArchiveDrift {
-            package_id: pkg.id.clone(),
-            archive: pkg.archive.clone(),
-            message: format!("contract lock '{}' inside archive is not valid UTF-8", lock_rel),
-        })?;
-        let _ = parse_and_check_contracts_lock_content(
-            lock_str,
-            &pkg.id,
-            &pkg.crate_name,
-            lock_rel,
-            pkg.contract_items,
-        )?;
+            let lock_str = std::str::from_utf8(lock_bytes).map_err(|_| {
+                ShedError::ArchiveDrift {
+                    package_id: pkg.id.clone(),
+                    archive: pkg.archive.clone(),
+                    message: format!(
+                        "contract lock '{}' inside archive is not valid UTF-8",
+                        lock_rel
+                    ),
+                }
+            })?;
+            let _ = parse_and_check_contracts_lock_content(
+                lock_str,
+                &pkg.id,
+                &pkg.crate_name,
+                lock_rel,
+                pkg.contract_items,
+            )?;
+        }
     }
 
     Ok(entries)
@@ -1193,7 +1814,7 @@ fn verify_archive_against_lock_entry(
 fn verify_manifest_matches_locked(
     manifest: &PackageManifest,
     locked: &LockedPackage,
-    locked_versions: &BTreeMap<&str, &crate::manifest::Version>,
+    locked_pkgs_by_id: &BTreeMap<&str, &LockedPackage>,
 ) -> Result<(), ShedError> {
     let mismatch = |field: &str| ShedError::ArchiveDrift {
         package_id: locked.id.clone(),
@@ -1237,16 +1858,16 @@ fn verify_manifest_matches_locked(
         return Err(mismatch("dependencies"));
     }
     for (dep_id, dep_spec) in &manifest.dependencies {
-        let Some(&locked_dep_ver) = locked_versions.get(dep_id.as_str()) else {
+        let Some(locked_dep) = locked_pkgs_by_id.get(dep_id.as_str()) else {
             return Err(mismatch("dependencies"));
         };
-        if dep_spec.version != *locked_dep_ver {
+        if dep_spec.version != locked_dep.version {
             return Err(ShedError::ArchiveDrift {
                 package_id: locked.id.clone(),
                 archive: locked.archive.clone(),
                 message: format!(
                     "archived Shed.toml requires '{} {}', but lockfile resolves '{} {}'",
-                    dep_id, dep_spec.version, dep_id, locked_dep_ver
+                    dep_id, dep_spec.version, dep_id, locked_dep.version
                 ),
             });
         }
@@ -1261,6 +1882,164 @@ fn verify_manifest_matches_locked(
         || m_items != locked.contract_items
     {
         return Err(mismatch("contracts"));
+    }
+
+    Ok(())
+}
+
+fn verify_manifest_matches_locked_v2(
+    manifest: &PackageManifest,
+    locked: &LockedPackage,
+    locked_pkgs_by_id: &BTreeMap<&str, &LockedPackage>,
+) -> Result<(), ShedError> {
+    let mismatch = |field: &str| ShedError::ArchiveDrift {
+        package_id: locked.id.clone(),
+        archive: locked.archive.clone(),
+        message: format!(
+            "archived Shed.toml disagrees with v2 lockfile on field '{}'",
+            field
+        ),
+    };
+
+    if manifest.schema != locked.manifest_schema {
+        return Err(mismatch("schema"));
+    }
+    if manifest.id != locked.id {
+        return Err(mismatch("package.id"));
+    }
+    if manifest.version != locked.version {
+        return Err(mismatch("package.version"));
+    }
+    if manifest.license != locked.license {
+        return Err(mismatch("package.license"));
+    }
+    if manifest.exclude != locked.exclude {
+        return Err(mismatch("package.exclude"));
+    }
+    if manifest.default_export != locked.default_export {
+        return Err(mismatch("package.default_export"));
+    }
+
+    let manifest_deps: Vec<String> = manifest.dependencies.keys().cloned().collect();
+    if manifest_deps != locked.dependencies {
+        return Err(mismatch("dependencies"));
+    }
+    for (dep_id, dep_spec) in &manifest.dependencies {
+        let Some(locked_dep) = locked_pkgs_by_id.get(dep_id.as_str()) else {
+            return Err(mismatch("dependencies"));
+        };
+        if dep_spec.version != locked_dep.version {
+            return Err(ShedError::ArchiveDrift {
+                package_id: locked.id.clone(),
+                archive: locked.archive.clone(),
+                message: format!(
+                    "archived Shed.toml requires '{} {}', but lockfile resolves '{} {}'",
+                    dep_id, dep_spec.version, dep_id, locked_dep.version
+                ),
+            });
+        }
+    }
+
+    let mut m_crates: Vec<&_> = manifest.crates.iter().collect();
+    m_crates.sort_by(|a, b| a.name.cmp(&b.name));
+    if m_crates.len() != locked.crates.len() {
+        return Err(mismatch("crates"));
+    }
+
+    for (mc, lc) in m_crates.iter().zip(locked.crates.iter()) {
+        let crate_mismatch = |field: &str| ShedError::ArchiveDrift {
+            package_id: locked.id.clone(),
+            archive: locked.archive.clone(),
+            message: format!(
+                "archived Shed.toml disagrees with v2 lockfile on crate '{}' field '{}'",
+                lc.name, field
+            ),
+        };
+        if mc.name != lc.name {
+            return Err(crate_mismatch("name"));
+        }
+        if mc.crate_name != lc.crate_name {
+            return Err(crate_mismatch("crate_name"));
+        }
+        if mc.export != lc.export {
+            return Err(crate_mismatch("export"));
+        }
+        if mc.kind != lc.kind {
+            return Err(crate_mismatch("kind"));
+        }
+        if mc.source_root != lc.source_root {
+            return Err(crate_mismatch("source_root"));
+        }
+        if mc.bazel_target != lc.bazel_target {
+            return Err(crate_mismatch("bazel_target"));
+        }
+        if mc.rattle_std != lc.rattle_std {
+            return Err(crate_mismatch("rattle_std"));
+        }
+        if mc.const_eval != lc.const_eval {
+            return Err(crate_mismatch("const_eval"));
+        }
+        let mut m_deps = mc.deps.clone();
+        m_deps.sort();
+        if m_deps != lc.deps {
+            return Err(crate_mismatch("deps"));
+        }
+
+        // Resolve manifest external_deps against locked packages and compare canonically.
+        let mut resolved_ext = BTreeSet::new();
+        for ext_ref in &mc.external_deps {
+            let target_pkg = locked_pkgs_by_id
+                .get(ext_ref.package_id.as_str())
+                .ok_or_else(|| crate_mismatch("external_deps"))?;
+            let dep_spec = manifest
+                .dependencies
+                .get(&ext_ref.package_id)
+                .ok_or_else(|| crate_mismatch("external_deps"))?;
+            let chosen = match &ext_ref.export {
+                Some(exp) => match target_pkg.find_crate(exp) {
+                    Some(c) if c.export == CrateExportPolicy::Public => c.name.clone(),
+                    _ => return Err(crate_mismatch("external_deps")),
+                },
+                None => {
+                    let mut pub_names: Vec<String> = target_pkg
+                        .crates
+                        .iter()
+                        .filter(|c| c.export == CrateExportPolicy::Public)
+                        .map(|c| c.name.clone())
+                        .collect();
+                    pub_names.sort();
+                    match pub_names.len() {
+                        0 => return Err(crate_mismatch("external_deps")),
+                        1 => pub_names.remove(0),
+                        _ => match &target_pkg.default_export {
+                            Some(def_exp) if pub_names.iter().any(|n| n == def_exp) => {
+                                def_exp.clone()
+                            }
+                            _ => return Err(crate_mismatch("external_deps")),
+                        },
+                    }
+                }
+            };
+            if !dep_spec.exports.is_empty() && !dep_spec.exports.iter().any(|e| e == &chosen) {
+                return Err(crate_mismatch("external_deps"));
+            }
+            resolved_ext.insert(format!("{}#{}", target_pkg.id, chosen));
+        }
+        let m_ext: Vec<String> = resolved_ext.into_iter().collect();
+        if m_ext != lc.external_deps {
+            return Err(crate_mismatch("external_deps"));
+        }
+
+        let (m_status, m_lock, m_items) = match &mc.contracts {
+            Some(c) => (c.status, c.lock.clone(), c.items),
+            None => (ContractLockStatus::None, None, None),
+        };
+        if m_status != lc.contract_status
+            || m_lock != lc.contract_lock
+            || m_items != lc.contract_items
+        {
+            return Err(crate_mismatch("contracts"));
+        }
     }
 
     Ok(())
@@ -1487,7 +2266,10 @@ pub fn staged_package_rel_dir(pkg: &LockedPackage) -> String {
 
 pub fn render_staged_workspace_manifest(lock: &SourceLock) -> Result<String, ShedError> {
     let mut root = toml::Table::new();
-    root.insert("schema".to_string(), toml::Value::Integer(1));
+    root.insert(
+        "schema".to_string(),
+        toml::Value::Integer(lock.schema as i64),
+    );
 
     let mut ws = toml::Table::new();
     ws.insert(
@@ -1579,6 +2361,12 @@ fn top_level_segment(rel_path: &str) -> Option<&str> {
 }
 
 fn describe_lock_drift(existing: &SourceLock, expected: &SourceLock) -> String {
+    if existing.schema != expected.schema {
+        return format!(
+            "lock schema drifted (lock: {}, workspace: {})",
+            existing.schema, expected.schema
+        );
+    }
     if existing.toolchain != expected.toolchain {
         return format!(
             "toolchain drifted (lock: rattle={} bazel={}, workspace: rattle={} bazel={})",

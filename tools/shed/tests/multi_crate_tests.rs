@@ -285,10 +285,15 @@ fn valid_diamond_multicrate_workspace_plans_verifies_and_renders_v2() {
     let vtoml = render_verification(&report, OutputFormat::Toml).unwrap();
     assert!(vtoml.contains("schema = 2"));
 
-    // pack refuses multi-crate packages cleanly until A5.
+    // A5: pack succeeds with schema = 2 once package LICENSE exists.
+    write_file(&dir.join("LICENSE"), "MIT fixture license\n");
+    let ws = load_workspace(&dir).expect("reload workspace with LICENSE");
     let pack_out = dir.join("out_pack");
-    let err = pack_workspace(&ws, &[], &pack_out, None).unwrap_err();
-    assert!(matches!(err, ShedError::Refused { command: "pack", .. }));
+    let pack_rep = pack_workspace(&ws, &[], &pack_out, Some(&pack_out.join("Shed.lock")))
+        .expect("multi-crate pack should succeed in A5");
+    assert_eq!(pack_rep.lock.schema, 2);
+    assert_eq!(pack_rep.lock.packages[0].crates.len(), 4);
+    assert_eq!(pack_rep.lock.packages[1].crates.len(), 2);
 }
 
 #[test]
