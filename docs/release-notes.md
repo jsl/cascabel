@@ -1,3 +1,16 @@
+# Cascabel 0.2.0 and Shed CLI 0.2.0
+
+Cascabel is an experimental web server and framework for [Rattle](https://github.com/anthropics/rattle), an experimental language. [Run the notes example](quickstart.md) on x86-64 Linux.
+
+## What changed in 0.2.0
+
+- Choose how a busy WebSocket server handles messages before admission. The overload hook and bounded first-frame deferral are opt-in. Existing applications keep their default close behavior.
+- Reuse PostgreSQL sessions through a bounded pool. Checkout can validate idle sessions within the acquisition deadline. The experimental commit evidence API distinguishes an unknown outcome from a definite refusal. An unknown commit must be reconciled before retrying.
+- Build packages with multiple crates using [Shed CLI](https://github.com/jsl/cascabel/tree/v0.2.0/tools/shed). Inspect public functions and contract gaps. Existing v1 manifests still work.
+- If you maintain your own direct compiler scripts, include `shed_media_type` from `media_type/src/lib.rt` as in the repository build scripts. Allow for `Vary: Accept` on negotiated error responses.
+
+The release verification run proved 108 of 120 Bazel targets. Proof scope varies by target. See [project status](status.md) for exceptions and [guarantees](guarantees.md) for assumptions.
+
 # Cascabel 0.1.0
 
 This experimental release targets x86-64 Linux. [Start with a notes app](quickstart.md)

@@ -1,16 +1,12 @@
 # Cascabel
 
-[![Shed and Cascabel](site/shed/rattlers.png)](https://shedpkg.dev/)
+[![Shed and Cascabel](site/shed/rattlers.png)](https://rattleshed.dev/)
 
-**Web software we can trust.** AI shouldn't just make web apps quick to
-write; it should make them fast to run and easy to trust.
+Cascabel is an experimental web server and framework built with [Rattle](https://github.com/anthropics/rattle), an experimental programming language. Define typed routes, render pages, validate forms and push updates over WebSockets. Compile interactive components to WebAssembly.
 
-Cascabel is a web framework that brings the guarantees of
-[Rattle](https://github.com/anthropics/rattle) up to web programming: typed
-pages, routes, forms, procedures and push, compiled to small native binaries
-and a WebAssembly client with no hand-written JavaScript.
+**New in 0.2.0** · Control how a busy WebSocket server handles the first frame, reuse PostgreSQL connections and distinguish an uncertain commit from a confirmed failure. [Browse Rattle libraries](https://rattleshed.dev/libraries/).
 
-**[Shed CLI](tools/shed/README.md) · [Use Shed with Cascabel](https://shedpkg.dev/#with-cascabel) · [Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
+**[Shed CLI](tools/shed/README.md) · [Hello World with Cascabel](https://rattleshed.dev/build/) · [Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
 
 **People review declarations and contracts. Agents help write the code and proofs. The proof checker checks implementations against the stated contracts.**
 
@@ -18,7 +14,7 @@ and a WebAssembly client with no hand-written JavaScript.
 
 <br clear="right">
 
-## Try Cascabel 0.1.0
+## Try Cascabel 0.2.0
 
 [Run the notes example](docs/quickstart.md) on x86-64 Linux. The guide covers
 the pinned Rattle compiler, a live request, the verified build and creating
@@ -100,7 +96,7 @@ More in [docs/contracts.md](docs/contracts.md).
 
 ## What is proved
 
-The recorded `./verify.sh` run before the Shed pilot proved **102 of 114** Bazel targets.
+The recorded `./verify.sh` run proved **108 of 120** Bazel targets.
 
 | Crate | Verified build |
 |---|---|

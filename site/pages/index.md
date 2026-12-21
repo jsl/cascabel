@@ -1,17 +1,19 @@
 <div class="hero">
 <h1 class="hero-title"><span class="brand-window"><img src="logo/rattlers.png" alt="Cascabel" width="2172" height="724"></span></h1>
-<p class="hero-tagline"><span class="release-version">0.1.0</span> Web software we can trust.</p>
+<p class="hero-tagline"><span class="release-version">0.2.0</span> Web software we can trust.</p>
 </div>
 
-Cascabel is an experimental web server and framework written in [Rattle](https://github.com/anthropics/rattle).
+Cascabel is an experimental web server and framework built with the experimental language [Rattle](https://github.com/anthropics/rattle).
 Define a route once, use it to serve a page and link to it from a typed view.
-Compile interactive parts of the page to WebAssembly or JavaScript.
+Validate forms, push updates over WebSockets and compile interactive components to WebAssembly or JavaScript.
 
-[Run the notes app](quickstart.md) · [Read the release notes](release-notes.md) · [Check the build](building.md) · [Use Shed with Cascabel](https://shedpkg.dev/#with-cascabel)
+**New in 0.2.0** · Handle overload before the first WebSocket message, reuse PostgreSQL connections and track uncertain write outcomes.
+
+[Run the notes app](quickstart.md) · [Read the release notes](release-notes.md) · [Check the build](building.md) · [Hello World with Cascabel](https://rattleshed.dev/build/)
 
 <div class="status-note">
 
-**The pre-Shed verification run proved 102 of 114 Bazel targets.** The [verification report](status.md)
+**The release verification run proved 108 of 120 Bazel targets.** The [verification report](status.md)
 lists the remaining twelve. [Guarantees](guarantees.md) explains which
 properties are checked, which rely on foreign code and which are tested.
 

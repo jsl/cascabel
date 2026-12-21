@@ -31,7 +31,7 @@ def rewrite(target, repo_root, repo_url, published, source_dir):
     if not os.path.exists(resolved):
         sys.exit(f"missing source for {target}")
     kind = "tree" if path.endswith("/") or os.path.isdir(resolved) else "blob"
-    url = f"{repo_url}/{kind}/v0.1.0/{rel}"
+    url = f"{repo_url}/{kind}/v0.2.0/{rel}"
     return url + ("#" + anchor if anchor else "")
 
 
