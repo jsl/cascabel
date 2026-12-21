@@ -371,6 +371,12 @@ fn duplex_checks(c: &mut Checks) {
         c.ok("cannot resume", matches!(closed.receive(&first).1, Action::Ended));
         c.ok("cannot reply", closed.reply(b"null").is_none());
     }
-    crate::duplex::self_check();
-    c.ok("duplex reply_limit + admission + metrics self_check", true);
+    let failures = crate::duplex::self_check();
+    c.ok(
+        "duplex reply_limit + admission + metrics self_check",
+        failures.is_empty(),
+    );
+    for failure in &failures {
+        c.ok(failure, false);
+    }
 }
