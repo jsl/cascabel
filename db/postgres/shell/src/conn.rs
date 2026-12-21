@@ -487,6 +487,40 @@ impl PgConn {
         self.tainted = true;
     }
 
+    /// Lightweight read-only readiness probe (`SELECT 1`) strictly bounded by `deadline`.
+    /// Never sends or replays any logical write. Returns `Ok(())` only if the session starts
+    /// and finishes idle-clean (`ReadyForQuery` `'I'`, not in-tx, untainted, healthy wire) and
+    /// returns exactly one row containing `Value::Int(1)`. Any failure or unexpected result
+    /// taints the connection so the pool discards it.
+    pub(crate) fn probe_idle(&mut self, deadline: Option<std::time::Instant>) -> Result<(), DbError> {
+        if !self.is_idle_clean() {
+            self.tainted = true;
+            return Err(DbError::Io("idle probe refused on non-clean session".to_string()));
+        }
+        let steps = [Step::fixed(PIN_SNAPSHOT)];
+        let res = match deadline {
+            Some(dl) => self.wire.pipeline_with_deadline(&steps, dl),
+            None => self.wire.pipeline(&steps),
+        };
+        let outs = match res {
+            Ok(o) => o,
+            Err(e) => {
+                self.tainted = true;
+                return Err(self.map(e, &Schema::empty(), ""));
+            }
+        };
+        let ok = outs.len() == 1
+            && outs[0].rows.len() == 1
+            && matches!(outs[0].rows[0].as_slice(), [Value::Int(1)])
+            && self.is_idle_clean();
+        if ok {
+            Ok(())
+        } else {
+            self.tainted = true;
+            Err(DbError::Io("unexpected readiness result".to_string()))
+        }
+    }
+
     /// Best-effort rollback of an open or aborted transaction before returning a connection
     /// to a pool. Marks the connection tainted if rollback fails or does not leave the
     /// session idle (`ReadyForQuery` `'I'`).

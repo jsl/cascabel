@@ -562,6 +562,29 @@ impl Wire {
         self.pipeline_typed(steps, &[])
     }
 
+    /// Runs a pipeline strictly bounded by `deadline`, restoring the prior `open_deadline`
+    /// afterward. On success with a healthy wire, restores ordinary read/write socket timeouts.
+    /// On deadline expiry or timeout, marks the wire broken and returns `DbError::Timeout`.
+    pub fn pipeline_with_deadline(
+        &mut self,
+        steps: &[Step],
+        deadline: Instant,
+    ) -> Result<Vec<StepOut>, PipeError> {
+        let prev = self.open_deadline;
+        self.open_deadline = Some(deadline);
+        let res = self.pipeline(steps);
+        self.open_deadline = prev;
+        if res.is_ok() && !self.broken {
+            self.deadline = Instant::now() + self.read_timeout;
+            if self.stream.set_read_timeout(self.read_timeout).is_err()
+                || self.stream.set_write_timeout(self.read_timeout).is_err()
+            {
+                return Err(PipeError::Db(self.fail(io("cannot set socket timeouts"))));
+            }
+        }
+        res
+    }
+
     pub(crate) fn pipeline_typed(&mut self, steps: &[Step], types: &[(u32, bool)]) -> Result<Vec<StepOut>, PipeError> {
         let mut out: Vec<u8> = Vec::new();
         for s in steps.iter() {

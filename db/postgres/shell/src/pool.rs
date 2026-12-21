@@ -37,6 +37,7 @@ use crate::conn::{
 const MAX_POOL_CONNS: usize = 128;
 const MAX_POOL_WAITERS: usize = 1024;
 const MAX_ACQUIRE_TIMEOUT_MS: u64 = 3_600_000;
+const DEFAULT_MAX_CHECKOUT_PROBES: usize = 2;
 
 /// Configuration for a bounded `PgPool`. Validated by `PgPool::new`.
 #[derive(Clone, Copy)]
@@ -388,6 +389,22 @@ impl Drop for OpeningGuard<'_> {
     }
 }
 
+/// Ensures an `active` slot held during idle checkout validation is released on panic unwind.
+struct ActiveGuard<'a> {
+    sub: &'a SubPool,
+    armed: bool,
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut state = lock_unpoisoned(&self.sub.state);
+            state.active -= 1;
+            self.sub.cv.notify_one();
+        }
+    }
+}
+
 /// Owned exclusively by `PgPool` clones. When the last `PgPool` clone drops, the pool shuts
 /// down immediately even if outstanding leases are still alive.
 struct PoolHandle {
@@ -406,11 +423,17 @@ impl Drop for PoolHandle {
 /// `PgBackend`'s native operations.
 pub struct PgPool {
     handle: Arc<PoolHandle>,
+    validate_on_checkout: bool,
+    max_checkout_probes: usize,
 }
 
 impl Clone for PgPool {
     fn clone(&self) -> PgPool {
-        PgPool { handle: self.handle.clone() }
+        PgPool {
+            handle: self.handle.clone(),
+            validate_on_checkout: self.validate_on_checkout,
+            max_checkout_probes: self.max_checkout_probes,
+        }
     }
 }
 
@@ -503,6 +526,7 @@ fn wait_unpoisoned<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<
 
 enum Slot {
     Reused(PgConn),
+    ValidateIdle(PgConn),
     NeedOpen,
 }
 
@@ -513,7 +537,54 @@ impl PgPool {
         let read = SubPool::new(OpenMode::ReadOnly, config.max_read_conns, &config);
         let write = SubPool::new(OpenMode::ReadWrite, config.max_write_conns, &config);
         let inner = Arc::new(PoolInner { backend, read, write });
-        Ok(PgPool { handle: Arc::new(PoolHandle { inner }) })
+        Ok(PgPool {
+            handle: Arc::new(PoolHandle { inner }),
+            validate_on_checkout: false,
+            max_checkout_probes: DEFAULT_MAX_CHECKOUT_PROBES,
+        })
+    }
+
+    /// Opt-in idle checkout validation (`SELECT 1` under the caller's single acquire deadline).
+    /// Defaults to `false` (unchanged legacy behavior). Never replays logical writes.
+    pub fn with_validate_on_checkout(mut self, enabled: bool) -> Self {
+        self.validate_on_checkout = enabled;
+        self
+    }
+
+    /// Bounds the number of idle connections probed per checkout when `validate_on_checkout`
+    /// is enabled (default: `2`, clamped to `>= 1`). Prevents unbounded probe storms.
+    pub fn with_max_checkout_probes(mut self, max_probes: usize) -> Self {
+        self.max_checkout_probes = max_probes.max(1);
+        self
+    }
+
+    /// Bounded read-only readiness probe (`SELECT 1`) on the `ReadOnly` sub-pool under one
+    /// deadline (`acquire_timeout_ms`). Never sends or replays logical writes. Discards the
+    /// session on failure; returns a clean idle session to the pool on success.
+    pub fn probe(&self) -> Result<(), DbError> {
+        self.probe_with_timeout_opt(None)
+    }
+
+    /// Bounded read-only readiness probe (`SELECT 1`) on the `ReadOnly` sub-pool under one
+    /// explicit deadline (`timeout_ms`, in `1..=3600000`).
+    pub fn probe_with_timeout(&self, timeout_ms: u64) -> Result<(), DbError> {
+        if timeout_ms == 0 || timeout_ms > MAX_ACQUIRE_TIMEOUT_MS {
+            return Err(DbError::Misuse("probe timeout_ms must be between 1 and 3600000".to_string()));
+        }
+        self.probe_with_timeout_opt(Some(Duration::from_millis(timeout_ms)))
+    }
+
+    fn probe_with_timeout_opt(&self, timeout_override: Option<Duration>) -> Result<(), DbError> {
+        let timeout = match timeout_override {
+            Some(d) => d,
+            None => self.handle.inner.sub(OpenMode::ReadOnly).acquire_timeout,
+        };
+        let deadline = Instant::now().checked_add(timeout);
+        let (mut lease, already_probed) = self.acquire_inner(OpenMode::ReadOnly, Some(deadline))?;
+        if !already_probed {
+            lease.conn().probe_idle(deadline)?;
+        }
+        Ok(())
     }
 
     pub fn schema(&self) -> &str {
@@ -568,8 +639,18 @@ impl PgPool {
     }
 
     fn acquire(&self, mode: OpenMode) -> Result<PgLease, DbError> {
+        self.acquire_inner(mode, None).map(|(lease, _)| lease)
+    }
+
+    fn acquire_inner(
+        &self,
+        mode: OpenMode,
+        deadline_override: Option<Option<Instant>>,
+    ) -> Result<(PgLease, bool), DbError> {
         let inner = self.handle.inner.clone();
-        {
+        let validate = self.validate_on_checkout;
+        let max_probes = self.max_checkout_probes.max(1);
+        let deadline = {
             let sub = inner.sub(mode);
             if sub.max_conns == 0 {
                 return Err(DbError::Misuse(match mode {
@@ -577,213 +658,251 @@ impl PgPool {
                     OpenMode::ReadWrite => "write pool is disabled (max_write_conns == 0)".to_string(),
                 }));
             }
-        }
-
-        let (slot, deadline) = {
-            let sub = inner.sub(mode);
-            let start = Instant::now();
-            let deadline = start.checked_add(sub.acquire_timeout);
-            let mut wait_started: Option<Instant> = None;
-            let mut timed_out = false;
-            let mut to_drop: Vec<PgConn> = Vec::new();
-            let mut state = lock_unpoisoned(&sub.state);
-            let decision = loop {
-                // Observe monotonic time inside the mutex on every iteration (including iteration 1)
-                // so `deadline_expired` reflects the state actually seen under the lock.
-                let now = Instant::now();
-                let deadline_expired = timed_out || deadline.is_some_and(|dl| now >= dl);
-
-                // Check shutdown and deadline precedence via the proved acquisition policy before
-                // inspecting or mutating `state.idle`.
-                match acquire_disposition(
-                    state.closed,
-                    deadline_expired,
-                    false,
-                    (state.active + state.opening) as u64,
-                    sub.max_conns as u64,
-                    wait_started.is_some(),
-                    state.waiters as u64,
-                    sub.max_waiters as u64,
-                ) {
-                    AcquireAction::ReturnClosed => {
-                        finish_wait(&mut state, &mut wait_started, now);
-                        state.wake_closed = state.wake_closed.saturating_add(1);
-                        break Err(DbError::Closed);
-                    }
-                    AcquireAction::ReturnTimeout => {
-                        finish_wait(&mut state, &mut wait_started, now);
-                        state.timeouts_queue = state.timeouts_queue.saturating_add(1);
-                        state.wait_timeouts = state.wait_timeouts.saturating_add(1);
-                        state.wake_timed_out = state.wake_timed_out.saturating_add(1);
-                        sub.cv.notify_one();
-                        break Err(DbError::Timeout);
-                    }
-                    _ => {}
-                }
-
-                // Prefer the most recently used clean, non-expired idle session.
-                let mut found: Option<PgConn> = None;
-                while let Some(entry) = state.idle.pop() {
-                    let fresh = sub.max_idle > Duration::ZERO
-                        && now.saturating_duration_since(entry.idle_since) < sub.max_idle;
-                    if reuse_disposition(
-                        entry.conn.wire_status(),
-                        entry.conn.in_transaction(),
-                        entry.conn.is_tainted(),
-                        entry.conn.is_wire_broken(),
-                        state.closed,
-                        entry.conn.mode() == mode,
-                        fresh,
-                    ) == ReuseAction::Reuse
-                    {
-                        found = Some(entry.conn);
-                        break;
-                    }
-                    state.discards = state.discards.saturating_add(1);
-                    to_drop.push(entry.conn);
-                }
-
-                // Execute the proved acquisition disposition strictly without duplicating guards.
-                match acquire_disposition(
-                    state.closed,
-                    deadline_expired,
-                    found.is_some(),
-                    (state.active + state.opening) as u64,
-                    sub.max_conns as u64,
-                    wait_started.is_some(),
-                    state.waiters as u64,
-                    sub.max_waiters as u64,
-                ) {
-                    AcquireAction::ReturnClosed => {
-                        if let Some(conn) = found {
-                            to_drop.push(conn);
-                        }
-                        finish_wait(&mut state, &mut wait_started, now);
-                        state.wake_closed = state.wake_closed.saturating_add(1);
-                        break Err(DbError::Closed);
-                    }
-                    AcquireAction::ReturnTimeout => {
-                        if let Some(conn) = found {
-                            state.idle.push(IdleConn { conn, idle_since: now });
-                        }
-                        finish_wait(&mut state, &mut wait_started, now);
-                        state.timeouts_queue = state.timeouts_queue.saturating_add(1);
-                        state.wait_timeouts = state.wait_timeouts.saturating_add(1);
-                        state.wake_timed_out = state.wake_timed_out.saturating_add(1);
-                        sub.cv.notify_one();
-                        break Err(DbError::Timeout);
-                    }
-                    AcquireAction::TakeIdle => {
-                        let conn = found.expect("TakeIdle requires a clean idle connection");
-                        finish_wait(&mut state, &mut wait_started, now);
-                        state.active += 1;
-                        state.reuses = state.reuses.saturating_add(1);
-                        state.wake_idle_hit = state.wake_idle_hit.saturating_add(1);
-                        break Ok(Slot::Reused(conn));
-                    }
-                    AcquireAction::OpenNew => {
-                        finish_wait(&mut state, &mut wait_started, now);
-                        state.opening += 1;
-                        break Ok(Slot::NeedOpen);
-                    }
-                    AcquireAction::RejectQueueFull => {
-                        state.waiter_rejects = state.waiter_rejects.saturating_add(1);
-                        state.rejects_queue_full = state.rejects_queue_full.saturating_add(1);
-                        break Err(DbError::QueueFull);
-                    }
-                    AcquireAction::Wait => {
-                        // At hard cap: join bounded waiters queue (counting each waiting
-                        // acquisition at most once across spurious wakeups or retries).
-                        if wait_started.is_none() {
-                            state.waiters += 1;
-                            if state.waiters > state.peak_waiters {
-                                state.peak_waiters = state.waiters;
-                            }
-                            state.wait_count = state.wait_count.saturating_add(1);
-                            wait_started = Some(now);
-                        }
-
-                        // Drop any expired idle connections only after releasing the lock; by the
-                        // cap invariant (`active + opening + idle <= max_conns`), discarding >= 1
-                        // idle connection always leaves `active + opening < max_conns`, so this
-                        // branch is only reached with `to_drop` empty.
-                        if let Some(dl) = deadline {
-                            let cur = Instant::now();
-                            if cur >= dl {
-                                finish_wait(&mut state, &mut wait_started, cur);
-                                state.timeouts_queue = state.timeouts_queue.saturating_add(1);
-                                state.wait_timeouts = state.wait_timeouts.saturating_add(1);
-                                state.wake_timed_out = state.wake_timed_out.saturating_add(1);
-                                sub.cv.notify_one();
-                                break Err(DbError::Timeout);
-                            }
-                            let (g, exp) = wait_timeout_unpoisoned(&sub.cv, state, dl - cur);
-                            state = g;
-                            timed_out = exp;
-                        } else {
-                            state = wait_unpoisoned(&sub.cv, state);
-                        }
-                    }
-                }
-            };
-            drop(state);
-            // Close any expired/dirty idle connections outside the mutex.
-            drop(to_drop);
-            (decision?, deadline)
+            match deadline_override {
+                Some(dl) => dl,
+                None => Instant::now().checked_add(sub.acquire_timeout),
+            }
         };
 
-        match slot {
-            Slot::Reused(conn) => Ok(PgLease { inner, mode, conn: Some(conn) }),
-            Slot::NeedOpen => {
-                let res: Result<PgConn, DbError> = {
-                    let sub = inner.sub(mode);
-                    let mut guard = OpeningGuard { sub, armed: true };
-                    let open_start = Instant::now();
-                    let opened = PgConn::open_session_with_deadline(
-                        inner.backend.config(),
-                        inner.backend.addrs(),
-                        mode,
+        let mut probes_done: usize = 0;
+        loop {
+            let slot = {
+                let sub = inner.sub(mode);
+                let mut wait_started: Option<Instant> = None;
+                let mut timed_out = false;
+                let mut to_drop: Vec<PgConn> = Vec::new();
+                let mut state = lock_unpoisoned(&sub.state);
+                let decision = loop {
+                    // Observe monotonic time inside the mutex on every iteration (including iteration 1)
+                    // so `deadline_expired` reflects the state actually seen under the lock.
+                    let now = Instant::now();
+                    let deadline_expired = timed_out || deadline.is_some_and(|dl| now >= dl);
+
+                    // Check shutdown and deadline precedence via the proved acquisition policy before
+                    // inspecting or mutating `state.idle`.
+                    match acquire_disposition(
+                        state.closed,
+                        deadline_expired,
                         false,
-                        deadline,
-                    );
-                    let open_elapsed_ns = dur_ns(Instant::now().saturating_duration_since(open_start));
-                    let mut to_drop: Option<PgConn> = None;
-                    let r = {
-                        let mut state = lock_unpoisoned(&sub.state);
-                        guard.armed = false;
-                        state.opening -= 1;
-                        state.open_ns = state.open_ns.saturating_add(open_elapsed_ns);
-                        match opened {
-                            Ok(conn) => {
-                                state.opens = state.opens.saturating_add(1);
-                                let conn_idle_clean = is_idle_clean(
-                                    conn.wire_status(),
-                                    conn.in_transaction(),
-                                    conn.is_tainted(),
-                                    conn.is_wire_broken(),
-                                ) && conn.mode() == mode;
-                                let deadline_expired = deadline.is_some_and(|dl| Instant::now() >= dl);
-                                match post_open_disposition(
-                                    state.closed,
-                                    deadline_expired,
-                                    conn_idle_clean,
-                                ) {
-                                    PostOpenAction::ReturnClosedDiscard => {
+                        (state.active + state.opening) as u64,
+                        sub.max_conns as u64,
+                        wait_started.is_some(),
+                        state.waiters as u64,
+                        sub.max_waiters as u64,
+                    ) {
+                        AcquireAction::ReturnClosed => {
+                            finish_wait(&mut state, &mut wait_started, now);
+                            state.wake_closed = state.wake_closed.saturating_add(1);
+                            break Err(DbError::Closed);
+                        }
+                        AcquireAction::ReturnTimeout => {
+                            finish_wait(&mut state, &mut wait_started, now);
+                            state.timeouts_queue = state.timeouts_queue.saturating_add(1);
+                            state.wait_timeouts = state.wait_timeouts.saturating_add(1);
+                            state.wake_timed_out = state.wake_timed_out.saturating_add(1);
+                            sub.cv.notify_one();
+                            break Err(DbError::Timeout);
+                        }
+                        _ => {}
+                    }
+
+                    // Prefer the most recently used clean, non-expired idle session.
+                    // When opt-in checkout validation has hit its probe cap, stop inspecting
+                    // idle sessions to prevent unbounded probe storms and fall through to OpenNew.
+                    let mut found: Option<PgConn> = None;
+                    if !(validate && probes_done >= max_probes) {
+                        while let Some(entry) = state.idle.pop() {
+                            let fresh = sub.max_idle > Duration::ZERO
+                                && now.saturating_duration_since(entry.idle_since) < sub.max_idle;
+                            if reuse_disposition(
+                                entry.conn.wire_status(),
+                                entry.conn.in_transaction(),
+                                entry.conn.is_tainted(),
+                                entry.conn.is_wire_broken(),
+                                state.closed,
+                                entry.conn.mode() == mode,
+                                fresh,
+                            ) == ReuseAction::Reuse
+                            {
+                                found = Some(entry.conn);
+                                break;
+                            }
+                            state.discards = state.discards.saturating_add(1);
+                            to_drop.push(entry.conn);
+                        }
+                    }
+
+                    // Execute the proved acquisition disposition strictly without duplicating guards.
+                    match acquire_disposition(
+                        state.closed,
+                        deadline_expired,
+                        found.is_some(),
+                        (state.active + state.opening) as u64,
+                        sub.max_conns as u64,
+                        wait_started.is_some(),
+                        state.waiters as u64,
+                        sub.max_waiters as u64,
+                    ) {
+                        AcquireAction::ReturnClosed => {
+                            if let Some(conn) = found {
+                                to_drop.push(conn);
+                            }
+                            finish_wait(&mut state, &mut wait_started, now);
+                            state.wake_closed = state.wake_closed.saturating_add(1);
+                            break Err(DbError::Closed);
+                        }
+                        AcquireAction::ReturnTimeout => {
+                            if let Some(conn) = found {
+                                state.idle.push(IdleConn { conn, idle_since: now });
+                            }
+                            finish_wait(&mut state, &mut wait_started, now);
+                            state.timeouts_queue = state.timeouts_queue.saturating_add(1);
+                            state.wait_timeouts = state.wait_timeouts.saturating_add(1);
+                            state.wake_timed_out = state.wake_timed_out.saturating_add(1);
+                            sub.cv.notify_one();
+                            break Err(DbError::Timeout);
+                        }
+                        AcquireAction::TakeIdle => {
+                            let conn = found.expect("TakeIdle requires a clean idle connection");
+                            finish_wait(&mut state, &mut wait_started, now);
+                            state.active += 1;
+                            if validate {
+                                break Ok(Slot::ValidateIdle(conn));
+                            } else {
+                                state.reuses = state.reuses.saturating_add(1);
+                                state.wake_idle_hit = state.wake_idle_hit.saturating_add(1);
+                                break Ok(Slot::Reused(conn));
+                            }
+                        }
+                        AcquireAction::OpenNew => {
+                            finish_wait(&mut state, &mut wait_started, now);
+                            state.opening += 1;
+                            break Ok(Slot::NeedOpen);
+                        }
+                        AcquireAction::RejectQueueFull => {
+                            state.waiter_rejects = state.waiter_rejects.saturating_add(1);
+                            state.rejects_queue_full = state.rejects_queue_full.saturating_add(1);
+                            break Err(DbError::QueueFull);
+                        }
+                        AcquireAction::Wait => {
+                            // At hard cap: join bounded waiters queue (counting each waiting
+                            // acquisition at most once across spurious wakeups or retries).
+                            if wait_started.is_none() {
+                                state.waiters += 1;
+                                if state.waiters > state.peak_waiters {
+                                    state.peak_waiters = state.waiters;
+                                }
+                                state.wait_count = state.wait_count.saturating_add(1);
+                                wait_started = Some(now);
+                            }
+
+                            if let Some(dl) = deadline {
+                                let cur = Instant::now();
+                                if cur >= dl {
+                                    finish_wait(&mut state, &mut wait_started, cur);
+                                    state.timeouts_queue = state.timeouts_queue.saturating_add(1);
+                                    state.wait_timeouts = state.wait_timeouts.saturating_add(1);
+                                    state.wake_timed_out = state.wake_timed_out.saturating_add(1);
+                                    sub.cv.notify_one();
+                                    break Err(DbError::Timeout);
+                                }
+                                let (g, exp) = wait_timeout_unpoisoned(&sub.cv, state, dl - cur);
+                                state = g;
+                                timed_out = exp;
+                            } else {
+                                state = wait_unpoisoned(&sub.cv, state);
+                            }
+                        }
+                    }
+                };
+                drop(state);
+                // Close any expired/dirty idle connections outside the mutex.
+                drop(to_drop);
+                decision?
+            };
+
+            match slot {
+                Slot::Reused(conn) => {
+                    return Ok((PgLease { inner, mode, conn: Some(conn) }, false));
+                }
+                Slot::ValidateIdle(mut conn) => {
+                    let mut retry = false;
+                    let outcome: Result<Option<PgConn>, DbError> = {
+                        let sub = inner.sub(mode);
+                        let mut guard = ActiveGuard { sub, armed: true };
+                        let probe_res = if sub.is_closed() {
+                            Err(DbError::Closed)
+                        } else if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                            Err(DbError::Timeout)
+                        } else {
+                            conn.probe_idle(deadline)
+                        };
+                        let mut to_drop: Option<PgConn> = None;
+                        let r: Result<Option<PgConn>, DbError> = {
+                            let mut state = lock_unpoisoned(&sub.state);
+                            guard.armed = false;
+                            let now = Instant::now();
+                            let expired = deadline.is_some_and(|dl| now >= dl);
+                            match probe_res {
+                                Ok(()) => {
+                                    if state.closed {
+                                        state.active -= 1;
                                         state.discards = state.discards.saturating_add(1);
                                         state.wake_closed = state.wake_closed.saturating_add(1);
                                         sub.cv.notify_all();
                                         to_drop = Some(conn);
                                         Err(DbError::Closed)
-                                    }
-                                    PostOpenAction::ReturnTimeoutDiscard => {
-                                        // Session finished opening right at or after the caller's
-                                        // deadline: never hand out a late lease. Keep it idle only
-                                        // if it is idle-clean and reuse is enabled.
-                                        state.timeouts_open = state.timeouts_open.saturating_add(1);
+                                    } else if expired {
+                                        state.active -= 1;
+                                        state.timeouts_queue = state.timeouts_queue.saturating_add(1);
                                         state.wait_timeouts = state.wait_timeouts.saturating_add(1);
                                         state.wake_timed_out = state.wake_timed_out.saturating_add(1);
-                                        if conn_idle_clean && sub.max_idle > Duration::ZERO {
-                                            state.idle.push(IdleConn { conn, idle_since: Instant::now() });
+                                        if sub.max_idle > Duration::ZERO && conn.is_idle_clean() {
+                                            state.idle.push(IdleConn { conn, idle_since: now });
+                                        } else {
+                                            state.discards = state.discards.saturating_add(1);
+                                            to_drop = Some(conn);
+                                        }
+                                        sub.cv.notify_one();
+                                        Err(DbError::Timeout)
+                                    } else if conn.is_idle_clean() && conn.mode() == mode {
+                                        state.reuses = state.reuses.saturating_add(1);
+                                        state.wake_idle_hit = state.wake_idle_hit.saturating_add(1);
+                                        Ok(Some(conn))
+                                    } else {
+                                        state.active -= 1;
+                                        state.discards = state.discards.saturating_add(1);
+                                        sub.cv.notify_one();
+                                        to_drop = Some(conn);
+                                        retry = true;
+                                        Ok(None)
+                                    }
+                                }
+                                Err(DbError::Closed) => {
+                                    state.active -= 1;
+                                    state.discards = state.discards.saturating_add(1);
+                                    state.wake_closed = state.wake_closed.saturating_add(1);
+                                    sub.cv.notify_all();
+                                    to_drop = Some(conn);
+                                    Err(DbError::Closed)
+                                }
+                                Err(DbError::Timeout) => {
+                                    state.active -= 1;
+                                    if state.closed {
+                                        state.discards = state.discards.saturating_add(1);
+                                        state.wake_closed = state.wake_closed.saturating_add(1);
+                                        sub.cv.notify_all();
+                                        to_drop = Some(conn);
+                                        Err(DbError::Closed)
+                                    } else {
+                                        state.timeouts_queue = state.timeouts_queue.saturating_add(1);
+                                        state.wait_timeouts = state.wait_timeouts.saturating_add(1);
+                                        state.wake_timed_out = state.wake_timed_out.saturating_add(1);
+                                        if !conn.is_tainted()
+                                            && sub.max_idle > Duration::ZERO
+                                            && conn.is_idle_clean()
+                                        {
+                                            state.idle.push(IdleConn { conn, idle_since: now });
                                         } else {
                                             state.discards = state.discards.saturating_add(1);
                                             to_drop = Some(conn);
@@ -791,43 +910,131 @@ impl PgPool {
                                         sub.cv.notify_one();
                                         Err(DbError::Timeout)
                                     }
-                                    PostOpenAction::ReturnCorruptDiscard => {
-                                        state.discards = state.discards.saturating_add(1);
+                                }
+                                Err(_) => {
+                                    state.active -= 1;
+                                    state.discards = state.discards.saturating_add(1);
+                                    to_drop = Some(conn);
+                                    if state.closed {
+                                        state.wake_closed = state.wake_closed.saturating_add(1);
+                                        sub.cv.notify_all();
+                                        Err(DbError::Closed)
+                                    } else if expired {
+                                        state.timeouts_queue = state.timeouts_queue.saturating_add(1);
+                                        state.wait_timeouts = state.wait_timeouts.saturating_add(1);
+                                        state.wake_timed_out = state.wake_timed_out.saturating_add(1);
+                                        sub.cv.notify_one();
+                                        Err(DbError::Timeout)
+                                    } else {
+                                        sub.cv.notify_one();
+                                        retry = true;
+                                        Ok(None)
+                                    }
+                                }
+                            }
+                        };
+                        drop(to_drop);
+                        r
+                    };
+                    if retry {
+                        probes_done = probes_done.saturating_add(1);
+                        continue;
+                    }
+                    let conn = outcome?.expect("non-retry Ok returns validated connection");
+                    return Ok((PgLease { inner, mode, conn: Some(conn) }, true));
+                }
+                Slot::NeedOpen => {
+                    let res: Result<PgConn, DbError> = {
+                        let sub = inner.sub(mode);
+                        let mut guard = OpeningGuard { sub, armed: true };
+                        let open_start = Instant::now();
+                        let opened = PgConn::open_session_with_deadline(
+                            inner.backend.config(),
+                            inner.backend.addrs(),
+                            mode,
+                            false,
+                            deadline,
+                        );
+                        let open_elapsed_ns = dur_ns(Instant::now().saturating_duration_since(open_start));
+                        let mut to_drop: Option<PgConn> = None;
+                        let r = {
+                            let mut state = lock_unpoisoned(&sub.state);
+                            guard.armed = false;
+                            state.opening -= 1;
+                            state.open_ns = state.open_ns.saturating_add(open_elapsed_ns);
+                            match opened {
+                                Ok(conn) => {
+                                    state.opens = state.opens.saturating_add(1);
+                                    let conn_idle_clean = is_idle_clean(
+                                        conn.wire_status(),
+                                        conn.in_transaction(),
+                                        conn.is_tainted(),
+                                        conn.is_wire_broken(),
+                                    ) && conn.mode() == mode;
+                                    let deadline_expired = deadline.is_some_and(|dl| Instant::now() >= dl);
+                                    match post_open_disposition(
+                                        state.closed,
+                                        deadline_expired,
+                                        conn_idle_clean,
+                                    ) {
+                                        PostOpenAction::ReturnClosedDiscard => {
+                                            state.discards = state.discards.saturating_add(1);
+                                            state.wake_closed = state.wake_closed.saturating_add(1);
+                                            sub.cv.notify_all();
+                                            to_drop = Some(conn);
+                                            Err(DbError::Closed)
+                                        }
+                                        PostOpenAction::ReturnTimeoutDiscard => {
+                                            state.timeouts_open = state.timeouts_open.saturating_add(1);
+                                            state.wait_timeouts = state.wait_timeouts.saturating_add(1);
+                                            state.wake_timed_out = state.wake_timed_out.saturating_add(1);
+                                            if conn_idle_clean && sub.max_idle > Duration::ZERO {
+                                                state.idle.push(IdleConn { conn, idle_since: Instant::now() });
+                                            } else {
+                                                state.discards = state.discards.saturating_add(1);
+                                                to_drop = Some(conn);
+                                            }
+                                            sub.cv.notify_one();
+                                            Err(DbError::Timeout)
+                                        }
+                                        PostOpenAction::ReturnCorruptDiscard => {
+                                            state.discards = state.discards.saturating_add(1);
+                                            state.open_errors = state.open_errors.saturating_add(1);
+                                            sub.cv.notify_one();
+                                            to_drop = Some(conn);
+                                            Err(DbError::Io("newly opened session is not idle clean".to_string()))
+                                        }
+                                        PostOpenAction::HandOff => {
+                                            state.active += 1;
+                                            state.wake_opened = state.wake_opened.saturating_add(1);
+                                            Ok(conn)
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    if state.closed {
+                                        state.wake_closed = state.wake_closed.saturating_add(1);
+                                        sub.cv.notify_all();
+                                        Err(DbError::Closed)
+                                    } else if matches!(e, DbError::Timeout) {
+                                        state.timeouts_open = state.timeouts_open.saturating_add(1);
+                                        state.wait_timeouts = state.wait_timeouts.saturating_add(1);
+                                        state.wake_timed_out = state.wake_timed_out.saturating_add(1);
+                                        sub.cv.notify_one();
+                                        Err(e)
+                                    } else {
                                         state.open_errors = state.open_errors.saturating_add(1);
                                         sub.cv.notify_one();
-                                        to_drop = Some(conn);
-                                        Err(DbError::Io("newly opened session is not idle clean".to_string()))
-                                    }
-                                    PostOpenAction::HandOff => {
-                                        state.active += 1;
-                                        state.wake_opened = state.wake_opened.saturating_add(1);
-                                        Ok(conn)
+                                        Err(e)
                                     }
                                 }
                             }
-                            Err(e) => {
-                                if state.closed {
-                                    state.wake_closed = state.wake_closed.saturating_add(1);
-                                    sub.cv.notify_all();
-                                    Err(DbError::Closed)
-                                } else if matches!(e, DbError::Timeout) {
-                                    state.timeouts_open = state.timeouts_open.saturating_add(1);
-                                    state.wait_timeouts = state.wait_timeouts.saturating_add(1);
-                                    state.wake_timed_out = state.wake_timed_out.saturating_add(1);
-                                    sub.cv.notify_one();
-                                    Err(e)
-                                } else {
-                                    state.open_errors = state.open_errors.saturating_add(1);
-                                    sub.cv.notify_one();
-                                    Err(e)
-                                }
-                            }
-                        }
+                        };
+                        drop(to_drop);
+                        r
                     };
-                    drop(to_drop);
-                    r
-                };
-                Ok(PgLease { inner, mode, conn: Some(res?) })
+                    return Ok((PgLease { inner, mode, conn: Some(res?) }, false));
+                }
             }
         }
     }
