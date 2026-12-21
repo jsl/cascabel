@@ -75,6 +75,15 @@ pub(crate) enum PipeError {
     Db(DbError),
 }
 
+/// Strict wire reply observed for `COMMIT` (`Wire::simple_commit`).
+///
+/// Mixed (`CommandComplete` + `ErrorResponse`), duplicate, empty, or unexpected messages are
+/// never mapped here: `simple_commit` marks the wire broken and returns `Err(DbError::Io(_))`.
+pub(crate) enum CommitWireReply {
+    Tag(String),
+    ServerError(ErrorFields),
+}
+
 pub(crate) struct Wire {
     stream: Box<dyn PgStream>,
     /// The TLS handshake completed and the stream reports itself encrypted.
@@ -731,6 +740,64 @@ impl Wire {
                     return Ok(tags);
                 }
                 _ => return Err(PipeError::Db(self.fail(io("unexpected message from the database server")))),
+            }
+        }
+    }
+
+    /// Sends `COMMIT` through the simple Query protocol and enforces a strict reply grammar.
+    ///
+    /// Allows only benign async messages (`N`, `S`, `A`) alongside `C`, `E`, and `Z`.
+    /// Rejects `T`, `D`, `I`, any unexpected tag, duplicate `C`/`E`, mixed `C`+`E` (in either
+    /// order), or empty replies by marking the connection broken (`Unknown` outcome).
+    pub fn simple_commit(&mut self) -> Result<CommitWireReply, DbError> {
+        let msg = match frame::query("COMMIT") {
+            Ok(b) => b,
+            Err(e) => return Err(self.fail(DbError::Misuse(format!("cannot encode COMMIT: {}", e.code())))),
+        };
+        self.arm();
+        if let Err(e) = self.send(&msg) {
+            return Err(e);
+        }
+        let mut tags: Vec<String> = Vec::new();
+        let mut errors: Vec<ErrorFields> = Vec::new();
+        loop {
+            let (tag, body) = match self.recv() {
+                Ok(m) => m,
+                Err(e) => return Err(e),
+            };
+            match tag {
+                b'C' => {
+                    let text = match frame::read_cstr(&body, 0) {
+                        Some((t, end)) if end == body.len() => match String::from_utf8(t) {
+                            Ok(s) => s,
+                            Err(_) => return Err(self.fail(io("malformed CommandComplete"))),
+                        },
+                        _ => return Err(self.fail(io("malformed CommandComplete"))),
+                    };
+                    tags.push(text);
+                }
+                b'E' => {
+                    let f = match frame::decode_error(&body) {
+                        Some(f) => f,
+                        None => return Err(self.fail(io("malformed ErrorResponse"))),
+                    };
+                    errors.push(f);
+                }
+                b'N' | b'S' | b'A' => {}
+                b'Z' => {
+                    self.status = match frame::decode_ready(&body) {
+                        Some(s) => s,
+                        None => return Err(self.fail(io("malformed ReadyForQuery"))),
+                    };
+                    if tags.len() == 1 && errors.is_empty() {
+                        return Ok(CommitWireReply::Tag(tags.remove(0)));
+                    }
+                    if tags.is_empty() && errors.len() == 1 {
+                        return Ok(CommitWireReply::ServerError(errors.remove(0)));
+                    }
+                    return Err(self.fail(io("ambiguous or mixed COMMIT reply")));
+                }
+                _ => return Err(self.fail(io("unexpected message during COMMIT"))),
             }
         }
     }

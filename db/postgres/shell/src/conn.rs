@@ -32,12 +32,14 @@ use db_postgres_wire::pgddl::{
     catalog_needed, ddl_texts, insert_text, lock_key, schema_texts, update_types, Catalog, CATALOG_SQL, META_GET_SQL,
     SCHEMA_PRESENT_SQL,
 };
-use db_postgres_wire::pool_policy::{self, ReuseAction};
+use db_postgres_wire::pool_policy::{
+    self, CommitOutcome, CommitPhase, CommitReply, ReuseAction,
+};
 use db_postgres_wire::sql::{select_text, translate};
 use db_postgres_wire::value::{param_type, OID_INT8, OID_TEXT};
 
 use crate::config::PgConfig;
-use crate::wire::{PipeError, Step, StepOut, Wire};
+use crate::wire::{CommitWireReply, PipeError, Step, StepOut, Wire};
 
 const BEGIN_READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 const BEGIN_WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE";
@@ -511,6 +513,134 @@ impl PgConn {
                     self.wire.is_broken(),
                 ) => {}
             _ => self.tainted = true,
+        }
+    }
+
+    /// Opt-in experimental commit returning explicit outcome evidence classified by the proved
+    /// `pool_policy::classify_commit_outcome` policy and reuse disposition from
+    /// `pool_policy::commit_outcome_reuse`.
+    ///
+    /// Keeps the I/O shell phase (`PreCommit` vs `CommitSent`) and observed wire reply strictly
+    /// explicit. Preserves existing `Connection::commit` unchanged. Never auto-retries.
+    pub(crate) fn commit_with_evidence(&mut self) -> (CommitOutcome, Option<DbError>, ReuseAction) {
+        if self.tx.is_none() {
+            let outcome = pool_policy::classify_commit_outcome(
+                CommitPhase::PreCommit,
+                CommitReply::LostOrCorruptReply,
+                self.wire.status,
+                self.wire.is_broken(),
+            );
+            let reuse = pool_policy::commit_outcome_reuse(
+                outcome,
+                self.wire.status,
+                self.wire.is_broken(),
+            );
+            return (outcome, Some(misuse("commit outside a transaction")), reuse);
+        }
+        self.tx = None;
+        if self.wire.is_broken() || self.wire.status == b'E' {
+            // `COMMIT` bytes were never sent on the socket.
+            let err = if self.wire.status == b'E' {
+                DbError::Io("the transaction had failed and was rolled back".to_string())
+            } else {
+                DbError::Io("the database connection is broken".to_string())
+            };
+            let outcome = pool_policy::classify_commit_outcome(
+                CommitPhase::PreCommit,
+                CommitReply::LostOrCorruptReply,
+                self.wire.status,
+                self.wire.is_broken(),
+            );
+            let reuse = pool_policy::commit_outcome_reuse(
+                outcome,
+                self.wire.status,
+                self.wire.is_broken(),
+            );
+            self.tainted = true;
+            self.abandon();
+            return (outcome, Some(err), reuse);
+        }
+        match self.wire.simple_commit() {
+            Ok(CommitWireReply::Tag(tag)) => {
+                let reply = if tag == "COMMIT" {
+                    CommitReply::AckCommit
+                } else if tag == "ROLLBACK" {
+                    CommitReply::ConfirmedRollback
+                } else {
+                    CommitReply::LostOrCorruptReply
+                };
+                let outcome = pool_policy::classify_commit_outcome(
+                    CommitPhase::CommitSent,
+                    reply,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                let reuse = pool_policy::commit_outcome_reuse(
+                    outcome,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                match outcome {
+                    CommitOutcome::Committed => (outcome, None, reuse),
+                    CommitOutcome::NotCommitted => {
+                        self.tainted = true;
+                        (outcome, Some(DbError::Io("COMMIT was rolled back by server".to_string())), reuse)
+                    }
+                    CommitOutcome::Unknown => {
+                        self.tainted = true;
+                        self.abandon();
+                        (
+                            outcome,
+                            Some(DbError::Io("COMMIT outcome is unknown; reconciliation required".to_string())),
+                            reuse,
+                        )
+                    }
+                }
+            }
+            Ok(CommitWireReply::ServerError(fields)) => {
+                // Connection exceptions (08*), operator/crash/shutdown (57P*), and internal
+                // errors (XX*) leave COMMIT durability uncertain even when ErrorResponse arrives
+                // before ReadyForQuery.
+                let ambiguous_sqlstate = fields.code.starts_with("08")
+                    || fields.code.starts_with("57P")
+                    || fields.code.starts_with("XX");
+                let reply = if ambiguous_sqlstate {
+                    CommitReply::LostOrCorruptReply
+                } else {
+                    CommitReply::ServerErrorReady
+                };
+                let outcome = pool_policy::classify_commit_outcome(
+                    CommitPhase::CommitSent,
+                    reply,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                let reuse = pool_policy::commit_outcome_reuse(
+                    outcome,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                self.tainted = true;
+                let mapped = map_error(&fields, &Schema::empty(), "");
+                self.abandon();
+                (outcome, Some(mapped), reuse)
+            }
+            Err(e) => {
+                let outcome = pool_policy::classify_commit_outcome(
+                    CommitPhase::CommitSent,
+                    CommitReply::LostOrCorruptReply,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                let reuse = pool_policy::commit_outcome_reuse(
+                    outcome,
+                    self.wire.status,
+                    self.wire.is_broken(),
+                );
+                self.tainted = true;
+                self.abandon();
+                (outcome, Some(e), reuse)
+            }
         }
     }
 

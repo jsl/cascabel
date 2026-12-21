@@ -43,4 +43,4 @@ pub mod migration;
 
 pub use config::{PgConfig, Password};
 pub use conn::{AppendError, AppendGuard, Column, CompanionAppend, DependentInsert, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, VersionedRelation};
-pub use pool::{PgPool, PgPoolConfig, PgPoolMetrics, PgPoolRoleMetrics, PgPoolStats, PooledAppendGuard, PooledPendingAppend, PooledSnapshot};
+pub use pool::{PgPool, PgPoolConfig, PgPoolMetrics, PgPoolRoleMetrics, PgPoolStats, PooledAppendGuard, PooledCommitOutcome, PooledPendingAppend, PooledSnapshot};

@@ -16,8 +16,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use db_postgres_wire::pool_policy::{
-    acquire_disposition, commit_error_disposition, is_idle_clean, post_open_disposition,
-    reuse_disposition, AcquireAction, PostOpenAction, ReuseAction,
+    acquire_disposition, commit_error_disposition, commit_outcome_requires_reconciliation,
+    commit_outcome_reuse, is_idle_clean, post_open_disposition, reuse_disposition, AcquireAction,
+    CommitOutcome, PostOpenAction, ReuseAction,
 };
 use db_query::{Connection, DbError, OpenMode, TxMode};
 use db_schema::Value;
@@ -440,6 +441,12 @@ impl PgLease {
             self.conn().is_wire_broken(),
         );
         if action != ReuseAction::Reuse {
+            self.discard();
+        }
+    }
+
+    fn apply_commit_reuse(&mut self, reuse: ReuseAction) {
+        if reuse != ReuseAction::Reuse {
             self.discard();
         }
     }
@@ -1111,6 +1118,28 @@ impl PooledAppendGuard {
     }
 }
 
+/// Opt-in experimental commit outcome distinguishing acknowledged commit, definite non-commit,
+/// and unknown post-send outcome requiring reconciliation.
+///
+/// Separate from `Result<(), DbError>` so all existing `PgPool` / `PooledPendingAppend` APIs
+/// remain completely unchanged.
+pub enum PooledCommitOutcome {
+    /// Server acknowledged `COMMIT` with `CommandComplete("COMMIT")` and `ReadyForQuery('I')`
+    /// over an unbroken wire.
+    Committed,
+    /// Definite non-commit: `COMMIT` was never sent (`PreCommit`), or the server explicitly
+    /// answered `COMMIT` with `CommandComplete("ROLLBACK")` or `ErrorResponse` + `ReadyForQuery('I')`
+    /// over an unbroken wire.
+    NotCommitted(DbError),
+    /// `COMMIT` send was attempted and the outcome could not be proved (lost reply, EOF, timeout,
+    /// corrupt/unexpected tag, broken wire, or non-idle `ReadyForQuery`). The pooled session is
+    /// discarded, never auto-retried, and callers must reconcile by reading durable state back.
+    Unknown {
+        error: DbError,
+        requires_reconciliation: bool,
+    },
+}
+
 /// A staged versioned append holding a pooled `ReadWrite` lease.
 ///
 /// Dropping without calling `commit()`, `commit_with_insert()`, `commit_with_cleanup()`, or
@@ -1164,6 +1193,37 @@ impl PooledPendingAppend {
         let r = self.lease.conn().commit();
         self.lease.apply_commit_result(&r);
         r
+    }
+
+    /// Opt-in experimental commit returning explicit `PooledCommitOutcome` evidence classified
+    /// by the proved `pool_policy::classify_commit_outcome` policy.
+    ///
+    /// Performs zero automatic retries and discards the session on both `NotCommitted` and
+    /// `Unknown` (returning it to idle only when `commit_outcome_reuse` yields `Reuse`).
+    pub fn commit_with_evidence(mut self) -> PooledCommitOutcome {
+        let (outcome, error, reuse) = self.lease.conn().commit_with_evidence();
+        let checked_reuse = commit_outcome_reuse(
+            outcome,
+            self.lease.conn().wire_status(),
+            self.lease.conn().is_wire_broken(),
+        );
+        self.lease.apply_commit_reuse(if reuse == ReuseAction::Reuse && checked_reuse == ReuseAction::Reuse {
+            ReuseAction::Reuse
+        } else {
+            ReuseAction::Discard
+        });
+        match outcome {
+            CommitOutcome::Committed => PooledCommitOutcome::Committed,
+            CommitOutcome::NotCommitted => PooledCommitOutcome::NotCommitted(
+                error.unwrap_or_else(|| DbError::Io("COMMIT did not commit".to_string())),
+            ),
+            CommitOutcome::Unknown => PooledCommitOutcome::Unknown {
+                error: error.unwrap_or_else(|| {
+                    DbError::Io("COMMIT outcome is unknown; reconciliation required".to_string())
+                }),
+                requires_reconciliation: commit_outcome_requires_reconciliation(outcome),
+            },
+        }
     }
 
     pub fn rollback(mut self) -> Result<(), DbError> {
