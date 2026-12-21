@@ -649,6 +649,7 @@ pub struct Session {
     step: Option<Handler>,
     workers: Option<Workers>,
     overload_reply: Option<Vec<u8>>,
+    admission_overload_reply: Option<Vec<u8>>,
     reply_limit: Option<usize>,
     metrics: Option<Arc<DuplexMetrics>>,
     pub(crate) admitted: bool,
@@ -751,6 +752,7 @@ impl Session {
             step: Some(Box::new(step)),
             workers: None,
             overload_reply: None,
+            admission_overload_reply: None,
             reply_limit: None,
             metrics: None,
             admitted: false,
@@ -784,6 +786,20 @@ impl Session {
     /// (> 4096 bytes or > max_event_bytes or > reply_limit) fails closed with code 1008.
     pub fn on_overload(mut self, json: Vec<u8>) -> Self {
         self.overload_reply = Some(json);
+        self
+    }
+
+    /// Opt in to an explicit, bounded public JSON overload reply when the
+    /// worker pool is full on a pre-admission client frame. The rejected frame
+    /// is neither executed nor replayed, admission evidence is not granted,
+    /// the immutable five-second admission deadline from connection open still
+    /// applies, and the connection stays open so the client can back off and
+    /// retry authentication. This does not cover `before_first` checks (which
+    /// fail closed with code 1011) and does not affect post-admission frames
+    /// (use `on_overload` for those). Invalid or oversized JSON (> 4096 bytes
+    /// or > max_event_bytes or > reply_limit) fails closed with code 1008.
+    pub fn on_admission_overload(mut self, json: Vec<u8>) -> Self {
+        self.admission_overload_reply = Some(json);
         self
     }
 
@@ -1026,12 +1042,16 @@ impl Peer {
         true
     }
 
-    fn overload_frame(&self) -> Option<Vec<u8>> {
-        let json = self.session.overload_reply.as_deref()?;
+    fn bounded_overload_frame(&self, json: &[u8]) -> Option<Vec<u8>> {
         if json.len() > self.max_refusal {
             return None;
         }
         self.codec.reply(json)
+    }
+
+    fn overload_frame(&self) -> Option<Vec<u8>> {
+        let json = self.session.overload_reply.as_deref()?;
+        self.bounded_overload_frame(json)
     }
 
     fn dispatch(&mut self, value: Input, wake: &Arc<OwnedFd>) {
@@ -1062,6 +1082,7 @@ impl Peer {
                 limit = limit.min(self.opened + Duration::from_secs(5));
             }
             let is_client_msg = matches!(&value, Input::Frame(_) | Input::Rejected(_));
+            let is_frame = matches!(&value, Input::Frame(_));
             let mref = self.metrics.as_ref();
             let submitted = match slot {
                 Some(reserved) => {
@@ -1075,8 +1096,15 @@ impl Peer {
                 }
                 Err(SubmitError::Full(step)) => {
                     self.session.step = Some(step);
-                    if is_client_msg && self.session.admitted {
-                        if let Some(frame) = self.overload_frame() {
+                    let configured_overload = if self.session.admitted && is_client_msg {
+                        self.session.overload_reply.as_deref()
+                    } else if !self.session.admitted && is_frame {
+                        self.session.admission_overload_reply.as_deref()
+                    } else {
+                        None
+                    };
+                    if let Some(json) = configured_overload {
+                        if let Some(frame) = self.bounded_overload_frame(json) {
                             if !self.writing() {
                                 self.output = frame;
                                 self.pos = 0;
@@ -1089,10 +1117,8 @@ impl Peer {
                             self.close(1011);
                             return;
                         }
-                        if self.session.overload_reply.is_some() {
-                            self.close(CLOSE_POLICY);
-                            return;
-                        }
+                        self.close(CLOSE_POLICY);
+                        return;
                     }
                     self.close(1011);
                 }
@@ -1513,6 +1539,64 @@ pub(crate) fn self_check_reply_limit() -> Vec<String> {
     check(
         "oversized overload json fails closed 1008",
         p_ov_big.closing && p_ov_big.output.ends_with(&server_frame(OP_CLOSE, &close_payload(CLOSE_POLICY))),
+    );
+
+    // 4d. Pre-admission overload respects max_refusal (128 accepted, 129/invalid fail closed 1008,
+    //     queued output overflow closes 1011).
+    let s_ao_128 = mk_session()
+        .with_reply_limit(262144)
+        .expect("ao128")
+        .on_workers(&pool)
+        .on_admission_overload(format!("\"{}\"", "m".repeat(126)).into_bytes());
+    let mut p_ao_128 = mk_peer(s_ao_128, 128);
+    p_ao_128.output.clear();
+    p_ao_128.pos = 0;
+    p_ao_128.dispatch(Input::Frame(Json::Null), &wake);
+    check(
+        "admission overload 128 accepted when max_refusal=128",
+        !p_ao_128.closing && !p_ao_128.session.admitted && p_ao_128.output.len() == 132,
+    );
+
+    let s_ao_129 = mk_session()
+        .with_reply_limit(262144)
+        .expect("ao129")
+        .on_workers(&pool)
+        .on_admission_overload(format!("\"{}\"", "m".repeat(127)).into_bytes());
+    let mut p_ao_129 = mk_peer(s_ao_129, 128);
+    p_ao_129.output.clear();
+    p_ao_129.pos = 0;
+    p_ao_129.dispatch(Input::Frame(Json::Null), &wake);
+    check(
+        "admission overload 129 fails closed 1008",
+        p_ao_129.closing && p_ao_129.output.ends_with(&server_frame(OP_CLOSE, &close_payload(CLOSE_POLICY))),
+    );
+
+    let s_ao_bad = mk_session()
+        .with_reply_limit(262144)
+        .expect("aobad")
+        .on_workers(&pool)
+        .on_admission_overload(b"{invalid".to_vec());
+    let mut p_ao_bad = mk_peer(s_ao_bad, 128);
+    p_ao_bad.output.clear();
+    p_ao_bad.pos = 0;
+    p_ao_bad.dispatch(Input::Frame(Json::Null), &wake);
+    check(
+        "admission overload invalid json fails closed 1008",
+        p_ao_bad.closing && p_ao_bad.output.ends_with(&server_frame(OP_CLOSE, &close_payload(CLOSE_POLICY))),
+    );
+
+    let s_ao_qover = mk_session()
+        .with_reply_limit(262144)
+        .expect("aoqover")
+        .on_workers(&pool)
+        .on_admission_overload(b"\"ok\"".to_vec());
+    let mut p_ao_qover = mk_peer(s_ao_qover, 128);
+    p_ao_qover.output = vec![b'x'; 123]; // 123 + 6 == 129 > 128 == max_refusal -> close 1011
+    p_ao_qover.pos = 0;
+    p_ao_qover.dispatch(Input::Frame(Json::Null), &wake);
+    check(
+        "queued admission overload over max_refusal closes 1011",
+        p_ao_qover.closing && p_ao_qover.output.ends_with(&server_frame(OP_CLOSE, &close_payload(1011))),
     );
 
     // Release holder worker.
@@ -2051,6 +2135,162 @@ pub(crate) fn self_check_admission() -> Vec<String> {
         check(
             "worker_fail: TryRecvError::Disconnected closes 1011",
             p_wait.closing && p_wait.output == close_1011,
+        );
+    }
+
+    // 7. Pre-admission overload opt-in semantics and metrics conservation.
+    {
+        let m = DuplexMetrics::new();
+        let pool = Workers::new(1, 1, Duration::from_secs(2))
+            .expect("pool")
+            .with_metrics(&m);
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let entered = Arc::new(AtomicBool::new(false));
+        let g = gate.clone();
+        let e = entered.clone();
+        let s_hold = Session::new(
+            |v| Ok(v),
+            |_| Ok(((), b"{}".to_vec())),
+            |v| Ok(v),
+            move |_, _| {
+                e.store(true, Ordering::Release);
+                let (lock, cv) = &*g;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cv.wait(open).unwrap();
+                }
+                Ok(Reply::Send(b"{}".to_vec()))
+            },
+        )
+        .on_workers(&pool);
+        let mut p_hold = mk_peer(s_hold, 4096);
+        check("adm_ovl: admit holder", admit_sync(&mut p_hold, &wake));
+        p_hold.dispatch(Input::Frame(Json::Null), &wake);
+        while !entered.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // 7a. on_overload alone STILL closes 1011 on pre-admission SubmitError::Full.
+        let s_post_only = Session::new(
+            |v| Ok(v),
+            |_| Ok(((), b"{}".to_vec())),
+            |v| Ok(v),
+            |_, _| Ok(Reply::Send(b"{}".to_vec())),
+        )
+        .on_workers(&pool)
+        .on_overload(b"{\"error\":\"overloaded\"}".to_vec());
+        let mut p_post_only = mk_peer(s_post_only, 4096);
+        p_post_only.output.clear();
+        p_post_only.pos = 0;
+        p_post_only.dispatch(Input::Frame(Json::Bool(true)), &wake);
+        check(
+            "adm_ovl: on_overload alone still closes 1011 pre-admission",
+            p_post_only.closing && p_post_only.output == close_1011 && !p_post_only.session.admitted,
+        );
+
+        // 7b. on_admission_overload sends JSON, stays open, leaves admitted==false and admit unexecuted;
+        //     retry after capacity frees succeeds with admit called exactly once.
+        let admit_count = Arc::new(AtomicUsize::new(0));
+        let ac = admit_count.clone();
+        let s_retry = Session::new(
+            |v| Ok(v),
+            move |_| {
+                ac.fetch_add(1, Ordering::SeqCst);
+                Ok(((), b"{\"ok\":true}".to_vec()))
+            },
+            |v| Ok(v),
+            |_, _| Ok(Reply::Send(b"{}".to_vec())),
+        )
+        .on_workers(&pool)
+        .on_admission_overload(b"{\"error\":\"overloaded\"}".to_vec());
+        let mut p_retry = mk_peer(s_retry, 4096);
+        p_retry.output.clear();
+        p_retry.pos = 0;
+        p_retry.dispatch(Input::Frame(Json::Bool(true)), &wake);
+        check(
+            "adm_ovl: pre-admission sends overload json and stays open",
+            !p_retry.closing
+                && !p_retry.session.admitted
+                && admit_count.load(Ordering::SeqCst) == 0
+                && p_retry.output == server_frame(OP_TEXT, b"{\"error\":\"overloaded\"}"),
+        );
+
+        // 7c. on_admission_overload alone does NOT cover post-admission frames.
+        let s_adm_only = Session::new(
+            |v| Ok(v),
+            |_| Ok(((), b"{}".to_vec())),
+            |v| Ok(v),
+            |_, _| Ok(Reply::Send(b"{}".to_vec())),
+        )
+        .on_workers(&pool)
+        .on_admission_overload(b"{\"error\":\"overloaded\"}".to_vec());
+        let mut p_adm_only = mk_peer(s_adm_only, 4096);
+        p_adm_only.session.admitted = true;
+        p_adm_only.output.clear();
+        p_adm_only.pos = 0;
+        p_adm_only.dispatch(Input::Frame(Json::Null), &wake);
+        check(
+            "adm_ovl: on_admission_overload alone still closes 1011 post-admission",
+            p_adm_only.closing && p_adm_only.output == close_1011,
+        );
+
+        // 7d. on_admission_overload NEVER covers Input::Before.
+        let before_count = Arc::new(AtomicUsize::new(0));
+        let bc = before_count.clone();
+        let s_before = Session::new(
+            |v| Ok(v),
+            |_| Ok(((), b"{}".to_vec())),
+            |v| Ok(v),
+            |_, _| Ok(Reply::Send(b"{}".to_vec())),
+        )
+        .on_workers(&pool)
+        .on_admission_overload(b"{\"error\":\"overloaded\"}".to_vec());
+        let mut p_before = mk_peer(s_before, 4096);
+        p_before.output.clear();
+        p_before.pos = 0;
+        p_before.dispatch(
+            Input::Before(Box::new(move || {
+                bc.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            &wake,
+        );
+        check(
+            "adm_ovl: before_first still closes 1011 with on_admission_overload",
+            p_before.closing && p_before.output == close_1011 && before_count.load(Ordering::SeqCst) == 0,
+        );
+
+        // Release holder, drain pool, and retry admission on p_retry.
+        {
+            let (lock, cv) = &*gate;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        while pool.in_flight() > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let holder_res = p_hold.pending.take().expect("holder pending").done.recv();
+        check("adm_ovl: holder finished", holder_res.is_ok());
+
+        p_retry.output.clear();
+        p_retry.pos = 0;
+        check("adm_ovl: retry admits after drain", admit_sync(&mut p_retry, &wake));
+        check("adm_ovl: admit ran exactly once", admit_count.load(Ordering::SeqCst) == 1);
+
+        let snap = m.snapshot();
+        check("adm_ovl: metrics conservation holds", snap.is_conserved());
+        check(
+            "adm_ovl: exact metrics counts",
+            snap.attempted == 7
+                && snap.admitted == 3
+                && snap.refused == 4
+                && snap.completed == 3
+                && snap.timed_out == 0
+                && snap.cancelled == 0
+                && snap.failed == 0
+                && snap.active == 0
+                && snap.queued == 0
+                && snap.deferred == 0,
         );
     }
 

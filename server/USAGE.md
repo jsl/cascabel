@@ -159,6 +159,18 @@ Messages already buffered resume after the previous reply has flushed.
 A saturated queue or worker deadline closes the peer with 1011. The
 five-second admission deadline and configured idle limit still apply.
 
+`PushConfig::max_subscribers` governs HTTP Upgrade connection admission
+(returning HTTP 503 before a WebSocket session begins). After upgrade,
+`Session::on_overload(json)` opts in to a bounded public JSON overload
+reply for post-admission client frames while keeping the socket open.
+`Session::on_admission_overload(json)` separately opts in to a bounded
+public JSON overload reply for pre-admission first-frame worker
+saturation: the rejected frame is neither executed nor replayed,
+admission evidence is not granted, the immutable five-second admission
+deadline from connection open still applies, and `before_first` checks
+are not covered (they still fail closed with 1011). Invalid or oversized
+overload JSON fails closed with code 1008.
+
 Capacity counts queued and executing jobs. Disconnect, deadline or shutdown
 abandons the response channel. A worker skips a cancelled or expired job
 before starting it. An already running callback can finish after disconnect
