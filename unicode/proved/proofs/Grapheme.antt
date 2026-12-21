@@ -1,0 +1,377 @@
+-- Ordered combinations of UAX #29 rules (GB3 to GB999): control precedence, pair rules,
+-- GB9c gating, GB11 ZWJ gating, GB12/GB13 parity gating, and the sequence-level decision theorem
+-- `grapheme-decided` relating the full 4-field transition run to declarative `GraphemeJoins`.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌/◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, not, true, ℕ, ◌&&◌, ◌||◌, ◌≡◌, ◌∷◌, ◌↔◌, ◌⊎◌,
+    inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    GB11, GB12_13, GB9c, GraphemeJoins, conjunct_joins, conjunct_run, conjunct_step, gcb, grapheme_joins,
+    grapheme_joins_run, grapheme_run_linker, grapheme_run_odd, grapheme_run_pic, grapheme_run_prev,
+    incb, is_control, last_opt, length, pair_joins, pic_item, pictographic_joins, pictographic_run,
+    pictographic_step, regional_joins, regional_joins_run, regional_state_odd, regional_state_prev,
+    regional_step
+from Rattle.unicode_bounds.crate.proofs.Conjunct use gb9c-decided
+from Rattle.unicode_bounds.crate.proofs.Pictographic use gb11-decided
+from Rattle.unicode_bounds.crate.proofs.Regional use gb12-13-decided
+from std.Bool use false≢true
+from std.List use map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Step-level precedence and gating lemmas ----
+
+-- GB3: CR (1) followed by LF (2) always joins regardless of profile or context flags.
+pub grapheme-crlf-joins : (gb9c : Bool) (prev_val pic : ℕ) (odd linker : Bool) (cur_val : ℕ) →
+    gcb prev_val ≡ 1 → gcb cur_val ≡ 2 → grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true
+grapheme-crlf-joins gb9c prev_val pic odd linker cur_val hp hc = grind
+
+-- GB4/GB5: any control pair other than CR+LF breaks regardless of profile or all context flags.
+pub grapheme-control-breaks : (gb9c : Bool) (prev_val pic : ℕ) (odd linker : Bool) (cur_val : ℕ) →
+    (is_control (gcb prev_val) ≡ true) ⊎ (is_control (gcb cur_val) ≡ true) →
+    ((gcb prev_val ≡ 1) × (gcb cur_val ≡ 2) → ⊥) →
+    grapheme_joins gb9c prev_val pic odd linker cur_val ≡ false
+grapheme-control-breaks gb9c prev_val pic odd linker cur_val hctrl hnotcrlf =
+    case-ctrl hctrl
+  where
+    case-ctrl : (is_control (gcb prev_val) ≡ true) ⊎ (is_control (gcb cur_val) ≡ true) →
+        grapheme_joins gb9c prev_val pic odd linker cur_val ≡ false
+    case-ctrl (inl hp) = grind
+    case-ctrl (inr hc) = grind
+
+-- Pair rules (GB3-GB9b) always win regardless of profile or context flags.
+pub grapheme-pair-joins : (gb9c : Bool) (prev_val pic : ℕ) (odd linker : Bool) (cur_val : ℕ) →
+    pair_joins (gcb prev_val) (gcb cur_val) ≡ true →
+    grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true
+grapheme-pair-joins gb9c prev_val pic odd linker cur_val h = grind
+
+-- Profile gating: when `gb9c = false`, `linker` has no effect on `grapheme_joins`.
+pub grapheme-gb9c-off-ignores-linker : (prev_val pic : ℕ) (odd l1 l2 : Bool) (cur_val : ℕ) →
+    grapheme_joins false prev_val pic odd l1 cur_val ≡ grapheme_joins false prev_val pic odd l2 cur_val
+grapheme-gb9c-off-ignores-linker prev_val pic odd l1 l2 cur_val = grind
+
+-- ZWJ gating for GB11: when `gcb prev_val ≢ 5`, `pictographic` has no effect on `grapheme_joins`.
+pub grapheme-gb11-requires-zwj : (gb9c : Bool) (prev_val p1 p2 : ℕ) (odd linker : Bool) (cur_val : ℕ) →
+    (gcb prev_val ≡ 5 → ⊥) →
+    grapheme_joins gb9c prev_val p1 odd linker cur_val ≡ grapheme_joins gb9c prev_val p2 odd linker cur_val
+grapheme-gb11-requires-zwj gb9c prev_val p1 p2 odd linker cur_val hne = grind
+
+-- GB12/GB13 parity gating: when pair, GB9c, and GB11 do not fire, `grapheme_joins` reduces to `regional_joins`.
+pub grapheme-gb12-reduces : (gb9c : Bool) (prev_val pic : ℕ) (odd linker : Bool) (cur_val : ℕ) →
+    pair_joins (gcb prev_val) (gcb cur_val) ≡ false →
+    (gb9c && conjunct_joins linker (incb cur_val) && not (is_control (gcb prev_val)) && not (is_control (gcb cur_val))) ≡ false →
+    (eqb (gcb prev_val) 5 && not (is_control (gcb cur_val)) && pictographic_joins pic (pic_item cur_val)) ≡ false →
+    grapheme_joins gb9c prev_val pic odd linker cur_val ≡ regional_joins (gcb prev_val) odd (gcb cur_val)
+grapheme-gb12-reduces gb9c prev_val pic odd linker cur_val hp h9c h11 = grind
+
+-- ---- Relating the 4-field state run to each independent rule's run ----
+
+pub last-opt-run-prev : (d : ℕ) (v : ℕ) (vs : List ℕ) →
+    last_opt (v ∷ vs) ≡ Some (grapheme_run_prev d (v ∷ vs))
+last-opt-run-prev _ v [] = refl
+last-opt-run-prev _ _ (y ∷ rest) = last-opt-run-prev y y rest
+
+pub run-pic-eq : (pic : ℕ) (xs : List ℕ) →
+    grapheme_run_pic pic xs ≡ pictographic_run pic (map pic_item xs)
+run-pic-eq _ [] = refl
+run-pic-eq pic (v ∷ vs) = run-pic-eq (pictographic_step pic (pic_item v)) vs
+
+pub run-prev-gcb-eq : (prev : ℕ) (xs : List ℕ) →
+    gcb (grapheme_run_prev prev xs) ≡ regional_state_prev (gcb prev) false (map gcb xs)
+run-prev-gcb-eq _ [] = refl
+run-prev-gcb-eq prev (v ∷ vs) = go v (regional_step (gcb prev) false (gcb v)) vs
+  where
+    go : (p : ℕ) (o : Bool) (ys : List ℕ) →
+        gcb (grapheme_run_prev p ys) ≡ regional_state_prev (gcb p) o (map gcb ys)
+    go _ _ [] = refl
+    go p o (w ∷ ws) = go w (regional_step (gcb p) o (gcb w)) ws
+
+pub run-odd-eq : (prev : ℕ) (odd : Bool) (xs : List ℕ) →
+    grapheme_run_odd prev odd xs ≡ regional_state_odd (gcb prev) odd (map gcb xs)
+run-odd-eq _ _ [] = refl
+run-odd-eq prev odd (v ∷ vs) = run-odd-eq v (regional_step (gcb prev) odd (gcb v)) vs
+
+pub run-linker-true-eq : (linker : Bool) (xs : List ℕ) →
+    grapheme_run_linker true linker xs ≡ conjunct_run linker (map incb xs)
+run-linker-true-eq _ [] = refl
+run-linker-true-eq linker (v ∷ vs) = run-linker-true-eq (conjunct_step linker (incb v)) vs
+
+pub run-linker-false-eq : (xs : List ℕ) →
+    grapheme_run_linker false false xs ≡ false
+run-linker-false-eq xs =
+    elim xs as (λ ys. grapheme_run_linker false false ys ≡ false) [
+        [] ↦ refl
+      | _ ∷ (_ → ih) ↦ ih
+    ]
+
+-- Helper: `last_opt [] ≡ Some prev` is impossible.
+pub last-opt-nil-absurd : {prev : ℕ} → ◌≡◌ {A = Option ℕ} None (Some prev) → ⊥
+last-opt-nil-absurd h = grind
+
+-- Helper: `gcb 3 = 3`, so `regional_state_prev (gcb 3) false = regional_state_prev 3 false`.
+pub run-prev-3-eq : (v : ℕ) (vs : List ℕ) →
+    gcb (grapheme_run_prev 3 (v ∷ vs)) ≡ regional_state_prev 3 false (map gcb (v ∷ vs))
+run-prev-3-eq v vs = run-prev-gcb-eq 3 (v ∷ vs)
+
+-- Step-level Boolean decomposition matching `GraphemeJoins` clauses.
+pub not-control-eq-false : (p : ℕ) → not (is_control p) ≡ true → is_control p ≡ false
+not-control-eq-false p h = grind
+
+pub not-control-true : (p : ℕ) → is_control p ≡ false → not (is_control p) ≡ true
+not-control-true p h = grind
+
+pub pair-crlf-or-nonctrl : (p c : ℕ) →
+    pair_joins p c ≡ true →
+    ((p ≡ 1) × (c ≡ 2)) ⊎ ((is_control p ≡ false) × (is_control c ≡ false))
+pair-crlf-or-nonctrl p c h = grind
+
+pub zwj-not-control : (p : ℕ) → p ≡ 5 → is_control p ≡ false
+zwj-not-control p h = grind
+
+pub ri-not-control : (p : ℕ) → p ≡ 6 → is_control p ≡ false
+ri-not-control p h = grind
+
+pub regional-joins-implies-both-6 : (p : ℕ) (odd : Bool) (c : ℕ) →
+    regional_joins p odd c ≡ true → (p ≡ 6) × (c ≡ 6)
+regional-joins-implies-both-6 p odd c h = grind
+
+abbrev StepJoins : Bool → ℕ → ℕ → Bool → Bool → ℕ → Type 0
+StepJoins gb9c prev_val pic odd linker cur_val =
+      ((gcb prev_val ≡ 1) × (gcb cur_val ≡ 2))
+    ⊎ ((is_control (gcb prev_val) ≡ false) × (is_control (gcb cur_val) ≡ false) ×
+       (  (pair_joins (gcb prev_val) (gcb cur_val) ≡ true)
+        ⊎ ((gb9c ≡ true) × (conjunct_joins linker (incb cur_val) ≡ true))
+        ⊎ ((gcb prev_val ≡ 5) × (pictographic_joins pic (pic_item cur_val) ≡ true))
+        ⊎ (regional_joins (gcb prev_val) odd (gcb cur_val) ≡ true)))
+
+abbrev DeclBody : Bool → List ℕ → ℕ → ℕ → Type 0
+DeclBody gb9c xs prev cur =
+      ((gcb prev ≡ 1) × (gcb cur ≡ 2))
+    ⊎ ((is_control (gcb prev) ≡ false) × (is_control (gcb cur) ≡ false) ×
+       (  (pair_joins (gcb prev) (gcb cur) ≡ true)
+        ⊎ ((gb9c ≡ true) × GB9c (map incb xs) (incb cur))
+        ⊎ ((gcb prev ≡ 5) × GB11 (map pic_item xs) (pic_item cur))
+        ⊎ GB12_13 (map gcb xs) (gcb cur)))
+
+pub step-decompose : (gb9c : Bool) (prev_val pic : ℕ) (odd linker : Bool) (cur_val : ℕ) →
+    (grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true) ↔ StepJoins gb9c prev_val pic odd linker cur_val
+step-decompose gb9c prev_val pic odd linker cur_val = (to, from)
+  where
+    to : grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true → StepJoins gb9c prev_val pic odd linker cur_val
+    to h = by-branches (pair_joins (gcb prev_val) (gcb cur_val)) refl h
+      where
+        by-branches : (bp : Bool) → pair_joins (gcb prev_val) (gcb cur_val) ≡ bp →
+            grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true → StepJoins gb9c prev_val pic odd linker cur_val
+        by-branches true ebp _ =
+            case-p (pair-crlf-or-nonctrl (gcb prev_val) (gcb cur_val) ebp)
+          where
+            case-p : ((gcb prev_val ≡ 1) × (gcb cur_val ≡ 2))
+                ⊎ ((is_control (gcb prev_val) ≡ false) × (is_control (gcb cur_val) ≡ false)) →
+                StepJoins gb9c prev_val pic odd linker cur_val
+            case-p (inl crlf) = inl crlf
+            case-p (inr (np, nc)) = inr (np, nc, inl ebp)
+        by-branches false ebp h' =
+            by-9c (gb9c && conjunct_joins linker (incb cur_val) && not (is_control (gcb prev_val)) && not (is_control (gcb cur_val)))
+                  refl h'
+          where
+            by-9c : (b9 : Bool) →
+                (gb9c && conjunct_joins linker (incb cur_val) && not (is_control (gcb prev_val)) && not (is_control (gcb cur_val))) ≡ b9 →
+                grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true →
+                StepJoins gb9c prev_val pic odd linker cur_val
+            by-9c true e9 _ =
+                let (hg, hc, hnp, hnc) = split9 e9 in
+                inr (hnp, hnc, inr (inl (hg, hc)))
+              where
+                split9 : (gb9c && conjunct_joins linker (incb cur_val) && not (is_control (gcb prev_val)) && not (is_control (gcb cur_val))) ≡ true →
+                    (gb9c ≡ true) × (conjunct_joins linker (incb cur_val) ≡ true)
+                    × (is_control (gcb prev_val) ≡ false) × (is_control (gcb cur_val) ≡ false)
+                split9 s = grind
+            by-9c false e9 h'' =
+                by-11 (eqb (gcb prev_val) 5 && not (is_control (gcb cur_val)) && pictographic_joins pic (pic_item cur_val))
+                      refl h''
+              where
+                by-11 : (b11 : Bool) →
+                    (eqb (gcb prev_val) 5 && not (is_control (gcb cur_val)) && pictographic_joins pic (pic_item cur_val)) ≡ b11 →
+                    grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true →
+                    StepJoins gb9c prev_val pic odd linker cur_val
+                by-11 true e11 _ =
+                    let (hp5, hnc, hpic) = split11 e11 in
+                    inr (zwj-not-control (gcb prev_val) hp5, hnc, inr (inr (inl (hp5, hpic))))
+                  where
+                    split11 : (eqb (gcb prev_val) 5 && not (is_control (gcb cur_val)) && pictographic_joins pic (pic_item cur_val)) ≡ true →
+                        (gcb prev_val ≡ 5) × (is_control (gcb cur_val) ≡ false)
+                        × (pictographic_joins pic (pic_item cur_val) ≡ true)
+                    split11 s = grind
+                by-11 false e11 h''' =
+                    let hri : regional_joins (gcb prev_val) odd (gcb cur_val) ≡ true =
+                        extract-ri gb9c prev_val pic odd linker cur_val ebp e9 e11 h''' in
+                    let (hp6, hc6) = regional-joins-implies-both-6 (gcb prev_val) odd (gcb cur_val) hri in
+                    inr (ri-not-control (gcb prev_val) hp6, ri-not-control (gcb cur_val) hc6,
+                         inr (inr (inr hri)))
+                  where
+                    extract-ri : (g : Bool) (pv p : ℕ) (o l : Bool) (cv : ℕ) →
+                        pair_joins (gcb pv) (gcb cv) ≡ false →
+                        (g && conjunct_joins l (incb cv) && not (is_control (gcb pv)) && not (is_control (gcb cv))) ≡ false →
+                        (eqb (gcb pv) 5 && not (is_control (gcb cv)) && pictographic_joins p (pic_item cv)) ≡ false →
+                        grapheme_joins g pv p o l cv ≡ true →
+                        regional_joins (gcb pv) o (gcb cv) ≡ true
+                    extract-ri g pv p o l cv ep e9' e11' hr = grind
+    from : StepJoins gb9c prev_val pic odd linker cur_val → grapheme_joins gb9c prev_val pic odd linker cur_val ≡ true
+    from (inl (hp, hc)) = grapheme-crlf-joins gb9c prev_val pic odd linker cur_val hp hc
+    from (inr (np, nc, inl hp)) = grapheme-pair-joins gb9c prev_val pic odd linker cur_val hp
+    from (inr (np, nc, inr (inl (hg, hc)))) = grind
+    from (inr (np, nc, inr (inr (inl (hp5, hpic))))) = grind
+    from (inr (np, nc, inr (inr (inr hri)))) = grind
+
+-- ---- Sequence-level combined theorem ----
+
+pub grapheme-decided-cons : (gb9c : Bool) (v : ℕ) (vs : List ℕ) (cur : ℕ) →
+    (grapheme_joins_run gb9c (v ∷ vs) cur ≡ true) ↔ GraphemeJoins gb9c (v ∷ vs) cur
+grapheme-decided-cons gb9c v vs cur = (to, from)
+  where
+    xs : List ℕ
+    xs = v ∷ vs
+    prev : ℕ
+    prev = grapheme_run_prev 3 xs
+    pic : ℕ
+    pic = grapheme_run_pic 0 xs
+    odd : Bool
+    odd = grapheme_run_odd 3 false xs
+    linker : Bool
+    linker = grapheme_run_linker gb9c false xs
+    hlast : last_opt xs ≡ Some prev
+    hlast = last-opt-run-prev 3 v vs
+    hpic_eq : pic ≡ pictographic_run 0 (map pic_item xs)
+    hpic_eq = run-pic-eq 0 xs
+    hprev_eq : gcb prev ≡ regional_state_prev 3 false (map gcb xs)
+    hprev_eq = run-prev-3-eq v vs
+    hodd_eq : odd ≡ regional_state_odd 3 false (map gcb xs)
+    hodd_eq = run-odd-eq 3 false xs
+    hri_eq : regional_joins (gcb prev) odd (gcb cur) ≡ regional_joins_run (map gcb xs) (gcb cur)
+    hri_eq =
+        subst (λ p. regional_joins p odd (gcb cur) ≡ regional_joins_run (map gcb xs) (gcb cur))
+              (sym hprev_eq)
+              (subst (λ o. regional_joins (regional_state_prev 3 false (map gcb xs)) o (gcb cur) ≡ regional_joins_run (map gcb xs) (gcb cur))
+                     (sym hodd_eq)
+                     refl)
+    sd : (grapheme_joins gb9c prev pic odd linker cur ≡ true) ↔ StepJoins gb9c prev pic odd linker cur
+    sd = step-decompose gb9c prev pic odd linker cur
+    d11 : (pictographic_joins (pictographic_run 0 (map pic_item xs)) (pic_item cur) ≡ true) ↔ GB11 (map pic_item xs) (pic_item cur)
+    d11 = gb11-decided (map pic_item xs) (pic_item cur)
+    d12 : (regional_joins_run (map gcb xs) (gcb cur) ≡ true) ↔ GB12_13 (map gcb xs) (gcb cur)
+    d12 = gb12-13-decided (map gcb xs) (gcb cur)
+    d9c : (conjunct_joins (conjunct_run false (map incb xs)) (incb cur) ≡ true) ↔ GB9c (map incb xs) (incb cur)
+    d9c = gb9c-decided (map incb xs) (incb cur)
+
+    gb9c-run-to : gb9c ≡ true → conjunct_joins linker (incb cur) ≡ true → GB9c (map incb xs) (incb cur)
+    gb9c-run-to hg hc =
+        let hlink : grapheme_run_linker true false xs ≡ conjunct_run false (map incb xs) = run-linker-true-eq false xs in
+        let l_eq : linker ≡ conjunct_run false (map incb xs) =
+            subst (λ g. grapheme_run_linker g false xs ≡ conjunct_run false (map incb xs)) (sym hg) hlink in
+        d9c.0 (subst (λ l. conjunct_joins l (incb cur) ≡ true) l_eq hc)
+
+    gb9c-run-from : gb9c ≡ true → GB9c (map incb xs) (incb cur) → conjunct_joins linker (incb cur) ≡ true
+    gb9c-run-from hg g =
+        let hlink : grapheme_run_linker true false xs ≡ conjunct_run false (map incb xs) = run-linker-true-eq false xs in
+        let l_eq : linker ≡ conjunct_run false (map incb xs) =
+            subst (λ g. grapheme_run_linker g false xs ≡ conjunct_run false (map incb xs)) (sym hg) hlink in
+        subst (λ l. conjunct_joins l (incb cur) ≡ true) (sym l_eq) (d9c.1 g)
+
+    to : grapheme_joins_run gb9c xs cur ≡ true → GraphemeJoins gb9c xs cur
+    to h = (prev, hlast, map-to (sd.0 h))
+      where
+        map-to : StepJoins gb9c prev pic odd linker cur → DeclBody gb9c xs prev cur
+        map-to (inl crlf) = inl crlf
+        map-to (inr (np, nc, inl hp)) = inr (np, nc, inl hp)
+        map-to (inr (np, nc, inr (inl (hg, hc)))) = inr (np, nc, inr (inl (hg, gb9c-run-to hg hc)))
+        map-to (inr (np, nc, inr (inr (inl (hp5, hpic))))) =
+            inr (np, nc, inr (inr (inl (hp5, d11.0 (subst (λ s. pictographic_joins s (pic_item cur) ≡ true) hpic_eq hpic)))))
+        map-to (inr (np, nc, inr (inr (inr hri)))) =
+            inr (np, nc, inr (inr (inr (d12.0 (sym hri_eq ∙ hri)))))
+
+    from : GraphemeJoins gb9c xs cur → grapheme_joins_run gb9c xs cur ≡ true
+    from (p', hl', body) =
+        let peq : p' ≡ prev = some-inj (sym hl' ∙ hlast) in
+        sd.1 (map-from (subst (λ p. DeclBody gb9c xs p cur) peq body))
+      where
+        some-inj : {a b : ℕ} → Some a ≡ Some b → a ≡ b
+        some-inj e = grind
+        map-from : DeclBody gb9c xs prev cur → StepJoins gb9c prev pic odd linker cur
+        map-from (inl crlf) = inl crlf
+        map-from (inr (np, nc, inl hp)) = inr (np, nc, inl hp)
+        map-from (inr (np, nc, inr (inl (hg, g9)))) = inr (np, nc, inr (inl (hg, gb9c-run-from hg g9)))
+        map-from (inr (np, nc, inr (inr (inl (hp5, g11))))) =
+            inr (np, nc, inr (inr (inl (hp5, subst (λ s. pictographic_joins s (pic_item cur) ≡ true) (sym hpic_eq) (d11.1 g11)))))
+        map-from (inr (np, nc, inr (inr (inr g12)))) =
+            inr (np, nc, inr (inr (inr (hri_eq ∙ d12.1 g12))))
+
+pub grapheme-decided : (gb9c : Bool) (xs : List ℕ) (cur : ℕ) →
+    (grapheme_joins_run gb9c xs cur ≡ true) ↔ GraphemeJoins gb9c xs cur
+grapheme-decided gb9c xs cur =
+    elim xs as (λ ys. (grapheme_joins_run gb9c ys cur ≡ true) ↔ GraphemeJoins gb9c ys cur) [
+        [] ↦ (λ h. absurd (false≢true h), λ (_, hl, _). absurd (last-opt-nil-absurd hl))
+      | v ∷ vs ↦ grapheme-decided-cons gb9c v vs cur
+    ]
+
+-- ---- Concrete witnesses (closed facts the build checks) ----
+
+-- Control precedence: CR (1) × LF (2) joins even when `gb9c = false`.
+pub witness-crlf-joins : GraphemeJoins false [ 1 ] 2
+witness-crlf-joins = (1, refl, inl (refl, refl))
+
+pub run-crlf-joins : grapheme_joins_run false [ 1 ] 2 ≡ true
+run-crlf-joins = refl
+
+-- Profile difference (15.0.0 vs 18.0.0): Consonant (64 = 2<<5) Linker (32 = 1<<5) × Consonant (64).
+pub witness-gb9c-r49-joins : GraphemeJoins true [ 64, 32 ] 64
+witness-gb9c-r49-joins = (32, refl, inr (refl, refl, inr (inl (refl, (refl, ([ 2 ], [], refl, refl))))))
+
+pub run-gb9c-r49-joins : grapheme_joins_run true [ 64, 32 ] 64 ≡ true
+run-gb9c-r49-joins = refl
+
+pub witness-gb9c-r41-breaks : GraphemeJoins false [ 64, 32 ] 64 → ⊥
+witness-gb9c-r41-breaks g = false≢true ((grapheme-decided false [ 64, 32 ] 64).1 g)
+
+-- Control overriding GB9c: Linker (32) LF (2) × Consonant (64) breaks.
+pub witness-control-overrides-gb9c : GraphemeJoins true [ 32, 2 ] 64 → ⊥
+witness-control-overrides-gb9c g = false≢true ((grapheme-decided true [ 32, 2 ] 64).1 g)
+
+-- Control overriding GB11: ExtPict (16) ZWJ (5) × synthetic (16 + 3 = 19, ExtPict+Control) breaks.
+pub witness-control-overrides-gb11 : GraphemeJoins false [ 16, 5 ] 19 → ⊥
+witness-control-overrides-gb11 g = false≢true ((grapheme-decided false [ 16, 5 ] 19).1 g)
+
+-- Control overriding GB12/13: RI (6) LF (2) × RI (6) breaks.
+pub witness-control-overrides-gb12 : GraphemeJoins false [ 6, 2 ] 6 → ⊥
+witness-control-overrides-gb12 g = false≢true ((grapheme-decided false [ 6, 2 ] 6).1 g)
+
+-- GB11 emoji ZWJ chain: ExtPict (16) ZWJ (5) × ExtPict (16).
+pub witness-gb11-joins : GraphemeJoins false [ 16, 5 ] 16
+witness-gb11-joins = (5, refl, inr (refl, refl, inr (inr (inl (refl, (refl, ([], 16, [ 5 ], refl, refl, ([], refl, refl))))))))
+
+pub run-gb11-joins : grapheme_joins_run false [ 16, 5 ] 16 ≡ true
+run-gb11-joins = refl
+
+-- GB12/13 odd vs even RI.
+pub witness-gb12-odd-joins : GraphemeJoins false [ 6 ] 6
+witness-gb12-odd-joins = (6, refl, inr (refl, refl, inr (inr (inr (refl, (1, ([], [ 6 ], refl, inl refl, refl, refl), refl))))))
+
+pub witness-gb12-even-breaks : GraphemeJoins false [ 6, 6 ] 6 → ⊥
+witness-gb12-even-breaks g = false≢true ((grapheme-decided false [ 6, 6 ] 6).1 g)
+
+-- GB999 default break: Other (0) × Other (0).
+pub witness-gb999-breaks : GraphemeJoins true [ 0 ] 0 → ⊥
+witness-gb999-breaks g = false≢true ((grapheme-decided true [ 0 ] 0).1 g)
+
+-- Non-empty sequence helper: relates the 4-field `grapheme_joins` on the run outputs directly to
+-- `GraphemeJoins`, used by `grapheme_joins_after` after ruling out `length xs ≡ 0`.
+pub grapheme-decided-nonempty : (gb9c : Bool) (xs : List ℕ) (cur : ℕ) →
+    (length xs ≡ 0 → ⊥) →
+    (grapheme_joins gb9c
+      (grapheme_run_prev 3 xs)
+      (grapheme_run_pic 0 xs)
+      (grapheme_run_odd 3 false xs)
+      (grapheme_run_linker gb9c false xs)
+      cur ≡ true) ↔ GraphemeJoins gb9c xs cur
+grapheme-decided-nonempty _ [] _ hne = absurd (hne refl)
+grapheme-decided-nonempty gb9c (v ∷ vs) cur _ = grapheme-decided gb9c (v ∷ vs) cur

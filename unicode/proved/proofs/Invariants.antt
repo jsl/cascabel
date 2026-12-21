@@ -1,0 +1,177 @@
+-- Loop invariants for crate `unicode_bounds`. Checked by `bazel build //unicode/proved:unicode_bounds`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.unicode_bounds.crate.given use
+    bounded_sum_lens-given, collect_grapheme_boundaries-given, collect_word_boundaries-given,
+    conjunct_joins_after-given,
+    first_grapheme_break_offset-given, first_word_break_offset-given, floor_record_start-given,
+    grapheme_joins_after-given, lex_le_at-given, next_scalar_boundary-given,
+    pictographic_joins_after-given, regional_joins_after-given, word_lookahead-given,
+    word_lookahead_from-given, word_ri_joins_after-given
+from Rattle.unicode_bounds.specs use
+    LexEqPrefix, LexLeAt, collect_grapheme_ref, collect_tail, collect_word_ref, collect_word_tail,
+    conjunct_run, continuation,
+    first_break_index, first_joins, first_word_break_index, first_word_joins, gcb, get_elem?,
+    grapheme_joins, grapheme_run_linker, grapheme_run_odd, grapheme_run_pic, grapheme_run_prev,
+    incb, length, pic_item, pictographic_run, regional_state_odd, regional_state_prev, sum_list,
+    take, word_lookahead_run, word_run_left, word_run_left2, word_run_odd, word_run_prev
+from native.List use drop
+from Prim.Native.Nat use ◌*◌, ◌<◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from RattleGenerated.Prelude use Some, false, true, ℕ, ◌++◌, ◌≡◌
+
+-- Running the rest of the sequence from the current state gives what running all of it from the
+-- start state gives.
+abbrev pub conjunct_joins_after {𝓁} : conjunct_joins_after-given {𝓁, _}
+conjunct_joins_after = record {
+  loop-v = λ now. conjunct_run now.linker now.v-iterator ≡ conjunct_run false now.before.now;
+}
+
+abbrev pub pictographic_joins_after {𝓁} : pictographic_joins_after-given {𝓁, _}
+pictographic_joins_after = record {
+  loop-v = λ now. pictographic_run now.pictographic now.v-iterator ≡ pictographic_run 0 now.before.now;
+}
+
+abbrev pub regional_joins_after {𝓁} : regional_joins_after-given {𝓁, _}
+regional_joins_after = record {
+  loop-v = λ now.
+      (regional_state_prev now.prev now.odd now.v-iterator ≡ regional_state_prev 3 false now.before.now)
+      × (regional_state_odd now.prev now.odd now.v-iterator ≡ regional_state_odd 3 false now.before.now);
+}
+
+abbrev pub grapheme_joins_after {𝓁} : grapheme_joins_after-given {𝓁, _}
+grapheme_joins_after = record {
+  loop-v = λ now.
+      (grapheme_run_prev now.prev now.v-iterator ≡ grapheme_run_prev 3 now.before.now)
+      × (grapheme_run_pic now.pic now.v-iterator ≡ grapheme_run_pic 0 now.before.now)
+      × (grapheme_run_odd now.prev now.odd now.v-iterator ≡ grapheme_run_odd 3 false now.before.now)
+      × (grapheme_run_linker now.args.gb9c now.linker now.v-iterator ≡ grapheme_run_linker now.args.gb9c false now.before.now);
+}
+
+abbrev pub next_scalar_boundary {𝓁} : next_scalar_boundary-given {𝓁, _}
+next_scalar_boundary = record {
+  loop-at = λ now.
+      (now.args.offset ≤ now.at)
+      × (now.at ≤ length now.args.bytes.now)
+      × ((j : ℕ) → now.args.offset ≤ j → j < now.at
+           → (b : ℕ) × (get_elem? now.args.bytes.now j ≡ Some b) × (continuation b ≡ true));
+  loop-at-measure = λ now. length now.args.bytes - now.at;
+}
+
+abbrev pub first_grapheme_break_offset {𝓁} : first_grapheme_break_offset-given {𝓁, _}
+first_grapheme_break_offset = record {
+  loop-i = λ now.
+      (now.i ≤ length now.args.vals.now)
+      × (now.args.start_offset ≤ now.at)
+      × (now.at + sum_list (drop now.i now.args.lens.now) ≡ now.args.start_offset + sum_list now.args.lens.now)
+      × (now.at + sum_list (take (first_break_index now.args.gb9c now.prev now.pic now.odd now.linker (drop now.i now.args.vals.now)) (drop now.i now.args.lens.now))
+           ≡ now.args.start_offset + sum_list (take (first_break_index now.args.gb9c now.args.init_prev now.args.init_pic now.args.init_odd now.args.init_link now.args.vals.now) now.args.lens.now))
+      × (0 < now.i → now.args.start_offset < now.at)
+      × ((0 < length now.args.vals.now)
+         → (first_joins now.args.gb9c now.args.init_prev now.args.init_pic now.args.init_odd now.args.init_link now.args.vals.now ≡ true)
+         → (now.i ≡ 0 → now.prev ≡ now.args.init_prev × now.pic ≡ now.args.init_pic × now.odd ≡ now.args.init_odd × now.linker ≡ now.args.init_link));
+  loop-i-measure = λ now. length now.args.vals - now.i;
+}
+
+abbrev pub word_lookahead {𝓁} : word_lookahead-given {𝓁, _}
+word_lookahead = record {
+  loop-v = λ now. word_lookahead_run now.v-iterator ≡ word_lookahead_run now.args.props.now;
+}
+
+abbrev pub word_lookahead_from {𝓁} : word_lookahead_from-given {𝓁, _}
+word_lookahead_from = record {
+  loop-j = λ now.
+      (now.args.from ≤ now.j)
+      × (word_lookahead_run (drop now.j now.args.props.now)
+           ≡ word_lookahead_run (drop now.args.from now.args.props.now));
+  loop-j-measure = λ now. length now.args.props - now.j;
+}
+
+abbrev pub word_ri_joins_after {𝓁} : word_ri_joins_after-given {𝓁, _}
+word_ri_joins_after = record {
+  loop-v = λ now.
+      (word_run_prev now.prev now.v-iterator ≡ word_run_prev 30 now.before.now)
+      × (word_run_left now.prev now.left now.v-iterator ≡ word_run_left 30 30 now.before.now)
+      × (word_run_left2 now.prev now.left now.left2 now.v-iterator ≡ word_run_left2 30 30 30 now.before.now)
+      × (word_run_odd now.prev now.left now.odd_ri now.v-iterator ≡ word_run_odd 30 30 false now.before.now);
+}
+
+abbrev pub first_word_break_offset {𝓁} : first_word_break_offset-given {𝓁, _}
+first_word_break_offset = record {
+  loop-i = λ now.
+      (now.i ≤ length now.args.vals.now)
+      × (now.args.start_offset ≤ now.at)
+      × (now.at + sum_list (drop now.i now.args.lens.now) ≡ now.args.start_offset + sum_list now.args.lens.now)
+      × (now.at + sum_list (take (first_word_break_index now.prev now.left now.left2 now.odd_ri (drop now.i now.args.vals.now)) (drop now.i now.args.lens.now))
+           ≡ now.args.start_offset + sum_list (take (first_word_break_index now.args.init_prev now.args.init_left now.args.init_left2 now.args.init_odd now.args.vals.now) now.args.lens.now))
+      × (0 < now.i → now.args.start_offset < now.at)
+      × ((0 < length now.args.vals.now)
+         → (first_word_joins now.args.init_prev now.args.init_left now.args.init_left2 now.args.init_odd now.args.vals.now ≡ true)
+         → (now.i ≡ 0 → now.prev ≡ now.args.init_prev × now.left ≡ now.args.init_left × now.left2 ≡ now.args.init_left2 × now.odd_ri ≡ now.args.init_odd));
+  loop-i-measure = λ now. length now.args.vals - now.i;
+}
+
+abbrev pub lex_le_at {𝓁} : lex_le_at-given {𝓁, _}
+lex_le_at = record {
+  loop-j = λ now.
+      (now.j ≤ length now.args.query.now)
+      × LexEqPrefix now.args.bytes.now now.args.start now.args.query.now 0 now.j;
+  loop-j-measure = λ now. length now.args.query - now.j;
+}
+
+abbrev pub floor_record_start {𝓁} : floor_record_start-given {𝓁, _}
+floor_record_start = record {
+  loop-low = λ now.
+      (1 ≤ now.low)
+      × (now.low ≤ now.high)
+      × (now.high ≤ length now.args.bytes.now / now.args.width)
+      × LexLeAt now.args.bytes.now ((now.low - 1) * now.args.width) now.args.query.now
+      × (now.high < length now.args.bytes.now / now.args.width
+           → LexLeAt now.args.bytes.now (now.high * now.args.width) now.args.query.now → ⊥);
+  loop-low-measure = λ now. now.high - now.low;
+}
+
+abbrev pub bounded_sum_lens {𝓁} : bounded_sum_lens-given {𝓁, _}
+bounded_sum_lens = record {
+  loop-i = λ now.
+      (now.i ≤ length now.args.lens.now)
+      × (now.total ≤ now.args.limit)
+      × (now.total + sum_list (drop now.i now.args.lens.now) ≡ sum_list now.args.lens.now);
+  loop-i-measure = λ now. length now.args.lens - now.i;
+}
+
+abbrev pub collect_grapheme_boundaries {𝓁} : collect_grapheme_boundaries-given {𝓁, _}
+collect_grapheme_boundaries = record {
+  loop-i = λ now.
+      (1 ≤ now.i)
+      × (now.i ≤ length now.args.vals.now)
+      × (now.c.gb9c ≡ now.args.gb9c)
+      × (now.c.text_len ≡ length now.args.bytes.now)
+      × (now.c.started ≡ true)
+      × (now.c.done ≡ false)
+      × (now.c.pos + sum_list (drop now.i now.args.lens.now) ≡ length now.args.bytes.now)
+      × (now.out ++ collect_tail now.args.gb9c (length now.args.bytes.now) now.c.pos
+                      now.c.prev now.c.pictographic now.c.odd_regional now.c.linker
+                      (drop now.i now.args.vals.now) (drop now.i now.args.lens.now)
+           ≡ collect_grapheme_ref now.args.gb9c (length now.args.bytes.now)
+               now.args.vals.now now.args.lens.now);
+  loop-i-measure = λ now. length now.args.vals - now.i;
+}
+
+abbrev pub collect_word_boundaries {𝓁} : collect_word_boundaries-given {𝓁, _}
+collect_word_boundaries = record {
+  loop-i = λ now.
+      (1 ≤ now.i)
+      × (now.i ≤ length now.args.vals.now)
+      × (now.c.text_len ≡ length now.args.bytes.now)
+      × (now.c.started ≡ true)
+      × (now.c.done ≡ false)
+      × (now.c.pos + sum_list (drop now.i now.args.lens.now) ≡ length now.args.bytes.now)
+      × (now.out ++ collect_word_tail (length now.args.bytes.now) now.c.pos
+                      now.c.prev now.c.left now.c.left2 now.c.odd_regional
+                      (drop now.i now.args.vals.now) (drop now.i now.args.lens.now)
+           ≡ collect_word_ref (length now.args.bytes.now)
+               now.args.vals.now now.args.lens.now);
+  loop-i-measure = λ now. length now.args.vals - now.i;
+}

@@ -1,0 +1,727 @@
+-- Composed whole-text grapheme cursor theorem: relates `collect_grapheme_ref` (driven by the
+-- plain-Rattle `GraphemeCursor` state machine in `src/lib.rt`) to the independent declarative
+-- `GraphemeBoundariesSpec` (GB1, GB2, strict monotonicity/progress, exact UTF-8 byte boundaries,
+-- and full soundness & completeness against independent declarative `GraphemeJoins` via
+-- `grapheme-decided`).
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, inl, inr, refl, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌↔◌, ◌≡◌, ◌⊎◌
+from Rattle.unicode_bounds.specs use
+    AllValidUtf8Boundaries, GraphemeBoundariesSpec, GraphemeJoins, IsValidUtf8Boundary, Mem,
+    StrictlyIncreasing, ValidUtf8ScalarStarts, ValidUtf8ScalarStartsFrom, collect_grapheme_ref,
+    collect_tail, conjunct_step, continuation, gcb, get_elem?, grapheme_joins,
+    grapheme_run_linker, grapheme_run_odd, grapheme_run_pic, grapheme_run_prev, incb, last_opt,
+    length, pic_item, pictographic_step, regional_step, sum_list, take, valid_scalar_lens
+from Rattle.unicode_bounds.crate.proofs.Cursor use drop-cons-at, lens-at-ge-1, sample_utf8, valid-lens-drop
+from Rattle.unicode_bounds.crate.proofs.Grapheme use grapheme-decided, grapheme-decided-nonempty
+from native.List use drop
+from std.Bool use false≢true
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Small reusable lemmas for `sum_list`, `take`, `last_opt`, `StrictlyIncreasing`, `Mem` ----
+
+pub sum-list-append : (xs ys : List ℕ) → sum_list (xs ++ ys) ≡ sum_list xs + sum_list ys
+sum-list-append [] ys = grind
+sum-list-append (x ∷ xs) ys =
+    let ih = sum-list-append xs ys in
+    grind
+
+pub valid-lens-ge-1-head : (l : ℕ) (ls : List ℕ) → valid_scalar_lens (l ∷ ls) → 1 ≤ l
+valid-lens-ge-1-head _ _ (h, _, _) = h
+
+pub valid-lens-tail : (l : ℕ) (ls : List ℕ) → valid_scalar_lens (l ∷ ls) → valid_scalar_lens ls
+valid-lens-tail _ _ (_, _, h) = h
+
+pub valid-starts-step : (bs : List ℕ) (l : ℕ) (ls : List ℕ) (off : ℕ) →
+    ValidUtf8ScalarStartsFrom bs (l ∷ ls) off →
+    ((b : ℕ) × (get_elem? bs off ≡ Some b) × (continuation b ≡ false))
+    × ValidUtf8ScalarStartsFrom bs ls (off + l)
+valid-starts-step _ _ _ _ h = h
+
+-- `grapheme_run_*` step laws for appending one scalar on the right.
+pub run-prev-snoc : (prev : ℕ) (pre : List ℕ) (v : ℕ) →
+    grapheme_run_prev prev (pre ++ [ v ]) ≡ v
+run-prev-snoc prev [] v = refl
+run-prev-snoc _ (x ∷ xs) v = run-prev-snoc x xs v
+
+pub run-pic-snoc : (pic : ℕ) (pre : List ℕ) (v : ℕ) →
+    grapheme_run_pic pic (pre ++ [ v ]) ≡ pictographic_step (grapheme_run_pic pic pre) (pic_item v)
+run-pic-snoc pic [] v = refl
+run-pic-snoc pic (x ∷ xs) v = run-pic-snoc (pictographic_step pic (pic_item x)) xs v
+
+pub run-odd-snoc : (prev : ℕ) (odd : Bool) (pre : List ℕ) (v : ℕ) →
+    grapheme_run_odd prev odd (pre ++ [ v ])
+    ≡ regional_step (gcb (grapheme_run_prev prev pre)) (grapheme_run_odd prev odd pre) (gcb v)
+run-odd-snoc prev odd [] v = refl
+run-odd-snoc prev odd (x ∷ xs) v = run-odd-snoc x (regional_step (gcb prev) odd (gcb x)) xs v
+
+pub run-linker-snoc : (gb9c linker : Bool) (pre : List ℕ) (v : ℕ) →
+    grapheme_run_linker gb9c linker (pre ++ [ v ])
+    ≡ (gb9c && conjunct_step (grapheme_run_linker gb9c linker pre) (incb v))
+run-linker-snoc gb9c linker [] v = refl
+run-linker-snoc gb9c linker (x ∷ xs) v = run-linker-snoc gb9c (gb9c && conjunct_step linker (incb x)) xs v
+
+-- `take (suc n)` on `pre ++ (v ∷ vs)` when `n = length pre` gives `pre ++ [ v ]`,
+-- and `take (length pre) (pre ++ vs)` gives `pre`.
+pub take-len-append : {A : Type 0} (pre ys : List A) → take (length pre) (pre ++ ys) ≡ pre
+take-len-append [] _ = refl
+take-len-append (x ∷ xs) ys =
+    let ih : take (length xs) (xs ++ ys) ≡ xs = take-len-append xs ys in
+    rw (ih) (refl {a = x ∷ xs})
+
+pub take-add-append : {A : Type 0} (pre ys : List A) (j : ℕ) →
+    take (length pre + j) (pre ++ ys) ≡ pre ++ take j ys
+take-add-append [] ys j =
+    let h0 : zero + j ≡ j = grind in
+    rw (h0) (refl {a = take j ys})
+take-add-append (x ∷ xs) ys j =
+    let ih = take-add-append xs ys j in
+    let hstep : length (x ∷ xs) + j ≡ suc (length xs + j) = grind in
+    rw (hstep, ih) (refl {a = x ∷ xs ++ take j ys})
+
+pub get-elem-add-append : {A : Type 0} (pre ys : List A) (j : ℕ) →
+    get_elem? (pre ++ ys) (length pre + j) ≡ get_elem? ys j
+get-elem-add-append [] ys j =
+    let h0 : zero + j ≡ j = grind in
+    rw (h0) (refl {a = get_elem? ys j})
+get-elem-add-append (x ∷ xs) ys j =
+    let ih = get-elem-add-append xs ys j in
+    let hstep : length (x ∷ xs) + j ≡ suc (length xs + j) = grind in
+    rw (hstep) ih
+
+pub sum-list-lt-of-valid-lens : (ls : List ℕ) (k : ℕ) →
+    valid_scalar_lens ls → 0 < k → k ≤ length ls → 0 < sum_list (take k ls)
+sum-list-lt-of-valid-lens [] _ _ hpos hle = absurd grind
+sum-list-lt-of-valid-lens (l ∷ ls) zero _ hpos _ = absurd grind
+sum-list-lt-of-valid-lens (l ∷ ls) (suc k) (h1, _, _) _ _ =
+    grind
+
+pub sum-list-mono-take : (ls : List ℕ) (j : ℕ) →
+    valid_scalar_lens ls → j < length ls → sum_list (take j ls) < sum_list ls
+sum-list-mono-take [] _ _ hlt = absurd grind
+sum-list-mono-take (l ∷ ls) zero (h1, _, _) _ = grind
+sum-list-mono-take (l ∷ ls) (suc j) (_, _, hrest) hlt =
+    let ih = sum-list-mono-take ls j hrest (grind) in
+    grind
+
+pub sum-list-take-strict : (ls : List ℕ) (i j : ℕ) →
+    valid_scalar_lens ls → i < j → j ≤ length ls → sum_list (take i ls) < sum_list (take j ls)
+sum-list-take-strict [] _ _ _ hlt hle = absurd grind
+sum-list-take-strict (l ∷ ls) zero zero _ hlt _ = absurd grind
+sum-list-take-strict (l ∷ ls) zero (suc j) (h1, _, _) _ _ = grind
+sum-list-take-strict (l ∷ ls) (suc i) zero _ hlt _ = absurd grind
+sum-list-take-strict (l ∷ ls) (suc i) (suc j) (_, _, hrest) hlt hle =
+    let ih = sum-list-take-strict ls i j hrest (grind) (grind) in
+    grind
+
+-- Wait: useful helper when `x < y`: `x ≢ y` (as `x ≡ y → ⊥`).
+pub lt-ne : {a b : ℕ} → a < b → a ≡ b → ⊥
+lt-ne h e = absurd grind
+
+-- ---- Properties of `collect_tail` ----
+
+-- `collect_tail` always ends with `text_len` (GB2).
+pub collect-tail-last-opt : (gb9c : Bool) (text_len pos prev pic : ℕ) (odd linker : Bool)
+    (vs ls : List ℕ) →
+    last_opt (collect_tail gb9c text_len pos prev pic odd linker vs ls) ≡ Some text_len
+collect-tail-last-opt _ _ _ _ _ _ _ [] _ = refl
+collect-tail-last-opt _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+collect-tail-last-opt gb9c text_len pos prev pic odd linker (v ∷ vs) (l ∷ ls) =
+    let next_pic = pictographic_step pic (pic_item v) in
+    let next_odd = regional_step (gcb prev) odd (gcb v) in
+    let next_link = gb9c && conjunct_step linker (incb v) in
+    let ih = collect-tail-last-opt gb9c text_len (pos + l) v next_pic next_odd next_link vs ls in
+    let tail = collect_tail gb9c text_len (pos + l) v next_pic next_odd next_link vs ls in
+    go (grapheme_joins gb9c prev pic odd linker v) refl ih
+  where
+    last-opt-cons-of-some : (a : ℕ) (xs : List ℕ) (z : ℕ) → last_opt xs ≡ Some z → last_opt (a ∷ xs) ≡ Some z
+    last-opt-cons-of-some _ [] _ h = absurd grind
+    last-opt-cons-of-some _ (_ ∷ _) _ h = h
+    go : (b : Bool) → grapheme_joins gb9c prev pic odd linker v ≡ b →
+        last_opt (collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+                   (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls) ≡ Some text_len →
+        last_opt (cond b (collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+                           (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls)
+                         (pos ∷ collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+                           (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls)) ≡ Some text_len
+    go true _ h = h
+    go false _ h = last-opt-cons-of-some pos (collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+                                                 (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls) text_len h
+
+-- First element of `collect_tail` is at least `pos` (strictly greater if `vs` is empty and `pos < text_len`,
+-- or in general `>= pos` whenever `pos + sum_list ls ≡ text_len` and `valid_scalar_lens ls`).
+pub collect-tail-cons-gt : (a : ℕ) (xs : List ℕ) →
+    StrictlyIncreasing xs → ((y : ℕ) → get_elem? xs 0 ≡ Some y → a < y) → StrictlyIncreasing (a ∷ xs)
+collect-tail-cons-gt _ [] _ _ = tt
+collect-tail-cons-gt a (y ∷ ys) hinc hlt = (hlt y refl, hinc)
+
+pub collect-tail-head-ge : (gb9c : Bool) (text_len pos prev pic : ℕ) (odd linker : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    pos + sum_list ls ≡ text_len →
+    (h : ℕ) → get_elem? (collect_tail gb9c text_len pos prev pic odd linker vs ls) 0 ≡ Some h →
+    pos ≤ h
+collect-tail-head-ge _ text_len pos _ _ _ _ [] [] _ _ hsum h hget = grind
+collect-tail-head-ge _ _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ _ _ = absurd grind
+collect-tail-head-ge _ _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ _ _ = absurd grind
+collect-tail-head-ge gb9c text_len pos prev pic odd linker (v ∷ vs) (l ∷ ls) hlen hvalid hsum h hget =
+    let next_pic = pictographic_step pic (pic_item v) in
+    let next_odd = regional_step (gcb prev) odd (gcb v) in
+    let next_link = gb9c && conjunct_step linker (incb v) in
+    let ih = collect-tail-head-ge gb9c text_len (pos + l) v next_pic next_odd next_link vs ls
+               (grind) (valid-lens-tail l ls hvalid) (grind) in
+    go (grapheme_joins gb9c prev pic odd linker v) refl next_pic next_odd next_link ih hget
+  where
+    go : (b : Bool) → grapheme_joins gb9c prev pic odd linker v ≡ b →
+        (np : ℕ) → (no nl : Bool) →
+        ((x : ℕ) → get_elem? (collect_tail gb9c text_len (pos + l) v np no nl vs ls) 0 ≡ Some x → pos + l ≤ x) →
+        get_elem? (cond b (collect_tail gb9c text_len (pos + l) v np no nl vs ls)
+                          (pos ∷ collect_tail gb9c text_len (pos + l) v np no nl vs ls)) 0 ≡ Some h →
+        pos ≤ h
+    go true _ _ _ _ hge hg =
+        let xge = hge h hg in
+        grind
+    go false _ _ _ _ _ hg = grind
+
+-- `collect_tail` is strictly increasing whenever `valid_scalar_lens ls` and `pos + sum_list ls ≡ text_len`.
+pub collect-tail-strictly-inc : (gb9c : Bool) (text_len pos prev pic : ℕ) (odd linker : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    pos + sum_list ls ≡ text_len →
+    StrictlyIncreasing (collect_tail gb9c text_len pos prev pic odd linker vs ls)
+collect-tail-strictly-inc _ _ _ _ _ _ _ [] [] _ _ _ = tt
+collect-tail-strictly-inc _ _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ = absurd grind
+collect-tail-strictly-inc _ _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ = absurd grind
+collect-tail-strictly-inc gb9c text_len pos prev pic odd linker (v ∷ vs) (l ∷ ls) hlen hvalid hsum =
+    let h1 = valid-lens-ge-1-head l ls hvalid in
+    let next_pic = pictographic_step pic (pic_item v) in
+    let next_odd = regional_step (gcb prev) odd (gcb v) in
+    let next_link = gb9c && conjunct_step linker (incb v) in
+    let ih = collect-tail-strictly-inc gb9c text_len (pos + l) v next_pic next_odd next_link vs ls
+               (grind) (valid-lens-tail l ls hvalid) (grind) in
+    let hge = collect-tail-head-ge gb9c text_len (pos + l) v next_pic next_odd next_link vs ls
+                (grind) (valid-lens-tail l ls hvalid) (grind) in
+    go (grapheme_joins gb9c prev pic odd linker v) refl next_pic next_odd next_link ih hge h1
+  where
+    go : (b : Bool) → grapheme_joins gb9c prev pic odd linker v ≡ b →
+        (np : ℕ) → (no nl : Bool) →
+        StrictlyIncreasing (collect_tail gb9c text_len (pos + l) v np no nl vs ls) →
+        ((y : ℕ) → get_elem? (collect_tail gb9c text_len (pos + l) v np no nl vs ls) 0 ≡ Some y → pos + l ≤ y) →
+        1 ≤ l →
+        StrictlyIncreasing (cond b (collect_tail gb9c text_len (pos + l) v np no nl vs ls)
+                                   (pos ∷ collect_tail gb9c text_len (pos + l) v np no nl vs ls))
+    go true _ _ _ _ hinc _ _ = hinc
+    go false _ _ _ _ hinc hge hl1 = collect-tail-cons-gt pos _ hinc (λ y hy. let yg = hge y hy in grind)
+
+-- Every emitted byte offset in `collect_tail` is a valid UTF-8 boundary of `bs`.
+pub collect-tail-valid-utf8 : (gb9c : Bool) (bs : List ℕ) (pos prev pic : ℕ) (odd linker : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    pos + sum_list ls ≡ length bs →
+    ValidUtf8ScalarStartsFrom bs ls pos →
+    AllValidUtf8Boundaries bs (collect_tail gb9c (length bs) pos prev pic odd linker vs ls)
+collect-tail-valid-utf8 _ bs pos _ _ _ _ [] [] _ hsum _ = ((grind, inl refl), tt)
+collect-tail-valid-utf8 _ _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ = absurd grind
+collect-tail-valid-utf8 _ _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ = absurd grind
+collect-tail-valid-utf8 gb9c bs pos prev pic odd linker (v ∷ vs) (l ∷ ls) hlen hsum hstarts =
+    let (hstart, hrest) = valid-starts-step bs l ls pos hstarts in
+    let next_pic = pictographic_step pic (pic_item v) in
+    let next_odd = regional_step (gcb prev) odd (gcb v) in
+    let next_link = gb9c && conjunct_step linker (incb v) in
+    let ih = collect-tail-valid-utf8 gb9c bs (pos + l) v next_pic next_odd next_link vs ls
+               (grind) (grind) hrest in
+    go (grapheme_joins gb9c prev pic odd linker v) refl next_pic next_odd next_link ih hstart
+  where
+    go : (b : Bool) → grapheme_joins gb9c prev pic odd linker v ≡ b →
+        (np : ℕ) → (no nl : Bool) →
+        AllValidUtf8Boundaries bs (collect_tail gb9c (length bs) (pos + l) v np no nl vs ls) →
+        ((x : ℕ) × (get_elem? bs pos ≡ Some x) × (continuation x ≡ false)) →
+        AllValidUtf8Boundaries bs
+          (cond b (collect_tail gb9c (length bs) (pos + l) v np no nl vs ls)
+                  (pos ∷ collect_tail gb9c (length bs) (pos + l) v np no nl vs ls))
+    go true _ _ _ _ hall _ = hall
+    go false _ _ _ _ hall hs = ((grind, inr hs), hall)
+
+-- Every element of `collect_tail` is at least `pos` (stronger membership lower bound).
+pub collect-tail-mem-ge : (gb9c : Bool) (text_len pos prev pic : ℕ) (odd linker : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    pos + sum_list ls ≡ text_len →
+    (b : ℕ) → Mem b (collect_tail gb9c text_len pos prev pic odd linker vs ls) → pos ≤ b
+collect-tail-mem-ge _ text_len pos _ _ _ _ [] [] _ _ hsum b (inl beq) = grind
+collect-tail-mem-ge _ _ _ _ _ _ _ [] [] _ _ _ _ (inr hm) = absurd hm
+collect-tail-mem-ge _ _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ _ _ = absurd grind
+collect-tail-mem-ge _ _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ _ _ = absurd grind
+collect-tail-mem-ge gb9c text_len pos prev pic odd linker (v ∷ vs) (l ∷ ls) hlen hvalid hsum b hm =
+    let next_pic = pictographic_step pic (pic_item v) in
+    let next_odd = regional_step (gcb prev) odd (gcb v) in
+    let next_link = gb9c && conjunct_step linker (incb v) in
+    let ih = collect-tail-mem-ge gb9c text_len (pos + l) v next_pic next_odd next_link vs ls
+               (grind) (valid-lens-tail l ls hvalid) (grind) b in
+    go (grapheme_joins gb9c prev pic odd linker v) refl next_pic next_odd next_link ih hm
+  where
+    go : (flag : Bool) → grapheme_joins gb9c prev pic odd linker v ≡ flag →
+        (np : ℕ) → (no nl : Bool) →
+        (Mem b (collect_tail gb9c text_len (pos + l) v np no nl vs ls) → pos + l ≤ b) →
+        Mem b (cond flag (collect_tail gb9c text_len (pos + l) v np no nl vs ls)
+                         (pos ∷ collect_tail gb9c text_len (pos + l) v np no nl vs ls)) →
+        pos ≤ b
+    go true _ _ _ _ hge m = let g = hge m in grind
+    go false _ _ _ _ _ (inl beq) = grind
+    go false _ _ _ _ hge (inr m) = let g = hge m in grind
+
+-- Exact membership <-> ¬GraphemeJoins for every suffix index `j < length vs`.
+pub collect-tail-mem-iff : (gb9c : Bool) (text_len : ℕ) (pre pre_lens vs ls : List ℕ) →
+    (length pre ≡ 0 → ⊥) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    sum_list pre_lens + sum_list ls ≡ text_len →
+    (j : ℕ) → j < length vs → (cur : ℕ) → get_elem? vs j ≡ Some cur →
+    (Mem (sum_list pre_lens + sum_list (take j ls))
+         (collect_tail gb9c text_len (sum_list pre_lens)
+           (grapheme_run_prev 3 pre)
+           (grapheme_run_pic 0 pre)
+           (grapheme_run_odd 3 false pre)
+           (grapheme_run_linker gb9c false pre)
+           vs ls)
+     ↔ (GraphemeJoins gb9c (pre ++ take j vs) cur → ⊥))
+collect-tail-mem-iff _ _ _ _ [] _ _ _ _ _ j hlt _ _ = absurd grind
+collect-tail-mem-iff _ _ _ _ (_ ∷ _) [] _ hlen _ _ _ _ _ _ = absurd grind
+collect-tail-mem-iff gb9c text_len pre pre_lens (v ∷ vs) (l ∷ ls) hpre hlen hvalid hsum zero _ cur hcur =
+    let veq : v ≡ cur = grind in
+    let hne : length pre ≡ 0 → ⊥ = hpre in
+    let hdec : (grapheme_joins gb9c
+                 (grapheme_run_prev 3 pre)
+                 (grapheme_run_pic 0 pre)
+                 (grapheme_run_odd 3 false pre)
+                 (grapheme_run_linker gb9c false pre) v ≡ true) ↔ GraphemeJoins gb9c pre v =
+        grapheme-decided-nonempty gb9c pre v hne in
+    let hpos_eq : sum_list pre_lens + sum_list (take zero (l ∷ ls)) ≡ sum_list pre_lens = grind in
+    let hpre_eq : pre ++ take zero (v ∷ vs) ≡ pre = append-nil pre in
+    let h1 : 1 ≤ l = valid-lens-ge-1-head l ls hvalid in
+    let next_pic = pictographic_step (grapheme_run_pic 0 pre) (pic_item v) in
+    let next_odd = regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v) in
+    let next_link = gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v) in
+    let tail_ge : (b : ℕ) → Mem b (collect_tail gb9c text_len (sum_list pre_lens + l) v next_pic next_odd next_link vs ls) → sum_list pre_lens + l ≤ b =
+        collect-tail-mem-ge gb9c text_len (sum_list pre_lens + l) v next_pic next_odd next_link vs ls
+          (grind) (valid-lens-tail l ls hvalid) (grind) in
+    let out_list : List ℕ =
+        collect_tail gb9c text_len (sum_list pre_lens)
+          (grapheme_run_prev 3 pre)
+          (grapheme_run_pic 0 pre)
+          (grapheme_run_odd 3 false pre)
+          (grapheme_run_linker gb9c false pre)
+          (v ∷ vs) (l ∷ ls) in
+    let step_pair = go (grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+                                       (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v)
+                       refl next_pic next_odd next_link hdec tail_ge h1 in
+    (λ hm. let hg = step_pair.0 (subst (λ x. Mem x out_list) hpos_eq hm) in
+           λ gj. hg (subst (λ p. GraphemeJoins gb9c p v) hpre_eq (subst (λ c. GraphemeJoins gb9c (pre ++ take zero (v ∷ vs)) c) (sym veq) gj)),
+     λ hng. subst (λ x. Mem x out_list) (sym hpos_eq)
+              (step_pair.1 (λ gpv. hng (subst (λ c. GraphemeJoins gb9c (pre ++ take zero (v ∷ vs)) c) veq
+                                              (subst (λ p. GraphemeJoins gb9c p v) (sym hpre_eq) gpv)))))
+  where
+    go : (flag : Bool) →
+        grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+          (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v ≡ flag →
+        (np : ℕ) → (no nl : Bool) →
+        ((grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+           (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v ≡ true) ↔ GraphemeJoins gb9c pre v) →
+        ((b : ℕ) → Mem b (collect_tail gb9c text_len (sum_list pre_lens + l) v np no nl vs ls) → sum_list pre_lens + l ≤ b) →
+        1 ≤ l →
+        (Mem (sum_list pre_lens)
+             (cond flag (collect_tail gb9c text_len (sum_list pre_lens + l) v np no nl vs ls)
+                        (sum_list pre_lens ∷ collect_tail gb9c text_len (sum_list pre_lens + l) v np no nl vs ls))
+         ↔ (GraphemeJoins gb9c pre v → ⊥))
+    go true hf _ _ _ hd hge hl1 =
+        (λ hm. let g = hge (sum_list pre_lens) hm in absurd grind,
+         λ hng. absurd (hng (hd.0 hf)))
+    go false hf _ _ _ hd _ _ =
+        (λ _ gpv. false≢true (sym hf ∙ hd.1 gpv),
+         λ _. inl refl)
+collect-tail-mem-iff gb9c text_len pre pre_lens (v ∷ vs) (l ∷ ls) hpre hlen hvalid hsum (suc j) hlt cur hcur =
+    let hpre' : length (pre ++ [ v ]) ≡ 0 → ⊥ = λ e. grind in
+    let hsum_pre' : sum_list (pre_lens ++ [ l ]) ≡ sum_list pre_lens + l =
+        rw (sum-list-append pre_lens [ l ]) grind in
+    let hprev' : grapheme_run_prev 3 (pre ++ [ v ]) ≡ v = run-prev-snoc 3 pre v in
+    let hpic' : grapheme_run_pic 0 (pre ++ [ v ]) ≡ pictographic_step (grapheme_run_pic 0 pre) (pic_item v) =
+        run-pic-snoc 0 pre v in
+    let hodd' : grapheme_run_odd 3 false (pre ++ [ v ])
+              ≡ regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v) =
+        run-odd-snoc 3 false pre v in
+    let hlink' : grapheme_run_linker gb9c false (pre ++ [ v ])
+               ≡ (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) =
+        run-linker-snoc gb9c false pre v in
+    let hsum' : sum_list (pre_lens ++ [ l ]) + sum_list ls ≡ text_len = grind in
+    let ih = collect-tail-mem-iff gb9c text_len (pre ++ [ v ]) (pre_lens ++ [ l ]) vs ls
+               hpre' (grind) (valid-lens-tail l ls hvalid) hsum' j (grind) cur hcur in
+    let htake_v : (pre ++ [ v ]) ++ take j vs ≡ pre ++ take (suc j) (v ∷ vs) =
+        append_assoc pre [ v ] (take j vs) in
+    let htake_l : sum_list (pre_lens ++ [ l ]) + sum_list (take j ls)
+                ≡ sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)) =
+        rw (hsum_pre') grind in
+    let htail_eq : collect_tail gb9c text_len (sum_list (pre_lens ++ [ l ]))
+                     (grapheme_run_prev 3 (pre ++ [ v ]))
+                     (grapheme_run_pic 0 (pre ++ [ v ]))
+                     (grapheme_run_odd 3 false (pre ++ [ v ]))
+                     (grapheme_run_linker gb9c false (pre ++ [ v ])) vs ls
+                 ≡ collect_tail gb9c text_len (sum_list pre_lens + l) v
+                     (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                     (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                     (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls =
+        rw (hsum_pre', hprev', hpic', hodd', hlink') refl in
+    let h1 : 1 ≤ l = valid-lens-ge-1-head l ls hvalid in
+    let hne_pos : sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)) ≡ sum_list pre_lens → ⊥ =
+        λ e. absurd grind in
+    let tail_prev : List ℕ =
+        collect_tail gb9c text_len (sum_list (pre_lens ++ [ l ]))
+          (grapheme_run_prev 3 (pre ++ [ v ]))
+          (grapheme_run_pic 0 (pre ++ [ v ]))
+          (grapheme_run_odd 3 false (pre ++ [ v ]))
+          (grapheme_run_linker gb9c false (pre ++ [ v ])) vs ls in
+    let tail_cur : List ℕ =
+        collect_tail gb9c text_len (sum_list pre_lens + l) v
+          (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+          (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+          (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls in
+    let htail_iff : Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls))) tail_cur
+                    ↔ (GraphemeJoins gb9c (pre ++ take (suc j) (v ∷ vs)) cur → ⊥) =
+        (λ hm. let hng = ih.0 (subst (λ x. Mem x tail_prev) (sym htake_l) (subst (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))) (sym htail_eq) hm)) in
+               λ gj. hng (subst (λ p. GraphemeJoins gb9c p cur) (sym htake_v) gj),
+         λ hng. subst (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))) htail_eq
+                  (subst (λ x. Mem x tail_prev) htake_l
+                    (ih.1 (λ gj. hng (subst (λ p. GraphemeJoins gb9c p cur) htake_v gj))))) in
+    go (grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+         (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v)
+       refl hne_pos htail_iff
+  where
+    go : (flag : Bool) →
+        grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+          (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v ≡ flag →
+        (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)) ≡ sum_list pre_lens → ⊥) →
+        (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))
+             (collect_tail gb9c text_len (sum_list pre_lens + l) v
+               (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+               (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+               (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls)
+         ↔ (GraphemeJoins gb9c (pre ++ take (suc j) (v ∷ vs)) cur → ⊥)) →
+        (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))
+             (cond flag
+               (collect_tail gb9c text_len (sum_list pre_lens + l) v
+                 (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                 (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                 (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls)
+               (sum_list pre_lens ∷ collect_tail gb9c text_len (sum_list pre_lens + l) v
+                 (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                 (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                 (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls))
+         ↔ (GraphemeJoins gb9c (pre ++ take (suc j) (v ∷ vs)) cur → ⊥))
+    go true _ _ hiff = hiff
+    go false _ hne hiff =
+        (λ hm. elim hm [ inl heq ↦ absurd (hne heq) | inr hm' ↦ hiff.0 hm' ],
+         λ hng. inr (hiff.1 hng))
+
+-- Soundness for interior boundaries in `collect_tail`: every `b ∈ collect_tail` with `b < text_len`
+-- comes from some suffix index `j < length vs` where UAX #29 breaks.
+pub collect-tail-mem-sound : (gb9c : Bool) (text_len : ℕ) (pre pre_lens vs ls : List ℕ) →
+    (length pre ≡ 0 → ⊥) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    sum_list pre_lens + sum_list ls ≡ text_len →
+    (b : ℕ) →
+    Mem b (collect_tail gb9c text_len (sum_list pre_lens)
+            (grapheme_run_prev 3 pre)
+            (grapheme_run_pic 0 pre)
+            (grapheme_run_odd 3 false pre)
+            (grapheme_run_linker gb9c false pre) vs ls) →
+    b < text_len →
+    (j : ℕ) × (cur : ℕ) × (j < length vs) × (get_elem? vs j ≡ Some cur)
+      × (b ≡ sum_list pre_lens + sum_list (take j ls))
+      × (GraphemeJoins gb9c (pre ++ take j vs) cur → ⊥)
+collect-tail-mem-sound _ text_len _ _ [] [] _ _ _ hsum b (inl beq) hlt = absurd grind
+collect-tail-mem-sound _ _ _ _ [] [] _ _ _ _ _ (inr hm) _ = absurd hm
+collect-tail-mem-sound _ _ _ _ [] (_ ∷ _) _ hlen _ _ _ _ _ = absurd grind
+collect-tail-mem-sound _ _ _ _ (_ ∷ _) [] _ hlen _ _ _ _ _ = absurd grind
+collect-tail-mem-sound gb9c text_len pre pre_lens (v ∷ vs) (l ∷ ls) hpre hlen hvalid hsum b hm hlt =
+    let hpre' : length (pre ++ [ v ]) ≡ 0 → ⊥ = λ e. grind in
+    let hsum_pre' : sum_list (pre_lens ++ [ l ]) ≡ sum_list pre_lens + l =
+        rw (sum-list-append pre_lens [ l ]) grind in
+    let hprev' : grapheme_run_prev 3 (pre ++ [ v ]) ≡ v = run-prev-snoc 3 pre v in
+    let hpic' : grapheme_run_pic 0 (pre ++ [ v ]) ≡ pictographic_step (grapheme_run_pic 0 pre) (pic_item v) =
+        run-pic-snoc 0 pre v in
+    let hodd' : grapheme_run_odd 3 false (pre ++ [ v ])
+              ≡ regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v) =
+        run-odd-snoc 3 false pre v in
+    let hlink' : grapheme_run_linker gb9c false (pre ++ [ v ])
+               ≡ (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) =
+        run-linker-snoc gb9c false pre v in
+    let hsum' : sum_list (pre_lens ++ [ l ]) + sum_list ls ≡ text_len = grind in
+    let htail_eq : collect_tail gb9c text_len (sum_list (pre_lens ++ [ l ]))
+                     (grapheme_run_prev 3 (pre ++ [ v ]))
+                     (grapheme_run_pic 0 (pre ++ [ v ]))
+                     (grapheme_run_odd 3 false (pre ++ [ v ]))
+                     (grapheme_run_linker gb9c false (pre ++ [ v ])) vs ls
+                 ≡ collect_tail gb9c text_len (sum_list pre_lens + l) v
+                     (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                     (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                     (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls =
+        rw (hsum_pre', hprev', hpic', hodd', hlink') refl in
+    let step_tail : Mem b (collect_tail gb9c text_len (sum_list pre_lens + l) v
+                             (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                             (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                             (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls) →
+                    (j : ℕ) × (cur : ℕ) × (j < length (v ∷ vs)) × (get_elem? (v ∷ vs) j ≡ Some cur)
+                      × (b ≡ sum_list pre_lens + sum_list (take j (l ∷ ls)))
+                      × (GraphemeJoins gb9c (pre ++ take j (v ∷ vs)) cur → ⊥) =
+        λ hm'.
+            let (j, cur, hj, hget, hb, hng) =
+                collect-tail-mem-sound gb9c text_len (pre ++ [ v ]) (pre_lens ++ [ l ]) vs ls
+                  hpre' (grind) (valid-lens-tail l ls hvalid) hsum' b (subst (Mem b) (sym htail_eq) hm') hlt in
+            let htake_v : (pre ++ [ v ]) ++ take j vs ≡ pre ++ take (suc j) (v ∷ vs) =
+                append_assoc pre [ v ] (take j vs) in
+            (suc j, cur, grind, hget, hb ∙ (ap (λ s. s + sum_list (take j ls)) hsum_pre' ∙ grind), λ gj. hng (subst (λ p. GraphemeJoins gb9c p cur) (sym htake_v) gj)) in
+    let hdec : (grapheme_joins gb9c
+                 (grapheme_run_prev 3 pre)
+                 (grapheme_run_pic 0 pre)
+                 (grapheme_run_odd 3 false pre)
+                 (grapheme_run_linker gb9c false pre) v ≡ true) ↔ GraphemeJoins gb9c pre v =
+        grapheme-decided-nonempty gb9c pre v hpre in
+    go (grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+         (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v)
+       refl hdec step_tail hm
+  where
+    go : (flag : Bool) →
+        grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+          (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v ≡ flag →
+        ((grapheme_joins gb9c (grapheme_run_prev 3 pre) (grapheme_run_pic 0 pre)
+           (grapheme_run_odd 3 false pre) (grapheme_run_linker gb9c false pre) v ≡ true) ↔ GraphemeJoins gb9c pre v) →
+        (Mem b (collect_tail gb9c text_len (sum_list pre_lens + l) v
+                 (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                 (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                 (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls) →
+         (j : ℕ) × (cur : ℕ) × (j < length (v ∷ vs)) × (get_elem? (v ∷ vs) j ≡ Some cur)
+           × (b ≡ sum_list pre_lens + sum_list (take j (l ∷ ls)))
+           × (GraphemeJoins gb9c (pre ++ take j (v ∷ vs)) cur → ⊥)) →
+        Mem b (cond flag
+                (collect_tail gb9c text_len (sum_list pre_lens + l) v
+                  (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                  (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                  (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls)
+                (sum_list pre_lens ∷ collect_tail gb9c text_len (sum_list pre_lens + l) v
+                  (pictographic_step (grapheme_run_pic 0 pre) (pic_item v))
+                  (regional_step (gcb (grapheme_run_prev 3 pre)) (grapheme_run_odd 3 false pre) (gcb v))
+                  (gb9c && conjunct_step (grapheme_run_linker gb9c false pre) (incb v)) vs ls)) →
+        (j : ℕ) × (cur : ℕ) × (j < length (v ∷ vs)) × (get_elem? (v ∷ vs) j ≡ Some cur)
+          × (b ≡ sum_list pre_lens + sum_list (take j (l ∷ ls)))
+          × (GraphemeJoins gb9c (pre ++ take j (v ∷ vs)) cur → ⊥)
+    go true _ _ st m = st m
+    go false hf hd st m =
+        elim m [
+            inl beq ↦
+                let hpre_eq : pre ++ take zero (v ∷ vs) ≡ pre = append-nil pre in
+                (zero, v, grind, refl, grind, λ gj. false≢true (sym hf ∙ hd.1 (subst (λ p. GraphemeJoins gb9c p v) hpre_eq gj)))
+          | inr m' ↦ st m'
+        ]
+
+-- ---- Top-level composed theorem: `collect_grapheme_ref` satisfies `GraphemeBoundariesSpec` ----
+
+pub collect-grapheme-spec-holds : (gb9c : Bool) (bs vals lens : List ℕ) →
+    length vals ≡ length lens →
+    valid_scalar_lens lens →
+    sum_list lens ≡ length bs →
+    ValidUtf8ScalarStarts bs lens →
+    GraphemeBoundariesSpec gb9c bs vals lens (collect_grapheme_ref gb9c (length bs) vals lens)
+collect-grapheme-spec-holds _ bs [] [] _ _ hsum _ =
+    let hlen0 : length bs ≡ 0 = grind in
+    (refl, rw (hlen0) refl, tt, ((grind, inl (sym hlen0)), tt),
+     λ _ _ hlt _ _. absurd grind,
+     λ _ _ h0 hlt. absurd grind)
+collect-grapheme-spec-holds _ _ [] (_ ∷ _) hlen _ _ _ = absurd grind
+collect-grapheme-spec-holds _ _ (_ ∷ _) [] hlen _ _ _ = absurd grind
+collect-grapheme-spec-holds gb9c bs (v ∷ vs) (l ∷ ls) hlen hvalid hsum hstarts =
+    let h1 = valid-lens-ge-1-head l ls hvalid in
+    let (hstart0, hrest_starts) = valid-starts-step bs l ls 0 hstarts in
+    let hsum_tail : l + sum_list ls ≡ length bs = grind in
+    let hrest_starts' : ValidUtf8ScalarStartsFrom bs ls l =
+        subst (ValidUtf8ScalarStartsFrom bs ls) (grind) hrest_starts in
+    let tail = collect_tail gb9c (length bs) l
+                 (grapheme_run_prev 3 [ v ])
+                 (grapheme_run_pic 0 [ v ])
+                 (grapheme_run_odd 3 false [ v ])
+                 (grapheme_run_linker gb9c false [ v ])
+                 vs ls in
+    let hlast_tail : last_opt tail ≡ Some (length bs) =
+        collect-tail-last-opt gb9c (length bs) l
+          (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+          (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ])
+          vs ls in
+    let hlast : last_opt (0 ∷ tail) ≡ Some (length bs) =
+        last-opt-cons-of-some 0 tail (length bs) hlast_tail in
+    let hinc_tail : StrictlyIncreasing tail =
+        collect-tail-strictly-inc gb9c (length bs) l
+          (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+          (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ])
+          vs ls (grind) (valid-lens-tail l ls hvalid) hsum_tail in
+    let hge_tail : (y : ℕ) → get_elem? tail 0 ≡ Some y → l ≤ y =
+        collect-tail-head-ge gb9c (length bs) l
+          (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+          (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ])
+          vs ls (grind) (valid-lens-tail l ls hvalid) hsum_tail in
+    let hinc : StrictlyIncreasing (0 ∷ tail) =
+        collect-tail-cons-gt 0 tail hinc_tail (λ y hy. let yg = hge_tail y hy in grind) in
+    let hutf8_tail : AllValidUtf8Boundaries bs tail =
+        collect-tail-valid-utf8 gb9c bs l
+          (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+          (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ])
+          vs ls (grind) hsum_tail hrest_starts' in
+    let hutf8 : AllValidUtf8Boundaries bs (0 ∷ tail) =
+        ((grind, inr hstart0), hutf8_tail) in
+    let hiff : (k : ℕ) → 0 < k → k < length (v ∷ vs) → (cur : ℕ) → get_elem? (v ∷ vs) k ≡ Some cur →
+               (Mem (sum_list (take k (l ∷ ls))) (0 ∷ tail) ↔ (GraphemeJoins gb9c (take k (v ∷ vs)) cur → ⊥)) =
+        iff-go in
+    let hsound : (b : ℕ) → Mem b (0 ∷ tail) → 0 < b → b < length bs →
+                 (k : ℕ) × (cur : ℕ) × (0 < k) × (k < length (v ∷ vs))
+                   × (get_elem? (v ∷ vs) k ≡ Some cur)
+                   × (b ≡ sum_list (take k (l ∷ ls)))
+                   × (GraphemeJoins gb9c (take k (v ∷ vs)) cur → ⊥) =
+        λ b hm h0 hlt.
+            elim hm [
+                inl beq ↦ absurd grind
+              | inr hm' ↦
+                  let hl0 : l + 0 ≡ l = grind in
+                  let htail_l : collect_tail gb9c (length bs) (sum_list [ l ])
+                                  (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                                  (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls
+                              ≡ collect_tail gb9c (length bs) l
+                                  (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                                  (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls =
+                      ap (λ p. collect_tail gb9c (length bs) p
+                                 (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                                 (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls) hl0 in
+                  let (j, cur, hj, hget, hb, hng) =
+                      collect-tail-mem-sound gb9c (length bs) [ v ] [ l ] vs ls
+                        (λ e. grind) (grind) (valid-lens-tail l ls hvalid)
+                        (grind) b (subst (Mem b) (sym htail_l) hm') hlt in
+                  (suc j, cur, grind, grind, hget, grind, hng)
+            ] in
+    (refl, hlast, hinc, hutf8, hiff, hsound)
+  where
+    last-opt-cons-of-some : (a : ℕ) (xs : List ℕ) (z : ℕ) → last_opt xs ≡ Some z → last_opt (a ∷ xs) ≡ Some z
+    last-opt-cons-of-some _ [] _ h = absurd grind
+    last-opt-cons-of-some _ (_ ∷ _) _ h = h
+    iff-go : (k : ℕ) → 0 < k → k < length (v ∷ vs) → (cur : ℕ) → get_elem? (v ∷ vs) k ≡ Some cur →
+        (Mem (sum_list (take k (l ∷ ls)))
+             (0 ∷ collect_tail gb9c (length bs) l
+                   (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                   (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls)
+         ↔ (GraphemeJoins gb9c (take k (v ∷ vs)) cur → ⊥))
+    iff-go zero hkpos _ _ _ = absurd grind
+    iff-go (suc j) _ hklt cur hcur =
+        let hjlt : j < length vs = grind in
+        let hstep = collect-tail-mem-iff gb9c (length bs) [ v ] [ l ] vs ls
+                      (λ e. grind) (grind) (valid-lens-tail l ls hvalid)
+                      (grind) j hjlt cur hcur in
+        let hsum_eq : sum_list [ l ] + sum_list (take j ls) ≡ sum_list (take (suc j) (l ∷ ls)) = grind in
+        let hpos_ne : sum_list (take (suc j) (l ∷ ls)) ≡ 0 → ⊥ = λ e. absurd grind in
+        let hl0 : l + 0 ≡ l = grind in
+        let htail_l : collect_tail gb9c (length bs) (sum_list [ l ])
+                        (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                        (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls
+                    ≡ collect_tail gb9c (length bs) l
+                        (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                        (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls =
+            ap (λ p. collect_tail gb9c (length bs) p
+                       (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                       (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls) hl0 in
+        (λ hm. elim hm [
+             inl heq ↦ absurd (hpos_ne heq)
+           | inr hm' ↦
+               hstep.0 (subst (Mem (sum_list [ l ] + sum_list (take j ls))) (sym htail_l)
+                         (subst (λ x. Mem x (collect_tail gb9c (length bs) l
+                                              (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                                              (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls))
+                                (sym hsum_eq) hm'))
+         ],
+         λ hng. inr (subst (λ x. Mem x (collect_tail gb9c (length bs) l
+                                         (grapheme_run_prev 3 [ v ]) (grapheme_run_pic 0 [ v ])
+                                         (grapheme_run_odd 3 false [ v ]) (grapheme_run_linker gb9c false [ v ]) vs ls))
+                           hsum_eq
+                           (subst (Mem (sum_list [ l ] + sum_list (take j ls))) htail_l (hstep.1 hng))))
+
+-- ---- Loop invariant step lemma for `collect_grapheme_boundaries` ----
+
+pub collect-tail-cons-step : (gb9c : Bool) (text_len pos prev pic : ℕ) (odd linker : Bool)
+    (v : ℕ) (vs : List ℕ) (l : ℕ) (ls : List ℕ) →
+    collect_tail gb9c text_len pos prev pic odd linker (v ∷ vs) (l ∷ ls)
+    ≡ cond (grapheme_joins gb9c prev pic odd linker v)
+        (collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+          (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls)
+        (pos ∷ collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+          (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls)
+collect-tail-cons-step _ _ _ _ _ _ _ _ _ _ _ = refl
+
+-- ---- Concrete positive and negative witnesses (closed facts checked by AnTT) ----
+
+-- Positive 1: empty text -> [ 0 ].
+pub witness-collect-empty : collect_grapheme_ref false 0 [] [] ≡ [ 0 ]
+witness-collect-empty = refl
+
+pub witness-collect-empty-spec : GraphemeBoundariesSpec false [] [] [] [ 0 ]
+witness-collect-empty-spec = collect-grapheme-spec-holds false [] [] [] refl tt refl tt
+
+-- Positive 2: CR (1) + LF (2) + ASCII (0), lens [ 1, 1, 1 ] -> [ 0, 2, 3 ].
+pub witness-collect-crlf-ascii : collect_grapheme_ref false 3 [ 1, 2, 0 ] [ 1, 1, 1 ] ≡ [ 0, 2, 3 ]
+witness-collect-crlf-ascii = refl
+
+-- Positive 3: realistic Devanagari GB9c difference (Consonant = 64, Virama = Extend 4 + Linker 32 = 36,
+-- Consonant = 64), lens [ 3, 3, 3 ]:
+--   uax29-r49 (gb9c = true)  -> [ 0, 9 ]
+--   uax29-r41 (gb9c = false) -> [ 0, 6, 9 ]
+pub witness-collect-gb9c-r49 : collect_grapheme_ref true 9 [ 64, 36, 64 ] [ 3, 3, 3 ] ≡ [ 0, 9 ]
+witness-collect-gb9c-r49 = refl
+
+pub witness-collect-gb9c-r41 : collect_grapheme_ref false 9 [ 64, 36, 64 ] [ 3, 3, 3 ] ≡ [ 0, 6, 9 ]
+witness-collect-gb9c-r41 = refl
+
+-- Positive 4: GB11 4-byte emoji ZWJ chain ([ 16, 5, 16 ], lens [ 4, 3, 4 ] -> [ 0, 11 ]).
+pub witness-collect-gb11-zwj : collect_grapheme_ref false 11 [ 16, 5, 16 ] [ 4, 3, 4 ] ≡ [ 0, 11 ]
+witness-collect-gb11-zwj = refl
+
+-- Positive 5: GB12/13 4-byte RI flags ([ 6, 6, 6 ], lens [ 4, 4, 4 ] -> [ 0, 8, 12 ]).
+pub witness-collect-gb12-ri : collect_grapheme_ref false 12 [ 6, 6, 6 ] [ 4, 4, 4 ] ≡ [ 0, 8, 12 ]
+witness-collect-gb12-ri = refl
+
+-- Positive 6: mid-emoji offset 3 in `sample_utf8` aligns to valid UTF-8 boundary byte 6.
+pub witness-align-mid-emoji-valid : IsValidUtf8Boundary sample_utf8 6
+witness-align-mid-emoji-valid = (grind, inr (97, refl, refl))
+
+-- Negative 1: duplicate offset [ 0, 3, 3 ] fails `StrictlyIncreasing`.
+pub witness-non-increasing-refuted : StrictlyIncreasing [ 0, 3, 3 ] → ⊥
+witness-non-increasing-refuted (_, (h33, _)) = absurd grind
+
+-- Negative 2: mid-continuation byte offset 3 in `sample_utf8` (byte 159 = 0x9F) fails `AllValidUtf8Boundaries`.
+pub witness-mid-utf8-refuted : AllValidUtf8Boundaries sample_utf8 [ 0, 3, 7 ] → ⊥
+witness-mid-utf8-refuted (_, ((_, hvalid), _)) =
+    elim hvalid [
+        inl heq ↦ absurd grind
+      | inr (b, hget, hnotcont) ↦
+            let beq : b ≡ 159 = grind in
+            false≢true (sym hnotcont ∙ ap continuation beq)
+    ]
+
+-- Negative 3: claiming offset 4 is a boundary in [ 6, 6, 6 ] (lens [ 4, 4, 4 ]) contradicts
+-- both membership in [ 0, 8, 12 ] AND declarative `GraphemeJoins false [ 6 ] 6`.
+pub witness-ri-split-not-mem : Mem 4 [ 0, 8, 12 ] → ⊥
+witness-ri-split-not-mem (inl h) = absurd grind
+witness-ri-split-not-mem (inr (inl h)) = absurd grind
+witness-ri-split-not-mem (inr (inr (inl h))) = absurd grind
+witness-ri-split-not-mem (inr (inr (inr h))) = h
+
+pub witness-ri-pair-joins-decl : GraphemeJoins false [ 6 ] 6
+witness-ri-pair-joins-decl = (6, refl, inr (refl, refl, inr (inr (inr (refl, (1, ([], [ 6 ], refl, inl refl, refl, refl), refl))))))

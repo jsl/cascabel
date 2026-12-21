@@ -1,0 +1,848 @@
+-- Composed whole-text word cursor theorem: relates `collect_word_ref` (driven by the
+-- plain-Rattle `WordCursor` state machine in `src/lib.rt`) to the independent declarative
+-- `WordBoundariesSpec` (WB1, WB2, strict monotonicity/progress, exact UTF-8 byte boundaries,
+-- lazy lookahead equivalence, and full soundness & completeness against independent declarative
+-- `WordStepBreaksDecl` covering WB4 ignorables, lookahead/EOF, and WB15/WB16 RI parity).
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, not, refl, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌↔◌, ◌≡◌, ◌⊎◌
+from Rattle.unicode_bounds.specs use
+    AllValidUtf8Boundaries, IsValidUtf8Boundary, Mem, OddTrailingRi, StrictlyIncreasing,
+    ValidUtf8ScalarStarts, ValidUtf8ScalarStartsFrom, WB15_16, WordBoundariesSpec,
+    WordLookaheadSpec, WordStepBreaksDecl, collect_word_ref, collect_word_tail, continuation,
+    every_word_ignorable, get_elem?, last_opt, last_or, length, match_opt_bool, second_last_or,
+    sum_list, take, valid_scalar_lens, wb4_items, word_advance_left, word_advance_left2,
+    word_advance_odd_ri, word_breaks_context, word_breaks_locally, word_is_hard, word_is_ignorable,
+    word_lookahead_run, word_needs_la_opt, word_needs_lookahead, word_prop, word_run_left,
+    word_run_left2, word_run_odd, word_run_prev, word_step_breaks, word_step_breaks_with
+from Rattle.unicode_bounds.crate.proofs.Cursor use drop-cons-at, lens-at-ge-1, sample_utf8, valid-lens-drop
+from Rattle.unicode_bounds.crate.proofs.GraphemeCursor use
+    collect-tail-cons-gt, sum-list-append, valid-lens-ge-1-head, valid-lens-tail, valid-starts-step
+from Rattle.unicode_bounds.crate.proofs.Regional use odd-ri-iff, ri-parity-iff, ri_parity_run, ri_start_odd
+from Rattle.unicode_bounds.crate.proofs.Word use
+    wb15-16-decided, word-lookahead-spec, word-needs-lookahead-irrelevant, word-ri-state-equiv-from,
+    word-state-left-last, word-state-left2-penult
+from native.List use drop
+from std.Bool use false≢true
+from std.List use append-nil, append_assoc, head-eq_of_cons-eq, map, tail-eq_of_cons-eq
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Small reusable lemmas for word state runners ----
+
+pub word-run-prev-snoc : (prev : ℕ) (pre : List ℕ) (v : ℕ) →
+    word_run_prev prev (pre ++ [ v ]) ≡ word_prop v
+word-run-prev-snoc _ [] _ = refl
+word-run-prev-snoc _ (x ∷ xs) v = word-run-prev-snoc (word_prop x) xs v
+
+pub word-run-left-snoc : (prev left : ℕ) (pre : List ℕ) (v : ℕ) →
+    word_run_left prev left (pre ++ [ v ])
+    ≡ word_advance_left (word_run_prev prev pre) (word_run_left prev left pre) v
+word-run-left-snoc _ _ [] _ = refl
+word-run-left-snoc prev left (x ∷ xs) v =
+    word-run-left-snoc (word_prop x) (word_advance_left prev left x) xs v
+
+pub word-run-left2-snoc : (prev left left2 : ℕ) (pre : List ℕ) (v : ℕ) →
+    word_run_left2 prev left left2 (pre ++ [ v ])
+    ≡ word_advance_left2 (word_run_prev prev pre) (word_run_left prev left pre) (word_run_left2 prev left left2 pre) v
+word-run-left2-snoc _ _ _ [] _ = refl
+word-run-left2-snoc prev left left2 (x ∷ xs) v =
+    word-run-left2-snoc (word_prop x) (word_advance_left prev left x) (word_advance_left2 prev left left2 x) xs v
+
+pub word-run-odd-snoc : (prev left : ℕ) (odd : Bool) (pre : List ℕ) (v : ℕ) →
+    word_run_odd prev left odd (pre ++ [ v ])
+    ≡ word_advance_odd_ri (word_run_prev prev pre) (word_run_left prev left pre) (word_run_odd prev left odd pre) v
+word-run-odd-snoc _ _ _ [] _ = refl
+word-run-odd-snoc prev left odd (x ∷ xs) v =
+    word-run-odd-snoc (word_prop x) (word_advance_left prev left x) (word_advance_odd_ri prev left odd x) xs v
+
+pub word-run-prev-last-from : (prev : ℕ) (xs : List ℕ) →
+    word_run_prev prev xs ≡ last_or prev (map word_prop xs)
+word-run-prev-last-from _ [] = refl
+word-run-prev-last-from _ (x ∷ xs) = word-run-prev-last-from (word_prop x) xs
+
+pub word-run-prev-last : (xs : List ℕ) → word_run_prev 30 xs ≡ last_or 30 (map word_prop xs)
+word-run-prev-last xs = word-run-prev-last-from 30 xs
+
+-- Reachability invariant: whenever `odd_regional` is `true`, `left` is Regional_Indicator (6).
+pub word-odd-implies-left-6-from : (prev left : ℕ) (odd : Bool) (xs : List ℕ) →
+    (odd ≡ true → left ≡ 6) →
+    word_run_odd prev left odd xs ≡ true → word_run_left prev left xs ≡ 6
+word-odd-implies-left-6-from _ _ _ [] inv h = inv h
+word-odd-implies-left-6-from prev left odd (v ∷ vs) inv h =
+    word-odd-implies-left-6-from (word_prop v) (word_advance_left prev left v) (word_advance_odd_ri prev left odd v) vs step-inv h
+  where
+    step-inv : word_advance_odd_ri prev left odd v ≡ true → word_advance_left prev left v ≡ 6
+    step-inv ho =
+        split (word_is_ignorable (word_prop v) && not (word_is_hard prev)) refl ho
+      where
+        split : (skip : Bool) → (word_is_ignorable (word_prop v) && not (word_is_hard prev)) ≡ skip →
+            cond (word_is_ignorable (word_prop v) && not (word_is_hard prev)) odd (eqb (word_prop v) 6 && not (eqb left 6 && odd)) ≡ true →
+            cond (word_is_ignorable (word_prop v) && not (word_is_hard prev)) left (word_prop v) ≡ 6
+        split true hs h1 = rw (hs) (inv (subst (λ b. cond b odd (eqb (word_prop v) 6 && not (eqb left 6 && odd)) ≡ true) hs h1))
+        split false hs h1 =
+            let h2 : (eqb (word_prop v) 6 && not (eqb left 6 && odd)) ≡ true =
+                subst (λ b. cond b odd (eqb (word_prop v) 6 && not (eqb left 6 && odd)) ≡ true) hs h1 in
+            rw (hs) (grind)
+
+pub word-odd-eq-ri-start-odd : (xs : List ℕ) →
+    word_run_odd 30 30 false xs ≡ ri_start_odd (word_run_left 30 30 xs) (word_run_odd 30 30 false xs)
+word-odd-eq-ri-start-odd xs = go (word_run_odd 30 30 false xs) refl
+  where
+    go : (b : Bool) → word_run_odd 30 30 false xs ≡ b →
+        b ≡ (eqb (word_run_left 30 30 xs) 6 && b)
+    go false _ = grind
+    go true hb =
+        let h6 : word_run_left 30 30 xs ≡ 6 =
+            word-odd-implies-left-6-from 30 30 false xs (λ h. absurd (false≢true h)) hb in
+        rw (h6) refl
+
+pub word-odd-iff-odd-ri : (xs : List ℕ) →
+    (word_run_odd 30 30 false xs ≡ true) ↔ OddTrailingRi (wb4_items xs)
+word-odd-iff-odd-ri xs =
+    let hstart : word_run_odd 30 30 false xs ≡ ri_parity_run false (wb4_items xs) =
+        word-odd-eq-ri-start-odd xs ∙ word-ri-state-equiv-from 30 30 false xs in
+    let hp = ri-parity-iff false (wb4_items xs) in
+    let ho = odd-ri-iff (wb4_items xs) in
+    (λ h. ho.0 (hp.0 (sym hstart ∙ h)),
+     λ d. hstart ∙ hp.1 (ho.1 d))
+
+-- ---- Uniqueness of Boolean iff and `WordLookaheadSpec` ----
+
+pub bool-eq-of-iff : {P : Type 0} {b1 b2 : Bool} →
+    ((b1 ≡ true) ↔ P) → ((b2 ≡ true) ↔ P) → b1 ≡ b2
+bool-eq-of-iff {b1 = true} {b2 = true} _ _ = refl
+bool-eq-of-iff {b1 = false} {b2 = false} _ _ = refl
+bool-eq-of-iff {b1 = true} {b2 = false} h1 h2 = absurd (false≢true (h2.1 (h1.0 refl)))
+bool-eq-of-iff {b1 = false} {b2 = true} h1 h2 = absurd (false≢true (h1.1 (h2.0 refl)))
+
+pub not-every-ignorable-append-nonign : (pre : List ℕ) (r : ℕ) (suf : List ℕ) →
+    word_is_ignorable r ≡ false → every_word_ignorable (pre ++ (r ∷ suf)) ≡ true → ⊥
+not-every-ignorable-append-nonign [] r suf hr h =
+    false≢true (subst (λ b. (b && every_word_ignorable suf) ≡ true) hr h)
+not-every-ignorable-append-nonign (p ∷ ps) r suf hr h =
+    not-every-ignorable-append-nonign ps r suf hr (grind)
+
+pub lookahead-split-unique : (p1 p2 : List ℕ) (r1 r2 : ℕ) (s1 s2 : List ℕ) →
+    p1 ++ (r1 ∷ s1) ≡ p2 ++ (r2 ∷ s2) →
+    every_word_ignorable p1 ≡ true → word_is_ignorable r1 ≡ false →
+    every_word_ignorable p2 ≡ true → word_is_ignorable r2 ≡ false →
+    r1 ≡ r2
+lookahead-split-unique [] [] r1 r2 _ _ heq _ _ _ _ = head-eq_of_cons-eq heq
+lookahead-split-unique [] (b ∷ p2) r1 r2 _ _ heq _ hr1 hp2 _ =
+    let hr : r1 ≡ b = head-eq_of_cons-eq heq in
+    let hbi : word_is_ignorable b ≡ true = grind in
+    absurd (false≢true (sym hr1 ∙ ap word_is_ignorable hr ∙ hbi))
+lookahead-split-unique (a ∷ p1) [] r1 r2 _ _ heq hp1 _ _ hr2 =
+    let hr : a ≡ r2 = head-eq_of_cons-eq heq in
+    let hai : word_is_ignorable a ≡ true = grind in
+    absurd (false≢true (sym hr2 ∙ ap word_is_ignorable (sym hr) ∙ hai))
+lookahead-split-unique (a ∷ p1) (b ∷ p2) r1 r2 s1 s2 heq hp1 hr1 hp2 hr2 =
+    lookahead-split-unique p1 p2 r1 r2 s1 s2 (tail-eq_of_cons-eq heq) (grind) hr1 (grind) hr2
+
+pub word-lookahead-spec-unique : (xs : List ℕ) (r1 r2 : ℕ) →
+    WordLookaheadSpec xs r1 → WordLookaheadSpec xs r2 → r1 ≡ r2
+word-lookahead-spec-unique _ _ _ (inl (h1, _)) (inl (h2, _)) = h1 ∙ sym h2
+word-lookahead-spec-unique xs _ _ (inl (_, hev)) (inr (pre, suf, heq, _, hn)) =
+    absurd (not-every-ignorable-append-nonign pre _ suf hn (subst (λ l. every_word_ignorable l ≡ true) heq hev))
+word-lookahead-spec-unique xs _ _ (inr (pre, suf, heq, _, hn)) (inl (_, hev)) =
+    absurd (not-every-ignorable-append-nonign pre _ suf hn (subst (λ l. every_word_ignorable l ≡ true) heq hev))
+word-lookahead-spec-unique _ r1 r2 (inr (p1, s1, e1, hp1, hn1)) (inr (p2, s2, e2, hp2, hn2)) =
+    lookahead-split-unique p1 p2 r1 r2 s1 s2 (sym e1 ∙ e2) hp1 hn1 hp2 hn2
+
+-- ---- Equivalence between executable `word_step_breaks` and declarative `WordStepBreaksDecl` ----
+
+pub word-step-breaks-decided : (pre : List ℕ) (cur : ℕ) (suf : List ℕ) →
+    (word_step_breaks
+       (word_run_prev 30 pre)
+       (word_run_left 30 30 pre)
+       (word_run_left2 30 30 30 pre)
+       (word_run_odd 30 30 false pre)
+       cur suf ≡ true)
+    ↔ WordStepBreaksDecl pre cur suf
+word-step-breaks-decided pre cur suf = (to, from)
+  where
+    to : word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+           (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) cur suf ≡ true →
+         WordStepBreaksDecl pre cur suf
+    to h =
+        (word_run_prev 30 pre,
+         word_run_left 30 30 pre,
+         word_run_left2 30 30 30 pre,
+         word_lookahead_run suf,
+         word_run_odd 30 30 false pre,
+         word-run-prev-last pre,
+         word-state-left-last pre,
+         word-state-left2-penult pre,
+         word-odd-iff-odd-ri pre,
+         word-lookahead-spec suf,
+         h)
+    from : WordStepBreaksDecl pre cur suf →
+           word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+             (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) cur suf ≡ true
+    from (p, l, l2, n, o, hp, hl, hl2, ho, hn, hb) =
+        let ep : p ≡ word_run_prev 30 pre = hp ∙ sym (word-run-prev-last pre) in
+        let el : l ≡ word_run_left 30 30 pre = hl ∙ sym (word-state-left-last pre) in
+        let el2 : l2 ≡ word_run_left2 30 30 30 pre = hl2 ∙ sym (word-state-left2-penult pre) in
+        let eo : o ≡ word_run_odd 30 30 false pre = bool-eq-of-iff ho (word-odd-iff-odd-ri pre) in
+        let en : n ≡ word_lookahead_run suf =
+            word-lookahead-spec-unique suf n (word_lookahead_run suf) hn (word-lookahead-spec suf) in
+        rw (← ep, ← el, ← el2, ← eo, ← en) hb
+
+-- Lazy lookahead equivalence: when `word_needs_la_opt` is false OR `next_item` equals eager
+-- `word_lookahead_run suf`, `word_step_breaks_with` yields the exact same decision as
+-- `word_step_breaks`.
+pub word-step-breaks-with-lazy : (prev left left2 : ℕ) (odd : Bool) (cur : ℕ) (suf : List ℕ) (next_item : ℕ) →
+    ((word_needs_la_opt (word_breaks_locally prev cur) left (word_prop cur) ≡ false)
+     ⊎ (next_item ≡ word_lookahead_run suf)) →
+    word_step_breaks_with prev left left2 odd cur next_item
+    ≡ word_step_breaks prev left left2 odd cur suf
+word-step-breaks-with-lazy prev left left2 odd cur suf next_item (inr heq) =
+    ap (λ n. word_step_breaks_with prev left left2 odd cur n) heq
+word-step-breaks-with-lazy prev left left2 odd cur suf next_item (inl hno) =
+    go (word_breaks_locally prev cur) refl hno
+  where
+    go : (opt : Option Bool) → word_breaks_locally prev cur ≡ opt →
+        word_needs_la_opt opt left (word_prop cur) ≡ false →
+        match_opt_bool opt (word_breaks_context left left2 odd (word_prop cur) next_item)
+        ≡ match_opt_bool opt (word_breaks_context left left2 odd (word_prop cur) (word_lookahead_run suf))
+    go (Some _) _ _ = refl
+    go None _ hneed =
+        word-needs-lookahead-irrelevant left left2 odd (word_prop cur) next_item (word_lookahead_run suf) hneed
+
+-- ---- Properties of `collect_word_tail` ----
+
+-- `collect_word_tail` always ends with `text_len` (WB2).
+pub collect-word-tail-last-opt : (text_len pos prev left left2 : ℕ) (odd : Bool)
+    (vs ls : List ℕ) →
+    last_opt (collect_word_tail text_len pos prev left left2 odd vs ls) ≡ Some text_len
+collect-word-tail-last-opt _ _ _ _ _ _ [] _ = refl
+collect-word-tail-last-opt _ _ _ _ _ _ (_ ∷ _) [] = refl
+collect-word-tail-last-opt text_len pos prev left left2 odd (v ∷ vs) (l ∷ ls) =
+    let ih = collect-word-tail-last-opt text_len (pos + l) (word_prop v)
+               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+               (word_advance_odd_ri prev left odd v) vs ls in
+    go (word_step_breaks prev left left2 odd v vs) refl ih
+  where
+    last-opt-cons-of-some : (a : ℕ) (xs : List ℕ) (z : ℕ) → last_opt xs ≡ Some z → last_opt (a ∷ xs) ≡ Some z
+    last-opt-cons-of-some _ [] _ h = absurd grind
+    last-opt-cons-of-some _ (_ ∷ _) _ h = h
+    go : (b : Bool) → word_step_breaks prev left left2 odd v vs ≡ b →
+        last_opt (collect_word_tail text_len (pos + l) (word_prop v)
+                   (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                   (word_advance_odd_ri prev left odd v) vs ls) ≡ Some text_len →
+        last_opt (cond b
+                   (pos ∷ collect_word_tail text_len (pos + l) (word_prop v)
+                            (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                            (word_advance_odd_ri prev left odd v) vs ls)
+                   (collect_word_tail text_len (pos + l) (word_prop v)
+                      (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                      (word_advance_odd_ri prev left odd v) vs ls)) ≡ Some text_len
+    go true _ h = last-opt-cons-of-some pos
+                    (collect_word_tail text_len (pos + l) (word_prop v)
+                       (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                       (word_advance_odd_ri prev left odd v) vs ls) text_len h
+    go false _ h = h
+
+pub collect-word-tail-head-ge : (text_len pos prev left left2 : ℕ) (odd : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    pos + sum_list ls ≡ text_len →
+    (h : ℕ) → get_elem? (collect_word_tail text_len pos prev left left2 odd vs ls) 0 ≡ Some h →
+    pos ≤ h
+collect-word-tail-head-ge text_len pos _ _ _ _ [] [] _ _ hsum h hget = grind
+collect-word-tail-head-ge _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ _ _ = absurd grind
+collect-word-tail-head-ge _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ _ _ = absurd grind
+collect-word-tail-head-ge text_len pos prev left left2 odd (v ∷ vs) (l ∷ ls) hlen hvalid hsum h hget =
+    let ih = collect-word-tail-head-ge text_len (pos + l) (word_prop v)
+               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+               (word_advance_odd_ri prev left odd v) vs ls
+               (grind) (valid-lens-tail l ls hvalid) (grind) in
+    go (word_step_breaks prev left left2 odd v vs) refl ih hget
+  where
+    go : (b : Bool) → word_step_breaks prev left left2 odd v vs ≡ b →
+        ((x : ℕ) → get_elem? (collect_word_tail text_len (pos + l) (word_prop v)
+                               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                               (word_advance_odd_ri prev left odd v) vs ls) 0 ≡ Some x → pos + l ≤ x) →
+        get_elem? (cond b
+                    (pos ∷ collect_word_tail text_len (pos + l) (word_prop v)
+                             (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                             (word_advance_odd_ri prev left odd v) vs ls)
+                    (collect_word_tail text_len (pos + l) (word_prop v)
+                       (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                       (word_advance_odd_ri prev left odd v) vs ls)) 0 ≡ Some h →
+        pos ≤ h
+    go true _ _ hg = grind
+    go false _ hge hg = let xge = hge h hg in grind
+
+pub collect-word-tail-strictly-inc : (text_len pos prev left left2 : ℕ) (odd : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    pos + sum_list ls ≡ text_len →
+    StrictlyIncreasing (collect_word_tail text_len pos prev left left2 odd vs ls)
+collect-word-tail-strictly-inc _ _ _ _ _ _ [] [] _ _ _ = tt
+collect-word-tail-strictly-inc _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ = absurd grind
+collect-word-tail-strictly-inc _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ = absurd grind
+collect-word-tail-strictly-inc text_len pos prev left left2 odd (v ∷ vs) (l ∷ ls) hlen hvalid hsum =
+    let h1 = valid-lens-ge-1-head l ls hvalid in
+    let ih = collect-word-tail-strictly-inc text_len (pos + l) (word_prop v)
+               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+               (word_advance_odd_ri prev left odd v) vs ls
+               (grind) (valid-lens-tail l ls hvalid) (grind) in
+    let hge = collect-word-tail-head-ge text_len (pos + l) (word_prop v)
+                (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                (word_advance_odd_ri prev left odd v) vs ls
+                (grind) (valid-lens-tail l ls hvalid) (grind) in
+    go (word_step_breaks prev left left2 odd v vs) refl ih hge h1
+  where
+    go : (b : Bool) → word_step_breaks prev left left2 odd v vs ≡ b →
+        StrictlyIncreasing (collect_word_tail text_len (pos + l) (word_prop v)
+                             (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                             (word_advance_odd_ri prev left odd v) vs ls) →
+        ((y : ℕ) → get_elem? (collect_word_tail text_len (pos + l) (word_prop v)
+                               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                               (word_advance_odd_ri prev left odd v) vs ls) 0 ≡ Some y → pos + l ≤ y) →
+        1 ≤ l →
+        StrictlyIncreasing (cond b
+                             (pos ∷ collect_word_tail text_len (pos + l) (word_prop v)
+                                      (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                                      (word_advance_odd_ri prev left odd v) vs ls)
+                             (collect_word_tail text_len (pos + l) (word_prop v)
+                                (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                                (word_advance_odd_ri prev left odd v) vs ls))
+    go true _ hinc hge hl1 = collect-tail-cons-gt pos _ hinc (λ y hy. let yg = hge y hy in grind)
+    go false _ hinc _ _ = hinc
+
+pub collect-word-tail-valid-utf8 : (bs : List ℕ) (pos prev left left2 : ℕ) (odd : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    pos + sum_list ls ≡ length bs →
+    ValidUtf8ScalarStartsFrom bs ls pos →
+    AllValidUtf8Boundaries bs (collect_word_tail (length bs) pos prev left left2 odd vs ls)
+collect-word-tail-valid-utf8 bs pos _ _ _ _ [] [] _ hsum _ = ((grind, inl refl), tt)
+collect-word-tail-valid-utf8 _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ = absurd grind
+collect-word-tail-valid-utf8 _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ = absurd grind
+collect-word-tail-valid-utf8 bs pos prev left left2 odd (v ∷ vs) (l ∷ ls) hlen hsum hstarts =
+    let (hstart, hrest) = valid-starts-step bs l ls pos hstarts in
+    let ih = collect-word-tail-valid-utf8 bs (pos + l) (word_prop v)
+               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+               (word_advance_odd_ri prev left odd v) vs ls
+               (grind) (grind) hrest in
+    go (word_step_breaks prev left left2 odd v vs) refl ih hstart
+  where
+    go : (b : Bool) → word_step_breaks prev left left2 odd v vs ≡ b →
+        AllValidUtf8Boundaries bs (collect_word_tail (length bs) (pos + l) (word_prop v)
+                                    (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                                    (word_advance_odd_ri prev left odd v) vs ls) →
+        ((x : ℕ) × (get_elem? bs pos ≡ Some x) × (continuation x ≡ false)) →
+        AllValidUtf8Boundaries bs
+          (cond b
+            (pos ∷ collect_word_tail (length bs) (pos + l) (word_prop v)
+                     (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                     (word_advance_odd_ri prev left odd v) vs ls)
+            (collect_word_tail (length bs) (pos + l) (word_prop v)
+               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+               (word_advance_odd_ri prev left odd v) vs ls))
+    go true _ hall hs = ((grind, inr hs), hall)
+    go false _ hall _ = hall
+
+pub collect-word-tail-mem-ge : (text_len pos prev left left2 : ℕ) (odd : Bool)
+    (vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    pos + sum_list ls ≡ text_len →
+    (b : ℕ) → Mem b (collect_word_tail text_len pos prev left left2 odd vs ls) → pos ≤ b
+collect-word-tail-mem-ge text_len pos _ _ _ _ [] [] _ _ hsum b (inl beq) = grind
+collect-word-tail-mem-ge _ _ _ _ _ _ [] [] _ _ _ _ (inr hm) = absurd hm
+collect-word-tail-mem-ge _ _ _ _ _ _ [] (_ ∷ _) hlen _ _ _ _ = absurd grind
+collect-word-tail-mem-ge _ _ _ _ _ _ (_ ∷ _) [] hlen _ _ _ _ = absurd grind
+collect-word-tail-mem-ge text_len pos prev left left2 odd (v ∷ vs) (l ∷ ls) hlen hvalid hsum b hm =
+    let ih = collect-word-tail-mem-ge text_len (pos + l) (word_prop v)
+               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+               (word_advance_odd_ri prev left odd v) vs ls
+               (grind) (valid-lens-tail l ls hvalid) (grind) b in
+    go (word_step_breaks prev left left2 odd v vs) refl ih hm
+  where
+    go : (flag : Bool) → word_step_breaks prev left left2 odd v vs ≡ flag →
+        (Mem b (collect_word_tail text_len (pos + l) (word_prop v)
+                 (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                 (word_advance_odd_ri prev left odd v) vs ls) → pos + l ≤ b) →
+        Mem b (cond flag
+                (pos ∷ collect_word_tail text_len (pos + l) (word_prop v)
+                         (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                         (word_advance_odd_ri prev left odd v) vs ls)
+                (collect_word_tail text_len (pos + l) (word_prop v)
+                   (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                   (word_advance_odd_ri prev left odd v) vs ls)) →
+        pos ≤ b
+    go true _ _ (inl beq) = grind
+    go true _ hge (inr m) = let g = hge m in grind
+    go false _ hge m = let g = hge m in grind
+
+-- Exact membership <-> WordStepBreaksDecl for every suffix index `j < length vs`.
+pub collect-word-tail-mem-iff : (text_len : ℕ) (pre pre_lens vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    sum_list pre_lens + sum_list ls ≡ text_len →
+    (j : ℕ) → j < length vs → (cur : ℕ) → get_elem? vs j ≡ Some cur →
+    (Mem (sum_list pre_lens + sum_list (take j ls))
+         (collect_word_tail text_len (sum_list pre_lens)
+           (word_run_prev 30 pre)
+           (word_run_left 30 30 pre)
+           (word_run_left2 30 30 30 pre)
+           (word_run_odd 30 30 false pre)
+           vs ls)
+     ↔ WordStepBreaksDecl (pre ++ take j vs) cur (drop (suc j) vs))
+collect-word-tail-mem-iff _ _ _ [] _ _ _ _ j hlt _ _ = absurd grind
+collect-word-tail-mem-iff _ _ _ (_ ∷ _) [] hlen _ _ _ _ _ _ = absurd grind
+collect-word-tail-mem-iff text_len pre pre_lens (v ∷ vs) (l ∷ ls) hlen hvalid hsum zero _ cur hcur =
+    let veq : v ≡ cur = grind in
+    let hdec : (word_step_breaks
+                 (word_run_prev 30 pre)
+                 (word_run_left 30 30 pre)
+                 (word_run_left2 30 30 30 pre)
+                 (word_run_odd 30 30 false pre) v vs ≡ true) ↔ WordStepBreaksDecl pre v vs =
+        word-step-breaks-decided pre v vs in
+    let hpos_eq : sum_list pre_lens + sum_list (take zero (l ∷ ls)) ≡ sum_list pre_lens = grind in
+    let hpre_eq : pre ++ take zero (v ∷ vs) ≡ pre = append-nil pre in
+    let h1 : 1 ≤ l = valid-lens-ge-1-head l ls hvalid in
+    let tail_ge : (b : ℕ) → Mem b (collect_word_tail text_len (sum_list pre_lens + l)
+                                     (word_prop v)
+                                     (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                                     (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                                     (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v)
+                                     vs ls) → sum_list pre_lens + l ≤ b =
+        collect-word-tail-mem-ge text_len (sum_list pre_lens + l)
+          (word_prop v)
+          (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+          (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+          (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v)
+          vs ls (grind) (valid-lens-tail l ls hvalid) (grind) in
+    let out_list : List ℕ =
+        collect_word_tail text_len (sum_list pre_lens)
+          (word_run_prev 30 pre)
+          (word_run_left 30 30 pre)
+          (word_run_left2 30 30 30 pre)
+          (word_run_odd 30 30 false pre)
+          (v ∷ vs) (l ∷ ls) in
+    let step_pair = go (word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+                          (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs)
+                       refl hdec tail_ge h1 in
+    (λ hm. let hd = step_pair.0 (subst (λ x. Mem x out_list) hpos_eq hm) in
+           subst (λ c. WordStepBreaksDecl (pre ++ take zero (v ∷ vs)) c vs) veq
+                 (subst (λ p. WordStepBreaksDecl p v vs) (sym hpre_eq) hd),
+     λ hd. subst (λ x. Mem x out_list) (sym hpos_eq)
+             (step_pair.1 (subst (λ p. WordStepBreaksDecl p v vs) hpre_eq
+                            (subst (λ c. WordStepBreaksDecl (pre ++ take zero (v ∷ vs)) c vs) (sym veq) hd))))
+  where
+    go : (flag : Bool) →
+        word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+          (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs ≡ flag →
+        ((word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+           (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs ≡ true) ↔ WordStepBreaksDecl pre v vs) →
+        ((b : ℕ) → Mem b (collect_word_tail text_len (sum_list pre_lens + l)
+                           (word_prop v)
+                           (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                           (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                           (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v)
+                           vs ls) → sum_list pre_lens + l ≤ b) →
+        1 ≤ l →
+        (Mem (sum_list pre_lens)
+             (cond flag
+               (sum_list pre_lens ∷ collect_word_tail text_len (sum_list pre_lens + l)
+                                      (word_prop v)
+                                      (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                                      (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                                      (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v)
+                                      vs ls)
+               (collect_word_tail text_len (sum_list pre_lens + l)
+                  (word_prop v)
+                  (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                  (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                  (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v)
+                  vs ls))
+         ↔ WordStepBreaksDecl pre v vs)
+    go true hf hd _ _ = (λ _. hd.0 hf, λ _. inl refl)
+    go false hf hd hge hl1 =
+        (λ hm. let g = hge (sum_list pre_lens) hm in absurd grind,
+         λ d. absurd (false≢true (sym hf ∙ hd.1 d)))
+collect-word-tail-mem-iff text_len pre pre_lens (v ∷ vs) (l ∷ ls) hlen hvalid hsum (suc j) hlt cur hcur =
+    let hsum_pre' : sum_list (pre_lens ++ [ l ]) ≡ sum_list pre_lens + l =
+        rw (sum-list-append pre_lens [ l ]) grind in
+    let hprev' : word_run_prev 30 (pre ++ [ v ]) ≡ word_prop v = word-run-prev-snoc 30 pre v in
+    let hleft' : word_run_left 30 30 (pre ++ [ v ])
+               ≡ word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v =
+        word-run-left-snoc 30 30 pre v in
+    let hleft2' : word_run_left2 30 30 30 (pre ++ [ v ])
+                ≡ word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v =
+        word-run-left2-snoc 30 30 30 pre v in
+    let hodd' : word_run_odd 30 30 false (pre ++ [ v ])
+              ≡ word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v =
+        word-run-odd-snoc 30 30 false pre v in
+    let hsum' : sum_list (pre_lens ++ [ l ]) + sum_list ls ≡ text_len = grind in
+    let ih = collect-word-tail-mem-iff text_len (pre ++ [ v ]) (pre_lens ++ [ l ]) vs ls
+               (grind) (valid-lens-tail l ls hvalid) hsum' j (grind) cur hcur in
+    let htake_v : (pre ++ [ v ]) ++ take j vs ≡ pre ++ take (suc j) (v ∷ vs) =
+        append_assoc pre [ v ] (take j vs) in
+    let htake_l : sum_list (pre_lens ++ [ l ]) + sum_list (take j ls)
+                ≡ sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)) =
+        rw (hsum_pre') grind in
+    let tail_prev : List ℕ =
+        collect_word_tail text_len (sum_list (pre_lens ++ [ l ]))
+          (word_run_prev 30 (pre ++ [ v ]))
+          (word_run_left 30 30 (pre ++ [ v ]))
+          (word_run_left2 30 30 30 (pre ++ [ v ]))
+          (word_run_odd 30 30 false (pre ++ [ v ])) vs ls in
+    let tail_cur : List ℕ =
+        collect_word_tail text_len (sum_list pre_lens + l)
+          (word_prop v)
+          (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+          (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+          (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls in
+    let htail_eq : tail_prev ≡ tail_cur =
+        rw (hsum_pre', hprev', hleft', hleft2', hodd') refl in
+    let h1 : 1 ≤ l = valid-lens-ge-1-head l ls hvalid in
+    let hne_pos : sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)) ≡ sum_list pre_lens → ⊥ =
+        λ e. absurd grind in
+    let htail_iff : Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls))) tail_cur
+                    ↔ WordStepBreaksDecl (pre ++ take (suc j) (v ∷ vs)) cur (drop (suc j) vs) =
+        (λ hm. subst (λ p. WordStepBreaksDecl p cur (drop (suc j) vs)) htake_v
+                 (ih.0 (subst (λ x. Mem x tail_prev) (sym htake_l)
+                         (subst (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))) (sym htail_eq) hm))),
+         λ hd. subst (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))) htail_eq
+                 (subst (λ x. Mem x tail_prev) htake_l
+                   (ih.1 (subst (λ p. WordStepBreaksDecl p cur (drop (suc j) vs)) (sym htake_v) hd)))) in
+    go (word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+         (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs)
+       refl hne_pos htail_iff
+  where
+    go : (flag : Bool) →
+        word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+          (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs ≡ flag →
+        (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)) ≡ sum_list pre_lens → ⊥) →
+        (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))
+             (collect_word_tail text_len (sum_list pre_lens + l)
+               (word_prop v)
+               (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+               (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+               (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls)
+         ↔ WordStepBreaksDecl (pre ++ take (suc j) (v ∷ vs)) cur (drop (suc j) vs)) →
+        (Mem (sum_list pre_lens + sum_list (take (suc j) (l ∷ ls)))
+             (cond flag
+               (sum_list pre_lens ∷ collect_word_tail text_len (sum_list pre_lens + l)
+                                      (word_prop v)
+                                      (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                                      (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                                      (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls)
+               (collect_word_tail text_len (sum_list pre_lens + l)
+                  (word_prop v)
+                  (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                  (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                  (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls))
+         ↔ WordStepBreaksDecl (pre ++ take (suc j) (v ∷ vs)) cur (drop (suc j) vs))
+    go true _ hne hiff =
+        (λ hm. elim hm [ inl heq ↦ absurd (hne heq) | inr hm' ↦ hiff.0 hm' ],
+         λ hd. inr (hiff.1 hd))
+    go false _ _ hiff = hiff
+
+-- Soundness for interior boundaries in `collect_word_tail`: every `b ∈ collect_word_tail` with
+-- `b < text_len` comes from some suffix index `j < length vs` where `WordStepBreaksDecl` holds.
+pub collect-word-tail-mem-sound : (text_len : ℕ) (pre pre_lens vs ls : List ℕ) →
+    length vs ≡ length ls →
+    valid_scalar_lens ls →
+    sum_list pre_lens + sum_list ls ≡ text_len →
+    (b : ℕ) →
+    Mem b (collect_word_tail text_len (sum_list pre_lens)
+            (word_run_prev 30 pre)
+            (word_run_left 30 30 pre)
+            (word_run_left2 30 30 30 pre)
+            (word_run_odd 30 30 false pre) vs ls) →
+    b < text_len →
+    (j : ℕ) × (cur : ℕ) × (j < length vs) × (get_elem? vs j ≡ Some cur)
+      × (b ≡ sum_list pre_lens + sum_list (take j ls))
+      × WordStepBreaksDecl (pre ++ take j vs) cur (drop (suc j) vs)
+collect-word-tail-mem-sound text_len _ _ [] [] _ _ hsum b (inl beq) hlt = absurd grind
+collect-word-tail-mem-sound _ _ _ [] [] _ _ _ _ (inr hm) _ = absurd hm
+collect-word-tail-mem-sound _ _ _ [] (_ ∷ _) hlen _ _ _ _ _ = absurd grind
+collect-word-tail-mem-sound _ _ _ (_ ∷ _) [] hlen _ _ _ _ _ = absurd grind
+collect-word-tail-mem-sound text_len pre pre_lens (v ∷ vs) (l ∷ ls) hlen hvalid hsum b hm hlt =
+    let hsum_pre' : sum_list (pre_lens ++ [ l ]) ≡ sum_list pre_lens + l =
+        rw (sum-list-append pre_lens [ l ]) grind in
+    let hprev' : word_run_prev 30 (pre ++ [ v ]) ≡ word_prop v = word-run-prev-snoc 30 pre v in
+    let hleft' : word_run_left 30 30 (pre ++ [ v ])
+               ≡ word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v =
+        word-run-left-snoc 30 30 pre v in
+    let hleft2' : word_run_left2 30 30 30 (pre ++ [ v ])
+                ≡ word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v =
+        word-run-left2-snoc 30 30 30 pre v in
+    let hodd' : word_run_odd 30 30 false (pre ++ [ v ])
+              ≡ word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v =
+        word-run-odd-snoc 30 30 false pre v in
+    let hsum' : sum_list (pre_lens ++ [ l ]) + sum_list ls ≡ text_len = grind in
+    let tail_prev : List ℕ =
+        collect_word_tail text_len (sum_list (pre_lens ++ [ l ]))
+          (word_run_prev 30 (pre ++ [ v ]))
+          (word_run_left 30 30 (pre ++ [ v ]))
+          (word_run_left2 30 30 30 (pre ++ [ v ]))
+          (word_run_odd 30 30 false (pre ++ [ v ])) vs ls in
+    let tail_cur : List ℕ =
+        collect_word_tail text_len (sum_list pre_lens + l)
+          (word_prop v)
+          (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+          (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+          (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls in
+    let htail_eq : tail_prev ≡ tail_cur =
+        rw (hsum_pre', hprev', hleft', hleft2', hodd') refl in
+    let step_tail : Mem b tail_cur →
+                    (j : ℕ) × (cur : ℕ) × (j < length (v ∷ vs)) × (get_elem? (v ∷ vs) j ≡ Some cur)
+                      × (b ≡ sum_list pre_lens + sum_list (take j (l ∷ ls)))
+                      × WordStepBreaksDecl (pre ++ take j (v ∷ vs)) cur (drop (suc j) (v ∷ vs)) =
+        λ hm'.
+            let (j, cur, hj, hget, hb, hd) =
+                collect-word-tail-mem-sound text_len (pre ++ [ v ]) (pre_lens ++ [ l ]) vs ls
+                  (grind) (valid-lens-tail l ls hvalid) hsum' b (subst (Mem b) (sym htail_eq) hm') hlt in
+            let htake_v : (pre ++ [ v ]) ++ take j vs ≡ pre ++ take (suc j) (v ∷ vs) =
+                append_assoc pre [ v ] (take j vs) in
+            (suc j, cur, grind, hget, hb ∙ (ap (λ s. s + sum_list (take j ls)) hsum_pre' ∙ grind),
+             subst (λ p. WordStepBreaksDecl p cur (drop (suc j) vs)) htake_v hd) in
+    let hdec : (word_step_breaks
+                 (word_run_prev 30 pre)
+                 (word_run_left 30 30 pre)
+                 (word_run_left2 30 30 30 pre)
+                 (word_run_odd 30 30 false pre) v vs ≡ true) ↔ WordStepBreaksDecl pre v vs =
+        word-step-breaks-decided pre v vs in
+    go (word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+         (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs)
+       refl hdec step_tail hm
+  where
+    go : (flag : Bool) →
+        word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+          (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs ≡ flag →
+        ((word_step_breaks (word_run_prev 30 pre) (word_run_left 30 30 pre)
+           (word_run_left2 30 30 30 pre) (word_run_odd 30 30 false pre) v vs ≡ true) ↔ WordStepBreaksDecl pre v vs) →
+        (Mem b (collect_word_tail text_len (sum_list pre_lens + l)
+                 (word_prop v)
+                 (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                 (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                 (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls) →
+         (j : ℕ) × (cur : ℕ) × (j < length (v ∷ vs)) × (get_elem? (v ∷ vs) j ≡ Some cur)
+           × (b ≡ sum_list pre_lens + sum_list (take j (l ∷ ls)))
+           × WordStepBreaksDecl (pre ++ take j (v ∷ vs)) cur (drop (suc j) (v ∷ vs))) →
+        Mem b (cond flag
+                (sum_list pre_lens ∷ collect_word_tail text_len (sum_list pre_lens + l)
+                                       (word_prop v)
+                                       (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                                       (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                                       (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls)
+                (collect_word_tail text_len (sum_list pre_lens + l)
+                   (word_prop v)
+                   (word_advance_left (word_run_prev 30 pre) (word_run_left 30 30 pre) v)
+                   (word_advance_left2 (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_left2 30 30 30 pre) v)
+                   (word_advance_odd_ri (word_run_prev 30 pre) (word_run_left 30 30 pre) (word_run_odd 30 30 false pre) v) vs ls)) →
+        (j : ℕ) × (cur : ℕ) × (j < length (v ∷ vs)) × (get_elem? (v ∷ vs) j ≡ Some cur)
+          × (b ≡ sum_list pre_lens + sum_list (take j (l ∷ ls)))
+          × WordStepBreaksDecl (pre ++ take j (v ∷ vs)) cur (drop (suc j) (v ∷ vs))
+    go true hf hd st m =
+        elim m [
+            inl beq ↦
+                let hpre_eq : pre ++ take zero (v ∷ vs) ≡ pre = append-nil pre in
+                (zero, v, grind, refl, grind, subst (λ p. WordStepBreaksDecl p v vs) (sym hpre_eq) (hd.0 hf))
+          | inr m' ↦ st m'
+        ]
+    go false _ _ st m = st m
+
+-- ---- Top-level composed theorem: `collect_word_ref` satisfies `WordBoundariesSpec` ----
+
+pub collect-word-spec-holds : (bs vals lens : List ℕ) →
+    length vals ≡ length lens →
+    valid_scalar_lens lens →
+    sum_list lens ≡ length bs →
+    ValidUtf8ScalarStarts bs lens →
+    WordBoundariesSpec bs vals lens (collect_word_ref (length bs) vals lens)
+collect-word-spec-holds bs [] [] _ _ hsum _ =
+    let hlen0 : length bs ≡ 0 = grind in
+    (refl, rw (hlen0) refl, tt, ((grind, inl (sym hlen0)), tt),
+     λ _ _ hlt _ _. absurd grind,
+     λ _ _ h0 hlt. absurd grind)
+collect-word-spec-holds _ [] (_ ∷ _) hlen _ _ _ = absurd grind
+collect-word-spec-holds _ (_ ∷ _) [] hlen _ _ _ = absurd grind
+collect-word-spec-holds bs (v ∷ vs) (l ∷ ls) hlen hvalid hsum hstarts =
+    let h1 = valid-lens-ge-1-head l ls hvalid in
+    let (hstart0, hrest_starts) = valid-starts-step bs l ls 0 hstarts in
+    let hsum_tail : l + sum_list ls ≡ length bs = grind in
+    let hrest_starts' : ValidUtf8ScalarStartsFrom bs ls l =
+        subst (ValidUtf8ScalarStartsFrom bs ls) (grind) hrest_starts in
+    let tail = collect_word_tail (length bs) l
+                 (word_run_prev 30 [ v ])
+                 (word_run_left 30 30 [ v ])
+                 (word_run_left2 30 30 30 [ v ])
+                 (word_run_odd 30 30 false [ v ])
+                 vs ls in
+    let hlast_tail : last_opt tail ≡ Some (length bs) =
+        collect-word-tail-last-opt (length bs) l
+          (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+          (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ])
+          vs ls in
+    let hlast : last_opt (0 ∷ tail) ≡ Some (length bs) =
+        last-opt-cons-of-some 0 tail (length bs) hlast_tail in
+    let hinc_tail : StrictlyIncreasing tail =
+        collect-word-tail-strictly-inc (length bs) l
+          (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+          (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ])
+          vs ls (grind) (valid-lens-tail l ls hvalid) hsum_tail in
+    let hge_tail : (y : ℕ) → get_elem? tail 0 ≡ Some y → l ≤ y =
+        collect-word-tail-head-ge (length bs) l
+          (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+          (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ])
+          vs ls (grind) (valid-lens-tail l ls hvalid) hsum_tail in
+    let hinc : StrictlyIncreasing (0 ∷ tail) =
+        collect-tail-cons-gt 0 tail hinc_tail (λ y hy. let yg = hge_tail y hy in grind) in
+    let hutf8_tail : AllValidUtf8Boundaries bs tail =
+        collect-word-tail-valid-utf8 bs l
+          (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+          (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ])
+          vs ls (grind) hsum_tail hrest_starts' in
+    let hutf8 : AllValidUtf8Boundaries bs (0 ∷ tail) =
+        ((grind, inr hstart0), hutf8_tail) in
+    let hiff : (k : ℕ) → 0 < k → k < length (v ∷ vs) → (cur : ℕ) → get_elem? (v ∷ vs) k ≡ Some cur →
+               (Mem (sum_list (take k (l ∷ ls))) (0 ∷ tail) ↔ WordStepBreaksDecl (take k (v ∷ vs)) cur (drop (suc k) (v ∷ vs))) =
+        iff-go in
+    let hsound : (b : ℕ) → Mem b (0 ∷ tail) → 0 < b → b < length bs →
+                 (k : ℕ) × (cur : ℕ) × (0 < k) × (k < length (v ∷ vs))
+                   × (get_elem? (v ∷ vs) k ≡ Some cur)
+                   × (b ≡ sum_list (take k (l ∷ ls)))
+                   × WordStepBreaksDecl (take k (v ∷ vs)) cur (drop (suc k) (v ∷ vs)) =
+        λ b hm h0 hlt.
+            elim hm [
+                inl beq ↦ absurd grind
+              | inr hm' ↦
+                  let hl0 : l + 0 ≡ l = grind in
+                  let htail_l : collect_word_tail (length bs) (sum_list [ l ])
+                                  (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                                  (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls
+                              ≡ collect_word_tail (length bs) l
+                                  (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                                  (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls =
+                      ap (λ p. collect_word_tail (length bs) p
+                                 (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                                 (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls) hl0 in
+                  let (j, cur, hj, hget, hb, hd) =
+                      collect-word-tail-mem-sound (length bs) [ v ] [ l ] vs ls
+                        (grind) (valid-lens-tail l ls hvalid)
+                        (grind) b (subst (Mem b) (sym htail_l) hm') hlt in
+                  (suc j, cur, grind, grind, hget, grind, hd)
+            ] in
+    (refl, hlast, hinc, hutf8, hiff, hsound)
+  where
+    last-opt-cons-of-some : (a : ℕ) (xs : List ℕ) (z : ℕ) → last_opt xs ≡ Some z → last_opt (a ∷ xs) ≡ Some z
+    last-opt-cons-of-some _ [] _ h = absurd grind
+    last-opt-cons-of-some _ (_ ∷ _) _ h = h
+    iff-go : (k : ℕ) → 0 < k → k < length (v ∷ vs) → (cur : ℕ) → get_elem? (v ∷ vs) k ≡ Some cur →
+        (Mem (sum_list (take k (l ∷ ls)))
+             (0 ∷ collect_word_tail (length bs) l
+                   (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                   (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls)
+         ↔ WordStepBreaksDecl (take k (v ∷ vs)) cur (drop (suc k) (v ∷ vs)))
+    iff-go zero hkpos _ _ _ = absurd grind
+    iff-go (suc j) _ hklt cur hcur =
+        let hjlt : j < length vs = grind in
+        let hstep = collect-word-tail-mem-iff (length bs) [ v ] [ l ] vs ls
+                      (grind) (valid-lens-tail l ls hvalid)
+                      (grind) j hjlt cur hcur in
+        let hsum_eq : sum_list [ l ] + sum_list (take j ls) ≡ sum_list (take (suc j) (l ∷ ls)) = grind in
+        let hpos_ne : sum_list (take (suc j) (l ∷ ls)) ≡ 0 → ⊥ = λ e. absurd grind in
+        let hl0 : l + 0 ≡ l = grind in
+        let htail_l : collect_word_tail (length bs) (sum_list [ l ])
+                        (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                        (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls
+                    ≡ collect_word_tail (length bs) l
+                        (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                        (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls =
+            ap (λ p. collect_word_tail (length bs) p
+                       (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                       (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls) hl0 in
+        (λ hm. elim hm [
+             inl heq ↦ absurd (hpos_ne heq)
+           | inr hm' ↦
+               hstep.0 (subst (Mem (sum_list [ l ] + sum_list (take j ls))) (sym htail_l)
+                         (subst (λ x. Mem x (collect_word_tail (length bs) l
+                                              (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                                              (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls))
+                                (sym hsum_eq) hm'))
+         ],
+         λ hd. inr (subst (λ x. Mem x (collect_word_tail (length bs) l
+                                         (word_run_prev 30 [ v ]) (word_run_left 30 30 [ v ])
+                                         (word_run_left2 30 30 30 [ v ]) (word_run_odd 30 30 false [ v ]) vs ls))
+                           hsum_eq
+                           (subst (Mem (sum_list [ l ] + sum_list (take j ls))) htail_l (hstep.1 hd))))
+
+-- ---- Loop invariant step lemma for `collect_word_boundaries` ----
+
+pub collect-word-tail-cons-step : (text_len pos prev left left2 : ℕ) (odd : Bool)
+    (v : ℕ) (vs : List ℕ) (l : ℕ) (ls : List ℕ) →
+    collect_word_tail text_len pos prev left left2 odd (v ∷ vs) (l ∷ ls)
+    ≡ cond (word_step_breaks prev left left2 odd v vs)
+        (pos ∷ collect_word_tail text_len (pos + l) (word_prop v)
+                 (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+                 (word_advance_odd_ri prev left odd v) vs ls)
+        (collect_word_tail text_len (pos + l) (word_prop v)
+           (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+           (word_advance_odd_ri prev left odd v) vs ls)
+collect-word-tail-cons-step _ _ _ _ _ _ _ _ _ _ = refl
+
+-- ---- Concrete positive and negative witnesses (closed facts checked by AnTT) ----
+
+-- Positive 1: empty text -> [ 0 ].
+pub witness-word-collect-empty : collect_word_ref 0 [] [] ≡ [ 0 ]
+witness-word-collect-empty = refl
+
+pub witness-word-collect-empty-spec : WordBoundariesSpec [] [] [] [ 0 ]
+witness-word-collect-empty-spec = collect-word-spec-holds [] [] [] refl tt refl tt
+
+-- Positive 2: multi-byte WB6/WB7 "a'b" across WB4 ignorables ([ 10, 4, 11, 7, 10 ], lens [ 1, 2, 1, 2, 1 ] -> [ 0, 7 ]).
+pub witness-word-collect-wb6-wb7 : collect_word_ref 7 [ 10, 4, 11, 7, 10 ] [ 1, 2, 1, 2, 1 ] ≡ [ 0, 7 ]
+witness-word-collect-wb6-wb7 = refl
+
+-- Positive 3: multi-byte WB6 at EOF ([ 10, 11, 4 ], lens [ 1, 1, 2 ] -> [ 0, 1, 4 ]).
+pub witness-word-collect-wb6-eof : collect_word_ref 4 [ 10, 11, 4 ] [ 1, 1, 2 ] ≡ [ 0, 1, 4 ]
+witness-word-collect-wb6-eof = refl
+
+-- Positive 4: WB15/WB16 4-byte RI flags across Extend ([ 6, 4, 6, 6 ], lens [ 4, 2, 4, 4 ] -> [ 0, 10, 14 ]).
+pub witness-word-collect-wb15-ri : collect_word_ref 14 [ 6, 4, 6, 6 ] [ 4, 2, 4, 4 ] ≡ [ 0, 10, 14 ]
+witness-word-collect-wb15-ri = refl
+
+-- Positive 5: CR + LF + ALetter ([ 1, 2, 10 ], lens [ 1, 1, 1 ] -> [ 0, 2, 3 ]).
+pub witness-word-collect-crlf-aletter : collect_word_ref 3 [ 1, 2, 10 ] [ 1, 1, 1 ] ≡ [ 0, 2, 3 ]
+witness-word-collect-crlf-aletter = refl
+
+-- Positive 6: mid-emoji offset 3 in `sample_utf8` aligns to valid UTF-8 boundary byte 6.
+pub witness-word-align-mid-emoji-valid : IsValidUtf8Boundary sample_utf8 6
+witness-word-align-mid-emoji-valid = (grind, inr (97, refl, refl))
+
+-- Negative 1: duplicate offset [ 0, 4, 4 ] fails `StrictlyIncreasing`.
+pub witness-word-non-increasing-refuted : StrictlyIncreasing [ 0, 4, 4 ] → ⊥
+witness-word-non-increasing-refuted (_, (h44, _)) = absurd grind
+
+-- Negative 2: mid-continuation byte offset 3 in `sample_utf8` (byte 159 = 0x9F) fails `AllValidUtf8Boundaries`.
+pub witness-word-mid-utf8-refuted : AllValidUtf8Boundaries sample_utf8 [ 0, 3, 7 ] → ⊥
+witness-word-mid-utf8-refuted (_, ((_, hvalid), _)) =
+    elim hvalid [
+        inl heq ↦ absurd grind
+      | inr (b, hget, hnotcont) ↦
+            let beq : b ≡ 159 = grind in
+            false≢true (sym hnotcont ∙ ap continuation beq)
+    ]
+
+-- Negative 3: claiming offset 6 is a boundary in [ 6, 4, 6, 6 ] (lens [ 4, 2, 4, 4 ]) contradicts
+-- both membership in [ 0, 10, 14 ] AND declarative `WB15_16 [ 6, 4 ] 6`.
+pub witness-word-ri-split-not-mem : Mem 6 [ 0, 10, 14 ] → ⊥
+witness-word-ri-split-not-mem (inl h) = absurd grind
+witness-word-ri-split-not-mem (inr (inl h)) = absurd grind
+witness-word-ri-split-not-mem (inr (inr (inl h))) = absurd grind
+witness-word-ri-split-not-mem (inr (inr (inr h))) = h
+
+pub witness-word-ri-pair-joins-decl : WB15_16 [ 6, 4 ] 6
+witness-word-ri-pair-joins-decl = (wb15-16-decided [ 6, 4 ] 6).0 refl

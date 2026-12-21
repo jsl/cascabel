@@ -1,0 +1,286 @@
+-- Table-index and range lookup proofs and witnesses: `lex_le_at`, `floor_record_start`,
+-- `in_inclusive_range`.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, ◌≡◌, ◌∷◌, ◌⊎◌, inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    FloorSpec, IsLastFloor, LexEqPrefix, LexLeAt, LexLeSlices, SortedKeys, get_elem?, in_inclusive_range, length
+from std.Bool use false≢true
+from std.Path use subst, sym, ◌∙◌
+
+-- ---- Range lemmas and witnesses ----
+
+pub in-range-empty : (cp lo hi : ℕ) → hi < lo → in_inclusive_range cp lo hi ≡ false
+in-range-empty cp lo hi h = grind
+
+pub in-range-mem : (cp lo hi : ℕ) → lo ≤ cp → cp ≤ hi → in_inclusive_range cp lo hi ≡ true
+in-range-mem cp lo hi hlo hhi = grind
+
+pub witness-in-range-yes : in_inclusive_range 65 48 90 ≡ true
+witness-in-range-yes = refl
+
+pub witness-in-range-no : in_inclusive_range 47 48 90 ≡ false
+witness-in-range-no = refl
+
+pub witness-in-range-inverted : in_inclusive_range 50 90 48 ≡ false
+witness-in-range-inverted = refl
+
+-- ---- Lexicographic comparison lemmas ----
+
+pub lex-eq-prefix-zero : (bs : List ℕ) (s1 : ℕ) (qs : List ℕ) (s2 : ℕ) → LexEqPrefix bs s1 qs s2 0
+lex-eq-prefix-zero _ _ _ _ _ h = absurd grind
+
+pub lex-eq-prefix-snoc : (bs : List ℕ) (s1 : ℕ) (qs : List ℕ) (s2 k : ℕ) →
+    LexEqPrefix bs s1 qs s2 k →
+    get_elem? bs (s1 + k) ≡ get_elem? qs (s2 + k) →
+    LexEqPrefix bs s1 qs s2 (suc k)
+lex-eq-prefix-snoc bs s1 qs s2 k hpre heq j hlt =
+    let dec : (j < k) ⊎ (j ≡ k) = grind in
+    choose dec
+  where
+    choose : (j < k) ⊎ (j ≡ k) → get_elem? bs (s1 + j) ≡ get_elem? qs (s2 + j)
+    choose (inl hj) = hpre j hj
+    choose (inr hj) = subst (λ m. get_elem? bs (s1 + m) ≡ get_elem? qs (s2 + m)) (sym hj) heq
+
+pub lex-le-of-diff-lt : (bs : List ℕ) (s1 : ℕ) (qs : List ℕ) (s2 k len b q : ℕ) →
+    k < len → LexEqPrefix bs s1 qs s2 k →
+    get_elem? bs (s1 + k) ≡ Some b → get_elem? qs (s2 + k) ≡ Some q → b < q →
+    LexLeSlices bs s1 qs s2 len
+lex-le-of-diff-lt bs s1 qs s2 k len b q hlt hpre hb hq hbq =
+    inr (k, hlt, hpre, (b, q, hb, hq, hbq))
+
+pub not-lex-le-of-diff-gt : (bs : List ℕ) (s1 : ℕ) (qs : List ℕ) (s2 k len b q : ℕ) →
+    k < len → LexEqPrefix bs s1 qs s2 k →
+    get_elem? bs (s1 + k) ≡ Some b → get_elem? qs (s2 + k) ≡ Some q → q < b →
+    LexLeSlices bs s1 qs s2 len → ⊥
+not-lex-le-of-diff-gt bs s1 qs s2 k len b q hlt hpre hb hq hqb (inl hall) =
+    let heq : Some b ≡ Some q = sym hb ∙ hall k hlt ∙ hq in
+    grind
+not-lex-le-of-diff-gt bs s1 qs s2 k len b q hlt hpre hb hq hqb (inr (k', hk', hpre', (b', q', hb', hq', hlt'))) =
+    let dec : (k < k') ⊎ ((k ≡ k') ⊎ (k' < k)) = grind in
+    choose dec
+  where
+    choose : (k < k') ⊎ ((k ≡ k') ⊎ (k' < k)) → ⊥
+    choose (inl h1) =
+        let heq : Some b ≡ Some q = sym hb ∙ hpre' k h1 ∙ hq in
+        grind
+    choose (inr (inl heq)) =
+        let hb2 : get_elem? bs (s1 + k') ≡ Some b =
+            subst (λ m. get_elem? bs (s1 + m) ≡ Some b) heq hb in
+        let hq2 : get_elem? qs (s2 + k') ≡ Some q =
+            subst (λ m. get_elem? qs (s2 + m) ≡ Some q) heq hq in
+        grind
+    choose (inr (inr h2)) =
+        let heq : Some b' ≡ Some q' = sym hb' ∙ hpre k' h2 ∙ hq' in
+        grind
+
+-- Transitivity of `LexLeSlices` across a shared intermediate slice.
+pub lex-le-trans : (a b c : List ℕ) (sa sb sc len : ℕ) →
+    LexLeSlices a sa b sb len → LexLeSlices b sb c sc len → LexLeSlices a sa c sc len
+lex-le-trans a b c sa sb sc len (inl hab) (inl hbc) =
+    inl (λ j hj. hab j hj ∙ hbc j hj)
+lex-le-trans a b c sa sb sc len (inl hab) (inr (k, hk, hpre, (vb, vc, hb, hc, hlt))) =
+    inr (k, hk, (λ j hj. hab j (omega) ∙ hpre j hj), (vb, vc, hab k hk ∙ hb, hc, hlt))
+lex-le-trans a b c sa sb sc len (inr (k, hk, hpre, (va, vb, ha, hb, hlt))) (inl hbc) =
+    inr (k, hk, (λ j hj. hpre j hj ∙ hbc j (omega)), (va, vb, ha, sym (hbc k hk) ∙ hb, hlt))
+lex-le-trans a b c sa sb sc len (inr (k1, hk1, hpre1, (va, vb1, ha, hb1, hlt1)))
+                                  (inr (k2, hk2, hpre2, (vb2, vc, hb2, hc, hlt2))) =
+    let dec : (k1 < k2) ⊎ ((k1 ≡ k2) ⊎ (k2 < k1)) = grind in
+    choose dec
+  where
+    choose : (k1 < k2) ⊎ ((k1 ≡ k2) ⊎ (k2 < k1)) → LexLeSlices a sa c sc len
+    choose (inl h12) =
+        inr (k1, hk1, (λ j hj. hpre1 j hj ∙ hpre2 j (omega)),
+             (va, vb1, ha, sym (hpre2 k1 h12) ∙ hb1, hlt1))
+    choose (inr (inl heq)) =
+        let hb2' : get_elem? b (sb + k1) ≡ Some vb2 =
+            subst (λ m. get_elem? b (sb + m) ≡ Some vb2) (sym heq) hb2 in
+        let hc' : get_elem? c (sc + k1) ≡ Some vc =
+            subst (λ m. get_elem? c (sc + m) ≡ Some vc) (sym heq) hc in
+        inr (k1, hk1, (λ j hj. hpre1 j hj ∙ hpre2 j (omega)),
+             (va, vc, ha, hc', grind))
+    choose (inr (inr h21)) =
+        inr (k2, hk2, (λ j hj. hpre1 j (omega) ∙ hpre2 j hj),
+             (vb2, vc, hpre1 k2 h21 ∙ hb2, hc, hlt2))
+
+-- Under `SortedKeys`, a `FloorSpec` index `idx` is truly the LAST record `<= query`:
+-- every record `j <= idx` is `<= query`, and every record `j > idx` is `> query`.
+pub floor-spec-sorted-le : (bytes : List ℕ) (width digits : ℕ) (query : List ℕ) (idx j : ℕ) →
+    SortedKeys bytes width digits →
+    length query ≡ digits →
+    idx < length bytes / width →
+    LexLeAt bytes (idx * width) query →
+    j ≤ idx →
+    LexLeAt bytes (j * width) query
+floor-spec-sorted-le bytes width digits query idx j hsorted hlen hidx hfloor hle =
+    let dec : (j < idx) ⊎ (j ≡ idx) = grind in
+    choose dec
+  where
+    choose : (j < idx) ⊎ (j ≡ idx) → LexLeAt bytes (j * width) query
+    choose (inl hlt) =
+        let hj : LexLeSlices bytes (j * width) bytes (idx * width) (length query) =
+            subst (LexLeSlices bytes (j * width) bytes (idx * width)) (sym hlen)
+                  (hsorted j idx hlt hidx) in
+        lex-le-trans bytes bytes query (j * width) (idx * width) 0 (length query) hj hfloor
+    choose (inr heq) =
+        subst (λ m. LexLeAt bytes (m * width) query) (sym heq) hfloor
+
+pub floor-spec-sorted-gt : (bytes : List ℕ) (width digits : ℕ) (query : List ℕ) (idx j : ℕ) →
+    SortedKeys bytes width digits →
+    length query ≡ digits →
+    j < length bytes / width →
+    (LexLeAt bytes ((idx + 1) * width) query → ⊥) →
+    idx < j →
+    LexLeAt bytes (j * width) query → ⊥
+floor-spec-sorted-gt bytes width digits query idx j hsorted hlen hj hnext hlt hrec =
+    let dec : (idx + 1 < j) ⊎ (idx + 1 ≡ j) = grind in
+    choose dec
+  where
+    choose : (idx + 1 < j) ⊎ (idx + 1 ≡ j) → ⊥
+    choose (inl h1) =
+        let hord : LexLeSlices bytes ((idx + 1) * width) bytes (j * width) (length query) =
+            subst (LexLeSlices bytes ((idx + 1) * width) bytes (j * width)) (sym hlen)
+                  (hsorted (idx + 1) j h1 hj) in
+        hnext (lex-le-trans bytes bytes query ((idx + 1) * width) (j * width) 0 (length query) hord hrec)
+    choose (inr heq) =
+        hnext (subst (λ m. LexLeAt bytes (m * width) query) (sym heq) hrec)
+
+pub floor-is-last-of-sorted : (bytes : List ℕ) (width digits : ℕ) (query : List ℕ) (s idx : ℕ) →
+    SortedKeys bytes width digits →
+    length query ≡ digits →
+    FloorSpec bytes width digits query (Some s) →
+    s ≡ idx * width →
+    0 < width →
+    IsLastFloor bytes width query idx
+floor-is-last-of-sorted bytes width digits query s idx hsorted hlen (i, hs, hidx, hle, hnext) hsi hw =
+    let hieq : i ≡ idx = grind in
+    let hidx' : idx < length bytes / width = subst (λ m. m < length bytes / width) hieq hidx in
+    let hle' : LexLeAt bytes (idx * width) query =
+        subst (λ m. LexLeAt bytes (m * width) query) hieq hle in
+    let hnext' : (idx + 1 ≡ length bytes / width) ⊎ (LexLeAt bytes ((idx + 1) * width) query → ⊥) =
+        subst (λ m. (m + 1 ≡ length bytes / width) ⊎ (LexLeAt bytes ((m + 1) * width) query → ⊥)) hieq hnext in
+    (hidx',
+     (λ j hj. floor-spec-sorted-le bytes width digits query idx j hsorted hlen hidx' hle' hj),
+     (λ j hj hlt. elim hnext' [
+         inl hlast ↦ absurd grind
+       | inr hgt ↦ floor-spec-sorted-gt bytes width digits query idx j hsorted hlen hj hgt hlt
+     ]))
+
+-- ---- Concrete positive and negative witnesses on a sorted 3-record ASCII hex table ----
+-- Records (width = 6, digits = 4): "00010\n", "00050\n", "000a0\n"
+-- ASCII: '0'=48, '1'=49, '5'=53, '7'=55, 'a'=97, '\n'=10.
+abbrev pub sample_table : List ℕ
+sample_table = [ 48, 48, 48, 49, 48, 10,
+                 48, 48, 48, 53, 48, 10,
+                 48, 48, 48, 97, 48, 10 ]
+
+abbrev pub q_0000 : List ℕ
+q_0000 = [ 48, 48, 48, 48 ]
+
+abbrev pub q_0001 : List ℕ
+q_0001 = [ 48, 48, 48, 49 ]
+
+abbrev pub q_0005 : List ℕ
+q_0005 = [ 48, 48, 48, 53 ]
+
+abbrev pub q_0007 : List ℕ
+q_0007 = [ 48, 48, 48, 55 ]
+
+abbrev pub q_000a : List ℕ
+q_000a = [ 48, 48, 48, 97 ]
+
+eq-prefix-3 : (bs : List ℕ) (s : ℕ) (qs : List ℕ) →
+    get_elem? bs (s + 0) ≡ get_elem? qs 0 →
+    get_elem? bs (s + 1) ≡ get_elem? qs 1 →
+    get_elem? bs (s + 2) ≡ get_elem? qs 2 →
+    LexEqPrefix bs s qs 0 3
+eq-prefix-3 _ _ _ h0 h1 h2 zero _ = h0
+eq-prefix-3 _ _ _ h0 h1 h2 (suc zero) _ = h1
+eq-prefix-3 _ _ _ h0 h1 h2 (suc (suc zero)) _ = h2
+eq-prefix-3 _ _ _ _ _ _ (suc (suc (suc _))) hlt = absurd grind
+
+eq-prefix-4 : (bs : List ℕ) (s : ℕ) (qs : List ℕ) →
+    get_elem? bs (s + 0) ≡ get_elem? qs 0 →
+    get_elem? bs (s + 1) ≡ get_elem? qs 1 →
+    get_elem? bs (s + 2) ≡ get_elem? qs 2 →
+    get_elem? bs (s + 3) ≡ get_elem? qs 3 →
+    LexEqPrefix bs s qs 0 4
+eq-prefix-4 _ _ _ h0 h1 h2 h3 zero _ = h0
+eq-prefix-4 _ _ _ h0 h1 h2 h3 (suc zero) _ = h1
+eq-prefix-4 _ _ _ h0 h1 h2 h3 (suc (suc zero)) _ = h2
+eq-prefix-4 _ _ _ h0 h1 h2 h3 (suc (suc (suc zero))) _ = h3
+eq-prefix-4 _ _ _ _ _ _ _ (suc (suc (suc (suc _)))) hlt = absurd grind
+
+-- Positive witness: hit first record ("0001" -> Some 0).
+pub witness-floor-hit-first : FloorSpec sample_table 6 4 q_0001 (Some 0)
+witness-floor-hit-first =
+    (0, refl, grind,
+     inl (eq-prefix-4 sample_table 0 q_0001 refl refl refl refl),
+     inr (not-lex-le-of-diff-gt sample_table 6 q_0001 0 3 4 53 49 grind
+            (eq-prefix-3 sample_table 6 q_0001 refl refl refl) refl refl grind))
+
+-- Positive witness: hit middle record ("0005" -> Some 6).
+pub witness-floor-hit-middle : FloorSpec sample_table 6 4 q_0005 (Some 6)
+witness-floor-hit-middle =
+    (1, refl, grind,
+     inl (eq-prefix-4 sample_table 6 q_0005 refl refl refl refl),
+     inr (not-lex-le-of-diff-gt sample_table 12 q_0005 0 3 4 97 53 grind
+            (eq-prefix-3 sample_table 12 q_0005 refl refl refl) refl refl grind))
+
+-- Positive witness: hit last record ("000a" -> Some 12).
+pub witness-floor-hit-last : FloorSpec sample_table 6 4 q_000a (Some 12)
+witness-floor-hit-last =
+    (2, refl, grind,
+     inl (eq-prefix-4 sample_table 12 q_000a refl refl refl refl),
+     inl grind)
+
+-- Positive witness: floor between records ("0007" -> Some 6).
+pub witness-floor-between : FloorSpec sample_table 6 4 q_0007 (Some 6)
+witness-floor-between =
+    (1, refl, grind,
+     inr (3, grind, eq-prefix-3 sample_table 6 q_0007 refl refl refl, (53, 55, refl, refl, grind)),
+     inr (not-lex-le-of-diff-gt sample_table 12 q_0007 0 3 4 97 55 grind
+            (eq-prefix-3 sample_table 12 q_0007 refl refl refl) refl refl grind))
+
+-- Positive witness: below first record ("0000" -> None).
+pub witness-floor-below-first : FloorSpec sample_table 6 4 q_0000 None
+witness-floor-below-first =
+    inr (not-lex-le-of-diff-gt sample_table 0 q_0000 0 3 4 49 48 grind
+           (eq-prefix-3 sample_table 0 q_0000 refl refl refl) refl refl grind)
+
+-- Positive witness: empty table -> None.
+pub witness-floor-empty : FloorSpec [] 6 4 q_0001 None
+witness-floor-empty = inl refl
+
+-- Negative witness: claiming Some 0 for "0007" fails FloorSpec (because record 1 "0005" <= "0007").
+pub witness-floor-not-first : FloorSpec sample_table 6 4 q_0007 (Some 0) → ⊥
+witness-floor-not-first (idx, hidx, _, _, hnext) =
+    let h0 : idx ≡ 0 = grind in
+    let hrec1 : LexLeAt sample_table 6 q_0007 =
+        inr (3, grind, eq-prefix-3 sample_table 6 q_0007 refl refl refl, (53, 55, refl, refl, grind)) in
+    elim hnext [
+        inl hlast ↦ grind
+      | inr hnot ↦ hnot (subst (λ m. LexLeAt sample_table ((m + 1) * 6) q_0007) (sym h0) hrec1)
+    ]
+
+-- Negative witness: claiming out-of-range Some 18 fails FloorSpec.
+pub witness-floor-out-of-range : FloorSpec sample_table 6 4 q_0007 (Some 18) → ⊥
+witness-floor-out-of-range (idx, hidx, hlt, _, _) = absurd grind
+
+-- Negative witness: an unsorted table ["00050\n", "00010\n"] violates SortedKeys.
+abbrev pub unsorted_table : List ℕ
+unsorted_table = [ 48, 48, 48, 53, 48, 10,
+                   48, 48, 48, 49, 48, 10 ]
+
+pub witness-unsorted-fails : SortedKeys unsorted_table 6 4 → ⊥
+witness-unsorted-fails hsorted =
+    not-lex-le-of-diff-gt unsorted_table 0 unsorted_table 6 3 4 53 49 grind
+      (λ j hj. match-j j hj) refl refl grind (hsorted 0 1 grind grind)
+  where
+    match-j : (j : ℕ) → j < 3 → get_elem? unsorted_table (0 + j) ≡ get_elem? unsorted_table (6 + j)
+    match-j zero _ = refl
+    match-j (suc zero) _ = refl
+    match-j (suc (suc zero)) _ = refl
+    match-j (suc (suc (suc _))) hj = absurd grind

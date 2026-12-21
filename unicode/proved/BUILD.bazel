@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# unicode_bounds: the plain-Rattle arithmetic of the Unicode adapter (ASCII digit value, the
+# decimal-digit run lookup, the overflow-free budget check and a fixed-width record bound), with
+# contracts (crate root src/lib.rt, specs in specs/, proofs in proofs/). std only: no Unicode
+# table and no framework. What is proved and what is only tested is in ../PROOF-STATUS.md.
+rattle_library(
+    name = "unicode_bounds",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

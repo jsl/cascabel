@@ -1,0 +1,202 @@
+-- UAX #15 D115 canonical composition blocking and Hangul composition/decomposition roundtrip.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, true, ℕ, ⊤, ◌&&◌, ◌≡◌, ◌∷◌, ◌⊎◌, inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    AllNonStarter, SortedNonDec, UnblockedD115, compose_can_try, compose_next_last, compose_run_last,
+    hangul_compose_spec, hangul_decompose_spec, hangul_decomposed_len_spec,
+    is_hangul_l, is_hangul_lv, is_hangul_s, is_hangul_t, is_hangul_v,
+    kept_classes, last_or
+from std.Bool use false≢true
+from std.Path use subst, sym, ◌∙◌
+
+-- ---- 1. UAX #15 D115 Canonical Composition Blocking ----
+
+pub d115-single-lt : (b c : ℕ) → 0 < b → compose_can_try true b c ≡ true → b < c
+d115-single-lt b c hbpos hcan = grind
+
+pub d115-empty-can-try : (d c : ℕ) → (d ≡ 0 ⊎ d < c) → compose_can_try true d c ≡ true
+d115-empty-can-try d c hd =
+    elim hd [
+        inl h0 ↦ grind
+      | inr hlt ↦ grind
+    ]
+
+pub d115-step-lt : (b b2 c : ℕ) → (b ≤ b2) → (b2 < c) → b < c
+d115-step-lt b b2 c hle hlt = grind
+
+pub d115-unblocked-of-can-try-cons : (b b2 : ℕ) (rest : List ℕ) (c : ℕ) →
+    SortedNonDec (b ∷ b2 ∷ rest) → 0 < b → AllNonStarter (b2 ∷ rest) →
+    UnblockedD115 (b2 ∷ rest) c → UnblockedD115 (b ∷ b2 ∷ rest) c
+d115-unblocked-of-can-try-cons b b2 rest c (hbb2, _) hbpos _ hrest =
+    let (_, hb2lt, _) = hrest in
+    (hbpos, d115-step-lt b b2 c hbb2 hb2lt, hrest)
+
+-- Forward: if `compose_can_try true (last_or 0 mid) c ≡ true` on a non-decreasing non-starter
+-- sequence `mid`, then `UnblockedD115 mid c`.
+pub d115-unblocked-of-can-try : (mid : List ℕ) (c : ℕ) →
+    SortedNonDec mid → AllNonStarter mid →
+    compose_can_try true (last_or 0 mid) c ≡ true →
+    UnblockedD115 mid c
+d115-unblocked-of-can-try [] _ _ _ _ = tt
+d115-unblocked-of-can-try (b ∷ []) c _ (hbpos, _) hcan = (hbpos, d115-single-lt b c hbpos hcan, tt)
+d115-unblocked-of-can-try (b ∷ b2 ∷ rest) c (hbb2, hsort) (hbpos, hns) hcan =
+    d115-unblocked-of-can-try-cons b b2 rest c (hbb2, hsort) hbpos hns
+      (d115-unblocked-of-can-try (b2 ∷ rest) c hsort hns hcan)
+
+-- Backward: if `UnblockedD115 mid c`, then `compose_can_try true (last_or 0 mid) c ≡ true`.
+d115-can-try-of-unblocked-from : (d : ℕ) (mid : List ℕ) (c : ℕ) →
+    (d ≡ 0 ⊎ d < c) → UnblockedD115 mid c →
+    compose_can_try true (last_or d mid) c ≡ true
+d115-can-try-of-unblocked-from d [] c hd _ = d115-empty-can-try d c hd
+d115-can-try-of-unblocked-from _ (b ∷ rest) c _ (_, hblt, hrest) =
+    d115-can-try-of-unblocked-from b rest c (inr hblt) hrest
+
+pub d115-can-try-of-unblocked : (mid : List ℕ) (c : ℕ) →
+    UnblockedD115 mid c →
+    compose_can_try true (last_or 0 mid) c ≡ true
+d115-can-try-of-unblocked mid c h =
+    d115-can-try-of-unblocked-from 0 mid c (inl refl) h
+
+-- Main D115 equivalence theorem.
+pub d115-unblocked-iff : (mid : List ℕ) (c : ℕ) →
+    SortedNonDec mid → AllNonStarter mid →
+    (compose_can_try true (last_or 0 mid) c ≡ true → UnblockedD115 mid c)
+    × (UnblockedD115 mid c → compose_can_try true (last_or 0 mid) c ≡ true)
+d115-unblocked-iff mid c hsort hns =
+    (d115-unblocked-of-can-try mid c hsort hns, d115-can-try-of-unblocked mid c)
+
+-- State tracking: running `compose_next_last` over `(ccc, composed)` events maintains
+-- `last_ccc ≡ last_or init (kept_classes events)`.
+pub compose-last-tracks-kept-from : (init : ℕ) (events : List (ℕ × Bool)) →
+    compose_run_last init events ≡ last_or init (kept_classes events)
+compose-last-tracks-kept-from _ [] = refl
+compose-last-tracks-kept-from init ((ccc, false) ∷ rest) =
+    compose-last-tracks-kept-from ccc rest
+compose-last-tracks-kept-from init ((_, true) ∷ rest) =
+    compose-last-tracks-kept-from init rest
+
+pub compose-last-tracks-kept : (events : List (ℕ × Bool)) →
+    compose_run_last 0 events ≡ last_or 0 (kept_classes events)
+compose-last-tracks-kept events = compose-last-tracks-kept-from 0 events
+
+-- Positive D115 witnesses:
+pub witness-d115-empty-starter : UnblockedD115 [] 0
+witness-d115-empty-starter = tt
+
+pub witness-d115-empty-mark : UnblockedD115 [] 230
+witness-d115-empty-mark = tt
+
+pub witness-d115-strictly-greater : UnblockedD115 [ 220, 230 ] 240
+witness-d115-strictly-greater = (grind, grind, (grind, grind, tt))
+
+pub witness-d115-can-try-yes : compose_can_try true (last_or 0 [ 220, 230 ]) 240 ≡ true
+witness-d115-can-try-yes = refl
+
+-- Negative D115 witnesses:
+pub witness-d115-equal-blocks : UnblockedD115 [ 220, 230 ] 230 → ⊥
+witness-d115-equal-blocks (_, _, (_, hlt, _)) = absurd grind
+
+pub witness-d115-equal-can-try-false : compose_can_try true (last_or 0 [ 220, 230 ]) 230 ≡ false
+witness-d115-equal-can-try-false = refl
+
+pub witness-d115-mark-blocks-starter : UnblockedD115 [ 230 ] 0 → ⊥
+witness-d115-mark-blocks-starter (_, hlt, _) = absurd grind
+
+pub witness-d115-mark-blocks-starter-false : compose_can_try true (last_or 0 [ 230 ]) 0 ≡ false
+witness-d115-mark-blocks-starter-false = refl
+
+pub witness-d115-lower-blocks : UnblockedD115 [ 220, 230 ] 210 → ⊥
+witness-d115-lower-blocks (_, hlt, _) = absurd grind
+
+pub witness-d115-no-starter-blocks : compose_can_try false 0 230 ≡ false
+witness-d115-no-starter-blocks = refl
+
+-- ---- 2. Hangul Composition and Decomposition Roundtrip ----
+
+-- Composition always produces a valid Hangul syllable in U+AC00..=U+D7A3 (never a surrogate).
+pub hangul-compose-in-range : (a b s : ℕ) →
+    hangul_compose_spec a b ≡ Some s → (44032 ≤ s) × (s ≤ 55203)
+hangul-compose-in-range a b s h = grind
+
+-- LV roundtrip: L + V -> LV, decomposing LV yields (L, V, 0) and length 2.
+pub hangul-lv-roundtrip : (l v : ℕ) →
+    4352 ≤ l → l < 4371 → 4449 ≤ v → v < 4470 →
+    (s : ℕ) × (hangul_compose_spec l v ≡ Some s)
+      × (hangul_decompose_spec s ≡ Some (l, v, 0))
+      × (hangul_decomposed_len_spec s ≡ 2)
+hangul-lv-roundtrip l v hl0 hl1 hv0 hv1 =
+    let s : ℕ = 44032 + ((l - 4352) * 21 + (v - 4449)) * 28 in
+    (s, grind, grind, grind)
+
+-- LVT roundtrip: (L + V) + T -> LVT, decomposing LVT yields (L, V, T) and length 3.
+pub hangul-lvt-roundtrip : (l v t : ℕ) →
+    4352 ≤ l → l < 4371 → 4449 ≤ v → v < 4470 → 4520 ≤ t → t ≤ 4546 →
+    (lv s : ℕ) × (hangul_compose_spec l v ≡ Some lv)
+      × (hangul_compose_spec lv t ≡ Some s)
+      × (hangul_decompose_spec s ≡ Some (l, v, t))
+      × (hangul_decomposed_len_spec s ≡ 3)
+hangul-lvt-roundtrip l v t hl0 hl1 hv0 hv1 ht0 ht1 =
+    let lv : ℕ = 44032 + ((l - 4352) * 21 + (v - 4449)) * 28 in
+    let s : ℕ = lv + t - 4519 in
+    (lv, s, grind, grind, grind, grind)
+
+-- Inverse: decomposing any Hangul syllable U+AC00..=U+D7A3 and recomposing recovers `Some s`.
+pub hangul-decompose-compose-inverse : (s : ℕ) →
+    44032 ≤ s → s ≤ 55203 →
+    (l v t lv : ℕ) × (hangul_decompose_spec s ≡ Some (l, v, t))
+      × (hangul_compose_spec l v ≡ Some lv)
+      × (cond (eqb t 0) (Some lv) (hangul_compose_spec lv t) ≡ Some s)
+hangul-decompose-compose-inverse s hs0 hs1 =
+    let off : ℕ = s - 44032 in
+    let l : ℕ = 4352 + off / 588 in
+    let v : ℕ = 4449 + (off % 588) / 28 in
+    let t : ℕ = cond (eqb (off % 28) 0) 0 (4519 + off % 28) in
+    let lv : ℕ = 44032 + ((l - 4352) * 21 + (v - 4449)) * 28 in
+    (l, v, t, lv, grind, grind, grind)
+
+-- Positive Hangul witnesses: 가 (U+AC00 = 44032), 각 (U+AC01 = 44033), 힣 (U+D7A3 = 55203).
+pub witness-hangul-ga-compose : hangul_compose_spec 4352 4449 ≡ Some 44032
+witness-hangul-ga-compose = refl
+
+pub witness-hangul-ga-decompose : hangul_decompose_spec 44032 ≡ Some (4352, 4449, 0)
+witness-hangul-ga-decompose = refl
+
+pub witness-hangul-ga-len : hangul_decomposed_len_spec 44032 ≡ 2
+witness-hangul-ga-len = refl
+
+pub witness-hangul-gak-compose : hangul_compose_spec 44032 4520 ≡ Some 44033
+witness-hangul-gak-compose = refl
+
+pub witness-hangul-gak-decompose : hangul_decompose_spec 44033 ≡ Some (4352, 4449, 4520)
+witness-hangul-gak-decompose = refl
+
+pub witness-hangul-gak-len : hangul_decomposed_len_spec 44033 ≡ 3
+witness-hangul-gak-len = refl
+
+pub witness-hangul-hih-decompose : hangul_decompose_spec 55203 ≡ Some (4370, 4469, 4546)
+witness-hangul-hih-decompose = refl
+
+pub witness-hangul-hih-compose-lv : hangul_compose_spec 4370 4469 ≡ Some 55176
+witness-hangul-hih-compose-lv = refl
+
+pub witness-hangul-hih-compose-lvt : hangul_compose_spec 55176 4546 ≡ Some 55203
+witness-hangul-hih-compose-lvt = refl
+
+-- Negative Hangul witnesses:
+-- LVT (각 U+AC01) + T does not compose.
+pub witness-hangul-gak-plus-t-none : hangul_compose_spec 44033 4520 ≡ None
+witness-hangul-gak-plus-t-none = refl
+
+-- ASCII does not compose.
+pub witness-hangul-ascii-none : hangul_compose_spec 65 66 ≡ None
+witness-hangul-ascii-none = refl
+
+-- ASCII decompose is None, decomposed_len is 1.
+pub witness-hangul-ascii-decompose-none : hangul_decompose_spec 65 ≡ None
+witness-hangul-ascii-decompose-none = refl
+
+pub witness-hangul-ascii-len : hangul_decomposed_len_spec 65 ≡ 1
+witness-hangul-ascii-len = refl

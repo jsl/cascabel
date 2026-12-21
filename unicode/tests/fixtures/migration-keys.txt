@@ -1,0 +1,88 @@
+# Synthetic migration keys for migration_report.py: invented names, identifiers and form-field
+# strings. No real data. Each line: ID ; KIND ; SCALARS ; NOTE, where KIND is name, identifier
+# or form-field, SCALARS the key's code points in hexadecimal separated by spaces, and NOTE a
+# description written when the key was chosen (it is not an expected result: every output is
+# computed by running each version's built library). The SHA-256 of this file is pinned in
+# migration-keys.sha256.
+name-latin-nfc ; name ; 005A 006F 00EB 0020 0056 0061 0072 006E 0065 006C 006C ; invented name, precomposed e with diaeresis (NFC)
+name-latin-nfd ; name ; 005A 006F 0065 0308 0020 0056 0061 0072 006E 0065 006C 006C ; the same name decomposed (NFD)
+name-latin-upper ; name ; 005A 004F 00CB 0020 0056 0041 0052 004E 0045 004C 004C ; the same name in capitals
+name-sharp-s ; name ; 0042 0072 0075 006E 0068 0069 006C 0064 0065 0020 0053 0074 0072 0061 00DF 006D 0065 0079 0065 0072 ; invented name with sharp s
+name-sharp-ss ; name ; 0042 0052 0055 004E 0048 0049 004C 0044 0045 0020 0053 0054 0052 0041 0053 0053 004D 0045 0059 0045 0052 ; the same name in capitals with SS
+name-capital-sharp-s ; name ; 0042 0052 0055 004E 0048 0049 004C 0044 0045 0020 0053 0054 0052 0041 1E9E 004D 0045 0059 0045 0052 ; capital sharp s U+1E9E
+name-greek-final-sigma ; name ; 03B8 03B7 03C3 03B5 03B1 03C2 ; invented Greek name ending in final sigma
+name-greek-capitals ; name ; 0398 0397 03A3 0395 0391 03A3 ; the same Greek name in capitals
+name-greek-polytonic ; name ; 1F08 03BB 03BA 03BC 03AE 03BD 03B7 ; polytonic Greek name with psili
+name-cyrillic ; name ; 0412 0441 0435 0432 043E 043B 043E 0434 0020 0422 0430 0448 043A 0438 043D ; invented Cyrillic name
+name-arabic ; name ; 0646 0648 0627 0644 0020 0627 0644 0642 0627 0633 0645 064A ; invented Arabic name
+name-hebrew-pointed ; name ; 05D3 05B8 05BC 05E0 05B4 05D9 05D0 05B5 05DC ; pointed Hebrew name
+name-cjk ; name ; 674E 660E 83EF ; Han ideographs
+name-hangul-nfc ; name ; AE40 C11C C724 ; Hangul syllables (NFC)
+name-hangul-jamo ; name ; 1100 1175 11B7 1109 1165 110B 1172 11AB ; the same Hangul name as conjoining jamo (NFD)
+name-thai ; name ; 0E2A 0E21 0E0A 0E32 0E22 0020 0E43 0E08 0E14 0E35 ; Thai name
+name-turkic-dotted-capital ; name ; 0130 0070 0065 006B 0020 0059 0131 006C 0064 0131 007A ; capital I with dot above and dotless i
+name-turkic-ascii ; name ; 0069 0070 0065 006B 0020 0079 0069 006C 0064 0069 007A ; the same name in ASCII lowercase
+name-turkic-combining-dot ; name ; 0069 0307 0070 0065 006B 0020 0079 0131 006C 0064 0131 007A ; i with combining dot above U+0307
+name-cherokee-upper ; name ; 13E3 13B3 13A9 ; Cherokee capitals
+name-cherokee-lower ; name ; ABB3 AB83 AB79 ; the same Cherokee letters in small forms
+name-compat-ligature ; name ; FB01 006F 006E 0061 0020 FF33 FF4D FF49 FF54 FF48 ; fi ligature and fullwidth letters
+name-compat-plain ; name ; 0066 0069 006F 006E 0061 0020 0073 006D 0069 0074 0068 ; the plain lowercase spelling
+name-compat-roman ; name ; 004C 006F 0075 0069 0073 0020 216B ; roman numeral twelve U+216B
+name-compat-roman-ascii ; name ; 006C 006F 0075 0069 0073 0020 0078 0069 0069 ; the plain spelling
+name-devanagari-conjunct ; name ; 0915 094D 0937 093F 0924 093F 091C ; Devanagari name with conjunct KA VIRAMA SSA
+name-devanagari-no-conjunct ; name ; 0915 092E 0932 ; Devanagari name without a virama
+name-devanagari-zwj ; name ; 0915 094D 200D 0937 ; KA VIRAMA ZWJ SSA
+name-bengali-conjunct ; name ; 09B2 0995 09CD 09B7 09CD 09AE 09C0 ; Bengali name with a chain of conjuncts
+name-malayalam-conjunct ; name ; 0D32 0D15 0D4D 0D37 0D4D 0D2E 0D3F ; Malayalam name with conjuncts
+name-myanmar-kinzi ; name ; 1019 1004 103A 1039 1002 101C 102C ; Myanmar word with kinzi (ASAT, VIRAMA)
+name-khmer-coeng ; name ; 179F 17D2 179A 17B8 ; Khmer name with COENG
+name-new-latin-capital ; name ; A7DC 0061 0072 0061 ; LATIN CAPITAL LETTER LAMBDA WITH STROKE U+A7DC (new) + ara
+name-old-latin-small ; name ; 019B 0061 0072 0061 ; LATIN SMALL LETTER LAMBDA WITH STROKE U+019B (old) + ara
+name-garay-capitals ; name ; 10D50 10D51 10D52 ; Garay capital letters (new)
+name-garay-small ; name ; 10D70 10D71 10D72 ; the same Garay letters in small forms (new)
+name-todhri-precomposed ; name ; 105C9 0061 ; TODHRI LETTER EI U+105C9 (new), precomposed
+name-todhri-decomposed ; name ; 105D2 0307 0061 ; U+105D2 (new) + COMBINING DOT ABOVE U+0307 (old)
+name-kirat-rai-precomposed ; name ; 16D69 ; KIRAT RAI VOWEL SIGN O U+16D69 (new)
+name-kirat-rai-decomposed ; name ; 16D63 16D67 ; U+16D63 U+16D67 (both new), the canonical decomposition of U+16D69
+name-new-mark-after-acute ; name ; 004D 0061 0301 1ADD 0072 0061 ; a + ACUTE (ccc 230) + U+1ADD (new, ccc 220)
+name-new-mark-before-acute ; name ; 004D 0061 1ADD 0301 0072 0061 ; a + U+1ADD (new, ccc 220) + ACUTE (ccc 230)
+name-hebrew-new-point-order-a ; name ; 05D3 05B4 05C8 ; DALET + HIRIQ (ccc 14) + U+05C8 (new, ccc 10)
+name-hebrew-new-point-order-b ; name ; 05D3 05C8 05B4 ; DALET + U+05C8 (new, ccc 10) + HIRIQ (ccc 14)
+name-modifier-capital-s ; name ; A7F1 0061 006D 0069 0072 ; MODIFIER LETTER CAPITAL S U+A7F1 (new) + amir
+name-plain-samir ; name ; 0053 0061 006D 0069 0072 ; the plain spelling
+name-plain-samir-lower ; name ; 0073 0061 006D 0069 0072 ; the plain spelling in lowercase
+id-ascii-snake ; identifier ; 0075 0073 0065 0072 005F 006E 0061 006D 0065 ; ASCII identifier
+id-ascii-mixed-case ; identifier ; 0055 0073 0065 0072 005F 004E 0061 006D 0065 ; the same identifier with capitals
+id-soft-hyphen ; identifier ; 0075 0073 0065 0072 00AD 006E 0061 006D 0065 ; SOFT HYPHEN (default ignorable) inside
+id-plain ; identifier ; 0075 0073 0065 0072 006E 0061 006D 0065 ; the identifier without the soft hyphen
+id-zwj-inside ; identifier ; 0061 0062 200D 0063 0064 ; ZERO WIDTH JOINER inside
+id-fullwidth ; identifier ; FF55 FF53 FF45 FF52 FF11 FF12 FF13 ; fullwidth letters and digits
+id-plain-digits ; identifier ; 0075 0073 0065 0072 0031 0032 0033 ; the plain spelling
+id-new-subscript ; identifier ; 0078 209D ; LATIN SUBSCRIPT SMALL LETTER W U+209D (new)
+id-plain-xw ; identifier ; 0078 0077 ; the plain spelling
+form-digits-arabic-indic ; form-field ; 0660 0661 0662 0663 ; Arabic-Indic digits
+form-digits-extended-arabic ; form-field ; 06F4 06F5 06F6 ; Extended Arabic-Indic digits
+form-digits-devanagari ; form-field ; 0967 0968 0969 ; Devanagari digits
+form-digits-thai ; form-field ; 0E51 0E52 0E53 ; Thai digits
+form-digits-fullwidth ; form-field ; FF11 FF12 FF13 ; fullwidth digits
+form-digits-ascii ; form-field ; 0031 0032 0033 ; ASCII digits
+form-digits-math-bold ; form-field ; 1D7CF 1D7D0 1D7D1 ; mathematical bold digits
+form-digits-garay ; form-field ; 10D41 10D42 10D43 ; Garay digits (new)
+form-digits-kirat-rai ; form-field ; 16D71 16D72 16D73 ; Kirat Rai digits (new)
+form-digits-outlined ; form-field ; 1CCF1 1CCF2 1CCF3 ; outlined digits (new)
+form-digits-superscript ; form-field ; 00B9 00B2 00B3 ; superscript digits (not decimal)
+form-number-vertical-comma ; form-field ; 0031 0032 FE10 0033 0034 0035 ; digits around PRESENTATION FORM FOR VERTICAL COMMA U+FE10
+form-number-comma ; form-field ; 0031 0032 002C 0033 0034 0035 ; digits around a comma
+form-arabic-number-sign ; form-field ; 0600 0661 0662 ; ARABIC NUMBER SIGN U+0600 + Arabic-Indic digits
+form-tai-lue-digit-one ; form-field ; 0031 0032 19DA ; digits + NEW TAI LUE THAM DIGIT ONE U+19DA
+form-cedilla-between-letters ; form-field ; 0061 00B8 0062 ; CEDILLA U+00B8 between letters
+form-emoji-wave-skin-tone ; form-field ; 0048 0069 0020 1F44B 1F3FD ; waving hand with skin tone modifier
+form-emoji-family-zwj ; form-field ; 1F469 200D 1F469 200D 1F467 ; ZWJ family sequence
+form-emoji-flag ; form-field ; 1F1EA 1F1E8 ; regional indicator pair
+form-emoji-keycap ; form-field ; 0031 FE0F 20E3 ; keycap sequence
+form-emoji-star-zwj ; form-field ; 2605 200D 2605 ; BLACK STAR U+2605 ZWJ BLACK STAR
+form-emoji-new ; form-field ; 006F 006B 0020 1FAE9 ; FACE WITH BAGS UNDER EYES U+1FAE9 (new)
+form-unit-separator ; form-field ; 0061 001F 0062 ; INFORMATION SEPARATOR ONE U+001F (Python whitespace)
+form-no-break-space ; form-field ; 0061 00A0 0062 ; NO-BREAK SPACE
+form-line-separator ; form-field ; 0061 2028 0062 ; LINE SEPARATOR
+form-unassigned-both ; form-field ; 0078 0378 0079 ; U+0378, unassigned in both versions

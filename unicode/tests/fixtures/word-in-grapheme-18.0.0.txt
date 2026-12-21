@@ -1,0 +1,36 @@
+# Word boundaries inside an extended grapheme cluster, Unicode 18.0.0.
+#
+# Each example is a "word:" line and a "grapheme:" line over the same scalars, in the notation of the
+# official test files (U+00F7 a boundary, U+00D7 none): the default word boundaries (UAX #29, section
+# 4.1.1, word rule profile uax29-r49) and the extended grapheme cluster boundaries (section 3.1.1, grapheme rule
+# profile uax29-r49). At least one word boundary of each falls inside a grapheme cluster. Where a comment cites
+# a line of WordBreakTest.txt or GraphemeBreakTest.txt of Unicode 18.0.0, the line is copied from that
+# file without its comment, and tests/word_ucd.py checks it against the pinned file; every other line is
+# checked against that script's rules reference (word) or tests/grapheme_ucd.py's (grapheme), each of
+# which first reproduces every line of its official test file. Both crates must report exactly these
+# boundaries. Neither is changed to agree with the other: a word boundary is not a cursor position, and
+# cursor editing uses grapheme boundaries (USAGE.md, "Word boundaries and grapheme clusters").
+
+# U+0600 and U+070F are no longer examples: in 18.0.0 they are Numeric and ALetter for words (Format
+# excludes Grapheme_Cluster_Break=Prepend), so no word boundary falls after them before a letter.
+#
+# WordBreakTest.txt line 1848, GraphemeBreakTest.txt line 837 (the same text as line 1725 and line 613
+# of 15.0.0).
+word: ÷ 0061 ÷ 1F1E6 × 200D × 1F1E7 ÷ 1F1E8 ÷ 0062 ÷
+grapheme: ÷ 0061 ÷ 1F1E6 × 200D ÷ 1F1E7 × 1F1E8 ÷ 0062 ÷
+# U+0D4E MALAYALAM LETTER DOT REPH: Prepend, and ALetter for words.
+word: ÷ 0D4E ÷ 0020 ÷
+grapheme: ÷ 0D4E × 0020 ÷
+# U+0E33 THAI CHARACTER SARA AM: SpacingMark, and Other for words.
+word: ÷ 0E01 ÷ 0E33 ÷
+grapheme: ÷ 0E01 × 0E33 ÷
+# U+0EB3 LAO VOWEL SIGN AM: as U+0E33.
+word: ÷ 0E81 ÷ 0EB3 ÷
+grapheme: ÷ 0E81 × 0EB3 ÷
+# Myanmar KA, VIRAMA (Indic_Conjunct_Break Linker), KHA (Consonant): one cluster by GB9c, new in this
+# profile; the consonants are Other for words (Line_Break Complex_Context), so WB999 breaks before KHA.
+word: ÷ 1000 × 1039 ÷ 1001 ÷
+grapheme: ÷ 1000 × 1039 × 1001 ÷
+# Khmer KA, COENG (Linker), KHA (Consonant): as the Myanmar conjunct.
+word: ÷ 1780 × 17D2 ÷ 1781 ÷
+grapheme: ÷ 1780 × 17D2 × 1781 ÷

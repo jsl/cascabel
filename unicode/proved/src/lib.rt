@@ -1,0 +1,1691 @@
+// unicode_bounds: proved plain-Rattle helpers and composed cursors with contracts (std only,
+// no Unicode tables, no framework dependency) covering:
+//   - digits and budget arithmetic (`ascii_digit_value`, `ascii_digit_value_of_scalar`,
+//     `digit_in_run`, `fits`, `record_start`),
+//   - UTF-8 cursor primitives (`is_utf8_continuation`, `scalar_start`, `next_scalar_boundary`,
+//     `first_grapheme_break_offset`, `first_word_break_offset`),
+//   - grapheme cluster rules GB3-GB9b, GB9c, GB11, GB12-GB13, and ordered combinations
+//     (`pair_joins`, `conjunct_*`, `pictographic_*`, `is_control_code`, `regional_*`,
+//     `grapheme_joins`, `grapheme_joins_after`),
+//   - composed grapheme boundary cursor and collector (`GraphemeCursor`,
+//     `grapheme_cursor_new`, `grapheme_cursor_from`, `grapheme_cursor_start_step`,
+//     `grapheme_cursor_feed`, `grapheme_cursor_eof`, `collect_grapheme_boundaries`),
+//   - word boundary rules WB3-WB16, WB4, lookahead, and RI parity (`word_is_ignorable`,
+//     `word_is_hard`, `word_advance_*`, `word_breaks_locally`, `word_needs_lookahead`,
+//     `word_breaks_context`, `word_lookahead`, `word_ri_joins_after`),
+//   - composed word boundary cursor and collector (`WordCursor`,
+//     `word_cursor_new`, `word_cursor_from`, `word_cursor_start_step`,
+//     `word_cursor_needs_lookahead`, `word_cursor_feed`, `word_cursor_eof`,
+//     `collect_word_boundaries`),
+//   - table lookup and range checks (`lex_le_at`, `floor_record_start`, `in_inclusive_range`),
+//   - bounded counting, emission, early refusal, and UTF-8 scalar length
+//     (`decomposed_fits_output_limit`, `expansion_within_bound`, `bounded_add`, `bounded_sum_lens`,
+//     `bounded_emit_bytes`, `utf8_scalar_len`),
+//   - UAX #15 D115 canonical composition blocking and Hangul composition/decomposition roundtrip
+//     (`compose_can_try`, `compose_next_last`, `hangul_compose`, `hangul_decomposed_len`,
+//     `hangul_decompose`).
+//
+// Crate inventory: 2 `pub struct` (`GraphemeCursor`, `WordCursor`), 60 `pub fn`, and 2 private
+// `fn` (`continues`, `word_lookahead_from`) — all 62 functions marked `#[total]`.
+//
+// By default, ../src/lib.rs, ../src/grapheme.rs, and ../src/word.rs do not depend on this crate,
+// keeping each single-file consumer build unchanged with standalone unproved copies compared by
+// ../tests/bridge.rs, ../tests/grapheme_bridge.rs, and ../tests/word_bridge.rs (agreement, not
+// proof). Built with feature `unicode_bounds` and this crate as a dependency:
+//   - ../src/lib.rs links 14 helpers (`ascii_digit_value_of_scalar`, `digit_in_run`, `fits`,
+//     `floor_record_start` [calling `lex_le_at` transitively], `in_inclusive_range` [under
+//     `nfkc_casefold`], `decomposed_fits_output_limit`, `bounded_add`, `bounded_emit_bytes`,
+//     `utf8_scalar_len`, `compose_can_try`, `compose_next_last`, `hangul_compose`,
+//     `hangul_decomposed_len`, `hangul_decompose`).
+//   - ../src/grapheme.rs links 17 items (16 helpers + `GraphemeCursor`): `is_utf8_continuation`,
+//     `scalar_start`, `next_scalar_boundary`, `pair_joins`, `conjunct_step`, `conjunct_joins`,
+//     `pictographic_step`, `pictographic_joins`, `regional_step`, `regional_joins`,
+//     `grapheme_joins`, `GraphemeCursor`, `grapheme_cursor_new`, `grapheme_cursor_from`,
+//     `grapheme_cursor_start_step`, `grapheme_cursor_feed`, `grapheme_cursor_eof`.
+//   - ../src/word.rs links 18 items (17 helpers + `WordCursor`): `is_utf8_continuation`,
+//     `scalar_start`, `next_scalar_boundary`, `word_is_ignorable`, `word_is_hard`,
+//     `word_advance_left`, `word_advance_left2`, `word_advance_odd_ri`, `word_breaks_locally`,
+//     `word_needs_lookahead`, `word_breaks_context`, `WordCursor`, `word_cursor_new`,
+//     `word_cursor_from`, `word_cursor_start_step`, `word_cursor_needs_lookahead`,
+//     `word_cursor_feed`, `word_cursor_eof`.
+//
+// Across those three crates, 46 unique `pub` items are imported (44 `pub fn` + 2 `pub struct`;
+// `is_utf8_continuation`, `scalar_start`, and `next_scalar_boundary` are shared between
+// grapheme.rs and word.rs), plus `lex_le_at` called transitively by `floor_record_start`.
+// Not called directly by production code: `ascii_digit_value`, `record_start`, `is_control_code`,
+// `expansion_within_bound`, `bounded_sum_lens`, `*_joins_after`, `word_lookahead`,
+// `first_*_break_offset`, `collect_grapheme_boundaries`, and `collect_word_boundaries` (which
+// prove sequence-level soundness and serve as differential bridge references). What is proved vs
+// only tested is in ../PROOF-STATUS.md.
+
+#![targets("x86_64-linux")]
+
+/// The value of an ASCII decimal digit byte `0`-`9` (48-57), or `None` for any other byte.
+#[total]
+pub fn ascii_digit_value(b: u8) -> Option<u8>
+    ensures { result ≡ specs.ascii_digit b }
+{
+    if b >= 48 && b <= 57 {
+        Some(b - 48)
+    } else {
+        None
+    }
+}
+
+/// The same for a Unicode scalar value given as its code point: only U+0030..U+0039 have one.
+#[total]
+pub fn ascii_digit_value_of_scalar(cp: u32) -> Option<u8>
+    ensures { result ≡ specs.ascii_digit cp }
+{
+    if cp >= 48 && cp <= 57 {
+        Some((cp - 48) as u8)
+    } else {
+        None
+    }
+}
+
+/// The digit of `cp` in a run of ten consecutive decimal digits whose zero is `zero`: `cp - zero`
+/// when `zero ≤ cp < zero + 10`, otherwise `None`. This is the lookup step of the generated
+/// decimal digit table, which stores the zero of each run.
+#[total]
+pub fn digit_in_run(cp: u32, zero: u32) -> Option<u8>
+    ensures { result ≡ specs.run_digit cp zero }
+{
+    if cp >= zero && cp - zero < 10 {
+        Some((cp - zero) as u8)
+    } else {
+        None
+    }
+}
+
+/// Whether appending `add` bytes to `used` bytes stays within `limit`, computed without
+/// overflow. This is the budget check of the bounded transforms.
+#[total]
+pub fn fits(used: usize, add: usize, limit: usize) -> bool
+    ensures { result ≡ leb (used + add) limit }
+{
+    add <= limit && used <= limit - add
+}
+
+/// The start of record `index` in a table of `len` bytes made of `width`-byte records, when that
+/// whole record lies inside the table; otherwise `None` (also for `width == 0`).
+#[total]
+pub fn record_start(len: usize, width: usize, index: usize) -> Option<usize>
+    ensures { result ≡ specs.record_start len width index }
+{
+    if width == 0 {
+        return None;
+    }
+    match index.checked_mul(width) {
+        Some(start) => {
+            if width <= len && start <= len - width {
+                Some(start)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+// ---- Grapheme cluster boundaries (../src/grapheme.rs) ----
+//
+// Property codes: 0 Other, 1 CR, 2 LF, 3 Control, 4 Extend, 5 ZWJ, 6 Regional_Indicator,
+// 7 Prepend, 8 SpacingMark, 9 L, 10 V, 11 T, 12 LV, 13 LVT (generate_grapheme.py and
+// src/grapheme.rs state the same). src/grapheme.rs keeps unproved copies of the three functions
+// below; tests/grapheme.rs compares `pair_joins` with the engine on every pair of properties and
+// `scalar_start` with it on every scalar boundary of the texts it checks.
+
+/// Whether `b` continues a UTF-8 scalar (10xxxxxx).
+#[total]
+pub fn is_utf8_continuation(b: u8) -> bool
+    ensures { result ≡ specs.continuation b }
+{
+    b >= 128 && b < 192
+}
+
+/// Where the scalar that ends at byte offset `end` starts: up to three continuation bytes back,
+/// never past the start. The result is below `end` and at most four bytes before it, so a
+/// backward read always makes progress and never leaves the text. When `end ≤ length bytes.now`,
+/// every byte strictly between `result` and `end` is a continuation byte, and if `0 < result`
+/// and `end < result + 4` then `bytes[result]` is not a continuation byte.
+#[total]
+pub fn scalar_start(bytes: &[u8], end: usize) -> usize
+    requires { 0 < end }
+    ensures { (result < end) × (end ≤ result + 4) }
+    ensures exact { end ≤ specs.length bytes.now → specs.ScalarStartExact bytes.now end result }
+{
+    let mut s: usize = end - 1;
+    if s > 0 && continues(bytes, s) {
+        s -= 1;
+        if s > 0 && continues(bytes, s) {
+            s -= 1;
+            if s > 0 && continues(bytes, s) {
+                s -= 1;
+            }
+        }
+    }
+    s
+}
+
+#[total]
+fn continues(bytes: &[u8], i: usize) -> bool
+    ensures { result ≡ specs.continues_at bytes.now i }
+{
+    match bytes.get(i) {
+        Some(b) => is_utf8_continuation(*b),
+        None => false,
+    }
+}
+
+/// The first scalar boundary at or after `offset` in `bytes`: skips any UTF-8 continuation bytes
+/// starting at `offset`, stopping at the first non-continuation byte or at `bytes.len()`.
+#[total]
+pub fn next_scalar_boundary(bytes: &[u8], offset: usize) -> usize
+    requires { offset ≤ specs.length bytes.now }
+    ensures bounds { (offset ≤ result) × (result ≤ specs.length bytes.now) }
+    ensures boundary {
+        (result ≡ specs.length bytes.now)
+        ⊎ ((b : ℕ) × (specs.get_elem? bytes.now result ≡ Some b) × (specs.continuation b ≡ false))
+    }
+    ensures minimal {
+        (j : ℕ) → offset ≤ j → j < result
+          → (b : ℕ) × (specs.get_elem? bytes.now j ≡ Some b) × (specs.continuation b ≡ true)
+    }
+{
+    let mut at: usize = offset;
+    while at < bytes.len() && is_utf8_continuation(bytes[at]) {
+        at += 1;
+    }
+    at
+}
+
+/// Rules GB3 to GB9b of UAX #29 (Unicode 15.0.0), in order, for the property codes `prev` and
+/// `cur` of two adjacent scalars: true when no boundary falls between them. GB11, GB12 and GB13
+/// need more context and are not part of this function.
+#[total]
+pub fn pair_joins(prev: u8, cur: u8) -> bool
+    ensures { result ≡ specs.pair_joins prev cur }
+{
+    if prev == 1 && cur == 2 {
+        return true;
+    }
+    if prev == 1 || prev == 2 || prev == 3 || cur == 1 || cur == 2 || cur == 3 {
+        return false;
+    }
+    if prev == 9 && (cur == 9 || cur == 10 || cur == 12 || cur == 13) {
+        return true;
+    }
+    if (prev == 12 || prev == 10) && (cur == 10 || cur == 11) {
+        return true;
+    }
+    if (prev == 13 || prev == 11) && cur == 11 {
+        return true;
+    }
+    cur == 4 || cur == 5 || cur == 8 || prev == 7
+}
+
+// ---- GB9c (UAX #29 revision 49, profile uax29-r49) ----
+//
+// `\p{InCB=Linker} \p{InCB=Extend}* × \p{InCB=Consonant}`, on the Indic_Conjunct_Break codes of
+// src/grapheme.rs: 0 None, 1 Linker, 2 Consonant, 3 Extend. The carried state is one bool: whether
+// the scalars before the position end with Linker Extend*. proofs/Conjunct.antt proves that
+// running `conjunct_step` from `false` over a sequence and then `conjunct_joins` decides exactly
+// the declarative `specs.GB9c`; `conjunct_joins_after` is that run, and its contract states the
+// declarative rule itself.
+
+/// The GB9c state after one more scalar, whose Indic_Conjunct_Break code is `incb`, follows the
+/// state `linker`: true when the scalars so far end with InCB=Linker InCB=Extend*.
+#[total]
+pub fn conjunct_step(linker: bool, incb: u8) -> bool
+    ensures { result ≡ specs.conjunct_step linker incb }
+{
+    incb == 1 || (incb == 3 && linker)
+}
+
+/// Whether GB9c joins a scalar whose Indic_Conjunct_Break code is `incb` to the scalars before
+/// it, whose GB9c state is `linker`.
+#[total]
+pub fn conjunct_joins(linker: bool, incb: u8) -> bool
+    ensures { result ≡ specs.conjunct_joins linker incb }
+{
+    linker && incb == 2
+}
+
+/// Whether GB9c joins a scalar of code `next` to the scalars of codes `before` (from the start of
+/// the text): the transition run over the whole sequence from the start state.
+#[total]
+pub fn conjunct_joins_after(before: &[u8], next: u8) -> bool
+    ensures runs { result ≡ specs.conjunct_joins (specs.conjunct_run false before.now) next }
+    ensures decides { (result ≡ true) ↔ specs.GB9c before.now next }
+{
+    let mut linker = false;
+    for &v in before {
+        linker = conjunct_step(linker, v);
+    }
+    prove! { linker ≡ specs.conjunct_run false before.now };
+    conjunct_joins(linker, next)
+}
+
+// ---- GB11 (UAX #29): \p{Extended_Pictographic} Extend* ZWJ × \p{Extended_Pictographic} ----
+//
+// Items are the low five bits of a table value of src/grapheme.rs (`value & 31`): below 16 the
+// Grapheme_Cluster_Break code (4 Extend, 5 ZWJ), 16 and above an Extended_Pictographic scalar.
+// The carried state is src/grapheme.rs's `pictographic`: 1 after ExtPict Extend*, 2 after
+// ExtPict Extend* ZWJ, otherwise 0. proofs/Pictographic.antt proves that running
+// `pictographic_step` from 0 over a sequence and then `pictographic_joins` decides exactly the
+// declarative `specs.GB11`; `pictographic_joins_after` is that run.
+
+/// The GB11 state after one more item `item` follows the state `pictographic`.
+#[total]
+pub fn pictographic_step(pictographic: u8, item: u8) -> u8
+    ensures { result ≡ specs.pictographic_step pictographic item }
+{
+    if item >= 16 {
+        1
+    } else if item == 4 && pictographic == 1 {
+        1
+    } else if item == 5 && pictographic == 1 {
+        2
+    } else {
+        0
+    }
+}
+
+/// Whether GB11 joins an item `item` to the items before it, whose GB11 state is `pictographic`.
+#[total]
+pub fn pictographic_joins(pictographic: u8, item: u8) -> bool
+    ensures { result ≡ specs.pictographic_joins pictographic item }
+{
+    item >= 16 && pictographic == 2
+}
+
+/// Whether GB11 joins an item `next` to the items `before` (from the start of the text): the
+/// transition run over the whole sequence from the start state.
+#[total]
+pub fn pictographic_joins_after(before: &[u8], next: u8) -> bool
+    ensures runs { result ≡ specs.pictographic_joins (specs.pictographic_run 0 before.now) next }
+    ensures decides { (result ≡ true) ↔ specs.GB11 before.now next }
+{
+    let mut pictographic: u8 = 0;
+    for &v in before {
+        pictographic = pictographic_step(pictographic, v);
+    }
+    prove! { pictographic ≡ specs.pictographic_run 0 before.now };
+    pictographic_joins(pictographic, next)
+}
+
+// ---- GB12 and GB13 (UAX #29): Regional_Indicator parity ----
+//
+// Property code 6 is Regional_Indicator. From start state (prev=3, odd=false), `regional_step`
+// tracks whether the scalars before the current position end with an odd number of
+// Regional_Indicator scalars; `regional_joins` joins two Regional_Indicator scalars when the
+// preceding count is odd.
+
+/// Whether a Grapheme_Cluster_Break code is CR (1), LF (2) or Control (3).
+#[total]
+pub fn is_control_code(p: u8) -> bool
+    ensures { result ≡ specs.is_control p }
+{
+    p == 1 || p == 2 || p == 3
+}
+
+/// The GB12/GB13 `odd_regional` state after one more scalar of GBC code `cur_gcb` follows
+/// `(prev_gcb, odd_regional)`.
+#[total]
+pub fn regional_step(prev_gcb: u8, odd_regional: bool, cur_gcb: u8) -> bool
+    ensures { result ≡ specs.regional_step prev_gcb odd_regional cur_gcb }
+{
+    cur_gcb == 6 && !(prev_gcb == 6 && odd_regional)
+}
+
+/// Whether GB12/GB13 joins a scalar of GBC code `cur_gcb` to a preceding scalar of GBC code
+/// `prev_gcb` with parity state `odd_regional`.
+#[total]
+pub fn regional_joins(prev_gcb: u8, odd_regional: bool, cur_gcb: u8) -> bool
+    ensures { result ≡ specs.regional_joins prev_gcb odd_regional cur_gcb }
+{
+    prev_gcb == 6 && cur_gcb == 6 && odd_regional
+}
+
+/// Whether GB12/GB13 joins a scalar of GBC code `next` to the scalars of GBC codes `before`
+/// (from the start of the text): the transition run over the whole sequence from `(3, false)`.
+#[total]
+pub fn regional_joins_after(before: &[u8], next: u8) -> bool
+    ensures runs { result ≡ specs.regional_joins_run before.now next }
+    ensures decides { (result ≡ true) ↔ specs.GB12_13 before.now next }
+{
+    let mut prev: u8 = 3;
+    let mut odd: bool = false;
+    for &v in before {
+        odd = regional_step(prev, odd, v);
+        prev = v;
+    }
+    prove! { (prev ≡ specs.regional_state_prev 3 false before.now) × (odd ≡ specs.regional_state_odd 3 false before.now) };
+    regional_joins(prev, odd, next)
+}
+
+// ---- Ordered combinations (GB3 to GB999) ----
+
+/// Whether the position between a scalar described by `(prev_val, pictographic, odd_regional,
+/// linker)` and a scalar of table value `cur_val` is not a boundary, under profile `gb9c`.
+#[total]
+pub fn grapheme_joins(
+    gb9c: bool,
+    prev_val: u8,
+    pictographic: u8,
+    odd_regional: bool,
+    linker: bool,
+    cur_val: u8,
+) -> bool
+    ensures { result ≡ specs.grapheme_joins gb9c prev_val pictographic odd_regional linker cur_val }
+{
+    let p = prev_val & 15;
+    let c = cur_val & 15;
+    if pair_joins(p, c) {
+        return true;
+    }
+    if gb9c && conjunct_joins(linker, (cur_val >> 5) & 3) && !is_control_code(p) && !is_control_code(c) {
+        return true;
+    }
+    if p == 5 && !is_control_code(c) && pictographic_joins(pictographic, cur_val & 31) {
+        return true;
+    }
+    regional_joins(p, odd_regional, c)
+}
+
+/// Whether UAX #29 joins a scalar of table value `next` to the scalars of table values `before`
+/// (from the start of the text): runs the full 4-field state from `(3, 0, false, false)`.
+#[total]
+pub fn grapheme_joins_after(gb9c: bool, before: &[u8], next: u8) -> bool
+    ensures runs { result ≡ specs.grapheme_joins_run gb9c before.now next }
+    ensures decides { (result ≡ true) ↔ specs.GraphemeJoins gb9c before.now next }
+{
+    if before.len() == 0 {
+        return false;
+    }
+    let mut prev: u8 = 3;
+    let mut pic: u8 = 0;
+    let mut odd: bool = false;
+    let mut linker: bool = false;
+    for &v in before {
+        let c = v & 15;
+        pic = pictographic_step(pic, v & 31);
+        odd = regional_step(prev & 15, odd, c);
+        linker = gb9c && conjunct_step(linker, (v >> 5) & 3);
+        prev = v;
+    }
+    prove! {
+        (prev ≡ specs.grapheme_run_prev 3 before.now)
+        × (pic ≡ specs.grapheme_run_pic 0 before.now)
+        × (odd ≡ specs.grapheme_run_odd 3 false before.now)
+        × (linker ≡ specs.grapheme_run_linker gb9c false before.now)
+    };
+    grapheme_joins(gb9c, prev, pic, odd, linker, next)
+}
+
+/// Forward cursor scan over remaining scalars with table values `vals` and UTF-8 byte lengths
+/// `lens` starting at byte offset `start_offset` with context `(init_prev, init_pic, init_odd,
+/// init_link)`: returns the exact byte offset of the first grapheme break (or EOF).
+#[total]
+pub fn first_grapheme_break_offset(
+    gb9c: bool,
+    init_prev: u8,
+    init_pic: u8,
+    init_odd: bool,
+    init_link: bool,
+    vals: &[u8],
+    lens: &[u8],
+    start_offset: usize,
+) -> usize
+    requires {
+        (specs.length vals.now ≡ specs.length lens.now)
+        × specs.valid_scalar_lens lens.now
+        × (start_offset + specs.sum_list lens.now < 2 ^ 64)
+    }
+    ensures exact {
+        result ≡ start_offset + specs.sum_list (specs.take (specs.first_break_index gb9c init_prev init_pic init_odd init_link vals.now) lens.now)
+    }
+    ensures bounds {
+        (start_offset ≤ result) × (result ≤ start_offset + specs.sum_list lens.now)
+    }
+    ensures progress {
+        (0 < specs.length vals.now)
+        → (specs.first_joins gb9c init_prev init_pic init_odd init_link vals.now ≡ true)
+        → start_offset < result
+    }
+{
+    let mut i: usize = 0;
+    let mut at: usize = start_offset;
+    let mut prev: u8 = init_prev;
+    let mut pic: u8 = init_pic;
+    let mut odd: bool = init_odd;
+    let mut linker: bool = init_link;
+    while i < vals.len() {
+        let cur = vals[i];
+        let joined = grapheme_joins(gb9c, prev, pic, odd, linker, cur);
+        if !joined {
+            return at;
+        }
+        let c = cur & 15;
+        pic = pictographic_step(pic, cur & 31);
+        odd = regional_step(prev & 15, odd, c);
+        linker = gb9c && conjunct_step(linker, (cur >> 5) & 3);
+        prev = cur;
+        at += lens[i] as usize;
+        i += 1;
+    }
+    at
+}
+
+// ---- Composed stateful GraphemeCursor and whole-text driver ----
+
+/// Stateful forward cursor over extended grapheme cluster boundaries, holding the rule profile
+/// flag, input byte length, current byte position, the 4-field UAX #29 transition state, and the
+/// lifecycle flags (`started`, `done`).
+#[derive(Clone, Copy)]
+pub struct GraphemeCursor {
+    pub gb9c: bool,
+    pub text_len: usize,
+    pub pos: usize,
+    pub prev: u8,
+    pub pictographic: u8,
+    pub odd_regional: bool,
+    pub linker: bool,
+    pub started: bool,
+    pub done: bool,
+}
+
+/// Initialize a `GraphemeCursor` at the start of a text of byte length `text_len` (before GB1).
+#[total]
+pub fn grapheme_cursor_new(gb9c: bool, text_len: usize) -> GraphemeCursor
+    ensures {
+        (result.gb9c ≡ gb9c)
+        × (result.text_len ≡ text_len)
+        × (result.pos ≡ 0)
+        × (result.prev ≡ 3)
+        × (result.pictographic ≡ 0)
+        × (result.odd_regional ≡ false)
+        × (result.linker ≡ false)
+        × (result.started ≡ false)
+        × (result.done ≡ false)
+    }
+{
+    GraphemeCursor {
+        gb9c,
+        text_len,
+        pos: 0,
+        prev: 3,
+        pictographic: 0,
+        odd_regional: false,
+        linker: false,
+        started: false,
+        done: false,
+    }
+}
+
+/// Construct a `GraphemeCursor` positioned at or after byte `offset` in `bytes`. If `offset` is
+/// past `bytes.len()`, returns a finished cursor at EOF; otherwise aligns `offset` forward to the
+/// next UTF-8 scalar boundary (or `bytes.len()`).
+#[total]
+pub fn grapheme_cursor_from(
+    gb9c: bool,
+    bytes: &[u8],
+    offset: usize,
+    prev: u8,
+    pictographic: u8,
+    odd_regional: bool,
+    linker: bool,
+) -> GraphemeCursor
+    ensures past_end {
+        specs.length bytes.now < offset
+          → (result.done ≡ true) × (result.pos ≡ specs.length bytes.now)
+            × (result.gb9c ≡ gb9c) × (result.text_len ≡ specs.length bytes.now)
+            × (result.started ≡ true)
+    }
+    ensures in_bounds {
+        offset ≤ specs.length bytes.now
+          → (offset ≤ result.pos) × (result.pos ≤ specs.length bytes.now)
+            × (result.done ≡ false)
+            × (result.gb9c ≡ gb9c) × (result.text_len ≡ specs.length bytes.now)
+    }
+    ensures boundary {
+        offset ≤ specs.length bytes.now
+          → ((result.pos ≡ specs.length bytes.now)
+             ⊎ ((b : ℕ) × (specs.get_elem? bytes.now result.pos ≡ Some b) × (specs.continuation b ≡ false)))
+    }
+    ensures minimal {
+        offset ≤ specs.length bytes.now
+          → (j : ℕ) → offset ≤ j → j < result.pos
+          → (b : ℕ) × (specs.get_elem? bytes.now j ≡ Some b) × (specs.continuation b ≡ true)
+    }
+    ensures aligned_state {
+        offset ≤ specs.length bytes.now
+          → (0 < result.pos → (result.started ≡ true) × (result.prev ≡ prev)
+               × (result.pictographic ≡ pictographic) × (result.odd_regional ≡ odd_regional)
+               × (result.linker ≡ linker))
+    }
+    ensures zero_state {
+        offset ≤ specs.length bytes.now
+          → (result.pos ≡ 0 → (result.started ≡ false) × (result.prev ≡ 3)
+               × (result.pictographic ≡ 0) × (result.odd_regional ≡ false)
+               × (result.linker ≡ false))
+    }
+{
+    if offset > bytes.len() {
+        return GraphemeCursor {
+            gb9c,
+            text_len: bytes.len(),
+            pos: bytes.len(),
+            prev: 0,
+            pictographic: 0,
+            odd_regional: false,
+            linker: false,
+            started: true,
+            done: true,
+        };
+    }
+    let at = next_scalar_boundary(bytes, offset);
+    if at == 0 {
+        grapheme_cursor_new(gb9c, bytes.len())
+    } else {
+        GraphemeCursor {
+            gb9c,
+            text_len: bytes.len(),
+            pos: at,
+            prev,
+            pictographic,
+            odd_regional,
+            linker,
+            started: true,
+            done: false,
+        }
+    }
+}
+
+/// Perform the initial GB1 step of a `GraphemeCursor`: emits boundary `0` and, if the text is
+/// non-empty, consumes the first scalar `(first_val, first_len)`.
+#[total]
+pub fn grapheme_cursor_start_step(
+    c: GraphemeCursor,
+    first_val: u8,
+    first_len: usize,
+) -> (GraphemeCursor, usize)
+    requires {
+        (c.started ≡ false)
+        × (c.done ≡ false)
+        × (first_len ≤ c.text_len)
+        × (c.text_len ≡ 0 → first_len ≡ 0)
+        × (0 < c.text_len → (1 ≤ first_len) × (first_len ≤ 4))
+    }
+    ensures gb1 { result.1 ≡ 0 }
+    ensures base {
+        (result.0.gb9c ≡ c.gb9c)
+        × (result.0.text_len ≡ c.text_len)
+        × (result.0.started ≡ true)
+        × (result.0.pos ≡ first_len)
+        × (result.0.pos ≤ result.0.text_len)
+    }
+    ensures empty {
+        c.text_len ≡ 0 → (result.0.done ≡ true) × (result.0.pos ≡ 0)
+    }
+    ensures nonempty {
+        0 < c.text_len
+          → (0 < result.0.pos)
+            × (result.0.done ≡ false)
+            × (result.0.prev ≡ specs.grapheme_run_prev 3 [ first_val ])
+            × (result.0.pictographic ≡ specs.grapheme_run_pic 0 [ first_val ])
+            × (result.0.odd_regional ≡ specs.grapheme_run_odd 3 false [ first_val ])
+            × (result.0.linker ≡ specs.grapheme_run_linker c.gb9c false [ first_val ])
+    }
+{
+    if c.text_len == 0 {
+        (
+            GraphemeCursor {
+                gb9c: c.gb9c,
+                text_len: 0,
+                pos: 0,
+                prev: 3,
+                pictographic: 0,
+                odd_regional: false,
+                linker: false,
+                started: true,
+                done: true,
+            },
+            0,
+        )
+    } else {
+        let next_pic = pictographic_step(0, first_val & 31);
+        let next_odd = regional_step(3, false, first_val & 15);
+        let next_linker = c.gb9c && conjunct_step(false, (first_val >> 5) & 3);
+        (
+            GraphemeCursor {
+                gb9c: c.gb9c,
+                text_len: c.text_len,
+                pos: first_len,
+                prev: first_val,
+                pictographic: next_pic,
+                odd_regional: next_odd,
+                linker: next_linker,
+                started: true,
+                done: false,
+            },
+            0,
+        )
+    }
+}
+
+/// Feed the next scalar `(cur_val, scalar_len)` to a started, unfinished `GraphemeCursor`:
+/// strictly advances `pos` (decreasing termination measure `text_len - pos`), updates the 4-field
+/// UAX #29 state, and emits `Some(c.pos)` iff a grapheme break falls before `cur_val`.
+#[total]
+pub fn grapheme_cursor_feed(
+    c: GraphemeCursor,
+    cur_val: u8,
+    scalar_len: usize,
+) -> (GraphemeCursor, Option<usize>)
+    requires {
+        (c.started ≡ true)
+        × (c.done ≡ false)
+        × (c.pos < c.text_len)
+        × (1 ≤ scalar_len)
+        × (scalar_len ≤ 4)
+        × (c.pos + scalar_len ≤ c.text_len)
+    }
+    ensures progress {
+        (c.pos < result.0.pos)
+        × (result.0.pos ≤ c.text_len)
+        × (c.text_len - result.0.pos < c.text_len - c.pos)
+        × (result.0.pos ≡ c.pos + scalar_len)
+    }
+    ensures emitted {
+        result.1 ≡ cond (specs.grapheme_joins c.gb9c c.prev c.pictographic c.odd_regional c.linker cur_val) None (Some c.pos)
+    }
+    ensures state {
+        (result.0.gb9c ≡ c.gb9c)
+        × (result.0.text_len ≡ c.text_len)
+        × (result.0.started ≡ true)
+        × (result.0.done ≡ false)
+        × (result.0.prev ≡ specs.grapheme_run_prev c.prev [ cur_val ])
+        × (result.0.pictographic ≡ specs.grapheme_run_pic c.pictographic [ cur_val ])
+        × (result.0.odd_regional ≡ specs.grapheme_run_odd c.prev c.odd_regional [ cur_val ])
+        × (result.0.linker ≡ specs.grapheme_run_linker c.gb9c c.linker [ cur_val ])
+    }
+{
+    let joined = grapheme_joins(c.gb9c, c.prev, c.pictographic, c.odd_regional, c.linker, cur_val);
+    let next_pic = pictographic_step(c.pictographic, cur_val & 31);
+    let next_odd = regional_step(c.prev & 15, c.odd_regional, cur_val & 15);
+    let next_linker = c.gb9c && conjunct_step(c.linker, (cur_val >> 5) & 3);
+    let next = GraphemeCursor {
+        gb9c: c.gb9c,
+        text_len: c.text_len,
+        pos: c.pos + scalar_len,
+        prev: cur_val,
+        pictographic: next_pic,
+        odd_regional: next_odd,
+        linker: next_linker,
+        started: true,
+        done: false,
+    };
+    let emitted = if joined { None } else { Some(c.pos) };
+    (next, emitted)
+}
+
+/// Finish a `GraphemeCursor` at EOF (GB2): emits `Some(text_len)` once and marks `done = true`;
+/// idempotent (`(c, None)`) once `done` is already `true`.
+#[total]
+pub fn grapheme_cursor_eof(c: GraphemeCursor) -> (GraphemeCursor, Option<usize>)
+    requires { c.done ≡ false → (c.started ≡ true) × (c.pos ≡ c.text_len) }
+    ensures done_after { result.0.done ≡ true }
+    ensures idempotent { c.done ≡ true → (result.0 ≡ c) × (result.1 ≡ None) }
+    ensures gb2 {
+        c.done ≡ false
+          → (result.0.gb9c ≡ c.gb9c)
+            × (result.0.text_len ≡ c.text_len)
+            × (result.0.pos ≡ c.text_len)
+            × (result.0.started ≡ true)
+            × (result.0.done ≡ true)
+            × (result.1 ≡ Some c.text_len)
+    }
+{
+    if c.done {
+        (c, None)
+    } else {
+        (
+            GraphemeCursor {
+                gb9c: c.gb9c,
+                text_len: c.text_len,
+                pos: c.text_len,
+                prev: c.prev,
+                pictographic: c.pictographic,
+                odd_regional: c.odd_regional,
+                linker: c.linker,
+                started: true,
+                done: true,
+            },
+            Some(c.text_len),
+        )
+    }
+}
+
+/// Whole-text grapheme boundary collector literally driving `GraphemeCursor` from `new` through
+/// `start_step` (GB1), `feed` (for every subsequent scalar), and `eof` (GB2).
+#[total]
+pub fn collect_grapheme_boundaries(
+    gb9c: bool,
+    bytes: &[u8],
+    vals: &[u8],
+    lens: &[u8],
+) -> std::vec::Vec<usize>
+    requires {
+        (specs.length vals.now ≡ specs.length lens.now)
+        × specs.valid_scalar_lens lens.now
+        × (specs.sum_list lens.now ≡ specs.length bytes.now)
+        × specs.ValidUtf8ScalarStarts bytes.now lens.now
+    }
+    ensures empty { specs.length vals.now ≡ 0 → result ≡ [ 0 ] }
+    ensures gb1 { specs.get_elem? result 0 ≡ Some 0 }
+    ensures gb2 { specs.last_opt result ≡ Some (specs.length bytes.now) }
+    ensures increasing { specs.StrictlyIncreasing result }
+    ensures utf8 { specs.AllValidUtf8Boundaries bytes.now result }
+    ensures ref_eq { result ≡ specs.collect_grapheme_ref gb9c (specs.length bytes.now) vals.now lens.now }
+    ensures spec { specs.GraphemeBoundariesSpec gb9c bytes.now vals.now lens.now result }
+{
+    let mut out: std::vec::Vec<usize> = std::vec::Vec::new();
+    let c0 = grapheme_cursor_new(gb9c, bytes.len());
+    if vals.len() == 0 {
+        let (_c_done, b0) = grapheme_cursor_start_step(c0, 0, 0);
+        out.push(b0);
+        let (_c_end, end_opt) = grapheme_cursor_eof(_c_done);
+        if let Some(b) = end_opt {
+            out.push(b);
+        }
+        return out;
+    }
+    let (mut c, b0) = grapheme_cursor_start_step(c0, vals[0], lens[0] as usize);
+    out.push(b0);
+    let mut i: usize = 1;
+    while i < vals.len() {
+        let (next_c, emitted) = grapheme_cursor_feed(c, vals[i], lens[i] as usize);
+        c = next_c;
+        if let Some(b) = emitted {
+            out.push(b);
+        }
+        i += 1;
+    }
+    let (_c_end, end_opt) = grapheme_cursor_eof(c);
+    if let Some(b) = end_opt {
+        out.push(b);
+    }
+    out
+}
+
+// ---- Word boundaries (UAX #29, WB3 to WB999, ../src/word.rs) ----
+//
+// Property codes: 0 Other, 1 CR, 2 LF, 3 Newline, 4 Extend, 5 ZWJ, 6 Regional_Indicator,
+// 7 Format, 8 Katakana, 9 Hebrew_Letter, 10 ALetter, 11 Single_Quote, 12 Double_Quote,
+// 13 MidNumLet, 14 MidLetter, 15 MidNum, 16 Numeric, 17 ExtendNumLet, 18 WSegSpace,
+// 30 SOT, 31 EOT; mask PROPERTY = 31; flag EXTENDED_PICTOGRAPHIC = 32.
+
+/// Extend (4), Format (7) and ZWJ (5): scalars WB4 makes later rules skip.
+#[total]
+pub fn word_is_ignorable(p: u8) -> bool
+    ensures { result ≡ specs.word_is_ignorable p }
+{
+    p == 4 || p == 7 || p == 5
+}
+
+/// SOT (30), CR (1), LF (2) and Newline (3): after these, WB4 does not attach ignorables.
+#[total]
+pub fn word_is_hard(p: u8) -> bool
+    ensures { result ≡ specs.word_is_hard p }
+{
+    p == 30 || p == 1 || p == 2 || p == 3
+}
+
+/// The `left` field of the word state after table value `cur` follows `(prev, left)`.
+#[total]
+pub fn word_advance_left(prev: u8, left: u8, cur: u8) -> u8
+    ensures { result ≡ specs.word_advance_left prev left cur }
+{
+    let c = cur & 31;
+    if word_is_ignorable(c) && !word_is_hard(prev) {
+        left
+    } else {
+        c
+    }
+}
+
+/// The `left2` field of the word state after table value `cur` follows `(prev, left, left2)`.
+#[total]
+pub fn word_advance_left2(prev: u8, left: u8, left2: u8, cur: u8) -> u8
+    ensures { result ≡ specs.word_advance_left2 prev left left2 cur }
+{
+    let c = cur & 31;
+    if word_is_ignorable(c) && !word_is_hard(prev) {
+        left2
+    } else {
+        left
+    }
+}
+
+/// The `odd_regional` field of the word state after table value `cur` follows
+/// `(prev, left, odd_ri)`.
+#[total]
+pub fn word_advance_odd_ri(prev: u8, left: u8, odd_ri: bool, cur: u8) -> bool
+    ensures { result ≡ specs.word_advance_odd_ri prev left odd_ri cur }
+{
+    let c = cur & 31;
+    if word_is_ignorable(c) && !word_is_hard(prev) {
+        odd_ri
+    } else {
+        c == 6 && !(left == 6 && odd_ri)
+    }
+}
+
+/// Rules WB3 to WB4 from raw preceding property code `prev` and table value `cur`:
+/// `Some(answer)` when a local rule decides, or `None` when rules WB5 to WB999 apply.
+#[total]
+pub fn word_breaks_locally(prev: u8, cur: u8) -> Option<bool>
+    ensures { result ≡ specs.word_breaks_locally prev cur }
+{
+    let c = cur & 31;
+    if prev == 1 && c == 2 {
+        return Some(false);
+    }
+    if prev == 1 || prev == 2 || prev == 3 {
+        return Some(true);
+    }
+    if c == 1 || c == 2 || c == 3 {
+        return Some(true);
+    }
+    if prev == 5 && ((cur >> 5) & 1) == 1 {
+        return Some(false);
+    }
+    if prev == 18 && c == 18 {
+        return Some(false);
+    }
+    if word_is_ignorable(c) {
+        return Some(false);
+    }
+    None
+}
+
+/// Whether rules WB6, WB7b or WB12 consult the one-item lookahead.
+#[total]
+pub fn word_needs_lookahead(left: u8, cur_prop: u8) -> bool
+    ensures { result ≡ specs.word_needs_lookahead left cur_prop }
+{
+    ((left == 10 || left == 9) && (cur_prop == 14 || cur_prop == 13 || cur_prop == 11))
+        || (left == 9 && cur_prop == 12)
+        || (left == 16 && (cur_prop == 15 || cur_prop == 13 || cur_prop == 11))
+}
+
+/// Rules WB5 to WB16 and WB999 for effective context `(left, left2, odd_ri)`, current property
+/// code `cur_prop`, and one-item lookahead property code `next_item`.
+#[total]
+pub fn word_breaks_context(left: u8, left2: u8, odd_ri: bool, cur_prop: u8, next_item: u8) -> bool
+    ensures { result ≡ specs.word_breaks_context left left2 odd_ri cur_prop next_item }
+{
+    let l_ah = left == 10 || left == 9;
+    let l2_ah = left2 == 10 || left2 == 9;
+    let c_ah = cur_prop == 10 || cur_prop == 9;
+    let n_ah = next_item == 10 || next_item == 9;
+    let l_mq = left == 13 || left == 11;
+    let c_mq = cur_prop == 13 || cur_prop == 11;
+    if l_ah && c_ah {
+        return false;
+    }
+    if l_ah && (cur_prop == 14 || c_mq) && n_ah {
+        return false;
+    }
+    if l2_ah && (left == 14 || l_mq) && c_ah {
+        return false;
+    }
+    if left == 9 && cur_prop == 11 {
+        return false;
+    }
+    if left == 9 && cur_prop == 12 && next_item == 9 {
+        return false;
+    }
+    if left2 == 9 && left == 12 && cur_prop == 9 {
+        return false;
+    }
+    if left == 16 && cur_prop == 16 {
+        return false;
+    }
+    if l_ah && cur_prop == 16 {
+        return false;
+    }
+    if left == 16 && c_ah {
+        return false;
+    }
+    if left2 == 16 && (left == 15 || l_mq) && cur_prop == 16 {
+        return false;
+    }
+    if left == 16 && (cur_prop == 15 || c_mq) && next_item == 16 {
+        return false;
+    }
+    if left == 8 && cur_prop == 8 {
+        return false;
+    }
+    if (l_ah || left == 16 || left == 8 || left == 17) && cur_prop == 17 {
+        return false;
+    }
+    if left == 17 && (c_ah || cur_prop == 16 || cur_prop == 8) {
+        return false;
+    }
+    if left == 6 && cur_prop == 6 && odd_ri {
+        return false;
+    }
+    true
+}
+
+/// The first non-ignorable property code in `props` (masked `& 31`), or `31` (EOT) if empty or
+/// all ignorable.
+#[total]
+pub fn word_lookahead(props: &[u8]) -> u8
+    ensures runs { result ≡ specs.word_lookahead_run props.now }
+    ensures decides { specs.WordLookaheadSpec props.now result }
+{
+    for &v in props {
+        let p = v & 31;
+        if !word_is_ignorable(p) {
+            return p;
+        }
+    }
+    31
+}
+
+/// The first non-ignorable property code in `props[from..]` (masked `& 31`), or `31` (EOT) if
+/// empty or all ignorable.
+#[total]
+fn word_lookahead_from(props: &[u8], from: usize) -> u8
+    ensures runs { result ≡ specs.word_lookahead_run (specs.drop from props.now) }
+{
+    let mut j: usize = from;
+    while j < props.len() {
+        let p = props[j] & 31;
+        if !word_is_ignorable(p) {
+            return p;
+        }
+        j += 1;
+    }
+    31
+}
+
+/// Whether WB15/WB16 joins a scalar of table value `next` to `before` (from start of text):
+/// runs `(prev, left, left2, odd_ri)` from `(30, 30, 30, false)` over `before`, handling WB4
+/// ignorables and hard-break non-attachment.
+#[total]
+pub fn word_ri_joins_after(before: &[u8], next: u8) -> bool
+    ensures runs { result ≡ specs.word_ri_joins_run before.now next }
+    ensures decides { (result ≡ true) ↔ specs.WB15_16 before.now next }
+{
+    let mut prev: u8 = 30;
+    let mut left: u8 = 30;
+    let mut left2: u8 = 30;
+    let mut odd_ri: bool = false;
+    for &v in before {
+        let next_left = word_advance_left(prev, left, v);
+        let next_left2 = word_advance_left2(prev, left, left2, v);
+        let next_odd = word_advance_odd_ri(prev, left, odd_ri, v);
+        prev = v & 31;
+        left = next_left;
+        left2 = next_left2;
+        odd_ri = next_odd;
+    }
+    prove! {
+        (prev ≡ specs.word_run_prev 30 before.now)
+        × (left ≡ specs.word_run_left 30 30 before.now)
+        × (left2 ≡ specs.word_run_left2 30 30 30 before.now)
+        × (odd_ri ≡ specs.word_run_odd 30 30 false before.now)
+    };
+    left == 6 && (next & 31) == 6 && odd_ri
+}
+
+/// Forward cursor scan over remaining word scalars with table values `vals` and UTF-8 byte
+/// lengths `lens` starting at byte offset `start_offset` with context
+/// `(init_prev, init_left, init_left2, init_odd)`: returns the exact byte offset of the first
+/// word break (or EOF).
+#[total]
+pub fn first_word_break_offset(
+    init_prev: u8,
+    init_left: u8,
+    init_left2: u8,
+    init_odd: bool,
+    vals: &[u8],
+    lens: &[u8],
+    start_offset: usize,
+) -> usize
+    requires {
+        (specs.length vals.now ≡ specs.length lens.now)
+        × specs.valid_scalar_lens lens.now
+        × (start_offset + specs.sum_list lens.now < 2 ^ 64)
+    }
+    ensures exact {
+        result ≡ start_offset + specs.sum_list (specs.take (specs.first_word_break_index init_prev init_left init_left2 init_odd vals.now) lens.now)
+    }
+    ensures bounds {
+        (start_offset ≤ result) × (result ≤ start_offset + specs.sum_list lens.now)
+    }
+    ensures progress {
+        (0 < specs.length vals.now)
+        → (specs.first_word_joins init_prev init_left init_left2 init_odd vals.now ≡ true)
+        → start_offset < result
+    }
+{
+    let mut i: usize = 0;
+    let mut at: usize = start_offset;
+    let mut prev: u8 = init_prev;
+    let mut left: u8 = init_left;
+    let mut left2: u8 = init_left2;
+    let mut odd_ri: bool = init_odd;
+    while i < vals.len() {
+        let cur = vals[i];
+        let c = cur & 31;
+        let breaks = match word_breaks_locally(prev, cur) {
+            Some(answer) => answer,
+            None => {
+                let next_item = if word_needs_lookahead(left, c) {
+                    word_lookahead_from(vals, i + 1)
+                } else {
+                    31
+                };
+                word_breaks_context(left, left2, odd_ri, c, next_item)
+            }
+        };
+        if breaks {
+            return at;
+        }
+        let next_left = word_advance_left(prev, left, cur);
+        let next_left2 = word_advance_left2(prev, left, left2, cur);
+        let next_odd = word_advance_odd_ri(prev, left, odd_ri, cur);
+        prev = c;
+        left = next_left;
+        left2 = next_left2;
+        odd_ri = next_odd;
+        at += lens[i] as usize;
+        i += 1;
+    }
+    at
+}
+
+// ---- Composed stateful WordCursor and whole-text driver ----
+
+/// Stateful forward cursor over default word boundaries, holding the input byte length, current
+/// byte position, the 4-field UAX #29 word transition state (`prev`, `left`, `left2`,
+/// `odd_regional`), and the lifecycle flags (`started`, `done`).
+#[derive(Clone, Copy)]
+pub struct WordCursor {
+    pub text_len: usize,
+    pub pos: usize,
+    pub prev: u8,
+    pub left: u8,
+    pub left2: u8,
+    pub odd_regional: bool,
+    pub started: bool,
+    pub done: bool,
+}
+
+/// Initialize a `WordCursor` at the start of a text of byte length `text_len` (before WB1).
+#[total]
+pub fn word_cursor_new(text_len: usize) -> WordCursor
+    ensures {
+        (result.text_len ≡ text_len)
+        × (result.pos ≡ 0)
+        × (result.prev ≡ 30)
+        × (result.left ≡ 30)
+        × (result.left2 ≡ 30)
+        × (result.odd_regional ≡ false)
+        × (result.started ≡ false)
+        × (result.done ≡ false)
+    }
+{
+    WordCursor {
+        text_len,
+        pos: 0,
+        prev: 30,
+        left: 30,
+        left2: 30,
+        odd_regional: false,
+        started: false,
+        done: false,
+    }
+}
+
+/// Construct a `WordCursor` positioned at or after byte `offset` in `bytes`. If `offset` is
+/// past `bytes.len()`, returns a finished cursor at EOF; otherwise aligns `offset` forward to the
+/// next UTF-8 scalar boundary (or `bytes.len()`).
+#[total]
+pub fn word_cursor_from(
+    bytes: &[u8],
+    offset: usize,
+    prev: u8,
+    left: u8,
+    left2: u8,
+    odd_regional: bool,
+) -> WordCursor
+    ensures past_end {
+        specs.length bytes.now < offset
+          → (result.done ≡ true) × (result.pos ≡ specs.length bytes.now)
+            × (result.text_len ≡ specs.length bytes.now)
+            × (result.started ≡ true)
+    }
+    ensures in_bounds {
+        offset ≤ specs.length bytes.now
+          → (offset ≤ result.pos) × (result.pos ≤ specs.length bytes.now)
+            × (result.done ≡ false)
+            × (result.text_len ≡ specs.length bytes.now)
+    }
+    ensures boundary {
+        offset ≤ specs.length bytes.now
+          → ((result.pos ≡ specs.length bytes.now)
+             ⊎ ((b : ℕ) × (specs.get_elem? bytes.now result.pos ≡ Some b) × (specs.continuation b ≡ false)))
+    }
+    ensures minimal {
+        offset ≤ specs.length bytes.now
+          → (j : ℕ) → offset ≤ j → j < result.pos
+          → (b : ℕ) × (specs.get_elem? bytes.now j ≡ Some b) × (specs.continuation b ≡ true)
+    }
+    ensures aligned_state {
+        offset ≤ specs.length bytes.now
+          → (0 < result.pos → (result.started ≡ true) × (result.prev ≡ prev)
+               × (result.left ≡ left) × (result.left2 ≡ left2)
+               × (result.odd_regional ≡ odd_regional))
+    }
+    ensures zero_state {
+        offset ≤ specs.length bytes.now
+          → (result.pos ≡ 0 → (result.started ≡ false) × (result.prev ≡ 30)
+               × (result.left ≡ 30) × (result.left2 ≡ 30)
+               × (result.odd_regional ≡ false))
+    }
+{
+    if offset > bytes.len() {
+        return WordCursor {
+            text_len: bytes.len(),
+            pos: bytes.len(),
+            prev: 30,
+            left: 30,
+            left2: 30,
+            odd_regional: false,
+            started: true,
+            done: true,
+        };
+    }
+    let at = next_scalar_boundary(bytes, offset);
+    if at == 0 {
+        word_cursor_new(bytes.len())
+    } else {
+        WordCursor {
+            text_len: bytes.len(),
+            pos: at,
+            prev,
+            left,
+            left2,
+            odd_regional,
+            started: true,
+            done: false,
+        }
+    }
+}
+
+/// Perform the initial WB1 step of a `WordCursor`: emits boundary `0` and, if the text is
+/// non-empty, consumes the first scalar `(first_val, first_len)`.
+#[total]
+pub fn word_cursor_start_step(
+    c: WordCursor,
+    first_val: u8,
+    first_len: usize,
+) -> (WordCursor, usize)
+    requires {
+        (c.started ≡ false)
+        × (c.done ≡ false)
+        × (first_len ≤ c.text_len)
+        × (c.text_len ≡ 0 → first_len ≡ 0)
+        × (0 < c.text_len → (1 ≤ first_len) × (first_len ≤ 4))
+    }
+    ensures gb_wb1 { result.1 ≡ 0 }
+    ensures base {
+        (result.0.text_len ≡ c.text_len)
+        × (result.0.started ≡ true)
+        × (result.0.pos ≡ first_len)
+        × (result.0.pos ≤ result.0.text_len)
+    }
+    ensures empty {
+        c.text_len ≡ 0 → (result.0.done ≡ true) × (result.0.pos ≡ 0)
+    }
+    ensures nonempty {
+        0 < c.text_len
+          → (0 < result.0.pos)
+            × (result.0.done ≡ false)
+            × (result.0.prev ≡ specs.word_run_prev 30 [ first_val ])
+            × (result.0.left ≡ specs.word_run_left 30 30 [ first_val ])
+            × (result.0.left2 ≡ specs.word_run_left2 30 30 30 [ first_val ])
+            × (result.0.odd_regional ≡ specs.word_run_odd 30 30 false [ first_val ])
+    }
+{
+    if c.text_len == 0 {
+        (
+            WordCursor {
+                text_len: 0,
+                pos: 0,
+                prev: 30,
+                left: 30,
+                left2: 30,
+                odd_regional: false,
+                started: true,
+                done: true,
+            },
+            0,
+        )
+    } else {
+        let next_left = word_advance_left(30, 30, first_val);
+        let next_left2 = word_advance_left2(30, 30, 30, first_val);
+        let next_odd = word_advance_odd_ri(30, 30, false, first_val);
+        (
+            WordCursor {
+                text_len: c.text_len,
+                pos: first_len,
+                prev: first_val & 31,
+                left: next_left,
+                left2: next_left2,
+                odd_regional: next_odd,
+                started: true,
+                done: false,
+            },
+            0,
+        )
+    }
+}
+
+/// Whether the next step at `cur_val` needs a one-item lookahead: false whenever WB3-WB4 decide
+/// locally or when WB6, WB7b and WB12 do not consult `next_item`.
+#[total]
+pub fn word_cursor_needs_lookahead(c: WordCursor, cur_val: u8) -> bool
+    ensures {
+        result ≡ specs.word_needs_la_opt (specs.word_breaks_locally c.prev cur_val) c.left (specs.word_prop cur_val)
+    }
+{
+    match word_breaks_locally(c.prev, cur_val) {
+        Some(_) => false,
+        None => word_needs_lookahead(c.left, cur_val & 31),
+    }
+}
+
+/// Feed the next scalar `(cur_val, scalar_len)` with lookahead `next_item` to a started,
+/// unfinished `WordCursor`: strictly advances `pos` (decreasing termination measure
+/// `text_len - pos`), updates the 4-field UAX #29 word state, and emits `Some(c.pos)` iff a word
+/// break falls before `cur_val`.
+#[total]
+pub fn word_cursor_feed(
+    c: WordCursor,
+    cur_val: u8,
+    scalar_len: usize,
+    next_item: u8,
+) -> (WordCursor, Option<usize>)
+    requires {
+        (c.started ≡ true)
+        × (c.done ≡ false)
+        × (c.pos < c.text_len)
+        × (1 ≤ scalar_len)
+        × (scalar_len ≤ 4)
+        × (c.pos + scalar_len ≤ c.text_len)
+    }
+    ensures progress {
+        (c.pos < result.0.pos)
+        × (result.0.pos ≤ c.text_len)
+        × (c.text_len - result.0.pos < c.text_len - c.pos)
+        × (result.0.pos ≡ c.pos + scalar_len)
+    }
+    ensures emitted {
+        result.1 ≡ cond (specs.word_step_breaks_with c.prev c.left c.left2 c.odd_regional cur_val next_item) (Some c.pos) None
+    }
+    ensures state {
+        (result.0.text_len ≡ c.text_len)
+        × (result.0.started ≡ true)
+        × (result.0.done ≡ false)
+        × (result.0.prev ≡ specs.word_run_prev c.prev [ cur_val ])
+        × (result.0.left ≡ specs.word_run_left c.prev c.left [ cur_val ])
+        × (result.0.left2 ≡ specs.word_run_left2 c.prev c.left c.left2 [ cur_val ])
+        × (result.0.odd_regional ≡ specs.word_run_odd c.prev c.left c.odd_regional [ cur_val ])
+    }
+{
+    let prop = cur_val & 31;
+    let boundary = match word_breaks_locally(c.prev, cur_val) {
+        Some(answer) => answer,
+        None => word_breaks_context(c.left, c.left2, c.odd_regional, prop, next_item),
+    };
+    let next_left = word_advance_left(c.prev, c.left, cur_val);
+    let next_left2 = word_advance_left2(c.prev, c.left, c.left2, cur_val);
+    let next_odd = word_advance_odd_ri(c.prev, c.left, c.odd_regional, cur_val);
+    let next = WordCursor {
+        text_len: c.text_len,
+        pos: c.pos + scalar_len,
+        prev: prop,
+        left: next_left,
+        left2: next_left2,
+        odd_regional: next_odd,
+        started: true,
+        done: false,
+    };
+    let emitted = if boundary { Some(c.pos) } else { None };
+    (next, emitted)
+}
+
+/// Finish a `WordCursor` at EOF (WB2): emits `Some(text_len)` once and marks `done = true`;
+/// idempotent (`(c, None)`) once `done` is already `true`.
+#[total]
+pub fn word_cursor_eof(c: WordCursor) -> (WordCursor, Option<usize>)
+    requires { c.done ≡ false → (c.started ≡ true) × (c.pos ≡ c.text_len) }
+    ensures done_after { result.0.done ≡ true }
+    ensures idempotent { c.done ≡ true → (result.0 ≡ c) × (result.1 ≡ None) }
+    ensures wb2 {
+        c.done ≡ false
+          → (result.0.text_len ≡ c.text_len)
+            × (result.0.pos ≡ c.text_len)
+            × (result.0.started ≡ true)
+            × (result.0.done ≡ true)
+            × (result.1 ≡ Some c.text_len)
+    }
+{
+    if c.done {
+        (c, None)
+    } else {
+        (
+            WordCursor {
+                text_len: c.text_len,
+                pos: c.text_len,
+                prev: c.prev,
+                left: c.left,
+                left2: c.left2,
+                odd_regional: c.odd_regional,
+                started: true,
+                done: true,
+            },
+            Some(c.text_len),
+        )
+    }
+}
+
+/// Whole-text word boundary collector literally driving `WordCursor` from `new` through
+/// `start_step` (WB1), lazy `needs_lookahead` + `word_lookahead_from` + `feed` (for every
+/// subsequent scalar), and `eof` (WB2).
+#[total]
+pub fn collect_word_boundaries(
+    bytes: &[u8],
+    vals: &[u8],
+    lens: &[u8],
+) -> std::vec::Vec<usize>
+    requires {
+        (specs.length vals.now ≡ specs.length lens.now)
+        × specs.valid_scalar_lens lens.now
+        × (specs.sum_list lens.now ≡ specs.length bytes.now)
+        × specs.ValidUtf8ScalarStarts bytes.now lens.now
+    }
+    ensures empty { specs.length vals.now ≡ 0 → result ≡ [ 0 ] }
+    ensures wb1 { specs.get_elem? result 0 ≡ Some 0 }
+    ensures wb2 { specs.last_opt result ≡ Some (specs.length bytes.now) }
+    ensures increasing { specs.StrictlyIncreasing result }
+    ensures utf8 { specs.AllValidUtf8Boundaries bytes.now result }
+    ensures ref_eq { result ≡ specs.collect_word_ref (specs.length bytes.now) vals.now lens.now }
+    ensures spec { specs.WordBoundariesSpec bytes.now vals.now lens.now result }
+{
+    let mut out: std::vec::Vec<usize> = std::vec::Vec::new();
+    let c0 = word_cursor_new(bytes.len());
+    if vals.len() == 0 {
+        let (_c_done, b0) = word_cursor_start_step(c0, 0, 0);
+        out.push(b0);
+        let (_c_end, end_opt) = word_cursor_eof(_c_done);
+        if let Some(b) = end_opt {
+            out.push(b);
+        }
+        return out;
+    }
+    let (mut c, b0) = word_cursor_start_step(c0, vals[0], lens[0] as usize);
+    out.push(b0);
+    let mut i: usize = 1;
+    while i < vals.len() {
+        let cur = vals[i];
+        let next_item = if word_cursor_needs_lookahead(c, cur) {
+            word_lookahead_from(vals, i + 1)
+        } else {
+            31
+        };
+        let (next_c, emitted) = word_cursor_feed(c, cur, lens[i] as usize, next_item);
+        c = next_c;
+        if let Some(b) = emitted {
+            out.push(b);
+        }
+        i += 1;
+    }
+    let (_c_end, end_opt) = word_cursor_eof(c);
+    if let Some(b) = end_opt {
+        out.push(b);
+    }
+    out
+}
+
+// ---- Normalization and matching: table lookup, bounded emission, D115 blocking, Hangul ----
+
+/// Whether `bytes[start..start + query.len()]` is lexicographically `<= query`.
+#[total]
+pub fn lex_le_at(bytes: &[u8], start: usize, query: &[u8]) -> bool
+    requires { start + specs.length query.now ≤ specs.length bytes.now }
+    ensures true_iff { result ≡ true → specs.LexLeAt bytes.now start query.now }
+    ensures false_iff { result ≡ false → specs.LexLeAt bytes.now start query.now → ⊥ }
+{
+    let mut j: usize = 0;
+    while j < query.len() {
+        let b = bytes[start + j];
+        let q = query[j];
+        if b < q {
+            return true;
+        }
+        if b > q {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Binary search over fixed-width records (`width` bytes each, first `digits` bytes are the key),
+/// returning the byte offset of the last record whose key is `<= query`, or `None`.
+#[total]
+pub fn floor_record_start(bytes: &[u8], width: usize, digits: usize, query: &[u8]) -> Option<usize>
+    ensures aligned {
+        (s : ℕ) → result ≡ Some s
+          → (idx : ℕ) × (s ≡ idx * width) × (s + width ≤ specs.length bytes.now) × (0 < width)
+    }
+    ensures exact {
+        0 < width → digits ≤ width → specs.length query.now ≡ digits
+          → specs.SortedKeys bytes.now width digits
+          → specs.FloorSpec bytes.now width digits query.now result
+    }
+{
+    if width == 0 || digits > width || query.len() != digits || bytes.len() < width {
+        return None;
+    }
+    if !lex_le_at(bytes, 0, query) {
+        return None;
+    }
+    let mut low: usize = 1;
+    let mut high: usize = bytes.len() / width;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let start = mid * width;
+        if lex_le_at(bytes, start, query) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    Some((low - 1) * width)
+}
+
+/// Whether `cp` lies inside the inclusive range `[lo, hi]`.
+#[total]
+pub fn in_inclusive_range(cp: u32, lo: u32, hi: u32) -> bool
+    ensures { result ≡ specs.in_inclusive_range cp lo hi }
+{
+    cp >= lo && cp <= hi
+}
+
+/// Overflow-free budget check for the early output check: `ceil(decomposed / 4) <= max_output_bytes`,
+/// equivalent over unbounded natural numbers to `decomposed <= max_output_bytes * 4`.
+#[total]
+pub fn decomposed_fits_output_limit(decomposed: usize, max_output_bytes: usize) -> bool
+    ensures { result ≡ leb decomposed (max_output_bytes * 4) }
+{
+    let least = decomposed / 4 + if decomposed % 4 == 0 { 0 } else { 1 };
+    least <= max_output_bytes
+}
+
+/// Overflow-free expansion bound check for `MAX_SCALARS_PER_INPUT_BYTE = 6`:
+/// `ceil(decomposed / 6) <= input_bytes`, equivalent over unbounded natural numbers to
+/// `decomposed <= input_bytes * 6`.
+#[total]
+pub fn expansion_within_bound(input_bytes: usize, decomposed: usize) -> bool
+    ensures { result ≡ leb decomposed (input_bytes * 6) }
+{
+    let least = decomposed / 6 + if decomposed % 6 == 0 { 0 } else { 1 };
+    least <= input_bytes
+}
+
+/// Checked addition bounded by `limit`, returning `None` if `used + add > limit` (over `ℕ`, no overflow).
+#[total]
+pub fn bounded_add(used: usize, add: usize, limit: usize) -> Option<usize>
+    ensures { result ≡ cond (leb (used + add) limit) (Some (used + add)) None }
+{
+    if fits(used, add, limit) {
+        Some(used + add)
+    } else {
+        None
+    }
+}
+
+/// Sum of slice lengths bounded by `limit`, returning `None` immediately when a prefix exceeds `limit`.
+#[total]
+pub fn bounded_sum_lens(lens: &[usize], limit: usize) -> Option<usize>
+    ensures { result ≡ cond (leb (specs.sum_list lens.now) limit) (Some (specs.sum_list lens.now)) None }
+{
+    let mut total: usize = 0;
+    let mut i: usize = 0;
+    while i < lens.len() {
+        match bounded_add(total, lens[i], limit) {
+            Some(next) => total = next,
+            None => return None,
+        }
+        i += 1;
+    }
+    Some(total)
+}
+
+/// Append `chunk` to `out` if the resulting length stays within `limit`; otherwise leave `out`
+/// unchanged and return `false`.
+#[total]
+pub fn bounded_emit_bytes(out: &mut std::vec::Vec<u8>, chunk: &[u8], limit: usize) -> bool
+    requires { specs.length out.old ≤ limit }
+    ensures {
+        ((result ≡ true) × (out.new ≡ out.old ++ chunk.now) × (specs.length out.new ≤ limit))
+        ⊎ ((result ≡ false) × (out.new ≡ out.old))
+    }
+{
+    if fits(out.len(), chunk.len(), limit) {
+        out.extend_from_bytes(chunk);
+        true
+    } else {
+        false
+    }
+}
+
+/// UTF-8 encoded byte length of a Unicode scalar code point (1..=4).
+#[total]
+pub fn utf8_scalar_len(cp: u32) -> usize
+    ensures bounds { (1 ≤ result) × (result ≤ 4) }
+    ensures exact { result ≡ specs.utf8_len_spec cp }
+{
+    if cp <= 0x7F {
+        1
+    } else if cp <= 0x7FF {
+        2
+    } else if cp <= 0xFFFF {
+        3
+    } else {
+        4
+    }
+}
+
+/// UAX #15 D115 canonical composition blocking check: true when a preceding starter exists and
+/// either no non-starter has been kept since that starter (`last_ccc == 0`) or the current class
+/// is strictly greater than the last kept class.
+#[total]
+pub fn compose_can_try(has_starter: bool, last_ccc: u8, cur_ccc: u8) -> bool
+    ensures { result ≡ specs.compose_can_try has_starter last_ccc cur_ccc }
+{
+    has_starter && (last_ccc == 0 || last_ccc < cur_ccc)
+}
+
+/// Next `last_ccc` after attempting composition: unchanged when composed, else `cur_ccc`.
+#[total]
+pub fn compose_next_last(last_ccc: u8, cur_ccc: u8, composed: bool) -> u8
+    ensures { result ≡ specs.compose_next_last last_ccc cur_ccc composed }
+{
+    if composed {
+        last_ccc
+    } else {
+        cur_ccc
+    }
+}
+
+/// Arithmetic Hangul composition (L + V -> LV, LV + T -> LVT); `None` for all other pairs.
+#[total]
+pub fn hangul_compose(a: u32, b: u32) -> Option<u32>
+    ensures { result ≡ specs.hangul_compose_spec a b }
+{
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 {
+        Some(0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28)
+    } else if a >= 0xAC00 && a <= 0xD7A3 && (a - 0xAC00) % 28 == 0 && b >= 0x11A8 && b <= 0x11C2 {
+        Some(a + b - 0x11A7)
+    } else {
+        None
+    }
+}
+
+/// Number of jamo produced by decomposing a Hangul syllable (2 for LV, 3 for LVT, 1 otherwise).
+#[total]
+pub fn hangul_decomposed_len(cp: u32) -> usize
+    ensures { result ≡ specs.hangul_decomposed_len_spec cp }
+{
+    if cp >= 0xAC00 && cp <= 0xD7A3 {
+        if (cp - 0xAC00) % 28 == 0 {
+            2
+        } else {
+            3
+        }
+    } else {
+        1
+    }
+}
+
+/// Arithmetic Hangul decomposition into `(L, V, T)` with `T == 0` for LV syllables; `None`
+/// outside `U+AC00..=U+D7A3`.
+#[total]
+pub fn hangul_decompose(cp: u32) -> Option<(u32, u32, u32)>
+    ensures { result ≡ specs.hangul_decompose_spec cp }
+{
+    if cp >= 0xAC00 && cp <= 0xD7A3 {
+        let offset = cp - 0xAC00;
+        let l = 0x1100 + offset / 588;
+        let v = 0x1161 + (offset % 588) / 28;
+        let t = if offset % 28 == 0 {
+            0
+        } else {
+            0x11A7 + offset % 28
+        };
+        Some((l, v, t))
+    } else {
+        None
+    }
+}

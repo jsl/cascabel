@@ -1,0 +1,82 @@
+-- Proofs for crate `unicode_bounds`: the default tactic and module re-exports (15 modules total).
+-- Spec lemmas are in Lemmas.antt; the ten declarative proof modules are Conjunct.antt (GB9c),
+-- Pictographic.antt (GB11), Regional.antt (GB12/GB13), Grapheme.antt (GB3-GB999 ordered
+-- combinations), GraphemeCursor.antt (`GraphemeCursor` and `collect_grapheme_boundaries`),
+-- Word.antt (WB3-WB999, WB4, WB15/WB16, lookahead), WordCursor.antt (`WordCursor` and
+-- `collect_word_boundaries`), Lookup.antt (lex_le_at, floor_record_start, in_inclusive_range),
+-- Bounds.antt (bounded counting/emission/UTF-8 length), and Normalize.antt (UAX #15 D115
+-- blocking and Hangul roundtrip). Cursor primitives are in Cursor.antt, loop invariants in
+-- Invariants.antt, and hand-answered goals in Answers.antt.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod Conjunct
+pub mod Pictographic
+pub mod Regional
+pub mod Grapheme
+pub mod GraphemeCursor
+pub mod Cursor
+pub mod Word
+pub mod WordCursor
+pub mod Lookup
+pub mod Bounds
+pub mod Normalize
+pub mod Answers
+pub from Rattle.unicode_bounds.crate.proofs.Answers use
+    bounded_sum_lens-loop-i-preserved,
+    bounded_sum_lens-returns-in-None,
+    collect_grapheme_boundaries-grapheme_cursor_feed-next_c-requires,
+    collect_grapheme_boundaries-loop-i-preserved,
+    collect_grapheme_boundaries-returns-clause-gb1,
+    collect_grapheme_boundaries-returns-clause-gb2,
+    collect_grapheme_boundaries-returns-clause-increasing,
+    collect_grapheme_boundaries-returns-clause-ref_eq,
+    collect_grapheme_boundaries-returns-clause-spec,
+    collect_grapheme_boundaries-returns-clause-utf8,
+    collect_word_boundaries-loop-i-preserved,
+    collect_word_boundaries-returns-clause-increasing,
+    collect_word_boundaries-returns-clause-ref_eq,
+    collect_word_boundaries-returns-clause-spec,
+    collect_word_boundaries-returns-clause-utf8,
+    collect_word_boundaries-returns-clause-wb1,
+    collect_word_boundaries-returns-clause-wb2,
+    collect_word_boundaries-word_cursor_feed-next_c-requires,
+    conjunct_joins_after-returns-clause-decides,
+    continues-returns,
+    first_grapheme_break_offset-loop-i-preserved,
+    first_grapheme_break_offset-overflow_add-at,
+    first_grapheme_break_offset-returns-then-not-joined-clause-exact,
+    first_word_break_offset-loop-i-preserved,
+    first_word_break_offset-overflow_add-at,
+    first_word_break_offset-returns-then-breaks-clause-exact,
+    grapheme_joins_after-returns-clause-decides,
+    pictographic_joins_after-returns-clause-decides,
+    regional_joins_after-returns-clause-decides,
+    scalar_start-returns-clause-exact,
+    word_lookahead-returns-clause-decides,
+    word_lookahead-returns-then-not-word_is_ignorable-clause-decides,
+    word_lookahead_from-loop-j-preserved,
+    word_lookahead_from-returns-then-not-word_is_ignorable-clause-runs,
+    word_ri_joins_after-returns-clause-decides
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use ◌≡◌
+from native.Bits use bit_and-two-pow-sub-one
+
+pub mask-15 : (n : ℕ) → bit_and n 15 ≡ n % 16
+mask-15 n = bit_and-two-pow-sub-one 4 n
+
+pub mask-31 : (n : ℕ) → bit_and n 31 ≡ n % 32
+mask-31 n = bit_and-two-pow-sub-one 5 n
+
+pub mask-3 : (n : ℕ) → bit_and n 3 ≡ n % 4
+mask-3 n = bit_and-two-pow-sub-one 2 n
+
+pub mask-1 : (n : ℕ) → bit_and n 1 ≡ n % 2
+mask-1 n = bit_and-two-pow-sub-one 1 n
+
+pub ruleset default_tactic = (auto, mask-15, mask-31, mask-3, mask-1)

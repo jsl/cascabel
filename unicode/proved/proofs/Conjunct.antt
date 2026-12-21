@@ -1,0 +1,162 @@
+-- GB9c: running the transition over a sequence decides the declarative rule.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], eqb, false, true, ℕ, ◌&&◌, ◌||◌, ◌≡◌, ◌++◌, ◌∷◌, ◌↔◌, ◌⊎◌, inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    EndsLinkerExtend, GB9c, conjunct_joins, conjunct_run, conjunct_step, every_extend
+from std.Bool use false≢true
+from std.List use head-eq_of_cons-eq, nil≢cons, tail-eq_of_cons-eq
+from std.Path use ap, subst, sym
+
+-- Facts about one step and about `&&`.
+pub step-true : (s : Bool) (v : ℕ) → conjunct_step s v ≡ true → (v ≡ 1) ⊎ ((eqb v 3 ≡ true) × (s ≡ true))
+step-true s v h = grind
+
+pub step-linker : (s : Bool) (v : ℕ) → v ≡ 1 → conjunct_step s v ≡ true
+step-linker s v h = grind
+
+pub step-extend : (s : Bool) (v : ℕ) → s ≡ true → eqb v 3 ≡ true → conjunct_step s v ≡ true
+step-extend s v hs h = grind
+
+pub and-true : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+and-true a b ha hb = grind
+
+pub left-true : (a b : Bool) → (a && b) ≡ true → a ≡ true
+left-true a b h = grind
+
+pub right-true : (a b : Bool) → (a && b) ≡ true → b ≡ true
+right-true a b h = grind
+
+pub consonant-of : (s : Bool) (c : ℕ) → conjunct_joins s c ≡ true → c ≡ 2
+consonant-of s c h = grind
+
+pub consonant-is : (c : ℕ) → c ≡ 2 → eqb c 2 ≡ true
+consonant-is c h = grind
+
+-- Nothing before the start of the text ends with a Linker.
+pub ends-nil : EndsLinkerExtend [] → ⊥
+ends-nil ([], ext, e, h) = nil≢cons e
+ends-nil (p ∷ pre, ext, e, h) = nil≢cons e
+
+-- One more value in front: the description holds of `v ∷ xs` exactly when it holds of `xs`, or
+-- `v` is the Linker and all of `xs` is Extend.
+pub ends-cons : (v : ℕ) (xs : List ℕ) →
+    EndsLinkerExtend (v ∷ xs) ↔ (EndsLinkerExtend xs ⊎ ((v ≡ 1) × (every_extend xs ≡ true)))
+ends-cons v xs = (to, from)
+  where
+    to : EndsLinkerExtend (v ∷ xs) → EndsLinkerExtend xs ⊎ ((v ≡ 1) × (every_extend xs ≡ true))
+    to ([], ext, e, h) = inr (head-eq_of_cons-eq e, subst (λ l. every_extend l ≡ true) (sym (tail-eq_of_cons-eq e)) h)
+    to (p ∷ pre, ext, e, h) = inl (pre, ext, tail-eq_of_cons-eq e, h)
+    from : EndsLinkerExtend xs ⊎ ((v ≡ 1) × (every_extend xs ≡ true)) → EndsLinkerExtend (v ∷ xs)
+    from (inl (pre, ext, e, h)) = (v ∷ pre, ext, ap (λ l. v ∷ l) e, h)
+    from (inr (p, h)) = ([], xs, ap (λ x. x ∷ xs) p, h)
+
+-- The induction step: the invariant for `s` and `v ∷ vs` follows from the invariant for the next
+-- state `conjunct_step s v` and `vs`.
+pub run-step : (s : Bool) (v : ℕ) (vs : List ℕ) →
+    ((conjunct_run (conjunct_step s v) vs ≡ true) ↔
+      (EndsLinkerExtend vs ⊎ ((conjunct_step s v ≡ true) × (every_extend vs ≡ true)))) →
+    (conjunct_run s (v ∷ vs) ≡ true) ↔
+      (EndsLinkerExtend (v ∷ vs) ⊎ ((s ≡ true) × (every_extend (v ∷ vs) ≡ true)))
+run-step s v vs ih = (to, from)
+  where
+    ec : EndsLinkerExtend (v ∷ vs) ↔ (EndsLinkerExtend vs ⊎ ((v ≡ 1) × (every_extend vs ≡ true)))
+    ec = ends-cons v vs
+    to : conjunct_run (conjunct_step s v) vs ≡ true →
+        EndsLinkerExtend (v ∷ vs) ⊎ ((s ≡ true) × (every_extend (v ∷ vs) ≡ true))
+    to h = after (ih.0 h)
+      where
+        after : EndsLinkerExtend vs ⊎ ((conjunct_step s v ≡ true) × (every_extend vs ≡ true)) →
+            EndsLinkerExtend (v ∷ vs) ⊎ ((s ≡ true) × (every_extend (v ∷ vs) ≡ true))
+        after (inl d) = inl (ec.1 (inl d))
+        after (inr (hs, he)) = which (step-true s v hs)
+          where
+            which : (v ≡ 1) ⊎ ((eqb v 3 ≡ true) × (s ≡ true)) →
+                EndsLinkerExtend (v ∷ vs) ⊎ ((s ≡ true) × (every_extend (v ∷ vs) ≡ true))
+            which (inl p) = inl (ec.1 (inr (p, he)))
+            which (inr (h3, hs')) = inr (hs', and-true (eqb v 3) (every_extend vs) h3 he)
+    from : EndsLinkerExtend (v ∷ vs) ⊎ ((s ≡ true) × (every_extend (v ∷ vs) ≡ true)) →
+        conjunct_run (conjunct_step s v) vs ≡ true
+    from (inl d) = which (ec.0 d)
+      where
+        which : EndsLinkerExtend vs ⊎ ((v ≡ 1) × (every_extend vs ≡ true)) →
+            conjunct_run (conjunct_step s v) vs ≡ true
+        which (inl d') = ih.1 (inl d')
+        which (inr (p, he)) = ih.1 (inr (step-linker s v p, he))
+    from (inr (hs, he)) = ih.1 (inr (step-extend s v hs (left-true (eqb v 3) (every_extend vs) he),
+        right-true (eqb v 3) (every_extend vs) he))
+
+-- The state invariant, by induction over the sequence: running the transition from state `s`
+-- over `xs` ends in true exactly when `xs` ends with Linker Extend*, or `s` is true and every
+-- value of `xs` is Extend.
+pub run-iff : (s : Bool) (xs : List ℕ) →
+    (conjunct_run s xs ≡ true) ↔ (EndsLinkerExtend xs ⊎ ((s ≡ true) × (every_extend xs ≡ true)))
+run-iff s [] = (λ h. inr (h, refl), back)
+  where
+    back : EndsLinkerExtend [] ⊎ ((s ≡ true) × (true ≡ true)) → s ≡ true
+    back (inl d) = absurd (ends-nil d)
+    back (inr (h, _)) = h
+run-iff s (v ∷ vs) = run-step s v vs (run-iff (conjunct_step s v) vs)
+
+-- The theorem: from the start state, the transition decides GB9c exactly. The state after the
+-- values `xs` (from the start of the text) joins the next value `c` if and only if `c` is
+-- InCB=Consonant and `xs` is some values, one InCB=Linker, then only InCB=Extend values.
+pub gb9c-decided : (xs : List ℕ) (c : ℕ) → (conjunct_joins (conjunct_run false xs) c ≡ true) ↔ GB9c xs c
+gb9c-decided xs c = (to, from)
+  where
+    r : (conjunct_run false xs ≡ true) ↔ (EndsLinkerExtend xs ⊎ ((false ≡ true) × (every_extend xs ≡ true)))
+    r = run-iff false xs
+    ends : EndsLinkerExtend xs ⊎ ((false ≡ true) × (every_extend xs ≡ true)) → EndsLinkerExtend xs
+    ends (inl d) = d
+    ends (inr (f, _)) = absurd (false≢true f)
+    to : conjunct_joins (conjunct_run false xs) c ≡ true → GB9c xs c
+    to h = (consonant-of (conjunct_run false xs) c h, ends (r.0 (left-true (conjunct_run false xs) (eqb c 2) h)))
+    from : GB9c xs c → conjunct_joins (conjunct_run false xs) c ≡ true
+    from (pc, d) = and-true (conjunct_run false xs) (eqb c 2) (r.1 (inl d)) (consonant-is c pc)
+
+-- ---- Concrete witnesses (closed facts the build checks) ----
+-- Codes: 1 Linker, 2 Consonant, 3 Extend, 0 None (any other scalar).
+
+-- GB9c joins: Consonant Linker × Consonant (for example U+0915 U+094D × U+0937).
+pub joins-consonant-linker : GB9c [ 2, 1 ] 2
+joins-consonant-linker = (refl, ([ 2 ], [], refl, refl))
+
+-- Extend values before and after the Linker: Consonant Extend Linker Extend Extend × Consonant.
+pub joins-across-extend : GB9c [ 2, 3, 1, 3, 3 ] 2
+joins-across-extend = (refl, ([ 2, 3 ], [ 3, 3 ], refl, refl))
+
+-- Revision 49 needs no Consonant before the Linker: Linker × Consonant at the start of the text.
+pub joins-linker-first : GB9c [ 1 ] 2
+joins-linker-first = (refl, ([], [], refl, refl))
+
+-- The transition run agrees on the same sequences (computed by the checker).
+pub run-joins-consonant-linker : conjunct_joins (conjunct_run false [ 2, 1 ]) 2 ≡ true
+run-joins-consonant-linker = refl
+
+pub run-joins-across-extend : conjunct_joins (conjunct_run false [ 2, 3, 1, 3, 3 ]) 2 ≡ true
+run-joins-across-extend = refl
+
+-- GB9c does not join: no Linker (Consonant Extend × Consonant).
+pub no-linker : GB9c [ 2, 3 ] 2 → ⊥
+no-linker g = false≢true ((gb9c-decided [ 2, 3 ] 2).1 g)
+
+-- A value that is not InCB=Extend between the Linker and the position (Consonant Linker None).
+pub no-other-between : GB9c [ 2, 1, 0 ] 2 → ⊥
+no-other-between g = false≢true ((gb9c-decided [ 2, 1, 0 ] 2).1 g)
+
+-- A Consonant between the Linker and the position ends the conjunct (Consonant Linker Consonant).
+pub no-consonant-between : GB9c [ 2, 1, 2 ] 2 → ⊥
+no-consonant-between g = false≢true ((gb9c-decided [ 2, 1, 2 ] 2).1 g)
+
+-- A Linker without a following Consonant: the next value is None, or Extend.
+pub no-consonant-next : GB9c [ 2, 1 ] 0 → ⊥
+no-consonant-next g = false≢true ((gb9c-decided [ 2, 1 ] 0).1 g)
+
+pub no-extend-next : GB9c [ 2, 1 ] 3 → ⊥
+no-extend-next g = false≢true ((gb9c-decided [ 2, 1 ] 3).1 g)
+
+-- Nothing before the position: the start of the text.
+pub no-start : GB9c [] 2 → ⊥
+no-start g = false≢true ((gb9c-decided [] 2).1 g)

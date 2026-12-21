@@ -1,0 +1,38 @@
+-- Lemmas on the spec. Checked by `bazel build //unicode/proved:unicode_bounds`.
+-- No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, leb, ltb, true, ℕ, ◌&&◌, ◌||◌, ◌≡◌, ◌+◌, ◌-◌, refl
+from Rattle.unicode_bounds.specs use ascii_digit, continuation, is_control, pair_joins, run_digit
+
+-- An ASCII digit's value is below ten.
+pub ascii-digit-below-ten : (c v : ℕ) → ascii_digit c ≡ Some v → ltb v 10 ≡ true
+ascii-digit-below-ten c v h = grind
+
+-- A run digit is below ten.
+pub run-digit-below-ten : (cp z v : ℕ) → run_digit cp z ≡ Some v → ltb v 10 ≡ true
+run-digit-below-ten cp z v h = grind
+
+-- The ASCII digits are the run whose zero is 48.
+pub ascii-is-run-48 : (c : ℕ) → ascii_digit c ≡ run_digit c 48
+ascii-is-run-48 c = grind
+
+-- GB4/GB5 take precedence: the only pair that joins across a control is CR LF (GB3).
+pub control-joins-only-crlf : (p c : ℕ) → is_control p ≡ true → pair_joins p c ≡ true → (p ≡ 1) × (c ≡ 2)
+control-joins-only-crlf p c hp h = grind
+
+pub joins-control-only-crlf : (p c : ℕ) → is_control c ≡ true → pair_joins p c ≡ true → (p ≡ 1) × (c ≡ 2)
+joins-control-only-crlf p c hc h = grind
+
+-- GB9, GB9a: after anything but a control, Extend, ZWJ and SpacingMark always join.
+pub extend-joins : (p c : ℕ) → is_control p ≡ false → (eqb c 4 || eqb c 5 || eqb c 8) ≡ true → pair_joins p c ≡ true
+extend-joins p c hp hc = grind
+
+-- GB9b: Prepend joins anything but a control.
+pub prepend-joins : (c : ℕ) → is_control c ≡ false → pair_joins 7 c ≡ true
+prepend-joins c hc = grind
+
+-- A continuation byte is never ASCII.
+pub continuation-not-ascii : (b : ℕ) → continuation b ≡ true → ltb b 128 ≡ false
+continuation-not-ascii b h = grind

@@ -1,0 +1,207 @@
+-- GB11: running the transition over a sequence decides the declarative rule.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], eqb, false, leb, true, ℕ, ◌&&◌, ◌||◌, ◌≡◌, ◌++◌, ◌∷◌, ◌↔◌, ◌⊎◌, inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    EndsPictographicZwj, ExtendZwj, GB11, every_gcb_extend, is_pictographic, pictographic_joins,
+    pictographic_run, pictographic_step
+from std.Bool use false≢true
+from std.List use cons≢nil, head-eq_of_cons-eq, nil≢cons, tail-eq_of_cons-eq
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Facts about one step.
+pub step-one : (s v : ℕ) → pictographic_step s v ≡ 1 → (is_pictographic v ≡ true) ⊎ ((v ≡ 4) × (s ≡ 1))
+step-one s v h = grind
+
+pub step-one-pict : (s v : ℕ) → is_pictographic v ≡ true → pictographic_step s v ≡ 1
+step-one-pict s v h = grind
+
+pub step-one-extend : (s v : ℕ) → v ≡ 4 → s ≡ 1 → pictographic_step s v ≡ 1
+step-one-extend s v h hs = grind
+
+pub step-two : (s v : ℕ) → pictographic_step s v ≡ 2 → (v ≡ 5) × (s ≡ 1)
+step-two s v h = grind
+
+pub step-two-zwj : (s v : ℕ) → v ≡ 5 → s ≡ 1 → pictographic_step s v ≡ 2
+step-two-zwj s v h hs = grind
+
+pub extend-head : (x : ℕ) (xs : List ℕ) → every_gcb_extend (x ∷ xs) ≡ true → (x ≡ 4) × (every_gcb_extend xs ≡ true)
+extend-head x xs h = grind
+
+pub extend-cons : (x : ℕ) (xs : List ℕ) → x ≡ 4 → every_gcb_extend xs ≡ true → every_gcb_extend (x ∷ xs) ≡ true
+extend-cons x xs h he = grind
+
+pub two-of : (s c : ℕ) → pictographic_joins s c ≡ true → (is_pictographic c ≡ true) × (s ≡ 2)
+two-of s c h = grind
+
+pub joins-of : (s c : ℕ) → is_pictographic c ≡ true → s ≡ 2 → pictographic_joins s c ≡ true
+joins-of s c h hs = grind
+
+-- Extend* ZWJ is never empty.
+pub extend-zwj-nil : ExtendZwj [] → ⊥
+extend-zwj-nil ([], e, h) = nil≢cons e
+extend-zwj-nil (x ∷ ext, e, h) = nil≢cons e
+
+pub ends-nil : EndsPictographicZwj [] → ⊥
+ends-nil ([], e, rest, q, hp, z) = nil≢cons q
+ends-nil (p ∷ pre, e, rest, q, hp, z) = nil≢cons q
+
+-- One more item in front of Extend* ZWJ.
+pub extend-zwj-cons : (v : ℕ) (vs : List ℕ) →
+    ExtendZwj (v ∷ vs) ↔ (((v ≡ 5) × (vs ≡ [])) ⊎ ((v ≡ 4) × ExtendZwj vs))
+extend-zwj-cons v vs = (to, from)
+  where
+    to : ExtendZwj (v ∷ vs) → ((v ≡ 5) × (vs ≡ [])) ⊎ ((v ≡ 4) × ExtendZwj vs)
+    to ([], e, h) = inl (head-eq_of_cons-eq e, tail-eq_of_cons-eq e)
+    to (x ∷ ext, e, h) =
+        inr (head-eq_of_cons-eq e ∙ (extend-head x ext h).0, (ext, tail-eq_of_cons-eq e, (extend-head x ext h).1))
+    from : ((v ≡ 5) × (vs ≡ [])) ⊎ ((v ≡ 4) × ExtendZwj vs) → ExtendZwj (v ∷ vs)
+    from (inl (p, q)) = ([], λ i. p i ∷ q i, refl)
+    from (inr (p, (ext, e, h))) = (v ∷ ext, ap (λ l. v ∷ l) e, extend-cons v ext p h)
+
+-- One more item in front: `.* ExtPict Extend* ZWJ` holds of `v ∷ vs` exactly when it holds of
+-- `vs`, or `v` is ExtPict and `vs` is Extend* ZWJ.
+pub ends-cons : (v : ℕ) (vs : List ℕ) →
+    EndsPictographicZwj (v ∷ vs) ↔ (EndsPictographicZwj vs ⊎ ((is_pictographic v ≡ true) × ExtendZwj vs))
+ends-cons v vs = (to, from)
+  where
+    to : EndsPictographicZwj (v ∷ vs) → EndsPictographicZwj vs ⊎ ((is_pictographic v ≡ true) × ExtendZwj vs)
+    to ([], e, rest, q, hp, z) =
+        inr (subst (λ x. is_pictographic x ≡ true) (sym (head-eq_of_cons-eq q)) hp,
+          subst ExtendZwj (sym (tail-eq_of_cons-eq q)) z)
+    to (p ∷ pre, e, rest, q, hp, z) = inl (pre, e, rest, tail-eq_of_cons-eq q, hp, z)
+    from : EndsPictographicZwj vs ⊎ ((is_pictographic v ≡ true) × ExtendZwj vs) → EndsPictographicZwj (v ∷ vs)
+    from (inl (pre, e, rest, q, hp, z)) = (v ∷ pre, e, rest, ap (λ l. v ∷ l) q, hp, z)
+    from (inr (hp, z)) = ([], v, vs, refl, hp, z)
+
+-- The induction step of the invariant below.
+pub run-step : (s v : ℕ) (vs : List ℕ) →
+    ((pictographic_run (pictographic_step s v) vs ≡ 2) ↔
+      (EndsPictographicZwj vs ⊎ ((pictographic_step s v ≡ 1) × ExtendZwj vs) ⊎
+        ((pictographic_step s v ≡ 2) × (vs ≡ [])))) →
+    (pictographic_run s (v ∷ vs) ≡ 2) ↔
+      (EndsPictographicZwj (v ∷ vs) ⊎ ((s ≡ 1) × ExtendZwj (v ∷ vs)) ⊎ ((s ≡ 2) × (v ∷ vs ≡ [])))
+run-step s v vs ih = (to, from)
+  where
+    ec : EndsPictographicZwj (v ∷ vs) ↔ (EndsPictographicZwj vs ⊎ ((is_pictographic v ≡ true) × ExtendZwj vs))
+    ec = ends-cons v vs
+    zc : ExtendZwj (v ∷ vs) ↔ (((v ≡ 5) × (vs ≡ [])) ⊎ ((v ≡ 4) × ExtendZwj vs))
+    zc = extend-zwj-cons v vs
+    to : pictographic_run (pictographic_step s v) vs ≡ 2 →
+        EndsPictographicZwj (v ∷ vs) ⊎ ((s ≡ 1) × ExtendZwj (v ∷ vs)) ⊎ ((s ≡ 2) × (v ∷ vs ≡ []))
+    to h = after (ih.0 h)
+      where
+        after : EndsPictographicZwj vs ⊎ ((pictographic_step s v ≡ 1) × ExtendZwj vs) ⊎
+                ((pictographic_step s v ≡ 2) × (vs ≡ [])) →
+            EndsPictographicZwj (v ∷ vs) ⊎ ((s ≡ 1) × ExtendZwj (v ∷ vs)) ⊎ ((s ≡ 2) × (v ∷ vs ≡ []))
+        after (inl d) = inl (ec.1 (inl d))
+        after (inr (inl (h1, z))) = which (step-one s v h1)
+          where
+            which : (is_pictographic v ≡ true) ⊎ ((v ≡ 4) × (s ≡ 1)) →
+                EndsPictographicZwj (v ∷ vs) ⊎ ((s ≡ 1) × ExtendZwj (v ∷ vs)) ⊎ ((s ≡ 2) × (v ∷ vs ≡ []))
+            which (inl hp) = inl (ec.1 (inr (hp, z)))
+            which (inr (v4, s1)) = inr (inl (s1, zc.1 (inr (v4, z))))
+        after (inr (inr (h2, n))) = inr (inl ((step-two s v h2).1, zc.1 (inl ((step-two s v h2).0, n))))
+    from : EndsPictographicZwj (v ∷ vs) ⊎ ((s ≡ 1) × ExtendZwj (v ∷ vs)) ⊎ ((s ≡ 2) × (v ∷ vs ≡ [])) →
+        pictographic_run (pictographic_step s v) vs ≡ 2
+    from (inl d) = which (ec.0 d)
+      where
+        which : EndsPictographicZwj vs ⊎ ((is_pictographic v ≡ true) × ExtendZwj vs) →
+            pictographic_run (pictographic_step s v) vs ≡ 2
+        which (inl d') = ih.1 (inl d')
+        which (inr (hp, z)) = ih.1 (inr (inl (step-one-pict s v hp, z)))
+    from (inr (inl (s1, z'))) = which (zc.0 z')
+      where
+        which : ((v ≡ 5) × (vs ≡ [])) ⊎ ((v ≡ 4) × ExtendZwj vs) → pictographic_run (pictographic_step s v) vs ≡ 2
+        which (inl (v5, n)) = ih.1 (inr (inr (step-two-zwj s v v5 s1, n)))
+        which (inr (v4, z)) = ih.1 (inr (inl (step-one-extend s v v4 s1, z)))
+    from (inr (inr (s2, e))) = absurd (cons≢nil e)
+
+-- The state invariant, by induction over the sequence: running the transition from state `s`
+-- over `xs` ends in state 2 exactly when `xs` ends with ExtPict Extend* ZWJ, or `s` is 1 and `xs`
+-- is Extend* ZWJ, or `s` is 2 and `xs` is empty.
+pub run-iff : (s : ℕ) (xs : List ℕ) →
+    (pictographic_run s xs ≡ 2) ↔
+      (EndsPictographicZwj xs ⊎ ((s ≡ 1) × ExtendZwj xs) ⊎ ((s ≡ 2) × (xs ≡ [])))
+run-iff s [] = (λ h. inr (inr (h, refl)), back)
+  where
+    back : EndsPictographicZwj [] ⊎ ((s ≡ 1) × ExtendZwj []) ⊎ ((s ≡ 2) × ◌≡◌ {A = List ℕ} [] []) → s ≡ 2
+    back (inl d) = absurd (ends-nil d)
+    back (inr (inl (_, z))) = absurd (extend-zwj-nil z)
+    back (inr (inr (h, _))) = h
+run-iff s (v ∷ vs) = run-step s v vs (run-iff (pictographic_step s v) vs)
+
+pub zero-not-one : ◌≡◌ {A = ℕ} 0 1 → ⊥
+zero-not-one h = grind
+
+pub zero-not-two : ◌≡◌ {A = ℕ} 0 2 → ⊥
+zero-not-two h = grind
+
+-- The theorem: from the start state 0, the transition decides GB11 exactly. The state after the
+-- items `xs` joins the next item `c` if and only if `c` is Extended_Pictographic and `xs` is some
+-- items, one Extended_Pictographic item, Extend items, then one ZWJ.
+pub gb11-decided : (xs : List ℕ) (c : ℕ) → (pictographic_joins (pictographic_run 0 xs) c ≡ true) ↔ GB11 xs c
+gb11-decided xs c = (to, from)
+  where
+    r : (pictographic_run 0 xs ≡ 2) ↔ (EndsPictographicZwj xs ⊎ ((◌≡◌ {A = ℕ} 0 1) × ExtendZwj xs) ⊎ ((◌≡◌ {A = ℕ} 0 2) × (xs ≡ [])))
+    r = run-iff 0 xs
+    ends : EndsPictographicZwj xs ⊎ ((◌≡◌ {A = ℕ} 0 1) × ExtendZwj xs) ⊎ ((◌≡◌ {A = ℕ} 0 2) × (xs ≡ [])) → EndsPictographicZwj xs
+    ends (inl d) = d
+    ends (inr (inl (f, _))) = absurd (zero-not-one f)
+    ends (inr (inr (f, _))) = absurd (zero-not-two f)
+    to : pictographic_joins (pictographic_run 0 xs) c ≡ true → GB11 xs c
+    to h = ((two-of (pictographic_run 0 xs) c h).0, ends (r.0 (two-of (pictographic_run 0 xs) c h).1))
+    from : GB11 xs c → pictographic_joins (pictographic_run 0 xs) c ≡ true
+    from (hp, d) = joins-of (pictographic_run 0 xs) c hp (r.1 (inl d))
+
+-- ---- Concrete witnesses (closed facts the build checks) ----
+-- Items: 16 Extended_Pictographic, 4 Extend, 5 ZWJ, 0 Other.
+
+-- GB11 joins: ExtPict ZWJ × ExtPict (for example U+1F468 U+200D × U+1F469).
+pub joins-pict-zwj : GB11 [ 16, 5 ] 16
+joins-pict-zwj = (refl, ([], 16, [ 5 ], refl, refl, ([], refl, refl)))
+
+-- Extend items between: Other ExtPict Extend Extend ZWJ × ExtPict.
+pub joins-across-extend : GB11 [ 0, 16, 4, 4, 5 ] 16
+joins-across-extend = (refl, ([ 0 ], 16, [ 4, 4, 5 ], refl, refl, ([ 4, 4 ], refl, refl)))
+
+-- A chain: ExtPict ZWJ ExtPict ZWJ × ExtPict.
+pub joins-chain : GB11 [ 16, 5, 16, 5 ] 16
+joins-chain = (refl, ([ 16, 5 ], 16, [ 5 ], refl, refl, ([], refl, refl)))
+
+-- The transition run agrees (computed by the checker).
+pub run-joins-pict-zwj : pictographic_joins (pictographic_run 0 [ 16, 5 ]) 16 ≡ true
+run-joins-pict-zwj = refl
+
+pub run-joins-across-extend : pictographic_joins (pictographic_run 0 [ 0, 16, 4, 4, 5 ]) 16 ≡ true
+run-joins-across-extend = refl
+
+-- GB11 does not join: no ZWJ (ExtPict Extend × ExtPict).
+pub no-zwj : GB11 [ 16, 4 ] 16 → ⊥
+no-zwj g = false≢true ((gb11-decided [ 16, 4 ] 16).1 g)
+
+-- A chain started by an Extend item, not an ExtPict one (Extend ZWJ × ExtPict).
+pub no-start-by-extend : GB11 [ 4, 5 ] 16 → ⊥
+no-start-by-extend g = false≢true ((gb11-decided [ 4, 5 ] 16).1 g)
+
+-- ZWJ after an Other item (Other ZWJ × ExtPict).
+pub no-pict-before : GB11 [ 0, 5 ] 16 → ⊥
+no-pict-before g = false≢true ((gb11-decided [ 0, 5 ] 16).1 g)
+
+-- An item that is not Extend between ExtPict and ZWJ (ExtPict Other ZWJ × ExtPict).
+pub no-other-between : GB11 [ 16, 0, 5 ] 16 → ⊥
+no-other-between g = false≢true ((gb11-decided [ 16, 0, 5 ] 16).1 g)
+
+-- Extend after the ZWJ (ExtPict ZWJ Extend × ExtPict).
+pub no-extend-after-zwj : GB11 [ 16, 5, 4 ] 16 → ⊥
+no-extend-after-zwj g = false≢true ((gb11-decided [ 16, 5, 4 ] 16).1 g)
+
+-- The next item is not ExtPict (ExtPict ZWJ × Other).
+pub no-pict-next : GB11 [ 16, 5 ] 0 → ⊥
+no-pict-next g = false≢true ((gb11-decided [ 16, 5 ] 0).1 g)
+
+-- Nothing before the position.
+pub no-start : GB11 [] 16 → ⊥
+no-start g = false≢true ((gb11-decided [] 16).1 g)

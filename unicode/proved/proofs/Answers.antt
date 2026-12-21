@@ -1,0 +1,765 @@
+-- Goals of src/lib.rt answered by hand (the default tactic answers the others).
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Rattle.unicode_bounds.crate.needs use
+    bounded_sum_lens-loop-i-preserved-goal,
+    bounded_sum_lens-returns-in-None-goal,
+    collect_grapheme_boundaries-grapheme_cursor_feed-next_c-requires-goal,
+    collect_grapheme_boundaries-loop-i-preserved-goal,
+    collect_grapheme_boundaries-returns-clause-gb1-goal,
+    collect_grapheme_boundaries-returns-clause-gb2-goal,
+    collect_grapheme_boundaries-returns-clause-increasing-goal,
+    collect_grapheme_boundaries-returns-clause-ref_eq-goal,
+    collect_grapheme_boundaries-returns-clause-spec-goal,
+    collect_grapheme_boundaries-returns-clause-utf8-goal,
+    collect_word_boundaries-word_cursor_feed-next_c-requires-goal,
+    collect_word_boundaries-loop-i-preserved-goal,
+    collect_word_boundaries-returns-clause-wb1-goal,
+    collect_word_boundaries-returns-clause-wb2-goal,
+    collect_word_boundaries-returns-clause-increasing-goal,
+    collect_word_boundaries-returns-clause-ref_eq-goal,
+    collect_word_boundaries-returns-clause-spec-goal,
+    collect_word_boundaries-returns-clause-utf8-goal,
+    conjunct_joins_after-returns-clause-decides-goal,
+    continues-returns-goal,
+    first_grapheme_break_offset-loop-i-preserved-goal,
+    first_grapheme_break_offset-overflow_add-at-goal,
+    first_grapheme_break_offset-returns-then-not-joined-clause-exact-goal,
+    first_word_break_offset-loop-i-preserved-goal,
+    first_word_break_offset-overflow_add-at-goal,
+    first_word_break_offset-returns-then-breaks-clause-exact-goal,
+    grapheme_joins_after-returns-clause-decides-goal,
+    pictographic_joins_after-returns-clause-decides-goal,
+    regional_joins_after-returns-clause-decides-goal,
+    scalar_start-returns-clause-exact-goal,
+    word_lookahead-returns-clause-decides-goal,
+    word_lookahead-returns-then-not-word_is_ignorable-clause-decides-goal,
+    word_lookahead_from-loop-j-preserved-goal,
+    word_lookahead_from-returns-then-not-word_is_ignorable-clause-runs-goal,
+    word_ri_joins_after-returns-clause-decides-goal
+from Rattle.unicode_bounds.crate.proofs.Conjunct use gb9c-decided
+from Rattle.unicode_bounds.crate.proofs.Cursor use
+    between-1, between-2, drop-cons-at, drop-nil-of-ge, get-elem-none-of-ge, lens-at-ge-1, scalar-start-step, scalar-start-zero, sum-list-drop-step, valid-lens-drop
+from Rattle.unicode_bounds.crate.proofs.GraphemeCursor use collect-grapheme-spec-holds
+from Rattle.unicode_bounds.crate.proofs.WordCursor use collect-word-spec-holds, word-step-breaks-with-lazy
+from Rattle.core.contracts use slice-impl-RefSlice-a-T-get-ensures-as-written, slice-index-impl-SliceIndex-a-T-for-usize-members
+from Rattle.core.specs.Sequences.Slice use Gets
+from RattleOwnership.References use RefValue
+from Rattle.unicode_bounds.crate.proofs.Grapheme use grapheme-decided-nonempty
+from native.Bits use bit_and-two-pow-sub-one
+from Rattle.unicode_bounds.crate.proofs.Pictographic use gb11-decided
+from Rattle.unicode_bounds.crate.proofs.Regional use gb12-13-decided
+from Rattle.unicode_bounds.crate.proofs.Word use wb15-16-decided, word-lookahead-spec, word-needs-lookahead-irrelevant
+from Rattle.unicode_bounds.specs use
+    AllValidUtf8Boundaries, GraphemeBoundariesSpec, ScalarStartExact, StrictlyIncreasing,
+    WordBoundariesSpec, collect_grapheme_ref, collect_tail, collect_word_ref, collect_word_tail,
+    conjunct_step, continuation, continues_at,
+    first_break_index, first_word_break_index, gcb, get_elem?, grapheme_joins, incb, last_opt,
+    length, pic_item, pictographic_step, regional_joins, regional_step, sum_list, take,
+    valid_scalar_lens, word_advance_left, word_advance_left2, word_advance_odd_ri,
+    word_breaks_context, word_breaks_locally, word_is_ignorable, word_lookahead_run,
+    word_needs_la_opt, word_prop,
+    word_ri_joins_run, word_run_left, word_run_odd, word_step_breaks, word_step_breaks_with
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, true, ℕ, ◌&&◌, ◌++◌, ◌≡◌, ◌+◌, ◌-◌, ◌∷◌, ◌⊎◌, inl, inr, refl
+from Prim.Native.Nat use bit_and, suc, zero, ◌<◌, ◌/◌, ◌≤◌
+from native.List use drop
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- `conjunct_joins_after` decides the declarative GB9c: its result is the transition run over the
+-- whole sequence (the loop invariant gives `prove!`), which `gb9c-decided` relates to `specs.GB9c`.
+pub conjunct_joins_after-returns-clause-decides {𝓁} : conjunct_joins_after-returns-clause-decides-goal {𝓁}
+conjunct_joins_after-returns-clause-decides known =
+    rw (known.conjunct_joins.ensures.value, known.prove) (gb9c-decided known.args.before.now known.args.next)
+
+-- `pictographic_joins_after` decides the declarative GB11, the same way through `gb11-decided`.
+pub pictographic_joins_after-returns-clause-decides {𝓁} : pictographic_joins_after-returns-clause-decides-goal {𝓁}
+pictographic_joins_after-returns-clause-decides known =
+    rw (known.pictographic_joins.ensures.value, known.prove) (gb11-decided known.args.before.now known.args.next)
+
+-- `regional_joins_after` decides the declarative GB12/GB13, the same way through `gb12-13-decided`.
+pub regional_joins_after-returns-clause-decides {𝓁} : regional_joins_after-returns-clause-decides-goal {𝓁}
+regional_joins_after-returns-clause-decides known =
+    rw (known.regional_joins.ensures.value, known.prove.0, known.prove.1)
+       (gb12-13-decided known.args.before.now known.args.next)
+
+-- `grapheme_joins_after` decides the declarative `GraphemeJoins`, the same way through `grapheme-decided-nonempty`.
+pub grapheme_joins_after-returns-clause-decides {𝓁} : grapheme_joins_after-returns-clause-decides-goal {𝓁}
+grapheme_joins_after-returns-clause-decides known =
+    let hne : length known.args.before.now ≡ 0 → ⊥ =
+        λ e. known.if-len-eq0.is (known.len.ensures.value ∙ e) in
+    rw (known.grapheme_joins.ensures.value, known.prove.0, known.prove.1, known.prove.2, known.prove.3)
+       (grapheme-decided-nonempty known.args.gb9c known.args.before.now known.args.next hne)
+
+-- `continues`: `bytes.get(i)` matches `specs.continues_at bytes.now i`.
+pub continues-returns {𝓁} : continues-returns-goal {𝓁}
+continues-returns known =
+    elim known.match-get.branch [
+        inl b ↦ grind
+      | inr b ↦
+            let hnotfit : known.args.i < length known.args.bytes.now → ⊥ =
+                subst (Gets ((slice-index-impl-SliceIndex-a-T-for-usize-members {𝓁} ℕ).fits known.args.i known.args.bytes)
+                            (λ x. (slice-index-impl-SliceIndex-a-T-for-usize-members {𝓁} ℕ).picks known.args.i known.args.bytes x))
+                      b.in-None.is
+                      known.get.ensures.value in
+            let hnone : get_elem? known.args.bytes.now known.args.i ≡ None =
+                get-elem-none-of-ge known.args.bytes.now known.args.i hnotfit in
+            grind
+    ]
+
+-- `scalar_start`: exact boundary property across all 4 exit paths when `end ≤ length bytes.now`.
+pub scalar_start-returns-clause-exact {𝓁} : scalar_start-returns-clause-exact-goal {𝓁}
+scalar_start-returns-clause-exact known hlen =
+    let bs : List ℕ = known.args.bytes.now in
+    let end : ℕ = known.args.end in
+    elim known.after-if-s-gt0.branch [
+        inr b0 ↦
+            subst (ScalarStartExact bs end) (sym b0.s-is)
+                  (scalar-start-zero bs end known.s.result hlen known.s.is
+                     (λ hpos. elim b0.not-then-s-gt0.branch [
+                         inl nb ↦ absurd grind
+                       | inr nb ↦ sym nb.continues.ensures.value ∙ nb.if-continues.is
+                     ]))
+      | inl b1 ↦
+            let hc1 : continues_at bs (b1.s-2.result + 1) ≡ true =
+                subst (λ k. continues_at bs k ≡ true) (grind) (sym b1.continues.ensures.value ∙ b1.if-continues.is) in
+            elim b1.after-if-s-gt0-then-continues.branch [
+                inr b2 ↦
+                    subst (ScalarStartExact bs end) (sym (b1.s-is ∙ b2.s-is))
+                          (scalar-start-step bs end b1.s-2.result hlen (grind) hc1
+                             (λ j hlo hhi. absurd (grind))
+                             (λ hpos _. elim b2.not-then-s-gt0-then-continues.branch [
+                                 inl nb ↦ absurd grind
+                               | inr nb ↦ sym nb.continues-then-s-gt0.ensures.value ∙ nb.if-continues-then-s-gt0.is
+                             ]))
+              | inl b2 ↦
+                    let hc2 : continues_at bs (b2.s-3.result + 1) ≡ true =
+                        subst (λ k. continues_at bs k ≡ true) (grind) (sym b2.continues-then-s-gt0.ensures.value ∙ b2.if-continues-then-s-gt0.is) in
+                    let hc1_at_b2 : continues_at bs (b2.s-3.result + 1 + 1) ≡ true =
+                        let eqk : b1.s-2.result + 1 ≡ b2.s-3.result + 1 + 1 = omega in
+                        subst (λ k. continues_at bs k ≡ true) eqk hc1 in
+                    elim b2.after-if-s-gt0-then-continues-2.branch [
+                        inr b3 ↦
+                            subst (ScalarStartExact bs end) (sym (b1.s-is ∙ b2.s-is ∙ b3.s-is))
+                                  (scalar-start-step bs end b2.s-3.result hlen (grind) hc2
+                                     (between-1 bs end (b2.s-3.result + 1) hlen (grind) hc1_at_b2 (grind))
+                                     (λ hpos _. elim b3.not-then-s-gt0-then-continues-2.branch [
+                                         inl nb ↦ absurd grind
+                                       | inr nb ↦ sym nb.continues-then-s-gt0-2.ensures.value ∙ nb.if-continues-then-s-gt0-2.is
+                                     ]))
+                      | inl b3 ↦
+                            let hc3 : continues_at bs (b3.s-4.result + 1) ≡ true =
+                                subst (λ k. continues_at bs k ≡ true) (grind) (sym b3.continues-then-s-gt0-2.ensures.value ∙ b3.if-continues-then-s-gt0-2.is) in
+                            let rest2 = between-2 bs end b2.s-3.result hlen (grind)
+                                           (subst (λ k. continues_at bs k ≡ true) (grind) hc2)
+                                           (subst (λ k. continues_at bs k ≡ true) (grind) hc1_at_b2)
+                                           (grind) in
+                            subst (ScalarStartExact bs end) (sym (b1.s-is ∙ b2.s-is ∙ b3.s-is))
+                                  (scalar-start-step bs end b3.s-4.result hlen (grind) hc3
+                                     (λ j hlo hhi. rest2 j (grind) hhi)
+                                     (λ _ h4. absurd (grind)))
+                    ]
+            ]
+    ]
+
+-- `first_grapheme_break_offset`: early return when `!joined`, overflow check on `at + lens[i]`,
+-- and loop invariant preservation.
+pub first_grapheme_break_offset-returns-then-not-joined-clause-exact {𝓁} :
+    first_grapheme_break_offset-returns-then-not-joined-clause-exact-goal {𝓁}
+first_grapheme_break_offset-returns-then-not-joined-clause-exact known =
+    let hdrop : drop known.loop-i.i known.args.vals.now ≡ known.element-vals.value ∷ drop (suc known.loop-i.i) known.args.vals.now =
+        drop-cons-at known.args.vals.now known.loop-i.i known.element-vals.value known.element-vals.is in
+    let hj : grapheme_joins known.args.gb9c known.loop-i.prev known.loop-i.pic known.loop-i.odd known.loop-i.linker known.element-vals.value ≡ false =
+        sym known.grapheme_joins-joined.ensures.value ∙ known.if-not-joined.is in
+    let hidx : first_break_index known.args.gb9c known.loop-i.prev known.loop-i.pic known.loop-i.odd known.loop-i.linker (drop known.loop-i.i known.args.vals.now) ≡ 0 =
+        rw (hdrop, hj) (refl {a = 0}) in
+    let hzero : known.loop-i.at + sum_list (take (first_break_index known.args.gb9c known.loop-i.prev known.loop-i.pic known.loop-i.odd known.loop-i.linker (drop known.loop-i.i known.args.vals.now)) (drop known.loop-i.i known.args.lens.now)) ≡ known.loop-i.at =
+        ap (λ k. known.loop-i.at + sum_list (take k (drop known.loop-i.i known.args.lens.now))) hidx ∙ grind in
+    sym hzero ∙ known.loop-i.invariant.3
+
+pub first_grapheme_break_offset-overflow_add-at {𝓁} :
+    first_grapheme_break_offset-overflow_add-at-goal {𝓁}
+first_grapheme_break_offset-overflow_add-at known =
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now) ≡ known.element-lens.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens.value known.element-lens.is in
+    grind
+
+pub first_grapheme_break_offset-loop-i-preserved {𝓁} :
+    first_grapheme_break_offset-loop-i-preserved-goal {𝓁}
+first_grapheme_break_offset-loop-i-preserved known =
+    let hdv : drop known.loop-i.i known.args.vals.now ≡ known.element-vals.value ∷ drop (suc known.loop-i.i) known.args.vals.now =
+        drop-cons-at known.args.vals.now known.loop-i.i known.element-vals.value known.element-vals.is in
+    let hdl : drop known.loop-i.i known.args.lens.now ≡ known.element-lens.value ∷ drop (suc known.loop-i.i) known.args.lens.now =
+        drop-cons-at known.args.lens.now known.loop-i.i known.element-lens.value known.element-lens.is in
+    let hj : grapheme_joins known.args.gb9c known.loop-i.prev known.loop-i.pic known.loop-i.odd known.loop-i.linker known.element-vals.value ≡ true =
+        sym known.grapheme_joins-joined.ensures.value ∙ known.if-not-joined.is in
+    let hge1 : 1 ≤ known.element-lens.value =
+        lens-at-ge-1 known.args.lens.now known.loop-i.i known.element-lens.value known.requires.1 known.element-lens.is in
+    let hpic : known.pictographic_step-pic.result ≡ pictographic_step known.loop-i.pic (pic_item known.element-vals.value) =
+        rw (← bit_and-two-pow-sub-one 5 known.element-vals.value) known.pictographic_step-pic.ensures.value in
+    let hodd : known.regional_step-odd.result ≡ regional_step (gcb known.loop-i.prev) known.loop-i.odd (gcb known.element-vals.value) =
+        rw (← bit_and-two-pow-sub-one 4 known.loop-i.prev, ← bit_and-two-pow-sub-one 4 known.element-vals.value)
+           (subst (λ x. known.regional_step-odd.result ≡ regional_step (bit_and known.loop-i.prev 15) known.loop-i.odd x)
+                  known.c.is known.regional_step-odd.ensures.value) in
+    let hlink : known.after-if-gb9c.value ≡ (known.args.gb9c && conjunct_step known.loop-i.linker (incb known.element-vals.value)) =
+        elim known.after-if-gb9c.branch [
+            inl b ↦
+                let hc : conjunct_step known.loop-i.linker (incb known.element-vals.value) ≡ true =
+                    rw (← bit_and-two-pow-sub-one 2 (known.element-vals.value / 32)) (sym b.conjunct_step.ensures.value ∙ b.if-conjunct_step.is) in
+                rw (b.if-gb9c.is, hc) b.value-is
+          | inr b ↦
+                elim b.not-then-gb9c.branch [
+                    inl nb ↦ rw (nb.if-gb9c.is) b.value-is
+                  | inr nb ↦
+                        let hc : conjunct_step known.loop-i.linker (incb known.element-vals.value) ≡ false =
+                            rw (← bit_and-two-pow-sub-one 2 (known.element-vals.value / 32)) (sym nb.conjunct_step.ensures.value ∙ nb.if-conjunct_step.is) in
+                        rw (nb.if-gb9c.is, hc) b.value-is
+                ]
+        ] in
+    let hi_eq : known.i.result ≡ suc known.loop-i.i = grind in
+    let hstep_idx : first_break_index known.args.gb9c known.loop-i.prev known.loop-i.pic known.loop-i.odd known.loop-i.linker (drop known.loop-i.i known.args.vals.now)
+                  ≡ suc (first_break_index known.args.gb9c known.element-vals.value known.pictographic_step-pic.result known.regional_step-odd.result known.after-if-gb9c.value (drop known.i.result known.args.vals.now)) =
+        let r : ℕ = suc (first_break_index known.args.gb9c known.element-vals.value known.pictographic_step-pic.result known.regional_step-odd.result known.after-if-gb9c.value (drop known.i.result known.args.vals.now)) in
+        rw (hdv, hj, ← hpic, ← hodd, ← hlink, ← hi_eq) (refl {a = r}) in
+    let hsum_eq : known.at.result + sum_list (take (first_break_index known.args.gb9c known.element-vals.value known.pictographic_step-pic.result known.regional_step-odd.result known.after-if-gb9c.value (drop known.i.result known.args.vals.now)) (drop known.i.result known.args.lens.now))
+                ≡ known.loop-i.at + sum_list (take (first_break_index known.args.gb9c known.loop-i.prev known.loop-i.pic known.loop-i.odd known.loop-i.linker (drop known.loop-i.i known.args.vals.now)) (drop known.loop-i.i known.args.lens.now)) =
+        rw (hstep_idx, hdl, hi_eq) (grind) in
+    let hsum : known.at.result + sum_list (take (first_break_index known.args.gb9c known.element-vals.value known.pictographic_step-pic.result known.regional_step-odd.result known.after-if-gb9c.value (drop known.i.result known.args.vals.now)) (drop known.i.result known.args.lens.now))
+             ≡ known.args.start_offset + sum_list (take (first_break_index known.args.gb9c known.args.init_prev known.args.init_pic known.args.init_odd known.args.init_link known.args.vals.now) known.args.lens.now) =
+        hsum_eq ∙ known.loop-i.invariant.3 in
+    (grind, grind, grind, hsum, grind, grind)
+
+-- ---- Word boundary goals ----
+
+-- `word_lookahead`: both return paths equal `word_lookahead_run props.now`, which satisfies `WordLookaheadSpec`.
+pub word_lookahead-returns-then-not-word_is_ignorable-clause-decides {𝓁} :
+    word_lookahead-returns-then-not-word_is_ignorable-clause-decides-goal {𝓁}
+word_lookahead-returns-then-not-word_is_ignorable-clause-decides known =
+    let hp : known.p.result ≡ word_prop known.in-Some.field-0.now =
+        known.p.is ∙ bit_and-two-pow-sub-one 5 known.in-Some.field-0.now in
+    let hig : word_is_ignorable (word_prop known.in-Some.field-0.now) ≡ false =
+        rw (← hp) (sym known.word_is_ignorable.ensures.value ∙ known.if-not-word_is_ignorable.is) in
+    let hrun : known.p.result ≡ word_lookahead_run known.args.props.now = grind in
+    subst (λ r. Rattle.unicode_bounds.specs.WordLookaheadSpec known.args.props.now r) (sym hrun)
+          (word-lookahead-spec known.args.props.now)
+
+pub word_lookahead-returns-clause-decides {𝓁} : word_lookahead-returns-clause-decides-goal {𝓁}
+word_lookahead-returns-clause-decides known =
+    let hrun : 31 ≡ word_lookahead_run known.args.props.now = grind in
+    subst (λ r. Rattle.unicode_bounds.specs.WordLookaheadSpec known.args.props.now r) (sym hrun)
+          (word-lookahead-spec known.args.props.now)
+
+-- `word_lookahead_from`: early return when non-ignorable and loop invariant preservation.
+pub word_lookahead_from-returns-then-not-word_is_ignorable-clause-runs {𝓁} :
+    word_lookahead_from-returns-then-not-word_is_ignorable-clause-runs-goal {𝓁}
+word_lookahead_from-returns-then-not-word_is_ignorable-clause-runs known =
+    let hdrop : drop known.loop-j.j known.args.props.now ≡ known.element-props.value ∷ drop (suc known.loop-j.j) known.args.props.now =
+        drop-cons-at known.args.props.now known.loop-j.j known.element-props.value known.element-props.is in
+    let hp : known.p.result ≡ word_prop known.element-props.value =
+        known.p.is ∙ bit_and-two-pow-sub-one 5 known.element-props.value in
+    let hig : word_is_ignorable (word_prop known.element-props.value) ≡ false =
+        rw (← hp) (sym known.word_is_ignorable.ensures.value ∙ known.if-not-word_is_ignorable.is) in
+    let hstep : word_lookahead_run (drop known.loop-j.j known.args.props.now) ≡ known.p.result =
+        rw (hdrop, hig, ← hp) (refl {a = known.p.result}) in
+    sym hstep ∙ known.loop-j.invariant.1
+
+pub word_lookahead_from-loop-j-preserved {𝓁} : word_lookahead_from-loop-j-preserved-goal {𝓁}
+word_lookahead_from-loop-j-preserved known =
+    let hdrop : drop known.loop-j.j known.args.props.now ≡ known.element-props.value ∷ drop (suc known.loop-j.j) known.args.props.now =
+        drop-cons-at known.args.props.now known.loop-j.j known.element-props.value known.element-props.is in
+    let hp : known.p.result ≡ word_prop known.element-props.value =
+        known.p.is ∙ bit_and-two-pow-sub-one 5 known.element-props.value in
+    let hig : word_is_ignorable (word_prop known.element-props.value) ≡ true =
+        rw (← hp) (sym known.word_is_ignorable.ensures.value ∙ known.if-not-word_is_ignorable.is) in
+    let hj : known.j.result ≡ suc known.loop-j.j = grind in
+    let hstep : word_lookahead_run (drop known.j.result known.args.props.now)
+              ≡ word_lookahead_run (drop known.loop-j.j known.args.props.now) =
+        rw (hj, hdrop, hig) (refl {a = word_lookahead_run (drop (suc known.loop-j.j) known.args.props.now)}) in
+    (grind, hstep ∙ known.loop-j.invariant.1)
+
+-- `word_ri_joins_after`: decides declarative `WB15_16` via `wb15-16-decided`.
+pub word_ri_joins_after-returns-clause-decides {𝓁} : word_ri_joins_after-returns-clause-decides-goal {𝓁}
+word_ri_joins_after-returns-clause-decides known =
+    let hval : known.after-if-left-eq6.value ≡ word_ri_joins_run known.args.before.now known.args.next =
+        elim known.after-if-left-eq6.branch [
+            inl b ↦
+                let hn : word_prop known.args.next ≡ 6 =
+                    sym (bit_and-two-pow-sub-one 5 known.args.next) ∙ b.if-next-eq6.is in
+                rw (b.value-is, ← known.prove.1, ← known.prove.3, b.if-left-eq6.is, hn, b.if-odd_ri.is) refl
+          | inr b ↦
+                elim b.not-then-left-eq6.branch [
+                    inl nb ↦
+                        rw (b.value-is, ← known.prove.1, ← known.prove.3) (grind)
+                  | inr (inl nb) ↦
+                        let hne : word_prop known.args.next ≡ 6 → ⊥ =
+                            λ e. nb.if-next-eq6.is (bit_and-two-pow-sub-one 5 known.args.next ∙ e) in
+                        rw (b.value-is, ← known.prove.1, ← known.prove.3) (grind)
+                  | inr (inr nb) ↦
+                        rw (b.value-is, ← known.prove.1, ← known.prove.3) (grind)
+                ]
+        ] in
+    rw (hval) (wb15-16-decided known.args.before.now known.args.next)
+
+-- `first_word_break_offset`: early return when `breaks`, overflow check on `at + lens[i]`,
+-- and loop invariant preservation.
+pub first_word_break_offset-returns-then-breaks-clause-exact {𝓁} :
+    first_word_break_offset-returns-then-breaks-clause-exact-goal {𝓁}
+first_word_break_offset-returns-then-breaks-clause-exact known =
+    let hdv : drop known.loop-i.i known.args.vals.now ≡ known.element-vals.value ∷ drop (suc known.loop-i.i) known.args.vals.now =
+        drop-cons-at known.args.vals.now known.loop-i.i known.element-vals.value known.element-vals.is in
+    let hc : known.c.result ≡ word_prop known.element-vals.value =
+        known.c.is ∙ bit_and-two-pow-sub-one 5 known.element-vals.value in
+    let hb : word_step_breaks known.loop-i.prev known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri
+               known.element-vals.value (drop (suc known.loop-i.i) known.args.vals.now) ≡ true =
+        elim known.match-word_breaks_locally.branch [
+            inl b ↦
+                let hl : word_breaks_locally known.loop-i.prev known.element-vals.value ≡ Some b.in-Some.field-0 =
+                    sym known.word_breaks_locally.ensures.value ∙ b.in-Some.is in
+                rw (hl) (sym b.breaks-is ∙ known.if-breaks.is)
+          | inr b ↦
+                let hl : word_breaks_locally known.loop-i.prev known.element-vals.value ≡ None =
+                    sym known.word_breaks_locally.ensures.value ∙ b.in-None.is in
+                let hctx : word_breaks_context known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri
+                             (word_prop known.element-vals.value)
+                             (word_lookahead_run (drop (suc known.loop-i.i) known.args.vals.now))
+                         ≡ b.word_breaks_context-breaks.result =
+                    elim b.if-word_needs_lookahead.branch [
+                        inl nb ↦
+                            let hni : b.if-word_needs_lookahead.next_item ≡ word_lookahead_run (drop (suc known.loop-i.i) known.args.vals.now) =
+                                subst (λ k. b.if-word_needs_lookahead.next_item ≡ word_lookahead_run (drop k known.args.vals.now))
+                                      {x = known.loop-i.i + 1} {y = suc known.loop-i.i}
+                                      (grind) (nb.next_item-is ∙ nb.word_lookahead_from-next_item.ensures.runs) in
+                            rw (← hc, ← hni) (sym b.word_breaks_context-breaks.ensures.value)
+                      | inr nb ↦
+                            let hneed : Rattle.unicode_bounds.specs.word_needs_lookahead known.loop-i.left (word_prop known.element-vals.value) ≡ false =
+                                rw (← hc) (sym b.word_needs_lookahead.ensures.value ∙ nb.if-word_needs_lookahead.is) in
+                            let hirr = word-needs-lookahead-irrelevant known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri
+                                         (word_prop known.element-vals.value)
+                                         (word_lookahead_run (drop (suc known.loop-i.i) known.args.vals.now))
+                                         31 hneed in
+                            hirr ∙ rw (← hc) (subst (λ n. word_breaks_context known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri known.c.result n ≡ b.word_breaks_context-breaks.result)
+                                                    nb.next_item-is (sym b.word_breaks_context-breaks.ensures.value))
+                    ] in
+                rw (hl, hctx) (sym b.breaks-is ∙ known.if-breaks.is)
+        ] in
+    let hidx : first_word_break_index known.loop-i.prev known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri
+                 (drop known.loop-i.i known.args.vals.now) ≡ 0 =
+        rw (hdv, hb) (refl {a = 0}) in
+    let hzero : known.loop-i.at + sum_list (take (first_word_break_index known.loop-i.prev known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri (drop known.loop-i.i known.args.vals.now)) (drop known.loop-i.i known.args.lens.now)) ≡ known.loop-i.at =
+        ap (λ k. known.loop-i.at + sum_list (take k (drop known.loop-i.i known.args.lens.now))) hidx ∙ grind in
+    sym hzero ∙ known.loop-i.invariant.3
+
+pub first_word_break_offset-overflow_add-at {𝓁} :
+    first_word_break_offset-overflow_add-at-goal {𝓁}
+first_word_break_offset-overflow_add-at known =
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now) ≡ known.element-lens.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens.value known.element-lens.is in
+    grind
+
+pub first_word_break_offset-loop-i-preserved {𝓁} :
+    first_word_break_offset-loop-i-preserved-goal {𝓁}
+first_word_break_offset-loop-i-preserved known =
+    let hdv : drop known.loop-i.i known.args.vals.now ≡ known.element-vals.value ∷ drop (suc known.loop-i.i) known.args.vals.now =
+        drop-cons-at known.args.vals.now known.loop-i.i known.element-vals.value known.element-vals.is in
+    let hdl : drop known.loop-i.i known.args.lens.now ≡ known.element-lens.value ∷ drop (suc known.loop-i.i) known.args.lens.now =
+        drop-cons-at known.args.lens.now known.loop-i.i known.element-lens.value known.element-lens.is in
+    let hc : known.c.result ≡ word_prop known.element-vals.value =
+        known.c.is ∙ bit_and-two-pow-sub-one 5 known.element-vals.value in
+    let hb : word_step_breaks known.loop-i.prev known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri
+               known.element-vals.value (drop (suc known.loop-i.i) known.args.vals.now) ≡ false =
+        elim known.match-word_breaks_locally.branch [
+            inl b ↦
+                let hl : word_breaks_locally known.loop-i.prev known.element-vals.value ≡ Some b.in-Some.field-0 =
+                    sym known.word_breaks_locally.ensures.value ∙ b.in-Some.is in
+                rw (hl) (sym b.breaks-is ∙ known.if-breaks.is)
+          | inr b ↦
+                let hl : word_breaks_locally known.loop-i.prev known.element-vals.value ≡ None =
+                    sym known.word_breaks_locally.ensures.value ∙ b.in-None.is in
+                let hctx : word_breaks_context known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri
+                             (word_prop known.element-vals.value)
+                             (word_lookahead_run (drop (suc known.loop-i.i) known.args.vals.now))
+                         ≡ b.word_breaks_context-breaks.result =
+                    elim b.if-word_needs_lookahead.branch [
+                        inl nb ↦
+                            let hni : b.if-word_needs_lookahead.next_item ≡ word_lookahead_run (drop (suc known.loop-i.i) known.args.vals.now) =
+                                subst (λ k. b.if-word_needs_lookahead.next_item ≡ word_lookahead_run (drop k known.args.vals.now))
+                                      {x = known.loop-i.i + 1} {y = suc known.loop-i.i}
+                                      (grind) (nb.next_item-is ∙ nb.word_lookahead_from-next_item.ensures.runs) in
+                            rw (← hc, ← hni) (sym b.word_breaks_context-breaks.ensures.value)
+                      | inr nb ↦
+                            let hneed : Rattle.unicode_bounds.specs.word_needs_lookahead known.loop-i.left (word_prop known.element-vals.value) ≡ false =
+                                rw (← hc) (sym b.word_needs_lookahead.ensures.value ∙ nb.if-word_needs_lookahead.is) in
+                            let hirr = word-needs-lookahead-irrelevant known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri
+                                         (word_prop known.element-vals.value)
+                                         (word_lookahead_run (drop (suc known.loop-i.i) known.args.vals.now))
+                                         31 hneed in
+                            hirr ∙ rw (← hc) (subst (λ n. word_breaks_context known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri known.c.result n ≡ b.word_breaks_context-breaks.result)
+                                                    nb.next_item-is (sym b.word_breaks_context-breaks.ensures.value))
+                    ] in
+                rw (hl, hctx) (sym b.breaks-is ∙ known.if-breaks.is)
+        ] in
+    let hge1 : 1 ≤ known.element-lens.value =
+        lens-at-ge-1 known.args.lens.now known.loop-i.i known.element-lens.value known.requires.1 known.element-lens.is in
+    let hleft : known.word_advance_left-next_left.result ≡ word_advance_left known.loop-i.prev known.loop-i.left known.element-vals.value =
+        known.word_advance_left-next_left.ensures.value in
+    let hleft2 : known.word_advance_left2-next_left2.result ≡ word_advance_left2 known.loop-i.prev known.loop-i.left known.loop-i.left2 known.element-vals.value =
+        known.word_advance_left2-next_left2.ensures.value in
+    let hodd : known.word_advance_odd_ri-next_odd.result ≡ word_advance_odd_ri known.loop-i.prev known.loop-i.left known.loop-i.odd_ri known.element-vals.value =
+        known.word_advance_odd_ri-next_odd.ensures.value in
+    let hi_eq : known.i.result ≡ suc known.loop-i.i = grind in
+    let hstep_idx : first_word_break_index known.loop-i.prev known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri (drop known.loop-i.i known.args.vals.now)
+                  ≡ suc (first_word_break_index known.c.result known.word_advance_left-next_left.result known.word_advance_left2-next_left2.result known.word_advance_odd_ri-next_odd.result (drop known.i.result known.args.vals.now)) =
+        let r : ℕ = suc (first_word_break_index known.c.result known.word_advance_left-next_left.result known.word_advance_left2-next_left2.result known.word_advance_odd_ri-next_odd.result (drop known.i.result known.args.vals.now)) in
+        rw (hdv, hb, ← hleft, ← hleft2, ← hodd, ← hc, ← hi_eq) (refl {a = r}) in
+    let hsum_eq : known.at.result + sum_list (take (first_word_break_index known.c.result known.word_advance_left-next_left.result known.word_advance_left2-next_left2.result known.word_advance_odd_ri-next_odd.result (drop known.i.result known.args.vals.now)) (drop known.i.result known.args.lens.now))
+                ≡ known.loop-i.at + sum_list (take (first_word_break_index known.loop-i.prev known.loop-i.left known.loop-i.left2 known.loop-i.odd_ri (drop known.loop-i.i known.args.vals.now)) (drop known.loop-i.i known.args.lens.now)) =
+        rw (hstep_idx, hdl, hi_eq) (grind) in
+    let hsum : known.at.result + sum_list (take (first_word_break_index known.c.result known.word_advance_left-next_left.result known.word_advance_left2-next_left2.result known.word_advance_odd_ri-next_odd.result (drop known.i.result known.args.vals.now)) (drop known.i.result known.args.lens.now))
+             ≡ known.args.start_offset + sum_list (take (first_word_break_index known.args.init_prev known.args.init_left known.args.init_left2 known.args.init_odd known.args.vals.now) known.args.lens.now) =
+        hsum_eq ∙ known.loop-i.invariant.3 in
+    (grind, grind, grind, hsum, grind, grind)
+
+-- ---- Normalization and matching goals ----
+
+pub bounded_sum_lens-returns-in-None {𝓁} : bounded_sum_lens-returns-in-None-goal {𝓁}
+bounded_sum_lens-returns-in-None known =
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now)
+              ≡ known.element-lens.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens.value known.element-lens.is in
+    grind
+
+pub bounded_sum_lens-loop-i-preserved {𝓁} : bounded_sum_lens-loop-i-preserved-goal {𝓁}
+bounded_sum_lens-loop-i-preserved known =
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now)
+              ≡ known.element-lens.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens.value known.element-lens.is in
+    grind
+
+-- ---- Composed GraphemeCursor driver goals ----
+
+pub collect_grapheme_boundaries-grapheme_cursor_feed-next_c-requires {𝓁} :
+    collect_grapheme_boundaries-grapheme_cursor_feed-next_c-requires-goal {𝓁}
+collect_grapheme_boundaries-grapheme_cursor_feed-next_c-requires known =
+    let hdl : drop known.loop-i.i known.args.lens.now ≡ known.element-lens-2.value ∷ drop (suc known.loop-i.i) known.args.lens.now =
+        drop-cons-at known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    let hv : valid_scalar_lens (known.element-lens-2.value ∷ drop (suc known.loop-i.i) known.args.lens.now) =
+        subst valid_scalar_lens hdl (valid-lens-drop known.args.lens.now known.loop-i.i known.requires.1) in
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now)
+              ≡ known.element-lens-2.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    (known.loop-i.invariant.4, known.loop-i.invariant.5, grind, hv.0, hv.1, grind)
+
+pub collect_grapheme_boundaries-loop-i-preserved {𝓁} :
+    collect_grapheme_boundaries-loop-i-preserved-goal {𝓁}
+collect_grapheme_boundaries-loop-i-preserved known =
+    let hdv : drop known.loop-i.i known.args.vals.now ≡ known.element-vals-2.value ∷ drop (suc known.loop-i.i) known.args.vals.now =
+        drop-cons-at known.args.vals.now known.loop-i.i known.element-vals-2.value known.element-vals-2.is in
+    let hdl : drop known.loop-i.i known.args.lens.now ≡ known.element-lens-2.value ∷ drop (suc known.loop-i.i) known.args.lens.now =
+        drop-cons-at known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now)
+              ≡ known.element-lens-2.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    let hi_eq : known.i.result ≡ suc known.loop-i.i = grind in
+    let hpos_eq : known.grapheme_cursor_feed-next_c.result.0.pos ≡ known.loop-i.c.pos + known.element-lens-2.value =
+        known.grapheme_cursor_feed-next_c.ensures.progress.3 in
+    let hprev_eq : known.grapheme_cursor_feed-next_c.result.0.prev ≡ known.element-vals-2.value =
+        known.grapheme_cursor_feed-next_c.ensures.state.4 in
+    let hpic_eq : known.grapheme_cursor_feed-next_c.result.0.pictographic
+                ≡ pictographic_step known.loop-i.c.pictographic (pic_item known.element-vals-2.value) =
+        known.grapheme_cursor_feed-next_c.ensures.state.5 in
+    let hodd_eq : known.grapheme_cursor_feed-next_c.result.0.odd_regional
+                ≡ regional_step (gcb known.loop-i.c.prev) known.loop-i.c.odd_regional (gcb known.element-vals-2.value) =
+        known.grapheme_cursor_feed-next_c.ensures.state.6 in
+    let hlink_eq : known.grapheme_cursor_feed-next_c.result.0.linker
+                 ≡ (known.args.gb9c && conjunct_step known.loop-i.c.linker (incb known.element-vals-2.value)) =
+        subst (λ g. known.grapheme_cursor_feed-next_c.result.0.linker ≡ (g && conjunct_step known.loop-i.c.linker (incb known.element-vals-2.value)))
+              known.loop-i.invariant.2 known.grapheme_cursor_feed-next_c.ensures.state.7 in
+    let hem_eq : known.grapheme_cursor_feed-next_c.result.1
+               ≡ cond (grapheme_joins known.args.gb9c known.loop-i.c.prev known.loop-i.c.pictographic
+                         known.loop-i.c.odd_regional known.loop-i.c.linker known.element-vals-2.value)
+                      None (Some known.loop-i.c.pos) =
+        subst (λ g. known.grapheme_cursor_feed-next_c.result.1
+                  ≡ cond (grapheme_joins g known.loop-i.c.prev known.loop-i.c.pictographic
+                            known.loop-i.c.odd_regional known.loop-i.c.linker known.element-vals-2.value)
+                         None (Some known.loop-i.c.pos))
+              known.loop-i.invariant.2 known.grapheme_cursor_feed-next_c.ensures.emitted in
+    let htail_next : collect_tail known.args.gb9c (length known.args.bytes.now)
+                       known.grapheme_cursor_feed-next_c.result.0.pos
+                       known.grapheme_cursor_feed-next_c.result.0.prev
+                       known.grapheme_cursor_feed-next_c.result.0.pictographic
+                       known.grapheme_cursor_feed-next_c.result.0.odd_regional
+                       known.grapheme_cursor_feed-next_c.result.0.linker
+                       (drop known.i.result known.args.vals.now) (drop known.i.result known.args.lens.now)
+                   ≡ collect_tail known.args.gb9c (length known.args.bytes.now)
+                       (known.loop-i.c.pos + known.element-lens-2.value)
+                       known.element-vals-2.value
+                       (pictographic_step known.loop-i.c.pictographic (pic_item known.element-vals-2.value))
+                       (regional_step (gcb known.loop-i.c.prev) known.loop-i.c.odd_regional (gcb known.element-vals-2.value))
+                       (known.args.gb9c && conjunct_step known.loop-i.c.linker (incb known.element-vals-2.value))
+                       (drop (suc known.loop-i.i) known.args.vals.now) (drop (suc known.loop-i.i) known.args.lens.now) =
+        rw (hpos_eq, hprev_eq, hpic_eq, hodd_eq, hlink_eq, hi_eq) refl in
+    let hstep_eq : known.after-match-emitted.out
+                   ++ collect_tail known.args.gb9c (length known.args.bytes.now)
+                        known.grapheme_cursor_feed-next_c.result.0.pos
+                        known.grapheme_cursor_feed-next_c.result.0.prev
+                        known.grapheme_cursor_feed-next_c.result.0.pictographic
+                        known.grapheme_cursor_feed-next_c.result.0.odd_regional
+                        known.grapheme_cursor_feed-next_c.result.0.linker
+                        (drop known.i.result known.args.vals.now) (drop known.i.result known.args.lens.now)
+                 ≡ known.loop-i.out
+                   ++ collect_tail known.args.gb9c (length known.args.bytes.now)
+                        known.loop-i.c.pos known.loop-i.c.prev known.loop-i.c.pictographic
+                        known.loop-i.c.odd_regional known.loop-i.c.linker
+                        (drop known.loop-i.i known.args.vals.now) (drop known.loop-i.i known.args.lens.now) =
+        elim known.after-match-emitted.branch [
+            inl b ↦
+                let hout : known.after-match-emitted.out ≡ known.loop-i.out ++ [ b.in-Some-emitted.field-0 ] =
+                    b.out-is ∙ b.push-in-Some-2.ensures.value in
+                let hj : grapheme_joins known.args.gb9c known.loop-i.c.prev known.loop-i.c.pictographic
+                           known.loop-i.c.odd_regional known.loop-i.c.linker known.element-vals-2.value ≡ false =
+                    grind in
+                let hb : b.in-Some-emitted.field-0 ≡ known.loop-i.c.pos = grind in
+                rw (hout, hb, htail_next, hdv, hdl, hj) (append_assoc known.loop-i.out [ known.loop-i.c.pos ] _)
+          | inr b ↦
+                let hout : known.after-match-emitted.out ≡ known.loop-i.out = b.out-is in
+                let hj : grapheme_joins known.args.gb9c known.loop-i.c.prev known.loop-i.c.pictographic
+                           known.loop-i.c.odd_regional known.loop-i.c.linker known.element-vals-2.value ≡ true =
+                    grind in
+                rw (hout, htail_next, hdv, hdl, hj) refl
+        ] in
+    (grind, grind,
+     known.grapheme_cursor_feed-next_c.ensures.state.0 ∙ known.loop-i.invariant.2,
+     known.grapheme_cursor_feed-next_c.ensures.state.1 ∙ known.loop-i.invariant.3,
+     known.grapheme_cursor_feed-next_c.ensures.state.2,
+     known.grapheme_cursor_feed-next_c.ensures.state.3,
+     grind,
+     hstep_eq ∙ known.loop-i.invariant.7)
+
+pub collect_grapheme_boundaries-returns-clause-ref_eq {𝓁} :
+    collect_grapheme_boundaries-returns-clause-ref_eq-goal {𝓁}
+collect_grapheme_boundaries-returns-clause-ref_eq known =
+    let hdv : drop known.loop-i.i known.args.vals.now ≡ [] =
+        drop-nil-of-ge known.args.vals.now known.loop-i.i (grind) in
+    let hinv : known.loop-i.out ++ [ length known.args.bytes.now ]
+             ≡ collect_grapheme_ref known.args.gb9c (length known.args.bytes.now)
+                 known.args.vals.now known.args.lens.now =
+        (ap (λ d. known.loop-i.out ++ collect_tail known.args.gb9c (length known.args.bytes.now)
+                    known.loop-i.c.pos known.loop-i.c.prev known.loop-i.c.pictographic
+                    known.loop-i.c.odd_regional known.loop-i.c.linker d (drop known.loop-i.i known.args.lens.now))
+            (sym hdv)) ∙ known.loop-i.invariant.7 in
+    let hgb2 = known.grapheme_cursor_eof-_c_end-2.ensures.gb2 known.loop-i.invariant.5 in
+    elim known.after-match-end_opt-2.branch [
+        inl b ↦
+            let hf : b.in-Some-end_opt.field-0 ≡ length known.args.bytes.now =
+                grind in
+            let hout : known.after-match-end_opt-2.out ≡ known.loop-i.out ++ [ length known.args.bytes.now ] =
+                (b.out-is ∙ b.push-in-Some-3.ensures.value) ∙ ap (λ x. known.loop-i.out ++ [ x ]) hf in
+            hout ∙ hinv
+      | inr b ↦
+            absurd (grind)
+    ]
+
+pub collect_grapheme_boundaries-returns-clause-spec {𝓁} :
+    collect_grapheme_boundaries-returns-clause-spec-goal {𝓁}
+collect_grapheme_boundaries-returns-clause-spec known =
+    let href : known.after-match-end_opt-2.out
+             ≡ collect_grapheme_ref known.args.gb9c (length known.args.bytes.now)
+                 known.args.vals.now known.args.lens.now =
+        collect_grapheme_boundaries-returns-clause-ref_eq known in
+    subst (GraphemeBoundariesSpec known.args.gb9c known.args.bytes.now known.args.vals.now known.args.lens.now)
+          (sym href)
+          (collect-grapheme-spec-holds known.args.gb9c known.args.bytes.now known.args.vals.now known.args.lens.now
+             known.requires.0 known.requires.1 known.requires.2 known.requires.3)
+
+pub collect_grapheme_boundaries-returns-clause-gb1 {𝓁} :
+    collect_grapheme_boundaries-returns-clause-gb1-goal {𝓁}
+collect_grapheme_boundaries-returns-clause-gb1 known =
+    (collect_grapheme_boundaries-returns-clause-spec known).0
+
+pub collect_grapheme_boundaries-returns-clause-gb2 {𝓁} :
+    collect_grapheme_boundaries-returns-clause-gb2-goal {𝓁}
+collect_grapheme_boundaries-returns-clause-gb2 known =
+    (collect_grapheme_boundaries-returns-clause-spec known).1
+
+pub collect_grapheme_boundaries-returns-clause-increasing {𝓁} :
+    collect_grapheme_boundaries-returns-clause-increasing-goal {𝓁}
+collect_grapheme_boundaries-returns-clause-increasing known =
+    (collect_grapheme_boundaries-returns-clause-spec known).2
+
+pub collect_grapheme_boundaries-returns-clause-utf8 {𝓁} :
+    collect_grapheme_boundaries-returns-clause-utf8-goal {𝓁}
+collect_grapheme_boundaries-returns-clause-utf8 known =
+    (collect_grapheme_boundaries-returns-clause-spec known).3
+
+-- ---- Composed WordCursor driver goals ----
+
+pub collect_word_boundaries-word_cursor_feed-next_c-requires {𝓁} :
+    collect_word_boundaries-word_cursor_feed-next_c-requires-goal {𝓁}
+collect_word_boundaries-word_cursor_feed-next_c-requires known =
+    let hdl : drop known.loop-i.i known.args.lens.now ≡ known.element-lens-2.value ∷ drop (suc known.loop-i.i) known.args.lens.now =
+        drop-cons-at known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    let hv : valid_scalar_lens (known.element-lens-2.value ∷ drop (suc known.loop-i.i) known.args.lens.now) =
+        subst valid_scalar_lens hdl (valid-lens-drop known.args.lens.now known.loop-i.i known.requires.1) in
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now)
+              ≡ known.element-lens-2.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    (known.loop-i.invariant.3, known.loop-i.invariant.4, grind, hv.0, hv.1, grind)
+
+pub collect_word_boundaries-loop-i-preserved {𝓁} :
+    collect_word_boundaries-loop-i-preserved-goal {𝓁}
+collect_word_boundaries-loop-i-preserved known =
+    let hdv : drop known.loop-i.i known.args.vals.now ≡ known.element-vals-2.value ∷ drop (suc known.loop-i.i) known.args.vals.now =
+        drop-cons-at known.args.vals.now known.loop-i.i known.element-vals-2.value known.element-vals-2.is in
+    let hdl : drop known.loop-i.i known.args.lens.now ≡ known.element-lens-2.value ∷ drop (suc known.loop-i.i) known.args.lens.now =
+        drop-cons-at known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    let hstep : sum_list (drop known.loop-i.i known.args.lens.now)
+              ≡ known.element-lens-2.value + sum_list (drop (suc known.loop-i.i) known.args.lens.now) =
+        sum-list-drop-step known.args.lens.now known.loop-i.i known.element-lens-2.value known.element-lens-2.is in
+    let hi_eq : known.i.result ≡ suc known.loop-i.i = grind in
+    let hpos_eq : known.word_cursor_feed-next_c.result.0.pos ≡ known.loop-i.c.pos + known.element-lens-2.value =
+        known.word_cursor_feed-next_c.ensures.progress.3 in
+    let hprev_eq : known.word_cursor_feed-next_c.result.0.prev ≡ word_prop known.element-vals-2.value =
+        known.word_cursor_feed-next_c.ensures.state.3 in
+    let hleft_eq : known.word_cursor_feed-next_c.result.0.left
+                 ≡ word_advance_left known.loop-i.c.prev known.loop-i.c.left known.element-vals-2.value =
+        known.word_cursor_feed-next_c.ensures.state.4 in
+    let hleft2_eq : known.word_cursor_feed-next_c.result.0.left2
+                  ≡ word_advance_left2 known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2 known.element-vals-2.value =
+        known.word_cursor_feed-next_c.ensures.state.5 in
+    let hodd_eq : known.word_cursor_feed-next_c.result.0.odd_regional
+                ≡ word_advance_odd_ri known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.odd_regional known.element-vals-2.value =
+        known.word_cursor_feed-next_c.ensures.state.6 in
+    let hlazy_cond : (word_needs_la_opt (word_breaks_locally known.loop-i.c.prev known.element-vals-2.value)
+                        known.loop-i.c.left (word_prop known.element-vals-2.value) ≡ false)
+                     ⊎ (known.if-word_cursor_needs_lookahead.next_item
+                        ≡ word_lookahead_run (drop (suc known.loop-i.i) known.args.vals.now)) =
+        elim known.if-word_cursor_needs_lookahead.branch [
+            inl nb ↦
+                inr (subst (λ k. known.if-word_cursor_needs_lookahead.next_item ≡ word_lookahead_run (drop k known.args.vals.now))
+                           {x = known.loop-i.i + 1} {y = suc known.loop-i.i}
+                           (grind) (nb.next_item-is ∙ nb.word_lookahead_from-next_item.ensures.runs))
+          | inr nb ↦
+                inl (sym known.word_cursor_needs_lookahead.ensures.value ∙ nb.if-word_cursor_needs_lookahead.is)
+        ] in
+    let hbrk_eq : word_step_breaks_with known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2
+                    known.loop-i.c.odd_regional known.element-vals-2.value known.if-word_cursor_needs_lookahead.next_item
+                ≡ word_step_breaks known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2
+                    known.loop-i.c.odd_regional known.element-vals-2.value (drop (suc known.loop-i.i) known.args.vals.now) =
+        word-step-breaks-with-lazy known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2
+          known.loop-i.c.odd_regional known.element-vals-2.value (drop (suc known.loop-i.i) known.args.vals.now)
+          known.if-word_cursor_needs_lookahead.next_item hlazy_cond in
+    let hem_eq : known.word_cursor_feed-next_c.result.1
+               ≡ cond (word_step_breaks known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2
+                         known.loop-i.c.odd_regional known.element-vals-2.value (drop (suc known.loop-i.i) known.args.vals.now))
+                      (Some known.loop-i.c.pos) None =
+        known.word_cursor_feed-next_c.ensures.emitted
+        ∙ ap (λ b. cond b (Some known.loop-i.c.pos) None) hbrk_eq in
+    let htail_next : collect_word_tail (length known.args.bytes.now)
+                       known.word_cursor_feed-next_c.result.0.pos
+                       known.word_cursor_feed-next_c.result.0.prev
+                       known.word_cursor_feed-next_c.result.0.left
+                       known.word_cursor_feed-next_c.result.0.left2
+                       known.word_cursor_feed-next_c.result.0.odd_regional
+                       (drop known.i.result known.args.vals.now) (drop known.i.result known.args.lens.now)
+                   ≡ collect_word_tail (length known.args.bytes.now)
+                       (known.loop-i.c.pos + known.element-lens-2.value)
+                       (word_prop known.element-vals-2.value)
+                       (word_advance_left known.loop-i.c.prev known.loop-i.c.left known.element-vals-2.value)
+                       (word_advance_left2 known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2 known.element-vals-2.value)
+                       (word_advance_odd_ri known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.odd_regional known.element-vals-2.value)
+                       (drop (suc known.loop-i.i) known.args.vals.now) (drop (suc known.loop-i.i) known.args.lens.now) =
+        rw (hpos_eq, hprev_eq, hleft_eq, hleft2_eq, hodd_eq, hi_eq) refl in
+    let hstep_eq : known.after-match-emitted.out
+                   ++ collect_word_tail (length known.args.bytes.now)
+                        known.word_cursor_feed-next_c.result.0.pos
+                        known.word_cursor_feed-next_c.result.0.prev
+                        known.word_cursor_feed-next_c.result.0.left
+                        known.word_cursor_feed-next_c.result.0.left2
+                        known.word_cursor_feed-next_c.result.0.odd_regional
+                        (drop known.i.result known.args.vals.now) (drop known.i.result known.args.lens.now)
+                 ≡ known.loop-i.out
+                   ++ collect_word_tail (length known.args.bytes.now)
+                        known.loop-i.c.pos known.loop-i.c.prev known.loop-i.c.left
+                        known.loop-i.c.left2 known.loop-i.c.odd_regional
+                        (drop known.loop-i.i known.args.vals.now) (drop known.loop-i.i known.args.lens.now) =
+        elim known.after-match-emitted.branch [
+            inl b ↦
+                let hout : known.after-match-emitted.out ≡ known.loop-i.out ++ [ b.in-Some-emitted.field-0 ] =
+                    b.out-is ∙ b.push-in-Some-2.ensures.value in
+                let hj : word_step_breaks known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2
+                           known.loop-i.c.odd_regional known.element-vals-2.value (drop (suc known.loop-i.i) known.args.vals.now) ≡ true =
+                    grind in
+                let hb : b.in-Some-emitted.field-0 ≡ known.loop-i.c.pos = grind in
+                rw (hout, hb, htail_next, hdv, hdl, hj) (append_assoc known.loop-i.out [ known.loop-i.c.pos ] _)
+          | inr b ↦
+                let hout : known.after-match-emitted.out ≡ known.loop-i.out = b.out-is in
+                let hj : word_step_breaks known.loop-i.c.prev known.loop-i.c.left known.loop-i.c.left2
+                           known.loop-i.c.odd_regional known.element-vals-2.value (drop (suc known.loop-i.i) known.args.vals.now) ≡ false =
+                    grind in
+                rw (hout, htail_next, hdv, hdl, hj) refl
+        ] in
+    (grind, grind,
+     known.word_cursor_feed-next_c.ensures.state.0 ∙ known.loop-i.invariant.2,
+     known.word_cursor_feed-next_c.ensures.state.1,
+     known.word_cursor_feed-next_c.ensures.state.2,
+     grind,
+     hstep_eq ∙ known.loop-i.invariant.6)
+
+pub collect_word_boundaries-returns-clause-ref_eq {𝓁} :
+    collect_word_boundaries-returns-clause-ref_eq-goal {𝓁}
+collect_word_boundaries-returns-clause-ref_eq known =
+    let hdv : drop known.loop-i.i known.args.vals.now ≡ [] =
+        drop-nil-of-ge known.args.vals.now known.loop-i.i (grind) in
+    let hinv : known.loop-i.out ++ [ length known.args.bytes.now ]
+             ≡ collect_word_ref (length known.args.bytes.now)
+                 known.args.vals.now known.args.lens.now =
+        (ap (λ d. known.loop-i.out ++ collect_word_tail (length known.args.bytes.now)
+                    known.loop-i.c.pos known.loop-i.c.prev known.loop-i.c.left
+                    known.loop-i.c.left2 known.loop-i.c.odd_regional d (drop known.loop-i.i known.args.lens.now))
+            (sym hdv)) ∙ known.loop-i.invariant.6 in
+    let hwb2 = known.word_cursor_eof-_c_end-2.ensures.wb2 known.loop-i.invariant.4 in
+    elim known.after-match-end_opt-2.branch [
+        inl b ↦
+            let end_eq : b.in-Some-end_opt.field-0 ≡ length known.args.bytes.now =
+                grind in
+            let hout : known.after-match-end_opt-2.out ≡ known.loop-i.out ++ [ length known.args.bytes.now ] =
+                (b.out-is ∙ b.push-in-Some-3.ensures.value) ∙ ap (λ x. known.loop-i.out ++ [ x ]) end_eq in
+            hout ∙ hinv
+      | inr b ↦
+            absurd (grind)
+    ]
+
+pub collect_word_boundaries-returns-clause-spec {𝓁} :
+    collect_word_boundaries-returns-clause-spec-goal {𝓁}
+collect_word_boundaries-returns-clause-spec known =
+    let href : known.after-match-end_opt-2.out
+             ≡ collect_word_ref (length known.args.bytes.now)
+                 known.args.vals.now known.args.lens.now =
+        collect_word_boundaries-returns-clause-ref_eq known in
+    subst (WordBoundariesSpec known.args.bytes.now known.args.vals.now known.args.lens.now)
+          (sym href)
+          (collect-word-spec-holds known.args.bytes.now known.args.vals.now known.args.lens.now
+             known.requires.0 known.requires.1 known.requires.2 known.requires.3)
+
+pub collect_word_boundaries-returns-clause-wb1 {𝓁} :
+    collect_word_boundaries-returns-clause-wb1-goal {𝓁}
+collect_word_boundaries-returns-clause-wb1 known =
+    (collect_word_boundaries-returns-clause-spec known).0
+
+pub collect_word_boundaries-returns-clause-wb2 {𝓁} :
+    collect_word_boundaries-returns-clause-wb2-goal {𝓁}
+collect_word_boundaries-returns-clause-wb2 known =
+    (collect_word_boundaries-returns-clause-spec known).1
+
+pub collect_word_boundaries-returns-clause-increasing {𝓁} :
+    collect_word_boundaries-returns-clause-increasing-goal {𝓁}
+collect_word_boundaries-returns-clause-increasing known =
+    (collect_word_boundaries-returns-clause-spec known).2
+
+pub collect_word_boundaries-returns-clause-utf8 {𝓁} :
+    collect_word_boundaries-returns-clause-utf8-goal {𝓁}
+collect_word_boundaries-returns-clause-utf8 known =
+    (collect_word_boundaries-returns-clause-spec known).3

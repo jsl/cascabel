@@ -1,0 +1,352 @@
+-- GB12 and GB13: running the Regional_Indicator parity transition over a sequence decides the
+-- declarative rule. Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole,
+-- no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌<◌
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, not, true, ℕ, ◌&&◌, ◌≡◌, ◌++◌, ◌∷◌, ◌↔◌, ◌⊎◌, inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    GB12_13, OddTrailingRi, TrailingRiRun, every_ri, not_ends_ri, regional_joins, regional_joins_run,
+    regional_state_odd, regional_state_prev, regional_step
+from native.List use length
+from std.Bool use false≢true
+from std.List use cons≢nil, head-eq_of_cons-eq, nil≢cons, tail-eq_of_cons-eq
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The 1-bit parity view of `(prev, odd)`: true iff the preceding scalar was RI (6) with odd parity.
+abbrev pub ri_start_odd : ℕ → Bool → Bool
+ri_start_odd prev odd = eqb prev 6 && odd
+
+abbrev pub ri_parity_step : Bool → ℕ → Bool
+ri_parity_step b v = eqb v 6 && not b
+
+abbrev pub ri_parity_run : Bool → List ℕ → Bool
+ri_parity_run b [] = b
+ri_parity_run b (v ∷ vs) = ri_parity_run (ri_parity_step b v) vs
+
+-- A trailing odd run whose prefix is non-empty (so it ends in a non-RI element).
+abbrev pub NonEmptyOddRi : List ℕ → Type 0
+NonEmptyOddRi xs =
+    (pre ri : List ℕ) × (xs ≡ pre ++ ri) × (pre ≡ [] → ⊥) × not_ends_ri pre × (every_ri ri ≡ true)
+      × (length ri % 2 ≡ 1)
+
+-- Facts about one step and modulo 2.
+pub ri-step-equiv : (prev : ℕ) (odd : Bool) (v : ℕ) →
+    ri_start_odd v (regional_step prev odd v) ≡ ri_parity_step (ri_start_odd prev odd) v
+ri-step-equiv prev odd v = grind
+
+pub ri-state-equiv : (prev : ℕ) (odd : Bool) (xs : List ℕ) →
+    ri_start_odd (regional_state_prev prev odd xs) (regional_state_odd prev odd xs)
+      ≡ ri_parity_run (ri_start_odd prev odd) xs
+ri-state-equiv prev odd [] = refl
+ri-state-equiv prev odd (v ∷ vs) =
+    ri-state-equiv v (regional_step prev odd v) vs
+      ∙ ap (λ b. ri_parity_run b vs) (ri-step-equiv prev odd v)
+
+pub ri-joins-equiv : (prev : ℕ) (odd : Bool) (c : ℕ) →
+    regional_joins prev odd c ≡ (eqb c 6 && ri_start_odd prev odd)
+ri-joins-equiv prev odd c = grind
+
+pub ri-joins-run-equiv : (xs : List ℕ) (c : ℕ) →
+    regional_joins_run xs c ≡ (eqb c 6 && ri_parity_run false xs)
+ri-joins-run-equiv xs c =
+    ri-joins-equiv (regional_state_prev 3 false xs) (regional_state_odd 3 false xs) c
+      ∙ ap (λ b. eqb c 6 && b) (ri-state-equiv 3 false xs)
+
+pub suc-mod2-0 : (n : ℕ) → n % 2 ≡ 1 → suc n % 2 ≡ 0
+suc-mod2-0 n h = omega
+
+pub suc-mod2-1 : (n : ℕ) → n % 2 ≡ 0 → suc n % 2 ≡ 1
+suc-mod2-1 n h = omega
+
+pub mod2-of-suc-0 : (n : ℕ) → suc n % 2 ≡ 0 → n % 2 ≡ 1
+mod2-of-suc-0 n h = omega
+
+pub mod2-of-suc-1 : (n : ℕ) → suc n % 2 ≡ 1 → n % 2 ≡ 0
+mod2-of-suc-1 n h = omega
+
+pub cond-not : (b : Bool) (x y : ℕ) → cond (not b) x y ≡ cond b y x
+cond-not false _ _ = refl
+cond-not true _ _ = refl
+
+pub ri-eq-6 : (v : ℕ) → eqb v 6 ≡ true → v ≡ 6
+ri-eq-6 v h = grind
+
+pub ri-ne-6 : (v : ℕ) → eqb v 6 ≡ false → v ≡ 6 → ⊥
+ri-ne-6 v h e = grind
+
+pub ri-is-6 : (v : ℕ) → v ≡ 6 → eqb v 6 ≡ true
+ri-is-6 v h = grind
+
+pub and-true : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+and-true a b ha hb = grind
+
+pub left-true : (a b : Bool) → (a && b) ≡ true → a ≡ true
+left-true a b h = grind
+
+pub right-true : (a b : Bool) → (a && b) ≡ true → b ≡ true
+right-true a b h = grind
+
+pub every-ri-head : (v : ℕ) (vs : List ℕ) → every_ri (v ∷ vs) ≡ true → (v ≡ 6) × (every_ri vs ≡ true)
+every-ri-head v vs h = grind
+
+pub every-ri-cons : (v : ℕ) (vs : List ℕ) → v ≡ 6 → every_ri vs ≡ true → every_ri (v ∷ vs) ≡ true
+every-ri-cons v vs hv hvs = grind
+
+-- Prepending a non-RI element `v` to a prefix preserves `not_ends_ri`.
+pub not-ends-cons : (v : ℕ) (pre : List ℕ) → (v ≡ 6 → ⊥) → not_ends_ri pre → not_ends_ri (v ∷ pre)
+not-ends-cons v pre hne (inl e) = inr ([], v, ap (λ l. v ∷ l) e, hne)
+not-ends-cons v pre _ (inr (p, x, e, hx)) = inr (v ∷ p, x, ap (λ l. v ∷ l) e, hx)
+
+-- Append ending in a singleton is never empty.
+pub nil-ne-append-singleton : (xs : List ℕ) (x : ℕ) → ◌≡◌ {A = List ℕ} [] (xs ++ [ x ]) → ⊥
+nil-ne-append-singleton [] _ e = nil≢cons e
+nil-ne-append-singleton (_ ∷ _) _ e = nil≢cons e
+
+-- Peeling a head off a non-empty prefix that does not end with RI.
+pub not-ends-tail : (v : ℕ) (pre : List ℕ) → not_ends_ri (v ∷ pre) →
+    ((pre ≡ []) × (v ≡ 6 → ⊥)) ⊎ ((pre ≡ [] → ⊥) × not_ends_ri pre)
+not-ends-tail v pre (inl e) = absurd (cons≢nil e)
+not-ends-tail v pre (inr ([], x, e, hx)) =
+    inl (tail-eq_of_cons-eq e, subst (λ z. z ≡ 6 → ⊥) (sym (head-eq_of_cons-eq e)) hx)
+not-ends-tail v pre (inr (p ∷ ps, x, e, hx)) =
+    inr (λ pe. nil-ne-append-singleton ps x (sym pe ∙ tail-eq_of_cons-eq e), inr (ps, x, tail-eq_of_cons-eq e, hx))
+
+-- Prepending any element `v` to a non-empty prefix that does not end with RI preserves `not_ends_ri`.
+pub not-ends-cons-any : (v : ℕ) (pre : List ℕ) → (pre ≡ [] → ⊥) → not_ends_ri pre → not_ends_ri (v ∷ pre)
+not-ends-cons-any _ _ pne (inl e) = absurd (pne e)
+not-ends-cons-any v _ _ (inr (q, x, qe, hx)) = inr (v ∷ q, x, ap (λ l. v ∷ l) qe, hx)
+
+-- `NonEmptyOddRi` cannot hold on the empty list.
+pub ne-odd-nil : NonEmptyOddRi [] → ⊥
+ne-odd-nil ([], _, _, hne, _, _, _) = hne refl
+ne-odd-nil (_ ∷ _, _, e, _, _, _, _) = nil≢cons e
+
+-- Stepping `NonEmptyOddRi` across a cons.
+pub ne-odd-cons : (v : ℕ) (vs : List ℕ) →
+    NonEmptyOddRi (v ∷ vs) ↔
+      (NonEmptyOddRi vs
+       ⊎ ((v ≡ 6 → ⊥) × (every_ri vs ≡ true) × (length vs % 2 ≡ 1))
+       ⊎ ((v ≡ 6) × NonEmptyOddRi vs))
+ne-odd-cons v vs = (to, from)
+  where
+    to : NonEmptyOddRi (v ∷ vs) →
+        NonEmptyOddRi vs
+        ⊎ ((v ≡ 6 → ⊥) × (every_ri vs ≡ true) × (length vs % 2 ≡ 1))
+        ⊎ ((v ≡ 6) × NonEmptyOddRi vs)
+    to ([], _, _, hne, _, _, _) = absurd (hne refl)
+    to (p ∷ pre, ri, e, _, hne, hri, hmod) = case-pre (not-ends-tail p pre hne)
+      where
+        case-pre : ((pre ≡ []) × (p ≡ 6 → ⊥)) ⊎ ((pre ≡ [] → ⊥) × not_ends_ri pre) →
+            NonEmptyOddRi vs
+            ⊎ ((v ≡ 6 → ⊥) × (every_ri vs ≡ true) × (length vs % 2 ≡ 1))
+            ⊎ ((v ≡ 6) × NonEmptyOddRi vs)
+        case-pre (inl (pe, hp)) =
+            let hv : v ≡ p = head-eq_of_cons-eq e in
+            let hr : vs ≡ ri = tail-eq_of_cons-eq e ∙ ap (λ l. l ++ ri) pe in
+            inr (inl (λ v6. hp (sym hv ∙ v6),
+                      subst (λ l. every_ri l ≡ true) (sym hr) hri,
+                      subst (λ l. length l % 2 ≡ 1) (sym hr) hmod))
+        case-pre (inr (pne, hp)) =
+            inl (pre, ri, tail-eq_of_cons-eq e, pne, hp, hri, hmod)
+    from : NonEmptyOddRi vs
+        ⊎ ((v ≡ 6 → ⊥) × (every_ri vs ≡ true) × (length vs % 2 ≡ 1))
+        ⊎ ((v ≡ 6) × NonEmptyOddRi vs) →
+        NonEmptyOddRi (v ∷ vs)
+    from (inl d) = from-inl d
+      where
+        from-inl : NonEmptyOddRi vs → NonEmptyOddRi (v ∷ vs)
+        from-inl (pre, ri, e, pne, hp, hri, hmod) =
+            (v ∷ pre, ri, ap (λ l. v ∷ l) e, cons≢nil, not-ends-cons-any v pre pne hp, hri, hmod)
+    from (inr (inl (vne, hri, hmod))) =
+        ([ v ], vs, refl, cons≢nil, inr ([], v, refl, vne), hri, hmod)
+    from (inr (inr (_, d))) = from-inl d
+      where
+        from-inl : NonEmptyOddRi vs → NonEmptyOddRi (v ∷ vs)
+        from-inl (pre, ri, e, pne, hp, hri, hmod) =
+            (v ∷ pre, ri, ap (λ l. v ∷ l) e, cons≢nil, not-ends-cons-any v pre pne hp, hri, hmod)
+
+-- Helper: `ri_parity_run b xs` invariant for arbitrary starting bit `b`.
+pub run-step-aux : (b : Bool) (v : ℕ) (vs : List ℕ) →
+    ((ri_parity_run (ri_parity_step b v) vs ≡ true) ↔
+      (NonEmptyOddRi vs ⊎ ((every_ri vs ≡ true) × (cond (ri_parity_step b v) 0 1 ≡ length vs % 2)))) →
+    (ri_parity_run b (v ∷ vs) ≡ true) ↔
+      (NonEmptyOddRi (v ∷ vs) ⊎ ((every_ri (v ∷ vs) ≡ true) × (cond b 0 1 ≡ length (v ∷ vs) % 2)))
+run-step-aux b v vs ih = (to, from)
+  where
+    nec : NonEmptyOddRi (v ∷ vs) ↔
+        (NonEmptyOddRi vs
+         ⊎ ((v ≡ 6 → ⊥) × (every_ri vs ≡ true) × (length vs % 2 ≡ 1))
+         ⊎ ((v ≡ 6) × NonEmptyOddRi vs))
+    nec = ne-odd-cons v vs
+    to : ri_parity_run (ri_parity_step b v) vs ≡ true →
+        NonEmptyOddRi (v ∷ vs) ⊎ ((every_ri (v ∷ vs) ≡ true) × (cond b 0 1 ≡ length (v ∷ vs) % 2))
+    to h = after (ih.0 h)
+      where
+        after : NonEmptyOddRi vs ⊎ ((every_ri vs ≡ true) × (cond (ri_parity_step b v) 0 1 ≡ length vs % 2)) →
+            NonEmptyOddRi (v ∷ vs) ⊎ ((every_ri (v ∷ vs) ≡ true) × (cond b 0 1 ≡ length (v ∷ vs) % 2))
+        after (inl d) = inl (nec.1 (inl d))
+        after (inr (hri, hmod)) = split-v (eqb v 6) refl
+          where
+            split-v : (ev : Bool) → eqb v 6 ≡ ev →
+                NonEmptyOddRi (v ∷ vs) ⊎ ((every_ri (v ∷ vs) ≡ true) × (cond b 0 1 ≡ length (v ∷ vs) % 2))
+            split-v false ev =
+                let step0 : ri_parity_step b v ≡ false = ap (λ x. x && not b) ev in
+                let m1 : 1 ≡ length vs % 2 = subst (λ z. cond z 0 1 ≡ length vs % 2) step0 hmod in
+                inl (nec.1 (inr (inl (ri-ne-6 v ev, hri, sym m1))))
+            split-v true ev =
+                let stepb : ri_parity_step b v ≡ not b = ap (λ x. x && not b) ev in
+                let mb : cond (not b) 0 1 ≡ length vs % 2 = subst (λ z. cond z 0 1 ≡ length vs % 2) stepb hmod in
+                let hm : cond b 0 1 ≡ suc (length vs) % 2 = parity-flip b (length vs) mb in
+                inr (every-ri-cons v vs (ri-eq-6 v ev) hri, hm)
+              where
+                parity-flip : (b0 : Bool) (n : ℕ) → cond (not b0) 0 1 ≡ n % 2 → cond b0 0 1 ≡ suc n % 2
+                parity-flip false n mn = sym (suc-mod2-1 n (sym mn))
+                parity-flip true n mn = sym (suc-mod2-0 n (sym mn))
+    from : NonEmptyOddRi (v ∷ vs) ⊎ ((every_ri (v ∷ vs) ≡ true) × (cond b 0 1 ≡ length (v ∷ vs) % 2)) →
+        ri_parity_run (ri_parity_step b v) vs ≡ true
+    from (inl d) = which (nec.0 d)
+      where
+        which : NonEmptyOddRi vs
+            ⊎ ((v ≡ 6 → ⊥) × (every_ri vs ≡ true) × (length vs % 2 ≡ 1))
+            ⊎ ((v ≡ 6) × NonEmptyOddRi vs) →
+            ri_parity_run (ri_parity_step b v) vs ≡ true
+        which (inl d') = ih.1 (inl d')
+        which (inr (inl (vne, hri, hmod))) =
+            let ev : eqb v 6 ≡ false = not6 v vne in
+            let step0 : ri_parity_step b v ≡ false = ap (λ x. x && not b) ev in
+            ih.1 (inr (hri, subst (λ z. cond z 0 1 ≡ length vs % 2) (sym step0) (sym hmod)))
+          where
+            not6 : (x : ℕ) → (x ≡ 6 → ⊥) → eqb x 6 ≡ false
+            not6 x ne = eq-false (eqb x 6) refl
+              where
+                eq-false : (r : Bool) → eqb x 6 ≡ r → eqb x 6 ≡ false
+                eq-false false er = er
+                eq-false true er = absurd (ne (ri-eq-6 x er))
+        which (inr (inr (_, d'))) = ih.1 (inl d')
+    from (inr (hri, hmod)) =
+        let (hv, hvs) = every-ri-head v vs hri in
+        let ev : eqb v 6 ≡ true = ri-is-6 v hv in
+        let stepb : ri_parity_step b v ≡ not b = ap (λ x. x && not b) ev in
+        let mb : cond (not b) 0 1 ≡ length vs % 2 = parity-unflip b (length vs) hmod in
+        ih.1 (inr (hvs, subst (λ z. cond z 0 1 ≡ length vs % 2) (sym stepb) mb))
+      where
+        parity-unflip : (b0 : Bool) (n : ℕ) → cond b0 0 1 ≡ suc n % 2 → cond (not b0) 0 1 ≡ n % 2
+        parity-unflip false n mn = sym (mod2-of-suc-1 n (sym mn))
+        parity-unflip true n mn = sym (mod2-of-suc-0 n (sym mn))
+
+pub ri-parity-iff : (b : Bool) (xs : List ℕ) →
+    (ri_parity_run b xs ≡ true) ↔
+      (NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (cond b 0 1 ≡ length xs % 2)))
+ri-parity-iff b [] = (to, from)
+  where
+    to : b ≡ true → NonEmptyOddRi [] ⊎ ((true ≡ true) × ◌≡◌ {A = ℕ} (cond b 0 1) 0)
+    to hb = let z0 : ℕ = 0 in inr (refl, ap (λ z. cond z z0 1) hb)
+    from : NonEmptyOddRi [] ⊎ ((true ≡ true) × ◌≡◌ {A = ℕ} (cond b 0 1) 0) → b ≡ true
+    from (inl d) = absurd (ne-odd-nil d)
+    from (inr (_, hm)) = check b hm
+      where
+        check : (z : Bool) → ◌≡◌ {A = ℕ} (cond z 0 1) 0 → z ≡ true
+        check true _ = refl
+        check false h0 = absurd (one-not-zero h0)
+          where
+            one-not-zero : ◌≡◌ {A = ℕ} 1 0 → ⊥
+            one-not-zero h = grind
+ri-parity-iff b (v ∷ vs) = run-step-aux b v vs (ri-parity-iff (ri_parity_step b v) vs)
+
+-- At the start bit `false`, the invariant is literally `OddTrailingRi xs`.
+pub odd-ri-iff : (xs : List ℕ) →
+    (NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (1 ≡ length xs % 2))) ↔ OddTrailingRi xs
+odd-ri-iff xs = (to, from)
+  where
+    to : NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (1 ≡ length xs % 2)) → OddTrailingRi xs
+    to (inl (pre, ri, e, _, hne, hri, hmod)) = (length ri, (pre, ri, e, hne, hri, refl), hmod)
+    to (inr (hri, hm)) = (length xs, ([], xs, refl, inl refl, hri, refl), sym hm)
+    from : OddTrailingRi xs → NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (1 ≡ length xs % 2))
+    from (n, ([], ri, e, _, hri, hl), hmod) =
+        inr (subst (λ l. every_ri l ≡ true) (sym e) hri,
+             sym (subst (λ l. length l % 2 ≡ 1) (sym e) (subst (λ m. m % 2 ≡ 1) (sym hl) hmod)))
+    from (n, (p ∷ pre, ri, e, hne, hri, hl), hmod) =
+        inl (p ∷ pre, ri, e, cons≢nil, hne, hri, subst (λ m. m % 2 ≡ 1) (sym hl) hmod)
+
+-- The inductive state invariant for `(regional_state_prev, regional_state_odd)` from start state
+-- `(3, false)`: true iff `OddTrailingRi xs`.
+pub regional-run-iff : (xs : List ℕ) →
+    (ri_start_odd (regional_state_prev 3 false xs) (regional_state_odd 3 false xs) ≡ true) ↔ OddTrailingRi xs
+regional-run-iff xs = (to, from)
+  where
+    p : (ri_parity_run false xs ≡ true) ↔ (NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (1 ≡ length xs % 2)))
+    p = ri-parity-iff false xs
+    o : (NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (1 ≡ length xs % 2))) ↔ OddTrailingRi xs
+    o = odd-ri-iff xs
+    eq : ri_start_odd (regional_state_prev 3 false xs) (regional_state_odd 3 false xs) ≡ ri_parity_run false xs
+    eq = ri-state-equiv 3 false xs
+    to : ri_start_odd (regional_state_prev 3 false xs) (regional_state_odd 3 false xs) ≡ true → OddTrailingRi xs
+    to h = o.0 (p.0 (sym eq ∙ h))
+    from : OddTrailingRi xs → ri_start_odd (regional_state_prev 3 false xs) (regional_state_odd 3 false xs) ≡ true
+    from d = eq ∙ p.1 (o.1 d)
+
+-- The theorem: from `(3, false)`, the Regional_Indicator parity transition decides GB12/GB13 exactly.
+pub gb12-13-decided : (xs : List ℕ) (c : ℕ) → (regional_joins_run xs c ≡ true) ↔ GB12_13 xs c
+gb12-13-decided xs c = (to, from)
+  where
+    eq : regional_joins_run xs c ≡ (eqb c 6 && ri_parity_run false xs)
+    eq = ri-joins-run-equiv xs c
+    p : (ri_parity_run false xs ≡ true) ↔ (NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (1 ≡ length xs % 2)))
+    p = ri-parity-iff false xs
+    o : (NonEmptyOddRi xs ⊎ ((every_ri xs ≡ true) × (1 ≡ length xs % 2))) ↔ OddTrailingRi xs
+    o = odd-ri-iff xs
+    to : regional_joins_run xs c ≡ true → GB12_13 xs c
+    to h =
+        let both : (eqb c 6 && ri_parity_run false xs) ≡ true = sym eq ∙ h in
+        (ri-eq-6 c (left-true (eqb c 6) (ri_parity_run false xs) both),
+         o.0 (p.0 (right-true (eqb c 6) (ri_parity_run false xs) both)))
+    from : GB12_13 xs c → regional_joins_run xs c ≡ true
+    from (hc, d) = eq ∙ and-true (eqb c 6) (ri_parity_run false xs) (ri-is-6 c hc) (p.1 (o.1 d))
+
+-- ---- Concrete witnesses (closed facts the build checks) ----
+-- Property codes: 6 Regional_Indicator, 0 Other.
+
+-- Positive: [6] × 6 (second flag scalar joins first).
+pub joins-single-ri : GB12_13 [ 6 ] 6
+joins-single-ri = (refl, (1, ([], [ 6 ], refl, inl refl, refl, refl), refl))
+
+-- Positive: [0, 6, 6, 6] × 6 (three RIs after Other).
+pub joins-three-ri : GB12_13 [ 0, 6, 6, 6 ] 6
+joins-three-ri = (refl, (3, ([ 0 ], [ 6, 6, 6 ], refl, inr ([], 0, refl, zero-ne-six), refl, refl), refl))
+  where
+    zero-ne-six : ◌≡◌ {A = ℕ} 0 6 → ⊥
+    zero-ne-six h = grind
+
+-- Positive: [6, 6, 0, 6] × 6 (pair, Other, single RI).
+pub joins-after-break : GB12_13 [ 6, 6, 0, 6 ] 6
+joins-after-break = (refl, (1, ([ 6, 6, 0 ], [ 6 ], refl, inr ([ 6, 6 ], 0, refl, zero-ne-six), refl, refl), refl))
+  where
+    zero-ne-six : ◌≡◌ {A = ℕ} 0 6 → ⊥
+    zero-ne-six h = grind
+
+-- Transition run agrees on positive witnesses.
+pub run-joins-single-ri : regional_joins_run [ 6 ] 6 ≡ true
+run-joins-single-ri = refl
+
+pub run-joins-three-ri : regional_joins_run [ 0, 6, 6, 6 ] 6 ≡ true
+run-joins-three-ri = refl
+
+pub run-joins-after-break : regional_joins_run [ 6, 6, 0, 6 ] 6 ≡ true
+run-joins-after-break = refl
+
+-- Negative witnesses.
+pub no-start : GB12_13 [] 6 → ⊥
+no-start g = false≢true ((gb12-13-decided [] 6).1 g)
+
+pub no-even-pair : GB12_13 [ 6, 6 ] 6 → ⊥
+no-even-pair g = false≢true ((gb12-13-decided [ 6, 6 ] 6).1 g)
+
+pub no-four-ri : GB12_13 [ 0, 6, 6, 6, 6 ] 6 → ⊥
+no-four-ri g = false≢true ((gb12-13-decided [ 0, 6, 6, 6, 6 ] 6).1 g)
+
+pub no-ri-next : GB12_13 [ 6 ] 0 → ⊥
+no-ri-next g = false≢true ((gb12-13-decided [ 6 ] 0).1 g)
+
+pub no-ri-after-other : GB12_13 [ 6, 0 ] 6 → ⊥
+no-ri-after-other g = false≢true ((gb12-13-decided [ 6, 0 ] 6).1 g)

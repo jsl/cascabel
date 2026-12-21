@@ -1,5 +1,7 @@
 # Libraries
 
+[Cascabel Unicode](../unicode/) provides normalization, caseless comparison, decimal digits and grapheme and word boundaries. Unicode 15.0.0 is the default and 18.0.0 is opt-in.
+
 The table covers the original library set. Other optional packages include
 [PDF](../pdf/), [XLSX](../xlsx/), [rich text](richtext.md), [API](api-layer.md),
 [assets](assets.md), [CSS linkage](css.md), [second-factor sign-in](mfa.md), [OAuth](../oauth/) and [PostgreSQL](../db/postgres/).

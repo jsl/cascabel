@@ -1,0 +1,305 @@
+-- Word boundaries (UAX #29, WB3 to WB999): WB4 skipped characters, hard-break non-attachment,
+-- WB15/WB16 Regional_Indicator parity over the WB4-collapsed item stream, one-item lookahead
+-- and EOF specification, lazy lookahead irrelevance, local rule precedence, and multi-byte
+-- cursor progress witnesses.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, not, true, ℕ, ⊤, ◌&&◌, ◌||◌, ◌≡◌, ◌+◌, ◌++◌, ◌∷◌, ◌↔◌, ◌⊎◌,
+    inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    GB12_13, WB15_16, WordLookaheadSpec, every_word_ignorable, first_word_break_index, first_word_joins,
+    last_or, second_last_from, second_last_or, sum_list, take, valid_scalar_lens, wb4_items,
+    wb4_items_from, word_advance_left, word_advance_left2, word_advance_odd_ri, word_breaks_context,
+    word_breaks_locally, word_is_hard, word_is_ignorable, word_lookahead_run, word_needs_lookahead,
+    word_prop, word_ri_joins_run, word_run_left, word_run_left2, word_run_odd, word_step_breaks,
+    regional_joins
+from Rattle.unicode_bounds.crate.proofs.Regional use
+    and-true, left-true, odd-ri-iff, ri-eq-6, ri-is-6, ri-parity-iff, ri_parity_run, ri_parity_step,
+    ri_start_odd, right-true
+from std.Bool use false≢true
+from std.List use map, nil≢cons, head-eq_of_cons-eq, tail-eq_of_cons-eq
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Helper: splitting on a Boolean expression ----
+
+pub eq-false-of-not-true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+eq-false-of-not-true false _ = refl
+eq-false-of-not-true true h = absurd (h refl)
+
+-- ---- State machine correspondence with WB4-collapsed effective item stream ----
+
+pub word-state-left-last-from : (prev left : ℕ) (xs : List ℕ) →
+    word_run_left prev left xs ≡ last_or left (wb4_items_from prev xs)
+word-state-left-last-from _ _ [] = refl
+word-state-left-last-from prev left (v ∷ vs) =
+    split (word_is_ignorable (word_prop v) && not (word_is_hard prev)) refl
+          (word-state-left-last-from (word_prop v) left vs)
+          (word-state-left-last-from (word_prop v) (word_prop v) vs)
+  where
+    split : (skip : Bool) → (word_is_ignorable (word_prop v) && not (word_is_hard prev)) ≡ skip →
+        word_run_left (word_prop v) left vs ≡ last_or left (wb4_items_from (word_prop v) vs) →
+        word_run_left (word_prop v) (word_prop v) vs ≡ last_or (word_prop v) (wb4_items_from (word_prop v) vs) →
+        word_run_left (word_prop v) (word_advance_left prev left v) vs
+          ≡ last_or left (cond (word_is_ignorable (word_prop v) && not (word_is_hard prev))
+                            (wb4_items_from (word_prop v) vs)
+                            (word_prop v ∷ wb4_items_from (word_prop v) vs))
+    split true hs ih-skip _ = rw (hs) ih-skip
+    split false hs _ ih-keep = rw (hs) ih-keep
+
+-- Theorem 1: running `left` from START=(30, 30, 30, false) yields `last_or 30 (wb4_items xs)`.
+pub word-state-left-last : (xs : List ℕ) → word_run_left 30 30 xs ≡ last_or 30 (wb4_items xs)
+word-state-left-last xs = word-state-left-last-from 30 30 xs
+
+pub word-state-left2-penult-from : (prev left left2 : ℕ) (xs : List ℕ) →
+    word_run_left2 prev left left2 xs ≡ second_last_from left left2 (wb4_items_from prev xs)
+word-state-left2-penult-from _ _ _ [] = refl
+word-state-left2-penult-from prev left left2 (v ∷ vs) =
+    split (word_is_ignorable (word_prop v) && not (word_is_hard prev)) refl
+          (word-state-left2-penult-from (word_prop v) left left2 vs)
+          (word-state-left2-penult-from (word_prop v) (word_prop v) left vs)
+  where
+    split : (skip : Bool) → (word_is_ignorable (word_prop v) && not (word_is_hard prev)) ≡ skip →
+        word_run_left2 (word_prop v) left left2 vs ≡ second_last_from left left2 (wb4_items_from (word_prop v) vs) →
+        word_run_left2 (word_prop v) (word_prop v) left vs ≡ second_last_from (word_prop v) left (wb4_items_from (word_prop v) vs) →
+        word_run_left2 (word_prop v) (word_advance_left prev left v) (word_advance_left2 prev left left2 v) vs
+          ≡ second_last_from left left2 (cond (word_is_ignorable (word_prop v) && not (word_is_hard prev))
+                                           (wb4_items_from (word_prop v) vs)
+                                           (word_prop v ∷ wb4_items_from (word_prop v) vs))
+    split true hs ih-skip _ = rw (hs) ih-skip
+    split false hs _ ih-keep = rw (hs) ih-keep
+
+-- Theorem 2: running `left2` from START=(30, 30, 30, false) yields `second_last_or 30 (wb4_items xs)`.
+pub word-state-left2-penult : (xs : List ℕ) → word_run_left2 30 30 30 xs ≡ second_last_or 30 (wb4_items xs)
+word-state-left2-penult xs = word-state-left2-penult-from 30 30 30 xs
+
+-- ---- WB15/WB16 Regional_Indicator parity over the WB4-collapsed stream ----
+
+pub word-ri-state-equiv-from : (prev left : ℕ) (odd : Bool) (xs : List ℕ) →
+    ri_start_odd (word_run_left prev left xs) (word_run_odd prev left odd xs)
+      ≡ ri_parity_run (ri_start_odd left odd) (wb4_items_from prev xs)
+word-ri-state-equiv-from _ _ _ [] = refl
+word-ri-state-equiv-from prev left odd (v ∷ vs) =
+    split (word_is_ignorable (word_prop v) && not (word_is_hard prev)) refl
+          (word-ri-state-equiv-from (word_prop v) left odd vs)
+          (word-ri-state-equiv-from (word_prop v) (word_prop v) (eqb (word_prop v) 6 && not (eqb left 6 && odd)) vs)
+  where
+    split : (skip : Bool) → (word_is_ignorable (word_prop v) && not (word_is_hard prev)) ≡ skip →
+        ri_start_odd (word_run_left (word_prop v) left vs) (word_run_odd (word_prop v) left odd vs)
+          ≡ ri_parity_run (ri_start_odd left odd) (wb4_items_from (word_prop v) vs) →
+        ri_start_odd (word_run_left (word_prop v) (word_prop v) vs)
+                     (word_run_odd (word_prop v) (word_prop v) (eqb (word_prop v) 6 && not (eqb left 6 && odd)) vs)
+          ≡ ri_parity_run (ri_start_odd (word_prop v) (eqb (word_prop v) 6 && not (eqb left 6 && odd)))
+                          (wb4_items_from (word_prop v) vs) →
+        ri_start_odd (word_run_left (word_prop v) (word_advance_left prev left v) vs)
+                     (word_run_odd (word_prop v) (word_advance_left prev left v) (word_advance_odd_ri prev left odd v) vs)
+          ≡ ri_parity_run (ri_start_odd left odd)
+              (cond (word_is_ignorable (word_prop v) && not (word_is_hard prev))
+                (wb4_items_from (word_prop v) vs)
+                (word_prop v ∷ wb4_items_from (word_prop v) vs))
+    split true hs ih-skip _ = rw (hs) ih-skip
+    split false hs _ ih-keep =
+        let hstep : ri_start_odd (word_prop v) (eqb (word_prop v) 6 && not (eqb left 6 && odd))
+                  ≡ ri_parity_step (ri_start_odd left odd) (word_prop v) = grind in
+        rw (hs) (ih-keep ∙ ap (λ b. ri_parity_run b (wb4_items_from (word_prop v) vs)) hstep)
+
+pub word-ri-joins-run-equiv : (xs : List ℕ) (next : ℕ) →
+    word_ri_joins_run xs next ≡ (eqb (word_prop next) 6 && ri_parity_run false (wb4_items xs))
+word-ri-joins-run-equiv xs next =
+    let h1 : (eqb (word_run_left 30 30 xs) 6 && eqb (word_prop next) 6 && word_run_odd 30 30 false xs)
+           ≡ (eqb (word_prop next) 6 && ri_start_odd (word_run_left 30 30 xs) (word_run_odd 30 30 false xs)) = grind in
+    h1 ∙ ap (λ b. eqb (word_prop next) 6 && b) (word-ri-state-equiv-from 30 30 false xs)
+
+-- Theorem 3: WB4 ignorable-skipping + hard-break non-attachment + WB15/WB16 RI parity.
+pub wb15-16-decided : (xs : List ℕ) (next : ℕ) → (word_ri_joins_run xs next ≡ true) ↔ WB15_16 xs next
+wb15-16-decided xs next = (to, from)
+  where
+    heq : word_ri_joins_run xs next ≡ (eqb (word_prop next) 6 && ri_parity_run false (wb4_items xs))
+    heq = word-ri-joins-run-equiv xs next
+    to : word_ri_joins_run xs next ≡ true → WB15_16 xs next
+    to h =
+        let p = ri-parity-iff false (wb4_items xs) in
+        let o = odd-ri-iff (wb4_items xs) in
+        let both : (eqb (word_prop next) 6 && ri_parity_run false (wb4_items xs)) ≡ true = sym heq ∙ h in
+        (ri-eq-6 (word_prop next) (left-true (eqb (word_prop next) 6) (ri_parity_run false (wb4_items xs)) both),
+         o.0 (p.0 (right-true (eqb (word_prop next) 6) (ri_parity_run false (wb4_items xs)) both)))
+    from : WB15_16 xs next → word_ri_joins_run xs next ≡ true
+    from (hc, d) =
+        let p = ri-parity-iff false (wb4_items xs) in
+        let o = odd-ri-iff (wb4_items xs) in
+        heq ∙ and-true (eqb (word_prop next) 6) (ri_parity_run false (wb4_items xs))
+                       (ri-is-6 (word_prop next) hc) (p.1 (o.1 d))
+
+-- ---- One-item lookahead and EOF specification ----
+
+-- Theorem 4: `word_lookahead_run` always satisfies the independent declarative `WordLookaheadSpec`.
+pub word-lookahead-spec : (xs : List ℕ) → WordLookaheadSpec xs (word_lookahead_run xs)
+word-lookahead-spec [] = inl (refl, refl)
+word-lookahead-spec (v ∷ vs) = split (word_is_ignorable (word_prop v)) refl (word-lookahead-spec vs)
+  where
+    split : (ig : Bool) → word_is_ignorable (word_prop v) ≡ ig →
+        WordLookaheadSpec vs (word_lookahead_run vs) →
+        WordLookaheadSpec (v ∷ vs) (cond (word_is_ignorable (word_prop v)) (word_lookahead_run vs) (word_prop v))
+    split true hig ih = subst (λ b. WordLookaheadSpec (v ∷ vs) (cond b (word_lookahead_run vs) (word_prop v))) (sym hig) (step-ign ih)
+      where
+        step-ign : WordLookaheadSpec vs (word_lookahead_run vs) → WordLookaheadSpec (v ∷ vs) (word_lookahead_run vs)
+        step-ign (inl (hr, hev)) = inl (hr, subst (λ b. (b && every_word_ignorable (map word_prop vs)) ≡ true) (sym hig) hev)
+        step-ign (inr (pre, suf, heq, hpre, hnon)) =
+            inr (word_prop v ∷ pre, suf, ap (λ l. word_prop v ∷ l) heq,
+                 subst (λ b. (b && every_word_ignorable pre) ≡ true) (sym hig) hpre, hnon)
+    split false hig _ =
+        subst (λ b. WordLookaheadSpec (v ∷ vs) (cond b (word_lookahead_run vs) (word_prop v))) (sym hig)
+              (inr ([], map word_prop vs, refl, refl, hig))
+
+-- Helper: `every_word_ignorable` is false if the list starts with a non-ignorable property code.
+pub not-every-ignorable-of-nonign : (p : ℕ) (ps : List ℕ) →
+    word_is_ignorable p ≡ false → every_word_ignorable (p ∷ ps) ≡ true → ⊥
+not-every-ignorable-of-nonign p ps hp h = false≢true (subst (λ b. (b && every_word_ignorable ps) ≡ true) hp h)
+
+-- ---- Lazy lookahead irrelevance ----
+
+-- Theorem 5: when `word_needs_lookahead l c` is false, `word_breaks_context` ignores `next_item`.
+pub word-needs-lookahead-irrelevant : (l l2 : ℕ) (odd : Bool) (c n1 n2 : ℕ) →
+    word_needs_lookahead l c ≡ false →
+    word_breaks_context l l2 odd c n1 ≡ word_breaks_context l l2 odd c n2
+word-needs-lookahead-irrelevant l l2 odd c n1 n2 h = grind
+
+-- ---- Local rules (WB3, WB3a, WB3b, WB3c, WB3d, WB4) ----
+
+-- Theorem 6: local rule precedence and exact answers.
+pub word-wb3-cr-lf : (cur : ℕ) → word_prop cur ≡ 2 → word_breaks_locally 1 cur ≡ Some false
+word-wb3-cr-lf cur h = grind
+
+pub word-wb3a-hard-prev : (prev cur : ℕ) →
+    (eqb prev 1 || eqb prev 2 || eqb prev 3) ≡ true →
+    (eqb prev 1 && eqb (word_prop cur) 2) ≡ false →
+    word_breaks_locally prev cur ≡ Some true
+word-wb3a-hard-prev prev cur hp hnot3 = grind
+
+pub word-wb3b-hard-cur : (prev cur : ℕ) →
+    (eqb (word_prop cur) 1 || eqb (word_prop cur) 2 || eqb (word_prop cur) 3) ≡ true →
+    (eqb prev 1 && eqb (word_prop cur) 2) ≡ false →
+    word_breaks_locally prev cur ≡ Some true
+word-wb3b-hard-cur prev cur hc hnot3 = grind
+
+pub word-wb3c-zwj-extpict : (cur : ℕ) →
+    eqb ((cur / 32) % 2) 1 ≡ true →
+    (eqb (word_prop cur) 1 || eqb (word_prop cur) 2 || eqb (word_prop cur) 3) ≡ false →
+    word_breaks_locally 5 cur ≡ Some false
+word-wb3c-zwj-extpict cur hep hnot3b = grind
+
+pub word-wb3d-wsegspace : (cur : ℕ) → word_prop cur ≡ 18 → word_breaks_locally 18 cur ≡ Some false
+word-wb3d-wsegspace cur h = grind
+
+pub word-wb4-ignorable : (prev cur : ℕ) →
+    (eqb prev 1 || eqb prev 2 || eqb prev 3) ≡ false →
+    word_is_ignorable (word_prop cur) ≡ true →
+    word_breaks_locally prev cur ≡ Some false
+word-wb4-ignorable prev cur hp hig = grind
+
+-- ---- Concrete positive and negative witnesses (closed facts the build checks) ----
+
+-- WB4 skips Extend (4), Format (7), ZWJ (5) after non-hard scalars:
+pub wb4-skips-ignorables : wb4_items [ 10, 4, 7, 5, 16 ] ≡ [ 10, 16 ]
+wb4-skips-ignorables = refl
+
+-- WB4 does NOT attach after SOT (30) or LF (2):
+pub wb4-no-attach-sot : wb4_items [ 4 ] ≡ [ 4 ]
+wb4-no-attach-sot = refl
+
+pub wb4-no-attach-lf : wb4_items [ 2, 4 ] ≡ [ 2, 4 ]
+wb4-no-attach-lf = refl
+
+-- Left / left2 state witnesses on WB4-collapsed sequences:
+pub word-left-after-ignorables : word_run_left 30 30 [ 10, 4, 7, 5 ] ≡ 10
+word-left-after-ignorables = refl
+
+pub word-left2-after-ignorables : word_run_left2 30 30 30 [ 10, 4, 11, 7, 10 ] ≡ 11
+word-left2-after-ignorables = refl
+
+-- WB15/WB16 positive witnesses:
+-- [ 6, 4, 5 ] before 6: RI + Extend + ZWJ × RI -> joins.
+pub wb15-16-joins-across-ign : WB15_16 [ 6, 4, 5 ] 6
+wb15-16-joins-across-ign = (wb15-16-decided [ 6, 4, 5 ] 6).0 refl
+
+-- [ 10, 6, 4, 6, 7, 6 ] before 6: odd 3 RIs across ignorables -> joins.
+pub wb15-16-joins-odd-three : WB15_16 [ 10, 6, 4, 6, 7, 6 ] 6
+wb15-16-joins-odd-three = (wb15-16-decided [ 10, 6, 4, 6, 7, 6 ] 6).0 refl
+
+-- WB15/WB16 negative witnesses:
+-- [ 6, 4, 6, 5 ] before 6: even 2 RIs -> breaks.
+pub wb15-16-no-even-two : WB15_16 [ 6, 4, 6, 5 ] 6 → ⊥
+wb15-16-no-even-two g = false≢true ((wb15-16-decided [ 6, 4, 6, 5 ] 6).1 g)
+
+-- [ 6, 2, 4 ] before 6: LF breaks RI run -> breaks.
+pub wb15-16-no-after-lf : WB15_16 [ 6, 2, 4 ] 6 → ⊥
+wb15-16-no-after-lf g = false≢true ((wb15-16-decided [ 6, 2, 4 ] 6).1 g)
+
+-- [] before 6: SOT -> breaks.
+pub wb15-16-no-at-sot : WB15_16 [] 6 → ⊥
+wb15-16-no-at-sot g = false≢true ((wb15-16-decided [] 6).1 g)
+
+-- Lookahead / EOF positive witnesses:
+pub lookahead-skips-ign : word_lookahead_run [ 4, 7, 10 ] ≡ 10
+lookahead-skips-ign = refl
+
+pub lookahead-eof-all-ign : word_lookahead_run [ 4, 5 ] ≡ 31
+lookahead-eof-all-ign = refl
+
+pub lookahead-eof-empty : word_lookahead_run [] ≡ 31
+lookahead-eof-empty = refl
+
+pub lookahead-eof-spec : WordLookaheadSpec [ 4, 5 ] 31
+lookahead-eof-spec = word-lookahead-spec [ 4, 5 ]
+
+-- Lookahead negative witness: [ 4, 10 ] does NOT satisfy `WordLookaheadSpec _ 31`.
+pub lookahead-not-eof : WordLookaheadSpec [ 4, 10 ] 31 → ⊥
+lookahead-not-eof (inl (_, hev)) = false≢true hev
+lookahead-not-eof (inr (pre, suf, heq, hpre, hnon)) = bad-split pre heq hpre
+  where
+    bad-split : (p : List ℕ) → [ 4, 10 ] ≡ p ++ (31 ∷ suf) → every_word_ignorable p ≡ true → ⊥
+    bad-split [] e _ =
+        let h4 : ◌≡◌ {A = ℕ} 4 31 = head-eq_of_cons-eq e in grind
+    bad-split (_ ∷ []) e _ =
+        let h10 : ◌≡◌ {A = ℕ} 10 31 = head-eq_of_cons-eq (tail-eq_of_cons-eq e) in grind
+    bad-split (_ ∷ _ ∷ []) e _ =
+        nil≢cons (tail-eq_of_cons-eq (tail-eq_of_cons-eq e))
+    bad-split (_ ∷ _ ∷ _ ∷ _) e _ =
+        nil≢cons (tail-eq_of_cons-eq (tail-eq_of_cons-eq e))
+
+-- Multi-byte UTF-8 byte-offset progress witnesses for `first_word_break_offset`:
+-- WB6/WB7: after ALetter (10), SingleQuote (11, 2 bytes) + ALetter (10, 3 bytes) joins -> index 2, offset + 5.
+pub first-word-break-wb6-joins :
+    first_word_break_index 10 10 30 false [ 11, 10 ] ≡ 2
+first-word-break-wb6-joins = refl
+
+pub first-word-break-wb6-joins-offset :
+    3 + sum_list (take (first_word_break_index 10 10 30 false [ 11, 10 ]) [ 2, 3 ]) ≡ 8
+first-word-break-wb6-joins-offset = refl
+
+-- WB6 at EOF: after ALetter (10), SingleQuote (11, 2 bytes) with no following ALetter breaks -> index 0, offset + 0.
+pub first-word-break-wb6-eof-breaks :
+    first_word_break_index 10 10 30 false [ 11 ] ≡ 0
+first-word-break-wb6-eof-breaks = refl
+
+pub first-word-break-wb6-eof-offset :
+    3 + sum_list (take (first_word_break_index 10 10 30 false [ 11 ]) [ 2 ]) ≡ 3
+first-word-break-wb6-eof-offset = refl
+
+-- WB15/WB16 with WB4 ignorable: after RI (6, odd=true), Extend (4, 2 bytes) + RI (6, 4 bytes) + Other (0, 1 byte)
+-- joins the first two (offset + 6) and breaks before Other (index 2).
+pub first-word-break-wb15-ign-joins :
+    first_word_break_index 6 6 30 true [ 4, 6, 0 ] ≡ 2
+first-word-break-wb15-ign-joins = refl
+
+pub first-word-break-wb15-ign-offset :
+    4 + sum_list (take (first_word_break_index 6 6 30 true [ 4, 6, 0 ]) [ 2, 4, 1 ]) ≡ 10
+first-word-break-wb15-ign-offset = refl
+
+pub word-valid-lens-sample : valid_scalar_lens [ 2, 4, 1 ]
+word-valid-lens-sample = (grind, grind, (grind, grind, (grind, grind, tt)))
+
+-- Negative witness: `first_word_joins` is false when WB6 fails at EOF.
+pub no-first-word-join-wb6-eof : first_word_joins 10 10 30 false [ 11 ] ≡ true → ⊥
+no-first-word-join-wb6-eof h = false≢true h

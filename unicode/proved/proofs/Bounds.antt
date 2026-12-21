@@ -1,0 +1,85 @@
+-- Bounded counting, expansion, emission, and UTF-8 scalar length lemmas and witnesses.
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+from RattleGenerated.Prelude use List, None, Some, [], cond, false, leb, true, ℕ, ◌≡◌, ◌∷◌, refl
+from Rattle.unicode_bounds.specs use Utf8ByteRange, sum_list, utf8_len_spec
+from std.Bool use false≢true
+
+-- ---- Early output limit (decomposed <= max_output_bytes * 4) ----
+
+pub witness-decomposed-zero : leb 0 (0 * 4) ≡ true
+witness-decomposed-zero = refl
+
+pub witness-decomposed-one-over-zero : leb 1 (0 * 4) ≡ false
+witness-decomposed-one-over-zero = refl
+
+pub witness-decomposed-exact-12-3 : leb 12 (3 * 4) ≡ true
+witness-decomposed-exact-12-3 = refl
+
+pub witness-decomposed-over-13-3 : leb 13 (3 * 4) ≡ false
+witness-decomposed-over-13-3 = refl
+
+-- Overflow case: max_output_bytes = 2^62 (4611686018427387904), where 4 * max_output_bytes
+-- overflows 64-bit usize, yet over unbounded ℕ the inequality is exact.
+pub witness-decomposed-overflow-fits : leb 18446744073709551615 (4611686018427387904 * 4) ≡ true
+witness-decomposed-overflow-fits = refl
+
+pub witness-decomposed-overflow-refused : leb 18446744073709551615 (4611686018427387903 * 4) ≡ false
+witness-decomposed-overflow-refused = refl
+
+-- ---- Expansion bound (MAX_SCALARS_PER_INPUT_BYTE = 6) ----
+
+-- U+FDFA: 3 UTF-8 bytes, 18 decomposed scalars -> fits 6x; 19 scalars -> exceeds.
+pub witness-expansion-fdfa-fits : leb 18 (3 * 6) ≡ true
+witness-expansion-fdfa-fits = refl
+
+pub witness-expansion-fdfa-exceeds : leb 19 (3 * 6) ≡ false
+witness-expansion-fdfa-exceeds = refl
+
+-- ---- Bounded addition and sum_list witnesses ----
+
+pub bounded-add-zero : cond (leb (0 + 0) 0) (Some (0 + 0)) None ≡ Some 0
+bounded-add-zero = refl
+
+pub bounded-add-exact : cond (leb (3 + 4) 7) (Some (3 + 4)) None ≡ Some 7
+bounded-add-exact = refl
+
+pub bounded-add-refused : cond (leb (3 + 5) 7) (Some (3 + 5)) None ≡ None
+bounded-add-refused = refl
+
+pub witness-sum-lens-exact :
+    cond (leb (sum_list [ 1, 2, 3, 4 ]) 10) (Some (sum_list [ 1, 2, 3, 4 ])) None ≡ Some 10
+witness-sum-lens-exact = refl
+
+pub witness-sum-lens-empty :
+    cond (leb (sum_list []) 0) (Some (sum_list [])) None ≡ Some 0
+witness-sum-lens-empty = refl
+
+pub witness-sum-lens-refused :
+    cond (leb (sum_list [ 1, 2, 3, 4 ]) 9) (Some (sum_list [ 1, 2, 3, 4 ])) None ≡ None
+witness-sum-lens-refused = refl
+
+-- Negative witness: 13 decomposed scalars cannot fit output limit 3.
+pub no-decomposed-13-in-3 : leb 13 (3 * 4) ≡ true → ⊥
+no-decomposed-13-in-3 h = false≢true h
+
+-- ---- UTF-8 scalar length witnesses ----
+
+pub utf8-len-ascii-a : utf8_len_spec 97 ≡ 1
+utf8-len-ascii-a = refl
+
+pub utf8-len-e-acute : utf8_len_spec 233 ≡ 2
+utf8-len-e-acute = refl
+
+pub utf8-len-cjk-zhong : utf8_len_spec 20013 ≡ 3
+utf8-len-cjk-zhong = refl
+
+pub utf8-len-emoji-smile : utf8_len_spec 128578 ≡ 4
+utf8-len-emoji-smile = refl
+
+pub utf8-len-in-bounds : (cp : ℕ) → (1 ≤ utf8_len_spec cp) × (utf8_len_spec cp ≤ 4)
+utf8-len-in-bounds cp = grind
+
+pub utf8-len-spec-range : (cp : ℕ) → Utf8ByteRange cp (utf8_len_spec cp)
+utf8-len-spec-range cp = grind

@@ -1,0 +1,736 @@
+-- Specs for crate `unicode_bounds`. Contracts in src/lib.rt name these as `specs.NAME`.
+-- Bytes, code points and lengths are natural numbers. What the verified build checks against
+-- these is in ../../PROOF-STATUS.md.
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, true, ℕ, ⊤, ◌&&◌, ◌||◌, ◌≡◌, ◌+◌, ◌-◌, ◌*◌,
+    ◌++◌, ◌∷◌, ◌↔◌, ◌⊎◌
+pub from native.List use drop, get_elem?, length, take
+pub from std.List use map
+
+-- The value of an ASCII decimal digit: `0`-`9` are 48-57.
+abbrev pub ascii_digit : ℕ → Option ℕ
+ascii_digit c = cond (leb 48 c && leb c 57) (Some (c - 48)) None
+
+-- The digit of `cp` in the run of ten whose zero is `z`.
+abbrev pub run_digit : ℕ → ℕ → Option ℕ
+run_digit cp z = cond (leb z cp && ltb (cp - z) 10) (Some (cp - z)) None
+
+-- Record `i` of `w` bytes, when it lies wholly inside `n` bytes.
+abbrev pub record_start : ℕ → ℕ → ℕ → Option ℕ
+record_start n w i = cond (eqb w 0) None (cond (leb (i * w + w) n) (Some (i * w)) None)
+
+-- A UTF-8 continuation byte: 10xxxxxx, 128-191.
+abbrev pub continuation : ℕ → Bool
+continuation b = leb 128 b && ltb b 192
+
+-- Whether a property code is CR (1), LF (2) or Control (3).
+abbrev pub is_control : ℕ → Bool
+is_control p = eqb p 1 || eqb p 2 || eqb p 3
+
+-- UAX #29 GB3 to GB9b, in order (codes as in src/lib.rt): true when there is no boundary.
+abbrev pub pair_joins : ℕ → ℕ → Bool
+pair_joins p c =
+    cond (eqb p 1 && eqb c 2) true
+    (cond (is_control p || is_control c) false
+    (cond (eqb p 9 && (eqb c 9 || eqb c 10 || eqb c 12 || eqb c 13)) true
+    (cond ((eqb p 12 || eqb p 10) && (eqb c 10 || eqb c 11)) true
+    (cond ((eqb p 13 || eqb p 11) && eqb c 11) true
+    (eqb c 4 || eqb c 5 || eqb c 8 || eqb p 7)))))
+
+-- ---- GB9c (UAX #29 revision 49): \p{InCB=Linker} \p{InCB=Extend}* × \p{InCB=Consonant} ----
+-- Indic_Conjunct_Break codes as in src/grapheme.rs: 0 None, 1 Linker, 2 Consonant, 3 Extend.
+
+-- Every value of the list is InCB=Extend: the `\p{InCB=Extend}*` of the rule.
+abbrev pub every_extend : List ℕ → Bool
+every_extend [] = true
+every_extend (v ∷ vs) = eqb v 3 && every_extend vs
+
+-- The declarative description: the values before a position match `.* Linker Extend*`, i.e.
+-- they are some `pre`, then one Linker, then only Extend values.
+abbrev pub EndsLinkerExtend : List ℕ → Type 0
+EndsLinkerExtend xs = (pre ext : List ℕ) × (xs ≡ pre ++ (1 ∷ ext)) × (every_extend ext ≡ true)
+
+-- GB9c applies at the position between `xs` and a value `c`.
+abbrev pub GB9c : List ℕ → ℕ → Type 0
+GB9c xs c = (c ≡ 2) × EndsLinkerExtend xs
+
+-- The transition of the implementation: the carried state after one more value, and whether
+-- GB9c joins the next value to what the state describes.
+abbrev pub conjunct_step : Bool → ℕ → Bool
+conjunct_step s v = eqb v 1 || (eqb v 3 && s)
+
+abbrev pub conjunct_joins : Bool → ℕ → Bool
+conjunct_joins s c = s && eqb c 2
+
+-- Running the transition over a list from state `s`.
+abbrev pub conjunct_run : Bool → List ℕ → Bool
+conjunct_run s [] = s
+conjunct_run s (v ∷ vs) = conjunct_run (conjunct_step s v) vs
+
+-- ---- GB11 (UAX #29): \p{Extended_Pictographic} Extend* ZWJ × \p{Extended_Pictographic} ----
+-- Items: the low five bits of a value of src/grapheme.rs's table. Below 16 an item is the
+-- Grapheme_Cluster_Break code (4 Extend, 5 ZWJ); 16 and above it is an Extended_Pictographic scalar.
+
+abbrev pub is_pictographic : ℕ → Bool
+is_pictographic v = leb 16 v
+
+-- Every item is Grapheme_Cluster_Break=Extend: the `Extend*` of the rule.
+abbrev pub every_gcb_extend : List ℕ → Bool
+every_gcb_extend [] = true
+every_gcb_extend (v ∷ vs) = eqb v 4 && every_gcb_extend vs
+
+-- Extend* ZWJ: some Extend items, then one ZWJ.
+abbrev pub ExtendZwj : List ℕ → Type 0
+ExtendZwj xs = (ext : List ℕ) × (xs ≡ ext ++ [ 5 ]) × (every_gcb_extend ext ≡ true)
+
+-- The declarative description: the items before a position match `.* ExtPict Extend* ZWJ`.
+abbrev pub EndsPictographicZwj : List ℕ → Type 0
+EndsPictographicZwj xs =
+    (pre : List ℕ) × (e : ℕ) × (rest : List ℕ) × (xs ≡ pre ++ (e ∷ rest)) × (is_pictographic e ≡ true) ×
+      ExtendZwj rest
+
+-- GB11 applies at the position between `xs` and an item `c`.
+abbrev pub GB11 : List ℕ → ℕ → Type 0
+GB11 xs c = (is_pictographic c ≡ true) × EndsPictographicZwj xs
+
+-- The transition of the implementation (src/grapheme.rs's `pictographic`): 1 after
+-- ExtPict Extend*, 2 after ExtPict Extend* ZWJ, otherwise 0.
+abbrev pub pictographic_step : ℕ → ℕ → ℕ
+pictographic_step s v =
+    cond (leb 16 v) 1 (cond (eqb v 4 && eqb s 1) 1 (cond (eqb v 5 && eqb s 1) 2 0))
+
+abbrev pub pictographic_joins : ℕ → ℕ → Bool
+pictographic_joins s c = leb 16 c && eqb s 2
+
+abbrev pub pictographic_run : ℕ → List ℕ → ℕ
+pictographic_run s [] = s
+pictographic_run s (v ∷ vs) = pictographic_run (pictographic_step s v) vs
+
+-- ---- GB12 and GB13 (UAX #29): Regional_Indicator parity ----
+-- Property code 6 is Regional_Indicator; start state before a text is (prev=3, odd=false).
+
+-- Every property code in the list is Regional_Indicator (6).
+abbrev pub every_ri : List ℕ → Bool
+every_ri [] = true
+every_ri (v ∷ vs) = eqb v 6 && every_ri vs
+
+-- A prefix does not end with Regional_Indicator (6): empty, or its last element is not 6.
+abbrev pub not_ends_ri : List ℕ → Type 0
+not_ends_ri xs = (xs ≡ []) ⊎ ((pre : List ℕ) × (x : ℕ) × (xs ≡ pre ++ [ x ]) × (x ≡ 6 → ⊥))
+
+-- `xs` ends with a maximal trailing run of exactly `n` Regional_Indicator codes.
+abbrev pub TrailingRiRun : List ℕ → ℕ → Type 0
+TrailingRiRun xs n =
+    (pre ri : List ℕ) × (xs ≡ pre ++ ri) × not_ends_ri pre × (every_ri ri ≡ true) × (length ri ≡ n)
+
+-- `xs` ends with an odd number of Regional_Indicator codes.
+abbrev pub OddTrailingRi : List ℕ → Type 0
+OddTrailingRi xs = (n : ℕ) × TrailingRiRun xs n × (n % 2 ≡ 1)
+
+-- GB12/GB13 applies at the position between `xs` (GBC property codes) and `c`.
+abbrev pub GB12_13 : List ℕ → ℕ → Type 0
+GB12_13 xs c = (c ≡ 6) × OddTrailingRi xs
+
+-- The transition of the implementation (src/grapheme.rs's `odd_regional`).
+abbrev pub regional_step : ℕ → Bool → ℕ → Bool
+regional_step prev odd cur = eqb cur 6 && not (eqb prev 6 && odd)
+
+abbrev pub regional_joins : ℕ → Bool → ℕ → Bool
+regional_joins prev odd cur = eqb prev 6 && eqb cur 6 && odd
+
+-- Running `(prev, odd)` over a list of GBC codes from `(prev, odd)`.
+abbrev pub regional_state_prev : ℕ → Bool → List ℕ → ℕ
+regional_state_prev prev _ [] = prev
+regional_state_prev prev odd (v ∷ vs) = regional_state_prev v (regional_step prev odd v) vs
+
+abbrev pub regional_state_odd : ℕ → Bool → List ℕ → Bool
+regional_state_odd _ odd [] = odd
+regional_state_odd prev odd (v ∷ vs) = regional_state_odd v (regional_step prev odd v) vs
+
+abbrev pub regional_joins_run : List ℕ → ℕ → Bool
+regional_joins_run xs c = regional_joins (regional_state_prev 3 false xs) (regional_state_odd 3 false xs) c
+
+-- ---- Ordered combinations of all UAX #29 rules on table values ----
+-- Bit layout of a table value in src/grapheme.rs:
+--   bits 0..4: Grapheme_Cluster_Break code (0..=13)
+--   bit  4:    Extended_Pictographic flag (16)
+--   bits 5..7: Indic_Conjunct_Break code (0 None, 1 Linker, 2 Consonant, 3 Extend)
+
+abbrev pub gcb : ℕ → ℕ
+gcb v = v % 16
+
+abbrev pub pic_item : ℕ → ℕ
+pic_item v = v % 32
+
+abbrev pub incb : ℕ → ℕ
+incb v = (v / 32) % 4
+
+-- Last element of a list, if non-empty.
+abbrev pub last_opt : List ℕ → Option ℕ
+last_opt [] = None
+last_opt (x ∷ []) = Some x
+last_opt (_ ∷ y ∷ rest) = last_opt (y ∷ rest)
+
+-- Last element of a list, defaulting to `prev` when empty.
+abbrev pub last_or : ℕ → List ℕ → ℕ
+last_or prev [] = prev
+last_or _ (v ∷ vs) = last_or v vs
+
+-- Step-level combination matching src/grapheme.rs's `joins` (with GB5 control guard on GB11 so
+-- control precedence holds unconditionally even for synthetic table values carrying both
+-- Extended_Pictographic and CR/LF/Control bits; real Unicode tables enforce ExtPict ⇒ Other).
+abbrev pub grapheme_joins : Bool → ℕ → ℕ → Bool → Bool → ℕ → Bool
+grapheme_joins gb9c prev_val pic odd linker cur_val =
+    cond (pair_joins (gcb prev_val) (gcb cur_val)) true
+      (cond (gb9c && conjunct_joins linker (incb cur_val) && not (is_control (gcb prev_val)) && not (is_control (gcb cur_val))) true
+        (cond (eqb (gcb prev_val) 5 && not (is_control (gcb cur_val)) && pictographic_joins pic (pic_item cur_val)) true
+          (regional_joins (gcb prev_val) odd (gcb cur_val))))
+
+-- Full 4-field state run over a list of table values (for `grapheme_joins_after`).
+abbrev pub grapheme_run_prev : ℕ → List ℕ → ℕ
+grapheme_run_prev prev [] = prev
+grapheme_run_prev _ (v ∷ vs) = grapheme_run_prev v vs
+
+abbrev pub grapheme_run_pic : ℕ → List ℕ → ℕ
+grapheme_run_pic pic [] = pic
+grapheme_run_pic pic (v ∷ vs) = grapheme_run_pic (pictographic_step pic (pic_item v)) vs
+
+abbrev pub grapheme_run_odd : ℕ → Bool → List ℕ → Bool
+grapheme_run_odd _ odd [] = odd
+grapheme_run_odd prev odd (v ∷ vs) = grapheme_run_odd v (regional_step (gcb prev) odd (gcb v)) vs
+
+abbrev pub grapheme_run_linker : Bool → Bool → List ℕ → Bool
+grapheme_run_linker _ linker [] = linker
+grapheme_run_linker gb9c linker (v ∷ vs) = grapheme_run_linker gb9c (gb9c && conjunct_step linker (incb v)) vs
+
+abbrev pub grapheme_joins_run : Bool → List ℕ → ℕ → Bool
+grapheme_joins_run _ [] _ = false
+grapheme_joins_run gb9c (v ∷ vs) next =
+    grapheme_joins gb9c
+      (grapheme_run_prev 3 (v ∷ vs))
+      (grapheme_run_pic 0 (v ∷ vs))
+      (grapheme_run_odd 3 false (v ∷ vs))
+      (grapheme_run_linker gb9c false (v ∷ vs))
+      next
+
+-- Independent declarative specification of UAX #29 joining between a prefix `xs` of table values
+-- and a following scalar value `cur`, composed from the independent declarative specs:
+-- GB3 (CR × LF), ¬Control precedence, pair rules (GB3-GB9b), GB9c, GB11, and GB12/GB13.
+abbrev pub GraphemeJoins : Bool → List ℕ → ℕ → Type 0
+GraphemeJoins gb9c xs cur =
+    (prev : ℕ) × (last_opt xs ≡ Some prev) ×
+    (  ((gcb prev ≡ 1) × (gcb cur ≡ 2))
+     ⊎ ((is_control (gcb prev) ≡ false) × (is_control (gcb cur) ≡ false) ×
+        (  (pair_joins (gcb prev) (gcb cur) ≡ true)
+         ⊎ ((gb9c ≡ true) × GB9c (map incb xs) (incb cur))
+         ⊎ ((gcb prev ≡ 5) × GB11 (map pic_item xs) (pic_item cur))
+         ⊎ GB12_13 (map gcb xs) (gcb cur))))
+
+-- ---- Cursor boundary primitives ----
+
+abbrev pub continues_opt : Option ℕ → Bool
+continues_opt None = false
+continues_opt (Some b) = continuation b
+
+-- Continuation byte predicate at index `i` of `bytes`, false if out of bounds.
+abbrev pub continues_at : List ℕ → ℕ → Bool
+continues_at bs i = continues_opt (get_elem? bs i)
+
+-- Exact-boundary property of `scalar_start bs end = start` when `end ≤ length bs`:
+-- every byte strictly between `start` and `end` is a continuation byte, and if `0 < start`
+-- and `end < start + 4` then `bs[start]` is not a continuation byte.
+abbrev pub ScalarStartExact : List ℕ → ℕ → ℕ → Type 0
+ScalarStartExact bs end start =
+    ((j : ℕ) → start < j → j < end → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true))
+    × (0 < start → end < start + 4 → (b : ℕ) × (get_elem? bs start ≡ Some b) × (continuation b ≡ false))
+
+-- Sum of a list of natural numbers.
+abbrev pub sum_list : List ℕ → ℕ
+sum_list [] = 0
+sum_list (x ∷ xs) = x + sum_list xs
+
+-- Every scalar UTF-8 byte length is in 1..=4.
+abbrev pub valid_scalar_lens : List ℕ → Type 0
+valid_scalar_lens [] = ⊤
+valid_scalar_lens (l ∷ ls) = (1 ≤ l) × (l ≤ 4) × valid_scalar_lens ls
+
+-- Index (0..=length vals) of the first grapheme break when scanning `vals` from initial state.
+abbrev pub first_break_index : Bool → ℕ → ℕ → Bool → Bool → List ℕ → ℕ
+first_break_index _ _ _ _ _ [] = 0
+first_break_index gb9c prev pic odd linker (v ∷ vs) =
+    cond (grapheme_joins gb9c prev pic odd linker v)
+      (suc (first_break_index gb9c v (pictographic_step pic (pic_item v))
+             (regional_step (gcb prev) odd (gcb v))
+             (gb9c && conjunct_step linker (incb v)) vs))
+      0
+
+-- Whether the first remaining scalar joins the initial state.
+abbrev pub first_joins : Bool → ℕ → ℕ → Bool → Bool → List ℕ → Bool
+first_joins _ _ _ _ _ [] = false
+first_joins gb9c prev pic odd linker (v ∷ _) = grapheme_joins gb9c prev pic odd linker v
+
+-- ---- Composed GraphemeCursor and whole-text boundary collection ----
+
+-- Every byte offset in `bs` at scalar start `off + sum_list (take k lens)` (for `k < length lens`)
+-- is in bounds and is not a UTF-8 continuation byte.
+abbrev pub ValidUtf8ScalarStartsFrom : List ℕ → List ℕ → ℕ → Type 0
+ValidUtf8ScalarStartsFrom _ [] _ = ⊤
+ValidUtf8ScalarStartsFrom bs (l ∷ ls) off =
+    ((b : ℕ) × (get_elem? bs off ≡ Some b) × (continuation b ≡ false))
+    × ValidUtf8ScalarStartsFrom bs ls (off + l)
+
+abbrev pub ValidUtf8ScalarStarts : List ℕ → List ℕ → Type 0
+ValidUtf8ScalarStarts bs lens = ValidUtf8ScalarStartsFrom bs lens 0
+
+-- Strict monotonicity of emitted byte offsets.
+abbrev pub StrictlyIncreasing : List ℕ → Type 0
+StrictlyIncreasing [] = ⊤
+StrictlyIncreasing (_ ∷ []) = ⊤
+StrictlyIncreasing (a ∷ b ∷ rest) = (a < b) × StrictlyIncreasing (b ∷ rest)
+
+-- Membership in a list of natural numbers.
+abbrev pub Mem : ℕ → List ℕ → Type 0
+Mem _ [] = ⊥
+Mem x (y ∷ ys) = (x ≡ y) ⊎ Mem x ys
+
+-- A single byte offset is a valid UTF-8 boundary of `bs`: either `length bs`, or an in-bounds
+-- index holding a non-continuation byte.
+abbrev pub IsValidUtf8Boundary : List ℕ → ℕ → Type 0
+IsValidUtf8Boundary bs off =
+    (off ≤ length bs)
+    × ((off ≡ length bs)
+       ⊎ ((b : ℕ) × (get_elem? bs off ≡ Some b) × (continuation b ≡ false)))
+
+-- Every emitted byte offset in `out` is a valid UTF-8 boundary of `bs`.
+abbrev pub AllValidUtf8Boundaries : List ℕ → List ℕ → Type 0
+AllValidUtf8Boundaries _ [] = ⊤
+AllValidUtf8Boundaries bs (off ∷ rest) = IsValidUtf8Boundary bs off × AllValidUtf8Boundaries bs rest
+
+-- Remaining boundaries emitted by feeding `vals` (with lengths `lens`) from byte offset `pos`
+-- and cursor state `(prev, pic, odd, linker)`, ending with `text_len` (GB2).
+abbrev pub collect_tail : Bool → ℕ → ℕ → ℕ → ℕ → Bool → Bool → List ℕ → List ℕ → List ℕ
+collect_tail _ text_len _ _ _ _ _ [] _ = [ text_len ]
+collect_tail _ text_len _ _ _ _ _ (_ ∷ _) [] = [ text_len ]
+collect_tail gb9c text_len pos prev pic odd linker (v ∷ vs) (l ∷ ls) =
+    cond (grapheme_joins gb9c prev pic odd linker v)
+      (collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+        (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls)
+      (pos ∷ collect_tail gb9c text_len (pos + l) v (pictographic_step pic (pic_item v))
+        (regional_step (gcb prev) odd (gcb v)) (gb9c && conjunct_step linker (incb v)) vs ls)
+
+-- Whole-text boundary list produced by starting at `(3, 0, false, false)` (GB1) and driving the
+-- full 4-field state across `(vals, lens)` to `text_len` (GB2).
+abbrev pub collect_grapheme_ref : Bool → ℕ → List ℕ → List ℕ → List ℕ
+collect_grapheme_ref _ _ [] _ = [ 0 ]
+collect_grapheme_ref _ _ (_ ∷ _) [] = [ 0 ]
+collect_grapheme_ref gb9c text_len (v ∷ vs) (l ∷ ls) =
+    0 ∷ collect_tail gb9c text_len l
+          (grapheme_run_prev 3 [ v ])
+          (grapheme_run_pic 0 [ v ])
+          (grapheme_run_odd 3 false [ v ])
+          (grapheme_run_linker gb9c false [ v ])
+          vs ls
+
+-- Independent declarative whole-text specification for UAX #29 grapheme cluster boundaries:
+-- GB1 (starts at 0), GB2 (ends at `length bs`), strict monotonicity (progress), exact UTF-8 byte
+-- boundaries, and full soundness & completeness against independent declarative `GraphemeJoins`.
+abbrev pub GraphemeBoundariesSpec : Bool → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+GraphemeBoundariesSpec gb9c bs vals lens out =
+    (get_elem? out 0 ≡ Some 0)
+    × (last_opt out ≡ Some (length bs))
+    × StrictlyIncreasing out
+    × AllValidUtf8Boundaries bs out
+    × ((k : ℕ) → 0 < k → k < length vals → (cur : ℕ) → get_elem? vals k ≡ Some cur
+        → (Mem (sum_list (take k lens)) out ↔ (GraphemeJoins gb9c (take k vals) cur → ⊥)))
+    × ((b : ℕ) → Mem b out → 0 < b → b < length bs
+        → (k : ℕ) × (cur : ℕ) × (0 < k) × (k < length vals)
+          × (get_elem? vals k ≡ Some cur)
+          × (b ≡ sum_list (take k lens))
+          × (GraphemeJoins gb9c (take k vals) cur → ⊥))
+
+-- ---- Word boundaries (UAX #29, WB3 to WB999, ../src/word.rs) ----
+-- Property codes: 0 Other, 1 CR, 2 LF, 3 Newline, 4 Extend, 5 ZWJ, 6 Regional_Indicator,
+-- 7 Format, 8 Katakana, 9 Hebrew_Letter, 10 ALetter, 11 Single_Quote, 12 Double_Quote,
+-- 13 MidNumLet, 14 MidLetter, 15 MidNum, 16 Numeric, 17 ExtendNumLet, 18 WSegSpace,
+-- 30 SOT, 31 EOT; mask PROPERTY = 31; flag EXTENDED_PICTOGRAPHIC = 32.
+
+abbrev pub word_prop : ℕ → ℕ
+word_prop v = v % 32
+
+-- Extend (4), Format (7) and ZWJ (5): scalars WB4 makes later rules skip.
+abbrev pub word_is_ignorable : ℕ → Bool
+word_is_ignorable p = eqb p 4 || eqb p 7 || eqb p 5
+
+-- SOT (30), CR (1), LF (2) and Newline (3): after these, WB4 does not attach ignorables.
+abbrev pub word_is_hard : ℕ → Bool
+word_is_hard p = eqb p 30 || eqb p 1 || eqb p 2 || eqb p 3
+
+abbrev pub word_is_ahletter : ℕ → Bool
+word_is_ahletter p = eqb p 10 || eqb p 9
+
+abbrev pub word_is_midnumletq : ℕ → Bool
+word_is_midnumletq p = eqb p 13 || eqb p 11
+
+abbrev pub word_advance_left : ℕ → ℕ → ℕ → ℕ
+word_advance_left prev left cur =
+    cond (word_is_ignorable (word_prop cur) && not (word_is_hard prev)) left (word_prop cur)
+
+abbrev pub word_advance_left2 : ℕ → ℕ → ℕ → ℕ → ℕ
+word_advance_left2 prev left left2 cur =
+    cond (word_is_ignorable (word_prop cur) && not (word_is_hard prev)) left2 left
+
+abbrev pub word_advance_odd_ri : ℕ → ℕ → Bool → ℕ → Bool
+word_advance_odd_ri prev left odd cur =
+    cond (word_is_ignorable (word_prop cur) && not (word_is_hard prev)) odd
+      (eqb (word_prop cur) 6 && not (eqb left 6 && odd))
+
+-- Rules WB3 to WB4 (local decision from raw preceding property `prev` and table value `cur`).
+-- Bit 5 (EXTENDED_PICTOGRAPHIC = 32) is tested via `(cur / 32) % 2 == 1` so it matches
+-- `cur & 32 != 0` on every natural number.
+abbrev pub word_breaks_locally : ℕ → ℕ → Option Bool
+word_breaks_locally prev cur =
+    cond (eqb prev 1 && eqb (word_prop cur) 2) (Some false)
+      (cond (eqb prev 1 || eqb prev 2 || eqb prev 3) (Some true)
+        (cond (eqb (word_prop cur) 1 || eqb (word_prop cur) 2 || eqb (word_prop cur) 3) (Some true)
+          (cond (eqb prev 5 && eqb ((cur / 32) % 2) 1) (Some false)
+            (cond (eqb prev 18 && eqb (word_prop cur) 18) (Some false)
+              (cond (word_is_ignorable (word_prop cur)) (Some false)
+                None)))))
+
+-- Whether rules WB6, WB7b or WB12 consult the one-item lookahead.
+abbrev pub word_needs_lookahead : ℕ → ℕ → Bool
+word_needs_lookahead left cur_prop =
+    (word_is_ahletter left && (eqb cur_prop 14 || word_is_midnumletq cur_prop))
+    || (eqb left 9 && eqb cur_prop 12)
+    || (eqb left 16 && (eqb cur_prop 15 || word_is_midnumletq cur_prop))
+
+-- Rules WB5 to WB16 and WB999.
+abbrev pub word_breaks_context : ℕ → ℕ → Bool → ℕ → ℕ → Bool
+word_breaks_context left left2 odd cur_prop next_item =
+    cond (word_is_ahletter left && word_is_ahletter cur_prop) false
+      (cond (word_is_ahletter left && (eqb cur_prop 14 || word_is_midnumletq cur_prop) && word_is_ahletter next_item) false
+        (cond (word_is_ahletter left2 && (eqb left 14 || word_is_midnumletq left) && word_is_ahletter cur_prop) false
+          (cond (eqb left 9 && eqb cur_prop 11) false
+            (cond (eqb left 9 && eqb cur_prop 12 && eqb next_item 9) false
+              (cond (eqb left2 9 && eqb left 12 && eqb cur_prop 9) false
+                (cond (eqb left 16 && eqb cur_prop 16) false
+                  (cond (word_is_ahletter left && eqb cur_prop 16) false
+                    (cond (eqb left 16 && word_is_ahletter cur_prop) false
+                      (cond (eqb left2 16 && (eqb left 15 || word_is_midnumletq left) && eqb cur_prop 16) false
+                        (cond (eqb left 16 && (eqb cur_prop 15 || word_is_midnumletq cur_prop) && eqb next_item 16) false
+                          (cond (eqb left 8 && eqb cur_prop 8) false
+                            (cond ((word_is_ahletter left || eqb left 16 || eqb left 8 || eqb left 17) && eqb cur_prop 17) false
+                              (cond (eqb left 17 && (word_is_ahletter cur_prop || eqb cur_prop 16 || eqb cur_prop 8)) false
+                                (cond (eqb left 6 && eqb cur_prop 6 && odd) false
+                                  true))))))))))))))
+
+-- Declarative WB4-collapsed effective item stream.
+abbrev pub wb4_items_from : ℕ → List ℕ → List ℕ
+wb4_items_from _ [] = []
+wb4_items_from prev (v ∷ vs) =
+    cond (word_is_ignorable (word_prop v) && not (word_is_hard prev))
+      (wb4_items_from (word_prop v) vs)
+      (word_prop v ∷ wb4_items_from (word_prop v) vs)
+
+abbrev pub wb4_items : List ℕ → List ℕ
+wb4_items xs = wb4_items_from 30 xs
+
+-- Every property code in the list is Extend (4), Format (7) or ZWJ (5).
+abbrev pub every_word_ignorable : List ℕ → Bool
+every_word_ignorable [] = true
+every_word_ignorable (p ∷ ps) = word_is_ignorable p && every_word_ignorable ps
+
+-- Independent declarative lookahead specification: either EOT (31) after all ignorables,
+-- or the first non-ignorable property code in `map word_prop xs`.
+abbrev pub WordLookaheadSpec : List ℕ → ℕ → Type 0
+WordLookaheadSpec xs r =
+    ((r ≡ 31) × (every_word_ignorable (map word_prop xs) ≡ true))
+    ⊎ ((pre suf : List ℕ) × (map word_prop xs ≡ pre ++ (r ∷ suf))
+       × (every_word_ignorable pre ≡ true) × (word_is_ignorable r ≡ false))
+
+-- Independent declarative WB15/WB16 specification: GB12/GB13 Regional_Indicator parity
+-- over the WB4-collapsed effective item stream.
+abbrev pub WB15_16 : List ℕ → ℕ → Type 0
+WB15_16 xs next = GB12_13 (wb4_items xs) (word_prop next)
+
+-- Second-to-last element of a list, defaulting to `d`.
+abbrev pub second_last_from : ℕ → ℕ → List ℕ → ℕ
+second_last_from _ left2 [] = left2
+second_last_from left _ (x ∷ xs) = second_last_from x left xs
+
+abbrev pub second_last_or : ℕ → List ℕ → ℕ
+second_last_or d xs = second_last_from d d xs
+
+-- Word state machine runners.
+abbrev pub word_run_prev : ℕ → List ℕ → ℕ
+word_run_prev prev [] = prev
+word_run_prev _ (v ∷ vs) = word_run_prev (word_prop v) vs
+
+abbrev pub word_run_left : ℕ → ℕ → List ℕ → ℕ
+word_run_left _ left [] = left
+word_run_left prev left (v ∷ vs) =
+    word_run_left (word_prop v) (word_advance_left prev left v) vs
+
+abbrev pub word_run_left2 : ℕ → ℕ → ℕ → List ℕ → ℕ
+word_run_left2 _ _ left2 [] = left2
+word_run_left2 prev left left2 (v ∷ vs) =
+    word_run_left2 (word_prop v) (word_advance_left prev left v) (word_advance_left2 prev left left2 v) vs
+
+abbrev pub word_run_odd : ℕ → ℕ → Bool → List ℕ → Bool
+word_run_odd _ _ odd [] = odd
+word_run_odd prev left odd (v ∷ vs) =
+    word_run_odd (word_prop v) (word_advance_left prev left v) (word_advance_odd_ri prev left odd v) vs
+
+abbrev pub word_ri_joins_run : List ℕ → ℕ → Bool
+word_ri_joins_run xs next =
+    eqb (word_run_left 30 30 xs) 6 && eqb (word_prop next) 6 && word_run_odd 30 30 false xs
+
+abbrev pub word_lookahead_run : List ℕ → ℕ
+word_lookahead_run [] = 31
+word_lookahead_run (v ∷ vs) =
+    cond (word_is_ignorable (word_prop v)) (word_lookahead_run vs) (word_prop v)
+
+abbrev pub match_opt_bool : Option Bool → Bool → Bool
+match_opt_bool (Some b) _ = b
+match_opt_bool None fallback = fallback
+
+abbrev pub word_step_breaks : ℕ → ℕ → ℕ → Bool → ℕ → List ℕ → Bool
+word_step_breaks prev left left2 odd cur rest =
+    match_opt_bool (word_breaks_locally prev cur)
+      (word_breaks_context left left2 odd (word_prop cur) (word_lookahead_run rest))
+
+-- Index (0..=length vals) of the first word break when scanning `vals` from initial state.
+abbrev pub first_word_break_index : ℕ → ℕ → ℕ → Bool → List ℕ → ℕ
+first_word_break_index _ _ _ _ [] = 0
+first_word_break_index prev left left2 odd (v ∷ vs) =
+    cond (word_step_breaks prev left left2 odd v vs)
+      0
+      (suc (first_word_break_index (word_prop v)
+              (word_advance_left prev left v)
+              (word_advance_left2 prev left left2 v)
+              (word_advance_odd_ri prev left odd v) vs))
+
+-- Whether the first remaining scalar joins the initial word state.
+abbrev pub first_word_joins : ℕ → ℕ → ℕ → Bool → List ℕ → Bool
+first_word_joins _ _ _ _ [] = false
+first_word_joins prev left left2 odd (v ∷ vs) = not (word_step_breaks prev left left2 odd v vs)
+
+-- ---- Composed WordCursor and whole-text boundary collection ----
+
+-- Whether `word_cursor_needs_lookahead` must compute a one-item lookahead given the result of
+-- `word_breaks_locally prev cur`, effective item `left`, and current property `cur_prop`.
+abbrev pub word_needs_la_opt : Option Bool → ℕ → ℕ → Bool
+word_needs_la_opt (Some _) _ _ = false
+word_needs_la_opt None left cur_prop = word_needs_lookahead left cur_prop
+
+-- Single-step word break predicate taking an explicit lookahead item `next_item`.
+abbrev pub word_step_breaks_with : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Bool
+word_step_breaks_with prev left left2 odd cur next_item =
+    match_opt_bool (word_breaks_locally prev cur)
+      (word_breaks_context left left2 odd (word_prop cur) next_item)
+
+-- Remaining word boundaries emitted by feeding `vals` (with lengths `lens`) from byte offset
+-- `pos` and cursor state `(prev, left, left2, odd)`, ending with `text_len` (WB2).
+abbrev pub collect_word_tail : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → List ℕ → List ℕ → List ℕ
+collect_word_tail text_len _ _ _ _ _ [] _ = [ text_len ]
+collect_word_tail text_len _ _ _ _ _ (_ ∷ _) [] = [ text_len ]
+collect_word_tail text_len pos prev left left2 odd (v ∷ vs) (l ∷ ls) =
+    cond (word_step_breaks prev left left2 odd v vs)
+      (pos ∷ collect_word_tail text_len (pos + l) (word_prop v)
+               (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+               (word_advance_odd_ri prev left odd v) vs ls)
+      (collect_word_tail text_len (pos + l) (word_prop v)
+         (word_advance_left prev left v) (word_advance_left2 prev left left2 v)
+         (word_advance_odd_ri prev left odd v) vs ls)
+
+-- Whole-text word boundary list produced by starting at `(30, 30, 30, false)` (WB1) and driving
+-- the full 4-field state across `(vals, lens)` to `text_len` (WB2).
+abbrev pub collect_word_ref : ℕ → List ℕ → List ℕ → List ℕ
+collect_word_ref _ [] _ = [ 0 ]
+collect_word_ref _ (_ ∷ _) [] = [ 0 ]
+collect_word_ref text_len (v ∷ vs) (l ∷ ls) =
+    0 ∷ collect_word_tail text_len l
+          (word_run_prev 30 [ v ])
+          (word_run_left 30 30 [ v ])
+          (word_run_left2 30 30 30 [ v ])
+          (word_run_odd 30 30 false [ v ])
+          vs ls
+
+-- Independent declarative step-level UAX #29 word break predicate between non-empty prefix
+-- `pre`, current scalar table value `cur`, and remaining suffix `suf`: expressed in terms of the
+-- WB4-collapsed stream `wb4_items pre`, raw previous property `last_or 30 (map word_prop pre)`,
+-- `OddTrailingRi (wb4_items pre)`, and a lookahead item satisfying `WordLookaheadSpec suf nxt`.
+abbrev pub WordStepBreaksDecl : List ℕ → ℕ → List ℕ → Type 0
+WordStepBreaksDecl pre cur suf =
+    (prev left left2 nxt : ℕ) × (odd : Bool)
+    × (prev ≡ last_or 30 (map word_prop pre))
+    × (left ≡ last_or 30 (wb4_items pre))
+    × (left2 ≡ second_last_or 30 (wb4_items pre))
+    × ((odd ≡ true) ↔ OddTrailingRi (wb4_items pre))
+    × WordLookaheadSpec suf nxt
+    × (match_opt_bool (word_breaks_locally prev cur)
+         (word_breaks_context left left2 odd (word_prop cur) nxt) ≡ true)
+
+-- Independent declarative whole-text specification for UAX #29 word boundaries:
+-- WB1 (starts at 0), WB2 (ends at `length bs`), strict monotonicity (progress), exact UTF-8 byte
+-- boundaries, and full soundness & completeness against declarative `WordStepBreaksDecl`.
+abbrev pub WordBoundariesSpec : List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+WordBoundariesSpec bs vals lens out =
+    (get_elem? out 0 ≡ Some 0)
+    × (last_opt out ≡ Some (length bs))
+    × StrictlyIncreasing out
+    × AllValidUtf8Boundaries bs out
+    × ((k : ℕ) → 0 < k → k < length vals → (cur : ℕ) → get_elem? vals k ≡ Some cur
+        → (Mem (sum_list (take k lens)) out ↔ WordStepBreaksDecl (take k vals) cur (drop (suc k) vals)))
+    × ((b : ℕ) → Mem b out → 0 < b → b < length bs
+        → (k : ℕ) × (cur : ℕ) × (0 < k) × (k < length vals)
+          × (get_elem? vals k ≡ Some cur)
+          × (b ≡ sum_list (take k lens))
+          × WordStepBreaksDecl (take k vals) cur (drop (suc k) vals))
+
+-- ---- Normalization and matching: table lookup, bounded emission, D115 blocking, Hangul ----
+
+-- Two byte slices agree on the first `k` bytes starting at `s1` and `s2`.
+abbrev pub LexEqPrefix : List ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+LexEqPrefix bytes s1 query s2 k =
+    (j : ℕ) → j < k → get_elem? bytes (s1 + j) ≡ get_elem? query (s2 + j)
+
+-- Independent declarative lexicographic <= comparison between `bytes[s1..s1+len]` and
+-- `query[s2..s2+len]`: either all `len` positions agree, or there is a first differing
+-- position `k < len` where the byte from `bytes` is strictly smaller.
+abbrev pub LexLeSlices : List ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+LexLeSlices bytes s1 query s2 len =
+    LexEqPrefix bytes s1 query s2 len
+    ⊎ ((k : ℕ) × (k < len) × LexEqPrefix bytes s1 query s2 k
+       × ((b q : ℕ) × (get_elem? bytes (s1 + k) ≡ Some b) × (get_elem? query (s2 + k) ≡ Some q) × (b < q)))
+
+abbrev pub LexLeAt : List ℕ → ℕ → List ℕ → Type 0
+LexLeAt bytes start query = LexLeSlices bytes start query 0 (length query)
+
+-- Every pair of records `i < j < length bytes / width` has non-decreasing `digits`-byte keys.
+abbrev pub SortedKeys : List ℕ → ℕ → ℕ → Type 0
+SortedKeys bytes width digits =
+    (i j : ℕ) → i < j → j < length bytes / width
+      → LexLeSlices bytes (i * width) bytes (j * width) digits
+
+-- Exact floor lookup specification for fixed-width records with `digits`-byte keys:
+-- None iff the table has 0 records or the first key exceeds `query`;
+-- Some s iff s = idx * width for a valid record idx with key <= query and either idx is the
+-- last record or record idx + 1 has key > query.
+abbrev pub FloorSpec : List ℕ → ℕ → ℕ → List ℕ → Option ℕ → Type 0
+FloorSpec bytes width _ query None =
+    (length bytes / width ≡ 0) ⊎ (LexLeAt bytes 0 query → ⊥)
+FloorSpec bytes width _ query (Some s) =
+    (idx : ℕ) × (s ≡ idx * width) × (idx < length bytes / width)
+    × LexLeAt bytes (idx * width) query
+    × ((idx + 1 ≡ length bytes / width) ⊎ (LexLeAt bytes ((idx + 1) * width) query → ⊥))
+
+-- Independent declarative characterization of the unique last record `<= query` in a sorted table.
+abbrev pub IsLastFloor : List ℕ → ℕ → List ℕ → ℕ → Type 0
+IsLastFloor bytes width query idx =
+    (idx < length bytes / width)
+    × ((j : ℕ) → j ≤ idx → LexLeAt bytes (j * width) query)
+    × ((j : ℕ) → j < length bytes / width → idx < j → LexLeAt bytes (j * width) query → ⊥)
+
+-- Inclusive range check on a scalar code point.
+abbrev pub in_inclusive_range : ℕ → ℕ → ℕ → Bool
+in_inclusive_range cp lo hi = leb lo cp && leb cp hi
+
+-- UTF-8 encoded byte length of a Unicode scalar code point (1..=4).
+abbrev pub utf8_len_spec : ℕ → ℕ
+utf8_len_spec cp =
+    cond (leb cp 127) 1 (cond (leb cp 2047) 2 (cond (leb cp 65535) 3 4))
+
+-- Independent declarative UTF-8 byte-length range specification.
+abbrev pub Utf8ByteRange : ℕ → ℕ → Type 0
+Utf8ByteRange cp len =
+    ((len ≡ 1) × (cp ≤ 127))
+    ⊎ (((len ≡ 2) × (128 ≤ cp) × (cp ≤ 2047))
+       ⊎ (((len ≡ 3) × (2048 ≤ cp) × (cp ≤ 65535))
+          ⊎ ((len ≡ 4) × (65536 ≤ cp))))
+
+-- ---- UAX #15 D115 canonical composition blocking ----
+
+-- Whether a candidate non-starter/starter with class `cur_ccc` can try to compose with the
+-- preceding starter when the last kept class since that starter is `last_ccc`.
+abbrev pub compose_can_try : Bool → ℕ → ℕ → Bool
+compose_can_try has_starter last_ccc cur_ccc =
+    has_starter && (eqb last_ccc 0 || ltb last_ccc cur_ccc)
+
+-- Next `last_ccc` after processing a scalar with class `cur_ccc` (`composed = true` keeps
+-- `last_ccc`; otherwise `cur_ccc` becomes the last kept class).
+abbrev pub compose_next_last : ℕ → ℕ → Bool → ℕ
+compose_next_last last_ccc cur_ccc composed = cond composed last_ccc cur_ccc
+
+-- Non-decreasing sequence of canonical combining classes.
+abbrev pub SortedNonDec : List ℕ → Type 0
+SortedNonDec [] = ⊤
+SortedNonDec (_ ∷ []) = ⊤
+SortedNonDec (a ∷ b ∷ rest) = (a ≤ b) × SortedNonDec (b ∷ rest)
+
+-- Every element in the list is a non-starter (canonical combining class > 0).
+abbrev pub AllNonStarter : List ℕ → Type 0
+AllNonStarter [] = ⊤
+AllNonStarter (b ∷ rest) = (0 < b) × AllNonStarter rest
+
+-- Independent declarative UAX #15 D115 non-blocking predicate: every intervening scalar
+-- class `b` between the starter and `c` is a non-starter strictly less than `c`.
+abbrev pub UnblockedD115 : List ℕ → ℕ → Type 0
+UnblockedD115 [] _ = ⊤
+UnblockedD115 (b ∷ rest) c = (0 < b) × (b < c) × UnblockedD115 rest c
+
+-- Running `compose_next_last` over a list of `(ccc, composed)` events.
+abbrev pub compose_run_last : ℕ → List (ℕ × Bool) → ℕ
+compose_run_last last_ccc [] = last_ccc
+compose_run_last last_ccc ((ccc, composed) ∷ rest) =
+    compose_run_last (compose_next_last last_ccc ccc composed) rest
+
+-- Kept classes from a list of `(ccc, composed)` events (composed entries are not kept).
+abbrev pub kept_classes : List (ℕ × Bool) → List ℕ
+kept_classes [] = []
+kept_classes ((ccc, composed) ∷ rest) =
+    cond composed (kept_classes rest) (ccc ∷ kept_classes rest)
+
+-- ---- Hangul syllable composition and decomposition (UAX #15 / Unicode Standard 3.12) ----
+
+-- SBase = 0xAC00 (44032), SLast = 0xD7A3 (55203), LBase = 0x1100 (4352), LEnd = 0x1113 (4371),
+-- VBase = 0x1161 (4449), VEnd = 0x1176 (4470), TBase = 0x11A7 (4519), TFirst = 0x11A8 (4520),
+-- TLast = 0x11C2 (4546), VCount = 21, TCount = 28, NCount = 588.
+abbrev pub is_hangul_l : ℕ → Bool
+is_hangul_l x = leb 4352 x && ltb x 4371
+
+abbrev pub is_hangul_v : ℕ → Bool
+is_hangul_v x = leb 4449 x && ltb x 4470
+
+abbrev pub is_hangul_t : ℕ → Bool
+is_hangul_t x = leb 4520 x && leb x 4546
+
+abbrev pub is_hangul_s : ℕ → Bool
+is_hangul_s x = leb 44032 x && leb x 55203
+
+abbrev pub is_hangul_lv : ℕ → Bool
+is_hangul_lv x = is_hangul_s x && eqb ((x - 44032) % 28) 0
+
+abbrev pub hangul_compose_spec : ℕ → ℕ → Option ℕ
+hangul_compose_spec a b =
+    cond (is_hangul_l a && is_hangul_v b)
+      (Some (44032 + ((a - 4352) * 21 + (b - 4449)) * 28))
+      (cond (is_hangul_lv a && is_hangul_t b)
+        (Some (a + b - 4519))
+        None)
+
+abbrev pub hangul_decomposed_len_spec : ℕ → ℕ
+hangul_decomposed_len_spec cp =
+    cond (is_hangul_s cp)
+      (cond (eqb ((cp - 44032) % 28) 0) 2 3)
+      1
+
+abbrev pub hangul_decompose_spec : ℕ → Option (ℕ × ℕ × ℕ)
+hangul_decompose_spec cp =
+    cond (is_hangul_s cp)
+      (Some (4352 + (cp - 44032) / 588,
+             4449 + ((cp - 44032) % 588) / 28,
+             cond (eqb ((cp - 44032) % 28) 0) 0 (4519 + (cp - 44032) % 28)))
+      None

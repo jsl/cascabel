@@ -1,0 +1,208 @@
+-- Cursor boundary primitives: helper lemmas and concrete witnesses for `scalar_start`,
+-- `next_scalar_boundary`, and `first_grapheme_break_offset` (including multi-byte UTF-8
+-- continuation alignment and exact boundary offsets).
+-- Checked by `bazel build //unicode/proved:unicode_bounds`. No axiom, no hole, no trusted lemma.
+
+from Prim.Native.Nat use suc, zero, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, ◌≡◌, ◌+◌, ◌-◌, ◌∷◌, ◌⊎◌, inl, inr, refl
+from Rattle.unicode_bounds.specs use
+    ScalarStartExact, continuation, continues_at, first_break_index, first_joins, get_elem?,
+    length, sum_list, take, valid_scalar_lens
+from native.List use drop
+from std.Bool use false≢true
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Reusable list/cursor lemmas ----
+
+pub drop-cons-at : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → drop i xs ≡ x ∷ drop (suc i) xs
+drop-cons-at [] _ _ h = grind
+drop-cons-at (y ∷ ys) zero x h =
+    let xy : y ≡ x = grind in ap (λ z. z ∷ ys) xy
+drop-cons-at (_ ∷ ys) (suc i) x h = drop-cons-at ys i x h
+
+pub drop-nil-of-ge : (xs : List ℕ) (i : ℕ) → length xs ≤ i → drop i xs ≡ []
+drop-nil-of-ge [] zero _ = refl
+drop-nil-of-ge [] (suc _) _ = refl
+drop-nil-of-ge (_ ∷ _) zero h = absurd grind
+drop-nil-of-ge (_ ∷ ys) (suc i) h = drop-nil-of-ge ys i (grind)
+
+pub valid-lens-drop : (ls : List ℕ) (i : ℕ) → valid_scalar_lens ls → valid_scalar_lens (drop i ls)
+valid-lens-drop [] zero _ = tt
+valid-lens-drop [] (suc _) _ = tt
+valid-lens-drop ls zero h = h
+valid-lens-drop (_ ∷ ls) (suc i) (_, _, rest) = valid-lens-drop ls i rest
+
+pub lens-at-ge-1 : (ls : List ℕ) (i l : ℕ) → valid_scalar_lens ls → get_elem? ls i ≡ Some l → 1 ≤ l
+lens-at-ge-1 ls i l hvalid hget =
+    let hd : valid_scalar_lens (l ∷ drop (suc i) ls) =
+        subst valid_scalar_lens (drop-cons-at ls i l hget) (valid-lens-drop ls i hvalid) in
+    hd.0
+
+pub sum-list-drop-step : (ls : List ℕ) (i l : ℕ) →
+    get_elem? ls i ≡ Some l → sum_list (drop i ls) ≡ l + sum_list (drop (suc i) ls)
+sum-list-drop-step ls i l hget =
+    ap sum_list (drop-cons-at ls i l hget)
+
+pub get-elem-none-of-ge : (bs : List ℕ) (i : ℕ) → (i < length bs → ⊥) → get_elem? bs i ≡ None
+get-elem-none-of-ge [] zero _ = refl
+get-elem-none-of-ge [] (suc _) _ = refl
+get-elem-none-of-ge (_ ∷ _) zero h = absurd (h (grind))
+get-elem-none-of-ge (_ ∷ xs) (suc i) h = get-elem-none-of-ge xs i (λ hlt. h (grind))
+
+pub get-elem-of-continues-true : (bs : List ℕ) (i : ℕ) → i < length bs → continues_at bs i ≡ true →
+    (b : ℕ) × (get_elem? bs i ≡ Some b) × (continuation b ≡ true)
+get-elem-of-continues-true [] _ hlt _ = absurd grind
+get-elem-of-continues-true (x ∷ _) zero _ hc = (x, refl, hc)
+get-elem-of-continues-true (_ ∷ xs) (suc i) hlt hc = get-elem-of-continues-true xs i (grind) hc
+
+pub get-elem-of-continues-false : (bs : List ℕ) (i : ℕ) → i < length bs → continues_at bs i ≡ false →
+    (b : ℕ) × (get_elem? bs i ≡ Some b) × (continuation b ≡ false)
+get-elem-of-continues-false [] _ hlt _ = absurd grind
+get-elem-of-continues-false (x ∷ _) zero _ hc = (x, refl, hc)
+get-elem-of-continues-false (_ ∷ xs) (suc i) hlt hc = get-elem-of-continues-false xs i (grind) hc
+
+pub scalar-start-zero : (bs : List ℕ) (end s : ℕ) →
+    end ≤ length bs → s ≡ end - 1 → (0 < s → continues_at bs s ≡ false) → ScalarStartExact bs end s
+scalar-start-zero bs end s hlen hs hlead = (between, lead)
+  where
+    between : (j : ℕ) → s < j → j < end → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true)
+    between _ hlo hhi = absurd (grind)
+    lead : 0 < s → end < s + 4 → (b : ℕ) × (get_elem? bs s ≡ Some b) × (continuation b ≡ false)
+    lead hpos _ = get-elem-of-continues-false bs s (grind) (hlead hpos)
+
+pub scalar-start-step : (bs : List ℕ) (end s : ℕ) →
+    end ≤ length bs → s + 1 < end → continues_at bs (s + 1) ≡ true →
+    ((j : ℕ) → s + 1 < j → j < end → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true)) →
+    (0 < s → end < s + 4 → continues_at bs s ≡ false) →
+    ScalarStartExact bs end s
+scalar-start-step bs end s hlen hlt1 hc1 hrest hlead = (between, lead)
+  where
+    between : (j : ℕ) → s < j → j < end → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true)
+    between j hlo hhi =
+        let eq-or-gt : (j ≡ s + 1) ⊎ (s + 1 < j) = grind in
+        choose eq-or-gt
+      where
+        choose : (j ≡ s + 1) ⊎ (s + 1 < j) → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true)
+        choose (inl jeq) =
+            subst (λ k. (b : ℕ) × (get_elem? bs k ≡ Some b) × (continuation b ≡ true)) (sym jeq)
+                  (get-elem-of-continues-true bs (s + 1) (grind) hc1)
+        choose (inr jgt) = hrest j jgt hhi
+    lead : 0 < s → end < s + 4 → (b : ℕ) × (get_elem? bs s ≡ Some b) × (continuation b ≡ false)
+    lead hpos h4 = get-elem-of-continues-false bs s (grind) (hlead hpos h4)
+
+pub between-1 : (bs : List ℕ) (end s : ℕ) →
+    end ≤ length bs → s + 1 < end → continues_at bs (s + 1) ≡ true →
+    (s + 2 ≡ end) →
+    (j : ℕ) → s < j → j < end → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true)
+between-1 bs end s hlen hlt1 hc1 heq j hlo hhi =
+    let jeq : j ≡ s + 1 = grind in
+    subst (λ k. (b : ℕ) × (get_elem? bs k ≡ Some b) × (continuation b ≡ true)) (sym jeq)
+          (get-elem-of-continues-true bs (s + 1) (grind) hc1)
+
+pub between-2 : (bs : List ℕ) (end s : ℕ) →
+    end ≤ length bs → s + 2 < end → continues_at bs (s + 1) ≡ true → continues_at bs (s + 2) ≡ true →
+    (s + 3 ≡ end) →
+    (j : ℕ) → s < j → j < end → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true)
+between-2 bs end s hlen hlt2 hc1 hc2 heq j hlo hhi =
+    let eq-or-gt : (j ≡ s + 1) ⊎ (s + 1 < j) = grind in
+    choose eq-or-gt
+  where
+    choose : (j ≡ s + 1) ⊎ (s + 1 < j) → (b : ℕ) × (get_elem? bs j ≡ Some b) × (continuation b ≡ true)
+    choose (inl jeq) =
+        subst (λ k. (b : ℕ) × (get_elem? bs k ≡ Some b) × (continuation b ≡ true)) (sym jeq)
+              (get-elem-of-continues-true bs (s + 1) (grind) hc1)
+    choose (inr jgt) =
+        between-1 bs end (s + 1) hlen (grind) (subst (λ k. continues_at bs k ≡ true) (grind) hc2) (grind) j jgt hhi
+
+-- Concrete UTF-8 byte sequence: "é" (U+00E9 = [195, 169]), "🙂" (U+1F642 = [240, 159, 153, 130]),
+-- "a" (U+0061 = [97]).
+abbrev pub sample_utf8 : List ℕ
+sample_utf8 = [ 195, 169, 240, 159, 153, 130, 97 ]
+
+-- `continuation` on leading vs continuation bytes of the sample.
+pub lead-2-not-cont : continuation 195 ≡ false
+lead-2-not-cont = refl
+
+pub cont-2-is-cont : continuation 169 ≡ true
+cont-2-is-cont = refl
+
+pub lead-4-not-cont : continuation 240 ≡ false
+lead-4-not-cont = refl
+
+pub cont-4a-is-cont : continuation 159 ≡ true
+cont-4a-is-cont = refl
+
+pub cont-4b-is-cont : continuation 153 ≡ true
+cont-4b-is-cont = refl
+
+pub cont-4c-is-cont : continuation 130 ≡ true
+cont-4c-is-cont = refl
+
+pub ascii-not-cont : continuation 97 ≡ false
+ascii-not-cont = refl
+
+-- Exact-boundary witnesses on `sample_utf8`:
+-- `scalar_start sample_utf8 6 = 2` (4-byte emoji U+1F642 starting at byte 2).
+pub scalar-start-emoji-exact : ScalarStartExact sample_utf8 6 2
+scalar-start-emoji-exact = (between, λ _ _. (240, refl, refl))
+  where
+    between : (j : ℕ) → 2 < j → j < 6 → (b : ℕ) × (get_elem? sample_utf8 j ≡ Some b) × (continuation b ≡ true)
+    between (suc (suc (suc zero))) _ _ = (159, refl, refl)
+    between (suc (suc (suc (suc zero)))) _ _ = (153, refl, refl)
+    between (suc (suc (suc (suc (suc zero))))) _ _ = (130, refl, refl)
+    between (suc (suc (suc (suc (suc (suc _)))))) _ hhi = absurd grind
+    between (suc (suc zero)) hlo _ = absurd grind
+    between (suc zero) hlo _ = absurd grind
+    between zero hlo _ = absurd grind
+
+-- `continues_at` checks inside vs at boundaries.
+pub continues-at-mid-emoji : continues_at sample_utf8 4 ≡ true
+continues-at-mid-emoji = refl
+
+pub continues-at-ascii : continues_at sample_utf8 6 ≡ false
+continues-at-ascii = refl
+
+pub continues-at-eof : continues_at sample_utf8 7 ≡ false
+continues-at-eof = refl
+
+-- `first_break_index` and `sum_list (take ...)` witnesses on multi-byte scalar lengths.
+-- Case 1: RI (6, 4 bytes) followed by RI (6, 4 bytes) then Other (0, 1 byte) from start state (3, 0, false, false):
+--   first scalar (6) breaks immediately against start state (3) -> index 0, offset = start_offset + 0.
+pub first-break-at-start : first_break_index false 3 0 false false [ 6, 6, 0 ] ≡ 0
+first-break-at-start = refl
+
+-- Case 2: after first RI (6, 0, true, false), second RI (6, 4 bytes) joins, then Other (0, 1 byte) breaks:
+--   index 1, byte offset advances by 4 bytes!
+pub first-break-ri-pair :
+    first_break_index false 6 0 true false [ 6, 0 ] ≡ 1
+first-break-ri-pair = refl
+
+pub first-break-ri-pair-offset :
+    4 + sum_list (take (first_break_index false 6 0 true false [ 6, 0 ]) [ 4, 1 ]) ≡ 8
+first-break-ri-pair-offset = refl
+
+-- Case 3: ZWJ emoji sequence: after ExtPict (16, 1, false, false), ZWJ (5, 3 bytes) joins (GB9),
+--   ExtPict (16, 4 bytes) joins (GB11), then ASCII (0, 1 byte) breaks -> index 2, offset advances by 7 bytes!
+pub first-break-zwj-chain :
+    first_break_index false 16 1 false false [ 5, 16, 0 ] ≡ 2
+first-break-zwj-chain = refl
+
+pub first-break-zwj-chain-offset :
+    4 + sum_list (take (first_break_index false 16 1 false false [ 5, 16, 0 ]) [ 3, 4, 1 ]) ≡ 11
+first-break-zwj-chain-offset = refl
+
+-- Case 4: GB9c profile difference on Consonant (64, 3 bytes) after Linker (32, 0, false, true):
+--   under uax29-r49 (gb9c = true), index 1 (offset + 3); under uax29-r41 (gb9c = false), index 0 (offset + 0).
+pub first-break-gb9c-r49 : first_break_index true 32 0 false true [ 64 ] ≡ 1
+first-break-gb9c-r49 = refl
+
+pub first-break-gb9c-r41 : first_break_index false 32 0 false true [ 64 ] ≡ 0
+first-break-gb9c-r41 = refl
+
+pub valid-lens-sample : valid_scalar_lens [ 3, 4, 1 ]
+valid-lens-sample = (grind, grind, (grind, grind, (grind, grind, tt)))
+
+-- Negative witness: `first_joins` is false when the first scalar breaks.
+pub no-first-join-other : first_joins false 0 0 false false [ 0 ] ≡ true → ⊥
+no-first-join-other h = false≢true h
