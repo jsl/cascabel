@@ -511,3 +511,196 @@ pub fn waiter_leave(waiters: u64) -> Option<u64>
         Some(waiters - 1)
     }
 }
+
+/// Transaction phase at which commit-outcome evidence is collected.
+///
+/// Separating `PreCommit` from `CommitSent` ensures that a transport or wire failure after
+/// sending `COMMIT` bytes can never be conflated with a definite pre-commit failure.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum CommitPhase {
+    /// `COMMIT` bytes were never sent to the socket.
+    PreCommit,
+    /// Sending `COMMIT` on the socket was attempted.
+    CommitSent,
+}
+
+/// Wire reply observed after attempting `COMMIT`.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum CommitReply {
+    /// Single `CommandComplete("COMMIT")` tag received.
+    AckCommit,
+    /// Single `CommandComplete("ROLLBACK")` tag received.
+    ConfirmedRollback,
+    /// `ErrorResponse` decoded and followed by `ReadyForQuery`.
+    ServerErrorReady,
+    /// Transport error, EOF, timeout, broken wire, or unexpected/malformed tag.
+    LostOrCorruptReply,
+}
+
+/// Classified commit outcome distinguishing confirmed non-commit from ambiguous post-send failure.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum CommitOutcome {
+    /// Server acknowledged `COMMIT` with `CommandComplete("COMMIT")` and `ReadyForQuery('I')`
+    /// over an unbroken wire.
+    Committed,
+    /// Definite non-commit: `COMMIT` was never sent, or the server explicitly confirmed
+    /// rollback/error with `ReadyForQuery('I')` over an unbroken wire.
+    NotCommitted,
+    /// `COMMIT` send was attempted and the outcome could not be proved from wire observations.
+    Unknown,
+}
+
+/// Pure commit-outcome classifier over explicit I/O shell observations.
+///
+/// Keeps database I/O facts strictly separate from the proved decision policy:
+/// - `Committed` iff `CommitSent`, `AckCommit`, `wire_status == STATUS_IDLE`, and `!broken`.
+/// - `NotCommitted` iff `PreCommit`, or `CommitSent` with `ConfirmedRollback`/`ServerErrorReady`,
+///   `wire_status == STATUS_IDLE`, and `!broken`.
+/// - `Unknown` iff `CommitSent` and (`LostOrCorruptReply`, `broken`, or `wire_status != STATUS_IDLE`).
+///
+/// Safety: a lost/corrupt reply or broken wire after `CommitSent` ALWAYS yields `Unknown`
+/// (never `NotCommitted` and never `Committed`).
+#[total]
+pub fn classify_commit_outcome(
+    phase: CommitPhase,
+    reply: CommitReply,
+    wire_status: u8,
+    broken: bool,
+) -> CommitOutcome
+    ensures matches_spec {
+        result ≡ specs.classify_commit_outcome_spec phase reply wire_status broken
+    }
+    ensures committed_iff {
+        result ≡ types.pool_policy-CommitOutcome.Committed ↔
+            (phase ≡ types.pool_policy-CommitPhase.CommitSent)
+            × (reply ≡ types.pool_policy-CommitReply.AckCommit)
+            × (wire_status ≡ 73)
+            × (broken ≡ false)
+    }
+    ensures not_committed_iff {
+        result ≡ types.pool_policy-CommitOutcome.NotCommitted ↔
+            (phase ≡ types.pool_policy-CommitPhase.PreCommit)
+            ⊎ ((phase ≡ types.pool_policy-CommitPhase.CommitSent)
+                × ((reply ≡ types.pool_policy-CommitReply.ConfirmedRollback)
+                    ⊎ (reply ≡ types.pool_policy-CommitReply.ServerErrorReady))
+                × (wire_status ≡ 73)
+                × (broken ≡ false))
+    }
+    ensures unknown_iff {
+        result ≡ types.pool_policy-CommitOutcome.Unknown ↔
+            (phase ≡ types.pool_policy-CommitPhase.CommitSent)
+            × ((reply ≡ types.pool_policy-CommitReply.LostOrCorruptReply)
+                ⊎ ((broken ≡ true) ⊎ (wire_status ≢ 73)))
+    }
+    ensures lost_reply_is_unknown {
+        (phase ≡ types.pool_policy-CommitPhase.CommitSent)
+            × (reply ≡ types.pool_policy-CommitReply.LostOrCorruptReply)
+            → result ≡ types.pool_policy-CommitOutcome.Unknown
+    }
+    ensures broken_after_send_is_unknown {
+        (phase ≡ types.pool_policy-CommitPhase.CommitSent)
+            × (broken ≡ true)
+            → result ≡ types.pool_policy-CommitOutcome.Unknown
+    }
+{
+    match phase {
+        CommitPhase::PreCommit => CommitOutcome::NotCommitted,
+        CommitPhase::CommitSent => {
+            if broken || wire_status != STATUS_IDLE {
+                CommitOutcome::Unknown
+            } else {
+                match reply {
+                    CommitReply::AckCommit => CommitOutcome::Committed,
+                    CommitReply::ConfirmedRollback => CommitOutcome::NotCommitted,
+                    CommitReply::ServerErrorReady => CommitOutcome::NotCommitted,
+                    CommitReply::LostOrCorruptReply => CommitOutcome::Unknown,
+                }
+            }
+        }
+    }
+}
+
+/// Pool reuse disposition for a classified `CommitOutcome`.
+///
+/// `Unknown` and `NotCommitted` ALWAYS yield `Discard`; only a `Committed` outcome on an
+/// unbroken idle (`'I'`) wire yields `Reuse`.
+#[total]
+pub fn commit_outcome_reuse(
+    outcome: CommitOutcome,
+    wire_status: u8,
+    broken: bool,
+) -> ReuseAction
+    ensures matches_spec {
+        result ≡ specs.commit_outcome_reuse_spec outcome wire_status broken
+    }
+    ensures unknown_discards {
+        outcome ≡ types.pool_policy-CommitOutcome.Unknown
+            → result ≡ types.pool_policy-ReuseAction.Discard
+    }
+    ensures not_committed_discards {
+        outcome ≡ types.pool_policy-CommitOutcome.NotCommitted
+            → result ≡ types.pool_policy-ReuseAction.Discard
+    }
+    ensures broken_discards {
+        broken ≡ true → result ≡ types.pool_policy-ReuseAction.Discard
+    }
+    ensures non_idle_discards {
+        specs.is_idle_status wire_status ≡ false → result ≡ types.pool_policy-ReuseAction.Discard
+    }
+    ensures reuse_iff {
+        result ≡ types.pool_policy-ReuseAction.Reuse ↔
+            (outcome ≡ types.pool_policy-CommitOutcome.Committed)
+            × (wire_status ≡ 73)
+            × (broken ≡ false)
+    }
+{
+    match outcome {
+        CommitOutcome::Committed => {
+            if broken || wire_status != STATUS_IDLE {
+                ReuseAction::Discard
+            } else {
+                ReuseAction::Reuse
+            }
+        }
+        CommitOutcome::NotCommitted => ReuseAction::Discard,
+        CommitOutcome::Unknown => ReuseAction::Discard,
+    }
+}
+
+/// True iff the caller must reconcile durable state by reading back before assuming outcome.
+#[total]
+pub fn commit_outcome_requires_reconciliation(outcome: CommitOutcome) -> bool
+    ensures matches_spec {
+        result ≡ specs.commit_outcome_requires_reconciliation_spec outcome
+    }
+    ensures reconcile_iff {
+        result ≡ true ↔ outcome ≡ types.pool_policy-CommitOutcome.Unknown
+    }
+{
+    match outcome {
+        CommitOutcome::Unknown => true,
+        _ => false,
+    }
+}
+
+/// Whether the pool/adapter may automatically retry after `outcome`.
+///
+/// Strictly `false` for all outcomes (`Unknown`, `Committed`, and `NotCommitted`).
+#[total]
+pub fn commit_outcome_may_auto_retry(outcome: CommitOutcome) -> bool
+    ensures matches_spec {
+        result ≡ specs.commit_outcome_may_auto_retry_spec outcome
+    }
+    ensures unknown_never_retries {
+        outcome ≡ types.pool_policy-CommitOutcome.Unknown → result ≡ false
+    }
+    ensures committed_never_retries {
+        outcome ≡ types.pool_policy-CommitOutcome.Committed → result ≡ false
+    }
+    ensures always_false {
+        result ≡ false
+    }
+{
+    let _ = outcome;
+    false
+}

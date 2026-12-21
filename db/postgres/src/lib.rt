@@ -60,7 +60,9 @@ pub use pgddl::{
 pub use errmap::{map_error, statement_entity};
 pub use pgevolve::{pg_plan_sql, pg_probe_text, PgPlanSql};
 pub use pool_policy::{
-    acquire_disposition, apply_counter_step, commit_error_disposition, is_idle_clean,
-    post_open_disposition, protocol_error_taints, reuse_disposition, waiter_enter, waiter_leave,
-    AcquireAction, CounterStep, PoolCounters, PostOpenAction, ReuseAction, STATUS_IDLE,
+    acquire_disposition, apply_counter_step, classify_commit_outcome, commit_error_disposition,
+    commit_outcome_may_auto_retry, commit_outcome_requires_reconciliation, commit_outcome_reuse,
+    is_idle_clean, post_open_disposition, protocol_error_taints, reuse_disposition, waiter_enter,
+    waiter_leave, AcquireAction, CommitOutcome, CommitPhase, CommitReply, CounterStep,
+    PoolCounters, PostOpenAction, ReuseAction, STATUS_IDLE,
 };

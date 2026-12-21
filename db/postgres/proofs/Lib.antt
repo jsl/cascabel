@@ -5,9 +5,99 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Sizes
 pub mod PoolAcquireLemmas
+pub mod CommitOutcomeLemmas
 
 from Rattle.core.specs.Lemmas.Auto use auto
+from std.Bool use false, true
 from std.List use append-nil, append_assoc
+from std.Path use ◌≡◌, refl
 from Rattle.db_postgres_wire.crate.proofs.Sizes use cback_sizes
+from Rattle.db_postgres_wire.types use
+    pool_policy-CommitOutcome,
+    pool_policy-CommitPhase,
+    pool_policy-CommitReply,
+    pool_policy-ReuseAction
+from Rattle.db_postgres_wire.specs use
+    classify_commit_outcome_spec,
+    commit_outcome_may_auto_retry_spec,
+    commit_outcome_requires_reconciliation_spec,
+    commit_outcome_reuse_spec
 
 pub ruleset default_tactic = ( auto, append-nil, append_assoc, cback_sizes )
+
+-- Concrete AnTT `refl` witnesses for all three commit outcomes.
+pub witness_committed_ack_idle :
+    classify_commit_outcome_spec
+        pool_policy-CommitPhase.CommitSent
+        pool_policy-CommitReply.AckCommit
+        73
+        false
+    ≡ pool_policy-CommitOutcome.Committed
+witness_committed_ack_idle = refl
+
+pub witness_not_committed_pre_commit :
+    classify_commit_outcome_spec
+        pool_policy-CommitPhase.PreCommit
+        pool_policy-CommitReply.LostOrCorruptReply
+        69
+        false
+    ≡ pool_policy-CommitOutcome.NotCommitted
+witness_not_committed_pre_commit = refl
+
+pub witness_not_committed_server_error_ready :
+    classify_commit_outcome_spec
+        pool_policy-CommitPhase.CommitSent
+        pool_policy-CommitReply.ServerErrorReady
+        73
+        false
+    ≡ pool_policy-CommitOutcome.NotCommitted
+witness_not_committed_server_error_ready = refl
+
+pub witness_not_committed_confirmed_rollback :
+    classify_commit_outcome_spec
+        pool_policy-CommitPhase.CommitSent
+        pool_policy-CommitReply.ConfirmedRollback
+        73
+        false
+    ≡ pool_policy-CommitOutcome.NotCommitted
+witness_not_committed_confirmed_rollback = refl
+
+pub witness_unknown_lost_reply :
+    classify_commit_outcome_spec
+        pool_policy-CommitPhase.CommitSent
+        pool_policy-CommitReply.LostOrCorruptReply
+        73
+        false
+    ≡ pool_policy-CommitOutcome.Unknown
+witness_unknown_lost_reply = refl
+
+pub witness_unknown_broken_wire :
+    classify_commit_outcome_spec
+        pool_policy-CommitPhase.CommitSent
+        pool_policy-CommitReply.AckCommit
+        73
+        true
+    ≡ pool_policy-CommitOutcome.Unknown
+witness_unknown_broken_wire = refl
+
+pub witness_unknown_non_idle_status :
+    classify_commit_outcome_spec
+        pool_policy-CommitPhase.CommitSent
+        pool_policy-CommitReply.ServerErrorReady
+        69
+        false
+    ≡ pool_policy-CommitOutcome.Unknown
+witness_unknown_non_idle_status = refl
+
+pub witness_unknown_reuse_discard :
+    commit_outcome_reuse_spec pool_policy-CommitOutcome.Unknown 73 false
+    ≡ pool_policy-ReuseAction.Discard
+witness_unknown_reuse_discard = refl
+
+pub witness_unknown_reconcile_true :
+    commit_outcome_requires_reconciliation_spec pool_policy-CommitOutcome.Unknown ≡ true
+witness_unknown_reconcile_true = refl
+
+pub witness_unknown_auto_retry_false :
+    commit_outcome_may_auto_retry_spec pool_policy-CommitOutcome.Unknown ≡ false
+witness_unknown_auto_retry_false = refl

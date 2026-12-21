@@ -9,9 +9,13 @@ from RattleGenerated.Prelude use
 from Rattle.db_query.types use error-DbError
 from Rattle.db_postgres_wire.types use
     pool_policy-AcquireAction,
+    pool_policy-CommitOutcome,
+    pool_policy-CommitPhase,
+    pool_policy-CommitReply,
     pool_policy-CounterStep,
     pool_policy-PoolCounters,
-    pool_policy-PostOpenAction
+    pool_policy-PostOpenAction,
+    pool_policy-ReuseAction
 
 -- `v` (below 2^32) as four big-endian bytes.
 abbrev pub be32 : ℕ → List ℕ
@@ -127,3 +131,41 @@ waiter_leave_spec waiters =
   cond (eqb waiters 0)
     None
     (Some (waiters - 1))
+
+-- Exact specification for `pool_policy::classify_commit_outcome`.
+abbrev pub classify_commit_reply_spec : pool_policy-CommitReply → pool_policy-CommitOutcome
+classify_commit_reply_spec pool_policy-CommitReply.AckCommit = pool_policy-CommitOutcome.Committed
+classify_commit_reply_spec pool_policy-CommitReply.ConfirmedRollback = pool_policy-CommitOutcome.NotCommitted
+classify_commit_reply_spec pool_policy-CommitReply.ServerErrorReady = pool_policy-CommitOutcome.NotCommitted
+classify_commit_reply_spec pool_policy-CommitReply.LostOrCorruptReply = pool_policy-CommitOutcome.Unknown
+
+abbrev pub classify_commit_outcome_spec :
+    pool_policy-CommitPhase → pool_policy-CommitReply → ℕ → Bool → pool_policy-CommitOutcome
+classify_commit_outcome_spec pool_policy-CommitPhase.PreCommit reply wire_status broken =
+  pool_policy-CommitOutcome.NotCommitted
+classify_commit_outcome_spec pool_policy-CommitPhase.CommitSent reply wire_status broken =
+  cond (broken || not (is_idle_status wire_status))
+    pool_policy-CommitOutcome.Unknown
+    (classify_commit_reply_spec reply)
+
+-- Exact specification for `pool_policy::commit_outcome_reuse`.
+abbrev pub commit_outcome_reuse_spec :
+    pool_policy-CommitOutcome → ℕ → Bool → pool_policy-ReuseAction
+commit_outcome_reuse_spec pool_policy-CommitOutcome.Committed wire_status broken =
+  cond (broken || not (is_idle_status wire_status))
+    pool_policy-ReuseAction.Discard
+    pool_policy-ReuseAction.Reuse
+commit_outcome_reuse_spec pool_policy-CommitOutcome.NotCommitted wire_status broken =
+  pool_policy-ReuseAction.Discard
+commit_outcome_reuse_spec pool_policy-CommitOutcome.Unknown wire_status broken =
+  pool_policy-ReuseAction.Discard
+
+-- Exact specification for `pool_policy::commit_outcome_requires_reconciliation`.
+abbrev pub commit_outcome_requires_reconciliation_spec : pool_policy-CommitOutcome → Bool
+commit_outcome_requires_reconciliation_spec pool_policy-CommitOutcome.Unknown = true
+commit_outcome_requires_reconciliation_spec pool_policy-CommitOutcome.Committed = false
+commit_outcome_requires_reconciliation_spec pool_policy-CommitOutcome.NotCommitted = false
+
+-- Exact specification for `pool_policy::commit_outcome_may_auto_retry`.
+abbrev pub commit_outcome_may_auto_retry_spec : pool_policy-CommitOutcome → Bool
+commit_outcome_may_auto_retry_spec outcome = false
