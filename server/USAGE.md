@@ -178,6 +178,29 @@ when the worker pool is full, retrying as capacity frees (at most every
 (closing with 1008 without ever bypassing `before_first`). Defaults to
 off.
 
+When `defer_before_first_on_overload()` is enabled:
+- **Shared connection-cap occupancy:** Pending `before_first` deferred
+  sockets stay open until admitted or until the immutable five-second
+  admission deadline (`1008`), and occupy slots against the listener's
+  shared connection cap (`PushConfig::max_subscribers`).
+- **Sustained saturation (`503` vs `1008`):** Under sustained saturation,
+  once the shared connection cap fills, new upgrade requests receive HTTP
+  `503 Service Unavailable` before upgrade, while already-upgraded
+  connections held in `before_first` deferral close with WebSocket
+  `1008` at the five-second deadline. Both are explicit refusals, not
+  silent loss.
+- **Shared deferral metrics:** `DuplexMetrics.deferred` and
+  `DuplexMetrics.deferred_total` currently combine notice deferrals
+  (`set_notice_retry`) and `before_first` deferrals (`set_guard_retry`)
+  in one counter. Operators who need to distinguish admission
+  back-pressure from notice back-pressure should count `before_first`
+  invocations in application metrics (a split counter is deferred to a
+  post-0.2.0 follow-up).
+- **Recommended pairing:** On shared worker pools, pair
+  `defer_before_first_on_overload()` with `on_admission_overload(...)`
+  and `on_overload(...)`, and re-check revocation inside `before_first`
+  as well as `admit`/`dispatch`.
+
 Capacity counts queued and executing jobs. Disconnect, deadline or shutdown
 abandons the response channel. A worker skips a cancelled or expired job
 before starting it. An already running callback can finish after disconnect
