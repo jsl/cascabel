@@ -168,8 +168,15 @@ public JSON overload reply for pre-admission first-frame worker
 saturation: the rejected frame is neither executed nor replayed,
 admission evidence is not granted, the immutable five-second admission
 deadline from connection open still applies, and `before_first` checks
-are not covered (they still fail closed with 1011). Invalid or oversized
-overload JSON fails closed with code 1008.
+are not covered (they still fail closed with 1011 unless
+`Session::defer_before_first_on_overload()` is also enabled). Invalid or
+oversized overload JSON fails closed with code 1008.
+`Session::defer_before_first_on_overload()` opts in to keeping pending
+`before_first` checks queued (without reading or decoding client frames)
+when the worker pool is full, retrying as capacity frees (at most every
+2 ms) while preserving the immutable five-second admission deadline
+(closing with 1008 without ever bypassing `before_first`). Defaults to
+off.
 
 Capacity counts queued and executing jobs. Disconnect, deadline or shutdown
 abandons the response channel. A worker skips a cancelled or expired job

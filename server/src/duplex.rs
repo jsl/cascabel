@@ -646,6 +646,7 @@ pub struct Session {
     inbox: Option<Inbox>,
     guards: std::collections::VecDeque<Guard>,
     recover: bool,
+    defer_before_first: bool,
     step: Option<Handler>,
     workers: Option<Workers>,
     overload_reply: Option<Vec<u8>>,
@@ -757,6 +758,7 @@ impl Session {
             metrics: None,
             admitted: false,
             recover: rejected.is_some(),
+            defer_before_first: false,
             guards: std::collections::VecDeque::new(),
             inbox: handle.map(|h| Inbox(h.0)),
         }
@@ -795,11 +797,24 @@ impl Session {
     /// the immutable five-second admission deadline from connection open still
     /// applies, and the connection stays open so the client can back off and
     /// retry authentication. This does not cover `before_first` checks (which
-    /// fail closed with code 1011) and does not affect post-admission frames
-    /// (use `on_overload` for those). Invalid or oversized JSON (> 4096 bytes
-    /// or > max_event_bytes or > reply_limit) fails closed with code 1008.
+    /// fail closed with code 1011 unless `defer_before_first_on_overload` is
+    /// also enabled) and does not affect post-admission frames (use
+    /// `on_overload` for those). Invalid or oversized JSON (> 4096 bytes or
+    /// > max_event_bytes or > reply_limit) fails closed with code 1008.
     pub fn on_admission_overload(mut self, json: Vec<u8>) -> Self {
         self.admission_overload_reply = Some(json);
+        self
+    }
+
+    /// Opt in to deferring `before_first` check dispatch when the worker pool
+    /// is full instead of closing immediately with code 1011. While deferred,
+    /// the guard remains queued, no client frames are read or decoded, and
+    /// dispatch is retried when capacity frees (at most every 2 ms). The
+    /// immutable five-second admission deadline from connection open still
+    /// applies and closes with code 1008 if the pool remains saturated, without
+    /// ever bypassing `before_first`. Defaults to false (existing behavior).
+    pub fn defer_before_first_on_overload(mut self) -> Self {
+        self.defer_before_first = true;
         self
     }
 
@@ -842,6 +857,7 @@ pub(crate) struct Peer {
     pending: Option<Pending>,
     prefer_frame: bool,
     notice_retry_at: Option<Instant>,
+    guard_retry_at: Option<Instant>,
     codec: JsonPeer,
     input: Vec<u8>,
     output: Vec<u8>,
@@ -863,6 +879,11 @@ pub(crate) struct Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         if self.notice_retry_at.take().is_some() {
+            if let Some(m) = &self.metrics {
+                m.deferred.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        if self.guard_retry_at.take().is_some() {
             if let Some(m) = &self.metrics {
                 m.deferred.fetch_sub(1, Ordering::Relaxed);
             }
@@ -891,6 +912,7 @@ impl Peer {
             pending: None,
             prefer_frame: false,
             notice_retry_at: None,
+            guard_retry_at: None,
             codec: JsonPeer::new(),
             input,
             output: crate::ws::switching_head(&start.accept),
@@ -924,6 +946,20 @@ impl Peer {
         }
     }
 
+    fn set_guard_retry(&mut self, at: Option<Instant>) {
+        let was = self.guard_retry_at.is_some();
+        self.guard_retry_at = at;
+        let now_set = at.is_some();
+        if let Some(m) = &self.metrics {
+            if !was && now_set {
+                m.deferred.fetch_add(1, Ordering::Relaxed);
+                m.deferred_total.fetch_add(1, Ordering::Relaxed);
+            } else if was && !now_set {
+                m.deferred.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     pub fn writing(&self) -> bool {
         self.pos < self.output.len()
     }
@@ -938,7 +974,12 @@ impl Peer {
         self.pending = None;
         self.session.inbox = None;
         self.set_notice_retry(None);
+        self.set_guard_retry(None);
         self.closing = true;
+    }
+
+    pub(crate) fn deferring_guard(&self) -> bool {
+        self.guard_retry_at.is_some()
     }
 
     #[allow(dead_code)]
@@ -946,7 +987,12 @@ impl Peer {
         if self.writing() || self.pending.is_some() {
             return None;
         }
-        self.notice_retry_at
+        match (self.notice_retry_at, self.guard_retry_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -1267,10 +1313,32 @@ impl Peer {
                 }
                 continue;
             }
-            if let Some(check) = self.session.guards.pop_front() {
-                self.queued = now;
-                self.dispatch(Input::Before(check), wake);
-                continue;
+            if !self.session.guards.is_empty() {
+                if self.session.defer_before_first {
+                    if let Some(pool) = &self.session.workers {
+                        if let Some(retry_at) = self.guard_retry_at {
+                            if !pool.has_capacity() && now < retry_at {
+                                return false;
+                            }
+                        }
+                        let Some(slot) = pool.try_reserve() else {
+                            self.set_guard_retry(Some(now + Duration::from_millis(2)));
+                            return false;
+                        };
+                        self.set_guard_retry(None);
+                        if let Some(check) = self.session.guards.pop_front() {
+                            self.queued = now;
+                            self.dispatch_with_slot(Input::Before(check), wake, Some(slot));
+                            continue;
+                        }
+                        drop(slot);
+                    }
+                }
+                if let Some(check) = self.session.guards.pop_front() {
+                    self.queued = now;
+                    self.dispatch(Input::Before(check), wake);
+                    continue;
+                }
             }
             if !self.prefer_frame && self.notice(wake, now, &mut notice_deferred) {
                 continue;
@@ -2555,10 +2623,281 @@ pub(crate) fn self_check_metrics() -> Vec<String> {
     failures
 }
 
-/// Combined duplex internal self-check entry point (reply limits + admission + metrics).
+/// Deterministic self-check for opt-in `Session::defer_before_first_on_overload`.
+pub(crate) fn self_check_before_first_defer() -> Vec<String> {
+    use std::net::TcpListener;
+    use std::os::fd::FromRawFd;
+
+    let mut failures = Vec::new();
+    let mut check = |name: &str, ok: bool| {
+        if !ok {
+            failures.push(format!("duplex before_first_defer: {}", name));
+        }
+    };
+    let mk_peer = |session: Session, input: Vec<u8>| -> Peer {
+        let mut cfg = crate::default_push_config();
+        cfg.max_event_bytes = 4096;
+        cfg.max_subscribers = 8;
+        let router = crate::Router::<()>::public()
+            .push_config(cfg)
+            .build()
+            .expect("router");
+        let permit = router.hub().subscribe(&[], None).expect("permit");
+        let mut peer = Peer::new(
+            Start {
+                accept: b"bfd".to_vec(),
+                session,
+                config: cfg,
+                permit,
+            },
+            input,
+            Instant::now(),
+        );
+        peer.output.clear();
+        peer.pos = 0;
+        peer
+    };
+    let mk_wake = || -> Arc<OwnedFd> {
+        let raw = std::os::linux::eventfd2(0, 0x800 | 0x8_0000);
+        assert!(raw >= 0);
+        Arc::new(unsafe { OwnedFd::from_raw_fd(raw as i32) })
+    };
+    let mk_stream_pair = || -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let _ = server.set_nonblocking(true);
+        (server, client)
+    };
+    let client_text_frame = |payload: &[u8]| -> Vec<u8> {
+        let mask = [1u8, 2, 3, 4];
+        let mut out = Vec::with_capacity(6 + payload.len());
+        out.push(0x81);
+        out.push(0x80 | (payload.len() as u8));
+        out.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            out.push(b ^ mask[i & 3]);
+        }
+        out
+    };
+    let wake = mk_wake();
+    let close_1011 = server_frame(OP_CLOSE, &close_payload(1011));
+    let close_1008 = server_frame(OP_CLOSE, &close_payload(CLOSE_POLICY));
+
+    let m = DuplexMetrics::new();
+    let pool = Workers::new(1, 1, Duration::from_secs(2))
+        .expect("pool")
+        .with_metrics(&m);
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let entered = Arc::new(AtomicBool::new(false));
+    let g = gate.clone();
+    let e = entered.clone();
+    let s_hold = Session::new(
+        |v| Ok(v),
+        |_| Ok(((), b"{}".to_vec())),
+        |v| Ok(v),
+        move |_, _| {
+            e.store(true, Ordering::Release);
+            let (lock, cv) = &*g;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+            Ok(Reply::Send(b"{}".to_vec()))
+        },
+    )
+    .on_workers(&pool);
+    let mut p_hold = mk_peer(s_hold, Vec::new());
+    p_hold.dispatch(Input::Frame(Json::Bool(true)), &wake);
+    let (step, res, _) = p_hold
+        .pending
+        .take()
+        .expect("hold admit pending")
+        .done
+        .recv()
+        .expect("hold admit done");
+    p_hold.session.step = Some(step);
+    p_hold.answer(res);
+    p_hold.output.clear();
+    p_hold.pos = 0;
+    p_hold.dispatch(Input::Frame(Json::Null), &wake);
+    while !entered.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // 1. Default (defer_before_first == false): before_first under full pool still closes 1011.
+    let def_bf = Arc::new(AtomicUsize::new(0));
+    let dbf = def_bf.clone();
+    let s_def = Session::new(
+        |v| Ok(v),
+        |_| Ok(((), b"{}".to_vec())),
+        |v| Ok(v),
+        |_, _| Ok(Reply::Send(b"{}".to_vec())),
+    )
+    .before_first(move || {
+        dbf.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })
+    .on_workers(&pool)
+    .on_admission_overload(b"\"busy\"".to_vec());
+    let mut p_def = mk_peer(s_def, Vec::new());
+    let (mut srv_d, _cli_d) = mk_stream_pair();
+    let _ = p_def.drive(&mut srv_d, false, &wake);
+    check(
+        "default closes 1011 without running guard",
+        p_def.closing
+            && p_def.output == close_1011
+            && p_def.session.guards.is_empty()
+            && !p_def.deferring_guard()
+            && def_bf.load(Ordering::SeqCst) == 0,
+    );
+
+    // 2. Opt-in (defer_before_first == true): defers cleanly without popping guard or reading frames.
+    let opt_bf = Arc::new(AtomicUsize::new(0));
+    let opt_admit = Arc::new(AtomicUsize::new(0));
+    let obf = opt_bf.clone();
+    let oad = opt_admit.clone();
+    let pipelined = client_text_frame(b"true");
+    let pipelined_len = pipelined.len();
+    let s_opt = Session::new(
+        |v| Ok(v),
+        move |_| {
+            oad.fetch_add(1, Ordering::SeqCst);
+            Ok(((), b"{\"ok\":true}".to_vec()))
+        },
+        |v| Ok(v),
+        |_, _| Ok(Reply::Send(b"{}".to_vec())),
+    )
+    .before_first(move || {
+        obf.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })
+    .on_workers(&pool)
+    .on_admission_overload(b"\"busy\"".to_vec())
+    .defer_before_first_on_overload();
+    let mut p_opt = mk_peer(s_opt, pipelined);
+    let (mut srv_o, mut cli_o) = mk_stream_pair();
+    let _ = cli_o.write_all(&client_text_frame(b"false"));
+    let closed_early = p_opt.drive(&mut srv_o, true, &wake);
+    check(
+        "opt-in defers without close, guard intact, deadline set, no frame read",
+        !closed_early
+            && !p_opt.closing
+            && p_opt.session.guards.len() == 1
+            && p_opt.deferring_guard()
+            && p_opt.next_deadline().is_some()
+            && p_opt.input.len() == pipelined_len
+            && opt_bf.load(Ordering::SeqCst) == 0
+            && opt_admit.load(Ordering::SeqCst) == 0
+            && m.snapshot().deferred == 1
+            && m.snapshot().deferred_total == 1,
+    );
+    // Calling again before retry_at does not double-count deferred_total.
+    let d1 = p_opt.next_deadline();
+    let _ = p_opt.drive(&mut srv_o, true, &wake);
+    check(
+        "opt-in zero busy loop before retry_at",
+        p_opt.next_deadline() == d1
+            && m.snapshot().deferred == 1
+            && m.snapshot().deferred_total == 1
+            && p_opt.input.len() == pipelined_len,
+    );
+
+    // 3. Peer dropped while deferred returns deferred gauge to 0.
+    let s_drop = Session::new(
+        |v| Ok(v),
+        |_| Ok(((), b"{}".to_vec())),
+        |v| Ok(v),
+        |_, _| Ok(Reply::Send(b"{}".to_vec())),
+    )
+    .before_first(|| Ok(()))
+    .on_workers(&pool)
+    .defer_before_first_on_overload();
+    let mut p_drop = mk_peer(s_drop, Vec::new());
+    let (mut srv_dr, _cli_dr) = mk_stream_pair();
+    let _ = p_drop.drive(&mut srv_dr, false, &wake);
+    check("deferred gauge == 2 with two waiting peers", m.snapshot().deferred == 2);
+    drop(p_drop);
+    check("deferred gauge == 1 after dropping waiting peer", m.snapshot().deferred == 1);
+
+    // 4. Immutable 5s admission deadline fires cleanly under sustained saturation (no bypass).
+    let exp_bf = Arc::new(AtomicUsize::new(0));
+    let ebf = exp_bf.clone();
+    let s_exp = Session::new(
+        |v| Ok(v),
+        |_| Ok(((), b"{}".to_vec())),
+        |v| Ok(v),
+        |_, _| Ok(Reply::Send(b"{}".to_vec())),
+    )
+    .before_first(move || {
+        ebf.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })
+    .on_workers(&pool)
+    .defer_before_first_on_overload();
+    let mut p_exp = mk_peer(s_exp, client_text_frame(b"true"));
+    let (mut srv_e, _cli_e) = mk_stream_pair();
+    let _ = p_exp.drive(&mut srv_e, false, &wake);
+    check("exp: deferred before deadline", p_exp.deferring_guard() && m.snapshot().deferred == 2);
+    p_exp.opened = Instant::now() - Duration::from_secs(6);
+    let _ = p_exp.drive(&mut srv_e, false, &wake);
+    check(
+        "exp: 5s admission deadline closes 1008, clears deferred, never bypasses before_first",
+        p_exp.closing
+            && p_exp.output == close_1008
+            && !p_exp.deferring_guard()
+            && exp_bf.load(Ordering::SeqCst) == 0
+            && m.snapshot().deferred == 1,
+    );
+
+    // 5. Release holder and confirm deferred opt-in peer runs before_first once then admits once.
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    while pool.in_flight() > 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = p_hold.pending.take().expect("hold pending").done.recv();
+    drop(p_hold);
+
+    let _ = p_opt.drive(&mut srv_o, false, &wake);
+    check(
+        "opt-in dispatched after capacity frees and cleared deferred",
+        p_opt.pending.is_some()
+            && !p_opt.deferring_guard()
+            && p_opt.session.guards.is_empty()
+            && m.snapshot().deferred == 0,
+    );
+    while p_opt.pending.is_some() {
+        let _ = p_opt.drive(&mut srv_o, false, &wake);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    while p_opt.pending.is_some() || !p_opt.session.admitted {
+        let _ = p_opt.drive(&mut srv_o, false, &wake);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    check(
+        "opt-in ran before_first once then admitted once",
+        !p_opt.closing
+            && p_opt.session.admitted
+            && opt_bf.load(Ordering::SeqCst) == 1
+            && opt_admit.load(Ordering::SeqCst) == 1,
+    );
+    drop(p_opt);
+    let snap = m.snapshot();
+    check("before_first_defer: metrics conservation holds", snap.is_conserved());
+
+    failures
+}
+
+/// Combined duplex internal self-check entry point (reply limits + admission + metrics + before_first_defer).
 pub(crate) fn self_check() -> Vec<String> {
     let mut failures = self_check_reply_limit();
     failures.extend(self_check_admission());
     failures.extend(self_check_metrics());
+    failures.extend(self_check_before_first_defer());
     failures
 }

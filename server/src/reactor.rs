@@ -245,7 +245,7 @@ struct Conn {
 impl Conn {
     fn wanted_interest(&self) -> u32 {
         match &self.phase {
-            Phase::Duplex(peer) => if peer.writing() { EPOLLOUT } else if peer.busy() { EPOLLRDHUP } else { EPOLLIN },
+            Phase::Duplex(peer) => if peer.writing() { EPOLLOUT } else if peer.busy() || peer.deferring_guard() { EPOLLRDHUP } else { EPOLLIN },
             Phase::ReadingHead { .. } | Phase::DuplexDrain { .. } => EPOLLIN,
             Phase::ReadingBody { continue_out, continue_pos, .. } => {
                 if *continue_pos < continue_out.len() {
@@ -447,7 +447,7 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
         match &mut conn.phase {
             Phase::Duplex(peer) => {
                 let readable = ev_bits & (EPOLLIN | EPOLLHUP | EPOLLRDHUP) != 0;
-                if peer.busy() && ev_bits & (EPOLLHUP | EPOLLRDHUP) != 0 { return true; }
+                if (peer.busy() || peer.deferring_guard()) && ev_bits & (EPOLLHUP | EPOLLRDHUP) != 0 { return true; }
                 if !peer.drive(&mut conn.stream, readable, &conn.wake) {
                     return false;
                 }
