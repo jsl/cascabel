@@ -88,6 +88,42 @@ fn main() {
 }
 ```
 
+### Roll back a multi-step seed
+
+Use `Db::transaction_with` when a later step can reject the batch with an
+application error. The [runnable seed example](tests/rollback.rs) implements
+`From<DbError>` and `db_runtime::TxError` for `SeedError`. Its `database()`
+returns the wrapped error for database failures and `None` for a missing
+second tag. Keep the closure safe to rerun because the runtime retries `Busy`.
+
+```rust
+fn seed<B: Backend>(db: &mut Db<B>, second: Option<String>) -> Result<(), SeedError> {
+    db.transaction_with(move |tx| {
+        tx.insert(&tag(tx.schema(), "red")?)?;
+        let name = second.as_deref().ok_or(SeedError::MissingSecond)?;
+        tx.insert(&tag(tx.schema(), name)?)?;
+        Ok(())
+    })
+}
+```
+
+Propagate the second insert's error with `?`. PostgreSQL rolls back the
+failed statement to a savepoint. Returning `Ok` after catching that error
+can still commit the first insert. Returning `Err` asks the runtime to roll
+back the whole transaction. Identity sequences can still advance.
+
+On a fresh schema the example checks that a missing second tag and a
+duplicate `red` (reported as `DbError::Invalid` with `IssueCode::NotUnique`)
+each leave zero rows visible to a reader. It then uses the same `Db` writer
+to commit `red` and `blue` and reads both back. This exercises ordinary
+rollback and reuse. It gives no guarantee after a lost connection or a
+failed rollback. The [wire proofs](PROOF-STATUS.md) do not cover this flow.
+
+Run `pg_check --offline` for the in-memory case. With a disposable test
+server configured as in §2, run `db/postgres/scripts/run-live.sh` from the
+repository root and check for `live suites: ran`. The live suite creates
+and drops a separate schema for this example.
+
 ## 2. Configuration
 
 | Setting | How | Default |

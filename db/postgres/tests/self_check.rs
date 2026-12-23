@@ -41,6 +41,7 @@ mod jsonb_append;
 mod page;
 mod pool_checks;
 mod render_drift;
+mod rollback;
 mod select_order;
 
 fn s(t: &str) -> String {
@@ -762,6 +763,17 @@ fn live(c: &mut Checks) -> bool {
         }
         None => c.fail(s("live: snapshot backend")),
     }
+    match live_backend("rollback", 500) {
+        Some(pg) => {
+            // Db::open takes ownership, so retain a separate backend for cleanup.
+            match PgConfig::from_env(pg.schema()).and_then(|cfg| PgBackend::new(cfg).ok()) {
+                Some(backend) => rollback::check(c, backend),
+                None => c.fail(s("live: rollback configuration")),
+            }
+            finish(c, &pg, "rollback");
+        }
+        None => c.fail(s("live: rollback backend")),
+    }
     match live_backend("conf", 100) {
         Some(pg) => {
             c.absorb(conformance_counted(&pg, "conformance[postgres]"));
@@ -865,6 +877,7 @@ fn main() {
     pool_checks::offline_checks(&mut c);
     select_order::offline_checks(&mut c);
     render_drift::offline_checks(&mut c);
+    rollback::check(&mut c, MemBackend::new());
     let offline = c.count;
     if std::env::args().any(|a| a == "--page-fixture") {
         if offline_only { c.fail(s("--page-fixture needs a live database")); }
