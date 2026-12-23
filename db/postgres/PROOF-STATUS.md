@@ -9,7 +9,7 @@ command), or **drafted** (written, never checked).
 
 | Crate | Path | Language | Verdict |
 |---|---|---|---|
-| `db_postgres_wire` | `src/` (frame, value, page, scram, sql, pgddl, errmap, pgevolve, pool_policy, jsonb_append) | plain Rattle (.rt) | **verified build passes** (see "Proved" and "`PgPool` acquisition deadline & handoff disposition") |
+| `db_postgres_wire` | `src/` (frame, value, page, scram, sql, pgddl, errmap, pgevolve, pool_policy, jsonb_append, row_change) | plain Rattle (.rt) | **verified build passes** (see "Proved" and "`PgPool` acquisition deadline & handoff disposition") |
 | `db_postgres` (plain build) | `shell/src/lib.rs` (config, stream, wire, conn, pool, migration) | Rust dialect (.rs) | none: Rust-dialect shell, no verified build; no TLS |
 | `db_postgres` (TLS build) | `shell/src/lib_tls.rs` (the same modules plus `tls`: `PgTlsRoots` over `cascabel_tls`) | Rust dialect (.rs) | none; links rustls (foreign code) through `cascabel_tls` |
 
@@ -33,6 +33,14 @@ without overflow (`proofs/JsonbAppendLemmas.antt` has further lemmas about `appe
 Tested only (`tests/jsonb_append.rs`): the statement (`page::project_append_sql`), that the shell
 rolls back on every other answer, and equality with a full rewrite. Trusted: the length and the
 size that PostgreSQL returns for the updated row.
+
+## Row changes by key (plain Rattle, 2026-12-23)
+
+`src/row_change.rt`. Proved for every input: `row_count_allowed` is true exactly for 1 to 64;
+`still_exact` is true exactly when everything before was exact and this change matched one row; the
+statement builders end without a panic. Tested only (`tests/row_change.rs`): the statements, the
+catalog check of the table in the shell, that the shell folds `still_exact` over all changes and rolls
+back, and the outcomes. Trusted: the catalog and the number of rows that PostgreSQL reports.
 
 ## `PgPool` acquisition deadline & handoff disposition (plain Rattle, 2026-12-20)
 

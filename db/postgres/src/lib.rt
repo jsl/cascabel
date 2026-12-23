@@ -39,6 +39,8 @@
 pub mod frame;
 pub mod value;
 pub mod page;
+pub mod row_change;
+pub use row_change::{row_count_allowed, still_exact, MAX_ROW_CHANGES};
 pub mod scram;
 pub mod sql;
 pub mod pgddl;

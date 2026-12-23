@@ -93,3 +93,44 @@ CREATE TABLE cbt_pages.growing_deferred (owner_id uuid PRIMARY KEY, revision int
 CREATE TABLE cbt_pages.growing_hand (owner_id uuid PRIMARY KEY, revision integer NOT NULL, actions jsonb NOT NULL, turn integer NOT NULL,
     credits jsonb NOT NULL, third jsonb NOT NULL, fourth jsonb NOT NULL);
 CREATE TABLE cbt_pages.growing_other (LIKE cbt_pages.growing_hand INCLUDING ALL);
+-- Ordinary rows without events or versions, changed by key.
+CREATE TABLE cbt_pages.feedback (id uuid PRIMARY KEY, day date NOT NULL, body varchar(200) NOT NULL, score integer, doc jsonb,
+    at timestamptz NOT NULL DEFAULT '2020-01-01', code text NOT NULL UNIQUE, CHECK (score <> 13));
+CREATE TABLE cbt_pages.feedback_child (id uuid PRIMARY KEY REFERENCES cbt_pages.feedback DEFERRABLE INITIALLY DEFERRED);
+-- The day is text, as Django stores it here.
+CREATE TABLE cbt_pages.reports (aggregate_id uuid PRIMARY KEY, submitted_day varchar(10) NOT NULL, kind varchar(20) NOT NULL, free_text text NOT NULL);
+CREATE INDEX ON cbt_pages.reports (submitted_day);
+-- One due row in each, and only the first is what commit_rows and due_keys accept.
+CREATE TABLE cbt_pages.rows_plain (id uuid PRIMARY KEY, day date NOT NULL, body varchar(200) NOT NULL);
+CREATE TABLE cbt_pages.rows_parted (LIKE cbt_pages.rows_plain INCLUDING ALL) PARTITION BY HASH (id);
+CREATE TABLE cbt_pages.rows_part PARTITION OF cbt_pages.rows_parted FOR VALUES WITH (MODULUS 1, REMAINDER 0);
+CREATE TABLE cbt_pages.rows_unparted (LIKE cbt_pages.rows_plain INCLUDING ALL) PARTITION BY HASH (id);
+CREATE TABLE cbt_pages.rows_parent (LIKE cbt_pages.rows_plain INCLUDING ALL);
+CREATE TABLE cbt_pages.rows_child () INHERITS (cbt_pages.rows_parent);
+CREATE VIEW cbt_pages.rows_view AS SELECT * FROM cbt_pages.rows_plain;
+CREATE TABLE cbt_pages.rows_twice (id uuid NOT NULL, day date NOT NULL, body varchar(200) NOT NULL);
+CREATE INDEX ON cbt_pages.rows_twice (id);
+CREATE TABLE cbt_pages.rows_partial_key (LIKE cbt_pages.rows_twice);
+CREATE UNIQUE INDEX ON cbt_pages.rows_partial_key (id) WHERE body <> '';
+CREATE TABLE cbt_pages.rows_pair_key (LIKE cbt_pages.rows_twice, PRIMARY KEY (id, day));
+CREATE TABLE cbt_pages.rows_deferred_key (LIKE cbt_pages.rows_twice, UNIQUE (id) DEFERRABLE);
+CREATE TABLE cbt_pages.rows_null_key (id uuid UNIQUE, day date NOT NULL, body varchar(200) NOT NULL);
+CREATE TABLE cbt_pages.rows_ruled (LIKE cbt_pages.rows_plain INCLUDING ALL);
+CREATE RULE elsewhere AS ON UPDATE TO cbt_pages.rows_ruled DO INSTEAD UPDATE cbt_pages.rows_plain SET body = NEW.body;
+CREATE COLLATION cbt_pages.nocase (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+CREATE DOMAIN cbt_pages.short AS varchar(4);
+CREATE TYPE cbt_pages.mood AS ENUM ('ok');
+CREATE TABLE cbt_pages.rows_typed (id uuid PRIMARY KEY, four varchar(4) NOT NULL, second timestamptz(0) NOT NULL, domained cbt_pages.short NOT NULL,
+    mood cbt_pages.mood NOT NULL, folded text COLLATE cbt_pages.nocase NOT NULL UNIQUE);
+CREATE FUNCTION cbt_pages.fill_rows(k uuid) RETURNS void LANGUAGE plpgsql AS $$ DECLARE t text; BEGIN
+    FOREACH t IN ARRAY ARRAY['plain', 'parted', 'child', 'twice', 'partial_key', 'pair_key', 'deferred_key', 'null_key', 'ruled'] LOOP
+        EXECUTE format('INSERT INTO cbt_pages.rows_%s (id, day, body) VALUES ($1, ''2020-01-01'', ''x'')', t) USING k;
+    END LOOP;
+    INSERT INTO cbt_pages.rows_typed VALUES (k, 'a', '2020-01-01', 'a', 'ok', 'hello');
+END $$;
+
+CREATE TABLE cbt_pages.rows_generated (
+    body text NOT NULL,
+    id text GENERATED ALWAYS AS (body) STORED NOT NULL UNIQUE
+);
+INSERT INTO cbt_pages.rows_generated (body) VALUES ('a');

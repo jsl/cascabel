@@ -27,11 +27,11 @@ use crate::conn::{
     exec_commit_three_on, exec_count_matching_on, exec_create_linked_on, exec_create_three_on,
     exec_delete_owned_in_tx_on, exec_insert_in_tx_on, exec_insert_native_on, exec_lookup_on,
     exec_page_on, exec_pair_on, exec_read_matching_on, exec_single_event_in_tx_on,
-    exec_stage_after_on, exec_versioned_on,
-    prepare_cleanup, prepare_insert_native, prepare_lookup, prepare_page, prepare_pair,
+    exec_due_on, exec_rows_in_tx_on, exec_stage_after_on, exec_versioned_on,
+    prepare_cleanup, prepare_due, prepare_rows, prepare_insert_native, prepare_lookup, prepare_page, prepare_pair,
     prepare_single_event, prepare_versioned,
-    AppendError, Column, CompanionAppend, DependentInsert, LookupKey, NativeValue, NewProjection,
-    PageType, PgBackend, PgConn, ProjectedCleanup, ProjectionFilter, VersionedRelation,
+    AppendError, Column, CompanionAppend, DependentInsert, DueKeys, LookupKey, NativeValue, NewProjection,
+    PageType, PgBackend, PgConn, ProjectedCleanup, ProjectionFilter, RowChange, VersionedRelation,
 };
 
 const MAX_POOL_CONNS: usize = 128;
@@ -1066,6 +1066,13 @@ impl PgPool {
         exec_lookup_on(lease.conn(), prepared)
     }
 
+    /// One page of keys of rows that have come due, in key order, on a pooled `ReadOnly` session.
+    pub fn due_keys(&self, table: &str, due: &DueKeys) -> Result<Vec<[u8; 16]>, DbError> {
+        let prepared = prepare_due(self.schema(), table, due)?;
+        let mut lease = self.acquire(OpenMode::ReadOnly)?;
+        exec_due_on(lease.conn(), prepared)
+    }
+
     /// Inserts one native row on a pooled `ReadWrite` session.
     pub fn insert_native(
         &self, table: &str, fields: &[(&str, Column)], row: &[NativeValue],
@@ -1225,6 +1232,20 @@ impl PooledAppendGuard {
         let schema = self.lease.conn().schema_name().to_string();
         let prepared = prepare_single_event(&schema, namespace, stream, event)?;
         exec_single_event_in_tx_on(self.lease.conn(), prepared)?;
+        let r = self.lease.conn().commit();
+        self.lease.apply_commit_result(&r);
+        r?;
+        Ok(())
+    }
+
+    /// Changes 1 to 64 rows of one ordinary table by their unique key, all or none. `Conflict` if a
+    /// row is missing or is no longer as `only_if` and `at_most` say.
+    ///
+    /// On any commit error (including a lost/ambiguous reply), the lease is discarded and the
+    /// commit is never auto-retried.
+    pub fn commit_rows(mut self, table: &str, key: &str, changes: &[RowChange]) -> Result<(), AppendError> {
+        let prepared = prepare_rows(self.lease.conn().schema_name(), table, key, changes)?;
+        exec_rows_in_tx_on(self.lease.conn(), prepared)?;
         let r = self.lease.conn().commit();
         self.lease.apply_commit_result(&r);
         r?;

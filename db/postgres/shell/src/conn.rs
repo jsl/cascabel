@@ -44,6 +44,8 @@ use crate::wire::{CommitWireReply, PipeError, Step, StepOut, Wire};
 
 const BEGIN_READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 const BEGIN_WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE";
+/// Each statement sees the latest rows: the catalog is read after the table is locked.
+const BEGIN_READ_LATEST: &str = "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY";
 const PIN_SNAPSHOT: &str = "SELECT 1";
 const LOCK: &str = "SELECT pg_catalog.pg_advisory_xact_lock($1)";
 const SAVEPOINT: &str = "SAVEPOINT cascabel_statement";
@@ -2638,5 +2640,343 @@ impl PgSnapshot<'_> {
     ) -> Result<Vec<Vec<Value>>, DbError> {
         let conn = self.connection()?;
         exec_read_matching_on(conn, table, fields, filter, offset, limit)
+    }
+}
+
+/// One change of `commit_rows`: a row found by its key, in an ordinary table.
+pub enum RowChange<'a> {
+    /// Write the columns of `set`, if the row is still as `only_if` and `at_most` say.
+    Update {
+        key: LookupKey<'a>,
+        set: &'a [(&'a str, Column, NativeValue<'a>)],
+        only_if: &'a [(&'a str, Column, NativeValue<'a>)],
+        /// The column must not be NULL, and at most this.
+        at_most: Option<(&'a str, Bound)>,
+    },
+    Delete { key: LookupKey<'a>, only_if: &'a [(&'a str, Column, NativeValue<'a>)], at_most: Option<(&'a str, Bound)> },
+}
+
+/// The upper end of a comparison, with the exact type of the column. Infinite values are refused.
+#[derive(Clone, Copy)]
+pub enum Bound {
+    /// Days after 2000-01-01, for a `date` column.
+    Date(i32),
+    /// Microseconds after 2000-01-01 00:00 UTC, for a `timestamptz` column.
+    TimestampTz(i64),
+    Int8(i64),
+    /// A day such as `*b"2026-12-23"`, for a `varchar` column that holds days in this form.
+    /// The server compares text: a value in another form can count as earlier.
+    IsoDay([u8; 10]),
+}
+
+impl Bound {
+    fn bind(self) -> Result<(Value, u32), DbError> {
+        const OID_DATE: u32 = 1082;
+        match self {
+            Bound::Date(d) if d != i32::MAX && d != i32::MIN => Ok((Value::Blob(d.to_be_bytes().to_vec()), OID_DATE)),
+            Bound::TimestampTz(t) if t != i64::MAX && t != i64::MIN => Ok((Value::Int(t), db_postgres_wire::page::TIMESTAMPTZ)),
+            Bound::Int8(n) => Ok((Value::Int(n), OID_INT8)),
+            Bound::IsoDay(day) => {
+                let number = |digits: &[u8]| digits.iter().try_fold(0u32, |n, d| d.is_ascii_digit().then(|| n * 10 + u32::from(d - b'0')));
+                match (number(&day[..4]), day[4], number(&day[5..7]), day[7], number(&day[8..]), std::str::from_utf8(&day)) {
+                    (Some(_), b'-', Some(1..=12), b'-', Some(1..=31), Ok(s)) => Ok((text(s), PageType::Varchar.oid())),
+                    _ => Err(misuse("expected a day such as 2026-12-23")),
+                }
+            }
+            _ => Err(misuse("infinite bound")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Use { Key, Written, Compared, Bounded }
+
+/// What the catalog must say about a column that a call names.
+struct ColumnNeed {
+    name: String,
+    oid: u32,
+    /// None if the call does not declare it.
+    nullable: Option<bool>,
+    /// The length of a varchar value.
+    chars: Option<usize>,
+    used: Use,
+}
+
+impl ColumnNeed {
+    fn new(name: &str, oid: u32, used: Use) -> ColumnNeed {
+        ColumnNeed { name: name.to_string(), oid, nullable: None, chars: None, used }
+    }
+
+    fn of_value(name: &str, column: &Column, value: &Value, used: Use) -> ColumnNeed {
+        let (kind, nullable) = column.native_type();
+        let chars = match (kind, value) {
+            (PageType::Varchar, Value::Text(s)) => Some(s.chars().count()),
+            _ => None,
+        };
+        ColumnNeed { name: name.to_string(), oid: kind.oid(), nullable: Some(nullable), chars, used }
+    }
+
+    /// `row` is one of `ROW_SHAPE`. PostgreSQL would round a time to a lower precision and cut
+    /// spaces off a varchar that is too long.
+    fn fits(&self, row: &[Value]) -> bool {
+        let [Value::Text(_), Value::Int(oid), Value::Int(modifier), Value::Int(required), Value::Int(1), Value::Int(unique), Value::Int(exact)] = row else {
+            return false;
+        };
+        let modifier_fits = match self.oid {
+            _ if *modifier == -1 => true,
+            oid if oid == PageType::Varchar.oid() => self.used == Use::Key || self.chars.is_none_or(|n| n as i64 <= *modifier - 4),
+            oid if oid == db_postgres_wire::page::TIMESTAMPTZ => *modifier == 6,
+            _ => false,
+        };
+        *oid == i64::from(self.oid) && modifier_fits
+            && self.nullable.is_none_or(|nullable| nullable == (*required == 0))
+            && (self.used != Use::Key || (*unique == 1 && *required == 1))
+            && (self.used == Use::Written || *exact == 1)
+    }
+}
+
+/// Locks the table and reads the catalog in the caller's transaction, before the first use.
+fn check_columns_on(conn: &mut PgConn, table: &str, lock: &str, needs: &[ColumnNeed]) -> Result<(), DbError> {
+    let mut names: Vec<&str> = needs.iter().map(|n| n.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let params = vec![text(conn.schema_name()), text(table), text(&names.join(","))];
+    let steps = [Step::fixed(lock), Step::with(db_postgres_wire::row_change::ROW_SHAPE, params, vec![OID_TEXT; 3])];
+    let result = conn.run(&steps, table).inspect_err(|e| taint_if_protocol_err(conn, e))?;
+    if conn.wire.status != b'T' || result.len() != 2 {
+        conn.taint();
+        return Err(DbError::Io("catalog transaction ended early".to_string()));
+    }
+    let fits = |need: &ColumnNeed| result[1].rows.iter()
+        .any(|row| matches!(row.first(), Some(Value::Text(name)) if *name == need.name) && need.fits(row));
+    if !needs.iter().all(fits) {
+        conn.rollback()?;
+        return Err(DbError::Corrupt("incompatible relation".to_string()));
+    }
+    Ok(())
+}
+
+struct PreparedRow {
+    /// Orders the row locks, whatever order the caller gave.
+    order: Vec<u8>,
+    step: Step,
+}
+
+pub(crate) struct PreparedRows {
+    table: String,
+    lock: String,
+    needs: Vec<ColumnNeed>,
+    rows: Vec<PreparedRow>,
+}
+
+const MAX_ROW_CHANGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Everything that can be refused without the server.
+pub(crate) fn prepare_rows(schema: &str, table: &str, key_name: &str, changes: &[RowChange]) -> Result<PreparedRows, DbError> {
+    if !db_postgres_wire::row_count_allowed(changes.len() as u64) {
+        return Err(misuse("expected 1 to 64 row changes"));
+    }
+    let lock = db_postgres_wire::row_change::lock_rows_sql(schema, table, true).ok_or_else(|| misuse("invalid row change table"))?;
+    let mut rows: Vec<PreparedRow> = Vec::new();
+    let mut needs: Vec<ColumnNeed> = Vec::new();
+    let value_size = |value: &Value| match value {
+        Value::Text(t) => t.len(),
+        Value::Blob(b) => b.len(),
+        _ => 8,
+    };
+    let mut remaining = MAX_ROW_CHANGE_BYTES;
+    let mut charge = |size: usize| -> Result<(), DbError> {
+        remaining = remaining.checked_sub(size).ok_or_else(|| misuse("row changes exceed MAX_ROW_CHANGE_BYTES"))?;
+        Ok(())
+    };
+    for change in changes {
+        let none: &[(&str, Column, NativeValue)] = &[];
+        let (key, set, only_if, at_most) = match change {
+            RowChange::Update { key, set, only_if, at_most } if !set.is_empty() => (key, *set, *only_if, at_most),
+            RowChange::Update { .. } => return Err(misuse("row update without a column")),
+            RowChange::Delete { key, only_if, at_most } => (key, none, *only_if, at_most),
+        };
+        if set.len() > 31 || only_if.len() > 8 || set.iter().chain(only_if).any(|(name, _, _)| !db_schema::is_identifier(name)) {
+            return Err(misuse("invalid row change columns"));
+        }
+        // Enforce the budget as we go. In particular, check a borrowed text key
+        // before copying it into both the statement and the lock ordering key.
+        charge(match key {
+            LookupKey::Uuid(_) => 16,
+            LookupKey::Varchar(s) | LookupKey::Text(s) => s.len(),
+        })?;
+        let (value, oid, order) = match key {
+            LookupKey::Uuid(id) => (Value::Blob(id.to_vec()), db_postgres_wire::page::UUID, id.to_vec()),
+            LookupKey::Varchar(s) => (Value::Text(s.to_string()), PageType::Varchar.oid(), s.as_bytes().to_vec()),
+            LookupKey::Text(s) => (Value::Text(s.to_string()), PageType::Text.oid(), s.as_bytes().to_vec()),
+        };
+        let names = |of: &[(&str, Column, NativeValue)]| -> Vec<String> { of.iter().map(|(name, _, _)| name.to_string()).collect() };
+        let sql = db_postgres_wire::row_change::change_row_sql(schema, table, key_name, &names(set), &names(only_if), at_most.as_ref().map(|(name, _)| *name))
+            .ok_or_else(|| misuse("invalid row change columns"))?;
+        needs.push(ColumnNeed::new(key_name, oid, Use::Key));
+        let (mut params, mut oids) = (vec![value], vec![oid]);
+        let named = set.iter().map(|f| (f, Use::Written)).chain(only_if.iter().map(|f| (f, Use::Compared)));
+        for ((name, column, value), used) in named {
+            let bound = column.bind(value)?;
+            charge(value_size(&bound))?;
+            needs.push(ColumnNeed::of_value(name, column, &bound, used));
+            params.push(bound);
+            oids.push(column.native_type().0.oid());
+        }
+        if let Some((name, bound)) = at_most {
+            let (value, oid) = bound.bind()?;
+            charge(value_size(&value))?;
+            needs.push(ColumnNeed::new(name, oid, Use::Bounded));
+            params.push(value);
+            oids.push(oid);
+        }
+        rows.push(PreparedRow { order, step: Step::with(&sql, params, oids) });
+    }
+    rows.sort_by(|a, b| a.order.cmp(&b.order));
+    if rows.windows(2).any(|p| p[0].order == p[1].order) {
+        return Err(misuse("two changes of one row"));
+    }
+    Ok(PreparedRows { table: table.to_string(), lock, needs, rows })
+}
+
+/// Inside the caller's write transaction. Every change must match exactly one row, or all are undone.
+pub(crate) fn exec_rows_in_tx_on(conn: &mut PgConn, prepared: PreparedRows) -> Result<(), AppendError> {
+    check_columns_on(conn, &prepared.table, &prepared.lock, &prepared.needs)?;
+    let mut exact = true;
+    for row in prepared.rows {
+        let result = match conn.run(&[row.step], &prepared.table) {
+            Ok(r) => r,
+            Err(e) => {
+                taint_if_protocol_err(conn, &e);
+                return Err(e.into());
+            }
+        };
+        if conn.wire.status != b'T' || result.len() != 1 {
+            conn.taint();
+            return Err(DbError::Io("row change transaction ended early".to_string()).into());
+        }
+        exact = db_postgres_wire::still_exact(exact, result[0].changed);
+        if !exact {
+            conn.rollback()?;
+            return Err(AppendError::Conflict);
+        }
+    }
+    Ok(())
+}
+
+/// Which rows to look for: `column` is not NULL and at most `at_most`.
+pub struct DueKeys<'a> {
+    /// A UUID column that is NOT NULL and has a unique index of its own.
+    pub key: &'a str,
+    pub column: &'a str,
+    pub at_most: Bound,
+    /// Leave out rows where this column already has this value.
+    pub unless: Option<(&'a str, Column, NativeValue<'a>)>,
+    /// Continue after this key of the last page.
+    pub after: Option<&'a [u8; 16]>,
+    /// 1 to 64.
+    pub limit: u16,
+}
+
+pub(crate) struct PreparedDue {
+    table: String,
+    lock: String,
+    needs: Vec<ColumnNeed>,
+    step: Step,
+    after: Option<[u8; 16]>,
+    limit: u16,
+}
+
+pub(crate) fn prepare_due(schema: &str, table: &str, due: &DueKeys) -> Result<PreparedDue, DbError> {
+    if !db_postgres_wire::row_count_allowed(due.limit.into()) {
+        return Err(misuse("expected a limit of 1 to 64 keys"));
+    }
+    let lock = db_postgres_wire::row_change::lock_rows_sql(schema, table, false).ok_or_else(|| misuse("invalid due key table"))?;
+    let sql = db_postgres_wire::row_change::due_keys_sql(schema, table, due.key, due.column, due.unless.as_ref().map(|(name, _, _)| *name))
+        .ok_or_else(|| misuse("invalid due key columns"))?;
+    let (bound, oid) = due.at_most.bind()?;
+    let uuid = db_postgres_wire::page::UUID;
+    let after = due.after.map_or(Value::Null, |k| Value::Blob(k.to_vec()));
+    let mut params = vec![after, bound, Value::Int(due.limit.into())];
+    let mut oids = vec![uuid, oid, OID_INT8];
+    let mut needs = vec![ColumnNeed::new(due.key, uuid, Use::Key), ColumnNeed::new(due.column, oid, Use::Bounded)];
+    if let Some((name, column, value)) = &due.unless {
+        let value = column.bind(value)?;
+        needs.push(ColumnNeed::of_value(name, column, &value, Use::Compared));
+        params.push(value);
+        oids.push(column.native_type().0.oid());
+    }
+    Ok(PreparedDue { table: table.to_string(), lock, needs, step: Step::with(&sql, params, oids), after: due.after.copied(), limit: due.limit })
+}
+
+/// In a short transaction of its own, which only reads.
+pub(crate) fn exec_due_on(conn: &mut PgConn, prepared: PreparedDue) -> Result<Vec<[u8; 16]>, DbError> {
+    if conn.tx.is_some() {
+        return Err(misuse("due keys inside a transaction"));
+    }
+    if let Err(e) = conn.run(&[Step::fixed(BEGIN_READ_LATEST)], &prepared.table) {
+        taint_if_protocol_err(conn, &e);
+        conn.abandon();
+        return Err(e);
+    }
+    conn.tx = Some(TxMode::Read);
+    let keys = read_due_on(conn, prepared);
+    if conn.tx.is_some() {
+        let ended = conn.rollback();
+        if keys.is_ok() { ended?; }
+    }
+    keys
+}
+
+fn read_due_on(conn: &mut PgConn, prepared: PreparedDue) -> Result<Vec<[u8; 16]>, DbError> {
+    check_columns_on(conn, &prepared.table, &prepared.lock, &prepared.needs)?;
+    let mut result = conn.wire.pipeline_typed(&[prepared.step], &[(db_postgres_wire::page::UUID, false)]).map_err(|e| {
+        let mapped = conn.map(e, &Schema::empty(), &prepared.table);
+        taint_if_protocol_err(conn, &mapped);
+        mapped
+    })?;
+    if conn.wire.status != b'T' {
+        conn.taint();
+        return Err(DbError::Io("due key transaction ended early".to_string()));
+    }
+    let rows = if result.len() == 1 { result.remove(0).rows } else { Vec::new() };
+    let mut keys: Vec<[u8; 16]> = Vec::new();
+    for row in rows.iter() {
+        let key = match row.first() {
+            Some(Value::Blob(b)) => <[u8; 16]>::try_from(b.as_slice()).ok(),
+            _ => None,
+        };
+        let last = keys.last().copied().or(prepared.after);
+        match key {
+            Some(k) if last.is_none_or(|last| k > last) => keys.push(k),
+            _ => {
+                conn.taint();
+                return Err(DbError::Corrupt("unexpected order of due keys".to_string()));
+            }
+        }
+    }
+    if keys.len() > usize::from(prepared.limit) {
+        conn.taint();
+        return Err(DbError::Corrupt("too many due keys".to_string()));
+    }
+    Ok(keys)
+}
+
+impl PgBackend {
+    /// One page of keys of rows that have come due, in key order. See `DueKeys`.
+    pub fn due_keys(&self, table: &str, due: &DueKeys) -> Result<Vec<[u8; 16]>, DbError> {
+        let prepared = prepare_due(&self.config.schema, table, due)?;
+        exec_due_on(&mut self.connect(OpenMode::ReadOnly)?, prepared)
+    }
+}
+
+impl AppendGuard<'_> {
+    /// Changes 1 to 64 rows of one ordinary table by their unique key, all or none. `Conflict` if a
+    /// row is missing or is no longer as `only_if` and `at_most` say.
+    pub fn commit_rows(mut self, table: &str, key: &str, changes: &[RowChange]) -> Result<(), AppendError> {
+        let prepared = prepare_rows(&self.backend.config.schema, table, key, changes)?;
+        exec_rows_in_tx_on(&mut self.conn, prepared)?;
+        self.conn.commit()?;
+        Ok(())
     }
 }

@@ -43,6 +43,6 @@ pub mod migration;
 mod tls;
 
 pub use config::{PgConfig, Password};
-pub use conn::{AppendError, AppendGuard, Column, CompanionAppend, DependentInsert, JsonbAppend, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, VersionedRelation, JSONB_APPEND_LIMIT, MAX_JSONB_ARRAY_BYTES};
+pub use conn::{AppendError, AppendGuard, Bound, Column, CompanionAppend, DependentInsert, DueKeys, JsonbAppend, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, RowChange, VersionedRelation, JSONB_APPEND_LIMIT, MAX_JSONB_ARRAY_BYTES};
 pub use pool::{PgPool, PgPoolConfig, PgPoolMetrics, PgPoolRoleMetrics, PgPoolStats, PooledAppendGuard, PooledCommitOutcome, PooledPendingAppend, PooledSnapshot};
 pub use tls::PgTlsRoots;

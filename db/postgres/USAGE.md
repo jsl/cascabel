@@ -457,6 +457,86 @@ create migrations or coordinate multiple writes. A lost commit response can
 leave an unknown outcome. Reconcile before retrying. Keep the default backend
 and cross-database schema model unchanged.
 
+### Changing ordinary rows by key
+
+For rows that belong to no stream and have no version, such as feedback whose
+text is emptied after a time, a guard can change up to 64 rows of one table
+in one transaction, all or none:
+
+    let changes = [
+        RowChange::Update {
+            key: LookupKey::Uuid(&id),
+            set: &[("body", Column::Required(PageType::Varchar), NativeValue::Varchar(""))],
+            only_if: &[("score", Column::Nullable(PageType::Int4), NativeValue::Null)],
+            at_most: Some(("day", Bound::Date(days_after_2000_01_01))),
+        },
+        RowChange::Delete { key: LookupKey::Uuid(&other), only_if: &[], at_most: None },
+    ];
+    pool.guard_append()?.commit_rows("feedback", "id", &changes)?;
+
+Every change must match one row that still has the values of `only_if` (NULL
+equals NULL) and whose `at_most` column is not above the bound. Otherwise the
+call returns Conflict and changes nothing: it does not say whether the row is
+missing or different. An update writes 1 to 31 named columns, never the key;
+the others stay. Up to 8 columns are compared, as PostgreSQL's `=` compares
+them: the JSON numbers 1 and 1.0 are equal. Two changes of one row are
+Misuse. The driver also rejects a batch as soon as its bound values exceed
+the 8 MiB parameter budget. Peak memory can be higher.
+
+The table is locked and checked first, which needs a privilege on the table,
+not only on its columns. A relation that is missing or cannot be locked is a
+server error. Anything else than this is refused as an incompatible relation:
+
+- an ordinary table: no view, no partitioned table, none that others inherit
+  or that has rules;
+- a non-generated UUID, varchar or text key that is NOT NULL and has its own unique index,
+  which is neither partial, deferrable nor over several columns;
+- named columns with exactly the declared type and nullability. Domains,
+  enums, arrays and numeric are not supported. A value for varchar(n) has at
+  most n characters, and a timestamptz has full precision, so nothing is cut
+  or rounded;
+- a key, compared columns and a bounded column whose collation tells different
+  texts apart.
+
+The rows are locked in key order, one round trip each, without the
+schema-wide write lock. A wait past the busy timeout is Busy. Constraints,
+triggers and references of the table apply, and a trigger can change what is
+stored. The schema must be trusted. A deferred constraint can fail at COMMIT.
+A lost COMMIT reply leaves the outcome unknown. Read the rows before deciding
+whether to retry. The driver never retries the batch automatically.
+
+Do not use it for the projection of a versioned stream: it takes no stream
+lock and moves no version. It checks no permission and no tenant; that is the
+caller's task, for each key.
+
+`due_keys` finds such rows: one page of 1 to 64 UUID keys, in key order, of
+rows whose date, timestamptz or bigint column is at most a bound (or a varchar
+column that holds days such as 2026-12-23: Bound::IsoDay), optionally
+without those where another column already has a given value. The same checks
+of the table apply:
+
+    let due = DueKeys {
+        key: "id", column: "day", at_most: Bound::Date(days_after_2000_01_01),
+        unless: Some(("body", Column::Required(PageType::Varchar), NativeValue::Varchar(""))),
+        after: None, limit: 64,
+    };
+    let keys = pool.due_keys("feedback", &due)?;
+
+Repeat until a page is empty: either change the rows so that `unless` leaves
+them out, or pass the last key as `after`. Limit the number of pages: a trigger
+that undoes the change would keep the row due. A row can change between the read
+and the call: repeat the bound in `at_most`. A page may read the whole table,
+also with an index on the date. It is meant for a daily task, not a request.
+To count without writing, read the pages with `after` and add up the keys. The
+number of rows a successful call changed is the number of its changes.
+
+If one row of a page was changed so that it is no longer due, or removed, the
+call returns Conflict and writes nothing: read the page again. If only the
+`unless` column changed, the row is written once more with the same value.
+
+IsoDay is compared as text by the server. A value in another form, such as an
+empty string, 2026-1-5 or 12/23/2026, can be due whatever day it means.
+
 ### Opt-in versioned append with a projection
 
 Use `PgBackend::stage_versioned` with a stable application namespace, a UUID,
