@@ -459,6 +459,70 @@ unrelated unique violations, remain database errors. Reconcile unknown
 commit outcomes before retry. Domain validation, event generation and
 projection computation belong to the application.
 
+#### Growing a stored JSONB array
+
+A row can keep a list that grows with every version, such as one entry per
+move. Rewriting it sends the whole list each time and stops at 1 MiB. For
+a JSONB field of an existing projection row, bind the new elements only:
+
+    NativeValue::JsonbAppend(JsonbAppend {
+        array: r#"[{"seat": 2}]"#,   // a JSON array with the new elements
+        added: 1,                    // exactly how many it has
+        before: 8500,                // how many the stored array has now
+        max_items: 12_000,
+        max_bytes: 4 * 1024 * 1024,  // for the text of the whole new array
+    })
+
+It works in stage_versioned and in the other guarded calls that update a
+projection row, such as stage_after and commit_three. Ordinary inserts, log
+rows and new rows refuse it.
+Create the row, or reset the list, with a complete NativeValue::Jsonb.
+
+Up to four fields of a row can grow in one call, each with its own counts and
+limits, which for each row together may allow MAX_JSONB_ARRAY_BYTES. If one of them is
+refused, nothing is written. To leave a list as it is while the row moves to
+the next version, bind NativeValue::KeepJsonb. It works for any JSONB field
+of an existing row, whatever is stored and however large, and the value is
+not sent. PostgreSQL does not rewrite a large value that is kept.
+
+The new elements are added in the same UPDATE that moves the row from the
+expected version to the next one. The stored text is what a full rewrite
+stores. Everything rolls back, and the row and the log stay as they were:
+
+- ProjectionMismatch if the stored value is not an array of `before`
+  elements (an object, a JSON null and SQL NULL included), if `array` is not
+  an array of `added` elements, or if the row is at another version;
+- DbError::Rule(JSONB_APPEND_LIMIT) if the new array would have more than
+  `max_items` elements or its text more than `max_bytes` bytes of UTF-8.
+  `before + added` over `max_items` is refused before any statement of the
+  update, so a caller with old counts can get this instead of Conflict: read
+  the row again before you treat a list as full. This check also comes before
+  some checks of the other values, so it can hide a Misuse;
+- a database error if `array` is not JSON;
+- Misuse for `added: 0`, for a fifth append in the row, for an `array` over
+  1 MiB, or for `max_bytes` over MAX_JSONB_ARRAY_BYTES (16 MiB) in all
+  for one row.
+
+Conflict, a refused COMMIT and an unknown outcome are as for any other
+versioned update. After an unknown outcome the same call cannot add the
+elements twice: the version has moved, and it returns Conflict.
+
+`max_bytes` counts the text that PostgreSQL stores and returns, not yours. It
+has a space after every comma and colon: [1,2] becomes [1, 2].
+
+The size is known only after the server has built the new text, so the limit
+protects what is stored, not the server from an input that expands (1e131000
+has 131001 digits). Validate the elements first.
+
+The server still rewrites the whole value for each append, so time, server
+CPU and WAL grow with the list as they do for a full rewrite. What is saved
+is the traffic and the memory and CPU of the application. Reading the value
+returns all of it; its size counts against max_message_bytes (64 MiB).
+The limits are for one call and say nothing about arrays that are kept: plan
+the size of the whole row, or read its large columns in separate lookups.
+A writer that ignores the stream lock and changes elements without changing
+the version or the number of elements is not noticed: its change stays.
+
 The disposable page fixture demonstrates two independent physical writers
 with barriers, equal-version competition, rollback on projection errors and
 a late failure in a multi-row pipeline. See tests/page.rs.

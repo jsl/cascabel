@@ -231,6 +231,97 @@ pub fn project_sql(schema: &str, table: &str, fields: &[String], create: bool) -
     Some(sql)
 }
 
+/// The most JSONB arrays that one update may grow.
+pub const MAX_ARRAY_APPENDS: usize = 4;
+
+/// Whether `i` is in the list.
+#[total]
+fn listed(at: &[usize], i: usize) -> bool {
+    for n in 0..at.len() {
+        if at[n] == i { return true; }
+    }
+    false
+}
+
+/// The name of field `i` and its parameter, for use inside a statement.
+#[total]
+fn field_and_param(fields: &[String], i: usize) -> Option<(String, String)> {
+    if fields.len() > 32 || i < 2 || i >= fields.len() { return None; }
+    let mut column = String::new();
+    push_ident(&mut column, &fields[i]);
+    let mut param = String::from("$");
+    param.push_str(&db_schema::usize_text(i + 1));
+    Some((column, param))
+}
+
+/// `project_sql` for an existing row, where the fields `at` (counted from 0, in the order of the
+/// row, up to 4 of them) are stored JSONB arrays and each grows by the array bound to it, and the
+/// fields `keep` are not written; their parameters are not used. The parameters after the fields are the expected version, then the number of added elements of each.
+/// The row does not match unless every stored value and every such parameter is an array:
+/// concatenation would otherwise wrap a stored object or scalar into one. Returns the new length
+/// and the size of the new text, for each in turn, or nothing if `at` is empty.
+#[total]
+pub fn project_append_sql(schema: &str, table: &str, fields: &[String], at: &[usize], keep: &[usize]) -> Option<String> {
+    if fields.len() > 32 || at.len() > MAX_ARRAY_APPENDS { return None; }
+    if insert_parts(schema, table, fields).is_none() { return None; }
+    let key = fields.first()?;
+    let version = fields.get(1)?;
+    let mut sql = String::from("UPDATE ONLY ");
+    push_ident(&mut sql, schema);
+    sql.push('.');
+    push_ident(&mut sql, table);
+    sql.push_str(" SET ");
+    // The version is always written.
+    if listed(keep, 1) { return None; }
+    for i in 1..fields.len() {
+        if listed(keep, i) { continue; }
+        if i > 1 { sql.push_str(", "); }
+        push_ident(&mut sql, &fields[i]);
+        if listed(at, i) {
+            let (column, added) = field_and_param(fields, i)?;
+            sql.push_str(" = pg_catalog.jsonb_concat(");
+            sql.push_str(&column);
+            sql.push_str(", ");
+            sql.push_str(&added);
+            sql.push(')');
+        } else {
+            sql.push_str(" = $");
+            sql.push_str(&db_schema::usize_text(i + 1));
+        }
+    }
+    sql.push_str(" WHERE ");
+    push_ident(&mut sql, key);
+    sql.push_str(" = $1 AND ");
+    push_ident(&mut sql, version);
+    sql.push_str(" = $");
+    sql.push_str(&db_schema::usize_text(fields.len() + 1));
+    let mut returning = String::new();
+    for n in 0..at.len() {
+        // In the order of the row, so none is named twice.
+        if n > 0 && at[n - 1] >= at[n] { return None; }
+        if listed(keep, at[n]) { return None; }
+        let (column, added) = field_and_param(fields, at[n])?;
+        sql.push_str(" AND pg_catalog.jsonb_typeof(");
+        sql.push_str(&column);
+        sql.push_str(") = 'array' AND CASE WHEN pg_catalog.jsonb_typeof(");
+        sql.push_str(&added);
+        sql.push_str(") = 'array' THEN pg_catalog.jsonb_array_length(");
+        sql.push_str(&added);
+        sql.push_str(") = $");
+        sql.push_str(&db_schema::usize_text(fields.len() + 2 + n));
+        sql.push_str(" ELSE false END");
+        returning.push_str(if n == 0 { " RETURNING " } else { ", " });
+        returning.push_str("pg_catalog.jsonb_array_length(");
+        returning.push_str(&column);
+        // The size that a client receives, whatever the encoding of the database is.
+        returning.push_str(")::bigint, pg_catalog.octet_length(pg_catalog.convert_to(");
+        returning.push_str(&column);
+        returning.push_str("::text, 'UTF8'))::bigint");
+    }
+    sql.push_str(&returning);
+    Some(sql)
+}
+
 /// Only the first append in a new stream may request a generated identity.
 #[total]
 pub fn append_returning_sql(schema: &str, table: &str, fields: &[String], identity: &str) -> Option<String> {

@@ -80,3 +80,13 @@ INSERT INTO cbt_pages.listings VALUES
  (2, UUID'00000000-0000-0000-0000-000000000003', true, NULL, '[2]');
 COMMIT;
 ALTER TABLE cbt_pages.journal ADD CONSTRAINT reject_tail CHECK (data <> '-777'::jsonb);
+-- Dependent rows, without any key and with a unique pair.
+CREATE TABLE cbt_pages.owned (subject uuid NOT NULL, stream_id uuid NOT NULL);
+CREATE TABLE cbt_pages.owned_once (subject uuid NOT NULL, stream_id uuid NOT NULL, UNIQUE (stream_id, subject));
+-- A stored array that grows with the revision; `note` is another JSONB column of the row.
+CREATE TABLE cbt_pages.growing (owner_id uuid PRIMARY KEY, revision integer NOT NULL, moves jsonb, note jsonb NOT NULL, label text NOT NULL);
+CREATE TABLE cbt_pages.growing_deferred (owner_id uuid PRIMARY KEY, revision integer NOT NULL, moves jsonb, note jsonb NOT NULL, label text NOT NULL,
+    UNIQUE (label) DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE cbt_pages.growing_hand (owner_id uuid PRIMARY KEY, revision integer NOT NULL, actions jsonb NOT NULL, turn integer NOT NULL,
+    credits jsonb NOT NULL, third jsonb NOT NULL, fourth jsonb NOT NULL);
+CREATE TABLE cbt_pages.growing_other (LIKE cbt_pages.growing_hand INCLUDING ALL);

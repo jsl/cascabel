@@ -35,7 +35,9 @@ use db_schema::{CmpOp, EntityDef, FieldDef, FieldType, Schema, UniqueDef, Value}
 use db_sqlite::conformance::{conformance_counted, differential, stress, Checks};
 use db_sqlite::MemBackend;
 
+mod commit_proxy;
 mod evolve_checks;
+mod jsonb_append;
 mod page;
 mod pool_checks;
 mod render_drift;
@@ -850,6 +852,7 @@ fn main() {
     let mut c = Checks::new("db_postgres");
     wire_checks(&mut c);
     page::offline(&mut c);
+    jsonb_append::offline_checks(&mut c);
     value_checks(&mut c);
     scram_checks(&mut c);
     sql_checks(&mut c);
@@ -867,6 +870,7 @@ fn main() {
         if offline_only { c.fail(s("--page-fixture needs a live database")); }
         else {
             page::fixture(&mut c);
+            jsonb_append::fixture(&mut c);
             println!("page fixture: {} checks", c.count - offline);
         }
     }

@@ -9,7 +9,7 @@ command), or **drafted** (written, never checked).
 
 | Crate | Path | Language | Verdict |
 |---|---|---|---|
-| `db_postgres_wire` | `src/` (frame, value, page, scram, sql, pgddl, errmap, pgevolve, pool_policy) | plain Rattle (.rt) | **verified build passes** (see "Proved" and "`PgPool` acquisition deadline & handoff disposition") |
+| `db_postgres_wire` | `src/` (frame, value, page, scram, sql, pgddl, errmap, pgevolve, pool_policy, jsonb_append) | plain Rattle (.rt) | **verified build passes** (see "Proved" and "`PgPool` acquisition deadline & handoff disposition") |
 | `db_postgres` (plain build) | `shell/src/lib.rs` (config, stream, wire, conn, pool, migration) | Rust dialect (.rs) | none: Rust-dialect shell, no verified build; no TLS |
 | `db_postgres` (TLS build) | `shell/src/lib_tls.rs` (the same modules plus `tls`: `PgTlsRoots` over `cascabel_tls`) | Rust dialect (.rs) | none; links rustls (foreign code) through `cascabel_tls` |
 
@@ -17,6 +17,22 @@ No axioms, no `proved = False`, no unproved modules. `proofs/` holds loop invari
 measures, the recursion size of `push_check`/`push_check_junction`, one list lemma
 (`cback_sizes`, the same proof as `db/query/proofs/Sizes.antt`), the checked `PgPool`
 acquisition/handoff/counter lemmas (`proofs/PoolAcquireLemmas.antt`), and the default tactic.
+
+## JSONB array append (plain Rattle, 2026-12-23)
+
+`src/jsonb_append.rt` decides which `NativeValue::JsonbAppend` calls are kept. `bazel build
+//db/postgres:db_postgres_wire` (Rattle `3237c149`, 0 axioms, 0 holes) proves for every input,
+without overflow (`proofs/JsonbAppendLemmas.antt` has further lemmas about `append_fit` only):
+
+- `append_allowed`: true exactly when `0 < added` and `before + added <= max_items`;
+- `append_fit`: `Fits` exactly when the new length is `before + added`, at most `max_items`, and the
+  new size is at most `max_bytes`; `LengthMismatch` exactly when the length is another one;
+- `both_fit`, for a row with several appends: `Fits` exactly when both are, and a wrong length wins
+  over a limit. The shell folds it over the appends of the row; the fold itself is only tested.
+
+Tested only (`tests/jsonb_append.rs`): the statement (`page::project_append_sql`), that the shell
+rolls back on every other answer, and equality with a full rewrite. Trusted: the length and the
+size that PostgreSQL returns for the updated row.
 
 ## `PgPool` acquisition deadline & handoff disposition (plain Rattle, 2026-12-20)
 

@@ -27,6 +27,7 @@ use db_query::{
     is_query, render, statement_check, Backend, Connection, DbError, OpenMode, Outcome, Statement, TxMode,
 };
 use db_schema::{Schema, Value};
+use db_postgres_wire::AppendFit;
 use db_postgres_wire::errmap::{map_error, statement_entity};
 use db_postgres_wire::pgddl::{
     catalog_needed, ddl_texts, insert_text, lock_key, schema_texts, update_types, Catalog, CATALOG_SQL, META_GET_SQL,
@@ -1174,6 +1175,99 @@ pub enum NativeValue<'a> {
     Int8(i64),
     Text(&'a str),
     Varchar(&'a str),
+    /// Only for JSONB fields of an existing versioned projection, up to 4 in a row: grow the stored array.
+    JsonbAppend(JsonbAppend<'a>),
+    /// Only for a JSONB field of an existing versioned projection: leave the stored value as it is.
+    KeepJsonb,
+}
+
+/// Elements to add at the end of a stored JSONB array, in the transaction that moves its row to the
+/// next version. The stored value must be an array of `before` elements. Anything else, or a result
+/// over a limit, rolls everything back. `max_bytes` limits the text of the whole new array.
+#[derive(Clone, Copy)]
+pub struct JsonbAppend<'a> {
+    /// A JSON array of exactly `added` elements, up to 1 MiB of text.
+    pub array: &'a str,
+    pub added: u32,
+    pub before: u32,
+    pub max_items: u32,
+    pub max_bytes: u32,
+}
+
+/// The largest `max_bytes` of a `JsonbAppend`, and the most that those of one row may add up to.
+pub const MAX_JSONB_ARRAY_BYTES: u32 = 16 * 1024 * 1024;
+
+/// The name in `DbError::Rule` when a `JsonbAppend` would pass one of its limits.
+pub const JSONB_APPEND_LIMIT: &str = "jsonb_append_limit";
+
+/// The place and the numbers of a `JsonbAppend`, kept for the check after the update.
+struct JsonbLimits {
+    at: usize,
+    added: u32,
+    before: u32,
+    max_items: u32,
+    max_bytes: u32,
+}
+
+/// The JSONB fields of a projection row that are not simply replaced.
+#[derive(Default)]
+struct JsonbFields {
+    /// In the order of the fields.
+    grow: Vec<JsonbLimits>,
+    keep: Vec<usize>,
+}
+
+/// Checked before any statement.
+fn find_jsonb_fields(
+    projection: &VersionedRelation, state: &[NativeValue], expected: i32,
+) -> Result<JsonbFields, DbError> {
+    let mut found = JsonbFields::default();
+    let mut most = 0u64;
+    let mut full = false;
+    for (at, value) in state.iter().enumerate() {
+        let jsonb = projection.fields.get(at).is_some_and(|(_, c)| matches!(c.native_type().0, PageType::Jsonb));
+        if matches!(value, NativeValue::KeepJsonb) {
+            if expected == 0 || !jsonb {
+                return Err(misuse("only a JSONB field of an existing projection can be kept"));
+            }
+            found.keep.push(at);
+        }
+        if let NativeValue::JsonbAppend(append) = value {
+            most += u64::from(append.max_bytes);
+            if expected == 0 || found.grow.len() == db_postgres_wire::page::MAX_ARRAY_APPENDS || most > MAX_JSONB_ARRAY_BYTES.into() || !jsonb
+            {
+                return Err(misuse("expected up to 4 JSONB array appends to an existing projection"));
+            }
+            if append.added == 0 {
+                return Err(misuse("empty JSONB array append"));
+            }
+            if !db_postgres_wire::append_allowed(append.before.into(), append.added.into(), append.max_items.into()) {
+                full = true;
+            }
+            found.grow.push(JsonbLimits {
+                at, added: append.added, before: append.before,
+                max_items: append.max_items, max_bytes: append.max_bytes,
+            });
+        }
+    }
+    // After the checks above for every field. `bind_row_with` finds other misuse only later.
+    if full { return Err(DbError::Rule(JSONB_APPEND_LIMIT.to_string())); }
+    Ok(found)
+}
+
+/// Whether every array of the updated row may be kept. `sizes` holds the new length and text size
+/// of each. A wrong length comes before a limit, whichever array has it. None: not such a row.
+fn jsonb_fit(json: &[JsonbLimits], sizes: &[Value]) -> Option<AppendFit> {
+    if sizes.len() != json.len() * 2 { return None; }
+    let mut all = AppendFit::Fits;
+    for (limits, size) in json.iter().zip(sizes.chunks(2)) {
+        let [Value::Int(items), Value::Int(bytes)] = size else { return None };
+        all = db_postgres_wire::both_fit(all, db_postgres_wire::append_fit(
+            limits.before.into(), limits.added.into(), u64::try_from(*items).ok()?, u64::try_from(*bytes).ok()?,
+            limits.max_items.into(), limits.max_bytes.into(),
+        ));
+    }
+    Some(all)
 }
 
 impl Column {
@@ -1518,6 +1612,14 @@ impl VersionedRelation<'_> {
     fn bind_row(&self, sql: &str, key: &[u8; 16], version: i32, row: &[NativeValue], identity: Option<usize>)
         -> Result<Step, DbError>
     {
+        self.bind_row_with(sql, key, version, row, identity, &JsonbFields::default())
+    }
+
+    /// `json` is what `find_jsonb_fields` accepted. Anywhere else the marker does not bind.
+    fn bind_row_with(
+        &self, sql: &str, key: &[u8; 16], version: i32, row: &[NativeValue],
+        identity: Option<usize>, json: &JsonbFields,
+    ) -> Result<Step, DbError> {
         if row.len() != self.fields.len() || !matches!(row,
             [NativeValue::Uuid(id), NativeValue::Int4(v), ..] if *id == key && *v == version)
         {
@@ -1529,6 +1631,11 @@ impl VersionedRelation<'_> {
             if identity == Some(params.len()) {
                 // Filled from RETURNING before the projection can be submitted.
                 params.push(Value::Null);
+            } else if matches!(value, NativeValue::KeepJsonb) && json.keep.contains(&params.len()) {
+                // The statement does not use this parameter.
+                params.push(Value::Null);
+            } else if let (true, NativeValue::JsonbAppend(a)) = (json.grow.iter().any(|j| j.at == params.len()), value) {
+                params.push(field.bind(&NativeValue::Jsonb(a.array))?);
             } else {
                 params.push(field.bind(value)?);
             }
@@ -1549,6 +1656,7 @@ pub(crate) struct PreparedVersioned<'a> {
     view_lock: String,
     append: String,
     identity: Option<usize>,
+    json: JsonbFields,
     view: Step,
     stream: VersionedRelation<'a>,
     projection: VersionedRelation<'a>,
@@ -1574,8 +1682,13 @@ pub(crate) fn prepare_versioned<'a>(
         .ok_or_else(|| misuse("invalid projection declaration"))?;
     let append = page::append_sql(schema, stream.table, &log_names)
         .ok_or_else(|| misuse("invalid append declaration"))?;
-    let project = page::project_sql(schema, projection.table, &view_names, expected == 0)
-        .ok_or_else(|| misuse("invalid projection declaration"))?;
+    let json = find_jsonb_fields(&projection, state, expected)?;
+    let project = if json.grow.is_empty() && json.keep.is_empty() {
+        page::project_sql(schema, projection.table, &view_names, expected == 0)
+    } else {
+        let at: Vec<usize> = json.grow.iter().map(|j| j.at).collect();
+        page::project_append_sql(schema, projection.table, &view_names, &at, &json.keep)
+    }.ok_or_else(|| misuse("invalid projection declaration"))?;
     let mut identity = None;
     for (i, value) in state.iter().enumerate() {
         if matches!(value, NativeValue::FirstIdentity) {
@@ -1586,7 +1699,7 @@ pub(crate) fn prepare_versioned<'a>(
             identity = Some(i);
         }
     }
-    let view = projection.bind_row(&project, key, head, state, identity)?;
+    let view = projection.bind_row_with(&project, key, head, state, identity, &json)?;
     Ok(PreparedVersioned {
         namespace: namespace.to_string(),
         key: *key,
@@ -1598,6 +1711,7 @@ pub(crate) fn prepare_versioned<'a>(
         view_lock,
         append,
         identity,
+        json,
         view,
         stream,
         projection,
@@ -1943,6 +2057,10 @@ pub(crate) fn exec_versioned_on(
         prepared.view.params.push(Value::Blob(prepared.expected.to_be_bytes().to_vec()));
         prepared.view.types.push(value::OID_INT4);
     }
+    for json in &prepared.json.grow {
+        prepared.view.params.push(Value::Int(json.added.into()));
+        prepared.view.types.push(value::OID_INT8);
+    }
     let result = match conn.run(&[prepared.view], prepared.projection.table) {
         Ok(r) => r,
         Err(e) => {
@@ -1961,6 +2079,27 @@ pub(crate) fn exec_versioned_on(
     if result[0].changed != 1 {
         conn.rollback()?;
         return Err(AppendError::ProjectionMismatch);
+    }
+    if !prepared.json.grow.is_empty() {
+        let fit = match result[0].rows.as_slice() {
+            [row] => jsonb_fit(&prepared.json.grow, row),
+            _ => None,
+        };
+        match fit {
+            Some(AppendFit::Fits) => {}
+            Some(AppendFit::LengthMismatch) => {
+                conn.rollback()?;
+                return Err(AppendError::ProjectionMismatch);
+            }
+            Some(AppendFit::OverLimit) => {
+                conn.rollback()?;
+                return Err(DbError::Rule(JSONB_APPEND_LIMIT.to_string()).into());
+            }
+            None => {
+                conn.taint();
+                return Err(DbError::Corrupt("expected the sizes of the appended arrays".to_string()).into());
+            }
+        }
     }
     Ok(())
 }
