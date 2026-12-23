@@ -173,7 +173,8 @@ fn part_name(head: &[u8]) -> Option<Vec<u8>> {
         }
         for param in line.split(';').skip(1) {
             let param = param.trim();
-            if param.len() > 5 && param[..5].eq_ignore_ascii_case("name=") {
+            // Compared as bytes: position 5 can be inside a character of an unknown parameter.
+            if param.len() > 5 && param.as_bytes()[..5].eq_ignore_ascii_case(b"name=") {
                 return Some(param[5..].trim_matches('"').as_bytes().to_vec());
             }
         }
