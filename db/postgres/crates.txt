@@ -7,7 +7,7 @@
 # is the Bazel target //db/postgres:db_postgres_wire.
 crate db_postgres_wire db/postgres/src/lib.rt core std db_schema db_query cascabel_crypto
 crate db_postgres db/postgres/shell/src/lib.rs core std db_schema db_query cascabel_crypto db_postgres_wire
-bin pg_check db/postgres/tests/self_check.rs core std db_schema db_query db_sqlite cascabel_crypto db_postgres_wire db_postgres
+bin pg_check db/postgres/tests/self_check.rs core std db_schema db_query db_sqlite db_runtime cascabel_crypto db_postgres_wire db_postgres
 bin pg_example db/postgres/examples/minimal.rs core std db_schema db_query db_runtime db_postgres
 #! expect pg_check 0 failed
 #! expect pg_example example: ok

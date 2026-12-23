@@ -41,7 +41,7 @@ build() {   # NAME ROOT DEPS
 
 only=${ONLY:-all}
 if [ "$only" = all ] || [ "$only" = pg_check ]; then
-    build pg_check "$here/tests/self_check.rs" core,std,db_schema,db_query,db_sqlite,cascabel_crypto,db_postgres_wire,db_postgres
+    build pg_check "$here/tests/self_check.rs" core,std,db_schema,db_query,db_sqlite,db_runtime,cascabel_crypto,db_postgres_wire,db_postgres
     echo "built $out/pg_check"
 fi
 if [ "$only" = all ] || [ "$only" = pg_example ]; then
