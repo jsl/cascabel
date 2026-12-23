@@ -630,5 +630,12 @@ fn csrf(c: &mut Checks) {
     // The insertion on its own.
     let out = s(&crate::csrf::insert_token(b"<html><head><title>t</title></head><body><form method=\"post\" action=\"/a\"><button>x</button></form><form action=\"/s\"></form></body></html>", "T"));
     c.ok("insert_token: meta after <head>, field in the POST form only", out == "<html><head><meta name=\"cascabel-csrf\" content=\"T\"><title>t</title></head><body><form method=\"post\" action=\"/a\"><input type=\"hidden\" name=\"_csrf\" value=\"T\"><button>x</button></form><form action=\"/s\"></form></body></html>");
+    for name in [&b"abcd\xc3\xa9"[..], &b"abcd\xff"[..], &b"abc\xe2\x82\xac=1"[..]] {
+        let mut b = b"--B\r\nContent-Disposition: form-data; ".to_vec();
+        b.extend_from_slice(name);
+        b.extend_from_slice(b"\r\n\r\nv\r\n--B\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\nT\r\n--B--\r\n");
+        c.ok("part name: the token after a non-ASCII parameter", crate::csrf::token_from_body("multipart/form-data; boundary=B", &b).as_deref() == Some("T"));
+        c.ok("part name: only the token is stripped", !s(&crate::csrf::strip_body("multipart/form-data; boundary=B", b)).contains("_csrf"));
+    }
     c.ok("strip_body: another content type is left alone", crate::csrf::strip_body("application/json", b"{\"_csrf\":1}".to_vec()) == b"{\"_csrf\":1}".to_vec());
 }
