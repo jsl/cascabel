@@ -1,0 +1,41 @@
+-- Checked lemmas about `specs.append_fit_spec`, which `ensures matches_spec` in
+-- `src/jsonb_append.rt` ties to the function the shell calls after the update.
+
+from RattleGenerated.Prelude use ThisTarget
+mod JsonbAppendLemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌, refl
+from RattleGenerated.Prelude use ◌≢◌, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.db_postgres_wire.types use jsonb_append-AppendFit
+from Rattle.db_postgres_wire.specs use append_fit_spec
+
+-- A kept append has the exact length and is within both limits.
+pub fits_is_bounded :
+    (before added after bytes max_items max_bytes : ℕ) →
+    append_fit_spec before added after bytes max_items max_bytes ≡ jsonb_append-AppendFit.Fits →
+    (after ≡ before + added) × ((after ≤ max_items) × (bytes ≤ max_bytes))
+fits_is_bounded before added after bytes max_items max_bytes = grind
+
+-- One byte over the limit is never kept, whatever the lengths are.
+pub too_large_never_fits :
+    (before added after bytes max_items max_bytes : ℕ) →
+    max_bytes < bytes →
+    append_fit_spec before added after bytes max_items max_bytes ≢ jsonb_append-AppendFit.Fits
+too_large_never_fits before added after bytes max_items max_bytes = grind
+
+-- One element over the limit is never kept.
+pub too_many_never_fits :
+    (before added after bytes max_items max_bytes : ℕ) →
+    max_items < after →
+    append_fit_spec before added after bytes max_items max_bytes ≢ jsonb_append-AppendFit.Fits
+too_many_never_fits before added after bytes max_items max_bytes = grind
+
+-- At a limit of 12000 elements: number 12000 fits, number 12001 does not.
+pub witness_last_move :
+    append_fit_spec 11999 1 12000 4194304 12000 4194304 ≡ jsonb_append-AppendFit.Fits
+witness_last_move = refl
+
+pub witness_one_more :
+    append_fit_spec 12000 1 12001 4194304 12000 4194304 ≡ jsonb_append-AppendFit.OverLimit
+witness_one_more = refl

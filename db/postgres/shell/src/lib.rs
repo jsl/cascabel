@@ -42,5 +42,5 @@ mod pool;
 pub mod migration;
 
 pub use config::{PgConfig, Password};
-pub use conn::{AppendError, AppendGuard, Column, CompanionAppend, DependentInsert, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, VersionedRelation};
+pub use conn::{AppendError, AppendGuard, Column, CompanionAppend, DependentInsert, JsonbAppend, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, VersionedRelation, JSONB_APPEND_LIMIT, MAX_JSONB_ARRAY_BYTES};
 pub use pool::{PgPool, PgPoolConfig, PgPoolMetrics, PgPoolRoleMetrics, PgPoolStats, PooledAppendGuard, PooledCommitOutcome, PooledPendingAppend, PooledSnapshot};

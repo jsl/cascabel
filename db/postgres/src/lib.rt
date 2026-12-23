@@ -20,6 +20,8 @@
 //   pool_policy
 //            pure connection-reuse, commit-error, and protocol-taint disposition policy shared
 //            with the shell's `PgConn` and `PgPool`
+//   jsonb_append
+//            the length and size decisions of an append to a stored JSONB array
 //
 // No function here accepts SQL text from a caller: the scanner only accepts what
 // `db_query::render` produced, and the DDL renderer only names that passed
@@ -43,6 +45,7 @@ pub mod pgddl;
 pub mod errmap;
 pub mod pgevolve;
 pub mod pool_policy;
+pub mod jsonb_append;
 
 pub use frame::{
     bind, decode_auth, decode_data_row, decode_error, decode_parameter_status, decode_ready, decode_row_description,
@@ -57,6 +60,7 @@ pub use pgddl::{
     update_types, Catalog, CATALOG_SQL, META_GET_SQL, META_INIT_SQL, META_PUT_SQL, PG_MAX_NAME_BYTES,
     SCHEMA_PRESENT_SQL,
 };
+pub use jsonb_append::{append_allowed, append_fit, both_fit, AppendFit};
 pub use errmap::{map_error, statement_entity};
 pub use pgevolve::{pg_plan_sql, pg_probe_text, PgPlanSql};
 pub use pool_policy::{

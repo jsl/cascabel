@@ -1,0 +1,71 @@
+//! The size decisions of a JSONB array append (`NativeValue::JsonbAppend` in shell/src/conn.rs).
+//! Plain Rattle, no IO. The shell calls these functions for every length and size that depends on
+//! the stored value. Its own rules are about the call only: something to add, at most 1 MiB of new
+//! text, and for each row at most 4 arrays and limits that sum to at most 16 MiB.
+//!
+//! Proved: which lengths and sizes are accepted, for every input, without overflow. Not proved:
+//! that PostgreSQL reports the true length and size, and what its concatenation does.
+
+/// What to do with an append that PostgreSQL has executed but not committed.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum AppendFit {
+    /// The array grew by exactly the declared elements and is within both limits.
+    Fits,
+    /// The stored array did not have the length the caller expected.
+    LengthMismatch,
+    /// More elements or bytes than the caller allows.
+    OverLimit,
+}
+
+/// Checked before any statement: at least one element, and room for all of them.
+#[total]
+pub fn append_allowed(before: u64, added: u64, max_items: u64) -> bool
+    ensures { result ≡ true ↔ (0 < added) × (before + added ≤ max_items) }
+{
+    added > 0 && added <= max_items && before <= max_items - added
+}
+
+/// Checked on the updated row, before the commit. `after` and `bytes` are the array's new length
+/// and the size of its new text.
+#[total]
+pub fn append_fit(before: u64, added: u64, after: u64, bytes: u64, max_items: u64, max_bytes: u64) -> AppendFit
+    ensures matches_spec { result ≡ specs.append_fit_spec before added after bytes max_items max_bytes }
+    ensures fits {
+        result ≡ types.jsonb_append-AppendFit.Fits ↔
+            (after ≡ before + added) × (after ≤ max_items) × (bytes ≤ max_bytes)
+    }
+    ensures mismatch {
+        result ≡ types.jsonb_append-AppendFit.LengthMismatch ↔ (after ≢ before + added)
+    }
+{
+    if after < before || after - before != added {
+        AppendFit::LengthMismatch
+    } else if after > max_items || bytes > max_bytes {
+        AppendFit::OverLimit
+    } else {
+        AppendFit::Fits
+    }
+}
+
+/// The decision for a row with more than one append: kept only if each may be kept. A wrong length
+/// comes before a limit, in any order.
+#[total]
+pub fn both_fit(a: AppendFit, b: AppendFit) -> AppendFit
+    ensures fits {
+        result ≡ types.jsonb_append-AppendFit.Fits ↔
+            (a ≡ types.jsonb_append-AppendFit.Fits) × (b ≡ types.jsonb_append-AppendFit.Fits)
+    }
+    ensures first_mismatch {
+        a ≡ types.jsonb_append-AppendFit.LengthMismatch → result ≡ types.jsonb_append-AppendFit.LengthMismatch
+    }
+    ensures second_mismatch {
+        b ≡ types.jsonb_append-AppendFit.LengthMismatch → result ≡ types.jsonb_append-AppendFit.LengthMismatch
+    }
+{
+    match (a, b) {
+        (AppendFit::LengthMismatch, _) => AppendFit::LengthMismatch,
+        (_, AppendFit::LengthMismatch) => AppendFit::LengthMismatch,
+        (AppendFit::Fits, AppendFit::Fits) => AppendFit::Fits,
+        _ => AppendFit::OverLimit,
+    }
+}

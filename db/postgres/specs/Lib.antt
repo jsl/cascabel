@@ -8,6 +8,7 @@ from RattleGenerated.Prelude use
     List, None, Option, Some, [], ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌
 from Rattle.db_query.types use error-DbError
 from Rattle.db_postgres_wire.types use
+    jsonb_append-AppendFit,
     pool_policy-AcquireAction,
     pool_policy-CommitOutcome,
     pool_policy-CommitPhase,
@@ -169,3 +170,12 @@ commit_outcome_requires_reconciliation_spec pool_policy-CommitOutcome.NotCommitt
 -- Exact specification for `pool_policy::commit_outcome_may_auto_retry`.
 abbrev pub commit_outcome_may_auto_retry_spec : pool_policy-CommitOutcome → Bool
 commit_outcome_may_auto_retry_spec outcome = false
+
+-- Exact specification for `jsonb_append::append_fit`.
+abbrev pub append_fit_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → jsonb_append-AppendFit
+append_fit_spec before added after bytes max_items max_bytes =
+  cond (eqb after (before + added))
+    (cond (leb after max_items && leb bytes max_bytes)
+      jsonb_append-AppendFit.Fits
+      jsonb_append-AppendFit.OverLimit)
+    jsonb_append-AppendFit.LengthMismatch

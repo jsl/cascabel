@@ -1638,13 +1638,13 @@ fn shutdown_with_mixed_outstanding_leases_check(c: &mut Checks) {
 
 /// Minimal test-only PG v3 client for DDL setup, backend termination, and schema alteration in
 /// `pool_checks::live_checks` (same pattern as `OldSqlClient` in `select_order.rs`).
-struct AdminClient {
+pub(crate) struct AdminClient {
     stream: TcpStream,
     buf: Vec<u8>,
 }
 
 impl AdminClient {
-    fn connect() -> Result<AdminClient, String> {
+    pub(crate) fn connect() -> Result<AdminClient, String> {
         let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let host = get("CASCABEL_PG_HOST").ok_or_else(|| s("missing CASCABEL_PG_HOST"))?;
         let port: u16 = get("CASCABEL_PG_PORT")
@@ -1767,7 +1767,7 @@ impl AdminClient {
         }
     }
 
-    fn exec_sql(&mut self, sql: &str) -> Result<(), String> {
+    pub(crate) fn exec_sql(&mut self, sql: &str) -> Result<(), String> {
         let msg = frame::query(sql).map_err(|e| format!("query frame: {}", e.code()))?;
         self.send(&msg)?;
         let mut err: Option<String> = None;
@@ -1826,7 +1826,7 @@ impl AdminClient {
         ))
     }
 
-    fn query_text_rows(&mut self, sql: &str) -> Result<Vec<String>, String> {
+    pub(crate) fn query_text_rows(&mut self, sql: &str) -> Result<Vec<String>, String> {
         let msg = frame::query(sql).map_err(|e| format!("query frame: {}", e.code()))?;
         self.send(&msg)?;
         let mut vals: Vec<String> = Vec::new();
