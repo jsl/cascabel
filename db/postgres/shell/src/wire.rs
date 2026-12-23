@@ -84,6 +84,13 @@ pub(crate) enum CommitWireReply {
     ServerError(ErrorFields),
 }
 
+/// Remaining DataRow count and body bytes, excluding fixed per-row metadata.
+pub(crate) struct RowBudget {
+    pub rows: usize,
+    pub bytes: usize,
+    pub metadata: usize,
+}
+
 pub(crate) struct Wire {
     stream: Box<dyn PgStream>,
     /// The TLS handshake completed and the stream reports itself encrypted.
@@ -344,16 +351,23 @@ impl Wire {
 
     /// The next backend message: its type byte and body.
     pub fn recv(&mut self) -> Result<(u8, Vec<u8>), DbError> {
+        self.recv_bounded(usize::MAX)
+    }
+
+    fn recv_bounded(&mut self, row_bytes: usize) -> Result<(u8, Vec<u8>), DbError> {
         if self.broken {
             return Err(io("the database connection is broken"));
         }
         loop {
-            match frame::split(&self.buf, self.max_body) {
+            // Check a declared DataRow length before growing the receive buffer for it.
+            let max = if self.buf.first() == Some(&b'D') { self.max_body.min(row_bytes) } else { self.max_body };
+            match frame::split(&self.buf, max) {
                 Split::Frame { tag, start, end } => {
                     let body = self.buf[start..end].to_vec();
                     self.buf.drain(..end);
                     return Ok((tag, body));
                 }
+                Split::TooLarge if max < self.max_body => return Err(self.fail(io("replay row exceeds reply budget"))),
                 Split::TooLarge => return Err(self.fail(io("a server message is larger than max_message_bytes"))),
                 Split::Bad => return Err(self.fail(io("malformed server message length"))),
                 Split::Need => {}
@@ -586,6 +600,12 @@ impl Wire {
     }
 
     pub(crate) fn pipeline_typed(&mut self, steps: &[Step], types: &[(u32, bool)]) -> Result<Vec<StepOut>, PipeError> {
+        self.pipeline_bounded(steps, types, None)
+    }
+
+    pub(crate) fn pipeline_bounded(
+        &mut self, steps: &[Step], types: &[(u32, bool)], budget: Option<&mut RowBudget>,
+    ) -> Result<Vec<StepOut>, PipeError> {
         let mut out: Vec<u8> = Vec::new();
         for s in steps.iter() {
             let parse = match frame::parse(&s.sql, &s.types) {
@@ -607,10 +627,12 @@ impl Wire {
         if let Err(e) = self.send(&out) {
             return Err(PipeError::Db(e));
         }
-        self.read_results(steps.len(), types)
+        self.read_results(steps.len(), types, budget)
     }
 
-    fn read_results(&mut self, expected: usize, types: &[(u32, bool)]) -> Result<Vec<StepOut>, PipeError> {
+    fn read_results(
+        &mut self, expected: usize, types: &[(u32, bool)], mut budget: Option<&mut RowBudget>,
+    ) -> Result<Vec<StepOut>, PipeError> {
         let mut outs: Vec<StepOut> = Vec::new();
         let mut columns: Vec<Column> = Vec::new();
         let mut rows: Vec<Vec<Value>> = Vec::new();
@@ -618,7 +640,12 @@ impl Wire {
         let mut described = false;
         let mut decode_failure: Option<DbError> = None;
         loop {
-            let (tag, body) = match self.recv() {
+            let row_bytes = match &budget {
+                Some(b) if b.rows == 0 => 0,
+                Some(b) => b.bytes + b.metadata,
+                None => usize::MAX,
+            };
+            let (tag, body) = match self.recv_bounded(row_bytes) {
                 Ok(m) => m,
                 Err(e) => return Err(PipeError::Db(e)),
             };
@@ -643,6 +670,16 @@ impl Wire {
                 },
                 b'n' => columns = Vec::new(),
                 b'D' => {
+                    if let Some(b) = &mut budget {
+                        if b.rows == 0 || !outs.is_empty() || columns.len() != types.len()
+                            || frame::read_u16(&body, 0) != Some(types.len() as u16)
+                            || body.len() < b.metadata
+                        {
+                            return Err(PipeError::Db(self.fail(io("unexpected replay row"))));
+                        }
+                        b.rows -= 1;
+                        b.bytes -= body.len() - b.metadata;
+                    }
                     let cells = match frame::decode_data_row(&body) {
                         Some(c) => c,
                         None => return Err(PipeError::Db(self.fail(io("malformed DataRow")))),
@@ -678,6 +715,9 @@ impl Wire {
                     } else {
                         0
                     };
+                    if budget.is_some() && (!outs.is_empty() || !body.starts_with(b"SELECT ") || changed != rows.len() as u64) {
+                        return Err(PipeError::Db(self.fail(io("unexpected replay completion"))));
+                    }
                     outs.push(StepOut { rows: std::mem::take(&mut rows), changed });
                     columns = Vec::new();
                 }

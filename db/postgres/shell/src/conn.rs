@@ -40,7 +40,7 @@ use db_postgres_wire::sql::{select_text, translate};
 use db_postgres_wire::value::{param_type, OID_INT8, OID_TEXT};
 
 use crate::config::PgConfig;
-use crate::wire::{CommitWireReply, PipeError, Step, StepOut, Wire};
+use crate::wire::{CommitWireReply, PipeError, RowBudget, Step, StepOut, Wire};
 
 const BEGIN_READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 const BEGIN_WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE";
@@ -958,6 +958,14 @@ impl PgBackend {
         self.single().read_page(table, fields, key, after, limit)
     }
 
+    /// Read a bounded keyset prefix with the same projection and unique key as `read_page`.
+    /// Resume at `ReplayNext::More(after)` on the same snapshot for a consistent replay.
+    pub fn read_replay(
+        &self, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limits: ReplayLimits,
+    ) -> Result<ReplayPage, ReplayError> {
+        self.single().read_replay(table, fields, key, after, limits)
+    }
+
     pub fn lookup(
         &self, table: &str, key_name: &str, key: LookupKey, fields: &[(&str, Column)],
     ) -> Result<Option<Vec<Value>>, DbError> {
@@ -987,11 +995,163 @@ pub(crate) struct PreparedPage {
     after: i64,
 }
 
+/// Limits for one replay call. Bytes count binary DataRow bodies for the requested columns.
+#[derive(Clone, Copy)]
+pub struct ReplayLimits {
+    pub rows: u16,
+    pub bytes: usize,
+}
+
+pub const MAX_REPLAY_ROWS: u16 = 1024;
+pub const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
+
+pub enum ReplayNext {
+    /// Pass this exclusive cursor as the next call's `after`.
+    More(i64),
+    End,
+}
+
+pub struct ReplayPage {
+    pub rows: Vec<Vec<Value>>,
+    pub bytes: usize,
+    pub next: ReplayNext,
+}
+
+pub enum ReplayError {
+    /// The first pending row exceeds the effective byte limit. The cursor has not moved.
+    /// A required SQL NULL in that row always yields Database(DbError::Corrupt(_)).
+    RowTooLarge { required_bytes: i64 },
+    Database(DbError),
+}
+
+impl From<DbError> for ReplayError {
+    fn from(error: DbError) -> Self { Self::Database(error) }
+}
+
+// An extra binary bigint (length and value) distinguishes the lookahead from a real row.
+const MARKER_BYTES: usize = 12;
+
+pub(crate) struct PreparedReplay {
+    page: PreparedPage,
+    limits: ReplayLimits,
+    lookahead_bytes: usize,
+}
+
+pub(crate) fn prepare_replay(
+    config: &PgConfig, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64,
+    mut limits: ReplayLimits,
+) -> Result<PreparedReplay, DbError> {
+    if !(1..=MAX_REPLAY_ROWS).contains(&limits.rows) || !(1..=MAX_REPLAY_BYTES).contains(&limits.bytes) {
+        return Err(misuse("invalid replay limits"));
+    }
+    limits.bytes = limits.bytes.min(config.max_message_bytes - MARKER_BYTES);
+    let mut page = prepare_keyset(config.schema(), table, fields, key, after, limits.rows + 1)?;
+
+    // Only generated positional aliases enter the wrapper. The existing renderer validates
+    // and quotes the relation and field names in the ordered, limited inner SELECT.
+    let mut names = Vec::new();
+    let mut output = vec!["c0".to_string(), "c1".to_string()];
+    let mut size = format!("{}::bigint", 2 + 4 * fields.len());
+    for (i, (_, kind)) in fields.iter().enumerate() {
+        names.push(format!("c{}", i));
+        if i >= 2 {
+            output.push(format!("CASE WHEN fits THEN c{} END", i));
+            page.types[i].1 = true; // SQL NULL only permitted in the trailing lookahead
+        }
+        match kind {
+            PageType::Bool => size.push_str(" + 1"),
+            PageType::Int2 => size.push_str(" + 2"),
+            PageType::Int4 => size.push_str(" + 4"),
+            PageType::Int8 | PageType::TimestampTz => size.push_str(" + 8"),
+            PageType::Uuid => size.push_str(" + 16"),
+            PageType::Text | PageType::Varchar | PageType::Jsonb => {
+                size.push_str(&format!(" + pg_catalog.octet_length(c{}::text)", i));
+                if matches!(kind, PageType::Jsonb) { size.push_str(" + 1"); }
+            }
+        }
+    }
+    // ROW IS NOT NULL requires every field to be non-NULL. Mark a bad row before
+    // masking payloads and charge more than the whole budget so no later row fits.
+    // The previous total admits exactly one lookahead even at an exact boundary.
+    page.step.sql = format!(
+        "WITH candidates({0}) AS ({1}), \
+         sized AS (SELECT *, CASE WHEN ROW({0}) IS NOT NULL THEN {2} ELSE -1::bigint END AS sz FROM candidates), \
+         charged AS (SELECT *, CASE WHEN sz = -1 THEN $4::bigint + 1 ELSE sz END AS cost FROM sized), \
+         running AS (SELECT *, sum(cost) OVER w AS total, row_number() OVER w AS pos FROM charged \
+         WINDOW w AS (ORDER BY c1 ROWS UNBOUNDED PRECEDING)), \
+         bounded AS (SELECT *, total <= $4 AND pos < $3 AS fits FROM running WHERE total - cost <= $4) \
+         SELECT {3}, CASE WHEN fits THEN 0::bigint ELSE sz END FROM bounded ORDER BY c1",
+        names.join(", "), page.step.sql, size, output.join(", "),
+    );
+    page.step.params.push(Value::Int(limits.bytes as i64));
+    page.step.types.push(OID_INT8);
+    page.types.push((OID_INT8, false));
+    let cursor_width = if matches!(fields[1].1, PageType::Int4) { 4 } else { 8 };
+    let lookahead_bytes = 2 + 4 * fields.len() + 16 + cursor_width;
+    Ok(PreparedReplay { page, limits, lookahead_bytes })
+}
+
+pub(crate) fn exec_replay_on(conn: &mut PgConn, replay: PreparedReplay) -> Result<ReplayPage, ReplayError> {
+    let PreparedReplay { page, limits, lookahead_bytes } = replay;
+    let count = usize::from(limits.rows);
+    let mut budget = RowBudget {
+        rows: count + 1,
+        bytes: limits.bytes + lookahead_bytes,
+        metadata: MARKER_BYTES,
+    };
+    let initial = budget.bytes;
+    let mut rows = exec_keyset_on(conn, page, Some(&mut budget))?;
+    let mut bytes = initial - budget.bytes;
+    // The wire checked width and types. exec_keyset_on also checked both keys,
+    // including the lookahead. A -1 marker can follow a valid prefix, but
+    // as the first pending row it must take the corruption path below.
+    let mut marker = 0;
+    let len = rows.len();
+    for (i, row) in rows.iter_mut().enumerate() {
+        match row.pop() {
+            Some(Value::Int(0)) if !row.iter().any(|v| matches!(v, Value::Null)) => {}
+            Some(Value::Int(n)) if i + 1 == len
+                && (n >= lookahead_bytes as i64 || (n == -1 && i > 0 && row.len() > 2))
+                && row[2..].iter().all(|v| matches!(v, Value::Null)) => marker = n,
+            _ => {
+                conn.taint();
+                return Err(DbError::Corrupt("invalid replay row".to_string()).into());
+            }
+        }
+    }
+    if marker != 0 {
+        rows.pop();
+        bytes -= lookahead_bytes;
+    }
+    if bytes > limits.bytes || rows.len() > count
+        || (marker > 0 && rows.len() < count && marker <= (limits.bytes - bytes) as i64)
+    {
+        conn.taint();
+        return Err(DbError::Corrupt("invalid replay boundary".to_string()).into());
+    }
+    let next = if marker == 0 {
+        ReplayNext::End
+    } else {
+        match rows.last().and_then(|row| row.get(1)) {
+            Some(Value::Int(cursor)) => ReplayNext::More(*cursor),
+            _ => return Err(ReplayError::RowTooLarge { required_bytes: marker }),
+        }
+    };
+    Ok(ReplayPage { rows, bytes, next })
+}
+
 pub(crate) fn prepare_page(
     schema: &str, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limit: u16,
 ) -> Result<PreparedPage, DbError> {
+    if !(1..=64).contains(&limit) { return Err(misuse("invalid keyset page")); }
+    prepare_keyset(schema, table, fields, key, after, limit)
+}
+
+fn prepare_keyset(
+    schema: &str, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limit: u16,
+) -> Result<PreparedPage, DbError> {
     use db_postgres_wire::page;
-    if fields.len() < 2 || fields.len() > 32 || limit == 0 || limit > 64
+    if fields.len() < 2 || fields.len() > 32
         || !matches!(fields[0].1, PageType::Uuid)
         || !matches!(fields[1].1, PageType::Int4 | PageType::Int8)
     {
@@ -1015,8 +1175,14 @@ fn taint_if_protocol_err(conn: &mut PgConn, err: &DbError) {
 }
 
 pub(crate) fn exec_page_on(conn: &mut PgConn, prepared: PreparedPage) -> Result<Vec<Vec<Value>>, DbError> {
+    exec_keyset_on(conn, prepared, None)
+}
+
+fn exec_keyset_on(
+    conn: &mut PgConn, prepared: PreparedPage, budget: Option<&mut RowBudget>,
+) -> Result<Vec<Vec<Value>>, DbError> {
     let was_in_tx = conn.tx.is_some();
-    let mut result = match conn.wire.pipeline_typed(&[prepared.step], &prepared.types) {
+    let mut result = match conn.wire.pipeline_bounded(&[prepared.step], &prepared.types, budget) {
         Ok(result) => result,
         Err(e) => {
             let mapped = conn.map(e, &Schema::empty(), &prepared.table);
@@ -1051,6 +1217,15 @@ impl PgSnapshot<'_> {
         let prepared = prepare_page(self.backend.schema(), table, fields, key, after, limit)?;
         let conn = self.connection()?;
         exec_page_on(conn, prepared)
+    }
+
+    /// Read a bounded keyset prefix with the same projection and unique key as `read_page`.
+    /// Resume at `ReplayNext::More(after)` on the same snapshot for a consistent replay.
+    pub fn read_replay(
+        &mut self, table: &str, fields: &[(&str, PageType)], key: &[u8; 16], after: i64, limits: ReplayLimits,
+    ) -> Result<ReplayPage, ReplayError> {
+        let replay = prepare_replay(self.backend.config(), table, fields, key, after, limits)?;
+        exec_replay_on(self.connection()?, replay)
     }
 }
 

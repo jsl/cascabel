@@ -134,3 +134,26 @@ CREATE TABLE cbt_pages.rows_generated (
     id text GENERATED ALWAYS AS (body) STORED NOT NULL UNIQUE
 );
 INSERT INTO cbt_pages.rows_generated (body) VALUES ('a');
+
+-- Sparse keys distinguish resuming at the last delivered revision from counting rows.
+CREATE TABLE cbt_pages.replay_events (
+    owner_id uuid NOT NULL, revision bigint NOT NULL, payload text NOT NULL,
+    PRIMARY KEY (owner_id, revision)
+);
+INSERT INTO cbt_pages.replay_events
+SELECT '11111111-1111-1111-1111-111111111111', i * 3, 'event'
+FROM generate_series(1, 12000) AS i;
+INSERT INTO cbt_pages.replay_events VALUES
+('22222222-2222-2222-2222-222222222222', 1, 'a'),
+('22222222-2222-2222-2222-222222222222', 3, repeat('x', 65536)),
+('22222222-2222-2222-2222-222222222222', 7, 'b');
+
+-- A valid prefix, a required SQL NULL, then a row that must not be skipped to.
+CREATE TABLE cbt_pages.replay_nulls (
+    owner_id uuid NOT NULL, revision integer NOT NULL, n bigint, label text, doc jsonb, padding text NOT NULL,
+    PRIMARY KEY (owner_id, revision)
+);
+INSERT INTO cbt_pages.replay_nulls VALUES
+('11111111-1111-1111-1111-111111111111', 1, 7, 'a', 'null', ''),
+('11111111-1111-1111-1111-111111111111', 3, NULL, NULL, NULL, repeat('x', 65536)),
+('11111111-1111-1111-1111-111111111111', 7, 8, 'b', '{}', '');

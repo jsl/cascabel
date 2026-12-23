@@ -451,6 +451,10 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                                 };
                                 reply.extend_from_slice(&backend_msg(b'n', b""));
                                 reply.extend_from_slice(&backend_msg(b'C', b"BEGIN\0"));
+                            } else if sql.contains("oversized_reply") {
+                                // A header alone declares 1 MiB, below max_message_bytes but
+                                // above the entire replay budget. No body follows.
+                                reply.extend_from_slice(&[b'D', 0, 16, 0, 4]);
                             } else if stats.lookup_text_format.load(Ordering::SeqCst) && sql.starts_with("SELECT ") && sql.contains("WHERE") {
                                 // Emit a text-format (format code 0) UUID column (OID 2950 = 0x0B86) to trigger protocol decode error.
                                 let mut rd = vec![0, 1];
@@ -775,6 +779,13 @@ fn config_checks(c: &mut Checks) {
     let key = [1u8; 16];
     let bad_fields: [(&str, PageType); 0] = [];
     c.ok(matches!(read_only.read_page("tbl", &bad_fields, &key, 0, 1), Err(DbError::Misuse(_))) && read_only.stats().opens == 0, "pool: invalid read_page fails before acquire");
+    let fields = [("id", PageType::Uuid), ("ver", PageType::Int4)];
+    for (rows, bytes) in [(0, 100), (1025, 100), (65, 0), (65, db_postgres::MAX_REPLAY_BYTES + 1)] {
+        let invalid = db_postgres::ReplayLimits { rows, bytes };
+        c.ok(matches!(read_only.read_replay("tbl", &fields, &key, 0, invalid),
+            Err(db_postgres::ReplayError::Database(DbError::Misuse(_)))) && read_only.stats().opens == 0,
+            "pool: invalid replay limits fail before acquire");
+    }
     let too_many_cols: Vec<(&str, Column)> = (0..32).map(|_| ("a", Column::Required(PageType::Int8))).collect();
     c.ok(matches!(read_only.lookup("tbl", "id", LookupKey::Uuid(&key), &too_many_cols), Err(DbError::Misuse(_))) && read_only.stats().opens == 0, "pool: invalid lookup fails before acquire");
     let bad_rel1 = VersionedRelation { table: "t", fields: &[] };
@@ -845,6 +856,13 @@ fn reuse_and_discard_checks(c: &mut Checks) {
     srv.stats.set_rollback(RollbackBehavior::Ok);
     c.ok(must(pool.snapshot(), "fresh snapshot").finish().is_ok(), "pool: fresh session after discards succeeds");
     c.ok(pool.stats().opens == 4 && pool.stats().idle_read == 1, "pool: fresh session opened cleanly");
+
+    let fields = [("id", PageType::Uuid), ("ver", PageType::Int4)];
+    let limits = db_postgres::ReplayLimits { rows: 1024, bytes: 64 };
+    let r = pool.read_replay("oversized_reply", &fields, &[1; 16], 0, limits);
+    c.ok(matches!(r, Err(db_postgres::ReplayError::Database(DbError::Io(msg))) if msg.contains("reply budget"))
+        && pool.stats().idle_read == 0 && pool.stats().discards == 4,
+        "pool: declared replay overflow refused before reading body, session discarded");
 
     // Authority separation: ReadOnly setup flag was sent on every RO session, 0 RW sessions.
     c.ok(srv.stats.ro_setups.load(Ordering::SeqCst) == 4 && srv.stats.rw_setups.load(Ordering::SeqCst) == 0, "pool: RO sub-pool always sets default_transaction_read_only");

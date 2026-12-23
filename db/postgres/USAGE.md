@@ -295,11 +295,11 @@ store.
 - **Client certificates** (TLS client authentication) and the system root store.
 - `LISTEN/NOTIFY`, `COPY`, and cancellation of a running statement.
 - Pooling for generic `db_runtime` `Backend`/`Connection` operations remains one connection per
-  thread; for native operations (`snapshot`, `read_page`, `lookup`, `insert_native`,
+  thread; for native operations (`snapshot`, `read_page`, `read_replay`, `lookup`, `insert_native`,
   `guard_append`, `stage_versioned`), use the opt-in bounded `PgPool` (§"Bounded lease pooling
   (`PgPool`)").
-- A bound on a whole result: each server message is bounded (`max_message_bytes`), the number
-  of rows a query returns is not (use `Select.limit`).
+- A general bound on a whole result. Use `Select.limit` to limit query rows.
+  For UUID-keyed streams, `read_replay` bounds both rows and bytes.
 
 ## 5. Checking it
 
@@ -364,10 +364,65 @@ For manual testing, run tests/page.sql once in a fresh disposable PostgreSQL dat
 running pg_check --page-fixture with the usual live variables. The fixture
 uses the cbt_pages schema and must never be loaded in a production database.
 
+### Replaying a bounded prefix
+
+For longer streams, `read_replay` accepts the same table, fields, UUID and
+exclusive cursor as `read_page`. It is available on `PgBackend`, `PgPool`,
+`PgSnapshot` and `PooledSnapshot`. Use one snapshot throughout a replay so
+concurrent commits cannot change the remaining rows. One-shot calls each
+see a separate snapshot. The unique key and required fields above still apply.
+
+```rust
+use db_postgres::{PageType, PgBackend, ReplayError, ReplayLimits, ReplayNext};
+
+fn replay(pg: &PgBackend, owner: &[u8; 16]) -> Result<usize, ReplayError> {
+    let fields = [("owner_id", PageType::Uuid), ("revision", PageType::Int8),
+                  ("payload", PageType::Text)];
+    let limits = ReplayLimits { rows: 1024, bytes: 1024 * 1024 };
+    let mut snapshot = pg.snapshot()?;
+    let mut after = 0; // This stream starts at a positive revision.
+    let mut count = 0;
+    loop {
+        let page = snapshot.read_replay("replay_events", &fields, owner, after, limits)?;
+        count += page.rows.len();
+        match page.next {
+            ReplayNext::More(cursor) => after = cursor,
+            ReplayNext::End => break,
+        }
+    }
+    snapshot.finish()?;
+    Ok(count)
+}
+```
+
+- Request 1 through `MAX_REPLAY_ROWS` (1,024) rows and 1 through
+  `MAX_REPLAY_BYTES` (8 MiB) bytes. Invalid limits return
+  `ReplayError::Database(DbError::Misuse(_))` before checkout. The effective
+  page budget is also capped at `max_message_bytes - 12`.
+- `ReplayPage.bytes` counts the requested binary DataRow bodies, including
+  two bytes per row, four per field, and all field bytes (including the JSONB
+  version byte). Use a UTF-8 database. PostgreSQL measures up to one row past
+  the count limit and sends only the fitting prefix plus at most one extra
+  key with NULL payload fields. The client checks declared lengths before
+  decoding. The wire allowance includes 12 bytes of size metadata per row
+  and the extra key row. Protocol framing, other messages, decoded object
+  overhead, temporary copies and server work are outside the page budget.
+- A required SQL NULL stops replay before that row. If a valid prefix fits,
+  the page returns it with `More` at its last revision. When the invalid row
+  is first pending, even a one-byte budget returns
+  `ReplayError::Database(DbError::Corrupt(_))`. The pool discards that
+  connection on release. JSON literal `null` remains valid text.
+- `More(cursor)` means another row exists. The cursor is the last delivered
+  revision. Pass it back unchanged, even for a short page. `End` includes both
+  empty and exactly full final pages. If the first pending row cannot fit,
+  `ReplayError::RowTooLarge { required_bytes }` leaves the cursor unchanged.
+  Retry on the same snapshot with enough space if the caps allow it, or
+  stop and handle the oversized row. Other failures use `ReplayError::Database`.
+
 ### Bounded lease pooling (`PgPool`)
 
 Use `PgPool::new(backend, PgPoolConfig { .. })` to bound and reuse PostgreSQL sessions for
-native operations (`snapshot`, `read_page`, `lookup`, `insert_native`, `guard_append`, and
+native operations (`snapshot`, `read_page`, `read_replay`, `lookup`, `insert_native`, `guard_append`, and
 `stage_versioned`). Sessions are opened with `create = false`, so the schema must already exist.
 See [`examples/pool.rs`](examples/pool.rs) (built as `pg_pool_example` by
 `db/postgres/scripts/build-unproved.sh`).
