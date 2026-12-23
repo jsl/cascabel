@@ -108,6 +108,7 @@ pub fn self_check() -> Vec<String> {
     accept_and_vary(&mut c);
     singleton_content_type(&mut c);
     multipart_boundary_sharing(&mut c);
+    multipart_part_names(&mut c);
     content_type_d2_d3(&mut c);
     response_framing(&mut c);
     response_header_ownership(&mut c);
@@ -1192,6 +1193,92 @@ fn multipart_body_for(boundary: &str, token: &str) -> Vec<u8> {
         t = token
     )
     .into_bytes()
+}
+
+/// Part headers with non-ASCII and non-UTF-8 parameters: the other parameters and parts are still read.
+fn multipart_part_names(c: &mut Checks) {
+    let ct = "multipart/form-data; boundary=B";
+    let part = |params: &[u8], value: &[u8]| {
+        let mut out = b"--B\r\nContent-Disposition: form-data; ".to_vec();
+        out.extend_from_slice(params);
+        out.extend_from_slice(b"\r\n\r\n");
+        out.extend_from_slice(value);
+        out.extend_from_slice(b"\r\n");
+        out
+    };
+    let end: &[u8] = b"--B--\r\n";
+
+    // Every place a character of 2, 3 or 4 bytes, or an invalid byte, can have around byte 5.
+    let state = RwLock::new(App { count: 0 });
+    let router = Router::<App>::public().public_post_read("/x", report_boundary_public).build().expect("part name router");
+    let characters: [&[u8]; 4] = ["\u{e9}".as_bytes(), "\u{20ac}".as_bytes(), "\u{1f600}".as_bytes(), b"\xff"];
+    for character in characters {
+        for before in 0..=6usize {
+            for after in [&b""[..], &b"=1"[..], &b"name=_csrf"[..]] {
+                let mut params = b"name=x"[..before].to_vec();
+                params.extend_from_slice(character);
+                params.extend_from_slice(after);
+                let label = format!("{:?} after {} bytes, then {:?}", s(character), before, s(after));
+
+                // Alone: not the token, and left as it is.
+                let mut alone = part(&params, b"v");
+                alone.extend_from_slice(end);
+                c.ok(&format!("part name: {label}: not the token"), crate::csrf::token_from_body(ct, &alone).is_none());
+                c.ok(&format!("part name: {label}: kept"), crate::csrf::strip_body(ct, alone.clone()) == alone);
+                let r = router.handle(Request::new(Method::Post, "/x").with_header("Host", "localhost").with_header("Content-Type", ct).with_body(&alone), &state);
+                c.ok(&format!("part name: {label}: the handler answers"), r.status == 200);
+
+                // In front of the token, in another part or in the same one: the token is found and stripped.
+                let mut two = part(&params, b"v");
+                let rest = two.clone();
+                two.extend_from_slice(&part(b"name=\"_csrf\"", b"T"));
+                two.extend_from_slice(end);
+                let mut kept = rest;
+                kept.extend_from_slice(end);
+                c.ok(&format!("part name: {label}: the token in the next part"), crate::csrf::token_from_body(ct, &two).as_deref() == Some("T"));
+                c.ok(&format!("part name: {label}: only the token's part is stripped"), crate::csrf::strip_body(ct, two) == kept);
+                if before < 5 {
+                    let mut same = params.clone();
+                    same.extend_from_slice(b"; NaMe=\"_csrf\"");
+                    let mut one = part(&same, b"T");
+                    one.extend_from_slice(end);
+                    c.ok(&format!("part name: {label}: a later name in the same part"), crate::csrf::token_from_body(ct, &one).as_deref() == Some("T"));
+                    c.ok(&format!("part name: {label}: that part is stripped"), crate::csrf::strip_body(ct, one) == end);
+                }
+            }
+        }
+    }
+
+    // What counts as the name has not changed.
+    let cases: [(&[u8], bool); 12] = [
+        (b"name=\"_csrf\"", true),
+        (b"NAME=_csrf", true),
+        (b"filename=\"a\"; name=\"_csrf\"", true),
+        (b"name=", false),
+        (b"name", false),
+        (b"name =_csrf", false),
+        (b"filename=\"_csrf\"", false),
+        (b"name=\"a\"; name=\"_csrf\"", false),
+        (b"name=a; name=_csrf", false),
+        (b"name=\"\xc3\xa9\"; name=\"_csrf\"", false),
+        (b"name=; name=_csrf", true),
+        (b"name=_csrf ; x=1", true),
+    ];
+    for (params, token) in cases {
+        let mut body = part(params, b"T");
+        body.extend_from_slice(end);
+        c.ok(&format!("part name: {:?}: the token is {}", s(params), token), crate::csrf::token_from_body(ct, &body).is_some() == token);
+        c.ok(&format!("part name: {:?}: stripped is {}", s(params), token), (crate::csrf::strip_body(ct, body.clone()) == end) == token);
+    }
+    let lower: &[u8] = b"--B\r\ncontent-disposition: form-data; name=_csrf\r\n\r\nT\r\n--B--\r\n";
+    c.ok("part name: a lowercase header name", crate::csrf::token_from_body(ct, lower).as_deref() == Some("T") && crate::csrf::strip_body(ct, lower.to_vec()) == end);
+    let mut twice = part(b"name=_csrf", b"T");
+    twice.extend_from_slice(&part(b"name=a", b"v"));
+    twice.extend_from_slice(&part(b"name=_csrf", b"U"));
+    twice.extend_from_slice(end);
+    let mut once = part(b"name=a", b"v");
+    once.extend_from_slice(end);
+    c.ok("part name: every token part is stripped", crate::csrf::strip_body(ct, twice) == once);
 }
 
 fn multipart_boundary_sharing(c: &mut Checks) {
