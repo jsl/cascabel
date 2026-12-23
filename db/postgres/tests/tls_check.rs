@@ -15,6 +15,10 @@
 //! CASCABEL_PG_TLS_PASSWORD are set: SCRAM-SHA-256 inside TLS to a real PostgreSQL, a write
 //! and a read through `db_query::store`, the connection encrypted; and the same server refused
 //! with the wrong roots and with a server name its certificate does not carry.
+//!
+//! `pg_tls_check PKI_DIR --outcomes` runs tls_outcomes.rs instead (scripts/check-tls-outcomes.sh).
+
+mod tls_outcomes;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -413,6 +417,11 @@ fn main() {
         }
     };
     let mut c = Checks { total: 0, failed: 0 };
+    if std::env::args().nth(2).as_deref() == Some("--outcomes") {
+        tls_outcomes::run(&mut c, &pki);
+        println!("db_postgres TLS outcomes: {} checks, {} failed", c.total, c.failed);
+        std::process::exit(if c.failed > 0 { 1 } else { 0 });
+    }
     offline(&mut c, &pki);
     println!("offline checks: {}", c.total);
     if live(&mut c, &pki) {

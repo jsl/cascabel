@@ -73,6 +73,9 @@ CREATE TABLE cbt_pages.widths (id uuid PRIMARY KEY, low smallint NOT NULL, high 
 CREATE TABLE cbt_pages.origins (owner_id uuid PRIMARY KEY, revision integer NOT NULL, first_seq bigint NOT NULL);
 CREATE TABLE cbt_pages.leases (subject uuid PRIMARY KEY, stream_id uuid NOT NULL);
 CREATE TABLE cbt_pages.claims (subject uuid PRIMARY KEY, stream_id uuid NOT NULL);
+-- COMMIT itself refuses the second row with the same data.
+CREATE TABLE cbt_pages.two_deferred (owner_id uuid PRIMARY KEY, revision integer NOT NULL, data jsonb NOT NULL,
+    UNIQUE (data) DEFERRABLE INITIALLY DEFERRED);
 CREATE TABLE cbt_pages.listings (seq bigint PRIMARY KEY, item uuid UNIQUE NOT NULL, closed boolean NOT NULL, tags jsonb, refs jsonb);
 INSERT INTO cbt_pages.listings VALUES
  (3, UUID'00000000-0000-0000-0000-000000000001', false, NULL, '[2]'),
